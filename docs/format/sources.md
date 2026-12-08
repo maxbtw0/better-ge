@@ -4,6 +4,7 @@
 - nadine-brinkmann/blender-i3d-importer (Python) – v9/v10-Fixes (Material-Slot-Namen, vtxCompression, Typ 4/5): https://github.com/nadine-brinkmann/blender-i3d-importer
 - VirRus77/I3dShapes (C#) – 010-Editor-Templates (alt, v3-Ära): https://github.com/VirRus77/I3dShapes
 - StjerneIdioten/I3D-Blender-Addon (i3dio) – Exporter, gut für XML-Attributsemantik: https://github.com/StjerneIdioten/I3D-Blender-Addon
+- Paint-a-Farm/grleconvert (Rust) – GRLE/GDM ↔ PNG, Format-Doku: https://github.com/Paint-a-Farm/grleconvert
 - GIANTS i3D-Doku (XML, alt): https://gdn.giants-software.com/documentation_i3d.php
 
 Lokale Klone liegen nur im Scratchpad, nicht im Repo.

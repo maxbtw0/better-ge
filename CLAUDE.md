@@ -13,7 +13,9 @@ Aktuell **Phase 0 – Formatklärung** (siehe `ROADMAP.md`). Erkenntnisse zum Bi
 - `research/i3dshapes/` – Python-Referenzimplementierung (numpy) für .i3d.shapes:
   `cipher.py` (Stream-Cipher), `container.py` (Header/Entities, load/save), `parse.py` / `write.py` (Entity-Payloads),
   `roundtrip.py`, `scan.py`, `rebuild_test.py` (Verifikation).
-- `research/*.py` – Einmal-Analyseskripte (explore_*, xref, make_tests).
+- `research/terrain/` – GRLE- und GDM-Codec (byte-identisch zum Basegame).
+- `research/*.py` – Analyse-/Verifikationsskripte (scan_all = Shapes-Sweep übers Basegame, terrain_roundtrip, gdm_roundtrip).
+- `samples/` – aus dem Basegame kopierte Referenzdateien (gitignored).
 - `tests/<Tn_name>/` – generierte Testmaps, die der Nutzer im GIANTS Editor öffnet. Protokoll: `docs/ge-tests.md`.
 
 ## Arbeitsweise
