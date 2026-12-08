@@ -1,5 +1,11 @@
 # .i3d.shapes – Binärformat (Version 10, FS25)
 
+Geometrie-Änderungen (Positionen, Normalen, Bounding Sphere) werden von GE korrekt dargestellt [GE, T1a].
+
+**Abdeckung:** Sweep über alle 5061 `.i3d.shapes` des FS25-Basegames (`research/scan_all.py`): Container-Roundtrip
+5061/5061 byte-identisch; parse → write byte-identisch für alle 82.446 Meshes, 4918 Splines und 36 NavMeshes (v7/v9/v10).
+Einzig offener Payload-Teil: Baum-Zusatzdaten von Typ 4/5 (werden roh durchgereicht).
+
 Status-Legende: **[V]** verifiziert per Byte-Roundtrip an mapUS (4283 Entities) · **[GE]** im GIANTS Editor bestätigt · **[H]** Hypothese
 
 Alle Zahlen little endian (ab Version 4). Version 2–3 sind big endian (nicht relevant für FS25).
@@ -22,7 +28,8 @@ ist Teil des Formats:
 pro Entity: [call] i32 type · [call] i32 size · [call] u8[size] payload
 ```
 Unsere Neuverschlüsselung der mapUS ist byte-identisch zum Original [V]. GE liest unsere Dateien mit Seed 207 [GE, T2].
-Seed 0 wurde von GE nicht gelesen (T1); Basegame nutzt nur Seeds 1–255. GE vergibt beim Speichern einen neuen Seed.
+**Seed 0 = unverschlüsselt** [GE, T1c]: Payload im Klartext wird gelesen; verschlüsselt mit Seed-0-Key dagegen nicht (T1).
+Andere Seeds funktionieren (T1b: Seed 1). Basegame nutzt nur Seeds 1–255. GE vergibt beim Speichern einen neuen Seed.
 Versionen im Basegame: v10 (4897 Dateien), v9 (123), v7 (39).
 
 ## 3. Entity-Typen
@@ -31,8 +38,8 @@ Versionen im Basegame: v10 (4897 Dateien), v9 (123), v7 (39).
 | 1 | Shape (Mesh) | 3004 |
 | 2 | Spline kubisch | 1125 |
 | 3 | NavigationMesh | 4 |
-| 4 | Tree-Shape LOD0 (Community: wie 1 + Trailer) | 0 |
-| 5 | Tree-Attachments (wie 1, ohne Bounding Volume) | 0 |
+| 4 | Tree-Shape LOD0: Mesh wie Typ 1, statt Attachments Baumdaten (roh) | 0 (Basegame: 115) |
+| 5 | Tree-Attachments (Äste/Blätter): Mesh ohne Bounding Sphere, statt Attachments Baumdaten (roh) | 0 (Basegame: 115) |
 | 6 | Spline linear | 150 |
 
 Jede Payload beginnt mit dem Part-Header [V]:
@@ -49,11 +56,11 @@ u32     numCorners (Indexanzahl = 3 × Dreiecke)
 u32     numSubsets
 u32     numVertices
 u32     options                                // Bitfeld, s.u.
-f32     vtxCompression                         // in mapUS bei allen 3004 Shapes 0.0
+f32     vtxCompression                         // nur v ≥ 9; in mapUS immer 0.0
 Subset[numSubsets]:
     u32 firstVertex, numVertices, firstIndex, numIndices
     f32 uvDensity  – je einer pro gesetztem UV-Flag (UV1..UV4)
-MaterialSlotName[numSubsets]: u16 len · char[len] · pad auf 2
+MaterialSlotName[numSubsets]: u16 len · char[len] · pad auf 2      // nur v ≥ 9 (oft len 0)
 pad auf 4
 indices: u16[numCorners] (u32 wenn numVertices > 65536)
 pad auf 4
@@ -64,8 +71,9 @@ f32[2]  uv0..uv3            (opt 0x002/0x004/0x008/0x010)
 f32[4]  vertexColor         (opt 0x020)
 skin    (opt 0x040):  wenn 0x100 (single blend) → u8 boneIdx[n]   sonst f32[4] weights[n] + u8[4] idx[n]
 f32     generic[n]          (opt 0x200)
-u32     numAttachments
-Attachment: u32 flags · (f32[3] falls flags&4) · i32 size · u8[size]
+Typ 1:   u32 numAttachments · Attachment: u32 flags · (f32[3] falls flags&4) · i32 size · u8[size]
+Typ 4/5: stattdessen Baumdaten bis Payload-Ende (Layout offen; Typ 5 vermutlich pro Subset = Ast eine Pivot-
+         Transformation; Typ 4 hat Options-Bit 0x100000)
 ```
 Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein OBJ-Artefakt).
 
@@ -93,11 +101,15 @@ Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
 
 ## 5. Spline (Typ 2/6) [V]
 ```
-PartHeader · u32 flags1 (bit0 = geschlossen) · u32 numPoints · f32[3] points[n] · u32 flags2 (bisher 0)
+PartHeader · u32 flags1 (bit0 = geschlossen) · u32 numPoints · f32[3] points[n] · u32 flags2 (nur v10, bisher 0)
 ```
 
-## 6. NavigationMesh (Typ 3) – offen
+## 6. NavigationMesh (Typ 3) [V] – identisch in v7/v9/v10, Recast-artig
 ```
-PartHeader · f32 0.15 · f32 0.2 · f32[3]? · … · u32 a, u32 b, u32 c (z. B. 164/139/448) · …
+PartHeader
+f32 cellSize (0.15) · f32 cellHeight (0.2)
+f32[3] bbMin · f32[3] bbMax
+u32 numVerts · u32 numPolys · u32 numPolyVerts (= Summe aller Polygon-Eckenzahlen)
+f32[3] verts[numVerts]
+Poly[numPolys]: u32 n · u16 vertexIdx[n] · u16 neighbourPoly[n]   // pro Kante Nachbar-Polygon, 0xFFFF = Rand
 ```
-Vermutlich Zellgröße/-höhe, Bounds, Vertex-/Polygon-Zählungen. Noch zu analysieren.

@@ -33,7 +33,7 @@ def write_shape(s) -> bytes:
     if s["etype"] != 5:
         for v in s["bv"]: w.f32(v)
     w.u32(len(s["indices"])); w.u32(len(s["subsets"])); w.u32(len(s["pos"])); w.u32(opts)
-    w.f32(s["vtxCompression"])
+    if s["vtxCompression"] is not None: w.f32(s["vtxCompression"])
     for sub in s["subsets"]:
         for k in ("firstVertex", "numVertices", "firstIndex", "numIndices"): w.u32(sub[k])
         for d in sub["uvDensity"]: w.f32(d)
@@ -52,8 +52,9 @@ def write_shape(s) -> bytes:
         if not opts & OPT_SINGLE_BLEND: w.arr(s["blendW"], "<f4")
         w.arr(s["blendIdx"], "u1")
     if opts & OPT_GENERIC: w.arr(s["generic"], "<f4")
-    w.u32(len(s["attachments"]))
-    for a in s["attachments"]:
+    for a in ([] if s["attachments"] is None else [None]):
+        w.u32(len(s["attachments"]))
+    for a in (s["attachments"] or []):
         w.u32(a["flags"])
         if a["flags"] & 4:
             for v in a["floats"]: w.f32(v)
@@ -65,7 +66,21 @@ def write_shape(s) -> bytes:
 def write_spline(s) -> bytes:
     w = W()
     part_header(w, s["name"], s["id"])
-    w.u32(s["flags1"]); w.u32(len(s["points"])); w.arr(s["points"], "<f4"); w.u32(s["flags2"])
+    w.u32(s["flags1"]); w.u32(len(s["points"])); w.arr(s["points"], "<f4")
+    if s["flags2"] is not None: w.u32(s["flags2"])
+    w.raw(s["tail"])
+    return bytes(w.b)
+
+
+def write_navmesh(s) -> bytes:
+    w = W()
+    part_header(w, s["name"], s["id"])
+    w.f32(s["cellSize"]); w.f32(s["cellHeight"])
+    for v in (*s["bbMin"], *s["bbMax"]): w.f32(v)
+    w.u32(len(s["verts"])); w.u32(len(s["polys"])); w.u32(s["numPolyVerts"])
+    w.arr(s["verts"], "<f4")
+    for idx, nb in s["polys"]:
+        w.u32(len(idx)); w.arr(idx, "<u2"); w.arr(nb, "<u2")
     w.raw(s["tail"])
     return bytes(w.b)
 
@@ -78,4 +93,4 @@ def write_raw(s) -> bytes:
 
 
 def write(s) -> bytes:
-    return {"shape": write_shape, "spline": write_spline}.get(s["kind"], write_raw)(s)
+    return {"shape": write_shape, "spline": write_spline, "navmesh": write_navmesh}.get(s["kind"], write_raw)(s)

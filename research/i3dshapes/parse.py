@@ -56,7 +56,7 @@ def parse_shape(data: bytes, etype: int, version: int = 10) -> dict:
     s["bv"] = None if etype == 5 else (r.f32(), r.f32(), r.f32(), r.f32())
     corners, nsub, nvert, opts = r.u32(), r.u32(), r.u32(), r.u32()
     s.update(corners=corners, nsub=nsub, nvert=nvert, opts=opts)
-    s["vtxCompression"] = r.f32()
+    s["vtxCompression"] = r.f32() if version >= 9 else None
     subs = []
     for _ in range(nsub):
         sub = {"firstVertex": r.u32(), "numVertices": r.u32(), "firstIndex": r.u32(), "numIndices": r.u32()}
@@ -64,7 +64,7 @@ def parse_shape(data: bytes, etype: int, version: int = 10) -> dict:
         subs.append(sub)
     s["subsets"] = subs
     names = []
-    for _ in range(nsub):
+    for _ in range(nsub if version >= 9 else 0):
         n = r.u16()
         names.append(r.bytes(n).decode("latin-1"))
         r.align(2)
@@ -88,6 +88,11 @@ def parse_shape(data: bytes, etype: int, version: int = 10) -> dict:
     if opts & OPT_GENERIC: s["generic"] = r.arr("<f4", nvert)
     s["attach_offset"] = r.p
     atts = []
+    if etype in (4, 5):
+        # tree shapes: trailing tree/branch data instead of attachments - kept raw (layout open)
+        s["attachments"] = None
+        s["tail"] = r.d[r.p:]
+        return s
     if r.left >= 4:
         na = r.u32()
         for _ in range(na):
@@ -107,7 +112,26 @@ def parse_spline(data: bytes, etype: int, version: int = 10) -> dict:
     s["flags1"] = r.u32()
     n = r.u32()
     s["points"] = r.arr("<f4", n, 3)
-    s["flags2"] = r.u32()
+    s["flags2"] = r.u32() if version >= 10 else None
+    s["tail"] = r.d[r.p:]
+    return s
+
+
+def parse_navmesh(data: bytes, etype: int, version: int = 10) -> dict:
+    """Recast-like polygon navmesh (type 3), identical in v7/v9/v10."""
+    r = R(data)
+    s = {"kind": "navmesh", "etype": etype}
+    s["name"], s["id"] = part_header(r)
+    s["cellSize"], s["cellHeight"] = r.f32(), r.f32()
+    s["bbMin"] = (r.f32(), r.f32(), r.f32())
+    s["bbMax"] = (r.f32(), r.f32(), r.f32())
+    nv, npoly, s["numPolyVerts"] = r.u32(), r.u32(), r.u32()
+    s["verts"] = r.arr("<f4", nv, 3)
+    polys = []
+    for _ in range(npoly):
+        n = r.u32()
+        polys.append((r.arr("<u2", n), r.arr("<u2", n)))  # vertex indices, neighbour poly per edge (0xFFFF = border)
+    s["polys"] = polys
     s["tail"] = r.d[r.p:]
     return s
 
@@ -126,4 +150,6 @@ def parse(entity, version=10):
         return parse_shape(entity.data, t, version)
     if t in (2, 6):
         return parse_spline(entity.data, t, version)
+    if t == 3:
+        return parse_navmesh(entity.data, t, version)
     return parse_raw_header(entity.data, t, version)

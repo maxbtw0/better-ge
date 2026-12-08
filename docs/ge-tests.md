@@ -19,15 +19,15 @@ Ergebnis: ❌ Jede Shape-Referenz: Warnung „Shape with ID … replaced with em
 
 ## T1a_tallSilo_seed207
 Originaler Seed, nur Silo (shapeId 2781) doppelt so hoch. Prüfen wie oben.
-Ergebnis: _offen_
+Ergebnis: ✅ lädt (nur 2 bekannte Basegame-Warnungen), Silo doppelt so hoch.
 
 ## T1b_unchanged_seed1
 Inhalt unverändert, nur mit Seed 1 neu verschlüsselt. Lädt die Map fehlerfrei?
-Ergebnis: _offen_
+Ergebnis: ✅ lädt fehlerfrei.
 
 ## T1c_unchanged_seed0_plain
 Hypothese: Seed 0 = „unverschlüsselt“. Payload im Klartext, Header-Seed 0. Lädt die Map?
-Ergebnis: _offen_
+Ergebnis: ✅ lädt fehlerfrei → Seed 0 = Klartext.
 
 ## T2_noCollisionAttachments
 Ändert: bei allen 847 Shapes die vorgekochten Kollisionsdaten (`tm`/`cm`) entfernt (numAttachments = 0).
