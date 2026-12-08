@@ -1,0 +1,1054 @@
+//! [`MapDocument`]: an opened map (i3d + shapes), derived scenegraph, commands, undo/redo, save.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use glam::{Mat4, Vec3};
+use i3dxml::{Document, NodeId};
+use shapes::{Entity, ShapesFile};
+
+use crate::command::{ChangeSet, Command, CommandOutput};
+use crate::graph::{is_scene_node, read_local, NodeKind, SceneGraph};
+use crate::history::{self, Delta, History};
+use crate::math::{fmt_g, fmt_vec3, parse_vec3, Transform};
+use crate::paths::PathConfig;
+use crate::render::{ExtractOptions, RenderInstance};
+use crate::selection::Selection;
+use crate::tables::{FileEntry, Material, Tables};
+use crate::SceneError;
+
+pub type Result<T> = std::result::Result<T, SceneError>;
+
+/// Options for [`MapDocument::open_with`].
+#[derive(Clone, Debug)]
+pub struct OpenOptions {
+    pub paths: PathConfig,
+    /// Load the external `.i3d.shapes` (needed for rendering). Default `true`.
+    pub load_shapes: bool,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        OpenOptions { paths: PathConfig::default(), load_shapes: true }
+    }
+}
+
+/// Load timings in milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LoadTimings {
+    pub read_parse_i3d_ms: f64,
+    /// Runs in parallel to the i3d parse.
+    pub shapes_ms: f64,
+    pub graph_ms: f64,
+    pub tables_ms: f64,
+    pub total_ms: f64,
+}
+
+/// Options for [`MapDocument::save_with`].
+#[derive(Clone, Debug, Default)]
+pub struct SaveOptions {
+    /// Update camera `persp` (translation, rotation in degrees) before writing, like GE does.
+    pub persp: Option<(Vec3, Vec3)>,
+}
+
+/// What [`MapDocument::save_with`] wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveReport {
+    pub i3d: PathBuf,
+    /// Written (re-encoded or copied) shapes file.
+    pub shapes: Option<PathBuf>,
+    /// Shapes were re-encoded because they were modified (otherwise copied or untouched).
+    pub shapes_encoded: bool,
+    /// Relative `<File>` references that do not exist relative to the new location (save-as to another
+    /// directory does not copy terrain/textures).
+    pub missing_relative_files: Vec<String>,
+}
+
+/// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
+/// [`NodeId`]s (arena ids of the i3d document, valid until the node is deleted).
+pub struct MapDocument {
+    doc: Document,
+    i3d_path: Option<PathBuf>,
+    paths: PathConfig,
+    shapes: Option<ShapesFile>,
+    shapes_source: Option<PathBuf>,
+    shapes_index: HashMap<u32, usize>,
+    shapes_dirty: bool,
+    graph: SceneGraph,
+    tables: Tables,
+    history: History,
+    changes: ChangeSet,
+    max_node_id: u32,
+    timings: LoadTimings,
+    /// Current selection (not part of undo).
+    pub selection: Selection,
+}
+
+impl std::fmt::Debug for MapDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapDocument")
+            .field("path", &self.i3d_path)
+            .field("scene_nodes", &self.graph.order.len())
+            .field("shapes_loaded", &self.shapes.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn io_err(path: &Path, e: std::io::Error) -> SceneError {
+    SceneError::Io { path: path.to_path_buf(), source: e }
+}
+
+/// Fast pre-scan of the raw i3d for `externalShapesFile="..."` (lets the shapes load start in parallel).
+fn scan_shapes_attr(bytes: &[u8]) -> Option<String> {
+    let pat = b"externalShapesFile=\"";
+    let start = bytes.windows(pat.len()).position(|w| w == pat)? + pat.len();
+    let end = bytes[start..].iter().position(|&b| b == b'"')? + start;
+    Some(i3dxml::unescape(&i3dxml::latin1::decode(&bytes[start..end])).into_owned())
+}
+
+impl MapDocument {
+    // ------------------------------------------------------------------ open
+
+    /// Open an i3d with default options (basegame at the default Steam path, shapes loaded).
+    pub fn open(path: impl AsRef<Path>) -> Result<MapDocument> {
+        Self::open_with(path, OpenOptions::default())
+    }
+
+    pub fn open_with(path: impl AsRef<Path>, opts: OpenOptions) -> Result<MapDocument> {
+        let t0 = Instant::now();
+        let path = std::path::absolute(path.as_ref()).unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let bytes = std::fs::read(&path).map_err(|e| io_err(&path, e))?;
+        let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let shapes_path = scan_shapes_attr(&bytes).map(|f| opts.paths.resolve(&base, &f));
+
+        let (doc, shapes_res) = std::thread::scope(|s| {
+            let sh = (opts.load_shapes)
+                .then(|| shapes_path.clone())
+                .flatten()
+                .map(|p| {
+                    s.spawn(move || {
+                        let t = Instant::now();
+                        let r = ShapesFile::load(&p).map_err(|e| SceneError::Shapes { path: p.clone(), source: e });
+                        (r, t.elapsed().as_secs_f64() * 1e3)
+                    })
+                });
+            let t = Instant::now();
+            let doc = Document::from_bytes(&bytes);
+            let parse_ms = t.elapsed().as_secs_f64() * 1e3;
+            (doc.map(|d| (d, parse_ms)), sh.map(|h| h.join().expect("shapes loader thread panicked")))
+        });
+        let (doc, parse_ms) = doc.map_err(|e| SceneError::Parse { path: path.clone(), source: e })?;
+        let mut timings = LoadTimings { read_parse_i3d_ms: parse_ms, ..Default::default() };
+        let shapes = match shapes_res {
+            Some((r, ms)) => {
+                timings.shapes_ms = ms;
+                Some(r?)
+            }
+            None => None,
+        };
+        let mut md = Self::build(doc, Some(path), opts.paths, shapes, &mut timings);
+        md.shapes_source = shapes_path;
+        timings.total_ms = t0.elapsed().as_secs_f64() * 1e3;
+        md.timings = timings;
+        Ok(md)
+    }
+
+    /// Wrap an already parsed document (e.g. a new/empty map). `path` is the i3d location used to resolve
+    /// relative files (may be `None` for unsaved documents).
+    pub fn from_document(doc: Document, path: Option<PathBuf>, paths: PathConfig) -> MapDocument {
+        let mut t = LoadTimings::default();
+        Self::build(doc, path, paths, None, &mut t)
+    }
+
+    fn build(
+        doc: Document,
+        path: Option<PathBuf>,
+        paths: PathConfig,
+        shapes: Option<ShapesFile>,
+        timings: &mut LoadTimings,
+    ) -> MapDocument {
+        let t = Instant::now();
+        let graph = SceneGraph::build(&doc);
+        timings.graph_ms = t.elapsed().as_secs_f64() * 1e3;
+        let t = Instant::now();
+        let base = path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+        let tables = Tables::build(&doc, &base, &paths);
+        timings.tables_ms = t.elapsed().as_secs_f64() * 1e3;
+        let shapes_index = shapes.as_ref().map(ShapesFile::id_index).unwrap_or_default();
+        let max_node_id = graph
+            .scene
+            .map(|s| doc.descendants(s).filter_map(|e| doc.get_raw(e, "nodeId")?.parse::<u32>().ok()).max())
+            .unwrap_or_default()
+            .unwrap_or(0);
+        MapDocument {
+            doc,
+            i3d_path: path,
+            paths,
+            shapes,
+            shapes_source: None,
+            shapes_index,
+            shapes_dirty: false,
+            graph,
+            tables,
+            history: History::default(),
+            changes: ChangeSet::default(),
+            max_node_id,
+            timings: *timings,
+            selection: Selection::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------ general
+
+    /// Read-only access to the lossless document (for attribute panels etc.). Edit via commands only.
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Path of the i3d (after `save`: the saved path).
+    pub fn path(&self) -> Option<&Path> {
+        self.i3d_path.as_deref()
+    }
+
+    /// Directory relative paths are resolved against.
+    pub fn base_dir(&self) -> PathBuf {
+        self.i3d_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    pub fn path_config(&self) -> &PathConfig {
+        &self.paths
+    }
+
+    /// Change the `$data` resolution / protected directories (file table is re-resolved).
+    pub fn set_path_config(&mut self, paths: PathConfig) {
+        self.paths = paths;
+        self.rebuild_tables();
+    }
+
+    /// Resolve a filename as written in the i3d.
+    pub fn resolve_path(&self, filename: &str) -> PathBuf {
+        self.paths.resolve(&self.base_dir(), filename)
+    }
+
+    pub fn load_timings(&self) -> LoadTimings {
+        self.timings
+    }
+
+    // ------------------------------------------------------------------ files, materials, shapes
+
+    /// `<File>` entries in document order.
+    pub fn files(&self) -> &[FileEntry] {
+        &self.tables.files
+    }
+
+    pub fn file(&self, file_id: u32) -> Option<&FileEntry> {
+        self.tables.file_index.get(&file_id).map(|&i| &self.tables.files[i])
+    }
+
+    pub fn materials(&self) -> &[Material] {
+        &self.tables.materials
+    }
+
+    pub fn material(&self, material_id: u32) -> Option<&Material> {
+        self.tables.material_index.get(&material_id).map(|&i| &self.tables.materials[i])
+    }
+
+    /// Position of a material in [`Self::materials`] (stable until materials are added/removed/reordered).
+    pub fn material_position(&self, material_id: u32) -> Option<usize> {
+        self.tables.material_index.get(&material_id).copied()
+    }
+
+    /// The `externalShapesFile` value of `<Shapes>`.
+    pub fn shapes_file_ref(&self) -> Option<String> {
+        let s = self.doc.find(self.doc.root(), "Shapes")?;
+        self.doc.get(s, "externalShapesFile").map(|v| v.into_owned())
+    }
+
+    /// Loaded `.i3d.shapes` (if any).
+    pub fn shapes(&self) -> Option<&ShapesFile> {
+        self.shapes.as_ref()
+    }
+
+    /// Mutable shapes access; marks the shapes as modified (written on save). Not undoable yet.
+    pub fn shapes_mut(&mut self) -> Option<&mut ShapesFile> {
+        self.shapes_dirty = true;
+        self.shapes_index.clear();
+        self.shapes.as_mut()
+    }
+
+    /// Entity with the given shapeId.
+    pub fn shape_entity(&self, shape_id: u32) -> Option<&Entity> {
+        let shapes = self.shapes.as_ref()?;
+        if self.shapes_index.is_empty() && !shapes.entities.is_empty() {
+            return shapes.get(shape_id); // index invalidated by shapes_mut
+        }
+        self.shapes_index.get(&shape_id).map(|&i| &shapes.entities[i])
+    }
+
+    // ------------------------------------------------------------------ scenegraph queries
+
+    /// The `<Scene>` element.
+    pub fn scene_element(&self) -> Option<NodeId> {
+        self.graph.scene
+    }
+
+    /// Number of scene nodes.
+    pub fn node_count(&self) -> usize {
+        self.graph.order.len()
+    }
+
+    /// All scene nodes in pre-order (parents before children).
+    pub fn nodes(&self) -> &[NodeId] {
+        &self.graph.order
+    }
+
+    /// `true` if `id` is a live scene node.
+    pub fn is_node(&self, id: NodeId) -> bool {
+        self.graph.pos(id).is_some()
+    }
+
+    /// Top-level scene nodes (children of `<Scene>`).
+    pub fn roots(&self) -> Vec<NodeId> {
+        self.graph.children_of(None).into_iter().map(|p| self.graph.order[p]).collect()
+    }
+
+    /// Scene-node children (data children like terrain `Layers` are not included).
+    pub fn children(&self, id: NodeId) -> Vec<NodeId> {
+        match self.graph.pos(id) {
+            Some(p) => self.graph.children_of(Some(p)).into_iter().map(|c| self.graph.order[c]).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Scene parent (`None` for top-level nodes and non-nodes).
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        let p = self.graph.parent_of(self.graph.pos(id)?)?;
+        Some(self.graph.order[p])
+    }
+
+    /// All scene nodes of the subtree of `id` (pre-order, including `id`).
+    pub fn subtree(&self, id: NodeId) -> &[NodeId] {
+        match self.graph.pos(id) {
+            Some(p) => &self.graph.order[p..self.graph.end[p] as usize],
+            None => &[],
+        }
+    }
+
+    /// Element tag (works for any live element).
+    pub fn tag(&self, id: NodeId) -> &str {
+        self.doc.tag(id)
+    }
+
+    pub fn kind(&self, id: NodeId) -> NodeKind {
+        self.graph.pos(id).map_or_else(|| NodeKind::from_tag(self.doc.tag(id)), |p| self.graph.kind[p])
+    }
+
+    /// `name` attribute (empty if absent).
+    pub fn name(&self, id: NodeId) -> String {
+        self.doc.get(id, "name").map(|s| s.into_owned()).unwrap_or_default()
+    }
+
+    /// `nodeId` attribute.
+    pub fn node_id_attr(&self, id: NodeId) -> Option<u32> {
+        self.doc.get_raw(id, "nodeId")?.parse().ok()
+    }
+
+    /// Unescaped attribute value.
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<String> {
+        self.doc.get(id, name).map(|s| s.into_owned())
+    }
+
+    /// All attributes `(name, unescaped value)` in stored order.
+    pub fn attrs(&self, id: NodeId) -> Vec<(String, String)> {
+        self.doc.attrs(id).map(|(k, v)| (k.to_string(), i3dxml::unescape(v).into_owned())).collect()
+    }
+
+    /// Local transform as stored in the i3d.
+    pub fn local_transform(&self, id: NodeId) -> Transform {
+        read_local(&self.doc, id).0
+    }
+
+    /// Own `visibility` attribute (default true).
+    pub fn own_visibility(&self, id: NodeId) -> bool {
+        read_local(&self.doc, id).1
+    }
+
+    /// Effective visibility (all ancestors visible).
+    pub fn is_visible(&self, id: NodeId) -> bool {
+        self.graph.pos(id).is_some_and(|p| self.graph.visible[p])
+    }
+
+    pub fn local_matrix(&self, id: NodeId) -> Option<Mat4> {
+        self.graph.pos(id).map(|p| self.graph.local[p])
+    }
+
+    pub fn world_matrix(&self, id: NodeId) -> Option<Mat4> {
+        self.graph.pos(id).map(|p| self.graph.world[p])
+    }
+
+    /// World matrices of all scene nodes, parallel to [`nodes`](Self::nodes).
+    pub fn world_matrices(&self) -> &[Mat4] {
+        &self.graph.world
+    }
+
+    /// Effective visibility of all scene nodes, parallel to [`nodes`](Self::nodes).
+    pub fn visibilities(&self) -> &[bool] {
+        &self.graph.visible
+    }
+
+    /// Recompute all world matrices from the stored local matrices (normally done incrementally; exposed
+    /// for benchmarks). Returns the elapsed time in ms.
+    pub fn recompute_world_matrices(&mut self) -> f64 {
+        let t = Instant::now();
+        self.graph.update_all();
+        t.elapsed().as_secs_f64() * 1e3
+    }
+
+    /// Re-read all local transforms from the document and recompute world matrices. Returns ms.
+    pub fn rebuild_scenegraph(&mut self) -> f64 {
+        let t = Instant::now();
+        self.graph = SceneGraph::build(&self.doc);
+        t.elapsed().as_secs_f64() * 1e3
+    }
+
+    /// First scene node with the given `name`.
+    pub fn find_by_name(&self, name: &str) -> Option<NodeId> {
+        self.graph.order.iter().copied().find(|&n| self.doc.get(n, "name").as_deref() == Some(name))
+    }
+
+    /// Scene node with the given `nodeId` attribute.
+    pub fn find_by_node_id(&self, node_id: u32) -> Option<NodeId> {
+        self.graph.order.iter().copied().find(|&n| self.node_id_attr(n) == Some(node_id))
+    }
+
+    /// Resolved file of a `ReferenceNode` (`referenceId` -> `<File>`).
+    pub fn reference_file(&self, id: NodeId) -> Option<&FileEntry> {
+        let fid: u32 = self.doc.get_raw(id, "referenceId")?.parse().ok()?;
+        self.file(fid)
+    }
+
+    // ------------------------------------------------------------------ render extraction
+
+    /// Shape instances for rendering (pre-order). See [`ExtractOptions`].
+    pub fn render_instances(&self, opts: &ExtractOptions) -> Vec<RenderInstance> {
+        let g = &self.graph;
+        let mut out = Vec::new();
+        for (pos, &kind) in g.kind.iter().enumerate() {
+            if kind != NodeKind::Shape || (opts.only_visible && !g.visible[pos]) {
+                continue;
+            }
+            if let Some(inst) = RenderInstance::read(&self.doc, g.order[pos], g.world[pos]) {
+                if opts.skip_non_renderable && inst.non_renderable {
+                    continue;
+                }
+                out.push(inst);
+            }
+        }
+        out
+    }
+
+    /// Render instance of a single shape node (for incremental updates), regardless of visibility.
+    pub fn render_instance(&self, id: NodeId) -> Option<RenderInstance> {
+        let pos = self.graph.pos(id)?;
+        if self.graph.kind[pos] != NodeKind::Shape {
+            return None;
+        }
+        RenderInstance::read(&self.doc, id, self.graph.world[pos])
+    }
+
+    // ------------------------------------------------------------------ camera persp
+
+    /// Camera `persp` (direct child of `<Scene>`).
+    pub fn persp_camera(&self) -> Option<NodeId> {
+        let scene = self.graph.scene?;
+        self.doc
+            .children(scene)
+            .find(|&c| self.doc.tag(c) == "Camera" && self.doc.get_raw(c, "name") == Some("persp"))
+    }
+
+    /// Update camera `persp` with the editor camera (like GE on save). Not an undo step and does not mark
+    /// the document modified. Creates the camera if missing. Values are written with 6 significant digits.
+    pub fn set_persp_camera(&mut self, translation: Vec3, rotation_deg: Vec3) -> Result<NodeId> {
+        let cam = match self.persp_camera() {
+            Some(c) => c,
+            None => {
+                let scene = self.graph.scene.ok_or_else(|| SceneError::Invalid("document has no <Scene>".into()))?;
+                self.max_node_id += 1;
+                let id = self.max_node_id.to_string();
+                let cam = self.doc.create_element("Camera");
+                for (k, v) in [
+                    ("name", "persp"),
+                    ("visibility", "false"),
+                    ("nodeId", id.as_str()),
+                    ("fov", "60"),
+                    ("nearClip", "0.01"),
+                    ("farClip", "6000"),
+                ] {
+                    self.doc.set(cam, k, v);
+                }
+                self.doc.insert_child(scene, 0, cam)?;
+                self.after_structure_change(&[cam], &[cam]);
+                cam
+            }
+        };
+        self.doc.set(cam, "translation", &fmt_vec3(translation));
+        self.doc.set(cam, "rotation", &fmt_vec3(rotation_deg));
+        if let Some(r) = self.graph.refresh_local(&self.doc, cam) {
+            self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
+        }
+        self.changes.attributes_changed.push(cam);
+        Ok(cam)
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    /// Execute a command as its own undo step (or inside the open transaction).
+    pub fn execute(&mut self, cmd: Command) -> Result<CommandOutput> {
+        let label = cmd.label();
+        let (out, delta) = self.apply(&cmd)?;
+        self.after_deltas(std::slice::from_ref(&delta));
+        match &mut self.history.open {
+            Some(tx) => {
+                let merged = tx.deltas.last_mut().is_some_and(|last| last.try_merge(&delta));
+                if !merged {
+                    tx.deltas.push(delta);
+                }
+            }
+            None => {
+                let mut e = self.history.new_entry(label);
+                e.deltas.push(delta);
+                self.history.push(e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Execute several commands as one undo step; on error everything is rolled back.
+    pub fn execute_all(&mut self, label: &str, cmds: impl IntoIterator<Item = Command>) -> Result<Vec<CommandOutput>> {
+        let nested = self.history.open.is_some();
+        if !nested {
+            self.begin_transaction(label);
+        }
+        let mut outs = Vec::new();
+        for c in cmds {
+            match self.execute(c) {
+                Ok(o) => outs.push(o),
+                Err(e) => {
+                    if !nested {
+                        self.cancel_transaction();
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        if !nested {
+            self.commit_transaction();
+        }
+        Ok(outs)
+    }
+
+    /// Start grouping commands into one undo step (e.g. gizmo drag: begin on press, commit on release).
+    /// Consecutive attribute-only edits of the same nodes inside a transaction are merged. Nested calls
+    /// are ignored (the outer transaction wins).
+    pub fn begin_transaction(&mut self, label: &str) {
+        if self.history.open.is_none() {
+            self.history.open = Some(self.history.new_entry(label));
+        }
+    }
+
+    /// Close the open transaction (no-op if none / empty).
+    pub fn commit_transaction(&mut self) {
+        if let Some(e) = self.history.open.take() {
+            self.history.push(e);
+        }
+    }
+
+    /// Undo everything done in the open transaction and drop it.
+    pub fn cancel_transaction(&mut self) {
+        if let Some(e) = self.history.open.take() {
+            for d in e.deltas.iter().rev() {
+                d.undo(&mut self.doc);
+            }
+            self.after_deltas(&e.deltas);
+        }
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        self.history.open.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo.last().map(|e| e.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo.last().map(|e| e.label.as_str())
+    }
+
+    /// Undo the last step (commits an open transaction first). Returns `false` if nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        self.commit_transaction();
+        let Some(e) = self.history.undo.pop() else { return false };
+        for d in e.deltas.iter().rev() {
+            d.undo(&mut self.doc);
+        }
+        self.after_deltas(&e.deltas);
+        self.history.redo.push(e);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.commit_transaction();
+        let Some(e) = self.history.redo.pop() else { return false };
+        for d in &e.deltas {
+            d.redo(&mut self.doc);
+        }
+        self.after_deltas(&e.deltas);
+        self.history.undo.push(e);
+        true
+    }
+
+    /// Drop the undo/redo history.
+    pub fn clear_history(&mut self) {
+        let modified = self.is_modified();
+        self.history.undo.clear();
+        self.history.redo.clear();
+        self.history.open = None;
+        self.history.saved_id = if modified { u64::MAX } else { 0 };
+    }
+
+    /// Unsaved changes (i3d edits since open/save, or modified shapes).
+    pub fn is_modified(&self) -> bool {
+        self.shapes_dirty || self.history.top_id() != self.history.saved_id || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty())
+    }
+
+    /// Pending change events since the last call.
+    pub fn take_changes(&mut self) -> ChangeSet {
+        let mut c = std::mem::take(&mut self.changes);
+        // resolve add/remove by final state
+        c.added.retain(|&n| self.graph.pos(n).is_some());
+        c.removed.retain(|&n| self.graph.pos(n).is_none());
+        c.transforms_changed.retain(|&n| self.graph.pos(n).is_some());
+        c.attributes_changed.retain(|&n| !self.doc.is_removed(n) && self.doc.is_element(n));
+        c.normalize();
+        c
+    }
+
+    fn scene_parent_el(&self, parent: Option<NodeId>) -> Result<NodeId> {
+        match parent {
+            Some(p) => {
+                self.check_el(p)?;
+                Ok(p)
+            }
+            None => self.graph.scene.ok_or_else(|| SceneError::Invalid("document has no <Scene>".into())),
+        }
+    }
+
+    fn check_el(&self, id: NodeId) -> Result<()> {
+        if id.index() >= self.doc.slot_count() || self.doc.is_removed(id) || !self.doc.is_element(id) {
+            return Err(SceneError::InvalidNode(id));
+        }
+        Ok(())
+    }
+
+    fn check_node(&self, id: NodeId) -> Result<()> {
+        if self.graph.pos(id).is_none() {
+            return Err(SceneError::NotASceneNode(id));
+        }
+        Ok(())
+    }
+
+    /// Element index in `parent` for a scene-node index (`exclude` = node being moved).
+    fn element_index(&self, parent: NodeId, index: Option<usize>, exclude: Option<NodeId>) -> usize {
+        let elems: Vec<NodeId> = self.doc.children(parent).filter(|&c| Some(c) != exclude).collect();
+        let Some(index) = index else { return elems.len() };
+        elems
+            .iter()
+            .enumerate()
+            .filter(|(_, &e)| is_scene_node(&self.doc, e))
+            .nth(index)
+            .map_or(elems.len(), |(i, _)| i)
+    }
+
+    fn apply(&mut self, cmd: &Command) -> Result<(CommandOutput, Delta)> {
+        let none = CommandOutput::default();
+        match cmd {
+            Command::SetAttribute { node, name, value } => {
+                self.check_el(*node)?;
+                let (n, name, value) = (*node, name.clone(), value.clone());
+                let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
+                    match &value {
+                        Some(v) => d.set(n, &name, v),
+                        None => {
+                            d.remove_attr(n, &name);
+                        }
+                    }
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, r.1))
+            }
+            Command::Rename { node, name } => {
+                self.apply(&Command::SetAttribute { node: *node, name: "name".into(), value: Some(name.clone()) })
+            }
+            Command::SetVisibility { node, visible } => self.apply(&Command::SetAttribute {
+                node: *node,
+                name: "visibility".into(),
+                value: (!visible).then(|| "false".to_string()),
+            }),
+            Command::SetTransform { node, transform } => {
+                self.check_el(*node)?;
+                let n = *node;
+                let t = *transform;
+                let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
+                    write_transform(d, n, &t);
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, r.1))
+            }
+            Command::CreateNode { parent, index, tag, attrs } => {
+                let parent = self.scene_parent_el(*parent)?;
+                let at = self.element_index(parent, *index, None);
+                let mut slots = Vec::new();
+                history::parent_slots(&self.doc, parent, &mut slots);
+                let needs_id = (crate::graph::NODE_TAGS.contains(&tag.as_str()) || self.graph.pos(parent).is_some())
+                    && !attrs.iter().any(|(k, _)| k == "nodeId");
+                let new_id = if needs_id { Some(self.max_node_id + 1) } else { None };
+                let (tag, attrs) = (tag.clone(), attrs.clone());
+                let (id, delta) = history::record(&mut self.doc, slots, true, Vec::new(), |d| {
+                    let el = d.create_element(&tag);
+                    for (k, v) in &attrs {
+                        d.set(el, k, v);
+                    }
+                    if let Some(nid) = new_id {
+                        d.set(el, "nodeId", &nid.to_string());
+                    }
+                    d.insert_child(parent, at, el)?;
+                    Ok::<_, SceneError>(el)
+                })?;
+                if let Some(nid) = new_id {
+                    self.max_node_id = nid;
+                }
+                if let Some(v) = attrs.iter().find(|(k, _)| k == "nodeId").and_then(|(_, v)| v.parse::<u32>().ok()) {
+                    self.max_node_id = self.max_node_id.max(v);
+                }
+                Ok((CommandOutput { created: Some(id) }, delta))
+            }
+            Command::DeleteNode { node } => {
+                self.check_el(*node)?;
+                if *node == self.doc.root() || Some(*node) == self.graph.scene {
+                    return Err(SceneError::Invalid("cannot delete the root or <Scene>".into()));
+                }
+                let mut slots = Vec::new();
+                history::structural_slots(&self.doc, *node, &mut slots);
+                let n = *node;
+                let (_, delta) = history::record(&mut self.doc, slots, true, Vec::new(), |d| d.remove(n).map_err(SceneError::from))?;
+                Ok((none, delta))
+            }
+            Command::MoveNode { node, new_parent, index, keep_world } => {
+                self.check_node(*node)?;
+                let parent = self.scene_parent_el(*new_parent)?;
+                let at = self.element_index(parent, *index, Some(*node));
+                let new_local = if *keep_world {
+                    let world = self.world_matrix(*node).unwrap_or(Mat4::IDENTITY);
+                    let pw = self.world_matrix(parent).unwrap_or(Mat4::IDENTITY);
+                    Some(Transform::from_matrix(&(pw.inverse() * world)))
+                } else {
+                    None
+                };
+                let mut slots = Vec::new();
+                history::structural_slots(&self.doc, *node, &mut slots);
+                history::parent_slots(&self.doc, parent, &mut slots);
+                let n = *node;
+                let (_, delta) = history::record(&mut self.doc, slots, true, vec![n], |d| {
+                    d.move_node(n, parent, at)?;
+                    if let Some(t) = &new_local {
+                        write_transform(d, n, t);
+                    }
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, delta))
+            }
+            Command::SetMaterialTexture { material, slot, filename } => self.apply_material_texture(*material, slot, filename.as_deref()),
+        }
+    }
+
+    fn apply_material_texture(&mut self, mat: NodeId, slot: &str, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
+        self.check_el(mat)?;
+        if self.doc.tag(mat) != "Material" {
+            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+        }
+        if slot.is_empty() || !slot.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(SceneError::Invalid(format!("invalid texture slot {slot:?}")));
+        }
+        let existing = self.doc.children(mat).find(|&c| self.doc.tag(c) == slot);
+        let root = self.doc.root();
+        let mut slots = Vec::new();
+        let mut attr_nodes = vec![mat];
+        if let Some(e) = existing {
+            slots.push(e);
+            attr_nodes.push(e);
+        }
+        match filename {
+            None => {
+                let Some(e) = existing else {
+                    return Err(SceneError::Invalid(format!("material has no <{slot}>")));
+                };
+                history::structural_slots(&self.doc, e, &mut slots);
+                let (_, delta) = history::record(&mut self.doc, slots, true, attr_nodes, |d| d.remove(e).map_err(SceneError::from))?;
+                Ok((CommandOutput::default(), delta))
+            }
+            Some(name) => {
+                let files = self.doc.find(root, "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
+                let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
+                let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
+                if reuse.is_none() {
+                    history::parent_slots(&self.doc, files, &mut slots);
+                }
+                if existing.is_none() {
+                    history::parent_slots(&self.doc, mat, &mut slots);
+                }
+                let structural = reuse.is_none() || existing.is_none();
+                // insertion index (element children) for a new slot element
+                let rank = |t: &str| crate::tables::MATERIAL_SLOT_ORDER.iter().position(|s| *s == t);
+                let elems: Vec<NodeId> = self.doc.children(mat).collect();
+                let at = match rank(slot) {
+                    Some(r) => elems
+                        .iter()
+                        .position(|&c| rank(self.doc.tag(c)).is_some_and(|rc| rc > r))
+                        .or_else(|| elems.iter().rposition(|&c| rank(self.doc.tag(c)).is_some()).map(|i| i + 1))
+                        .unwrap_or(elems.len()),
+                    None => elems.len(),
+                };
+                let (slot, name) = (slot.to_string(), name.to_string());
+                let (_, delta) = history::record(&mut self.doc, slots, structural, attr_nodes, |d| {
+                    let fid = match reuse {
+                        Some(f) => f,
+                        None => {
+                            let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
+                            d.append_child(files, f)?;
+                            new_id
+                        }
+                    };
+                    match existing {
+                        Some(e) => d.set(e, "fileId", &fid.to_string()),
+                        None => {
+                            let e = d.create_element_with(&slot, &[("fileId", &fid.to_string())]);
+                            d.insert_child(mat, at, e)?;
+                        }
+                    }
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((CommandOutput::default(), delta))
+            }
+        }
+    }
+
+    /// Update derived data after deltas were applied/undone/redone and queue change events.
+    fn after_deltas(&mut self, deltas: &[Delta]) {
+        if deltas.iter().any(|d| d.structural) {
+            let touched: Vec<NodeId> = deltas.iter().flat_map(|d| d.slots()).collect();
+            let attr: Vec<NodeId> = deltas.iter().flat_map(|d| d.attr_nodes.iter().copied()).collect();
+            self.after_structure_change(&touched, &attr);
+            self.changes.attributes_changed.extend_from_slice(&attr);
+            return;
+        }
+        let mut tables = false;
+        for d in deltas {
+            for &n in &d.attr_nodes {
+                self.changes.attributes_changed.push(n);
+                if self.graph.pos(n).is_some() {
+                    if let Some(r) = self.graph.refresh_local(&self.doc, n) {
+                        self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
+                    }
+                } else {
+                    tables = true;
+                }
+            }
+        }
+        if tables {
+            self.rebuild_tables();
+        }
+    }
+
+    /// `attr_changed`: nodes whose attributes changed too (their local transform is re-read).
+    fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId]) {
+        let old = std::mem::take(&mut self.graph);
+        let changed: std::collections::HashSet<NodeId> = attr_changed.iter().copied().collect();
+        self.graph = SceneGraph::build_reusing(&self.doc, Some(&old), &changed);
+        self.changes.structure_changed = true;
+        for &n in &old.order {
+            if self.graph.pos(n).is_none() {
+                self.changes.removed.push(n);
+            }
+        }
+        for &n in &self.graph.order {
+            if old.pos(n).is_none() {
+                self.changes.added.push(n);
+            }
+        }
+        // moved/re-added subtrees: world matrices changed
+        for &t in touched {
+            if let Some(p) = self.graph.pos(t) {
+                let end = self.graph.end[p] as usize;
+                self.changes.transforms_changed.extend_from_slice(&self.graph.order[p..end]);
+            }
+        }
+        let doc = &self.doc;
+        let graph = &self.graph;
+        self.selection.retain(|n| graph.pos(n).is_some() || (!doc.is_removed(n) && doc.parent(n).is_some()));
+        self.rebuild_tables();
+    }
+
+    fn rebuild_tables(&mut self) {
+        let old_files = self.tables.files.len();
+        let old_mats = self.tables.materials.len();
+        let new = Tables::build(&self.doc, &self.base_dir(), &self.paths);
+        if new.files != self.tables.files || new.files.len() != old_files {
+            self.changes.files_changed = true;
+        }
+        if new.materials != self.tables.materials || new.materials.len() != old_mats {
+            self.changes.materials_changed = true;
+        }
+        self.tables = new;
+    }
+
+    // ------------------------------------------------------------------ save
+
+    /// Save to `path` (i3d lossless; shapes re-encoded if modified, copied on save-as).
+    pub fn save(&mut self, path: impl AsRef<Path>) -> Result<SaveReport> {
+        self.save_with(path, &SaveOptions::default())
+    }
+
+    /// Save with options. Fails with [`SceneError::ProtectedPath`] before writing anything if a target
+    /// lies in a protected (basegame) directory.
+    pub fn save_with(&mut self, path: impl AsRef<Path>, opts: &SaveOptions) -> Result<SaveReport> {
+        if self.history.open.is_some() {
+            self.commit_transaction();
+        }
+        let target = std::path::absolute(path.as_ref()).unwrap_or_else(|_| path.as_ref().to_path_buf());
+        if self.paths.is_protected(&target) {
+            return Err(SceneError::ProtectedPath(target));
+        }
+        let new_base = target.parent().map(Path::to_path_buf).unwrap_or_default();
+        // shapes target
+        let mut shapes_plan: Option<(PathBuf, bool)> = None; // (target, encode)
+        if let Some(r) = self.shapes_file_ref() {
+            let shapes_target = self.paths.resolve(&new_base, &r);
+            let same = self.shapes_source.as_deref().is_some_and(|s| same_file(s, &shapes_target));
+            if self.shapes_dirty && self.shapes.is_some() {
+                shapes_plan = Some((shapes_target, true));
+            } else if !same && self.shapes_source.as_deref().is_some_and(Path::exists) {
+                shapes_plan = Some((shapes_target, false));
+            }
+        }
+        if let Some((p, _)) = &shapes_plan {
+            if self.paths.is_protected(p) {
+                return Err(SceneError::ProtectedPath(p.clone()));
+            }
+        }
+        if let Some((t, r)) = opts.persp {
+            self.set_persp_camera(t, r)?;
+        }
+        // encode first, then write
+        let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("encoding: {e}")))?;
+        let shapes_bytes = match &shapes_plan {
+            Some((_, true)) => Some(
+                self.shapes
+                    .as_ref()
+                    .expect("checked")
+                    .to_bytes()
+                    .map_err(|e| SceneError::Shapes { path: shapes_plan.as_ref().unwrap().0.clone(), source: e })?,
+            ),
+            _ => None,
+        };
+        write_atomic(&target, &bytes)?;
+        let mut report = SaveReport { i3d: target.clone(), ..Default::default() };
+        if let Some((p, encode)) = shapes_plan {
+            if encode {
+                write_atomic(&p, shapes_bytes.as_deref().expect("encoded"))?;
+            } else {
+                let src = self.shapes_source.clone().expect("checked");
+                std::fs::copy(&src, &p).map_err(|e| io_err(&p, e))?;
+            }
+            report.shapes_encoded = encode;
+            report.shapes = Some(p.clone());
+            self.shapes_source = Some(p);
+            self.shapes_dirty = false;
+            if encode {
+                if let Some(s) = &self.shapes {
+                    self.shapes_index = s.id_index();
+                }
+            }
+        } else if let Some(r) = self.shapes_file_ref() {
+            self.shapes_source = Some(self.paths.resolve(&new_base, &r));
+        }
+        for f in &self.tables.files {
+            let rel = !f.filename.starts_with("$data") && !Path::new(&f.filename).is_absolute();
+            if rel && !new_base.join(&f.filename).exists() {
+                report.missing_relative_files.push(f.filename.clone());
+            }
+        }
+        let moved = self.i3d_path.as_deref().is_none_or(|p| !same_file(p, &target));
+        self.i3d_path = Some(target);
+        if moved {
+            self.rebuild_tables();
+        }
+        self.history.saved_id = self.history.top_id();
+        Ok(report)
+    }
+}
+
+/// Write `translation`/`rotation`/`scale` only where the parsed value differs; absent default values stay absent.
+fn write_transform(d: &mut Document, n: NodeId, t: &Transform) {
+    for (name, v, default) in [
+        ("translation", t.translation, Vec3::ZERO),
+        ("rotation", t.rotation_deg, Vec3::ZERO),
+        ("scale", t.scale, Vec3::ONE),
+    ] {
+        match d.get_raw(n, name) {
+            Some(cur) if parse_vec3(cur, default) == v => {}
+            Some(cur) => {
+                // keep the text of unchanged components
+                let old = parse_vec3(cur, default);
+                let parts: Vec<&str> = cur.split_ascii_whitespace().collect();
+                let s = (0..3)
+                    .map(|i| match parts.get(i) {
+                        Some(p) if old[i] == v[i] => p.to_string(),
+                        _ => fmt_g(v[i]),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                d.set(n, name, &s);
+            }
+            None if v == default => {}
+            None => d.set(n, name, &fmt_vec3(v)),
+        }
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => std::path::absolute(a).ok() == std::path::absolute(b).ok(),
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp-save");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes).map_err(|e| io_err(&tmp, e))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io_err(path, e)
+    })
+}

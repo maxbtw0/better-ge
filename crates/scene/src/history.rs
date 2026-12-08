@@ -1,0 +1,165 @@
+//! Exact undo/redo via arena slot snapshots.
+//!
+//! Every document edit records the raw state of all arena slots it touches before and after the edit
+//! ([`i3dxml::RawNode`]), plus the range of slots it appended. Undo writes the "before" states back and frees
+//! the appended slots, redo writes the "after" states. This restores the document byte-exactly (also for
+//! non-canonical formatting) and keeps node ids stable across undo/redo.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use i3dxml::{Document, NodeId, RawNode};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Delta {
+    /// pre-existing slots: (id, before, after)
+    touched: Vec<(NodeId, RawNode, RawNode)>,
+    /// slots appended by the edit with their state after the edit
+    appended_start: usize,
+    appended: Vec<RawNode>,
+    /// tree structure changed (insert/remove/move)
+    pub structural: bool,
+    /// elements whose attributes may have changed
+    pub attr_nodes: Vec<NodeId>,
+}
+
+impl Delta {
+    pub fn undo(&self, doc: &mut Document) {
+        for (id, before, _) in self.touched.iter().rev() {
+            doc.restore_raw_node(*id, before.clone());
+        }
+        for i in self.appended_range() {
+            doc.restore_raw_node(NodeId::from_index(i), RawNode::default());
+        }
+    }
+
+    pub fn redo(&self, doc: &mut Document) {
+        for (i, raw) in self.appended_range().zip(&self.appended) {
+            doc.restore_raw_node(NodeId::from_index(i), raw.clone());
+        }
+        for (id, _, after) in &self.touched {
+            doc.restore_raw_node(*id, after.clone());
+        }
+    }
+
+    fn appended_range(&self) -> Range<usize> {
+        self.appended_start..self.appended_start + self.appended.len()
+    }
+
+    /// Slots touched (pre-existing ones and appended ones).
+    pub fn slots(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.touched.iter().map(|t| t.0).chain(self.appended_range().map(NodeId::from_index))
+    }
+
+    /// Merge a later attribute-only delta on the same slots into this one (keeps our "before").
+    pub fn try_merge(&mut self, later: &Delta) -> bool {
+        if self.structural
+            || later.structural
+            || !self.appended.is_empty()
+            || !later.appended.is_empty()
+            || self.touched.len() != later.touched.len()
+            || self.touched.iter().zip(&later.touched).any(|(a, b)| a.0 != b.0)
+        {
+            return false;
+        }
+        for (a, b) in self.touched.iter_mut().zip(&later.touched) {
+            a.2 = b.2.clone();
+        }
+        true
+    }
+}
+
+/// Record an edit: snapshot `slots` (deduplicated), run `f`, snapshot again. On error the document is
+/// rolled back and no delta is produced.
+pub(crate) fn record<T, E>(
+    doc: &mut Document,
+    slots: impl IntoIterator<Item = NodeId>,
+    structural: bool,
+    attr_nodes: Vec<NodeId>,
+    f: impl FnOnce(&mut Document) -> Result<T, E>,
+) -> Result<(T, Delta), E> {
+    let mut seen = HashSet::new();
+    let ids: Vec<NodeId> = slots.into_iter().filter(|id| seen.insert(*id)).collect();
+    let before: Vec<RawNode> = ids.iter().map(|&i| doc.raw_node(i)).collect();
+    let start = doc.slot_count();
+    match f(doc) {
+        Ok(v) => {
+            let touched = ids.iter().zip(before).map(|(&i, b)| (i, b, doc.raw_node(i))).collect();
+            let appended = (start..doc.slot_count()).map(|i| doc.raw_node(NodeId::from_index(i))).collect();
+            Ok((v, Delta { touched, appended_start: start, appended, structural, attr_nodes }))
+        }
+        Err(e) => {
+            for (&i, b) in ids.iter().zip(before).rev() {
+                doc.restore_raw_node(i, b);
+            }
+            for i in start..doc.slot_count() {
+                doc.restore_raw_node(NodeId::from_index(i), RawNode::default());
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Slots a structural edit of `id` can touch: its parent element, the parent's text children (whitespace
+/// that gets created/freed) and the whole subtree of `id` (re-indented or freed).
+pub(crate) fn structural_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
+    if let Some(p) = doc.parent(id) {
+        parent_slots(doc, p, out);
+    }
+    subtree_slots(doc, id, out);
+}
+
+/// A parent element and its text children.
+pub(crate) fn parent_slots(doc: &Document, parent: NodeId, out: &mut Vec<NodeId>) {
+    out.push(parent);
+    out.extend(doc.child_nodes(parent).iter().copied().filter(|&c| !doc.is_element(c)));
+}
+
+/// `id` and all descendants including text nodes.
+pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        out.push(n);
+        if doc.is_element(n) {
+            stack.extend_from_slice(doc.child_nodes(n));
+        }
+    }
+}
+
+/// One undo step (a single command or a transaction).
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    pub id: u64,
+    pub label: String,
+    pub deltas: Vec<Delta>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct History {
+    pub undo: Vec<Entry>,
+    pub redo: Vec<Entry>,
+    next_id: u64,
+    /// id of the top undo entry at the last save (0 = empty history)
+    pub saved_id: u64,
+    /// open transaction
+    pub open: Option<Entry>,
+}
+
+impl History {
+    pub fn new_entry(&mut self, label: impl Into<String>) -> Entry {
+        self.next_id += 1;
+        Entry { id: self.next_id, label: label.into(), deltas: Vec::new() }
+    }
+
+    pub fn top_id(&self) -> u64 {
+        self.undo.last().map_or(0, |e| e.id)
+    }
+
+    pub fn push(&mut self, entry: Entry) {
+        if entry.deltas.is_empty() {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(entry);
+    }
+}

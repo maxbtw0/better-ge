@@ -5,6 +5,9 @@ Geometrie-Änderungen (Positionen, Normalen, Bounding Sphere) werden von GE korr
 **Abdeckung:** Sweep über alle 5061 `.i3d.shapes` des FS25-Basegames (`research/scan_all.py`): Container-Roundtrip
 5061/5061 byte-identisch; parse → write byte-identisch für alle 82.446 Meshes, 4918 Splines und 36 NavMeshes (v7/v9/v10).
 Einzig offener Payload-Teil: Baum-Zusatzdaten von Typ 4/5 (werden roh durchgereicht).
+Rust-Port `crates/shapes` (2026-12-08): derselbe Sweep (`cargo test -p shapes --release -- --ignored`) liefert
+5061/5061 Container, 5061/5061 typisiert parse → write → re-encrypt byte-identisch, 87.630/87.630 Entities
+(inkl. 115+115 Baum-Entities Typ 4/5: v9 je 5, v10 je 110). mapUS lädt typisiert in ~0,1 s (Release).
 
 Status-Legende: **[V]** verifiziert per Byte-Roundtrip an mapUS (4283 Entities) · **[GE]** im GIANTS Editor bestätigt · **[H]** Hypothese
 
@@ -30,7 +33,7 @@ pro Entity: [call] i32 type · [call] i32 size · [call] u8[size] payload
 Unsere Neuverschlüsselung der mapUS ist byte-identisch zum Original [V]. GE liest unsere Dateien mit Seed 207 [GE, T2].
 **Seed 0 = unverschlüsselt** [GE, T1c]: Payload im Klartext wird gelesen; verschlüsselt mit Seed-0-Key dagegen nicht (T1).
 Andere Seeds funktionieren (T1b: Seed 1). Basegame nutzt nur Seeds 1–255. GE vergibt beim Speichern einen neuen Seed.
-Versionen im Basegame: v10 (4897 Dateien), v9 (123), v7 (39).
+Versionen im Basegame: v10 (4899 Dateien), v9 (123), v7 (39) = 5061.
 
 ## 3. Entity-Typen
 | type | Inhalt | mapUS |

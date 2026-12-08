@@ -1,0 +1,1294 @@
+//! Die App-Shell: Menüleiste, Dock-Bereich, OS-Fenster, Statusleiste, Persistenz.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, RichText};
+use egui_dock::DockArea;
+use egui_phosphor::regular as icons;
+use scene::{MapDocument, SaveOptions, SceneError};
+
+use crate::actions;
+use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
+use crate::config::{config_path, AppConfig, GpuBackend};
+use crate::loader::{LoadJob, LoadedMap};
+use crate::logging::LogBuffer;
+use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, LayoutRequest, OpenMap, PanelState};
+use crate::render_sync::RenderSync;
+use crate::textures::TextureManager;
+use crate::viewport_render::{self, ViewportResources};
+use crate::workspace::{Preset, Tab, WorkspaceLayout};
+
+/// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PendingAction {
+    /// Datei öffnen (`None` = Dateidialog).
+    Open(Option<PathBuf>),
+    /// Programm beenden.
+    Close,
+}
+
+/// Titelleiste: `bettereditor – datei.i3d*`.
+pub fn window_title(path: Option<&Path>, modified: bool) -> String {
+    match path {
+        Some(p) => format!(
+            "bettereditor – {}{}",
+            p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+            if modified { "*" } else { "" }
+        ),
+        None => "bettereditor".to_string(),
+    }
+}
+
+/// Bildrate über ein gleitendes 1-s-Fenster.
+#[derive(Default)]
+pub struct FpsCounter {
+    times: VecDeque<f64>,
+}
+
+impl FpsCounter {
+    pub fn tick(&mut self, now: f64) {
+        self.times.push_back(now);
+        while self.times.front().is_some_and(|&t| now - t > 1.0) {
+            self.times.pop_front();
+        }
+    }
+
+    /// `None`, wenn zu wenige Frames (reaktiver Leerlauf).
+    pub fn fps(&self, now: f64) -> Option<f32> {
+        let recent = self.times.iter().filter(|&&t| now - t <= 1.0).count();
+        if recent < 3 {
+            return None;
+        }
+        let span = now - *self.times.iter().find(|&&t| now - t <= 1.0)?;
+        (span > 0.0).then(|| ((recent - 1) as f64 / span) as f32)
+    }
+}
+
+/// Benchmark (`--bench`): misst Frame-Zeiten über eine feste Dauer und beendet danach das Programm.
+pub struct Bench {
+    pub duration: f64,
+    start: Option<f64>,
+    frames: Vec<f64>,
+}
+
+impl Bench {
+    pub fn new(duration: f32) -> Self {
+        Self { duration: duration as f64, start: None, frames: Vec::new() }
+    }
+
+    /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
+    pub fn tick(&mut self, now: f64) -> Option<String> {
+        let start = *self.start.get_or_insert(now);
+        self.frames.push(now);
+        if now - start < self.duration || self.frames.len() < 3 {
+            return None;
+        }
+        let mut dt: Vec<f64> = self.frames.windows(2).map(|w| (w[1] - w[0]) * 1e3).collect();
+        dt.sort_by(|a, b| a.total_cmp(b));
+        let n = dt.len();
+        let avg = (now - start) / n as f64;
+        Some(format!(
+            "Benchmark: {:.1} FPS (Ø {:.2} ms, Median {:.2} ms, 95 % {:.2} ms) über {n} Frames",
+            1e3 / (avg * 1e3),
+            avg * 1e3,
+            dt[n / 2],
+            dt[(n * 95 / 100).min(n - 1)]
+        ))
+    }
+}
+
+pub struct BetterEditorApp {
+    config: AppConfig,
+    layout: WorkspaceLayout,
+    panels: PanelState,
+    requests: Vec<LayoutRequest>,
+    fps: FpsCounter,
+    multi_viewport: bool,
+    /// Startgeometrie der OS-Fenster (Builder bleibt stabil, damit egui nicht gegen den Nutzer ankämpft).
+    os_spawn: HashMap<u64, egui::ViewportBuilder>,
+    save_dialog: Option<String>,
+    show_controls_help: bool,
+    show_about: bool,
+    load_job: Option<LoadJob>,
+    /// Rückfrage wegen ungespeicherter Änderungen.
+    confirm: Option<PendingAction>,
+    /// Schließen wurde bestätigt (kein erneutes Nachfragen).
+    allow_close: bool,
+    error_dialog: Option<String>,
+    title: String,
+    wgpu_ok: bool,
+    /// Instanzen beim nächsten Sync komplett hochladen (nach Neu-Extraktion außerhalb von sync_render).
+    force_instance_upload: bool,
+    /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
+    start_camera: Option<[f32; 5]>,
+    /// `--bench`: läuft, sobald die Map (inkl. Texturen) geladen ist.
+    bench: Option<Bench>,
+    /// Materialtabelle beim nächsten Sync neu an den Renderer geben.
+    materials_dirty: bool,
+    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// `--select`: nach dem ersten Laden auswählen.
+    start_select: Option<String>,
+}
+
+impl BetterEditorApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs) -> Self {
+        let crate::CliArgs { map: open, camera: start_camera, bench, select, .. } = cli;
+        let ctx = &cc.egui_ctx;
+        logs.set_repaint_context(ctx.clone());
+
+        let mut fonts = egui::FontDefinitions::default();
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+        ctx.set_fonts(fonts);
+        config.theme.apply(ctx);
+
+        let mut supports_wireframe = false;
+        let mut textures = None;
+        let has_wgpu = match cc.wgpu_render_state.as_ref() {
+            Some(rs) => {
+                let res = ViewportResources::new(rs);
+                supports_wireframe = res.scene.supports_wireframe();
+                let c = ctx.clone();
+                textures = Some(TextureManager::new(res.scene.texture_caps(), config.texture_max_size, std::sync::Arc::new(move || c.request_repaint())));
+                rs.renderer.write().callback_resources.insert(res);
+                let info = rs.adapter.get_info();
+                tracing::info!("GPU: {} ({:?}), Ausgabeformat {:?}", info.name, info.backend, rs.target_format);
+                true
+            }
+            None => {
+                tracing::error!("Kein wgpu-Renderer verfügbar – Viewport deaktiviert");
+                false
+            }
+        };
+
+        let multi_viewport = !ctx.embed_viewports();
+        let layout = config
+            .current_layout
+            .clone()
+            .unwrap_or_else(|| Self::layout_by_name(&config, &config.active_workspace).unwrap_or_else(|| Preset::Map.layout()));
+
+        let panels = PanelState {
+            theme: config.theme.clone(),
+            open: None,
+            scenegraph: Default::default(),
+            attributes: Default::default(),
+            material: Default::default(),
+            textures,
+            console: ConsoleState::new(logs),
+            viewport: ViewportState {
+                camera: config.camera,
+                nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },
+                render_settings: render::RenderSettings {
+                    show_grid: config.show_grid,
+                    show_axes: config.show_axes,
+                    wireframe: config.wireframe && supports_wireframe,
+                    use_view_distance: config.use_view_distance,
+                    textures: config.textures,
+                    normal_maps: config.normal_maps,
+                    normal_map_directx: config.normal_map_directx,
+                    ..Default::default()
+                },
+                has_wgpu,
+                stats: Default::default(),
+                last_outcome: Default::default(),
+                navigating: false,
+                show_polycount: config.show_polycount,
+                supports_wireframe,
+                loading: None,
+                last_pick_ms: None,
+            },
+        };
+        tracing::info!("bettereditor gestartet – Workspace \"{}\"", config.active_workspace);
+
+        let mut app = Self {
+            config,
+            layout,
+            panels,
+            requests: Vec::new(),
+            fps: FpsCounter::default(),
+            multi_viewport,
+            os_spawn: HashMap::new(),
+            save_dialog: None,
+            show_controls_help: false,
+            show_about: false,
+            load_job: None,
+            confirm: None,
+            allow_close: false,
+            error_dialog: None,
+            title: String::new(),
+            wgpu_ok: has_wgpu,
+            force_instance_upload: false,
+            start_camera,
+            bench: bench.map(Bench::new),
+            materials_dirty: false,
+            render_state: cc.wgpu_render_state.clone(),
+            start_select: select,
+        };
+        if let Some(p) = open {
+            app.start_load(ctx, p);
+        }
+        app
+    }
+
+    fn layout_by_name(config: &AppConfig, name: &str) -> Option<WorkspaceLayout> {
+        Preset::ALL
+            .iter()
+            .find(|p| p.name() == name)
+            .map(|p| p.layout())
+            .or_else(|| config.saved_workspaces.get(name).cloned())
+    }
+
+    fn switch_workspace(&mut self, name: &str) {
+        if let Some(l) = Self::layout_by_name(&self.config, name) {
+            self.layout = l;
+            self.os_spawn.clear();
+            self.config.active_workspace = name.to_string();
+            tracing::info!("Workspace \"{name}\" geladen");
+            self.persist();
+        }
+    }
+
+    /// Überträgt den Laufzeitzustand in die Konfiguration und speichert sie.
+    fn persist(&mut self) {
+        let v = &self.panels.viewport;
+        self.config.nav_scheme = v.nav.scheme;
+        self.config.nav_speed = v.nav.speed;
+        self.config.camera = v.camera;
+        self.config.show_grid = v.render_settings.show_grid;
+        self.config.show_axes = v.render_settings.show_axes;
+        self.config.show_polycount = v.show_polycount;
+        self.config.wireframe = v.render_settings.wireframe;
+        self.config.use_view_distance = v.render_settings.use_view_distance;
+        self.config.textures = v.render_settings.textures;
+        self.config.normal_maps = v.render_settings.normal_maps;
+        self.config.normal_map_directx = v.render_settings.normal_map_directx;
+        self.config.current_layout = Some(self.layout.clone());
+        self.config.save();
+    }
+
+    // ------------------------------------------------------------------ Menü
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Datei", |ui| self.file_menu(ui));
+            ui.menu_button("Bearbeiten", |ui| self.edit_menu(ui));
+            ui.menu_button("Ansicht", |ui| self.view_menu(ui));
+            ui.menu_button("Fenster", |ui| self.window_menu(ui));
+            ui.menu_button("Hilfe", |ui| {
+                if ui.button(format!("{} Steuerung", icons::MOUSE)).clicked() {
+                    self.show_controls_help = true;
+                    ui.close();
+                }
+                if ui.button(format!("{} Konfigurationsdatei anzeigen", icons::FILE)).clicked() {
+                    match config_path() {
+                        Some(p) => tracing::info!("Konfiguration: {}", p.display()),
+                        None => tracing::warn!("Kein Konfigurationsverzeichnis"),
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("{} Über bettereditor", icons::INFO)).clicked() {
+                    self.show_about = true;
+                    ui.close();
+                }
+            });
+        });
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        let loading = self.load_job.is_some();
+        let has_map = self.panels.open.is_some();
+        if ui.add_enabled(!loading, egui::Button::new(format!("{} Öffnen…", icons::FOLDER_OPEN)).shortcut_text("Strg+O")).clicked() {
+            ui.close();
+            self.request(ui.ctx(), PendingAction::Open(None));
+        }
+        ui.add_enabled_ui(!loading && !self.config.recent_files.is_empty(), |ui| {
+            ui.menu_button(format!("{} Zuletzt geöffnet", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
+                for p in self.config.recent_files.clone() {
+                    let exists = p.exists();
+                    let r = ui.add_enabled(exists, egui::Button::new(p.display().to_string()));
+                    if r.clicked() {
+                        ui.close();
+                        self.request(ui.ctx(), PendingAction::Open(Some(p.clone())));
+                    }
+                }
+                ui.separator();
+                if ui.button("Liste leeren").clicked() {
+                    self.config.recent_files.clear();
+                    self.persist();
+                    ui.close();
+                }
+            });
+        });
+        ui.separator();
+        if ui.add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern", icons::FLOPPY_DISK)).shortcut_text("Strg+S")).clicked() {
+            ui.close();
+            self.save(false);
+        }
+        if ui
+            .add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern unter…", icons::FLOPPY_DISK_BACK)).shortcut_text("Strg+Shift+S"))
+            .clicked()
+        {
+            ui.close();
+            self.save(true);
+        }
+        ui.separator();
+        if ui.button(format!("{} Beenden", icons::SIGN_OUT)).clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        let open = self.panels.open.as_mut();
+        let (undo, redo, has_sel) = match &open {
+            Some(o) => (o.map.undo_label().map(str::to_string), o.map.redo_label().map(str::to_string), !o.map.selection.is_empty()),
+            None => (None, None, false),
+        };
+        let undo_text = match &undo {
+            Some(l) => format!("{} Rückgängig: {l}", icons::ARROW_U_UP_LEFT),
+            None => format!("{} Rückgängig", icons::ARROW_U_UP_LEFT),
+        };
+        if ui.add_enabled(undo.is_some(), egui::Button::new(undo_text).shortcut_text("Strg+Z")).clicked() {
+            self.undo_redo(true);
+            ui.close();
+        }
+        let redo_text = match &redo {
+            Some(l) => format!("{} Wiederholen: {l}", icons::ARROW_U_UP_RIGHT),
+            None => format!("{} Wiederholen", icons::ARROW_U_UP_RIGHT),
+        };
+        if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text("Strg+Y")).clicked() {
+            self.undo_redo(false);
+            ui.close();
+        }
+        ui.separator();
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text("Entf")).clicked() {
+            self.delete_selection();
+            ui.close();
+        }
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Umbenennen", icons::PENCIL_SIMPLE)).shortcut_text("F2")).clicked() {
+            self.panels.scenegraph.request_rename = true;
+            ui.close();
+        }
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Auswahl fokussieren", icons::CROSSHAIR)).shortcut_text("F")).clicked() {
+            self.focus_selection();
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button(format!("{} Einstellungen", icons::GEAR), |ui| {
+            ui.label(RichText::new("Grafik-Backend (wirkt nach Neustart)").weak());
+            let mut changed = false;
+            for b in GpuBackend::ALL {
+                changed |= ui.radio_value(&mut self.config.gpu_backend, b, b.label()).changed();
+            }
+            changed |= ui.checkbox(&mut self.config.vsync, "VSync (wirkt nach Neustart)").changed();
+            if changed {
+                self.persist();
+            }
+        });
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        let v = &mut self.panels.viewport;
+        ui.label(RichText::new("Kamerasteuerung").weak());
+        let mut changed = false;
+        changed |= ui
+            .radio_value(&mut v.nav.scheme, NavScheme::Giants, "GIANTS (RMB + WASD/QE, Rad = vor/zurück)")
+            .changed();
+        changed |= ui
+            .radio_value(&mut v.nav.scheme, NavScheme::Blender, "Blender (MMB Orbit, Shift+MMB Pan, Rad = Zoom)")
+            .changed();
+        ui.separator();
+        changed |= ui.checkbox(&mut v.render_settings.show_grid, "Bodengitter").changed();
+        changed |= ui.checkbox(&mut v.render_settings.show_axes, "Achsen").changed();
+        changed |= ui.checkbox(&mut v.render_settings.show_terrain, "Terrain").changed();
+        changed |= ui.add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut v.render_settings.wireframe, "Wireframe")).changed();
+        changed |= ui.checkbox(&mut v.show_polycount, "Polyanzahl").changed();
+        changed |= ui.checkbox(&mut v.render_settings.use_view_distance, "Sichtweite beachten (clipDistance)").changed();
+        if ui.checkbox(&mut self.config.continuous_repaint, "Kontinuierlich rendern (Benchmark)").changed() {
+            changed = true;
+        }
+        ui.separator();
+        ui.label(RichText::new("Materialien").weak());
+        changed |= ui.checkbox(&mut v.render_settings.textures, "Texturen").changed();
+        changed |= ui.checkbox(&mut v.render_settings.normal_maps, "Normal Maps").changed();
+        changed |= ui
+            .checkbox(&mut v.render_settings.normal_map_directx, "Normal Maps als DirectX (Y−) lesen")
+            .on_hover_text("Standard: OpenGL-Konvention (Y+), an den mapUS-Normal-Maps plausibilisiert [H].")
+            .changed();
+        let max_size = self.config.texture_max_size;
+        ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
+            for s in [512u32, 1024, 2048, 4096, 8192] {
+                if ui.radio(max_size == s, format!("{s} px")).clicked() {
+                    self.config.texture_max_size = s;
+                    self.reload_textures(Some(s));
+                    ui.close();
+                }
+            }
+        });
+        if ui.button(format!("{} Texturen neu laden", icons::ARROW_CLOCKWISE)).clicked() {
+            self.reload_textures(None);
+            ui.close();
+        }
+        ui.separator();
+        let v = &mut self.panels.viewport;
+        if ui.button(format!("{} Kamera zurücksetzen", icons::CROSSHAIR)).clicked() {
+            v.camera = EditorCamera::default();
+            ui.close();
+        }
+        let persp = self.panels.open.as_ref().and_then(|o| o.map.persp_camera().map(|c| o.map.local_transform(c)));
+        if ui.add_enabled(persp.is_some(), egui::Button::new(format!("{} Kamera auf persp setzen", icons::VIDEO_CAMERA))).clicked() {
+            if let Some(t) = persp {
+                v.camera.set_from_persp(t.translation, t.rotation_deg);
+            }
+            ui.close();
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn window_menu(&mut self, ui: &mut egui::Ui) {
+        for tab in Tab::ALL {
+            let mut open = self.layout.is_open(tab);
+            if ui.checkbox(&mut open, tab.label()).changed() {
+                self.layout.toggle(tab);
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Workspace").weak());
+        let active = self.config.active_workspace.clone();
+        for p in Preset::ALL {
+            if ui.selectable_label(active == p.name(), format!("{} {}", icons::LAYOUT, p.name())).clicked() {
+                self.switch_workspace(p.name());
+                ui.close();
+            }
+        }
+        let names: Vec<String> = self.config.saved_workspaces.keys().cloned().collect();
+        if !names.is_empty() {
+            ui.separator();
+            for name in names {
+                let r = ui.selectable_label(active == name, format!("{} {name}", icons::SQUARES_FOUR));
+                if r.clicked() {
+                    self.switch_workspace(&name);
+                    ui.close();
+                }
+                r.context_menu(|ui| {
+                    if ui.button(format!("{} Löschen", icons::TRASH)).clicked() {
+                        self.config.saved_workspaces.remove(&name);
+                        tracing::info!("Workspace \"{name}\" gelöscht");
+                        self.persist();
+                        ui.close();
+                    }
+                });
+            }
+        }
+        ui.separator();
+        if ui.button(format!("{} Aktuelles Layout speichern unter…", icons::FLOPPY_DISK)).clicked() {
+            let suggestion = if Preset::ALL.iter().any(|p| p.name() == active) { String::new() } else { active.clone() };
+            self.save_dialog = Some(suggestion);
+            ui.close();
+        }
+        if ui.button(format!("{} Layout zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            self.switch_workspace(&active);
+            ui.close();
+        }
+        if ui.add_enabled(!self.layout.os_windows.is_empty(), egui::Button::new(format!("{} Alle OS-Fenster andocken", icons::ARROW_SQUARE_IN))).clicked() {
+            let ids: Vec<u64> = self.layout.os_windows.iter().map(|w| w.id).collect();
+            for id in ids {
+                self.layout.redock(id);
+            }
+            ui.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ Statusleiste
+
+    fn status_bar(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.horizontal(|ui| {
+            if let Some(job) = &self.load_job {
+                let p = job.progress();
+                ui.spinner();
+                ui.add(egui::ProgressBar::new(p.fraction).desired_width(160.0).show_percentage());
+                ui.label(format!("{} – {}", job.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), p.stage));
+            } else {
+                let last = self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone()));
+                ui.label(RichText::new(last.unwrap_or_else(|| "Fertig".into())).weak());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let fps = match self.fps.fps(now) {
+                    Some(f) => format!("{f:.0} FPS"),
+                    None => "– FPS (reaktiv)".to_string(),
+                };
+                ui.label(RichText::new(fps).monospace())
+                    .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
+                ui.separator();
+                let nav = &mut self.panels.viewport.nav;
+                let mut changed = false;
+                if ui.small_button(icons::PLUS).on_hover_text("Schneller").clicked() {
+                    nav.speed = step_speed(nav.speed, true);
+                    changed = true;
+                }
+                if ui.small_button(icons::MINUS).on_hover_text("Langsamer").clicked() {
+                    nav.speed = step_speed(nav.speed, false);
+                    changed = true;
+                }
+                ui.label(format!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed)));
+                ui.separator();
+                ui.label(RichText::new(format!("{} {}", icons::MOUSE, nav.scheme.label())).weak());
+                if changed {
+                    self.persist();
+                }
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ Dock & OS-Fenster
+
+    fn dock_area_style(&self, ctx: &egui::Context) -> egui_dock::Style {
+        self.panels.theme.dock_style(&ctx.global_style())
+    }
+
+    fn show_os_windows(&mut self, ctx: &egui::Context) {
+        let style = self.dock_area_style(ctx);
+        let mut closed = Vec::new();
+        for win in &mut self.layout.os_windows {
+            let builder = self
+                .os_spawn
+                .entry(win.id)
+                .or_insert_with(|| {
+                    let mut b = egui::ViewportBuilder::default().with_inner_size(win.size).with_min_inner_size([240.0, 160.0]);
+                    if let Some(p) = win.pos {
+                        b = b.with_position(p);
+                    }
+                    b
+                })
+                .clone()
+                .with_title(win.title());
+            let panels = &mut self.panels;
+            let requests = &mut self.requests;
+            let multi_viewport = self.multi_viewport;
+            ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    let mut viewer = EditorTabViewer { state: panels, requests, os_window: Some(win.id), multi_viewport };
+                    DockArea::new(&mut win.dock)
+                        .id(egui::Id::new(("os-dock", win.id)))
+                        .style(style.clone())
+                        .show_leaf_collapse_buttons(false)
+                        .show_inside(ui, &mut viewer);
+                });
+                let (close, inner, outer) =
+                    ui.input(|i| (i.viewport().close_requested(), i.viewport().inner_rect, i.viewport().outer_rect));
+                if let Some(r) = inner {
+                    win.size = [r.width(), r.height()];
+                }
+                if let Some(r) = outer {
+                    win.pos = Some([r.min.x, r.min.y]);
+                }
+                if close || win.dock.iter_all_tabs().next().is_none() {
+                    closed.push(win.id);
+                }
+            });
+        }
+        if !closed.is_empty() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        for id in closed {
+            // Schließen eines OS-Fensters dockt seine Tabs wieder an (nichts geht verloren).
+            self.layout.redock(id);
+            self.os_spawn.remove(&id);
+        }
+    }
+
+    fn process_requests(&mut self, ctx: &egui::Context) {
+        if !self.requests.is_empty() {
+            // Layout hat sich geändert → Hauptfenster sofort neu zeichnen (sonst bleibt das alte Bild stehen).
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        for req in std::mem::take(&mut self.requests) {
+            match req {
+                LayoutRequest::PopOut(tab) => {
+                    let size = if tab == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] };
+                    // Startposition in der Nähe des Mauszeigers (in Bildschirmkoordinaten).
+                    let win_origin = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
+                    let pointer = ctx.input(|i| i.pointer.latest_pos());
+                    if let Some(id) = self.layout.pop_out(tab, size) {
+                        if let (Some(o), Some(p), Some(w)) = (win_origin, pointer, self.layout.os_windows.last_mut()) {
+                            w.pos = Some([o.x + p.x - 40.0, o.y + p.y - 20.0]);
+                        }
+                        tracing::info!("\"{}\" in OS-Fenster {id} gelöst", tab.title());
+                    }
+                }
+                LayoutRequest::Redock(id) => {
+                    self.layout.redock(id);
+                    self.os_spawn.remove(&id);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Datei
+
+    fn is_modified(&self) -> bool {
+        self.panels.open.as_ref().is_some_and(|o| o.map.is_modified())
+    }
+
+    /// Führt eine Aktion aus – bei ungespeicherten Änderungen erst nach Rückfrage.
+    fn request(&mut self, ctx: &egui::Context, action: PendingAction) {
+        if self.is_modified() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(ctx, action);
+        }
+    }
+
+    fn perform(&mut self, ctx: &egui::Context, action: PendingAction) {
+        match action {
+            PendingAction::Open(Some(p)) => self.start_load(ctx, p),
+            PendingAction::Open(None) => {
+                let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map öffnen");
+                if let Some(dir) = self.last_dir() {
+                    d = d.set_directory(dir);
+                }
+                if let Some(p) = d.pick_file() {
+                    self.start_load(ctx, p);
+                }
+            }
+            PendingAction::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn last_dir(&self) -> Option<PathBuf> {
+        self.panels
+            .open
+            .as_ref()
+            .and_then(|o| o.map.path().and_then(Path::parent).map(Path::to_path_buf))
+            .or_else(|| self.config.recent_files.first().and_then(|p| p.parent()).map(Path::to_path_buf))
+    }
+
+    fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.load_job.is_some() {
+            tracing::warn!("Es wird bereits eine Map geladen");
+            return;
+        }
+        tracing::info!("Lade {}", path.display());
+        let c = ctx.clone();
+        self.load_job = Some(LoadJob::spawn(path, move || c.request_repaint()));
+    }
+
+    fn poll_load(&mut self, frame: &eframe::Frame) {
+        let Some(job) = &self.load_job else {
+            self.panels.viewport.loading = None;
+            return;
+        };
+        let Some(result) = job.poll() else {
+            let p = job.progress();
+            self.panels.viewport.loading = Some(format!("{} {}", icons::HOURGLASS, p.stage));
+            return;
+        };
+        let path = job.path.clone();
+        self.load_job = None;
+        self.panels.viewport.loading = None;
+        match result {
+            Ok(loaded) => self.install(frame, *loaded, &path),
+            Err(e) => {
+                tracing::error!("Laden fehlgeschlagen: {e}");
+                self.error_dialog = Some(format!("{}\n\n{e}", path.display()));
+            }
+        }
+    }
+
+    fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: &Path) {
+        let LoadedMap { map, geometry, table, sync, terrain, timings } = loaded;
+        let t = std::time::Instant::now();
+        let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
+        if let Some(rs) = frame.wgpu_render_state() {
+            let mut r = rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                res.scene.set_geometry(&rs.device, &rs.queue, &geometry);
+                res.scene.set_scene_instances(&sync.instances);
+                res.scene.set_terrain(&rs.device, &rs.queue, terrain);
+                if let Some((m, vis)) = terrain_state {
+                    res.scene.set_terrain_transform(&rs.queue, m, vis);
+                }
+            }
+        }
+        let upload_ms = t.elapsed().as_secs_f64() * 1e3;
+        let lt = map.load_timings();
+        tracing::info!(
+            "Map geladen: {} – {} Nodes, {} Meshes ({:.2} Mio. Dreiecke), {} Instanzen",
+            path.display(),
+            map.node_count(),
+            geometry.meshes.len(),
+            geometry.triangle_count() as f64 / 1e6,
+            sync.instances.len()
+        );
+        tracing::info!(
+            "Ladezeit {:.0} ms (i3d+shapes {:.0} ms [Parse {:.0}, Shapes {:.0}], Meshes {:.0} ms, Instanzen {:.0} ms, Terrain {:.0} ms) + GPU-Upload {:.0} ms",
+            timings.total_ms,
+            timings.open_ms,
+            lt.read_parse_i3d_ms,
+            lt.shapes_ms,
+            timings.geometry_ms,
+            timings.extract_ms,
+            timings.terrain_ms,
+            upload_ms
+        );
+        if table.subsets_relative > 0 {
+            tracing::warn!("{} Subsets mit relativen Indizes (firstVertex-basiert)", table.subsets_relative);
+        }
+        if let Some(n) = &timings.terrain_note {
+            tracing::warn!("Terrain: {n}");
+        }
+        if let Some(c) = map.persp_camera() {
+            let t = map.local_transform(c);
+            self.panels.viewport.camera.set_from_persp(t.translation, t.rotation_deg);
+        }
+        if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
+            let c = &mut self.panels.viewport.camera;
+            c.position = scene::glam::Vec3::new(x, y, z);
+            c.yaw = yaw.to_radians();
+            c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
+        }
+        self.panels.scenegraph.reset();
+        let mut map = map;
+        if let Some(name) = self.start_select.take() {
+            match map.find_by_name(&name) {
+                Some(n) => map.selection.set([n]),
+                None => tracing::warn!("--select: Node \"{name}\" nicht gefunden"),
+            }
+        }
+        if let Some(tm) = &mut self.panels.textures {
+            if let Some(rs) = frame.wgpu_render_state() {
+                let mut r = rs.renderer.write();
+                tm.reset(r.callback_resources.get_mut::<ViewportResources>().map(|res| &mut res.scene), None);
+            }
+            tm.request_map(&map);
+        }
+        self.materials_dirty = true;
+        self.panels.material.reset();
+        self.panels.open = Some(OpenMap { map, table, sync });
+        self.config.push_recent(path);
+        self.persist();
+    }
+
+    /// Speichern (bzw. "Speichern unter", wenn `ask` oder noch kein Pfad). Aktualisiert `persp` mit der
+    /// Editor-Kamera wie GE. Gibt `true` bei Erfolg zurück.
+    fn save(&mut self, ask: bool) -> bool {
+        let persp = self.panels.viewport.camera.to_persp();
+        let Some(open) = self.panels.open.as_mut() else { return false };
+        let target = match (ask, open.map.path()) {
+            (false, Some(p)) => p.to_path_buf(),
+            (_, cur) => {
+                let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map speichern unter");
+                if let Some(c) = cur {
+                    if let Some(dir) = c.parent() {
+                        d = d.set_directory(dir);
+                    }
+                    if let Some(f) = c.file_name() {
+                        d = d.set_file_name(f.to_string_lossy());
+                    }
+                }
+                match d.save_file() {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
+        };
+        match save_map(&mut open.map, &target, persp) {
+            Ok(msg) => {
+                tracing::info!("{msg}");
+                self.config.push_recent(&target);
+                self.persist();
+                true
+            }
+            Err(e) => {
+                tracing::error!("Speichern fehlgeschlagen: {e}");
+                self.error_dialog = Some(match e {
+                    SceneError::ProtectedPath(p) => format!(
+                        "Speichern verweigert: {}\n\nDas Ziel liegt im Basegame-Verzeichnis (schreibgeschützt). Bitte „Speichern unter…“ in einen eigenen Ordner verwenden.",
+                        p.display()
+                    ),
+                    e => e.to_string(),
+                });
+                false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Bearbeiten
+
+    fn undo_redo(&mut self, undo: bool) {
+        if let Some(o) = self.panels.open.as_mut() {
+            let label = if undo { o.map.undo_label() } else { o.map.redo_label() }.map(str::to_string);
+            let ok = if undo { o.map.undo() } else { o.map.redo() };
+            if ok {
+                tracing::info!("{}: {}", if undo { "Rückgängig" } else { "Wiederholt" }, label.unwrap_or_default());
+            }
+        }
+    }
+
+    fn delete_selection(&mut self) {
+        if let Some(o) = self.panels.open.as_mut() {
+            match actions::delete_selection(&mut o.map) {
+                Ok(n) if n > 0 => tracing::info!("{n} Objekt(e) gelöscht"),
+                Ok(_) => {}
+                Err(e) => tracing::error!("Löschen: {e}"),
+            }
+        }
+    }
+
+    fn focus_selection(&mut self) {
+        let Some(o) = self.panels.open.as_ref() else { return };
+        if let Some(b) = o.sync.bounds_of(&o.map, o.map.selection.nodes()) {
+            self.panels.viewport.camera.focus(b.truncate(), b.w);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let sc = |m, k| KeyboardShortcut::new(m, k);
+        let consume = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        if consume(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
+            self.save(true);
+        } else if consume(sc(Modifiers::COMMAND, Key::S)) {
+            self.save(false);
+        }
+        if consume(sc(Modifiers::COMMAND, Key::O)) && self.load_job.is_none() {
+            self.request(ctx, PendingAction::Open(None));
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return; // Textfeld hat den Fokus (eigenes Undo, Entf, F2 …)
+        }
+        if consume(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || consume(sc(Modifiers::COMMAND, Key::Y)) {
+            self.undo_redo(false);
+        } else if consume(sc(Modifiers::COMMAND, Key::Z)) {
+            self.undo_redo(true);
+        }
+        let (del, f2, f, plus, minus) = ctx.input(|i| {
+            let plain = !i.modifiers.command && !i.modifiers.alt;
+            (
+                plain && i.key_pressed(Key::Delete),
+                plain && i.key_pressed(Key::F2),
+                plain && i.key_pressed(Key::F) && !i.pointer.secondary_down(),
+                i.key_pressed(Key::Plus),
+                i.key_pressed(Key::Minus),
+            )
+        });
+        if del {
+            self.delete_selection();
+        }
+        if f2 {
+            self.panels.scenegraph.request_rename = true;
+        }
+        if f || std::mem::take(&mut self.panels.scenegraph.request_focus) {
+            self.focus_selection();
+        }
+        if plus || minus {
+            // Numpad +/- (bzw. +/-): Navigationsgeschwindigkeit (skaliert WASD und Q/E)
+            let nav = &mut self.panels.viewport.nav;
+            nav.speed = step_speed(nav.speed, plus);
+            tracing::info!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed));
+            self.persist();
+        }
+    }
+
+    /// Dokumentänderungen dieses Frames an Scenegraph und Renderer weitergeben.
+    fn sync_render(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(o) = self.panels.open.as_mut() else { return };
+        // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
+        if o.map.in_transaction() && !ctx.input(|i| i.pointer.any_down()) {
+            o.map.commit_transaction();
+        }
+        let changes = o.map.take_changes();
+        let mut rebuild = std::mem::take(&mut self.force_instance_upload);
+        if changes.materials_changed || changes.files_changed {
+            if let Some(tm) = &mut self.panels.textures {
+                tm.request_map(&o.map);
+            }
+            self.materials_dirty = true;
+        }
+        let mut slots = Vec::new();
+        let mut terrain = None;
+        if !changes.is_empty() {
+            self.panels.scenegraph.on_changes(&o.map, &changes);
+            let up = o.sync.apply_changes(&o.map, &o.table, &changes);
+            if up.rebuild {
+                let t = std::time::Instant::now();
+                o.sync = RenderSync::extract(&o.map, &o.table);
+                tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
+                rebuild = true;
+                terrain = o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n))));
+            } else {
+                slots = up.slots;
+                terrain = up.terrain;
+            }
+        }
+        slots.extend(o.sync.sync_selection(&o.map));
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let mut r = rs.renderer.write();
+        let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
+        if let Some(tm) = &mut self.panels.textures {
+            if tm.pump(&rs.device, &rs.queue, &mut res.scene) {
+                self.materials_dirty = true;
+            }
+            if !tm.is_idle() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            }
+        }
+        if std::mem::take(&mut self.materials_dirty) {
+            let descs = match &self.panels.textures {
+                Some(tm) => tm.material_descs(&o.map),
+                None => Vec::new(),
+            };
+            res.scene.set_materials(&rs.device, &rs.queue, &descs);
+            ctx.request_repaint();
+        }
+        if !rebuild && slots.is_empty() && terrain.is_none() {
+            return;
+        }
+        if !rebuild {
+            for &s in &slots {
+                if !res.scene.update_instance(s as usize, &o.sync.instances[s as usize]) {
+                    rebuild = true;
+                    break;
+                }
+            }
+        }
+        if rebuild {
+            res.scene.set_scene_instances(&o.sync.instances);
+        }
+        if let Some((m, vis)) = terrain {
+            res.scene.set_terrain_transform(&rs.queue, m, vis);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Benchmark-Fortschritt (nur mit `--bench`): startet, sobald die Map vollständig geladen ist.
+    fn run_bench(&mut self, ctx: &egui::Context, now: f64) {
+        if self.bench.is_none() || self.panels.open.is_none() || self.load_job.is_some() || !self.bench_ready() {
+            return;
+        }
+        ctx.request_repaint();
+        if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
+            tracing::info!("{report}");
+            eprintln!("{report}");
+            self.bench = None;
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn bench_ready(&self) -> bool {
+        self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
+    }
+
+    /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).
+    fn reload_textures(&mut self, max_size: Option<u32>) {
+        let Some(tm) = &mut self.panels.textures else { return };
+        if let Some(rs) = &self.render_state {
+            let mut r = rs.renderer.write();
+            tm.reset(r.callback_resources.get_mut::<ViewportResources>().map(|res| &mut res.scene), max_size);
+        }
+        if let Some(o) = &self.panels.open {
+            tm.request_map(&o.map);
+        }
+        self.materials_dirty = true;
+        self.persist();
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let t = window_title(self.panels.open.as_ref().and_then(|o| o.map.path()), self.is_modified());
+        if t != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+            self.title = t;
+        }
+    }
+
+    // ------------------------------------------------------------------ Dialoge
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(action) = self.confirm.clone() {
+            let name = self.panels.open.as_ref().and_then(|o| o.map.path()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
+            let mut choice = None;
+            egui::Window::new(format!("{} Ungespeicherte Änderungen", icons::WARNING))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!("„{}“ wurde geändert. Änderungen speichern?", name.unwrap_or_else(|| "Map".into())));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("{} Speichern", icons::FLOPPY_DISK)).clicked() {
+                            choice = Some(0);
+                        }
+                        if ui.button("Verwerfen").clicked() {
+                            choice = Some(1);
+                        }
+                        if ui.button("Abbrechen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            choice = Some(2);
+                        }
+                    });
+                });
+            match choice {
+                Some(0) => {
+                    self.confirm = None;
+                    if self.save(false) {
+                        self.perform(ctx, action);
+                    }
+                }
+                Some(1) => {
+                    self.confirm = None;
+                    self.perform(ctx, action);
+                }
+                Some(_) => self.confirm = None,
+                None => {}
+            }
+        }
+        if let Some(msg) = self.error_dialog.clone() {
+            let mut close = false;
+            egui::Window::new(format!("{} Fehler", icons::X_CIRCLE))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(520.0);
+                    ui.label(RichText::new(msg).color(self.panels.theme.error.c()));
+                    ui.add_space(6.0);
+                    close = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+                });
+            if close {
+                self.error_dialog = None;
+            }
+        }
+        if let Some(mut name) = self.save_dialog.take() {
+            let mut keep_open = true;
+            let mut save = false;
+            egui::Window::new("Workspace speichern")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("Name des Workspaces:");
+                    let r = ui.text_edit_singleline(&mut name);
+                    r.request_focus();
+                    let reserved = Preset::ALL.iter().any(|p| p.name() == name.trim());
+                    if reserved {
+                        ui.label(RichText::new("Name ist für ein Preset reserviert").color(self.panels.theme.warn.c()));
+                    } else if self.config.saved_workspaces.contains_key(name.trim()) {
+                        ui.label(RichText::new("Wird überschrieben").color(self.panels.theme.warn.c()));
+                    }
+                    let valid = !name.trim().is_empty() && !reserved;
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(valid, egui::Button::new("Speichern")).clicked()
+                            || (valid && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            save = true;
+                        }
+                        if ui.button("Abbrechen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            keep_open = false;
+                        }
+                    });
+                });
+            if save {
+                let name = name.trim().to_string();
+                self.config.saved_workspaces.insert(name.clone(), self.layout.clone());
+                self.config.active_workspace = name.clone();
+                tracing::info!("Workspace \"{name}\" gespeichert");
+                self.persist();
+            } else if keep_open {
+                self.save_dialog = Some(name);
+            }
+        }
+
+        egui::Window::new(format!("{} Steuerung", icons::MOUSE))
+            .open(&mut self.show_controls_help)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("controls").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    ui.strong("GIANTS");
+                    ui.end_row();
+                    for (k, v) in [
+                        ("RMB halten + Maus", "Umsehen"),
+                        ("RMB + W/A/S/D", "Vor/Links/Zurück/Rechts"),
+                        ("RMB + Q/E", "Runter/Hoch"),
+                        ("RMB + Shift", "3× schneller"),
+                        ("Mausrad", "In Blickrichtung bewegen"),
+                        ("Statusleiste +/-", "Navigationsgeschwindigkeit"),
+                    ] {
+                        ui.label(k);
+                        ui.label(v);
+                        ui.end_row();
+                    }
+                    ui.strong("Blender");
+                    ui.end_row();
+                    for (k, v) in [("MMB ziehen", "Orbit"), ("Shift + MMB ziehen", "Verschieben (Pan)"), ("Mausrad", "Zoom")] {
+                        ui.label(k);
+                        ui.label(v);
+                        ui.end_row();
+                    }
+                });
+            });
+
+        egui::Window::new("Über bettereditor").open(&mut self.show_about).resizable(false).show(ctx, |ui| {
+            ui.label(format!("bettereditor {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Editor für GIANTS-Engine-Maps (Farming Simulator 25).");
+            ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
+        });
+    }
+}
+
+/// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.
+pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3, scene::glam::Vec3)) -> Result<String, SceneError> {
+    let rep = map.save_with(target, &SaveOptions { persp: Some(persp) })?;
+    let mut msg = format!("Gespeichert: {}", rep.i3d.display());
+    if let Some(s) = &rep.shapes {
+        msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { ", neu kodiert" } else { ", kopiert" });
+    }
+    if !rep.missing_relative_files.is_empty() {
+        msg += &format!(" – {} relative Dateien fehlen am Ziel (z. B. {})", rep.missing_relative_files.len(), rep.missing_relative_files[0]);
+    }
+    Ok(msg)
+}
+
+fn fmt_speed(s: f32) -> String {
+    if s.fract() == 0.0 {
+        format!("{s:.0}")
+    } else {
+        format!("{s}")
+    }
+}
+
+impl eframe::App for BetterEditorApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.fps.tick(now);
+        if let Some(rs) = frame.wgpu_render_state() {
+            self.panels.viewport.stats = viewport_render::stats(rs);
+        }
+        self.poll_load(frame);
+
+        // Schließen: bei ungespeicherten Änderungen nachfragen
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_modified() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(PendingAction::Close);
+        }
+        if self.confirm.is_none() && self.error_dialog.is_none() {
+            self.shortcuts(&ctx);
+        }
+
+        let theme = self.panels.theme.clone();
+        egui::Panel::top("menubar")
+            .frame(egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::symmetric(4, 2)))
+            .show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::bottom("statusbar")
+            .frame(egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::symmetric(8, 3)))
+            .show(ui, |ui| self.status_bar(ui, now));
+
+        let style = self.dock_area_style(&ctx);
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, theme.bg_app.c());
+            let mut viewer = EditorTabViewer {
+                state: &mut self.panels,
+                requests: &mut self.requests,
+                os_window: None,
+                multi_viewport: self.multi_viewport,
+            };
+            DockArea::new(&mut self.layout.dock)
+                .id(egui::Id::new("main-dock"))
+                .style(style)
+                .show_leaf_collapse_buttons(false)
+                .show_inside(ui, &mut viewer);
+        });
+
+        self.show_os_windows(&ctx);
+        self.process_requests(&ctx);
+        self.dialogs(&ctx);
+        if std::mem::take(&mut self.panels.scenegraph.request_focus) {
+            self.focus_selection();
+        }
+        self.sync_render(&ctx, frame);
+        self.update_title(&ctx);
+        if self.load_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let _ = self.wgpu_ok;
+
+        if self.config.continuous_repaint {
+            ctx.request_repaint();
+        }
+        self.run_bench(&ctx, now);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.panels.theme.bg_app.c().to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
+        self.persist();
+        tracing::info!("Einstellungen gespeichert");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_counter_measures_steady_rate() {
+        let mut f = FpsCounter::default();
+        for i in 0..=120 {
+            f.tick(i as f64 / 60.0);
+        }
+        let fps = f.fps(2.0).unwrap();
+        assert!((fps - 60.0).abs() < 1.0, "{fps}");
+    }
+
+    #[test]
+    fn fps_counter_reports_idle() {
+        let mut f = FpsCounter::default();
+        f.tick(0.0);
+        f.tick(5.0);
+        assert_eq!(f.fps(5.0), None);
+    }
+
+    #[test]
+    fn title_shows_file_and_modified_flag() {
+        assert_eq!(window_title(None, false), "bettereditor");
+        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), false), "bettereditor – mapUS.i3d");
+        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), true), "bettereditor – mapUS.i3d*");
+    }
+
+    #[test]
+    fn save_into_basegame_is_refused_with_protected_path() {
+        let mut map = crate::render_sync::tests::doc(crate::render_sync::tests::XML);
+        let target = Path::new(scene::paths::DEFAULT_GAME_DIR).join("data/maps/x/test.i3d");
+        let r = save_map(&mut map, &target, (scene::glam::Vec3::ZERO, scene::glam::Vec3::ZERO));
+        assert!(matches!(r, Err(SceneError::ProtectedPath(_))), "{r:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn bench_reports_after_duration() {
+        let mut b = Bench::new(1.0);
+        let mut out = None;
+        for i in 0..=100 {
+            out = b.tick(i as f64 * 0.01);
+            if out.is_some() {
+                break;
+            }
+        }
+        let r = out.expect("Bericht nach 1 s");
+        assert!(r.contains("100.0 FPS"), "{r}");
+    }
+
+    #[test]
+    fn speed_formatting() {
+        assert_eq!(fmt_speed(30.0), "30");
+        assert_eq!(fmt_speed(0.5), "0.5");
+    }
+}

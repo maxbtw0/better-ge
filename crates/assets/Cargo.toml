@@ -1,0 +1,16 @@
+[package]
+name = "assets"
+description = "Asset loading for bettereditor: texture path resolution, DDS/PNG decoding, mip handling"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+png = "0.17"
+# Reiner Rust-BCn-Decoder (BC1–BC7): CPU-Fallback ohne TEXTURE_COMPRESSION_BC und Alpha-Analyse.
+texture2ddecoder = "0.1"
+thiserror = "2"
+
+[dev-dependencies]
+# Integrationstest: Texturen der mapUS-Materialien auflösen.
+scene = { path = "../scene" }

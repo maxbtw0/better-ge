@@ -9,6 +9,22 @@ Rohwerte und Whitespace. **5079/5079 Basegame-i3d byte-identisch** (`research/xm
 - Escaping in Attributen: `&amp; &lt; &quot;` (kein `&gt;`).
 - API: `el.get(name)`, `el.set(name, value)` (neue Attribute landen an GEs Position), `el.remove`, `doc.iter(tag)`.
 
+## Rust-Crate `crates/i3dxml` [V]
+Port von doc.py/canonical.py, ohne Abhängigkeiten. `attr_order_ge10.json` liegt als Kopie in `crates/i3dxml/src/`
+(per `include_str!` eingebettet) – bei Änderungen beide Dateien aktualisieren.
+- `Document`: Arena (`Vec<Node>`, `NodeId`), alle Strings als `u32`-Spans in einen Puffer (Original + angehängte Edits).
+  mapUS: Parse 78 ms, Write 37 ms (opt-level 2), byte-identisch; kanonischer Writer auf mapUS ebenfalls byte-identisch.
+- Basegame-Sweeps (`cargo test -p i3dxml --test basegame -- --ignored`): **5079/5079 verlustfrei**, **202/208 GE-10
+  kanonisch** (die 6 bekannten handbearbeiteten Dateien).
+- Edit-Verhalten (über doc.py hinaus): `set` ändert vorhandene Attribute in place (Trivia bleibt), neue Attribute an
+  GE-Position; `insert_child`/`detach`/`remove`/`move_node` erzeugen kanonisches Whitespace (Einrückung 2 Leerzeichen,
+  Top-Level-Leerzeilen nach `TOP_NEWLINES`, Zeilenende CRLF falls die Umgebung CRLF nutzt), eingefügte/verschobene
+  Teilbäume werden neu eingerückt; ein Element ohne Kinder wird wieder self-closing (` />` bzw. `/>`), außer
+  immer-offene Container. Auf einer GE-kanonischen Datei gilt nach Edits weiterhin `write() == canonical::write()`.
+- `unescape` versteht zusätzlich `&gt; &apos; &#N; &#xN;` (doc.py nur `&amp; &lt; &quot; &apos;`).
+- Undo-Unterstützung: `slot_count`, `raw_node`/`restore_raw_node` (opaker Slot-Snapshot `RawNode`) und
+  `NodeId::from_index` – genutzt von `crates/scene` für byte-exaktes Undo/Redo (Szenen-Semantik: `i3d-scene.md`).
+
 ## GE-Formatregeln (canonical writer) [V]
 Aus allen 202 echten GE-10-Dateien des Basegames abgeleitet; canonical writer erzeugt **202/202 byte-identisch**
 ohne gespeicherte Formatierung (die 6 übrigen „GE-10“-Dateien sind handbearbeitet: CRLF, Kommentare, Doppel-Leerzeichen).

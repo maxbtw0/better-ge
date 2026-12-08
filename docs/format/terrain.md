@@ -12,6 +12,19 @@ Code: `research/terrain/`. Grundlage: Paint-a-Farm/grleconvert (Doku), hier korr
   numTypeIndexChannels compressionChannels>` → `.gdm`. `compressionChannels` = Kanalgrenze der Kompressionsbereiche
   im GDM-Header, `numTypeIndexChannels` = GDM-Header-Byte 13 [H, passt bei allen mapUS-Dateien]
 
+## Terrain-Lage im Weltraum (Heightmap → Geometrie)
+Gemessen an mapUS (`crates/app/src/loader.rs`, Test `map_us_full_load_and_terrain_alignment`): Für alle 14.771
+ReferenceNodes (Bäume, Placeables) wird Objekt-y mit der bilinear interpolierten Terrainhöhe an (x, z) verglichen.
+- **[H, stark gestützt] Zentriert um den Ursprung des TerrainTransformGroup:** Texel `(px, pz)` liegt bei
+  `x = (px − (W−1)/2) · unitsPerPixel`, `z = (pz − (H−1)/2) · unitsPerPixel`; Bildspalte → +x, Bildzeile (von oben)
+  → +z. mapUS: 2049² Texel, unitsPerPixel 1 → x, z ∈ [−1024, 1024].
+- **[H, stark gestützt] Höhe = v / 65535 · heightScale** (mapUS heightScale 255), lokal +y, danach Weltmatrix des
+  TerrainTransformGroup.
+- Messwerte (Median |y − h|, Anteil < 0,5 m): zentriert **0,001 m / 88,8 %**; z gespiegelt 19,0 m / 2,5 %;
+  x gespiegelt 8,4 m / 5,1 %; x/z vertauscht 13,1 m / 3,3 %; Ecke im Ursprung 20,1 m / 1,6 %.
+  Die übrigen ~11 % sind Objekte, die bewusst nicht auf dem Boden stehen (Dächer, Brücken, Masten-Teile …).
+- Offen [H]: genaue Interpolation der Engine zwischen Texeln (Dreiecksdiagonale) – für Editorzwecke irrelevant.
+
 ## GRLE (Info-Layer) [V] – 46/46 Basegame-Dateien byte-identisch
 ```
 0   char[4] "GRLE"
@@ -44,6 +57,15 @@ Encoder-Regeln (für byte-identisches Schreiben nötig):
   Auftretens** im Chunk (nicht sortiert)
 - sonst → keine Palette, **bitDepth = Kanalbreite des Bereichs** (nicht minimal nötige Bits)
 Endwert eines Pixels = Bereichswerte zusammengesetzt (Bereich 0 in den unteren Bits).
+
+## Rust-Implementierung (`crates/terrain`)
+Portierung von `research/terrain/` [V]: Basegame-Sweep (`cargo test -p terrain --test roundtrip -- --ignored`)
+GRLE 46/46, GDM 20/20 byte-identisch; 4096²-GDM dekodieren ≈ 40 ms, kodieren ≈ 90 ms (opt-level 2, ein Thread).
+- `Grle` / `Gdm`: Header-Metadaten vollständig (inkl. reservierter Bytes) + Bild als `Grid` (GDM: u8/u16/u32 je nach
+  `numChannels`), Bitfeld-Zugriff `get_bits/set_bits(x, y, firstChannel, numChannels)`.
+- GDM-Encoder chunkweise; `GdmChunkCache` (aus `Gdm::decode_with_cache` mit Originalbytes oder `build`) kodiert nach
+  `mark_dirty_rect` nur geänderte Chunks neu.
+- `!MDF` nur synthetisch getestet (im FS25-Basegame keine Datei vorhanden).
 
 ## Cache-Dateien – offen
 - `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2 [H]

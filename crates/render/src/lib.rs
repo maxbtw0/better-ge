@@ -1,0 +1,90 @@
+//! render – eigener wgpu-Renderer für bettereditor.
+//!
+//! Unabhängig von egui: Die API arbeitet ausschließlich mit `wgpu::Device`, `wgpu::Queue` und
+//! `wgpu::RenderPass`. Die App bindet den Renderer über einen egui_wgpu-Paint-Callback ein.
+//!
+//! Ablauf pro Frame:
+//! 1. [`SceneRenderer::prepare`] (Kamera, geänderte Instanzdaten hochladen, Culling, Draw-Liste),
+//! 2. [`RenderTarget::begin_pass`] + [`SceneRenderer::render`],
+//! 3. [`Blitter::draw`] ins Ausgabebild.
+//!
+//! Geometrie wird CPU-seitig als [`GeometryBatch`] gesammelt (z. B. im Lade-Thread) und auf einmal
+//! hochgeladen; Instanzen kommen als [`SceneInstance`] in Slot-Reihenfolge.
+
+pub mod culling;
+pub mod geometry;
+pub mod material;
+pub mod math;
+pub mod mesh;
+pub mod renderer;
+pub mod target;
+pub mod terrain;
+pub mod textures;
+
+pub use glam;
+pub use wgpu;
+
+pub use math::{perspective_reverse_z, CameraParams, CameraUniform, DrawCommand, Instance, Vertex};
+pub use mesh::{MeshData, MeshError, OwnedMesh};
+pub use culling::{world_sphere, Frustum, LodRange};
+pub use geometry::{GeometryBatch, MeshPart, MeshRange};
+pub use material::{MaterialDesc, MaterialPass};
+pub use renderer::{MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer};
+pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
+pub use assets;
+
+/// WGSL-Quelltexte (aus Teilen zusammengesetzt).
+pub(crate) mod shaders {
+    const COMMON: &str = include_str!("shaders/common.wgsl");
+
+    /// Meshes mit Materialien; `bindless` = Textur-Binding-Array, sonst ohne Texturen.
+    pub fn mesh(bindless: bool) -> String {
+        let tex = if bindless { include_str!("shaders/textures_bindless.wgsl") } else { include_str!("shaders/textures_none.wgsl") };
+        format!("{COMMON}
+{tex}
+{}", include_str!("shaders/mesh.wgsl"))
+    }
+
+    /// Terrain, Gitter, Linien.
+    pub fn scene() -> String {
+        format!("{COMMON}
+{}", include_str!("shaders/scene.wgsl"))
+    }
+}
+pub use terrain::{TerrainChunk, TerrainData};
+pub use target::{Blitter, RenderTarget};
+
+#[cfg(test)]
+mod shader_tests {
+    use naga::valid::Capabilities;
+
+    fn validate_with(src: &str, caps: Capabilities) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps)
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+    }
+
+    fn validate(src: &str) {
+        validate_with(src, Capabilities::default());
+    }
+
+    #[test]
+    fn scene_shader_is_valid() {
+        validate(&super::shaders::scene());
+    }
+
+    #[test]
+    fn mesh_shader_is_valid_with_and_without_bindless() {
+        validate(&super::shaders::mesh(false));
+        validate_with(
+            &super::shaders::mesh(true),
+            Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+        );
+    }
+
+    #[test]
+    fn blit_shader_is_valid() {
+        validate(include_str!("shaders/blit.wgsl"));
+    }
+}

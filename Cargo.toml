@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/shapes", "crates/i3dxml", "crates/terrain", "crates/scene", "crates/assets", "crates/render", "crates/app"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "UNLICENSED"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 2
+
+# Format-Crates auch im dev-Profil optimiert (mapUS laden in < 100 ms statt ~400 ms)
+[profile.dev.package.shapes]
+opt-level = 2
+[profile.dev.package.i3dxml]
+opt-level = 2
+[profile.dev.package.terrain]
+opt-level = 2
+[profile.dev.package.assets]
+opt-level = 2
+[profile.dev.package.scene]
+opt-level = 2

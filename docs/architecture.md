@@ -13,7 +13,7 @@ Stand: 2026-12-08. **[E]** = entschieden · **[V]** = Vorschlag, noch zu bestät
 Cargo-Workspace, Crates:
 | Crate | Inhalt |
 |---|---|
-| `formats` | i3d.shapes, i3d-XML (verlustfrei + kanonisch), GDM, GRLE – Portierung von `research/`; Golden-Tests: Roundtrip byte-identisch gegen das gesamte Basegame |
+| `shapes`/`i3dxml`/`terrain` (= „formats“) | i3d.shapes, i3d-XML (verlustfrei + kanonisch), GDM, GRLE – Portierung von `research/`; Golden-Tests: Roundtrip byte-identisch gegen das gesamte Basegame |
 | `scene` | Dokumentmodell (verlustfreie i3d = Wahrheit), Befehle, Undo/Redo, Auswahl |
 | `assets` | `$data`-Auflösung (Basegame-Pfad), DDS/PNG, Foliage-/Shader-XMLs, Cache |
 | `render` | Renderer (s. u.), abgeleitetes Render-Modell, inkrementell synchronisiert |
@@ -24,7 +24,7 @@ Erweiterbarkeit: Unverstandene Daten (Baum-Trailer Typ 4/5, Collision-Attachment
 **roh durchgereicht**; Parser pro Entity-Typ/Version austauschbar, damit spätere Format-Erkenntnisse nur einen Parser ersetzen.
 Python-Code in `research/` bleibt Referenz/Testorakel.
 
-## Renderer [V: eigener Renderer auf wgpu (DX12/Vulkan)]
+## Renderer [E: eigener Renderer auf wgpu (DX12/Vulkan)]
 - GPU-driven: Instanzdaten in GPU-Puffern, Culling (Frustum + Hi-Z-Occlusion) und LOD-Auswahl im Compute-Shader,
   Zeichnen per (multi-)indirect draw → CPU-Kosten unabhängig von der Instanzzahl.
 - Daten-eigene Sichtweiten nutzen: `clipDistance`, `lodDistance`, LOD-Gruppen, Foliage-`viewDistance`.
@@ -33,7 +33,7 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
 - Materialien: zunächst PBR-Näherung; GIANTS-Shader (`$data/shaders/*.xml`) schrittweise nachbilden – größtes Risiko für
   „sieht aus wie im GE“.
 
-## UI [E: Dark Mode, Docking wie GE] [V: egui + egui_dock]
+## UI [E: Dark Mode, Docking wie GE, egui + egui_dock]
 Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - **Alles sind andockbare Fenster** in einem Raster; jedes Fenster kann herausgezogen werden (eigenes OS-Fenster) und an
   anderer Stelle wieder angedockt werden. Eigene Workspaces speicherbar.
@@ -46,10 +46,11 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 
 ## Kamera & Navigation [E]
 - Viewport zeigt durch die **im Scenegraph ausgewählte Kamera**; Kameras können im Scenegraph erstellt werden.
-- Ohne Kamera: temporäre Kamera `persp`. [?] siehe Fragen.
+- Ohne Kamera: Kamera `persp`. [E] Wie GE: `persp` bleibt in der i3d und wird beim Speichern mit der aktuellen
+  Editor-Kamera aktualisiert.
 - Zwei umschaltbare Steuerungsschemata:
-  - **GIANTS**: rechte Maustaste halten = Umsehen, Mausrad = in Blickrichtung bewegen, Navigationsgeschwindigkeit
-    einstellbar (Statusleiste „Nav. Geschwindigkeit 30 +/-“).
+  - **GIANTS**: rechte Maustaste halten = Umsehen (+ WASD bewegen, Q/E runter/hoch), Mausrad = in Blickrichtung
+    bewegen, Navigationsgeschwindigkeit einstellbar (Statusleiste „Nav. Geschwindigkeit 30 +/-“).
   - **Blender**: mittlere Maustaste = Orbit, Shift+MMB = Pan, Mausrad = Zoom.
 
 ## Skript-API [E: Python]
@@ -61,8 +62,18 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - Alte GE-Lua-Skripte: nicht vorgesehen (evtl. später).
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.
 
-## Offene Fragen [?]
-- `persp`: In mapUS ist `<Camera name="persp">` gespeichert (GE aktualisiert beim Speichern Position/Rotation).
-  Soll unser Editor das genauso machen (für Kompatibilität) oder `persp` wirklich nie speichern?
-- GIANTS-Steuerung: auch WASD/QE bei gehaltener rechter Maustaste?
-- Mehrere Viewports gleichzeitig (z. B. zweite Kamera) gewünscht?
+## Entscheidungen 2026-12-08
+- Mehrere Viewports: später, Architektur lässt es zu; MVP hat einen Viewport.
+
+## Workspace-Layout
+```
+crates/shapes    – i3d.shapes: Cipher, Container, Entities (Mesh, Spline, NavMesh, Tree roh)
+crates/i3dxml    – i3d-XML verlustfrei + kanonischer GE-Writer
+crates/terrain   – GDM, GRLE
+crates/scene     – Dokumentmodell, Befehle, Undo/Redo
+crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX10, Masken), PNG, Mips, CPU-BC-Dekompression
+crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending)
+crates/app       – Binary `bettereditor` (egui + egui_dock)
+```
+Tests: `cargo test` (schnell, nutzt mapUS/samples falls vorhanden), `cargo test -- --ignored` (Basegame-Sweep).
+Bugs aus Nutzer-Meldungen bekommen zuerst einen roten Regressionstest, dann den Fix.

@@ -1,0 +1,89 @@
+//! Editor commands. Every document change goes through [`Command`]s executed by
+//! [`crate::MapDocument::execute`]; each is undoable (see `history.rs` for the exact-undo mechanism).
+
+use i3dxml::NodeId;
+
+use crate::math::Transform;
+
+/// A document edit. Plain data (ids, strings), so it can be built from UI, scripts or bindings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Set (`Some`) or remove (`None`) an attribute of any element (value unescaped).
+    SetAttribute { node: NodeId, name: String, value: Option<String> },
+    /// Write `translation`/`rotation`/`scale` of a scene node. Components that did not change keep their
+    /// stored text; attributes that are absent and default (0 / 1) stay absent.
+    SetTransform { node: NodeId, transform: Transform },
+    /// `visibility="false"` or removes the attribute (visible is the default).
+    SetVisibility { node: NodeId, visible: bool },
+    Rename { node: NodeId, name: String },
+    /// Create an element. `parent: None` = `<Scene>`. `index` counts scene-node children of the parent
+    /// (`None` = append). Attributes are placed in GE order. Scene nodes without `nodeId` get a fresh one.
+    CreateNode { parent: Option<NodeId>, index: Option<usize>, tag: String, attrs: Vec<(String, String)> },
+    /// Remove a node with its subtree.
+    DeleteNode { node: NodeId },
+    /// Reparent/reorder. `new_parent: None` = `<Scene>`; `index` as in `CreateNode` (counted without the
+    /// moved node). `keep_world`: rewrite the local transform so the world transform stays the same.
+    MoveNode { node: NodeId, new_parent: Option<NodeId>, index: Option<usize>, keep_world: bool },
+    /// Assign (`Some(filename)`) or remove (`None`) a texture slot of a `<Material>` element
+    /// (`slot` = child tag: `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, ...). `filename` is written as is
+    /// (e.g. `$data/...` or relative to the i3d); an existing `<File>` with the same filename is reused,
+    /// otherwise a new one with `fileId = max + 1` is appended to `<Files>`. Other attributes of an existing
+    /// slot element (e.g. `bumpDepth`) are kept. Unused `<File>` entries are not removed.
+    SetMaterialTexture { material: NodeId, slot: String, filename: Option<String> },
+}
+
+impl Command {
+    /// Short human readable label for the undo menu.
+    pub fn label(&self) -> String {
+        match self {
+            Command::SetAttribute { name, .. } => format!("Attribut {name}"),
+            Command::SetTransform { .. } => "Transformieren".into(),
+            Command::SetVisibility { .. } => "Sichtbarkeit".into(),
+            Command::Rename { .. } => "Umbenennen".into(),
+            Command::CreateNode { tag, .. } => format!("{tag} erstellen"),
+            Command::DeleteNode { .. } => "Löschen".into(),
+            Command::MoveNode { .. } => "Verschieben".into(),
+            Command::SetMaterialTexture { slot, filename: Some(_), .. } => format!("{slot} zuweisen"),
+            Command::SetMaterialTexture { slot, filename: None, .. } => format!("{slot} entfernen"),
+        }
+    }
+}
+
+/// Result of executing a command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandOutput {
+    /// Node created by `CreateNode`.
+    pub created: Option<NodeId>,
+}
+
+/// What changed since the last [`crate::MapDocument::take_changes`] (for incremental UI/renderer updates).
+/// Lists are sorted and deduplicated.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChangeSet {
+    /// Scene nodes were added, removed or reordered/reparented (scenegraph view must be rebuilt).
+    pub structure_changed: bool,
+    /// Scene nodes that appeared (create, undo of delete, ...).
+    pub added: Vec<NodeId>,
+    /// Scene nodes that disappeared; their ids are dead now.
+    pub removed: Vec<NodeId>,
+    /// Elements whose attributes may have changed (scene nodes and others, e.g. `Material`).
+    pub attributes_changed: Vec<NodeId>,
+    /// Scene nodes whose world matrix or effective visibility may have changed (whole subtrees).
+    pub transforms_changed: Vec<NodeId>,
+    /// `<Files>` / `<Materials>` tables were rebuilt.
+    pub files_changed: bool,
+    pub materials_changed: bool,
+}
+
+impl ChangeSet {
+    pub fn is_empty(&self) -> bool {
+        *self == ChangeSet::default()
+    }
+
+    pub(crate) fn normalize(&mut self) {
+        for v in [&mut self.added, &mut self.removed, &mut self.attributes_changed, &mut self.transforms_changed] {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+}

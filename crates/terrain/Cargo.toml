@@ -1,0 +1,9 @@
+[package]
+name = "terrain"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "GIANTS terrain data: GDM density maps, GRLE info layers, heightmap/weight PNG helpers"
+
+[dependencies]
+png = "0.17"

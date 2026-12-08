@@ -1,0 +1,132 @@
+//! bettereditor – Editor für GIANTS-Engine-Maps (FS25).
+//!
+//! Aufruf: `bettereditor [--backend dx12|vulkan|auto] [--no-vsync] [--camera x,y,z,yaw,pitch] [--bench s] [map.i3d]`
+//! (`--camera`: Startkamera nach dem Laden statt `persp`, Winkel in Grad – für Benchmarks/Screenshots;
+//! `--bench s`: nach dem Laden (inkl. Texturen) `s` Sekunden kontinuierlich rendern, FPS loggen, beenden;
+//! `--select name`: Node nach dem Laden auswählen)
+//!
+//! Repaint-Strategie: **reaktiv** (egui zeichnet nur bei Eingaben/Ereignissen). Während einer
+//! Kamerabewegung (Taste gehalten, Maus gezogen, Mausrad) fordert der Viewport pro Frame einen
+//! Repaint an → flüssige Bildrate genau dann, wenn sich etwas bewegt; im Leerlauf ~0 % GPU.
+//! Für Benchmarks gibt es "Ansicht → Kontinuierlich rendern".
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod actions;
+mod app;
+mod camera;
+mod config;
+mod loader;
+mod logging;
+mod panels;
+mod picking;
+mod render_sync;
+mod scene_model;
+mod textures;
+mod theme;
+mod viewport_render;
+mod workspace;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui_wgpu::{self, wgpu};
+
+/// Kommandozeile.
+#[derive(Debug, Default, PartialEq)]
+pub struct CliArgs {
+    pub map: Option<PathBuf>,
+    pub backend: Option<config::GpuBackend>,
+    pub no_vsync: bool,
+    /// x, y, z, yaw°, pitch°
+    pub camera: Option<[f32; 5]>,
+    /// Benchmark-Dauer in Sekunden.
+    pub bench: Option<f32>,
+    /// Node (Name) nach dem Laden auswählen (Screenshots/Tests).
+    pub select: Option<String>,
+}
+
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
+    let mut out = CliArgs::default();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--backend" => out.backend = it.next().and_then(|b| config::GpuBackend::parse(&b)),
+            "--no-vsync" => out.no_vsync = true,
+            "--camera" => {
+                let v: Vec<f32> = it.next().unwrap_or_default().split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                out.camera = (v.len() == 5).then(|| [v[0], v[1], v[2], v[3], v[4]]);
+            }
+            "--select" => out.select = it.next(),
+            "--bench" => out.bench = it.next().and_then(|s| s.trim().parse().ok()).filter(|&s: &f32| s > 0.0),
+            _ if a.starts_with("--") => tracing::warn!("Unbekannte Option {a}"),
+            _ => out.map = Some(PathBuf::from(a)),
+        }
+    }
+    out
+}
+
+fn main() -> eframe::Result {
+    let logs = logging::LogBuffer::default();
+    logging::init(logs.clone());
+    let cli = parse_args(std::env::args().skip(1));
+    let cfg = config::AppConfig::load();
+    let backend = cli.backend.unwrap_or(cfg.gpu_backend);
+    let vsync = cfg.vsync && !cli.no_vsync;
+
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backend.backends();
+    let base_desc = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter: &wgpu::Adapter| {
+        let mut d = base_desc(adapter);
+        // optional: Drahtgitter-Darstellung
+        d.required_features |= adapter.features() & wgpu::Features::POLYGON_MODE_LINE;
+        // optional: BC-Texturen und Textur-Binding-Arrays für Materialien
+        render::request_texture_features(adapter.features(), &adapter.limits(), &mut d);
+        d
+    });
+    let wgpu_options = egui_wgpu::WgpuConfiguration {
+        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+        surface: egui_wgpu::SurfaceConfig {
+            present_mode: if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync },
+            ..egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT
+        },
+        ..Default::default()
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("bettereditor")
+            .with_inner_size([1600.0, 950.0])
+            .with_min_inner_size([800.0, 500.0]),
+        renderer: eframe::Renderer::Wgpu,
+        // Kein MSAA/Tiefenpuffer für egui – der Viewport rendert offscreen mit eigenem MSAA + Reverse-Z.
+        multisampling: 0,
+        depth_buffer: 0,
+        wgpu_options,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "bettereditor",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::BetterEditorApp::new(cc, logs, cfg, cli)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parsing() {
+        let a = parse_args(["--backend".into(), "vulkan".into(), "D:/m/map.i3d".into(), "--no-vsync".into()]);
+        assert_eq!(a.backend, Some(config::GpuBackend::Vulkan));
+        assert_eq!(a.map, Some(PathBuf::from("D:/m/map.i3d")));
+        assert!(a.no_vsync);
+        let c = parse_args(["--camera".into(), "1,2,3,90,-45".into()]);
+        assert_eq!(c.camera, Some([1.0, 2.0, 3.0, 90.0, -45.0]));
+        assert_eq!(parse_args(["--bench".into(), "5".into()]).bench, Some(5.0));
+        assert_eq!(parse_args(Vec::<String>::new()), CliArgs::default());
+    }
+}

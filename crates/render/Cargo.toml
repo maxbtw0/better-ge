@@ -1,0 +1,17 @@
+[package]
+name = "render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Muss zur wgpu-Version von egui-wgpu passen (eframe 0.35 -> wgpu 29), damit Device/Queue/RenderPass dieselben Typen sind.
+wgpu = { version = "29", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal", "parking_lot"] }
+glam = { version = "0.30", features = ["bytemuck", "serde"] }
+bytemuck = { version = "1", features = ["derive"] }
+tracing = "0.1"
+assets = { path = "../assets" }
+
+[dev-dependencies]
+# Shader-Validierung im Unit-Test (gleiche naga-Version wie wgpu 29).
+naga = { version = "29", features = ["wgsl-in"] }

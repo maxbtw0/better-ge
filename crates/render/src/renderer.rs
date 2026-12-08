@@ -1,0 +1,1231 @@
+//! Szenen-Renderer: Geometrie-Arena, Instanzen mit CPU-Culling, Draw-Liste, Terrain, Pipelines.
+//!
+//! Aufbau (vorbereitet für GPU-driven Rendering):
+//! - **Geometrie-Arena**: alle Meshes liegen in *einem* Vertex- und *einem* Indexpuffer
+//!   (`base_vertex`/`first_index` pro Mesh, siehe [`GeometryBatch`]).
+//! - **Instanzen**: ein globaler Storage-Buffer (`array<Instance>`), nach Mesh sortiert. Die Instanzen
+//!   werden in Slot-Reihenfolge übergeben ([`SceneRenderer::set_scene_instances`]) und einzeln
+//!   aktualisiert ([`SceneRenderer::update_instance`]) – nur geänderte Instanzen gehen zur GPU.
+//! - **Culling** (CPU, pro Frame bei Kamera-/Instanzänderung): Sichtbarkeit, `clipDistance`, LOD-Bereich,
+//!   Frustum gegen die Bounding-Sphere. Ergebnis ist eine Indexliste (`visible: array<u32>`) und pro Mesh
+//!   ein [`DrawCommand`] im Layout von `DrawIndexedIndirectArgs`. Später kann ein Compute-Shader dieselbe
+//!   Struktur erzeugen.
+
+use std::borrow::Cow;
+use std::time::Instant;
+
+use glam::{Mat4, Vec3, Vec4};
+use wgpu::util::DeviceExt;
+
+use crate::culling::{within_view_distance, world_sphere, Frustum, LodRange};
+use crate::geometry::{GeometryBatch, MeshRange};
+use crate::material::{GpuMaterial, MaterialDesc, MaterialPass};
+use crate::math::{CameraParams, CameraUniform, DrawCommand, Instance, Vertex};
+use crate::terrain::{patch_mesh, TerrainChunk, TerrainData};
+use crate::textures::{TextureCaps, TextureId, TexturePool};
+
+/// Konfiguration der Render-Ziele, für die die Pipelines gebaut werden.
+#[derive(Clone, Copy, Debug)]
+pub struct RendererConfig {
+    pub color_format: wgpu::TextureFormat,
+    pub depth_format: wgpu::TextureFormat,
+    pub sample_count: u32,
+}
+
+impl Default for RendererConfig {
+    fn default() -> Self {
+        Self {
+            color_format: crate::target::HDR_FORMAT,
+            depth_format: crate::target::DEPTH_FORMAT,
+            sample_count: crate::target::DEFAULT_MSAA,
+        }
+    }
+}
+
+/// Darstellungsoptionen (später: Viewport-Menü).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderSettings {
+    pub show_grid: bool,
+    pub show_axes: bool,
+    pub show_terrain: bool,
+    /// Drahtgitter statt schattiert (nur wenn das Gerät `POLYGON_MODE_LINE` hat).
+    pub wireframe: bool,
+    /// `clipDistance` beachten (aus = unbegrenzte Sichtweite; LOD-Bereiche gelten immer).
+    pub use_view_distance: bool,
+    /// Terrain-Detail: Chunk wird unterteilt, solange Abstand < Chunkgröße · Faktor.
+    pub terrain_detail: f32,
+    /// Richtung *zur* Sonne.
+    pub sun_direction: Vec3,
+    pub sun_intensity: f32,
+    /// Hintergrundfarbe (linear).
+    pub clear_color: [f64; 4],
+    /// Materialtexturen verwenden (aus = nur Farben/Zahlenwerte).
+    pub textures: bool,
+    /// Normal Maps verwenden.
+    pub normal_maps: bool,
+    /// Normal Maps in DirectX-Konvention (Y−) lesen; Standard OpenGL (Y+), an mapUS plausibilisiert [H].
+    pub normal_map_directx: bool,
+    /// Faktor für das Umgebungslicht.
+    pub ambient: f32,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            show_axes: true,
+            show_terrain: true,
+            wireframe: false,
+            use_view_distance: true,
+            terrain_detail: 2.0,
+            sun_direction: Vec3::new(0.45, 0.8, 0.35),
+            sun_intensity: 1.5,
+            clear_color: [0.012, 0.013, 0.016, 1.0],
+            textures: true,
+            normal_maps: true,
+            normal_map_directx: false,
+            ambient: 1.0,
+        }
+    }
+}
+
+/// Handle auf ein hochgeladenes Mesh (einen Indexbereich der Arena).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MeshId(pub u32);
+
+/// Eine Instanz, wie die App sie übergibt (Slot-Reihenfolge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneInstance {
+    pub mesh: MeshId,
+    pub model: Mat4,
+    /// Linearer RGB-Grundfarbwert (nur Anzeige ohne Material, z. B. Tests).
+    pub color: Vec4,
+    /// Index in die Materialtabelle ([`SceneRenderer::set_materials`]); 0 = Standardmaterial.
+    pub material: u32,
+    /// Sichtweite (`f32::INFINITY` = unbegrenzt).
+    pub clip_distance: f32,
+    pub lod: Option<LodRange>,
+    pub visible: bool,
+    pub selected: bool,
+}
+
+impl SceneInstance {
+    pub fn new(mesh: MeshId, model: Mat4) -> Self {
+        Self {
+            mesh,
+            model,
+            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            material: 0,
+            clip_distance: f32::INFINITY,
+            lod: None,
+            visible: true,
+            selected: false,
+        }
+    }
+
+    fn gpu(&self) -> Instance {
+        let mut c = self.color;
+        // a > 1.5 markiert die Auswahl (Shader hebt hervor).
+        c.w = if self.selected { 2.0 } else { 1.0 };
+        let mut i = Instance::new(self.model, c);
+        i.params[0] = self.material;
+        i
+    }
+}
+
+/// Statistik für Statusleiste/Overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RenderStats {
+    pub meshes: u32,
+    /// Alle Instanzen (inkl. ausgeblendeter/gecullter).
+    pub instances: u32,
+    /// Nach Culling gezeichnete Instanzen.
+    pub visible_instances: u32,
+    pub draw_calls: u32,
+    /// Gezeichnete Dreiecke (Meshes + Terrain).
+    pub triangles: u64,
+    pub terrain_chunks: u32,
+    /// Dauer des letzten CPU-Cullings in ms.
+    pub cull_ms: f32,
+    /// Geladene Materialtexturen und ihr Grafikspeicher.
+    pub textures: u32,
+    pub texture_bytes: u64,
+}
+
+/// Wachsender GPU-Puffer (Kapazität verdoppelt sich; Inhalt wird bei Bedarf GPU-seitig kopiert).
+struct GrowBuffer {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    len: u64,
+    usage: wgpu::BufferUsages,
+    label: &'static str,
+}
+
+impl GrowBuffer {
+    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> Self {
+        let usage = usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let capacity = capacity.max(256);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: capacity, usage, mapped_at_creation: false });
+        Self { buffer, capacity, len: 0, usage, label }
+    }
+
+    /// Stellt Kapazität sicher (ohne Inhalt zu erhalten); `true`, wenn der Puffer neu angelegt wurde.
+    fn reserve(&mut self, device: &wgpu::Device, needed: u64) -> bool {
+        if needed <= self.capacity {
+            return false;
+        }
+        let new_cap = grow_capacity(self.capacity, needed);
+        self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(self.label),
+            size: new_cap,
+            usage: self.usage,
+            mapped_at_creation: false,
+        });
+        self.capacity = new_cap;
+        true
+    }
+
+    /// Ersetzt den Inhalt; `true`, wenn der Puffer neu angelegt wurde.
+    fn write_all(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> bool {
+        let padded = align_to(bytes.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+        let grew = self.reserve(device, padded);
+        if bytes.len() as u64 == padded {
+            if !bytes.is_empty() {
+                queue.write_buffer(&self.buffer, 0, bytes);
+            }
+        } else {
+            let mut v = bytes.to_vec();
+            v.resize(padded as usize, 0);
+            queue.write_buffer(&self.buffer, 0, &v);
+        }
+        self.len = padded;
+        grew
+    }
+}
+
+/// Neue Kapazität: mindestens `needed`, sonst Verdopplung.
+pub(crate) fn grow_capacity(current: u64, needed: u64) -> u64 {
+    let mut cap = current.max(256);
+    while cap < needed {
+        cap = cap.saturating_mul(2);
+    }
+    cap
+}
+
+pub(crate) fn align_to(v: u64, align: u64) -> u64 {
+    v.div_ceil(align) * align
+}
+
+/// Culling-Daten einer Instanz (in Mesh-sortierter Reihenfolge).
+#[derive(Clone, Copy, Debug)]
+struct CullEntry {
+    sphere: Vec4,
+    clip_distance: f32,
+    lod: Option<LodRange>,
+    visible: bool,
+    material: u32,
+}
+
+/// Instanzen nach Mesh sortiert + Culling. Reine CPU-Logik (testbar ohne GPU).
+#[derive(Default)]
+pub(crate) struct InstanceSet {
+    /// sortierte Position → Slot
+    sorted: Vec<u32>,
+    /// Slot → sortierte Position
+    slot_pos: Vec<u32>,
+    /// Slot → Mesh
+    slot_mesh: Vec<MeshId>,
+    /// `mesh_start[m]..mesh_start[m+1]` = sortierte Positionen von Mesh m
+    mesh_start: Vec<u32>,
+    cull: Vec<CullEntry>,
+    gpu: Vec<Instance>,
+    /// Sortierte Positionen, deren GPU-Daten sich geändert haben.
+    dirty: Vec<u32>,
+    dirty_all: bool,
+}
+
+impl InstanceSet {
+    /// Baut die Menge neu. Instanzen mit unbekanntem Mesh (`mesh >= spheres.len()`) werden ignoriert.
+    pub fn set(&mut self, instances: &[SceneInstance], mesh_spheres: &[Vec4]) {
+        let nm = mesh_spheres.len();
+        let mut counts = vec![0u32; nm + 1];
+        for i in instances {
+            if (i.mesh.0 as usize) < nm {
+                counts[i.mesh.0 as usize + 1] += 1;
+            }
+        }
+        for m in 0..nm {
+            counts[m + 1] += counts[m];
+        }
+        self.mesh_start = counts.clone();
+        let total = counts[nm] as usize;
+        let mut next = counts;
+        self.sorted = vec![u32::MAX; total];
+        self.slot_pos = vec![u32::MAX; instances.len()];
+        self.slot_mesh = instances.iter().map(|i| i.mesh).collect();
+        self.cull = vec![CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, material: 0 }; total];
+        self.gpu = vec![Instance::new(Mat4::IDENTITY, Vec4::ZERO); total];
+        for (slot, inst) in instances.iter().enumerate() {
+            let m = inst.mesh.0 as usize;
+            if m >= nm {
+                continue;
+            }
+            let p = next[m] as usize;
+            next[m] += 1;
+            self.sorted[p] = slot as u32;
+            self.slot_pos[slot] = p as u32;
+            self.write(p, inst, mesh_spheres[m]);
+        }
+        self.dirty.clear();
+        self.dirty_all = true;
+    }
+
+    fn write(&mut self, p: usize, inst: &SceneInstance, local_sphere: Vec4) {
+        self.cull[p] = CullEntry {
+            sphere: world_sphere(&inst.model, local_sphere),
+            clip_distance: inst.clip_distance,
+            lod: inst.lod,
+            visible: inst.visible,
+            material: inst.material,
+        };
+        self.gpu[p] = inst.gpu();
+    }
+
+    /// Aktualisiert einen Slot. `false`, wenn ein Neuaufbau nötig ist (unbekannter Slot oder anderes Mesh).
+    pub fn update(&mut self, slot: usize, inst: &SceneInstance, mesh_spheres: &[Vec4]) -> bool {
+        let Some(&p) = self.slot_pos.get(slot) else { return false };
+        if p == u32::MAX || self.slot_mesh[slot] != inst.mesh {
+            return false;
+        }
+        self.write(p as usize, inst, mesh_spheres[inst.mesh.0 as usize]);
+        if !self.dirty_all {
+            self.dirty.push(p);
+        }
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.gpu.len()
+    }
+
+    /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Pass ([`MaterialPass::index`]).
+    /// `passes[material]` = Pass des Materials (unbekannte Materialien: deckend). In `visible` liegen die
+    /// Instanzen pass-weise hintereinander (deckend, Ausschnitt, Blending), `first_instance` zeigt hinein.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cull(
+        &self,
+        meshes: &[MeshRange],
+        passes: &[MaterialPass],
+        frustum: &Frustum,
+        cam: Vec3,
+        use_view_distance: bool,
+        visible: &mut Vec<u32>,
+        draws: &mut [Vec<DrawCommand>; 3],
+    ) {
+        visible.clear();
+        let mut lists: [Vec<u32>; 3] = Default::default();
+        for d in draws.iter_mut() {
+            d.clear();
+        }
+        for (m, range) in meshes.iter().enumerate() {
+            let (s, e) = (self.mesh_start[m] as usize, self.mesh_start[m + 1] as usize);
+            let firsts = [lists[0].len(), lists[1].len(), lists[2].len()];
+            for p in s..e {
+                let c = &self.cull[p];
+                if !c.visible {
+                    continue;
+                }
+                let clip = if use_view_distance { c.clip_distance } else { f32::INFINITY };
+                if !within_view_distance(c.sphere, clip, c.lod.as_ref(), cam) {
+                    continue;
+                }
+                if !frustum.intersects_sphere(c.sphere.truncate(), c.sphere.w) {
+                    continue;
+                }
+                let pass = passes.get(c.material as usize).copied().unwrap_or_default();
+                lists[pass.index()].push(p as u32);
+            }
+            if range.index_count == 0 {
+                continue;
+            }
+            for k in 0..3 {
+                let count = (lists[k].len() - firsts[k]) as u32;
+                if count > 0 {
+                    draws[k].push(DrawCommand {
+                        index_count: range.index_count,
+                        instance_count: count,
+                        first_index: range.first_index,
+                        base_vertex: range.base_vertex,
+                        first_instance: firsts[k] as u32,
+                    });
+                }
+            }
+        }
+        for k in 0..3 {
+            let offset = visible.len() as u32;
+            for d in &mut draws[k] {
+                d.first_instance += offset;
+            }
+            visible.extend_from_slice(&lists[k]);
+        }
+    }
+}
+
+struct TerrainGpu {
+    data: TerrainData,
+    uniform: wgpu::Buffer,
+    _texture: wgpu::Texture,
+    texture_view: wgpu::TextureView,
+    chunks: GrowBuffer,
+    chunk_list: Vec<TerrainChunk>,
+    bind_group: wgpu::BindGroup,
+    visible: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TerrainUniform {
+    model: [[f32; 4]; 4],
+    /// width, height, heightScale, unitsPerPixel
+    dims: [f32; 4],
+    color: [f32; 4],
+}
+
+/// Der Szenen-Renderer. Unabhängig von egui: arbeitet nur mit wgpu-Device/Queue/RenderPass.
+pub struct SceneRenderer {
+    config: RendererConfig,
+    pub settings: RenderSettings,
+
+    vertices: GrowBuffer,
+    indices: GrowBuffer,
+    meshes: Vec<MeshRange>,
+    mesh_spheres: Vec<Vec4>,
+
+    set: InstanceSet,
+    instances: GrowBuffer,
+    visible_buf: GrowBuffer,
+    visible: Vec<u32>,
+    /// Draws je Pass (deckend, Ausschnitt, Blending).
+    draws: [Vec<DrawCommand>; 3],
+    cull_dirty: bool,
+    last_cull: Option<(Mat4, Vec3, bool)>,
+    stats: RenderStats,
+
+    camera_buf: wgpu::Buffer,
+    frame_layout: wgpu::BindGroupLayout,
+    frame_bind_group: wgpu::BindGroup,
+
+    /// Mesh-Pipelines je Pass (deckend, Ausschnitt, Blending).
+    mesh_pipelines: [wgpu::RenderPipeline; 3],
+    mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
+
+    material_layout: wgpu::BindGroupLayout,
+    material_buf: GrowBuffer,
+    material_bind_group: wgpu::BindGroup,
+    material_bind_dirty: bool,
+    sampler: wgpu::Sampler,
+    materials: Vec<GpuMaterial>,
+    passes: Vec<MaterialPass>,
+    pool: TexturePool,
+    grid_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    axis_lines: wgpu::Buffer,
+    axis_vertex_count: u32,
+
+    terrain_layout: wgpu::BindGroupLayout,
+    terrain_pipeline: wgpu::RenderPipeline,
+    terrain_wire_pipeline: Option<wgpu::RenderPipeline>,
+    patch_vertices: wgpu::Buffer,
+    patch_indices: wgpu::Buffer,
+    patch_index_count: u32,
+    terrain: Option<TerrainGpu>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 4],
+}
+
+fn storage_entry(binding: u32, visibility: wgpu::ShaderStages, min: u64) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(min),
+        },
+        count: None,
+    }
+}
+
+fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(size),
+        },
+        count: None,
+    }
+}
+
+impl SceneRenderer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, config: RendererConfig) -> Self {
+        let caps = TextureCaps::from_device(device);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::scene())),
+        });
+        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::mesh(caps.bindless))),
+        });
+        tracing::info!(
+            "Materialtexturen: {} (BC {}, {} Plätze)",
+            if caps.bindless { "Binding-Array" } else { "nicht verfügbar – nur Farben" },
+            if caps.bc { "direkt" } else { "per CPU dekomprimiert" },
+            caps.slots
+        );
+
+        let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera uniform"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame layout"),
+            entries: &[
+                uniform_entry(0, std::mem::size_of::<CameraUniform>() as u64),
+                storage_entry(1, wgpu::ShaderStages::VERTEX, std::mem::size_of::<Instance>() as u64),
+                storage_entry(2, wgpu::ShaderStages::VERTEX, 4),
+            ],
+        });
+        let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain layout"),
+            entries: &[
+                uniform_entry(0, std::mem::size_of::<TerrainUniform>() as u64),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage_entry(2, wgpu::ShaderStages::VERTEX, std::mem::size_of::<TerrainChunk>() as u64),
+            ],
+        });
+
+        let vertices = GrowBuffer::new(device, "geometry vertices", wgpu::BufferUsages::VERTEX, 1 << 16);
+        let indices = GrowBuffer::new(device, "geometry indices", wgpu::BufferUsages::INDEX, 1 << 16);
+        let instances = GrowBuffer::new(device, "instances", wgpu::BufferUsages::STORAGE, std::mem::size_of::<Instance>() as u64 * 1024);
+        let visible_buf = GrowBuffer::new(device, "visible instances", wgpu::BufferUsages::STORAGE, 4 * 4096);
+        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, &instances.buffer, &visible_buf.buffer);
+
+        let mut material_entries = vec![
+            storage_entry(0, wgpu::ShaderStages::FRAGMENT, std::mem::size_of::<GpuMaterial>() as u64),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        if caps.bindless {
+            material_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: std::num::NonZeroU32::new(caps.slots),
+            });
+        }
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material layout"),
+            entries: &material_entries,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let pool = TexturePool::new(device, queue, caps);
+        let materials = vec![MaterialDesc::default().gpu()];
+        let mut material_buf = GrowBuffer::new(device, "materials", wgpu::BufferUsages::STORAGE, 64 * 1024);
+        material_buf.write_all(device, queue, bytemuck::cast_slice(&materials));
+        let material_bind_group = Self::make_material_bind_group(device, &material_layout, &material_buf.buffer, &sampler, &pool);
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene pipeline layout"),
+            bind_group_layouts: &[Some(&frame_layout)],
+            immediate_size: 0,
+        });
+        let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh pipeline layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
+            immediate_size: 0,
+        });
+        let terrain_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain pipeline layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&terrain_layout)],
+            immediate_size: 0,
+        });
+
+        let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
+        let depth = |write: bool| {
+            Some(wgpu::DepthStencilState {
+                format: config.depth_format,
+                depth_write_enabled: Some(write),
+                // Reverse-Z.
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            })
+        };
+        let opaque_target = [Some(wgpu::ColorTargetState { format: config.color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+        let alpha_target = [Some(wgpu::ColorTargetState {
+            format: config.color_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+
+        let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+        let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh pipeline"),
+            layout: Some(&mesh_layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                }],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                // Map-Meshes sind oft einseitig modelliert (Zäune, Blätter, Planen) und GE zeichnet sie je nach
+                // Material doppelseitig – ohne Materialauswertung zeichnen wir beidseitig.
+                cull_mode: None,
+                polygon_mode,
+                ..Default::default()
+            },
+            depth_stencil: depth(pass != MaterialPass::Blend),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some(match pass {
+                    MaterialPass::Opaque => "fs_mesh",
+                    MaterialPass::Cutout => "fs_mesh_cutout",
+                    MaterialPass::Blend => "fs_mesh_blend",
+                }),
+                targets: if pass == MaterialPass::Blend { &alpha_target } else { &opaque_target },
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let mesh_pipelines = MaterialPass::ALL.map(|p| mk_mesh(wgpu::PolygonMode::Fill, p));
+        let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque));
+
+        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grid pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_grid"), buffers: &[], compilation_options: Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: depth(false),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_grid"),
+                targets: &alpha_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("line pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_line"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                }],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: depth(true),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_line"),
+                targets: &alpha_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let mk_terrain = |polygon_mode: wgpu::PolygonMode| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain pipeline"),
+            layout: Some(&terrain_pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_terrain"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, polygon_mode, ..Default::default() },
+            depth_stencil: depth(true),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_terrain"),
+                targets: &opaque_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let terrain_pipeline = mk_terrain(wgpu::PolygonMode::Fill);
+        let terrain_wire_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line));
+
+        let axis = |p: [f32; 3], c: [f32; 4]| [LineVertex { position: [0.0; 3], color: c }, LineVertex { position: p, color: c }];
+        let axis_data: Vec<LineVertex> = [
+            axis([5.0, 0.0, 0.0], [1.0, 0.15, 0.15, 1.0]),
+            axis([0.0, 5.0, 0.0], [0.2, 1.0, 0.2, 1.0]),
+            axis([0.0, 0.0, 5.0], [0.25, 0.4, 1.0, 1.0]),
+        ]
+        .concat();
+        let axis_lines = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("axis lines"),
+            contents: bytemuck::cast_slice(&axis_data),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let (pv, pi) = patch_mesh();
+        let patch_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("terrain patch vertices"),
+            contents: bytemuck::cast_slice(&pv),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let patch_indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("terrain patch indices"),
+            contents: bytemuck::cast_slice(&pi),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        Self {
+            config,
+            settings: RenderSettings::default(),
+            vertices,
+            indices,
+            meshes: Vec::new(),
+            mesh_spheres: Vec::new(),
+            set: InstanceSet::default(),
+            instances,
+            visible_buf,
+            visible: Vec::new(),
+            draws: Default::default(),
+            cull_dirty: true,
+            last_cull: None,
+            stats: RenderStats::default(),
+            camera_buf,
+            frame_layout,
+            frame_bind_group,
+            mesh_pipelines,
+            mesh_wire_pipeline,
+            material_layout,
+            material_buf,
+            material_bind_group,
+            material_bind_dirty: false,
+            sampler,
+            materials,
+            passes: vec![MaterialPass::Opaque],
+            pool,
+            grid_pipeline,
+            line_pipeline,
+            axis_lines,
+            axis_vertex_count: axis_data.len() as u32,
+            terrain_layout,
+            terrain_pipeline,
+            terrain_wire_pipeline,
+            patch_vertices,
+            patch_indices,
+            patch_index_count: pi.len() as u32,
+            terrain: None,
+        }
+    }
+
+    fn make_frame_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        camera: &wgpu::Buffer,
+        instances: &wgpu::Buffer,
+        visible: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame bind group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: visible.as_entire_binding() },
+            ],
+        })
+    }
+
+    fn make_material_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        materials: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        pool: &TexturePool,
+    ) -> wgpu::BindGroup {
+        let views = pool.views();
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: materials.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ];
+        if pool.caps().bindless {
+            entries.push(wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureViewArray(&views) });
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material bind group"), layout, entries: &entries })
+    }
+
+    // ------------------------------------------------------------------ Materialien & Texturen
+
+    /// Fähigkeiten des Geräts für Materialtexturen.
+    pub fn texture_caps(&self) -> TextureCaps {
+        self.pool.caps()
+    }
+
+    /// Lädt eine Materialtextur hoch (`srgb` für Farb-, nicht für Daten-Texturen).
+    pub fn upload_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &assets::TextureData,
+        srgb: bool,
+        label: &str,
+    ) -> Result<TextureId, String> {
+        self.pool.upload(device, queue, data, srgb, label)
+    }
+
+    pub fn release_texture(&mut self, id: TextureId) {
+        self.pool.release(id);
+    }
+
+    /// Ersetzt die Materialtabelle (Index = [`SceneInstance::material`]). Ein leeres Slice behält das
+    /// Standardmaterial an Index 0.
+    pub fn set_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, materials: &[MaterialDesc]) {
+        let defaults = [MaterialDesc::default()];
+        let src = if materials.is_empty() { &defaults[..] } else { materials };
+        self.materials = src.iter().map(MaterialDesc::gpu).collect();
+        let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
+        if passes != self.passes {
+            self.passes = passes;
+            self.cull_dirty = true;
+        }
+        if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {
+            self.material_bind_dirty = true;
+        }
+    }
+
+    fn rebind_frame(&mut self, device: &wgpu::Device) {
+        self.frame_bind_group =
+            Self::make_frame_bind_group(device, &self.frame_layout, &self.camera_buf, &self.instances.buffer, &self.visible_buf.buffer);
+    }
+
+    pub fn config(&self) -> RendererConfig {
+        self.config
+    }
+
+    /// Drahtgitter-Darstellung verfügbar (Gerät unterstützt `POLYGON_MODE_LINE`).
+    pub fn supports_wireframe(&self) -> bool {
+        self.mesh_wire_pipeline.is_some()
+    }
+
+    /// Ersetzt die gesamte Geometrie (und verwirft alle Instanzen).
+    pub fn set_geometry(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &GeometryBatch) {
+        self.vertices.write_all(device, queue, bytemuck::cast_slice(&batch.vertices));
+        self.indices.write_all(device, queue, bytemuck::cast_slice(&batch.indices));
+        self.meshes = batch.meshes.clone();
+        self.mesh_spheres = batch.meshes.iter().map(|m| m.sphere).collect();
+        self.set.set(&[], &self.mesh_spheres);
+        self.cull_dirty = true;
+        tracing::debug!(meshes = self.meshes.len(), vertices = batch.vertices.len(), "Geometrie hochgeladen");
+    }
+
+    /// Ersetzt alle Instanzen (Slot = Index in `instances`).
+    pub fn set_scene_instances(&mut self, instances: &[SceneInstance]) {
+        self.set.set(instances, &self.mesh_spheres);
+        self.cull_dirty = true;
+    }
+
+    /// Aktualisiert eine Instanz. `false`, wenn der Slot unbekannt ist oder das Mesh wechselt
+    /// (dann [`Self::set_scene_instances`] aufrufen).
+    pub fn update_instance(&mut self, slot: usize, inst: &SceneInstance) -> bool {
+        let ok = self.set.update(slot, inst, &self.mesh_spheres);
+        self.cull_dirty |= ok;
+        ok
+    }
+
+    /// Setzt das Terrain (oder entfernt es mit `None`).
+    pub fn set_terrain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: Option<TerrainData>) {
+        self.terrain = data.map(|data| {
+            let size = wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("terrain heightmap"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(&data.heights),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(data.width * 2), rows_per_image: Some(data.height) },
+                size,
+            );
+            let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain uniform"),
+                size: std::mem::size_of::<TerrainUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let chunks = GrowBuffer::new(device, "terrain chunks", wgpu::BufferUsages::STORAGE, 16 * 1024);
+            let bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &uniform, &texture_view, &chunks.buffer);
+            let t = TerrainGpu { data, uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(), bind_group, visible: true };
+            Self::write_terrain_uniform(queue, &t);
+            t
+        });
+        self.cull_dirty = true;
+    }
+
+    fn terrain_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+        view: &wgpu::TextureView,
+        chunks: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain bind group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 2, resource: chunks.as_entire_binding() },
+            ],
+        })
+    }
+
+    fn write_terrain_uniform(queue: &wgpu::Queue, t: &TerrainGpu) {
+        let d = &t.data;
+        let u = TerrainUniform {
+            model: d.model.to_cols_array_2d(),
+            dims: [d.width as f32, d.height as f32, d.height_scale, d.units_per_pixel],
+            color: [0.085, 0.11, 0.055, 1.0],
+        };
+        queue.write_buffer(&t.uniform, 0, bytemuck::bytes_of(&u));
+    }
+
+    /// Weltmatrix/Sichtbarkeit des Terrains ändern (z. B. nach Verschieben des TerrainTransformGroup).
+    pub fn set_terrain_transform(&mut self, queue: &wgpu::Queue, model: Mat4, visible: bool) {
+        if let Some(t) = &mut self.terrain {
+            t.data.model = model;
+            t.visible = visible;
+            Self::write_terrain_uniform(queue, t);
+            self.cull_dirty = true;
+        }
+    }
+
+    /// Terrain-Daten (Höhenabfrage, Picking).
+    pub fn terrain(&self) -> Option<&TerrainData> {
+        self.terrain.as_ref().map(|t| &t.data)
+    }
+
+    /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams) {
+        let mut u = CameraUniform::new(camera, self.settings.sun_direction, self.settings.sun_intensity);
+        let st = &self.settings;
+        let b = |v: bool| if v { 1.0 } else { 0.0 };
+        u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
+        queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+        if self.pool.dirty || self.material_bind_dirty {
+            self.material_bind_group = Self::make_material_bind_group(device, &self.material_layout, &self.material_buf.buffer, &self.sampler, &self.pool);
+            self.pool.dirty = false;
+            self.material_bind_dirty = false;
+        }
+
+        // Instanzdaten
+        let mut rebind = false;
+        if self.set.dirty_all {
+            rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(&self.set.gpu));
+            self.set.dirty_all = false;
+            self.set.dirty.clear();
+        } else if !self.set.dirty.is_empty() {
+            let mut d = std::mem::take(&mut self.set.dirty);
+            d.sort_unstable();
+            d.dedup();
+            if d.len() > 4096 {
+                queue.write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(&self.set.gpu));
+            } else {
+                // zusammenhängende Läufe gemeinsam schreiben
+                let size = std::mem::size_of::<Instance>() as u64;
+                let mut i = 0;
+                while i < d.len() {
+                    let mut j = i + 1;
+                    while j < d.len() && d[j] == d[j - 1] + 1 {
+                        j += 1;
+                    }
+                    let (a, b) = (d[i] as usize, d[j - 1] as usize + 1);
+                    queue.write_buffer(&self.instances.buffer, a as u64 * size, bytemuck::cast_slice(&self.set.gpu[a..b]));
+                    i = j;
+                }
+            }
+        }
+
+        // Culling nur bei Änderung von Kamera, Instanzen oder Einstellungen
+        let vp = camera.view_proj();
+        let key = (vp, camera.position, self.settings.use_view_distance);
+        if self.cull_dirty || self.last_cull != Some(key) {
+            let t = Instant::now();
+            let frustum = Frustum::from_view_proj(vp);
+            let mut visible = std::mem::take(&mut self.visible);
+            let mut draws = std::mem::take(&mut self.draws);
+            self.set.cull(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws);
+            self.visible = visible;
+            self.draws = draws;
+            if !self.visible.is_empty() {
+                rebind |= self.visible_buf.write_all(device, queue, bytemuck::cast_slice(&self.visible));
+            }
+            if let Some(tg) = &mut self.terrain {
+                tg.data.select_chunks(camera.position, &frustum, self.settings.terrain_detail.max(0.5), &mut tg.chunk_list);
+                if !tg.chunk_list.is_empty() && tg.chunks.write_all(device, queue, bytemuck::cast_slice(&tg.chunk_list)) {
+                    tg.bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &tg.uniform, &tg.texture_view, &tg.chunks.buffer);
+                }
+            }
+            self.cull_dirty = false;
+            self.last_cull = Some(key);
+            self.stats.cull_ms = t.elapsed().as_secs_f32() * 1e3;
+        }
+        if rebind {
+            self.rebind_frame(device);
+        }
+        let terrain_chunks = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain).map_or(0, |t| t.chunk_list.len() as u32);
+        self.stats.meshes = self.meshes.len() as u32;
+        self.stats.instances = self.set.len() as u32;
+        self.stats.visible_instances = self.visible.len() as u32;
+        self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32;
+        self.stats.terrain_chunks = terrain_chunks;
+        self.stats.triangles = self.draws.iter().flatten().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum::<u64>()
+            + terrain_chunks as u64 * (self.patch_index_count / 3) as u64;
+        self.stats.textures = self.pool.len() as u32;
+        self.stats.texture_bytes = self.pool.bytes();
+    }
+
+    /// Aktuelle Draw-Liste eines Passes (Layout = `DrawIndexedIndirectArgs`), z. B. für einen späteren
+    /// Indirect-Buffer.
+    pub fn draw_commands(&self, pass: MaterialPass) -> &[DrawCommand] {
+        &self.draws[pass.index()]
+    }
+
+    pub fn stats(&self) -> RenderStats {
+        self.stats
+    }
+
+    /// Zeichnet die Szene in einen bereits begonnenen Render-Pass, dessen Ziele zu [`RendererConfig`] passen.
+    pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+
+        if let Some(t) = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain && !t.chunk_list.is_empty()) {
+            let wire = self.terrain_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
+            pass.set_pipeline(wire.unwrap_or(&self.terrain_pipeline));
+            pass.set_bind_group(1, &t.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.patch_vertices.slice(..));
+            pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
+        }
+
+        let wire = self.mesh_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
+        let draw_pass = |pass: &mut wgpu::RenderPass<'_>, k: usize| {
+            if self.draws[k].is_empty() {
+                return;
+            }
+            pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
+            pass.set_bind_group(1, &self.material_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+            pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for d in &self.draws[k] {
+                pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
+            }
+        };
+        draw_pass(pass, MaterialPass::Opaque.index());
+        draw_pass(pass, MaterialPass::Cutout.index());
+
+        if self.settings.show_axes {
+            pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, self.axis_lines.slice(..));
+            pass.draw(0..self.axis_vertex_count, 0..1);
+        }
+
+        // Transparente Materialien (Tiefentest an, ohne Tiefenschreiben; unsortiert).
+        draw_pass(pass, MaterialPass::Blend.index());
+
+        // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
+        if self.settings.show_grid {
+            pass.set_pipeline(&self.grid_pipeline);
+            pass.draw(0..6, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::perspective_reverse_z;
+
+    #[test]
+    fn draw_command_matches_wgpu_indirect_layout() {
+        let d = DrawCommand { index_count: 1, instance_count: 2, first_index: 3, base_vertex: -4, first_instance: 5 };
+        let w = wgpu::util::DrawIndexedIndirectArgs { index_count: 1, instance_count: 2, first_index: 3, base_vertex: -4, first_instance: 5 };
+        assert_eq!(bytemuck::bytes_of(&d), w.as_bytes());
+    }
+
+    #[test]
+    fn capacity_growth() {
+        assert_eq!(grow_capacity(256, 100), 256);
+        assert_eq!(grow_capacity(256, 257), 512);
+        assert_eq!(grow_capacity(1024, 5000), 8192);
+        assert_eq!(align_to(5, 4), 8);
+        assert_eq!(align_to(8, 4), 8);
+    }
+
+    fn meshes() -> (Vec<MeshRange>, Vec<Vec4>) {
+        let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let m = vec![
+            MeshRange { base_vertex: 0, first_index: 0, index_count: 36, sphere: s },
+            MeshRange { base_vertex: 24, first_index: 36, index_count: 6, sphere: s },
+        ];
+        (m, vec![s, s])
+    }
+
+    fn at(mesh: u32, z: f32) -> SceneInstance {
+        SceneInstance::new(MeshId(mesh), Mat4::from_translation(Vec3::new(0.0, 0.0, z)))
+    }
+
+    fn frustum() -> Frustum {
+        let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        Frustum::from_view_proj(perspective_reverse_z(60f32.to_radians(), 1.0, 0.1) * view)
+    }
+
+    #[test]
+    fn instances_are_sorted_by_mesh_and_culled() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        // Slots: 0 = Mesh 1 vorn, 1 = Mesh 0 hinter der Kamera, 2 = Mesh 0 vorn, 3 = unbekanntes Mesh
+        let insts = [at(1, -10.0), at(0, 10.0), at(0, -20.0), at(7, -5.0)];
+        set.set(&insts, &s);
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.sorted, vec![1, 2, 0]);
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert_eq!(vis, vec![1, 2], "sortierte Positionen: Slot 2 (Mesh 0), Slot 0 (Mesh 1)");
+        let draws = &draws[0];
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[0], DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 0 });
+        assert_eq!(draws[1].first_instance, 1);
+        assert_eq!(draws[1].base_vertex, 24);
+    }
+
+    #[test]
+    fn update_hides_moves_and_marks_dirty() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        set.set(&[at(0, -10.0), at(0, -12.0)], &s);
+        set.dirty_all = false;
+        let mut hidden = at(0, -10.0);
+        hidden.visible = false;
+        assert!(set.update(0, &hidden, &s));
+        let mut far = at(0, -500.0);
+        far.clip_distance = 100.0;
+        assert!(set.update(1, &far, &s));
+        assert_eq!(set.dirty, vec![0, 1]);
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert!(vis.is_empty() && draws.iter().all(Vec::is_empty));
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, false, &mut vis, &mut draws);
+        assert_eq!(vis, vec![1], "ohne Sichtweite: nur noch die ausgeblendete fehlt");
+        // LOD gilt auch ohne Sichtweite
+        let mut lod = at(0, -12.0);
+        lod.lod = Some(LodRange { center: Vec3::new(0.0, 0.0, -12.0), min: 0.0, max: 5.0 });
+        assert!(set.update(1, &lod, &s));
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, false, &mut vis, &mut draws);
+        assert!(vis.is_empty());
+        // anderes Mesh → Neuaufbau nötig
+        assert!(!set.update(0, &at(1, -10.0), &s));
+        assert!(!set.update(9, &at(0, -10.0), &s));
+    }
+
+    #[test]
+    fn selected_flag_goes_to_alpha() {
+        let mut i = at(0, 0.0);
+        assert_eq!(i.gpu().color[3], 1.0);
+        i.selected = true;
+        assert_eq!(i.gpu().color[3], 2.0);
+        i.material = 7;
+        assert_eq!(i.gpu().params, [7, 0, 0, 0]);
+    }
+
+    #[test]
+    fn culling_splits_instances_by_material_pass() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        // Material 0 deckend, 1 Ausschnitt, 2 Blending; unbekanntes Material 9 → deckend
+        let mk = |mesh, z, mat| SceneInstance { material: mat, ..at(mesh, z) };
+        set.set(&[mk(0, -10.0, 2), mk(0, -11.0, 0), mk(0, -12.0, 1), mk(1, -13.0, 1), mk(1, -14.0, 9)], &s);
+        let passes = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend];
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        // deckend: Slot 1 (Mesh 0), Slot 4 (Mesh 1); Ausschnitt: Slot 2, Slot 3; Blending: Slot 0
+        assert_eq!(vis, vec![1, 4, 2, 3, 0]);
+        assert_eq!(draws[0].iter().map(|d| (d.first_instance, d.instance_count)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+        assert_eq!(draws[1].iter().map(|d| (d.first_instance, d.base_vertex)).collect::<Vec<_>>(), [(2, 0), (3, 24)]);
+        assert_eq!(draws[2], [DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 4 }]);
+    }
+}

@@ -1,0 +1,220 @@
+//! Textur-Pool für Materialien: Upload (BC direkt oder CPU-dekomprimiert), Slots für ein
+//! Binding-Array („bindless“: ein Bind-Group für alle Materialien, Index pro Material im Storage-Buffer).
+
+use assets::{TexFormat, TextureData};
+
+/// Anzahl der Plätze im Textur-Binding-Array (Slot 0 = weiße Ersatztextur). mapUS braucht ~1.200.
+pub const MAX_TEXTURE_SLOTS: u32 = 4096;
+
+/// Handle auf eine Textur im Pool (Index ins Binding-Array, nie 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextureId(pub u32);
+
+/// Was das Gerät für Materialtexturen kann.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureCaps {
+    /// Binding-Array mit nicht-uniformer Indizierung (sonst: keine Texturen, nur Farben).
+    pub bindless: bool,
+    /// BC1–BC7 direkt hochladen (sonst CPU-Dekompression nach RGBA8).
+    pub bc: bool,
+    /// Plätze im Binding-Array.
+    pub slots: u32,
+}
+
+impl TextureCaps {
+    pub fn from_device(device: &wgpu::Device) -> Self {
+        let f = device.features();
+        let bindless = f.contains(BINDLESS_FEATURES) && device.limits().max_binding_array_elements_per_shader_stage >= 256;
+        let slots = MAX_TEXTURE_SLOTS.min(device.limits().max_binding_array_elements_per_shader_stage);
+        TextureCaps { bindless, bc: f.contains(wgpu::Features::TEXTURE_COMPRESSION_BC), slots: if bindless { slots } else { 0 } }
+    }
+}
+
+const BINDLESS_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
+    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+
+/// Ergänzt einen Device-Deskriptor um die optionalen Features/Limits für Materialtexturen
+/// (nur was der Adapter kann). Für `egui_wgpu::WgpuSetupCreateNew::device_descriptor`.
+pub fn request_texture_features(adapter_features: wgpu::Features, adapter_limits: &wgpu::Limits, desc: &mut wgpu::DeviceDescriptor<'_>) {
+    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES);
+    if adapter_features.contains(BINDLESS_FEATURES) {
+        desc.required_limits.max_binding_array_elements_per_shader_stage =
+            adapter_limits.max_binding_array_elements_per_shader_stage.min(MAX_TEXTURE_SLOTS.max(desc.required_limits.max_binding_array_elements_per_shader_stage));
+    }
+}
+
+/// wgpu-Format für Texturdaten.
+pub fn wgpu_format(f: TexFormat, srgb: bool) -> wgpu::TextureFormat {
+    use wgpu::TextureFormat as W;
+    match (f, srgb) {
+        (TexFormat::Bc1, false) => W::Bc1RgbaUnorm,
+        (TexFormat::Bc1, true) => W::Bc1RgbaUnormSrgb,
+        (TexFormat::Bc2, false) => W::Bc2RgbaUnorm,
+        (TexFormat::Bc2, true) => W::Bc2RgbaUnormSrgb,
+        (TexFormat::Bc3, false) => W::Bc3RgbaUnorm,
+        (TexFormat::Bc3, true) => W::Bc3RgbaUnormSrgb,
+        (TexFormat::Bc4, _) => W::Bc4RUnorm,
+        (TexFormat::Bc5, _) => W::Bc5RgUnorm,
+        (TexFormat::Bc7, false) => W::Bc7RgbaUnorm,
+        (TexFormat::Bc7, true) => W::Bc7RgbaUnormSrgb,
+        (TexFormat::Rgba8, false) => W::Rgba8Unorm,
+        (TexFormat::Rgba8, true) => W::Rgba8UnormSrgb,
+    }
+}
+
+/// Muss die Textur vor dem Upload auf der CPU dekomprimiert werden?
+/// (keine BC-Unterstützung, oder Basisgröße kein Vielfaches von 4 – WebGPU-Regel für BC.)
+pub fn needs_cpu_decode(data: &TextureData, bc_supported: bool) -> bool {
+    data.format.is_compressed() && (!bc_supported || !data.width.is_multiple_of(4) || !data.height.is_multiple_of(4))
+}
+
+struct Slot {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bytes: u64,
+}
+
+/// Plätze des Binding-Arrays mit den hochgeladenen Texturen.
+pub struct TexturePool {
+    caps: TextureCaps,
+    slots: Vec<Option<Slot>>,
+    free: Vec<u32>,
+    dummy: wgpu::TextureView,
+    bytes: u64,
+    /// Binding-Array muss neu gebunden werden.
+    pub(crate) dirty: bool,
+}
+
+impl TexturePool {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, caps: TextureCaps) -> Self {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("white texture"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            tex.as_image_copy(),
+            &[255; 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let dummy = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { caps, slots: vec![None], free: Vec::new(), dummy, bytes: 0, dirty: true }
+    }
+
+    pub fn caps(&self) -> TextureCaps {
+        self.caps
+    }
+
+    /// Belegter Grafikspeicher (Summe der Mip-Daten) in Bytes.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Lädt eine Textur hoch. `srgb`: Farbtextur (Diffuse/Emissive) statt Daten (Normal/Gloss).
+    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData, srgb: bool, label: &str) -> Result<TextureId, String> {
+        if !self.caps.bindless {
+            return Err("Gerät unterstützt keine Textur-Binding-Arrays".into());
+        }
+        let slot = match self.free.pop() {
+            Some(s) => s,
+            None if (self.slots.len() as u32) < self.caps.slots => {
+                self.slots.push(None);
+                self.slots.len() as u32 - 1
+            }
+            None => return Err(format!("Textur-Pool voll ({} Plätze)", self.caps.slots)),
+        };
+        let decoded;
+        let data = if needs_cpu_decode(data, self.caps.bc) {
+            decoded = data.decompressed().map_err(|e| e.to_string())?;
+            &decoded
+        } else {
+            data
+        };
+        let format = wgpu_format(data.format, srgb);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 },
+            mip_level_count: data.mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let b = data.format.block_dim();
+        for (level, bytes) in data.mips.iter().enumerate() {
+            let (w, h) = ((data.width >> level).max(1), (data.height >> level).max(1));
+            let rows = h.div_ceil(b);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(data.format.row_bytes(w) as u32), rows_per_image: Some(rows) },
+                // physische Größe (auf Blockgröße gerundet)
+                wgpu::Extent3d { width: w.div_ceil(b) * b, height: rows * b, depth_or_array_layers: 1 },
+            );
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bytes = data.byte_size() as u64;
+        self.bytes += bytes;
+        self.slots[slot as usize] = Some(Slot { _texture: texture, view, bytes });
+        self.dirty = true;
+        Ok(TextureId(slot))
+    }
+
+    /// Gibt eine Textur frei (Materialien, die sie noch nutzen, zeigen die Ersatztextur).
+    pub fn release(&mut self, id: TextureId) {
+        if let Some(s) = self.slots.get_mut(id.0 as usize).and_then(Option::take) {
+            self.bytes -= s.bytes;
+            self.free.push(id.0);
+            self.dirty = true;
+        }
+    }
+
+    /// Alle Plätze des Binding-Arrays (leere = Ersatztextur).
+    pub(crate) fn views(&self) -> Vec<&wgpu::TextureView> {
+        (0..self.caps.slots as usize).map(|i| self.slots.get(i).and_then(|s| s.as_ref()).map_or(&self.dummy, |s| &s.view)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_and_cpu_decode_decision() {
+        assert_eq!(wgpu_format(TexFormat::Bc1, true), wgpu::TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(wgpu_format(TexFormat::Bc7, false), wgpu::TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(wgpu_format(TexFormat::Bc5, true), wgpu::TextureFormat::Bc5RgUnorm, "Normal Maps nie sRGB");
+        let t = |w, h, f| TextureData { width: w, height: h, format: f, srgb_hint: None, mips: vec![] };
+        assert!(!needs_cpu_decode(&t(8, 8, TexFormat::Bc1), true));
+        assert!(needs_cpu_decode(&t(8, 8, TexFormat::Bc1), false));
+        assert!(needs_cpu_decode(&t(2, 2, TexFormat::Bc1), true), "BC braucht Vielfache von 4");
+        assert!(!needs_cpu_decode(&t(3, 3, TexFormat::Rgba8), false));
+    }
+
+    #[test]
+    fn requested_features_respect_adapter() {
+        let mut d = wgpu::DeviceDescriptor::default();
+        let lim = wgpu::Limits { max_binding_array_elements_per_shader_stage: 500_000, ..Default::default() };
+        request_texture_features(wgpu::Features::TEXTURE_COMPRESSION_BC, &lim, &mut d);
+        assert_eq!(d.required_features, wgpu::Features::TEXTURE_COMPRESSION_BC);
+        assert_eq!(d.required_limits.max_binding_array_elements_per_shader_stage, 0, "ohne Bindless-Features");
+        request_texture_features(wgpu::Features::all(), &lim, &mut d);
+        assert!(d.required_features.contains(BINDLESS_FEATURES));
+        assert_eq!(d.required_limits.max_binding_array_elements_per_shader_stage, MAX_TEXTURE_SLOTS);
+    }
+}

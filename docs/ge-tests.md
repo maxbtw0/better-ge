@@ -60,3 +60,36 @@ Nach dem Speichern: GE hat alle 847 Attachments neu erzeugt, gleiche Größe. 23
 nur in einzelnen Bytes im BVH-Teil von `tm` (Muster: Bytes im 8er-Raster → vermutlich uninitialisiertes Padding).
 `cm` immer identisch, Mesh-Daten immer identisch. GE speichert mit neuem Zufalls-Seed (131) und in anderer Entity-Reihenfolge.
 Folge: Cooking ist deterministisch; unser Editor kann zur Not ohne Cooking speichern, GE/Engine kocht nach (mit Warnung).
+
+## T5_rotation_visibility
+Erste Testmap, die mit dem Rust-Szenenmodell erzeugt wurde (`cargo run -p scene --example make_t5`). Zusätzlich zu mapUS
+gibt es zwei Kopien des Sunflower-Silos (Silo bei Welt ca. x −886, z −550). **Nicht speichern** (`$data`-Pfade!).
+1. `T5_rot_90_90_0` (45 m südlich des Silos, +Z): TransformGroup mit `rotation="90 90 0"`, Kind = Silo.
+   Hypothese R = Rz·Ry·Rx → der Silo **liegt** und seine Spitze zeigt nach **Welt +X** (rote Achse im Gizmo).
+   Bei umgekehrter Reihenfolge zeigt sie nach **+Z** (blaue Achse). Wohin zeigt die Spitze?
+2. `T5_hiddenParent` (45 m nördlich, −Z): TransformGroup mit `visibility="false"`, Kind `T5_visibleChildOfHidden` ist sichtbar
+   gesetzt. Ist der Silo im Viewport zu sehen?
+3. Lädt die Map ohne neue Warnungen?
+Ergebnis: ✅ lädt ohne Probleme. Silo liegt wie vorhergesagt (R = Rz·Ry·Rx bestätigt). Kind unter unsichtbarem
+Eltern-Node ist unsichtbar → Sichtbarkeit vererbt sich.
+
+## T6_clipDistance
+Erzeugt mit `cargo run -p scene --example make_t6`. **Nicht speichern** (`$data`-Pfade!). Drei Silo-Kopien beim
+Sunflower-Silo (Welt ca. x −886, z −550):
+- 60 m östlich: Gruppe `T6_clipParent50` (`clipDistance="50"`) mit `T6_A_noOwnClip` (kein eigener Wert) und daneben
+  (15 m weiter östlich) `T6_B_ownClip500` (eigener Wert 500).
+- 60 m westlich: `T6_C_ownClip50` (eigener Wert 50, Gruppe ohne clipDistance) = Referenz, verschwindet sicher bei ~50 m.
+Prüfen: Kamera nahe an die östlichen Silos, dann langsam > 60 m wegfliegen. Verschwindet A? Verschwindet B?
+- beide weg → Gruppen-clipDistance gilt für den ganzen Teilbaum (Minimum)
+- nur A weg → vererbt, eigener Wert überschreibt
+- keiner weg → clipDistance wird nicht vererbt
+Ergebnis: ✅ Gruppe 50, Kinder effektiv 1000000 (Standard ohne Attribut) bzw. 500 → clipDistance wird **nicht vererbt**.
+
+## T7_materials (Vorschlag, noch nicht erzeugt)
+Ziel: Material-Hypothesen aus `docs/format/i3d-scene.md` („Materialien“) im GE prüfen.
+1. Material ohne `specularColor` und ohne Gloss Map öffnen: welche Glätte/Metalligkeit zeigt der GE-Material-Editor?
+2. Glätte 0,7 / Metalligkeit 0,3 setzen und speichern → steht `specularColor="0.7 1 0.3"` in der i3d (G = 1)?
+3. Bump Tiefe auf 1 zurücksetzen → verschwindet `bumpDepth`? Shading Rate 1x1 → verschwindet `shadingRate`?
+4. Diffuse Map zuweisen (DDS wählen): schreibt GE `.dds` oder `.png` in `<File filename>`? Verschwindet `diffuseColor`?
+5. Normal-Map-Richtung: Silo-Nahaufnahme im GE und in bettereditor (OpenGL vs. „DirectX (Y−)“) vergleichen.
+

@@ -5,10 +5,13 @@
 *.gdm
 *.grle
 *.dds
-tests/
+/tests/
 samples/
 /Screenshot*.png
 # Python
 __pycache__/
 *.pyc
 *.pkl
+
+# Rust
+/target/

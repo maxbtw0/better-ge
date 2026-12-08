@@ -1,0 +1,68 @@
+//! scene – the editor's document model.
+//!
+//! The lossless i3d ([`i3dxml::Document`]) is the source of truth: commands edit its attributes/elements
+//! directly; the scenegraph (pre-order node list, local/world matrices, effective visibility), the file
+//! and material tables are derived from it and updated incrementally.
+//!
+//! ```no_run
+//! use scene::{Command, ExtractOptions, MapDocument};
+//! let mut map = MapDocument::open("mapUS.i3d")?;
+//! let shapes = map.render_instances(&ExtractOptions::default());
+//! let groups = scene::group_by_shape(&shapes); // shapeId -> instance indices
+//! let node = map.find_by_name("sun").unwrap();
+//! map.execute(Command::Rename { node, name: "sun2".into() })?;
+//! let changes = map.take_changes(); // for UI/renderer
+//! map.undo();
+//! map.save_with("D:/work/mapUS.i3d", &scene::SaveOptions { persp: Some((glam::Vec3::ZERO, glam::Vec3::ZERO)) })?;
+//! # let _ = (groups, changes);
+//! # Ok::<(), scene::SceneError>(())
+//! ```
+//!
+//! Design for bindings: no lifetimes in public core types, everything addressed by [`NodeId`]
+//! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
+
+mod command;
+mod document;
+mod graph;
+mod history;
+pub mod math;
+pub mod paths;
+mod render;
+mod selection;
+mod tables;
+
+pub use command::{ChangeSet, Command, CommandOutput};
+pub use document::{LoadTimings, MapDocument, OpenOptions, SaveOptions, SaveReport};
+pub use graph::{NodeKind, NODE_TAGS};
+pub use i3dxml::NodeId;
+pub use math::Transform;
+pub use paths::PathConfig;
+pub use render::{group_by_shape, ExtractOptions, RenderInstance};
+pub use selection::Selection;
+pub use tables::{FileEntry, Material, MaterialTexture};
+
+/// Re-exports for consumers (math types in the API).
+pub use glam;
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SceneError {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("{path}: {source}")]
+    Parse { path: PathBuf, source: i3dxml::ParseError },
+    #[error("{path}: {source}")]
+    Shapes { path: PathBuf, source: shapes::Error },
+    #[error("edit failed: {0}")]
+    Edit(#[from] i3dxml::EditError),
+    /// Refused to write into the basegame (or another protected directory).
+    #[error("refusing to write into protected directory: {0}")]
+    ProtectedPath(PathBuf),
+    #[error("invalid node id {0:?}")]
+    InvalidNode(NodeId),
+    #[error("{0:?} is not a scene node")]
+    NotASceneNode(NodeId),
+    #[error("{0}")]
+    Invalid(String),
+}

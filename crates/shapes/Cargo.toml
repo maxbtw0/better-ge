@@ -1,0 +1,9 @@
+[package]
+name = "shapes"
+description = "Reader/writer for GIANTS Engine .i3d.shapes files (FS25): cipher, container, typed entities"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = "2"

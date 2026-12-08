@@ -1,0 +1,12 @@
+[package]
+name = "scene"
+description = "Editor document model: lossless i3d as source of truth, derived scenegraph, commands, undo/redo"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+i3dxml = { path = "../i3dxml" }
+shapes = { path = "../shapes" }
+glam = "0.30"
+thiserror = "2"

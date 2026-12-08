@@ -1,0 +1,30 @@
+[package]
+name = "app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bettereditor"
+path = "src/main.rs"
+
+[dependencies]
+render = { path = "../render" }
+scene = { path = "../scene" }
+i3dxml = { path = "../i3dxml" }
+shapes = { path = "../shapes" }
+terrain = { path = "../terrain" }
+rfd = "0.15"
+
+# UI. Versionen sind aufeinander abgestimmt (egui 0.35 / wgpu 29) und laufen mit Rust 1.94.
+# egui 0.36+ / egui_dock 0.21+ verlangen Rust >= 1.95.
+eframe = { version = "0.35", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11", "wayland"] }
+egui_dock = { version = "0.20", features = ["serde"] }
+egui-phosphor = "0.13"
+
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+dirs = "6"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry", "tracing-log"] }

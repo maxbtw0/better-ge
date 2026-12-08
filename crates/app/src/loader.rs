@@ -1,0 +1,200 @@
+//! Laden einer Map im Hintergrund-Thread: i3d + shapes, Geometrie-Batch, Instanz-Extraktion, Terrain.
+//! Die GPU-Uploads macht danach der UI-Thread (schnell, da alles vorbereitet ist).
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use render::glam::Mat4;
+use render::{GeometryBatch, TerrainData};
+use scene::{MapDocument, NodeKind, OpenOptions};
+
+use crate::render_sync::{build_geometry, MeshTable, RenderSync};
+
+/// Fortschritt für die Statusleiste.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    pub stage: String,
+    /// 0..1
+    pub fraction: f32,
+}
+
+/// Ergebnis eines Ladevorgangs.
+pub struct LoadedMap {
+    pub map: MapDocument,
+    pub geometry: GeometryBatch,
+    pub table: MeshTable,
+    pub sync: RenderSync,
+    pub terrain: Option<TerrainData>,
+    pub timings: LoadReport,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LoadReport {
+    pub open_ms: f64,
+    pub geometry_ms: f64,
+    pub extract_ms: f64,
+    pub terrain_ms: f64,
+    pub total_ms: f64,
+    pub terrain_note: Option<String>,
+}
+
+pub struct LoadJob {
+    pub path: PathBuf,
+    pub progress: Arc<Mutex<Progress>>,
+    rx: Receiver<Result<Box<LoadedMap>, String>>,
+}
+
+impl LoadJob {
+    /// Startet den Ladevorgang; `notify` wird nach Fortschrittsänderungen/Ende aufgerufen (Repaint).
+    pub fn spawn(path: PathBuf, notify: impl Fn() + Send + 'static) -> LoadJob {
+        let progress = Arc::new(Mutex::new(Progress { stage: "Lese i3d und shapes…".into(), fraction: 0.05 }));
+        let (tx, rx) = mpsc::channel();
+        let p = progress.clone();
+        let path2 = path.clone();
+        std::thread::Builder::new()
+            .name("map-loader".into())
+            .spawn(move || {
+                let set = |stage: &str, f: f32| {
+                    if let Ok(mut g) = p.lock() {
+                        *g = Progress { stage: stage.into(), fraction: f };
+                    }
+                    notify();
+                };
+                let r = load(&path2, &set).map(Box::new);
+                let _ = tx.send(r);
+                notify();
+            })
+            .expect("Lade-Thread");
+        LoadJob { path, progress, rx }
+    }
+
+    /// `Some`, sobald fertig.
+    pub fn poll(&self) -> Option<Result<Box<LoadedMap>, String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("Lade-Thread abgebrochen".into())),
+        }
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.progress.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+/// Lädt synchron (auch für Tests/Benchmarks).
+pub fn load(path: &Path, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, String> {
+    let t0 = Instant::now();
+    let mut rep = LoadReport::default();
+    let map = MapDocument::open_with(path, OpenOptions::default()).map_err(|e| e.to_string())?;
+    rep.open_ms = t0.elapsed().as_secs_f64() * 1e3;
+    progress("Bereite Meshes vor…", 0.45);
+    let t = Instant::now();
+    let (geometry, table) = build_geometry(&map);
+    rep.geometry_ms = t.elapsed().as_secs_f64() * 1e3;
+    progress("Extrahiere Instanzen…", 0.65);
+    let t = Instant::now();
+    let sync = RenderSync::extract(&map, &table);
+    rep.extract_ms = t.elapsed().as_secs_f64() * 1e3;
+    progress("Lade Terrain…", 0.8);
+    let t = Instant::now();
+    let terrain = match load_terrain(&map) {
+        Ok(t) => t,
+        Err(e) => {
+            rep.terrain_note = Some(e);
+            None
+        }
+    };
+    rep.terrain_ms = t.elapsed().as_secs_f64() * 1e3;
+    rep.total_ms = t0.elapsed().as_secs_f64() * 1e3;
+    progress("Lade auf die GPU…", 0.95);
+    Ok(LoadedMap { map, geometry, table, sync, terrain, timings: rep })
+}
+
+/// Heightmap des ersten TerrainTransformGroup (heightMapId → File → 16-bit-PNG). Basegame wird nur gelesen.
+pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
+    let Some(node) = map.nodes().iter().copied().find(|&n| map.kind(n) == NodeKind::TerrainTransformGroup) else {
+        return Ok(None);
+    };
+    let file_id: u32 = map
+        .attr(node, "heightMapId")
+        .and_then(|v| v.trim().parse().ok())
+        .ok_or_else(|| "Terrain ohne heightMapId".to_string())?;
+    let file = map.file(file_id).ok_or_else(|| format!("heightMapId {file_id}: kein <File>"))?;
+    let grid = terrain::png_io::load_heightmap(&file.path).map_err(|e| format!("{}: {e}", file.path.display()))?;
+    let f = |k: &str, d: f32| map.attr(node, k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+    let model = map.world_matrix(node).unwrap_or(Mat4::IDENTITY);
+    Ok(Some(TerrainData::new(grid.width as u32, grid.height as u32, grid.data, f("heightScale", 255.0), f("unitsPerPixel", 1.0), model)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render::glam::Vec3;
+
+    fn map_us() -> Option<PathBuf> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        p.exists().then_some(p)
+    }
+
+    /// Lädt mapUS komplett (wie die App) und prüft die Terrain-Lage gegen Objekte der Map:
+    /// Für ReferenceNodes (Bäume/Placeables) und Shapes direkt unter Gruppen wird die Abweichung
+    /// Objekt-y − Terrainhöhe(x, z) unter mehreren Lage-Hypothesen gemessen.
+    #[test]
+    fn map_us_full_load_and_terrain_alignment() {
+        let Some(path) = map_us() else { return };
+        let l = load(&path, &|_, _| {}).expect("mapUS lädt");
+        let r = &l.timings;
+        eprintln!(
+            "mapUS: {:.0} ms gesamt (open {:.0}, meshes {:.0}, extract {:.0}, terrain {:.0}); {} meshes, {:.2} Mio. Dreiecke, {} Instanzen; subsets abs {} rel {}",
+            r.total_ms, r.open_ms, r.geometry_ms, r.extract_ms, r.terrain_ms,
+            l.geometry.meshes.len(), l.geometry.triangle_count() as f64 / 1e6, l.sync.instances.len(),
+            l.table.subsets_absolute, l.table.subsets_relative
+        );
+        assert!(l.sync.instances.len() > 50_000);
+        let Some(t) = &l.terrain else {
+            eprintln!("Terrain nicht geladen: {:?}", r.terrain_note);
+            return;
+        };
+        assert_eq!((t.width, t.height), (2049, 2049));
+        let map = &l.map;
+        let pts: Vec<Vec3> = map
+            .nodes()
+            .iter()
+            .filter(|&&n| map.kind(n) == scene::NodeKind::ReferenceNode)
+            .filter_map(|&n| map.world_matrix(n))
+            .map(|m| m.w_axis.truncate())
+            .collect();
+        assert!(pts.len() > 1000);
+        type Variant = (&'static str, fn(Vec3) -> (f32, f32));
+        let variants: [Variant; 5] = [
+            ("zentriert", |p| (p.x, p.z)),
+            ("z gespiegelt", |p| (p.x, -p.z)),
+            ("x gespiegelt", |p| (-p.x, p.z)),
+            ("x/z vertauscht", |p| (p.z, p.x)),
+            ("Ecke im Ursprung", |p| (p.x - 1024.0, p.z - 1024.0)),
+        ];
+        let mut best = (f32::MAX, "");
+        for (name, f) in variants {
+            let mut d: Vec<f32> = pts
+                .iter()
+                .filter_map(|&p| {
+                    let (x, z) = f(p);
+                    t.height_at_local(x, z).map(|h| (p.y - h).abs())
+                })
+                .collect();
+            d.sort_by(|a, b| a.total_cmp(b));
+            let med = d[d.len() / 2];
+            let within = d.iter().filter(|&&v| v < 0.5).count() as f32 / d.len() as f32;
+            eprintln!("{name:18}: Median |y - h| = {med:7.3} m, < 0.5 m: {:5.1} % (n = {})", within * 100.0, d.len());
+            if med < best.0 {
+                best = (med, name);
+            }
+        }
+        assert_eq!(best.1, "zentriert", "Hypothese: zentriert, x → Spalte, z → Zeile");
+        assert!(best.0 < 0.5);
+    }
+}
+
