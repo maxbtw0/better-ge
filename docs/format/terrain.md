@@ -49,4 +49,6 @@ Endwert eines Pixels = Bereichswerte zusammengesetzt (Bereich 0 in den unteren B
 - `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2 [H]
 - `*.terrain.nmap.cache` 8.388.608 B = 2048²·2 (Normal Map?) [H]
 - `*.terrain.occluders.cache` – unbekannt
-Vermutlich von GE regenerierbar → Test geplant.
+GE erzeugt alle drei beim Speichern [GE, T3]. Nach Änderung nur von densityMap_ground: `lod.type` ändert sich lokal
+(97 von 2048 4k-Blöcken), `nmap` und `occluders` identisch → lod.type hängt am Detail-/Bodenlayer, nmap an der Heightmap [H].
+Für unseren Editor: Caches dürfen fehlen bzw. veraltet sein, GE/Spiel erzeugen sie neu [H für das Spiel].

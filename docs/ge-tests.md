@@ -39,13 +39,16 @@ Prüfen:
 2. Ist um den Silo ein gegrubbertes Quadrat zu sehen?
 3. Entstehen beim Laden `.cache`-Dateien im Ordner?
 4. Speichern → ich vergleiche, ob GE die GDM/GRLE byte-identisch zu unserem Encoder schreibt.
-Ergebnis: ✅ lädt fehlerfrei, gegrubbertes Quadrat sichtbar. (Punkte 3/4 offen)
+Ergebnis: ✅ lädt fehlerfrei, gegrubbertes Quadrat sichtbar. Nach dem Speichern: alle 110 GDM/GRLE/PNG **byte-identisch** zu
+unseren Dateien (inkl. unserer geänderten densityMap_ground.gdm) → GE-Encoder = unser Encoder. GE legt die 3 `.cache` beim Speichern an.
+i3d: einzige Änderungen = `<File>`-Einträge neu sortiert (nach filename, Bytevergleich) + Kamera.
 
 ## T4_fruits_wheatAndSunflower
 = T3 + `densityMap_fruits.gdm` geändert. Im gegrubberten Quadrat beim Sunflower-Silo:
 westliche Hälfte Weizen (Typindex 7, State 8 = „harvest ready“), östliche Hälfte Sonnenblume (Typindex 13, State 7).
 Prüfen: Lädt? Steht reifer Weizen bzw. Sonnenblumen dort? Wenn der Foliage-Paint-Modus Wert/State anzeigt: welcher State ist es?
-Ergebnis: _offen_
+Ergebnis: ✅ lädt fehlerfrei. Weizen „harvest ready“, Sonnenblume „greenBig2“ (= 7. foliageState in sunflower.xml).
+Nach dem Speichern: densityMap_fruits.gdm byte-identisch zu unserer Version.
 
 ## T2_noCollisionAttachments
 Ändert: bei allen 847 Shapes die vorgekochten Kollisionsdaten (`tm`/`cm`) entfernt (numAttachments = 0).

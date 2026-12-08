@@ -27,9 +27,10 @@ Pixelwert = `typeIndex | (state << numTypeIndexChannels)` [V]
   `<foliageLayer densityMapChannelOffset numDensityMapChannels>` – Hauptlayer Offset 0, 4 Bit (Wachstumszustand);
   manche Früchte (Kartoffel, Rüben, Zuckerrohr, Reis, …) haben einen zweiten Layer Offset 4, 1 Bit (z. B. Kartoffelkraut „haulm“).
   Deshalb 11 = 6 + 4 + 1 Kanäle.
-- Zustandswert v (4 Bit) → v-te `<foliageState>` (1-basiert, 0 = leer) [H, laut Kommentaren in den XMLs, Bits LSB zuerst:
-  „1 0 0 0 – invisible“ = 1]. Offen: meadow nutzt auf der Map Werte > Anzahl definierter States (z. B. 13 = Kommentar „cutRolled“) –
-  Zuordnung von Wert zu State evtl. nicht rein sequentiell. → Test T4.
+- **Zustandswert v = v-te `<foliageState>` der Pflanzen-XML (1-basiert, 0 = leer)** [GE, T4: Weizen 8 = harvestReady,
+  Sonnenblume 7 = greenBig2]. Die States sind frei definierbar: bei `decoFoliage` sind es keine Wachstumsstufen, sondern
+  verschiedene Pflanzenarten (smallDenseMix, rumex, coneflower, …) – ein FoliageType kann so bis zu 15 Arten bündeln.
+  Offen: meadow nutzt auf der Map Werte > Anzahl definierter States (6) – vermutlich unsichtbar/Altlast.
 
 Einzeltyp-Layer (`numTypeIndexChannels="0"`): Pixel = Zustand direkt (decoBush 4 Bit/2048², weed 4 Bit, stone 3 Bit) [V].
 
