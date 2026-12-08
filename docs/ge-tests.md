@@ -39,6 +39,12 @@ Prüfen:
 2. Ist um den Silo ein gegrubbertes Quadrat zu sehen?
 3. Entstehen beim Laden `.cache`-Dateien im Ordner?
 4. Speichern → ich vergleiche, ob GE die GDM/GRLE byte-identisch zu unserem Encoder schreibt.
+Ergebnis: ✅ lädt fehlerfrei, gegrubbertes Quadrat sichtbar. (Punkte 3/4 offen)
+
+## T4_fruits_wheatAndSunflower
+= T3 + `densityMap_fruits.gdm` geändert. Im gegrubberten Quadrat beim Sunflower-Silo:
+westliche Hälfte Weizen (Typindex 7, State 8 = „harvest ready“), östliche Hälfte Sonnenblume (Typindex 13, State 7).
+Prüfen: Lädt? Steht reifer Weizen bzw. Sonnenblumen dort? Wenn der Foliage-Paint-Modus Wert/State anzeigt: welcher State ist es?
 Ergebnis: _offen_
 
 ## T2_noCollisionAttachments
