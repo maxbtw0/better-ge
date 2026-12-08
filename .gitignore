@@ -1,0 +1,13 @@
+# große Binär-/Map-Daten (Referenzmap, Samples, generierte Testmaps)
+*.i3d
+*.i3d.shapes
+*.cache
+*.gdm
+*.grle
+*.dds
+tests/
+samples/
+# Python
+__pycache__/
+*.pyc
+*.pkl
