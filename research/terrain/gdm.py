@@ -88,6 +88,24 @@ def range_widths(h):
     return [b[i + 1] - b[i] for i in range(h["ranges"])]
 
 
+def to_image(h, planes) -> np.ndarray:
+    """Combine ranges and un-chunk -> [dim, dim] uint32 full values."""
+    dim, cs = h["dim"], h["chunk"]; n = dim // cs
+    full = np.zeros(planes[0].shape, np.uint32); shift = 0
+    for p, w in zip(planes, range_widths(h)):
+        full |= p.astype(np.uint32) << shift; shift += w
+    return full.reshape(n, n, cs, cs).transpose(0, 2, 1, 3).reshape(dim, dim)
+
+
+def from_image(h, img) -> list:
+    dim, cs = h["dim"], h["chunk"]; n = dim // cs
+    full = np.asarray(img, np.uint32).reshape(n, cs, n, cs).transpose(0, 2, 1, 3).reshape(n * n, cs * cs)
+    planes = []; shift = 0
+    for w in range_widths(h):
+        planes.append(((full >> shift) & ((1 << w) - 1)).astype(np.uint16)); shift += w
+    return planes
+
+
 def encode(h, planes) -> bytes:
     out = [header_bytes(h)]
     ws = range_widths(h)

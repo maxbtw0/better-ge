@@ -29,6 +29,18 @@ Ergebnis: ✅ lädt fehlerfrei.
 Hypothese: Seed 0 = „unverschlüsselt“. Payload im Klartext, Header-Seed 0. Lädt die Map?
 Ergebnis: ✅ lädt fehlerfrei → Seed 0 = Klartext.
 
+## T3_localTerrain_cultivatedSquare
+Eigenständige Map: alle 112 `$data/maps/mapUS/data/…`-Pfade auf `data/…` umgeschrieben, Terrain-Daten lokal kopiert
+→ **Speichern ist hier sicher.** Keine `.cache`-Dateien beigelegt.
+Änderung: `data/densityMap_ground.gdm` mit unserem Encoder neu geschrieben, Quadrat 96×96 m um den Sunflower-Silo
+(farm06, Welt ca. x −886, z −550) auf GroundType 2 „Cultivated“ gesetzt.
+Prüfen:
+1. Lädt die Map? Warnungen?
+2. Ist um den Silo ein gegrubbertes Quadrat zu sehen?
+3. Entstehen beim Laden `.cache`-Dateien im Ordner?
+4. Speichern → ich vergleiche, ob GE die GDM/GRLE byte-identisch zu unserem Encoder schreibt.
+Ergebnis: _offen_
+
 ## T2_noCollisionAttachments
 Ändert: bei allen 847 Shapes die vorgekochten Kollisionsdaten (`tm`/`cm`) entfernt (numAttachments = 0).
 Prüfen:
