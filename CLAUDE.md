@@ -7,6 +7,8 @@ aber nach den Bedürfnissen des Nutzers. Kommunikation mit dem Nutzer: Deutsch.
 Aktuell **Phase 0 – Formatklärung** (siehe `ROADMAP.md`). Erkenntnisse zum Binärformat stehen in
 `docs/format/`. Jede Behauptung dort ist als **verifiziert** (Roundtrip/GE-Test) oder **Hypothese** markiert.
 
+Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python-API).
+
 ## Struktur
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
   `$data/...`-Pfade zeigen ins Basegame-Installationsverzeichnis.
