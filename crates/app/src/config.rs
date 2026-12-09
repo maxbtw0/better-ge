@@ -11,6 +11,7 @@ use crate::theme::Theme;
 use crate::workspace::{Preset, WorkspaceLayout};
 
 pub const CONFIG_VERSION: u32 = 1;
+pub const TEXTURE_SIZES: [u32; 5] = [512, 1024, 2048, 4096, 8192];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -178,7 +179,7 @@ impl AppConfig {
         };
         match Self::load_from(&path) {
             Ok(Some(c)) => {
-                tracing::info!("Einstellungen geladen: {}", path.display());
+                tracing::info!(success = true, "Einstellungen geladen: {}", path.display());
                 c
             }
             Ok(None) => Self::default(),
@@ -210,11 +211,9 @@ impl AppConfig {
         Ok(Some(c))
     }
 
-    pub fn save(&self) {
-        let Some(path) = config_path() else { return };
-        if let Err(e) = self.save_to(&path) {
-            tracing::error!("Einstellungen konnten nicht gespeichert werden: {e}");
-        }
+    pub fn save(&self) -> Result<(), String> {
+        let path = config_path().ok_or_else(|| "Kein Konfigurationsverzeichnis gefunden".to_string())?;
+        self.save_to(&path)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {

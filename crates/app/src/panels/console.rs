@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText, TextStyle};
 use egui_phosphor::regular as icons;
 use tracing::Level;
 
-use crate::logging::LogBuffer;
+use crate::logging::{LogBuffer, LogEntry};
 use crate::theme::Theme;
 
 pub struct ConsoleState {
@@ -40,12 +40,14 @@ impl ConsoleState {
     }
 }
 
-fn level_color(theme: &Theme, l: Level) -> Color32 {
-    match l {
-        Level::ERROR => theme.error.c(),
-        Level::WARN => theme.warn.c(),
-        Level::INFO => theme.text.c(),
-        _ => theme.text_weak.c(),
+fn entry_style(theme: &Theme, entry: &LogEntry) -> (&'static str, Color32) {
+    match entry.level {
+        Level::ERROR => ("FEHLER", Theme::CONSOLE_ERROR.c()),
+        Level::WARN => ("WARN", Theme::CONSOLE_WARNING.c()),
+        Level::INFO if entry.success => ("OK", Theme::CONSOLE_SUCCESS.c()),
+        Level::INFO => ("INFO", theme.text.c()),
+        Level::DEBUG => ("DEBUG", theme.text_weak.c()),
+        Level::TRACE => ("TRACE", theme.text_weak.c()),
     }
 }
 
@@ -71,12 +73,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
 
     // Gefilterte Einträge sammeln (Lock nur kurz halten).
     let filter = st.filter.to_lowercase();
-    let rows: Vec<(f32, Level, String, String)> = st.logs.with_entries(|entries| {
+    let rows: Vec<LogEntry> = st.logs.with_entries(|entries| {
         entries
             .iter()
             .filter(|e| st.level_visible(e.level))
             .filter(|e| filter.is_empty() || e.message.to_lowercase().contains(&filter) || e.target.contains(&filter))
-            .map(|e| (e.time, e.level, e.target.clone(), e.message.clone()))
+            .cloned()
             .collect()
     });
 
@@ -92,13 +94,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show_rows(ui, row_height, rows.len(), |ui, range| {
-                    for (time, level, target, msg) in &rows[range] {
+                    for entry in &rows[range] {
+                        let (level, color) = entry_style(theme, entry);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{time:8.2}")).monospace().weak());
+                            ui.label(RichText::new(format!("{:8.2}", entry.time)).monospace().weak());
+                            ui.label(RichText::new(format!("{level:6}")).monospace().color(color));
                             if st.show_target {
-                                ui.label(RichText::new(target).monospace().weak());
+                                ui.label(RichText::new(&entry.target).monospace().weak());
                             }
-                            ui.add(egui::Label::new(RichText::new(msg).monospace().color(level_color(theme, *level))).extend());
+                            ui.add(egui::Label::new(RichText::new(&entry.message).monospace().color(color)).extend());
                         });
                     }
                 });

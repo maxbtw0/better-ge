@@ -68,6 +68,10 @@ impl Default for Theme {
 }
 
 impl Theme {
+    pub const CONSOLE_WARNING: Rgb = Rgb::hex(0xe5c46e);
+    pub const CONSOLE_ERROR: Rgb = Rgb::hex(0xee928e);
+    pub const CONSOLE_SUCCESS: Rgb = Rgb::hex(0x9bc7a3);
+
     /// Bisheriges Standard-Theme zum Erkennen unveränderter gespeicherter Farbwerte.
     pub(crate) fn legacy_black() -> Self {
         Self {

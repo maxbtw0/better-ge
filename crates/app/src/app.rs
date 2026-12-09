@@ -10,12 +10,13 @@ use scene::{MapDocument, SaveOptions, SceneError};
 
 use crate::actions;
 use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
-use crate::config::{config_path, AppConfig, GpuBackend};
+use crate::config::{config_path, AppConfig, TEXTURE_SIZES};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
 use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, OpenMap, PanelRequest, PanelState};
 use crate::references::RefLibrary;
 use crate::render_sync::RenderSync;
+use crate::settings::{self, Settings, SettingsWindow};
 use crate::textures::TextureManager;
 use crate::viewport_render::{self, ViewportResources};
 use crate::workspace::{Preset, Tab, WorkspaceLayout};
@@ -109,6 +110,7 @@ pub struct BetterEditorApp {
     /// Startgeometrie der OS-Fenster (Builder bleibt stabil, damit egui nicht gegen den Nutzer ankämpft).
     os_spawn: HashMap<u64, egui::ViewportBuilder>,
     save_dialog: Option<String>,
+    settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
     load_job: Option<LoadJob>,
@@ -229,6 +231,7 @@ impl BetterEditorApp {
             multi_viewport,
             os_spawn: HashMap::new(),
             save_dialog: None,
+            settings_window: None,
             show_controls_help: false,
             show_about: false,
             load_job: None,
@@ -269,13 +272,13 @@ impl BetterEditorApp {
             self.layout = l;
             self.os_spawn.clear();
             self.config.active_workspace = name.to_string();
-            tracing::info!("Workspace \"{name}\" geladen");
+            tracing::info!(success = true, "Workspace \"{name}\" geladen");
             self.persist();
         }
     }
 
-    /// Überträgt den Laufzeitzustand in die Konfiguration und speichert sie.
-    fn persist(&mut self) {
+    /// Überträgt den Laufzeitzustand in die Konfiguration.
+    fn sync_config(&mut self) {
         let v = &self.panels.viewport;
         self.config.nav_scheme = v.nav.scheme;
         self.config.nav_speed = v.nav.speed;
@@ -296,7 +299,17 @@ impl BetterEditorApp {
         self.config.shadow_distance = v.render_settings.shadows.distance;
         self.config.shadow_foliage = v.render_settings.shadows.foliage;
         self.config.current_layout = Some(self.layout.clone());
-        self.config.save();
+    }
+
+    fn persist(&mut self) -> bool {
+        self.sync_config();
+        match self.config.save() {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!("Einstellungen konnten nicht gespeichert werden: {error}");
+                false
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Menü
@@ -407,17 +420,11 @@ impl BetterEditorApp {
             ui.close();
         }
         ui.separator();
-        ui.menu_button(format!("{} Einstellungen", icons::GEAR), |ui| {
-            ui.label(RichText::new("Grafik-Backend (wirkt nach Neustart)").weak());
-            let mut changed = false;
-            for b in GpuBackend::ALL {
-                changed |= ui.radio_value(&mut self.config.gpu_backend, b, b.label()).changed();
-            }
-            changed |= ui.checkbox(&mut self.config.vsync, "VSync (wirkt nach Neustart)").changed();
-            if changed {
-                self.persist();
-            }
-        });
+        if ui.button(format!("{} Einstellungen…", icons::GEAR)).clicked() {
+            self.sync_config();
+            self.settings_window = Some(SettingsWindow::new(&self.config));
+            ui.close();
+        }
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
@@ -529,16 +536,18 @@ impl BetterEditorApp {
             .changed();
         let max_size = self.config.texture_max_size;
         ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
-            for s in [512u32, 1024, 2048, 4096, 8192] {
+            for s in TEXTURE_SIZES {
                 if ui.radio(max_size == s, format!("{s} px")).clicked() {
                     self.config.texture_max_size = s;
                     self.reload_textures(Some(s));
+                    changed = true;
                     ui.close();
                 }
             }
         });
         if ui.button(format!("{} Texturen neu laden", icons::ARROW_CLOCKWISE)).clicked() {
             self.reload_textures(None);
+            changed = true;
             ui.close();
         }
         ui.separator();
@@ -587,8 +596,9 @@ impl BetterEditorApp {
                 r.context_menu(|ui| {
                     if ui.button(format!("{} Löschen", icons::TRASH)).clicked() {
                         self.config.saved_workspaces.remove(&name);
-                        tracing::info!("Workspace \"{name}\" gelöscht");
-                        self.persist();
+                        if self.persist() {
+                            tracing::info!(success = true, "Workspace \"{name}\" gelöscht");
+                        }
                         ui.close();
                     }
                 });
@@ -858,6 +868,7 @@ impl BetterEditorApp {
         let upload_ms = t.elapsed().as_secs_f64() * 1e3;
         let lt = map.load_timings();
         tracing::info!(
+            success = true,
             "Map geladen: {} – {} Nodes, {} Meshes ({:.2} Mio. Dreiecke), {} Instanzen",
             path.display(),
             map.node_count(),
@@ -985,7 +996,7 @@ impl BetterEditorApp {
         };
         match save_map(&mut open.map, &target, persp) {
             Ok(msg) => {
-                tracing::info!("{msg}");
+                tracing::info!(success = true, "{msg}");
                 self.config.push_recent(&target);
                 self.persist();
                 true
@@ -1011,7 +1022,7 @@ impl BetterEditorApp {
             let label = if undo { o.map.undo_label() } else { o.map.redo_label() }.map(str::to_string);
             let ok = if undo { o.map.undo() } else { o.map.redo() };
             if ok {
-                tracing::info!("{}: {}", if undo { "Rückgängig" } else { "Wiederholt" }, label.unwrap_or_default());
+                tracing::info!(success = true, "{}: {}", if undo { "Rückgängig" } else { "Wiederholt" }, label.unwrap_or_default());
             }
         }
     }
@@ -1019,7 +1030,7 @@ impl BetterEditorApp {
     fn delete_selection(&mut self) {
         if let Some(o) = self.panels.open.as_mut() {
             match actions::delete_selection(&mut o.map) {
-                Ok(n) if n > 0 => tracing::info!("{n} Objekt(e) gelöscht"),
+                Ok(n) if n > 0 => tracing::info!(success = true, "{n} Objekt(e) gelöscht"),
                 Ok(_) => {}
                 Err(e) => tracing::error!("Löschen: {e}"),
             }
@@ -1177,6 +1188,7 @@ impl BetterEditorApp {
             let geo = res.scene.geometry_bytes().0;
             let inst = (o.sync.instances.len() * std::mem::size_of::<render::Instance>()) as u64;
             tracing::info!(
+                success = st.missing == 0 && st.failed == 0,
                 "Referenzen geladen: {} Dateien in {:.2} s ({} fehlen, {} Fehler), {} Meshes, {:.2} Mio. Dreiecke, {} Referenz-Instanzen; Arena {:.0} MB, Instanzdaten {:.1} MB; Map gesamt {:.2} s",
                 st.loaded,
                 st.load_seconds.unwrap_or(0.0),
@@ -1274,7 +1286,7 @@ impl BetterEditorApp {
                 s.shadow_draws,
                 s.shadow_triangles as f64 / 1e6
             );
-            tracing::info!("{report}");
+            tracing::info!(success = true, "{report}");
             eprintln!("{report}");
             self.bench = None;
             self.allow_close = true;
@@ -1302,7 +1314,6 @@ impl BetterEditorApp {
             }
         }
         self.materials_dirty = true;
-        self.persist();
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -1314,6 +1325,44 @@ impl BetterEditorApp {
     }
 
     // ------------------------------------------------------------------ Dialoge
+
+    fn apply_settings(&mut self, draft: Settings) -> Result<(), String> {
+        self.sync_config();
+        let mut next = self.config.clone();
+        draft.write_to(&mut next);
+        next.save()?;
+
+        let reload_textures = next.texture_max_size != self.config.texture_max_size;
+        self.config = next;
+        let v = &mut self.panels.viewport;
+        v.nav.scheme = draft.nav_scheme;
+        v.nav.speed = draft.nav_speed;
+        v.render_settings.show_grid = draft.show_grid;
+        v.render_settings.show_axes = draft.show_axes;
+        v.show_polycount = draft.show_polycount;
+        v.render_settings.use_view_distance = draft.use_view_distance;
+        if reload_textures {
+            self.reload_textures(Some(draft.texture_max_size));
+        }
+        tracing::info!(success = true, "Einstellungen gespeichert");
+        Ok(())
+    }
+
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        let Some(mut window) = self.settings_window.take() else { return };
+        match window.show(ctx) {
+            Some(settings::Action::Save(draft)) => {
+                if let Err(error) = self.apply_settings(draft) {
+                    let msg = format!("Einstellungen konnten nicht gespeichert werden: {error}");
+                    tracing::error!("{msg}");
+                    window.save_error = Some(msg);
+                    self.settings_window = Some(window);
+                }
+            }
+            Some(settings::Action::Cancel) => {}
+            None => self.settings_window = Some(window),
+        }
+    }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(action) = self.confirm.clone() {
@@ -1402,8 +1451,9 @@ impl BetterEditorApp {
                 let name = name.trim().to_string();
                 self.config.saved_workspaces.insert(name.clone(), self.layout.clone());
                 self.config.active_workspace = name.clone();
-                tracing::info!("Workspace \"{name}\" gespeichert");
-                self.persist();
+                if self.persist() {
+                    tracing::info!(success = true, "Workspace \"{name}\" gespeichert");
+                }
             } else if keep_open {
                 self.save_dialog = Some(name);
             }
@@ -1454,7 +1504,11 @@ pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3,
         msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { ", neu kodiert" } else { ", kopiert" });
     }
     if !rep.missing_relative_files.is_empty() {
-        msg += &format!(" – {} relative Dateien fehlen am Ziel (z. B. {})", rep.missing_relative_files.len(), rep.missing_relative_files[0]);
+        tracing::warn!(
+            "{} relative Dateien fehlen am Ziel (z. B. {})",
+            rep.missing_relative_files.len(),
+            rep.missing_relative_files[0]
+        );
     }
     Ok(msg)
 }
@@ -1480,9 +1534,10 @@ impl eframe::App for BetterEditorApp {
         // Schließen: bei ungespeicherten Änderungen nachfragen
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_modified() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.settings_window = None;
             self.confirm = Some(PendingAction::Close);
         }
-        if self.confirm.is_none() && self.error_dialog.is_none() {
+        if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
             self.shortcuts(&ctx);
         }
 
@@ -1513,6 +1568,9 @@ impl eframe::App for BetterEditorApp {
         self.show_os_windows(&ctx);
         self.process_requests(&ctx);
         self.dialogs(&ctx);
+        if self.confirm.is_none() && self.error_dialog.is_none() {
+            self.show_settings(&ctx);
+        }
         if std::mem::take(&mut self.panels.scenegraph.request_focus) {
             self.focus_selection();
         }
@@ -1534,8 +1592,9 @@ impl eframe::App for BetterEditorApp {
     }
 
     fn on_exit(&mut self) {
-        self.persist();
-        tracing::info!("Einstellungen gespeichert");
+        if self.persist() {
+            tracing::info!(success = true, "Einstellungen gespeichert");
+        }
     }
 }
 

@@ -279,6 +279,7 @@ impl TextureManager {
             self.load_seconds = Some(secs);
             let st = self.stats();
             tracing::info!(
+                success = st.missing == 0 && st.failed == 0,
                 "Texturen geladen: {} Dateien in {:.2} s ({} fehlen, {} Fehler), {:.0} MB Grafikspeicher, max. {} px{}",
                 st.loaded,
                 secs,

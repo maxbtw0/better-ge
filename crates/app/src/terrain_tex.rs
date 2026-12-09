@@ -127,6 +127,7 @@ impl TerrainTexState {
                     if !self.reported {
                         self.reported = true;
                         tracing::info!(
+                            success = true,
                             "Terrain-Texturen bereit nach {:.2} s (Farbkarte {}² in {ms:.0} ms)",
                             self.started.map_or(0.0, |t| t.elapsed().as_secs_f32()),
                             data.width

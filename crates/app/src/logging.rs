@@ -21,6 +21,7 @@ pub struct LogEntry {
     /// Sekunden seit Programmstart.
     pub time: f32,
     pub level: Level,
+    pub success: bool,
     pub target: String,
     pub message: String,
 }
@@ -101,9 +102,18 @@ struct MessageVisitor {
     message: String,
     fields: String,
     log_target: Option<String>,
+    success: bool,
 }
 
 impl Visit for MessageVisitor {
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if field.name() == "success" {
+            self.success = value;
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
     fn record_str(&mut self, field: &Field, value: &str) {
         if field.name() == "message" {
             self.message.push_str(value);
@@ -131,11 +141,13 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
         // Events aus der log-Brücke tragen das Ziel im Feld `log.target`; `meta.target()` ist dann "log".
         let target = v.log_target.take().unwrap_or_else(|| meta.target().to_string());
         let time = self.start.elapsed().as_secs_f32();
+        let level = *meta.level();
+        let success = level == Level::INFO && v.success;
         let full = v.message + &v.fields;
         // Mehrzeilige Meldungen als einzelne Zeilen ablegen (Konsole nutzt feste Zeilenhöhe).
         for (i, line) in full.lines().enumerate() {
             let message = if i == 0 { line.to_string() } else { format!("    {}", line.trim_start()) };
-            self.buffer.push(LogEntry { time, level: *meta.level(), target: target.clone(), message });
+            self.buffer.push(LogEntry { time, level, success, target: target.clone(), message });
         }
     }
 }
@@ -181,10 +193,28 @@ mod tests {
     }
 
     #[test]
+    fn success_metadata_marks_completed_info_without_becoming_console_text() {
+        let buf = LogBuffer::default();
+        let subscriber = tracing_subscriber::registry().with(ConsoleLayer::new(buf.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("Speichere");
+            tracing::info!(success = true, "Gespeichert");
+            tracing::warn!(success = true, "Textur fehlt");
+        });
+        buf.with_entries(|entries| {
+            assert!(!entries[0].success);
+            assert!(entries[1].success);
+            assert_eq!(entries[1].message, "Gespeichert");
+            assert!(!entries[2].success);
+            assert_eq!(entries[2].level, Level::WARN);
+        });
+    }
+
+    #[test]
     fn ring_buffer_is_bounded() {
         let buf = LogBuffer::default();
         for i in 0..MAX_ENTRIES + 10 {
-            buf.push(LogEntry { time: 0.0, level: Level::INFO, target: "t".into(), message: i.to_string() });
+            buf.push(LogEntry { time: 0.0, level: Level::INFO, success: false, target: "t".into(), message: i.to_string() });
         }
         buf.with_entries(|e| {
             assert_eq!(e.len(), MAX_ENTRIES);
