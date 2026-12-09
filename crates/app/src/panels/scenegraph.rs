@@ -131,16 +131,17 @@ impl ScenegraphState {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme) {
     ui.horizontal(|ui| {
-        ui.label(icons::MAGNIFYING_GLASS);
-        let w = ui.available_width() - 28.0;
-        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text("Search").desired_width(w.max(40.0)));
+        ui.label(RichText::new(icons::MAGNIFYING_GLASS).weak());
+        let clear = ui.spacing().interact_size.y;
+        let w = ui.available_width() - clear - ui.spacing().item_spacing.x;
+        ui.add_sized([w.max(0.0), clear], egui::TextEdit::singleline(&mut st.search).hint_text("Knoten suchen"));
         if ui.add_enabled(!st.search.is_empty(), egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
             st.search.clear();
         }
     });
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Map geladen (Datei → Öffnen…)").color(theme.text_weak.c()));
+        ui.label(RichText::new("Keine Map geladen").weak());
         return;
     };
     // Auswahl von außen (Viewport) → aufklappen + hinscrollen
@@ -241,13 +242,15 @@ fn row_ui(
     let selected = map.selection.contains(n);
     let painter = ui.painter();
     if selected {
-        let mut c = theme.accent.c();
-        if map.selection.primary() != Some(n) {
-            c = c.gamma_multiply(0.6);
+        let primary = map.selection.primary() == Some(n);
+        let base = if primary { theme.widget } else { theme.bg_panel };
+        painter.rect_filled(rect, theme.corner_radius, theme.selection_fill(base));
+        if primary {
+            let marker = egui::Rect::from_center_size(rect.left_center() + egui::vec2(2.0, 0.0), egui::vec2(2.0, row_h - 8.0));
+            painter.rect_filled(marker, 1, theme.accent.c());
         }
-        painter.rect_filled(rect, 2.0, c.gamma_multiply(0.55));
     } else if resp.hovered() {
-        painter.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect, theme.corner_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     // Drop-Ziel-Anzeige
     let mut drop_before = false;
@@ -259,11 +262,17 @@ fn row_ui(
             if drop_before {
                 painter.hline(rect.x_range(), rect.top(), stroke);
             } else {
-                painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, theme.corner_radius, stroke, egui::StrokeKind::Inside);
             }
         }
     }
-    let text_color = if map.is_visible(n) { ui.visuals().text_color() } else { theme.text_weak.c() };
+    let text_color = if !map.is_visible(n) {
+        theme.text_weak.c()
+    } else if selected {
+        theme.text_strong.c()
+    } else {
+        theme.text.c()
+    };
     let font = FontId::proportional(theme.font_size);
     if let Some(e) = &exp {
         let open = st.expanded.contains(&n);

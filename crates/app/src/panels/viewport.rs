@@ -1,7 +1,8 @@
 //! Viewport-Tab: Eingaben → Kamera, Paint-Callback → wgpu-Renderer, Overlay.
 
-use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Sense};
+use eframe::egui::{self, Align2, FontId, PointerButton, RichText, Sense};
 use eframe::egui_wgpu;
+use egui_phosphor::regular as icons;
 use render::glam::{Vec2, Vec3};
 use render::{RenderSettings, RenderStats};
 
@@ -44,7 +45,9 @@ pub fn wheel_notches(events: &[egui::Event]) -> f32 {
         .sum()
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option<&mut OpenMap>) {
+/// Gibt `true` zurück, wenn der Datei-Dialog geöffnet werden soll.
+pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option<&mut OpenMap>) -> bool {
+    let has_map = open.is_some();
     let rect = ui.available_rect_before_wrap();
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
@@ -140,15 +143,50 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             rect,
             ViewportCallback { size_px, camera: st.camera.params(aspect), settings: st.render_settings },
         ));
-    } else {
-        painter.rect_filled(rect, 0.0, Color32::BLACK);
+    } else if !st.has_wgpu {
+        painter.rect_filled(rect, 0.0, theme.bg_input.c());
         painter.text(rect.center(), Align2::CENTER_CENTER, "wgpu nicht verfügbar", FontId::proportional(16.0), theme.error.c());
+        return false;
+    } else {
+        return false;
     }
 
-    // ---- Overlay
-    let weak = theme.text_weak.c();
+    let inset = rect.shrink(8.0);
+    let color = theme.text.c();
     let font = FontId::proportional(theme.font_size - 1.0);
-    painter.text(rect.left_bottom() + egui::vec2(8.0, -6.0), Align2::LEFT_BOTTOM, "persp", font.clone(), weak);
+    let badge = |position, align: Align2, text: String| {
+        let padding = egui::vec2(8.0, 5.0);
+        let galley = painter.layout(text, font.clone(), color, (inset.width() - 2.0 * padding.x).max(0.0));
+        let bounds = align.anchor_size(position, galley.size() + 2.0 * padding);
+        painter.rect_filled(bounds, theme.corner_radius, theme.bg_input.c());
+        painter.galley(bounds.min + padding, galley, color);
+    };
+    if let Some(loading) = &st.loading {
+        badge(rect.center(), Align2::CENTER_CENTER, loading.clone());
+        return false;
+    }
+    if !has_map {
+        let size = egui::vec2(220.0, 86.0).min(inset.size().max(egui::Vec2::ZERO));
+        let bounds = Align2::CENTER_CENTER.align_size_within_rect(size, rect);
+        let mut overlay = ui.new_child(
+            egui::UiBuilder::new().max_rect(bounds).layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        overlay.set_clip_rect(rect.intersect(ui.clip_rect()));
+        return egui::Frame::new()
+            .fill(theme.bg_panel.c())
+            .stroke(egui::Stroke::new(1.0, theme.border.c()))
+            .corner_radius(theme.corner_radius.saturating_add(2))
+            .inner_margin(egui::Margin::same(12))
+            .show(&mut overlay, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Keine Map geladen").strong().size(theme.font_size + 3.0));
+                ui.add_space(4.0);
+                ui.button(format!("{}  Map öffnen…", icons::FOLDER_OPEN)).on_hover_text("Strg+O").clicked()
+            })
+            .inner;
+    }
+
+    badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
     if st.show_polycount {
         let p = st.camera.position;
         let s = &st.stats;
@@ -170,11 +208,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             p.z,
             st.nav.scheme.label(),
         );
-        painter.text(rect.left_top() + egui::vec2(8.0, 6.0), Align2::LEFT_TOP, info, font.clone(), weak);
+        badge(inset.left_top(), Align2::LEFT_TOP, info);
     }
-    if let Some(l) = &st.loading {
-        painter.text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(theme.font_size + 4.0), theme.text.c());
-    }
+    false
 }
 
 #[cfg(test)]
@@ -191,5 +227,46 @@ mod tests {
         };
         let events = vec![ev(egui::MouseWheelUnit::Line, 1.0), ev(egui::MouseWheelUnit::Point, -80.0), egui::Event::PointerGone];
         assert!((wheel_notches(&events) - (-1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn empty_viewport_open_button_receives_the_click() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut st = ViewportState {
+            camera: EditorCamera::default(),
+            nav: NavSettings::default(),
+            render_settings: RenderSettings::default(),
+            has_wgpu: true,
+            stats: RenderStats::default(),
+            last_outcome: NavOutcome::default(),
+            navigating: false,
+            show_polycount: true,
+            supports_wireframe: false,
+            loading: None,
+            last_pick_ms: None,
+        };
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
+        let mut requested = false;
+        let mut run = |events| {
+            ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
+                requested |= ui(root, &mut st, &theme, None);
+            })
+        };
+        let initial = run(Vec::new());
+        let pos = initial.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().contains("Map öffnen") => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("Öffnen-Schaltfläche im leeren Viewport");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![egui::Event::PointerMoved(pos), click(true)]);
+        run(vec![click(false)]);
+        assert!(requested);
     }
 }

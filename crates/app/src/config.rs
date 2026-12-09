@@ -198,6 +198,9 @@ impl AppConfig {
             Err(e) => return Err(e.to_string()),
         };
         let mut c: Self = ron::from_str(&text).map_err(|e| e.to_string())?;
+        if c.theme == Theme::legacy_black() {
+            c.theme = Theme::default();
+        }
         if let Some(l) = &mut c.current_layout {
             l.sanitize();
         }
@@ -279,6 +282,26 @@ mod tests {
         assert_eq!(c.nav_scheme, NavScheme::Giants);
         std::fs::write(&path, "kaputt(").unwrap();
         assert!(AppConfig::load_from(&path).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn saved_standard_theme_is_updated_and_custom_theme_is_kept() {
+        let path = temp_path("theme");
+        let mut c = AppConfig {
+            theme: Theme::legacy_black(),
+            nav_speed: 75.0,
+            ..Default::default()
+        };
+        c.save_to(&path).unwrap();
+        let saved = AppConfig::load_from(&path).unwrap().unwrap();
+        assert_eq!(saved.theme, Theme::default());
+        assert_eq!(saved.nav_speed, c.nav_speed);
+
+        c.theme.accent = crate::theme::Rgb(120, 132, 145);
+        c.save_to(&path).unwrap();
+        let saved = AppConfig::load_from(&path).unwrap().unwrap();
+        assert_eq!(saved.theme, c.theme);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

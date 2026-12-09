@@ -13,7 +13,7 @@ use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
 use crate::config::{config_path, AppConfig, GpuBackend};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
-use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, LayoutRequest, OpenMap, PanelState};
+use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, OpenMap, PanelRequest, PanelState};
 use crate::references::RefLibrary;
 use crate::render_sync::RenderSync;
 use crate::textures::TextureManager;
@@ -103,7 +103,7 @@ pub struct BetterEditorApp {
     config: AppConfig,
     layout: WorkspaceLayout,
     panels: PanelState,
-    requests: Vec<LayoutRequest>,
+    requests: Vec<PanelRequest>,
     fps: FpsCounter,
     multi_viewport: bool,
     /// Startgeometrie der OS-Fenster (Builder bleibt stabil, damit egui nicht gegen den Nutzer ankämpft).
@@ -616,51 +616,55 @@ impl BetterEditorApp {
     // ------------------------------------------------------------------ Statusleiste
 
     fn status_bar(&mut self, ui: &mut egui::Ui, now: f64) {
-        ui.horizontal(|ui| {
-            if let Some(job) = &self.load_job {
-                let p = job.progress();
-                ui.spinner();
-                ui.add(egui::ProgressBar::new(p.fraction).desired_width(160.0).show_percentage());
-                ui.label(format!("{} – {}", job.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), p.stage));
-            } else if let Some(st) = self.panels.open.as_ref().map(|o| o.refs.stats()).filter(|s| s.pending > 0) {
-                ui.spinner();
-                let done = st.files - st.pending;
-                ui.add(egui::ProgressBar::new(done as f32 / st.files.max(1) as f32).desired_width(160.0).show_percentage());
-                ui.label(format!("Referenzen {done}/{}", st.files));
-            } else {
-                let last = self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone()));
-                ui.label(RichText::new(last.unwrap_or_else(|| "Fertig".into())).weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let fps = match self.fps.fps(now) {
+                Some(f) => format!("{f:.0} FPS"),
+                None => "– FPS (reaktiv)".to_string(),
+            };
+            ui.label(RichText::new(fps).monospace())
+                .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
+            ui.separator();
+            let fol = self.panels.viewport.stats.foliage;
+            if self.panels.viewport.render_settings.show_foliage && fol.generated > 0 {
+                ui.label(RichText::new(format!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
+                    .on_hover_text(format!("{} gezeichnete / {} erzeugte Foliage-Instanzen in {} Zellen", fol.visible, fol.generated, fol.cells));
+                ui.separator();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let fps = match self.fps.fps(now) {
-                    Some(f) => format!("{f:.0} FPS"),
-                    None => "– FPS (reaktiv)".to_string(),
+            let nav = &mut self.panels.viewport.nav;
+            let mut changed = false;
+            if ui.button(icons::PLUS).on_hover_text("Schneller").clicked() {
+                nav.speed = step_speed(nav.speed, true);
+                changed = true;
+            }
+            if ui.button(icons::MINUS).on_hover_text("Langsamer").clicked() {
+                nav.speed = step_speed(nav.speed, false);
+                changed = true;
+            }
+            ui.label(format!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed)));
+            ui.separator();
+            ui.label(RichText::new(format!("{} {}", icons::MOUSE, nav.scheme.label())).weak());
+            if changed {
+                self.persist();
+            }
+            ui.separator();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let progress_width = (ui.available_width() * 0.35).clamp(44.0, 144.0);
+                let message = if let Some(job) = &self.load_job {
+                    let p = job.progress();
+                    ui.spinner();
+                    ui.add(egui::ProgressBar::new(p.fraction).desired_width(progress_width).show_percentage());
+                    let file = job.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
+                    format!("{file} – {}", p.stage)
+                } else if let Some(st) = self.panels.open.as_ref().map(|o| o.refs.stats()).filter(|s| s.pending > 0) {
+                    ui.spinner();
+                    let done = st.files - st.pending;
+                    let fraction = done as f32 / st.files.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(fraction).desired_width(progress_width).show_percentage());
+                    format!("Referenzen {done}/{}", st.files)
+                } else {
+                    self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone())).unwrap_or_else(|| "Fertig".into())
                 };
-                ui.label(RichText::new(fps).monospace())
-                    .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
-                ui.separator();
-                let fol = self.panels.viewport.stats.foliage;
-                if self.panels.viewport.render_settings.show_foliage && fol.generated > 0 {
-                    ui.label(RichText::new(format!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
-                        .on_hover_text(format!("{} gezeichnete / {} erzeugte Foliage-Instanzen in {} Zellen", fol.visible, fol.generated, fol.cells));
-                    ui.separator();
-                }
-                let nav = &mut self.panels.viewport.nav;
-                let mut changed = false;
-                if ui.small_button(icons::PLUS).on_hover_text("Schneller").clicked() {
-                    nav.speed = step_speed(nav.speed, true);
-                    changed = true;
-                }
-                if ui.small_button(icons::MINUS).on_hover_text("Langsamer").clicked() {
-                    nav.speed = step_speed(nav.speed, false);
-                    changed = true;
-                }
-                ui.label(format!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed)));
-                ui.separator();
-                ui.label(RichText::new(format!("{} {}", icons::MOUSE, nav.scheme.label())).weak());
-                if changed {
-                    self.persist();
-                }
+                ui.add(egui::Label::new(RichText::new(&message).weak()).truncate());
             });
         });
     }
@@ -729,7 +733,8 @@ impl BetterEditorApp {
         }
         for req in std::mem::take(&mut self.requests) {
             match req {
-                LayoutRequest::PopOut(tab) => {
+                PanelRequest::OpenMap => self.request(ctx, PendingAction::Open(None)),
+                PanelRequest::PopOut(tab) => {
                     let size = if tab == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] };
                     // Startposition in der Nähe des Mauszeigers (in Bildschirmkoordinaten).
                     let win_origin = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
@@ -741,7 +746,7 @@ impl BetterEditorApp {
                         tracing::info!("\"{}\" in OS-Fenster {id} gelöst", tab.title());
                     }
                 }
-                LayoutRequest::Redock(id) => {
+                PanelRequest::Redock(id) => {
                     self.layout.redock(id);
                     self.os_spawn.remove(&id);
                 }
@@ -1483,15 +1488,15 @@ impl eframe::App for BetterEditorApp {
 
         let theme = self.panels.theme.clone();
         egui::Panel::top("menubar")
-            .frame(egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::symmetric(4, 2)))
+            .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("statusbar")
-            .frame(egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::symmetric(8, 3)))
+            .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui, now));
 
         let style = self.dock_area_style(&ctx);
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, theme.bg_app.c());
+        let dock_frame = egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::same(4));
+        egui::CentralPanel::no_frame().frame(dock_frame).show(ui, |ui| {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 requests: &mut self.requests,

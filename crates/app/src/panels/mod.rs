@@ -40,16 +40,17 @@ pub struct PanelState {
     pub textures: Option<crate::textures::TextureManager>,
 }
 
-/// Vom Tab-Kontextmenü angeforderte Layout-Änderungen (werden nach dem Zeichnen ausgeführt).
+/// Aktionen aus den Panels, die nach dem Zeichnen ausgeführt werden.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LayoutRequest {
+pub enum PanelRequest {
+    OpenMap,
     PopOut(Tab),
     Redock(u64),
 }
 
 pub struct EditorTabViewer<'a> {
     pub state: &'a mut PanelState,
-    pub requests: &'a mut Vec<LayoutRequest>,
+    pub requests: &'a mut Vec<PanelRequest>,
     /// `Some(id)`, wenn dieser Dock-Bereich in einem eigenen OS-Fenster liegt.
     pub os_window: Option<u64>,
     /// Echte OS-Fenster möglich (Backend unterstützt Multi-Viewports).
@@ -70,7 +71,11 @@ impl TabViewer for EditorTabViewer<'_> {
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
         let st = &mut *self.state;
         match tab {
-            Tab::Viewport => viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut()),
+            Tab::Viewport => {
+                if viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut()) {
+                    self.requests.push(PanelRequest::OpenMap);
+                }
+            }
             Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| &mut o.map), &st.theme),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
@@ -90,13 +95,13 @@ impl TabViewer for EditorTabViewer<'_> {
                 );
                 let r = if self.multi_viewport { r } else { r.on_disabled_hover_text("Backend unterstützt keine Multi-Viewports") };
                 if r.clicked() {
-                    self.requests.push(LayoutRequest::PopOut(*tab));
+                    self.requests.push(PanelRequest::PopOut(*tab));
                     ui.close();
                 }
             }
             Some(id) => {
                 if ui.button(format!("{} Fenster wieder andocken", icons::ARROW_SQUARE_IN)).clicked() {
-                    self.requests.push(LayoutRequest::Redock(id));
+                    self.requests.push(PanelRequest::Redock(id));
                     ui.close();
                 }
             }
