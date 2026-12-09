@@ -1,0 +1,13 @@
+[package]
+name = "scripting"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+scene = { path = "../scene" }
+# Eingebettetes CPython. abi3: linkt gegen python3.dll, läuft mit jedem installierten Python >= 3.8.
+pyo3 = { version = "0.27", features = ["auto-initialize", "abi3-py38"] }
+
+[dev-dependencies]
+i3dxml = { path = "../i3dxml" }

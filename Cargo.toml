@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/shapes", "crates/i3dxml", "crates/terrain", "crates/scene", "crates/assets", "crates/render", "crates/app"]
+members = ["crates/shapes", "crates/i3dxml", "crates/terrain", "crates/scene", "crates/assets", "crates/render", "crates/app", "crates/scripting"]
 
 [workspace.package]
 edition = "2021"

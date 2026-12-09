@@ -11,7 +11,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 
 ## Struktur
 - `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain` (Formate), `scene` (Dokumentmodell, Undo), `assets`
-  (Texturen), `render` (wgpu), `app` (Binary `bettereditor`, egui + egui_dock).
+  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `app` (Binary `bettereditor`, egui + egui_dock).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
@@ -26,6 +26,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 - `tests/<Tn_name>/` – generierte Testmaps, die der Nutzer im GIANTS Editor öffnet. Protokoll: `docs/ge-tests.md`.
 
 ## Arbeitsweise
+- Editor-Skripte (Menü „Skripte“) werden in **Python** geschrieben, nicht in Rust: eingebaute unter
+  `crates/scripting/scripts/`, API = Modul `bettereditor` (`crates/scripting/src/api.rs`).
 - Nach jeder Änderung am Editor eine Release-EXE mit `cargo build --release -p app` bauen,
   als `dist/bettereditor.exe` bereitstellen und im Abschluss verlinken.
 - Vom Nutzer gemeldete Bugs: zuerst roter Regressionstest, dann Fix.

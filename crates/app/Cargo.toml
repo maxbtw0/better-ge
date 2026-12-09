@@ -14,6 +14,7 @@ scene = { path = "../scene" }
 i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }
 terrain = { path = "../terrain" }
+scripting = { path = "../scripting" }
 rfd = "0.15"
 
 # UI. Versionen sind aufeinander abgestimmt (egui 0.35 / wgpu 29) und laufen mit Rust 1.94.
