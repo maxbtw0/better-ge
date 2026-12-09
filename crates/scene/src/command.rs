@@ -13,6 +13,9 @@ pub enum Command {
     /// Write `translation`/`rotation`/`scale` of a scene node. Components that did not change keep their
     /// stored text; attributes that are absent and default (0 / 1) stay absent.
     SetTransform { node: NodeId, transform: Transform },
+    /// [`Command::SetTransform`] for several nodes as one edit (gizmo drag of a multi-selection: consecutive
+    /// batches of the same nodes merge into one delta inside a transaction).
+    SetTransforms { nodes: Vec<(NodeId, Transform)> },
     /// `visibility="false"` or removes the attribute (visible is the default).
     SetVisibility { node: NodeId, visible: bool },
     Rename { node: NodeId, name: String },
@@ -41,7 +44,7 @@ impl Command {
     pub fn label(&self) -> String {
         match self {
             Command::SetAttribute { name, .. } => format!("Attribut {name}"),
-            Command::SetTransform { .. } => "Transformieren".into(),
+            Command::SetTransform { .. } | Command::SetTransforms { .. } => "Transformieren".into(),
             Command::SetVisibility { .. } => "Sichtbarkeit".into(),
             Command::Rename { .. } => "Umbenennen".into(),
             Command::CreateNode { tag, .. } => format!("{tag} erstellen"),

@@ -706,6 +706,11 @@ impl MapDocument {
         }
     }
 
+    /// Number of deltas recorded in the open transaction (`None` without one).
+    pub fn transaction_len(&self) -> Option<usize> {
+        self.history.open.as_ref().map(|e| e.deltas.len())
+    }
+
     pub fn in_transaction(&self) -> bool {
         self.history.open.is_some()
     }
@@ -846,6 +851,19 @@ impl MapDocument {
                 let t = *transform;
                 let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
                     write_transform(d, n, &t);
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, r.1))
+            }
+            Command::SetTransforms { nodes } => {
+                for (n, _) in nodes {
+                    self.check_el(*n)?;
+                }
+                let ids: Vec<NodeId> = nodes.iter().map(|(n, _)| *n).collect();
+                let r = history::record(&mut self.doc, ids.iter().copied(), false, ids.clone(), |d| {
+                    for (n, t) in nodes {
+                        write_transform(d, *n, t);
+                    }
                     Ok::<_, SceneError>(())
                 })?;
                 Ok((none, r.1))

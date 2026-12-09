@@ -200,3 +200,29 @@ fn map_us_save_identity() {
     let target = m.path_config().resolve(std::path::Path::new("."), "$data/maps/mapUS/mapUS.i3d");
     assert!(m.path_config().is_protected(&target));
 }
+
+/// Gizmo-Drag der größten Gruppe: Kosten pro Frame (SetTransforms in offener Transaktion + Änderungsliste).
+#[test]
+fn map_us_gizmo_drag_largest_group_per_frame() {
+    let Some(mut m) = load() else { return };
+    let big = m.nodes().iter().copied().filter(|&n| m.parent(n).is_some()).max_by_key(|&n| m.subtree(n).len()).unwrap();
+    let size = m.subtree(big).len();
+    let start = m.local_transform(big);
+    let original = m.document().write();
+    m.begin_transaction("Transformieren");
+    let frames = 60;
+    let t = Instant::now();
+    for i in 1..=frames {
+        let mut tr = start;
+        tr.translation += Vec3::new(i as f32 * 0.1, 0.0, 0.0);
+        m.execute(Command::SetTransforms { nodes: vec![(big, tr)] }).unwrap();
+        let c = m.take_changes();
+        assert_eq!(c.transforms_changed.len(), size);
+    }
+    let per_frame = t.elapsed().as_secs_f64() * 1e3 / frames as f64;
+    println!("BENCH gizmo drag '{}' ({size} Nodes): {per_frame:.2} ms/Frame", m.name(big));
+    assert_eq!(m.transaction_len(), Some(1));
+    m.cancel_transaction();
+    assert_eq!(m.document().write(), original);
+    assert!(per_frame < 16.0, "{per_frame:.2} ms/Frame");
+}

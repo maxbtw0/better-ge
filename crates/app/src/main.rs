@@ -17,6 +17,7 @@ mod app;
 mod camera;
 mod config;
 mod foliage;
+mod gizmo;
 mod loader;
 mod logging;
 mod panels;

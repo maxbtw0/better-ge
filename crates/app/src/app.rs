@@ -219,6 +219,11 @@ impl BetterEditorApp {
                 supports_wireframe,
                 loading: None,
                 last_pick_ms: None,
+                gizmo: config.gizmo,
+                gizmo_drag: None,
+                gizmo_hover: None,
+                toolbar_rect: None,
+                settings_changed: false,
             },
         };
         tracing::info!("bettereditor gestartet – Workspace \"{}\"", config.active_workspace);
@@ -299,6 +304,7 @@ impl BetterEditorApp {
         self.config.shadow_resolution = v.render_settings.shadows.resolution;
         self.config.shadow_distance = v.render_settings.shadows.distance;
         self.config.shadow_foliage = v.render_settings.shadows.foliage;
+        self.config.gizmo = v.gizmo;
         self.config.current_layout = Some(self.layout.clone());
     }
 
@@ -471,6 +477,9 @@ impl BetterEditorApp {
         if ui.checkbox(&mut self.config.continuous_repaint, "Kontinuierlich rendern (Benchmark)").changed() {
             changed = true;
         }
+        ui.separator();
+        changed |= gizmo_menu(ui, &mut self.panels.viewport.gizmo);
+        let v = &mut self.panels.viewport;
         ui.separator();
         ui.label(RichText::new("Materialien").weak());
         changed |= ui.checkbox(&mut v.render_settings.textures, "Texturen").changed();
@@ -754,6 +763,9 @@ impl BetterEditorApp {
     }
 
     fn process_requests(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.panels.viewport.settings_changed) {
+            self.persist();
+        }
         if !self.requests.is_empty() {
             // Layout hat sich geändert → Hauptfenster sofort neu zeichnen (sonst bleibt das alte Bild stehen).
             ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -1101,6 +1113,17 @@ impl BetterEditorApp {
         }
         if f || std::mem::take(&mut self.panels.scenegraph.request_focus) {
             self.focus_selection();
+        }
+        // Gizmo-Modus wie Maya (Q/W/E/R); bei gehaltener rechter Maustaste fliegt die Kamera (WASD/QE)
+        let mode = ctx.input(|i| {
+            let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift && !i.pointer.secondary_down();
+            crate::gizmo::GizmoMode::ALL.into_iter().find(|m| plain && i.key_pressed(m.key()))
+        });
+        if let Some(mode) = mode {
+            if self.panels.viewport.gizmo.mode != mode {
+                self.panels.viewport.gizmo.mode = mode;
+                self.persist();
+            }
         }
         if plus || minus {
             // Numpad +/- (bzw. +/-): Navigationsgeschwindigkeit (skaliert WASD und Q/E)
@@ -1504,6 +1527,20 @@ impl BetterEditorApp {
                         ui.label(v);
                         ui.end_row();
                     }
+                    ui.strong("Gizmo");
+                    ui.end_row();
+                    for (k, v) in [
+                        ("Q / W / E / R", "Alles / Verschieben / Drehen / Skalieren"),
+                        ("Pfeil, Fläche", "Auf Achse bzw. in Ebene verschieben"),
+                        ("Ring, weißer Ring", "Um Achse bzw. Blickachse drehen"),
+                        ("Würfel, Mittelpunkt", "Achse bzw. gleichmäßig skalieren"),
+                        ("Strg beim Ziehen", "Raster umkehren"),
+                        ("Esc / RMB beim Ziehen", "Abbrechen"),
+                    ] {
+                        ui.label(k);
+                        ui.label(v);
+                        ui.end_row();
+                    }
                 });
             });
 
@@ -1513,6 +1550,29 @@ impl BetterEditorApp {
             ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
         });
     }
+}
+
+/// Abschnitt „Gizmo“ im Ansicht-Menü. Gibt `true` bei Änderungen zurück.
+fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings) -> bool {
+    use crate::gizmo::{GizmoMode, GizmoSpace};
+    let mut changed = false;
+    ui.label(RichText::new("Gizmo").weak());
+    for m in GizmoMode::ALL {
+        changed |= ui.radio_value(&mut g.mode, m, format!("{} ({:?})", m.label(), m.key())).changed();
+    }
+    ui.horizontal(|ui| {
+        ui.label("Achsen:");
+        for s in [GizmoSpace::Local, GizmoSpace::World] {
+            changed |= ui.radio_value(&mut g.space, s, s.label()).changed();
+        }
+    });
+    changed |= ui.checkbox(&mut g.snap.enabled, "Raster (Strg beim Ziehen kehrt um)").changed();
+    ui.horizontal(|ui| {
+        changed |= ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m")).changed();
+        changed |= ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°")).changed();
+        changed |= ui.add(egui::DragValue::new(&mut g.snap.scale).range(0.001..=10.0).speed(0.01).prefix("× ")).changed();
+    });
+    changed
 }
 
 /// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.

@@ -7,6 +7,7 @@ use render::glam::{Vec2, Vec3};
 use render::{RenderSettings, RenderStats};
 
 use crate::camera::{apply_navigation, EditorCamera, NavInput, NavOutcome, NavScheme, NavSettings};
+use crate::gizmo::{self, DragState, GizmoMode, GizmoSettings, GizmoSpace, Handle};
 use crate::panels::OpenMap;
 use crate::theme::Theme;
 use crate::viewport_render::ViewportCallback;
@@ -28,6 +29,16 @@ pub struct ViewportState {
     pub loading: Option<String>,
     /// Letzte Picking-Dauer in ms (Overlay).
     pub last_pick_ms: Option<f32>,
+    /// Gizmo: Modus, Ausrichtung, Raster (persistent).
+    pub gizmo: GizmoSettings,
+    /// Laufender Gizmo-Zieh-Vorgang.
+    pub gizmo_drag: Option<DragState>,
+    /// Griff unter dem Mauszeiger.
+    pub gizmo_hover: Option<Handle>,
+    /// Gizmo-Symbolleiste im letzten Frame (Klicks dort gehen nicht ans Gizmo/Picking).
+    pub toolbar_rect: Option<egui::Rect>,
+    /// Gizmo-Einstellungen wurden in der Symbolleiste geändert → Config speichern.
+    pub settings_changed: bool,
 }
 
 /// Mausrad-Ereignisse dieses Frames in "Rasten" (positiv = Rad vom Nutzer weg).
@@ -95,9 +106,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         });
     }
 
+    // ---- Gizmo (vor dem Picking: Klicks auf Griffe ändern die Auswahl nicht)
+    let mut open = open;
+    let view = gizmo::View::new(&st.camera, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
+    let gizmo_consumed = match open.as_deref_mut() {
+        Some(o) if st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect),
+        _ => false,
+    };
+
     // ---- Picking (Linksklick, Strg = umschalten)
-    if let Some(o) = open {
-        if resp.clicked() {
+    if let Some(o) = open.as_deref_mut() {
+        if resp.clicked() && !gizmo_consumed {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
                 let ray = st.camera.ray(ndc, rect.width() / rect.height());
@@ -193,6 +212,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             .inner;
     }
 
+    if let Some(o) = open.as_deref() {
+        draw_gizmo(&painter, st, o, &view, theme);
+    }
+    gizmo_toolbar(ui, st, rect, theme);
     badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
     if st.show_polycount {
         let p = st.camera.position;
@@ -218,6 +241,144 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         badge(inset.left_top(), Align2::LEFT_TOP, info);
     }
     false
+}
+
+/// Hover, Start, Ziehen, Abbruch (Esc/Rechtsklick) und Ende des Gizmo-Ziehens. Gibt `true` zurück, wenn der
+/// Klick dem Gizmo gehört (kein Picking).
+fn gizmo_input(ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View, resp: &egui::Response, rect: egui::Rect) -> bool {
+    let (pointer, pressed, down, cancel, ctrl) = ui.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary),
+            i.modifiers.command,
+        )
+    });
+    let pointer = pointer.map(|p| Vec2::new(p.x, p.y));
+    let snap_on = st.gizmo.snap.enabled != ctrl;
+
+    if let Some(d) = &mut st.gizmo_drag {
+        if !d.cancelled && cancel {
+            o.map.cancel_transaction();
+            d.cancelled = true;
+            tracing::info!("Transformieren abgebrochen");
+        }
+        if !d.cancelled && !o.map.in_transaction() {
+            // Transaktion von außen geschlossen (z. B. Strg+Z während des Ziehens): nicht ohne weiterziehen,
+            // sonst entstünde pro Frame ein eigener Undo-Schritt.
+            d.cancelled = true;
+        }
+        if down && !d.cancelled {
+            if let Some(p) = pointer {
+                let before = d.last_op;
+                if let Some(op) = d.update(view, p, &st.gizmo.snap, snap_on) {
+                    if Some(op) != before {
+                        let nodes = gizmo::apply_op(op, &d.frame, &d.targets);
+                        if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
+                            tracing::error!("Transformieren: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        if !down {
+            if !d.cancelled {
+                o.map.commit_transaction();
+            }
+            st.gizmo_drag = None;
+        }
+        return true;
+    }
+
+    st.gizmo_hover = None;
+    let Some(p) = pointer else { return false };
+    let over_toolbar = st.toolbar_rect.is_some_and(|r| r.contains(egui::pos2(p.x, p.y)));
+    if !resp.hovered() || st.navigating || over_toolbar || !rect.contains(egui::pos2(p.x, p.y)) {
+        return false;
+    }
+    let Some(frame) = gizmo::pivot_world(&o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
+        return false;
+    };
+    st.gizmo_hover = gizmo::hit_test(&frame, view, st.gizmo.mode, p);
+    if let (true, Some(handle)) = (pressed, st.gizmo_hover) {
+        let targets = gizmo::targets(&o.map);
+        if !targets.is_empty() {
+            o.map.begin_transaction("Transformieren");
+            st.gizmo_drag = Some(DragState::new(handle, frame, targets, view, p));
+            return true;
+        }
+    }
+    false
+}
+
+/// Gizmo am aktuellen Pivot und Wertanzeige beim Ziehen.
+fn draw_gizmo(painter: &egui::Painter, st: &ViewportState, o: &OpenMap, view: &gizmo::View, theme: &Theme) {
+    let Some(frame) = gizmo::pivot_world(&o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
+        return;
+    };
+    let drag = st.gizmo_drag.as_ref().filter(|d| !d.cancelled);
+    gizmo::draw(painter, &frame, view, st.gizmo.mode, st.gizmo_hover, drag);
+    if let (Some(d), Some(p)) = (drag, painter.ctx().pointer_latest_pos()) {
+        if let Some(op) = d.last_op {
+            let text = gizmo::op_label(d.handle, op, &d.frame);
+            let galley = painter.layout_no_wrap(text, FontId::proportional(theme.font_size - 1.0), theme.text.c());
+            let at = p + egui::vec2(18.0, 14.0);
+            let bounds = egui::Rect::from_min_size(at, galley.size() + egui::vec2(12.0, 6.0));
+            painter.rect_filled(bounds, theme.compact_radius(), theme.bg_input.c().gamma_multiply(0.92));
+            painter.galley(at + egui::vec2(6.0, 3.0), galley, theme.text.c());
+        }
+    }
+}
+
+/// Symbolleiste oben rechts: Modus (Q/W/E/R), Objekt/Welt, Raster.
+fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, theme: &Theme) {
+    let anchor = rect.right_top() + egui::vec2(-8.0, 8.0);
+    let area = egui::Rect::from_min_max(egui::pos2(rect.left(), anchor.y), anchor + egui::vec2(0.0, 40.0));
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Min)));
+    bar.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let inner = egui::Frame::new()
+        .fill(theme.bg_input.c())
+        .corner_radius(theme.compact_radius())
+        .inner_margin(egui::Margin::symmetric(4, 3))
+        .show(&mut bar, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let g = &mut st.gizmo;
+                let mut changed = false;
+                for (mode, icon, tip) in [
+                    (GizmoMode::All, icons::CUBE_FOCUS, "Alles: Verschieben, Drehen, Skalieren (Q)"),
+                    (GizmoMode::Translate, icons::ARROWS_OUT_CARDINAL, "Verschieben (W)"),
+                    (GizmoMode::Rotate, icons::ARROW_CLOCKWISE, "Drehen (E)"),
+                    (GizmoMode::Scale, icons::ARROWS_OUT, "Skalieren (R)"),
+                ] {
+                    changed |= ui.selectable_value(&mut g.mode, mode, icon).on_hover_text(tip).changed();
+                }
+                ui.separator();
+                let (icon, tip) = match g.space {
+                    GizmoSpace::Local => (icons::CUBE, "Achsen: Objekt (klicken für Welt)"),
+                    GizmoSpace::World => (icons::GLOBE, "Achsen: Welt (klicken für Objekt)"),
+                };
+                if ui.button(format!("{icon} {}", g.space.label())).on_hover_text(tip).clicked() {
+                    g.space = match g.space {
+                        GizmoSpace::Local => GizmoSpace::World,
+                        GizmoSpace::World => GizmoSpace::Local,
+                    };
+                    changed = true;
+                }
+                let snap_tip = format!(
+                    "Raster: {} m · {}° · {} (Strg beim Ziehen kehrt um; Schritte unter Ansicht → Gizmo)",
+                    crate::gizmo::fmt_num(g.snap.translate),
+                    crate::gizmo::fmt_num(g.snap.rotate_deg),
+                    crate::gizmo::fmt_num(g.snap.scale)
+                );
+                changed |= ui.toggle_value(&mut g.snap.enabled, icons::MAGNET).on_hover_text(snap_tip).changed();
+                changed
+            })
+            .inner
+        });
+    st.settings_changed |= inner.inner;
+    st.toolbar_rect = Some(inner.response.rect);
 }
 
 #[cfg(test)]
@@ -253,6 +414,11 @@ mod tests {
             supports_wireframe: false,
             loading: None,
             last_pick_ms: None,
+            gizmo: GizmoSettings::default(),
+            gizmo_drag: None,
+            gizmo_hover: None,
+            toolbar_rect: None,
+            settings_changed: false,
         };
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
         let mut requested = false;
@@ -275,5 +441,201 @@ mod tests {
         run(vec![egui::Event::PointerMoved(pos), click(true)]);
         run(vec![click(false)]);
         assert!(requested);
+    }
+
+    // ---------------------------------------------------------------- Gizmo im Viewport
+
+    const GIZMO_MAP: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="t" version="1.6">
+  <Asset>
+    <Export program="GIANTS Editor 64bit" version="10.0.14"/>
+  </Asset>
+  <Files>
+  </Files>
+  <Materials>
+  </Materials>
+  <Shapes>
+  </Shapes>
+  <Scene>
+    <TransformGroup name="a" nodeId="1">
+      <TransformGroup name="b" translation="1 0 0" nodeId="2"/>
+    </TransformGroup>
+    <TransformGroup name="c" translation="0 0 5" nodeId="3"/>
+  </Scene>
+</i3D>
+"#;
+
+    fn test_state() -> ViewportState {
+        let mut camera = EditorCamera::default();
+        camera.look_at(Vec3::new(6.0, 5.0, 8.0), Vec3::ZERO);
+        ViewportState {
+            camera,
+            nav: NavSettings::default(),
+            render_settings: RenderSettings::default(),
+            has_wgpu: true,
+            stats: RenderStats::default(),
+            last_outcome: NavOutcome::default(),
+            navigating: false,
+            show_polycount: false,
+            supports_wireframe: false,
+            loading: None,
+            last_pick_ms: None,
+            gizmo: GizmoSettings::default(),
+            gizmo_drag: None,
+            gizmo_hover: None,
+            toolbar_rect: None,
+            settings_changed: false,
+        }
+    }
+
+    fn test_map() -> OpenMap {
+        let doc = i3dxml::Document::parse(GIZMO_MAP).unwrap();
+        let map = scene::MapDocument::from_document(doc, Some("D:/maps/t/t.i3d".into()), scene::PathConfig::with_game_dir("G:/game"));
+        let table = crate::render_sync::MeshTable::default();
+        let sync = crate::render_sync::RenderSync::extract(&map, &table);
+        let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
+        let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
+        let foliage = crate::foliage::FoliageState::start(&map, || {});
+        OpenMap { map, table, sync, refs, terrain_tex, foliage }
+    }
+
+    fn node(o: &OpenMap, name: &str) -> scene::NodeId {
+        o.map.nodes().iter().copied().find(|&n| o.map.name(n) == name).unwrap()
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        theme: Theme,
+        st: ViewportState,
+        o: OpenMap,
+        rect: egui::Rect,
+    }
+
+    impl Harness {
+        fn new() -> Harness {
+            let ctx = egui::Context::default();
+            let theme = Theme::default();
+            theme.apply(&ctx);
+            let mut h = Harness { ctx, theme, st: test_state(), o: test_map(), rect: egui::Rect::NOTHING };
+            h.run(Vec::new());
+            h
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>) {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
+            let (st, o, theme, rect) = (&mut self.st, &mut self.o, &self.theme, &mut self.rect);
+            let _ = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
+                *rect = root.available_rect_before_wrap();
+                ui(root, st, theme, Some(o));
+            });
+        }
+
+        fn view(&self) -> gizmo::View {
+            gizmo::View::new(&self.st.camera, Vec2::new(self.rect.left(), self.rect.top()), Vec2::new(self.rect.width(), self.rect.height()))
+        }
+
+        /// Bildschirmposition eines Weltpunkts.
+        fn screen(&self, p: Vec3) -> egui::Pos2 {
+            let s = self.view().project(p).unwrap();
+            egui::pos2(s.x, s.y)
+        }
+
+        fn frame(&self) -> gizmo::GizmoFrame {
+            let w = gizmo::pivot_world(&self.o.map).unwrap();
+            gizmo::GizmoFrame::new(&w, self.st.gizmo.space, &self.view()).unwrap()
+        }
+
+        fn button(&mut self, pos: egui::Pos2, button: PointerButton, pressed: bool) {
+            self.run(vec![egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            self.run(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        }
+
+        /// Drücken bei `from`, in Schritten nach `to` ziehen (ohne Loslassen).
+        fn press_and_move(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.run(vec![egui::Event::PointerMoved(from)]);
+            self.button(from, PointerButton::Primary, true);
+            for k in 1..=8 {
+                self.run(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_the_x_arrow_moves_the_selection_in_one_undo_step() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        h.run(Vec::new());
+        let r = h.frame().radius;
+        let from = h.screen(Vec3::X * r * 0.6);
+        let to = h.screen(Vec3::X * (r * 0.6 + 3.0));
+        h.press_and_move(from, to);
+        assert!(h.st.gizmo_drag.is_some(), "Drag auf dem X-Pfeil gestartet");
+        h.button(to, PointerButton::Primary, false);
+        assert!(h.st.gizmo_drag.is_none());
+        let t = h.o.map.local_transform(a);
+        assert!((t.translation - Vec3::new(3.0, 0.0, 0.0)).abs().max_element() < 1e-2, "{}", t.translation);
+        assert_eq!(h.o.map.selection.nodes(), [a], "Klick aufs Gizmo ändert die Auswahl nicht");
+        assert_eq!(h.o.map.undo_label(), Some("Transformieren"));
+        assert!(h.o.map.undo());
+        assert!(!h.o.map.can_undo(), "genau ein Undo-Schritt");
+        assert_eq!(h.o.map.local_transform(a).translation, Vec3::ZERO);
+    }
+
+    #[test]
+    fn escape_cancels_the_drag_and_restores_the_document() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        h.run(Vec::new());
+        let original = h.o.map.document().write();
+        let r = h.frame().radius;
+        let from = h.screen(Vec3::Y * r * 0.6);
+        let to = h.screen(Vec3::Y * (r * 0.6 + 2.0));
+        h.press_and_move(from, to);
+        assert_ne!(h.o.map.document().write(), original, "während des Ziehens bewegt");
+        h.key(egui::Key::Escape);
+        assert_eq!(h.o.map.document().write(), original, "Abbruch stellt byte-identisch wieder her");
+        // weiteres Ziehen nach dem Abbruch tut nichts
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.button(from, PointerButton::Primary, false);
+        assert_eq!(h.o.map.document().write(), original);
+        assert!(!h.o.map.can_undo());
+    }
+
+    #[test]
+    fn multi_selection_skips_children_of_selected_parents() {
+        let mut h = Harness::new();
+        let (a, b, c) = (node(&h.o, "a"), node(&h.o, "b"), node(&h.o, "c"));
+        h.o.map.selection.set([b, c, a]); // a = Primär (Pivot)
+        h.run(Vec::new());
+        let r = h.frame().radius;
+        let from = h.screen(Vec3::Z * r * 0.6);
+        let to = h.screen(Vec3::Z * (r * 0.6 + 1.0));
+        h.press_and_move(from, to);
+        h.button(to, PointerButton::Primary, false);
+        let ta = h.o.map.local_transform(a).translation;
+        assert!((ta - Vec3::new(0.0, 0.0, 1.0)).abs().max_element() < 1e-2, "{ta}");
+        assert_eq!(h.o.map.local_transform(b).translation, Vec3::new(1.0, 0.0, 0.0), "Kind folgt nur über den Parent");
+        let tc = h.o.map.local_transform(c).translation;
+        assert!((tc - Vec3::new(0.0, 0.0, 6.0)).abs().max_element() < 1e-2, "{tc}");
+        assert!(h.o.map.undo());
+        assert!(!h.o.map.can_undo());
+    }
+
+    #[test]
+    fn clicking_beside_the_gizmo_still_picks() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        h.run(Vec::new());
+        let far = egui::pos2(h.rect.left() + 20.0, h.rect.bottom() - 60.0);
+        h.run(vec![egui::Event::PointerMoved(far)]);
+        h.button(far, PointerButton::Primary, true);
+        h.button(far, PointerButton::Primary, false);
+        assert!(h.o.map.selection.is_empty(), "Klick ins Leere hebt die Auswahl auf");
     }
 }

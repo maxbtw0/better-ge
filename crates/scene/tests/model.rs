@@ -325,6 +325,30 @@ fn transactions_and_merging() {
     assert!(m.is_node(g));
 }
 
+/// Gizmo drag of a multi-selection: one batched command per frame must merge into a single delta,
+/// otherwise the open transaction grows by one delta per node and frame.
+#[test]
+fn batched_transforms_merge_inside_transaction() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let g = by_name(&m, "g");
+    let s2 = by_name(&m, "s2");
+    m.begin_transaction("Transformieren");
+    for i in 1..=20 {
+        let t = Transform { translation: Vec3::new(i as f32, 0.0, 0.0), ..Default::default() };
+        m.execute(Command::SetTransforms { nodes: vec![(g, t), (s2, t)] }).unwrap();
+    }
+    assert_eq!(m.transaction_len(), Some(1), "frames of one drag merge into one delta");
+    m.commit_transaction();
+    assert_eq!(m.local_transform(g).translation, Vec3::new(20.0, 0.0, 0.0));
+    assert_eq!(m.local_transform(s2).translation, Vec3::new(20.0, 0.0, 0.0));
+    let c = m.take_changes();
+    assert!(c.attributes_changed.contains(&g) && c.attributes_changed.contains(&s2));
+    assert!(m.undo());
+    assert!(!m.can_undo());
+    assert_eq!(text(&m), original);
+}
+
 #[test]
 fn change_events_and_modified() {
     let mut m = open(MAP);

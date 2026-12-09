@@ -68,6 +68,8 @@ pub struct AppConfig {
     pub shadow_distance: f32,
     /// Foliage wirft Schatten (kostet).
     pub shadow_foliage: bool,
+    /// Transform-Gizmo: Modus, Ausrichtung, Raster.
+    pub gizmo: crate::gizmo::GizmoSettings,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -157,6 +159,7 @@ impl Default for AppConfig {
             shadow_resolution: 2048,
             shadow_distance: 400.0,
             shadow_foliage: false,
+            gizmo: crate::gizmo::GizmoSettings::default(),
         }
     }
 }
