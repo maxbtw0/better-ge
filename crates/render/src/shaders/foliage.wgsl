@@ -1,0 +1,164 @@
+// Foliage (Gras, Feldfrüchte, Bodenbewuchs, Steine): Instanzen aus der CPU-Generierung (render::foliage).
+// Vor diesem Text stehen common.wgsl, textures_*.wgsl und mesh.wgsl (Material, sample_surface, shade_mesh, shade_lit).
+// Nachbildung von fruitGrowthFoliageShader.xml (getFoliagePositionVS, BILLBOARD_180, DISTANCE_BLENDING).
+// FXC (DX12): keine Schleifen.
+
+struct FoliageInstance {
+    pos_yaw: vec4<f32>,      // xyz = Fußpunkt (Welt), w = Drehung um Y
+    size: vec4<f32>,         // x = Breite, y = Höhe, z = Gruppe (bitcast), w = Zufall
+};
+
+struct FoliagePartGpu {
+    material: vec4<u32>,     // x = Material
+    fade: vec4<f32>,         // Einblenden ab/bis, Ausblenden ab/bis (xz-Distanz)
+};
+
+@group(2) @binding(0) var<storage, read> f_instances: array<FoliageInstance>;
+// [Instanz-Slot, Teil-Index] je gezeichneter Instanz, pro Draw ab first_instance
+@group(2) @binding(1) var<storage, read> f_visible: array<vec2<u32>>;
+@group(2) @binding(2) var<storage, read> f_parts: array<FoliagePartGpu>;
+
+struct FoliageOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) @interpolate(flat) material: u32,
+    // x = Einblend-, y = Ausblendanteil (0..1), z/w: Billboard-Kachelversatz (u) der beiden Kacheln
+    @location(5) @interpolate(flat) fade: vec4<f32>,
+    // Billboard: Kachelgewicht
+    @location(6) @interpolate(flat) tile_w: f32,
+};
+
+fn foliage_fade(part: FoliagePartGpu, pos: vec3<f32>) -> vec2<f32> {
+    let d = distance(pos.xz, cam.position.xz);
+    let f = part.fade;
+    let fin = clamp((d - f.x) / max(f.y - f.x, 1e-3), 0.0, 1.0);
+    let fout = clamp((d - f.z) / max(f.w - f.z, 1e-3), 0.0, 1.0);
+    return vec2<f32>(fin, fout);
+}
+
+// getPlantRotation: PLANT_ROTATION → lerp(−x, x, Zufall) + y, sonst zufällig
+fn foliage_yaw(inst: FoliageInstance, material: u32) -> f32 {
+    let p = materials[material].plant;
+    if (p.z > 0.5) {
+        return mix(-p.x, p.x, inst.size.w) + p.y;
+    }
+    return inst.pos_yaw.w;
+}
+
+fn rot_y(v: vec3<f32>, c: f32, s: f32) -> vec3<f32> {
+    return vec3<f32>(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+@vertex
+fn vs_foliage(in: MeshIn) -> FoliageOut {
+    let e = f_visible[in.instance];
+    let inst = f_instances[e.x];
+    let part = f_parts[e.y];
+    let yaw = foliage_yaw(inst, part.material.x);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    // deformedPos *= widthHeightScale.xyx; Drehung um Y; + Blockposition
+    let p = in.position * vec3<f32>(inst.size.x, inst.size.y, inst.size.x);
+    let world = inst.pos_yaw.xyz + rot_y(p, c, s);
+    var out: FoliageOut;
+    out.clip = cam.view_proj * vec4<f32>(world, 1.0);
+    out.world_pos = world;
+    out.normal = rot_y(in.normal, c, s);
+    out.tangent = vec4<f32>(rot_y(in.tangent.xyz, c, s), in.tangent.w);
+    out.uv = in.uv;
+    out.material = part.material.x;
+    out.fade = vec4<f32>(foliage_fade(part, inst.pos_yaw.xyz), 0.0, 0.0);
+    out.tile_w = 0.0;
+    return out;
+}
+
+// BILLBOARD_180: Quad um Y zur Kamera gedreht, Atlas mit 8 Ansichten nebeneinander (u-Versatz je Kachel 1/8),
+// Kachel nach dem Winkel zwischen Blickrichtung und Pflanzenrichtung, Überblendung mit der Nachbarkachel.
+@vertex
+fn vs_foliage_billboard(in: MeshIn) -> FoliageOut {
+    let e = f_visible[in.instance];
+    let inst = f_instances[e.x];
+    let part = f_parts[e.y];
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let base = inst.pos_yaw.xyz;
+    let to = base - cam.position.xyz;
+    var side = cross(to, up);
+    if (dot(side, side) < 1e-8) {
+        side = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    side = normalize(side);
+    let world = base + side * (in.position.x * inst.size.x) + up * (in.position.y * inst.size.y);
+    // Kachelwahl (POST_GET_WORLD_POSE_VS des fruitGrowthFoliageShader)
+    let yaw = foliage_yaw(inst, part.material.x);
+    let plant = vec3<f32>(sin(yaw), 0.0, cos(yaw));
+    var pc = vec3<f32>(to.x, 0.0, to.z);
+    if (dot(pc, pc) < 1e-8) {
+        pc = vec3<f32>(0.0, 0.0, -1.0);
+    }
+    pc = normalize(pc);
+    let eye = acos(clamp(-dot(pc, plant), -1.0, 1.0));
+    var tile_f = 4.0 * eye / PI;
+    if (cross(pc, plant).y > 0.0) {
+        tile_f = -tile_f;
+    }
+    let t1 = floor(tile_f);
+    let shift1 = t1 / 8.0;
+    var out: FoliageOut;
+    out.clip = cam.view_proj * vec4<f32>(world, 1.0);
+    out.world_pos = world;
+    out.normal = cross(side, up);
+    out.tangent = vec4<f32>(side, 0.0);
+    out.uv = in.uv;
+    out.material = part.material.x;
+    out.fade = vec4<f32>(foliage_fade(part, base), fract(shift1), fract(shift1 + 0.125));
+    out.tile_w = clamp(2.0 * (tile_f - t1) - 0.5, 0.0, 1.0);
+    return out;
+}
+
+// DISTANCE_BLENDING per Dithering: LOD n blendet ein, während LOD n−1 mit demselben Muster ausblendet.
+fn foliage_dither_keep(clip: vec4<f32>, fade: vec2<f32>) -> bool {
+    let noise = fract(52.9829189 * fract(dot(floor(clip.xy), vec2<f32>(0.06711056, 0.00583715))));
+    return (fade.x >= 1.0 || noise >= 1.0 - fade.x) && noise < 1.0 - fade.y;
+}
+
+@fragment
+fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let keep = foliage_dither_keep(in.clip, in.fade.xy);
+    var m: MeshOut;
+    m.clip = in.clip;
+    m.world_pos = in.world_pos;
+    m.normal = in.normal;
+    m.color = vec4<f32>(1.0);
+    m.uv = in.uv;
+    m.tangent = in.tangent;
+    m.material = in.material;
+    // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
+    let c = shade_mesh(m, front, 1u);
+    if (!keep) {
+        discard;
+    }
+    return c;
+}
+
+@fragment
+fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
+    let keep = foliage_dither_keep(in.clip, in.fade.xy);
+    let mat = materials[in.material];
+    let ddx = dpdx(in.uv);
+    let ddy = dpdy(in.uv);
+    let tex_on = cam.material_options.y > 0.5;
+    let s1 = sample_surface(mat, in.uv + vec2<f32>(in.fade.z, 0.0), ddx, ddy, tex_on);
+    let s2 = sample_surface(mat, in.uv + vec2<f32>(in.fade.w, 0.0), ddx, ddy, tex_on);
+    let base = mix(s1.base, s2.base, in.tile_w);
+    if (!keep || base.a < mat.params.x) {
+        discard;
+    }
+    // Fläche zeigt zur Kamera; Licht eher wie die nach oben gerichteten LOD0-Normalen [Näherung]
+    let n = normalize(mix(normalize(in.normal), vec3<f32>(0.0, 1.0, 0.0), 0.6));
+    let gloss = mix(s1.gloss, s2.gloss, in.tile_w);
+    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on);
+    return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
+}

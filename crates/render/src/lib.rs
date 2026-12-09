@@ -13,6 +13,8 @@
 
 pub mod culling;
 pub mod decal;
+pub mod foliage;
+pub mod foliage_gpu;
 mod decal_gpu;
 pub mod geometry;
 pub mod material;
@@ -62,12 +64,19 @@ pub(crate) mod shaders {
 {}", mesh(bindless), include_str!("shaders/decal.wgsl"))
     }
 
+    /// Foliage-Instanzen (Mesh-Shading aus mesh.wgsl, eigene Vertex-Shader).
+    pub fn foliage(bindless: bool) -> String {
+        format!("{}
+{}", mesh(bindless), include_str!("shaders/foliage.wgsl"))
+    }
+
     /// Gitter, Linien.
     pub fn scene() -> String {
         format!("{COMMON}
 {}", include_str!("shaders/scene.wgsl"))
     }
 }
+pub use foliage::{DensityMap, FoliageDesc, FoliageField, FoliageGroup, FoliageInstance, FoliageLodDesc, FoliageMapLayer, FoliagePart, FoliageStateDesc, FoliageSubLayer, FoliageTypeDesc};
 pub use decal::{DecalSource, DecalVertex, TerrainDecal};
 pub use terrain::{TerrainChunk, TerrainData};
 pub use terrain_textures::{TerrainLayerDesc, TerrainWeightsRef, MAX_TERRAIN_LAYERS, TERRAIN_FALLBACK_INDEX};
@@ -116,6 +125,15 @@ mod shader_tests {
         validate(&super::shaders::decal(false));
         validate_with(
             &super::shaders::decal(true),
+            Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+        );
+    }
+
+    #[test]
+    fn foliage_shader_is_valid_with_and_without_bindless() {
+        validate(&super::shaders::foliage(false));
+        validate_with(
+            &super::shaders::foliage(true),
             Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
         );
     }

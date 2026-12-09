@@ -3,8 +3,8 @@
 
 use assets::{TexFormat, TextureData};
 
-/// Anzahl der Plätze im Textur-Binding-Array (Slot 0 = weiße Ersatztextur). mapUS braucht ~1.200.
-pub const MAX_TEXTURE_SLOTS: u32 = 4096;
+/// Anzahl der Plätze im Textur-Binding-Array (Slot 0 = weiße Ersatztextur). mapUS braucht ~4.100 (mit Foliage ~4.300).
+pub const MAX_TEXTURE_SLOTS: u32 = 8192;
 
 /// Handle auf eine Textur im Pool (Index ins Binding-Array, nie 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

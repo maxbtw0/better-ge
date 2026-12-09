@@ -72,6 +72,10 @@ pub struct RenderSettings {
     pub terrain_textures: bool,
     /// Layer-Index für Terrain-Texel ohne Gewicht (Summe 0).
     pub terrain_fallback_layer: u32,
+    /// Foliage (Gras, Feldfrüchte, Bodenbewuchs, Steine) anzeigen.
+    pub show_foliage: bool,
+    /// Faktor auf die Foliage-Sichtweiten (`viewDistance` der Foliage-XMLs).
+    pub foliage_distance: f32,
 }
 
 impl Default for RenderSettings {
@@ -92,6 +96,8 @@ impl Default for RenderSettings {
             ambient: 1.0,
             terrain_textures: true,
             terrain_fallback_layer: 0,
+            show_foliage: true,
+            foliage_distance: 1.0,
         }
     }
 }
@@ -225,11 +231,12 @@ pub struct RenderStats {
     pub texture_bytes: u64,
     /// Terrain-Weights + Farbkarte (Bytes; Layertexturen zählen zu `texture_bytes`).
     pub terrain_texture_bytes: u64,
+    pub foliage: crate::foliage_gpu::FoliageStats,
 }
 
 /// Wachsender GPU-Puffer (Kapazität verdoppelt sich; Inhalt wird bei Bedarf GPU-seitig kopiert).
-struct GrowBuffer {
-    buffer: wgpu::Buffer,
+pub(crate) struct GrowBuffer {
+    pub(crate) buffer: wgpu::Buffer,
     capacity: u64,
     len: u64,
     usage: wgpu::BufferUsages,
@@ -237,7 +244,7 @@ struct GrowBuffer {
 }
 
 impl GrowBuffer {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let capacity = capacity.max(256);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: capacity, usage, mapped_at_creation: false });
@@ -261,7 +268,7 @@ impl GrowBuffer {
     }
 
     /// Ersetzt den Inhalt; `true`, wenn der Puffer neu angelegt wurde.
-    fn write_all(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> bool {
+    pub(crate) fn write_all(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> bool {
         let padded = align_to(bytes.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
         let grew = self.reserve(device, padded);
         if bytes.len() as u64 == padded {
@@ -582,6 +589,9 @@ pub struct SceneRenderer {
     terrain_lod_blend: (f32, f32),
     /// Aufs Terrain projizierte terrainDecals.
     decals: crate::decal_gpu::DecalGpu,
+    foliage: crate::foliage_gpu::FoliageGpu,
+    /// Je Material: (für Foliage darstellbar, Foliage-Billboard).
+    material_foliage: Vec<(bool, bool)>,
 }
 
 #[repr(C)]
@@ -916,6 +926,7 @@ impl SceneRenderer {
         });
 
         let decals = crate::decal_gpu::DecalGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless, std::mem::size_of::<TerrainUniform>() as u64);
+        let foliage = crate::foliage_gpu::FoliageGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless);
 
         let (pv, pi) = patch_mesh();
         let patch_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -971,6 +982,8 @@ impl SceneRenderer {
             terrain_tex: TerrainTextures::new(device, queue),
             terrain_lod_blend: (200.0, 300.0),
             decals,
+            foliage,
+            material_foliage: vec![(true, false)],
         }
     }
 
@@ -1040,6 +1053,11 @@ impl SceneRenderer {
         let src = if materials.is_empty() { &defaults[..] } else { materials };
         self.materials = src.iter().map(MaterialDesc::gpu).collect();
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
+        let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.waiting_for_alpha(), m.foliage_billboard)).collect();
+        if mf != self.material_foliage {
+            self.material_foliage = mf;
+            self.foliage.dirty = true;
+        }
         if passes != self.passes {
             self.passes = passes;
             self.cull_dirty = true;
@@ -1253,6 +1271,23 @@ impl SceneRenderer {
         }
     }
 
+    // ------------------------------------------------------------------ Foliage
+
+    /// Foliage einer Map setzen (Density Maps + Typen; Gruppen ggf. noch ohne Meshes) oder entfernen.
+    pub fn set_foliage(&mut self, desc: Option<crate::foliage::FoliageDesc>) {
+        self.foliage.set_desc(desc);
+    }
+
+    /// Shape-Varianten (LOD-Meshes/Materialien) aktualisieren, z. B. wenn Foliage-i3ds nachgeladen sind.
+    pub fn set_foliage_groups(&mut self, groups: Vec<crate::foliage::FoliageGroup>) {
+        self.foliage.set_groups(groups);
+    }
+
+    /// Generierte Foliage (Tests/Diagnose).
+    pub fn foliage(&self) -> Option<&crate::foliage::FoliageField> {
+        self.foliage.field()
+    }
+
     /// Terrain-Daten (Höhenabfrage, Picking).
     pub fn terrain(&self) -> Option<&TerrainData> {
         self.terrain.as_ref().map(|t| &t.data)
@@ -1339,6 +1374,21 @@ impl SceneRenderer {
             self.write_terrain_uniform(queue, tg);
         }
         let terrain_chunks = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain).map_or(0, |t| t.chunk_list.len() as u32);
+        {
+            let mf = &self.material_foliage;
+            let foliage_on = self.settings.show_foliage && terrain_chunks > 0 && !self.settings.wireframe;
+            self.foliage.prepare(
+                device,
+                queue,
+                self.terrain.as_ref().map(|t| &t.data),
+                foliage_on,
+                self.settings.foliage_distance,
+                vp,
+                camera.position,
+                &|m| mf.get(m as usize).copied().unwrap_or((false, false)),
+                &self.meshes,
+            );
+        }
         self.stats.meshes = self.meshes.len() as u32;
         self.stats.instances = self.set.len() as u32;
         self.stats.visible_instances = self.visible.len() as u32;
@@ -1353,6 +1403,9 @@ impl SceneRenderer {
         self.stats.textures = self.pool.len() as u32;
         self.stats.texture_bytes = self.pool.bytes();
         self.stats.terrain_texture_bytes = self.terrain_tex.bytes();
+        self.stats.foliage = self.foliage.stats;
+        self.stats.draw_calls += self.foliage.stats.draws;
+        self.stats.triangles += self.foliage.stats.triangles;
     }
 
     /// Aktuelle Draw-Liste eines Passes (Layout = `DrawIndexedIndirectArgs`), z. B. für einen späteren
@@ -1402,6 +1455,8 @@ impl SceneRenderer {
                 draw_pass(pass, draw_list_index(mp, v));
             }
         }
+
+        self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
 
         if self.settings.show_axes {
             pass.set_pipeline(&self.line_pipeline);

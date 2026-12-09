@@ -14,12 +14,13 @@ struct Material {
     shader: vec4<u32>,    // x = Familie, y = Masken-Textur, z = Alpha-Quelle, w = Jahreszeiten-Atlas
     bb_center: vec4<f32>, // Impostor: aabbCenter, w = Rastergröße
     bb_extent: vec4<f32>, // Impostor: aabbHalfExtent
-    pad: vec4<f32>,
+    plant: vec4<f32>,     // Foliage PLANT_ROTATION: Zufall ±x, Winkel y, z = aktiv
 };
 
 const FAMILY_STANDARD: u32 = 0u;
 const FAMILY_TREE_BRANCH: u32 = 1u;
 const FAMILY_BILLBOARD: u32 = 2u;
+const FAMILY_FOLIAGE: u32 = 3u;
 
 const ALPHA_DIFFUSE: u32 = 0u;
 const ALPHA_MASK_RED: u32 = 1u;
@@ -263,6 +264,9 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
         irr = select(clamp(-ndl * mat.params.y + mat.params.z, 0.0, 1.0), ndl, ndl > 0.0);
     } else if (family == FAMILY_BILLBOARD) {
         irr = mat.params.z * clamp(select(-ndl * mat.params.y, ndl, ndl > 0.0), 0.0, 1.0);
+    } else if (family == FAMILY_FOLIAGE) {
+        // fruitGrowthFoliageShader: Rückseite mit translucencyAmount (params.y)
+        irr = clamp(select(-ndl * mat.params.y, ndl, ndl > 0.0), 0.0, 1.0);
     }
     var c = brdf(n, v, l, albedo, rough, metal, irr) * sun;
     // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)

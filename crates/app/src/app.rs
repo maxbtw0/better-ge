@@ -198,6 +198,8 @@ impl BetterEditorApp {
                     normal_maps: config.normal_maps,
                     normal_map_directx: config.normal_map_directx,
                     terrain_textures: config.terrain_textures,
+                    show_foliage: config.show_foliage,
+                    foliage_distance: config.foliage_distance.clamp(0.1, 4.0),
                     ..Default::default()
                 },
                 has_wgpu,
@@ -281,6 +283,8 @@ impl BetterEditorApp {
         self.config.normal_maps = v.render_settings.normal_maps;
         self.config.normal_map_directx = v.render_settings.normal_map_directx;
         self.config.terrain_textures = v.render_settings.terrain_textures;
+        self.config.show_foliage = v.render_settings.show_foliage;
+        self.config.foliage_distance = v.render_settings.foliage_distance;
         self.config.current_layout = Some(self.layout.clone());
         self.config.save();
     }
@@ -476,6 +480,17 @@ impl BetterEditorApp {
                 }
             });
         });
+        ui.separator();
+        ui.label(RichText::new("Foliage").weak());
+        let v = &mut self.panels.viewport;
+        changed |= ui
+            .checkbox(&mut v.render_settings.show_foliage, "Foliage")
+            .on_hover_text("Gras, Feldfrüchte, Bodenbewuchs und Steine aus den Density Maps (FoliageSystem) im Kamera-Umkreis.")
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut v.render_settings.foliage_distance, 0.25..=3.0).text("Sichtweiten-Faktor").step_by(0.05))
+            .on_hover_text("Multipliziert die viewDistance der Foliage-XMLs (1 = wie im Spiel).")
+            .changed();
         let max_size = self.config.texture_max_size;
         ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
             for s in [512u32, 1024, 2048, 4096, 8192] {
@@ -588,6 +603,12 @@ impl BetterEditorApp {
                 ui.label(RichText::new(fps).monospace())
                     .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
                 ui.separator();
+                let fol = self.panels.viewport.stats.foliage;
+                if self.panels.viewport.render_settings.show_foliage && fol.generated > 0 {
+                    ui.label(RichText::new(format!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
+                        .on_hover_text(format!("{} gezeichnete / {} erzeugte Foliage-Instanzen in {} Zellen", fol.visible, fol.generated, fol.cells));
+                    ui.separator();
+                }
                 let nav = &mut self.panels.viewport.nav;
                 let mut changed = false;
                 if ui.small_button(icons::PLUS).on_hover_text("Schneller").clicked() {
@@ -878,7 +899,21 @@ impl BetterEditorApp {
         tracing::info!("{} Referenzdateien angefordert", refs.files().len());
         self.refs_extract_pending = false;
         self.refs_reported = false;
-        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex });
+        let foliage = {
+            let c = self.render_ctx.clone();
+            crate::foliage::FoliageState::start(&map, move || {
+                if let Some(c) = &c {
+                    c.request_repaint();
+                }
+            })
+        };
+        if let Some(rs) = frame.wgpu_render_state() {
+            let mut r = rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                res.scene.set_foliage(None);
+            }
+        }
+        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage });
         self.config.push_recent(path);
         self.persist();
     }
@@ -1059,6 +1094,23 @@ impl BetterEditorApp {
             self.materials_dirty = true;
             self.refs_extract_pending = true;
         }
+        // Foliage: Beschreibung übernehmen, Shape-Varianten zuordnen, sobald ihre Dateien geladen sind
+        let (desc, groups_changed) = o.foliage.pump(&mut o.refs, 1 + o.map.materials().len() as u32);
+        if let Some(mut desc) = desc {
+            if let Some(t) = res.scene.terrain() {
+                desc.terrain_size = (t.width.max(t.height) - 1) as f32 * t.units_per_pixel;
+                res.scene.set_foliage(Some(desc));
+            } else {
+                tracing::warn!("Foliage ohne Terrain – nicht dargestellt");
+            }
+        }
+        if groups_changed {
+            res.scene.set_foliage_groups(o.foliage.groups.clone());
+            ctx.request_repaint();
+        }
+        if o.foliage.busy || res.scene.stats().foliage.pending > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         let refs_pending = o.refs.pending();
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1161,14 +1213,18 @@ impl BetterEditorApp {
         if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
             let s = self.panels.viewport.stats;
             let report = format!(
-                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB",
+                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms",
                 s.instances,
                 s.visible_instances,
                 s.draw_calls,
                 s.triangles as f64 / 1e6,
                 s.cull_ms,
                 s.textures,
-                s.texture_bytes as f64 / (1 << 20) as f64
+                s.texture_bytes as f64 / (1 << 20) as f64,
+                s.foliage.visible,
+                s.foliage.generated,
+                s.foliage.cells,
+                s.foliage.cpu_ms
             );
             tracing::info!("{report}");
             eprintln!("{report}");
@@ -1180,7 +1236,8 @@ impl BetterEditorApp {
 
     fn bench_ready(&self) -> bool {
         self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
-            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported && !o.terrain_tex.busy())
+            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported && !o.terrain_tex.busy() && !o.foliage.busy)
+            && self.panels.viewport.stats.foliage.pending == 0
     }
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).

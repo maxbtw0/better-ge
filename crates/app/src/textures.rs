@@ -434,6 +434,10 @@ pub struct ShaderRender {
     pub backface_diffuse: [f32; 2],
     pub flip_backface_normal: bool,
     pub billboard: Option<BillboardParams>,
+    /// Foliage-Billboard (`BILLBOARD_180`, fruitGrowthFoliageShader).
+    pub foliage_billboard: bool,
+    /// `PLANT_ROTATION`: `plantRotate` (Zufall ±x, fester Winkel y, rad) statt zufälliger Drehung.
+    pub plant_rotation: Option<[f32; 2]>,
 }
 
 /// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
@@ -448,6 +452,8 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         backface_diffuse: [0.0, 0.0],
         flip_backface_normal: true,
         billboard: None,
+        foliage_billboard: false,
+        plant_rotation: None,
     };
     let Some(r) = &ms.resolved else { return out };
     let map_source = |name: &str| {
@@ -455,11 +461,17 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         m.file_id.map(TexSource::File).or_else(|| m.default_filename.as_deref().map(|f| TexSource::Path(data(f))))
     };
     // Alpha aus der Maske: SEASONAL (Baum-Shader) vor ALPHA_MAP
-    if matches!(ms.family, ShaderFamily::TreeBranch | ShaderFamily::BillboardOctahedron) && r.has_define("SEASONAL") {
+    if matches!(ms.family, ShaderFamily::TreeBranch | ShaderFamily::BillboardOctahedron | ShaderFamily::FruitGrowthFoliage) && r.has_define("SEASONAL") {
         if let Some(src) = map_source("mMaskMap") {
             out.mask = Some(src);
             out.alpha_source = AlphaSource::SeasonalMask;
             out.season_atlas = true;
+        }
+    } else if ms.family == ShaderFamily::FruitGrowthFoliage {
+        // ALPHA_MAP_TEXTURE alphaMap (CONFIG_DEFINES), Kanal x; ohne Custommap gilt default_alpha.png
+        if let Some(src) = map_source("alphaMap") {
+            out.mask = Some(src);
+            out.alpha_source = AlphaSource::MaskRed;
         }
     } else if r.has_define("ALPHA_MAP") && (r.has_define("ALPHA_TESTED") || r.has_define("ALPHA_BLENDED")) {
         // alphaMap ersetzt das Alpha (ALPHA_FS). Nur übernommen, wenn es wirkt (Ausschnitt/Blending): im
@@ -488,6 +500,18 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
             out.alpha_threshold = r.value("alphaClamp", [0.5; 4])[0];
             let b = r.value("backfaceDiffuseScale", [0.35, 1.0, 0.0, 0.0]);
             out.backface_diffuse = if r.has_define("TREE") { [b[0], b[1]] } else { [0.0, 1.0] };
+        }
+        ShaderFamily::FruitGrowthFoliage => {
+            // Foliage-Geometrie wird immer ausgeschnitten (alphaForceMode="use", ALPHA_FS: alpha = gAlpha) [H]
+            out.alpha_test = true;
+            out.backface_diffuse = [r.value("translucencyAmount", [0.0; 4])[0], 0.0];
+            out.foliage_billboard = r.has_define("BILLBOARD_180");
+            if r.has_define("PLANT_ROTATION") {
+                let p = r.value("plantRotate", [0.4363, 1.57, 0.0, 0.0]);
+                out.plant_rotation = Some([p[0], p[1]]);
+            }
+            // Foliage-Normalen zeigen nach oben (Halme, Blätter); Rückseiten nicht umdrehen, sonst werden sie schwarz
+            out.flip_backface_normal = false;
         }
         ShaderFamily::Generic | ShaderFamily::Standard => {}
     }
@@ -538,6 +562,8 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
         d.backface_diffuse = s.backface_diffuse;
         d.flip_backface_normal = s.flip_backface_normal;
         d.billboard = s.billboard;
+        d.foliage_billboard = s.foliage_billboard;
+        d.plant_rotation = s.plant_rotation;
     }
     d
 }
@@ -678,6 +704,8 @@ mod tests {
             backface_diffuse: [0.0; 2],
             flip_backface_normal: true,
             billboard: None,
+            foliage_billboard: false,
+            plant_rotation: None,
         };
         let map = doc(XML);
         let m = map.material(2).unwrap();

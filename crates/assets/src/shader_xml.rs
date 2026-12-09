@@ -277,7 +277,7 @@ pub fn parse_floats(s: &str) -> Vec<f32> {
 }
 
 /// Bytes → Text: UTF-8 (BOM entfernt), sonst iso-8859-1.
-fn decode(bytes: &[u8]) -> String {
+pub fn decode_text(bytes: &[u8]) -> String {
     let b = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
@@ -291,7 +291,7 @@ impl ShaderXml {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<ShaderXml, ShaderXmlError> {
-        Self::parse(&decode(bytes))
+        Self::parse(&decode_text(bytes))
     }
 
     pub fn parse(text: &str) -> Result<ShaderXml, ShaderXmlError> {
@@ -642,6 +642,9 @@ pub enum ShaderFamily {
     TreeBranch,
     /// `billboardSemiOctahedronShader`: Baum-Impostor (LOD1), 8×8-Atlas über Halbkugel-Oktaeder.
     BillboardOctahedron,
+    /// `fruitGrowthFoliageShader`: Foliage (Gras, Feldfrüchte, Büsche). Alpha aus `alphaMap` bzw. `mMaskMap`
+    /// (`SEASONAL`), Ausschnitt immer; Variante `BILLBOARD*` = zur Kamera gedrehtes Quad mit 8-Ansichten-Atlas.
+    FruitGrowthFoliage,
     /// `placeableShader`/`buildingShader`/`vehicleShader`/… – Standard-PBR, nur `ALPHA_MAP` wird ausgewertet.
     Generic,
 }
@@ -654,6 +657,7 @@ impl ShaderFamily {
         match stem {
             "treebranchshader" => ShaderFamily::TreeBranch,
             "billboardsemioctahedronshader" => ShaderFamily::BillboardOctahedron,
+            "fruitgrowthfoliageshader" => ShaderFamily::FruitGrowthFoliage,
             _ => ShaderFamily::Generic,
         }
     }
@@ -663,6 +667,7 @@ impl ShaderFamily {
             ShaderFamily::Standard => "Standard",
             ShaderFamily::TreeBranch => "Baum-Laub (treeBranch)",
             ShaderFamily::BillboardOctahedron => "Baum-Impostor (Halbkugel-Oktaeder)",
+            ShaderFamily::FruitGrowthFoliage => "Foliage (fruitGrowth)",
             ShaderFamily::Generic => "Standard-PBR (Näherung)",
         }
     }
@@ -986,6 +991,7 @@ mod tests {
         assert_eq!(ShaderFamily::from_filename("$data/shaders/treeBranchShader.xml"), ShaderFamily::TreeBranch);
         assert_eq!(ShaderFamily::from_filename("C:\\x\\billboardSemiOctahedronShader.xml"), ShaderFamily::BillboardOctahedron);
         assert_eq!(ShaderFamily::from_filename("$data/shaders/placeableShader.xml"), ShaderFamily::Generic);
+        assert_eq!(ShaderFamily::from_filename("$data/shaders/fruitGrowthFoliageShader.xml"), ShaderFamily::FruitGrowthFoliage);
         assert_eq!(ShaderFamily::from_filename("$data/shaders/billboardShader.xml"), ShaderFamily::Generic);
     }
 

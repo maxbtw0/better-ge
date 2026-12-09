@@ -55,6 +55,10 @@ pub struct AppConfig {
     pub terrain_fallback_layer: String,
     /// terrainDecal-Meshes mit `renderedInViewports="false"` nur projiziert zeigen (Mesh ausblenden) [H].
     pub hide_decal_meshes: bool,
+    /// Foliage (Gras, Feldfrüchte, Bodenbewuchs, Steine) anzeigen.
+    pub show_foliage: bool,
+    /// Faktor auf die Foliage-Sichtweiten.
+    pub foliage_distance: f32,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -138,6 +142,8 @@ impl Default for AppConfig {
             terrain_textures: true,
             terrain_fallback_layer: String::new(),
             hide_decal_meshes: true,
+            show_foliage: true,
+            foliage_distance: 1.0,
         }
     }
 }

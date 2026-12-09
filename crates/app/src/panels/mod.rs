@@ -23,6 +23,8 @@ pub struct OpenMap {
     pub refs: crate::references::RefLibrary,
     /// Terrain-Textur-Layer (Weights, Layer-Tabelle, Farbkarte).
     pub terrain_tex: crate::terrain_tex::TerrainTexState,
+    /// Foliage (Density Maps, Foliage-XMLs, Zuordnung der Shape-Varianten).
+    pub foliage: crate::foliage::FoliageState,
 }
 
 /// Zustand aller Panels (UI-unabhängig von der Dock-Anordnung).

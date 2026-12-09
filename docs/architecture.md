@@ -29,7 +29,8 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
   Zeichnen per (multi-)indirect draw → CPU-Kosten unabhängig von der Instanzzahl.
 - Daten-eigene Sichtweiten nutzen: `clipDistance`, `lodDistance`, LOD-Gruppen, Foliage-`viewDistance`.
 - Terrain: GPU-Tessellierung der Heightmap (Clipmap/Quadtree), Layer-Blending aus Weight-Maps.
-- Foliage: GPU-Instanzgenerierung aus GDM im Kamera-Umkreis (wie GE).
+- Foliage: Instanzgenerierung aus GDM im Kamera-Umkreis (wie GE) – umgesetzt CPU-seitig pro 16-m-Zelle, inkrementell,
+  deterministisch; siehe `docs/format/foliage.md` („Darstellung im Editor“).
 - Materialien: zunächst PBR-Näherung; GIANTS-Shader (`$data/shaders/*.xml`) schrittweise nachbilden – größtes Risiko für
   „sieht aus wie im GE“.
 

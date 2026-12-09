@@ -32,6 +32,7 @@ mod render;
 mod selection;
 mod tables;
 mod terrain_layers;
+mod foliage_layers;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use command::{ChangeSet, Command, CommandOutput};
@@ -44,6 +45,7 @@ pub use render::{group_by_shape, ExtractOptions, RenderInstance};
 pub use selection::Selection;
 pub use tables::{CustomMap, FileEntry, Material, MaterialTexture};
 pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};
+pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 
 /// Re-exports for consumers (math types in the API).
 pub use glam;

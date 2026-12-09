@@ -153,13 +153,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let p = st.camera.position;
         let s = &st.stats;
         let info = format!(
-            "{} / {} Instanzen · {} Draws · {:.2} Mio. Dreiecke · {} Terrain-Chunks · Culling {:.2} ms\nKamera {:.1} / {:.1} / {:.1}  ·  {}",
+            "{} / {} Instanzen · {} Draws · {:.2} Mio. Dreiecke · {} Terrain-Chunks · Culling {:.2} ms\nFoliage {} / {} Instanzen · {} Zellen{} · {:.2} ms\nKamera {:.1} / {:.1} / {:.1}  ·  {}",
             s.visible_instances,
             s.instances,
             s.draw_calls,
             s.triangles as f64 / 1e6,
             s.terrain_chunks,
             s.cull_ms,
+            s.foliage.visible,
+            s.foliage.generated,
+            s.foliage.cells,
+            if s.foliage.pending > 0 { format!(" (+{} ausstehend)", s.foliage.pending) } else { String::new() },
+            s.foliage.cpu_ms,
             p.x,
             p.y,
             p.z,

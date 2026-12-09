@@ -103,6 +103,10 @@ pub struct MaterialDesc {
     /// `isBackFaceNormalFlipped` > 0).
     pub flip_backface_normal: bool,
     pub billboard: Option<BillboardParams>,
+    /// Foliage-Billboard (`fruitGrowthFoliageShader`, Variante `BILLBOARD*`): Quad zur Kamera, 8 Ansichten im Atlas.
+    pub foliage_billboard: bool,
+    /// Foliage `PLANT_ROTATION`: Drehung = Zufall in ±x + y (rad) statt beliebig.
+    pub plant_rotation: Option<[f32; 2]>,
 }
 
 impl Default for MaterialDesc {
@@ -127,6 +131,8 @@ impl Default for MaterialDesc {
             backface_diffuse: [0.0, 0.0],
             flip_backface_normal: true,
             billboard: None,
+            foliage_billboard: false,
+            plant_rotation: None,
         }
     }
 }
@@ -135,6 +141,7 @@ impl Default for MaterialDesc {
 pub const FAMILY_STANDARD: u32 = 0;
 pub const FAMILY_TREE_BRANCH: u32 = 1;
 pub const FAMILY_BILLBOARD: u32 = 2;
+pub const FAMILY_FOLIAGE: u32 = 3;
 
 impl MaterialDesc {
     /// Alpha-Quelle ist geladen (sonst kein Alpha-Test).
@@ -157,6 +164,12 @@ impl MaterialDesc {
         }
     }
 
+    /// Material verlangt Ausschnitt, die Alpha-Quelle ist aber noch nicht geladen (Foliage wartet damit, statt
+    /// volle Quads zu zeigen).
+    pub fn waiting_for_alpha(&self) -> bool {
+        self.alpha_test && !self.alpha_available()
+    }
+
     /// Wird als Impostor gezeichnet (Vertex-Shader platziert die Kachel zur Kamera).
     pub fn is_billboard(&self) -> bool {
         self.family == ShaderFamily::BillboardOctahedron && self.billboard.is_some()
@@ -166,6 +179,7 @@ impl MaterialDesc {
         match self.family {
             ShaderFamily::TreeBranch => FAMILY_TREE_BRANCH,
             ShaderFamily::BillboardOctahedron if self.billboard.is_some() => FAMILY_BILLBOARD,
+            ShaderFamily::FruitGrowthFoliage => FAMILY_FOLIAGE,
             _ => FAMILY_STANDARD,
         }
     }
@@ -191,7 +205,10 @@ impl MaterialDesc {
             shader: [self.gpu_family(), t(self.mask), source.gpu(), self.season_atlas as u32],
             bb_center: [bb.center[0], bb.center[1], bb.center[2], bb.grid.max(2.0)],
             bb_extent: [bb.half_extent[0], bb.half_extent[1], bb.half_extent[2], 0.0],
-            _pad: [0.0; 4],
+            plant: match self.plant_rotation {
+                Some([x, y]) => [x, y, 1.0, 0.0],
+                None => [0.0; 4],
+            },
         }
     }
 }
@@ -213,7 +230,8 @@ pub(crate) struct GpuMaterial {
     pub bb_center: [f32; 4],
     /// Impostor: xyz = `aabbHalfExtent`.
     pub bb_extent: [f32; 4],
-    pub _pad: [f32; 4],
+    /// Foliage: x/y = `plantRotate` (Zufall ±x, fester Winkel y), z = aktiv.
+    pub plant: [f32; 4],
 }
 
 #[cfg(test)]

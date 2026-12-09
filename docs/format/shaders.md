@@ -48,6 +48,7 @@ Auswahl über den Dateinamen (`ShaderFamily::from_filename`), Erweiterung: Famil
 | Standard | kein Custom-Shader | PBR aus Diffuse/Normal/Gloss |
 | TreeBranch | `treeBranchShader.xml` | Maske, Jahreszeiten-Atlas, Rückseitenlicht (unten) |
 | BillboardOctahedron | `billboardSemiOctahedronShader.xml` | Impostor (unten) |
+| FruitGrowthFoliage | `fruitGrowthFoliageShader.xml` | Foliage: Ausschnitt `alphaMap`/`mMaskMap`, `BILLBOARD*` 8-Ansichten-Quad, `PLANT_ROTATION` (siehe foliage.md) |
 | Generic | alle anderen | PBR; `ALPHA_MAP`: Alpha = `alphaMap.r`, aber nur wenn der Shader ausschneidet (`ALPHA_TESTED`) oder blendet |
 
 Ausschnitt (Alpha-Test 0,5): `ALPHA_TESTED` nach `CONFIG_DEFINES` (Baum-Shader: `SEASONAL` bzw. `TREE`; placeableShader:
@@ -119,5 +120,4 @@ Baum-i3ds haben neben `LOD0`/`LOD1` einen `proxyMesh` (+ `branch`) mit `rendered
 ## Offen
 - Jahreszeiten (Auswahl im Editor), `seasonalTintIntensity` je Baum, Blüten (`SEASONAL_FLOWERS`), Wind.
 - Impostor: Parallaxe/Pixeltiefe aus `billboardDepth`, Dithering-Übergang LOD0↔LOD1.
-- Weitere Familien: `treeTrunkShader` (`customParallax`), `fruitGrowthFoliageShader` (SEASONAL, eigenes Alpha),
-  `vertexPaintShader` (Schichten über Vertex-Farbe), `billboardShader`, `buildingShader` (Masken/Schmutz/Moos).
+- Weitere Familien: `treeTrunkShader` (`customParallax`), `vertexPaintShader` (Schichten über Vertex-Farbe), `billboardShader`, `buildingShader` (Masken/Schmutz/Moos).

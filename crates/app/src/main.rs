@@ -16,6 +16,7 @@ mod actions;
 mod app;
 mod camera;
 mod config;
+mod foliage;
 mod loader;
 mod logging;
 mod panels;
