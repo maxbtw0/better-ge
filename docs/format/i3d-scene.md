@@ -69,6 +69,23 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   `clipDistance`. **Nicht vererbt:** Der Wert einer TransformGroup wirkt im GE-Viewport nicht auf die Kinder (T6: Gruppe 50,
   Kind ohne Wert = Standard 1000000, Kind mit 500 → beide nach ihrem eigenen Wert). GE zeigt ohne Attribut 1000000 an.
   (mapUS: 54.975 Shapes ohne eigene clipDistance, aber mit Vorfahr mit einer – im Spiel evtl. anders, [H].)
+- **ReferenceNode [H, Implementierung `crates/app/src/references.rs`]:** `referenceId` → `<File>` → externe i3d mit
+  eigener `.i3d.shapes`, eigenen `<Files>`/`<Materials>` (Pfade relativ zur Referenzdatei bzw. `$data`). Inhalt =
+  alle Root-Nodes der `<Scene>` der Datei, Weltmatrix = ReferenceNode · Matrix in der Datei; Sichtbarkeit,
+  nonRenderable, clipDistance, LOD und doubleSided wie in der Hauptmap, aber aus der Datei (ein Attribut am
+  ReferenceNode wirkt nicht auf den Inhalt). mapUS: 16.465 ReferenceNodes auf 467 Dateien (+ 6 nur verschachtelt
+  referenzierte = 473), alle ladbar; Attribute am ReferenceNode nur name/translation/rotation/scale/referenceId/nodeId.
+  Editor: jede Datei einmal laden (Worker-Pool, Fortschritt in der Statusleiste, Map zuerst ohne Referenzen),
+  rekursiv mit Zyklusschutz; gleiche (Datei, shapeId) teilen ein Mesh; Slots gehören dem ReferenceNode (Picking und
+  Auswahl wählen ihn, Transform/Sichtbarkeit wirken live). Referenzdateien werden nie geschrieben.
+  Scenegraph: ReferenceNode mit Link-Icon; der Inhalt wird **nicht** als Unterbaum gezeigt, sondern im
+  Attribute-Panel (Datei, Pfad, Ladezustand, Nodes/Meshes/Instanzen) – Begründung: der Scenegraph spiegelt das
+  Dokument (163.728 Zeilen in mapUS) und alle Befehle arbeiten auf ihm; ein ausgegrauter Fremd-Unterbaum bräuchte
+  ein zweites, nicht editierbares Node-Modell in Scenegraph/Suche/Auswahl. Später möglich, wenn GE-Verhalten geklärt.
+- **Billboard-Impostor [H]:** Baum-LOD1 nutzen `billboardSemiOctahedronShader` (flacher Stern in der lokalen XY-Ebene,
+  UV 0..1 für **eine** Kachel eines 8×8-Atlas, `uvScale 0.125`; Silhouette im `billboardDepth`-Atlas, Diffuse-Alpha
+  deckend). Näherung im Editor: Mesh um die Hochachse zur Kamera gedreht, feste Kachel (unten links), doppelseitig.
+  Echte Blickrichtungs-Auswahl der Kachel + Silhouette offen.
 - Kamera `persp` → Editor-Kamera: Blickrichtung = `R · (0, 0, −1)`; Rückweg R = Ry(yaw)·Rx(pitch), kein Roll
   [V: Roundtrip-Test mit den mapUS-Werten; GE-Blickrichtung selbst noch [H]].
 
@@ -114,9 +131,14 @@ Metallteilen bimodal 0/1, z. B. `oilLamp`, `publicLighSet`, `watchtower`). Passt
   `xyz` ∥ dP/du und `w · (N × T)` ∥ dP/dv (UV0 wie gespeichert); Test `render_sync::tests::map_us_tangent_convention`.
 - Normal Maps: Integrabilitätstest (∂R/∂Zeile vs. ∂G/∂Spalte) an 72 mapUS-Normal-Maps: 63 eindeutig
   „Grün = +∂h/∂Zeile“ (OpenGL/Y+, Zeile 0 oben), 9 ohne klare Aussage (Laub/Gitter) → **OpenGL-Konvention**.
-- Mit UV v = Zeilenrichtung (Texturen werden zeilenweise wie in der Datei hochgeladen; Silo-Textur erscheint richtig)
-  folgt: Störnormale = R·T − G·B + Z·N mit B = dP/dv. Umschaltbar unter Ansicht → „Normal Maps als DirectX (Y−) lesen“.
-  Im Screenshot-Vergleich am Silo kein deutlicher Unterschied erkennbar → Bestätigung im GE offen (T7).
+- UV-Konvention [V, 2026-12-09]: V der `.i3d.shapes` zeigt **nach oben** (v = 0 = unterste Bildzeile), siehe
+  `i3d-shapes.md` „UV-Konvention“. Für die GPU gilt v' = 1 − v (Zeile 0 oben) und das Tangenten-Vorzeichen w wird
+  mitgedreht, sodass im Shader weiterhin B = w·(N × T) = dP/dv' = Richtung wachsender Bildzeile gilt (wie der
+  Fallback über Bildschirm-Ableitungen). Test `render_sync::tests::map_us_gpu_tangent_frame_matches_gpu_uv`.
+- Damit: Störnormale = R·T − G·B + Z·N mit B = dP/dv' (Grün = „im Bild nach oben“ = OpenGL/Y+).
+  Umschaltbar unter Ansicht → „Normal Maps als DirectX (Y−) lesen“. Bis 2026-12-09 lag V ungespiegelt auf der GPU
+  (falscher Atlas-Ausschnitt, gespiegelte Schrift); die Normal-Map-Formel bezog sich auf dieselbe Sampling-Richtung
+  und bleibt unverändert. Bestätigung im GE offen (T7).
 
 ### Alpha [H]
 - `alphaBlending="true"` → Alpha-Blending mit Diffuse-Alpha (Fenster, Glas, Decals).

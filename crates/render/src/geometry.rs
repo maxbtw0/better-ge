@@ -34,7 +34,8 @@ pub struct GeometryBatch {
 }
 
 impl GeometryBatch {
-    /// Hängt ein Mesh an und legt pro Teil einen [`MeshRange`] an. Fehlende Normalen werden glatt aus den
+    /// Hängt ein Mesh an und legt pro Teil einen [`MeshRange`] an. UVs/Tangenten kommen in Datei-Konvention
+    /// und werden per [`gpu_uv`]/[`gpu_tangent`] umgerechnet. Fehlende Normalen werden glatt aus den
     /// Dreiecken berechnet; ohne Tangenten bleibt `tangent.w = 0` (Shader nutzt Ableitungen).
     /// Teile mit ungültigen Indizes werden übersprungen (`None` an ihrer Stelle).
     pub fn push_mesh(
@@ -61,12 +62,8 @@ impl GeometryBatch {
         self.vertices.extend((0..n).map(|i| Vertex {
             position: positions[i],
             normal: normals[i],
-            uv: uvs.map_or([0.0; 2], |u| u[i]),
-            tangent: tangents.map_or([0.0; 4], |t| {
-                let [x, y, z, w] = t[i];
-                // w auf ±1 normieren (0 bliebe sonst „keine Tangente“)
-                [x, y, z, if w < 0.0 { -1.0 } else { 1.0 }]
-            }),
+            uv: uvs.map_or([0.0; 2], |u| gpu_uv(u[i])),
+            tangent: tangents.map_or([0.0; 4], |t| gpu_tangent(t[i])),
         }));
         let sphere = bounding_sphere(positions);
         let mut out = Vec::with_capacity(parts.len());
@@ -96,6 +93,22 @@ impl GeometryBatch {
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }
+}
+
+/// UV-Konvention: wandelt eine UV aus der `.i3d.shapes` in die Textur-Koordinate, mit der der Shader
+/// sampelt (wgpu: `v = 0` = erste Zeile der Texturdaten; DDS/PNG speichern die oberste Bildzeile zuerst).
+/// GIANTS speichert V nach oben (OpenGL/Maya: `v = 0` = unterste Bildzeile) → `v' = 1 − v`
+/// (verifiziert an Alpha-Test-Meshes der mapUS, siehe `docs/format/i3d-shapes.md`).
+pub fn gpu_uv(uv: [f32; 2]) -> [f32; 2] {
+    [uv[0], 1.0 - uv[1]]
+}
+
+/// Tangente für die GPU: `xyz` = dP/du bleibt, das Bitangenten-Vorzeichen `w` (in der Datei bezogen auf
+/// dP/dv der Datei-UV) wird wegen [`gpu_uv`] umgedreht, damit `w · (N × T)` = dP/dv in Sampling-Koordinaten
+/// ist (wie der Shader-Fallback über Bildschirm-Ableitungen). `w` wird auf ±1 normiert (0 hieße „keine Tangente“).
+pub fn gpu_tangent(t: [f32; 4]) -> [f32; 4] {
+    let [x, y, z, w] = t;
+    [x, y, z, if w < 0.0 { 1.0 } else { -1.0 }]
 }
 
 /// Bounding-Sphere: Zentrum = AABB-Mitte, Radius = größter Abstand eines Vertex dazu.
@@ -160,7 +173,7 @@ mod tests {
         assert!((s.w - (0.5f32 * 0.5 * 2.0).sqrt()).abs() < 1e-5);
         // zweites Mesh: base_vertex verschoben
         let ids = b.push_mesh(&pos, None, None, Some(&[[1.0, 0.0, 0.0, -0.5]; 4]), &idx, &parts[..1]);
-        assert_eq!(b.vertices[4].tangent, [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(b.vertices[4].tangent, [1.0, 0.0, 0.0, 1.0], "w gespiegelt wie V (gpu_tangent)");
         assert_eq!(b.vertices[0].tangent[3], 0.0, "ohne Tangenten");
         assert_eq!(ids, vec![Some(MeshId(2))]);
         assert_eq!(b.meshes[2].base_vertex, 4);

@@ -8,6 +8,7 @@ use egui_phosphor::regular as icons;
 use scene::attributes::{self, fmt_hex, FieldKind, FieldSpec, FieldValue, USER_ATTR_TYPES};
 use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody, Transform};
 
+use crate::references::{RefLibrary, RefState};
 use crate::scene_model::kind_icon;
 use crate::theme::Theme;
 
@@ -74,7 +75,7 @@ fn commit_edit_hint(ui: &mut egui::Ui, id: egui::Id, current: &str, width: f32, 
     None
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocument>, theme: &Theme) {
+pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocument>, refs: Option<&RefLibrary>, theme: &Theme) {
     let Some(map) = map else {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine Map geladen").color(theme.text_weak.c()));
@@ -95,6 +96,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
             ui.label(RichText::new(format!("(+{} weitere)", map.selection.len() - 1)).color(theme.text_weak.c()));
         }
     });
+    if is_node && map.kind(node) == NodeKind::ReferenceNode {
+        reference_info(ui, map, node, refs, theme);
+    }
     if is_node {
         ui.horizontal_wrapped(|ui| {
             for t in AttrTab::ALL {
@@ -115,6 +119,48 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
         }
         raw_xml(ui, st, map, node, !is_node);
     });
+}
+
+// ------------------------------------------------------------------ Referenz
+
+/// Zustand der Referenzdatei eines ReferenceNode als Text (für Panel und Tests).
+pub fn reference_status(map: &MapDocument, node: NodeId, refs: Option<&RefLibrary>) -> (String, String) {
+    let Some(f) = map.reference_file(node) else {
+        return ("–".into(), "kein gültiges referenceId/<File>".into());
+    };
+    let state = match refs.and_then(|r| r.node_file(map, node).map(|i| (r, i))) {
+        None => "nicht angefordert".to_string(),
+        Some((r, i)) => match &r.files()[i].state {
+            RefState::Pending => "lädt …".to_string(),
+            RefState::Missing => "Datei fehlt".to_string(),
+            RefState::Failed(e) => format!("Fehler: {e}"),
+            RefState::Loaded(l) => {
+                let inst = r.flat(i).len();
+                format!("geladen – {} Nodes, {} Meshes, {} Instanzen (inkl. verschachtelter), {} Dreiecke", l.node_count, l.meshes, inst, l.triangles)
+            }
+        },
+    };
+    (f.filename.clone(), state)
+}
+
+fn reference_info(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, refs: Option<&RefLibrary>, theme: &Theme) {
+    let (file, state) = reference_status(map, node, refs);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{} Referenz", icons::LINK)).strong());
+            ui.label(RichText::new(&file).monospace());
+        });
+        if let Some(f) = map.reference_file(node) {
+            ui.label(RichText::new(f.path.display().to_string()).small().color(theme.text_weak.c()));
+        }
+        ui.label(RichText::new(state).color(theme.text_weak.c()));
+        ui.label(
+            RichText::new("Inhalt nur lesend (wird beim Speichern nicht verändert); Transform/Sichtbarkeit wirken auf alle Instanzen.")
+                .small()
+                .color(theme.text_weak.c()),
+        );
+    });
+    ui.add_space(4.0);
 }
 
 // ------------------------------------------------------------------ Bausteine
@@ -586,7 +632,7 @@ mod tests {
         let c = map.field_command(a, attributes::field("doubleSided").unwrap(), &FieldValue::Bool(true));
         map.execute(c).unwrap();
         let ch = map.take_changes();
-        let up = rs.apply_changes(&map, &t, &ch);
+        let up = rs.apply_changes(&map, &ch);
         assert!(!up.rebuild && rs.instances[0].double_sided);
     }
 

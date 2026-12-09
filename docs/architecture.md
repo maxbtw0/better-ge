@@ -73,7 +73,8 @@ crates/terrain   – GDM, GRLE
 crates/scene     – Dokumentmodell, Befehle, Undo/Redo
 crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX10, Masken), PNG, Mips, CPU-BC-Dekompression
 crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending)
-crates/app       – Binary `bettereditor` (egui + egui_dock)
+crates/app       – Binary `bettereditor` (egui + egui_dock); ReferenceNodes: `references.rs` (Hintergrund-Loader,
+                   Bibliothek, Flattening), Geometrie per `SceneRenderer::append_geometry` an die Arena gehängt
 ```
 Tests: `cargo test` (schnell, nutzt mapUS/samples falls vorhanden), `cargo test -- --ignored` (Basegame-Sweep).
 Bugs aus Nutzer-Meldungen bekommen zuerst einen roten Regressionstest, dann den Fix.

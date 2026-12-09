@@ -109,6 +109,9 @@ pub struct SceneInstance {
     pub selected: bool,
     /// `doubleSided="true"`: ohne Backface-Culling zeichnen (sonst einseitig wie im GE).
     pub double_sided: bool,
+    /// Billboard-Näherung (GIANTS `billboard*Shader`, Baum-LOD-Impostor): das Mesh (lokale XY-Ebene) wird um
+    /// seine Hochachse zur Kamera gedreht und nur eine Kachel des 8×8-Atlas verwendet [H].
+    pub billboard: bool,
 }
 
 /// Rasterizer-Variante einer Instanz: Culling (einseitig/doppelseitig) × Windung (gespiegelt bei negativer
@@ -174,6 +177,7 @@ impl SceneInstance {
             visible: true,
             selected: false,
             double_sided: false,
+            billboard: false,
         }
     }
 
@@ -183,6 +187,7 @@ impl SceneInstance {
         c.w = if self.selected { 2.0 } else { 1.0 };
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
+        i.params[1] = self.billboard as u32;
         i
     }
 }
@@ -254,6 +259,44 @@ impl GrowBuffer {
         }
         self.len = padded;
         grew
+    }
+}
+
+impl GrowBuffer {
+    /// Hängt Daten an und erhält den bisherigen Inhalt (bei Vergrößerung GPU-seitige Kopie in einen neuen
+    /// Puffer). `max` begrenzt die Kapazität (Gerätelimit). Rückgabe: Byte-Offset der angehängten Daten und
+    /// ob der Puffer neu angelegt wurde; `None`, wenn das Limit überschritten würde.
+    fn append(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], max: u64) -> Option<(u64, bool)> {
+        let padded = align_to(bytes.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+        let offset = self.len;
+        let needed = offset + padded;
+        if needed > max {
+            return None;
+        }
+        let mut grew = false;
+        if needed > self.capacity {
+            let new_cap = grow_capacity(self.capacity, needed).min(max).max(needed);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(self.label), size: new_cap, usage: self.usage, mapped_at_creation: false });
+            if offset > 0 {
+                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("GrowBuffer::append") });
+                enc.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, offset);
+                queue.submit([enc.finish()]);
+            }
+            self.buffer = buffer;
+            self.capacity = new_cap;
+            grew = true;
+        }
+        if !bytes.is_empty() {
+            if bytes.len() as u64 == padded {
+                queue.write_buffer(&self.buffer, offset, bytes);
+            } else {
+                let mut v = bytes.to_vec();
+                v.resize(padded as usize, 0);
+                queue.write_buffer(&self.buffer, offset, &v);
+            }
+        }
+        self.len = needed;
+        Some((offset, grew))
     }
 }
 
@@ -387,7 +430,9 @@ impl InstanceSet {
             d.clear();
         }
         let mut firsts = [0usize; DRAW_LISTS];
-        for (m, range) in meshes.iter().enumerate() {
+        // Meshes, die nach dem letzten `set` angehängt wurden, haben noch keine Instanzen.
+        let known = self.mesh_start.len().saturating_sub(1);
+        for (m, range) in meshes.iter().enumerate().take(known) {
             let (s, e) = (self.mesh_start[m] as usize, self.mesh_start[m + 1] as usize);
             for (f, l) in firsts.iter_mut().zip(&lists) {
                 *f = l.len();
@@ -954,6 +999,46 @@ impl SceneRenderer {
         tracing::debug!(meshes = self.meshes.len(), vertices = batch.vertices.len(), "Geometrie hochgeladen");
     }
 
+    /// Hängt Geometrie an die Arena an (bestehende Meshes und Instanzen bleiben gültig). Die Meshes des
+    /// Batches bekommen die Ids `base..base + batch.meshes.len()`; Rückgabe `base`. Instanzen auf die neuen
+    /// Meshes werden erst mit dem nächsten [`Self::set_scene_instances`] gezeichnet.
+    /// Fehler, wenn das Puffer-Limit des Geräts überschritten würde.
+    pub fn append_geometry(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &GeometryBatch) -> Result<u32, String> {
+        let max = device.limits().max_buffer_size;
+        let vsize = std::mem::size_of::<Vertex>() as u64;
+        let vbytes = batch.vertices.len() as u64 * vsize;
+        let ibytes = batch.indices.len() as u64 * 4;
+        if self.vertices.len + vbytes > max || self.indices.len + ibytes > max {
+            return Err(format!(
+                "Geometrie-Puffer voll ({} + {} MB > {} MB)",
+                self.vertices.len.max(self.indices.len) >> 20,
+                vbytes.max(ibytes) >> 20,
+                max >> 20
+            ));
+        }
+        let (voff, _) = self.vertices.append(device, queue, bytemuck::cast_slice(&batch.vertices), max).ok_or("Vertex-Puffer voll")?;
+        let (ioff, _) = self.indices.append(device, queue, bytemuck::cast_slice(&batch.indices), max).ok_or("Index-Puffer voll")?;
+        let (vbase, ibase) = ((voff / vsize) as i32, (ioff / 4) as u32);
+        let base = self.meshes.len() as u32;
+        for m in &batch.meshes {
+            self.meshes.push(MeshRange { base_vertex: m.base_vertex + vbase, first_index: m.first_index + ibase, ..*m });
+            self.mesh_spheres.push(m.sphere);
+        }
+        self.cull_dirty = true;
+        Ok(base)
+    }
+
+    /// Anzahl der Meshes in der Arena (nächste Id von [`Self::append_geometry`]).
+    pub fn mesh_count(&self) -> u32 {
+        self.meshes.len() as u32
+    }
+
+    /// Belegter Grafikspeicher der Geometrie-Arena (Vertices + Indizes, Bytes) und der zuletzt hochgeladenen
+    /// Instanzdaten.
+    pub fn geometry_bytes(&self) -> (u64, u64) {
+        (self.vertices.len + self.indices.len, self.instances.len)
+    }
+
     /// Ersetzt alle Instanzen (Slot = Index in `instances`).
     pub fn set_scene_instances(&mut self, instances: &[SceneInstance]) {
         self.set.set(instances, &self.mesh_spheres);
@@ -1246,6 +1331,19 @@ mod tests {
         assert_eq!(draws[1].base_vertex, 24);
     }
 
+    /// Nach `append_geometry` gibt es mehr Meshes als beim letzten `set` – Culling darf nicht abstürzen
+    /// (Absturz beim Nachladen der Referenzen) und zeichnet nur die bekannten Instanzen.
+    #[test]
+    fn culling_tolerates_meshes_appended_after_set() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        set.set(&[at(0, -10.0)], &s[..1]);
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert_eq!(vis, vec![0]);
+        assert_eq!(draws[0].len(), 1);
+    }
+
     #[test]
     fn update_hides_moves_and_marks_dirty() {
         let (m, s) = meshes();
@@ -1283,6 +1381,8 @@ mod tests {
         assert_eq!(i.gpu().color[3], 2.0);
         i.material = 7;
         assert_eq!(i.gpu().params, [7, 0, 0, 0]);
+        i.billboard = true;
+        assert_eq!(i.gpu().params, [7, 1, 0, 0]);
     }
 
     #[test]

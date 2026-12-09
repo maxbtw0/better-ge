@@ -20,6 +20,7 @@ mod loader;
 mod logging;
 mod panels;
 mod picking;
+mod references;
 mod render_sync;
 mod scene_model;
 mod textures;

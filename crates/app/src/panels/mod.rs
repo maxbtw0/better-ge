@@ -19,6 +19,8 @@ pub struct OpenMap {
     pub map: scene::MapDocument,
     pub table: MeshTable,
     pub sync: RenderSync,
+    /// Geladene Referenzdateien (Inhalte der ReferenceNodes, nur lesend).
+    pub refs: crate::references::RefLibrary,
 }
 
 /// Zustand aller Panels (UI-unabhängig von der Dock-Anordnung).
@@ -67,7 +69,10 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::Viewport => viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut()),
             Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| &mut o.map), &st.theme),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
-            Tab::Attributes => attributes::ui(ui, &mut st.attributes, st.open.as_mut().map(|o| &mut o.map), &st.theme),
+            Tab::Attributes => match st.open.as_mut() {
+                Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),
+                None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
+            },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme),
         }
     }

@@ -99,7 +99,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
                 let ray = st.camera.ray(ndc, rect.width() / rect.height());
                 let t = std::time::Instant::now();
-                let hit = crate::picking::pick(&o.map, &o.sync, &ray, st.camera.position, st.render_settings.use_view_distance);
+                let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance);
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
                 let ctrl = ui.input(|i| i.modifiers.command);
                 match hit {

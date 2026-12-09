@@ -14,6 +14,7 @@ use crate::config::{config_path, AppConfig, GpuBackend};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
 use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, LayoutRequest, OpenMap, PanelState};
+use crate::references::RefLibrary;
 use crate::render_sync::RenderSync;
 use crate::textures::TextureManager;
 use crate::viewport_render::{self, ViewportResources};
@@ -129,6 +130,14 @@ pub struct BetterEditorApp {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// `--select`: nach dem ersten Laden auswählen.
     start_select: Option<String>,
+    /// Neu geladene Referenzdateien warten auf die (gedrosselte) Neu-Extraktion der Instanzen.
+    refs_extract_pending: bool,
+    last_refs_extract: Option<std::time::Instant>,
+    /// Ladebeginn der Map (für die Gesamtzeit inkl. Referenzen).
+    load_started: Option<std::time::Instant>,
+    /// egui-Kontext zum Aufwecken aus Lade-Threads.
+    render_ctx: Option<egui::Context>,
+    refs_reported: bool,
 }
 
 impl BetterEditorApp {
@@ -223,6 +232,11 @@ impl BetterEditorApp {
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
+            refs_extract_pending: false,
+            last_refs_extract: None,
+            load_started: None,
+            refs_reported: false,
+            render_ctx: Some(ctx.clone()),
         };
         if let Some(p) = open {
             app.start_load(ctx, p);
@@ -510,6 +524,11 @@ impl BetterEditorApp {
                 ui.spinner();
                 ui.add(egui::ProgressBar::new(p.fraction).desired_width(160.0).show_percentage());
                 ui.label(format!("{} – {}", job.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), p.stage));
+            } else if let Some(st) = self.panels.open.as_ref().map(|o| o.refs.stats()).filter(|s| s.pending > 0) {
+                ui.spinner();
+                let done = st.files - st.pending;
+                ui.add(egui::ProgressBar::new(done as f32 / st.files.max(1) as f32).desired_width(160.0).show_percentage());
+                ui.label(format!("Referenzen {done}/{}", st.files));
             } else {
                 let last = self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone()));
                 ui.label(RichText::new(last.unwrap_or_else(|| "Fertig".into())).weak());
@@ -674,6 +693,7 @@ impl BetterEditorApp {
             return;
         }
         tracing::info!("Lade {}", path.display());
+        self.load_started = Some(std::time::Instant::now());
         let c = ctx.clone();
         self.load_job = Some(LoadJob::spawn(path, move || c.request_repaint()));
     }
@@ -769,7 +789,22 @@ impl BetterEditorApp {
         }
         self.materials_dirty = true;
         self.panels.material.reset();
-        self.panels.open = Some(OpenMap { map, table, sync });
+        // Referenzdateien im Hintergrund laden (Map ist sofort ohne sie sichtbar)
+        let notify = {
+            let c = self.render_ctx.clone();
+            std::sync::Arc::new(move || {
+                if let Some(c) = &c {
+                    c.request_repaint();
+                }
+            })
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8);
+        let mut refs = RefLibrary::new(map.path_config().clone(), workers, notify);
+        refs.request_map(&map);
+        tracing::info!("{} Referenzdateien angefordert", refs.files().len());
+        self.refs_extract_pending = false;
+        self.refs_reported = false;
+        self.panels.open = Some(OpenMap { map, table, sync, refs });
         self.config.push_recent(path);
         self.persist();
     }
@@ -895,7 +930,8 @@ impl BetterEditorApp {
         }
     }
 
-    /// Dokumentänderungen dieses Frames an Scenegraph und Renderer weitergeben.
+    /// Dokumentänderungen dieses Frames an Scenegraph und Renderer weitergeben; Texturen und Referenzdateien
+    /// nachladen.
     fn sync_render(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(o) = self.panels.open.as_mut() else { return };
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
@@ -910,26 +946,77 @@ impl BetterEditorApp {
             }
             self.materials_dirty = true;
         }
+        // neue/geänderte ReferenceNodes → ggf. weitere Dateien laden
+        if changes.structure_changed
+            || changes.files_changed
+            || changes.attributes_changed.iter().any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::ReferenceNode)
+        {
+            o.refs.request_map(&o.map);
+        }
         let mut slots = Vec::new();
         let mut terrain = None;
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
-            let up = o.sync.apply_changes(&o.map, &o.table, &changes);
+            let up = o.sync.apply_changes(&o.map, &changes);
             if up.rebuild {
                 let t = std::time::Instant::now();
-                o.sync = RenderSync::extract(&o.map, &o.table);
+                o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
                 tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
                 rebuild = true;
+                self.refs_extract_pending = false;
                 terrain = o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n))));
             } else {
                 slots = up.slots;
                 terrain = up.terrain;
             }
         }
-        slots.extend(o.sync.sync_selection(&o.map));
         let Some(rs) = frame.wgpu_render_state() else { return };
         let mut r = rs.renderer.write();
         let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        // Referenzdateien übernehmen (Geometrie an die Arena hängen, Budget pro Frame)
+        let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
+        if arrived > 0 {
+            if let Some(tm) = &mut self.panels.textures {
+                tm.request_refs(&o.refs);
+            }
+            self.materials_dirty = true;
+            self.refs_extract_pending = true;
+        }
+        let refs_pending = o.refs.pending();
+        if refs_pending > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // Instanzen gedrosselt neu extrahieren, solange Referenzen nachströmen
+        let due = self.last_refs_extract.is_none_or(|t| t.elapsed().as_secs_f32() > 0.5);
+        if self.refs_extract_pending && (due || refs_pending == 0) {
+            let t = std::time::Instant::now();
+            o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
+            tracing::debug!("Instanzen mit Referenzen neu extrahiert ({:.1} ms, {} Slots)", t.elapsed().as_secs_f64() * 1e3, o.sync.instances.len());
+            self.refs_extract_pending = false;
+            self.last_refs_extract = Some(std::time::Instant::now());
+            rebuild = true;
+            slots.clear();
+        }
+        if refs_pending == 0 && !self.refs_reported && !o.refs.files().is_empty() && !self.refs_extract_pending {
+            self.refs_reported = true;
+            let st = o.refs.stats();
+            let geo = res.scene.geometry_bytes().0;
+            let inst = (o.sync.instances.len() * std::mem::size_of::<render::Instance>()) as u64;
+            tracing::info!(
+                "Referenzen geladen: {} Dateien in {:.2} s ({} fehlen, {} Fehler), {} Meshes, {:.2} Mio. Dreiecke, {} Referenz-Instanzen; Arena {:.0} MB, Instanzdaten {:.1} MB; Map gesamt {:.2} s",
+                st.loaded,
+                st.load_seconds.unwrap_or(0.0),
+                st.missing,
+                st.failed,
+                st.meshes,
+                st.triangles as f64 / 1e6,
+                o.sync.reference_slots(),
+                geo as f64 / (1 << 20) as f64,
+                inst as f64 / (1 << 20) as f64,
+                self.load_started.map_or(0.0, |t| t.elapsed().as_secs_f32())
+            );
+        }
+        slots.extend(o.sync.sync_selection(&o.map));
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
             if tm.pump(&rs.device, &rs.queue, &mut res.scene) {
@@ -941,7 +1028,7 @@ impl BetterEditorApp {
         }
         if std::mem::take(&mut self.materials_dirty) {
             let descs = match &self.panels.textures {
-                Some(tm) => tm.material_descs(&o.map),
+                Some(tm) => tm.material_descs(&o.map, Some(&o.refs)),
                 None => Vec::new(),
             };
             res.scene.set_materials(&rs.device, &rs.queue, &descs);
@@ -974,6 +1061,17 @@ impl BetterEditorApp {
         }
         ctx.request_repaint();
         if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
+            let s = self.panels.viewport.stats;
+            let report = format!(
+                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB",
+                s.instances,
+                s.visible_instances,
+                s.draw_calls,
+                s.triangles as f64 / 1e6,
+                s.cull_ms,
+                s.textures,
+                s.texture_bytes as f64 / (1 << 20) as f64
+            );
             tracing::info!("{report}");
             eprintln!("{report}");
             self.bench = None;
@@ -984,6 +1082,7 @@ impl BetterEditorApp {
 
     fn bench_ready(&self) -> bool {
         self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
+            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported)
     }
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).

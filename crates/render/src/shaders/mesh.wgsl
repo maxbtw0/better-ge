@@ -34,18 +34,43 @@ struct MeshOut {
     @location(5) @interpolate(flat) material: u32,
 };
 
+// Kachelanzahl des Billboard-Atlas (GIANTS `atlasGridSize`, Standard 8 × 8).
+const BILLBOARD_GRID: f32 = 8.0;
+
 @vertex
 fn vs_mesh(in: MeshIn) -> MeshOut {
     let inst = instances[visible[in.instance]];
-    let world = inst.model * vec4<f32>(in.position, 1.0);
     var out: MeshOut;
-    out.clip = cam.view_proj * world;
-    out.world_pos = world.xyz;
-    // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
-    out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+    if (inst.params.y == 1u) {
+        // Billboard-Näherung: lokale XY-Ebene um die Hochachse (lokales Y) zur Kamera drehen,
+        // eine Atlas-Kachel (unten links in GIANTS-UV = unterste Bildzeile) verwenden.
+        let c = inst.model[3].xyz;
+        let up = inst.model[1].xyz;
+        let s = length(inst.model[0].xyz);
+        let upn = normalize(up);
+        var tc = cam.position.xyz - c;
+        tc = tc - upn * dot(tc, upn);
+        var fwd = normalize(inst.model[2].xyz);
+        if (dot(tc, tc) > 1e-8) {
+            fwd = normalize(tc);
+        }
+        let right = cross(upn, fwd);
+        let world = c + right * (in.position.x * s) + up * in.position.y + fwd * (in.position.z * s);
+        out.clip = cam.view_proj * vec4<f32>(world, 1.0);
+        out.world_pos = world;
+        out.normal = fwd;
+        out.uv = vec2<f32>(in.uv.x / BILLBOARD_GRID, 1.0 - (1.0 - in.uv.y) / BILLBOARD_GRID);
+        out.tangent = vec4<f32>(right, 0.0);
+    } else {
+        let world = inst.model * vec4<f32>(in.position, 1.0);
+        out.clip = cam.view_proj * world;
+        out.world_pos = world.xyz;
+        // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
+        out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+        out.uv = in.uv;
+        out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    }
     out.color = inst.color;
-    out.uv = in.uv;
-    out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
     out.material = inst.params.x;
     return out;
 }

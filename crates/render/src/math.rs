@@ -78,7 +78,7 @@ pub struct Instance {
     pub model: [[f32; 4]; 4],
     /// Linearer RGB-Grundfarbwert (ohne Material), a > 1,5 = ausgewählt.
     pub color: [f32; 4],
-    /// x = Material-Index (0 = Standardmaterial), yzw reserviert.
+    /// x = Material-Index (0 = Standardmaterial), y = Billboard (1), zw reserviert.
     pub params: [u32; 4],
 }
 
@@ -94,9 +94,11 @@ impl Instance {
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// Textur-Koordinate in wgpu-Konvention (`v = 0` = erste Texturzeile), siehe [`crate::geometry::gpu_uv`].
     pub uv: [f32; 2],
-    /// Tangente (xyz = dP/du) und Vorzeichen w der Bitangente (`w · cross(N, T)` = dP/dv, an mapUS
-    /// verifiziert). `w = 0`: keine Tangente vorhanden → Shader rechnet über Bildschirm-Ableitungen.
+    /// Tangente (xyz = dP/du) und Vorzeichen w der Bitangente: `w · cross(N, T)` = dP/dv bezogen auf `uv`
+    /// (Sampling-Koordinaten, siehe [`crate::geometry::gpu_tangent`]). `w = 0`: keine Tangente vorhanden →
+    /// Shader rechnet über Bildschirm-Ableitungen.
     pub tangent: [f32; 4],
 }
 

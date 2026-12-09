@@ -4,6 +4,7 @@ use render::glam::{Mat4, Vec3};
 use render::culling::within_view_distance;
 use scene::{MapDocument, NodeId};
 
+use crate::references::RefLibrary;
 use crate::render_sync::RenderSync;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,7 +81,8 @@ pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]
 }
 
 /// Wählt das nächste sichtbare Shape unter dem Strahl. `cam` für Sichtweite/LOD (wie beim Rendern).
-pub fn pick(map: &MapDocument, sync: &RenderSync, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
+/// Treffer auf Inhalte einer Referenz wählen den ReferenceNode (Slot-Zuordnung in [`RenderSync`]).
+pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
     let mut cands: Vec<(f32, usize)> = Vec::new();
     for (i, (inst, s)) in sync.instances.iter().zip(&sync.spheres).enumerate() {
         if !inst.visible {
@@ -102,12 +104,21 @@ pub fn pick(map: &MapDocument, sync: &RenderSync, ray: &Ray, cam: Vec3, use_view
             break;
         }
         let node = sync.slot_node[i];
-        if !done_nodes.insert(node) {
-            continue; // alle Subsets eines Nodes werden zusammen getestet
-        }
-        let Some(mesh) = map.shape_entity(sync.slot_shape[i]).and_then(|e| e.as_mesh()) else { continue };
-        let model = sync.instances[i].model;
-        if let Some(t) = ray_mesh(ray, &model, &mesh.positions, &mesh.indices_u32()) {
+        let hit = match sync.slot_ref[i] {
+            // Referenz-Inhalte: jede Instanz einzeln (verschiedene Meshes unter einem ReferenceNode)
+            Some(file) => {
+                let Some(pm) = refs.and_then(|r| r.pick_mesh(file, sync.slot_shape[i])) else { continue };
+                ray_mesh(ray, &sync.instances[i].model, &pm.positions, &pm.indices)
+            }
+            None => {
+                if !done_nodes.insert(node) {
+                    continue; // alle Subsets eines Nodes werden zusammen getestet
+                }
+                let Some(mesh) = map.shape_entity(sync.slot_shape[i]).and_then(|e| e.as_mesh()) else { continue };
+                ray_mesh(ray, &sync.instances[i].model, &mesh.positions, &mesh.indices_u32())
+            }
+        };
+        if let Some(t) = hit {
             if best.is_none_or(|(_, bt)| t < bt) {
                 best = Some((node, t));
             }

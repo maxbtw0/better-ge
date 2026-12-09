@@ -17,6 +17,8 @@ use render::assets::{self, LoadOptions, TexFormat, TextureData};
 use render::{MaterialDesc, SceneRenderer, TextureCaps, TextureId};
 use scene::{MapDocument, Material};
 
+use crate::references::RefLibrary;
+
 /// Standardfarbe ohne `diffuseColor` bzw. solange die Diffuse Map lädt (linear).
 pub const DEFAULT_COLOR: [f32; 4] = [0.3, 0.3, 0.29, 1.0];
 /// Werte ohne Gloss Map und ohne `specularColor` [H]: Glätte, Verdeckung, Metalligkeit.
@@ -131,18 +133,37 @@ impl TextureManager {
 
     /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen).
     pub fn request_map(&mut self, map: &MapDocument) {
+        let keys: Vec<TexKey> = map
+            .materials()
+            .iter()
+            .flat_map(|m| material_texture_files(m).into_iter().filter_map(|(fid, srgb)| Some(TexKey { path: map.file(fid)?.path.clone(), srgb })))
+            .collect();
+        self.request_keys(keys);
+    }
+
+    /// Texturen der Materialien aus Referenzdateien anfordern.
+    pub fn request_refs(&mut self, refs: &RefLibrary) {
+        let keys: Vec<TexKey> = refs
+            .materials
+            .iter()
+            .flat_map(|rm| {
+                material_texture_files(&rm.material)
+                    .into_iter()
+                    .filter_map(|(fid, srgb)| Some(TexKey { path: rm.files.get(&fid)?.clone(), srgb }))
+            })
+            .collect();
+        self.request_keys(keys);
+    }
+
+    fn request_keys(&mut self, keys: Vec<TexKey>) {
         if !self.caps.bindless {
             return;
         }
         let mut new = Vec::new();
-        for m in map.materials() {
-            for (fid, srgb) in material_texture_files(m) {
-                let Some(f) = map.file(fid) else { continue };
-                let key = TexKey { path: f.path.clone(), srgb };
-                if !self.entries.contains_key(&key) {
-                    self.entries.insert(key.clone(), TexState::Pending);
-                    new.push(key);
-                }
+        for key in keys {
+            if !self.entries.contains_key(&key) {
+                self.entries.insert(key.clone(), TexState::Pending);
+                new.push(key);
             }
         }
         if new.is_empty() {
@@ -273,18 +294,25 @@ impl TextureManager {
         s
     }
 
-    /// Materialtabelle für den Renderer: Index 0 = Standard, danach `map.materials()` in Reihenfolge.
-    pub fn material_descs(&self, map: &MapDocument) -> Vec<MaterialDesc> {
-        let lookup = |fid: u32, srgb: bool| -> Option<(TextureId, bool)> {
-            let f = map.file(fid)?;
-            match self.get(&f.path, srgb)? {
-                TexState::Loaded { id, info } => Some((*id, info.alpha_used)),
-                _ => None,
-            }
-        };
-        std::iter::once(MaterialDesc { color: DEFAULT_COLOR, ..Default::default() })
+    fn loaded(&self, path: &Path, srgb: bool) -> Option<(TextureId, bool)> {
+        match self.get(path, srgb)? {
+            TexState::Loaded { id, info } => Some((*id, info.alpha_used)),
+            _ => None,
+        }
+    }
+
+    /// Materialtabelle für den Renderer: Index 0 = Standard, danach `map.materials()` in Reihenfolge, danach
+    /// die Materialien der Referenzdateien ([`RefLibrary::materials`]).
+    pub fn material_descs(&self, map: &MapDocument, refs: Option<&RefLibrary>) -> Vec<MaterialDesc> {
+        let lookup = |fid: u32, srgb: bool| self.loaded(&map.file(fid)?.path, srgb);
+        let mut out: Vec<MaterialDesc> = std::iter::once(MaterialDesc { color: DEFAULT_COLOR, ..Default::default() })
             .chain(map.materials().iter().map(|m| material_desc(m, &lookup)))
-            .collect()
+            .collect();
+        for rm in refs.map_or(&[][..], |r| &r.materials[..]) {
+            let lookup = |fid: u32, srgb: bool| self.loaded(rm.files.get(&fid)?, srgb);
+            out.push(material_desc(&rm.material, &lookup));
+        }
+        out
     }
 }
 

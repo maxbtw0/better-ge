@@ -15,7 +15,7 @@ struct Camera {
 struct Instance {
     model: mat4x4<f32>,
     color: vec4<f32>,
-    params: vec4<u32>, // x = Material-Index
+    params: vec4<u32>, // x = Material-Index, y = Billboard (1)
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;

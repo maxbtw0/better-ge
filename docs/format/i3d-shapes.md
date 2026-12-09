@@ -94,6 +94,21 @@ Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein O
 | 0x80000000 | noBindPose (MergeGroup-Vertices bone-lokal) | H (Community) |
 Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
 
+### UV-Konvention [V, 2026-12-09]
+- **V zeigt nach oben** (OpenGL/Maya): `v = 0` ist die *unterste* Bildzeile, DDS/PNG speichern die oberste Zeile
+  zuerst. Sampling in wgpu/DX (Zeile 0 = `v = 0`) braucht daher `v' = 1 − v` (`render::geometry::gpu_uv`).
+- Belege: (1) Nutzer-Bug „Schild zeigt Atlas-Gemisch, gespiegelte Schrift“; (2) UV-Overlay auf den Texturen:
+  `signFerry02` (shapeId 970, `signSetDecal_diffuse`) – mit 1 − v liegen beide Quads exakt auf dem Ferry-Schild und
+  dem „LAST TRIP“-Feld, ungespiegelt quer über die Schildgrenzen; `fence13Transparent` – Polygon umschließt mit
+  1 − v das Ornament; (3) Test `render_sync::tests::map_us_uv_convention_hits_opaque_texels`: flächengewichtete
+  Alpha-Abdeckung von 93 Alpha-Test-Subsets (Zäune, Laub, Netze, Decals) – 1 − v deutlich besser in 25, schlechter
+  in 4 (Ø 62,8 % vs. 53,0 %). Ungespiegelt fiel der Test rot aus.
+- Tangenten (0x080): `xyz` = dP/du, `w · (N × T)` = dP/dv bezogen auf die gespeicherte UV. Für die GPU wird `w`
+  mit V gespiegelt (`render::geometry::gpu_tangent`).
+- [H] `terrainDecal="true"`-Shapes (Projektion aufs Terrain) passen dagegen überwiegend *ungespiegelt*
+  (`plasterDirt*`, `manhole*`, `crack*`); GIANTS projiziert sie in einer eigenen Pipeline. Bis zur Terrain-Projektion
+  zeichnen wir sie wie normale Meshes (mit 1 − v); offen.
+
 ### Attachments (Physik-Daten, vorgekocht)
 - **flags=1 → `tm` v3** (Magic `74 6D 03 00`): Triangle-Mesh-Collision. Header `magic, totalSize, numVerts, numIndices`,
   dann f32[3] Vertices (dedupliziert), u16 Indizes, AABB, danach quantisierter BVH (Knotenformat offen). 701× [H]

@@ -4,6 +4,8 @@
 //!   + [`MeshTable`] (shapeId → MeshIds).
 //! - [`RenderSync::extract`]: Shape-Nodes → [`SceneInstance`]s (Slot = Index), inkl. Farbe aus dem Material,
 //!   eigener `clipDistance` (nicht vererbt, GE-Test T6) und LOD-Bereich aus `lodDistance` der Eltern-TransformGroup.
+//!   [`RenderSync::extract_with`] ergänzt die Inhalte der ReferenceNodes (siehe [`crate::references`]): ihre Slots
+//!   gehören dem ReferenceNode (Picking/Auswahl), Weltmatrix = ReferenceNode · Vorlage.
 //! - [`RenderSync::apply_changes`]: inkrementelle Updates nach [`scene::ChangeSet`]; strukturelle Änderungen
 //!   verlangen einen Neuaufbau.
 //! - [`RenderSync::sync_selection`]: Hervorhebung der Auswahl (ausgewählte Nodes samt Teilbaum).
@@ -13,6 +15,8 @@ use std::collections::{HashMap, HashSet};
 use render::glam::{Mat4, Vec3, Vec4};
 use render::{world_sphere, GeometryBatch, LodRange, MeshId, MeshPart, SceneInstance};
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
+
+use crate::references::RefLibrary;
 
 /// Standardfarbe ohne `diffuseColor` (linear).
 pub const DEFAULT_COLOR: Vec4 = Vec4::new(0.3, 0.3, 0.29, 1.0);
@@ -76,6 +80,7 @@ struct NodeSig {
     non_renderable: Option<String>,
     clip: Option<String>,
     lod: Option<String>,
+    reference: Option<String>,
 }
 
 impl NodeSig {
@@ -88,16 +93,27 @@ impl NodeSig {
             non_renderable: g("nonRenderable"),
             clip: g("clipDistance"),
             lod: g("lodDistance"),
+            reference: g("referenceId"),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none()
+        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none()
     }
 }
 
 /// LOD-Zugehörigkeit: (LOD-Gruppe, min, max).
 type LodSlot = Option<(NodeId, f32, f32)>;
+
+/// Woher das LOD-Zentrum eines Slots kommt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SlotLod {
+    None,
+    /// LOD-Gruppe der Map (Zentrum = ihre Weltposition).
+    Group(NodeId),
+    /// LOD-Gruppe innerhalb einer Referenzdatei: Zentrum relativ zum ReferenceNode.
+    Local(Vec3),
+}
 
 /// Abgeleitete Render-Instanzen eines Dokuments.
 #[derive(Clone, Debug, Default)]
@@ -105,10 +121,17 @@ pub struct RenderSync {
     pub instances: Vec<SceneInstance>,
     /// Bounding-Sphere (Welt) pro Slot.
     pub spheres: Vec<Vec4>,
+    /// Node pro Slot (bei Referenz-Inhalten der ReferenceNode).
     pub slot_node: Vec<NodeId>,
-    /// shapeId pro Slot.
+    /// shapeId pro Slot (bei Referenz-Inhalten die shapeId in der Referenzdatei).
     pub slot_shape: Vec<u32>,
-    slot_lod: Vec<Option<NodeId>>,
+    /// Referenzdatei (Index in [`RefLibrary`]) pro Slot, `None` für Shapes der Map.
+    pub slot_ref: Vec<Option<u32>>,
+    /// Matrix relativ zum Node (Identität für Shapes; Vorlage für Referenz-Inhalte).
+    pub slot_local: Vec<Mat4>,
+    /// Lokale Bounding-Sphere des Meshes pro Slot.
+    pub slot_sphere: Vec<Vec4>,
+    slot_lod: Vec<SlotLod>,
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
@@ -136,7 +159,13 @@ fn parse_f32(s: Option<String>) -> Option<f32> {
 }
 
 impl RenderSync {
+    /// Nur die Shapes der Map (ohne Referenz-Inhalte).
     pub fn extract(map: &MapDocument, table: &MeshTable) -> RenderSync {
+        Self::extract_with(map, table, None)
+    }
+
+    /// Shapes der Map und – falls `refs` gegeben – die geladenen Inhalte der ReferenceNodes.
+    pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
         let mut rs = RenderSync { material_ids: map.materials().iter().map(|m| m.material_id).collect(), ..Default::default() };
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
@@ -162,6 +191,12 @@ impl RenderSync {
             match map.kind(n) {
                 NodeKind::TerrainTransformGroup if rs.terrain.is_none() => rs.terrain = Some(n),
                 NodeKind::Shape => {}
+                NodeKind::ReferenceNode => {
+                    if let Some(lib) = refs {
+                        rs.push_reference(map, lib, n);
+                    }
+                    continue;
+                }
                 _ => continue,
             }
             let Some(inst) = map.render_instance(n) else { continue };
@@ -186,13 +221,17 @@ impl RenderSync {
                 // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
                 si.clip_distance = parse_f32(map.attr(n, "clipDistance")).filter(|&c| c > 0.0).unwrap_or(f32::INFINITY);
                 si.visible = visible;
-                si.double_sided = inst.double_sided;
+                si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
+                si.double_sided = inst.double_sided || si.billboard;
                 si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
                 rs.instances.push(si);
                 rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
                 rs.slot_node.push(n);
                 rs.slot_shape.push(inst.shape_id);
-                rs.slot_lod.push(lod_info.map(|l| l.0));
+                rs.slot_ref.push(None);
+                rs.slot_local.push(Mat4::IDENTITY);
+                rs.slot_sphere.push(meshes.sphere);
+                rs.slot_lod.push(lod_info.map_or(SlotLod::None, |l| SlotLod::Group(l.0)));
             }
             let count = rs.instances.len() as u32 - start;
             if count > 0 {
@@ -202,8 +241,47 @@ impl RenderSync {
         rs
     }
 
+    /// Slots für den Inhalt eines ReferenceNode (zusammenhängend, alle dem ReferenceNode zugeordnet).
+    fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId) {
+        let Some(file) = lib.node_file(map, n) else { return };
+        let flat = lib.flat(file);
+        if flat.is_empty() {
+            return;
+        }
+        let Some(world) = map.world_matrix(n) else { return };
+        let visible = map.is_visible(n);
+        // Referenz-Materialien liegen in der Renderer-Tabelle hinter Standard (0) und den Map-Materialien.
+        let mat_base = 1 + map.materials().len() as u32;
+        let start = self.instances.len() as u32;
+        for f in flat.iter() {
+            let c = f.composed(&world);
+            let mut si = SceneInstance::new(f.mesh, c.model);
+            si.color = f.color;
+            si.material = f.material.map_or(0, |m| mat_base + m);
+            si.clip_distance = f.clip_distance;
+            si.visible = visible;
+            si.double_sided = f.double_sided;
+            si.billboard = f.billboard;
+            si.lod = c.lod;
+            self.instances.push(si);
+            self.spheres.push(world_sphere(&c.model, f.sphere));
+            self.slot_node.push(n);
+            self.slot_shape.push(f.shape_id);
+            self.slot_ref.push(Some(f.file));
+            self.slot_local.push(f.model);
+            self.slot_sphere.push(f.sphere);
+            self.slot_lod.push(f.lod.map_or(SlotLod::None, |l| SlotLod::Local(l.center)));
+        }
+        self.node_slots.insert(n, (start, self.instances.len() as u32 - start));
+    }
+
+    /// Anzahl der Slots, die zu ReferenceNodes gehören.
+    pub fn reference_slots(&self) -> usize {
+        self.slot_ref.iter().filter(|r| r.is_some()).count()
+    }
+
     /// Übernimmt Änderungen. Bei `rebuild` sind `instances` veraltet – der Aufrufer extrahiert neu.
-    pub fn apply_changes(&mut self, map: &MapDocument, table: &MeshTable, changes: &ChangeSet) -> SyncUpdate {
+    pub fn apply_changes(&mut self, map: &MapDocument, changes: &ChangeSet) -> SyncUpdate {
         let mut up = SyncUpdate::default();
         // Material-Attribute ändern nur die Materialtabelle; neue/entfernte/umsortierte Materialien
         // verschieben die Indizes der Instanzen → Neuaufbau.
@@ -234,6 +312,9 @@ impl RenderSync {
             let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
             let ds = map.attr(n, "doubleSided").as_deref() == Some("true");
             for s in start..start + count {
+                if self.slot_ref[s as usize].is_some() {
+                    continue; // Referenz-Inhalt: doubleSided kommt aus der Referenzdatei
+                }
                 let inst = &mut self.instances[s as usize];
                 if inst.double_sided != ds {
                     inst.double_sided = ds;
@@ -252,16 +333,20 @@ impl RenderSync {
             let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
             let Some(world) = map.world_matrix(n) else { continue };
             let visible = map.is_visible(n);
-            let Some(meshes) = self.slot_shape.get(start as usize).and_then(|s| table.shapes.get(s)) else { continue };
             for s in start..start + count {
                 let i = s as usize;
+                let model = world * self.slot_local[i];
                 let inst = &mut self.instances[i];
-                inst.model = world;
+                inst.model = model;
                 inst.visible = visible;
-                if let (Some(l), Some(g)) = (&mut inst.lod, self.slot_lod[i]) {
-                    l.center = group_center(map, g);
+                if let Some(l) = &mut inst.lod {
+                    match self.slot_lod[i] {
+                        SlotLod::Group(g) => l.center = group_center(map, g),
+                        SlotLod::Local(c) => l.center = world.transform_point3(c),
+                        SlotLod::None => {}
+                    }
                 }
-                self.spheres[i] = world_sphere(&world, meshes.sphere);
+                self.spheres[i] = world_sphere(&model, self.slot_sphere[i]);
                 if touched.insert(s) {
                     up.slots.push(s);
                 }
@@ -314,6 +399,14 @@ impl RenderSync {
         }
         merge_spheres(&spheres)
     }
+}
+
+/// Material mit GIANTS-Billboard-Shader (`$data/shaders/billboard*Shader.xml`, Baum-LOD-Impostor) [H].
+pub fn is_billboard_material(map: &MapDocument, material_id: u32) -> bool {
+    map.material(material_id)
+        .and_then(|m| m.custom_shader_file)
+        .and_then(|f| map.file(f))
+        .is_some_and(|f| f.filename.rsplit(['/', '\\']).next().is_some_and(|n| n.to_ascii_lowercase().starts_with("billboard")))
 }
 
 fn group_center(map: &MapDocument, g: NodeId) -> Vec3 {
@@ -412,7 +505,7 @@ pub(crate) mod tests {
         map.execute(Command::SetTransform { node: root, transform: Transform { translation: Vec3::new(0.0, 7.0, 0.0), ..Transform::IDENTITY } })
             .unwrap();
         let c = map_changes(&mut map);
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert!(!up.rebuild);
         assert_eq!(up.slots, vec![0, 1, 2, 3]);
         assert_eq!(rs.instances[0].model.w_axis.truncate(), Vec3::new(0.0, 7.0, 0.0));
@@ -420,19 +513,19 @@ pub(crate) mod tests {
         let lod = map.find_by_name("lod").unwrap();
         map.execute(Command::SetVisibility { node: lod, visible: false }).unwrap();
         let c = map_changes(&mut map);
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert_eq!(up.slots, vec![2, 3]);
         assert!(!rs.instances[2].visible && !rs.instances[3].visible && rs.instances[0].visible);
         // Umbenennen: keine Render-Änderung
         map.execute(Command::Rename { node: lod, name: "x".into() }).unwrap();
         let c = map_changes(&mut map);
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert_eq!(up, SyncUpdate::default());
         // Undo der Sichtbarkeit
         map.undo();
         map.undo();
         let c = map_changes(&mut map);
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert!(rs.instances[2].visible);
         assert!(!up.rebuild);
     }
@@ -456,20 +549,20 @@ pub(crate) mod tests {
         let a = map.find_by_name("a").unwrap();
         map.execute(Command::SetAttribute { node: a, name: "doubleSided".into(), value: Some("true".into()) }).unwrap();
         let c = map.take_changes();
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert!(!up.rebuild, "nur Instanz-Update");
         assert_eq!(up.slots, vec![0, 1]);
         assert!(rs.instances[0].double_sided && rs.instances[1].double_sided);
         map.undo();
         let c = map.take_changes();
-        let up = rs.apply_changes(&map, &t, &c);
+        let up = rs.apply_changes(&map, &c);
         assert!(!up.rebuild);
         assert_eq!(up.slots, vec![0, 1]);
         assert!(!rs.instances[0].double_sided);
         // Spiegelung (negative Skalierung) kommt über die Weltmatrix in die Instanz
         map.execute(Command::SetTransform { node: a, transform: Transform { scale: Vec3::new(-1.0, 1.0, 1.0), ..Transform::IDENTITY } }).unwrap();
         let c = map.take_changes();
-        rs.apply_changes(&map, &t, &c);
+        rs.apply_changes(&map, &c);
         assert!(render::CullVariant::of(rs.instances[0].double_sided, &rs.instances[0].model).mirrored);
     }
 
@@ -545,18 +638,18 @@ pub(crate) mod tests {
         let a = map.find_by_name("a").unwrap();
         map.execute(Command::SetAttribute { node: a, name: "materialIds".into(), value: Some("2,2".into()) }).unwrap();
         let c = map.take_changes();
-        assert!(rs.apply_changes(&map, &t, &c).rebuild);
+        assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
         assert_eq!(rs.instances[0].color, DEFAULT_COLOR);
         // clipDistance an einer TransformGroup neu gesetzt
         let lod = map.find_by_name("lod").unwrap();
         map.execute(Command::SetAttribute { node: lod, name: "clipDistance".into(), value: Some("50".into()) }).unwrap();
         let c = map.take_changes();
-        assert!(rs.apply_changes(&map, &t, &c).rebuild);
+        assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
         map.execute(Command::DeleteNode { node: a }).unwrap();
         let c = map.take_changes();
-        assert!(rs.apply_changes(&map, &t, &c).rebuild);
+        assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
         assert_eq!(rs.instances.len(), 2);
     }
@@ -571,13 +664,13 @@ pub(crate) mod tests {
         map.execute(Command::SetAttribute { node: red, name: "diffuseColor".into(), value: Some("0 1 0 1".into()) }).unwrap();
         let c = map.take_changes();
         assert!(c.materials_changed);
-        assert!(!rs.apply_changes(&map, &t, &c).rebuild, "nur die Materialtabelle ändert sich");
+        assert!(!rs.apply_changes(&map, &c).rebuild, "nur die Materialtabelle ändert sich");
         // neues Material verschiebt keine Positionen (angehängt) – Reihenfolge der ids ändert sich aber
         let mats = map.document().find(map.document().root(), "Materials").unwrap();
         map.execute(Command::CreateNode { parent: Some(mats), index: Some(0), tag: "Material".into(), attrs: vec![("materialId".into(), "9".into())] })
             .unwrap();
         let c = map.take_changes();
-        assert!(rs.apply_changes(&map, &t, &c).rebuild);
+        assert!(rs.apply_changes(&map, &c).rebuild);
     }
 
     #[test]
@@ -641,6 +734,203 @@ pub(crate) mod tests {
         eprintln!("{meshes} Meshes mit Tangenten: T·dP/du > 0 für {:.1} %, w·(N×T)·dP/dv > 0 für {:.1} % der Fläche", tf * 100.0, bf * 100.0);
         assert!(tf > 0.9, "Tangente = dP/du");
         assert!(!(0.1..=0.9).contains(&bf), "eindeutiges Vorzeichen");
+    }
+
+    /// Alpha-Masken (≤ 256 px) der Diffuse Maps von Alpha-Test-Materialien (ohne Blending/Custom-Shader) und
+    /// die Mesh-Subsets, die sie verwenden: (shapeId, Subset, materialId).
+    /// Alpha-Maske: Breite, Höhe, Alpha-Werte (zeilenweise, Zeile 0 = erste gespeicherte Zeile).
+    pub(crate) type AlphaMask = (u32, u32, Vec<u8>);
+
+    /// (shapeId, Subset, materialId) der Alpha-Test-Geometrie.
+    pub(crate) type AlphaSubset = (u32, usize, u32);
+
+    pub(crate) fn alpha_test_subsets(map: &MapDocument) -> (Vec<AlphaSubset>, HashMap<u32, AlphaMask>) {
+        use render::assets::{self, LoadOptions};
+        let mut pairs: HashMap<(u32, usize), u32> = HashMap::new();
+        // terrainDecal-Shapes werden in GIANTS aufs Terrain projiziert (eigene Pipeline, dort scheint V nicht
+        // gespiegelt zu sein [H]) – nicht Gegenstand dieser Konvention.
+        let mut terrain_decal = HashSet::new();
+        for &n in map.nodes() {
+            let Some(inst) = map.render_instance(n) else { continue };
+            if map.attr(n, "terrainDecal").as_deref() == Some("true") {
+                terrain_decal.insert(inst.shape_id);
+            }
+            for (i, &m) in inst.material_ids.iter().enumerate() {
+                pairs.entry((inst.shape_id, i)).or_insert(m);
+            }
+        }
+        pairs.retain(|(s, _), _| !terrain_decal.contains(s));
+        let mut masks = HashMap::new();
+        for &mat in pairs.values() {
+            if masks.contains_key(&mat) {
+                continue;
+            }
+            let mask = (|| {
+                let m = map.material(mat)?;
+                if m.alpha_blending || m.custom_shader_file.is_some() {
+                    return None;
+                }
+                let p = assets::resolve_texture_path(&map.file(m.diffuse_file?)?.path)?;
+                let t = assets::load_texture(&p, &LoadOptions { max_size: 256 }).ok()?;
+                if !t.alpha_info()?.is_used() {
+                    return None;
+                }
+                let px = t.decode_level(0).ok()?;
+                Some((t.width, t.height, px.chunks_exact(4).map(|c| c[3]).collect::<Vec<u8>>()))
+            })();
+            if let Some(mk) = mask {
+                masks.insert(mat, mk);
+            }
+        }
+        let mut list: Vec<AlphaSubset> =
+            pairs.into_iter().filter(|(_, m)| masks.contains_key(m)).map(|((s, i), m)| (s, i, m)).collect();
+        list.sort_unstable();
+        (list, masks)
+    }
+
+    /// Flächengewichtete Alpha-Abdeckung eines Mesh-Subsets: Anteil von Stichproben (baryzentrisches Raster
+    /// über jedes Dreieck, gewichtet mit der UV-Fläche), die auf Texel mit Alpha ≥ 0,5 fallen. `conv` bildet
+    /// die UV der `.i3d.shapes` auf die Textur-Koordinate ab (wgpu: `v = 0` = erste gespeicherte Zeile).
+    /// Dreiecke, die über mehr als eine Kachel reichen (Gitter, Netze), zählen nicht. `None` ohne Fläche.
+    pub(crate) fn subset_alpha_coverage(
+        mesh: &shapes::Mesh,
+        sub: usize,
+        (w, h, a): &AlphaMask,
+        conv: &dyn Fn([f32; 2]) -> [f32; 2],
+    ) -> Option<f64> {
+        const N: usize = 6;
+        let uv = mesh.uvs[0].as_ref()?;
+        let s = mesh.subsets.get(sub)?;
+        let idx = mesh.indices_u32();
+        let slice = idx.get(s.first_index as usize..(s.first_index + s.num_indices) as usize)?;
+        let (mut hit, mut total) = (0f64, 0f64);
+        for t in slice.chunks_exact(3) {
+            let Some(c) = t.iter().map(|&i| uv.get(i as usize).map(|&q| conv(q))).collect::<Option<Vec<_>>>() else { continue };
+            let ext = |k: usize| c.iter().map(|q| q[k]).fold(f32::MIN, f32::max) - c.iter().map(|q| q[k]).fold(f32::MAX, f32::min);
+            let area = ((c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[2][0] - c[0][0]) * (c[1][1] - c[0][1])).abs() as f64 * 0.5;
+            if ext(0) > 1.0 || ext(1) > 1.0 || area < 1e-9 {
+                continue;
+            }
+            let (mut th, mut tn) = (0u32, 0u32);
+            for i in 0..N {
+                for j in 0..N - i {
+                    let (b1, b2) = ((i as f32 + 1.0 / 3.0) / N as f32, (j as f32 + 1.0 / 3.0) / N as f32);
+                    let b0 = 1.0 - b1 - b2;
+                    let u = b0 * c[0][0] + b1 * c[1][0] + b2 * c[2][0];
+                    let v = b0 * c[0][1] + b1 * c[1][1] + b2 * c[2][1];
+                    let x = ((u.rem_euclid(1.0) * *w as f32) as u32).min(w - 1);
+                    let y = ((v.rem_euclid(1.0) * *h as f32) as u32).min(h - 1);
+                    tn += 1;
+                    th += (a[(y * w + x) as usize] >= 128) as u32;
+                }
+            }
+            hit += area * th as f64 / tn as f64;
+            total += area;
+        }
+        (total > 0.0).then(|| hit / total)
+    }
+
+    /// [Nutzer-Bug: Schild/Zaun falsch texturiert, gespiegelte Schrift] Die UV-Konvention, mit der wir die
+    /// Geometrie für die GPU aufbereiten ([`render::geometry::gpu_uv`]), muss die Dreiecke von
+    /// Alpha-Test-Meshes (Zäune, Laub, Netze, Decals) auf die deckenden Texel legen – Modellierer schneiden
+    /// die Geometrie an der Alpha-Kontur zu. Geprüft gegen die an V gespiegelte Alternative: In der Mehrheit
+    /// der Mesh-Subsets mit deutlichem Unterschied muss unsere Konvention vorn liegen.
+    #[test]
+    fn map_us_uv_convention_hits_opaque_texels() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        if !p.exists() {
+            return;
+        }
+        let map = MapDocument::open(&p).unwrap();
+        let (list, masks) = alpha_test_subsets(&map);
+        let ours = render::geometry::gpu_uv;
+        let mirrored = |uv: [f32; 2]| {
+            let [u, v] = ours(uv);
+            [u, 1.0 - v]
+        };
+        let (mut better, mut worse, mut tie, mut sum_ours, mut sum_mirr, mut n) = (0, 0, 0, 0f64, 0f64, 0);
+        for (shape, sub, mat) in list {
+            let Some(mesh) = map.shape_entity(shape).and_then(shapes::Entity::as_mesh) else { continue };
+            let mask = &masks[&mat];
+            let (Some(a), Some(b)) = (subset_alpha_coverage(mesh, sub, mask, &ours), subset_alpha_coverage(mesh, sub, mask, &mirrored))
+            else {
+                continue;
+            };
+            n += 1;
+            sum_ours += a;
+            sum_mirr += b;
+            if a > b + 0.1 {
+                better += 1;
+            } else if b > a + 0.1 {
+                worse += 1;
+            } else {
+                tie += 1;
+            }
+        }
+        eprintln!(
+            "Alpha-Abdeckung über {n} Mesh-Subsets: gpu_uv Ø {:.1} %, gespiegelt Ø {:.1} %; gpu_uv deutlich besser in {better}, schlechter in {worse}, gleich in {tie}",
+            sum_ours / n as f64 * 100.0,
+            sum_mirr / n as f64 * 100.0
+        );
+        assert!(n > 50, "genug Alpha-Test-Geometrie gefunden");
+        assert!(better > 3 * worse, "gpu_uv muss die deckenden Texel treffen: besser {better}, schlechter {worse}");
+        assert!(sum_ours > sum_mirr + 0.05 * n as f64, "Ø-Abdeckung deutlich über der gespiegelten Variante");
+    }
+
+    /// Tangentenrahmen der für die GPU aufbereiteten Vertices ([`build_geometry`]): Der Shader nimmt
+    /// `T = dP/du` und `B = w · (N × T) = dP/dv` *in Sampling-Koordinaten* an (wie der Fallback über
+    /// Bildschirm-Ableitungen). Wird V für die GPU gespiegelt, muss das Vorzeichen `w` mitgedreht werden.
+    #[test]
+    fn map_us_gpu_tangent_frame_matches_gpu_uv() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        if !p.exists() {
+            return;
+        }
+        let map = MapDocument::open(&p).unwrap();
+        let (batch, _) = build_geometry(&map);
+        let (mut t_ok, mut t_bad, mut b_ok, mut b_bad) = (0f64, 0f64, 0f64, 0f64);
+        for r in &batch.meshes {
+            let idx = &batch.indices[r.first_index as usize..(r.first_index + r.index_count) as usize];
+            for t in idx.chunks_exact(3) {
+                let v = [t[0], t[1], t[2]].map(|i| &batch.vertices[(i as i32 + r.base_vertex) as usize]);
+                if v[0].tangent[3] == 0.0 {
+                    continue;
+                }
+                let p = v.map(|x| Vec3::from(x.position));
+                let w = v.map(|x| render::glam::Vec2::from(x.uv));
+                let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+                let (d1, d2) = (w[1] - w[0], w[2] - w[0]);
+                let det = d1.x * d2.y - d2.x * d1.y;
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let dpdu = (e1 * d2.y - e2 * d1.y) / det;
+                let dpdv = (e2 * d1.x - e1 * d2.x) / det;
+                let area = e1.cross(e2).length() as f64;
+                let tv = Vec4::from(v[0].tangent);
+                let b = Vec3::from(v[0].normal).cross(tv.truncate()) * tv.w;
+                if tv.truncate().dot(dpdu) > 0.0 { t_ok += area } else { t_bad += area }
+                if b.dot(dpdv) > 0.0 { b_ok += area } else { b_bad += area }
+            }
+        }
+        let (tf, bf) = (t_ok / (t_ok + t_bad), b_ok / (b_ok + b_bad));
+        eprintln!("GPU-Vertices: T·dP/du > 0 für {:.1} %, w·(N×T)·dP/dv > 0 für {:.1} % der Fläche", tf * 100.0, bf * 100.0);
+        assert!(tf > 0.9, "T = dP/du");
+        assert!(bf > 0.9, "B = w·(N×T) = dP/dv in Sampling-Koordinaten");
+    }
+
+    #[test]
+    fn billboard_shader_materials_are_flagged() {
+        let xml = XML
+            .replace("<Materials>", r#"<Files><File fileId="12" filename="$data/shaders/billboardSemiOctahedronShader.xml"/><File fileId="4" filename="$data/shaders/treeBranchShader.xml"/></Files>
+  <Materials>"#)
+            .replace(r#"<Material name="tex" materialId="2"/>"#, r#"<Material name="bb" materialId="2" customShaderId="12"/><Material name="branch" materialId="3" customShaderId="4"/>"#);
+        let map = doc(&xml);
+        assert!(is_billboard_material(&map, 2) && !is_billboard_material(&map, 3) && !is_billboard_material(&map, 1));
+        let rs = RenderSync::extract(&map, &table());
+        let bb: Vec<bool> = rs.instances.iter().map(|i| i.billboard).collect();
+        assert_eq!(bb, [false, true, true, true], "Subset 2 von a, LOD0, LOD1 nutzen Material 2");
+        assert!(rs.instances[1].double_sided);
     }
 
     #[test]
