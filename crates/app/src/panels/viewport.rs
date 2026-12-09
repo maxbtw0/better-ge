@@ -39,6 +39,8 @@ pub struct ViewportState {
     pub toolbar_rect: Option<egui::Rect>,
     /// Gizmo-Einstellungen wurden in der Symbolleiste geändert → Config speichern.
     pub settings_changed: bool,
+    /// Field Toolkit: Overlay und Zeichenmodus.
+    pub fields: crate::field_overlay::FieldViewState,
 }
 
 /// Mausrad-Ereignisse dieses Frames in "Rasten" (positiv = Rad vom Nutzer weg).
@@ -109,10 +111,22 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     // ---- Gizmo (vor dem Picking: Klicks auf Griffe ändern die Auswahl nicht)
     let mut open = open;
     let view = gizmo::View::new(&st.camera, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
-    let gizmo_consumed = match open.as_deref_mut() {
-        Some(o) if st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect),
+    if let Some(o) = open.as_deref_mut() {
+        o.last_view_ray = Some(view.ray(Vec2::new(rect.center().x, rect.center().y)));
+    }
+    // Field-Toolkit-Zeichenmodus hat Vorrang vor Gizmo und Picking
+    let tool_consumed = match open.as_deref_mut() {
+        Some(o) if st.loading.is_none() && st.fields.draw.is_some() => crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp),
         _ => false,
     };
+    if tool_consumed {
+        ui.ctx().request_repaint();
+    }
+    let gizmo_consumed = tool_consumed
+        || match open.as_deref_mut() {
+            Some(o) if st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect),
+            _ => false,
+        };
 
     // ---- Picking (Linksklick, Strg = umschalten)
     if let Some(o) = open.as_deref_mut() {
@@ -213,7 +227,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     }
 
     if let Some(o) = open.as_deref() {
-        draw_gizmo(&painter, st, o, &view, theme);
+        st.fields.paint(&painter, o, &view);
+        if st.fields.draw.is_none() {
+            draw_gizmo(&painter, st, o, &view, theme);
+        }
     }
     gizmo_toolbar(ui, st, rect, theme);
     badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
@@ -419,6 +436,7 @@ mod tests {
             gizmo_hover: None,
             toolbar_rect: None,
             settings_changed: false,
+            fields: Default::default(),
         };
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
         let mut requested = false;
@@ -485,6 +503,7 @@ mod tests {
             gizmo_hover: None,
             toolbar_rect: None,
             settings_changed: false,
+            fields: Default::default(),
         }
     }
 
@@ -496,7 +515,7 @@ mod tests {
         let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
         let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
         let foliage = crate::foliage::FoliageState::start(&map, || {});
-        OpenMap { map, table, sync, refs, terrain_tex, foliage }
+        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None }
     }
 
     fn node(o: &OpenMap, name: &str) -> scene::NodeId {
@@ -561,6 +580,41 @@ mod tests {
                 self.run(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
             }
         }
+    }
+
+    #[test]
+    fn drawing_a_field_clicks_on_terrain_and_centers_the_node() {
+        let mut h = Harness::new();
+        // flaches Terrain 256 m, Höhe 1000/65535·255 ≈ 3,89 m
+        let n = 257u32;
+        let t = render::terrain::TerrainData::new(n, n, vec![1000; (n * n) as usize], 255.0, 1.0, render::glam::Mat4::IDENTITY);
+        let y = t.height_at_world(0.0, 0.0).unwrap();
+        h.o.terrain = Some(std::sync::Arc::new(t));
+        h.st.camera.look_at(Vec3::new(0.0, 150.0, 60.0), Vec3::ZERO);
+        h.st.fields.draw = Some(Default::default());
+        h.run(Vec::new());
+        let corners = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+        for &(x, z) in &corners {
+            let p = h.screen(Vec3::new(x, y, z));
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, PointerButton::Primary, true);
+            h.button(p, PointerButton::Primary, false);
+        }
+        assert_eq!(h.st.fields.draw.as_ref().unwrap().points.len(), 4);
+        assert!(h.o.map.selection.is_empty(), "Klicks im Zeichenmodus picken nicht");
+        h.key(egui::Key::Enter);
+        assert!(h.st.fields.draw.is_none(), "Enter schließt");
+        let set = h.o.map.field_set();
+        assert_eq!(set.fields.len(), 1);
+        let f = &set.fields[0];
+        assert!((f.world - Vec3::new(0.0, y, 0.0)).length() < 0.6, "Node in der Mitte: {:?}", f.world);
+        for (p, &(x, z)) in f.points.iter().zip(&corners) {
+            assert!((p.world - Vec3::new(x, y, z)).length() < 0.3, "{:?}", p.world);
+        }
+        assert!((f.area_ha() - 0.16).abs() < 0.01);
+        assert_eq!(h.o.map.selection.nodes(), [f.node]);
+        assert!(h.o.map.undo());
+        assert!(h.o.map.field_set().root.is_none(), "ein Undo-Schritt entfernt Feld und Wurzel");
     }
 
     #[test]

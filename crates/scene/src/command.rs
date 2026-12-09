@@ -71,6 +71,11 @@ pub struct CommandOutput {
 pub struct ChangeSet {
     /// Scene nodes were added, removed or reordered/reparented (scenegraph view must be rebuilt).
     pub structure_changed: bool,
+    /// Old and new parents when the only structural edits were scenegraph moves.
+    /// A root-level move lists the Scene element as a parent.
+    pub move_parents: Option<Vec<NodeId>>,
+    /// Data-Plane-Rechtecke (fileId, [x, y, w, h] in Texeln), deren Pixel sich geändert haben.
+    pub planes_changed: Vec<(u32, [usize; 4])>,
     /// Scene nodes that appeared (create, undo of delete, ...).
     pub added: Vec<NodeId>,
     /// Scene nodes that disappeared; their ids are dead now.
@@ -93,6 +98,10 @@ impl ChangeSet {
         for v in [&mut self.added, &mut self.removed, &mut self.attributes_changed, &mut self.transforms_changed] {
             v.sort_unstable();
             v.dedup();
+        }
+        if let Some(parents) = &mut self.move_parents {
+            parents.sort_unstable();
+            parents.dedup();
         }
     }
 }

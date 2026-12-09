@@ -113,6 +113,7 @@ pub struct BetterEditorApp {
     settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
+    scripts: crate::scripts::ScriptList,
     load_job: Option<LoadJob>,
     /// Rückfrage wegen ungespeicherter Änderungen.
     confirm: Option<PendingAction>,
@@ -224,7 +225,9 @@ impl BetterEditorApp {
                 gizmo_hover: None,
                 toolbar_rect: None,
                 settings_changed: false,
+                fields: crate::field_overlay::FieldViewState::new(),
             },
+            field_toolkit: Default::default(),
         };
         tracing::info!("bettereditor gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -240,6 +243,7 @@ impl BetterEditorApp {
             settings_window: None,
             show_controls_help: false,
             show_about: false,
+            scripts: crate::scripts::ScriptList::default(),
             load_job: None,
             confirm: None,
             allow_close: false,
@@ -326,6 +330,7 @@ impl BetterEditorApp {
             ui.menu_button("Datei", |ui| self.file_menu(ui));
             ui.menu_button("Bearbeiten", |ui| self.edit_menu(ui));
             ui.menu_button("Ansicht", |ui| self.view_menu(ui));
+            ui.menu_button("Skripte", |ui| self.scripts_menu(ui));
             ui.menu_button("Fenster", |ui| self.window_menu(ui));
             ui.menu_button("Hilfe", |ui| {
                 if ui.button(format!("{} Steuerung", icons::MOUSE)).clicked() {
@@ -590,8 +595,61 @@ impl BetterEditorApp {
         }
     }
 
+    /// Menü „Skripte“: eingebaute Skripte + Skriptordner; ein Lauf = ein Undo-Schritt.
+    fn scripts_menu(&mut self, ui: &mut egui::Ui) {
+        let has_map = self.panels.open.is_some();
+        let scripts = self.scripts.get().to_vec();
+        if scripts.is_empty() {
+            ui.label(RichText::new("Keine Skripte gefunden").weak());
+        }
+        for script in scripts {
+            let mut b = egui::Button::new(&script.name);
+            if !script.is_builtin() {
+                b = b.right_text(RichText::new(icons::FILE).weak());
+            }
+            let mut r = ui.add_enabled(has_map, b);
+            if !script.description.is_empty() {
+                r = r.on_hover_text(&script.description);
+            }
+            if r.clicked() {
+                ui.close();
+                self.run_script(&script);
+            }
+        }
+        ui.separator();
+        if ui.button(format!("{} Skriptordner öffnen", icons::FOLDER_OPEN)).clicked() {
+            match crate::scripts::open_user_dir() {
+                Ok(dir) => tracing::info!("Skriptordner: {}", dir.display()),
+                Err(e) => tracing::error!("Skriptordner: {e}"),
+            }
+            ui.close();
+        }
+    }
+
+    fn run_script(&mut self, script: &scripting::Script) {
+        let Some(o) = self.panels.open.as_mut() else { return };
+        let terrain = o.terrain.clone();
+        let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
+        let has_terrain = o.terrain.is_some();
+        let ctx = scripting::Context { map: &mut o.map, terrain_height: has_terrain.then_some(&height as &dyn Fn(f32, f32) -> Option<f32>) };
+        match scripting::run(script, ctx) {
+            Ok(out) => {
+                for l in &out.lines {
+                    tracing::info!("[{}] {l}", script.name);
+                }
+                tracing::info!(success = true, "Skript „{}“ ausgeführt", script.name);
+            }
+            Err(e) => {
+                for l in &e.lines {
+                    tracing::info!("[{}] {l}", script.name);
+                }
+                tracing::error!("Skript „{}“ fehlgeschlagen (rückgängig gemacht): {}", script.name, e.message);
+            }
+        }
+    }
+
     fn window_menu(&mut self, ui: &mut egui::Ui) {
-        for tab in Tab::ALL {
+        for tab in Tab::MENU {
             let mut open = self.layout.is_open(tab);
             if ui.checkbox(&mut open, tab.label()).changed() {
                 self.layout.toggle(tab);
@@ -763,6 +821,15 @@ impl BetterEditorApp {
     }
 
     fn process_requests(&mut self, ctx: &egui::Context) {
+        let toolkit_open = self.layout.is_open(Tab::FieldToolkit);
+        let fields = &mut self.panels.viewport.fields;
+        if fields.toolkit_open != toolkit_open {
+            fields.toolkit_open = toolkit_open;
+            if !toolkit_open {
+                fields.draw = None;
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         if std::mem::take(&mut self.panels.viewport.settings_changed) {
             self.persist();
         }
@@ -773,6 +840,7 @@ impl BetterEditorApp {
         for req in std::mem::take(&mut self.requests) {
             match req {
                 PanelRequest::OpenMap => self.request(ctx, PendingAction::Open(None)),
+                PanelRequest::FocusSelection => self.focus_selection(),
                 PanelRequest::PopOut(tab) => {
                     let size = if tab == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] };
                     // Startposition in der Nähe des Mauszeigers (in Bildschirmkoordinaten).
@@ -796,7 +864,7 @@ impl BetterEditorApp {
     // ------------------------------------------------------------------ Datei
 
     fn is_modified(&self) -> bool {
-        self.panels.open.as_ref().is_some_and(|o| o.map.is_modified())
+        self.panels.open.as_ref().is_some_and(|o| o.map.is_modified() || o.fields_config.is_dirty())
     }
 
     /// Führt eine Aktion aus – bei ungespeicherten Änderungen erst nach Rückfrage.
@@ -870,6 +938,7 @@ impl BetterEditorApp {
 
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: &Path) {
         let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
+        let terrain_cpu = terrain.clone().map(std::sync::Arc::new);
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
         apply_sun(&mut self.panels.viewport.render_settings, &map);
@@ -996,7 +1065,10 @@ impl BetterEditorApp {
                 res.scene.set_foliage(None);
             }
         }
-        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage });
+        self.panels.field_toolkit.reset();
+        self.panels.viewport.fields.draw = None;
+        self.panels.viewport.fields.invalidate();
+        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
         self.config.push_recent(path);
         self.persist();
     }
@@ -1024,7 +1096,12 @@ impl BetterEditorApp {
                 }
             }
         };
-        match save_map(&mut open.map, &target, persp) {
+        let saved = save_map(&mut open.map, &target, persp).and_then(|msg| match open.fields_config.save(open.map.path_config()) {
+            Ok(Some(p)) => Ok(format!("{msg} (+ {})", p.display())),
+            Ok(None) => Ok(msg),
+            Err(e) => Err(e),
+        });
+        match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");
                 self.config.push_recent(&target);
@@ -1035,7 +1112,7 @@ impl BetterEditorApp {
                 tracing::error!("Speichern fehlgeschlagen: {e}");
                 self.error_dialog = Some(match e {
                     SceneError::ProtectedPath(p) => format!(
-                        "Speichern verweigert: {}\n\nDas Ziel liegt im Basegame-Verzeichnis (schreibgeschützt). Bitte „Speichern unter…“ in einen eigenen Ordner verwenden.",
+                        "Speichern verweigert: {}\n\nDas Ziel liegt im Basegame-Verzeichnis (schreibgeschützt). Bitte „Speichern unter…“ in einen eigenen Ordner verwenden.\n\nBetrifft es eine Density Map/einen Info-Layer (.gdm/.grle) mit $data-Pfad: Datei in den Map-Ordner kopieren und den <File>-Pfad in der i3d auf die Kopie umstellen.",
                         p.display()
                     ),
                     e => e.to_string(),
@@ -1143,6 +1220,7 @@ impl BetterEditorApp {
             o.map.commit_transaction();
         }
         let changes = o.map.take_changes();
+        let planes_changed = changes.planes_changed.clone();
         if changes.structure_changed || !changes.attributes_changed.is_empty() || !changes.transforms_changed.is_empty() {
             apply_sun(&mut self.panels.viewport.render_settings, &o.map);
         }
@@ -1164,6 +1242,7 @@ impl BetterEditorApp {
         }
         let mut slots = Vec::new();
         let mut terrain = None;
+        let mut decal_geometry_changed = false;
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
             let up = o.sync.apply_changes(&o.map, &changes);
@@ -1177,6 +1256,7 @@ impl BetterEditorApp {
             } else {
                 slots = up.slots;
                 terrain = up.terrain;
+                decal_geometry_changed = up.decal_geometry_changed;
             }
         }
         let Some(rs) = frame.wgpu_render_state() else { return };
@@ -1190,6 +1270,25 @@ impl BetterEditorApp {
             }
             self.materials_dirty = true;
             self.refs_extract_pending = true;
+        }
+        // Field Toolkit: geänderte Density Maps an die Foliage geben (betroffene Zellen neu erzeugen)
+        if !planes_changed.is_empty() {
+            let defs = o.map.plane_defs();
+            let base = o.map.base_dir();
+            for (file_id, rect) in &planes_changed {
+                let (Some(def), Some(scene::PlaneImage::Gdm(g))) = (defs.iter().find(|d| d.file_id == *file_id), o.map.plane(*file_id)) else { continue };
+                if def.kind != scene::PlaneKind::Foliage {
+                    continue;
+                }
+                let path = o.map.path_config().resolve(&base, &def.disk_filename());
+                res.scene.update_foliage_density(&path, *rect, &|x, y| g.get(x, y) as u16);
+            }
+            ctx.request_repaint();
+        }
+        if let (Some((m, _)), Some(t)) = (terrain, o.terrain.as_mut()) {
+            if t.model != m {
+                std::sync::Arc::make_mut(t).model = m;
+            }
         }
         // Foliage: Beschreibung übernehmen, Shape-Varianten zuordnen, sobald ihre Dateien geladen sind
         let (desc, groups_changed) = o.foliage.pump(&mut o.refs, 1 + o.map.materials().len() as u32);
@@ -1247,7 +1346,7 @@ impl BetterEditorApp {
         let decals_dirty = rebuild
             || terrain.is_some()
             || std::mem::take(&mut self.decals_dirty)
-            || slots.iter().any(|&s| o.sync.slot_decal.get(s as usize).is_some_and(Option::is_some));
+            || decal_geometry_changed;
         if decals_dirty {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
@@ -1581,6 +1680,12 @@ pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3,
     let mut msg = format!("Gespeichert: {}", rep.i3d.display());
     if let Some(s) = &rep.shapes {
         msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { ", neu kodiert" } else { ", kopiert" });
+    }
+    if !rep.planes.is_empty() {
+        msg += &format!(
+            " (+ {})",
+            rep.planes.iter().map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>().join(", ")
+        );
     }
     if !rep.missing_relative_files.is_empty() {
         tracing::warn!(

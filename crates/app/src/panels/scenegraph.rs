@@ -176,8 +176,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
         area = area.vertical_scroll_offset(((i as f32) * (row_h + spacing) - view_h * 0.5).max(0.0));
     }
     area.show_rows(ui, row_h, list.len(), |ui, range| {
-        for row in &list[range] {
-            row_ui(ui, st, map, row, &order, false, row_h, theme, &mut pending);
+        for i in range {
+            row_ui(ui, st, map, &list[i], list.get(i + 1), &order, false, row_h, theme, &mut pending);
         }
         if egui::DragAndDrop::has_payload_of_type::<DragNodes>(ui.ctx()) {
             scroll_during_drag(ui);
@@ -235,7 +235,7 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
     egui::ScrollArea::vertical().id_salt("scenegraph-search").auto_shrink([false, true]).max_height(height).show_rows(ui, row_h, order.len(), |ui, range| {
         for &node in &order[range] {
             let row = Row { node, depth: 0, has_children: false };
-            row_ui(ui, st, map, &row, &order, true, row_h, theme, pending);
+            row_ui(ui, st, map, &row, None, &order, true, row_h, theme, pending);
         }
     });
     ui.separator();
@@ -284,6 +284,7 @@ fn row_ui(
     st: &mut ScenegraphState,
     map: &MapDocument,
     row: &Row,
+    next: Option<&Row>,
     order: &[NodeId],
     searching: bool,
     row_h: f32,
@@ -319,32 +320,34 @@ fn row_ui(
     } else if resp.hovered() {
         painter.rect_filled(rect, row_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    let drop_target = resp.dnd_hover_payload::<DragNodes>().and_then(|nodes| {
-        let pos = ui.ctx().pointer_hover_pos().filter(|&p| rect.intersect(ui.clip_rect()).contains(p))?;
+    let gap = if searching { 0.0 } else { ui.spacing().item_spacing.y * 0.5 };
+    let hit = rect.expand2(egui::vec2(0.0, gap));
+    let drop_target = egui::DragAndDrop::payload::<DragNodes>(ui.ctx()).and_then(|nodes| {
+        let pos = ui.ctx().pointer_hover_pos()?;
+        // Keep the midpoint of a gap in exactly one row's hit area.
+        if pos.y >= hit.bottom() || !ui.rect_contains_pointer(hit) {
+            return None;
+        }
         let edge = row_h * 0.2;
-        let target = if searching || nodes.0.len() > 1 {
-            DropTarget::Into(Some(n))
+        let (target, line) = if searching {
+            (DropTarget::Into(Some(n)), None)
         } else if pos.y < rect.top() + edge {
-            DropTarget::Before(n)
+            (DropTarget::Before(n), Some((x0, hit.top())))
         } else if pos.y > rect.bottom() - edge {
-            DropTarget::After(n)
+            let (target, depth) = next.map_or((DropTarget::After(n), row.depth), |next| (DropTarget::Before(next.node), next.depth));
+            (target, Some((rect.left() + 2.0 + depth as f32 * indent, hit.bottom())))
         } else {
-            DropTarget::Into(Some(n))
+            (DropTarget::Into(Some(n)), None)
         };
-        actions::can_drop(map, &nodes.0, target).then_some((target, nodes))
+        actions::can_drop(map, &nodes.0, target).then_some((target, line, nodes))
     });
-    if let Some((target, _)) = &drop_target {
+    if let Some((_, line, _)) = &drop_target {
         let stroke = Stroke::new(2.0, theme.accent.c());
-        match target {
-            DropTarget::Before(_) => {
-                painter.hline(rect.x_range(), rect.top(), stroke);
-            }
-            DropTarget::After(_) => {
-                painter.hline(rect.x_range(), rect.bottom(), stroke);
-            }
-            DropTarget::Into(_) => {
-                painter.rect_stroke(rect, row_radius, stroke, egui::StrokeKind::Inside);
-            }
+        if let Some((left, y)) = line {
+            painter.hline((*left).min(rect.right() - 3.0)..=rect.right(), *y, stroke);
+            painter.circle_filled(egui::pos2((*left).min(rect.right() - 3.0), *y), 2.5, theme.accent.c());
+        } else {
+            painter.rect_stroke(rect, row_radius, stroke, egui::StrokeKind::Inside);
         }
     }
     let text_color = if !map.is_visible(n) {
@@ -443,14 +446,18 @@ fn row_ui(
         }));
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
-        let nodes = if selected { map.selection.nodes().to_vec() } else { vec![n] };
+        let nodes = if selected { map.nodes().iter().copied().filter(|&node| map.selection.contains(node)).collect() } else { vec![n] };
         resp.dnd_set_drag_payload(DragNodes(nodes));
     }
-    if let Some((target, nodes)) = drop_target.filter(|_| ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))) {
+    if let Some((target, _, nodes)) = drop_target.filter(|_| ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))) {
         egui::DragAndDrop::clear_payload(ui.ctx());
         pending.push(Box::new(move |m, st| match actions::move_nodes(m, &nodes.0, target) {
             Ok(count) if count > 0 => {
+                let primary = m.selection.primary();
                 m.selection.set(nodes.0.iter().copied());
+                if let Some(primary) = primary {
+                    m.selection.set_primary(primary);
+                }
                 st.rows_valid = false;
                 if let Some(node) = m.selection.primary() {
                     st.reveal(m, node);
@@ -556,6 +563,46 @@ mod tests {
         assert!(map.undo());
         assert_eq!(map.parent(node), Some(root));
         assert!(!map.can_undo(), "Ablegen unter dem Baum hat den Knoten nicht verschoben");
+    }
+
+    #[test]
+    fn multi_selection_drops_into_gap_between_siblings() {
+        let mut map = doc(r#"<i3D><Scene>
+            <TransformGroup name="Quelle"><TransformGroup name="eins"/><TransformGroup name="zwei"/></TransformGroup>
+            <TransformGroup name="Ziel"><TransformGroup name="vorher"/><TransformGroup name="nachher"/></TransformGroup>
+        </Scene></i3D>"#);
+        let node = |name| map.find_by_name(name).unwrap();
+        let (source, target, first, second, before, after) = (node("Quelle"), node("Ziel"), node("eins"), node("zwei"), node("vorher"), node("nachher"));
+        map.selection.set([second, first]);
+        let mut state = ScenegraphState::default();
+        state.set_expanded(source, true);
+        state.set_expanded(target, true);
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
+        let mut draw = |events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+            })
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let layout = draw(vec![]);
+        let center_y = |name| {
+            layout
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos.y + t.galley.size().y / 2.0),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let source = egui::pos2(150.0, center_y("eins"));
+        let gap = egui::pos2(150.0, (center_y("vorher") + center_y("nachher")) / 2.0);
+        let _ = draw(vec![egui::Event::PointerMoved(source), button(source, true)]);
+        let _ = draw(vec![egui::Event::PointerMoved(gap)]);
+        let _ = draw(vec![button(gap, false)]);
+        assert_eq!(map.children(target), [before, first, second, after]);
     }
 
     #[test]

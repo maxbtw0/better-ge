@@ -158,6 +158,22 @@ GRLE 46/46, GDM 20/20 byte-identisch; 4096²-GDM dekodieren ≈ 40 ms, kodieren 
   `mark_dirty_rect` nur geänderte Chunks neu.
 - `!MDF` nur synthetisch getestet (im FS25-Basegame keine Datei vorhanden).
 
+## Data Planes im Editor (`scene::planes`)
+- `MapDocument::plane_defs()` liest InfoLayer/DetailLayer/FoliageMultiLayer (Name, fileId, Kanäle, `<Group>`/`<Option>`,
+  FoliageTypes); Datei = `<File>`-Name mit `.gdm`/`.grle` statt `.png`.
+- `load_plane` (lazy), `edit_plane(fileId, Rechteck, f)`: Rechteck vorher/nachher als Undo-Delta im selben Verlauf wie
+  die i3d (`Entry.planes`), `ChangeSet.planes_changed` meldet die Texel-Rechtecke (Foliage-Zellen werden neu erzeugt).
+- Speichern: alle geänderten Planes vor der i3d, Schreibschutz für **alle** Ziele vorher geprüft; GDM über
+  `GdmChunkCache` (nur dirty Chunks neu kodiert, Rest byte-identisch), GRLE komplett.
+- Polygon-Rasterung `terrain::raster::polygon_ge` **[V, GE-Test T8]**: Texel `i` deckt `[i, i+1)·size/N − size/2`;
+  er wird gesetzt, wenn sein Quadrat – je Seite um `grow` Texel vergrößert – das Polygon **echt** schneidet (bloßes
+  Berühren zählt nicht). **Info-Layer (GRLE): `grow` = ½**, **Density Maps (GDM): `grow` = 0**. Gemessen an GEs
+  „Felder neu malen“ + „Felder in Ackerland verwandeln“ für alle 78 mapUS-Felder: farmlands (1024², 2 m) 1 von
+  340 000 Pixeln anders, Boden (4096², 0,5 m) 6 von 5,1 Mio. (Rundungsgrenzfälle; Test
+  `tests/fields.rs::repainting_ge_result_changes_nothing`). Die frühere Regel „Texelmitte im Polygon“ war zu klein
+  (fieldT8: 616 statt 742 Farmland-Pixel) → GE-Validierung meldete Randpixel auf Farmland 255.
+  Warum die GRLE-Regel größer ist, ist offen [H: Info-Layer intern vertex-ausgerichtet bzw. `NEAREST_EXPAND`].
+
 ## Cache-Dateien – offen
 - `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2: `lodTypeMap` des terrainShader, Byte 0 =
   Layer-Index (= geditherte Weight-Index-Karte) [V], Byte 1 = LOD-Index (255 = keiner) [H]

@@ -63,6 +63,8 @@ pub struct SaveReport {
     /// Relative `<File>` references that do not exist relative to the new location (save-as to another
     /// directory does not copy terrain/textures).
     pub missing_relative_files: Vec<String>,
+    /// Geschriebene Data Planes (GDM/GRLE).
+    pub planes: Vec<PathBuf>,
 }
 
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
@@ -78,7 +80,10 @@ pub struct MapDocument {
     graph: SceneGraph,
     tables: Tables,
     history: History,
-    changes: ChangeSet,
+    pub(crate) changes: ChangeSet,
+    pub(crate) planes: crate::planes::Planes,
+    /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
+    revision: u64,
     max_node_id: u32,
     timings: LoadTimings,
     /// Current selection (not part of undo).
@@ -193,6 +198,8 @@ impl MapDocument {
             tables,
             history: History::default(),
             changes: ChangeSet::default(),
+            planes: Default::default(),
+            revision: 0,
             max_node_id,
             timings: *timings,
             selection: Selection::new(),
@@ -488,7 +495,7 @@ impl MapDocument {
                     self.doc.set(cam, k, v);
                 }
                 self.doc.insert_child(scene, 0, cam)?;
-                self.after_structure_change(&[cam], &[cam]);
+                self.after_structure_change(&[cam], &[cam], None);
                 cam
             }
         };
@@ -511,7 +518,13 @@ impl MapDocument {
         Ok(out)
     }
 
+    /// Änderungszähler (steigt bei jeder Änderung von Szene oder Data Planes, auch Undo/Redo).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     fn record_edit(&mut self, label: impl Into<String>, delta: Delta) {
+        self.revision += 1;
         self.after_deltas(std::slice::from_ref(&delta));
         match &mut self.history.open {
             Some(tx) => {
@@ -525,6 +538,31 @@ impl MapDocument {
                 e.deltas.push(delta);
                 self.history.push(e);
             }
+        }
+    }
+
+    pub(crate) fn record_plane_edit(&mut self, label: &str, delta: crate::planes::PlaneDelta) {
+        self.revision += 1;
+        match &mut self.history.open {
+            Some(tx) => tx.planes.push(delta),
+            None => {
+                let mut e = self.history.new_entry(label);
+                e.planes.push(delta);
+                self.history.push(e);
+            }
+        }
+    }
+
+    fn apply_planes(&mut self, deltas: &[crate::planes::PlaneDelta], undo: bool) {
+        self.revision += 1;
+        let iter: Box<dyn Iterator<Item = &crate::planes::PlaneDelta>> = if undo { Box::new(deltas.iter().rev()) } else { Box::new(deltas.iter()) };
+        for d in iter {
+            if undo {
+                d.undo(&mut self.planes);
+            } else {
+                d.redo(&mut self.planes);
+            }
+            self.changes.planes_changed.push((d.file_id, d.rect));
         }
     }
 
@@ -630,21 +668,22 @@ impl MapDocument {
         let mut locals = Vec::new();
         for &node in nodes {
             let old_parent = self.doc.parent(node).expect("scene node has a parent");
+            parents.insert(old_parent);
             if !std::iter::successors(Some(old_parent), |&n| self.doc.parent(n)).any(|n| moving.contains(&n)) {
                 // This covers re-indentation and detaching selected descendants inside this subtree.
                 history::subtree_slots(&self.doc, node, &mut slots);
-                parents.insert(old_parent);
             }
             if old_parent != parent {
                 let world = self.world_matrix(node).expect("validated scene node");
                 locals.push((node, Transform::from_matrix(&(parent_inverse * world))));
             }
         }
-        for p in parents {
+        let parents: Vec<_> = parents.into_iter().collect();
+        for &p in &parents {
             history::parent_slots(&self.doc, p, &mut slots);
         }
         let changed = locals.iter().map(|(node, _)| *node).collect();
-        let (_, delta) = history::record(&mut self.doc, slots, true, changed, |doc| {
+        let (_, mut delta) = history::record(&mut self.doc, slots, true, changed, |doc| {
             doc.detach_elements(nodes)?;
             doc.insert_children(parent, insert_at, nodes)?;
             for (node, transform) in locals {
@@ -652,6 +691,7 @@ impl MapDocument {
             }
             Ok::<_, SceneError>(())
         })?;
+        delta.scene_move = Some(history::SceneMove { nodes: nodes.to_vec(), parents });
         self.record_edit("Verschieben", delta);
         Ok(nodes.len())
     }
@@ -703,6 +743,7 @@ impl MapDocument {
                 d.undo(&mut self.doc);
             }
             self.after_deltas(&e.deltas);
+            self.apply_planes(&e.planes, true);
         }
     }
 
@@ -739,6 +780,7 @@ impl MapDocument {
             d.undo(&mut self.doc);
         }
         self.after_deltas(&e.deltas);
+        self.apply_planes(&e.planes, true);
         self.history.redo.push(e);
         true
     }
@@ -750,6 +792,7 @@ impl MapDocument {
             d.redo(&mut self.doc);
         }
         self.after_deltas(&e.deltas);
+        self.apply_planes(&e.planes, false);
         self.history.undo.push(e);
         true
     }
@@ -765,7 +808,10 @@ impl MapDocument {
 
     /// Unsaved changes (i3d edits since open/save, or modified shapes).
     pub fn is_modified(&self) -> bool {
-        self.shapes_dirty || self.history.top_id() != self.history.saved_id || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty())
+        self.shapes_dirty
+            || self.history.top_id() != self.history.saved_id
+            || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty() || !e.planes.is_empty())
+            || !self.dirty_planes().is_empty()
     }
 
     /// Pending change events since the last call.
@@ -1049,10 +1095,18 @@ impl MapDocument {
 
     /// Update derived data after deltas were applied/undone/redone and queue change events.
     fn after_deltas(&mut self, deltas: &[Delta]) {
+        self.revision += 1;
         if deltas.iter().any(|d| d.structural) {
-            let touched: Vec<NodeId> = deltas.iter().flat_map(|d| d.slots()).collect();
             let attr: Vec<NodeId> = deltas.iter().flat_map(|d| d.attr_nodes.iter().copied()).collect();
-            self.after_structure_change(&touched, &attr);
+            if deltas.iter().all(|d| !d.structural || d.scene_move.is_some()) {
+                let moves = deltas.iter().filter_map(|d| d.scene_move.as_ref());
+                let parents = moves.clone().flat_map(|m| m.parents.iter().copied()).collect();
+                let touched: Vec<_> = moves.flat_map(|m| m.nodes.iter().copied()).chain(attr.iter().copied()).collect();
+                self.after_structure_change(&touched, &attr, Some(parents));
+            } else {
+                let touched: Vec<_> = deltas.iter().flat_map(|d| d.slots()).collect();
+                self.after_structure_change(&touched, &attr, None);
+            }
             self.changes.attributes_changed.extend_from_slice(&attr);
             return;
         }
@@ -1075,20 +1129,34 @@ impl MapDocument {
     }
 
     /// `attr_changed`: nodes whose attributes changed too (their local transform is re-read).
-    fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId]) {
+    fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId], move_parents: Option<Vec<NodeId>>) {
         let old = std::mem::take(&mut self.graph);
         let changed: std::collections::HashSet<NodeId> = attr_changed.iter().copied().collect();
         self.graph = SceneGraph::build_reusing(&self.doc, Some(&old), &changed);
+        let moves_only = move_parents.is_some();
+        self.changes.move_parents = match (self.changes.structure_changed, self.changes.move_parents.take(), move_parents) {
+            (false, _, parents) => parents,
+            (true, Some(mut previous), Some(parents)) => {
+                previous.extend(parents);
+                Some(previous)
+            }
+            _ => None,
+        };
         self.changes.structure_changed = true;
-        for &n in &old.order {
-            if self.graph.pos(n).is_none() {
-                self.changes.removed.push(n);
+        if !moves_only {
+            for &n in &old.order {
+                if self.graph.pos(n).is_none() {
+                    self.changes.removed.push(n);
+                }
             }
-        }
-        for &n in &self.graph.order {
-            if old.pos(n).is_none() {
-                self.changes.added.push(n);
+            for &n in &self.graph.order {
+                if old.pos(n).is_none() {
+                    self.changes.added.push(n);
+                }
             }
+            let doc = &self.doc;
+            let graph = &self.graph;
+            self.selection.retain(|n| graph.pos(n).is_some() || (!doc.is_removed(n) && doc.parent(n).is_some()));
         }
         // Parent and descendant snapshots can touch the same subtree. Report each range once.
         let mut positions: Vec<_> = touched.iter().filter_map(|&node| self.graph.pos(node)).collect();
@@ -1100,10 +1168,9 @@ impl MapDocument {
                 self.changes.transforms_changed.extend_from_slice(&self.graph.order[pos..end]);
             }
         }
-        let doc = &self.doc;
-        let graph = &self.graph;
-        self.selection.retain(|n| graph.pos(n).is_some() || (!doc.is_removed(n) && doc.parent(n).is_some()));
-        self.rebuild_tables();
+        if !moves_only || attr_changed.iter().any(|&n| !self.is_node(n)) {
+            self.rebuild_tables();
+        }
     }
 
     fn rebuild_tables(&mut self) {
@@ -1153,6 +1220,8 @@ impl MapDocument {
                 return Err(SceneError::ProtectedPath(p.clone()));
             }
         }
+        // Data Planes zuerst (prüft den Schreibschutz aller Ziele, bevor etwas geschrieben wird).
+        let planes_written = self.save_planes(&new_base)?;
         if let Some((t, r)) = opts.persp {
             self.set_persp_camera(t, r)?;
         }
@@ -1169,7 +1238,7 @@ impl MapDocument {
             _ => None,
         };
         write_atomic(&target, &bytes)?;
-        let mut report = SaveReport { i3d: target.clone(), ..Default::default() };
+        let mut report = SaveReport { i3d: target.clone(), planes: planes_written, ..Default::default() };
         if let Some((p, encode)) = shapes_plan {
             if encode {
                 write_atomic(&p, shapes_bytes.as_deref().expect("encoded"))?;
@@ -1240,7 +1309,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp-save");
     let tmp = PathBuf::from(tmp);

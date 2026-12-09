@@ -93,3 +93,37 @@ Ziel: Material-Hypothesen aus `docs/format/i3d-scene.md` („Materialien“) im 
 4. Diffuse Map zuweisen (DDS wählen): schreibt GE `.dds` oder `.png` in `<File filename>`? Verschwindet `diffuseColor`?
 5. Normal-Map-Richtung: Silo-Nahaufnahme im GE und in bettereditor (OpenGL vs. „DirectX (Y−)“) vergleichen.
 
+## T8_fields (Field Toolkit)
+Erzeugt mit `cargo run --release -p scene --example make_t8` aus T3 (alle Pfade lokal → **Speichern ist sicher**,
+`densityMap_ground.gdm` wieder Basegame-Original). Neues Feld **`fieldT8`** (letztes Kind von `gameplay/fields`,
+Index 77 → Farmland 78) bei Welt ca. **x −576, z 448**: 7 Punkte, schräge Kanten, eine Einbuchtung und eine spitze Ecke,
+0,24 ha. Von uns gemalt: GroundType 2 „Cultivated“ (9.756 px), farmlands = 78 (616 px), Clear Foliage über alle
+FoliageMultiLayer (decoBush 321 px, decoFoliage/Wiese 6.869 px, Steine 161 px).
+Prüfen:
+1. Lädt die Map ohne Warnungen? Steht der Feld-Node in der Mitte des Polygons, und zeigt die Notiz „fieldT8 / 0.24 ha“?
+2. Sichtprüfung: Im Feld kultivierter Boden, **keine** Steine, Büsche oder Wiese; außerhalb unverändert.
+3. **Validieren** (erwartet: keine Fehler). Zwei Wege:
+   - **GE 10.0.14, MapToolkit:** verlangt eine Mod-Map. T8 ist deshalb eine minimale Mod: `modDesc.xml`
+     (`<map id="T8_fields" configFilename="mapUS.xml">`), `mapUS.xml` = Basegame-Kopie mit `<filename>mapUS.i3d</filename>`
+     und `<fields filename="config/fields.xml"/>`, `config/fields.xml` = Basegame-Kopie. Das MapToolkit sucht die
+     `modDesc.xml` bis 3 Ordner über der i3d; falls es sie nicht selbst findet: im Toolkit oben `modDesc` →
+     `tests/T8_fields/modDesc.xml` wählen. Dann Tab Field → Feld auswählen → Validieren.
+   - **Ausweichweg GE 10.0.11** (installiert): altes Skript `scripts/map/farmlandFields/fieldToolkit.lua` braucht keine
+     Mod (nur Terrain-Node `terrain` + Feld-Wurzel). Validieren/Neu malen sind dort inhaltlich gleich (Boden Kanäle 0–3 = 2,
+     Farmland = Kindindex + 1).
+4. Rasterregel: Vor dem nächsten Schritt `data/densityMap_ground.gdm` und `data/infoLayer_farmlands.grle` kopieren
+   (z. B. nach `T8_fields/ours/`). Dann im GE für das ausgewählte Feld **„Felder neu malen“** und **„Felder in Ackerland
+   verwandeln“** ausführen (10.0.11: „Repaint Fields“ / „Repaint Fields to Farmland“ → „Selected Field“) und
+   **speichern** → ich vergleiche pixelweise. Gleich = unsere Regel „Texelmitte im Polygon“
+   stimmt; sonst sehe ich, an welchen Kanten GE mehr/weniger Pixel setzt.
+
+Ergebnis (2026-12-09, 1. Lauf mit Mitte-Regel): Das neue GE-MapToolkit verlangt eine Mod-Map → T8 um `modDesc.xml`,
+`mapUS.xml`, `config/fields.xml` ergänzt. GE-Validierung meldete „berührt Ackerland 255“. Der Nutzer hat danach
+**alle** Felder im GE neu gemalt und in Ackerland verwandelt und gespeichert (Stand gesichert in
+`tests/T8b_fields_ge_repaint`, **nicht neu erzeugen**). Auswertung über alle 78 Felder: GE rastert größer als die
+Mitte-Regel; exakt passt „Texel-Quadrat schneidet das Polygon echt“, bei Info-Layern um ½ Texel vergrößert
+(farmlands 1/340 000 px, Boden 6/5,1 Mio. px Abweichung) → `terrain::raster::polygon_ge`, siehe
+`docs/format/terrain.md`. T8 mit der neuen Regel neu erzeugt (fieldT8: Boden 10 008 px,
+Farmland 742 px = GE-Werte).
+2. Lauf: ✅ GE-Validierung von fieldT8 ohne Meldung → Rasterregel im GE bestätigt.
+

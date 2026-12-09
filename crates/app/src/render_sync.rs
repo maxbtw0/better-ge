@@ -6,8 +6,8 @@
 //!   eigener `clipDistance` (nicht vererbt, GE-Test T6) und LOD-Bereich aus `lodDistance` der Eltern-TransformGroup.
 //!   [`RenderSync::extract_with`] ergänzt die Inhalte der ReferenceNodes (siehe [`crate::references`]): ihre Slots
 //!   gehören dem ReferenceNode (Picking/Auswahl), Weltmatrix = ReferenceNode · Vorlage.
-//! - [`RenderSync::apply_changes`]: inkrementelle Updates nach [`scene::ChangeSet`]; strukturelle Änderungen
-//!   verlangen einen Neuaufbau.
+//! - [`RenderSync::apply_changes`]: inkrementelle Updates nach [`scene::ChangeSet`], auch beim Verschieben
+//!   von Knoten mit unveränderter LOD- und Mesh-Zuordnung.
 //! - [`RenderSync::sync_selection`]: Hervorhebung der Auswahl (ausgewählte Nodes samt Teilbaum).
 
 use std::collections::{HashMap, HashSet};
@@ -118,6 +118,7 @@ struct NodeSig {
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
+    water_mirror_group: bool,
 }
 
 impl NodeSig {
@@ -137,12 +138,17 @@ impl NodeSig {
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
+            water_mirror_group: is_water_mirror_group(map, n),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none()
+        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none() && !self.water_mirror_group
     }
+}
+
+fn is_water_mirror_group(map: &MapDocument, n: NodeId) -> bool {
+    map.document().get(n, "name").is_some_and(|name| name == "waterInMirror")
 }
 
 /// LOD-Zugehörigkeit: (LOD-Gruppe, min, max).
@@ -197,6 +203,8 @@ pub struct SyncUpdate {
     pub slots: Vec<u32>,
     /// Terrain-Weltmatrix/Sichtbarkeit geändert.
     pub terrain: Option<(Mat4, bool)>,
+    /// Die Weltmatrix mindestens eines aufs Terrain projizierten Decals hat sich geändert.
+    pub decal_geometry_changed: bool,
 }
 
 fn parse_f32(s: Option<String>) -> Option<f32> {
@@ -253,7 +261,7 @@ impl RenderSync {
             }
             // Die abgesenkten Wasserflächen der Basegame-Spiegel sind in der Hauptkamera doppelte Geometrie.
             if map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000)
-                && parent.is_some_and(|p| map.name(p) == "waterInMirror")
+                && parent.is_some_and(|p| is_water_mirror_group(map, p))
             {
                 continue;
             }
@@ -367,7 +375,21 @@ impl RenderSync {
         // verschieben die Indizes der Instanzen → Neuaufbau.
         let materials_moved = changes.materials_changed
             && !map.materials().iter().map(|m| m.material_id).eq(self.material_ids.iter().copied());
-        if changes.structure_changed || materials_moved {
+        let structure_needs_rebuild = changes.structure_changed
+            && changes.move_parents.as_ref().is_none_or(|parents| {
+                parents.iter().copied().any(|parent| {
+                    if !map.is_node(parent) {
+                        return false;
+                    }
+                    // LOD-Stufen hängen auch von der Geschwisterreihenfolge ab. Wasser-Spiegel
+                    // können durch ihren unmittelbaren Parent ganz aus der Extraktion entfallen.
+                    is_water_mirror_group(map, parent)
+                        || self.sigs.get(&parent).is_some_and(|sig| sig.water_mirror_group)
+                        || std::iter::successors(Some(parent), |&n| map.parent(n))
+                            .any(|n| map.document().get_raw(n, "lodDistance").is_some())
+                }) || changes.transforms_changed.iter().any(|&n| map.kind(n) == NodeKind::TerrainTransformGroup)
+            });
+        if structure_needs_rebuild || materials_moved {
             up.rebuild = true;
             return up;
         }
@@ -396,8 +418,9 @@ impl RenderSync {
                     continue; // Referenz-Inhalt: doubleSided kommt aus der Referenzdatei
                 }
                 let inst = &mut self.instances[s as usize];
-                if inst.double_sided != ds {
-                    inst.double_sided = ds;
+                let double_sided = ds || inst.billboard;
+                if inst.double_sided != double_sided {
+                    inst.double_sided = double_sided;
                     if touched.insert(s) {
                         up.slots.push(s);
                     }
@@ -417,17 +440,25 @@ impl RenderSync {
                 let i = s as usize;
                 let model = world * self.slot_local[i];
                 let inst = &mut self.instances[i];
-                inst.model = model;
-                inst.visible = visible;
-                if let Some(l) = &mut inst.lod {
-                    match self.slot_lod[i] {
-                        SlotLod::Group(g) => l.center = group_center(map, g),
-                        SlotLod::Local(c) => l.center = world.transform_point3(c),
-                        SlotLod::None => {}
-                    }
+                let model_changed = inst.model != model;
+                let visible_changed = inst.visible != visible;
+                let lod_changed = inst.lod.as_mut().is_some_and(|lod| {
+                    let center = match self.slot_lod[i] {
+                        SlotLod::Group(g) => group_center(map, g),
+                        SlotLod::Local(c) => world.transform_point3(c),
+                        SlotLod::None => lod.center,
+                    };
+                    let changed = lod.center != center;
+                    lod.center = center;
+                    changed
+                });
+                if model_changed {
+                    inst.model = model;
+                    self.spheres[i] = world_sphere(&model, self.slot_sphere[i]);
+                    up.decal_geometry_changed |= self.slot_decal[i].is_some();
                 }
-                self.spheres[i] = world_sphere(&model, self.slot_sphere[i]);
-                if touched.insert(s) {
+                inst.visible = visible;
+                if (model_changed || visible_changed || lod_changed) && touched.insert(s) {
                     up.slots.push(s);
                 }
             }
@@ -764,6 +795,85 @@ pub(crate) mod tests {
         assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
         assert_eq!(rs.instances.len(), 2);
+    }
+
+    #[test]
+    fn moving_groups_updates_only_affected_render_slots() {
+        let mut map = doc(r#"<i3D><Scene>
+            <TransformGroup name="source">
+                <TransformGroup name="moving"><Shape name="inside" shapeId="6" terrainDecal="true"/></TransformGroup>
+                <Shape name="other" shapeId="6"/>
+            </TransformGroup>
+            <TransformGroup name="hidden" visibility="false"/>
+        </Scene></i3D>"#);
+        let moving = map.find_by_name("moving").unwrap();
+        let inside = map.find_by_name("inside").unwrap();
+        let other = map.find_by_name("other").unwrap();
+        let hidden = map.find_by_name("hidden").unwrap();
+        let table = table();
+        let mut sync = RenderSync::extract(&map, &table);
+        let (start, count) = sync.node_slots[&inside];
+        let other_start = sync.node_slots[&other].0;
+
+        assert_eq!(map.move_scene_nodes(&[moving], Some(hidden), None).unwrap(), 1);
+        let changes = map.take_changes();
+        let update = sync.apply_changes(&map, &changes);
+        assert!(!update.rebuild);
+        assert_eq!(update.slots, (start..start + count).collect::<Vec<_>>());
+        assert!(!update.decal_geometry_changed, "Sichtbarkeit ändert die projizierte Geometrie nicht");
+        assert!(!sync.instances[start as usize].visible);
+        assert!(sync.instances[other_start as usize].visible);
+
+        assert!(map.undo());
+        let changes = map.take_changes();
+        let update = sync.apply_changes(&map, &changes);
+        assert!(!update.rebuild);
+        assert!(sync.instances[start as usize].visible);
+    }
+
+    #[test]
+    fn reordering_lod_children_refreshes_their_distance_ranges() {
+        let mut map = doc(XML);
+        let table = table();
+        let mut sync = RenderSync::extract(&map, &table);
+        let lod = map.find_by_name("lod").unwrap();
+        let lod0 = map.find_by_name("LOD0").unwrap();
+        map.move_scene_nodes(&[lod0], Some(lod), None).unwrap();
+        let changes = map.take_changes();
+        assert!(sync.apply_changes(&map, &changes).rebuild);
+        sync = RenderSync::extract(&map, &table);
+        let slot = sync.node_slots[&lod0].0 as usize;
+        assert_eq!(sync.instances[slot].lod.unwrap().min, 20.0);
+    }
+
+    #[test]
+    #[ignore = "Zeitmessung mit der mapUS-Referenzmap"]
+    fn map_us_drop_twenty_fields_timing() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let mut loaded = crate::loader::load(&path, &|_, _| {}).expect("mapUS");
+        let fields = loaded.map.find_by_name("fields").unwrap();
+        let children = loaded.map.children(fields);
+        assert!(children.len() > 20);
+        let nodes = &children[..20];
+        let target = crate::actions::DropTarget::After(*children.last().unwrap());
+        let start = std::time::Instant::now();
+        crate::actions::move_nodes(&mut loaded.map, nodes, target).unwrap();
+        let changes = loaded.map.take_changes();
+        let model = start.elapsed();
+        let start = std::time::Instant::now();
+        let update = loaded.sync.apply_changes(&loaded.map, &changes);
+        if update.rebuild {
+            loaded.sync = RenderSync::extract(&loaded.map, &loaded.table);
+        }
+        let instances = start.elapsed();
+        let start = std::time::Instant::now();
+        if update.rebuild || update.decal_geometry_changed || update.terrain.is_some() {
+            std::hint::black_box(crate::terrain_decals::build(&loaded.map, &loaded.sync, None, loaded.terrain.as_ref()));
+        }
+        let decals = start.elapsed();
+        eprintln!("20 Felder: Modell {model:.1?}, Instanzen {instances:.1?}, Terrain-Decals {decals:.1?}, Vollextraktion {}", update.rebuild);
+        assert!(!update.rebuild);
+        assert!(update.slots.is_empty(), "reines Umsortieren ändert keine Instanzdaten");
     }
 
     #[test]

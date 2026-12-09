@@ -196,6 +196,14 @@ impl FoliageGpu {
         self.field.as_ref()
     }
 
+    /// Density-Map-Änderung übernehmen (siehe [`FoliageField::update_density`]).
+    pub fn update_density(&mut self, source: &std::path::Path, rect: [usize; 4], value: &dyn Fn(usize, usize) -> u16) -> bool {
+        let Some(f) = &mut self.field else { return false };
+        let hit = f.update_density(source, rect, value);
+        self.dirty |= hit;
+        hit
+    }
+
     /// Zellen nachführen, Instanzen hochladen, Sichtbarkeit bei Kamera-/Datenänderung neu bauen.
     /// `materials(i)` → (darstellbar, Billboard).
     #[allow(clippy::too_many_arguments)]

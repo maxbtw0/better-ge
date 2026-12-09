@@ -87,3 +87,11 @@ pub fn save_weight(path: impl AsRef<Path>, img: &Grid<u8>) -> Result<()> {
 pub fn write_weight<W: Write>(w: W, img: &Grid<u8>) -> Result<()> {
     write_png(w, img.width, img.height, png::BitDepth::Eight, &img.data)
 }
+
+/// Bildgröße einer PNG (nur Header lesen).
+pub fn image_size(path: impl AsRef<Path>) -> Result<(u32, u32)> {
+    let dec = png::Decoder::new(BufReader::new(File::open(path)?));
+    let r = dec.read_info()?;
+    let i = r.info();
+    Ok((i.width, i.height))
+}

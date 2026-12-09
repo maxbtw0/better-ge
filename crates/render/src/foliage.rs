@@ -71,6 +71,8 @@ pub struct FoliageTypeDesc {
 #[derive(Clone, Debug)]
 pub struct FoliageMapLayer {
     pub density: DensityMap,
+    /// GDM-Datei (Zuordnung bei Änderungen der Density Map im Editor).
+    pub source: Option<std::path::PathBuf>,
     pub types: Vec<Option<FoliageTypeDesc>>,
 }
 
@@ -260,6 +262,12 @@ impl FoliageDesc {
             }
         }
     }
+}
+
+/// Pfadvergleich ohne Groß-/Kleinschreibung und Trennzeichen-Unterschiede (Windows).
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let k = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    k(a) == k(b)
 }
 
 // ---------------------------------------------------------------------------------------------- Zellen
@@ -456,6 +464,49 @@ impl FoliageField {
         up
     }
 
+    /// Verwirft alle erzeugten Zellen, die das lokale Rechteck `lo..hi` (m) berühren (werden beim nächsten
+    /// [`Self::update_cells`] neu erzeugt). Rückgabe: Anzahl verworfener Zellen.
+    pub fn invalidate_rect(&mut self, lo: Vec2, hi: Vec2) -> usize {
+        let cs = self.desc.cell_size;
+        let hit: Vec<(i32, i32)> = self
+            .cells
+            .keys()
+            .copied()
+            .filter(|&(cx, cz)| {
+                let (a, b) = (Vec2::new(cx as f32, cz as f32) * cs, Vec2::new(cx as f32 + 1.0, cz as f32 + 1.0) * cs);
+                a.x <= hi.x + cs && b.x >= lo.x - cs && a.y <= hi.y + cs && b.y >= lo.y - cs
+            })
+            .collect();
+        for c in &hit {
+            if let Some(cell) = self.cells.remove(c) {
+                self.alloc.release(cell.offset, cell.instances.len() as u32);
+            }
+        }
+        hit.len()
+    }
+
+    /// Überschreibt ein Texel-Rechteck (`x, y, w, h`) der Density Map mit Quelle `source` und verwirft die
+    /// betroffenen Zellen. `value(x, y)` liefert den neuen Pixelwert. `false`, wenn keine Layer passt.
+    pub fn update_density(&mut self, source: &std::path::Path, rect: [usize; 4], value: &dyn Fn(usize, usize) -> u16) -> bool {
+        let size_m = self.desc.terrain_size;
+        let Some(layer) = self.desc.layers.iter_mut().find(|l| l.source.as_deref().is_some_and(|s| same_path(s, source))) else {
+            return false;
+        };
+        let n = layer.density.size as usize;
+        let data = Arc::make_mut(&mut layer.density.data);
+        let [x0, y0, w, h] = rect;
+        for y in y0..(y0 + h).min(n) {
+            for x in x0..(x0 + w).min(n) {
+                data[y * n + x] = value(x, y);
+            }
+        }
+        let t = size_m / n as f32;
+        let lo = Vec2::new(x0 as f32 * t - size_m * 0.5, y0 as f32 * t - size_m * 0.5);
+        let hi = lo + Vec2::new(w as f32 * t, h as f32 * t);
+        self.invalidate_rect(lo, hi);
+        true
+    }
+
     /// Alle Zellen dicht packen, Kapazität für `extra` weitere Instanzen (verdoppelnd) schaffen.
     fn repack(&mut self, extra: u32) {
         let used: u32 = self.cells.values().map(|c| c.instances.len() as u32).sum();
@@ -594,7 +645,7 @@ pub(crate) mod tests {
         FoliageDesc {
             terrain_size: 256.0,
             cell_size: 16.0,
-            layers: vec![FoliageMapLayer { density, types: vec![Some(t), None, None] }],
+            layers: vec![FoliageMapLayer { density, source: None, types: vec![Some(t), None, None] }],
             groups: vec![FoliageGroup { lods: vec![lod(18.0), lod(80.0)] }, FoliageGroup { lods: vec![lod(18.0), lod(80.0)] }],
         }
     }
@@ -632,6 +683,30 @@ pub(crate) mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), 4096);
+    }
+
+    #[test]
+    fn density_update_regenerates_only_touched_cells() {
+        let t = flat_terrain(false);
+        let mut d = desc(GRASS, 0.5, 0.5);
+        d.layers[0].source = Some("C:/Map/Data/densityMap_fruits.gdm".into());
+        let mut f = FoliageField::new(d);
+        f.budget_ms = 1e6;
+        let cam = Vec3::new(8.0, 0.0, 8.0);
+        f.update_cells(&t, cam, 0.25);
+        let before = f.cells.len();
+        assert!(before > 4);
+        let total = f.instance_count();
+        // 8 × 8 m (16 × 16 Texel) bei lokal 0..8 m leeren → genau die Zelle (0, 0) ist leer
+        let hit = f.update_density(std::path::Path::new("c:\\map\\data\\densitymap_fruits.gdm"), [256, 256, 16, 16], &|_, _| 0);
+        assert!(hit, "Pfad ohne Groß-/Kleinschreibung erkannt");
+        assert!(f.cells.len() < before, "betroffene Zellen verworfen");
+        let up = f.update_cells(&t, cam, 0.25);
+        assert!(!up.added.is_empty());
+        // 4 Blöcke/m² auf 64 m² entfernt; am Rand tasten gejitterte Blöcke Nachbartexel ab
+        let removed = total - f.instance_count();
+        assert!(removed.abs_diff(8 * 8 * 4) <= 16, "{removed}");
+        assert!(!f.update_density(std::path::Path::new("other.gdm"), [0, 0, 1, 1], &|_, _| 0));
     }
 
     #[test]

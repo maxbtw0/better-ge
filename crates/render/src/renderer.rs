@@ -1519,6 +1519,11 @@ impl SceneRenderer {
     }
 
     /// Generierte Foliage (Tests/Diagnose).
+    /// Geänderte Density Map (Field Toolkit): Pixel übernehmen, betroffene Foliage-Zellen neu erzeugen.
+    pub fn update_foliage_density(&mut self, source: &std::path::Path, rect: [usize; 4], value: &dyn Fn(usize, usize) -> u16) -> bool {
+        self.foliage.update_density(source, rect, value)
+    }
+
     pub fn foliage(&self) -> Option<&crate::foliage::FoliageField> {
         self.foliage.field()
     }

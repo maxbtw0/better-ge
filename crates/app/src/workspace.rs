@@ -13,10 +13,16 @@ pub enum Tab {
     Console,
     Attributes,
     Material,
+    /// Werkzeug-Fenster (nicht Teil der Workspace-Presets).
+    FieldToolkit,
 }
 
 impl Tab {
+    /// Tabs der Workspace-Presets.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
+    /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
+    pub const MENU: [Tab; 6] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::FieldToolkit];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -25,6 +31,7 @@ impl Tab {
             Tab::Console => "Console",
             Tab::Attributes => "Attributes",
             Tab::Material => "Material",
+            Tab::FieldToolkit => "Field Toolkit",
         }
     }
 
@@ -35,6 +42,7 @@ impl Tab {
             Tab::Console => icons::TERMINAL_WINDOW,
             Tab::Attributes => icons::SLIDERS,
             Tab::Material => icons::PALETTE,
+            Tab::FieldToolkit => icons::PLANT,
         }
     }
 
@@ -330,6 +338,19 @@ mod tests {
         let sg = l.dock.find_tab(&Tab::Scenegraph).unwrap();
         assert_eq!(l.dock.find_tab(&Tab::Attributes).unwrap().node, sg.node);
         assert!(l.os_windows.is_empty());
+    }
+
+    #[test]
+    fn field_toolkit_is_a_normal_dock_tab() {
+        let mut l = Preset::Map.layout();
+        assert!(!l.is_open(Tab::FieldToolkit), "nicht Teil der Presets");
+        l.toggle(Tab::FieldToolkit);
+        assert_eq!(l.locate(Tab::FieldToolkit), Some(TabLocation::Main), "öffnet angedockt wie jeder Tab");
+        assert!(l.os_windows.is_empty());
+        let id = l.pop_out(Tab::FieldToolkit, [400.0, 600.0]).unwrap();
+        assert_eq!(l.locate(Tab::FieldToolkit), Some(TabLocation::OsWindow(id)), "lässt sich herausziehen");
+        l.toggle(Tab::FieldToolkit);
+        assert!(!l.is_open(Tab::FieldToolkit));
     }
 
     #[test]

@@ -34,6 +34,8 @@ mod selection;
 mod tables;
 mod terrain_layers;
 mod foliage_layers;
+pub mod fields;
+mod planes;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use clipboard::SceneClipboard;
@@ -48,6 +50,8 @@ pub use selection::Selection;
 pub use tables::{CustomMap, FileEntry, Material, MaterialTexture};
 pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};
 pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
+pub use fields::{Field, FieldPoint, FieldSet};
+pub use planes::{PlaneDef, PlaneGroup, PlaneImage, PlaneKind};
 
 /// Re-exports for consumers (math types in the API).
 pub use glam;

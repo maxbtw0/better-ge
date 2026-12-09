@@ -19,8 +19,15 @@ pub(crate) struct Delta {
     appended: Vec<RawNode>,
     /// tree structure changed (insert/remove/move)
     pub structural: bool,
+    pub scene_move: Option<SceneMove>,
     /// elements whose attributes may have changed
     pub attr_nodes: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SceneMove {
+    pub nodes: Vec<NodeId>,
+    pub parents: Vec<NodeId>,
 }
 
 impl Delta {
@@ -86,7 +93,7 @@ pub(crate) fn record<T, E>(
         Ok(v) => {
             let touched = ids.iter().zip(before).map(|(&i, b)| (i, b, doc.raw_node(i))).collect();
             let appended = (start..doc.slot_count()).map(|i| doc.raw_node(NodeId::from_index(i))).collect();
-            Ok((v, Delta { touched, appended_start: start, appended, structural, attr_nodes }))
+            Ok((v, Delta { touched, appended_start: start, appended, structural, scene_move: None, attr_nodes }))
         }
         Err(e) => {
             for (&i, b) in ids.iter().zip(before).rev() {
@@ -132,6 +139,8 @@ pub(crate) struct Entry {
     pub id: u64,
     pub label: String,
     pub deltas: Vec<Delta>,
+    /// Änderungen an Data Planes (GDM/GRLE).
+    pub planes: Vec<crate::planes::PlaneDelta>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,7 +157,7 @@ pub(crate) struct History {
 impl History {
     pub fn new_entry(&mut self, label: impl Into<String>) -> Entry {
         self.next_id += 1;
-        Entry { id: self.next_id, label: label.into(), deltas: Vec::new() }
+        Entry { id: self.next_id, label: label.into(), deltas: Vec::new(), planes: Vec::new() }
     }
 
     pub fn top_id(&self) -> u64 {
@@ -156,7 +165,7 @@ impl History {
     }
 
     pub fn push(&mut self, entry: Entry) {
-        if entry.deltas.is_empty() {
+        if entry.deltas.is_empty() && entry.planes.is_empty() {
             return;
         }
         self.redo.clear();

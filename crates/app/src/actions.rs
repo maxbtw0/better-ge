@@ -114,22 +114,21 @@ pub fn move_nodes(map: &mut MapDocument, nodes: &[NodeId], target: DropTarget) -
             let parent = map.parent(sibling);
             let siblings = parent.map_or_else(|| map.roots(), |p| map.children(p));
             let moving: HashSet<_> = nodes.iter().copied().collect();
-            let at = siblings.into_iter().filter(|n| !moving.contains(n)).position(|n| n == sibling).expect("gültiges Drop-Ziel");
-            let index = at + usize::from(matches!(target, DropTarget::After(_)));
+            let at = siblings.iter().position(|&n| n == sibling).expect("gültiges Drop-Ziel");
+            let boundary = at + usize::from(matches!(target, DropTarget::After(_)));
+            let index = siblings[..boundary].iter().filter(|&&n| !moving.contains(&n)).count();
             map.move_scene_nodes(nodes, parent, Some(index))
         }
     }
 }
 
 pub fn can_drop(map: &MapDocument, nodes: &[NodeId], target: DropTarget) -> bool {
-    let (parent, sibling) = match target {
-        DropTarget::Into(parent) => (parent, None),
-        DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => (map.parent(s), Some(s)),
+    let parent = match target {
+        DropTarget::Into(parent) => parent,
+        DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => map.parent(s),
         _ => return false,
     };
-    parent.is_none_or(|p| map.is_node(p))
-        && !nodes.is_empty()
-        && nodes.iter().all(|&n| map.is_node(n) && Some(n) != sibling && parent.is_none_or(|p| !in_subtree(map, n, p)))
+    parent.is_none_or(|p| map.is_node(p)) && !nodes.is_empty() && nodes.iter().all(|&n| map.is_node(n) && parent.is_none_or(|p| !in_subtree(map, n, p)))
 }
 
 /// Auswahl per Klick: ohne Modifier ersetzen, Strg = umschalten, Shift = Bereich ab `anchor` in `rows`.

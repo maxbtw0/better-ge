@@ -147,7 +147,7 @@ pub fn load(fs: &FoliageSystem, paths: &PathConfig) -> LoadedFoliage {
             }
             types.push(Some(FoliageTypeDesc { name: ft.name.clone(), sublayers }));
         }
-        layers.push(FoliageMapLayer { density, types });
+        layers.push(FoliageMapLayer { density, source: Some(gdm.clone()), types });
     }
     let groups = sources
         .iter()

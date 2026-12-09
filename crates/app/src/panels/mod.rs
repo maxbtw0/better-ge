@@ -2,6 +2,7 @@
 
 pub mod attributes;
 pub mod console;
+pub mod field_toolkit;
 pub mod material;
 pub mod scenegraph;
 pub mod viewport;
@@ -26,6 +27,12 @@ pub struct OpenMap {
     pub terrain_tex: crate::terrain_tex::TerrainTexState,
     /// Foliage (Density Maps, Foliage-XMLs, Zuordnung der Shape-Varianten).
     pub foliage: crate::foliage::FoliageState,
+    /// CPU-Kopie der Heightmap (Terrainhöhen für Werkzeuge, Raycast).
+    pub terrain: Option<std::sync::Arc<render::terrain::TerrainData>>,
+    /// Startzustände der Felder (`fields.xml`).
+    pub fields_config: field_toolkit::FieldConfigState,
+    /// Strahl durch die Viewport-Mitte (letzter Frame) – „an der Blickposition“.
+    pub last_view_ray: Option<crate::picking::Ray>,
 }
 
 /// Zustand aller Panels (UI-unabhängig von der Dock-Anordnung).
@@ -38,6 +45,7 @@ pub struct PanelState {
     pub material: material::MaterialState,
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
+    pub field_toolkit: field_toolkit::FieldToolkitState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -105,6 +113,8 @@ fn clipboard_label(clipboard: &scene::SceneClipboard) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelRequest {
     OpenMap,
+    /// Kamera auf die Auswahl (wie Taste F).
+    FocusSelection,
     PopOut(Tab),
     Redock(u64),
 }
@@ -144,6 +154,7 @@ impl TabViewer for EditorTabViewer<'_> {
                 None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
             },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme),
+            Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests),
         }
     }
 

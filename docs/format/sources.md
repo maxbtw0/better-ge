@@ -6,5 +6,6 @@
 - StjerneIdioten/I3D-Blender-Addon (i3dio) – Exporter, gut für XML-Attributsemantik: https://github.com/StjerneIdioten/I3D-Blender-Addon
 - Paint-a-Farm/grleconvert (Rust) – GRLE/GDM ↔ PNG, Format-Doku: https://github.com/Paint-a-Farm/grleconvert
 - GIANTS i3D-Doku (XML, alt): https://gdn.giants-software.com/documentation_i3d.php
+- GIANTS-Editor-Installation (Lua-Skripte, scriptBinding.xml, Flag-XMLs): `docs/reference/ge-programmordner.md`
 
 Lokale Klone liegen nur im Scratchpad, nicht im Repo.
