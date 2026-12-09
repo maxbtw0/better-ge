@@ -1,4 +1,83 @@
-// Bodengitter, Achsen. Vor diesem Text steht common.wgsl. (Terrain: terrain.wgsl)
+// Himmel, Bodengitter und Achsen. Vor diesem Text steht common.wgsl.
+
+struct SkyOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) ray: vec3<f32>,
+    @location(1) sun_offset: vec2<f32>,
+    @location(2) @interpolate(flat) sun_in_front: u32,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vertex: u32) -> SkyOut {
+    let xy = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
+    let clip = vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
+    // Reverse-Z bei unendlicher Entfernung. Die Kamera verschiebt den Himmel nicht.
+    let p = cam.inv_view_proj * clip;
+    let sun = cam.view_proj * vec4<f32>(cam.sun_dir.xyz, 0.0);
+    let projection_scale = vec2<f32>(
+        length(vec3<f32>(cam.view_proj[0].x, cam.view_proj[1].x, cam.view_proj[2].x)),
+        length(vec3<f32>(cam.view_proj[0].y, cam.view_proj[1].y, cam.view_proj[2].y)),
+    );
+    // Bildausschnitt und Seitenverhältnis dürfen die Sonnenscheibe nicht oval ziehen.
+    let depth = max(sun.w, 0.4);
+    let offset = (clip.xy - sun.xy / max(sun.w, 0.001)) / projection_scale * depth * sqrt(depth);
+    return SkyOut(clip, p.xyz - cam.position.xyz * p.w, offset, u32(sun.w > 0.0));
+}
+
+fn cloud_hash(cell: vec2<i32>) -> f32 {
+    // Nachbarzellen teilen dieselben Gitterwerte, auch wenn der Shader-Compiler Ausdrücke umordnet.
+    let bits = bitcast<vec2<u32>>(cell);
+    let seed = bits.x * 1597334677u ^ bits.y * 3812015801u;
+    let h = (seed ^ (seed >> 16u)) * 2246822519u;
+    let mixed = (h ^ (h >> 13u)) * 3266489917u;
+    return f32((mixed ^ (mixed >> 16u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn cloud_noise(position: vec2<f32>) -> f32 {
+    let cell = vec2<i32>(floor(position));
+    let f = fract(position);
+    let w = f * f * (3.0 - 2.0 * f);
+    let near = mix(cloud_hash(cell), cloud_hash(cell + vec2<i32>(1, 0)), w.x);
+    let far = mix(cloud_hash(cell + vec2<i32>(0, 1)), cloud_hash(cell + vec2<i32>(1, 1)), w.x);
+    return mix(near, far, w.y);
+}
+
+fn sky_cloud(ray: vec3<f32>, uv: vec2<f32>, footprint: f32) -> vec4<f32> {
+    // Eine ortsfeste Wolkenschicht über dem Horizont. Nach unten bleibt der Hintergrund klar.
+    if (ray.y <= 0.015) {
+        return vec4<f32>(0.0);
+    }
+    let fade = smoothstep(0.015, 0.31, ray.y);
+    let broad = cloud_noise(uv);
+    let detail = mix(cloud_noise(uv * 2.17 + vec2<f32>(-9.2, 14.8)), 0.5, smoothstep(0.16, 0.48, footprint * 2.17));
+    let fine = mix(cloud_noise(uv * 4.65 + vec2<f32>(21.7, 5.3)), 0.5, smoothstep(0.16, 0.48, footprint * 4.65));
+    let mass = 0.59 * broad + 0.27 * detail + 0.14 * fine;
+    let coverage = smoothstep(0.39, 0.75, mass) * fade;
+    let sun_facing = dot(ray.xz, cam.sun_dir.xz);
+    let light = smoothstep(0.42, 0.79, mass + 0.045 * sun_facing);
+    let day = mix(vec3<f32>(0.39, 0.47, 0.56), vec3<f32>(0.91, 0.96, 1.02), light);
+    let dusk = cam.sky.rgb * mix(0.60, 1.37, light);
+    return vec4<f32>(mix(dusk, day, cam.sky.w), coverage);
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+    let ray = normalize(in.ray);
+    let separation = distance(ray, cam.sun_dir.xyz);
+    // 8 Grad Winkeldurchmesser mit einem glatten, an die Pixelgröße angepassten Rand.
+    let radius = 0.06993;
+    let disk_distance = length(in.sun_offset);
+    let feather = max(1.25 * fwidth(disk_distance), 0.0001);
+    let edge = 1.0 - smoothstep(radius - feather, radius + feather, disk_distance);
+    let disk = edge * edge * smoothstep(-radius, radius, ray.y) * f32(in.sun_in_front);
+    let glow = (1.0 - smoothstep(radius, 0.21, separation)) * smoothstep(-0.15, 0.0, cam.sun_dir.y);
+    let warm = mix(vec3<f32>(1.0, 0.47, 0.16), vec3<f32>(1.0, 0.94, 0.82), smoothstep(0.0, 0.30, cam.sun_dir.y));
+    let sun = warm * cam.sun_color.rgb * cam.sun_dir.w * (8.0 * disk + 0.42 * glow * glow * max(cam.sky.w, 0.2));
+    let uv = ray.xz * (2.05 / (max(ray.y, 0.0) + 0.27)) + vec2<f32>(17.4, -11.2);
+    let cloud = sky_cloud(ray, uv, length(fwidth(uv)));
+    let atmosphere = mix(sky_radiance(ray), cloud.rgb, cloud.a);
+    return vec4<f32>(atmosphere + sun * (1.0 - 0.78 * cloud.a), 1.0);
+}
 
 // ---------------------------------------------------------------- Bodengitter (prozedural, y = 0)
 

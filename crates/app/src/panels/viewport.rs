@@ -139,9 +139,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let ppp = ui.ctx().pixels_per_point();
         let size_px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
         let aspect = rect.width() / rect.height();
+        let time = ui.input(|i| i.time) as f32;
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            ViewportCallback { size_px, camera: st.camera.params(aspect), settings: st.render_settings },
+            ViewportCallback {
+                size_px,
+                camera: st.camera.params(aspect),
+                settings: RenderSettings { show_sky: has_map && st.render_settings.show_sky, ..st.render_settings },
+                time,
+            },
         ));
     } else if !st.has_wgpu {
         painter.rect_filled(rect, 0.0, theme.bg_input.c());

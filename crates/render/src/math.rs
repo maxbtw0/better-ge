@@ -45,32 +45,57 @@ pub struct CameraUniform {
     pub view_proj: [[f32; 4]; 4],
     pub view: [[f32; 4]; 4],
     pub inv_view_proj: [[f32; 4]; 4],
-    /// xyz = Kameraposition, w = 1.
+    /// xyz = Kameraposition, w = Near-Distanz (Reverse-Z-Perspektive).
     pub position: [f32; 4],
     /// xyz = Richtung *zur* Sonne (normalisiert), w = Sonnenintensität.
     pub sun_dir: [f32; 4],
     /// Material-Optionen: x = Vorzeichen des Normal-Map-Grünkanals bezogen auf dP/dv (−1 = OpenGL/„Y+“,
     /// +1 = DirectX/„Y−“), y = Texturen an (1/0), z = Normal Maps an (1/0), w = Umgebungslicht-Faktor.
     pub material_options: [f32; 4],
-    /// Sonnenfarbe (linear), w unbenutzt.
+    /// Sonnenfarbe (linear), w = Zeit für die Wasseranimation in Sekunden.
     pub sun_color: [f32; 4],
-    /// Position der Hauptkamera (für LOD/Ausblenden; im Shadow-Pass weicht `position` davon ab), w = 1.
+    /// Position der Hauptkamera (für LOD/Ausblenden). w = prozeduraler Himmel für das aktuelle Bild aktiv.
     pub view_pos: [f32; 4],
+    /// Horizontfarbe (linear, rgb), w = Tageslichtanteil.
+    pub sky: [f32; 4],
 }
 
 impl CameraUniform {
     pub fn new(cam: &CameraParams, sun_dir: Vec3, sun_intensity: f32) -> Self {
         let vp = cam.view_proj();
-        Self {
+        let mut uniform = Self {
             view_proj: vp.to_cols_array_2d(),
             view: cam.view.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            position: cam.position.extend(1.0).to_array(),
+            position: cam.position.extend(cam.proj.w_axis.z).to_array(),
             sun_dir: sun_dir.normalize_or(Vec3::Y).extend(sun_intensity).to_array(),
             material_options: [-1.0, 1.0, 1.0, 1.0],
             sun_color: [1.0, 0.96, 0.9, 1.0],
             view_pos: cam.position.extend(1.0).to_array(),
+            sky: [0.0; 4],
+        };
+        uniform.set_sky(true);
+        uniform
+    }
+
+    pub fn set_sky(&mut self, enabled: bool) {
+        self.view_pos[3] = if enabled { 1.0 } else { 0.0 };
+        if !enabled {
+            self.sky = [0.035, 0.037, 0.042, 1.0];
+            return;
         }
+        let elevation = self.sun_dir[1];
+        let smooth = |lo: f32, hi: f32| {
+            let t = ((elevation - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let daylight = smooth(-0.15, 0.13);
+        let twilight = smooth(-0.15, -0.02) * (1.0 - smooth(0.02, 0.36));
+        let tint = Vec3::from_slice(&self.sun_color[..3]).clamp(Vec3::splat(0.05), Vec3::ONE);
+        let horizon = Vec3::new(0.012, 0.019, 0.038)
+            .lerp(Vec3::new(0.37, 0.54, 0.74), daylight)
+            .lerp(Vec3::new(0.48, 0.20, 0.11) * tint, twilight * 0.75);
+        self.sky = horizon.extend(daylight).to_array();
     }
 }
 
@@ -169,7 +194,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Instance>(), 96);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
         assert_eq!(std::mem::size_of::<Vertex>(), 48);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 5 * 16);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 6 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }
 
@@ -182,5 +207,18 @@ mod tests {
         assert!((vp * inv).abs_diff_eq(Mat4::IDENTITY, 1e-3));
         assert!((Vec3::from_slice(&u.sun_dir[..3]).length() - 1.0).abs() < 1e-5);
         assert_eq!(u.sun_dir[3], 3.0);
+    }
+
+    #[test]
+    fn sky_responds_to_sun_elevation() {
+        let camera = CameraParams::default();
+        let day = CameraUniform::new(&camera, Vec3::Y, 1.0);
+        let dusk = CameraUniform::new(&camera, Vec3::X, 1.0);
+        let night = CameraUniform::new(&camera, Vec3::NEG_Y, 1.0);
+        assert_eq!(day.sky[3], 1.0);
+        assert_eq!(night.sky[3], 0.0);
+        assert!(day.sky[2] > day.sky[0]);
+        assert!(dusk.sky[0] > dusk.sky[2]);
+        assert!(day.sky[2] > night.sky[2]);
     }
 }

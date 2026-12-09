@@ -15,6 +15,15 @@ struct Material {
     bb_center: vec4<f32>, // Impostor: aabbCenter, w = Rastergröße
     bb_extent: vec4<f32>, // Impostor: aabbHalfExtent
     plant: vec4<f32>,     // Foliage PLANT_ROTATION: Zufall ±x, Winkel y, z = aktiv
+    paint_maps: vec4<u32>, // Vertex Paint: Diffuse, Normal, Alpha-Noise, Alpha-Maske
+    paint_params: vec4<f32>, // UV-Skalierung, alphaShift, Modus
+    paint_alpha: vec4<f32>, // Kontrast und Helligkeit der Alpha-Maske
+    water_fog_color: vec4<f32>,
+    water_fog_depth: vec4<f32>,
+    water_bump: vec4<f32>,
+    water_flow: vec4<f32>,
+    water_surface: vec4<f32>,
+    water_options: vec4<u32>,
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -288,8 +297,9 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     return c;
 }
 
-// Mode: 0 = deckend, 1 = Alpha-Test, 2 = Alpha-Blending.
-fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
+// Mode: 0 = deckend, 1 = Alpha-Test, 2 = Alpha-Blending, 3 = projiziertes Decal.
+// paint: R, G und A der Vertexfarbe, danach das begrenzte Alpha gewöhnlicher Decals.
+fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32> {
     let mat = materials[in.material];
     // Ableitungen vorab (uniformer Kontrollfluss), Texturzugriffe per textureSampleGrad.
     let ddx = dpdx(in.uv);
@@ -297,7 +307,43 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
     let dpx = dpdx(in.world_pos);
     let dpy = dpdy(in.world_pos);
     let tex_on = cam.material_options.y > 0.5;
-    let surf = sample_surface(mat, in.uv, ddx, ddy, tex_on);
+    var surf = sample_surface(mat, in.uv, ddx, ddy, tex_on);
+    var detail_normal = vec3<f32>(0.0);
+    if (mode == 3u) {
+        if (tex_on && mat.paint_params.w != 0.0) {
+            // Vertex Paint sampelt die zweite Schicht und das Rauschen entlang der dominanten Weltnormale.
+            let an = abs(in.normal);
+            let axis = select(select(2u, 1u, an.y > an.z), 0u, an.x > max(an.y, an.z));
+            let scale = mat.paint_params.xy;
+            let uv = select(select(in.world_pos.xy, in.world_pos.zx, axis == 1u), in.world_pos.zy, axis == 0u) * scale;
+            let dx = select(select(dpx.xy, dpx.zx, axis == 1u), dpx.zy, axis == 0u) * scale;
+            let dy = select(select(dpy.xy, dpy.zx, axis == 1u), dpy.zy, axis == 0u) * scale;
+            if (mat.paint_maps.x != 0u) {
+                let detail = sample_tex(mat.paint_maps.x, uv, dx, dy);
+                let blend = clamp((1.01 * paint.x - detail.a) / max(0.01 + paint.y, 0.001), 0.0, 1.0);
+                surf.base = vec4<f32>(mix(surf.base.rgb, detail.rgb, blend), surf.base.a);
+                if (mat.paint_maps.y != 0u) {
+                    let normal = sample_tex(mat.paint_maps.y, uv, dx, dy);
+                    let terrain_format = mat.paint_params.w == 2.0;
+                    detail_normal = blend * (select(normal.xyz, vec3<f32>(normal.xy, 1.0), terrain_format) * 2.0 - 1.0);
+                    if (terrain_format) {
+                        surf.gloss = mix(surf.gloss, vec4<f32>(normal.b, 1.0, 0.0, 0.0), blend);
+                    }
+                }
+            }
+            if (mat.paint_maps.w != 0u) {
+                let mask = sample_tex(mat.paint_maps.w, in.uv, ddx, ddy).r;
+                surf.base.a = clamp((mask - 0.5) * mat.paint_alpha.x + 0.5 + mat.paint_alpha.y, 0.0, 1.0);
+            }
+            if (mat.paint_maps.z != 0u) {
+                let noise = sample_tex(mat.paint_maps.z, uv, dx, dy).r;
+                let shift = mat.paint_params.z;
+                surf.base.a *= clamp((paint.z + noise + shift - 1.0) / shift, 0.0, 1.0);
+            }
+        } else {
+            surf.base.a *= paint.w;
+        }
+    }
     let base = surf.base;
     if (mode == 1u && base.a < mat.params.x) {
         discard;
@@ -324,8 +370,9 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
         }
         let xy = surf.normal.xy * 2.0 - 1.0;
         let z = sqrt(clamp(1.0 - dot(xy, xy), 0.0, 1.0));
-        let pert = vec2<f32>(xy.x, xy.y * cam.material_options.x) * mat.pbr.w;
-        n = normalize(t * pert.x + b * pert.y + n0 * z);
+        let surface_normal = vec3<f32>(xy, z) + detail_normal;
+        let pert = vec2<f32>(surface_normal.x, surface_normal.y * cam.material_options.x) * mat.pbr.w;
+        n = normalize(t * pert.x + b * pert.y + n0 * surface_normal.z);
     }
     // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten mit umgedrehter Normale beleuchten
     // (Baum-Laub nur mit isBackFaceNormalFlipped). Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
@@ -343,7 +390,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
     }
     c = distance_fog(c, in.world_pos);
     var alpha = 1.0;
-    if (mode == 2u) {
+    if (mode >= 2u) {
         alpha = base.a;
     }
     return vec4<f32>(c, alpha);
@@ -351,17 +398,17 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
 
 @fragment
 fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 0u);
+    return shade_mesh(in, front, 0u, vec4<f32>(0.0));
 }
 
 @fragment
 fn fs_mesh_cutout(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 1u);
+    return shade_mesh(in, front, 1u, vec4<f32>(0.0));
 }
 
 @fragment
 fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 2u);
+    return shade_mesh(in, front, 2u, vec4<f32>(0.0));
 }
 
 // Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.

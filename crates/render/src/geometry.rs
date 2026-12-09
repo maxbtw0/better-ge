@@ -15,6 +15,8 @@ pub struct MeshRange {
     pub index_count: u32,
     /// Lokale Bounding-Sphere (`xyz` Zentrum, `w` Radius).
     pub sphere: Vec4,
+    /// Lokale AABB für flache Wasserflächen, deren Kugel weit über die Geometrie hinausreicht.
+    pub bounds: [Vec3; 2],
 }
 
 /// Teilbereich eines Meshes für [`GeometryBatch::push_mesh`]: Indizes `first_index..first_index+count`,
@@ -65,7 +67,7 @@ impl GeometryBatch {
             uv: uvs.map_or([0.0; 2], |u| gpu_uv(u[i])),
             tangent: tangents.map_or([0.0; 4], |t| gpu_tangent(t[i])),
         }));
-        let sphere = bounding_sphere(positions);
+        let (sphere, bounds) = sphere_and_bounds(positions);
         let mut out = Vec::with_capacity(parts.len());
         for p in parts {
             let (a, b) = (p.first_index as usize, p.first_index as usize + p.index_count as usize);
@@ -84,6 +86,7 @@ impl GeometryBatch {
                 first_index,
                 index_count: slice.len() as u32,
                 sphere,
+                bounds,
             });
             out.push(Some(MeshId(self.meshes.len() as u32 - 1)));
         }
@@ -113,8 +116,12 @@ pub fn gpu_tangent(t: [f32; 4]) -> [f32; 4] {
 
 /// Bounding-Sphere: Zentrum = AABB-Mitte, Radius = größter Abstand eines Vertex dazu.
 pub fn bounding_sphere(positions: &[[f32; 3]]) -> Vec4 {
+    sphere_and_bounds(positions).0
+}
+
+fn sphere_and_bounds(positions: &[[f32; 3]]) -> (Vec4, [Vec3; 2]) {
     if positions.is_empty() {
-        return Vec4::ZERO;
+        return (Vec4::ZERO, [Vec3::ZERO; 2]);
     }
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
@@ -125,7 +132,7 @@ pub fn bounding_sphere(positions: &[[f32; 3]]) -> Vec4 {
     }
     let c = (lo + hi) * 0.5;
     let r = positions.iter().map(|p| Vec3::from(*p).distance_squared(c)).fold(0.0f32, f32::max).sqrt();
-    c.extend(r)
+    (c.extend(r), [lo, hi])
 }
 
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32], parts: &[MeshPart]) -> Vec<[f32; 3]> {

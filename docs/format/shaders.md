@@ -49,13 +49,47 @@ Auswahl über den Dateinamen (`ShaderFamily::from_filename`), Erweiterung: Famil
 | TreeBranch | `treeBranchShader.xml` | Maske, Jahreszeiten-Atlas, Rückseitenlicht (unten) |
 | BillboardOctahedron | `billboardSemiOctahedronShader.xml` | Impostor (unten) |
 | FruitGrowthFoliage | `fruitGrowthFoliageShader.xml` | Foliage: Ausschnitt `alphaMap`/`mMaskMap`, `BILLBOARD*` 8-Ansichten-Quad, `PLANT_ROTATION` (siehe foliage.md) |
+| VertexPaint | `vertexPaintShader.xml` | Projizierte Terrain-Decals: zweite Oberflächenschicht, Alpha-Maske und Alpha-Verlauf |
+| Puddle | `puddleShader.xml` | Nässeabhängige Decals bleiben in der trockenen Ansicht ausgeblendet |
+| Ocean | `oceanShader.xml` | Animierte Wasserflächen mit Brechung und Reflexion im separaten Wasserpass |
 | Generic | alle anderen | PBR; `ALPHA_MAP`: Alpha = `alphaMap.r`, aber nur wenn der Shader ausschneidet (`ALPHA_TESTED`) oder blendet |
 
 Ausschnitt (Alpha-Test 0,5): `ALPHA_TESTED` nach `CONFIG_DEFINES` (Baum-Shader: `SEASONAL` bzw. `TREE`; placeableShader:
 `ALPHA_MAP` ohne Blending [V: Test `alpha_map_alpha_test_follows_config_defines`]) **oder** die bisherige Heuristik
-„Diffuse-Alpha genutzt“ – letztere nur, solange das Alpha aus der Diffuse Map kommt. vertexPaintShader (Straßen-Decals):
-`ALPHA_TESTED` ist dort auskommentiert, der Ausschnitt kommt aus Vertex-Alpha (`ALPHA_GRADIENT`, `alphaShift`), das der
-Editor nicht hat → Diffuse-Alpha-Heuristik wie zuvor [H].
+„Diffuse-Alpha genutzt“ – letztere nur, solange das Alpha aus der Diffuse Map kommt.
+
+## vertexPaintShader (projizierte Terrain-Decals)
+
+- **[V, Shader-XML und Basegame-Texturen]** `roadSigns_mat` in `infrastucture.i3d` verwendet eine Diffuse Map
+  mit durchgehend deckendem Alpha und eine separate lineare `alphaMap`. Deren Rotkanal enthält die Lücken
+  und Abnutzung der Markierungen. `mainRoad*`-Materialien nutzen separate Masken für die Straßenränder.
+- **[V, Shader-XML]** `mBlendedDiffuse` wird in Weltkoordinaten mit `uvScale.xy` auf der Ebene der dominanten
+  Normalenachse abgetastet. R und G der Vertexfarbe bestimmen den Mischfaktor
+  `saturate((1.01 * R - mBlendedDiffuse.a) / (0.01 + G))`. `ALPHA_GRADIENT` multipliziert das Material-Alpha
+  mit `saturate((A + mBlendedAlpha.r + alphaShift - 1) / alphaShift)`. A kann größer als 1 sein.
+- Der Projektionspass übernimmt beide Formeln, die separate Maske und die zusätzliche Normale. Für
+  `NORMAL_TERRAIN_FORMAT` liefert Blau der Detailnormale auch die Glätte. Nicht nachgebildet sind u. a. Parallaxe,
+  Schnee, Nässe und `mBlendedSpecular` der Varianten ohne Terrain-Format. Die GE-Bildübereinstimmung ist offen.
+- **[V, Shader-XML]** `SURFACE_WETNESS_OPACITY` und `SIMPLE_PUDDLE` bestimmen die Deckkraft über
+  `cWetness`. In mapUS verwendet `roadWetness_mat` eine fast schwarze Diffuse Map als Teil dieses Effekts.
+  Der Editor zeigt trockenes Sommerwetter und blendet diese Nässe-Decals sowie `AUTUMN`-Decals aus.
+
+## oceanShader (Wasserflächen)
+
+- **[V, Shader-XML und mapUS]** `textures/waterplanes.i3d` verwendet `oceanShader.xml` mit `water_normal`.
+  `waterSim_mat`: `underwaterFogColor = 0.09 0.14 0.11 1`, `underwaterFogDepth = 2.4 2.5 1.3 1`,
+  `depthScale = 0.4`, `Refractionmap bumpScale = 0.01`. Bäche nutzen die Variante `flowMap`, eine lineare
+  Richtungs-Textur in UV0 und den Parameter `uvScaleSpeedDistort`.
+- Der Viewport rendert das Wasser nach der opaken Szene und vor transparenten Meshes. Es liest deren HDR-Farbe
+  und Reverse-Z-Tiefe für Brechung, Trübung und Uferübergang. Normal-Maps animieren die Wellen, Fresnel gewichtet
+  die Reflexion. Bei `withSSRData` nutzt der Editor eine kurze Screen-Space-Abtastung, wenn die Reflexion
+  sichtbar beiträgt. `disableSSR` und `simple` verwenden die Himmelsreflexion.
+- Der Frustumtest für Wasser verwendet zusätzlich die gedrehte Mesh-Box. Bei MSAA geht das Resolve der opaken Szene
+  direkt in die Brechungstextur. Die Wellenanimation verwendet die Zeit des aktuellen Frames und läuft damit bei
+  Viewport-Bewegung und bei kontinuierlichem Rendern.
+- Wasserflächen mit `objectMask="0x8000"` in der Basegame-Gruppe `waterInMirror` sind abgesenkte Kopien.
+  Der Editor blendet diese Kopien im Hauptviewport aus. In der XML-Auflösung bleiben die Simulations- und
+  Schaumparameter einsehbar. Die laufende GIANTS-Flachwassersimulation und ihr Schaum sind im Editor offen.
 
 ## treeBranchShader (Baum-LOD0-Laub)
 Basegame-Bäume: 66× Variante `SEASONAL`, 12× `SEASONAL_FLOWERS`, 21× ohne Variante (Alpha aus Diffuse-Alpha).
@@ -128,6 +162,10 @@ Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow
   lokale **+Z**-Achse der Weltmatrix (GIANTS-Lichter strahlen entlang −Z); mapUS `rotation="-47.2604 -28.1861 0"` →
   (−0,321, 0,734, 0,598), 47° hoch. Farbe = `color`; Intensität fest (`DEFAULT_SUN_INTENSITY` 1,0, vorher 1,5 – an
   der Händlerfläche so gewählt, dass besonnter Asphalt etwa der Texturfarbe entspricht). Ohne Sonne: Standardrichtung.
+- **Himmel:** Ein sichtbares Richtungslicht namens `sun` aktiviert den Himmel im schattierten Viewport.
+  Ein Hintergrunddreieck mit Reverse-Z-Tiefentest zeichnet nur freie Pixel. Sonnenscheibe, Licht und Schatten
+  verwenden dieselbe Weltrichtung. Sonnenhöhe und Lichtfarbe steuern Horizont, Dunst und Wolkenfarbe.
+  Die Wolkenschicht ist prozedural und wie der Himmel an der Blickrichtung ausgerichtet.
 - Attribute der mapUS-Sonne (nur gelesen, Richtwerte): `castShadowMap`, `depthMapResolution="2048"`,
   `shadowFarDistance="1000"`, `numShadowMapSplits="5"`, `shadowMapSplitDistancesParameter="0.9"`,
   `shadowExtrusionDistance="200"`, `depthMapBias`/`depthMapSlopeScaleBias`.
@@ -155,4 +193,4 @@ Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow
 ## Offen
 - Jahreszeiten (Auswahl im Editor), `seasonalTintIntensity` je Baum, Blüten (`SEASONAL_FLOWERS`), Wind.
 - Impostor: Parallaxe/Pixeltiefe aus `billboardDepth`, Dithering-Übergang LOD0↔LOD1.
-- Weitere Familien: `treeTrunkShader` (`customParallax`), `vertexPaintShader` (Schichten über Vertex-Farbe), `billboardShader`, `buildingShader` (Masken/Schmutz/Moos).
+- Weitere Familien: `treeTrunkShader` (`customParallax`), `billboardShader`, `buildingShader` (Masken/Schmutz/Moos).

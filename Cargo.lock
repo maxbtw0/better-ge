@@ -2884,6 +2884,7 @@ dependencies = [
  "assets",
  "bytemuck",
  "glam",
+ "half",
  "naga",
  "tracing",
  "wgpu",

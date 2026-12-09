@@ -10,6 +10,7 @@ use eframe::egui;
 use egui_dock::{NodePath, TabViewer};
 use egui_phosphor::regular as icons;
 
+use crate::actions;
 use crate::render_sync::{MeshTable, RenderSync};
 use crate::theme::Theme;
 use crate::workspace::Tab;
@@ -32,12 +33,72 @@ pub struct PanelState {
     pub theme: Theme,
     pub open: Option<OpenMap>,
     pub scenegraph: scenegraph::ScenegraphState,
+    pub object_clipboard: Option<scene::SceneClipboard>,
     pub attributes: attributes::AttributesState,
     pub material: material::MaterialState,
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
+}
+
+#[derive(Clone, Copy)]
+pub enum ObjectEdit {
+    Duplicate,
+    Copy,
+    Paste,
+}
+
+impl PanelState {
+    pub fn edit_objects(&mut self, ctx: &egui::Context, edit: ObjectEdit) {
+        let Some(open) = &mut self.open else { return };
+        let map = &mut open.map;
+        let result = match edit {
+            ObjectEdit::Duplicate => actions::duplicate_selection(map),
+            ObjectEdit::Copy => actions::copy_selection(map).map(|clipboard| {
+                if !clipboard.is_empty() {
+                    ctx.copy_text(clipboard_label(&clipboard));
+                    self.object_clipboard = Some(clipboard);
+                }
+            }),
+            ObjectEdit::Paste => match &self.object_clipboard {
+                Some(clipboard) => actions::paste_nodes(map, clipboard),
+                None => Ok(()),
+            },
+        };
+        if let Err(e) = result {
+            tracing::error!("{e}");
+        }
+    }
+
+    pub fn object_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some()) {
+            return;
+        }
+        let marker = self.object_clipboard.as_ref().map(clipboard_label);
+        let edits = ctx.input_mut(|input| {
+            let mut edits = Vec::new();
+            input.events.retain(|event| {
+                let edit = match event {
+                    egui::Event::Copy => ObjectEdit::Copy,
+                    egui::Event::Paste(text) if marker.as_deref() == Some(text.as_str()) => ObjectEdit::Paste,
+                    egui::Event::Key { key: egui::Key::D, pressed: true, repeat: false, modifiers, .. }
+                        if modifiers.matches_exact(egui::Modifiers::COMMAND) => ObjectEdit::Duplicate,
+                    _ => return true,
+                };
+                edits.push(edit);
+                false
+            });
+            edits
+        });
+        for edit in edits {
+            self.edit_objects(ctx, edit);
+        }
+    }
+}
+
+fn clipboard_label(clipboard: &scene::SceneClipboard) -> String {
+    format!("BetterEditor – {} kopierte Scenegraph-Objekt(e)", clipboard.len())
 }
 
 /// Aktionen aus den Panels, die nach dem Zeichnen ausgeführt werden.

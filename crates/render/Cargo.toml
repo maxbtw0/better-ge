@@ -9,6 +9,7 @@ license.workspace = true
 wgpu = { version = "29", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal", "parking_lot"] }
 glam = { version = "0.30", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
+half = "2"
 tracing = "0.1"
 assets = { path = "../assets" }
 

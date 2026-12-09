@@ -169,4 +169,15 @@ mod sun_tests {
         assert!((only.direction - glam::Vec3::Y).length() < 1e-4);
         assert!(map(r#"<Light name="p" type="point" nodeId="1"/>"#).sun_light().is_none());
     }
+
+    #[test]
+    fn sun_direction_follows_parent_rotation_and_is_independent_of_light_translation() {
+        let moved = map(r#"<TransformGroup name="g" translation="85 10 5" nodeId="1">
+<Light name="sun" translation="100 400 -50" rotation="-30 0 0" type="directional" nodeId="2"/></TransformGroup>"#);
+        let rotated = map(r#"<TransformGroup name="g" translation="85 10 5" rotation="0 90 0" nodeId="1">
+<Light name="sun" translation="100 400 -50" rotation="-30 0 0" type="directional" nodeId="2"/></TransformGroup>"#);
+        let direction = moved.sun_light().unwrap().direction;
+        assert!(direction.abs_diff_eq(glam::Vec3::new(0.0, 0.5, 0.8660254), 1e-5));
+        assert!(rotated.sun_light().unwrap().direction.abs_diff_eq(glam::Vec3::new(0.8660254, 0.5, 0.0), 1e-5));
+    }
 }

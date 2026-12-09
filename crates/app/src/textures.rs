@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use render::assets::shader_xml::{self, MaterialShaderInput, ResolvedShader, ShaderFamily, ShaderXml};
 use render::assets::{self, LoadOptions, TexFormat, TextureData};
+use render::material::{OceanMaterial, OceanParams, VertexPaint};
 use render::{AlphaSource, BillboardParams, MaterialDesc, SceneRenderer, TextureCaps, TextureId};
 use scene::{MapDocument, Material};
 
@@ -421,6 +422,12 @@ pub enum TexSource {
     Path(PathBuf),
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OceanShader {
+    pub params: OceanParams,
+    pub flow: Option<TexSource>,
+}
+
 /// Was der Renderer aus einem Custom-Shader auswertet (siehe `docs/format/shaders.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderRender {
@@ -439,6 +446,10 @@ pub struct ShaderRender {
     pub foliage_billboard: bool,
     /// `PLANT_ROTATION`: `plantRotate` (Zufall ±x, fester Winkel y, rad) statt zufälliger Drehung.
     pub plant_rotation: Option<[f32; 2]>,
+    pub vertex_paint: Option<VertexPaint<TexSource>>,
+    /// Der Viewport zeigt trockenes Sommerwetter.
+    pub hidden: bool,
+    pub ocean: Option<OceanShader>,
 }
 
 /// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
@@ -455,6 +466,9 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         billboard: None,
         foliage_billboard: false,
         plant_rotation: None,
+        vertex_paint: None,
+        hidden: false,
+        ocean: (ms.family == ShaderFamily::Ocean).then(OceanShader::default),
     };
     let Some(r) = &ms.resolved else { return out };
     let map_source = |name: &str| {
@@ -475,9 +489,7 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
             out.alpha_source = AlphaSource::MaskRed;
         }
     } else if r.has_define("ALPHA_MAP") && (r.has_define("ALPHA_TESTED") || r.has_define("ALPHA_BLENDED")) {
-        // alphaMap ersetzt das Alpha (ALPHA_FS). Nur übernommen, wenn es wirkt (Ausschnitt/Blending): im
-        // vertexPaintShader ist ALPHA_TESTED auskommentiert, der Ausschnitt kommt dort aus Vertex-Alpha (ALPHA_GRADIENT),
-        // das der Editor noch nicht kennt → wie bisher Diffuse-Alpha.
+        // Alpha-Quelle für Mesh-Pipelines mit Ausschnitt oder Blending. Die Projektion wertet Vertex Paint separat aus.
         if let Some(src) = map_source("alphaMap") {
             out.mask = Some(src);
             out.alpha_source = AlphaSource::MaskRed;
@@ -514,6 +526,48 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
             // Foliage-Normalen zeigen nach oben (Halme, Blätter); Rückseiten nicht umdrehen, sonst werden sie schwarz
             out.flip_backface_normal = false;
         }
+        ShaderFamily::VertexPaint => {
+            if r.has_define("AUTUMN") && r.has_define("ALPHA_GRADIENT") {
+                out.hidden = true;
+                return out;
+            }
+            let [u, v, ..] = r.value("uvScale", [0.5; 4]);
+            let [contrast, luminosity, ..] = r.value("contrastLuminiosity", [1.0, 0.0, 0.0, 0.0]);
+            let gradient = r.has_define("ALPHA_GRADIENT");
+            out.vertex_paint = Some(VertexPaint {
+                diffuse: map_source("mBlendedDiffuse"),
+                normal: map_source("mBlendedNormal"),
+                noise: if gradient { map_source("mBlendedAlpha") } else { None },
+                alpha: if r.has_define("ALPHA_MAP") { map_source("alphaMap") } else { None },
+                uv_scale: [u, v],
+                alpha_shift: r.value("alphaShift", [0.1; 4])[0].max(0.001),
+                alpha_adjust: [contrast, luminosity],
+                terrain_format: r.has_define("NORMAL_TERRAIN_FORMAT"),
+            });
+        }
+        ShaderFamily::Puddle => {
+            out.hidden = r.has_define("SURFACE_WETNESS_OPACITY") || r.has_define("SIMPLE_PUDDLE");
+        }
+        ShaderFamily::Ocean => {
+            let d = OceanParams::default();
+            let [x, y, scale] = d.bump_speed_scale;
+            let [x, y, scale, _] = r.value("bumpSpeedScale", [x, y, scale, 0.0]);
+            out.ocean = Some(OceanShader {
+                params: OceanParams {
+                    bump_speed_scale: [x, y, scale],
+                    fog_color: r.value("underwaterFogColor", d.fog_color),
+                    fog_depth: r.value("underwaterFogDepth", d.fog_depth),
+                    wind_scale: r.value("windScale", [d.wind_scale; 4])[0],
+                    wind_min: r.value("windStrengthMinClip", [d.wind_min; 4])[0],
+                    depth_scale: r.value("depthScale", [d.depth_scale; 4])[0],
+                    flow_scale_speed_distort: r.value("uvScaleSpeedDistort", d.flow_scale_speed_distort),
+                    ssr_roughness: r.value("ssrRoughness", [d.ssr_roughness; 4])[0],
+                    simple: r.has_define("WATER_SIMPLE"),
+                    disable_ssr: r.has_define("DISABLE_SSR"),
+                },
+                flow: if r.has_define("FLOW_MAP") { map_source("flowMap") } else { None },
+            });
+        }
         ShaderFamily::Generic | ShaderFamily::Standard => {}
     }
     out
@@ -527,6 +581,14 @@ pub fn material_texture_sources(m: &Material, shader: Option<&ShaderRender>) -> 
         .collect();
     if let Some(mask) = shader.and_then(|s| s.mask.clone()) {
         v.push((mask, false));
+    }
+    if let Some(p) = shader.and_then(|s| s.vertex_paint.as_ref()) {
+        v.extend([(p.diffuse.as_ref(), true), (p.normal.as_ref(), false), (p.noise.as_ref(), false), (p.alpha.as_ref(), false)]
+            .into_iter()
+            .filter_map(|(src, srgb)| src.map(|src| (src.clone(), srgb))));
+    }
+    if let Some(flow) = shader.and_then(|s| s.ocean.as_ref()?.flow.clone()) {
+        v.push((flow, false));
     }
     v
 }
@@ -555,8 +617,7 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
         d.family = s.family;
         d.mask = s.mask.as_ref().and_then(|src| tex(src, false)).map(|t| t.0);
         d.alpha_source = s.alpha_source;
-        // Ausschnitt: ALPHA_TESTED des Shaders; die Diffuse-Alpha-Heuristik nur, solange das Alpha aus der Diffuse
-        // Map kommt (z. B. vertexPaintShader: alphaMap = Überblendmaske, kein Ausschnitt).
+        // Ausschnitt: ALPHA_TESTED des Shaders oder die Diffuse-Alpha-Heuristik bei Diffuse als Alpha-Quelle.
         d.alpha_test = s.alpha_test || (d.alpha_test && s.alpha_source == AlphaSource::Diffuse);
         d.alpha_threshold = s.alpha_threshold;
         d.season_atlas = s.season_atlas;
@@ -565,6 +626,29 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
         d.billboard = s.billboard;
         d.foliage_billboard = s.foliage_billboard;
         d.plant_rotation = s.plant_rotation;
+        d.hidden = s.hidden;
+        if let Some(o) = &s.ocean {
+            d.ocean = Some(OceanMaterial {
+                params: o.params,
+                flow: o.flow.as_ref().and_then(|src| tex(src, false)).map(|t| t.0),
+                refraction_scale: m.refraction.map_or(1.0, |r| r.coefficient),
+                refraction_bump: m.refraction.map_or(0.01, |r| r.bump_scale),
+                ssr: m.refraction.is_some_and(|r| r.ssr) && !o.params.disable_ssr && !o.params.simple,
+            });
+        }
+        if let Some(p) = &s.vertex_paint {
+            let get = |src: &Option<TexSource>, srgb| src.as_ref().and_then(|src| tex(src, srgb)).map(|t| t.0);
+            d.vertex_paint = Some(VertexPaint {
+                diffuse: get(&p.diffuse, true),
+                normal: get(&p.normal, false),
+                noise: get(&p.noise, false),
+                alpha: get(&p.alpha, false),
+                uv_scale: p.uv_scale,
+                alpha_shift: p.alpha_shift,
+                alpha_adjust: p.alpha_adjust,
+                terrain_format: p.terrain_format,
+            });
+        }
     }
     d
 }
@@ -672,8 +756,78 @@ mod tests {
         assert_eq!(t.pass(), render::MaterialPass::Blend, "Blending hat Vorrang vor Alpha-Test");
     }
 
-    /// Maske nur als Alpha-Quelle, wenn der Shader ausschneidet: placeableShader `alphaMap` (ALPHA_TESTED) ja,
-    /// vertexPaintShader `…_alphaMap` (ALPHA_TESTED auskommentiert) nein → Diffuse-Alpha-Heuristik wie bisher.
+    #[test]
+    fn projected_road_material_requests_its_marking_mask_and_asphalt() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let path = map.resolve_path("$data/maps/mapUS/textures/buildings/infrastructure/infrastucture.i3d");
+        if !path.is_file() {
+            return;
+        }
+        let roads = MapDocument::open_with(&path, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        for (name, mask, detail, normal) in [("roadSigns_mat", 5, 6, 7), ("mainRoadSecondary_01_mat", 12, 13, 14)] {
+            let m = roads.materials().iter().find(|m| m.name == name).unwrap();
+            let sr = shader_render_of(&roads, m);
+            let sources = material_texture_sources(m, Some(&sr));
+            assert!(sources.contains(&(TexSource::File(mask), false)), "{name}: separate line/edge mask");
+            assert!(sources.contains(&(TexSource::File(detail), true)), "{name}: blended diffuse");
+            assert!(sources.contains(&(TexSource::File(normal), false)), "{name}: blended normal");
+        }
+    }
+
+    #[test]
+    fn road_wetness_and_autumn_layers_are_hidden_in_dry_summer() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let path = map.resolve_path("$data/maps/mapUS/textures/buildings/infrastructure/decalsInfrastucture.i3d");
+        if !path.is_file() {
+            return;
+        }
+        let decals = MapDocument::open_with(&path, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        for name in ["roadWetness_mat", "roadsDebrisAutumn_mat"] {
+            let material = decals.materials().iter().find(|m| m.name == name).unwrap();
+            let shader = shader_render_of(&decals, material);
+            let desc = material_desc(material, Some(&shader), &|_, _| None);
+            assert_eq!(desc.pass(), render::MaterialPass::Hidden, "{name}");
+        }
+    }
+
+    #[test]
+    fn ocean_materials_use_their_xml_parameters_and_water_pass() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let path = map.resolve_path("$data/maps/mapUS/textures/waterplanes.i3d");
+        if !path.is_file() {
+            return;
+        }
+        let planes = MapDocument::open_with(&path, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let lookup = |src: &TexSource, _: bool| match src {
+            TexSource::File(id) => Some((TextureId(*id), false)),
+            TexSource::Path(_) => None,
+        };
+        let material = planes.material(1).unwrap();
+        let shader = shader_render_of(&planes, material);
+        let desc = material_desc(material, Some(&shader), &lookup);
+        assert_eq!(desc.pass(), render::MaterialPass::Water);
+        assert_eq!(desc.normal, Some(TextureId(1)));
+        let water = desc.ocean.unwrap();
+        assert_eq!(water.params.fog_color, [0.09, 0.14, 0.11, 1.0]);
+        assert_eq!(water.params.fog_depth, [2.4, 2.5, 1.3, 1.0]);
+        assert_eq!(water.params.depth_scale, 0.4);
+        assert_eq!(water.params.bump_speed_scale, OceanParams::default().bump_speed_scale);
+        assert_eq!((water.refraction_bump, water.ssr, water.flow), (0.01, true, None));
+
+        let flow = map.material(618).unwrap();
+        let shader = shader_render_of(&map, flow);
+        assert!(material_texture_sources(flow, Some(&shader)).contains(&(TexSource::File(2337), false)));
+        let water = material_desc(flow, Some(&shader), &lookup).ocean.unwrap();
+        assert_eq!(water.flow, Some(TextureId(2337)));
+        assert_eq!(water.params.flow_scale_speed_distort, [0.25, 1.0, 0.75, 1.0]);
+        let simple = shader_render_of(&planes, planes.material(3).unwrap());
+        assert!(simple.ocean.unwrap().params.simple);
+    }
+
+    /// Für den Mesh-Pass entscheidet ALPHA_TESTED über den Ausschnitt.
     #[test]
     fn alpha_map_only_where_shader_cuts_out() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
@@ -707,6 +861,9 @@ mod tests {
             billboard: None,
             foliage_billboard: false,
             plant_rotation: None,
+            vertex_paint: None,
+            hidden: false,
+            ocean: None,
         };
         let map = doc(XML);
         let m = map.material(2).unwrap();

@@ -18,7 +18,7 @@ pub fn shadow_kind(pass: MaterialPass) -> Option<usize> {
         MaterialPass::Opaque => Some(0),
         MaterialPass::Cutout => Some(1),
         MaterialPass::Impostor => Some(2),
-        MaterialPass::Blend => None,
+        MaterialPass::Blend | MaterialPass::Water | MaterialPass::Hidden => None,
     }
 }
 

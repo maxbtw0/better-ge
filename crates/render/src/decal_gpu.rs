@@ -96,7 +96,7 @@ impl DecalGpu {
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<DecalVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Uint32, 1 => Unorm16x2, 2 => Float32x2, 3 => Snorm8x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Uint32, 1 => Unorm16x2, 2 => Float32x2, 3 => Snorm8x4, 4 => Float16x4],
                 }],
                 compilation_options: Default::default(),
             },

@@ -1,6 +1,6 @@
 //! [`MapDocument`]: an opened map (i3d + shapes), derived scenegraph, commands, undo/redo, save.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ use crate::paths::PathConfig;
 use crate::render::{ExtractOptions, RenderInstance};
 use crate::selection::Selection;
 use crate::tables::{FileEntry, Material, Tables};
-use crate::SceneError;
+use crate::{SceneClipboard, SceneError};
 
 pub type Result<T> = std::result::Result<T, SceneError>;
 
@@ -507,6 +507,11 @@ impl MapDocument {
     pub fn execute(&mut self, cmd: Command) -> Result<CommandOutput> {
         let label = cmd.label();
         let (out, delta) = self.apply(&cmd)?;
+        self.record_edit(label, delta);
+        Ok(out)
+    }
+
+    fn record_edit(&mut self, label: impl Into<String>, delta: Delta) {
         self.after_deltas(std::slice::from_ref(&delta));
         match &mut self.history.open {
             Some(tx) => {
@@ -521,7 +526,134 @@ impl MapDocument {
                 self.history.push(e);
             }
         }
-        Ok(out)
+    }
+
+    /// Capture detached copies of scene subtrees in this map.
+    pub fn copy_subtrees(&self, roots: &[NodeId]) -> Result<SceneClipboard> {
+        for &root in roots {
+            self.check_node(root)?;
+        }
+        SceneClipboard::capture(&self.doc, roots)
+    }
+
+    /// Insert all copies in one undo step. Each destination is a parent and an optional sibling
+    /// to insert after; an empty parent refers to the scene and an empty sibling appends.
+    pub fn insert_copies(
+        &mut self,
+        label: &str,
+        clipboard: &SceneClipboard,
+        targets: &[(Option<NodeId>, Option<NodeId>)],
+    ) -> Result<Vec<NodeId>> {
+        if targets.len() != clipboard.len() {
+            return Err(SceneError::Invalid("Anzahl der Einfügeziele passt nicht zur Auswahl".into()));
+        }
+        if clipboard.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut destinations = Vec::with_capacity(targets.len());
+        let mut slots = Vec::new();
+        for &(parent, after) in targets {
+            if let Some(parent) = parent {
+                self.check_node(parent)?;
+            }
+            let parent = self.scene_parent_el(parent)?;
+            if let Some(sibling) = after {
+                self.check_node(sibling)?;
+                if self.doc.parent(sibling) != Some(parent) {
+                    return Err(SceneError::Invalid("Einfügeziel liegt in einem anderen Teilbaum".into()));
+                }
+            }
+            destinations.push((parent, after));
+            history::parent_slots(&self.doc, parent, &mut slots);
+        }
+        if clipboard.has_user_attributes() {
+            let root = self.doc.root();
+            let container = self.doc.find(root, "UserAttributes").unwrap_or(root);
+            history::parent_slots(&self.doc, container, &mut slots);
+        }
+        // Raw attributes can have supplied explicit IDs since the last creation.
+        let max_id = self.nodes().iter().filter_map(|&node| self.node_id_attr(node)).max().unwrap_or(0).max(self.max_node_id);
+        let ((created, max_id), delta) = history::record(&mut self.doc, slots, true, Vec::new(), |doc| {
+            clipboard.insert(doc, &destinations, max_id)
+        })?;
+        self.max_node_id = max_id;
+        self.record_edit(label, delta);
+        Ok(created)
+    }
+
+    /// Move a block of scene nodes to one parent, preserving each node's original world transform.
+    /// The index counts scene children of the destination after excluding all moved nodes.
+    pub fn move_scene_nodes(&mut self, nodes: &[NodeId], parent: Option<NodeId>, index: Option<usize>) -> Result<usize> {
+        if nodes.is_empty() {
+            return Ok(0);
+        }
+        if let Some(parent) = parent {
+            self.check_node(parent)?;
+        }
+        let parent = self.scene_parent_el(parent)?;
+        let moving: HashSet<_> = nodes.iter().copied().collect();
+        if moving.len() != nodes.len() {
+            return Err(SceneError::Invalid("Verschiebeauswahl enthält doppelte Knoten".into()));
+        }
+        for &node in nodes {
+            self.check_node(node)?;
+        }
+        if std::iter::successors(Some(parent), |&n| self.doc.parent(n)).any(|n| moving.contains(&n)) {
+            return Err(i3dxml::EditError::Cycle.into());
+        }
+
+        let siblings: Vec<_> = self.doc.children(parent).filter(|&n| is_scene_node(&self.doc, n)).collect();
+        let remaining = siblings.iter().filter(|&&n| !moving.contains(&n)).count();
+        let index = index.unwrap_or(remaining);
+        if index > remaining {
+            return Err(i3dxml::EditError::IndexOutOfRange.into());
+        }
+        if siblings.get(index..index + nodes.len()) == Some(nodes) {
+            return Ok(0);
+        }
+        let elements = self.doc.children(parent).filter(|n| !moving.contains(n));
+        let mut scene_index = 0;
+        let mut insert_at = 0;
+        for n in elements {
+            if is_scene_node(&self.doc, n) {
+                if scene_index == index {
+                    break;
+                }
+                scene_index += 1;
+            }
+            insert_at += 1;
+        }
+
+        let mut slots = Vec::new();
+        let mut parents = HashSet::from([parent]);
+        let parent_inverse = self.world_matrix(parent).unwrap_or(Mat4::IDENTITY).inverse();
+        let mut locals = Vec::new();
+        for &node in nodes {
+            let old_parent = self.doc.parent(node).expect("scene node has a parent");
+            if !std::iter::successors(Some(old_parent), |&n| self.doc.parent(n)).any(|n| moving.contains(&n)) {
+                // This covers re-indentation and detaching selected descendants inside this subtree.
+                history::subtree_slots(&self.doc, node, &mut slots);
+                parents.insert(old_parent);
+            }
+            if old_parent != parent {
+                let world = self.world_matrix(node).expect("validated scene node");
+                locals.push((node, Transform::from_matrix(&(parent_inverse * world))));
+            }
+        }
+        for p in parents {
+            history::parent_slots(&self.doc, p, &mut slots);
+        }
+        let changed = locals.iter().map(|(node, _)| *node).collect();
+        let (_, delta) = history::record(&mut self.doc, slots, true, changed, |doc| {
+            doc.detach_elements(nodes)?;
+            doc.insert_children(parent, insert_at, nodes)?;
+            for (node, transform) in locals {
+                write_transform(doc, node, &transform);
+            }
+            Ok::<_, SceneError>(())
+        })?;
+        self.record_edit("Verschieben", delta);
+        Ok(nodes.len())
     }
 
     /// Execute several commands as one undo step; on error everything is rolled back.
@@ -940,11 +1072,14 @@ impl MapDocument {
                 self.changes.added.push(n);
             }
         }
-        // moved/re-added subtrees: world matrices changed
-        for &t in touched {
-            if let Some(p) = self.graph.pos(t) {
-                let end = self.graph.end[p] as usize;
-                self.changes.transforms_changed.extend_from_slice(&self.graph.order[p..end]);
+        // Parent and descendant snapshots can touch the same subtree. Report each range once.
+        let mut positions: Vec<_> = touched.iter().filter_map(|&node| self.graph.pos(node)).collect();
+        positions.sort_unstable();
+        let mut end = 0;
+        for pos in positions {
+            if pos >= end {
+                end = self.graph.end[pos] as usize;
+                self.changes.transforms_changed.extend_from_slice(&self.graph.order[pos..end]);
             }
         }
         let doc = &self.doc;

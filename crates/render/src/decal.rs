@@ -16,7 +16,7 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::geometry::{gpu_tangent, gpu_uv};
 use crate::terrain::{TerrainData, PATCH_QUADS};
 
-/// Vertex eines projizierten Decals (20 Byte; mapUS: ~1,6 Mio. Dreiecke). Position relativ zur Terrain-Zelle.
+/// Vertex eines projizierten Decals. Position relativ zur Terrain-Zelle.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct DecalVertex {
@@ -28,6 +28,8 @@ pub struct DecalVertex {
     pub uv: [f32; 2],
     /// xyz = Tangente (Terrain-lokal, snorm8; 0 = keine Tangenten), w = Vertex-Alpha (0..=127).
     pub tangent_alpha: [i8; 4],
+    /// Für den Vertex-Paint-Shader: R = Asphaltmischung, G = Weichheit, A = Alpha-Gradient (auch > 1).
+    pub paint: [u16; 4],
 }
 
 impl DecalVertex {
@@ -64,7 +66,7 @@ impl DecalVertex {
         Vec2::new(x as f32, z as f32) + Vec2::splat(if upper { 2.0 / 3.0 } else { 1.0 / 3.0 })
     }
 
-    fn new(cell: (u32, u32), upper: bool, p: Vec2, uv: Vec2, tangent: [f32; 4], alpha: f32) -> Self {
+    fn new(cell: (u32, u32), upper: bool, p: Vec2, uv: Vec2, tangent: [f32; 4], alpha: f32, paint: [f32; 4]) -> Self {
         let f = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
         let sn = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
         DecalVertex {
@@ -72,6 +74,7 @@ impl DecalVertex {
             frac: [f(p.x - cell.0 as f32), f(p.y - cell.1 as f32)],
             uv: uv.into(),
             tangent_alpha: [sn(tangent[0]), sn(tangent[1]), sn(tangent[2]), sn(alpha)],
+            paint: paint.map(|value| half::f16::from_f32(value).to_bits()),
         }
     }
 }
@@ -126,7 +129,7 @@ pub struct DecalSource<'a> {
     pub positions: &'a [[f32; 3]],
     pub uvs: Option<&'a [[f32; 2]]>,
     pub tangents: Option<&'a [[f32; 4]]>,
-    /// Vertexfarben: Alpha blendet die Decal-Ränder aus (mapUS: Kies-/Beton-/Reifenspur-Decals, 0 am Rand) [H].
+    /// Vertexfarben für den Vertex-Paint-Shader und das Alpha gewöhnlicher Decals.
     pub colors: Option<&'a [[f32; 4]]>,
     /// Dreiecksliste (absolute Vertex-Indizes).
     pub indices: &'a [u32],
@@ -165,10 +168,8 @@ pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<
                 [v.x, v.y, v.z, tg[3] * flip]
             })
         });
-        let alpha = idx.map(|i| src.colors.and_then(|c| c.get(i)).map_or(1.0, |c| c[3].clamp(0.0, 1.0)));
-        if alpha.iter().all(|&a| a <= 0.0) {
-            continue; // vollständig ausgeblendet (Randstreifen)
-        }
+        let colors = idx.map(|i| src.colors.and_then(|c| c.get(i)).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]));
+        let alpha = colors.map(|c| c[3].clamp(0.0, 1.0));
         for &i in &idx {
             let l = to_local.transform_point3(Vec3::from(src.positions[i]));
             if let Some(h) = t.height_at_local(l.x, l.z) {
@@ -226,7 +227,8 @@ pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<
                         }
                         tg[3] = tan[0][3];
                         let a = alpha[0] * w[0] + alpha[1] * w[1] + alpha[2] * w[2];
-                        DecalVertex::new((gx, gz), upper, q, uvq, tg, a)
+                        let paint = std::array::from_fn(|i| colors[0][i] * w[0] + colors[1][i] * w[1] + colors[2][i] * w[2]);
+                        DecalVertex::new((gx, gz), upper, q, uvq, tg, a, paint)
                     };
                     for k in 1..poly.len() - 1 {
                         out.extend_from_slice(&[vert(poly[0]), vert(poly[k]), vert(poly[k + 1])]);
@@ -315,7 +317,7 @@ mod tests {
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let tans = [[1.0, 0.0, 0.0, 1.0]; 4];
         let mut out = Vec::new();
-        let colors = [[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]];
+        let colors = [[0.0, 0.25, 0.0, 0.0], [1.0, 0.75, 0.0, 2.0], [1.0, 0.75, 0.0, 2.0], [0.0, 0.25, 0.0, 0.0]];
         let src = DecalSource { positions: &pos, uvs: Some(&uvs), tangents: Some(&tans), colors: Some(&colors), indices: &[0, 2, 1, 0, 3, 2] };
         drape(t, world, &src, &mut out);
         out
@@ -356,6 +358,10 @@ mod tests {
             let local = x.texel() - Vec2::new(32.0 - 8.0, 32.0 - 4.0);
             assert!(Vec2::from(x.uv).abs_diff_eq(Vec2::new(local.x / 10.0, 1.0 - local.y / 6.0), 1e-4));
             assert!((x.alpha() - local.x / 10.0).abs() < 0.01, "{} vs {}", x.alpha(), local.x / 10.0);
+            let [red, green, _, paint_alpha] = x.paint.map(|bits| half::f16::from_bits(bits).to_f32());
+            assert!((red - local.x / 10.0).abs() < 0.001);
+            assert!((green - (0.25 + 0.05 * local.x)).abs() < 0.001);
+            assert!((paint_alpha - local.x / 5.0).abs() < 0.001);
         }
     }
 
@@ -386,12 +392,12 @@ mod tests {
 
     #[test]
     fn vertex_packing_roundtrip() {
-        assert_eq!(std::mem::size_of::<DecalVertex>(), 20);
-        let v = DecalVertex::new((2047, 13), true, Vec2::new(2047.25, 13.75), Vec2::new(-3.5, 7.0), [0.0, 0.6, -0.8, -1.0], 0.5);
+        assert_eq!(std::mem::size_of::<DecalVertex>(), 28);
+        let v = DecalVertex::new((2047, 13), true, Vec2::new(2047.25, 13.75), Vec2::new(-3.5, 7.0), [0.0, 0.6, -0.8, -1.0], 0.5, [0.0; 4]);
         assert_eq!(v.cell(), (2047, 13, true));
         assert_eq!(v.tangent_alpha, [0, 76, -102, 64]);
         assert_eq!(v.tangent()[3], -1.0);
-        let none = DecalVertex::new((0, 0), false, Vec2::ZERO, Vec2::ZERO, [0.0; 4], 1.0);
+        let none = DecalVertex::new((0, 0), false, Vec2::ZERO, Vec2::ZERO, [0.0; 4], 1.0, [0.0; 4]);
         assert_eq!((none.tangent(), none.alpha(), none.cell()), ([0.0; 4], 1.0, (0, 0, false)));
         assert!(v.texel().abs_diff_eq(Vec2::new(2047.25, 13.75), 2e-5));
         assert_eq!(v.hint(), Vec2::new(2047.0 + 2.0 / 3.0, 13.0 + 2.0 / 3.0));

@@ -136,6 +136,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
         .inner_margin(egui::Margin::same(LOG_PADDING as i8))
         .show(ui, |ui| {
             ui.set_min_height(log_height);
+            // `horizontal` verwendet interact_size als Mindesthöhe. Die Virtualisierung
+            // und die gezeichnete Zeile müssen denselben Zeilenabstand haben.
+            ui.spacing_mut().interact_size.y = row_height;
             egui::ScrollArea::both()
                 .id_salt("console-log")
                 .max_height(log_height)
@@ -145,10 +148,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
                     for entry in &rows[range] {
                         let (level, color) = entry_style(theme, entry);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{:8.2}", entry.time)).monospace().weak());
-                            ui.label(RichText::new(format!("{level:6}")).monospace().color(color));
+                            ui.add(egui::Label::new(RichText::new(format!("{:8.2}", entry.time)).monospace().weak()).extend());
+                            ui.add(egui::Label::new(RichText::new(format!("{level:6}")).monospace().color(color)).extend());
                             if st.show_target {
-                                ui.label(RichText::new(&entry.target).monospace().weak());
+                                ui.add(egui::Label::new(RichText::new(&entry.target).monospace().weak()).extend());
                             }
                             ui.add(egui::Label::new(RichText::new(&entry.message).monospace().color(color)).extend());
                         });
@@ -160,6 +163,55 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_rows_keep_the_virtual_row_spacing_at_small_panel_heights() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut state = ConsoleState::new(LogBuffer::default());
+        for i in 0..40 {
+            state.logs.push(LogEntry {
+                time: i as f32,
+                level: Level::INFO,
+                success: false,
+                target: "test".into(),
+                message: format!("Testzeile {i:02}"),
+            });
+        }
+        for height in [137.0, 157.0, 178.0, 203.0] {
+            let mut last = None;
+            for frame in 0..6 {
+                let mut expected = 0.0;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(740.0, height))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        expected = ui.text_style_height(&TextStyle::Monospace) + 1.0 + ui.spacing().item_spacing.y;
+                        super::ui(ui, &mut state, &theme);
+                    },
+                );
+                let rows: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("Testzeile ") => {
+                        Some((text.galley.text().to_owned(), text.pos.y))
+                    }
+                    _ => None,
+                }).collect();
+                if frame >= 3 {
+                    assert!(rows.len() >= 2, "{height}: {rows:?}");
+                    for pair in rows.windows(2) {
+                        let spacing = pair[1].1 - pair[0].1;
+                        assert!((spacing - expected).abs() <= 1.0, "{height}: Zeilenabstand {spacing}, erwartet {expected}");
+                    }
+                    if let Some(last) = last.replace(rows.clone()) {
+                        assert_eq!(last, rows, "Textpositionen ändern sich bei gleichbleibender Höhe {height}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn level_filter() {

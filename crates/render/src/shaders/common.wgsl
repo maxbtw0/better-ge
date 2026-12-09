@@ -5,15 +5,16 @@ struct Camera {
     view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
-    position: vec4<f32>,
+    position: vec4<f32>, // xyz = Kameraposition, w = Near-Distanz
     sun_dir: vec4<f32>, // xyz = Richtung zur Sonne, w = Intensität
     // x = Vorzeichen Normal-Map-Grün bzgl. dP/dv (-1 = OpenGL/Y+), y = Texturen an, z = Normal Maps an,
     // w = Umgebungslicht-Faktor
     material_options: vec4<f32>,
-    // Sonnenfarbe (linear, rgb; aus <Light type="directional">)
+    // Sonnenfarbe (linear, rgb; aus <Light type="directional">), w = Zeit der Wasseranimation
     sun_color: vec4<f32>,
-    // Position der Hauptkamera (LOD/Ausblenden; im Shadow-Pass ≠ position = Pseudo-Lichtposition)
+    // Position der Hauptkamera (LOD/Ausblenden), w = prozeduraler Himmel aktiv.
     view_pos: vec4<f32>,
+    sky: vec4<f32>, // Horizontfarbe (linear, rgb), Tageslichtanteil
 };
 
 struct Instance {
@@ -73,12 +74,24 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
     let sky = vec3<f32>(0.20, 0.23, 0.29);
     let ground = vec3<f32>(0.06, 0.055, 0.05);
-    return mix(ground, sky, n.y * 0.5 + 0.5);
+    return mix(ground, sky, n.y * 0.5 + 0.5) * mix(0.22, 1.0, cam.sky.w);
+}
+
+// Prozeduraler Himmel ohne Sonnenscheibe, auch als Reflexionsfarbe für Wasser.
+fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
+    if (cam.view_pos.w == 0.0) {
+        return sky_ambient(dir);
+    }
+    let altitude = clamp(abs(dir.y), 0.0, 1.0);
+    let up = 1.029563 * altitude * inverseSqrt(altitude + 0.06);
+    let zenith = mix(vec3<f32>(0.006, 0.011, 0.027), vec3<f32>(0.095, 0.25, 0.56), cam.sky.w);
+    let nadir = mix(vec3<f32>(0.005, 0.007, 0.012), vec3<f32>(0.095, 0.11, 0.13), cam.sky.w);
+    return mix(cam.sky.rgb, select(nadir, zenith, dir.y >= 0.0), up);
 }
 
 fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let d = distance(world_pos, cam.position.xyz);
     let f = 1.0 - exp(-d * 0.00035);
-    return mix(color, vec3<f32>(0.035, 0.037, 0.042), clamp(f, 0.0, 1.0));
+    return mix(color, cam.sky.rgb, clamp(f, 0.0, 1.0));
 }
 

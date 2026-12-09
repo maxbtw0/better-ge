@@ -34,6 +34,7 @@ pub struct ViewportCallback {
     pub size_px: [u32; 2],
     pub camera: CameraParams,
     pub settings: RenderSettings,
+    pub time: f32,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -54,12 +55,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.bound_generation = r.target.generation();
         }
         r.scene.settings = self.settings;
-        r.scene.prepare(device, queue, &self.camera);
+        r.scene.prepare(device, queue, &self.camera, self.time);
         r.scene.render_shadows(egui_encoder);
-        {
-            let mut pass = r.target.begin_pass(egui_encoder, self.settings.clear_color);
-            r.scene.render(&mut pass);
-        }
+        r.scene.render(device, egui_encoder, &mut r.target);
         Vec::new()
     }
 

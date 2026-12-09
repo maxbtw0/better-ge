@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use scene::{Command, MapDocument, NodeId, SceneError};
+use scene::{Command, MapDocument, NodeId, SceneClipboard, SceneError};
 
 /// Nur die obersten ausgewählten Nodes (Nodes, deren Vorfahr ebenfalls ausgewählt ist, entfallen).
 pub fn top_level(map: &MapDocument, nodes: &[NodeId]) -> Vec<NodeId> {
@@ -37,6 +37,33 @@ pub fn delete_selection(map: &mut MapDocument) -> Result<usize, SceneError> {
     Ok(n)
 }
 
+pub fn copy_selection(map: &MapDocument) -> Result<SceneClipboard, SceneError> {
+    map.copy_subtrees(&top_level(map, map.selection.nodes()))
+}
+
+pub fn duplicate_selection(map: &mut MapDocument) -> Result<(), SceneError> {
+    let roots = top_level(map, map.selection.nodes());
+    let clipboard = map.copy_subtrees(&roots)?;
+    let targets: Vec<_> = roots.iter().map(|&n| (map.parent(n), Some(n))).collect();
+    let created = map.insert_copies("Duplizieren", &clipboard, &targets)?;
+    if !created.is_empty() {
+        map.selection.set(created);
+    }
+    Ok(())
+}
+
+pub fn paste_nodes(map: &mut MapDocument, clipboard: &SceneClipboard) -> Result<(), SceneError> {
+    let sibling = map.selection.primary().filter(|&n| map.is_node(n));
+    let parent = sibling.and_then(|n| map.parent(n));
+    // Beim Einfügen den Block in der Zwischenablagen-Reihenfolge platzieren.
+    let targets = vec![(parent, None); clipboard.len()];
+    let created = map.insert_copies("Einfügen", clipboard, &targets)?;
+    if !created.is_empty() {
+        map.selection.set(created);
+    }
+    Ok(())
+}
+
 /// Sichtbarkeit eines Nodes umschalten.
 pub fn toggle_visibility(map: &mut MapDocument, node: NodeId) -> Result<(), SceneError> {
     let visible = !map.own_visibility(node);
@@ -59,6 +86,8 @@ pub enum DropTarget {
     Into(Option<NodeId>),
     /// Vor `sibling` (gleicher Elternknoten).
     Before(NodeId),
+    /// Nach `sibling` (gleicher Elternknoten).
+    After(NodeId),
 }
 
 /// `true`, wenn `node` im Teilbaum von `root` liegt (inkl. `root`).
@@ -76,36 +105,31 @@ pub fn in_subtree(map: &MapDocument, root: NodeId, node: NodeId) -> bool {
 /// Verschiebt Nodes (Weltlage bleibt erhalten). Ungültige Ziele (in den eigenen Teilbaum) werden
 /// abgelehnt. Ein Undo-Schritt.
 pub fn move_nodes(map: &mut MapDocument, nodes: &[NodeId], target: DropTarget) -> Result<usize, SceneError> {
-    let nodes = top_level(map, nodes);
-    let (parent, before) = match target {
-        DropTarget::Into(p) => (p, None),
-        DropTarget::Before(s) => (map.parent(s), Some(s)),
-    };
-    let nodes: Vec<NodeId> = nodes
-        .into_iter()
-        .filter(|&n| parent.is_none_or(|p| !in_subtree(map, n, p)) && Some(n) != before)
-        .collect();
-    if nodes.is_empty() {
+    if !can_drop(map, nodes, target) {
         return Ok(0);
     }
-    let count = nodes.len();
-    map.begin_transaction("Verschieben");
-    for n in nodes {
-        // Index jedes Mal neu bestimmen (vorherige Verschiebungen ändern die Geschwisterliste)
-        let index = before.and_then(|b| {
-            let sibs = match parent {
-                Some(p) => map.children(p),
-                None => map.roots(),
-            };
-            sibs.into_iter().filter(|&s| s != n).position(|s| s == b)
-        });
-        if let Err(e) = map.execute(Command::MoveNode { node: n, new_parent: parent, index, keep_world: true }) {
-            map.cancel_transaction();
-            return Err(e);
+    match target {
+        DropTarget::Into(parent) => map.move_scene_nodes(nodes, parent, None),
+        DropTarget::Before(sibling) | DropTarget::After(sibling) => {
+            let parent = map.parent(sibling);
+            let siblings = parent.map_or_else(|| map.roots(), |p| map.children(p));
+            let moving: HashSet<_> = nodes.iter().copied().collect();
+            let at = siblings.into_iter().filter(|n| !moving.contains(n)).position(|n| n == sibling).expect("gültiges Drop-Ziel");
+            let index = at + usize::from(matches!(target, DropTarget::After(_)));
+            map.move_scene_nodes(nodes, parent, Some(index))
         }
     }
-    map.commit_transaction();
-    Ok(count)
+}
+
+pub fn can_drop(map: &MapDocument, nodes: &[NodeId], target: DropTarget) -> bool {
+    let (parent, sibling) = match target {
+        DropTarget::Into(parent) => (parent, None),
+        DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => (map.parent(s), Some(s)),
+        _ => return false,
+    };
+    parent.is_none_or(|p| map.is_node(p))
+        && !nodes.is_empty()
+        && nodes.iter().all(|&n| map.is_node(n) && Some(n) != sibling && parent.is_none_or(|p| !in_subtree(map, n, p)))
 }
 
 /// Auswahl per Klick: ohne Modifier ersetzen, Strg = umschalten, Shift = Bereich ab `anchor` in `rows`.
@@ -185,6 +209,139 @@ mod tests {
         assert!(map.world_matrix(a).unwrap().abs_diff_eq(world, 1e-5));
         assert!(map.undo() && map.undo() && map.undo());
         assert_eq!(map.parent(a), Some(root));
+    }
+
+    #[test]
+    fn move_selection_from_different_depths_makes_all_nodes_children() {
+        let mut map = doc(XML);
+        let root = map.find_by_name("root").unwrap();
+        let lod = map.find_by_name("lod").unwrap();
+        let l0 = map.find_by_name("LOD0").unwrap();
+        let a = map.find_by_name("a").unwrap();
+        let world: Vec<_> = [lod, l0].map(|n| map.world_matrix(n).unwrap()).into();
+        assert_eq!(move_nodes(&mut map, &[lod, l0], DropTarget::Into(Some(a))).unwrap(), 2);
+        assert_eq!(map.children(a), [lod, l0]);
+        for (node, matrix) in [lod, l0].into_iter().zip(world) {
+            assert!(map.world_matrix(node).unwrap().abs_diff_eq(matrix, 1e-5));
+        }
+        assert!(map.undo());
+        assert_eq!(map.parent(lod), Some(root));
+        assert_eq!(map.parent(l0), Some(lod));
+        assert!(!map.can_undo());
+    }
+
+    #[test]
+    fn move_block_between_siblings_preserves_metadata_and_round_trips_history() {
+        let mut map = doc(concat!(
+            "<i3D>\r\n  <Scene>\r\n    <TransformGroup name=\"Gruppe\">\r\n",
+            "      <Shape name=\"a\"/>\r\n      <!-- behalten -->\r\n      <Metadata/>\r\n",
+            "      <Shape name=\"b\"/>\r\n      <Shape name=\"c\"/>\r\n",
+            "    </TransformGroup>\r\n  </Scene>\r\n</i3D>"
+        ));
+        let group = map.find_by_name("Gruppe").unwrap();
+        let a = map.find_by_name("a").unwrap();
+        let b = map.find_by_name("b").unwrap();
+        let c = map.find_by_name("c").unwrap();
+        let before = map.document().write();
+        assert_eq!(move_nodes(&mut map, &[a, b], DropTarget::Before(c)).unwrap(), 0);
+        assert!(!map.can_undo());
+        assert_eq!(move_nodes(&mut map, &[b, a], DropTarget::After(c)).unwrap(), 2);
+        assert_eq!(map.children(group), [c, b, a]);
+        let after = map.document().write();
+        assert!(after.contains("<!-- behalten -->"));
+        assert!(after.contains("<Metadata/>"));
+        assert!(map.undo());
+        assert_eq!(map.document().write(), before);
+        assert!(map.redo());
+        assert_eq!(map.document().write(), after);
+    }
+
+    #[test]
+    #[ignore = "Zeitmessung separat und ohne konkurrierende Tests ausführen"]
+    fn move_large_selection_performance() {
+        use std::{
+            fmt::Write as _,
+            time::{Duration, Instant},
+        };
+
+        let mut xml = String::from("<i3D><Scene><TransformGroup name=\"Ziel\"/>");
+        for i in 0..64 {
+            write!(xml, "<TransformGroup name=\"Gruppe {i}\">").unwrap();
+            for _ in 0..512 {
+                xml.push_str("<Shape shapeId=\"1\"/>");
+            }
+            xml.push_str("</TransformGroup>");
+        }
+        xml.push_str("</Scene></i3D>");
+        let mut map = doc(&xml);
+        let roots = map.roots();
+        let (target, nodes) = roots.split_first().unwrap();
+        let drop = DropTarget::Into(Some(*target));
+        let before = map.document().write();
+
+        let start = Instant::now();
+        assert_eq!(move_nodes(&mut map, &nodes[..1], drop).unwrap(), 1);
+        let single = start.elapsed();
+        assert!(map.undo());
+        map.clear_history();
+
+        let start = Instant::now();
+        assert_eq!(move_nodes(&mut map, nodes, drop).unwrap(), nodes.len());
+        let batch = start.elapsed();
+        eprintln!("{} Knoten: einzelne Gruppe {single:.1?}, alle {} Gruppen {batch:.1?}", map.node_count(), nodes.len());
+        assert_eq!(map.children(*target), nodes);
+        assert!(map.undo());
+        assert!(!map.can_undo());
+        assert_eq!(map.document().write(), before);
+        assert!(batch < single.max(Duration::from_millis(5)) * 20, "Verschieben skaliert wie einzelne Voll-Neuaufbauten");
+    }
+
+    #[test]
+    fn duplicate_and_paste_copy_subtrees_attributes_and_skin_bindings() {
+        let mut map = doc(r#"<i3D><Scene>
+            <TransformGroup name="gruppe" nodeId="1" translation="1 2 3">
+                <TransformGroup name="bone" nodeId="2"/>
+                <Shape name="mesh" nodeId="3" shapeId="8" materialIds="5" skinBindNodeIds="2 4">
+                    <Metadata><![CDATA[metadaten]]></Metadata>
+                </Shape>
+            </TransformGroup>
+            <TransformGroup name="external" nodeId="4"/>
+        </Scene><UserAttributes><UserAttribute nodeId="3"><Attribute name="key" type="string" value="a&amp;b"/></UserAttribute></UserAttributes></i3D>"#);
+        let group = map.find_by_name("gruppe").unwrap();
+        let mesh = map.find_by_name("mesh").unwrap();
+        let before = map.document().write();
+        map.selection.set([group, mesh]);
+        let clipboard = copy_selection(&map).unwrap();
+        duplicate_selection(&mut map).unwrap();
+        let copy = map.selection.primary().unwrap();
+        assert_eq!(map.roots()[1], copy);
+        assert_eq!(map.local_transform(copy), map.local_transform(group));
+        let children = map.children(copy);
+        assert_eq!(children.len(), 2);
+        let [bone, mesh_copy] = [children[0], children[1]];
+        let bone_id = map.node_id_attr(bone).unwrap();
+        assert_ne!(bone_id, 2);
+        assert_eq!(map.attr(mesh_copy, "skinBindNodeIds"), Some(format!("{bone_id} 4")));
+        assert_eq!(map.attr(mesh_copy, "shapeId").as_deref(), Some("8"));
+        assert_eq!(map.attr(mesh_copy, "materialIds").as_deref(), Some("5"));
+        assert_eq!(map.user_attributes(mesh_copy)[0].value, "a&b");
+        assert_eq!(map.document().write().matches("<![CDATA[metadaten]]>").count(), 2);
+        assert!(map.undo());
+        assert_eq!(map.document().write(), before);
+        assert!(map.redo());
+        assert_eq!(map.children(copy), [bone, mesh_copy]);
+
+        map.selection.set([group]);
+        delete_selection(&mut map).unwrap();
+        map.selection.set([mesh_copy]);
+        paste_nodes(&mut map, &clipboard).unwrap();
+        let pasted = map.selection.primary().unwrap();
+        assert_eq!(map.parent(pasted), Some(copy));
+        assert_eq!(map.name(pasted), "gruppe");
+        assert_eq!(map.user_attributes(map.children(pasted)[1])[0].value, "a&b");
+        assert_eq!(map.undo_label(), Some("Einfügen"));
+        assert!(map.undo());
+        assert!(!map.is_node(pasted));
     }
 
     #[test]

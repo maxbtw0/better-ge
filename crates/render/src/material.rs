@@ -21,10 +21,14 @@ pub enum MaterialPass {
     Blend,
     /// Halbkugel-Oktaeder-Impostor (eigene Shader-Einstiegspunkte `vs_billboard`/`fs_billboard`, Alpha-Test).
     Impostor,
+    /// Wasserfläche, zeichnet mit Farbe und Tiefe der bereits gerenderten Szene.
+    Water,
+    /// Im aktuellen Wetter bzw. in der aktuellen Jahreszeit unsichtbar.
+    Hidden,
 }
 
 impl MaterialPass {
-    pub const ALL: [MaterialPass; 4] = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend, MaterialPass::Impostor];
+    pub const DRAWN: [MaterialPass; 5] = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend, MaterialPass::Impostor, MaterialPass::Water];
 
     pub fn index(self) -> usize {
         self as usize
@@ -64,6 +68,59 @@ impl Default for BillboardParams {
     fn default() -> Self {
         Self { center: [0.0; 3], half_extent: [1.0; 3], grid: 8.0 }
     }
+}
+
+/// Vertex Paint für projizierte Terrain-Decals. `T` ist die Texturreferenz der jeweiligen Ladephase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexPaint<T> {
+    pub diffuse: Option<T>,
+    pub normal: Option<T>,
+    pub noise: Option<T>,
+    pub alpha: Option<T>,
+    pub uv_scale: [f32; 2],
+    pub alpha_shift: f32,
+    pub alpha_adjust: [f32; 2],
+    pub terrain_format: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OceanParams {
+    pub bump_speed_scale: [f32; 3],
+    pub fog_color: [f32; 4],
+    pub fog_depth: [f32; 4],
+    pub wind_scale: f32,
+    pub wind_min: f32,
+    pub flow_scale_speed_distort: [f32; 4],
+    pub depth_scale: f32,
+    pub ssr_roughness: f32,
+    pub simple: bool,
+    pub disable_ssr: bool,
+}
+
+impl Default for OceanParams {
+    fn default() -> Self {
+        Self {
+            bump_speed_scale: [-1.0, -3.75, 0.02],
+            fog_color: [0.05, 0.103, 0.13, 1.0],
+            fog_depth: [1.8, 1.5, 1.0, 1.0],
+            wind_scale: 0.125,
+            wind_min: 0.01,
+            flow_scale_speed_distort: [0.5, 10.0, 1.0, 0.5],
+            depth_scale: 0.5,
+            ssr_roughness: 0.0,
+            simple: false,
+            disable_ssr: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OceanMaterial {
+    pub params: OceanParams,
+    pub flow: Option<TextureId>,
+    pub refraction_scale: f32,
+    pub refraction_bump: f32,
+    pub ssr: bool,
 }
 
 /// Material, wie die App es übergibt.
@@ -107,6 +164,9 @@ pub struct MaterialDesc {
     pub foliage_billboard: bool,
     /// Foliage `PLANT_ROTATION`: Drehung = Zufall in ±x + y (rad) statt beliebig.
     pub plant_rotation: Option<[f32; 2]>,
+    pub vertex_paint: Option<VertexPaint<TextureId>>,
+    pub hidden: bool,
+    pub ocean: Option<OceanMaterial>,
 }
 
 impl Default for MaterialDesc {
@@ -133,6 +193,9 @@ impl Default for MaterialDesc {
             billboard: None,
             foliage_billboard: false,
             plant_rotation: None,
+            vertex_paint: None,
+            hidden: false,
+            ocean: None,
         }
     }
 }
@@ -153,7 +216,11 @@ impl MaterialDesc {
     }
 
     pub fn pass(&self) -> MaterialPass {
-        if self.is_billboard() && !self.blend {
+        if self.hidden {
+            MaterialPass::Hidden
+        } else if self.ocean.is_some() {
+            MaterialPass::Water
+        } else if self.is_billboard() && !self.blend {
             MaterialPass::Impostor
         } else if self.blend {
             MaterialPass::Blend
@@ -188,6 +255,7 @@ impl MaterialDesc {
         let t = |id: Option<TextureId>| id.map_or(0, |i| i.0);
         let bb = self.billboard.unwrap_or_default();
         let source = if self.alpha_available() { self.alpha_source } else { AlphaSource::Diffuse };
+        let ocean = self.ocean;
         GpuMaterial {
             color: self.color,
             pbr: [self.smoothness, self.metallic, self.occlusion, self.bump_depth],
@@ -209,11 +277,27 @@ impl MaterialDesc {
                 Some([x, y]) => [x, y, 1.0, 0.0],
                 None => [0.0; 4],
             },
+            paint_maps: self.vertex_paint.map_or([0; 4], |p| [t(p.diffuse), t(p.normal), t(p.noise), t(p.alpha)]),
+            paint_params: self.vertex_paint.map_or([0.0; 4], |p| {
+                [p.uv_scale[0], p.uv_scale[1], p.alpha_shift, if p.terrain_format { 2.0 } else { 1.0 }]
+            }),
+            paint_alpha: self.vertex_paint.map_or([0.0; 4], |p| [p.alpha_adjust[0], p.alpha_adjust[1], 0.0, 0.0]),
+            water_fog_color: ocean.map_or([0.0; 4], |o| o.params.fog_color),
+            water_fog_depth: ocean.map_or([0.0; 4], |o| o.params.fog_depth),
+            water_bump: ocean.map_or([0.0; 4], |o| {
+                let [x, y, scale] = o.params.bump_speed_scale;
+                [x, y, scale, o.refraction_bump]
+            }),
+            water_flow: ocean.map_or([0.0; 4], |o| o.params.flow_scale_speed_distort),
+            water_surface: ocean.map_or([0.0; 4], |o| [o.params.wind_scale, o.params.wind_min, o.params.depth_scale, o.refraction_scale]),
+            water_options: ocean.map_or([0; 4], |o| {
+                [t(o.flow), o.params.simple as u32, o.ssr as u32, o.params.ssr_roughness.to_bits()]
+            }),
         }
     }
 }
 
-/// GPU-Layout; identisch zu `struct Material` in `mesh.wgsl` (128 Byte). Textur-Index 0 = keine.
+/// GPU-Layout; identisch zu `struct Material` in `mesh.wgsl`. Textur-Index 0 = keine.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuMaterial {
@@ -232,6 +316,18 @@ pub(crate) struct GpuMaterial {
     pub bb_extent: [f32; 4],
     /// Foliage: x/y = `plantRotate` (Zufall ±x, fester Winkel y), z = aktiv.
     pub plant: [f32; 4],
+    /// Vertex Paint: Diffuse, Normal, Alpha-Noise, Alpha-Maske.
+    pub paint_maps: [u32; 4],
+    /// Vertex Paint: UV-Skalierung, alphaShift, Modus (0 = aus, 1 = Standard, 2 = Terrain-Format).
+    pub paint_params: [f32; 4],
+    /// Vertex Paint: Kontrast und Helligkeit der Alpha-Maske.
+    pub paint_alpha: [f32; 4],
+    pub water_fog_color: [f32; 4],
+    pub water_fog_depth: [f32; 4],
+    pub water_bump: [f32; 4],
+    pub water_flow: [f32; 4],
+    pub water_surface: [f32; 4],
+    pub water_options: [u32; 4],
 }
 
 #[cfg(test)]
@@ -251,7 +347,7 @@ mod tests {
         m.blend = true;
         assert_eq!(m.pass(), MaterialPass::Blend);
         assert_eq!(m.gpu().params[0], 0.0);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 128);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 272);
     }
 
     #[test]

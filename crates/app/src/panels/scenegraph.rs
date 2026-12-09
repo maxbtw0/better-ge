@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke};
 use egui_phosphor::regular as icons;
-use scene::{ChangeSet, MapDocument, NodeId};
+use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::actions::{self, DropTarget};
 use crate::scene_model::kind_icon;
@@ -42,11 +42,7 @@ pub fn search(map: &MapDocument, needle: &str) -> Vec<NodeId> {
         return Vec::new();
     }
     let d = map.document();
-    map.nodes()
-        .iter()
-        .copied()
-        .filter(|&n| d.get_raw(n, "name").is_some_and(|v| v.to_lowercase().contains(&needle)))
-        .collect()
+    map.nodes().iter().copied().filter(|&n| d.get(n, "name").is_some_and(|v| v.to_lowercase().contains(&needle))).collect()
 }
 
 /// Pfad `a / b / c` eines Nodes.
@@ -70,7 +66,8 @@ struct DragNodes(Vec<NodeId>);
 
 #[derive(Default)]
 pub struct ScenegraphState {
-    pub search: String,
+    search: String,
+    search_open: bool,
     expanded: HashSet<NodeId>,
     rows: Vec<Row>,
     rows_valid: bool,
@@ -101,7 +98,7 @@ impl ScenegraphState {
 
     /// Neues Dokument.
     pub fn reset(&mut self) {
-        *self = ScenegraphState { search: std::mem::take(&mut self.search), ..Default::default() };
+        *self = ScenegraphState { search: std::mem::take(&mut self.search), search_open: self.search_open, ..Default::default() };
     }
 
     pub fn rows(&mut self, map: &MapDocument) -> &[Row] {
@@ -124,21 +121,15 @@ impl ScenegraphState {
             self.set_expanded(q, true);
             p = map.parent(q);
         }
-        let rows = self.rows(map);
-        self.scroll_to = rows.iter().position(|r| r.node == node);
+        self.scroll_to = self.rows(map).iter().position(|r| r.node == node);
+        if self.scroll_to.is_none() && map.is_node(node) {
+            self.rows_valid = false;
+            self.scroll_to = self.rows(map).iter().position(|r| r.node == node);
+        }
     }
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(icons::MAGNIFYING_GLASS).weak());
-        let clear = ui.spacing().interact_size.y;
-        let w = ui.available_width() - clear - ui.spacing().item_spacing.x;
-        ui.add_sized([w.max(0.0), clear], egui::TextEdit::singleline(&mut st.search).hint_text("Knoten suchen"));
-        if ui.add_enabled(!st.search.is_empty(), egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
-            st.search.clear();
-        }
-    });
     let Some(map) = map else {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine Map geladen").weak());
@@ -155,56 +146,130 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     if std::mem::take(&mut st.request_rename) {
         if let Some(p) = primary {
             st.renaming = Some((p, map.name(p), false));
+            st.search_open = false;
             st.reveal(map, p);
         }
     }
-
-    let searching = !st.search.trim().is_empty();
-    if searching && st.hits_for.as_deref() != Some(st.search.as_str()) {
-        st.hits = search(map, &st.search);
-        st.hits_for = Some(st.search.clone());
+    let row_h = ui.spacing().interact_size.y;
+    let arrow = if st.search_open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+    let mut focus_search = false;
+    if ui.button(format!("{arrow} {} Suche", icons::MAGNIFYING_GLASS)).clicked() {
+        st.search_open = !st.search_open;
+        focus_search = st.search_open;
     }
-    let info = if searching {
-        format!("{} Treffer · {} Knoten", st.hits.len(), map.node_count())
-    } else {
-        format!("{} Knoten · {} ausgewählt", map.node_count(), map.selection.len())
-    };
-    ui.label(RichText::new(info).small().color(theme.text_weak.c()));
+    let mut pending = Vec::new();
+    if st.search_open {
+        search_ui(ui, st, map, row_h, focus_search, theme, &mut pending);
+    }
+    for edit in pending.drain(..) {
+        edit(map, st);
+    }
+    ui.label(RichText::new(format!("{} Knoten · {} ausgewählt", map.node_count(), map.selection.len())).small().color(theme.text_weak.c()));
     ui.separator();
 
-    let row_h = ui.spacing().interact_size.y;
-    let list: Vec<Row> = if searching {
-        st.hits.iter().map(|&node| Row { node, depth: 0, has_children: false }).collect()
-    } else {
-        st.rows(map).to_vec()
-    };
+    let list = st.rows(map).to_vec();
     let order: Vec<NodeId> = list.iter().map(|r| r.node).collect();
     let mut area = egui::ScrollArea::vertical().id_salt("scenegraph").auto_shrink([false, false]);
     if let Some(i) = st.scroll_to.take() {
-        if !searching {
-            let view_h = ui.available_height();
-            let spacing = ui.spacing().item_spacing.y;
-            area = area.vertical_scroll_offset(((i as f32) * (row_h + spacing) - view_h * 0.5).max(0.0));
-        }
+        let view_h = ui.available_height();
+        let spacing = ui.spacing().item_spacing.y;
+        area = area.vertical_scroll_offset(((i as f32) * (row_h + spacing) - view_h * 0.5).max(0.0));
     }
-    let mut pending: Vec<Pending> = Vec::new();
     area.show_rows(ui, row_h, list.len(), |ui, range| {
         for row in &list[range] {
-            row_ui(ui, st, map, row, &order, searching, row_h, theme, &mut pending);
+            row_ui(ui, st, map, row, &order, false, row_h, theme, &mut pending);
         }
-        // Leerfläche unter dem Baum: Drop = oberste Ebene
-        let rest = ui.available_rect_before_wrap();
-        if rest.height() > 4.0 {
-            let r = ui.allocate_rect(rest, Sense::hover());
-            if let Some(p) = r.dnd_release_payload::<DragNodes>() {
-                let nodes = p.0.clone();
-                pending.push(Box::new(move |m, _| run(actions::move_nodes(m, &nodes, DropTarget::Into(None)))));
-            }
+        if egui::DragAndDrop::has_payload_of_type::<DragNodes>(ui.ctx()) {
+            scroll_during_drag(ui);
         }
     });
+    drag_preview(ui, map, theme);
     for f in pending {
         f(map, st);
     }
+}
+
+fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, focus: bool, theme: &Theme, pending: &mut Vec<Pending>) {
+    let edit = ui
+        .horizontal(|ui| {
+            let width = (ui.available_width() - row_h - ui.spacing().item_spacing.x).max(0.0);
+            let edit = ui.add_sized([width, row_h], egui::TextEdit::singleline(&mut st.search).hint_text("Knotenname"));
+            if ui.add_enabled(!st.search.is_empty(), egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
+                st.search.clear();
+                edit.request_focus();
+            }
+            edit
+        })
+        .inner;
+    if focus {
+        edit.request_focus();
+    }
+    if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        st.search_open = false;
+        edit.surrender_focus();
+        return;
+    }
+    if st.search.trim().is_empty() {
+        return;
+    }
+    if st.hits_for.as_deref() != Some(st.search.as_str()) {
+        st.hits = search(map, &st.search);
+        st.hits_for = Some(st.search.clone());
+    }
+    if st.hits.is_empty() {
+        ui.label(RichText::new("Keine passenden Knoten").weak());
+        return;
+    }
+    ui.label(RichText::new(format!("{} Treffer", st.hits.len())).small().weak());
+    if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let node = st.hits[0];
+        pending.push(Box::new(move |map, st| {
+            map.selection.set([node]);
+            st.search_open = false;
+            st.reveal(map, node);
+        }));
+        return;
+    }
+    let order = st.hits.clone();
+    let height = (ui.available_height() * 0.4).clamp(row_h, 240.0);
+    egui::ScrollArea::vertical().id_salt("scenegraph-search").auto_shrink([false, true]).max_height(height).show_rows(ui, row_h, order.len(), |ui, range| {
+        for &node in &order[range] {
+            let row = Row { node, depth: 0, has_children: false };
+            row_ui(ui, st, map, &row, &order, true, row_h, theme, pending);
+        }
+    });
+    ui.separator();
+}
+
+fn scroll_during_drag(ui: &mut egui::Ui) {
+    let bounds = ui.clip_rect();
+    let Some(pos) = ui.ctx().pointer_hover_pos().filter(|&p| bounds.contains(p)) else { return };
+    let dt = ui.input(|i| if i.pointer.primary_down() { i.stable_dt } else { 0.0 });
+    let edge = (bounds.height() / 4.0).min(28.0);
+    let direction = (bounds.top() + edge - pos.y).max(0.0) - (pos.y - bounds.bottom() + edge).max(0.0);
+    if direction != 0.0 && dt > 0.0 {
+        ui.scroll_with_delta_animation(egui::vec2(0.0, direction * 24.0 * dt), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
+
+fn drag_preview(ui: &egui::Ui, map: &MapDocument, theme: &Theme) {
+    let Some(nodes) = egui::DragAndDrop::payload::<DragNodes>(ui.ctx()) else { return };
+    let Some(pos) = ui.ctx().pointer_hover_pos() else { return };
+    let Some(&node) = nodes.0.first().filter(|&&n| map.is_node(n)) else { return };
+    if !ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let label = if nodes.0.len() == 1 { map.name(node) } else { format!("{} Objekte", nodes.0.len()) };
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("drag-preview")));
+    let text = painter.layout_no_wrap(format!("{}  {label}", kind_icon(map.kind(node))), FontId::proportional(theme.font_size), theme.text_strong.c());
+    let padded = text.size() + egui::vec2(16.0, 10.0);
+    let screen = ui.ctx().content_rect();
+    let x = (pos.x + 14.0).min(screen.right() - padded.x).max(screen.left());
+    let y = if pos.y + 16.0 + padded.y <= screen.bottom() { pos.y + 16.0 } else { pos.y - padded.y - 8.0 };
+    let rect = egui::Rect::from_min_size(egui::pos2(x, y), padded);
+    painter.rect(rect, theme.compact_radius(), theme.bg_panel.c(), Stroke::new(1.0, theme.accent.c()), egui::StrokeKind::Inside);
+    painter.galley(rect.min + egui::vec2(8.0, 5.0), text, theme.text_strong.c());
 }
 
 fn run<T>(r: Result<T, scene::SceneError>) {
@@ -231,7 +296,8 @@ fn row_ui(
         return;
     }
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::click_and_drag());
+    let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
+    let resp = ui.interact(rect, ui.id().with(("scene-node", n)), Sense::click_and_drag());
     let indent = 14.0;
     let x0 = rect.left() + 2.0 + row.depth as f32 * indent;
     let exp_rect = egui::Rect::from_min_size(egui::pos2(x0, rect.top()), egui::vec2(indent, row_h));
@@ -253,16 +319,30 @@ fn row_ui(
     } else if resp.hovered() {
         painter.rect_filled(rect, row_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    // Drop-Ziel-Anzeige
-    let mut drop_before = false;
-    if let Some(p) = resp.dnd_hover_payload::<DragNodes>() {
-        if !p.0.contains(&n) {
-            let y = ui.ctx().pointer_hover_pos().map_or(rect.center().y, |p| p.y);
-            drop_before = y < rect.top() + rect.height() * 0.3;
-            let stroke = Stroke::new(2.0, theme.accent.c());
-            if drop_before {
+    let drop_target = resp.dnd_hover_payload::<DragNodes>().and_then(|nodes| {
+        let pos = ui.ctx().pointer_hover_pos().filter(|&p| rect.intersect(ui.clip_rect()).contains(p))?;
+        let edge = row_h * 0.2;
+        let target = if searching || nodes.0.len() > 1 {
+            DropTarget::Into(Some(n))
+        } else if pos.y < rect.top() + edge {
+            DropTarget::Before(n)
+        } else if pos.y > rect.bottom() - edge {
+            DropTarget::After(n)
+        } else {
+            DropTarget::Into(Some(n))
+        };
+        actions::can_drop(map, &nodes.0, target).then_some((target, nodes))
+    });
+    if let Some((target, _)) = &drop_target {
+        let stroke = Stroke::new(2.0, theme.accent.c());
+        match target {
+            DropTarget::Before(_) => {
                 painter.hline(rect.x_range(), rect.top(), stroke);
-            } else {
+            }
+            DropTarget::After(_) => {
+                painter.hline(rect.x_range(), rect.bottom(), stroke);
+            }
+            DropTarget::Into(_) => {
                 painter.rect_stroke(rect, row_radius, stroke, egui::StrokeKind::Inside);
             }
         }
@@ -282,8 +362,10 @@ fn row_ui(
         painter.text(exp_rect.center(), Align2::CENTER_CENTER, arrow, font.clone(), c);
     }
     let icon_x = x0 + indent + 2.0;
-    painter.text(egui::pos2(icon_x, rect.center().y), Align2::LEFT_CENTER, kind_icon(map.kind(n)), font.clone(), text_color);
-    let name_x = icon_x + theme.font_size + 6.0;
+    let kind = map.kind(n);
+    let icon_size = if kind == NodeKind::TransformGroup { theme.font_size + 5.0 } else { theme.font_size };
+    painter.text(egui::pos2(icon_x, rect.center().y), Align2::LEFT_CENTER, kind_icon(kind), FontId::proportional(icon_size), text_color);
+    let name_x = icon_x + theme.font_size + 9.0;
     let eye_icon = if map.own_visibility(n) { icons::EYE } else { icons::EYE_SLASH };
     let eye_color = if eye.hovered() { ui.visuals().strong_text_color() } else { theme.text_weak.c() };
     painter.text(eye_rect.center(), Align2::CENTER_CENTER, eye_icon, font.clone(), eye_color);
@@ -307,7 +389,13 @@ fn row_ui(
         }
     } else {
         let name = map.name(n);
-        let label = if name.is_empty() { format!("<{}>", map.tag(n)) } else { name };
+        let label = if searching {
+            map.parent(n).map_or_else(|| name.clone(), |parent| format!("{name}  ·  {}", node_path(map, parent)))
+        } else if name.is_empty() {
+            format!("<{}>", map.tag(n))
+        } else {
+            name
+        };
         let galley = painter.layout_no_wrap(label, font, text_color);
         let clip = egui::Rect::from_min_max(rect.min, egui::pos2(eye_rect.left() - 2.0, rect.bottom()));
         ui.painter().with_clip_rect(clip).galley(egui::pos2(name_x, rect.center().y - galley.size().y * 0.5), galley, text_color);
@@ -334,7 +422,7 @@ fn row_ui(
         pending.push(Box::new(move |m, _| run(actions::toggle_visibility(m, n))));
         return;
     }
-    if resp.double_clicked() {
+    if resp.double_clicked() && !searching {
         st.renaming = Some((n, map.name(n), false));
     } else if resp.clicked() {
         let m = ui.input(|i| i.modifiers);
@@ -345,24 +433,32 @@ fn row_ui(
         }
         pending.push(Box::new(move |map, st| {
             actions::click_select(map, &order, n, m.command, m.shift, anchor);
+            if searching {
+                if !m.command && !m.shift {
+                    st.search_open = false;
+                }
+                st.reveal(map, n);
+            }
             st.last_primary = map.selection.primary();
         }));
     }
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         let nodes = if selected { map.selection.nodes().to_vec() } else { vec![n] };
         resp.dnd_set_drag_payload(DragNodes(nodes));
     }
-    if let Some(p) = resp.dnd_release_payload::<DragNodes>() {
-        let nodes = p.0.clone();
-        if !nodes.contains(&n) {
-            let target = if drop_before { DropTarget::Before(n) } else { DropTarget::Into(Some(n)) };
-            pending.push(Box::new(move |m, st| {
-                run(actions::move_nodes(m, &nodes, target));
-                if let DropTarget::Into(Some(p)) = target {
-                    st.set_expanded(p, true);
+    if let Some((target, nodes)) = drop_target.filter(|_| ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))) {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        pending.push(Box::new(move |m, st| match actions::move_nodes(m, &nodes.0, target) {
+            Ok(count) if count > 0 => {
+                m.selection.set(nodes.0.iter().copied());
+                st.rows_valid = false;
+                if let Some(node) = m.selection.primary() {
+                    st.reveal(m, node);
+                    st.last_primary = Some(node);
                 }
-            }));
-        }
+            }
+            result => run(result),
+        }));
     }
     if searching && resp.hovered() {
         resp.clone().on_hover_text(node_path(map, n));
@@ -392,6 +488,13 @@ fn row_ui(
             }
             ui.close();
         }
+        if map.parent(n).is_some() && ui.button("Auf oberste Ebene verschieben").clicked() {
+            pending.push(Box::new(move |m, _| {
+                let nodes = m.selection.nodes().to_vec();
+                run(actions::move_nodes(m, &nodes, DropTarget::Into(None)));
+            }));
+            ui.close();
+        }
         ui.separator();
         if ui.button(format!("{} Löschen\tEntf", icons::TRASH)).clicked() {
             pending.push(Box::new(move |m, _| {
@@ -409,6 +512,88 @@ fn row_ui(
 mod tests {
     use super::*;
     use crate::render_sync::tests::{doc, XML};
+
+    #[test]
+    fn drag_follows_pointer_and_only_drops_on_a_row() {
+        let mut map = doc(XML);
+        let node = map.find_by_name("a").unwrap();
+        let root = map.parent(node).unwrap();
+        let lod = map.find_by_name("lod").unwrap();
+        let mut state = ScenegraphState::default();
+        state.set_expanded(root, true);
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
+        let blank = egui::pos2(150.0, 350.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut draw = |events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+            })
+        };
+        let layout = draw(vec![]);
+        let row_position = |label: &str| {
+            layout
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(egui::pos2(150.0, t.pos.y + t.galley.size().y / 2.0)),
+                    _ => None,
+                })
+                .expect("scenegraph row")
+        };
+        let from = row_position("a");
+        let to = row_position("lod");
+        let _ = draw(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        let held = draw(vec![egui::Event::PointerMoved(blank)]);
+        assert!(egui::DragAndDrop::has_payload_of_type::<DragNodes>(&ctx));
+        assert!(held.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.pos.y > blank.y && t.galley.text().ends_with("  a"))));
+        let _ = draw(vec![button(blank, false)]);
+        let _ = draw(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        let _ = draw(vec![egui::Event::PointerMoved(to)]);
+        let _ = draw(vec![button(to, false)]);
+        assert_eq!(map.parent(node), Some(lod));
+        assert!(map.undo());
+        assert_eq!(map.parent(node), Some(root));
+        assert!(!map.can_undo(), "Ablegen unter dem Baum hat den Knoten nicht verschoben");
+    }
+
+    #[test]
+    fn search_opens_shows_live_results_and_reveals_nested_hit() {
+        let mut map = doc(XML);
+        let lod = map.find_by_name("lod").unwrap();
+        let hit = map.find_by_name("LOD1").unwrap();
+        let mut state = ScenegraphState::default();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
+        let mut draw = |events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+            })
+        };
+        let text_position = |layout: &egui::FullOutput, suffix: &str| {
+            layout
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with(suffix) => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+                .expect("visible label")
+        };
+        let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let search = text_position(&draw(vec![]), "Suche");
+        let _ = draw(vec![egui::Event::PointerMoved(search), click(search, true)]);
+        let _ = draw(vec![click(search, false)]);
+        let results = draw(vec![egui::Event::Text("LOD1".into())]);
+        let result = text_position(&results, "LOD1  ·  root / lod");
+        let _ = draw(vec![egui::Event::PointerMoved(result), click(result, true)]);
+        let _ = draw(vec![click(result, false)]);
+        assert_eq!(map.selection.primary(), Some(hit));
+        assert!(state.expanded.contains(&lod));
+        assert!(!state.search_open);
+    }
 
     fn names(map: &MapDocument, rows: &[Row]) -> Vec<String> {
         rows.iter().map(|r| format!("{}{}", "-".repeat(r.depth as usize), map.name(r.node))).collect()

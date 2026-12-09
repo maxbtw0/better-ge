@@ -645,6 +645,12 @@ pub enum ShaderFamily {
     /// `fruitGrowthFoliageShader`: Foliage (Gras, Feldfrüchte, Büsche). Alpha aus `alphaMap` bzw. `mMaskMap`
     /// (`SEASONAL`), Ausschnitt immer; Variante `BILLBOARD*` = zur Kamera gedrehtes Quad mit 8-Ansichten-Atlas.
     FruitGrowthFoliage,
+    /// `vertexPaintShader`: zweite Oberflächenschicht und Alpha-Verlauf aus Vertexfarben.
+    VertexPaint,
+    /// `puddleShader`: Varianten mit von Nässe abhängiger Deckkraft.
+    Puddle,
+    /// `oceanShader`: refraktive Wasserflächen, optional mit Fließrichtung aus einer Flow Map.
+    Ocean,
     /// `placeableShader`/`buildingShader`/`vehicleShader`/… – Standard-PBR, nur `ALPHA_MAP` wird ausgewertet.
     Generic,
 }
@@ -658,6 +664,9 @@ impl ShaderFamily {
             "treebranchshader" => ShaderFamily::TreeBranch,
             "billboardsemioctahedronshader" => ShaderFamily::BillboardOctahedron,
             "fruitgrowthfoliageshader" => ShaderFamily::FruitGrowthFoliage,
+            "vertexpaintshader" => ShaderFamily::VertexPaint,
+            "puddleshader" => ShaderFamily::Puddle,
+            "oceanshader" => ShaderFamily::Ocean,
             _ => ShaderFamily::Generic,
         }
     }
@@ -668,6 +677,9 @@ impl ShaderFamily {
             ShaderFamily::TreeBranch => "Baum-Laub (treeBranch)",
             ShaderFamily::BillboardOctahedron => "Baum-Impostor (Halbkugel-Oktaeder)",
             ShaderFamily::FruitGrowthFoliage => "Foliage (fruitGrowth)",
+            ShaderFamily::VertexPaint => "Vertex Paint (Terrain-Decals)",
+            ShaderFamily::Puddle => "Pfützen (puddleShader)",
+            ShaderFamily::Ocean => "Wasser (oceanShader)",
             ShaderFamily::Generic => "Standard-PBR (Näherung)",
         }
     }

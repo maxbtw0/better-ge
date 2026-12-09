@@ -13,7 +13,7 @@ use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
 use crate::config::{config_path, AppConfig, TEXTURE_SIZES};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
-use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, OpenMap, PanelRequest, PanelState};
+use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, ObjectEdit, OpenMap, PanelRequest, PanelState};
 use crate::references::RefLibrary;
 use crate::render_sync::RenderSync;
 use crate::settings::{self, Settings, SettingsWindow};
@@ -184,6 +184,7 @@ impl BetterEditorApp {
             theme: config.theme.clone(),
             open: None,
             scenegraph: Default::default(),
+            object_clipboard: None,
             attributes: Default::default(),
             material: Default::default(),
             textures,
@@ -405,6 +406,18 @@ impl BetterEditorApp {
         if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text("Strg+Y")).clicked() {
             self.undo_redo(false);
             ui.close();
+        }
+        ui.separator();
+        let has_nodes = self.panels.open.as_ref().is_some_and(|o| o.map.selection.nodes().iter().any(|&n| o.map.is_node(n)));
+        for (enabled, edit, caption, keys) in [
+            (has_nodes, ObjectEdit::Duplicate, "Duplizieren", "Strg+D"),
+            (has_nodes, ObjectEdit::Copy, "Kopieren", "Strg+C"),
+            (self.panels.object_clipboard.is_some(), ObjectEdit::Paste, "Einfügen", "Strg+V"),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(keys)).clicked() {
+                self.panels.edit_objects(ui.ctx(), edit);
+                ui.close();
+            }
         }
         ui.separator();
         if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text("Entf")).clicked() {
@@ -704,7 +717,11 @@ impl BetterEditorApp {
             let panels = &mut self.panels;
             let requests = &mut self.requests;
             let multi_viewport = self.multi_viewport;
+            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
+                if allow_edits && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                    panels.object_shortcuts(ui.ctx());
+                }
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let mut viewer = EditorTabViewer { state: panels, requests, os_window: Some(win.id), multi_viewport };
                     DockArea::new(&mut win.dock)
@@ -904,6 +921,7 @@ impl BetterEditorApp {
             c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
         }
         self.panels.scenegraph.reset();
+        self.panels.object_clipboard = None;
         let mut map = map;
         let terrain_tex = {
             let c = self.render_ctx.clone();
@@ -1056,6 +1074,7 @@ impl BetterEditorApp {
         if consume(sc(Modifiers::COMMAND, Key::O)) && self.load_job.is_none() {
             self.request(ctx, PendingAction::Open(None));
         }
+        self.panels.object_shortcuts(ctx);
         if ctx.egui_wants_keyboard_input() {
             return; // Textfeld hat den Fokus (eigenes Undo, Entf, F2 …)
         }
@@ -1115,11 +1134,10 @@ impl BetterEditorApp {
             self.materials_dirty = true;
         }
         // neue/geänderte ReferenceNodes → ggf. weitere Dateien laden
-        if changes.structure_changed
-            || changes.files_changed
-            || changes.attributes_changed.iter().any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::ReferenceNode)
-        {
+        if changes.files_changed {
             o.refs.request_map(&o.map);
+        } else {
+            o.refs.request_nodes(&o.map, changes.added.iter().chain(&changes.attributes_changed).copied());
         }
         let mut slots = Vec::new();
         let mut terrain = None;
@@ -1270,7 +1288,7 @@ impl BetterEditorApp {
         if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
             let s = self.panels.viewport.stats;
             let report = format!(
-                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms; Schatten {} Caster, {} Draws, {:.2} Mio. Dreiecke",
+                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms; Schatten {} Caster, {} Draws, {:.2} Mio. Dreiecke; Wasser {} Draws",
                 s.instances,
                 s.visible_instances,
                 s.draw_calls,
@@ -1284,7 +1302,8 @@ impl BetterEditorApp {
                 s.foliage.cpu_ms,
                 s.shadow_instances,
                 s.shadow_draws,
-                s.shadow_triangles as f64 / 1e6
+                s.shadow_triangles as f64 / 1e6,
+                s.water_draws
             );
             tracing::info!(success = true, "{report}");
             eprintln!("{report}");
@@ -1598,11 +1617,12 @@ impl eframe::App for BetterEditorApp {
     }
 }
 
-/// Sonne der Szene (`<Light type="directional">`, bevorzugt `sun`) als Lichtrichtung/-farbe des Renderers; ohne
-/// Sonne die Standardrichtung (Mittagssonne schräg von Süd-Ost) und weißes Licht.
+/// Richtungslicht der Szene als Beleuchtung übernehmen. Nur ein sichtbares `sun` aktiviert den Himmel.
 fn apply_sun(st: &mut render::RenderSettings, map: &scene::MapDocument) {
     let d = render::RenderSettings::default();
-    match map.sun_light() {
+    let sun = map.sun_light();
+    st.show_sky = sun.is_some_and(|s| map.name(s.node).eq_ignore_ascii_case("sun"));
+    match sun {
         Some(s) => {
             st.sun_direction = s.direction;
             st.sun_color = s.color;
@@ -1617,6 +1637,26 @@ fn apply_sun(st: &mut render::RenderSettings, map: &scene::MapDocument) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_requires_a_visible_directional_sun() {
+        let mut settings = render::RenderSettings::default();
+        for (lights, expected) in [
+            (r#"<Light name="SuN" type="directional" rotation="-30 0 0" nodeId="1"/>"#, true),
+            ("", false),
+            (r#"<Light name="fill" type="directional" nodeId="1"/>"#, false),
+            (r#"<Light name="sun" type="point" nodeId="1"/>"#, false),
+            (r#"<TransformGroup name="hidden" visibility="false" nodeId="2">
+                <Light name="sun" type="directional" nodeId="1"/>
+            </TransformGroup>"#, false),
+        ] {
+            let xml = format!(r#"<i3D name="test" version="1.6"><Scene>{lights}</Scene></i3D>"#);
+            let doc = i3dxml::Document::from_bytes(xml.as_bytes()).unwrap();
+            let map = scene::MapDocument::from_document(doc, None, scene::PathConfig::with_data_dir("C:/game/data"));
+            apply_sun(&mut settings, &map);
+            assert_eq!(settings.show_sky, expected, "{lights}");
+        }
+    }
 
     #[test]
     fn fps_counter_measures_steady_rate() {

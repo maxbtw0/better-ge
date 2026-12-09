@@ -33,7 +33,7 @@ fn d_normal(t: vec2<i32>, s: i32) -> vec3<f32> {
     return normalize(vec3<f32>(-dx, 2.0 * f32(s) * dterr.dims.w, -dz));
 }
 
-// MeshOut + Vertex-Alpha (Ränder der Decals, aus den Vertexfarben).
+// MeshOut + Vertexfarben für die Decal-Überblendung.
 struct DecalOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
@@ -42,7 +42,7 @@ struct DecalOut {
     @location(3) uv: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) @interpolate(flat) material: u32,
-    @location(6) alpha: f32,
+    @location(6) paint: vec4<f32>,
 };
 
 @vertex
@@ -51,6 +51,7 @@ fn vs_decal(
     @location(1) frac: vec2<f32>,    // Position in der Zelle (unorm16)
     @location(2) uv: vec2<f32>,
     @location(3) tan_alpha: vec4<f32>, // snorm8: Tangente xyz, Vertex-Alpha
+    @location(4) paint: vec4<f32>, // float16: ursprüngliche Vertexfarbe
     @builtin(instance_index) ii: u32,
 ) -> DecalOut {
     let inst = instances[ii];
@@ -92,11 +93,11 @@ fn vs_decal(
     out.uv = uv;
     out.tangent = vec4<f32>((dterr.model * vec4<f32>(tangent.xyz, 0.0)).xyz, tangent.w);
     out.material = inst.params.x;
-    out.alpha = clamp(tan_alpha.w, 0.0, 1.0);
+    out.paint = vec4<f32>(paint.r, paint.g, paint.a, clamp(tan_alpha.w, 0.0, 1.0));
     return out;
 }
 
-// Decals werden immer überblendet: Diffuse-Alpha × Vertex-Alpha [H: GIANTS „alphaNoise“-Decal-Shader].
+// Decals werden im Blend-Pass gezeichnet.
 @fragment
 fn fs_decal(d: DecalOut) -> @location(0) vec4<f32> {
     var m: MeshOut;
@@ -108,6 +109,5 @@ fn fs_decal(d: DecalOut) -> @location(0) vec4<f32> {
     m.tangent = d.tangent;
     m.material = d.material;
     m.receive = 1u;
-    let c = shade_mesh(m, true, 2u);
-    return vec4<f32>(c.rgb, c.a * d.alpha);
+    return shade_mesh(m, true, 3u, d.paint);
 }

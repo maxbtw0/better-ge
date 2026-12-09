@@ -37,6 +37,14 @@ pub struct CustomMap {
     pub file_id: u32,
 }
 
+/// Werte aus `<Refractionmap>`. Der Slot kann rein auf die gerenderte Szene verweisen und hat dann keine Datei.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refraction {
+    pub coefficient: f32,
+    pub bump_scale: f32,
+    pub ssr: bool,
+}
+
 /// `<Material>`: the standard (non-custom-shader) fields of the GE material editor.
 /// Mapping to GE fields, see `docs/format/i3d-scene.md` ("Materialien").
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +73,7 @@ pub struct Material {
     pub custom_shader_file: Option<u32>,
     pub custom_shader_variation: Option<String>,
     pub alpha_blending: bool,
+    pub refraction: Option<Refraction>,
     /// All texture-like children with a `fileId`, in document order.
     pub textures: Vec<MaterialTexture>,
     /// `<CustomParameter name value>` children.
@@ -146,6 +155,7 @@ impl Tables {
                     custom_shader_file: attr_u32(doc, m, "customShaderId"),
                     custom_shader_variation: doc.get(m, "customShaderVariation").map(|s| s.into_owned()),
                     alpha_blending: doc.get_raw(m, "alphaBlending") == Some("true"),
+                    refraction: None,
                     textures: Vec::new(),
                     custom_parameters: Vec::new(),
                     custom_maps: Vec::new(),
@@ -157,6 +167,14 @@ impl Tables {
                             mat.custom_parameters.push((n.into_owned(), v.into_owned()));
                         }
                         continue;
+                    }
+                    if tag == "Refractionmap" {
+                        let number = |name| doc.get_raw(c, name).and_then(|v| v.trim().parse().ok());
+                        mat.refraction = Some(Refraction {
+                            coefficient: number("coeff").unwrap_or(1.0),
+                            bump_scale: number("bumpScale").unwrap_or(0.01),
+                            ssr: doc.get_raw(c, "withSSRData") == Some("true"),
+                        });
                     }
                     let Some(fid) = attr_u32(doc, c, "fileId") else { continue };
                     match tag {

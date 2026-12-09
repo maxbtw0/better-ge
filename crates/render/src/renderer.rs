@@ -24,6 +24,7 @@ use crate::math::{CameraParams, CameraUniform, DrawCommand, Instance, Vertex};
 use crate::terrain::{patch_mesh, TerrainChunk, TerrainData};
 use crate::shadow::{LightBox, ShadowSettings, ShadowUniform, CASCADES};
 use crate::shadow_gpu::{shadow_kind, ShadowGpu, SHADOW_KINDS};
+use crate::target::RenderTarget;
 use crate::terrain_textures::{TerrainLayerDesc, TerrainTextures, TerrainWeightsRef};
 use crate::textures::{TextureCaps, TextureId, TexturePool};
 
@@ -55,6 +56,8 @@ pub struct RenderSettings {
     pub show_grid: bool,
     pub show_axes: bool,
     pub show_terrain: bool,
+    /// Hintergrundhimmel des schattierten Viewports.
+    pub show_sky: bool,
     /// Drahtgitter statt schattiert (nur wenn das Gerät `POLYGON_MODE_LINE` hat).
     pub wireframe: bool,
     /// `clipDistance` beachten (aus = unbegrenzte Sichtweite; LOD-Bereiche gelten immer).
@@ -94,6 +97,7 @@ impl Default for RenderSettings {
             show_grid: true,
             show_axes: true,
             show_terrain: true,
+            show_sky: true,
             wireframe: false,
             use_view_distance: true,
             terrain_detail: 2.0,
@@ -193,7 +197,7 @@ impl CullVariant {
 }
 
 /// Anzahl Draw-Listen: Material-Pass × Cull-Variante.
-pub const DRAW_LISTS: usize = MaterialPass::ALL.len() * CullVariant::COUNT;
+pub const DRAW_LISTS: usize = MaterialPass::DRAWN.len() * CullVariant::COUNT;
 
 /// Index der Draw-Liste (Pass-weise hintereinander: deckend, Ausschnitt, Blending).
 pub fn draw_list_index(pass: MaterialPass, variant: CullVariant) -> usize {
@@ -246,6 +250,8 @@ pub struct RenderStats {
     pub terrain_chunks: u32,
     /// Gezeichnete aufs Terrain projizierte terrainDecals.
     pub terrain_decals: u32,
+    /// Sichtbare Draws im Wasserpass.
+    pub water_draws: u32,
     /// Dauer des letzten CPU-Cullings in ms.
     pub cull_ms: f32,
     /// Geladene Materialtexturen und ihr Grafikspeicher.
@@ -476,10 +482,11 @@ impl InstanceSet {
     }
 
     /// Culling-Daten eines Slots für die Decal-Projektion.
-    fn slot_cull(&self, slot: u32) -> Option<crate::decal_gpu::SlotCull> {
+    fn slot_cull(&self, slot: u32, passes: &[MaterialPass]) -> Option<crate::decal_gpu::SlotCull> {
         let p = *self.slot_pos.get(slot as usize)?;
         let c = self.cull.get(p as usize)?;
-        Some(crate::decal_gpu::SlotCull { gpu_index: p, visible: c.visible, clip_distance: c.clip_distance, lod: c.lod })
+        let visible = c.visible && passes.get(c.material as usize) != Some(&MaterialPass::Hidden);
+        Some(crate::decal_gpu::SlotCull { gpu_index: p, visible, clip_distance: c.clip_distance, lod: c.lod })
     }
 
     /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Draw-Liste ([`draw_list_index`]:
@@ -547,6 +554,9 @@ impl InstanceSet {
                     continue;
                 }
                 let pass = passes.get(c.material as usize).copied().unwrap_or_default();
+                if pass == MaterialPass::Hidden {
+                    continue;
+                }
                 if let (Some(sc), true) = (&shadow, c.casts) {
                     if let Some(kind) = shadow_kind(pass) {
                         let lc = rot.transform_point3(c.sphere.truncate());
@@ -566,6 +576,11 @@ impl InstanceSet {
                     }
                 }
                 if c.shadow_only || !frustum.intersects_sphere(c.sphere.truncate(), c.sphere.w) {
+                    continue;
+                }
+                if pass == MaterialPass::Water
+                    && !frustum.intersects_transformed_aabb(Mat4::from_cols_array_2d(&self.gpu[p].model), range.bounds)
+                {
                     continue;
                 }
                 lists[draw_list_index(pass, c.variant)].push(p as u32);
@@ -680,6 +695,7 @@ pub struct SceneRenderer {
     /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
+    water_input_layout: wgpu::BindGroupLayout,
 
     material_layout: wgpu::BindGroupLayout,
     material_buf: GrowBuffer,
@@ -690,6 +706,7 @@ pub struct SceneRenderer {
     passes: Vec<MaterialPass>,
     pool: TexturePool,
     grid_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     axis_lines: wgpu::Buffer,
     axis_vertex_count: u32,
@@ -901,6 +918,40 @@ impl SceneRenderer {
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
             immediate_size: 0,
         });
+        let water_input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water input layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: config.sample_count > 1,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water pipeline layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&material_layout), Some(&water_input_layout)],
+            immediate_size: 0,
+        });
+        let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ocean.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::ocean(caps.bindless, config.sample_count > 1))),
+        });
         // Terrain: Gruppe 2 = Material-Bind-Group (Binding-Array mit den Layertexturen), falls vorhanden.
         let terrain_groups: Vec<Option<&wgpu::BindGroupLayout>> =
             if caps.bindless { vec![Some(&frame_layout), Some(&terrain_layout), Some(&material_layout)] } else { vec![Some(&frame_layout), Some(&terrain_layout)] };
@@ -935,10 +986,14 @@ impl SceneRenderer {
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh pipeline"),
-            layout: Some(&mesh_layout),
+            layout: Some(if pass == MaterialPass::Water { &water_layout } else { &mesh_layout }),
             vertex: wgpu::VertexState {
-                module: &mesh_shader,
-                entry_point: Some(if pass == MaterialPass::Impostor { "vs_billboard" } else { "vs_mesh" }),
+                module: if pass == MaterialPass::Water { &water_shader } else { &mesh_shader },
+                entry_point: Some(match pass {
+                    MaterialPass::Water => "vs_ocean",
+                    MaterialPass::Impostor => "vs_billboard",
+                    _ => "vs_mesh",
+                }),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
@@ -954,15 +1009,17 @@ impl SceneRenderer {
                 polygon_mode,
                 ..Default::default()
             },
-            depth_stencil: depth(pass != MaterialPass::Blend),
+            depth_stencil: depth(!matches!(pass, MaterialPass::Blend | MaterialPass::Water)),
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &mesh_shader,
+                module: if pass == MaterialPass::Water { &water_shader } else { &mesh_shader },
                 entry_point: Some(match pass {
                     MaterialPass::Opaque => "fs_mesh",
                     MaterialPass::Cutout => "fs_mesh_cutout",
                     MaterialPass::Blend => "fs_mesh_blend",
                     MaterialPass::Impostor => "fs_billboard",
+                    MaterialPass::Water => "fs_ocean",
+                    MaterialPass::Hidden => unreachable!("unsichtbare Materialien haben keine Pipeline"),
                 }),
                 targets: if pass == MaterialPass::Blend { &alpha_target } else { &opaque_target },
                 compilation_options: Default::default(),
@@ -971,7 +1028,7 @@ impl SceneRenderer {
             cache: None,
         });
         let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
-        for pass in MaterialPass::ALL {
+        for pass in MaterialPass::DRAWN {
             for variant in CullVariant::ALL {
                 debug_assert_eq!(mesh_pipelines.len(), draw_list_index(pass, variant));
                 mesh_pipelines.push(mk_mesh(wgpu::PolygonMode::Fill, pass, variant));
@@ -979,6 +1036,30 @@ impl SceneRenderer {
         }
         // Drahtgitter: alle Kanten, ohne Culling
         let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_sky"), buffers: &[], compilation_options: Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: config.depth_format,
+                depth_write_enabled: Some(false),
+                // Reverse-Z: Nur den noch leeren Hintergrund schattieren.
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                targets: &opaque_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid pipeline"),
@@ -1099,6 +1180,7 @@ impl SceneRenderer {
             frame_bind_group,
             mesh_pipelines,
             mesh_wire_pipeline,
+            water_input_layout,
             material_layout,
             material_buf,
             material_bind_group,
@@ -1108,6 +1190,7 @@ impl SceneRenderer {
             passes: vec![MaterialPass::Opaque],
             pool,
             grid_pipeline,
+            sky_pipeline,
             line_pipeline,
             axis_lines,
             axis_vertex_count: axis_data.len() as u32,
@@ -1199,7 +1282,7 @@ impl SceneRenderer {
         let src = if materials.is_empty() { &defaults[..] } else { materials };
         self.materials = src.iter().map(MaterialDesc::gpu).collect();
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
-        let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.waiting_for_alpha(), m.foliage_billboard)).collect();
+        let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
         if mf != self.material_foliage {
             self.material_foliage = mf;
             self.foliage.dirty = true;
@@ -1446,12 +1529,13 @@ impl SceneRenderer {
     }
 
     /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams) {
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams, time: f32) {
         let mut u = CameraUniform::new(camera, self.settings.sun_direction, self.settings.sun_intensity);
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
-        u.sun_color = st.sun_color.extend(1.0).to_array();
+        u.sun_color = st.sun_color.extend(time).to_array();
+        u.set_sky(st.show_sky && !st.wireframe);
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
@@ -1562,7 +1646,7 @@ impl SceneRenderer {
                 tg.data.select_chunks(camera.position, &frustum, self.settings.terrain_detail.max(0.5), &mut tg.chunk_list);
                 self.decals.update_lod(queue, &tg.data, &tg.chunk_list);
                 let set = &self.set;
-                self.decals.cull(&frustum, camera.position, self.settings.use_view_distance, |slot| set.slot_cull(slot));
+                self.decals.cull(&frustum, camera.position, self.settings.use_view_distance, |slot| set.slot_cull(slot, &self.passes));
                 if !tg.chunk_list.is_empty() && tg.chunks.write_all(device, queue, bytemuck::cast_slice(&tg.chunk_list)) {
                     self.terrain_tex.dirty = true;
                 }
@@ -1606,14 +1690,18 @@ impl SceneRenderer {
         self.stats.shadow_draws = shadow_cmds().count() as u32;
         self.stats.shadow_triangles = shadow_cmds().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum();
         self.stats.visible_instances = self.visible.len() as u32 - self.stats.shadow_instances;
-        self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32;
+        let sky = (self.settings.show_sky && !self.settings.wireframe) as u32;
+        self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32 + sky;
         self.stats.terrain_chunks = terrain_chunks;
         let (_, decal_draws, decal_tris) = if terrain_chunks > 0 && !self.settings.wireframe { self.decals.stats() } else { (0, 0, 0) };
         self.stats.terrain_decals = decal_draws;
+        self.stats.water_draws = if self.settings.wireframe && self.mesh_wire_pipeline.is_some() { 0 } else {
+            CullVariant::ALL.iter().map(|&v| self.draws[draw_list_index(MaterialPass::Water, v)].len() as u32).sum()
+        };
         self.stats.draw_calls += decal_draws;
         self.stats.triangles = self.draws.iter().flatten().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum::<u64>()
             + terrain_chunks as u64 * (self.patch_index_count / 3) as u64
-            + decal_tris;
+            + decal_tris + sky as u64;
         self.stats.textures = self.pool.len() as u32;
         self.stats.texture_bytes = self.pool.bytes();
         self.stats.terrain_texture_bytes = self.terrain_tex.bytes();
@@ -1637,8 +1725,33 @@ impl SceneRenderer {
         self.shadow.render(encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes);
     }
 
-    /// Zeichnet die Szene in einen bereits begonnenen Render-Pass, dessen Ziele zu [`RendererConfig`] passen.
-    pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
+    pub fn render(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
+        let water = self.stats.water_draws > 0;
+        if water {
+            target.prepare_water_inputs(device, &self.water_input_layout);
+        }
+        {
+            let mut pass = target.begin_opaque_pass(encoder, self.settings.clear_color, water);
+            self.render_opaque(&mut pass);
+            if !water {
+                if self.settings.wireframe {
+                    self.render_meshes(&mut pass, MaterialPass::Water);
+                }
+                self.render_transparent(&mut pass);
+            }
+        }
+        if water {
+            let inputs = target.water_inputs(encoder);
+            let mut pass = target.begin_water_pass(encoder);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(2, inputs, &[]);
+            self.render_meshes(&mut pass, MaterialPass::Water);
+            self.render_transparent(&mut pass);
+        }
+    }
+
+    fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
 
         if let Some(t) = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain && !t.chunk_list.is_empty()) {
@@ -1656,10 +1769,30 @@ impl SceneRenderer {
             }
         }
 
+        for mp in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Impostor] {
+            self.render_meshes(pass, mp);
+        }
+
+        self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+
+        if self.settings.show_sky && !self.settings.wireframe {
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.draw(0..3, 0..1);
+        }
+
+        if self.settings.show_axes {
+            pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, self.axis_lines.slice(..));
+            pass.draw(0..self.axis_vertex_count, 0..1);
+        }
+    }
+
+    fn render_meshes(&self, pass: &mut wgpu::RenderPass<'_>, material_pass: MaterialPass) {
         let wire = self.mesh_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
-        let draw_pass = |pass: &mut wgpu::RenderPass<'_>, k: usize| {
+        for v in CullVariant::ALL {
+            let k = draw_list_index(material_pass, v);
             if self.draws[k].is_empty() {
-                return;
+                continue;
             }
             pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
             pass.set_bind_group(1, &self.material_bind_group, &[]);
@@ -1668,25 +1801,11 @@ impl SceneRenderer {
             for d in &self.draws[k] {
                 pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
             }
-        };
-        for mp in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Impostor] {
-            for v in CullVariant::ALL {
-                draw_pass(pass, draw_list_index(mp, v));
-            }
         }
+    }
 
-        self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
-
-        if self.settings.show_axes {
-            pass.set_pipeline(&self.line_pipeline);
-            pass.set_vertex_buffer(0, self.axis_lines.slice(..));
-            pass.draw(0..self.axis_vertex_count, 0..1);
-        }
-
-        // Transparente Materialien (Tiefentest an, ohne Tiefenschreiben; unsortiert).
-        for v in CullVariant::ALL {
-            draw_pass(pass, draw_list_index(MaterialPass::Blend, v));
-        }
+    fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.render_meshes(pass, MaterialPass::Blend);
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
         if self.settings.show_grid {
@@ -1720,8 +1839,8 @@ mod tests {
     fn meshes() -> (Vec<MeshRange>, Vec<Vec4>) {
         let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
         let m = vec![
-            MeshRange { base_vertex: 0, first_index: 0, index_count: 36, sphere: s },
-            MeshRange { base_vertex: 24, first_index: 36, index_count: 6, sphere: s },
+            MeshRange { base_vertex: 0, first_index: 0, index_count: 36, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE] },
+            MeshRange { base_vertex: 24, first_index: 36, index_count: 6, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE] },
         ];
         (m, vec![s, s])
     }
@@ -1733,6 +1852,21 @@ mod tests {
     fn frustum() -> Frustum {
         let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         Frustum::from_view_proj(perspective_reverse_z(60f32.to_radians(), 1.0, 0.1) * view)
+    }
+
+    #[test]
+    fn water_outside_view_does_not_schedule_a_water_pass() {
+        let mut batch = GeometryBatch::default();
+        let positions = [[-80.0, 0.0, -0.5], [80.0, 0.0, -0.5], [0.0, 0.0, 0.5]];
+        let parts = [crate::geometry::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }];
+        batch.push_mesh(&positions, None, None, None, &[0, 1, 2], &parts);
+        let mut set = InstanceSet::default();
+        set.set(&[at(0, 1.0), at(0, -2.0)], &[batch.meshes[0].sphere]);
+        let frustum = frustum();
+        assert!(frustum.intersects_sphere(Vec3::Z, batch.meshes[0].sphere.w));
+        let (mut visible, mut draws) = (Vec::new(), Default::default());
+        set.cull(&batch.meshes, &[MaterialPass::Water], &frustum, Vec3::ZERO, true, &mut visible, &mut draws);
+        assert_eq!(visible, [1]);
     }
 
     #[test]
@@ -1874,14 +2008,16 @@ mod tests {
     fn culling_splits_instances_by_material_pass() {
         let (m, s) = meshes();
         let mut set = InstanceSet::default();
-        // Material 0 deckend, 1 Ausschnitt, 2 Blending; unbekanntes Material 9 → deckend
+        // Material 0 deckend, 1 Ausschnitt, 2 Blending, 3 wetterbedingt unsichtbar; Material 9 → deckend.
         let mk = |mesh, z, mat| SceneInstance { material: mat, ..at(mesh, z) };
-        set.set(&[mk(0, -10.0, 2), mk(0, -11.0, 0), mk(0, -12.0, 1), mk(1, -13.0, 1), mk(1, -14.0, 9)], &s);
-        let passes = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend];
+        set.set(&[mk(0, -10.0, 2), mk(0, -11.0, 0), mk(0, -12.0, 1), mk(1, -13.0, 1), mk(1, -14.0, 9), mk(1, -15.0, 3)], &s);
+        let passes = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend, MaterialPass::Hidden];
         let (mut vis, mut draws) = (Vec::new(), Default::default());
         set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
         // deckend: Slot 1 (Mesh 0), Slot 4 (Mesh 1); Ausschnitt: Slot 2, Slot 3; Blending: Slot 0
         assert_eq!(vis, vec![1, 4, 2, 3, 0]);
+        assert!(set.slot_cull(4, &passes).unwrap().visible);
+        assert!(!set.slot_cull(5, &passes).unwrap().visible);
         assert_eq!(draws[0].iter().map(|d| (d.first_instance, d.instance_count)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
         assert_eq!(draws[4].iter().map(|d| (d.first_instance, d.base_vertex)).collect::<Vec<_>>(), [(2, 0), (3, 24)]);
         assert_eq!(draws[8], [DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 4 }]);
@@ -1917,7 +2053,7 @@ mod tests {
         assert_eq!(v(true, true).front_face(), wgpu::FrontFace::Cw);
         // Indizes eindeutig, passweise hintereinander
         let mut seen = std::collections::HashSet::new();
-        for p in MaterialPass::ALL {
+        for p in MaterialPass::DRAWN {
             for c in CullVariant::ALL {
                 let i = draw_list_index(p, c);
                 assert!(i < DRAW_LISTS && seen.insert(i));

@@ -74,13 +74,12 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
     Oberfläche, jede LOD-Stufe. Test `map_us_terrain_decals_lie_on_rendered_terrain`: 4,7 Mio. Vertices, alle ≤ 5 mm
     (f32-Rundung an Steilhängen; vorher 3,4 Mio. von 3,8 Mio. Punkten daneben, max. 12,4 m). Zeichnen direkt nach dem
     Terrain: Alpha-Blending, kein Tiefenschreiben, Tiefen-Bias (konstant 8, Steigung 2), ohne Culling.
-    mapUS: 1.370 Decals → 1,56 Mio. Dreiecke, 78–120 ms (parallel), 20 Byte/Vertex.
+    mapUS: 1.370 Decals → 1,56 Mio. Dreiecke (Messung vor Vertex Paint). Vertexformat mit Vertexfarben: 28 Byte.
   - Reihenfolge [H]: `decalLayer` aufsteigend, innerhalb einer Ebene nach mittlerer Höhe der Mesh-Vertices über dem
     Terrain (gestapelte Teile wie Fahrbahnmarkierung über Fahrbahn bleiben oben).
-  - Alpha [H]: Diffuse-Alpha × Vertexfarben-Alpha (auf 0..1 begrenzt). Kies-/Beton-/Reifenspur-/Laub-Decals haben
-    Vertex-Alpha 0 am Rand, 1 innen; Straßen haben Werte bis 5 (Bedeutung offen, evtl. Index). Die GIANTS-Decal-Shader
-    (`alphaNoise*`, `alphaMap`/`mBlendedAlpha`-Custommaps, `alphaShift`) sind nicht nachgebildet → Laub
-    (`autumnDecal`) erscheint schwächer als im GE vermutlich. UV wie Meshes (1 − v), siehe `i3d-shapes.md`.
+  - Alpha: Standard-Decals blenden mit Textur-Alpha × begrenztem Vertex-Alpha [H]. Für `vertexPaintShader`
+    wertet der Projektionspass `alphaMap` und `ALPHA_GRADIENT` aus und erhält Vertex-Alpha über 1
+    (siehe `shaders.md`). UV wie Meshes (1 − v), siehe `i3d-shapes.md`.
   - **`renderedInViewports="false"` [H]:** Mesh im Viewport nicht zeichnen, nur die Projektion. Umschaltbar unter
     Ansicht → „terrainDecal: nur Projektion bei renderedInViewports=false“ (Standard an). nonRenderable-Decals zeigen
     immer nur die Projektion (behalten dafür einen Slot, Mesh ausgeblendet). Ohne Terrain: keine Projektion, Mesh wie

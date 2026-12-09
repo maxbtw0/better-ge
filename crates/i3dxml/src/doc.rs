@@ -9,6 +9,7 @@
 //! only stores `u32` spans. Edits never touch untouched bytes; edited/new parts get GE's canonical format.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -620,25 +621,62 @@ impl Document {
         id
     }
 
+    /// Copy an element and its contents from another document as a detached subtree.
+    pub fn copy_subtree(&mut self, source: &Document, root: NodeId) -> Result<NodeId, EditError> {
+        source.check_el(root)?;
+        Ok(self.copy_subtree_node(source, root, None))
+    }
+
+    fn copy_subtree_node(&mut self, source: &Document, id: NodeId, parent: Option<NodeId>) -> NodeId {
+        let Kind::Element(el) = &source.nodes[id.index()].kind else {
+            let text = self.intern(source.text(id).expect("live text node"));
+            return self.push(parent, Kind::Text(text));
+        };
+        let tag = self.intern(source.s(el.tag));
+        let tail_ws = self.intern(source.s(el.tail_ws));
+        let attrs = el.attrs.iter().map(|a| Attr {
+            ws: self.intern(source.s(a.ws)),
+            name: self.intern(source.s(a.name)),
+            eq: self.intern(source.s(a.eq)),
+            value: self.intern(source.s(a.value)),
+            quote: a.quote,
+        }).collect();
+        let copy = self.push(parent, Kind::Element(Element { tag, tail_ws, attrs, children: Vec::new(), selfclose: el.selfclose }));
+        self.elements += 1;
+        let children = el.children.iter().map(|&child| self.copy_subtree_node(source, child, Some(copy))).collect();
+        self.el_mut(copy).children = children;
+        copy
+    }
+
     /// Insert the detached element `child` as `index`-th element child of `parent` (`index` counts elements
     /// only, `index == count` appends). Whitespace follows GE's canonical layout; the inserted subtree is
     /// re-indented for its new depth.
     pub fn insert_child(&mut self, parent: NodeId, index: usize, child: NodeId) -> Result<(), EditError> {
+        self.insert_children(parent, index, &[child])
+    }
+
+    /// Insert a block of detached elements at the given element index, in slice order.
+    pub fn insert_children(&mut self, parent: NodeId, index: usize, children: &[NodeId]) -> Result<(), EditError> {
         self.check_el(parent)?;
-        self.check_el(child)?;
-        if child == self.root {
-            return Err(EditError::IsRoot);
-        }
-        if self.nodes[child.index()].parent != NONE {
-            return Err(EditError::Attached);
-        }
-        // cycle: child must not be an ancestor of (or equal to) parent
-        let mut cur = parent.0;
-        while cur != NONE {
-            if cur == child.0 {
-                return Err(EditError::Cycle);
+        let mut unique = HashSet::new();
+        for &child in children {
+            self.check_el(child)?;
+            if child == self.root {
+                return Err(EditError::IsRoot);
             }
-            cur = self.nodes[cur as usize].parent;
+            if self.nodes[child.index()].parent != NONE {
+                return Err(EditError::Attached);
+            }
+            if children.len() > 1 && !unique.insert(child) {
+                return Err(EditError::Attached);
+            }
+            let mut cur = parent.0;
+            while cur != NONE {
+                if cur == child.0 {
+                    return Err(EditError::Cycle);
+                }
+                cur = self.nodes[cur as usize].parent;
+            }
         }
         let elem_pos: Vec<usize> = self
             .el(parent)
@@ -650,6 +688,9 @@ impl Document {
             .collect();
         if index > elem_pos.len() {
             return Err(EditError::IndexOutOfRange);
+        }
+        if children.is_empty() {
+            return Ok(());
         }
         let pd = self.depth(parent);
         let top = parent == self.root;
@@ -675,12 +716,16 @@ impl Document {
             el.tail_ws = tail;
         }
         let pos = if index == 0 { 0 } else { elem_pos[index - 1] + 1 };
-        let nl = if top { TOP_NEWLINES.iter().find(|(t, _)| *t == self.tag(child)).map_or(2, |x| x.1) } else { 1 };
-        let ws = self.intern(&format!("{}{}", eol.repeat(nl), indent(pd + 1)));
-        let wsid = self.push(Some(parent), Kind::Text(ws));
-        self.el_mut(parent).children.splice(pos..pos, [wsid, child]);
-        self.nodes[child.index()].parent = parent.0;
-        self.reindent(child, pd + 1, &eol);
+        let mut inserted = Vec::with_capacity(children.len() * 2);
+        for &child in children {
+            let nl = if top { TOP_NEWLINES.iter().find(|(t, _)| *t == self.tag(child)).map_or(2, |x| x.1) } else { 1 };
+            let ws = self.intern(&format!("{}{}", eol.repeat(nl), indent(pd + 1)));
+            let wsid = self.push(Some(parent), Kind::Text(ws));
+            inserted.extend([wsid, child]);
+            self.nodes[child.index()].parent = parent.0;
+            self.reindent(child, pd + 1, &eol);
+        }
+        self.el_mut(parent).children.splice(pos..pos, inserted);
         Ok(())
     }
 
@@ -715,6 +760,47 @@ impl Document {
             }
         }
         self.nodes[id.index()].parent = NONE;
+        self.close_empty_parent(parent);
+        Ok(())
+    }
+
+    /// Detach elements and their preceding whitespace, scanning shared parents only once.
+    pub fn detach_elements(&mut self, ids: &[NodeId]) -> Result<(), EditError> {
+        if let [id] = ids {
+            self.check_el(*id)?;
+            return self.detach(*id);
+        }
+        let mut by_parent = HashMap::<NodeId, HashSet<NodeId>>::new();
+        for &id in ids {
+            self.check_el(id)?;
+            if id == self.root {
+                return Err(EditError::IsRoot);
+            }
+            if let Some(parent) = self.parent(id) {
+                by_parent.entry(parent).or_default().insert(id);
+            }
+        }
+        for (parent, moving) in by_parent {
+            let children = std::mem::take(&mut self.el_mut(parent).children);
+            let mut remaining = Vec::with_capacity(children.len() - moving.len());
+            for child in children {
+                if moving.contains(&child) {
+                    if let Some(ws) = remaining.last().copied().filter(|&n| self.is_blank_text(n)) {
+                        remaining.pop();
+                        self.free(ws);
+                    }
+                    self.nodes[child.index()].parent = NONE;
+                } else {
+                    remaining.push(child);
+                }
+            }
+            self.el_mut(parent).children = remaining;
+            self.close_empty_parent(parent);
+        }
+        Ok(())
+    }
+
+    fn close_empty_parent(&mut self, parent: NodeId) {
         let kids = &self.el(parent).children;
         if !kids.iter().any(|&c| self.is_element(c)) && kids.iter().all(|&c| self.is_blank_text(c)) {
             let tag = self.tag(parent);
@@ -737,7 +823,6 @@ impl Document {
                 el.tail_ws = tail;
             }
         }
-        Ok(())
     }
 
     /// Remove a node and its whole subtree. Its ids become dead.

@@ -114,6 +114,7 @@ struct NodeSig {
     rendered_in_viewports: Option<String>,
     casts_shadows: Option<String>,
     receive_shadows: Option<String>,
+    object_mask: Option<String>,
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
@@ -132,6 +133,7 @@ impl NodeSig {
             rendered_in_viewports: g("renderedInViewports"),
             casts_shadows: g("castsShadows"),
             receive_shadows: g("receiveShadows"),
+            object_mask: g("objectMask"),
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
@@ -247,6 +249,12 @@ impl RenderSync {
             // Schatten-Proxys (renderedInViewports=false + castsShadows) zeichnen nur im Shadow-Pass [H]
             let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
             if !is_decal && inst.non_renderable {
+                continue;
+            }
+            // Die abgesenkten Wasserflächen der Basegame-Spiegel sind in der Hauptkamera doppelte Geometrie.
+            if map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000)
+                && parent.is_some_and(|p| map.name(p) == "waterInMirror")
+            {
                 continue;
             }
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };

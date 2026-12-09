@@ -43,6 +43,12 @@ impl Frustum {
             p.xyz().dot(v) + p.w >= 0.0
         })
     }
+
+    /// Testet die lokale Box nach ihrer Modelltransformation (auch gedrehte Flächen).
+    pub fn intersects_transformed_aabb(&self, model: Mat4, bounds: [Vec3; 2]) -> bool {
+        let local = Self { planes: self.planes.map(|plane| model.transpose() * plane) };
+        local.intersects_aabb(bounds[0], bounds[1])
+    }
 }
 
 /// LOD-Bereich einer Instanz (aus `lodDistance` der Eltern-TransformGroup): aktiv, wenn der Abstand der

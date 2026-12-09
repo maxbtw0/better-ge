@@ -22,6 +22,7 @@
 //! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
 
 pub mod attributes;
+mod clipboard;
 mod command;
 mod document;
 mod graph;
@@ -35,6 +36,7 @@ mod terrain_layers;
 mod foliage_layers;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
+pub use clipboard::SceneClipboard;
 pub use command::{ChangeSet, Command, CommandOutput};
 pub use document::{LoadTimings, MapDocument, OpenOptions, SaveOptions, SaveReport};
 pub use graph::{NodeKind, NODE_TAGS};

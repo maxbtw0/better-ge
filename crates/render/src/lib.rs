@@ -72,6 +72,16 @@ pub(crate) mod shaders {
 {}", mesh(bindless), include_str!("shaders/foliage.wgsl"))
     }
 
+    pub fn ocean(bindless: bool, msaa: bool) -> String {
+        let depth = if msaa {
+            "var water_depth: texture_depth_multisampled_2d;"
+        } else {
+            "var water_depth: texture_depth_2d;"
+        };
+        // textureLoad nimmt bei MSAA den Sample-Index, sonst die Mip-Stufe.
+        format!("{}\n@group(2) @binding(1) {depth}\n{}", mesh(bindless), include_str!("shaders/ocean.wgsl"))
+    }
+
     /// Gitter, Linien.
     pub fn scene() -> String {
         format!("{COMMON}
@@ -144,5 +154,16 @@ mod shader_tests {
     #[test]
     fn blit_shader_is_valid() {
         validate(include_str!("shaders/blit.wgsl"));
+    }
+
+    #[test]
+    fn ocean_shader_is_valid_with_and_without_msaa_and_bindless() {
+        for msaa in [false, true] {
+            validate(&super::shaders::ocean(false, msaa));
+            validate_with(
+                &super::shaders::ocean(true, msaa),
+                Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+            );
+        }
     }
 }

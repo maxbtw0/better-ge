@@ -338,16 +338,18 @@ impl RefLibrary {
 
     /// Alle Referenzdateien der Map anfordern.
     pub fn request_map(&mut self, map: &MapDocument) {
-        let mut paths: Vec<PathBuf> = map
-            .nodes()
-            .iter()
-            .filter(|&&n| map.kind(n) == NodeKind::ReferenceNode)
-            .filter_map(|&n| map.reference_file(n).map(|f| f.path.clone()))
+        self.request_nodes(map, map.nodes().iter().copied());
+    }
+
+    pub fn request_nodes(&mut self, map: &MapDocument, nodes: impl Iterator<Item = NodeId>) {
+        let mut paths: Vec<_> = nodes
+            .filter(|&n| map.is_node(n) && map.kind(n) == NodeKind::ReferenceNode)
+            .filter_map(|n| map.reference_file(n).map(|f| f.path.as_path()))
             .collect();
-        paths.sort();
+        paths.sort_unstable();
         paths.dedup();
         for p in paths {
-            self.request(&p);
+            self.request(p);
         }
     }
 

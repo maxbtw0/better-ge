@@ -137,7 +137,7 @@ fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0
     m.material = in.material;
     m.receive = 1u;
     // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
-    let c = shade_mesh(m, front, 1u);
+    let c = shade_mesh(m, front, 1u, vec4<f32>(0.0));
     if (!keep) {
         discard;
     }

@@ -12,6 +12,12 @@ pub const DEFAULT_MSAA: u32 = 4;
 /// Clear-Wert für Reverse-Z (0 = unendlich weit weg).
 pub const DEPTH_CLEAR: f32 = 0.0;
 
+struct WaterInput {
+    color: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
 pub struct RenderTarget {
     size: [u32; 2],
     sample_count: u32,
@@ -19,6 +25,7 @@ pub struct RenderTarget {
     resolved: wgpu::Texture,
     resolved_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
+    water_input: Option<WaterInput>,
     /// Erhöht sich bei jeder Neuanlage (damit abhängige Bind-Groups neu gebaut werden).
     generation: u64,
 }
@@ -49,7 +56,7 @@ impl RenderTarget {
             tex("viewport color msaa", HDR_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT)
                 .create_view(&Default::default())
         });
-        let depth = tex("viewport depth", DEPTH_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = tex("viewport depth", DEPTH_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         Self {
             size,
             sample_count,
@@ -57,6 +64,7 @@ impl RenderTarget {
             resolved_view: resolved.create_view(&Default::default()),
             resolved,
             depth_view: depth.create_view(&Default::default()),
+            water_input: None,
             generation: 0,
         }
     }
@@ -91,8 +99,24 @@ impl RenderTarget {
 
     /// Beginnt einen Pass, der Farbe (mit MSAA-Resolve) und Tiefe löscht.
     pub fn begin_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, clear: [f64; 4]) -> wgpu::RenderPass<'e> {
+        self.begin_opaque_pass(encoder, clear, false)
+    }
+
+    pub(crate) fn begin_opaque_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, clear: [f64; 4], keep: bool) -> wgpu::RenderPass<'e> {
+        let resolve = if keep { &self.water_input.as_ref().expect("Wasserressourcen vor dem opaken Pass").view } else { &self.resolved_view };
+        self.begin_viewport_pass(encoder, wgpu::LoadOp::Clear(wgpu::Color { r: clear[0], g: clear[1], b: clear[2], a: clear[3] }), resolve, false, keep)
+    }
+
+    pub(crate) fn begin_water_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder) -> wgpu::RenderPass<'e> {
+        self.begin_viewport_pass(encoder, wgpu::LoadOp::Load, &self.resolved_view, true, false)
+    }
+
+    fn begin_viewport_pass<'e>(
+        &self, encoder: &'e mut wgpu::CommandEncoder, load: wgpu::LoadOp<wgpu::Color>,
+        resolve: &wgpu::TextureView, read_only_depth: bool, keep: bool,
+    ) -> wgpu::RenderPass<'e> {
         let (view, resolve_target) = match &self.msaa_color {
-            Some(msaa) => (msaa, Some(&self.resolved_view)),
+            Some(msaa) => (msaa, Some(resolve)),
             None => (&self.resolved_view, None),
         };
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -102,19 +126,61 @@ impl RenderTarget {
                 depth_slice: None,
                 resolve_target,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r: clear[0], g: clear[1], b: clear[2], a: clear[3] }),
-                    store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                    load,
+                    store: if keep || resolve_target.is_none() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(DEPTH_CLEAR), store: wgpu::StoreOp::Discard }),
+                depth_ops: (!read_only_depth).then_some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(DEPTH_CLEAR),
+                    store: if keep { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         })
+    }
+
+    /// Bei MSAA löst der opake Pass direkt in die Szenenfarbe für den Wasserpass auf.
+    pub(crate) fn prepare_water_inputs(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        self.water_input.get_or_insert_with(|| {
+            let usage = if self.msaa_color.is_some() {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            } else {
+                wgpu::TextureUsages::COPY_DST
+            };
+            let color = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("water refraction color"),
+                size: self.resolved.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = color.create_view(&Default::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("water scene inputs"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.depth_view) },
+                ],
+            });
+            WaterInput { color, view, bind_group }
+        });
+    }
+
+    pub(crate) fn water_inputs(&self, encoder: &mut wgpu::CommandEncoder) -> &wgpu::BindGroup {
+        let input = self.water_input.as_ref().expect("Wasserressourcen vor dem Wasserpass");
+        if self.msaa_color.is_none() {
+            encoder.copy_texture_to_texture(self.resolved.as_image_copy(), input.color.as_image_copy(), input.color.size());
+        }
+        &input.bind_group
     }
 }
 
