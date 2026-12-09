@@ -23,7 +23,22 @@ ReferenceNodes (Bäume, Placeables) wird Objekt-y mit der bilinear interpolierte
 - Messwerte (Median |y − h|, Anteil < 0,5 m): zentriert **0,001 m / 88,8 %**; z gespiegelt 19,0 m / 2,5 %;
   x gespiegelt 8,4 m / 5,1 %; x/z vertauscht 13,1 m / 3,3 %; Ecke im Ursprung 20,1 m / 1,6 %.
   Die übrigen ~11 % sind Objekte, die bewusst nicht auf dem Boden stehen (Dächer, Brücken, Masten-Teile …).
-- Offen [H]: genaue Interpolation der Engine zwischen Texeln (Dreiecksdiagonale) – für Editorzwecke irrelevant.
+- Offen [H]: genaue Interpolation der Engine zwischen Texeln (Dreiecksdiagonale) – für Editorzwecke irrelevant:
+  An den bodennahen Nicht-Decal-Meshes von mapUS (Straßenbahn, Bodenteiler, Holzschnitzel …, 7,8 Mio. Punkte) liegen
+  mit Diagonale (x+1, z)–(x, z+1) 11,1 % > 1 cm unter dem Terrain, mit (x, z)–(x+1, z+1) 11,2 % – kein Unterschied
+  (Test `terrain_decals::tests::map_us_decal_clearance_probe`). Wir verwenden die erste.
+
+## Terrain-LOD im Editor (`crates/render/src/terrain.rs`)
+- Quadtree aus Chunks à 64 × 64 Quads, Stride 2^Stufe; Schürzen gegen Risse zwischen Stufen.
+- Unterteilung, wenn Abstand < Chunkgröße · `detail` **oder** Höhenfehler der Stufe > Abstand · 0,006 / `detail`
+  (Standard detail 2 → ≈ 2,6 px bei 1000 px Bildhöhe und 60° FOV). Höhenfehler je Knoten = größte Abweichung der
+  Stride-s-Oberfläche von der vollen Heightmap, exakt (die Stride-1-Triangulierung verfeinert jede gröbere, Maxima
+  an den Texeln), beim Laden berechnet. Test `lod_selection_bounds_screen_space_height_error` (vorher rot: 3,3 m
+  Fehler bei 512 m Abstand).
+- mapUS Knotenfehler (p50 / p95 / max): Stride 2 0,77 / 3,7 / 16,1 m, Stride 4 2,6 / 12,0 / 24,6 m, Stride 8
+  4,5 / 21,1 / 28,9 m – steile Kanten (Gräben, Böschungen) machen grobe Stufen schnell sichtbar.
+- Wirkung auf bodennahe Meshes (Anteil > 1 cm unter der gezeichneten Oberfläche): Stride 1 11,1 %, 2 11,7 %,
+  4 12,6 %, 8 13,2 %, 16 15,1 % – der Rest liegt an den Modellen selbst (auch bei voller Auflösung).
 
 ## Textur-Layer (`<Layers>`) und Weight-Maps
 Analyse: Tests `terrain::weights::tests::map_us_weight_sums`, `scene::terrain_layers::tests::map_us_layers`,

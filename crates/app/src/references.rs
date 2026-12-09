@@ -59,6 +59,8 @@ pub struct Template {
     /// Lokale Bounding-Sphere des Meshes.
     pub sphere: Vec4,
     pub shape_id: u32,
+    /// terrainDecal-Eigenschaften (Projektion aufs Terrain der Map).
+    pub decal: Option<crate::render_sync::DecalInfo>,
 }
 
 /// Dreiecke eines Shapes für das Picking.
@@ -78,6 +80,8 @@ pub struct RefFileData {
     /// fileId → Pfad (für Texturen der Materialien).
     pub files: HashMap<u32, PathBuf>,
     pub pick: HashMap<u32, Arc<PickMesh>>,
+    /// CPU-Geometrie der terrainDecal-Shapes (shapeId →).
+    pub decal_meshes: HashMap<u32, Arc<crate::terrain_decals::DecalMesh>>,
     pub node_count: usize,
     pub triangles: usize,
 }
@@ -89,8 +93,9 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
         .filter(|&i| rs.instances[i].visible)
-        .map(|i| Template { inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i] })
+        .map(|i| Template { inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i] })
         .collect();
+    let decal_meshes = crate::terrain_decals::decal_meshes(&doc, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));
     let nested = doc
         .nodes()
         .iter()
@@ -117,6 +122,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         materials: doc.materials().to_vec(),
         files,
         pick,
+        decal_meshes,
         node_count: doc.node_count(),
     })
 }
@@ -139,6 +145,7 @@ pub struct FlatInstance {
     /// Datei (Index in der Bibliothek) und shapeId – fürs Picking.
     pub file: u32,
     pub shape_id: u32,
+    pub decal: Option<crate::render_sync::DecalInfo>,
 }
 
 impl FlatInstance {
@@ -171,6 +178,7 @@ pub struct LoadedRef {
     pub material_base: u32,
     pub material_count: u32,
     pub pick: HashMap<u32, Arc<PickMesh>>,
+    pub decal_meshes: HashMap<u32, Arc<crate::terrain_decals::DecalMesh>>,
     pub node_count: usize,
     pub triangles: usize,
     pub meshes: usize,
@@ -401,6 +409,7 @@ impl RefLibrary {
                         material_base,
                         material_count: self.materials.len() as u32 - material_base,
                         pick: data.pick,
+                        decal_meshes: data.decal_meshes,
                         node_count: data.node_count,
                         triangles: data.triangles,
                         meshes: data.geometry.meshes.len(),
@@ -444,6 +453,7 @@ impl RefLibrary {
                 sphere: t.sphere,
                 file: i as u32,
                 shape_id: t.shape_id,
+                decal: t.decal,
             })
             .collect();
         let nested = l.nested.clone();
@@ -483,6 +493,11 @@ impl RefLibrary {
             RefState::Loaded(l) => Some(l),
             _ => None,
         }
+    }
+
+    /// CPU-Geometrie eines terrainDecal-Shapes einer Referenzdatei.
+    pub fn decal_mesh(&self, file: u32, shape_id: u32) -> Option<&Arc<crate::terrain_decals::DecalMesh>> {
+        self.loaded(file as usize)?.decal_meshes.get(&shape_id)
     }
 
     /// Picking-Geometrie eines Shapes einer Referenzdatei.
@@ -913,6 +928,7 @@ pub(crate) mod tests {
             sphere: Vec4::new(0.0, 0.0, 0.0, 1.0),
             file: 0,
             shape_id: 1,
+            decal: None,
         };
         let m = Mat4::from_scale_rotation_translation(Vec3::splat(2.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 3.0, 0.0));
         let c = f.composed(&m);

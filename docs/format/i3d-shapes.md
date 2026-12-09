@@ -105,9 +105,11 @@ Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
   in 4 (Ø 62,8 % vs. 53,0 %). Ungespiegelt fiel der Test rot aus.
 - Tangenten (0x080): `xyz` = dP/du, `w · (N × T)` = dP/dv bezogen auf die gespeicherte UV. Für die GPU wird `w`
   mit V gespiegelt (`render::geometry::gpu_tangent`).
-- [H] `terrainDecal="true"`-Shapes (Projektion aufs Terrain) passen dagegen überwiegend *ungespiegelt*
-  (`plasterDirt*`, `manhole*`, `crack*`); GIANTS projiziert sie in einer eigenen Pipeline. Bis zur Terrain-Projektion
-  zeichnen wir sie wie normale Meshes (mit 1 − v); offen.
+- [H, stark gestützt; korrigiert 2026-12-09] `terrainDecal="true"`-Shapes verwenden **dieselbe** Konvention (1 − v):
+  Farbe der Diffuse-Textur unter den Dreiecken (Test `terrain_decals::tests::map_us_terrain_decal_uv_convention`) –
+  `parkingLineYellow` ist nur mit 1 − v gelb (Gelbanteil 0,30 vs. 0,00), `crossWalkLine` nur so weiß; `plasterDirt*`
+  decken ungespiegelt 100 % ab (= volles Rechteck), gespiegelt 9–90 % (typischer Fleck). Die frühere Annahme
+  „überwiegend ungespiegelt“ beruhte auf der Alpha-Deckung, die volle Rechtecke bevorzugt.
 
 ### Attachments (Physik-Daten, vorgekocht)
 - **flags=1 → `tm` v3** (Magic `74 6D 03 00`): Triangle-Mesh-Collision. Header `magic, totalSize, numVerts, numIndices`,

@@ -12,6 +12,8 @@
 //! hochgeladen; Instanzen kommen als [`SceneInstance`] in Slot-Reihenfolge.
 
 pub mod culling;
+pub mod decal;
+mod decal_gpu;
 pub mod geometry;
 pub mod material;
 pub mod math;
@@ -54,12 +56,19 @@ pub(crate) mod shaders {
 {}", include_str!("shaders/terrain.wgsl"))
     }
 
+    /// Aufs Terrain projizierte Decals (Mesh-Shading aus mesh.wgsl, eigener Vertex-Shader).
+    pub fn decal(bindless: bool) -> String {
+        format!("{}
+{}", mesh(bindless), include_str!("shaders/decal.wgsl"))
+    }
+
     /// Gitter, Linien.
     pub fn scene() -> String {
         format!("{COMMON}
 {}", include_str!("shaders/scene.wgsl"))
     }
 }
+pub use decal::{DecalSource, DecalVertex, TerrainDecal};
 pub use terrain::{TerrainChunk, TerrainData};
 pub use terrain_textures::{TerrainLayerDesc, TerrainWeightsRef, MAX_TERRAIN_LAYERS, TERRAIN_FALLBACK_INDEX};
 pub use target::{Blitter, RenderTarget};
@@ -98,6 +107,15 @@ mod shader_tests {
         validate(&super::shaders::terrain(false));
         validate_with(
             &super::shaders::terrain(true),
+            Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+        );
+    }
+
+    #[test]
+    fn decal_shader_is_valid_with_and_without_bindless() {
+        validate(&super::shaders::decal(false));
+        validate_with(
+            &super::shaders::decal(true),
             Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
         );
     }

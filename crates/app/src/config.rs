@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub terrain_textures: bool,
     /// Layer für Terrain-Texel ohne Gewicht (Name; leer = automatisch: erster „grass*“-Layer).
     pub terrain_fallback_layer: String,
+    /// terrainDecal-Meshes mit `renderedInViewports="false"` nur projiziert zeigen (Mesh ausblenden) [H].
+    pub hide_decal_meshes: bool,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -135,6 +137,7 @@ impl Default for AppConfig {
             texture_max_size: 2048,
             terrain_textures: true,
             terrain_fallback_layer: String::new(),
+            hide_decal_meshes: true,
         }
     }
 }
