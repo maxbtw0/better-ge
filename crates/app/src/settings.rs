@@ -98,7 +98,10 @@ impl SettingsWindow {
         if let Some(position) = self.next_position.take() {
             area = area.current_pos(position);
         }
-        let modal = egui::Modal::new(id).area(area).show(ctx, |ui| {
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(egui::Frame::window(&ctx.global_style()));
+        let modal = modal.show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, 420.0));
             let heading = ui.heading("Einstellungen");
             let title_bar = egui::Rect::from_min_max(

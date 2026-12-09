@@ -158,7 +158,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let padding = egui::vec2(8.0, 5.0);
         let galley = painter.layout(text, font.clone(), color, (inset.width() - 2.0 * padding.x).max(0.0));
         let bounds = align.anchor_size(position, galley.size() + 2.0 * padding);
-        painter.rect_filled(bounds, theme.corner_radius, theme.bg_input.c());
+        painter.rect_filled(bounds, theme.compact_radius(), theme.bg_input.c());
         painter.galley(bounds.min + padding, galley, color);
     };
     if let Some(loading) = &st.loading {
@@ -166,6 +166,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         return false;
     }
     if !has_map {
+        const CARD_PADDING: u8 = 12;
         let size = egui::vec2(220.0, 86.0).min(inset.size().max(egui::Vec2::ZERO));
         let bounds = Align2::CENTER_CENTER.align_size_within_rect(size, rect);
         let mut overlay = ui.new_child(
@@ -175,8 +176,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         return egui::Frame::new()
             .fill(theme.bg_panel.c())
             .stroke(egui::Stroke::new(1.0, theme.border.c()))
-            .corner_radius(theme.corner_radius.saturating_add(2))
-            .inner_margin(egui::Margin::same(12))
+            .corner_radius(theme.control_radius() + CARD_PADDING)
+            .inner_margin(egui::Margin::same(CARD_PADDING as i8))
             .show(&mut overlay, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Keine Map geladen").strong().size(theme.font_size + 3.0));

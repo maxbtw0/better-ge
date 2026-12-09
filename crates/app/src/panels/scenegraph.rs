@@ -241,16 +241,17 @@ fn row_ui(
 
     let selected = map.selection.contains(n);
     let painter = ui.painter();
+    let row_radius = theme.compact_radius();
     if selected {
         let primary = map.selection.primary() == Some(n);
         let base = if primary { theme.widget } else { theme.bg_panel };
-        painter.rect_filled(rect, theme.corner_radius, theme.selection_fill(base));
+        painter.rect_filled(rect, row_radius, theme.selection_fill(base));
         if primary {
             let marker = egui::Rect::from_center_size(rect.left_center() + egui::vec2(2.0, 0.0), egui::vec2(2.0, row_h - 8.0));
             painter.rect_filled(marker, 1, theme.accent.c());
         }
     } else if resp.hovered() {
-        painter.rect_filled(rect, theme.corner_radius, ui.visuals().widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect, row_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     // Drop-Ziel-Anzeige
     let mut drop_before = false;
@@ -262,7 +263,7 @@ fn row_ui(
             if drop_before {
                 painter.hline(rect.x_range(), rect.top(), stroke);
             } else {
-                painter.rect_stroke(rect, theme.corner_radius, stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, row_radius, stroke, egui::StrokeKind::Inside);
             }
         }
     }

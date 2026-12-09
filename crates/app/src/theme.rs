@@ -39,6 +39,7 @@ pub struct Theme {
     pub accent: Rgb,
     pub warn: Rgb,
     pub error: Rgb,
+    /// Radius der normalen Bedienelemente. Außenrahmen ergänzen ihren Innenabstand.
     pub corner_radius: u8,
     pub font_size: f32,
 }
@@ -99,18 +100,28 @@ impl Theme {
         background.c().lerp_to_gamma(self.accent.c(), 0.19)
     }
 
+    pub fn control_radius(&self) -> CornerRadius {
+        CornerRadius::same(self.corner_radius)
+    }
+
+    pub fn compact_radius(&self) -> CornerRadius {
+        CornerRadius::same(self.corner_radius.saturating_sub(2))
+    }
+
     /// Setzt egui-Visuals und Textgrößen.
     pub fn apply(&self, ctx: &egui::Context) {
         let mut style = (*ctx.global_style()).clone();
-        let r = CornerRadius::same(self.corner_radius);
+        let control_radius = self.control_radius();
+        const WINDOW_PADDING: u8 = 8;
+        const MENU_PADDING: u8 = 5;
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
         v.weak_text_color = Some(self.text_weak.c());
         v.panel_fill = self.bg_panel.c();
         v.window_fill = self.bg_panel.c();
         v.window_stroke = Stroke::new(1.0, self.border.c());
-        v.window_corner_radius = r;
-        v.menu_corner_radius = r;
+        v.window_corner_radius = control_radius + WINDOW_PADDING;
+        v.menu_corner_radius = control_radius + MENU_PADDING;
         v.extreme_bg_color = self.bg_input.c();
         v.text_edit_bg_color = Some(self.bg_input.c());
         v.faint_bg_color = self.bg_panel.c().lerp_to_gamma(self.widget.c(), 0.55);
@@ -150,7 +161,7 @@ impl Theme {
         w.open.bg_stroke = Stroke::new(1.0, self.border.c());
         w.open.fg_stroke = Stroke::new(1.0, self.text_strong.c());
         for wv in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            wv.corner_radius = r;
+            wv.corner_radius = control_radius;
             wv.expansion = 0.0;
         }
 
@@ -166,12 +177,15 @@ impl Theme {
         style.spacing.item_spacing = egui::vec2(8.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 3.0);
         style.spacing.interact_size.y = fs + 9.0;
-        style.spacing.menu_margin = egui::Margin::same(5);
+        style.spacing.window_margin = egui::Margin::same(WINDOW_PADDING as i8);
+        style.spacing.menu_margin = egui::Margin::same(MENU_PADDING as i8);
         ctx.set_global_style(style);
     }
 
     /// Dock-Stil passend zum Theme.
     pub fn dock_style(&self, egui_style: &egui::Style) -> egui_dock::Style {
+        const TAB_BAR_PADDING: u8 = 3;
+        let tab_radius = self.compact_radius();
         let mut s = egui_dock::Style::from_egui(egui_style);
         s.main_surface_border_stroke = Stroke::NONE;
         s.main_surface_border_rounding = CornerRadius::ZERO;
@@ -182,8 +196,8 @@ impl Theme {
         s.tab_bar.bg_fill = self.bg_tabbar.c();
         s.tab_bar.hline_color = self.border.c();
         s.tab_bar.height = self.font_size + 17.0;
-        s.tab_bar.inner_margin = egui::Margin::symmetric(4, 3);
-        s.tab_bar.corner_radius = CornerRadius::same(self.corner_radius);
+        s.tab_bar.inner_margin = egui::Margin::same(TAB_BAR_PADDING as i8);
+        s.tab_bar.corner_radius = tab_radius + TAB_BAR_PADDING;
         s.tab.spacing = 3.0;
         s.tab.hline_below_active_tab_name = true;
         s.tab.tab_body.inner_margin = egui::Margin::same(8);
@@ -203,7 +217,7 @@ impl Theme {
         s.tab.hovered.text_color = self.text.c();
         s.tab.hovered.outline_color = self.border.c();
         for state in [&mut s.tab.active, &mut s.tab.focused, &mut s.tab.inactive, &mut s.tab.hovered] {
-            state.corner_radius = s.tab_bar.corner_radius;
+            state.corner_radius = tab_radius;
         }
         s.tab.active_with_kb_focus = s.tab.active.clone();
         s.tab.focused_with_kb_focus = s.tab.focused.clone();

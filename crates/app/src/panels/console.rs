@@ -51,11 +51,58 @@ fn entry_style(theme: &Theme, entry: &LogEntry) -> (&'static str, Color32) {
     }
 }
 
+fn severity_filter(ui: &mut egui::Ui, name: &str, icon: &str, show: &mut bool, color: Color32) {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        let surface = visuals.panel_fill;
+        let text = if *show {
+            color.lerp_to_gamma(visuals.strong_text_color(), 0.24)
+        } else {
+            visuals.weak_text_color().lerp_to_gamma(color, 0.45)
+        };
+        let (idle, hover, pressed, border) = if *show {
+            (0.16, 0.23, 0.27, 0.45)
+        } else {
+            (0.03, 0.10, 0.14, 0.23)
+        };
+        for (state, fill, outline) in [
+            (&mut visuals.widgets.inactive, idle, border),
+            (&mut visuals.widgets.hovered, hover, border + 0.19),
+            (&mut visuals.widgets.active, pressed, 0.88),
+        ] {
+            state.weak_bg_fill = surface.lerp_to_gamma(color, fill);
+            state.bg_stroke = egui::Stroke::new(1.0, surface.lerp_to_gamma(color, outline));
+        }
+
+        let label = RichText::new(format!("{icon} {name}")).color(text);
+        let mut response = ui.button(label);
+        if response.clicked() {
+            *show = !*show;
+            response.mark_changed();
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), *show, name)
+        });
+    });
+}
+
 pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
     // Werkzeugleiste
     ui.horizontal_wrapped(|ui| {
-        ui.toggle_value(&mut st.show_error, format!("{} Fehler", icons::X_CIRCLE));
-        ui.toggle_value(&mut st.show_warn, format!("{} Warnungen", icons::WARNING));
+        severity_filter(
+            ui,
+            "Fehler",
+            icons::X_CIRCLE,
+            &mut st.show_error,
+            Theme::CONSOLE_ERROR.c(),
+        );
+        severity_filter(
+            ui,
+            "Warnungen",
+            icons::WARNING,
+            &mut st.show_warn,
+            Theme::CONSOLE_WARNING.c(),
+        );
         ui.toggle_value(&mut st.show_info, format!("{} Info", icons::INFO));
         ui.toggle_value(&mut st.show_debug, format!("{} Debug", icons::BUG));
         ui.toggle_value(&mut st.show_target, "Quelle");
@@ -68,7 +115,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
     });
     ui.separator();
 
-    let log_height = (ui.available_height() - 8.0).max(0.0);
+    const LOG_PADDING: u8 = 6;
+    let log_height = (ui.available_height() - 2.0 * f32::from(LOG_PADDING)).max(0.0);
     let row_height = ui.text_style_height(&TextStyle::Monospace) + 1.0;
 
     // Gefilterte Einträge sammeln (Lock nur kurz halten).
@@ -84,8 +132,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
 
     egui::Frame::new()
         .fill(theme.bg_input.c())
-        .corner_radius(theme.corner_radius)
-        .inner_margin(egui::Margin::symmetric(8, 4))
+        .corner_radius(theme.compact_radius() + LOG_PADDING)
+        .inner_margin(egui::Margin::same(LOG_PADDING as i8))
         .show(ui, |ui| {
             ui.set_min_height(log_height);
             egui::ScrollArea::both()
@@ -119,5 +167,63 @@ mod tests {
         assert!(c.level_visible(Level::ERROR) && !c.level_visible(Level::DEBUG));
         c.show_debug = true;
         assert!(c.level_visible(Level::TRACE));
+    }
+
+    #[test]
+    fn severity_filters_keep_distinct_fills_when_hovered_or_toggled() {
+        let theme = Theme::default();
+        for (name, icon, color) in [
+            ("Fehler", icons::X_CIRCLE, Theme::CONSOLE_ERROR.c()),
+            ("Warnungen", icons::WARNING, Theme::CONSOLE_WARNING.c()),
+        ] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx);
+            let mut shown = true;
+            let mut frame = |events| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            severity_filter(ui, name, icon, &mut shown, color)
+                        });
+                    },
+                );
+                let fill = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                            Some((rect.rect.center(), rect.fill))
+                        }
+                        _ => None,
+                    })
+                    .expect("Farbige Schaltfläche");
+                (fill, shown)
+            };
+
+            let ((pos, idle), _) = frame(Vec::new());
+            let ((_, hovered), _) = frame(vec![egui::Event::PointerMoved(pos)]);
+            assert_ne!(idle, hovered, "Hover für {name}");
+
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![click(true)]);
+            assert!(!frame(vec![click(false)]).1);
+            let ((_, off_hovered), _) = frame(Vec::new());
+            let ((_, off_idle), _) =
+                frame(vec![egui::Event::PointerMoved(pos + egui::vec2(0.0, 40.0))]);
+            assert_ne!(
+                off_idle, off_hovered,
+                "Hover für ausgeschalteten Filter {name}"
+            );
+            assert_ne!(hovered, off_hovered, "Auswahlzustand für {name}");
+        }
     }
 }
