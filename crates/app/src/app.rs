@@ -1030,7 +1030,7 @@ impl BetterEditorApp {
         let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
         if arrived > 0 {
             if let Some(tm) = &mut self.panels.textures {
-                tm.request_refs(&o.refs);
+                tm.request_refs(&o.refs, &|s: &str| o.map.resolve_path(s));
             }
             self.materials_dirty = true;
             self.refs_extract_pending = true;

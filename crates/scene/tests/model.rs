@@ -181,7 +181,32 @@ fn all_commands(m: &MapDocument) -> Vec<Command> {
         Command::SetMaterialTexture { material: m.material(5).unwrap().node, slot: "Glossmap".into(), filename: Some("textures/b_normal.png".into()) },
         Command::SetMaterialTexture { material: m.material(5).unwrap().node, slot: "Normalmap".into(), filename: None },
         Command::SetMaterialTexture { material: m.material(5).unwrap().node, slot: "Texture".into(), filename: Some("$data/other.png".into()) },
+        Command::SetCustomParameter { material: m.material(4).unwrap().node, name: "tint".into(), value: Some("1 0 0".into()) },
     ]
+}
+
+#[test]
+fn custom_parameter_command() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let m1 = m.material(4).unwrap().node;
+    m.take_changes();
+    // neu (erstes Kind), dann zweiter dahinter, ändern, entfernen
+    m.execute(Command::SetCustomParameter { material: m1, name: "a".into(), value: Some("1 2".into()) }).unwrap();
+    assert!(m.take_changes().materials_changed);
+    m.execute(Command::SetCustomParameter { material: m1, name: "b".into(), value: Some("3".into()) }).unwrap();
+    assert_eq!(m.material(4).unwrap().custom_parameters, vec![("a".to_string(), "1 2".to_string()), ("b".to_string(), "3".to_string())]);
+    m.execute(Command::SetCustomParameter { material: m1, name: "a".into(), value: Some("0.5 0.5".into()) }).unwrap();
+    assert!(m.take_changes().materials_changed);
+    let t = text(&m);
+    assert!(t.contains("<CustomParameter name=\"a\" value=\"0.5 0.5\"/>\n      <CustomParameter name=\"b\" value=\"3\"/>"), "{t}");
+    m.execute(Command::SetCustomParameter { material: m1, name: "a".into(), value: None }).unwrap();
+    assert_eq!(m.material(4).unwrap().custom_parameters, vec![("b".to_string(), "3".to_string())]);
+    assert!(m.execute(Command::SetCustomParameter { material: m1, name: "a".into(), value: None }).is_err());
+    assert!(m.execute(Command::SetCustomParameter { material: by_name(&m, "g"), name: "a".into(), value: Some("1".into()) }).is_err());
+    assert_eq!(m.undo_label(), Some("Shader-Parameter a zurücksetzen"));
+    while m.undo() {}
+    assert_eq!(text(&m), original, "Undo byte-identisch");
 }
 
 #[test]

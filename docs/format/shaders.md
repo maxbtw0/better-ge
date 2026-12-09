@@ -1,0 +1,123 @@
+# GIANTS-Shader-XMLs (`$data/shaders/*.xml`) und Baum-Shader
+
+Stand 2026-12-09. **[V]** = verifiziert (Sweep/Test an Basegame-Daten), **[H]** = Hypothese.
+Code: `crates/assets/src/shader_xml.rs` (Parser, Material-Auflösung, Halbkugel-Oktaeder-Formeln, Präprozessor),
+`crates/app/src/textures.rs` (`ShaderCache`, `shader_render`, `material_desc`), `crates/render/src/shaders/mesh.wgsl`
+(Shader-Familien), Material-Fenster `crates/app/src/panels/material.rs`.
+Tests: `cargo test -p assets --test shaders` (Baum-Shader, Material-Auflösung, ALPHA_TESTED),
+Sweep `cargo test -p assets --release --test shaders -- --ignored --nocapture`, App: `cargo test -p app --release textures::`.
+
+## Aufbau [V: Sweep über alle 78 Shader-XMLs des Basegames, 0 unbekannte Elemente]
+Wurzel `<CustomShader version="5">` (UTF-8 mit BOM), optional `description`, `shaderType` (`FOLIAGE`, `TERRAIN`, …).
+Sweep: 500 Parameter (`float` 157, `float2` 70, `float3` 54, `float4` 219), 201 Texturen, 325 Varianten,
+1.080 Code-Injektionen.
+
+| Element | Attribute / Inhalt |
+|---|---|
+| `Groups/Group` | `name`, `define` – Gruppe schaltet ein Präprozessor-Define. Gruppe `base` ist implizit (nie deklariert) immer aktiv. |
+| `ParameterTemplates/ParameterTemplate` | `id`, `filename` (nur vehicleShader: `brandColor` → `$data/shared/brandMaterialTemplates.xml`) |
+| `Parameters/Parameter` | `name`, `target` (= Variable im Code, im Basegame immer = `name`), `type` (`float`, `float1`–`float4`), `group`, `defaultValue` (kann mehr Komponenten als der Typ haben, z. B. `float2` mit `"8 8 0 0"`), `minValue`, `maxValue`, `description` (`\n` literal), selten `arraySize` + Kinder `<Default index="i">wert</Default>` (4×), `template`, `perShapeInstance="true"` |
+| `Textures/Texture` | `name`, `group` (fehlt 25× → base), `type` (fehlt = 2D; `2dArray` 42, `buffer` 8, `cube`, `2d_uint`), `defaultColorProfile` (`sRGB`/`linearRGB`), `defaultFilename` (z. B. `$data/shared/default_alpha.png`), `description`, `isBindless`, `isOptional`, `defaultWrap`, `template` |
+| `UvUsages/UvUsage` | `textureName`, `uvType` (`uv0`–`uv2`, `custom`, `worldspace`), `uvScale` – auch je Variante |
+| `VertexAttributes/VertexAttribute` bzw. `IgnoredVertexAttribute` | `name`, `group` |
+| `Variations/Variation` | `name`, `groups` (Leerzeichen-Liste, meist mit `base`), `description`, optional `UvUsages`, optional **Code-Text (CDATA) mit `#define`s** (z. B. vertexPaintShader: `#define ALPHA_MAP`). 420 Varianten-Gruppen ohne `<Group>`-Eintrag (kein Define, schalten nur Parameter/Texturen frei). |
+| `LodLevel` | `startDistance`, `alphaForceMode` (`use` 17×, `ignore`), `subsequentPassForceMode`; Kind `CodeInjections/CodeInjection position="…"` mit CDATA-Code (HLSL-artig) an benannten Stellen des GIANTS-Basisshaders (`CONFIG_DEFINES`, `OBJECT_PARAMETERS`, `START_FS`, `ALPHA_FS`, `GET_NORMAL_FS`, `POST_GET_WORLD_POSE_VS`, …). Gemeinsame Funktionen: `sharedFunctions*.gsl`. |
+
+Der Parser hebt alles auf (Attributlisten, unbekannte Elemente roh, Code als Text); die XML wird nie geschrieben.
+
+## Material ↔ Shader [V an Basegame-i3ds, Auflösung siehe `shader_xml::resolve`]
+- `Material customShaderId` → `<File>` (Shader-XML), `customShaderVariation` → `<Variation name>`.
+- Aktive Gruppen = `base` + `groups` der Variante (unbekannte/fehlende Variante → nur `base`); Defines = `define` der
+  aktiven Gruppen, + `ALPHA_BLENDED` bei `alphaBlending="true"` [H: Name aus den `#if`-Abfragen der Shader].
+- Danach Präprozessor über den Code-Text der Variante und `CONFIG_DEFINES` der ersten LodLevel
+  (`preprocess_defines`: `#define/#undef/#if/#ifdef/#ifndef/#elif/#else/#endif`, `defined()`, `!`, `&&`, `||`;
+  Vergleiche wie `GPU_PROFILE >= …` gelten als falsch). Ergebnis z. B. `SEASONAL ALPHA_TESTED`.
+- `<CustomParameter name value>` überschreibt `defaultValue` des gleichnamigen Parameters der aktiven Gruppen
+  (oak: `seasonalTintIntensity="0.10 0.10 0.20"`, Billboard: `aabbCenter`, `aabbHalfExtent`).
+- `<Custommap name fileId>` belegt die gleichnamige `<Texture>`; ohne Custommap gilt `defaultFilename` [H].
+- Material-Fenster: Abschnitt „Benutzerdefinierter Shader“ (Datei, Darstellungsfamilie, Variante als Auswahl aus der
+  XML, Defines, Parameter mit Default/Override – Bearbeiten per `Command::SetCustomParameter` (neues Element nach dem
+  letzten `<CustomParameter>`, sonst zuerst; Undo byte-identisch), Zurücksetzen entfernt das Element; Custom-Maps nur
+  Anzeige). Variante wechseln = `SetAttribute customShaderVariation`.
+
+## Shader-Familien im Editor-Renderer
+Auswahl über den Dateinamen (`ShaderFamily::from_filename`), Erweiterung: Familie + Zweig in `mesh.wgsl`.
+
+| Familie | Shader | Darstellung |
+|---|---|---|
+| Standard | kein Custom-Shader | PBR aus Diffuse/Normal/Gloss |
+| TreeBranch | `treeBranchShader.xml` | Maske, Jahreszeiten-Atlas, Rückseitenlicht (unten) |
+| BillboardOctahedron | `billboardSemiOctahedronShader.xml` | Impostor (unten) |
+| Generic | alle anderen | PBR; `ALPHA_MAP`: Alpha = `alphaMap.r`, aber nur wenn der Shader ausschneidet (`ALPHA_TESTED`) oder blendet |
+
+Ausschnitt (Alpha-Test 0,5): `ALPHA_TESTED` nach `CONFIG_DEFINES` (Baum-Shader: `SEASONAL` bzw. `TREE`; placeableShader:
+`ALPHA_MAP` ohne Blending [V: Test `alpha_map_alpha_test_follows_config_defines`]) **oder** die bisherige Heuristik
+„Diffuse-Alpha genutzt“ – letztere nur, solange das Alpha aus der Diffuse Map kommt. vertexPaintShader (Straßen-Decals):
+`ALPHA_TESTED` ist dort auskommentiert, der Ausschnitt kommt aus Vertex-Alpha (`ALPHA_GRADIENT`, `alphaShift`), das der
+Editor nicht hat → Diffuse-Alpha-Heuristik wie zuvor [H].
+
+## treeBranchShader (Baum-LOD0-Laub)
+Basegame-Bäume: 66× Variante `SEASONAL`, 12× `SEASONAL_FLOWERS`, 21× ohne Variante (Alpha aus Diffuse-Alpha).
+- **Silhouette [V]:** Nicht im Diffuse-Alpha (oakBranch: BC1, kein Alpha), sondern in `mMaskMap` (BC7, Custommap):
+  R = Äste (0/1), G = Blattwachstum (0,5…1 im Blatt), B = Zufallswert je Blatt. `getSeasonalBranchesLeaves`
+  (`sharedFunctions_fs.gsl`): im Sommer `alpha = R + G`, `leavesMask = clamp(2·G)`, Diffuse =
+  `lerp(Äste, Sommerfarbe, leavesMask)`. `CONFIG_DEFINES`: `SEASONAL` → `ALPHA_TESTED`.
+  Test `tree_branch_material_cuts_out_leaves` (roter Test vor dem Fix): unter den Dreiecks-Schwerpunkten der
+  18.732 Laub-Dreiecke (oak_stage05 `LOD0Attachments`) sind 74,7 % der Maske deckend, die Maske insgesamt nur 38,6 %.
+- **Diffuse = 2×2-Jahreszeiten-Atlas [V an den Quadranten-Mittelfarben von oakBranch, oakBranchLOD1, oak_stage05LOD]:**
+  im Bild (Zeile 0 oben) oben links Frühling (hellgrün), oben rechts Sommer (dunkelgrün), unten links Herbst (orange),
+  unten rechts Äste/Winter (grau-braun). Im Shader: `mUV·0.5 + (0.5,0)` Winter, `(0,0.5)` Frühling, `(0.5,0.5)` Sommer,
+  `(0,0)` Herbst – das passt nur mit **V nach oben** (GIANTS-UV wie in der `.i3d.shapes`, Bildzeile 0 bei v = 1) →
+  GPU-UV (v' = 1 − v): Sommer `uv'·0.5 + (0.5, 0)`, Äste `uv'·0.5 + (0.5, 0.5)`. Masken/Normal/Gloss: volle UV.
+- Licht: `diffuse = N·L > 0 ? N·L : saturate(−N·L·backfaceDiffuseScale.x + .y)` (Default 0,35 / 0); Rückseiten-
+  Normale nur bei `isBackFaceNormalFlipped > 0` umdrehen (Default 0). Metalligkeit 0. Wind, Schnee, Nässe, Jahreszeiten-
+  übergänge (`cShared3`), `seasonalTintIntensity` (Zufall je Baum) sind nicht umgesetzt – der Editor zeigt Hochsommer.
+
+## billboardSemiOctahedronShader (Baum-LOD1-Impostor)
+Basegame: 53× `treeSeasonal`, 17× `tree`, 12× `treeSeasonalFlowers`. Custommaps `billboardDepth` (BC4), `mMaskMap`
+(BC7), `mSeasonalCurve` (1024×1, DDS-Format 115 = G32R32F, Jahreszeiten-Kalibrierung, nicht gelesen).
+- **Mesh:** Achteck in der lokalen XY-Ebene (9 Vertices), Vertex-Farbe R = Stamm. Der Vertex-Shader ignoriert die
+  Positionen und baut das Quad aus der **UV** (GPU-UV, v' = 0 oben): `pos = aabbCenter + x·(u−½)·2·hx + y·(v'−½)·2·hy`,
+  `z = Richtung Pivot→Kamera` (Objektraum), `x = normalize(up × z)` (= rechts im Bild), `y = normalize(x × z)` (unten).
+- **Kachelwahl [V Formel aus dem Shader-Code]:** Kamera im Objektraum (Modellmatrix · Translation `aabbCenter`),
+  `y = max(y, 0)` (nur obere Halbkugel), `d = normalize`. Halbkugel-Oktaeder:
+  `o = d / (|x|+|y|+|z|)`, `uv = ((o.x+o.z), (o.z−o.x))·½ + ½`, Raster `g = uv·(N−1)`, N = `atlasGridSize` (8).
+  Rückweg (Kachel → Richtung): `x = u−v`, `z = u+v−1`, `y = 1−|x|−|z|`. Kacheln: `floor(g)` + Nachbar
+  (`ceil(fx−fy)` ? rechts : oben) + diagonal, Dreiecksgewichte `(min(1−fx,1−fy), |fx−fy|, min(fx,fy))` (Summe 1).
+  Rasterecken = horizontale Ansichten ((0,0): von −Z, (7,7): +Z, (7,0): +X, (0,7): −X), Mitte = von oben.
+  Je Kachel projiziert `virtualPlaneUV` den Vertex auf die Ebene der Kachelrichtung (`plane_x = normalize(n × up)`,
+  `plane_y = normalize(plane_x × n)`), Pivot-Strahl ×20 (fast orthografisch).
+- **Zeilen-Orientierung [V]:** Der Shader läuft mit `FLIP_TEXCOORD_Y`: Rasterzeile 0 liegt **unten** im Bild
+  (Bildzeile N−1−fy); in der Kachel ist u = Betrachter-rechts, oben = oben. Test `impostor_tiles_match_lod0_silhouette`:
+  Projektion der LOD0-Geometrie in jede der 64 Kacheln trifft im Mittel zu 80,9 % (schlechteste Kachel 78,1 %) deckende
+  Maskentexel, ohne Spiegelung nur 69,3 %. Gestützt durch den Normal-Atlas (Objektraum): mittlere Normale der Kachel
+  (0,0) = −Z, (7,7) = +Z, (7,0) = +X, (0,7) = −X, Mitte = +Y. Jahreszeiten-Quadranten wie beim Laub (Shader-Offsets
+  Frühling (0,0), Sommer (0.5,0), Äste (0.5,0.5), Herbst (0,0.5) mit `FLIP_TEXCOORD_Y` → gleiche Bildlage).
+- **Alpha:** `treeSeasonal`: Maske R + G (wie Laub); `tree`: Diffuse-Alpha. Ausschnitt `alpha < alphaClamp` (0,5),
+  optional Dithering (`alphaDithering`, nicht umgesetzt).
+- **Normale:** `normalize(normalMap − 0.5)` im Objektraum, mit der Modellmatrix in die Welt (kein Tangentenraum).
+- **Licht:** `diffuse = backfaceDiffuseScale.y · saturate(N·L > 0 ? N·L : −N·L·backfaceDiffuseScale.x)` (0,35 / 1).
+- **Tiefe:** `billboardDepth` (0…1 um die Ebene, ±`aabbHalfExtent.z`) dient der Parallaxe (`cParallaxValue`) und
+  einer Pixeltiefe (`setDepthLessEqualOutput`, Ebene um `aabbHalfExtent.z` zur Kamera geschoben). Nicht umgesetzt [offen]:
+  der Editor zeichnet die Ebene durch `aabbCenter` ohne Pixeltiefe.
+
+## Renderer-Umsetzung
+- Material-Pass `Impostor` mit eigenen Pipelines (`vs_billboard`/`fs_billboard`, doppelseitig, Alpha-Test im Shader);
+  Standard-Meshes (`vs_mesh`/`fs_mesh*`) tragen dadurch keine Impostor-Varyings/Register (erste Fassung mit gemeinsamem
+  Shader kostete ~35 % FPS in Mesh-lastigen Ansichten).
+- Alle Kachel-/Textur-Zugriffe von Hand entrollt (keine Schleifen, FXC/DX12), Texturen per `textureSampleGrad`.
+- FPS (Release, VSync aus, mapUS, 2018×1235): Startansicht `persp` 559 → 394 (nahe LOD0-Kronen: ausgeschnittenes Laub
+  = viel Überzeichnung ohne Early-Z), Baum nah 315 → 240, Mitteldistanz 344 → 380, Wald-Übersicht 254 → 272.
+
+## Schatten-Proxys [H]
+Baum-i3ds haben neben `LOD0`/`LOD1` einen `proxyMesh` (+ `branch`) mit `renderedInViewports="false"`
+`castsShadows="true" receiveShadows="false"`, außerhalb der LOD-Distanzliste (→ sonst immer sichtbar). Basegame:
+~500 Shapes mit `renderedInViewports="false"` + `castsShadows="true"`; die 3.108 Terrain-Decals haben
+`castsShadows="false"`. Editor: `renderedInViewports="false"` **und** `castsShadows="true"` wird nicht gezeichnet
+(`RenderInstance::is_shadow_proxy`), Decals unverändert. GE-Verhalten offen (GE-Test).
+
+## Offen
+- Jahreszeiten (Auswahl im Editor), `seasonalTintIntensity` je Baum, Blüten (`SEASONAL_FLOWERS`), Wind.
+- Impostor: Parallaxe/Pixeltiefe aus `billboardDepth`, Dithering-Übergang LOD0↔LOD1.
+- Weitere Familien: `treeTrunkShader` (`customParallax`), `fruitGrowthFoliageShader` (SEASONAL, eigenes Alpha),
+  `vertexPaintShader` (Schichten über Vertex-Farbe), `billboardShader`, `buildingShader` (Masken/Schmutz/Moos).

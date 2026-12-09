@@ -1,6 +1,7 @@
 //! Material-Fenster: Standard-Material der ausgewählten Shape wie im GE-Material-Editor
 //! (Diffuse Map/Farbe, Gloss Map, Glätte, Metalligkeit, Normal Map, Bump Tiefe, Emissive Map,
-//! Alpha Blending, Shading Rate; Custom Shader nur Anzeige). Alle Änderungen laufen über Commands.
+//! Alpha Blending, Shading Rate) und Abschnitt „Benutzerdefinierter Shader“ (Shader-XML: Variante, Parameter mit
+//! Default/Override, Custom-Maps). Alle Änderungen laufen über Commands.
 //! Attribut-Zuordnung: `docs/format/i3d-scene.md` (Abschnitt „Materialien“).
 
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ use scene::math::fmt_g;
 use scene::{Command, MapDocument, Material, NodeId};
 
 use crate::panels::attributes::commit_edit;
-use crate::textures::{TexState, TextureManager, DEFAULT_SPECULAR};
+use crate::textures::{ShaderCache, TexState, TextureManager, DEFAULT_SPECULAR};
 use crate::theme::Theme;
 
 /// Standard-Diffuse-Farbe, wenn eine Diffuse Map entfernt wird (GE schreibt meist `0.5 0.5 0.5 1`).
@@ -26,6 +27,8 @@ pub struct MaterialState {
     subset: usize,
     last_node: Option<NodeId>,
     thumbs: HashMap<(PathBuf, bool), egui::TextureHandle>,
+    /// Shader-XMLs (eigener Cache, unabhängig von der GPU).
+    shaders: ShaderCache,
 }
 
 impl MaterialState {
@@ -111,6 +114,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
         };
         ui.add_space(4.0);
         material_grid(ui, st, map, &m, textures, theme);
+        if m.custom_shader_file.is_some() {
+            ui.add_space(8.0);
+            custom_shader_ui(ui, st, map, &m, textures, theme);
+        }
     });
 }
 
@@ -226,18 +233,149 @@ fn material_grid(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocumen
         });
         ui.end_row();
 
-        ui.label("Custom Shader");
-        let shader = m.custom_shader_file.map(|f| map.file(f).map_or(format!("fileId {f}?"), |f| f.filename.clone()));
-        ui.vertical(|ui| {
-            ui.label(RichText::new(shader.unwrap_or_else(|| "–".into())).color(weak));
-            if let Some(v) = &m.custom_shader_variation {
-                ui.label(RichText::new(format!("Variante: {v}")).color(weak));
+        if m.custom_shader_file.is_none() {
+            ui.label("Custom Shader");
+            ui.label(RichText::new("–").color(weak));
+            ui.end_row();
+        }
+    });
+}
+
+/// Abschnitt „Benutzerdefinierter Shader“: Shader-Datei, Variante (Auswahl aus der XML), Parameter mit Default bzw.
+/// Override (`<CustomParameter>`), Custom-Maps (`<Custommap>` bzw. Default-Datei der XML).
+fn custom_shader_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &Material, textures: Option<&TextureManager>, theme: &Theme) {
+    let weak = theme.text_weak.c();
+    let node = m.node;
+    let ms = {
+        let file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
+        st.shaders.material_shader(m, &file)
+    };
+    egui::CollapsingHeader::new(RichText::new("Benutzerdefinierter Shader").strong()).id_salt(("custom-shader", node)).default_open(true).show(ui, |ui| {
+        let Some(ms) = ms else {
+            ui.label(RichText::new(format!("Shader-Datei (fileId {}) fehlt in <Files>", m.custom_shader_file.unwrap_or(0))).color(theme.error.c()));
+            return;
+        };
+        let row_w = (ui.available_width() - 130.0).max(120.0);
+        egui::Grid::new(("custom-shader-grid", node)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Shader-Datei");
+            ui.add(egui::Label::new(RichText::new(&ms.filename).monospace()).truncate()).on_hover_text(ms.path.display().to_string());
+            ui.end_row();
+            ui.label("Darstellung");
+            ui.label(RichText::new(ms.family.label()).color(weak));
+            ui.end_row();
+            let Some(xml) = &ms.xml else {
+                ui.label("");
+                ui.label(RichText::new("Shader-XML nicht lesbar (siehe Konsole)").color(theme.error.c()));
+                ui.end_row();
+                return;
+            };
+            ui.label("Variation");
+            let cur = m.custom_shader_variation.clone();
+            let known = cur.as_deref().is_none_or(|v| xml.variation(v).is_some());
+            let text = RichText::new(cur.clone().unwrap_or_else(|| "(keine)".into()));
+            let text = if known { text } else { text.color(theme.error.c()) };
+            let combo = egui::ComboBox::from_id_salt(("shader-variation", node)).selected_text(text).width(row_w.min(320.0)).show_ui(ui, |ui| {
+                let mut pick = None;
+                if ui.selectable_label(cur.is_none(), "(keine)").clicked() && cur.is_some() {
+                    pick = Some(None);
+                }
+                for v in &xml.variations {
+                    let r = ui.selectable_label(cur.as_deref() == Some(v.name.as_str()), &v.name);
+                    let r = match &v.description {
+                        Some(d) => r.on_hover_text(format!("{}\nGruppen: {}", d.replace("\\n", "\n"), v.groups.join(" "))),
+                        None => r.on_hover_text(format!("Gruppen: {}", v.groups.join(" "))),
+                    };
+                    if r.clicked() && cur.as_deref() != Some(v.name.as_str()) {
+                        pick = Some(Some(v.name.clone()));
+                    }
+                }
+                pick
+            });
+            if !known {
+                combo.response.on_hover_text("Variante fehlt in der Shader-XML");
             }
-            if m.custom_shader_file.is_some() {
-                ui.label(RichText::new("(GIANTS-Shader noch nicht nachgebildet – Darstellung mit Standard-PBR)").color(weak).small());
+            if let Some(Some(pick)) = combo.inner {
+                run(map.execute(Command::SetAttribute { node, name: "customShaderVariation".into(), value: pick }));
+            }
+            ui.end_row();
+            if let Some(r) = &ms.resolved {
+                ui.label("Defines");
+                let defs = if r.config_defines.is_empty() { "–".to_string() } else { r.config_defines.join(" ") };
+                ui.add(egui::Label::new(RichText::new(defs).monospace().small().color(weak)).wrap());
+                ui.end_row();
             }
         });
-        ui.end_row();
+        let Some(r) = &ms.resolved else { return };
+        let xml = ms.xml.as_ref().expect("resolved ⇒ xml");
+
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Parameter ({})", r.parameters.len())).strong());
+        egui::Grid::new(("custom-shader-params", node)).num_columns(3).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
+            for p in &r.parameters {
+                let overridden = p.override_value.is_some();
+                let name = RichText::new(&p.name).monospace();
+                let name = if overridden { name.strong() } else { name.color(weak) };
+                let mut hover = format!("{} · Gruppe {}\nDefault: {}", p.kind.name(), p.group, p.default_value.as_deref().unwrap_or("–"));
+                if let Some(d) = &p.description {
+                    hover = format!("{}\n\n{hover}", d.replace("\\n", "\n"));
+                }
+                ui.label(name).on_hover_text(hover);
+                let array = xml.parameter(&p.name).and_then(|x| x.array_size);
+                if let Some(n) = array {
+                    ui.label(RichText::new(format!("Array [{n}] (nur Anzeige)")).color(weak));
+                } else {
+                    let comps = p.kind.components().clamp(1, 4);
+                    let mut v = p.value;
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        for c in v.iter_mut().take(comps) {
+                            changed |= ui.add(egui::DragValue::new(c).speed(0.01).max_decimals(4)).changed();
+                        }
+                    });
+                    if changed {
+                        let value = fmt_floats(&v[..comps]);
+                        edit_in_transaction(map, &format!("Shader-Parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
+                    }
+                }
+                if overridden {
+                    if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Default der Shader-XML zurücksetzen").clicked() {
+                        run(map.execute(Command::SetCustomParameter { material: node, name: p.name.clone(), value: None }));
+                    }
+                } else {
+                    ui.label(RichText::new("Default").small().color(weak));
+                }
+                ui.end_row();
+            }
+        });
+        if !r.unknown_parameters.is_empty() {
+            ui.label(RichText::new(format!("Ohne Entsprechung in der XML/Variante: {}", r.unknown_parameters.join(", "))).color(theme.warn.c()).small());
+        }
+
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Custom-Maps ({})", r.maps.len())).strong());
+        egui::Grid::new(("custom-shader-maps", node)).num_columns(2).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
+            for cm in &r.maps {
+                ui.label(RichText::new(&cm.name).monospace()).on_hover_text(format!("Gruppe {}{}", cm.group, if cm.srgb { ", sRGB" } else { ", linear" }));
+                let (text, path) = match (cm.file_id.and_then(|f| map.file(f)), &cm.default_filename) {
+                    (Some(f), _) => (RichText::new(&f.filename).monospace(), Some(f.path.clone())),
+                    (None, Some(d)) => (RichText::new(format!("(Standard) {d}")).monospace().color(weak), Some(map.resolve_path(d))),
+                    (None, None) => (RichText::new("–").color(weak), None),
+                };
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::Label::new(text).truncate());
+                    if let Some(p) = &path {
+                        r.on_hover_text(p.display().to_string());
+                        if let Some(TexState::Loaded { info, .. }) = textures.and_then(|t| t.get(p, cm.srgb)) {
+                            ui.label(RichText::new(format!("{}×{} {:?}", info.width, info.height, info.format)).small().color(weak));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if !r.unknown_maps.is_empty() {
+            ui.label(RichText::new(format!("Custommap ohne Entsprechung: {}", r.unknown_maps.join(", "))).color(theme.warn.c()).small());
+        }
     });
 }
 

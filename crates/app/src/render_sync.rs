@@ -78,6 +78,8 @@ struct NodeSig {
     shape_id: Option<String>,
     material_ids: Option<String>,
     non_renderable: Option<String>,
+    rendered_in_viewports: Option<String>,
+    casts_shadows: Option<String>,
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
@@ -91,6 +93,8 @@ impl NodeSig {
             shape_id: g("shapeId"),
             material_ids: g("materialIds"),
             non_renderable: g("nonRenderable"),
+            rendered_in_viewports: g("renderedInViewports"),
+            casts_shadows: g("castsShadows"),
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
@@ -200,7 +204,7 @@ impl RenderSync {
                 _ => continue,
             }
             let Some(inst) = map.render_instance(n) else { continue };
-            if inst.non_renderable {
+            if inst.non_renderable || inst.is_shadow_proxy() {
                 continue;
             }
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
@@ -401,12 +405,13 @@ impl RenderSync {
     }
 }
 
-/// Material mit GIANTS-Billboard-Shader (`$data/shaders/billboard*Shader.xml`, Baum-LOD-Impostor) [H].
+/// Material mit dem Impostor-Shader `billboardSemiOctahedronShader.xml` (Baum-LOD1): der Vertex-Shader richtet die
+/// Kachel zur Kamera aus (siehe `docs/format/shaders.md`), gezeichnet wird ohne Backface-Culling.
 pub fn is_billboard_material(map: &MapDocument, material_id: u32) -> bool {
     map.material(material_id)
         .and_then(|m| m.custom_shader_file)
         .and_then(|f| map.file(f))
-        .is_some_and(|f| f.filename.rsplit(['/', '\\']).next().is_some_and(|n| n.to_ascii_lowercase().starts_with("billboard")))
+        .is_some_and(|f| render::ShaderFamily::from_filename(&f.filename) == render::ShaderFamily::BillboardOctahedron)
 }
 
 fn group_center(map: &MapDocument, g: NodeId) -> Vec3 {
@@ -622,6 +627,22 @@ pub(crate) mod tests {
         let rs = RenderSync::extract(&map, &table());
         let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
         assert!(!names.contains(&"decalOnly".to_string()));
+        assert!(names.contains(&"decalAndMesh".to_string()));
+    }
+
+    /// Schatten-Proxys (`renderedInViewports="false"` + `castsShadows="true"`, z. B. `proxyMesh` der Bäume) werden nicht
+    /// gezeichnet [H]; Terrain-Decals mit `renderedInViewports="false"` (ohne Schattenwurf) schon.
+    #[test]
+    fn shadow_proxies_are_hidden() {
+        let xml = XML.replace(
+            r#"<Shape name="unknownMesh" shapeId="99" nodeId="7"/>"#,
+            r#"<Shape name="proxyMesh" shapeId="6" castsShadows="true" receiveShadows="false" renderedInViewports="false" nodeId="9"/>
+      <Shape name="decalAndMesh" shapeId="6" terrainDecal="true" renderedInViewports="false" castsShadows="false" nodeId="10"/>"#,
+        );
+        let map = doc(&xml);
+        let rs = RenderSync::extract(&map, &table());
+        let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
+        assert!(!names.contains(&"proxyMesh".to_string()));
         assert!(names.contains(&"decalAndMesh".to_string()));
     }
 

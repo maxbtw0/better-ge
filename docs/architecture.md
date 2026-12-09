@@ -71,8 +71,10 @@ crates/shapes    – i3d.shapes: Cipher, Container, Entities (Mesh, Spline, NavM
 crates/i3dxml    – i3d-XML verlustfrei + kanonischer GE-Writer
 crates/terrain   – GDM, GRLE
 crates/scene     – Dokumentmodell, Befehle, Undo/Redo
-crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX10, Masken), PNG, Mips, CPU-BC-Dekompression
-crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending)
+crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX10, Masken), PNG, Mips, CPU-BC-Dekompression;
+                   Shader-XMLs (`shader_xml`: Parser, Material-Auflösung, Shader-Familien, docs/format/shaders.md)
+crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending,
+                   Shader-Familien: Baum-Laub mit Maske, Halbkugel-Oktaeder-Impostor)
 crates/app       – Binary `bettereditor` (egui + egui_dock); ReferenceNodes: `references.rs` (Hintergrund-Loader,
                    Bibliothek, Flattening), Geometrie per `SceneRenderer::append_geometry` an die Arena gehängt
 ```

@@ -273,6 +273,7 @@ dependencies = [
 name = "assets"
 version = "0.1.0"
 dependencies = [
+ "i3dxml",
  "png 0.17.16",
  "scene",
  "texture2ddecoder",

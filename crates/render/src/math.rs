@@ -78,7 +78,8 @@ pub struct Instance {
     pub model: [[f32; 4]; 4],
     /// Linearer RGB-Grundfarbwert (ohne Material), a > 1,5 = ausgewählt.
     pub color: [f32; 4],
-    /// x = Material-Index (0 = Standardmaterial), y = Billboard (1), zw reserviert.
+    /// x = Material-Index (0 = Standardmaterial), y = Impostor (1, nur informativ – der Shader nutzt die
+    /// Material-Familie), zw reserviert.
     pub params: [u32; 4],
 }
 

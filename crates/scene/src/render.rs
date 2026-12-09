@@ -41,6 +41,8 @@ pub struct RenderInstance {
     pub clip_distance: Option<f32>,
     /// `doubleSided="true"`: render without backface culling (GE default: single sided).
     pub double_sided: bool,
+    /// `renderedInViewports` (default true).
+    pub rendered_in_viewports: bool,
 }
 
 impl RenderInstance {
@@ -55,6 +57,7 @@ impl RenderInstance {
             receive_shadows: false,
             clip_distance: None,
             double_sided: false,
+            rendered_in_viewports: true,
         };
         for (k, v) in doc.attrs(node) {
             match k {
@@ -67,10 +70,20 @@ impl RenderInstance {
                 "receiveShadows" => inst.receive_shadows = v == "true",
                 "clipDistance" => inst.clip_distance = v.trim().parse().ok(),
                 "doubleSided" => inst.double_sided = v == "true",
+                "renderedInViewports" => inst.rendered_in_viewports = v != "false",
                 _ => {}
             }
         }
         (inst.shape_id != u32::MAX).then_some(inst)
+    }
+}
+
+impl RenderInstance {
+    /// Shadow-only proxy [H]: `renderedInViewports="false"` together with `castsShadows="true"` (basegame: ~500
+    /// shapes, e.g. the `proxyMesh` of trees next to `LOD0`/`LOD1`, typically `receiveShadows="false"`).
+    /// Terrain decals (`renderedInViewports="false"`, `castsShadows="false"`) are not affected.
+    pub fn is_shadow_proxy(&self) -> bool {
+        !self.rendered_in_viewports && self.casts_shadows
     }
 }
 

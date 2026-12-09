@@ -1,5 +1,8 @@
-// Meshes mit Materialien (Standard-Texturen Diffuse/Normal/Gloss, GGX). Vor diesem Text stehen
-// common.wgsl und textures_bindless.wgsl bzw. textures_none.wgsl.
+// Meshes mit Materialien (Standard-Texturen Diffuse/Normal/Gloss, GGX) und Shader-Familien der GIANTS-Custom-
+// Shader (siehe docs/format/shaders.md). Vor diesem Text stehen common.wgsl und textures_bindless.wgsl bzw.
+// textures_none.wgsl.
+//
+// FXC (DX12): keine Schleifen – alles ist von Hand entrollt (früherer Bug: „unable to unroll loop“).
 
 // ---------------------------------------------------------------- Materialien (Gruppe 1 der Mesh-Pipelines)
 
@@ -7,8 +10,20 @@ struct Material {
     color: vec4<f32>,
     pbr: vec4<f32>,       // Glätte, Metalligkeit, Verdeckung, Bump-Tiefe
     textures: vec4<u32>,  // Diffuse, Normal, Gloss, Emissive (0 = keine)
-    params: vec4<f32>,    // x = Alpha-Test-Schwelle (0 = aus)
+    params: vec4<f32>,    // x = Alpha-Test-Schwelle (0 = aus), yz = backfaceDiffuseScale, w = Rückseiten-Normale umdrehen
+    shader: vec4<u32>,    // x = Familie, y = Masken-Textur, z = Alpha-Quelle, w = Jahreszeiten-Atlas
+    bb_center: vec4<f32>, // Impostor: aabbCenter, w = Rastergröße
+    bb_extent: vec4<f32>, // Impostor: aabbHalfExtent
+    pad: vec4<f32>,
 };
+
+const FAMILY_STANDARD: u32 = 0u;
+const FAMILY_TREE_BRANCH: u32 = 1u;
+const FAMILY_BILLBOARD: u32 = 2u;
+
+const ALPHA_DIFFUSE: u32 = 0u;
+const ALPHA_MASK_RED: u32 = 1u;
+const ALPHA_SEASONAL: u32 = 2u;
 
 @group(1) @binding(0) var<storage, read> materials: array<Material>;
 @group(1) @binding(1) var tex_sampler: sampler;
@@ -34,42 +49,118 @@ struct MeshOut {
     @location(5) @interpolate(flat) material: u32,
 };
 
-// Kachelanzahl des Billboard-Atlas (GIANTS `atlasGridSize`, Standard 8 × 8).
-const BILLBOARD_GRID: f32 = 8.0;
+// Impostor (eigene Pipelines, damit Standard-Meshes keine zusätzlichen Varyings/Register tragen).
+struct BillboardOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    // Objekt-Y in Welt (für die Objektraum-Normal-Map)
+    @location(1) obj_y: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    // Objekt-X in Welt
+    @location(3) obj_x: vec3<f32>,
+    @location(4) @interpolate(flat) material: u32,
+    // kachellokale UV der drei überblendeten Kacheln, Gewichte w1/w2 (w3 = 1 − w1 − w2)
+    @location(5) uv12: vec4<f32>,
+    @location(6) uv3w: vec4<f32>,
+    // Kacheln (x | y << 16) im GIANTS-Raster (Zeile 0 = unten im Bild)
+    @location(7) @interpolate(flat) frames: vec4<u32>,
+};
+
+// ---------------------------------------------------------------- Halbkugel-Oktaeder-Impostor
+// Nachbildung von billboardSemiOctahedronShader.xml (normalVectorToHemiOctahedronUV, virtualPlaneUV, …).
+
+fn hemi_oct_uv(n: vec3<f32>) -> vec2<f32> {
+    let o = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    return vec2<f32>(o.x + o.z, o.z - o.x) * 0.5 + 0.5;
+}
+
+fn hemi_oct_dir(uv: vec2<f32>) -> vec3<f32> {
+    let x = uv.x - uv.y;
+    let z = -1.0 + uv.x + uv.y;
+    let y = 1.0 - abs(x) - abs(z);
+    return normalize(vec3<f32>(x, y, z));
+}
+
+// Kachellokale UV (0..1, v nach unten) des Vertex in der virtuellen Ebene der Kachel `frame`.
+fn bb_plane_uv(frame: vec2<f32>, n1: f32, pivot_ray: vec3<f32>, vert_ray: vec3<f32>, half: vec2<f32>) -> vec2<f32> {
+    let n = hemi_oct_dir(frame / n1);
+    let up = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.y) <= 0.999);
+    let px = normalize(cross(n, up));
+    let py = normalize(cross(px, n));
+    let off = vert_ray * (dot(n, pivot_ray) / dot(n, vert_ray)) - pivot_ray;
+    return vec2<f32>(dot(px, off), dot(py, off)) / (2.0 * half) + 0.5;
+}
+
+fn bb_pack(f: vec2<f32>) -> u32 {
+    return u32(f.x) | (u32(f.y) << 16u);
+}
+
+// Atlas-UV (GPU, Zeile 0 oben) einer Kachel: GIANTS-Zeile f.y liegt im Bild bei Zeile n − 1 − f.y.
+fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
+    let f = vec2<f32>(f32(frame & 0xffffu), f32(frame >> 16u));
+    let l = clamp(local, vec2<f32>(0.0), vec2<f32>(1.0));
+    return vec2<f32>((f.x + l.x) / n, (n - 1.0 - f.y + l.y) / n);
+}
 
 @vertex
 fn vs_mesh(in: MeshIn) -> MeshOut {
     let inst = instances[visible[in.instance]];
     var out: MeshOut;
-    if (inst.params.y == 1u) {
-        // Billboard-Näherung: lokale XY-Ebene um die Hochachse (lokales Y) zur Kamera drehen,
-        // eine Atlas-Kachel (unten links in GIANTS-UV = unterste Bildzeile) verwenden.
-        let c = inst.model[3].xyz;
-        let up = inst.model[1].xyz;
-        let s = length(inst.model[0].xyz);
-        let upn = normalize(up);
-        var tc = cam.position.xyz - c;
-        tc = tc - upn * dot(tc, upn);
-        var fwd = normalize(inst.model[2].xyz);
-        if (dot(tc, tc) > 1e-8) {
-            fwd = normalize(tc);
-        }
-        let right = cross(upn, fwd);
-        let world = c + right * (in.position.x * s) + up * in.position.y + fwd * (in.position.z * s);
-        out.clip = cam.view_proj * vec4<f32>(world, 1.0);
-        out.world_pos = world;
-        out.normal = fwd;
-        out.uv = vec2<f32>(in.uv.x / BILLBOARD_GRID, 1.0 - (1.0 - in.uv.y) / BILLBOARD_GRID);
-        out.tangent = vec4<f32>(right, 0.0);
-    } else {
-        let world = inst.model * vec4<f32>(in.position, 1.0);
-        out.clip = cam.view_proj * world;
-        out.world_pos = world.xyz;
-        // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
-        out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
-        out.uv = in.uv;
-        out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    let world = inst.model * vec4<f32>(in.position, 1.0);
+    out.clip = cam.view_proj * world;
+    out.world_pos = world.xyz;
+    // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
+    out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.uv = in.uv;
+    out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.color = inst.color;
+    out.material = inst.params.x;
+    return out;
+}
+
+@vertex
+fn vs_billboard(in: MeshIn) -> BillboardOut {
+    let inst = instances[visible[in.instance]];
+    let mat = materials[inst.params.x];
+    var out: BillboardOut;
+    // Kamera im Objektraum (Pivot = aabbCenter), nur obere Halbkugel
+    let a = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
+    let pivot = (inst.model * vec4<f32>(mat.bb_center.xyz, 1.0)).xyz;
+    let r0 = cross(a[1], a[2]);
+    let r1 = cross(a[2], a[0]);
+    let r2 = cross(a[0], a[1]);
+    let inv = transpose(mat3x3<f32>(r0, r1, r2)) * (1.0 / dot(a[0], r0));
+    var cam_os = inv * (cam.position.xyz - pivot);
+    cam_os.y = max(cam_os.y, 0.0);
+    let dir = normalize(cam_os + vec3<f32>(0.0, 1e-6, 0.0));
+    let pivot_ray = cam_os * 20.0;
+    // Kacheln: floor + zwei Nachbarn, Dreiecks-Gewichte (quadBlendWeights)
+    let n1 = max(mat.bb_center.w - 1.0, 1.0);
+    let grid = clamp(hemi_oct_uv(dir) * n1, vec2<f32>(0.0), vec2<f32>(n1));
+    let f1 = min(floor(grid), vec2<f32>(n1));
+    let fr = fract(grid);
+    let w = vec4<f32>(min(1.0 - fr.x, 1.0 - fr.y), abs(fr.x - fr.y), min(fr.x, fr.y), ceil(fr.x - fr.y));
+    let f2 = clamp(f1 + mix(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), w.w), vec2<f32>(0.0), vec2<f32>(n1));
+    let f3 = clamp(f1 + vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(n1));
+    // Quad senkrecht zur Blickrichtung (uvToBillboardPosition), GPU-UV: v = 0 oben
+    var bx = cross(vec3<f32>(0.0, 1.0, 0.0), dir);
+    if (dot(bx, bx) < 1e-10) {
+        bx = vec3<f32>(1.0, 0.0, 0.0);
     }
+    bx = normalize(bx);
+    let by = normalize(cross(bx, dir));
+    let half = mat.bb_extent.xy;
+    let q = (in.uv - 0.5) * 2.0 * half;
+    let vpos = bx * q.x + by * q.y;
+    let vert_ray = pivot_ray - vpos;
+    out.uv12 = vec4<f32>(bb_plane_uv(f1, n1, pivot_ray, vert_ray, half), bb_plane_uv(f2, n1, pivot_ray, vert_ray, half));
+    out.uv3w = vec4<f32>(bb_plane_uv(f3, n1, pivot_ray, vert_ray, half), w.x, w.y);
+    out.frames = vec4<u32>(bb_pack(f1), bb_pack(f2), bb_pack(f3), 0u);
+    let world = inst.model * vec4<f32>(mat.bb_center.xyz + vpos, 1.0);
+    out.clip = cam.view_proj * world;
+    out.world_pos = world.xyz;
+    out.obj_y = normalize(a[1]);
+    out.obj_x = normalize(a[0]);
     out.color = inst.color;
     out.material = inst.params.x;
     return out;
@@ -78,7 +169,8 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
 const PI: f32 = 3.14159265;
 
 // GGX/Smith/Schlick (Cook-Torrance), mit π multipliziert (Sonnenintensität = Lambert-Skala wie bisher).
-fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
+// `irr` = diffuse Bestrahlung (Standard: N·L; Baum-Shader: Licht von hinten über backfaceDiffuseScale).
+fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32) -> vec3<f32> {
     let h = normalize(l + v);
     let ndl = max(dot(n, l), 0.0);
     let ndv = max(dot(n, v), 1e-4);
@@ -94,7 +186,98 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32,
     let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
     let spec = d * g * f / max(4.0 * ndl * ndv, 1e-4);
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metal);
-    return (kd * albedo + spec * PI) * ndl;
+    return kd * albedo * irr + spec * PI * ndl;
+}
+
+// Oberfläche an einer UV: Grundfarbe + Alpha (je nach Alpha-Quelle/Jahreszeiten-Atlas), Normal- und Gloss-Map roh.
+struct Surface {
+    base: vec4<f32>,
+    normal: vec4<f32>,
+    gloss: vec4<f32>,
+};
+
+fn sample_surface(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, tex_on: bool) -> Surface {
+    var s: Surface;
+    s.base = mat.color;
+    s.normal = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    s.gloss = vec4<f32>(0.0);
+    if (!tex_on) {
+        return s;
+    }
+    var mask = vec4<f32>(1.0);
+    if (mat.shader.y != 0u) {
+        mask = sample_tex(mat.shader.y, uv, ddx, ddy);
+    }
+    if (mat.textures.x != 0u) {
+        if (mat.shader.w != 0u) {
+            // 2×2-Jahreszeiten-Atlas (Bild): oben rechts Sommer, unten rechts Äste. Blätteranteil aus Maske G.
+            let summer = sample_tex(mat.textures.x, uv * 0.5 + vec2<f32>(0.5, 0.0), ddx * 0.5, ddy * 0.5);
+            let branches = sample_tex(mat.textures.x, uv * 0.5 + vec2<f32>(0.5, 0.5), ddx * 0.5, ddy * 0.5);
+            let leaves = clamp(2.0 * mask.g, 0.0, 1.0);
+            s.base = vec4<f32>(mix(branches.rgb, summer.rgb, leaves), summer.a);
+        } else {
+            s.base = sample_tex(mat.textures.x, uv, ddx, ddy);
+        }
+    }
+    if (mat.shader.z == ALPHA_MASK_RED) {
+        s.base.a = mask.r;
+    } else if (mat.shader.z == ALPHA_SEASONAL) {
+        s.base.a = mask.r + mask.g;
+    }
+    if (mat.textures.y != 0u) {
+        s.normal = sample_tex(mat.textures.y, uv, ddx, ddy);
+    }
+    if (mat.textures.z != 0u) {
+        s.gloss = sample_tex(mat.textures.z, uv, ddx, ddy);
+    }
+    return s;
+}
+
+// Beleuchtung (gemeinsam für Meshes und Impostoren). `gloss`: Werte der Gloss Map (falls vorhanden).
+fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool) -> vec3<f32> {
+    let family = mat.shader.x;
+    var smoothness = mat.pbr.x;
+    var metal = mat.pbr.y;
+    var ao = mat.pbr.z;
+    if (tex_on && mat.textures.z != 0u) {
+        // _specular: R = Glätte, G = Verdeckung, B = Metalligkeit [H]
+        smoothness = gloss.r;
+        ao = gloss.g;
+        metal = gloss.b;
+    }
+    if (family != FAMILY_STANDARD) {
+        metal = 0.0; // Baum-Shader: „we do not have metalness on the branches“
+    }
+    var albedo = base;
+    if (selected) {
+        albedo = mix(albedo, vec3<f32>(1.0, 0.45, 0.05), 0.65);
+    }
+    let v = normalize(cam.position.xyz - world_pos);
+    let l = normalize(cam.sun_dir.xyz);
+    let rough = clamp(1.0 - smoothness, 0.04, 1.0);
+    let sun = vec3<f32>(1.0, 0.96, 0.9) * cam.sun_dir.w;
+    // diffuse Bestrahlung (GET_LIGHTING_POST_SHADING_ANGLES_FS der Baum-Shader)
+    let ndl = dot(n, l);
+    var irr = max(ndl, 0.0);
+    if (family == FAMILY_TREE_BRANCH) {
+        irr = select(clamp(-ndl * mat.params.y + mat.params.z, 0.0, 1.0), ndl, ndl > 0.0);
+    } else if (family == FAMILY_BILLBOARD) {
+        irr = mat.params.z * clamp(select(-ndl * mat.params.y, ndl, ndl > 0.0), 0.0, 1.0);
+    }
+    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun;
+    // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)
+    let ndv = max(dot(n, v), 0.0);
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
+    let r = reflect(-v, n);
+    let amb = cam.material_options.w;
+    c += (albedo * (1.0 - metal) * (vec3<f32>(1.0) - fr) * sky_ambient(n) + fr * sky_ambient(r) * mix(1.6, 0.6, rough)) * ao * amb;
+    if (selected) {
+        // Rand-Leuchten (Fresnel) als Outline-Ersatz
+        let rim = pow(1.0 - ndv, 2.0);
+        c += vec3<f32>(1.0, 0.55, 0.1) * (0.25 + rim * 1.2);
+    }
+    return c;
 }
 
 // Mode: 0 = deckend, 1 = Alpha-Test, 2 = Alpha-Blending.
@@ -106,28 +289,10 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
     let dpx = dpdx(in.world_pos);
     let dpy = dpdy(in.world_pos);
     let tex_on = cam.material_options.y > 0.5;
-    let s_diffuse = sample_tex(mat.textures.x, in.uv, ddx, ddy);
-    let s_normal = sample_tex(mat.textures.y, in.uv, ddx, ddy);
-    let s_gloss = sample_tex(mat.textures.z, in.uv, ddx, ddy);
-    let s_emissive = sample_tex(mat.textures.w, in.uv, ddx, ddy);
-
-    // GE: Diffuse Color gilt nur ohne Diffuse Map.
-    var base = mat.color;
-    if (tex_on && mat.textures.x != 0u) {
-        base = s_diffuse;
-    }
+    let surf = sample_surface(mat, in.uv, ddx, ddy, tex_on);
+    let base = surf.base;
     if (mode == 1u && base.a < mat.params.x) {
         discard;
-    }
-
-    var smoothness = mat.pbr.x;
-    var metal = mat.pbr.y;
-    var ao = mat.pbr.z;
-    if (tex_on && mat.textures.z != 0u) {
-        // _specular: R = Glätte, G = Verdeckung, B = Metalligkeit [H]
-        smoothness = s_gloss.r;
-        ao = s_gloss.g;
-        metal = s_gloss.b;
     }
 
     let n0 = normalize(in.normal);
@@ -149,41 +314,20 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
             t = tt * inv;
             b = bb * inv;
         }
-        let xy = s_normal.xy * 2.0 - 1.0;
+        let xy = surf.normal.xy * 2.0 - 1.0;
         let z = sqrt(clamp(1.0 - dot(xy, xy), 0.0, 1.0));
         let pert = vec2<f32>(xy.x, xy.y * cam.material_options.x) * mat.pbr.w;
         n = normalize(t * pert.x + b * pert.y + n0 * z);
     }
-    // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten mit umgedrehter Normale beleuchten.
-    // Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
-    if (!front) {
+    // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten mit umgedrehter Normale beleuchten
+    // (Baum-Laub nur mit isBackFaceNormalFlipped). Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
+    if (!front && mat.params.w > 0.5) {
         n = -n;
     }
 
-    var albedo = base.rgb;
-    let selected = in.color.a > 1.5;
-    if (selected) {
-        albedo = mix(albedo, vec3<f32>(1.0, 0.45, 0.05), 0.65);
-    }
-    let l = normalize(cam.sun_dir.xyz);
-    let v = normalize(cam.position.xyz - in.world_pos);
-    let rough = clamp(1.0 - smoothness, 0.04, 1.0);
-    let sun = vec3<f32>(1.0, 0.96, 0.9) * cam.sun_dir.w;
-    var c = brdf(n, v, l, albedo, rough, metal) * sun;
-    // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)
-    let ndv = max(dot(n, v), 0.0);
-    let f0 = mix(vec3<f32>(0.04), albedo, metal);
-    let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
-    let r = reflect(-v, n);
-    let amb = cam.material_options.w;
-    c += (albedo * (1.0 - metal) * (vec3<f32>(1.0) - fr) * sky_ambient(n) + fr * sky_ambient(r) * mix(1.6, 0.6, rough)) * ao * amb;
+    var c = shade_lit(mat, base.rgb, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on);
     if (tex_on && mat.textures.w != 0u) {
-        c += s_emissive.rgb;
-    }
-    if (selected) {
-        // Rand-Leuchten (Fresnel) als Outline-Ersatz
-        let rim = pow(1.0 - max(dot(n, v), 0.0), 2.0);
-        c += vec3<f32>(1.0, 0.55, 0.1) * (0.25 + rim * 1.2);
+        c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
     }
     c = distance_fog(c, in.world_pos);
     var alpha = 1.0;
@@ -208,3 +352,34 @@ fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0
     return shade_mesh(in, front, 2u);
 }
 
+// Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.
+@fragment
+fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
+    let mat = materials[in.material];
+    let n_grid = max(mat.bb_center.w, 1.0);
+    let ddx = dpdx(in.uv12.xy) / n_grid;
+    let ddy = dpdy(in.uv12.xy) / n_grid;
+    let tex_on = cam.material_options.y > 0.5;
+    let w1 = in.uv3w.z;
+    let w2 = in.uv3w.w;
+    let w3 = max(1.0 - w1 - w2, 0.0);
+    let s1 = sample_surface(mat, bb_atlas_uv(in.uv12.xy, in.frames.x, n_grid), ddx, ddy, tex_on);
+    let s2 = sample_surface(mat, bb_atlas_uv(in.uv12.zw, in.frames.y, n_grid), ddx, ddy, tex_on);
+    let s3 = sample_surface(mat, bb_atlas_uv(in.uv3w.xy, in.frames.z, n_grid), ddx, ddy, tex_on);
+    let base = s1.base * w1 + s2.base * w2 + s3.base * w3;
+    if (base.a < mat.params.x) {
+        discard;
+    }
+    let v = normalize(cam.position.xyz - in.world_pos);
+    var n = v;
+    if (tex_on && mat.textures.y != 0u) {
+        // Normal-Atlas im Objektraum (GIANTS: normalize(tex − 0.5), dann Modellmatrix)
+        let t = (s1.normal.xyz * w1 + s2.normal.xyz * w2 + s3.normal.xyz * w3) - 0.5;
+        let ox = normalize(in.obj_x);
+        let oy = normalize(in.obj_y);
+        n = normalize(ox * t.x + oy * t.y + cross(ox, oy) * t.z);
+    }
+    let gloss = s1.gloss * w1 + s2.gloss * w2 + s3.gloss * w3;
+    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on);
+    return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
+}

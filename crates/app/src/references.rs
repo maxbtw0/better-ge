@@ -97,7 +97,8 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         .filter(|&&n| doc.kind(n) == NodeKind::ReferenceNode && doc.is_visible(n))
         .filter_map(|&n| Some((doc.world_matrix(n)?, doc.reference_file(n)?.path.clone())))
         .collect();
-    let used: HashSet<u32> = doc.materials().iter().flat_map(|m| m.textures.iter().map(|t| t.file_id)).collect();
+    // Texturen, Custom-Maps und Shader-XMLs der Materialien
+    let used: HashSet<u32> = doc.materials().iter().flat_map(|m| m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file)).collect();
     let files = doc.files().iter().filter(|f| used.contains(&f.file_id)).map(|f| (f.file_id, f.path.clone())).collect();
     let pick = doc
         .shapes()

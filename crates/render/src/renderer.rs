@@ -116,8 +116,9 @@ pub struct SceneInstance {
     pub selected: bool,
     /// `doubleSided="true"`: ohne Backface-Culling zeichnen (sonst einseitig wie im GE).
     pub double_sided: bool,
-    /// Billboard-Näherung (GIANTS `billboard*Shader`, Baum-LOD-Impostor): das Mesh (lokale XY-Ebene) wird um
-    /// seine Hochachse zur Kamera gedreht und nur eine Kachel des 8×8-Atlas verwendet [H].
+    /// Impostor (`billboardSemiOctahedronShader`, Baum-LOD1). Die Platzierung zur Kamera und die Kachelwahl macht
+    /// der Vertex-Shader anhand der Material-Familie ([`crate::MaterialDesc::billboard`]); das Flag dient der App
+    /// (doppelseitig) und steht informativ in `Instance.params.y`.
     pub billboard: bool,
 }
 
@@ -165,7 +166,7 @@ impl CullVariant {
 }
 
 /// Anzahl Draw-Listen: Material-Pass × Cull-Variante.
-pub const DRAW_LISTS: usize = 3 * CullVariant::COUNT;
+pub const DRAW_LISTS: usize = MaterialPass::ALL.len() * CullVariant::COUNT;
 
 /// Index der Draw-Liste (Pass-weise hintereinander: deckend, Ausschnitt, Blending).
 pub fn draw_list_index(pass: MaterialPass, variant: CullVariant) -> usize {
@@ -682,7 +683,8 @@ impl SceneRenderer {
         let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, &instances.buffer, &visible_buf.buffer);
 
         let mut material_entries = vec![
-            storage_entry(0, wgpu::ShaderStages::FRAGMENT, std::mem::size_of::<GpuMaterial>() as u64),
+            // Vertex-Stufe: Impostor-Parameter (Billboard-Familie)
+            storage_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<GpuMaterial>() as u64),
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -770,7 +772,7 @@ impl SceneRenderer {
             layout: Some(&mesh_layout),
             vertex: wgpu::VertexState {
                 module: &mesh_shader,
-                entry_point: Some("vs_mesh"),
+                entry_point: Some(if pass == MaterialPass::Impostor { "vs_billboard" } else { "vs_mesh" }),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
@@ -794,6 +796,7 @@ impl SceneRenderer {
                     MaterialPass::Opaque => "fs_mesh",
                     MaterialPass::Cutout => "fs_mesh_cutout",
                     MaterialPass::Blend => "fs_mesh_blend",
+                    MaterialPass::Impostor => "fs_billboard",
                 }),
                 targets: if pass == MaterialPass::Blend { &alpha_target } else { &opaque_target },
                 compilation_options: Default::default(),
@@ -1355,7 +1358,7 @@ impl SceneRenderer {
                 pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
             }
         };
-        for mp in [MaterialPass::Opaque, MaterialPass::Cutout] {
+        for mp in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Impostor] {
             for v in CullVariant::ALL {
                 draw_pass(pass, draw_list_index(mp, v));
             }

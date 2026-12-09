@@ -13,8 +13,9 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use render::assets::shader_xml::{self, MaterialShaderInput, ResolvedShader, ShaderFamily, ShaderXml};
 use render::assets::{self, LoadOptions, TexFormat, TextureData};
-use render::{MaterialDesc, SceneRenderer, TextureCaps, TextureId};
+use render::{AlphaSource, BillboardParams, MaterialDesc, SceneRenderer, TextureCaps, TextureId};
 use scene::{MapDocument, Material};
 
 use crate::references::RefLibrary;
@@ -100,6 +101,7 @@ pub struct TextureManager {
     load_seconds: Option<f32>,
     /// Upload-Budget pro Frame (Bytes).
     pub upload_budget: usize,
+    shaders: ShaderCache,
 }
 
 impl TextureManager {
@@ -128,28 +130,47 @@ impl TextureManager {
             started: None,
             load_seconds: None,
             upload_budget: 96 << 20,
+            shaders: ShaderCache::default(),
         }
     }
 
     /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen).
     pub fn request_map(&mut self, map: &MapDocument) {
+        let data = |s: &str| map.resolve_path(s);
+        let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
         let keys: Vec<TexKey> = map
             .materials()
             .iter()
-            .flat_map(|m| material_texture_files(m).into_iter().filter_map(|(fid, srgb)| Some(TexKey { path: map.file(fid)?.path.clone(), srgb })))
+            .flat_map(|m| {
+                let sr = self.shaders.material_shader(m, &map_file).map(|ms| shader_render(&ms, &data));
+                material_texture_sources(m, sr.as_ref())
+            })
+            .filter_map(|(src, srgb)| {
+                let path = match src {
+                    TexSource::File(fid) => map.file(fid)?.path.clone(),
+                    TexSource::Path(p) => p,
+                };
+                Some(TexKey { path, srgb })
+            })
             .collect();
         self.request_keys(keys);
     }
 
     /// Texturen der Materialien aus Referenzdateien anfordern.
-    pub fn request_refs(&mut self, refs: &RefLibrary) {
+    pub fn request_refs(&mut self, refs: &RefLibrary, data: &dyn Fn(&str) -> PathBuf) {
         let keys: Vec<TexKey> = refs
             .materials
             .iter()
             .flat_map(|rm| {
-                material_texture_files(&rm.material)
-                    .into_iter()
-                    .filter_map(|(fid, srgb)| Some(TexKey { path: rm.files.get(&fid)?.clone(), srgb }))
+                let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
+                let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| shader_render(&ms, data));
+                material_texture_sources(&rm.material, sr.as_ref()).into_iter().filter_map(|(src, srgb)| {
+                    let path = match src {
+                        TexSource::File(fid) => rm.files.get(&fid)?.clone(),
+                        TexSource::Path(p) => p,
+                    };
+                    Some(TexKey { path, srgb })
+                })
             })
             .collect();
         self.request_keys(keys);
@@ -309,44 +330,216 @@ impl TextureManager {
     /// Materialtabelle für den Renderer: Index 0 = Standard, danach `map.materials()` in Reihenfolge, danach
     /// die Materialien der Referenzdateien ([`RefLibrary::materials`]).
     pub fn material_descs(&self, map: &MapDocument, refs: Option<&RefLibrary>) -> Vec<MaterialDesc> {
-        let lookup = |fid: u32, srgb: bool| self.loaded(&map.file(fid)?.path, srgb);
+        let data = |s: &str| map.resolve_path(s);
+        let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
+        let lookup = |src: &TexSource, srgb: bool| match src {
+            TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
+            TexSource::Path(p) => self.loaded(p, srgb),
+        };
         let mut out: Vec<MaterialDesc> = std::iter::once(MaterialDesc { color: DEFAULT_COLOR, ..Default::default() })
-            .chain(map.materials().iter().map(|m| material_desc(m, &lookup)))
+            .chain(map.materials().iter().map(|m| {
+                let sr = self.shaders.material_shader(m, &map_file).map(|ms| shader_render(&ms, &data));
+                material_desc(m, sr.as_ref(), &lookup)
+            }))
             .collect();
         for rm in refs.map_or(&[][..], |r| &r.materials[..]) {
-            let lookup = |fid: u32, srgb: bool| self.loaded(rm.files.get(&fid)?, srgb);
-            out.push(material_desc(&rm.material, &lookup));
+            let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
+            let lookup = |src: &TexSource, srgb: bool| match src {
+                TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
+                TexSource::Path(p) => self.loaded(p, srgb),
+            };
+            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| shader_render(&ms, &data));
+            out.push(material_desc(&rm.material, sr.as_ref(), &lookup));
         }
         out
     }
 }
 
-/// Texturdateien eines Materials mit Farbraum: Diffuse/Emissive sRGB, Normal/Gloss linear.
-pub fn material_texture_files(m: &Material) -> Vec<(u32, bool)> {
-    [(m.diffuse_file, true), (m.normal_file, false), (m.gloss_file, false), (m.emissive_file, true)]
-        .into_iter()
-        .filter_map(|(f, s)| f.map(|f| (f, s)))
-        .collect()
+// ---------------------------------------------------------------------------------------------------------
+// Custom-Shader
+
+/// Shader-XMLs, je Datei einmal geladen (klein, synchron beim ersten Zugriff).
+#[derive(Default)]
+pub struct ShaderCache {
+    entries: Mutex<HashMap<PathBuf, Option<Arc<ShaderXml>>>>,
 }
 
-/// Renderer-Material aus einem i3d-Material. `tex(fileId, srgb)` liefert geladene Texturen
-/// (mit „Alpha genutzt“). Ohne geladene Diffuse Map gilt `diffuseColor` (sonst [`DEFAULT_COLOR`]).
-pub fn material_desc(m: &Material, tex: &dyn Fn(u32, bool) -> Option<(TextureId, bool)>) -> MaterialDesc {
-    let diffuse = m.diffuse_file.and_then(|f| tex(f, true));
+/// Custom-Shader eines Materials (Datei, Familie, XML und aufgelöste Parameter/Maps).
+#[derive(Clone, Debug)]
+pub struct MaterialShader {
+    /// Wie in `<File filename>` (bzw. Pfad bei Referenzdateien).
+    pub filename: String,
+    pub path: PathBuf,
+    pub family: ShaderFamily,
+    /// `None`: Datei fehlt oder ist nicht lesbar.
+    pub xml: Option<Arc<ShaderXml>>,
+    pub resolved: Option<ResolvedShader>,
+}
+
+impl ShaderCache {
+    pub fn get(&self, path: &Path) -> Option<Arc<ShaderXml>> {
+        let mut e = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        e.entry(path.to_path_buf())
+            .or_insert_with(|| match ShaderXml::load(path) {
+                Ok(s) => Some(Arc::new(s)),
+                Err(err) => {
+                    tracing::warn!("Shader {}: {err}", path.display());
+                    None
+                }
+            })
+            .clone()
+    }
+
+    /// Shader eines Materials auflösen. `file(fileId)` → (Dateiname wie in der i3d, Pfad).
+    pub fn material_shader(&self, m: &Material, file: &dyn Fn(u32) -> Option<(String, PathBuf)>) -> Option<MaterialShader> {
+        let (filename, path) = file(m.custom_shader_file?)?;
+        let xml = self.get(&path);
+        let maps: Vec<(String, u32)> = m.custom_maps.iter().map(|c| (c.name.clone(), c.file_id)).collect();
+        let resolved = xml.as_ref().map(|x| {
+            shader_xml::resolve(
+                x,
+                &MaterialShaderInput {
+                    variation: m.custom_shader_variation.as_deref(),
+                    parameters: &m.custom_parameters,
+                    custom_maps: &maps,
+                    alpha_blending: m.alpha_blending,
+                },
+            )
+        });
+        Some(MaterialShader { family: ShaderFamily::from_filename(&filename), filename, path, xml, resolved })
+    }
+}
+
+/// Geladene Textur zu einer Quelle (mit „Alpha genutzt“), siehe [`material_desc`].
+pub type TexLookup<'a> = dyn Fn(&TexSource, bool) -> Option<(TextureId, bool)> + 'a;
+
+/// Textur eines Materials: `<File fileId>` oder ein Pfad (Default-Datei des Shaders, z. B. `default_alpha.png`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TexSource {
+    File(u32),
+    Path(PathBuf),
+}
+
+/// Was der Renderer aus einem Custom-Shader auswertet (siehe `docs/format/shaders.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShaderRender {
+    pub family: ShaderFamily,
+    /// Maske für den Ausschnitt (`mMaskMap` bzw. `alphaMap`, linear).
+    pub mask: Option<TexSource>,
+    pub alpha_source: AlphaSource,
+    /// Shader schneidet aus (`ALPHA_TESTED`: Baum-Shader; `ALPHA_MAP`).
+    pub alpha_test: bool,
+    pub alpha_threshold: f32,
+    pub season_atlas: bool,
+    pub backface_diffuse: [f32; 2],
+    pub flip_backface_normal: bool,
+    pub billboard: Option<BillboardParams>,
+}
+
+/// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
+pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> ShaderRender {
+    let mut out = ShaderRender {
+        family: ms.family,
+        mask: None,
+        alpha_source: AlphaSource::Diffuse,
+        alpha_test: false,
+        alpha_threshold: 0.5,
+        season_atlas: false,
+        backface_diffuse: [0.0, 0.0],
+        flip_backface_normal: true,
+        billboard: None,
+    };
+    let Some(r) = &ms.resolved else { return out };
+    let map_source = |name: &str| {
+        let m = r.map(name)?;
+        m.file_id.map(TexSource::File).or_else(|| m.default_filename.as_deref().map(|f| TexSource::Path(data(f))))
+    };
+    // Alpha aus der Maske: SEASONAL (Baum-Shader) vor ALPHA_MAP
+    if matches!(ms.family, ShaderFamily::TreeBranch | ShaderFamily::BillboardOctahedron) && r.has_define("SEASONAL") {
+        if let Some(src) = map_source("mMaskMap") {
+            out.mask = Some(src);
+            out.alpha_source = AlphaSource::SeasonalMask;
+            out.season_atlas = true;
+        }
+    } else if r.has_define("ALPHA_MAP") && (r.has_define("ALPHA_TESTED") || r.has_define("ALPHA_BLENDED")) {
+        // alphaMap ersetzt das Alpha (ALPHA_FS). Nur übernommen, wenn es wirkt (Ausschnitt/Blending): im
+        // vertexPaintShader ist ALPHA_TESTED auskommentiert, der Ausschnitt kommt dort aus Vertex-Alpha (ALPHA_GRADIENT),
+        // das der Editor noch nicht kennt → wie bisher Diffuse-Alpha.
+        if let Some(src) = map_source("alphaMap") {
+            out.mask = Some(src);
+            out.alpha_source = AlphaSource::MaskRed;
+        }
+    }
+    // Ausschnitt, wo der Shader ALPHA_TESTED setzt (CONFIG_DEFINES, z. B. Baum-Shader: SEASONAL bzw. TREE,
+    // placeableShader: ALPHA_MAP ohne Blending); sonst wirkt die Maske nur beim Alpha-Blending.
+    out.alpha_test = r.has_define("ALPHA_TESTED");
+    match ms.family {
+        ShaderFamily::TreeBranch => {
+            let b = r.value("backfaceDiffuseScale", [0.35, 0.0, 0.0, 0.0]);
+            out.backface_diffuse = [b[0], b[1]];
+            out.flip_backface_normal = r.value("isBackFaceNormalFlipped", [0.0; 4])[0] > 0.0;
+        }
+        ShaderFamily::BillboardOctahedron => {
+            let c = r.value("aabbCenter", [0.0; 4]);
+            let h = r.value("aabbHalfExtent", [1.0; 4]);
+            let g = r.value("atlasGridSize", [8.0; 4]);
+            out.billboard = Some(BillboardParams { center: [c[0], c[1], c[2]], half_extent: [h[0], h[1], h[2]], grid: g[0].round().clamp(2.0, 64.0) });
+            // Schwelle alphaClamp (DO_ALPHA_MASK_FS)
+            out.alpha_threshold = r.value("alphaClamp", [0.5; 4])[0];
+            let b = r.value("backfaceDiffuseScale", [0.35, 1.0, 0.0, 0.0]);
+            out.backface_diffuse = if r.has_define("TREE") { [b[0], b[1]] } else { [0.0, 1.0] };
+        }
+        ShaderFamily::Generic | ShaderFamily::Standard => {}
+    }
+    out
+}
+
+/// Texturen eines Materials mit Farbraum: Diffuse/Emissive sRGB, Normal/Gloss/Masken linear.
+pub fn material_texture_sources(m: &Material, shader: Option<&ShaderRender>) -> Vec<(TexSource, bool)> {
+    let mut v: Vec<(TexSource, bool)> = [(m.diffuse_file, true), (m.normal_file, false), (m.gloss_file, false), (m.emissive_file, true)]
+        .into_iter()
+        .filter_map(|(f, s)| f.map(|f| (TexSource::File(f), s)))
+        .collect();
+    if let Some(mask) = shader.and_then(|s| s.mask.clone()) {
+        v.push((mask, false));
+    }
+    v
+}
+
+/// Renderer-Material aus einem i3d-Material (+ ausgewertetem Custom-Shader). `tex(quelle, srgb)` liefert geladene
+/// Texturen (mit „Alpha genutzt“). Ohne geladene Diffuse Map gilt `diffuseColor` (sonst [`DEFAULT_COLOR`]).
+pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLookup) -> MaterialDesc {
+    let t = |f: Option<u32>, srgb: bool| f.and_then(|f| tex(&TexSource::File(f), srgb));
+    let diffuse = t(m.diffuse_file, true);
     let [smoothness, occlusion, metallic] = m.specular_color.unwrap_or(DEFAULT_SPECULAR);
-    MaterialDesc {
+    let mut d = MaterialDesc {
         color: m.diffuse_color.unwrap_or(DEFAULT_COLOR),
         smoothness,
         metallic,
         occlusion,
         bump_depth: m.bump_depth.unwrap_or(1.0),
         diffuse: diffuse.map(|d| d.0),
-        normal: m.normal_file.and_then(|f| tex(f, false)).map(|t| t.0),
-        gloss: m.gloss_file.and_then(|f| tex(f, false)).map(|t| t.0),
-        emissive: m.emissive_file.and_then(|f| tex(f, true)).map(|t| t.0),
+        normal: t(m.normal_file, false).map(|t| t.0),
+        gloss: t(m.gloss_file, false).map(|t| t.0),
+        emissive: t(m.emissive_file, true).map(|t| t.0),
         blend: m.alpha_blending,
         alpha_test: diffuse.is_some_and(|d| d.1),
+        ..Default::default()
+    };
+    if let Some(s) = shader {
+        d.family = s.family;
+        d.mask = s.mask.as_ref().and_then(|src| tex(src, false)).map(|t| t.0);
+        d.alpha_source = s.alpha_source;
+        // Ausschnitt: ALPHA_TESTED des Shaders; die Diffuse-Alpha-Heuristik nur, solange das Alpha aus der Diffuse
+        // Map kommt (z. B. vertexPaintShader: alphaMap = Überblendmaske, kein Ausschnitt).
+        d.alpha_test = s.alpha_test || (d.alpha_test && s.alpha_source == AlphaSource::Diffuse);
+        d.alpha_threshold = s.alpha_threshold;
+        d.season_atlas = s.season_atlas;
+        d.backface_diffuse = s.backface_diffuse;
+        d.flip_backface_normal = s.flip_backface_normal;
+        d.billboard = s.billboard;
     }
+    d
 }
 
 fn worker(q: Queue, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, generation: Arc<AtomicU64>, bc: bool) {
@@ -431,22 +624,74 @@ mod tests {
     #[test]
     fn material_desc_mapping() {
         let map = doc(XML);
-        let none = |_: u32, _: bool| None;
-        let col = material_desc(map.material(1).unwrap(), &none);
+        let none = |_: &TexSource, _: bool| None;
+        let col = material_desc(map.material(1).unwrap(), None, &none);
         assert_eq!(col.color, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!((col.smoothness, col.occlusion, col.metallic), (0.8, 1.0, 0.5), "specularColor = Glätte, AO, Metall [H]");
         assert!(!col.blend && col.diffuse.is_none());
         let m = map.material(2).unwrap();
-        assert_eq!(material_texture_files(m), vec![(1, true), (2, false), (3, false)]);
-        let t = material_desc(m, &none);
+        assert_eq!(material_texture_sources(m, None), vec![(TexSource::File(1), true), (TexSource::File(2), false), (TexSource::File(3), false)]);
+        let t = material_desc(m, None, &none);
         assert_eq!(t.color, DEFAULT_COLOR, "ohne geladene Diffuse Map");
         assert_eq!(t.bump_depth, 0.5);
         assert!(t.blend);
-        let loaded = |f: u32, srgb: bool| Some((TextureId(f * 10 + srgb as u32), true));
-        let t = material_desc(m, &loaded);
+        let loaded = |f: &TexSource, srgb: bool| match f {
+            TexSource::File(f) => Some((TextureId(f * 10 + srgb as u32), true)),
+            TexSource::Path(_) => None,
+        };
+        let t = material_desc(m, None, &loaded);
         assert_eq!((t.diffuse, t.normal, t.gloss), (Some(TextureId(11)), Some(TextureId(20)), Some(TextureId(30))));
         assert!(t.alpha_test);
         assert_eq!(t.pass(), render::MaterialPass::Blend, "Blending hat Vorrang vor Alpha-Test");
+    }
+
+    /// Maske nur als Alpha-Quelle, wenn der Shader ausschneidet: placeableShader `alphaMap` (ALPHA_TESTED) ja,
+    /// vertexPaintShader `…_alphaMap` (ALPHA_TESTED auskommentiert) nein → Diffuse-Alpha-Heuristik wie bisher.
+    #[test]
+    fn alpha_map_only_where_shader_cuts_out() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let Ok(map) = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }) else { return };
+        if !map.resolve_path("$data/shaders/vertexPaintShader.xml").is_file() {
+            return;
+        }
+        let vp = map.materials().iter().find(|m| m.name == "concreteDecal01_mat").unwrap();
+        let sr = shader_render_of(&map, vp);
+        assert_eq!((sr.mask.is_some(), sr.alpha_source, sr.alpha_test), (false, AlphaSource::Diffuse, false));
+        let pl = map
+            .materials()
+            .iter()
+            .find(|m| m.custom_shader_variation.as_deref() == Some("alphaMap") && !m.alpha_blending && !m.custom_maps.is_empty())
+            .unwrap();
+        let sr = shader_render_of(&map, pl);
+        assert_eq!((sr.mask.is_some(), sr.alpha_source, sr.alpha_test), (true, AlphaSource::MaskRed, true), "{}", pl.name);
+    }
+
+    #[test]
+    fn mask_alpha_source_disables_diffuse_heuristic() {
+        let sr = ShaderRender {
+            family: ShaderFamily::Generic,
+            mask: Some(TexSource::File(9)),
+            alpha_source: AlphaSource::MaskRed,
+            alpha_test: false,
+            alpha_threshold: 0.5,
+            season_atlas: false,
+            backface_diffuse: [0.0; 2],
+            flip_backface_normal: true,
+            billboard: None,
+        };
+        let map = doc(XML);
+        let m = map.material(2).unwrap();
+        let loaded = |f: &TexSource, _: bool| match f {
+            TexSource::File(f) => Some((TextureId(*f), true)),
+            TexSource::Path(_) => None,
+        };
+        let mut nb = m.clone();
+        nb.alpha_blending = false;
+        let d = material_desc(&nb, Some(&sr), &loaded);
+        assert_eq!(d.pass(), render::MaterialPass::Opaque);
+        let d = material_desc(&nb, Some(&ShaderRender { alpha_test: true, ..sr.clone() }), &loaded);
+        assert_eq!(d.pass(), render::MaterialPass::Cutout, "placeableShader alphaMap: ALPHA_TESTED");
+        assert_eq!(d.mask, Some(TextureId(9)));
     }
 
     #[test]
@@ -476,4 +721,160 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Baum aus dem Basegame (nur lesen), `None` ohne mapUS/Basegame.
+    pub(crate) fn oak() -> Option<MapDocument> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).ok()?;
+        let oak = map.resolve_path("$data/maps/trees/oak/oak_stage05.i3d");
+        if !oak.is_file() {
+            eprintln!("SKIP: Basegame fehlt");
+            return None;
+        }
+        MapDocument::open(&oak).ok()
+    }
+
+    /// Bug (Nutzer): LOD0-Laub (`treeBranchShader`, Variante SEASONAL) erscheint als deckende, zackige Dreiecke.
+    /// Die Silhouette steckt nicht im Diffuse-Alpha (BC1 ohne Alpha), sondern in `mMaskMap` (R = Äste, G = Blätter).
+    #[test]
+    fn tree_branch_material_cuts_out_leaves() {
+        let Some(map) = oak() else { return };
+        let m = map.materials().iter().find(|m| m.name == "oakBranch_mat").unwrap();
+        let sr = shader_render_of(&map, m);
+        // alle Dateien „geladen“ (TextureId = fileId); Alpha-Analyse wie im Loader
+        let analyzed = |src: &TexSource, srgb: bool| {
+            let TexSource::File(fid) = src else { return None };
+            let path = assets::resolve_texture_path(&map.file(*fid)?.path)?;
+            let data = assets::load_texture(&path, &LoadOptions { max_size: 64 }).ok()?;
+            Some((TextureId(*fid), srgb && data.alpha_info().is_some_and(|a| a.is_used())))
+        };
+        let desc = material_desc(m, Some(&sr), &analyzed);
+        assert_eq!(desc.pass(), render::MaterialPass::Cutout, "Laub muss ausgeschnitten werden");
+        assert_eq!(desc.alpha_source, AlphaSource::SeasonalMask);
+        assert!(desc.season_atlas);
+        assert_eq!(desc.backface_diffuse, [0.35, 0.0], "backfaceDiffuseScale (Default der XML)");
+        assert!(!desc.flip_backface_normal, "isBackFaceNormalFlipped = 0");
+        let mask_fid = desc.mask.expect("Maske").0;
+        assert_eq!(map.file(mask_fid).unwrap().filename, "$data/maps/trees/oak/oakBranch_mask.png");
+        assert_eq!(material_texture_sources(m, Some(&sr)).last(), Some(&(TexSource::File(mask_fid), false)), "Maske wird geladen (linear)");
+
+        // objektiv: unter den Dreiecks-Schwerpunkten des Laubs (LOD0Attachments) ist die gewählte Maske deckend,
+        // obwohl die Maske insgesamt überwiegend durchsichtig ist (Diffuse-Alpha wäre überall 1).
+        let mesh = map.shapes().unwrap().meshes().find(|s| s.id == 2).unwrap();
+        let path = assets::resolve_texture_path(&map.file(mask_fid).unwrap().path).unwrap();
+        let tex = assets::load_texture(&path, &LoadOptions { max_size: 1024 }).unwrap();
+        let px = tex.decode_level(0).unwrap();
+        let (w, h) = (tex.width as usize, tex.height as usize);
+        let alpha = |uv: [f32; 2]| {
+            let g = render::geometry::gpu_uv(uv); // GPU: Zeile 0 oben
+            let x = ((g[0].rem_euclid(1.0)) * w as f32) as usize;
+            let y = ((g[1].rem_euclid(1.0)) * h as f32) as usize;
+            let i = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+            (px[i] as f32 + px[i + 1] as f32) / 255.0 // R (Äste) + G (Blätter)
+        };
+        let uvs = mesh.uvs[0].as_deref().unwrap();
+        let idx = mesh.indices_u32();
+        let tris = idx.len() / 3;
+        let covered = idx
+            .chunks_exact(3)
+            .filter(|t| {
+                let c = [0, 1].map(|k| t.iter().map(|&i| uvs[i as usize][k]).sum::<f32>() / 3.0);
+                alpha(c) >= 0.5
+            })
+            .count();
+        let overall = (0..h * w).filter(|i| (px[i * 4] as f32 + px[i * 4 + 1] as f32) / 255.0 >= 0.5).count() as f32 / (w * h) as f32;
+        let frac = covered as f32 / tris as f32;
+        eprintln!("Laub: {tris} Dreiecke, {:.1} % Schwerpunkte deckend; Maske insgesamt {:.1} % deckend", frac * 100.0, overall * 100.0);
+        assert!(frac > 0.7 && frac > 1.5 * overall, "{frac} vs. {overall}");
+        assert!(overall < 0.5, "{overall}");
+    }
+
+    pub(crate) fn shader_render_of(map: &MapDocument, m: &Material) -> ShaderRender {
+        let cache = ShaderCache::default();
+        let file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
+        let ms = cache.material_shader(m, &file).expect("Custom-Shader");
+        assert!(ms.xml.is_some(), "{}", ms.path.display());
+        shader_render(&ms, &|s| map.resolve_path(s))
+    }
+
+
+    /// Bug (Nutzer): LOD1 (`billboardSemiOctahedronShader`) als dunkle braune Klötze: feste, geratene Kachel,
+    /// kein Ausschnitt. Erwartet: Impostor-Familie mit aabb-Parametern, Alpha aus `mMaskMap`.
+    #[test]
+    fn billboard_material_is_impostor_with_mask() {
+        let Some(map) = oak() else { return };
+        let m = map.materials().iter().find(|m| m.name == "oak_stage05LOD_mat").unwrap();
+        let sr = shader_render_of(&map, m);
+        let all = |src: &TexSource, _: bool| match src {
+            TexSource::File(fid) => Some((TextureId(*fid), false)),
+            TexSource::Path(_) => None,
+        };
+        let desc = material_desc(m, Some(&sr), &all);
+        assert!(desc.is_billboard(), "{:?}", desc.family);
+        let bb = desc.billboard.unwrap();
+        assert_eq!((bb.center, bb.half_extent, bb.grid), ([0.131, 12.039, 0.438], [11.342, 13.259, 13.203], 8.0));
+        assert_eq!(desc.pass(), render::MaterialPass::Impostor, "eigene Impostor-Pipelines (Alpha-Test im fs_billboard)");
+        assert!(desc.alpha_test && desc.mask.is_some(), "Ausschnitt aus der Maske");
+        assert_eq!((desc.alpha_source, desc.season_atlas, desc.alpha_threshold), (AlphaSource::SeasonalMask, true, 0.5));
+        assert_eq!(desc.backface_diffuse, [0.35, 1.0]);
+        assert_eq!(map.file(desc.mask.unwrap().0).unwrap().filename, "$data/maps/trees/oak/oak_stage05LOD_mask.png");
+    }
+
+    /// Impostor-Kachelwahl gegen echte Daten: Für jede Kachel (GIANTS-Raster, Zeile 0 = unten im Bild) liegt die
+    /// orthografische Projektion der LOD0-Geometrie entlang der Kachel-Blickrichtung auf deckenden Texeln der
+    /// Maske (R + G). Die Alternative ohne Zeilen-Spiegelung passt deutlich schlechter.
+    #[test]
+    fn impostor_tiles_match_lod0_silhouette() {
+        use render::assets::shader_xml::{hemi_octahedron_dir, impostor_image_row};
+        let Some(map) = oak() else { return };
+        let m = map.materials().iter().find(|m| m.name == "oak_stage05LOD_mat").unwrap();
+        let sr = shader_render_of(&map, m);
+        let bb = sr.billboard.unwrap();
+        let Some(TexSource::File(mask)) = sr.mask else { panic!("Maske") };
+        let path = assets::resolve_texture_path(&map.file(mask).unwrap().path).unwrap();
+        let tex = assets::load_texture(&path, &LoadOptions { max_size: 1024 }).unwrap();
+        let px = tex.decode_level(0).unwrap();
+        let size = tex.width as usize;
+        let grid = bb.grid as u32;
+        let tile = size / grid as usize;
+        let points: Vec<[f32; 3]> = map.shapes().unwrap().meshes().filter(|s| s.id == 1 || s.id == 2).flat_map(|s| s.positions.iter().copied()).collect();
+        let score = |flip: bool| {
+            let mut sum = 0.0;
+            let mut worst = f32::MAX;
+            for fx in 0..grid {
+                for fy in 0..grid {
+                    let n = hemi_octahedron_dir([fx as f32 / (grid - 1) as f32, fy as f32 / (grid - 1) as f32]);
+                    let n = render::glam::Vec3::from(n);
+                    let up = if n.y.abs() <= 0.999 { render::glam::Vec3::Y } else { render::glam::Vec3::Z };
+                    let px_ = n.cross(up).normalize();
+                    let py_ = px_.cross(n).normalize();
+                    let row = if flip { impostor_image_row(fy, grid) } else { fy } as usize;
+                    let (mut hit, mut cnt) = (0.0, 0);
+                    for p in &points {
+                        let q = render::glam::Vec3::from(*p) - render::glam::Vec3::from(bb.center);
+                        let u = q.dot(-px_) / (2.0 * bb.half_extent[0]) + 0.5;
+                        let v = 0.5 - q.dot(py_) / (2.0 * bb.half_extent[1]);
+                        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                            continue;
+                        }
+                        let x = fx as usize * tile + (u * tile as f32) as usize;
+                        let y = row * tile + (v * tile as f32) as usize;
+                        let i = (y * size + x) * 4;
+                        hit += ((px[i] as f32 + px[i + 1] as f32) / 255.0).min(1.0);
+                        cnt += 1;
+                    }
+                    let s = hit / cnt.max(1) as f32;
+                    sum += s;
+                    worst = worst.min(s);
+                }
+            }
+            (sum / (grid * grid) as f32, worst)
+        };
+        let (good, worst) = score(true);
+        let (bad, _) = score(false);
+        eprintln!("Impostor-Kacheln: Ø Deckung {good:.3} (schlechteste Kachel {worst:.3}), ungespiegelt {bad:.3}");
+        assert!(good > 0.75 && worst > 0.7, "{good} {worst}");
+        assert!(good > bad + 0.05, "{good} vs. {bad}");
+    }
+
 }

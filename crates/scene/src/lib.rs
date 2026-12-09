@@ -42,7 +42,7 @@ pub use math::Transform;
 pub use paths::PathConfig;
 pub use render::{group_by_shape, ExtractOptions, RenderInstance};
 pub use selection::Selection;
-pub use tables::{FileEntry, Material, MaterialTexture};
+pub use tables::{CustomMap, FileEntry, Material, MaterialTexture};
 pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};
 
 /// Re-exports for consumers (math types in the API).

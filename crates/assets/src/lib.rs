@@ -2,7 +2,7 @@
 //!
 //! Aktuell: Texturen (DDS mit BC1–BC7 / unkomprimiert, PNG), Pfadauflösung wie GIANTS
 //! (`.png`-Referenz → gleichnamige `.dds`), Mip-Begrenzung, CPU-Dekompression (Fallback ohne
-//! BC-Unterstützung der GPU) und Alpha-Analyse (Alpha-Test-Erkennung).
+//! BC-Unterstützung der GPU) und Alpha-Analyse (Alpha-Test-Erkennung); GIANTS-Shader-XMLs ([`shader_xml`]).
 //!
 //! ```no_run
 //! use assets::{load_texture, resolve_texture_path, LoadOptions};
@@ -16,6 +16,7 @@ pub mod dds;
 mod format;
 mod png_load;
 mod resolve;
+pub mod shader_xml;
 mod texture;
 
 pub use format::TexFormat;

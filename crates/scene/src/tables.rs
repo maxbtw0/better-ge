@@ -29,6 +29,14 @@ pub struct MaterialTexture {
     pub file_id: u32,
 }
 
+/// `<Custommap name fileId>` (custom-shader texture, names defined by the shader XML).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomMap {
+    pub node: NodeId,
+    pub name: String,
+    pub file_id: u32,
+}
+
 /// `<Material>`: the standard (non-custom-shader) fields of the GE material editor.
 /// Mapping to GE fields, see `docs/format/i3d-scene.md` ("Materialien").
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +69,8 @@ pub struct Material {
     pub textures: Vec<MaterialTexture>,
     /// `<CustomParameter name value>` children.
     pub custom_parameters: Vec<(String, String)>,
+    /// `<Custommap name fileId>` children (also listed in `textures` with slot `Custommap`).
+    pub custom_maps: Vec<CustomMap>,
 }
 
 impl Material {
@@ -138,6 +148,7 @@ impl Tables {
                     alpha_blending: doc.get_raw(m, "alphaBlending") == Some("true"),
                     textures: Vec::new(),
                     custom_parameters: Vec::new(),
+                    custom_maps: Vec::new(),
                 };
                 for c in doc.children(m) {
                     let tag = doc.tag(c);
@@ -156,6 +167,10 @@ impl Tables {
                         }
                         "Glossmap" => mat.gloss_file = Some(fid),
                         "Emissivemap" => mat.emissive_file = Some(fid),
+                        "Custommap" => {
+                            let name = doc.get(c, "name").map(|s| s.into_owned()).unwrap_or_default();
+                            mat.custom_maps.push(CustomMap { node: c, name, file_id: fid });
+                        }
                         _ => {}
                     }
                     mat.textures.push(MaterialTexture { node: c, slot: tag.to_string(), file_id: fid });

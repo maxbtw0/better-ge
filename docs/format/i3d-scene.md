@@ -61,7 +61,8 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   Decals werden nicht gezeichnet, andere als normales Mesh (Test `terrain_decal_shapes_follow_non_renderable`).
   mapUS: 1.368 Shapes `terrainDecal="true" renderedInViewports="false" castsShadows="false"` (ohne nonRenderable),
   2 mit nonRenderable; 2 weitere `renderedInViewports="false"` ohne terrainDecal. [H] Bedeutung von
-  `renderedInViewports="false"` (In Ansichtsfenstern gerendert) für die Darstellung offen – zeichnen wir derzeit.
+  `renderedInViewports="false"` (In Ansichtsfenstern gerendert) offen; gezeichnet wird es, außer zusammen mit
+  `castsShadows="true"` (Schatten-Proxy, z. B. `proxyMesh` der Bäume → ausgeblendet [H], siehe `shaders.md`).
 - **LOD [H]:** `TransformGroup lodDistance="d0 d1 …"` – Kind *i* (Scene-Node-Reihenfolge) ist aktiv, wenn der Abstand
   Kamera → Weltposition der LOD-Gruppe in `[d_i, d_{i+1})` liegt (letztes Kind bis ∞); gilt für den ganzen Teilbaum
   des Kindes. mapUS: 21.300 LOD-Gruppen, meist `"0 15"`/`"0 25"` mit LOD0/LOD1.
@@ -82,10 +83,9 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   Attribute-Panel (Datei, Pfad, Ladezustand, Nodes/Meshes/Instanzen) – Begründung: der Scenegraph spiegelt das
   Dokument (163.728 Zeilen in mapUS) und alle Befehle arbeiten auf ihm; ein ausgegrauter Fremd-Unterbaum bräuchte
   ein zweites, nicht editierbares Node-Modell in Scenegraph/Suche/Auswahl. Später möglich, wenn GE-Verhalten geklärt.
-- **Billboard-Impostor [H]:** Baum-LOD1 nutzen `billboardSemiOctahedronShader` (flacher Stern in der lokalen XY-Ebene,
-  UV 0..1 für **eine** Kachel eines 8×8-Atlas, `uvScale 0.125`; Silhouette im `billboardDepth`-Atlas, Diffuse-Alpha
-  deckend). Näherung im Editor: Mesh um die Hochachse zur Kamera gedreht, feste Kachel (unten links), doppelseitig.
-  Echte Blickrichtungs-Auswahl der Kachel + Silhouette offen.
+- **Baum-Shader / Billboard-Impostor:** siehe `shaders.md` – LOD0-Laub (`treeBranchShader`) schneidet über `mMaskMap`
+  (R + G) aus [V], LOD1 (`billboardSemiOctahedronShader`) wählt die Kachel des 8×8-Atlas aus der Blickrichtung
+  (Halbkugel-Oktaeder, drei Kacheln überblendet, Rasterzeile 0 unten im Bild [V]).
 - Kamera `persp` → Editor-Kamera: Blickrichtung = `R · (0, 0, −1)`; Rückweg R = Ry(yaw)·Rx(pitch), kein Roll
   [V: Roundtrip-Test mit den mapUS-Werten; GE-Blickrichtung selbst noch [H]].
 
@@ -107,7 +107,7 @@ Datenbasis: mapUS (662 Materialien) + alle 5.079 Basegame-i3ds (39.072 Materiali
 | Alpha Blending | `Material alphaBlending="true"` | [V] (4.658× `true`, 1× `false`) |
 | Refl. | Kind `<Reflectionmap type="planar" refractiveIndex bumpScale>` | [H] (141×); `<Refractionmap coeff bumpScale type withSSRData>` (178×) |
 | Shading Rate | `Material shadingRate="2x2"` | [V] Werte `2x1`, `2x2`, `2x4`, `4x4` (48×); [H] `1x1` = Attribut fehlt |
-| Custom Shader | `customShaderId` → `<File>` (Shader-XML), `customShaderVariation`, Kinder `<CustomParameter name value>`, `<Custommap name fileId>` | [V] (noch nicht dargestellt) |
+| Custom Shader | `customShaderId` → `<File>` (Shader-XML), `customShaderVariation`, Kinder `<CustomParameter name value>`, `<Custommap name fileId>` | [V] Auflösung gegen die Shader-XML und Darstellung: `shaders.md` |
 
 - `cosPower`, `specularColor` als echte Spekularfarbe u. ä. kommen in FS25-i3ds nicht vor.
 - Kinder-Reihenfolge [V]: die Standard-Slots stehen immer in der Folge `Reflectionmap/Refractionmap, Texture, Normalmap,

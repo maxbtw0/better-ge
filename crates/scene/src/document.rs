@@ -782,6 +782,47 @@ impl MapDocument {
                 Ok((none, delta))
             }
             Command::SetMaterialTexture { material, slot, filename } => self.apply_material_texture(*material, slot, filename.as_deref()),
+            Command::SetCustomParameter { material, name, value } => self.apply_custom_parameter(*material, name, value.as_deref()),
+        }
+    }
+
+    fn apply_custom_parameter(&mut self, mat: NodeId, name: &str, value: Option<&str>) -> Result<(CommandOutput, Delta)> {
+        self.check_el(mat)?;
+        if self.doc.tag(mat) != "Material" {
+            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+        }
+        if name.is_empty() {
+            return Err(SceneError::Invalid("empty custom parameter name".into()));
+        }
+        let existing = self.doc.children(mat).find(|&c| self.doc.tag(c) == "CustomParameter" && self.doc.get(c, "name").as_deref() == Some(name));
+        match (existing, value) {
+            (Some(e), Some(v)) => {
+                let v = v.to_string();
+                let (_, delta) = history::record(&mut self.doc, [e], false, vec![mat, e], |d| {
+                    d.set(e, "value", &v);
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((CommandOutput::default(), delta))
+            }
+            (Some(e), None) => {
+                let mut slots = Vec::new();
+                history::structural_slots(&self.doc, e, &mut slots);
+                let (_, delta) = history::record(&mut self.doc, slots, true, vec![mat], |d| d.remove(e).map_err(SceneError::from))?;
+                Ok((CommandOutput::default(), delta))
+            }
+            (None, Some(v)) => {
+                let elems: Vec<NodeId> = self.doc.children(mat).collect();
+                let at = elems.iter().rposition(|&c| self.doc.tag(c) == "CustomParameter").map_or(0, |i| i + 1);
+                let mut slots = Vec::new();
+                history::parent_slots(&self.doc, mat, &mut slots);
+                let (name, v) = (name.to_string(), v.to_string());
+                let (_, delta) = history::record(&mut self.doc, slots, true, vec![mat], |d| {
+                    let e = d.create_element_with("CustomParameter", &[("name", &name), ("value", &v)]);
+                    d.insert_child(mat, at, e).map_err(SceneError::from)
+                })?;
+                Ok((CommandOutput::default(), delta))
+            }
+            (None, None) => Err(SceneError::Invalid(format!("material has no custom parameter {name:?}"))),
         }
     }
 
