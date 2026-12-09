@@ -368,3 +368,29 @@ mod tests {
         assert!(!issues.iter().any(|i| matches!(i.kind, IssueKind::SharedFarmland { .. } | IssueKind::TouchesFarmland { .. } | IssueKind::NoFarmland)));
     }
 }
+
+#[cfg(test)]
+mod map_us_paint {
+    use super::*;
+    use std::path::Path;
+
+    /// Nutzerbericht 2026-12-10: auf mapUS „Cultivated malen“ / „Farmland malen“ ohne sichtbare Wirkung.
+    #[test]
+    fn map_us_ground_and_farmland_paint_change_pixels() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        if !p.exists() {
+            return;
+        }
+        let mut map = MapDocument::open_with(&p, crate::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let c = glam::Vec3::new(-576.0, 0.0, 448.0);
+        let pts: Vec<glam::Vec3> = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)].iter().map(|&(x, z)| c + glam::Vec3::new(x, 0.0, z)).collect();
+        let f = map.create_field(&pts, c).unwrap();
+        let g = map.paint_field_ground(&[f], 2).unwrap();
+        eprintln!("Boden: {g:?}");
+        assert!(g.pixels > 6000, "{g:?}");
+        let fl = map.paint_field_farmlands(&[f]).unwrap();
+        eprintln!("Farmland: {fl:?}");
+        assert!(fl.pixels > 300, "{fl:?}");
+        assert_eq!(map.farmland_at(c.x, c.z).unwrap(), map.field_set().by_node(f).unwrap().index as u32 + 1);
+    }
+}

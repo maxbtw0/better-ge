@@ -198,7 +198,7 @@ pub fn ui(
         let tg = targets(st, o);
         section(ui, "shape", format!("{} Form & Punkte", icons::POLYGON), true, |ui| shape_section(ui, st, o, &tg));
         section(ui, "names", format!("{} Namen & Reihenfolge", icons::SORT_ASCENDING), false, |ui| names_section(ui, st, o, &tg));
-        section(ui, "paint", format!("{} Karte bemalen", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, o, &tg));
+        section(ui, "paint", format!("{} Karte bemalen", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, view, o, &tg));
         section(ui, "start", format!("{} Startfrucht & Missionen", icons::PLANT), false, |ui| start_section(ui, st, o));
         section(ui, "validate", format!("{} Prüfen", icons::CHECK_CIRCLE), false, |ui| validate_section(ui, st, o, theme, requests));
         section(ui, "display", format!("{} Anzeige im Viewport", icons::EYE), false, |ui| display_section(ui, view, o));
@@ -417,13 +417,16 @@ fn names_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     });
 }
 
-fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, tg: &[NodeId]) {
+/// Hinweis nach dem Boden-Malen: Die Daten stimmen, der Viewport zeigt den Feldboden aber noch nicht.
+const GROUND_NOT_RENDERED: &str = "im Viewport noch nicht sichtbar (Feldboden-Rendering fehlt), im GE nach dem Speichern zu sehen";
+
+fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, tg: &[NodeId]) {
     let has = no_targets_hint(ui, tg);
     let ground = o.map.plane_def_by_name(GROUND_LAYER);
     let options: Vec<(u32, String)> = ground.as_ref().and_then(|d| d.group("GroundType")).map(|g| g.options.clone()).unwrap_or_default();
     ui.add_enabled_ui(has, |ui| {
         grid(ui, "paint", |ui| {
-            row(ui, "Boden", "GroundType im Polygon (terrainDetail)", |ui| {
+            row(ui, "Boden", "GroundType im Polygon (terrainDetail). Wird gespeichert und im GE angezeigt; unser Viewport rendert den Feldboden noch nicht.", |ui| {
                 let cur = options.iter().find(|x| x.0 == st.ground_value).map_or(st.ground_value.to_string(), |x| x.1.clone());
                 egui::ComboBox::from_id_salt("ground_value").selected_text(cur).show_ui(ui, |ui| {
                     for (v, n) in &options {
@@ -432,11 +435,11 @@ fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
                 });
                 if ui.button("Malen").on_hover_text("GE „Felder neu malen“").clicked() {
                     let r = o.map.paint_field_ground(tg, st.ground_value);
-                    report(st, "Boden malen", r, |p| format!("{} px", p.pixels));
+                    report(st, "Boden malen", r, |p| format!("{} px gesetzt – {GROUND_NOT_RENDERED}", p.pixels));
                 }
                 if ui.button("Löschen").on_hover_text("GroundType = 0 (GE „Felder löschen“)").clicked() {
                     let r = o.map.paint_field_ground(tg, 0);
-                    report(st, "Boden löschen", r, |p| format!("{} px", p.pixels));
+                    report(st, "Boden löschen", r, |p| format!("{} px gelöscht – {GROUND_NOT_RENDERED}", p.pixels));
                 }
             });
             row(ui, "Foliage", "Alle FoliageMultiLayer im Polygon leeren: Früchte, Wiese, Büsche, Unkraut, Steine … (Boden bleibt)", |ui| {
@@ -448,7 +451,11 @@ fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
             row(ui, "Ackerland", "GE „Felder in Ackerland verwandeln“: farmlands = Position des Felds + 1", |ui| {
                 if ui.button("Farmland malen").clicked() {
                     let r = o.map.paint_field_farmlands(tg);
-                    report(st, "Farmland malen", r, |p| format!("{} px", p.pixels));
+                    if r.is_ok() {
+                        // Farmlands sind nur über die Anzeige sichtbar → einschalten
+                        view.show_farmlands = true;
+                    }
+                    report(st, "Farmland malen", r, |p| format!("{} px – Farmland-Anzeige eingeschaltet", p.pixels));
                 }
             });
         });
@@ -652,7 +659,11 @@ fn display_section(ui: &mut egui::Ui, view: &mut FieldViewState, o: &mut OpenMap
             }
         });
     });
-    ui.label(RichText::new("Das Overlay ist nur sichtbar, solange dieses Fenster offen ist.").weak().small());
+    ui.label(
+        RichText::new("Das Overlay ist nur sichtbar, solange dieses Fenster offen ist. Klick auf einen Polygonpunkt wählt den Punkt (dann mit dem Gizmo verschieben), Klick auf den Feldnamen wählt das Feld.")
+            .weak()
+            .small(),
+    );
 }
 
 #[cfg(test)]

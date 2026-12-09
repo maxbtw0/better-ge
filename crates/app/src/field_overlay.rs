@@ -36,6 +36,8 @@ pub struct DrawMode {
 }
 
 struct FieldShape {
+    node: scene::NodeId,
+    point_nodes: Vec<scene::NodeId>,
     name: String,
     selected: bool,
     ha: f32,
@@ -54,6 +56,11 @@ struct Cache {
     fields: Vec<FieldShape>,
     frame: Option<TerrainFrame>,
 }
+
+/// Fangradius für Polygonpunkte (Bildschirmpunkte).
+const POINT_PICK_PX: f32 = 8.0;
+/// Halbe Größe der klickbaren Fläche um das Feld-Label (zwei Textzeilen).
+const LABEL_PICK_HALF: Vec2 = Vec2::new(40.0, 17.0);
 
 /// Höhe auf dem Terrain (+ Versatz) mit Fallback.
 fn h(t: Option<&TerrainData>, x: f32, z: f32, fallback: f32) -> f32 {
@@ -149,6 +156,8 @@ impl FieldViewState {
                 let triangles = geom::triangulate(&xz).into_iter().map(|[a, b, c]| [at(xz[a]), at(xz[b]), at(xz[c])]).collect();
                 let frame = geom::inner_frame(&xz, 3.0).into_iter().map(|q| q.map(at)).collect();
                 FieldShape {
+                    node: f.node,
+                    point_nodes: f.points.iter().map(|p| p.node).collect(),
                     name: f.name.clone(),
                     selected: selected_fields.contains(&f.node),
                     ha: f.area_ha(),
@@ -163,6 +172,39 @@ impl FieldViewState {
             .collect();
         let frame = self.cache.as_ref().and_then(|c| c.frame).or_else(|| o.map.terrain_frame());
         self.cache = Some(Cache { revision: rev, selection: sel, fields, frame });
+    }
+
+    /// Feld-Overlay sichtbar (Toolkit offen und „Felder anzeigen“ an).
+    pub fn fields_visible(&self) -> bool {
+        self.toolkit_open && self.show_fields
+    }
+
+    /// Klick im Viewport: Polygonpunkt (bis 8 px) vor Feld-Label (Name/ha). `None` = nichts getroffen.
+    pub fn hit_test(&mut self, o: &OpenMap, view: &View, pos: Vec2) -> Option<scene::NodeId> {
+        if !self.fields_visible() {
+            return None;
+        }
+        self.rebuild(o);
+        let cache = self.cache.as_ref()?;
+        let mut best: Option<(f32, scene::NodeId)> = None;
+        for f in &cache.fields {
+            for (p, &n) in f.points.iter().zip(&f.point_nodes) {
+                if let Some(q) = view.project(*p) {
+                    let d = q.distance(pos);
+                    if d <= POINT_PICK_PX && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, n));
+                    }
+                }
+            }
+        }
+        if let Some((_, n)) = best {
+            return Some(n);
+        }
+        cache.fields.iter().find_map(|f| {
+            let q = view.project(f.label?)?;
+            let d = (pos - q).abs();
+            (d.x <= LABEL_PICK_HALF.x && d.y <= LABEL_PICK_HALF.y).then_some(f.node)
+        })
     }
 
     /// Zeichnet alle Overlays.

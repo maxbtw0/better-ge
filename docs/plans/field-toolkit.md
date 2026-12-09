@@ -32,7 +32,8 @@ Bedienung: Fenster → Field Toolkit. Aufbau in einklappbaren Abschnitten: Felde
 oder „alle Felder“. Zeichnen: Linksklick setzt Punkte, Doppelklick/Enter schließt, Rücktaste löscht den letzten, Esc bricht
 ab. Gemalte Density Maps und die fields.xml werden mit Strg+S geschrieben; liegen sie im Basegame (`$data`), wird das
 Speichern verweigert (Dateien lokal kopieren, `<File>` umstellen – wie in T3/T8). Das Overlay ist nur bei offenem Toolkit
-sichtbar (wie das GE-Debug-Rendering).
+sichtbar (wie das GE-Debug-Rendering). Im Overlay wählt ein Klick auf einen Polygonpunkt (8 px Fangradius) den Punkt-Node
+(dann mit dem Gizmo verschieben), ein Klick auf das Feld-Label den Feld-Node; der Scenegraph klappt dorthin auf.
 
 Funde bei der Umsetzung:
 - **Rasterregel [V, GE-Test T8]**: GE setzt ein Texel, wenn sein Quadrat das Polygon echt schneidet; bei Info-Layern

@@ -128,9 +128,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             _ => false,
         };
 
-    // ---- Picking (Linksklick, Strg = umschalten)
+    // ---- Feld-Overlay: Klick auf Polygonpunkt oder Feld-Label wählt diesen Node (vor dem normalen Picking)
+    let mut overlay_consumed = false;
+    if let (Some(o), Some(pos), false) = (open.as_deref_mut(), resp.hover_pos(), st.navigating || gizmo_consumed || st.gizmo_hover.is_some()) {
+        if st.fields.fields_visible() && st.fields.hit_test(o, &view, Vec2::new(pos.x, pos.y)).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     if let Some(o) = open.as_deref_mut() {
         if resp.clicked() && !gizmo_consumed {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some(node) = st.fields.hit_test(o, &view, Vec2::new(pos.x, pos.y)) {
+                    if ui.input(|i| i.modifiers.command) {
+                        o.map.selection.toggle(node);
+                    } else {
+                        o.map.selection.set([node]);
+                    }
+                    overlay_consumed = true;
+                }
+            }
+        }
+    }
+
+    // ---- Picking (Linksklick, Strg = umschalten)
+    if let Some(o) = open.as_deref_mut() {
+        if resp.clicked() && !gizmo_consumed && !overlay_consumed {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
                 let ray = st.camera.ray(ndc, rect.width() / rect.height());
@@ -615,6 +637,40 @@ mod tests {
         assert_eq!(h.o.map.selection.nodes(), [f.node]);
         assert!(h.o.map.undo());
         assert!(h.o.map.field_set().root.is_none(), "ein Undo-Schritt entfernt Feld und Wurzel");
+    }
+
+    /// Feld-Overlay an: Klick auf einen Polygonpunkt wählt den Punkt, Klick auf das Label (Name/ha) das Feld.
+    #[test]
+    fn clicking_field_overlay_selects_point_or_field() {
+        let mut h = Harness::new();
+        let n = 257u32;
+        let t = render::terrain::TerrainData::new(n, n, vec![0; (n * n) as usize], 255.0, 1.0, render::glam::Mat4::IDENTITY);
+        h.o.terrain = Some(std::sync::Arc::new(t));
+        let pts = [Vec3::new(-20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, 20.0), Vec3::new(-20.0, 0.0, 20.0)];
+        let field = crate::field_overlay::create_drawn_field(&mut h.o, &pts).unwrap();
+        h.o.map.selection.clear();
+        h.st.camera.look_at(Vec3::new(0.0, 120.0, 50.0), Vec3::ZERO);
+        h.st.fields = crate::field_overlay::FieldViewState::new();
+        h.st.fields.toolkit_open = true;
+        h.run(Vec::new());
+        let click = |h: &mut Harness, p: egui::Pos2| {
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, PointerButton::Primary, true);
+            h.button(p, PointerButton::Primary, false);
+        };
+        // Punkt 3 (20, 0, 20), knapp daneben geklickt
+        let p3 = h.screen(Vec3::new(20.0, 0.0, 20.0)) + egui::vec2(3.0, -2.0);
+        click(&mut h, p3);
+        let point = h.o.map.field_set().fields[0].points[2].node;
+        assert_eq!(h.o.map.selection.nodes(), [point], "Polygonpunkt ausgewählt");
+        // Label in der Polygon-Mitte
+        let label = h.screen(Vec3::new(0.0, 0.1, 0.0));
+        click(&mut h, label);
+        assert_eq!(h.o.map.selection.nodes(), [field], "Feld ausgewählt");
+        // Overlay aus → normales Picking (nichts getroffen → Auswahl leer)
+        h.st.fields.show_fields = false;
+        click(&mut h, p3);
+        assert!(h.o.map.selection.is_empty());
     }
 
     #[test]
