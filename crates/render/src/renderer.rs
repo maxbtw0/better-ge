@@ -107,6 +107,59 @@ pub struct SceneInstance {
     pub lod: Option<LodRange>,
     pub visible: bool,
     pub selected: bool,
+    /// `doubleSided="true"`: ohne Backface-Culling zeichnen (sonst einseitig wie im GE).
+    pub double_sided: bool,
+}
+
+/// Rasterizer-Variante einer Instanz: Culling (einseitig/doppelseitig) × Windung (gespiegelt bei negativer
+/// Determinante der Weltmatrix). Jede Variante hat je Material-Pass eine eigene Pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CullVariant {
+    pub double_sided: bool,
+    /// Weltmatrix spiegelt (det < 0) → Dreiecke erscheinen im Uhrzeigersinn, `FrontFace::Cw`.
+    pub mirrored: bool,
+}
+
+impl CullVariant {
+    pub const COUNT: usize = 4;
+    pub const ALL: [CullVariant; 4] = [
+        CullVariant { double_sided: false, mirrored: false },
+        CullVariant { double_sided: false, mirrored: true },
+        CullVariant { double_sided: true, mirrored: false },
+        CullVariant { double_sided: true, mirrored: true },
+    ];
+
+    /// Variante für eine Instanz.
+    pub fn of(double_sided: bool, model: &Mat4) -> CullVariant {
+        CullVariant { double_sided, mirrored: model.determinant() < 0.0 }
+    }
+
+    pub fn index(self) -> usize {
+        self.double_sided as usize * 2 + self.mirrored as usize
+    }
+
+    /// Culling-Modus der Pipeline.
+    pub fn cull_mode(self) -> Option<wgpu::Face> {
+        (!self.double_sided).then_some(wgpu::Face::Back)
+    }
+
+    /// Windung der Vorderseite: Meshes sind CCW modelliert (an mapUS verifiziert); eine spiegelnde
+    /// Weltmatrix dreht die Windung im Bild um. Projektion ohne Y-Flip, Reverse-Z ändert nur die Tiefe.
+    pub fn front_face(self) -> wgpu::FrontFace {
+        if self.mirrored {
+            wgpu::FrontFace::Cw
+        } else {
+            wgpu::FrontFace::Ccw
+        }
+    }
+}
+
+/// Anzahl Draw-Listen: Material-Pass × Cull-Variante.
+pub const DRAW_LISTS: usize = 3 * CullVariant::COUNT;
+
+/// Index der Draw-Liste (Pass-weise hintereinander: deckend, Ausschnitt, Blending).
+pub fn draw_list_index(pass: MaterialPass, variant: CullVariant) -> usize {
+    pass.index() * CullVariant::COUNT + variant.index()
 }
 
 impl SceneInstance {
@@ -120,6 +173,7 @@ impl SceneInstance {
             lod: None,
             visible: true,
             selected: false,
+            double_sided: false,
         }
     }
 
@@ -224,6 +278,7 @@ struct CullEntry {
     lod: Option<LodRange>,
     visible: bool,
     material: u32,
+    variant: CullVariant,
 }
 
 /// Instanzen nach Mesh sortiert + Culling. Reine CPU-Logik (testbar ohne GPU).
@@ -263,7 +318,10 @@ impl InstanceSet {
         self.sorted = vec![u32::MAX; total];
         self.slot_pos = vec![u32::MAX; instances.len()];
         self.slot_mesh = instances.iter().map(|i| i.mesh).collect();
-        self.cull = vec![CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, material: 0 }; total];
+        self.cull = vec![
+            CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, material: 0, variant: CullVariant::ALL[0] };
+            total
+        ];
         self.gpu = vec![Instance::new(Mat4::IDENTITY, Vec4::ZERO); total];
         for (slot, inst) in instances.iter().enumerate() {
             let m = inst.mesh.0 as usize;
@@ -287,6 +345,7 @@ impl InstanceSet {
             lod: inst.lod,
             visible: inst.visible,
             material: inst.material,
+            variant: CullVariant::of(inst.double_sided, &inst.model),
         };
         self.gpu[p] = inst.gpu();
     }
@@ -308,9 +367,9 @@ impl InstanceSet {
         self.gpu.len()
     }
 
-    /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Pass ([`MaterialPass::index`]).
-    /// `passes[material]` = Pass des Materials (unbekannte Materialien: deckend). In `visible` liegen die
-    /// Instanzen pass-weise hintereinander (deckend, Ausschnitt, Blending), `first_instance` zeigt hinein.
+    /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Draw-Liste ([`draw_list_index`]:
+    /// Material-Pass × [`CullVariant`]). `passes[material]` = Pass des Materials (unbekannte Materialien:
+    /// deckend). In `visible` liegen die Instanzen listenweise hintereinander, `first_instance` zeigt hinein.
     #[allow(clippy::too_many_arguments)]
     pub fn cull(
         &self,
@@ -320,16 +379,19 @@ impl InstanceSet {
         cam: Vec3,
         use_view_distance: bool,
         visible: &mut Vec<u32>,
-        draws: &mut [Vec<DrawCommand>; 3],
+        draws: &mut [Vec<DrawCommand>; DRAW_LISTS],
     ) {
         visible.clear();
-        let mut lists: [Vec<u32>; 3] = Default::default();
+        let mut lists: [Vec<u32>; DRAW_LISTS] = Default::default();
         for d in draws.iter_mut() {
             d.clear();
         }
+        let mut firsts = [0usize; DRAW_LISTS];
         for (m, range) in meshes.iter().enumerate() {
             let (s, e) = (self.mesh_start[m] as usize, self.mesh_start[m + 1] as usize);
-            let firsts = [lists[0].len(), lists[1].len(), lists[2].len()];
+            for (f, l) in firsts.iter_mut().zip(&lists) {
+                *f = l.len();
+            }
             for p in s..e {
                 let c = &self.cull[p];
                 if !c.visible {
@@ -343,12 +405,12 @@ impl InstanceSet {
                     continue;
                 }
                 let pass = passes.get(c.material as usize).copied().unwrap_or_default();
-                lists[pass.index()].push(p as u32);
+                lists[draw_list_index(pass, c.variant)].push(p as u32);
             }
             if range.index_count == 0 {
                 continue;
             }
-            for k in 0..3 {
+            for k in 0..DRAW_LISTS {
                 let count = (lists[k].len() - firsts[k]) as u32;
                 if count > 0 {
                     draws[k].push(DrawCommand {
@@ -361,7 +423,7 @@ impl InstanceSet {
                 }
             }
         }
-        for k in 0..3 {
+        for k in 0..DRAW_LISTS {
             let offset = visible.len() as u32;
             for d in &mut draws[k] {
                 d.first_instance += offset;
@@ -405,8 +467,8 @@ pub struct SceneRenderer {
     instances: GrowBuffer,
     visible_buf: GrowBuffer,
     visible: Vec<u32>,
-    /// Draws je Pass (deckend, Ausschnitt, Blending).
-    draws: [Vec<DrawCommand>; 3],
+    /// Draws je Liste ([`draw_list_index`]: Pass × Cull-Variante).
+    draws: [Vec<DrawCommand>; DRAW_LISTS],
     cull_dirty: bool,
     last_cull: Option<(Mat4, Vec3, bool)>,
     stats: RenderStats,
@@ -415,8 +477,8 @@ pub struct SceneRenderer {
     frame_layout: wgpu::BindGroupLayout,
     frame_bind_group: wgpu::BindGroup,
 
-    /// Mesh-Pipelines je Pass (deckend, Ausschnitt, Blending).
-    mesh_pipelines: [wgpu::RenderPipeline; 3],
+    /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
+    mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
 
     material_layout: wgpu::BindGroupLayout,
@@ -608,7 +670,7 @@ impl SceneRenderer {
         })];
 
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
-        let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh pipeline"),
             layout: Some(&mesh_layout),
             vertex: wgpu::VertexState {
@@ -623,10 +685,9 @@ impl SceneRenderer {
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                // Map-Meshes sind oft einseitig modelliert (Zäune, Blätter, Planen) und GE zeichnet sie je nach
-                // Material doppelseitig – ohne Materialauswertung zeichnen wir beidseitig.
-                cull_mode: None,
+                // GE: einseitig (Backface-Culling), außer `doubleSided="true"`; gespiegelte Instanzen mit CW.
+                front_face: variant.front_face(),
+                cull_mode: if polygon_mode == wgpu::PolygonMode::Fill { variant.cull_mode() } else { None },
                 polygon_mode,
                 ..Default::default()
             },
@@ -645,8 +706,15 @@ impl SceneRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let mesh_pipelines = MaterialPass::ALL.map(|p| mk_mesh(wgpu::PolygonMode::Fill, p));
-        let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque));
+        let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
+        for pass in MaterialPass::ALL {
+            for variant in CullVariant::ALL {
+                debug_assert_eq!(mesh_pipelines.len(), draw_list_index(pass, variant));
+                mesh_pipelines.push(mk_mesh(wgpu::PolygonMode::Fill, pass, variant));
+            }
+        }
+        // Drahtgitter: alle Kanten, ohne Culling
+        let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
 
         let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid pipeline"),
@@ -1061,8 +1129,8 @@ impl SceneRenderer {
 
     /// Aktuelle Draw-Liste eines Passes (Layout = `DrawIndexedIndirectArgs`), z. B. für einen späteren
     /// Indirect-Buffer.
-    pub fn draw_commands(&self, pass: MaterialPass) -> &[DrawCommand] {
-        &self.draws[pass.index()]
+    pub fn draw_commands(&self, pass: MaterialPass, variant: CullVariant) -> &[DrawCommand] {
+        &self.draws[draw_list_index(pass, variant)]
     }
 
     pub fn stats(&self) -> RenderStats {
@@ -1095,8 +1163,11 @@ impl SceneRenderer {
                 pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
             }
         };
-        draw_pass(pass, MaterialPass::Opaque.index());
-        draw_pass(pass, MaterialPass::Cutout.index());
+        for mp in [MaterialPass::Opaque, MaterialPass::Cutout] {
+            for v in CullVariant::ALL {
+                draw_pass(pass, draw_list_index(mp, v));
+            }
+        }
 
         if self.settings.show_axes {
             pass.set_pipeline(&self.line_pipeline);
@@ -1105,7 +1176,9 @@ impl SceneRenderer {
         }
 
         // Transparente Materialien (Tiefentest an, ohne Tiefenschreiben; unsortiert).
-        draw_pass(pass, MaterialPass::Blend.index());
+        for v in CullVariant::ALL {
+            draw_pass(pass, draw_list_index(MaterialPass::Blend, v));
+        }
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
         if self.settings.show_grid {
@@ -1225,7 +1298,72 @@ mod tests {
         // deckend: Slot 1 (Mesh 0), Slot 4 (Mesh 1); Ausschnitt: Slot 2, Slot 3; Blending: Slot 0
         assert_eq!(vis, vec![1, 4, 2, 3, 0]);
         assert_eq!(draws[0].iter().map(|d| (d.first_instance, d.instance_count)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
-        assert_eq!(draws[1].iter().map(|d| (d.first_instance, d.base_vertex)).collect::<Vec<_>>(), [(2, 0), (3, 24)]);
-        assert_eq!(draws[2], [DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 4 }]);
+        assert_eq!(draws[4].iter().map(|d| (d.first_instance, d.base_vertex)).collect::<Vec<_>>(), [(2, 0), (3, 24)]);
+        assert_eq!(draws[8], [DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 4 }]);
+        assert!(draws.iter().enumerate().all(|(k, d)| d.is_empty() || [0, 4, 8].contains(&k)), "nur einseitige, ungespiegelte Listen");
+    }
+
+    #[test]
+    fn cull_variant_from_double_sided_and_mirroring() {
+        let m = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(CullVariant::of(false, &m), CullVariant { double_sided: false, mirrored: false });
+        assert_eq!(CullVariant::of(true, &m), CullVariant { double_sided: true, mirrored: false });
+        // negative Skalierung in einer Achse spiegelt, in zwei Achsen (= Drehung um 180°) nicht
+        let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        assert!(CullVariant::of(false, &mirror).mirrored);
+        assert!(CullVariant::of(true, &(m * mirror)).mirrored);
+        assert!(!CullVariant::of(false, &Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))).mirrored);
+        assert!(CullVariant::of(false, &Mat4::from_scale(Vec3::new(-2.0, -0.5, -1.0))).mirrored);
+    }
+
+    #[test]
+    fn pipeline_state_per_cull_variant() {
+        let v = |d, m| CullVariant { double_sided: d, mirrored: m };
+        // einseitig: Rückseiten weg; Meshes sind CCW modelliert (Test map_us_winding_convention)
+        assert_eq!(v(false, false).cull_mode(), Some(wgpu::Face::Back));
+        assert_eq!(v(false, false).front_face(), wgpu::FrontFace::Ccw);
+        // gespiegelt: Windung dreht sich um
+        assert_eq!(v(false, true).cull_mode(), Some(wgpu::Face::Back));
+        assert_eq!(v(false, true).front_face(), wgpu::FrontFace::Cw);
+        // doppelseitig: kein Culling; Windung nur für front_facing (Normale der Rückseite)
+        assert_eq!(v(true, false).cull_mode(), None);
+        assert_eq!(v(true, false).front_face(), wgpu::FrontFace::Ccw);
+        assert_eq!(v(true, true).cull_mode(), None);
+        assert_eq!(v(true, true).front_face(), wgpu::FrontFace::Cw);
+        // Indizes eindeutig, passweise hintereinander
+        let mut seen = std::collections::HashSet::new();
+        for p in MaterialPass::ALL {
+            for c in CullVariant::ALL {
+                let i = draw_list_index(p, c);
+                assert!(i < DRAW_LISTS && seen.insert(i));
+                assert_eq!(i / CullVariant::COUNT, p.index());
+            }
+        }
+    }
+
+    #[test]
+    fn culling_splits_single_and_double_sided_instances() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        let ds = |z, double_sided, mirror: bool| {
+            let scale = if mirror { Vec3::new(-1.0, 1.0, 1.0) } else { Vec3::ONE };
+            SceneInstance { double_sided, ..SceneInstance::new(MeshId(0), Mat4::from_translation(Vec3::new(0.0, 0.0, z)) * Mat4::from_scale(scale)) }
+        };
+        // Slots: 0 einseitig, 1 doppelseitig, 2 einseitig gespiegelt, 3 doppelseitig gespiegelt
+        set.set(&[ds(-10.0, false, false), ds(-11.0, true, false), ds(-12.0, false, true), ds(-13.0, true, true)], &s);
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        let count = |draws: &[Vec<DrawCommand>; DRAW_LISTS], d, mi| {
+            draws[draw_list_index(MaterialPass::Opaque, CullVariant { double_sided: d, mirrored: mi })].iter().map(|c| c.instance_count).sum::<u32>()
+        };
+        assert_eq!([count(&draws, false, false), count(&draws, true, false), count(&draws, false, true), count(&draws, true, true)], [1, 1, 1, 1]);
+        assert_eq!(vis, vec![0, 2, 1, 3], "Listen: einseitig, einseitig gespiegelt, doppelseitig, doppelseitig gespiegelt");
+        // doubleSided live umschalten: Update des Slots genügt (kein Neuaufbau)
+        set.dirty_all = false;
+        assert!(set.update(0, &ds(-10.0, true, false), &s));
+        set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert_eq!(count(&draws, true, false), 2);
+        assert_eq!(count(&draws, false, false), 0);
     }
 }
+

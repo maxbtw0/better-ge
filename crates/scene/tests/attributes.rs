@@ -1,0 +1,261 @@
+//! Attribute panel model: field mapping, default removal, combined values, index path, rigid body,
+//! visibility condition, user attributes – all with undo.
+
+mod common;
+
+use scene::attributes::{self, fields_for, parse_hex, FieldValue, Tab};
+use scene::{Command, MapDocument, NodeKind, PathConfig, RigidBody};
+
+const SRC: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="t" version="1.6">
+  <Scene>
+    <Light name="sun" nodeId="1"/>
+    <Camera name="persp" nodeId="2"/>
+    <TransformGroup name="map" clipDistance="110" objectMask="0xff00ff" nodeId="3">
+      <TransformGroup name="a" nodeId="4">
+        <Shape name="s0" shapeId="1" castsShadows="true" receiveShadows="true" nodeId="5"/>
+        <Shape name="s1" shapeId="1" castsShadows="true" receiveShadows="true" clipDistance="1000000" objectMask="0xff" minClipDistance="5" static="true" weatherPreventMask="254" nodeId="6"/>
+      </TransformGroup>
+      <TransformGroup name="b" minClipDistance="2" nodeId="7"/>
+    </TransformGroup>
+  </Scene>
+  <UserAttributes>
+    <UserAttribute nodeId="7">
+      <Attribute name="onCreate" type="scriptCallback" value="X.onCreate"/>
+    </UserAttribute>
+  </UserAttributes>
+</i3D>
+"#;
+
+fn open(src: &str) -> MapDocument {
+    MapDocument::from_document(i3dxml::Document::parse(src).unwrap(), None, PathConfig::default())
+}
+
+fn text(m: &MapDocument) -> String {
+    m.document().write()
+}
+
+fn node(m: &MapDocument, n: &str) -> scene::NodeId {
+    m.find_by_name(n).unwrap()
+}
+
+#[test]
+fn field_mapping_and_tabs() {
+    let m = open(SRC);
+    let s1 = node(&m, "s1");
+    let f = |n| attributes::field(n).unwrap();
+    assert_eq!(m.field_value(s1, f("castsShadows")), FieldValue::Bool(true));
+    assert_eq!(m.field_value(s1, f("doubleSided")), FieldValue::Bool(false), "fehlt = Standard");
+    assert_eq!(m.field_value(s1, f("distanceBlending")), FieldValue::Bool(true), "Standard an, nur false wird geschrieben");
+    assert_eq!(m.field_value(s1, f("clipDistance")), FieldValue::Num(1_000_000.0));
+    assert_eq!(m.field_value(node(&m, "s0"), f("clipDistance")), FieldValue::Num(1_000_000.0), "GE zeigt ohne Attribut 1000000");
+    assert_eq!(m.field_value(s1, f("objectMask")), FieldValue::Hex(0xff));
+    assert_eq!(m.field_value(s1, f("weatherPreventMask")), FieldValue::Hex(254), "dezimal gelesen");
+    assert_eq!(m.field_value(s1, f("minuteOfDayStart")), FieldValue::Unset);
+    // Form-Tab nur für Shapes
+    assert!(fields_for(Tab::Shape, NodeKind::Shape).any(|f| f.name == "doubleSided"));
+    assert_eq!(fields_for(Tab::Shape, NodeKind::TransformGroup).count(), 0);
+    assert!(fields_for(Tab::Transform, NodeKind::Light).all(|f| f.name != "lodDistance" && f.name != "joint"));
+    // Felder sind eindeutig
+    let mut names: Vec<_> = attributes::FIELDS.iter().map(|f| f.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), attributes::FIELDS.len());
+}
+
+#[test]
+fn hex_parse_and_format() {
+    assert_eq!(parse_hex("0x3e"), Some(0x3e));
+    assert_eq!(parse_hex("0XFFFFFBFF"), Some(0xfffffbff));
+    assert_eq!(parse_hex("254"), Some(254));
+    assert_eq!(parse_hex("zz"), None);
+    let f = attributes::field("weatherPreventMask").unwrap();
+    assert_eq!(f.format(&FieldValue::Hex(0x608)).as_deref(), Some("0x608"), "GE schreibt 0x%x");
+    assert_eq!(f.format(&FieldValue::Unset), None);
+}
+
+#[test]
+fn default_values_remove_the_attribute() {
+    let mut m = open(SRC);
+    let s1 = node(&m, "s1");
+    let set = |m: &mut MapDocument, name: &str, v: FieldValue| {
+        let c = m.field_command(s1, attributes::field(name).unwrap(), &v);
+        m.execute(c).unwrap();
+    };
+    set(&mut m, "doubleSided", FieldValue::Bool(true));
+    assert_eq!(m.attr(s1, "doubleSided").as_deref(), Some("true"));
+    set(&mut m, "doubleSided", FieldValue::Bool(false));
+    assert_eq!(m.attr(s1, "doubleSided"), None, "Standard false → entfernt");
+    set(&mut m, "distanceBlending", FieldValue::Bool(false));
+    assert_eq!(m.attr(s1, "distanceBlending").as_deref(), Some("false"));
+    set(&mut m, "distanceBlending", FieldValue::Bool(true));
+    assert_eq!(m.attr(s1, "distanceBlending"), None);
+    // castsShadows schreibt GE immer
+    set(&mut m, "castsShadows", FieldValue::Bool(false));
+    assert_eq!(m.attr(s1, "castsShadows").as_deref(), Some("false"));
+    // clipDistance 1000000 = Standard → entfernt
+    set(&mut m, "clipDistance", FieldValue::Num(250.0));
+    assert_eq!(m.attr(s1, "clipDistance").as_deref(), Some("250"));
+    set(&mut m, "clipDistance", FieldValue::Num(1_000_000.0));
+    assert_eq!(m.attr(s1, "clipDistance"), None);
+    set(&mut m, "decalLayer", FieldValue::Num(2.0));
+    assert_eq!(m.attr(s1, "decalLayer").as_deref(), Some("2"));
+    set(&mut m, "weatherPreventMask", FieldValue::Hex(0x400));
+    assert_eq!(m.attr(s1, "weatherPreventMask").as_deref(), Some("0x400"));
+    set(&mut m, "weatherPreventMask", FieldValue::Unset);
+    assert_eq!(m.attr(s1, "weatherPreventMask"), None);
+    // alles rückgängig → byte-identisch
+    while m.undo() {}
+    assert_eq!(text(&m), SRC);
+}
+
+#[test]
+fn drag_is_one_undo_step() {
+    let mut m = open(SRC);
+    let s0 = node(&m, "s0");
+    let f = attributes::field("clipDistance").unwrap();
+    m.begin_transaction("Clipdistanz");
+    for v in [100.0, 150.0, 200.0, 300.0] {
+        let c = m.field_command(s0, f, &FieldValue::Num(v));
+        m.execute(c).unwrap();
+    }
+    m.commit_transaction();
+    assert_eq!(m.attr(s0, "clipDistance").as_deref(), Some("300"));
+    assert!(m.undo());
+    assert!(!m.can_undo(), "ganzer Drag ein Schritt");
+    assert_eq!(text(&m), SRC);
+}
+
+#[test]
+fn combined_values_take_min_clip_and_and_masks() {
+    let m = open(SRC);
+    // eigene 1000000, Parent-Kette 110 → 110 (GE-Beispiel)
+    let c = m.combined_values(node(&m, "s1"));
+    assert_eq!(c.clip_distance, 110.0);
+    assert_eq!(c.min_clip_distance, 5.0);
+    assert_eq!(c.object_mask, Some(0xff00ff & 0xff));
+    let c = m.combined_values(node(&m, "s0"));
+    assert_eq!((c.clip_distance, c.min_clip_distance, c.object_mask), (110.0, 0.0, Some(0xff00ff)));
+    let c = m.combined_values(node(&m, "sun"));
+    assert_eq!((c.clip_distance, c.min_clip_distance, c.object_mask), (1_000_000.0, 0.0, None));
+}
+
+#[test]
+fn index_path_format() {
+    let m = open(SRC);
+    assert_eq!(m.index_path(node(&m, "sun")).as_deref(), Some("0>"));
+    assert_eq!(m.index_path(node(&m, "map")).as_deref(), Some("2>"));
+    assert_eq!(m.index_path(node(&m, "a")).as_deref(), Some("2>0"));
+    assert_eq!(m.index_path(node(&m, "s1")).as_deref(), Some("2>0|1"));
+    assert_eq!(m.index_path(node(&m, "b")).as_deref(), Some("2>1"));
+    for n in m.nodes() {
+        assert_eq!(m.node_by_index_path(&m.index_path(*n).unwrap()), Some(*n));
+    }
+    assert_eq!(m.node_by_index_path("9>"), None);
+}
+
+#[test]
+fn rigid_body_one_step() {
+    let mut m = open(SRC);
+    let s1 = node(&m, "s1");
+    assert_eq!(m.rigid_body(s1), RigidBody::Static);
+    m.set_rigid_body(s1, RigidBody::Dynamic).unwrap();
+    assert_eq!(m.rigid_body(s1), RigidBody::Dynamic);
+    assert_eq!(m.attr(s1, "static"), None);
+    assert_eq!(m.attr(s1, "dynamic").as_deref(), Some("true"));
+    m.set_rigid_body(s1, RigidBody::None).unwrap();
+    assert_eq!(m.rigid_body(s1), RigidBody::None);
+    assert!(m.undo() && m.undo());
+    assert!(!m.can_undo());
+    assert_eq!(text(&m), SRC);
+}
+
+#[test]
+fn visibility_condition_parent() {
+    let mut m = open(SRC);
+    let s1 = node(&m, "s1");
+    assert!(!m.uses_parent_visibility_condition(s1));
+    assert!(m.uses_parent_visibility_condition(node(&m, "s0")));
+    m.clear_visibility_condition(s1).unwrap();
+    assert!(m.uses_parent_visibility_condition(s1));
+    assert!(m.undo());
+    assert_eq!(text(&m), SRC);
+}
+
+#[test]
+fn user_attributes_add_change_remove() {
+    let mut m = open(SRC);
+    let b = node(&m, "b");
+    let s0 = node(&m, "s0");
+    let ua = m.user_attributes(b);
+    assert_eq!(ua.len(), 1);
+    assert_eq!((ua[0].name.as_str(), ua[0].kind.as_str(), ua[0].value.as_str()), ("onCreate", "scriptCallback", "X.onCreate"));
+    assert!(m.user_attributes(s0).is_empty());
+    // neu für s0 (nodeId 5 < 7 → vor dem Eintrag von b), alphabetisch einsortiert
+    m.set_user_attribute(s0, "zeta", "integer", "3").unwrap();
+    m.set_user_attribute(s0, "alpha", "boolean", "true").unwrap();
+    let names: Vec<String> = m.user_attributes(s0).into_iter().map(|a| a.name).collect();
+    assert_eq!(names, ["alpha", "zeta"]);
+    let t = text(&m);
+    assert!(t.find(r#"<UserAttribute nodeId="5">"#).unwrap() < t.find(r#"<UserAttribute nodeId="7">"#).unwrap());
+    assert!(t.contains(r#"<Attribute name="alpha" type="boolean" value="true"/>"#), "{t}");
+    // ändern
+    m.set_user_attribute(s0, "zeta", "float", "1.5").unwrap();
+    assert_eq!(m.user_attributes(s0)[1].value, "1.5");
+    // entfernen (letztes Attribut entfernt auch <UserAttribute>)
+    m.remove_user_attribute(s0, "alpha").unwrap();
+    m.remove_user_attribute(s0, "zeta").unwrap();
+    assert!(m.user_attribute_element(s0).is_none());
+    // jeder Schritt ein Undo
+    for _ in 0..5 {
+        assert!(m.undo());
+    }
+    assert!(!m.can_undo());
+    assert_eq!(text(&m), SRC);
+}
+
+#[test]
+fn user_attributes_container_is_created() {
+    let src = SRC.replace(
+        "  <UserAttributes>\n    <UserAttribute nodeId=\"7\">\n      <Attribute name=\"onCreate\" type=\"scriptCallback\" value=\"X.onCreate\"/>\n    </UserAttribute>\n  </UserAttributes>\n",
+        "",
+    );
+    let mut m = open(&src);
+    let a = node(&m, "a");
+    m.set_user_attribute(a, "x", "string", "y").unwrap();
+    assert_eq!(m.user_attributes(a).len(), 1);
+    assert!(text(&m).contains("<UserAttributes>"));
+    assert!(m.undo());
+    assert!(!m.can_undo());
+    assert_eq!(text(&m), src);
+}
+
+#[test]
+fn command_label_for_attribute() {
+    let m = open(SRC);
+    let c = m.field_command(node(&m, "s0"), attributes::field("doubleSided").unwrap(), &FieldValue::Bool(true));
+    assert_eq!(c, Command::SetAttribute { node: node(&m, "s0"), name: "doubleSided".into(), value: Some("true".into()) });
+}
+
+/// Alle Felder gegen mapUS: bekannte Attribute parsen ohne Verlust (Formatieren des gelesenen Werts ergibt
+/// wieder den Text der Datei, außer Standardwerten).
+#[test]
+fn map_us_fields_roundtrip() {
+    let Some(p) = common::repo_file("mapUS.i3d") else { return };
+    let m = scene::MapDocument::open_with(p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+    let mut checked = 0;
+    for &n in m.nodes() {
+        for f in attributes::FIELDS {
+            let Some(raw) = m.document().get_raw(n, f.name) else { continue };
+            let v = m.field_value(n, f);
+            let back = f.format(&v);
+            // dezimal gespeicherte Masken werden hex; 0x0 bleibt 0x0
+            if back.as_deref() != Some(raw) {
+                assert!(f.format(&f.parse(back.as_deref())) == back, "{} {raw:?} → {back:?}", f.name);
+                assert!(back.is_none() || matches!(f.kind, scene::FieldKind::Hex), "{} {raw:?} → {back:?}", f.name);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
+}

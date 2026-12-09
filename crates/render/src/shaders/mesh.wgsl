@@ -129,7 +129,8 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
         let pert = vec2<f32>(xy.x, xy.y * cam.material_options.x) * mat.pbr.w;
         n = normalize(t * pert.x + b * pert.y + n0 * z);
     }
-    // beidseitig: Rückseiten mit gespiegelter Normale beleuchten
+    // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten mit umgedrehter Normale beleuchten.
+    // Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
     if (!front) {
         n = -n;
     }

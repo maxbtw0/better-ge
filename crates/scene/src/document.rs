@@ -667,10 +667,14 @@ impl MapDocument {
         Ok(())
     }
 
-    /// Element index in `parent` for a scene-node index (`exclude` = node being moved).
+    /// Element index in `parent` for a scene-node index (`exclude` = node being moved). Outside the scene
+    /// (e.g. `<UserAttribute>`), `index` counts element children.
     fn element_index(&self, parent: NodeId, index: Option<usize>, exclude: Option<NodeId>) -> usize {
         let elems: Vec<NodeId> = self.doc.children(parent).filter(|&c| Some(c) != exclude).collect();
         let Some(index) = index else { return elems.len() };
+        if self.graph.pos(parent).is_none() && Some(parent) != self.graph.scene {
+            return index.min(elems.len());
+        }
         elems
             .iter()
             .enumerate()

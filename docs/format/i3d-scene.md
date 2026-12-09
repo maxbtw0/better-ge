@@ -44,6 +44,24 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   bzw. grau). Subset-Indizes sind **absolut** (bezogen auf das ganze Mesh) [H: in mapUS hat nur
   1 Subset firstVertex > 0, dessen Indizes liegen in firstVertex..firstVertex+numVertices; Code fällt sonst auf relativ zurück].
 - `nonRenderable="true"` wird nicht gezeichnet; unsichtbare Nodes (inkl. vererbter Sichtbarkeit) werden gecullt.
+- **Backface-Culling [GE, Nutzer; Windung V]:** GE zeichnet Shapes **einseitig**, außer `doubleSided="true"`
+  (Form-Tab „Doppelseitig“; mapUS 137×, Basegame 7.876×, nur der Wert `true` kommt vor → Standard false).
+  Windung [V, Test `render_sync::tests::map_us_winding_convention`]: über alle 3.004 mapUS-Meshes mit Normalen
+  (1,33 Mio. Dreiecke) zeigt die Geometrienormale cross(b − a, c − a) zu **99,90 %** der Fläche in Richtung der
+  Vertex-Normalen (3.002 Meshes überwiegend) → **CCW = Vorderseite**. Projektion ohne Y-Flip, Reverse-Z ändert nur
+  die Tiefe → wgpu `FrontFace::Ccw`, `cull_mode: Back`. Spiegelnde Weltmatrix (Determinante < 0, ungerade Zahl
+  negativer Skalierungen) dreht die Windung um → eigene Pipeline mit `FrontFace::Cw` [H: GE-Verhalten bei
+  Spiegelung ungetestet; mapUS hat keinen Node mit ungerader Zahl negativer Skalierungen].
+  Doppelseitige Shapes: Pipeline ohne Culling, Rückseiten mit umgedrehter Normale beleuchtet (`front_facing`).
+  Umsetzung: 3 Material-Pässe × 4 Cull-Varianten (einseitig/doppelseitig × gespiegelt) = 12 Pipelines, Draw-Listen
+  pro Variante (`render::CullVariant`, `draw_list_index`); `doubleSided` ändern = Instanz-Update ohne Neuaufbau.
+- **terrainDecal [GE, Nutzer]:** projiziert das Mesh auf das Terrain. Zusammen mit „Nicht darstellbar“
+  (`nonRenderable`) wird das ursprüngliche Mesh nicht angezeigt, die Projektion aufs Terrain aber schon; ohne
+  `nonRenderable` sind Original **und** Projektion zu sehen. Editor: Projektion noch nicht umgesetzt; nonRenderable-
+  Decals werden nicht gezeichnet, andere als normales Mesh (Test `terrain_decal_shapes_follow_non_renderable`).
+  mapUS: 1.368 Shapes `terrainDecal="true" renderedInViewports="false" castsShadows="false"` (ohne nonRenderable),
+  2 mit nonRenderable; 2 weitere `renderedInViewports="false"` ohne terrainDecal. [H] Bedeutung von
+  `renderedInViewports="false"` (In Ansichtsfenstern gerendert) für die Darstellung offen – zeichnen wir derzeit.
 - **LOD [H]:** `TransformGroup lodDistance="d0 d1 …"` – Kind *i* (Scene-Node-Reihenfolge) ist aktiv, wenn der Abstand
   Kamera → Weltposition der LOD-Gruppe in `[d_i, d_{i+1})` liegt (letztes Kind bis ∞); gilt für den ganzen Teilbaum
   des Kindes. mapUS: 21.300 LOD-Gruppen, meist `"0 15"`/`"0 25"` mit LOD0/LOD1.
@@ -105,6 +123,68 @@ Metallteilen bimodal 0/1, z. B. `oilLamp`, `publicLighSet`, `watchtower`). Passt
 - Diffuse-Textur mit genutztem Alpha (Werte < 0,5) **ohne** `alphaBlending` → Alpha-Test bei 0,5. mapUS: 69 Materialien
   (alle BC7), durchweg Zäune/Netze/Gitter/Laub/Decals (`fence13Transparent`, `chainFence`, `autumnLeafs`, `cage01net`…);
   die BC1-Diffuse-Maps haben nie Punch-Through-Alpha.
+
+## Attribute-Panel (GE-Tabs) – Zuordnung GE-Feld → XML
+Code: `scene::attributes` (Feldtabelle, Defaults, Kombination, Index-Pfad, Rigid Body, UserAttributes),
+UI `crates/app/src/panels/attributes.rs`, Tests `crates/scene/tests/attributes.rs`.
+Quellen: mapUS, 5.079 Basegame-i3ds, Attributnamen-Strings in GE 10.0.14 `editor.exe` (Writer-Block
+`lockedgroup … debugMarkerType debugMarkerColor minClipDistance objectMask … buildNavMeshMask doubleSided
+materialHolder terrainDecal renderedInViewports distanceBlending occluder`, Masken per `0x%x`, Bools `="true"/"false"`).
+
+**Schreibregel [V an mapUS/Basegame]:** GE schreibt Booleans nur, wenn sie vom Standard abweichen (Flags nur
+`true`; `distanceBlending`/`renderedInViewports`/`collision` nur `false`). Ausnahme: `castsShadows` und
+`receiveShadows` stehen an **jedem** Shape (beide Werte). Masken stehen hex (`0x3e`), vereinzelt dezimal (`254`,
+`64`) → Editor liest beides, schreibt `0x%x`. Standardwert im Panel → Attribut wird entfernt.
+
+| Tab | GE-Feld | XML | Standard | Status |
+|---|---|---|---|---|
+| Transform | Name / ID | `name` / `nodeId` | – | [V] |
+| Transform | Index Pfad | – (berechnet) `r>i\|j\|k`: r = Index des obersten Vorfahren unter `<Scene>`, dann Kind-Indizes (nur Scene-Nodes) | – | [H] Format aus GE-Screenshot |
+| Transform | Gesperrte Gruppe | `lockedgroup` | false | [V] |
+| Transform | Verschieben/Rotation/Skalierung | `translation`/`rotation`/`scale` | 0/0/1 | [V] |
+| Transform | Sichtbarkeit | `visibility` | true | [V] |
+| Transform | Clipdistanz | `clipDistance` | 1000000 | [V] (GE-Anzeige T6) |
+| Transform | Min Clip Distanz | `minClipDistance` | 0 | Name [V: editor.exe], kommt in keiner Datei vor, Standard [H] |
+| Transform | Objekt Maske (Hex) | `objectMask` | unbekannt („Standard“) | Name [V], Standard [H] (Werte: `0xff007f`, `0x8000`, `0xff03ff`, Light `0x83ff0000`) |
+| Transform | Marker Typ / Marker Farbe | `debugMarkerType` / `debugMarkerColor` | – | Name [V: editor.exe], Werteformat [H] (nie in Dateien) |
+| Transform | LOD | `lodDistance` (+ `lodBlending="false"`) | – | [V] |
+| Transform | Rigid Body | `static` / `dynamic` / `kinematic` (`="true"`), dazu `compound`, `compoundChild` | keiner | [V] Namen; Auswahl-Logik [H] |
+| Transform | Joint | `joint` (+ `breakableJoint`, `jointBreakForce`, `rotMin/Max*`, `transMin/Max*`) | false | [V]; Detailfelder nur unter „XML (roh)“ |
+| Transform | Kombinierte Werte: Clipdistanz | Minimum über Node + Vorfahren (fehlend = 1000000) | – | [H] passt zum GE-Beispiel (eigene 1000000, Parent 110 → 110); Viewport wendet es nicht an (T6) |
+| Transform | Kombinierte Werte: Min Clip Distanz | Maximum über Node + Vorfahren | – | [H] |
+| Transform | Kombinierte Werte: Objekt Maske | UND aller gesetzten `objectMask` auf dem Pfad | – | [H] |
+| Form | Geometrie | Entity-Name aus `.i3d.shapes` (`shapeId`) | – | [V] |
+| Form | Spline Typ / Geschlossen | Entity-Typ 2 (kubisch) / 6 (linear), `flags1` Bit 0 | – | [V] Format, Bezeichnung [H] |
+| Form | Instanzen | Anzahl Shapes mit gleicher `shapeId` | – | [H] |
+| Form | Skinning / Root Bone Id / Bones | `skinBindNodeIds` (vorhanden / erster Eintrag / Anzahl) | – | [H] Root Bone = erster Eintrag |
+| Form | Cast Shadowmap | `castsShadows` | immer geschrieben | [V] |
+| Form | Schattenwurf empfangen | `receiveShadows` | immer geschrieben | [V] |
+| Form | Nicht darstellbar | `nonRenderable` | false | [V] |
+| Form | Abstandsübergang | `distanceBlending` | true | [V] |
+| Form | In Ansichtsfenstern gerendert | `renderedInViewports` | true | [V] |
+| Form | Occluder Mesh | `occluder` | false | [V] |
+| Form | Terrain-Decal | `terrainDecal` | false | [V] |
+| Form | CPU Mesh | Options-Bit `0x01000000` der Mesh-Entity | – | [H] (nur Anzeige) |
+| Form | Tangents | Options-Bit `0x080` | – | [V] (nur Anzeige) |
+| Form | Doppelseitig | `doubleSided` | false | [V] |
+| Form | Material Halter | `materialHolder` | false | [V] |
+| Form | Build Nav Mesh Mask (Hex) | `buildNavMeshMask` | unbekannt | Name [V], Standard [H] (Werte `0xfe`, `254`, `0xe`) |
+| Form | Decal Ebene | `decalLayer` | 0 | [H] Standard (Werte 1–21, nie 0) |
+| Form | Materialien / Draw Calls | Anzahl `materialIds` / Anzahl Subsets | – | [H] |
+| Form | BV Radius / center | Bounding-Sphere der Mesh-Entity | – | [V] |
+| Form | Vertex Kompressionsbereich | `vtx_compression` der Mesh-Entity (`vertexCompressionRange`) | – | [H] |
+| Sichtb. | Parent verwenden | kein Attribut: an = keines der Bedingungsattribute gesetzt | an | [H] (GE kennt „Vis. Cond. Use Parent“, schreibt aber kein eigenes Attribut) |
+| Sichtb. | Minute des Tages (Start/Ende) | `minuteOfDayStart` / `minuteOfDayEnd` | nicht gesetzt | [V] |
+| Sichtb. | Tag des Jahres (Start/Ende) | `dayOfYearStart` / `dayOfYearEnd` | nicht gesetzt | [V] |
+| Sichtb. | Wetter benötigte / verhinderte Maske (Hex) | `weatherRequiredMask` / `weatherPreventMask` | nicht gesetzt | [V] (`0x0` kommt 36× vor → „nicht gesetzt“ ≠ 0 [H]) |
+| Sichtb. | Viewer Spaciality Required/Prevent Mask (Hex) | `viewerSpacialityRequiredMask` / `viewerSpacialityPreventMask` | nicht gesetzt | [V] |
+| Sichtb. | Unsichtbar darstellen | `renderInvisible` | false | [V] |
+| Sichtb. | Sichtbare Shader Parameter | `visibleShaderParameter` | nicht gesetzt | [V] Name, Typ Zahl [H] (Werte 2, 5, 10, 20) |
+| Benutzer | Benutzerattribute | `<UserAttributes><UserAttribute nodeId><Attribute name type value/>` | – | [V] Struktur; Typen `boolean`, `integer`, `float`, `string`, `scriptCallback` |
+
+- UserAttributes [V an mapUS]: Container nach `<Scene>`/`<ProceduralPlacement>` am Dateiende, `UserAttribute` nach
+  `nodeId` aufsteigend, `Attribute` alphabetisch nach `name` [H: Sortierung so beobachtet]. Editor fügt neue Einträge
+  entsprechend ein und entfernt ein leeres `<UserAttribute>`.
 
 ## Undo/Redo-Mechanik (Implementierung)
 Jede Änderung speichert die Arena-Slots, die sie berührt (Element, Text-/Whitespace-Knoten des Elternelements,

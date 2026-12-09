@@ -186,6 +186,7 @@ impl RenderSync {
                 // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
                 si.clip_distance = parse_f32(map.attr(n, "clipDistance")).filter(|&c| c > 0.0).unwrap_or(f32::INFINITY);
                 si.visible = visible;
+                si.double_sided = inst.double_sided;
                 si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
                 rs.instances.push(si);
                 rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
@@ -228,6 +229,20 @@ impl RenderSync {
             }
         }
         let mut touched = HashSet::new();
+        // doubleSided wirkt nur auf die Pipeline-Wahl → Instanz-Update statt Neuaufbau
+        for &n in &changes.attributes_changed {
+            let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
+            let ds = map.attr(n, "doubleSided").as_deref() == Some("true");
+            for s in start..start + count {
+                let inst = &mut self.instances[s as usize];
+                if inst.double_sided != ds {
+                    inst.double_sided = ds;
+                    if touched.insert(s) {
+                        up.slots.push(s);
+                    }
+                }
+            }
+        }
         for &n in &changes.transforms_changed {
             if Some(n) == self.terrain {
                 if let Some(m) = map.world_matrix(n) {
@@ -346,7 +361,7 @@ pub(crate) mod tests {
       <Shape name="a" shapeId="5" materialIds="1,2" nodeId="2"/>
       <TransformGroup name="lod" lodDistance="0 20" translation="0 0 5" nodeId="3">
         <Shape name="LOD0" shapeId="6" materialIds="2" clipDistance="100" nodeId="4"/>
-        <Shape name="LOD1" shapeId="6" materialIds="2" nodeId="5"/>
+        <Shape name="LOD1" shapeId="6" materialIds="2" doubleSided="true" nodeId="5"/>
       </TransformGroup>
       <Shape name="col" shapeId="6" nonRenderable="true" nodeId="6"/>
       <Shape name="unknownMesh" shapeId="99" nodeId="7"/>
@@ -420,6 +435,101 @@ pub(crate) mod tests {
         let up = rs.apply_changes(&map, &t, &c);
         assert!(rs.instances[2].visible);
         assert!(!up.rebuild);
+    }
+
+    #[test]
+    fn extraction_reads_double_sided() {
+        let map = doc(XML);
+        let rs = RenderSync::extract(&map, &table());
+        let ds: Vec<bool> = rs.instances.iter().map(|i| i.double_sided).collect();
+        assert_eq!(ds, [false, false, false, true], "nur LOD1 hat doubleSided=\"true\"");
+        let lod1 = map.find_by_name("LOD1").unwrap();
+        assert!(map.render_instance(lod1).unwrap().double_sided);
+    }
+
+    #[test]
+    fn double_sided_toggle_updates_instances_without_rebuild() {
+        let mut map = doc(XML);
+        let t = table();
+        let mut rs = RenderSync::extract(&map, &t);
+        map.take_changes();
+        let a = map.find_by_name("a").unwrap();
+        map.execute(Command::SetAttribute { node: a, name: "doubleSided".into(), value: Some("true".into()) }).unwrap();
+        let c = map.take_changes();
+        let up = rs.apply_changes(&map, &t, &c);
+        assert!(!up.rebuild, "nur Instanz-Update");
+        assert_eq!(up.slots, vec![0, 1]);
+        assert!(rs.instances[0].double_sided && rs.instances[1].double_sided);
+        map.undo();
+        let c = map.take_changes();
+        let up = rs.apply_changes(&map, &t, &c);
+        assert!(!up.rebuild);
+        assert_eq!(up.slots, vec![0, 1]);
+        assert!(!rs.instances[0].double_sided);
+        // Spiegelung (negative Skalierung) kommt über die Weltmatrix in die Instanz
+        map.execute(Command::SetTransform { node: a, transform: Transform { scale: Vec3::new(-1.0, 1.0, 1.0), ..Transform::IDENTITY } }).unwrap();
+        let c = map.take_changes();
+        rs.apply_changes(&map, &t, &c);
+        assert!(render::CullVariant::of(rs.instances[0].double_sided, &rs.instances[0].model).mirrored);
+    }
+
+    /// Windungskonvention der mapUS-Meshes: Für Dreiecke (a, b, c) zeigt die Geometrienormale
+    /// cross(b − a, c − a) in Richtung der Vertex-Normalen (CCW = Vorderseite)? Flächengewichtet.
+    #[test]
+    fn map_us_winding_convention() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        if !p.exists() {
+            return;
+        }
+        let map = MapDocument::open(&p).unwrap();
+        let (mut ccw, mut cw, mut tris, mut meshes, mut meshes_ccw) = (0f64, 0f64, 0u64, 0, 0);
+        for mesh in map.shapes().unwrap().meshes() {
+            let Some(nrm) = &mesh.normals else { continue };
+            meshes += 1;
+            let (mut mc, mut mw) = (0f64, 0f64);
+            for t in mesh.indices_u32().chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+                if a.max(b).max(c) >= mesh.positions.len() {
+                    continue;
+                }
+                let p = [a, b, c].map(|i| Vec3::from(mesh.positions[i]));
+                let g = (p[1] - p[0]).cross(p[2] - p[0]);
+                let n = Vec3::from(nrm[a]) + Vec3::from(nrm[b]) + Vec3::from(nrm[c]);
+                let area = g.length() as f64;
+                if area < 1e-12 || n.length_squared() < 1e-12 {
+                    continue;
+                }
+                tris += 1;
+                if g.dot(n) > 0.0 { mc += area } else { mw += area }
+            }
+            ccw += mc;
+            cw += mw;
+            if mc >= mw {
+                meshes_ccw += 1;
+            }
+        }
+        let f = ccw / (ccw + cw);
+        eprintln!(
+            "Windung: {tris} Dreiecke in {meshes} Meshes mit Normalen; CCW (Geometrienormale ∥ Vertex-Normale) {:.2} % der Fläche, {meshes_ccw} Meshes überwiegend CCW",
+            f * 100.0
+        );
+        assert!(f > 0.95, "eindeutige Mehrheit CCW");
+    }
+
+    /// [GE, Nutzer] terrainDecal projiziert das Mesh aufs Terrain; mit nonRenderable bleibt nur die Projektion.
+    /// Bis zur Terrain-Projektion: nonRenderable-Decals nicht zeichnen, andere wie normale Meshes.
+    #[test]
+    fn terrain_decal_shapes_follow_non_renderable() {
+        let xml = XML.replace(
+            r#"<Shape name="unknownMesh" shapeId="99" nodeId="7"/>"#,
+            r#"<Shape name="decalOnly" shapeId="6" terrainDecal="true" nonRenderable="true" nodeId="9"/>
+      <Shape name="decalAndMesh" shapeId="6" terrainDecal="true" renderedInViewports="false" nodeId="10"/>"#,
+        );
+        let map = doc(&xml);
+        let rs = RenderSync::extract(&map, &table());
+        let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
+        assert!(!names.contains(&"decalOnly".to_string()));
+        assert!(names.contains(&"decalAndMesh".to_string()));
     }
 
     fn map_changes(map: &mut MapDocument) -> ChangeSet {

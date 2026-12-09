@@ -29,7 +29,7 @@ pub use mesh::{MeshData, MeshError, OwnedMesh};
 pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
 pub use material::{MaterialDesc, MaterialPass};
-pub use renderer::{MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer};
+pub use renderer::{draw_list_index, CullVariant, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, DRAW_LISTS};
 pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
 pub use assets;
 

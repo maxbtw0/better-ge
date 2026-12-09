@@ -17,7 +17,7 @@ pub enum Command {
     SetVisibility { node: NodeId, visible: bool },
     Rename { node: NodeId, name: String },
     /// Create an element. `parent: None` = `<Scene>`. `index` counts scene-node children of the parent
-    /// (`None` = append). Attributes are placed in GE order. Scene nodes without `nodeId` get a fresh one.
+    /// (element children for parents outside the scene; `None` = append). Attributes are placed in GE order. Scene nodes without `nodeId` get a fresh one.
     CreateNode { parent: Option<NodeId>, index: Option<usize>, tag: String, attrs: Vec<(String, String)> },
     /// Remove a node with its subtree.
     DeleteNode { node: NodeId },

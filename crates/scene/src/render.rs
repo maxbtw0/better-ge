@@ -39,6 +39,8 @@ pub struct RenderInstance {
     pub receive_shadows: bool,
     /// `clipDistance` (view distance) if set.
     pub clip_distance: Option<f32>,
+    /// `doubleSided="true"`: render without backface culling (GE default: single sided).
+    pub double_sided: bool,
 }
 
 impl RenderInstance {
@@ -52,6 +54,7 @@ impl RenderInstance {
             casts_shadows: false,
             receive_shadows: false,
             clip_distance: None,
+            double_sided: false,
         };
         for (k, v) in doc.attrs(node) {
             match k {
@@ -63,6 +66,7 @@ impl RenderInstance {
                 "castsShadows" => inst.casts_shadows = v == "true",
                 "receiveShadows" => inst.receive_shadows = v == "true",
                 "clipDistance" => inst.clip_distance = v.trim().parse().ok(),
+                "doubleSided" => inst.double_sided = v == "true",
                 _ => {}
             }
         }
