@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub version: u32,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
+    #[serde(skip_serializing_if = "crate::keybinds::Keybinds::is_default")]
+    pub keybinds: crate::keybinds::Keybinds,
     /// Immer neu zeichnen (Benchmark/Debug); sonst reaktiv.
     pub continuous_repaint: bool,
     pub show_grid: bool,
@@ -132,6 +134,7 @@ impl Default for AppConfig {
             version: CONFIG_VERSION,
             nav_scheme: NavScheme::Giants,
             nav_speed: 30.0,
+            keybinds: Default::default(),
             continuous_repaint: false,
             show_grid: true,
             show_axes: true,
@@ -242,8 +245,12 @@ mod tests {
 
     #[test]
     fn save_and_load_roundtrip() {
+        use crate::keybinds::{Command, Gesture, Modifier};
+        use egui::{Key, KeyboardShortcut, Modifiers};
         let path = temp_path("roundtrip");
         let mut c = AppConfig { nav_scheme: NavScheme::Blender, nav_speed: 75.0, ..Default::default() };
+        c.keybinds.set_key(Command::Save, KeyboardShortcut::new(Modifiers::ALT, Key::F8)).unwrap();
+        c.keybinds.set_modifier(Gesture::Pan, Modifier::Control);
         let mut l = Preset::Vehicle.layout();
         l.pop_out(Tab::Console, [300.0, 200.0]);
         c.saved_workspaces.insert("Mein Layout".into(), l);
@@ -254,6 +261,7 @@ mod tests {
         assert_eq!(back.nav_speed, 75.0);
         assert_eq!(back.saved_workspaces["Mein Layout"].os_windows.len(), 1);
         assert_eq!(back.camera, c.camera);
+        assert_eq!(back.keybinds, c.keybinds);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -282,6 +290,7 @@ mod tests {
         let c = AppConfig::load_from(&path).unwrap().unwrap();
         assert_eq!(c.nav_speed, 5.0);
         assert_eq!(c.nav_scheme, NavScheme::Giants);
+        assert!(c.keybinds.is_default());
         std::fs::write(&path, "kaputt(").unwrap();
         assert!(AppConfig::load_from(&path).is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

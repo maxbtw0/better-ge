@@ -19,6 +19,7 @@ mod config;
 mod field_overlay;
 mod foliage;
 mod gizmo;
+mod keybinds;
 mod loader;
 mod logging;
 mod panels;

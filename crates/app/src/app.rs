@@ -11,6 +11,7 @@ use scene::{MapDocument, SaveOptions, SceneError};
 use crate::actions;
 use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
 use crate::config::{config_path, AppConfig, TEXTURE_SIZES};
+use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
 use crate::panels::{console::ConsoleState, viewport::ViewportState, EditorTabViewer, ObjectEdit, OpenMap, PanelRequest, PanelState};
@@ -356,7 +357,7 @@ impl BetterEditorApp {
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let loading = self.load_job.is_some();
         let has_map = self.panels.open.is_some();
-        if ui.add_enabled(!loading, egui::Button::new(format!("{} Öffnen…", icons::FOLDER_OPEN)).shortcut_text("Strg+O")).clicked() {
+        if ui.add_enabled(!loading, egui::Button::new(format!("{} Öffnen…", icons::FOLDER_OPEN)).shortcut_text(self.config.keybinds.text(Command::Open))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::Open(None));
         }
@@ -379,12 +380,12 @@ impl BetterEditorApp {
             });
         });
         ui.separator();
-        if ui.add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern", icons::FLOPPY_DISK)).shortcut_text("Strg+S")).clicked() {
+        if ui.add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern", icons::FLOPPY_DISK)).shortcut_text(self.config.keybinds.text(Command::Save))).clicked() {
             ui.close();
             self.save(false);
         }
         if ui
-            .add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern unter…", icons::FLOPPY_DISK_BACK)).shortcut_text("Strg+Shift+S"))
+            .add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern unter…", icons::FLOPPY_DISK_BACK)).shortcut_text(self.config.keybinds.text(Command::SaveAs)))
             .clicked()
         {
             ui.close();
@@ -406,7 +407,7 @@ impl BetterEditorApp {
             Some(l) => format!("{} Rückgängig: {l}", icons::ARROW_U_UP_LEFT),
             None => format!("{} Rückgängig", icons::ARROW_U_UP_LEFT),
         };
-        if ui.add_enabled(undo.is_some(), egui::Button::new(undo_text).shortcut_text("Strg+Z")).clicked() {
+        if ui.add_enabled(undo.is_some(), egui::Button::new(undo_text).shortcut_text(self.config.keybinds.text(Command::Undo))).clicked() {
             self.undo_redo(true);
             ui.close();
         }
@@ -414,32 +415,33 @@ impl BetterEditorApp {
             Some(l) => format!("{} Wiederholen: {l}", icons::ARROW_U_UP_RIGHT),
             None => format!("{} Wiederholen", icons::ARROW_U_UP_RIGHT),
         };
-        if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text("Strg+Y")).clicked() {
+        let redo_keys = format!("{} / {}", self.config.keybinds.text(Command::Redo), self.config.keybinds.text(Command::RedoAlternate));
+        if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text(redo_keys)).clicked() {
             self.undo_redo(false);
             ui.close();
         }
         ui.separator();
         let has_nodes = self.panels.open.as_ref().is_some_and(|o| o.map.selection.nodes().iter().any(|&n| o.map.is_node(n)));
-        for (enabled, edit, caption, keys) in [
-            (has_nodes, ObjectEdit::Duplicate, "Duplizieren", "Strg+D"),
-            (has_nodes, ObjectEdit::Copy, "Kopieren", "Strg+C"),
-            (self.panels.object_clipboard.is_some(), ObjectEdit::Paste, "Einfügen", "Strg+V"),
+        for (enabled, edit, caption) in [
+            (has_nodes, ObjectEdit::Duplicate, "Duplizieren"),
+            (has_nodes, ObjectEdit::Copy, "Kopieren"),
+            (self.panels.object_clipboard.is_some(), ObjectEdit::Paste, "Einfügen"),
         ] {
-            if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(keys)).clicked() {
+            if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(self.config.keybinds.text(edit.into()))).clicked() {
                 self.panels.edit_objects(ui.ctx(), edit);
                 ui.close();
             }
         }
         ui.separator();
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text("Entf")).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text(self.config.keybinds.text(Command::Delete))).clicked() {
             self.delete_selection();
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Umbenennen", icons::PENCIL_SIMPLE)).shortcut_text("F2")).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Umbenennen", icons::PENCIL_SIMPLE)).shortcut_text(self.config.keybinds.text(Command::Rename))).clicked() {
             self.panels.scenegraph.request_rename = true;
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Auswahl fokussieren", icons::CROSSHAIR)).shortcut_text("F")).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Auswahl fokussieren", icons::CROSSHAIR)).shortcut_text(self.config.keybinds.text(Command::Focus))).clicked() {
             self.focus_selection();
             ui.close();
         }
@@ -453,13 +455,14 @@ impl BetterEditorApp {
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         let v = &mut self.panels.viewport;
+        let keys = &self.config.keybinds;
         ui.label(RichText::new("Kamerasteuerung").weak());
         let mut changed = false;
         changed |= ui
-            .radio_value(&mut v.nav.scheme, NavScheme::Giants, "GIANTS (RMB + WASD/QE, Rad = vor/zurück)")
+            .radio_value(&mut v.nav.scheme, NavScheme::Giants, format!("GIANTS (RMB + {}, Rad = vor/zurück)", keys.flight_keys()))
             .changed();
         changed |= ui
-            .radio_value(&mut v.nav.scheme, NavScheme::Blender, "Blender (MMB Orbit, Shift+MMB Pan, Rad = Zoom)")
+            .radio_value(&mut v.nav.scheme, NavScheme::Blender, format!("Blender (MMB Orbit, {}+MMB Pan, Rad = Zoom)", keys.modifier(Gesture::Pan).label()))
             .changed();
         ui.separator();
         changed |= ui.checkbox(&mut v.render_settings.show_grid, "Bodengitter").changed();
@@ -483,7 +486,7 @@ impl BetterEditorApp {
             changed = true;
         }
         ui.separator();
-        changed |= gizmo_menu(ui, &mut self.panels.viewport.gizmo);
+        changed |= gizmo_menu(ui, &mut self.panels.viewport.gizmo, keys);
         let v = &mut self.panels.viewport;
         ui.separator();
         ui.label(RichText::new("Materialien").weak());
@@ -783,14 +786,15 @@ impl BetterEditorApp {
                 .with_title(win.title());
             let panels = &mut self.panels;
             let requests = &mut self.requests;
+            let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
             let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 if allow_edits && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-                    panels.object_shortcuts(ui.ctx());
+                    panels.object_shortcuts(ui.ctx(), keys);
                 }
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let mut viewer = EditorTabViewer { state: panels, requests, os_window: Some(win.id), multi_viewport };
+                    let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
                     DockArea::new(&mut win.dock)
                         .id(egui::Id::new(("os-dock", win.id)))
                         .style(style.clone())
@@ -1152,60 +1156,57 @@ impl BetterEditorApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, KeyboardShortcut, Modifiers};
-        let sc = |m, k| KeyboardShortcut::new(m, k);
-        let consume = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
-        if consume(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
+        let focused = ctx.egui_wants_keyboard_input();
+        let file = |keys: &Keybinds, command: Command| {
+            (!focused || keys.key(command) == command.default_key()) && keys.take(ctx, command)
+        };
+        if file(&self.config.keybinds, Command::SaveAs) {
             self.save(true);
-        } else if consume(sc(Modifiers::COMMAND, Key::S)) {
+        } else if file(&self.config.keybinds, Command::Save) {
             self.save(false);
         }
-        if consume(sc(Modifiers::COMMAND, Key::O)) && self.load_job.is_none() {
+        if file(&self.config.keybinds, Command::Open) && self.load_job.is_none() {
             self.request(ctx, PendingAction::Open(None));
         }
-        self.panels.object_shortcuts(ctx);
-        if ctx.egui_wants_keyboard_input() {
+        self.panels.object_shortcuts(ctx, &self.config.keybinds);
+        if focused {
             return; // Textfeld hat den Fokus (eigenes Undo, Entf, F2 …)
         }
-        if consume(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || consume(sc(Modifiers::COMMAND, Key::Y)) {
+        let keys = &self.config.keybinds;
+        let redo = keys.take(ctx, Command::RedoAlternate) | keys.take(ctx, Command::Redo);
+        if redo {
             self.undo_redo(false);
-        } else if consume(sc(Modifiers::COMMAND, Key::Z)) {
+        } else if keys.take(ctx, Command::Undo) {
             self.undo_redo(true);
         }
-        let (del, f2, f, plus, minus) = ctx.input(|i| {
-            let plain = !i.modifiers.command && !i.modifiers.alt;
-            (
-                plain && i.key_pressed(Key::Delete),
-                plain && i.key_pressed(Key::F2),
-                plain && i.key_pressed(Key::F) && !i.pointer.secondary_down(),
-                i.key_pressed(Key::Plus),
-                i.key_pressed(Key::Minus),
-            )
-        });
+        let keys = &self.config.keybinds;
+        let del = keys.take(ctx, Command::Delete);
+        let rename = keys.take(ctx, Command::Rename);
+        let view_shortcuts = !ctx.input(|i| i.pointer.secondary_down());
+        let focus = view_shortcuts && keys.take(ctx, Command::Focus);
+        let faster = keys.take(ctx, Command::Faster);
+        let slower = keys.take(ctx, Command::Slower);
+        let mode = view_shortcuts.then(|| {
+            crate::gizmo::GizmoMode::ALL.into_iter().find(|&mode| keys.take(ctx, mode.into()))
+        }).flatten();
         if del {
             self.delete_selection();
         }
-        if f2 {
+        if rename {
             self.panels.scenegraph.request_rename = true;
         }
-        if f || std::mem::take(&mut self.panels.scenegraph.request_focus) {
+        if focus || std::mem::take(&mut self.panels.scenegraph.request_focus) {
             self.focus_selection();
         }
-        // Gizmo-Modus wie Maya (Q/W/E/R); bei gehaltener rechter Maustaste fliegt die Kamera (WASD/QE)
-        let mode = ctx.input(|i| {
-            let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift && !i.pointer.secondary_down();
-            crate::gizmo::GizmoMode::ALL.into_iter().find(|m| plain && i.key_pressed(m.key()))
-        });
         if let Some(mode) = mode {
             if self.panels.viewport.gizmo.mode != mode {
                 self.panels.viewport.gizmo.mode = mode;
                 self.persist();
             }
         }
-        if plus || minus {
-            // Numpad +/- (bzw. +/-): Navigationsgeschwindigkeit (skaliert WASD und Q/E)
+        if faster || slower {
             let nav = &mut self.panels.viewport.nav;
-            nav.speed = step_speed(nav.speed, plus);
+            nav.speed = step_speed(nav.speed, faster);
             tracing::info!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed));
             self.persist();
         }
@@ -1600,6 +1601,7 @@ impl BetterEditorApp {
             }
         }
 
+        let keys = &self.config.keybinds;
         egui::Window::new(format!("{} Steuerung", icons::MOUSE))
             .open(&mut self.show_controls_help)
             .resizable(false)
@@ -1608,12 +1610,11 @@ impl BetterEditorApp {
                     ui.strong("GIANTS");
                     ui.end_row();
                     for (k, v) in [
-                        ("RMB halten + Maus", "Umsehen"),
-                        ("RMB + W/A/S/D", "Vor/Links/Zurück/Rechts"),
-                        ("RMB + Q/E", "Runter/Hoch"),
-                        ("RMB + Shift", "3× schneller"),
-                        ("Mausrad", "In Blickrichtung bewegen"),
-                        ("Statusleiste +/-", "Navigationsgeschwindigkeit"),
+                        ("RMB halten + Maus".into(), "Umsehen"),
+                        (format!("RMB + {}", keys.flight_keys()), "Vor/Links/Zurück/Rechts/Runter/Hoch"),
+                        (format!("RMB + {}", keys.modifier(Gesture::Boost).label()), "3× schneller"),
+                        ("Mausrad".into(), "In Blickrichtung bewegen"),
+                        (format!("{} / {}", keys.text(Command::Faster), keys.text(Command::Slower)), "Navigationsgeschwindigkeit"),
                     ] {
                         ui.label(k);
                         ui.label(v);
@@ -1621,7 +1622,7 @@ impl BetterEditorApp {
                     }
                     ui.strong("Blender");
                     ui.end_row();
-                    for (k, v) in [("MMB ziehen", "Orbit"), ("Shift + MMB ziehen", "Verschieben (Pan)"), ("Mausrad", "Zoom")] {
+                    for (k, v) in [("MMB ziehen".into(), "Orbit"), (format!("{} + MMB ziehen", keys.modifier(Gesture::Pan).label()), "Verschieben (Pan)"), ("Mausrad".into(), "Zoom")] {
                         ui.label(k);
                         ui.label(v);
                         ui.end_row();
@@ -1629,12 +1630,12 @@ impl BetterEditorApp {
                     ui.strong("Gizmo");
                     ui.end_row();
                     for (k, v) in [
-                        ("Q / W / E / R", "Alles / Verschieben / Drehen / Skalieren"),
-                        ("Pfeil, Fläche", "Auf Achse bzw. in Ebene verschieben"),
-                        ("Ring, weißer Ring", "Um Achse bzw. Blickachse drehen"),
-                        ("Würfel, Mittelpunkt", "Achse bzw. gleichmäßig skalieren"),
-                        ("Strg beim Ziehen", "Raster umkehren"),
-                        ("Esc / RMB beim Ziehen", "Abbrechen"),
+                        (crate::gizmo::GizmoMode::ALL.map(|mode| keys.text(mode.into())).join(" / "), "Alles / Verschieben / Drehen / Skalieren"),
+                        ("Pfeil, Fläche".into(), "Auf Achse bzw. in Ebene verschieben"),
+                        ("Ring, weißer Ring".into(), "Um Achse bzw. Blickachse drehen"),
+                        ("Würfel, Mittelpunkt".into(), "Achse bzw. gleichmäßig skalieren"),
+                        (format!("{} beim Ziehen", keys.modifier(Gesture::InvertSnap).label()), "Raster umkehren"),
+                        (format!("{} / RMB beim Ziehen", keys.text(Command::GizmoCancel)), "Abbrechen"),
                     ] {
                         ui.label(k);
                         ui.label(v);
@@ -1652,12 +1653,12 @@ impl BetterEditorApp {
 }
 
 /// Abschnitt „Gizmo“ im Ansicht-Menü. Gibt `true` bei Änderungen zurück.
-fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings) -> bool {
+fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings, keys: &Keybinds) -> bool {
     use crate::gizmo::{GizmoMode, GizmoSpace};
     let mut changed = false;
     ui.label(RichText::new("Gizmo").weak());
     for m in GizmoMode::ALL {
-        changed |= ui.radio_value(&mut g.mode, m, format!("{} ({:?})", m.label(), m.key())).changed();
+        changed |= ui.radio_value(&mut g.mode, m, format!("{} ({})", m.label(), keys.text(m.into()))).changed();
     }
     ui.horizontal(|ui| {
         ui.label("Achsen:");
@@ -1665,7 +1666,7 @@ fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings) -> bool {
             changed |= ui.radio_value(&mut g.space, s, s.label()).changed();
         }
     });
-    changed |= ui.checkbox(&mut g.snap.enabled, "Raster (Strg beim Ziehen kehrt um)").changed();
+    changed |= ui.checkbox(&mut g.snap.enabled, format!("Raster ({} beim Ziehen kehrt um)", keys.modifier(Gesture::InvertSnap).label())).changed();
     ui.horizontal(|ui| {
         changed |= ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m")).changed();
         changed |= ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°")).changed();
@@ -1721,6 +1722,9 @@ impl eframe::App for BetterEditorApp {
             self.settings_window = None;
             self.confirm = Some(PendingAction::Close);
         }
+        if let Some(window) = &mut self.settings_window {
+            window.capture_key(&ctx);
+        }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
             self.shortcuts(&ctx);
         }
@@ -1738,6 +1742,8 @@ impl eframe::App for BetterEditorApp {
         egui::CentralPanel::no_frame().frame(dock_frame).show(ui, |ui| {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
+                keys: &self.config.keybinds,
+                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none(),
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,

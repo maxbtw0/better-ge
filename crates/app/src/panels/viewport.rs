@@ -8,6 +8,7 @@ use render::{RenderSettings, RenderStats};
 
 use crate::camera::{apply_navigation, EditorCamera, NavInput, NavOutcome, NavScheme, NavSettings};
 use crate::gizmo::{self, DragState, GizmoMode, GizmoSettings, GizmoSpace, Handle};
+use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::panels::OpenMap;
 use crate::theme::Theme;
 use crate::viewport_render::ViewportCallback;
@@ -59,24 +60,24 @@ pub fn wheel_notches(events: &[egui::Event]) -> f32 {
 }
 
 /// Gibt `true` zurück, wenn der Datei-Dialog geöffnet werden soll.
-pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option<&mut OpenMap>) -> bool {
+pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option<&mut OpenMap>, keys: &Keybinds, shortcuts_enabled: bool) -> bool {
     let has_map = open.is_some();
     let rect = ui.available_rect_before_wrap();
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
     // ---- Eingabe
-    let pressed_on = resp.is_pointer_button_down_on();
+    let pressed_on = shortcuts_enabled && resp.is_pointer_button_down_on();
     let hovered = resp.hovered();
     let input = ui.input(|i| {
         let rmb = pressed_on && i.pointer.button_down(PointerButton::Secondary);
         let mmb = pressed_on && i.pointer.button_down(PointerButton::Middle);
-        let key = |k| if i.key_down(k) { 1.0 } else { 0.0 };
+        let key = |command| f32::from(i.key_down(keys.key(command).logical_key));
         let fly_keys_active = rmb && st.nav.scheme == NavScheme::Giants;
         let move_axes = if fly_keys_active {
             Vec3::new(
-                key(egui::Key::D) - key(egui::Key::A),
-                key(egui::Key::E) - key(egui::Key::Q),
-                key(egui::Key::W) - key(egui::Key::S),
+                key(Command::FlyRight) - key(Command::FlyLeft),
+                key(Command::FlyUp) - key(Command::FlyDown),
+                key(Command::FlyForward) - key(Command::FlyBackward),
             )
         } else {
             Vec3::ZERO
@@ -86,8 +87,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             mouse_delta: if rmb || mmb { Vec2::new(delta.x, delta.y) } else { Vec2::ZERO },
             rmb_down: rmb,
             mmb_down: mmb,
-            shift: i.modifiers.shift,
-            wheel_notches: if hovered { wheel_notches(&i.events) } else { 0.0 },
+            shift: keys.held(match st.nav.scheme { NavScheme::Giants => Gesture::Boost, NavScheme::Blender => Gesture::Pan }, i.modifiers),
+            wheel_notches: if hovered && shortcuts_enabled { wheel_notches(&i.events) } else { 0.0 },
             move_axes,
             dt: i.stable_dt,
             viewport_height_px: rect.height(),
@@ -115,8 +116,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         o.last_view_ray = Some(view.ray(Vec2::new(rect.center().x, rect.center().y)));
     }
     // Field-Toolkit-Zeichenmodus hat Vorrang vor Gizmo und Picking
+    let tool_keys = (shortcuts_enabled && !ui.ctx().text_edit_focused()).then_some(keys);
     let tool_consumed = match open.as_deref_mut() {
-        Some(o) if st.loading.is_none() && st.fields.draw.is_some() => crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp),
+        Some(o) if shortcuts_enabled && st.loading.is_none() && st.fields.draw.is_some() => {
+            crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp, tool_keys)
+        }
         _ => false,
     };
     if tool_consumed {
@@ -124,7 +128,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     }
     let gizmo_consumed = tool_consumed
         || match open.as_deref_mut() {
-            Some(o) if st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect),
+            Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
             _ => false,
         };
 
@@ -139,7 +143,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         if resp.clicked() && !gizmo_consumed {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if let Some(node) = st.fields.hit_test(o, &view, Vec2::new(pos.x, pos.y)) {
-                    if ui.input(|i| i.modifiers.command) {
+                    if ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers)) {
                         o.map.selection.toggle(node);
                     } else {
                         o.map.selection.set([node]);
@@ -159,11 +163,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 let t = std::time::Instant::now();
                 let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance);
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
-                let ctrl = ui.input(|i| i.modifiers.command);
+                let toggle = ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers));
                 match hit {
-                    Some((node, _)) if ctrl => o.map.selection.toggle(node),
+                    Some((node, _)) if toggle => o.map.selection.toggle(node),
                     Some((node, _)) => o.map.selection.set([node]),
-                    None if !ctrl => o.map.selection.clear(),
+                    None if !toggle => o.map.selection.clear(),
                     None => {}
                 }
             }
@@ -243,7 +247,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Keine Map geladen").strong().size(theme.font_size + 3.0));
                 ui.add_space(4.0);
-                ui.button(format!("{}  Map öffnen…", icons::FOLDER_OPEN)).on_hover_text("Strg+O").clicked()
+                ui.button(format!("{}  Map öffnen…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
             })
             .inner;
     }
@@ -254,7 +258,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
-    gizmo_toolbar(ui, st, rect, theme);
+    gizmo_toolbar(ui, st, rect, theme, keys);
     badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
     if st.show_polycount {
         let p = st.camera.position;
@@ -282,20 +286,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     false
 }
 
-/// Hover, Start, Ziehen, Abbruch (Esc/Rechtsklick) und Ende des Gizmo-Ziehens. Gibt `true` zurück, wenn der
+/// Hover, Start, Ziehen, Abbruch und Ende des Gizmo-Ziehens. Gibt `true` zurück, wenn der
 /// Klick dem Gizmo gehört (kein Picking).
-fn gizmo_input(ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View, resp: &egui::Response, rect: egui::Rect) -> bool {
-    let (pointer, pressed, down, cancel, ctrl) = ui.input(|i| {
+fn gizmo_input(
+    ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View, resp: &egui::Response,
+    rect: egui::Rect, keys: &Keybinds, keyboard: bool,
+) -> bool {
+    let (pointer, pressed, down, cancel, invert_snap) = ui.input(|i| {
         (
             i.pointer.latest_pos(),
             i.pointer.primary_pressed(),
             i.pointer.primary_down(),
-            i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary),
-            i.modifiers.command,
+            (keyboard && keys.pressed(i, Command::GizmoCancel)) || i.pointer.button_pressed(PointerButton::Secondary),
+            keys.held(Gesture::InvertSnap, i.modifiers),
         )
     });
     let pointer = pointer.map(|p| Vec2::new(p.x, p.y));
-    let snap_on = st.gizmo.snap.enabled != ctrl;
+    let snap_on = st.gizmo.snap.enabled != invert_snap;
 
     if let Some(d) = &mut st.gizmo_drag {
         if !d.cancelled && cancel {
@@ -371,7 +378,7 @@ fn draw_gizmo(painter: &egui::Painter, st: &ViewportState, o: &OpenMap, view: &g
 }
 
 /// Symbolleiste oben rechts: Modus (Q/W/E/R), Objekt/Welt, Raster.
-fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, theme: &Theme) {
+fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, theme: &Theme, keys: &Keybinds) {
     let anchor = rect.right_top() + egui::vec2(-8.0, 8.0);
     let area = egui::Rect::from_min_max(egui::pos2(rect.left(), anchor.y), anchor + egui::vec2(0.0, 40.0));
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Min)));
@@ -386,12 +393,13 @@ fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, th
                 let g = &mut st.gizmo;
                 let mut changed = false;
                 for (mode, icon, tip) in [
-                    (GizmoMode::All, icons::CUBE_FOCUS, "Alles: Verschieben, Drehen, Skalieren (Q)"),
-                    (GizmoMode::Translate, icons::ARROWS_OUT_CARDINAL, "Verschieben (W)"),
-                    (GizmoMode::Rotate, icons::ARROW_CLOCKWISE, "Drehen (E)"),
-                    (GizmoMode::Scale, icons::ARROWS_OUT, "Skalieren (R)"),
+                    (GizmoMode::All, icons::CUBE_FOCUS, "Alles: Verschieben, Drehen, Skalieren"),
+                    (GizmoMode::Translate, icons::ARROWS_OUT_CARDINAL, "Verschieben"),
+                    (GizmoMode::Rotate, icons::ARROW_CLOCKWISE, "Drehen"),
+                    (GizmoMode::Scale, icons::ARROWS_OUT, "Skalieren"),
                 ] {
-                    changed |= ui.selectable_value(&mut g.mode, mode, icon).on_hover_text(tip).changed();
+                    changed |= ui.selectable_value(&mut g.mode, mode, icon)
+                        .on_hover_text(format!("{tip} ({})", keys.text(mode.into()))).changed();
                 }
                 ui.separator();
                 let (icon, tip) = match g.space {
@@ -406,10 +414,11 @@ fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, th
                     changed = true;
                 }
                 let snap_tip = format!(
-                    "Raster: {} m · {}° · {} (Strg beim Ziehen kehrt um; Schritte unter Ansicht → Gizmo)",
+                    "Raster: {} m · {}° · {} ({} beim Ziehen kehrt um; Schritte unter Ansicht → Gizmo)",
                     crate::gizmo::fmt_num(g.snap.translate),
                     crate::gizmo::fmt_num(g.snap.rotate_deg),
-                    crate::gizmo::fmt_num(g.snap.scale)
+                    crate::gizmo::fmt_num(g.snap.scale),
+                    keys.modifier(Gesture::InvertSnap).label()
                 );
                 changed |= ui.toggle_value(&mut g.snap.enabled, icons::MAGNET).on_hover_text(snap_tip).changed();
                 changed
@@ -464,7 +473,7 @@ mod tests {
         let mut requested = false;
         let mut run = |events| {
             ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
-                requested |= ui(root, &mut st, &theme, None);
+                requested |= ui(root, &mut st, &theme, None, &Keybinds::default(), true);
             })
         };
         let initial = run(Vec::new());
@@ -547,6 +556,7 @@ mod tests {
     struct Harness {
         ctx: egui::Context,
         theme: Theme,
+        keys: Keybinds,
         st: ViewportState,
         o: OpenMap,
         rect: egui::Rect,
@@ -557,7 +567,7 @@ mod tests {
             let ctx = egui::Context::default();
             let theme = Theme::default();
             theme.apply(&ctx);
-            let mut h = Harness { ctx, theme, st: test_state(), o: test_map(), rect: egui::Rect::NOTHING };
+            let mut h = Harness { ctx, theme, keys: Keybinds::default(), st: test_state(), o: test_map(), rect: egui::Rect::NOTHING };
             h.run(Vec::new());
             h
         }
@@ -565,9 +575,10 @@ mod tests {
         fn run(&mut self, events: Vec<egui::Event>) {
             let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
             let (st, o, theme, rect) = (&mut self.st, &mut self.o, &self.theme, &mut self.rect);
+            let keys = &self.keys;
             let _ = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
                 *rect = root.available_rect_before_wrap();
-                ui(root, st, theme, Some(o));
+                ui(root, st, theme, Some(o), keys, true);
             });
         }
 
@@ -605,8 +616,9 @@ mod tests {
     }
 
     #[test]
-    fn drawing_a_field_clicks_on_terrain_and_centers_the_node() {
+    fn drawing_a_field_centers_the_node_and_respects_the_configured_finish_key() {
         let mut h = Harness::new();
+        h.keys.set_key(Command::FieldFinish, egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F8)).unwrap();
         // flaches Terrain 256 m, Höhe 1000/65535·255 ≈ 3,89 m
         let n = 257u32;
         let t = render::terrain::TerrainData::new(n, n, vec![1000; (n * n) as usize], 255.0, 1.0, render::glam::Mat4::IDENTITY);
@@ -625,7 +637,9 @@ mod tests {
         assert_eq!(h.st.fields.draw.as_ref().unwrap().points.len(), 4);
         assert!(h.o.map.selection.is_empty(), "Klicks im Zeichenmodus picken nicht");
         h.key(egui::Key::Enter);
-        assert!(h.st.fields.draw.is_none(), "Enter schließt");
+        assert!(h.st.fields.draw.is_some());
+        h.key(egui::Key::F8);
+        assert!(h.st.fields.draw.is_none());
         let set = h.o.map.field_set();
         assert_eq!(set.fields.len(), 1);
         let f = &set.fields[0];

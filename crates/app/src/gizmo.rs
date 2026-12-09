@@ -55,16 +55,6 @@ impl GizmoMode {
         }
     }
 
-    /// Tastenkürzel (Maya).
-    pub fn key(self) -> egui::Key {
-        match self {
-            GizmoMode::All => egui::Key::Q,
-            GizmoMode::Translate => egui::Key::W,
-            GizmoMode::Rotate => egui::Key::E,
-            GizmoMode::Scale => egui::Key::R,
-        }
-    }
-
     fn shows(self, h: Handle) -> bool {
         match self {
             GizmoMode::All => true,
@@ -93,7 +83,7 @@ impl GizmoSpace {
     }
 }
 
-/// Raster beim Ziehen. Aktiv = `enabled` XOR Strg gehalten.
+/// Raster beim Ziehen. Die Rastertaste kehrt `enabled` vorübergehend um.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SnapSettings {

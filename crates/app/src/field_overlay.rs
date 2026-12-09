@@ -347,7 +347,11 @@ fn paint_farmlands(painter: &egui::Painter, o: &OpenMap, view: &View, frame: Opt
 }
 
 /// Eingaben im Zeichenmodus. `true` = Klick gehört dem Werkzeug (kein Picking/Gizmo).
-pub fn draw_input(ui: &egui::Ui, st: &mut FieldViewState, o: &mut OpenMap, view: &View, resp: &egui::Response) -> bool {
+pub fn draw_input(
+    ui: &egui::Ui, st: &mut FieldViewState, o: &mut OpenMap, view: &View, resp: &egui::Response,
+    keys: Option<&crate::keybinds::Keybinds>,
+) -> bool {
+    use crate::keybinds::Command;
     let Some(d) = &mut st.draw else { return false };
     let terrain = o.terrain.clone();
     d.hover = match (resp.hover_pos(), terrain.as_deref()) {
@@ -355,16 +359,16 @@ pub fn draw_input(ui: &egui::Ui, st: &mut FieldViewState, o: &mut OpenMap, view:
         _ => None,
     };
     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    let (esc, enter, back) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Backspace)));
-    if esc {
+    let pressed = |command| keys.is_some_and(|keys| ui.input(|i| keys.pressed(i, command)));
+    if pressed(Command::FieldCancel) {
         st.draw = None;
         tracing::info!("Feld zeichnen abgebrochen");
         return true;
     }
-    if back {
+    if pressed(Command::FieldRemovePoint) {
         d.points.pop();
     }
-    let mut finish = enter;
+    let mut finish = pressed(Command::FieldFinish);
     if resp.double_clicked() {
         finish = true;
     } else if resp.clicked() {

@@ -12,6 +12,7 @@ use egui_dock::{NodePath, TabViewer};
 use egui_phosphor::regular as icons;
 
 use crate::actions;
+use crate::keybinds::{Command, Keybinds};
 use crate::render_sync::{MeshTable, RenderSync};
 use crate::theme::Theme;
 use crate::workspace::Tab;
@@ -57,6 +58,16 @@ pub enum ObjectEdit {
     Paste,
 }
 
+impl From<ObjectEdit> for Command {
+    fn from(edit: ObjectEdit) -> Self {
+        match edit {
+            ObjectEdit::Duplicate => Self::Duplicate,
+            ObjectEdit::Copy => Self::Copy,
+            ObjectEdit::Paste => Self::Paste,
+        }
+    }
+}
+
 impl PanelState {
     pub fn edit_objects(&mut self, ctx: &egui::Context, edit: ObjectEdit) {
         let Some(open) = &mut self.open else { return };
@@ -79,8 +90,8 @@ impl PanelState {
         }
     }
 
-    pub fn object_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some()) {
+    pub fn object_shortcuts(&mut self, ctx: &egui::Context, keys: &Keybinds) {
+        if ctx.text_edit_focused() {
             return;
         }
         let marker = self.object_clipboard.as_ref().map(clipboard_label);
@@ -88,10 +99,14 @@ impl PanelState {
             let mut edits = Vec::new();
             input.events.retain(|event| {
                 let edit = match event {
-                    egui::Event::Copy => ObjectEdit::Copy,
-                    egui::Event::Paste(text) if marker.as_deref() == Some(text.as_str()) => ObjectEdit::Paste,
-                    egui::Event::Key { key: egui::Key::D, pressed: true, repeat: false, modifiers, .. }
-                        if modifiers.matches_exact(egui::Modifiers::COMMAND) => ObjectEdit::Duplicate,
+                    egui::Event::Copy if keys.key(Command::Copy) == Command::Copy.default_key() => ObjectEdit::Copy,
+                    egui::Event::Paste(text) if keys.key(Command::Paste) == Command::Paste.default_key()
+                        && marker.as_deref() == Some(text.as_str()) => ObjectEdit::Paste,
+                    egui::Event::Key { repeat: false, .. } => {
+                        let Some(edit) = [ObjectEdit::Duplicate, ObjectEdit::Copy, ObjectEdit::Paste]
+                            .into_iter().find(|&edit| keys.matches(event, edit.into())) else { return true };
+                        edit
+                    }
                     _ => return true,
                 };
                 edits.push(edit);
@@ -113,7 +128,7 @@ fn clipboard_label(clipboard: &scene::SceneClipboard) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelRequest {
     OpenMap,
-    /// Kamera auf die Auswahl (wie Taste F).
+    /// Kamera auf die Auswahl.
     FocusSelection,
     PopOut(Tab),
     Redock(u64),
@@ -121,6 +136,8 @@ pub enum PanelRequest {
 
 pub struct EditorTabViewer<'a> {
     pub state: &'a mut PanelState,
+    pub keys: &'a Keybinds,
+    pub shortcuts_enabled: bool,
     pub requests: &'a mut Vec<PanelRequest>,
     /// `Some(id)`, wenn dieser Dock-Bereich in einem eigenen OS-Fenster liegt.
     pub os_window: Option<u64>,
@@ -143,18 +160,18 @@ impl TabViewer for EditorTabViewer<'_> {
         let st = &mut *self.state;
         match tab {
             Tab::Viewport => {
-                if viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut()) {
+                if viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut(), self.keys, self.shortcuts_enabled) {
                     self.requests.push(PanelRequest::OpenMap);
                 }
             }
-            Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| &mut o.map), &st.theme),
+            Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| &mut o.map), &st.theme, self.keys),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
                 Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),
                 None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
             },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme),
-            Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests),
+            Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
         }
     }
 

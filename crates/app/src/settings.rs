@@ -5,8 +5,9 @@ use egui_phosphor::regular as icons;
 
 use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, TEXTURE_SIZES};
+use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
@@ -18,6 +19,7 @@ pub struct Settings {
     pub vsync: bool,
     pub texture_max_size: u32,
     pub continuous_repaint: bool,
+    pub keybinds: Keybinds,
 }
 
 impl From<&AppConfig> for Settings {
@@ -33,12 +35,13 @@ impl From<&AppConfig> for Settings {
             vsync: config.vsync,
             texture_max_size: config.texture_max_size,
             continuous_repaint: config.continuous_repaint,
+            keybinds: config.keybinds.clone(),
         }
     }
 }
 
 impl Settings {
-    pub fn write_to(self, config: &mut AppConfig) {
+    pub fn write_to(&self, config: &mut AppConfig) {
         config.nav_scheme = self.nav_scheme;
         config.nav_speed = self.nav_speed;
         config.show_grid = self.show_grid;
@@ -49,6 +52,7 @@ impl Settings {
         config.vsync = self.vsync;
         config.texture_max_size = self.texture_max_size;
         config.continuous_repaint = self.continuous_repaint;
+        config.keybinds.clone_from(&self.keybinds);
     }
 }
 
@@ -57,6 +61,7 @@ enum Page {
     Navigation,
     Viewport,
     Graphics,
+    Keybinds,
 }
 
 pub enum Action {
@@ -70,6 +75,8 @@ pub struct SettingsWindow {
     draft: Settings,
     first_frame: bool,
     next_position: Option<egui::Pos2>,
+    recording: Option<Command>,
+    keybind_error: Option<(Command, String)>,
     pub save_error: Option<String>,
 }
 
@@ -78,11 +85,59 @@ impl SettingsWindow {
         let initial = Settings::from(config);
         Self {
             page: Page::Navigation,
-            initial,
+            initial: initial.clone(),
             draft: initial,
             first_frame: true,
             next_position: None,
+            recording: None,
+            keybind_error: None,
             save_error: None,
+        }
+    }
+
+    pub fn capture_key(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.recording else {
+            return;
+        };
+        use egui::{Event, Key, KeyboardShortcut, Modifiers};
+        let mut candidate = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let shortcut = match event {
+                    Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => Some(Ok(KeyboardShortcut::new(*modifiers, *key))),
+                    Event::Copy if input.modifiers.matches_exact(Modifiers::COMMAND) => {
+                        Some(Ok(Command::Copy.default_key()))
+                    }
+                    Event::Paste(_) if input.modifiers.matches_exact(Modifiers::COMMAND) => {
+                        Some(Ok(Command::Paste.default_key()))
+                    }
+                    Event::Copy | Event::Cut | Event::Paste(_) => Some(Err(
+                        "Diese Kombination ist für die Zwischenablage reserviert.".to_owned(),
+                    )),
+                    Event::Key { .. } | Event::Text(_) => None,
+                    _ => return true,
+                };
+                if candidate.is_none() {
+                    candidate = shortcut;
+                }
+                false
+            });
+        });
+        if let Some(candidate) = candidate {
+            let result = candidate.and_then(|shortcut| {
+                if shortcut.logical_key == Key::Tab && shortcut.modifiers.is_none() {
+                    return Err("Tab ist für die Tastaturnavigation reserviert.".into());
+                }
+                self.draft.keybinds.set_key(command, shortcut)
+            });
+            self.recording = None;
+            self.keybind_error = result.err().map(|message| (command, message));
         }
     }
 
@@ -102,7 +157,12 @@ impl SettingsWindow {
             .area(area)
             .frame(egui::Frame::window(&ctx.global_style()));
         let modal = modal.show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, 420.0));
+            let width_limit = if self.page == Page::Keybinds {
+                510.0
+            } else {
+                420.0
+            };
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, width_limit));
             let heading = ui.heading("Einstellungen");
             let title_bar = egui::Rect::from_min_max(
                 heading.rect.min,
@@ -116,11 +176,13 @@ impl SettingsWindow {
             };
             let movement = title.on_hover_and_drag_cursor(cursor).drag_delta();
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            let previous_page = self.page;
+            ui.horizontal_wrapped(|ui| {
                 for (page, icon, label) in [
                     (Page::Navigation, icons::MOUSE, "Navigation"),
                     (Page::Viewport, icons::CUBE, "Viewport"),
                     (Page::Graphics, icons::MONITOR, "Grafik"),
+                    (Page::Keybinds, icons::KEYBOARD, "Tastenkürzel"),
                 ] {
                     let tab = ui.selectable_value(&mut self.page, page, format!("{icon} {label}"));
                     if first_frame && page == self.page {
@@ -128,11 +190,20 @@ impl SettingsWindow {
                     }
                 }
             });
+            if previous_page != self.page {
+                self.recording = None;
+                self.keybind_error = None;
+            }
             ui.separator();
 
-            let content_height = (ctx.content_rect().height() - 160.0).clamp(0.0, 180.0);
+            let height_limit = if self.page == Page::Keybinds {
+                430.0
+            } else {
+                180.0
+            };
+            let content_height = (ctx.content_rect().height() - 160.0).clamp(0.0, height_limit);
             egui::ScrollArea::vertical()
-                .id_salt("settings-content")
+                .id_salt(("settings-content", self.page as u8))
                 .auto_shrink([false, false])
                 .max_height(content_height)
                 .show(ui, |ui| {
@@ -141,6 +212,7 @@ impl SettingsWindow {
                         Page::Navigation => self.navigation(ui),
                         Page::Viewport => self.viewport(ui),
                         Page::Graphics => self.graphics(ui),
+                        Page::Keybinds => self.keybinds(ui),
                     }
                 });
 
@@ -152,7 +224,7 @@ impl SettingsWindow {
                 .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let save = egui::Button::new("Speichern").fill(ui.visuals().selection.bg_fill);
                     if ui.add_enabled(self.draft != self.initial, save).clicked() {
-                        return Some(Action::Save(self.draft));
+                        return Some(Action::Save(self.draft.clone()));
                     }
                     ui.button("Abbrechen").clicked().then_some(Action::Cancel)
                 })
@@ -182,9 +254,13 @@ impl SettingsWindow {
             })
             .response
             .labelled_by(scheme_label.id);
+        let keys = &self.draft.keybinds;
         let controls = match self.draft.nav_scheme {
-            NavScheme::Giants => "Rechte Maustaste + WASD/QE zum Fliegen",
-            NavScheme::Blender => "Mittlere Maustaste zum Drehen, Umschalt zum Verschieben",
+            NavScheme::Giants => format!("Rechte Maustaste + {} zum Fliegen", keys.flight_keys()),
+            NavScheme::Blender => format!(
+                "Mittlere Maustaste zum Drehen, {} zum Verschieben",
+                keys.modifier(crate::keybinds::Gesture::Pan).label()
+            ),
         };
         ui.label(RichText::new(controls).weak());
         ui.add_space(10.0);
@@ -198,6 +274,99 @@ impl SettingsWindow {
             })
             .response
             .labelled_by(speed_label.id);
+    }
+
+    fn keybinds(&mut self, ui: &mut egui::Ui) {
+        ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
+        if ui
+            .add_enabled(
+                !self.draft.keybinds.is_default(),
+                egui::Button::new("Alle auf Standard zurücksetzen"),
+            )
+            .clicked()
+        {
+            self.draft.keybinds = Keybinds::default();
+            self.recording = None;
+            self.keybind_error = None;
+        }
+        for &(heading, commands, gestures) in GROUPS {
+            ui.add_space(12.0);
+            ui.strong(heading);
+            ui.separator();
+            for &command in commands {
+                ui.push_id(command, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(command.label());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let recording = self.recording == Some(command);
+                            let current = self.draft.keybinds.key(command);
+                            let default = command.default_key();
+                            if ui
+                                .add_enabled(current != default, egui::Button::new("Standard"))
+                                .on_hover_text("Dieses Kürzel zurücksetzen")
+                                .clicked()
+                            {
+                                self.recording = None;
+                                self.keybind_error = self
+                                    .draft
+                                    .keybinds
+                                    .set_key(command, default)
+                                    .err()
+                                    .map(|message| (command, message));
+                            }
+                            let shortcut = if recording {
+                                "Taste drücken …".into()
+                            } else {
+                                self.draft.keybinds.text(command)
+                            };
+                            let response = ui
+                                .add_sized(
+                                    [108.0, 24.0],
+                                    egui::Button::new(shortcut).selected(recording),
+                                )
+                                .labelled_by(label.id)
+                                .on_hover_text(if recording {
+                                    "Klicken, um die Aufnahme abzubrechen"
+                                } else {
+                                    "Klicken, um das Kürzel zu ändern"
+                                });
+                            if response.clicked() {
+                                self.recording = (!recording).then_some(command);
+                                self.keybind_error = None;
+                            }
+                        });
+                    });
+                    if let Some((_, error)) = self
+                        .keybind_error
+                        .as_ref()
+                        .filter(|(row, _)| *row == command)
+                    {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                });
+            }
+            for &gesture in gestures {
+                ui.horizontal(|ui| {
+                    let label = ui.label(gesture.label());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut modifier = self.draft.keybinds.modifier(gesture);
+                        egui::ComboBox::from_id_salt(gesture)
+                            .width(100.0)
+                            .selected_text(modifier.label())
+                            .show_ui(ui, |ui| {
+                                for option in Modifier::ALL {
+                                    ui.selectable_value(&mut modifier, option, option.label());
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        if modifier != self.draft.keybinds.modifier(gesture) {
+                            self.draft.keybinds.set_modifier(gesture, modifier);
+                        }
+                    });
+                });
+            }
+        }
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -264,7 +433,10 @@ mod tests {
             events,
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |_| action = window.show(ctx));
+        let output = ctx.run_ui(input, |_| {
+            window.capture_key(ctx);
+            action = window.show(ctx);
+        });
         (output, action)
     }
 
@@ -272,6 +444,7 @@ mod tests {
         output
             .shapes
             .iter()
+            .rev()
             .find_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) if text.galley.text().ends_with(label) => {
                     Some(text.visual_bounding_rect().center())
@@ -360,5 +533,46 @@ mod tests {
         settings.write_to(&mut config);
         assert!(!config.show_grid);
         assert_eq!(config.active_workspace, "Fahrzeuglayout");
+    }
+
+    #[test]
+    fn keybind_tab_records_rejects_conflicts_and_saves() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Tastenkürzel").is_none());
+        let press = |shortcut: egui::KeyboardShortcut| egui::Event::Key {
+            key: shortcut.logical_key,
+            modifiers: shortcut.modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+
+        assert!(click(&ctx, &mut window, &config.keybinds.text(Command::Open)).is_none());
+        assert_eq!(window.recording, Some(Command::Open));
+        let (output, action) = frame(&ctx, &mut window, vec![press(Command::Save.default_key())]);
+        assert!(action.is_none());
+        let error = format!(
+            "{} ist bereits für „Speichern“ belegt.",
+            config.keybinds.text(Command::Save)
+        );
+        let _ = text_position(&output, &error);
+        assert_eq!(window.draft.keybinds, config.keybinds);
+
+        assert!(click(&ctx, &mut window, &config.keybinds.text(Command::Open)).is_none());
+        let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F8);
+        assert!(frame(&ctx, &mut window, vec![press(shortcut)]).1.is_none());
+        assert_eq!(window.draft.keybinds.key(Command::Open), shortcut);
+        assert_eq!(
+            config.keybinds.key(Command::Open),
+            Command::Open.default_key()
+        );
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Erwartet wurde der bestätigte Tastenkürzelentwurf");
+        };
+        settings.write_to(&mut config);
+        assert_eq!(config.keybinds.key(Command::Open), shortcut);
     }
 }

@@ -8,6 +8,7 @@ use egui_phosphor::regular as icons;
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::actions::{self, DropTarget};
+use crate::keybinds::{Gesture, Keybinds};
 use crate::scene_model::kind_icon;
 use crate::theme::Theme;
 
@@ -129,7 +130,7 @@ impl ScenegraphState {
     }
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme) {
+pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme, keys: &Keybinds) {
     let Some(map) = map else {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine Map geladen").weak());
@@ -159,7 +160,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     }
     let mut pending = Vec::new();
     if st.search_open {
-        search_ui(ui, st, map, row_h, focus_search, theme, &mut pending);
+        search_ui(ui, st, map, row_h, focus_search, theme, &mut pending, keys);
     }
     for edit in pending.drain(..) {
         edit(map, st);
@@ -177,7 +178,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     }
     area.show_rows(ui, row_h, list.len(), |ui, range| {
         for i in range {
-            row_ui(ui, st, map, &list[i], list.get(i + 1), &order, false, row_h, theme, &mut pending);
+            row_ui(ui, st, map, &list[i], list.get(i + 1), &order, false, row_h, theme, &mut pending, keys);
         }
         if egui::DragAndDrop::has_payload_of_type::<DragNodes>(ui.ctx()) {
             scroll_during_drag(ui);
@@ -189,7 +190,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     }
 }
 
-fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, focus: bool, theme: &Theme, pending: &mut Vec<Pending>) {
+fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, focus: bool, theme: &Theme, pending: &mut Vec<Pending>, keys: &Keybinds) {
     let edit = ui
         .horizontal(|ui| {
             let width = (ui.available_width() - row_h - ui.spacing().item_spacing.x).max(0.0);
@@ -235,7 +236,7 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
     egui::ScrollArea::vertical().id_salt("scenegraph-search").auto_shrink([false, true]).max_height(height).show_rows(ui, row_h, order.len(), |ui, range| {
         for &node in &order[range] {
             let row = Row { node, depth: 0, has_children: false };
-            row_ui(ui, st, map, &row, None, &order, true, row_h, theme, pending);
+            row_ui(ui, st, map, &row, None, &order, true, row_h, theme, pending, keys);
         }
     });
     ui.separator();
@@ -290,6 +291,7 @@ fn row_ui(
     row_h: f32,
     theme: &Theme,
     pending: &mut Vec<Pending>,
+    keys: &Keybinds,
 ) {
     let n = row.node;
     if !map.is_node(n) {
@@ -408,8 +410,7 @@ fn row_ui(
     if let Some(e) = exp {
         if e.clicked() {
             let open = !st.expanded.contains(&n);
-            // Alt+Klick klappt den ganzen Teilbaum (nur Nodes mit Kindern)
-            if ui.input(|i| i.modifiers.alt) {
+            if ui.input(|i| keys.held(Gesture::ToggleSubtree, i.modifiers)) {
                 for &s in map.subtree(n) {
                     if map.subtree(s).len() > 1 {
                         st.set_expanded(s, open);
@@ -428,16 +429,19 @@ fn row_ui(
     if resp.double_clicked() && !searching {
         st.renaming = Some((n, map.name(n), false));
     } else if resp.clicked() {
-        let m = ui.input(|i| i.modifiers);
+        let (toggle, range) = ui.input(|i| (
+            keys.held(Gesture::ToggleSelection, i.modifiers),
+            keys.held(Gesture::RangeSelection, i.modifiers),
+        ));
         let order = order.to_vec();
         let anchor = st.anchor;
-        if !m.shift {
+        if !range {
             st.anchor = Some(n);
         }
         pending.push(Box::new(move |map, st| {
-            actions::click_select(map, &order, n, m.command, m.shift, anchor);
+            actions::click_select(map, &order, n, toggle, range, anchor);
             if searching {
-                if !m.command && !m.shift {
+                if !toggle && !range {
                     st.search_open = false;
                 }
                 st.reveal(map, n);
@@ -535,7 +539,7 @@ mod tests {
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
             })
         };
         let layout = draw(vec![]);
@@ -582,7 +586,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
             })
         };
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
@@ -616,7 +620,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme));
+                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
             })
         };
         let text_position = |layout: &egui::FullOutput, suffix: &str| {

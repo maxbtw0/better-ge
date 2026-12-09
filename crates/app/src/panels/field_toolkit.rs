@@ -14,6 +14,7 @@ use scene::{NodeId, SceneError};
 
 use super::{OpenMap, PanelRequest};
 use crate::field_overlay::FieldViewState;
+use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::theme::Theme;
 
 /// UI-Zustand des Fensters.
@@ -177,6 +178,7 @@ pub fn ui(
     open: Option<&mut OpenMap>,
     theme: &Theme,
     requests: &mut Vec<PanelRequest>,
+    keys: &Keybinds,
 ) {
     let Some(o) = open else {
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine Map geladen").weak()));
@@ -193,13 +195,13 @@ pub fn ui(
     header(ui, st, o, theme);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        section(ui, "list", format!("{} Felder", icons::LIST_BULLETS), true, |ui| list_section(ui, st, o, theme, requests));
-        section(ui, "create", format!("{} Neues Feld", icons::PLUS_CIRCLE), true, |ui| create_section(ui, st, view, o));
+        section(ui, "list", format!("{} Felder", icons::LIST_BULLETS), true, |ui| list_section(ui, st, o, theme, requests, keys));
+        section(ui, "create", format!("{} Neues Feld", icons::PLUS_CIRCLE), true, |ui| create_section(ui, st, view, o, keys));
         let tg = targets(st, o);
         section(ui, "shape", format!("{} Form & Punkte", icons::POLYGON), true, |ui| shape_section(ui, st, o, &tg));
         section(ui, "names", format!("{} Namen & Reihenfolge", icons::SORT_ASCENDING), false, |ui| names_section(ui, st, o, &tg));
-        section(ui, "paint", format!("{} Karte bemalen", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, view, o, &tg));
-        section(ui, "start", format!("{} Startfrucht & Missionen", icons::PLANT), false, |ui| start_section(ui, st, o));
+        section(ui, "paint", format!("{} Karte bemalen", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, view, o, &tg, keys));
+        section(ui, "start", format!("{} Startfrucht & Missionen", icons::PLANT), false, |ui| start_section(ui, st, o, keys));
         section(ui, "validate", format!("{} Prüfen", icons::CHECK_CIRCLE), false, |ui| validate_section(ui, st, o, theme, requests));
         section(ui, "display", format!("{} Anzeige im Viewport", icons::EYE), false, |ui| display_section(ui, view, o));
     });
@@ -227,7 +229,7 @@ fn header(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme:
     }
 }
 
-fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>) {
+fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>, keys: &Keybinds) {
     let Some((_, list)) = &st.list else { return };
     if list.is_empty() {
         ui.label(RichText::new("Noch keine Felder – unter „Neues Feld“ zeichnen.").weak());
@@ -246,9 +248,10 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
                 ui.end_row();
                 for r in list {
                     let sel = selected.contains(&r.node);
-                    let resp = ui.selectable_label(sel, &r.name).on_hover_text("Klick: auswählen · Strg+Klick: hinzufügen · Doppelklick: hinfliegen");
+                    let modifier = keys.modifier(Gesture::ToggleSelection).label();
+                    let resp = ui.selectable_label(sel, &r.name).on_hover_text(format!("Klick: auswählen · {modifier}+Klick: hinzufügen · Doppelklick: hinfliegen"));
                     if resp.clicked() {
-                        clicked = Some((r.node, ui.input(|i| i.modifiers.command), false));
+                        clicked = Some((r.node, ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers)), false));
                     }
                     if resp.double_clicked() {
                         clicked = Some((r.node, false, true));
@@ -288,7 +291,7 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
     });
 }
 
-fn create_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap) {
+fn create_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, keys: &Keybinds) {
     grid(ui, "create", |ui| {
         row(ui, "Polygon zeichnen", "Punkte per Klick aufs Terrain setzen; der Feld-Node kommt automatisch in die Mitte", |ui| {
             let drawing = view.draw.is_some();
@@ -315,7 +318,10 @@ fn create_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut Fiel
     if let Some(d) = &view.draw {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.label(RichText::new(format!("Zeichenmodus aktiv – {} Punkt(e) gesetzt", d.points.len())).strong());
-            ui.label(RichText::new("Linksklick: Punkt setzen · Doppelklick/Enter: fertig · Rücktaste: letzten entfernen · Esc: abbrechen").weak());
+            ui.label(RichText::new(format!(
+                "Linksklick: Punkt setzen · Doppelklick oder {}: fertig · {}: letzten Punkt entfernen · {}: abbrechen",
+                keys.text(Command::FieldFinish), keys.text(Command::FieldRemovePoint), keys.text(Command::FieldCancel)
+            )).weak());
         });
     }
 }
@@ -420,7 +426,7 @@ fn names_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
 /// Hinweis nach dem Boden-Malen: Die Daten stimmen, der Viewport zeigt den Feldboden aber noch nicht.
 const GROUND_NOT_RENDERED: &str = "im Viewport noch nicht sichtbar (Feldboden-Rendering fehlt), im GE nach dem Speichern zu sehen";
 
-fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, tg: &[NodeId]) {
+fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, tg: &[NodeId], keys: &Keybinds) {
     let has = no_targets_hint(ui, tg);
     let ground = o.map.plane_def_by_name(GROUND_LAYER);
     let options: Vec<(u32, String)> = ground.as_ref().and_then(|d| d.group("GroundType")).map(|g| g.options.clone()).unwrap_or_default();
@@ -460,10 +466,13 @@ fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut Field
             });
         });
     });
-    ui.label(RichText::new("Änderungen landen in den Density Maps und werden mit Strg+S gespeichert (Strg+Z macht sie rückgängig).").weak().small());
+    ui.label(RichText::new(format!(
+        "Änderungen landen in den Density Maps. {} speichert, {} macht sie rückgängig.",
+        keys.text(Command::Save), keys.text(Command::Undo)
+    )).weak().small());
 }
 
-fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap) {
+fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, keys: &Keybinds) {
     let cs = &mut o.fields_config;
     if cs.config.is_none() {
         ui.label(RichText::new(cs.error.clone().unwrap_or_else(|| "Keine Map-XML mit <fields filename=…> neben der i3d gefunden.".into())).weak());
@@ -565,7 +574,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap)
         let r = o.map.set_field_attribute(node, "missionOnlyGrass", "boolean", &grass.to_string());
         report(st, "nur Gras-Missionen", r, |_| grass.to_string());
     }
-    let note = if dirty { format!("{path} – geändert, wird mit Strg+S gespeichert") } else { path };
+    let note = if dirty { format!("{path} – geändert, wird mit {} gespeichert", keys.text(Command::Save)) } else { path };
     ui.label(RichText::new(note).weak().small());
 }
 
@@ -703,7 +712,7 @@ mod tests {
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 1400.0)));
         let mut frame = |events: Vec<egui::Event>, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap| {
             ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
-                ui(root, st, view, Some(o), &theme, &mut requests);
+                ui(root, st, view, Some(o), &theme, &mut requests, &Keybinds::default());
             })
         };
         let out = frame(Vec::new(), &mut st, &mut view, &mut o);
