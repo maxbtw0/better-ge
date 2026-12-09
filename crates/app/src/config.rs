@@ -49,6 +49,10 @@ pub struct AppConfig {
     pub normal_map_directx: bool,
     /// Größte geladene Texturkante in Pixeln (größere Mip-Stufen werden übersprungen; Speicherbudget).
     pub texture_max_size: u32,
+    /// Terrain-Textur-Layer anzeigen (aus = einfarbiges Terrain).
+    pub terrain_textures: bool,
+    /// Layer für Terrain-Texel ohne Gewicht (Name; leer = automatisch: erster „grass*“-Layer).
+    pub terrain_fallback_layer: String,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -129,6 +133,8 @@ impl Default for AppConfig {
             normal_maps: true,
             normal_map_directx: false,
             texture_max_size: 2048,
+            terrain_textures: true,
+            terrain_fallback_layer: String::new(),
         }
     }
 }

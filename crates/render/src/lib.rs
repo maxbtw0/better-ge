@@ -19,6 +19,7 @@ pub mod mesh;
 pub mod renderer;
 pub mod target;
 pub mod terrain;
+pub mod terrain_textures;
 pub mod textures;
 
 pub use glam;
@@ -45,13 +46,22 @@ pub(crate) mod shaders {
 {}", include_str!("shaders/mesh.wgsl"))
     }
 
-    /// Terrain, Gitter, Linien.
+    /// Terrain mit Textur-Layern; `bindless` = Layertexturen aus dem Binding-Array (Gruppe 2).
+    pub fn terrain(bindless: bool) -> String {
+        let tex = if bindless { include_str!("shaders/terrain_tex_bindless.wgsl") } else { include_str!("shaders/terrain_tex_none.wgsl") };
+        format!("{COMMON}
+{tex}
+{}", include_str!("shaders/terrain.wgsl"))
+    }
+
+    /// Gitter, Linien.
     pub fn scene() -> String {
         format!("{COMMON}
 {}", include_str!("shaders/scene.wgsl"))
     }
 }
 pub use terrain::{TerrainChunk, TerrainData};
+pub use terrain_textures::{TerrainLayerDesc, TerrainWeightsRef, MAX_TERRAIN_LAYERS, TERRAIN_FALLBACK_INDEX};
 pub use target::{Blitter, RenderTarget};
 
 #[cfg(test)]
@@ -79,6 +89,15 @@ mod shader_tests {
         validate(&super::shaders::mesh(false));
         validate_with(
             &super::shaders::mesh(true),
+            Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+        );
+    }
+
+    #[test]
+    fn terrain_shader_is_valid_with_and_without_bindless() {
+        validate(&super::shaders::terrain(false));
+        validate_with(
+            &super::shaders::terrain(true),
             Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
         );
     }

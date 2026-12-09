@@ -22,6 +22,7 @@ use crate::geometry::{GeometryBatch, MeshRange};
 use crate::material::{GpuMaterial, MaterialDesc, MaterialPass};
 use crate::math::{CameraParams, CameraUniform, DrawCommand, Instance, Vertex};
 use crate::terrain::{patch_mesh, TerrainChunk, TerrainData};
+use crate::terrain_textures::{TerrainLayerDesc, TerrainTextures, TerrainWeightsRef};
 use crate::textures::{TextureCaps, TextureId, TexturePool};
 
 /// Konfiguration der Render-Ziele, für die die Pipelines gebaut werden.
@@ -67,6 +68,10 @@ pub struct RenderSettings {
     pub normal_map_directx: bool,
     /// Faktor für das Umgebungslicht.
     pub ambient: f32,
+    /// Terrain-Textur-Layer anzeigen (aus = einfarbig).
+    pub terrain_textures: bool,
+    /// Layer-Index für Terrain-Texel ohne Gewicht (Summe 0).
+    pub terrain_fallback_layer: u32,
 }
 
 impl Default for RenderSettings {
@@ -85,6 +90,8 @@ impl Default for RenderSettings {
             normal_maps: true,
             normal_map_directx: false,
             ambient: 1.0,
+            terrain_textures: true,
+            terrain_fallback_layer: 0,
         }
     }
 }
@@ -209,6 +216,8 @@ pub struct RenderStats {
     /// Geladene Materialtexturen und ihr Grafikspeicher.
     pub textures: u32,
     pub texture_bytes: u64,
+    /// Terrain-Weights + Farbkarte (Bytes; Layertexturen zählen zu `texture_bytes`).
+    pub terrain_texture_bytes: u64,
 }
 
 /// Wachsender GPU-Puffer (Kapazität verdoppelt sich; Inhalt wird bei Bedarf GPU-seitig kopiert).
@@ -496,6 +505,12 @@ struct TerrainUniform {
     /// width, height, heightScale, unitsPerPixel
     dims: [f32; 4],
     color: [f32; 4],
+    /// Layer aktiv, Slots pro Texel, Standard-Layer, Anzahl Layer
+    layer_params: [f32; 4],
+    /// Weight-Map-Breite/-Höhe, lodBlendStart, lodBlendEnd
+    lod_params: [f32; 4],
+    /// Farbkarte vorhanden, Detailtexturen an, Detail-Normalen an, –
+    detail_params: [f32; 4],
 }
 
 /// Der Szenen-Renderer. Unabhängig von egui: arbeitet nur mit wgpu-Device/Queue/RenderPass.
@@ -546,6 +561,9 @@ pub struct SceneRenderer {
     patch_indices: wgpu::Buffer,
     patch_index_count: u32,
     terrain: Option<TerrainGpu>,
+    terrain_tex: TerrainTextures,
+    /// lodBlendStart/-End (m): Übergang Detailtexturen → Farbkarte.
+    terrain_lod_blend: (f32, f32),
 }
 
 #[repr(C)]
@@ -564,6 +582,15 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages, min: u64) -> wgpu
             has_dynamic_offset: false,
             min_binding_size: wgpu::BufferSize::new(min),
         },
+        count: None,
+    }
+}
+
+fn fragment_texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
         count: None,
     }
 }
@@ -629,6 +656,22 @@ impl SceneRenderer {
                     count: None,
                 },
                 storage_entry(2, wgpu::ShaderStages::VERTEX, std::mem::size_of::<TerrainChunk>() as u64),
+                fragment_texture_entry(3, wgpu::TextureSampleType::Uint),
+                fragment_texture_entry(4, wgpu::TextureSampleType::Float { filterable: false }),
+                storage_entry(5, wgpu::ShaderStages::FRAGMENT, std::mem::size_of::<crate::terrain_textures::GpuTerrainLayer>() as u64),
+                fragment_texture_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
         });
 
@@ -690,10 +733,17 @@ impl SceneRenderer {
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
             immediate_size: 0,
         });
+        // Terrain: Gruppe 2 = Material-Bind-Group (Binding-Array mit den Layertexturen), falls vorhanden.
+        let terrain_groups: Vec<Option<&wgpu::BindGroupLayout>> =
+            if caps.bindless { vec![Some(&frame_layout), Some(&terrain_layout), Some(&material_layout)] } else { vec![Some(&frame_layout), Some(&terrain_layout)] };
         let terrain_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain pipeline layout"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&terrain_layout)],
+            bind_group_layouts: &terrain_groups,
             immediate_size: 0,
+        });
+        let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::terrain(caps.bindless))),
         });
 
         let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
@@ -808,7 +858,7 @@ impl SceneRenderer {
             label: Some("terrain pipeline"),
             layout: Some(&terrain_pl),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: &terrain_shader,
                 entry_point: Some("vs_terrain"),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: 12,
@@ -821,7 +871,7 @@ impl SceneRenderer {
             depth_stencil: depth(true),
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: &terrain_shader,
                 entry_point: Some("fs_terrain"),
                 targets: &opaque_target,
                 compilation_options: Default::default(),
@@ -896,6 +946,8 @@ impl SceneRenderer {
             patch_indices,
             patch_index_count: pi.len() as u32,
             terrain: None,
+            terrain_tex: TerrainTextures::new(device, queue),
+            terrain_lod_blend: (200.0, 300.0),
         }
     }
 
@@ -1081,9 +1133,9 @@ impl SceneRenderer {
                 mapped_at_creation: false,
             });
             let chunks = GrowBuffer::new(device, "terrain chunks", wgpu::BufferUsages::STORAGE, 16 * 1024);
-            let bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &uniform, &texture_view, &chunks.buffer);
+            let bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &uniform, &texture_view, &chunks.buffer, &self.terrain_tex);
             let t = TerrainGpu { data, uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(), bind_group, visible: true };
-            Self::write_terrain_uniform(queue, &t);
+            self.write_terrain_uniform(queue, &t);
             t
         });
         self.cull_dirty = true;
@@ -1095,6 +1147,7 @@ impl SceneRenderer {
         uniform: &wgpu::Buffer,
         view: &wgpu::TextureView,
         chunks: &wgpu::Buffer,
+        tex: &TerrainTextures,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain bind group"),
@@ -1103,18 +1156,57 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                 wgpu::BindGroupEntry { binding: 2, resource: chunks.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&tex.index_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&tex.weight_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: tex.layers.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&tex.color_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&tex.sampler) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&tex.gather_sampler) },
             ],
         })
     }
 
-    fn write_terrain_uniform(queue: &wgpu::Queue, t: &TerrainGpu) {
+    fn write_terrain_uniform(&self, queue: &wgpu::Queue, t: &TerrainGpu) {
         let d = &t.data;
+        let tt = &self.terrain_tex;
+        let st = &self.settings;
+        let b = |v: bool| if v { 1.0 } else { 0.0 };
+        let (ww, wh, slots) = tt.weights.unwrap_or((1, 1, 1));
+        let active = st.terrain_textures && tt.layer_count > 0 && (tt.weights.is_some() || tt.has_color_map);
+        let fallback = st.terrain_fallback_layer.min(tt.layer_count.saturating_sub(1));
+        let (lod0, lod1) = self.terrain_lod_blend;
         let u = TerrainUniform {
             model: d.model.to_cols_array_2d(),
             dims: [d.width as f32, d.height as f32, d.height_scale, d.units_per_pixel],
             color: [0.085, 0.11, 0.055, 1.0],
+            layer_params: [b(active), slots as f32, fallback as f32, tt.layer_count as f32],
+            lod_params: [ww as f32, wh as f32, lod0, lod1.max(lod0 + 1.0)],
+            detail_params: [b(tt.has_color_map), b(tt.weights.is_some() && st.textures), b(st.normal_maps), 0.0],
         };
         queue.write_buffer(&t.uniform, 0, bytemuck::bytes_of(&u));
+    }
+
+    // ------------------------------------------------------------------ Terrain-Texturen
+
+    /// Gepackte Weight-Maps des Terrains hochladen (Top-4 Index + Gewicht je Texel).
+    pub fn set_terrain_weights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: &TerrainWeightsRef<'_>) {
+        self.terrain_tex.set_weights(device, queue, w);
+    }
+
+    /// Layer-Tabelle (Index = Layer-Index der Weights) und Fern-Überblendung (lodBlendStart/-End in m).
+    pub fn set_terrain_layers(&mut self, queue: &wgpu::Queue, layers: &[TerrainLayerDesc], lod_blend: (f32, f32)) {
+        self.terrain_tex.set_layers(queue, layers);
+        self.terrain_lod_blend = lod_blend;
+    }
+
+    /// Fern-Farbkarte (RGBA8, sRGB-Werte, mit Mips).
+    pub fn set_terrain_color_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &assets::TextureData) {
+        self.terrain_tex.set_color_map(device, queue, data);
+    }
+
+    /// Terrain-Texturen verwerfen (neue Map).
+    pub fn clear_terrain_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.terrain_tex.clear(device, queue);
     }
 
     /// Weltmatrix/Sichtbarkeit des Terrains ändern (z. B. nach Verschieben des TerrainTransformGroup).
@@ -1122,8 +1214,10 @@ impl SceneRenderer {
         if let Some(t) = &mut self.terrain {
             t.data.model = model;
             t.visible = visible;
-            Self::write_terrain_uniform(queue, t);
             self.cull_dirty = true;
+        }
+        if let Some(t) = &self.terrain {
+            self.write_terrain_uniform(queue, t);
         }
     }
 
@@ -1190,7 +1284,7 @@ impl SceneRenderer {
             if let Some(tg) = &mut self.terrain {
                 tg.data.select_chunks(camera.position, &frustum, self.settings.terrain_detail.max(0.5), &mut tg.chunk_list);
                 if !tg.chunk_list.is_empty() && tg.chunks.write_all(device, queue, bytemuck::cast_slice(&tg.chunk_list)) {
-                    tg.bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &tg.uniform, &tg.texture_view, &tg.chunks.buffer);
+                    self.terrain_tex.dirty = true;
                 }
             }
             self.cull_dirty = false;
@@ -1199,6 +1293,15 @@ impl SceneRenderer {
         }
         if rebind {
             self.rebind_frame(device);
+        }
+        if let Some(tg) = &mut self.terrain {
+            if std::mem::take(&mut self.terrain_tex.dirty) {
+                tg.bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &tg.uniform, &tg.texture_view, &tg.chunks.buffer, &self.terrain_tex);
+            }
+        }
+        if let Some(tg) = &self.terrain {
+            // klein (≈ 0,1 KB): jedes Frame, damit Einstellungen (Fallback-Layer, an/aus) sofort wirken
+            self.write_terrain_uniform(queue, tg);
         }
         let terrain_chunks = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain).map_or(0, |t| t.chunk_list.len() as u32);
         self.stats.meshes = self.meshes.len() as u32;
@@ -1210,6 +1313,7 @@ impl SceneRenderer {
             + terrain_chunks as u64 * (self.patch_index_count / 3) as u64;
         self.stats.textures = self.pool.len() as u32;
         self.stats.texture_bytes = self.pool.bytes();
+        self.stats.terrain_texture_bytes = self.terrain_tex.bytes();
     }
 
     /// Aktuelle Draw-Liste eines Passes (Layout = `DrawIndexedIndirectArgs`), z. B. für einen späteren
@@ -1230,6 +1334,9 @@ impl SceneRenderer {
             let wire = self.terrain_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
             pass.set_pipeline(wire.unwrap_or(&self.terrain_pipeline));
             pass.set_bind_group(1, &t.bind_group, &[]);
+            if self.pool.caps().bindless {
+                pass.set_bind_group(2, &self.material_bind_group, &[]);
+            }
             pass.set_vertex_buffer(0, self.patch_vertices.slice(..));
             pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);

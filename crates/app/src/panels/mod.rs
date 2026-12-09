@@ -21,6 +21,8 @@ pub struct OpenMap {
     pub sync: RenderSync,
     /// Geladene Referenzdateien (Inhalte der ReferenceNodes, nur lesend).
     pub refs: crate::references::RefLibrary,
+    /// Terrain-Textur-Layer (Weights, Layer-Tabelle, Farbkarte).
+    pub terrain_tex: crate::terrain_tex::TerrainTexState,
 }
 
 /// Zustand aller Panels (UI-unabhängig von der Dock-Anordnung).

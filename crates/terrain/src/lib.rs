@@ -3,6 +3,7 @@
 //! - [`grle`]: Info-Layer (`.grle`), RLE-kodiert, 8 Bit pro Pixel.
 //! - [`gdm`]: Density Maps (`.gdm`, `"MDF` = FS25 und `!MDF` = alt), chunkweise palettiert.
 //! - [`png_io`]: dünne Helfer für Heightmap (16-bit grau) und Weight-Maps (8-bit grau).
+//! - [`weights`]: Weight-Maps der Textur-Layer → Top-4 (Index, Gewicht) pro Texel, Fern-Farbkarte.
 //! - [`Grid`]: gemeinsames Bildraster mit Bitfeld-Zugriff (`get_bits`/`set_bits`).
 //!
 //! Alle Encoder schreiben byte-identisch zum Basegame (siehe `docs/format/terrain.md`).
@@ -11,6 +12,7 @@ pub mod gdm;
 pub mod grid;
 pub mod grle;
 pub mod png_io;
+pub mod weights;
 
 pub use gdm::{Gdm, GdmChunkCache, GdmFormat, GdmHeader, GdmImage};
 pub use grid::{Grid, Pixel};

@@ -155,6 +155,11 @@ impl TextureManager {
         self.request_keys(keys);
     }
 
+    /// Einzelne Dateien anfordern (z. B. Terrain-Layertexturen): (Pfad, sRGB).
+    pub fn request_paths(&mut self, paths: Vec<(PathBuf, bool)>) {
+        self.request_keys(paths.into_iter().map(|(path, srgb)| TexKey { path, srgb }).collect());
+    }
+
     fn request_keys(&mut self, keys: Vec<TexKey>) {
         if !self.caps.bindless {
             return;

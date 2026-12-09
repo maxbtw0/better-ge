@@ -31,6 +31,7 @@ pub mod paths;
 mod render;
 mod selection;
 mod tables;
+mod terrain_layers;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use command::{ChangeSet, Command, CommandOutput};
@@ -42,6 +43,7 @@ pub use paths::PathConfig;
 pub use render::{group_by_shape, ExtractOptions, RenderInstance};
 pub use selection::Selection;
 pub use tables::{FileEntry, Material, MaterialTexture};
+pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};
 
 /// Re-exports for consumers (math types in the API).
 pub use glam;

@@ -195,6 +195,7 @@ impl BetterEditorApp {
                     textures: config.textures,
                     normal_maps: config.normal_maps,
                     normal_map_directx: config.normal_map_directx,
+                    terrain_textures: config.terrain_textures,
                     ..Default::default()
                 },
                 has_wgpu,
@@ -276,6 +277,7 @@ impl BetterEditorApp {
         self.config.textures = v.render_settings.textures;
         self.config.normal_maps = v.render_settings.normal_maps;
         self.config.normal_map_directx = v.render_settings.normal_map_directx;
+        self.config.terrain_textures = v.render_settings.terrain_textures;
         self.config.current_layout = Some(self.layout.clone());
         self.config.save();
     }
@@ -429,6 +431,37 @@ impl BetterEditorApp {
             .checkbox(&mut v.render_settings.normal_map_directx, "Normal Maps als DirectX (Y−) lesen")
             .on_hover_text("Standard: OpenGL-Konvention (Y+), an den mapUS-Normal-Maps plausibilisiert [H].")
             .changed();
+        ui.separator();
+        ui.label(RichText::new("Terrain").weak());
+        changed |= ui
+            .checkbox(&mut v.render_settings.terrain_textures, "Terrain-Texturen")
+            .on_hover_text("Textur-Layer (Weight-Maps) mit Höhen-Blending; aus = einfarbiges Terrain.")
+            .changed();
+        let names: Vec<String> =
+            self.panels.open.as_ref().and_then(|o| o.terrain_tex.layers.as_ref()).map(|l| l.layers.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
+        let auto = self.panels.open.as_ref().map(|o| o.terrain_tex.fallback_index("")).and_then(|i| names.get(i).cloned());
+        let current = if self.config.terrain_fallback_layer.is_empty() {
+            format!("automatisch ({})", auto.as_deref().unwrap_or("–"))
+        } else {
+            self.config.terrain_fallback_layer.clone()
+        };
+        ui.menu_button(format!("Standard-Layer ohne Gewicht: {current}"), |ui| {
+            ui.label(RichText::new("Für Terrain-Texel, an denen alle Weight-Maps 0 sind.").weak());
+            if ui.radio(self.config.terrain_fallback_layer.is_empty(), format!("automatisch ({})", auto.as_deref().unwrap_or("–"))).clicked() {
+                self.config.terrain_fallback_layer.clear();
+                changed = true;
+                ui.close();
+            }
+            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                for n in &names {
+                    if ui.radio(&self.config.terrain_fallback_layer == n, n).clicked() {
+                        self.config.terrain_fallback_layer = n.clone();
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+        });
         let max_size = self.config.texture_max_size;
         ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
             for s in [512u32, 1024, 2048, 4096, 8192] {
@@ -774,6 +807,20 @@ impl BetterEditorApp {
         }
         self.panels.scenegraph.reset();
         let mut map = map;
+        let terrain_tex = {
+            let c = self.render_ctx.clone();
+            crate::terrain_tex::TerrainTexState::start(&map, move || {
+                if let Some(c) = &c {
+                    c.request_repaint();
+                }
+            })
+        };
+        if let Some(rs) = frame.wgpu_render_state() {
+            let mut r = rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                res.scene.clear_terrain_textures(&rs.device, &rs.queue);
+            }
+        }
         if let Some(name) = self.start_select.take() {
             match map.find_by_name(&name) {
                 Some(n) => map.selection.set([n]),
@@ -786,6 +833,9 @@ impl BetterEditorApp {
                 tm.reset(r.callback_resources.get_mut::<ViewportResources>().map(|res| &mut res.scene), None);
             }
             tm.request_map(&map);
+            if let Some(l) = &terrain_tex.layers {
+                tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
+            }
         }
         self.materials_dirty = true;
         self.panels.material.reset();
@@ -804,7 +854,7 @@ impl BetterEditorApp {
         tracing::info!("{} Referenzdateien angefordert", refs.files().len());
         self.refs_extract_pending = false;
         self.refs_reported = false;
-        self.panels.open = Some(OpenMap { map, table, sync, refs });
+        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex });
         self.config.push_recent(path);
         self.persist();
     }
@@ -943,6 +993,9 @@ impl BetterEditorApp {
         if changes.materials_changed || changes.files_changed {
             if let Some(tm) = &mut self.panels.textures {
                 tm.request_map(&o.map);
+                if let Some(l) = &o.terrain_tex.layers {
+                    tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
+                }
             }
             self.materials_dirty = true;
         }
@@ -1026,6 +1079,14 @@ impl BetterEditorApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
             }
         }
+        // Terrain-Layer: Weights hochladen, Layer-Tabelle bei neuen Texturen, Farbkarte
+        let fallback = o.terrain_tex.fallback_index(&self.config.terrain_fallback_layer);
+        if o.terrain_tex.pump(&rs.device, &rs.queue, &mut res.scene, self.panels.textures.as_ref(), fallback, self.materials_dirty) {
+            ctx.request_repaint();
+        }
+        if o.terrain_tex.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         if std::mem::take(&mut self.materials_dirty) {
             let descs = match &self.panels.textures {
                 Some(tm) => tm.material_descs(&o.map, Some(&o.refs)),
@@ -1082,7 +1143,7 @@ impl BetterEditorApp {
 
     fn bench_ready(&self) -> bool {
         self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
-            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported)
+            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported && !o.terrain_tex.busy())
     }
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).
@@ -1094,6 +1155,9 @@ impl BetterEditorApp {
         }
         if let Some(o) = &self.panels.open {
             tm.request_map(&o.map);
+            if let Some(l) = &o.terrain_tex.layers {
+                tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
+            }
         }
         self.materials_dirty = true;
         self.persist();
