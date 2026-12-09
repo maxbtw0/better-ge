@@ -23,6 +23,7 @@ mod picking;
 mod references;
 mod render_sync;
 mod scene_model;
+mod terrain_decals;
 mod terrain_tex;
 mod textures;
 mod theme;

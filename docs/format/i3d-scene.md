@@ -57,11 +57,34 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   pro Variante (`render::CullVariant`, `draw_list_index`); `doubleSided` ändern = Instanz-Update ohne Neuaufbau.
 - **terrainDecal [GE, Nutzer]:** projiziert das Mesh auf das Terrain. Zusammen mit „Nicht darstellbar“
   (`nonRenderable`) wird das ursprüngliche Mesh nicht angezeigt, die Projektion aufs Terrain aber schon; ohne
-  `nonRenderable` sind Original **und** Projektion zu sehen. Editor: Projektion noch nicht umgesetzt; nonRenderable-
-  Decals werden nicht gezeichnet, andere als normales Mesh (Test `terrain_decal_shapes_follow_non_renderable`).
+  `nonRenderable` sind Original **und** Projektion zu sehen.
   mapUS: 1.368 Shapes `terrainDecal="true" renderedInViewports="false" castsShadows="false"` (ohne nonRenderable),
-  2 mit nonRenderable; 2 weitere `renderedInViewports="false"` ohne terrainDecal. [H] Bedeutung von
-  `renderedInViewports="false"` (In Ansichtsfenstern gerendert) für die Darstellung offen – zeichnen wir derzeit.
+  2 mit nonRenderable; 2 weitere `renderedInViewports="false"` ohne terrainDecal. Dazu terrainDecals in
+  Referenzdateien, v. a. `infrastucture.i3d` (181: **Straßen** `mainRoad*`, `townRoad*`, `gravelRoad`, …) und
+  `decalsInfrastucture.i3d` (109 `autumnDecal`).
+  - **Mesh-Geometrie liegt nicht auf dem Terrain [V, Messung]** (`terrain_decals::tests::map_us_decal_clearance_probe`,
+    3,8 Mio. Abtastpunkte auf den Dreiecken der 1.370 mapUS-Decals gegen die volle Heightmap): 40,9 % > 1 cm *unter*
+    dem Terrain, 38,7 % > 5 cm, Minimum −7,6 m, p1 −3,8 m, p95 +2,0 m (Decals sind ebene Flächen, oft gedreht/
+    schwebend). Als normales Mesh gezeichnet „buggen“ sie in den Boden (Nutzer-Bug). Terrain-LOD spielt dafür kaum
+    eine Rolle (Stride 1 → 16: 40,9 → 42,5 %).
+  - **Editor: Projektion** (`crates/render/src/decal.rs`, `decal_gpu.rs`, `shaders/decal.wgsl`,
+    `crates/app/src/terrain_decals.rs`): Dreiecke senkrecht aufs Terrain projiziert, in x/z an der Terrain-
+    Triangulierung zerschnitten (Linien x = k, z = k, x + z = k); der Vertex-Shader berechnet die Höhe aus derselben
+    Heightmap und der LOD-Stufe des Chunks an dieser Stelle (LOD-Karte je 64-Texel-Block) → exakt auf der gezeichneten
+    Oberfläche, jede LOD-Stufe. Test `map_us_terrain_decals_lie_on_rendered_terrain`: 4,7 Mio. Vertices, alle ≤ 5 mm
+    (f32-Rundung an Steilhängen; vorher 3,4 Mio. von 3,8 Mio. Punkten daneben, max. 12,4 m). Zeichnen direkt nach dem
+    Terrain: Alpha-Blending, kein Tiefenschreiben, Tiefen-Bias (konstant 8, Steigung 2), ohne Culling.
+    mapUS: 1.370 Decals → 1,56 Mio. Dreiecke, 78–120 ms (parallel), 20 Byte/Vertex.
+  - Reihenfolge [H]: `decalLayer` aufsteigend, innerhalb einer Ebene nach mittlerer Höhe der Mesh-Vertices über dem
+    Terrain (gestapelte Teile wie Fahrbahnmarkierung über Fahrbahn bleiben oben).
+  - Alpha [H]: Diffuse-Alpha × Vertexfarben-Alpha (auf 0..1 begrenzt). Kies-/Beton-/Reifenspur-/Laub-Decals haben
+    Vertex-Alpha 0 am Rand, 1 innen; Straßen haben Werte bis 5 (Bedeutung offen, evtl. Index). Die GIANTS-Decal-Shader
+    (`alphaNoise*`, `alphaMap`/`mBlendedAlpha`-Custommaps, `alphaShift`) sind nicht nachgebildet → Laub
+    (`autumnDecal`) erscheint schwächer als im GE vermutlich. UV wie Meshes (1 − v), siehe `i3d-shapes.md`.
+  - **`renderedInViewports="false"` [H]:** Mesh im Viewport nicht zeichnen, nur die Projektion. Umschaltbar unter
+    Ansicht → „terrainDecal: nur Projektion bei renderedInViewports=false“ (Standard an). nonRenderable-Decals zeigen
+    immer nur die Projektion (behalten dafür einen Slot, Mesh ausgeblendet). Ohne Terrain: keine Projektion, Mesh wie
+    bisher. Test `render_sync::tests::terrain_decal_shapes_follow_non_renderable`. GE-Bestätigung offen.
 - **LOD [H]:** `TransformGroup lodDistance="d0 d1 …"` – Kind *i* (Scene-Node-Reihenfolge) ist aktiv, wenn der Abstand
   Kamera → Weltposition der LOD-Gruppe in `[d_i, d_{i+1})` liegt (letztes Kind bis ∞); gilt für den ganzen Teilbaum
   des Kindes. mapUS: 21.300 LOD-Gruppen, meist `"0 15"`/`"0 25"` mit LOD0/LOD1.

@@ -15,6 +15,10 @@ use crate::culling::Frustum;
 /// Quads pro Chunk-Kante.
 pub const PATCH_QUADS: u32 = 64;
 
+/// Zulässiger Höhenfehler eines LOD-Chunks relativ zum Abstand bei `detail = 1` (Winkel in rad; bei 60° FOV und
+/// 1000 px Bildhöhe ≈ 5 px, bei detail 2 ≈ 2,6 px). [`TerrainData::select_chunks`] teilt mit `LOD_ERROR_RATIO / detail`.
+pub const LOD_ERROR_RATIO: f32 = 0.006;
+
 /// Heightmap + Parameter des TerrainTransformGroup.
 #[derive(Clone, Debug)]
 pub struct TerrainData {
@@ -35,6 +39,10 @@ pub struct TerrainData {
 struct Level {
     n: u32,
     minmax: Vec<(u16, u16)>,
+    /// Größter Höhenfehler (m) der gerenderten Oberfläche dieser Stufe (Stride `2^level`) gegenüber der vollen
+    /// Heightmap im Knoten. Exakt: Die Stride-1-Triangulierung verfeinert jede gröbere (Kanten auf x = k·s,
+    /// z = k·s, x + z = k·s), die Differenz ist also stückweise linear mit Maxima an den Texeln.
+    error: Vec<f32>,
 }
 
 /// Ein zu zeichnender Chunk (GPU-Layout `vec4<f32>`: x0, z0 in Texeln, stride, Schürzentiefe in m).
@@ -68,7 +76,7 @@ impl TerrainData {
 
     fn build_pyramid(&mut self) {
         let n0 = self.root_size / PATCH_QUADS;
-        let mut l0 = Level { n: n0, minmax: vec![(u16::MAX, 0); (n0 * n0) as usize] };
+        let mut l0 = Level { n: n0, minmax: vec![(u16::MAX, 0); (n0 * n0) as usize], error: vec![0.0; (n0 * n0) as usize] };
         // Blöcke inkl. der gemeinsamen Randtexel (x0..=x0+64)
         for bz in 0..n0 {
             for bx in 0..n0 {
@@ -91,7 +99,7 @@ impl TerrainData {
         while self.levels.last().is_some_and(|l| l.n > 1) {
             let prev = self.levels.last().expect("level");
             let n = prev.n / 2;
-            let mut l = Level { n, minmax: vec![(u16::MAX, 0); (n * n) as usize] };
+            let mut l = Level { n, minmax: vec![(u16::MAX, 0); (n * n) as usize], error: vec![0.0; (n * n) as usize] };
             for z in 0..n {
                 for x in 0..n {
                     let mut mm = (u16::MAX, 0u16);
@@ -104,10 +112,109 @@ impl TerrainData {
             }
             self.levels.push(l);
         }
+        self.build_errors();
+    }
+
+    /// Höhenfehler je Knoten und Stufe (siehe [`Level::error`]).
+    fn build_errors(&mut self) {
+        let (w, hgt) = (self.width, self.height);
+        for level in 1..self.levels.len() {
+            let s = 1u32 << level;
+            let n = self.levels[level].n;
+            let size = PATCH_QUADS << level;
+            let mut err = vec![0f32; (n * n) as usize];
+            for z in 0..hgt {
+                let nz = (z / size).min(n - 1);
+                let gz = z / s * s;
+                let fz = (z - gz) as f32 / s as f32;
+                let z1 = (gz + s).min(hgt - 1);
+                for x in 0..w {
+                    let gx = x / s * s;
+                    let fx = (x - gx) as f32 / s as f32;
+                    if fx == 0.0 && fz == 0.0 {
+                        continue;
+                    }
+                    let x1 = (gx + s).min(w - 1);
+                    let r = |px: u32, pz: u32| self.heights[(pz * w + px) as usize] as f32;
+                    let (a, b, c, d) = (r(gx, gz), r(x1, gz), r(gx, z1), r(x1, z1));
+                    let lin = if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) };
+                    let e = (lin - r(x, z)).abs();
+                    // Texel auf einer Knotengrenze gehören zu beiden Nachbarn
+                    let nx = (x / size).min(n - 1);
+                    let px = if x % size == 0 && x > 0 { (x / size - 1).min(n - 1) } else { nx };
+                    let pz = if z % size == 0 && z > 0 { (z / size - 1).min(n - 1) } else { nz };
+                    for kz in [pz, nz] {
+                        for kx in [px, nx] {
+                            let k = (kz * n + kx) as usize;
+                            if e > err[k] {
+                                err[k] = e;
+                            }
+                        }
+                    }
+                }
+            }
+            let scale = self.height_scale / 65535.0;
+            // Kindfehler einschließen (Knoten kann gröber sein als jedes Kind, nie feiner)
+            let child = &self.levels[level - 1];
+            for zz in 0..n {
+                for xx in 0..n {
+                    let mut e = err[(zz * n + xx) as usize] * scale;
+                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        e = e.max(child.error[((zz * 2 + dz) * child.n + xx * 2 + dx) as usize]);
+                    }
+                    err[(zz * n + xx) as usize] = e;
+                }
+            }
+            self.levels[level].error = err;
+        }
+    }
+
+    /// Höhenfehler (m) eines gewählten Chunks gegenüber der vollen Heightmap (0 bei Stride 1).
+    pub fn chunk_error(&self, c: &TerrainChunk) -> f32 {
+        let level = (c.stride.max(1.0) as u32).trailing_zeros() as usize;
+        let Some(l) = self.levels.get(level) else { return 0.0 };
+        let size = PATCH_QUADS << level;
+        let (x, z) = (c.x0 as u32 / size, c.z0 as u32 / size);
+        l.error.get((z.min(l.n - 1) * l.n + x.min(l.n - 1)) as usize).copied().unwrap_or(0.0)
+    }
+
+    /// Größter Knotenfehler (m) je Stufe (Statistik).
+    pub fn level_errors(&self) -> Vec<Vec<f32>> {
+        self.levels.iter().map(|l| l.error.clone()).collect()
     }
 
     fn raw_to_m(&self, v: u16) -> f32 {
         v as f32 / 65535.0 * self.height_scale
+    }
+
+    /// Höhe (lokal, m) eines Texels, Koordinaten auf die Heightmap geklemmt (wie im Shader).
+    pub fn texel_height(&self, x: i64, z: i64) -> f32 {
+        let x = x.clamp(0, self.width as i64 - 1) as u32;
+        let z = z.clamp(0, self.height as i64 - 1) as u32;
+        self.raw_to_m(self.heights[(z * self.width + x) as usize])
+    }
+
+    /// Min/Max-Höhe (lokal, m) im Texel-Rechteck `lo..=hi` (konservativ über die Blöcke der Min/Max-Pyramide).
+    pub fn height_range_texels(&self, lo: glam::Vec2, hi: glam::Vec2) -> (f32, f32) {
+        let l = &self.levels[0];
+        let b = |v: f32| ((v.max(0.0) as u32) / PATCH_QUADS).min(l.n - 1);
+        let (mut mn, mut mx) = (u16::MAX, 0u16);
+        for z in b(lo.y)..=b(hi.y + 1.0) {
+            for x in b(lo.x)..=b(hi.x + 1.0) {
+                let (a, c) = l.minmax[(z * l.n + x) as usize];
+                mn = mn.min(a);
+                mx = mx.max(c);
+            }
+        }
+        if mn > mx {
+            return (0.0, 0.0);
+        }
+        (self.raw_to_m(mn), self.raw_to_m(mx))
+    }
+
+    /// Kantenlänge der LOD-Karte in Blöcken à [`PATCH_QUADS`] Texel.
+    pub fn lod_blocks(&self) -> u32 {
+        self.levels[0].n
     }
 
     /// Lokale x/z-Koordinate eines Texels.
@@ -134,6 +241,26 @@ impl TerrainData {
         Some(a * (1.0 - fz) + b * fz)
     }
 
+    /// Höhe der *gerenderten* Oberfläche an lokaler Position x/z: Dreiecke des Patch-Gitters mit Schrittweite
+    /// `stride` (Texel) und derselben Diagonale wie [`patch_mesh`] (von (x+1, z) nach (x, z+1)). `None` außerhalb.
+    pub fn surface_height_local(&self, x: f32, z: f32, stride: u32) -> Option<f32> {
+        let s = stride.max(1) as f32;
+        let px = x / self.units_per_pixel + (self.width as f32 - 1.0) * 0.5;
+        let pz = z / self.units_per_pixel + (self.height as f32 - 1.0) * 0.5;
+        if !(px >= 0.0 && pz >= 0.0 && px <= (self.width - 1) as f32 && pz <= (self.height - 1) as f32) {
+            return None;
+        }
+        let (gx, gz) = ((px / s).floor(), (pz / s).floor());
+        let (fx, fz) = (px / s - gx, pz / s - gz);
+        let h = |ix: f32, iz: f32| {
+            let tx = ((ix * s) as u32).min(self.width - 1);
+            let tz = ((iz * s) as u32).min(self.height - 1);
+            self.raw_to_m(self.heights[(tz * self.width + tx) as usize])
+        };
+        let (a, b, c, d) = (h(gx, gz), h(gx + 1.0, gz), h(gx, gz + 1.0), h(gx + 1.0, gz + 1.0));
+        Some(if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) })
+    }
+
     /// Höhe in Weltkoordinaten an Welt-x/z (nur Translation/Skalierung des Terrains berücksichtigt).
     pub fn height_at_world(&self, x: f32, z: f32) -> Option<f32> {
         let inv = self.model.inverse();
@@ -142,7 +269,8 @@ impl TerrainData {
         Some(self.model.transform_point3(Vec3::new(l.x, h, l.z)).y)
     }
 
-    /// Wählt die Chunks für eine Kamera. `detail`: Unterteilung, solange Abstand < Chunkgröße · detail.
+    /// Wählt die Chunks für eine Kamera. `detail`: Unterteilung, solange Abstand < Chunkgröße · detail oder
+    /// Höhenfehler des Knotens > Abstand · [`LOD_ERROR_RATIO`] / detail.
     pub fn select_chunks(&self, cam_world: Vec3, frustum: &Frustum, detail: f32, out: &mut Vec<TerrainChunk>) {
         out.clear();
         let inv = self.model.inverse();
@@ -171,7 +299,9 @@ impl TerrainData {
         let stride = size / PATCH_QUADS;
         let d = cam.clamp(amin, amax).distance(cam);
         let chunk_m = size as f32 * self.units_per_pixel;
-        if level > 0 && d < chunk_m * detail {
+        // Unterteilen bei Nähe oder wenn der Höhenfehler dieser Stufe auf dem Bildschirm zu groß wäre.
+        let err = l.error[(z * l.n + x) as usize];
+        if level > 0 && (d < chunk_m * detail || err > d * LOD_ERROR_RATIO / detail) {
             for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 self.visit(level - 1, x * 2 + dx, z * 2 + dz, cam, frustum, detail, out);
             }
@@ -300,6 +430,61 @@ mod tests {
         // Gesamtfläche ohne Überlappung: Summe der Flächen <= Terrainfläche
         let area: f32 = out.iter().map(|c| (c.stride * 64.0).powi(2)).sum();
         assert!(area <= 2048.0 * 2048.0);
+    }
+
+    fn bumpy() -> TerrainData {
+        // Hügel mit ~15 m Periode und ±7,8 m Amplitude: grobe Stufen weichen stark ab
+        let w = 2049u32;
+        let heights = (0..w * w)
+            .map(|i| {
+                let (x, z) = ((i % w) as f32, (i / w) as f32);
+                (30000.0 + 2000.0 * (x * 0.4).sin() * (z * 0.3).sin()) as u16
+            })
+            .collect();
+        TerrainData::new(w, w, heights, 255.0, 1.0, Mat4::IDENTITY)
+    }
+
+    #[test]
+    fn chunk_error_is_exact_max_deviation() {
+        let t = bumpy();
+        let c = TerrainChunk { x0: 128.0, z0: 256.0, stride: 2.0, skirt: 0.0 };
+        let mut max = 0f32;
+        for z in 256..=384u32 {
+            for x in 128..=256u32 {
+                let (lx, lz) = t.texel_to_local(x as f32, z as f32);
+                max = max.max((t.surface_height_local(lx, lz, 2).unwrap() - t.height_at_local(lx, lz).unwrap()).abs());
+            }
+        }
+        assert!(max > 0.5, "{max}");
+        assert!((t.chunk_error(&c) - max).abs() < 1e-3, "{} vs {max}", t.chunk_error(&c));
+        assert_eq!(t.chunk_error(&TerrainChunk { stride: 1.0, ..c }), 0.0);
+    }
+
+    /// Bug (Nutzer): Decals/Straßen „buggen in den Boden“. Ursache (a): grobe LOD-Stufen schneiden durch Objekte,
+    /// die auf der vollen Heightmap liegen. Erwartung: Der Höhenfehler jedes gewählten Chunks ist klein relativ
+    /// zum Abstand (Bildschirmfehler ≤ ~1 px bei detail 2).
+    #[test]
+    fn lod_selection_bounds_screen_space_height_error() {
+        let t = bumpy();
+        let eye = Vec3::new(0.0, 40.0, 0.0);
+        let view = Mat4::look_to_rh(eye, Vec3::new(0.0, -0.3, -1.0).normalize(), Vec3::Y);
+        let f = Frustum::from_view_proj(perspective_reverse_z(60f32.to_radians(), 1.6, 0.1) * view);
+        let mut out = Vec::new();
+        t.select_chunks(eye, &f, 2.0, &mut out);
+        let ratio = LOD_ERROR_RATIO / 2.0;
+        let mut worst = (0f32, 0f32, 0f32);
+        for c in &out {
+            let size = c.stride * PATCH_QUADS as f32;
+            let (ax, az) = t.texel_to_local(c.x0, c.z0);
+            let (bx, bz) = t.texel_to_local(c.x0 + size, c.z0 + size);
+            let d = Vec3::new(eye.x.clamp(ax, bx), eye.y.clamp(20.0, 60.0), eye.z.clamp(az, bz)).distance(eye);
+            let e = t.chunk_error(c);
+            if e - ratio * d > worst.0 - ratio * worst.1 {
+                worst = (e, d, c.stride);
+            }
+        }
+        assert!(worst.0 <= ratio * worst.1 + 1e-3, "Chunk mit Fehler {:.3} m bei {:.0} m (stride {})", worst.0, worst.1, worst.2);
+        assert!(out.len() < 6000, "{} Chunks", out.len());
     }
 
     #[test]

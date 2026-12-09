@@ -119,6 +119,9 @@ pub struct SceneInstance {
     /// Billboard-Näherung (GIANTS `billboard*Shader`, Baum-LOD-Impostor): das Mesh (lokale XY-Ebene) wird um
     /// seine Hochachse zur Kamera gedreht und nur eine Kachel des 8×8-Atlas verwendet [H].
     pub billboard: bool,
+    /// Mesh nicht zeichnen, Slot aber behalten (z. B. terrainDecal, das nur projiziert erscheint; die
+    /// Projektion nutzt Material/Auswahl/Sichtbarkeit dieses Slots).
+    pub hide_mesh: bool,
 }
 
 /// Rasterizer-Variante einer Instanz: Culling (einseitig/doppelseitig) × Windung (gespiegelt bei negativer
@@ -185,6 +188,7 @@ impl SceneInstance {
             selected: false,
             double_sided: false,
             billboard: false,
+            hide_mesh: false,
         }
     }
 
@@ -211,6 +215,8 @@ pub struct RenderStats {
     /// Gezeichnete Dreiecke (Meshes + Terrain).
     pub triangles: u64,
     pub terrain_chunks: u32,
+    /// Gezeichnete aufs Terrain projizierte terrainDecals.
+    pub terrain_decals: u32,
     /// Dauer des letzten CPU-Cullings in ms.
     pub cull_ms: f32,
     /// Geladene Materialtexturen und ihr Grafikspeicher.
@@ -329,6 +335,7 @@ struct CullEntry {
     clip_distance: f32,
     lod: Option<LodRange>,
     visible: bool,
+    hide_mesh: bool,
     material: u32,
     variant: CullVariant,
 }
@@ -371,7 +378,7 @@ impl InstanceSet {
         self.slot_pos = vec![u32::MAX; instances.len()];
         self.slot_mesh = instances.iter().map(|i| i.mesh).collect();
         self.cull = vec![
-            CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, material: 0, variant: CullVariant::ALL[0] };
+            CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, hide_mesh: false, material: 0, variant: CullVariant::ALL[0] };
             total
         ];
         self.gpu = vec![Instance::new(Mat4::IDENTITY, Vec4::ZERO); total];
@@ -396,6 +403,7 @@ impl InstanceSet {
             clip_distance: inst.clip_distance,
             lod: inst.lod,
             visible: inst.visible,
+            hide_mesh: inst.hide_mesh,
             material: inst.material,
             variant: CullVariant::of(inst.double_sided, &inst.model),
         };
@@ -417,6 +425,13 @@ impl InstanceSet {
 
     pub fn len(&self) -> usize {
         self.gpu.len()
+    }
+
+    /// Culling-Daten eines Slots für die Decal-Projektion.
+    fn slot_cull(&self, slot: u32) -> Option<crate::decal_gpu::SlotCull> {
+        let p = *self.slot_pos.get(slot as usize)?;
+        let c = self.cull.get(p as usize)?;
+        Some(crate::decal_gpu::SlotCull { gpu_index: p, visible: c.visible, clip_distance: c.clip_distance, lod: c.lod })
     }
 
     /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Draw-Liste ([`draw_list_index`]:
@@ -448,7 +463,7 @@ impl InstanceSet {
             }
             for p in s..e {
                 let c = &self.cull[p];
-                if !c.visible {
+                if !c.visible || c.hide_mesh {
                     continue;
                 }
                 let clip = if use_view_distance { c.clip_distance } else { f32::INFINITY };
@@ -564,6 +579,8 @@ pub struct SceneRenderer {
     terrain_tex: TerrainTextures,
     /// lodBlendStart/-End (m): Übergang Detailtexturen → Farbkarte.
     terrain_lod_blend: (f32, f32),
+    /// Aufs Terrain projizierte terrainDecals.
+    decals: crate::decal_gpu::DecalGpu,
 }
 
 #[repr(C)]
@@ -895,6 +912,8 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        let decals = crate::decal_gpu::DecalGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless, std::mem::size_of::<TerrainUniform>() as u64);
+
         let (pv, pi) = patch_mesh();
         let patch_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("terrain patch vertices"),
@@ -948,6 +967,7 @@ impl SceneRenderer {
             terrain: None,
             terrain_tex: TerrainTextures::new(device, queue),
             terrain_lod_blend: (200.0, 300.0),
+            decals,
         }
     }
 
@@ -1138,6 +1158,15 @@ impl SceneRenderer {
             self.write_terrain_uniform(queue, &t);
             t
         });
+        self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (&t.data, &t.uniform, &t.texture_view)));
+        self.decals.set_decals(device, None, &[]);
+        self.cull_dirty = true;
+    }
+
+    /// Ersetzt die aufs Terrain projizierten terrainDecals (Geometrie aus [`crate::decal::drape`]). Ohne Terrain
+    /// wird nichts gezeichnet.
+    pub fn set_terrain_decals(&mut self, device: &wgpu::Device, decals: &[crate::decal::TerrainDecal]) {
+        self.decals.set_decals(device, self.terrain.as_ref().map(|t| &t.data), decals);
         self.cull_dirty = true;
     }
 
@@ -1283,6 +1312,9 @@ impl SceneRenderer {
             }
             if let Some(tg) = &mut self.terrain {
                 tg.data.select_chunks(camera.position, &frustum, self.settings.terrain_detail.max(0.5), &mut tg.chunk_list);
+                self.decals.update_lod(queue, &tg.data, &tg.chunk_list);
+                let set = &self.set;
+                self.decals.cull(&frustum, camera.position, self.settings.use_view_distance, |slot| set.slot_cull(slot));
                 if !tg.chunk_list.is_empty() && tg.chunks.write_all(device, queue, bytemuck::cast_slice(&tg.chunk_list)) {
                     self.terrain_tex.dirty = true;
                 }
@@ -1309,8 +1341,12 @@ impl SceneRenderer {
         self.stats.visible_instances = self.visible.len() as u32;
         self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32;
         self.stats.terrain_chunks = terrain_chunks;
+        let (_, decal_draws, decal_tris) = if terrain_chunks > 0 && !self.settings.wireframe { self.decals.stats() } else { (0, 0, 0) };
+        self.stats.terrain_decals = decal_draws;
+        self.stats.draw_calls += decal_draws;
         self.stats.triangles = self.draws.iter().flatten().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum::<u64>()
-            + terrain_chunks as u64 * (self.patch_index_count / 3) as u64;
+            + terrain_chunks as u64 * (self.patch_index_count / 3) as u64
+            + decal_tris;
         self.stats.textures = self.pool.len() as u32;
         self.stats.texture_bytes = self.pool.bytes();
         self.stats.terrain_texture_bytes = self.terrain_tex.bytes();
@@ -1340,6 +1376,9 @@ impl SceneRenderer {
             pass.set_vertex_buffer(0, self.patch_vertices.slice(..));
             pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
+            if !self.settings.wireframe {
+                self.decals.draw(pass, &self.material_bind_group);
+            }
         }
 
         let wire = self.mesh_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);

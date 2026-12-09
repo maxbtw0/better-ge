@@ -121,6 +121,8 @@ pub struct BetterEditorApp {
     wgpu_ok: bool,
     /// Instanzen beim nächsten Sync komplett hochladen (nach Neu-Extraktion außerhalb von sync_render).
     force_instance_upload: bool,
+    /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
+    decals_dirty: bool,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     /// `--bench`: läuft, sobald die Map (inkl. Texturen) geladen ist.
@@ -228,6 +230,7 @@ impl BetterEditorApp {
             title: String::new(),
             wgpu_ok: has_wgpu,
             force_instance_upload: false,
+            decals_dirty: false,
             start_camera,
             bench: bench.map(Bench::new),
             materials_dirty: false,
@@ -420,6 +423,17 @@ impl BetterEditorApp {
         changed |= ui.add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut v.render_settings.wireframe, "Wireframe")).changed();
         changed |= ui.checkbox(&mut v.show_polycount, "Polyanzahl").changed();
         changed |= ui.checkbox(&mut v.render_settings.use_view_distance, "Sichtweite beachten (clipDistance)").changed();
+        if ui
+            .checkbox(&mut self.config.hide_decal_meshes, "terrainDecal: nur Projektion bei renderedInViewports=false")
+            .on_hover_text(
+                "terrainDecal-Shapes werden aufs Terrain projiziert. Mit renderedInViewports=\"false\" wird das Mesh selbst \
+                 nicht gezeichnet [H]; aus = Mesh zusätzlich zeichnen. nonRenderable-Decals zeigen immer nur die Projektion.",
+            )
+            .changed()
+        {
+            self.decals_dirty = true;
+            changed = true;
+        }
         if ui.checkbox(&mut self.config.continuous_repaint, "Kontinuierlich rendern (Benchmark)").changed() {
             changed = true;
         }
@@ -754,18 +768,28 @@ impl BetterEditorApp {
     }
 
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: &Path) {
-        let LoadedMap { map, geometry, table, sync, terrain, timings } = loaded;
+        let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
                 res.scene.set_geometry(&rs.device, &rs.queue, &geometry);
+                sync.apply_decal_visibility(terrain.is_some(), self.config.hide_decal_meshes);
                 res.scene.set_scene_instances(&sync.instances);
                 res.scene.set_terrain(&rs.device, &rs.queue, terrain);
                 if let Some((m, vis)) = terrain_state {
                     res.scene.set_terrain_transform(&rs.queue, m, vis);
                 }
+                let t = std::time::Instant::now();
+                let decals = crate::terrain_decals::build(&map, &sync, None, res.scene.terrain());
+                res.scene.set_terrain_decals(&rs.device, &decals);
+                tracing::info!(
+                    "terrainDecal-Projektion: {} Decals, {} Dreiecke ({:.0} ms)",
+                    decals.len(),
+                    decals.iter().map(|d| d.vertices.len() / 3).sum::<usize>(),
+                    t.elapsed().as_secs_f64() * 1e3
+                );
             }
         }
         let upload_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -1069,6 +1093,15 @@ impl BetterEditorApp {
                 self.load_started.map_or(0.0, |t| t.elapsed().as_secs_f32())
             );
         }
+        // terrainDecal-Projektionen: nach Neuaufbau, Terrain-Änderung, Option oder Bewegen eines Decals
+        let decals_dirty = rebuild
+            || terrain.is_some()
+            || std::mem::take(&mut self.decals_dirty)
+            || slots.iter().any(|&s| o.sync.slot_decal.get(s as usize).is_some_and(Option::is_some));
+        if decals_dirty {
+            let projected = res.scene.terrain().is_some();
+            slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
+        }
         slots.extend(o.sync.sync_selection(&o.map));
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
@@ -1095,7 +1128,7 @@ impl BetterEditorApp {
             res.scene.set_materials(&rs.device, &rs.queue, &descs);
             ctx.request_repaint();
         }
-        if !rebuild && slots.is_empty() && terrain.is_none() {
+        if !rebuild && slots.is_empty() && terrain.is_none() && !decals_dirty {
             return;
         }
         if !rebuild {
@@ -1111,6 +1144,10 @@ impl BetterEditorApp {
         }
         if let Some((m, vis)) = terrain {
             res.scene.set_terrain_transform(&rs.queue, m, vis);
+        }
+        if decals_dirty {
+            let decals = crate::terrain_decals::build(&o.map, &o.sync, Some(&o.refs), res.scene.terrain());
+            res.scene.set_terrain_decals(&rs.device, &decals);
         }
         ctx.request_repaint();
     }

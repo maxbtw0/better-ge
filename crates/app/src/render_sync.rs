@@ -72,12 +72,46 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
     (batch, table)
 }
 
+/// terrainDecal-Eigenschaften eines Slots (siehe `docs/format/i3d-scene.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecalInfo {
+    /// `decalLayer` (Zeichenreihenfolge der Projektion, höhere oben) [H].
+    pub layer: i32,
+    /// `renderedInViewports` (Standard true). [H] false = Mesh im Viewport nicht zeichnen, nur die Projektion.
+    pub rendered_in_viewports: bool,
+    /// `nonRenderable`: Mesh nie zeichnen, nur die Projektion [GE, Nutzer].
+    pub non_renderable: bool,
+    /// Subset-Index im Mesh (Position in [`ShapeMeshes::parts`]).
+    pub subset: u32,
+}
+
+impl DecalInfo {
+    /// Liest die Decal-Attribute eines Shape-Nodes (`None` ohne `terrainDecal="true"`).
+    pub fn read(map: &MapDocument, n: NodeId, subset: u32) -> Option<DecalInfo> {
+        (map.attr(n, "terrainDecal").as_deref() == Some("true")).then(|| DecalInfo {
+            layer: map.attr(n, "decalLayer").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+            rendered_in_viewports: map.attr(n, "renderedInViewports").as_deref() != Some("false"),
+            non_renderable: map.attr(n, "nonRenderable").as_deref() == Some("true"),
+            subset,
+        })
+    }
+
+    /// Mesh-Darstellung ausblenden? `projected`: Projektion aufs Terrain aktiv; `hide_not_in_viewports`:
+    /// `renderedInViewports="false"` beachten (Menü, [H]).
+    pub fn hide_mesh(&self, projected: bool, hide_not_in_viewports: bool) -> bool {
+        self.non_renderable || (projected && hide_not_in_viewports && !self.rendered_in_viewports)
+    }
+}
+
 /// Snapshot der Attribute, die die Extraktion beeinflussen (für die Entscheidung Update vs. Neuaufbau).
 #[derive(Clone, Debug, PartialEq)]
 struct NodeSig {
     shape_id: Option<String>,
     material_ids: Option<String>,
     non_renderable: Option<String>,
+    terrain_decal: Option<String>,
+    decal_layer: Option<String>,
+    rendered_in_viewports: Option<String>,
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
@@ -91,6 +125,9 @@ impl NodeSig {
             shape_id: g("shapeId"),
             material_ids: g("materialIds"),
             non_renderable: g("nonRenderable"),
+            terrain_decal: g("terrainDecal"),
+            decal_layer: g("decalLayer"),
+            rendered_in_viewports: g("renderedInViewports"),
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
@@ -132,6 +169,8 @@ pub struct RenderSync {
     /// Lokale Bounding-Sphere des Meshes pro Slot.
     pub slot_sphere: Vec<Vec4>,
     slot_lod: Vec<SlotLod>,
+    /// terrainDecal-Eigenschaften pro Slot.
+    pub slot_decal: Vec<Option<DecalInfo>>,
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
@@ -200,7 +239,9 @@ impl RenderSync {
                 _ => continue,
             }
             let Some(inst) = map.render_instance(n) else { continue };
-            if inst.non_renderable {
+            // nonRenderable-terrainDecals behalten einen Slot (nur für die Projektion, Mesh ausgeblendet)
+            let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
+            if inst.non_renderable && !is_decal {
                 continue;
             }
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
@@ -224,7 +265,10 @@ impl RenderSync {
                 si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
                 si.double_sided = inst.double_sided || si.billboard;
                 si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
+                let decal = if is_decal { DecalInfo::read(map, n, i as u32) } else { None };
+                si.hide_mesh = decal.is_some_and(|d| d.non_renderable);
                 rs.instances.push(si);
+                rs.slot_decal.push(decal);
                 rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
                 rs.slot_node.push(n);
                 rs.slot_shape.push(inst.shape_id);
@@ -263,7 +307,9 @@ impl RenderSync {
             si.double_sided = f.double_sided;
             si.billboard = f.billboard;
             si.lod = c.lod;
+            si.hide_mesh = f.decal.is_some_and(|d| d.non_renderable);
             self.instances.push(si);
+            self.slot_decal.push(f.decal);
             self.spheres.push(world_sphere(&c.model, f.sphere));
             self.slot_node.push(n);
             self.slot_shape.push(f.shape_id);
@@ -273,6 +319,21 @@ impl RenderSync {
             self.slot_lod.push(f.lod.map_or(SlotLod::None, |l| SlotLod::Local(l.center)));
         }
         self.node_slots.insert(n, (start, self.instances.len() as u32 - start));
+    }
+
+    /// Blendet die Meshes von terrainDecal-Slots je nach Darstellung aus/ein ([`DecalInfo::hide_mesh`]).
+    /// Rückgabe: geänderte Slots.
+    pub fn apply_decal_visibility(&mut self, projected: bool, hide_not_in_viewports: bool) -> Vec<u32> {
+        let mut changed = Vec::new();
+        for (s, d) in self.slot_decal.iter().enumerate() {
+            let Some(d) = d else { continue };
+            let hide = d.hide_mesh(projected, hide_not_in_viewports);
+            if self.instances[s].hide_mesh != hide {
+                self.instances[s].hide_mesh = hide;
+                changed.push(s as u32);
+            }
+        }
+        changed
     }
 
     /// Anzahl der Slots, die zu ReferenceNodes gehören.
@@ -610,7 +671,8 @@ pub(crate) mod tests {
     }
 
     /// [GE, Nutzer] terrainDecal projiziert das Mesh aufs Terrain; mit nonRenderable bleibt nur die Projektion.
-    /// Bis zur Terrain-Projektion: nonRenderable-Decals nicht zeichnen, andere wie normale Meshes.
+    /// Beide bekommen einen Slot (Projektion); das Mesh von nonRenderable-Decals ist immer ausgeblendet, das von
+    /// `renderedInViewports="false"` nur bei aktiver Projektion und eingeschalteter Option [H].
     #[test]
     fn terrain_decal_shapes_follow_non_renderable() {
         let xml = XML.replace(
@@ -619,10 +681,20 @@ pub(crate) mod tests {
       <Shape name="decalAndMesh" shapeId="6" terrainDecal="true" renderedInViewports="false" nodeId="10"/>"#,
         );
         let map = doc(&xml);
-        let rs = RenderSync::extract(&map, &table());
-        let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
-        assert!(!names.contains(&"decalOnly".to_string()));
-        assert!(names.contains(&"decalAndMesh".to_string()));
+        let mut rs = RenderSync::extract(&map, &table());
+        let slot = |rs: &RenderSync, name: &str| rs.slot_node.iter().position(|&n| map.name(n) == name).expect(name);
+        let (only, both) = (slot(&rs, "decalOnly"), slot(&rs, "decalAndMesh"));
+        assert!(rs.instances[only].hide_mesh && !rs.instances[both].hide_mesh);
+        assert_eq!(rs.slot_decal[only].map(|d| (d.non_renderable, d.rendered_in_viewports)), Some((true, true)));
+        assert_eq!(rs.slot_decal[both].map(|d| (d.non_renderable, d.rendered_in_viewports)), Some((false, false)));
+        assert!(rs.slot_decal.iter().filter(|d| d.is_some()).count() == 2);
+        // Projektion aktiv: renderedInViewports=false blendet das Mesh aus
+        assert_eq!(rs.apply_decal_visibility(true, true), vec![both as u32]);
+        assert!(rs.instances[both].hide_mesh && rs.instances[only].hide_mesh);
+        // Option aus bzw. keine Projektion (kein Terrain): Mesh wieder sichtbar, nonRenderable bleibt aus
+        assert_eq!(rs.apply_decal_visibility(true, false), vec![both as u32]);
+        assert!(rs.apply_decal_visibility(false, true).is_empty());
+        assert!(!rs.instances[both].hide_mesh && rs.instances[only].hide_mesh);
     }
 
     fn map_changes(map: &mut MapDocument) -> ChangeSet {
@@ -747,8 +819,8 @@ pub(crate) mod tests {
     pub(crate) fn alpha_test_subsets(map: &MapDocument) -> (Vec<AlphaSubset>, HashMap<u32, AlphaMask>) {
         use render::assets::{self, LoadOptions};
         let mut pairs: HashMap<(u32, usize), u32> = HashMap::new();
-        // terrainDecal-Shapes werden in GIANTS aufs Terrain projiziert (eigene Pipeline, dort scheint V nicht
-        // gespiegelt zu sein [H]) – nicht Gegenstand dieser Konvention.
+        // terrainDecal-Shapes werden aufs Terrain projiziert (eigene Pipeline, crate::terrain_decals) – nicht
+        // Gegenstand dieser Alpha-Deckungs-Messung (UV-Konvention dort: map_us_terrain_decal_uv_convention).
         let mut terrain_decal = HashSet::new();
         for &n in map.nodes() {
             let Some(inst) = map.render_instance(n) else { continue };
