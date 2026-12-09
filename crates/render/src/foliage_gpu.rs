@@ -32,6 +32,8 @@ pub(crate) struct FoliageGpu {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     billboard_pipeline: wgpu::RenderPipeline,
+    /// Depth-only-Pipeline für den Shadow-Pass (Gruppe 0 = Shadow-Frame-Layout).
+    shadow_pipeline: wgpu::RenderPipeline,
     instances: GrowBuffer,
     visible: GrowBuffer,
     parts: GrowBuffer,
@@ -61,6 +63,7 @@ impl FoliageGpu {
         device: &wgpu::Device,
         frame_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
+        shadow_frame_layout: &wgpu::BindGroupLayout,
         config: &RendererConfig,
         bindless: bool,
     ) -> Self {
@@ -111,6 +114,31 @@ impl FoliageGpu {
                 cache: None,
             })
         };
+        let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("foliage shadow pipeline layout"),
+            bind_group_layouts: &[Some(shadow_frame_layout), Some(material_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("foliage shadow pipeline"),
+            layout: Some(&shadow_pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_foliage"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                }],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(crate::shadow_gpu::depth_state()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_shadow_foliage"), targets: &[], compilation_options: Default::default() }),
+            multiview_mask: None,
+            cache: None,
+        });
         let pipeline = mk("vs_foliage", "fs_foliage");
         let billboard_pipeline = mk("vs_foliage_billboard", "fs_foliage_billboard");
         let instances = GrowBuffer::new(device, "foliage instances", wgpu::BufferUsages::STORAGE, 32 * 1024);
@@ -121,6 +149,7 @@ impl FoliageGpu {
             layout,
             pipeline,
             billboard_pipeline,
+            shadow_pipeline,
             instances,
             visible,
             parts,
@@ -259,6 +288,24 @@ impl FoliageGpu {
                 if m.index_count == 0 {
                     continue;
                 }
+                pass.draw_indexed(m.first_index..m.first_index + m.index_count, m.base_vertex, d.first..d.first + d.count);
+            }
+        }
+    }
+
+    /// Foliage (ohne Billboards) in eine Shadow-Map-Kaskade; Gruppe 0 ist bereits gesetzt.
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, material_bg: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, meshes: &[MeshRange]) {
+        if self.draws.iter().all(|(_, b)| *b) {
+            return;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(1, material_bg, &[]);
+        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (d, _) in self.draws.iter().filter(|(_, b)| !*b) {
+            let Some(m) = meshes.get(d.mesh.0 as usize) else { continue };
+            if m.index_count > 0 {
                 pass.draw_indexed(m.first_index..m.first_index + m.index_count, m.base_vertex, d.first..d.first + d.count);
             }
         }

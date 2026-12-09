@@ -32,7 +32,7 @@ struct FoliageOut {
 };
 
 fn foliage_fade(part: FoliagePartGpu, pos: vec3<f32>) -> vec2<f32> {
-    let d = distance(pos.xz, cam.position.xz);
+    let d = distance(pos.xz, cam.view_pos.xz);
     let f = part.fade;
     let fin = clamp((d - f.x) / max(f.y - f.x, 1e-3), 0.0, 1.0);
     let fout = clamp((d - f.z) / max(f.w - f.z, 1e-3), 0.0, 1.0);
@@ -135,6 +135,7 @@ fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0
     m.uv = in.uv;
     m.tangent = in.tangent;
     m.material = in.material;
+    m.receive = 1u;
     // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
     let c = shade_mesh(m, front, 1u);
     if (!keep) {
@@ -159,6 +160,15 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     // Fläche zeigt zur Kamera; Licht eher wie die nach oben gerichteten LOD0-Normalen [Näherung]
     let n = normalize(mix(normalize(in.normal), vec3<f32>(0.0, 1.0, 0.0), 0.6));
     let gloss = mix(s1.gloss, s2.gloss, in.tile_w);
-    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on);
+    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sun_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0)));
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
+}
+
+// Shadow-Pass: Alpha-Test (ohne Distanz-Dithering).
+@fragment
+fn fs_shadow_foliage(in: FoliageOut) {
+    let mat = materials[in.material];
+    if (shadow_alpha(mat, in.uv, dpdx(in.uv), dpdy(in.uv)) < mat.params.x || in.fade.y >= 1.0) {
+        discard;
+    }
 }

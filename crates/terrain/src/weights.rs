@@ -357,4 +357,37 @@ mod tests {
         assert_eq!(s.sum_hist[2], s.texels, "[V] Summe überall genau 255");
         assert_eq!(s.max_layers_per_texel(), 1, "[V] genau ein Layer pro Texel (geditherte Index-Karte)");
     }
+
+    /// [V] GIANTS rendert die Basis-Layer aus derselben geditherten Index-Karte: `lodTypeMap` des terrainShader
+    /// (`mapUS.i3d.terrain.lod.type.cache`, 12 B Header + 2048² × 2 Byte) hat in Byte 0 je Texel genau den
+    /// Index des Layers mit Gewicht 255 – 01/02-Varianten eines CombinedLayers bleiben getrennte Indizes (kein
+    /// Zusammenfassen zum CombinedLayer, kein Rauschen beim Rendern). Byte 1 = LOD-Index (fast überall 255).
+    #[test]
+    fn map_us_lod_type_cache_is_dithered_index() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let base = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25/data/maps/mapUS/data");
+        let (Ok(cache), Ok(text)) = (std::fs::read(root.join("mapUS.i3d.terrain.lod.type.cache")), std::fs::read(root.join("mapUS.i3d"))) else {
+            return;
+        };
+        if !base.exists() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let attr = |s: &str, k: &str| s.split(&format!(" {k}=\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+        let files: std::collections::HashMap<String, String> =
+            text.lines().filter(|l| l.trim_start().starts_with("<File ")).filter_map(|l| Some((attr(l, "fileId")?, attr(l, "filename")?))).collect();
+        let maps: Vec<Option<Grid<u8>>> = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("<Layer "))
+            .filter_map(|l| attr(l, "weightMapId"))
+            .map(|id| crate::png_io::load_weight(files[&id].replace("$data/maps/mapUS/data", &base.to_string_lossy())).ok())
+            .collect();
+        let p = pack_weights(&maps).unwrap();
+        assert_eq!(cache.len(), 12 + p.width * p.height * 2);
+        let px = &cache[12..];
+        let same = (0..p.width * p.height).filter(|&i| px[2 * i] == p.indices[i][0]).count();
+        let lod_none = (0..p.width * p.height).filter(|&i| px[2 * i + 1] == 255).count();
+        eprintln!("lod.type.cache: Index gleich an {same} / {} Texeln, LOD-Index 255 an {lod_none}", p.width * p.height);
+        assert_eq!(same, p.width * p.height);
+    }
 }

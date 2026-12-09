@@ -22,6 +22,8 @@ use crate::geometry::{GeometryBatch, MeshRange};
 use crate::material::{GpuMaterial, MaterialDesc, MaterialPass};
 use crate::math::{CameraParams, CameraUniform, DrawCommand, Instance, Vertex};
 use crate::terrain::{patch_mesh, TerrainChunk, TerrainData};
+use crate::shadow::{LightBox, ShadowSettings, ShadowUniform, CASCADES};
+use crate::shadow_gpu::{shadow_kind, ShadowGpu, SHADOW_KINDS};
 use crate::terrain_textures::{TerrainLayerDesc, TerrainTextures, TerrainWeightsRef};
 use crate::textures::{TextureCaps, TextureId, TexturePool};
 
@@ -43,6 +45,10 @@ impl Default for RendererConfig {
     }
 }
 
+/// Standard-Sonnenintensität (Lambert-Skala vor dem Tonemapping). Abgestimmt an der Händlerfläche von mapUS:
+/// besonnter Asphalt ≈ Mittelfarbe der Textur (vorher 1,5 → deutlich zu hell gegenüber dem GE).
+pub const DEFAULT_SUN_INTENSITY: f32 = 1.0;
+
 /// Darstellungsoptionen (später: Viewport-Menü).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSettings {
@@ -58,6 +64,10 @@ pub struct RenderSettings {
     /// Richtung *zur* Sonne.
     pub sun_direction: Vec3,
     pub sun_intensity: f32,
+    /// Sonnenfarbe (linear, `color` des Richtungslichts).
+    pub sun_color: Vec3,
+    /// Sonnenschatten (Cascaded Shadow Maps).
+    pub shadows: ShadowSettings,
     /// Hintergrundfarbe (linear).
     pub clear_color: [f64; 4],
     /// Materialtexturen verwenden (aus = nur Farben/Zahlenwerte).
@@ -88,7 +98,9 @@ impl Default for RenderSettings {
             use_view_distance: true,
             terrain_detail: 2.0,
             sun_direction: Vec3::new(0.45, 0.8, 0.35),
-            sun_intensity: 1.5,
+            sun_intensity: DEFAULT_SUN_INTENSITY,
+            sun_color: Vec3::new(1.0, 0.96, 0.9),
+            shadows: ShadowSettings::default(),
             clear_color: [0.012, 0.013, 0.016, 1.0],
             textures: true,
             normal_maps: true,
@@ -129,6 +141,12 @@ pub struct SceneInstance {
     /// Mesh nicht zeichnen, Slot aber behalten (z. B. terrainDecal, das nur projiziert erscheint; die
     /// Projektion nutzt Material/Auswahl/Sichtbarkeit dieses Slots).
     pub hide_mesh: bool,
+    /// `castsShadows`: wirft Sonnenschatten.
+    pub casts_shadows: bool,
+    /// `receiveShadows`: empfängt Sonnenschatten.
+    pub receive_shadows: bool,
+    /// Schatten-Proxy (`renderedInViewports="false"` + `castsShadows`): nur im Shadow-Pass [H].
+    pub shadow_only: bool,
 }
 
 /// Rasterizer-Variante einer Instanz: Culling (einseitig/doppelseitig) × Windung (gespiegelt bei negativer
@@ -196,6 +214,9 @@ impl SceneInstance {
             double_sided: false,
             billboard: false,
             hide_mesh: false,
+            casts_shadows: false,
+            receive_shadows: false,
+            shadow_only: false,
         }
     }
 
@@ -206,6 +227,7 @@ impl SceneInstance {
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
         i.params[1] = self.billboard as u32;
+        i.params[2] = self.receive_shadows as u32;
         i
     }
 }
@@ -232,6 +254,10 @@ pub struct RenderStats {
     /// Terrain-Weights + Farbkarte (Bytes; Layertexturen zählen zu `texture_bytes`).
     pub terrain_texture_bytes: u64,
     pub foliage: crate::foliage_gpu::FoliageStats,
+    /// Shadow-Pässe (alle Kaskaden): Caster-Instanzen, Draws, Dreiecke.
+    pub shadow_instances: u32,
+    pub shadow_draws: u32,
+    pub shadow_triangles: u64,
 }
 
 /// Wachsender GPU-Puffer (Kapazität verdoppelt sich; Inhalt wird bei Bedarf GPU-seitig kopiert).
@@ -346,6 +372,8 @@ struct CullEntry {
     hide_mesh: bool,
     material: u32,
     variant: CullVariant,
+    casts: bool,
+    shadow_only: bool,
 }
 
 /// Instanzen nach Mesh sortiert + Culling. Reine CPU-Logik (testbar ohne GPU).
@@ -386,7 +414,17 @@ impl InstanceSet {
         self.slot_pos = vec![u32::MAX; instances.len()];
         self.slot_mesh = instances.iter().map(|i| i.mesh).collect();
         self.cull = vec![
-            CullEntry { sphere: Vec4::ZERO, clip_distance: 0.0, lod: None, visible: false, hide_mesh: false, material: 0, variant: CullVariant::ALL[0] };
+            CullEntry {
+                sphere: Vec4::ZERO,
+                clip_distance: 0.0,
+                lod: None,
+                visible: false,
+                hide_mesh: false,
+                material: 0,
+                variant: CullVariant::ALL[0],
+                casts: false,
+                shadow_only: false,
+            };
             total
         ];
         self.gpu = vec![Instance::new(Mat4::IDENTITY, Vec4::ZERO); total];
@@ -414,6 +452,8 @@ impl InstanceSet {
             hide_mesh: inst.hide_mesh,
             material: inst.material,
             variant: CullVariant::of(inst.double_sided, &inst.model),
+            casts: inst.casts_shadows || inst.shadow_only,
+            shadow_only: inst.shadow_only,
         };
         self.gpu[p] = inst.gpu();
     }
@@ -456,17 +496,45 @@ impl InstanceSet {
         visible: &mut Vec<u32>,
         draws: &mut [Vec<DrawCommand>; DRAW_LISTS],
     ) {
+        self.cull_with_shadows(meshes, passes, frustum, cam, use_view_distance, visible, draws, None);
+    }
+
+    /// Wie [`Self::cull`], im selben Durchlauf (einmal Sichtbarkeit/LOD je Instanz) zusätzlich die Caster der
+    /// Shadow-Pässe ([`ShadowCull`]); deren Listen liegen in `visible` hinter den Hauptlisten.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cull_with_shadows(
+        &self,
+        meshes: &[MeshRange],
+        passes: &[MaterialPass],
+        frustum: &Frustum,
+        cam: Vec3,
+        use_view_distance: bool,
+        visible: &mut Vec<u32>,
+        draws: &mut [Vec<DrawCommand>; DRAW_LISTS],
+        mut shadow: Option<ShadowCull<'_>>,
+    ) {
         visible.clear();
         let mut lists: [Vec<u32>; DRAW_LISTS] = Default::default();
         for d in draws.iter_mut() {
             d.clear();
         }
+        let mut slists: [[Vec<u32>; SHADOW_KINDS]; CASCADES] = Default::default();
+        if let Some(sc) = &mut shadow {
+            for d in sc.draws.iter_mut().flatten() {
+                d.clear();
+            }
+        }
+        let rot = shadow.as_ref().map_or(Mat4::IDENTITY, |sc| sc.boxes[0].rot);
         let mut firsts = [0usize; DRAW_LISTS];
+        let mut sfirsts = [[0usize; SHADOW_KINDS]; CASCADES];
         // Meshes, die nach dem letzten `set` angehängt wurden, haben noch keine Instanzen.
         let known = self.mesh_start.len().saturating_sub(1);
         for (m, range) in meshes.iter().enumerate().take(known) {
             let (s, e) = (self.mesh_start[m] as usize, self.mesh_start[m + 1] as usize);
             for (f, l) in firsts.iter_mut().zip(&lists) {
+                *f = l.len();
+            }
+            for (f, l) in sfirsts.iter_mut().flatten().zip(slists.iter().flatten()) {
                 *f = l.len();
             }
             for p in s..e {
@@ -478,25 +546,54 @@ impl InstanceSet {
                 if !within_view_distance(c.sphere, clip, c.lod.as_ref(), cam) {
                     continue;
                 }
-                if !frustum.intersects_sphere(c.sphere.truncate(), c.sphere.w) {
+                let pass = passes.get(c.material as usize).copied().unwrap_or_default();
+                if let (Some(sc), true) = (&shadow, c.casts) {
+                    if let Some(kind) = shadow_kind(pass) {
+                        let lc = rot.transform_point3(c.sphere.truncate());
+                        let r = c.sphere.w;
+                        for ((b, &min_r), list) in sc.boxes.iter().zip(&sc.min_radius).zip(slists.iter_mut()) {
+                            if r >= min_r
+                                && lc.x + r >= b.min.x
+                                && lc.x - r <= b.max.x
+                                && lc.y + r >= b.min.y
+                                && lc.y - r <= b.max.y
+                                && lc.z + r >= b.min.z
+                                && lc.z - r <= b.max.z
+                            {
+                                list[kind].push(p as u32);
+                            }
+                        }
+                    }
+                }
+                if c.shadow_only || !frustum.intersects_sphere(c.sphere.truncate(), c.sphere.w) {
                     continue;
                 }
-                let pass = passes.get(c.material as usize).copied().unwrap_or_default();
                 lists[draw_list_index(pass, c.variant)].push(p as u32);
             }
             if range.index_count == 0 {
                 continue;
             }
+            let cmd = |count: usize, first: usize| DrawCommand {
+                index_count: range.index_count,
+                instance_count: count as u32,
+                first_index: range.first_index,
+                base_vertex: range.base_vertex,
+                first_instance: first as u32,
+            };
             for k in 0..DRAW_LISTS {
-                let count = (lists[k].len() - firsts[k]) as u32;
+                let count = lists[k].len() - firsts[k];
                 if count > 0 {
-                    draws[k].push(DrawCommand {
-                        index_count: range.index_count,
-                        instance_count: count,
-                        first_index: range.first_index,
-                        base_vertex: range.base_vertex,
-                        first_instance: firsts[k] as u32,
-                    });
+                    draws[k].push(cmd(count, firsts[k]));
+                }
+            }
+            if let Some(sc) = &mut shadow {
+                for k in 0..CASCADES {
+                    for t in 0..SHADOW_KINDS {
+                        let count = slists[k][t].len() - sfirsts[k][t];
+                        if count > 0 {
+                            sc.draws[k][t].push(cmd(count, sfirsts[k][t]));
+                        }
+                    }
                 }
             }
         }
@@ -507,7 +604,27 @@ impl InstanceSet {
             }
             visible.extend_from_slice(&lists[k]);
         }
+        if let Some(sc) = &mut shadow {
+            for (dk, lk) in sc.draws.iter_mut().zip(&slists) {
+                for (d, l) in dk.iter_mut().zip(lk) {
+                    let offset = visible.len() as u32;
+                    for c in d.iter_mut() {
+                        c.first_instance += offset;
+                    }
+                    visible.extend_from_slice(l);
+                }
+            }
+        }
     }
+}
+
+/// Caster-Auswahl der Shadow-Pässe für [`InstanceSet::cull_with_shadows`]: sichtbar, `castsShadows` oder
+/// Schatten-Proxy, nicht ausgeblendet, LOD/Sichtweite wie im Bild (Hauptkamera), Material nicht überblendet,
+/// Kugel in der Lichtbox der Kaskade und nicht kleiner als `min_radius` (unsichtbar kleine Caster).
+pub(crate) struct ShadowCull<'a> {
+    pub boxes: &'a [LightBox; CASCADES],
+    pub min_radius: [f32; CASCADES],
+    pub draws: &'a mut [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES],
 }
 
 struct TerrainGpu {
@@ -592,6 +709,11 @@ pub struct SceneRenderer {
     foliage: crate::foliage_gpu::FoliageGpu,
     /// Je Material: (für Foliage darstellbar, Foliage-Billboard).
     material_foliage: Vec<(bool, bool)>,
+    shadow: ShadowGpu,
+    /// Sonne + Schatteneinstellungen des letzten Shadow-Cullings.
+    last_shadow: Option<(Vec3, ShadowSettings)>,
+    /// Einstellungen des letzten Frames (Änderung → Shadow Map neu zeichnen).
+    last_settings: Option<RenderSettings>,
 }
 
 #[repr(C)]
@@ -661,14 +783,28 @@ impl SceneRenderer {
             mapped_at_creation: false,
         });
 
-        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("frame layout"),
-            entries: &[
-                uniform_entry(0, std::mem::size_of::<CameraUniform>() as u64),
-                storage_entry(1, wgpu::ShaderStages::VERTEX, std::mem::size_of::<Instance>() as u64),
-                storage_entry(2, wgpu::ShaderStages::VERTEX, 4),
-            ],
+        let base_entries = [
+            uniform_entry(0, std::mem::size_of::<CameraUniform>() as u64),
+            storage_entry(1, wgpu::ShaderStages::VERTEX, std::mem::size_of::<Instance>() as u64),
+            storage_entry(2, wgpu::ShaderStages::VERTEX, 4),
+        ];
+        // Hauptpässe: + Schattendaten (Uniform, Shadow-Map-Array, Vergleichs-Sampler); Shadow-Pässe nur 0–2
+        let mut frame_entries = base_entries.to_vec();
+        frame_entries.push(uniform_entry(3, std::mem::size_of::<ShadowUniform>() as u64));
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+            count: None,
         });
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        });
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame layout"), entries: &frame_entries });
+        let shadow_frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow frame layout"), entries: &base_entries });
         let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain layout"),
             entries: &[
@@ -707,7 +843,6 @@ impl SceneRenderer {
         let indices = GrowBuffer::new(device, "geometry indices", wgpu::BufferUsages::INDEX, 1 << 16);
         let instances = GrowBuffer::new(device, "instances", wgpu::BufferUsages::STORAGE, std::mem::size_of::<Instance>() as u64 * 1024);
         let visible_buf = GrowBuffer::new(device, "visible instances", wgpu::BufferUsages::STORAGE, 4 * 4096);
-        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, &instances.buffer, &visible_buf.buffer);
 
         let mut material_entries = vec![
             // Vertex-Stufe: Impostor-Parameter (Billboard-Familie)
@@ -747,6 +882,10 @@ impl SceneRenderer {
             ..Default::default()
         });
         let pool = TexturePool::new(device, queue, caps);
+        let mut shadow = ShadowGpu::new(device, shadow_frame_layout, &material_layout, &mesh_shader, std::mem::size_of::<CameraUniform>() as u64);
+        shadow.rebind(device, &instances.buffer, &visible_buf.buffer);
+        queue.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled()));
+        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, &instances.buffer, &visible_buf.buffer, &shadow);
         let materials = vec![MaterialDesc::default().gpu()];
         let mut material_buf = GrowBuffer::new(device, "materials", wgpu::BufferUsages::STORAGE, 64 * 1024);
         material_buf.write_all(device, queue, bytemuck::cast_slice(&materials));
@@ -926,7 +1065,7 @@ impl SceneRenderer {
         });
 
         let decals = crate::decal_gpu::DecalGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless, std::mem::size_of::<TerrainUniform>() as u64);
-        let foliage = crate::foliage_gpu::FoliageGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless);
+        let foliage = crate::foliage_gpu::FoliageGpu::new(device, &frame_layout, &material_layout, &shadow.layout, &config, caps.bindless);
 
         let (pv, pi) = patch_mesh();
         let patch_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -984,6 +1123,9 @@ impl SceneRenderer {
             decals,
             foliage,
             material_foliage: vec![(true, false)],
+            shadow,
+            last_shadow: None,
+            last_settings: None,
         }
     }
 
@@ -993,6 +1135,7 @@ impl SceneRenderer {
         camera: &wgpu::Buffer,
         instances: &wgpu::Buffer,
         visible: &wgpu::Buffer,
+        shadow: &ShadowGpu,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame bind group"),
@@ -1001,6 +1144,9 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: visible.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: shadow.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow.array_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&shadow.cmp_sampler) },
             ],
         })
     }
@@ -1069,7 +1215,8 @@ impl SceneRenderer {
 
     fn rebind_frame(&mut self, device: &wgpu::Device) {
         self.frame_bind_group =
-            Self::make_frame_bind_group(device, &self.frame_layout, &self.camera_buf, &self.instances.buffer, &self.visible_buf.buffer);
+            Self::make_frame_bind_group(device, &self.frame_layout, &self.camera_buf, &self.instances.buffer, &self.visible_buf.buffer, &self.shadow);
+        self.shadow.rebind(device, &self.instances.buffer, &self.visible_buf.buffer);
     }
 
     pub fn config(&self) -> RendererConfig {
@@ -1231,7 +1378,7 @@ impl SceneRenderer {
             color: [0.085, 0.11, 0.055, 1.0],
             layer_params: [b(active), slots as f32, fallback as f32, tt.layer_count as f32],
             lod_params: [ww as f32, wh as f32, lod0, lod1.max(lod0 + 1.0)],
-            detail_params: [b(tt.has_color_map), b(tt.weights.is_some() && st.textures), b(st.normal_maps), 0.0],
+            detail_params: [b(tt.has_color_map), b(tt.weights.is_some() && st.textures), b(st.normal_maps), tt.noise.filter(|_| st.textures).map_or(0.0, |t| t.0 as f32)],
         };
         queue.write_buffer(&t.uniform, 0, bytemuck::bytes_of(&u));
     }
@@ -1247,6 +1394,11 @@ impl SceneRenderer {
     pub fn set_terrain_layers(&mut self, queue: &wgpu::Queue, layers: &[TerrainLayerDesc], lod_blend: (f32, f32)) {
         self.terrain_tex.set_layers(queue, layers);
         self.terrain_lod_blend = lod_blend;
+    }
+
+    /// Noise-Map des Terrains (GIANTS `noiseMap`, dirtValue); `None` = keine Variation.
+    pub fn set_terrain_noise(&mut self, noise: Option<TextureId>) {
+        self.terrain_tex.noise = noise;
     }
 
     /// Fern-Farbkarte (RGBA8, sRGB-Werte, mit Mips).
@@ -1299,7 +1451,51 @@ impl SceneRenderer {
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
+        u.sun_color = st.sun_color.extend(1.0).to_array();
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+
+        // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
+        let mut rebind = false;
+        let sh = st.shadows;
+        let shadows_on = sh.enabled && !st.wireframe;
+        rebind |= self.shadow.ensure_resolution(device, if shadows_on { sh.resolution.clamp(256, 8192) } else { 1 });
+        self.shadow.foliage = sh.foliage && st.show_foliage;
+        let sun = st.sun_direction.normalize_or(Vec3::Y);
+        self.shadow.cascades = shadows_on.then(|| {
+            let near = camera.proj.w_axis.z.abs().max(0.05);
+            let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
+            crate::shadow::cascades(&camera.view, &camera.proj, near, sun, &s)
+        });
+        match &self.shadow.cascades {
+            Some(cs) => {
+                let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
+                queue.write_buffer(&self.shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::new(cs, &s)));
+                for (k, c) in cs.iter().enumerate() {
+                    let mut cu = u;
+                    cu.view_proj = c.view_proj.to_cols_array_2d();
+                    cu.view = c.cull.rot.to_cols_array_2d();
+                    cu.inv_view_proj = c.view_proj.inverse().to_cols_array_2d();
+                    cu.position = c.light_pos.extend(1.0).to_array();
+                    self.shadow.write_camera(queue, k, bytemuck::bytes_of(&cu));
+                }
+            }
+            None => queue.write_buffer(&self.shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled())),
+        }
+        let shadow_key = shadows_on.then_some((sun, sh));
+        if shadow_key != self.last_shadow {
+            self.cull_dirty = true;
+        }
+        // Shadow Map ungültig bei jeder Änderung von Einstellungen, Kamera/Culling, Instanzen, Materialien/Texturen
+        // oder (mit Foliage-Schatten) jedem Frame, da Foliage-Zellen nachwachsen.
+        let mut invalidate = self.last_settings != Some(self.settings) || self.cull_dirty || self.shadow.foliage || rebind;
+        invalidate |= self.set.dirty_all || !self.set.dirty.is_empty() || self.pool.dirty || self.material_bind_dirty;
+        invalidate |= self.last_cull != Some((camera.view_proj(), camera.position, self.settings.use_view_distance));
+        // BETTEREDITOR_SHADOW_ALWAYS: jedes Frame neu zeichnen (Benchmark „Kamera in Bewegung“)
+        static ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if invalidate || *ALWAYS.get_or_init(|| std::env::var_os("BETTEREDITOR_SHADOW_ALWAYS").is_some()) {
+            self.shadow.valid = false;
+        }
+        self.last_settings = Some(self.settings);
         if self.pool.dirty || self.material_bind_dirty {
             self.material_bind_group = Self::make_material_bind_group(device, &self.material_layout, &self.material_buf.buffer, &self.sampler, &self.pool);
             self.pool.dirty = false;
@@ -1307,7 +1503,6 @@ impl SceneRenderer {
         }
 
         // Instanzdaten
-        let mut rebind = false;
         if self.set.dirty_all {
             rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(&self.set.gpu));
             self.set.dirty_all = false;
@@ -1342,7 +1537,22 @@ impl SceneRenderer {
             let frustum = Frustum::from_view_proj(vp);
             let mut visible = std::mem::take(&mut self.visible);
             let mut draws = std::mem::take(&mut self.draws);
-            self.set.cull(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws);
+            match self.shadow.cascades {
+                Some(cs) => {
+                    let boxes = cs.map(|c| c.cull);
+                    let mut sd = std::mem::take(&mut self.shadow.draws);
+                    // Caster unter ~1,5 Texel Radius sind in der Kaskade kaum sichtbar
+                    let sc = ShadowCull { boxes: &boxes, min_radius: cs.map(|c| c.texel * 1.5), draws: &mut sd };
+                    self.set.cull_with_shadows(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws, Some(sc));
+                    self.shadow.draws = sd;
+                    self.shadow.upload_draws(device, queue);
+                }
+                None => {
+                    self.set.cull(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws);
+                    self.shadow.draws.iter_mut().flatten().for_each(Vec::clear);
+                }
+            }
+            self.last_shadow = shadow_key;
             self.visible = visible;
             self.draws = draws;
             if !self.visible.is_empty() {
@@ -1391,7 +1601,11 @@ impl SceneRenderer {
         }
         self.stats.meshes = self.meshes.len() as u32;
         self.stats.instances = self.set.len() as u32;
-        self.stats.visible_instances = self.visible.len() as u32;
+        let shadow_cmds = || self.shadow.draws.iter().flatten().flatten();
+        self.stats.shadow_instances = shadow_cmds().map(|d| d.instance_count).sum();
+        self.stats.shadow_draws = shadow_cmds().count() as u32;
+        self.stats.shadow_triangles = shadow_cmds().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum();
+        self.stats.visible_instances = self.visible.len() as u32 - self.stats.shadow_instances;
         self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32;
         self.stats.terrain_chunks = terrain_chunks;
         let (_, decal_draws, decal_tris) = if terrain_chunks > 0 && !self.settings.wireframe { self.decals.stats() } else { (0, 0, 0) };
@@ -1416,6 +1630,11 @@ impl SceneRenderer {
 
     pub fn stats(&self) -> RenderStats {
         self.stats
+    }
+
+    /// Shadow-Pässe (alle Kaskaden) in den Encoder schreiben – nach [`Self::prepare`], vor dem Hauptpass.
+    pub fn render_shadows(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.shadow.render(encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes);
     }
 
     /// Zeichnet die Szene in einen bereits begonnenen Render-Pass, dessen Ziele zu [`RendererConfig`] passen.
@@ -1533,6 +1752,68 @@ mod tests {
         assert_eq!(draws[0], DrawCommand { index_count: 36, instance_count: 1, first_index: 0, base_vertex: 0, first_instance: 0 });
         assert_eq!(draws[1].first_instance, 1);
         assert_eq!(draws[1].base_vertex, 24);
+    }
+
+    /// Caster-Auswahl: castsShadows → Shadow-Pass; Schatten-Proxy nur im Shadow-Pass, nie im Bild; ohne
+    /// castsShadows, ausgeblendet oder überblendetes Material → kein Schatten. Pipeline-Art nach Material-Pass.
+    #[test]
+    fn shadow_casters_follow_attributes_and_proxies() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        let mk = |z: f32, mat: u32, casts: bool, proxy: bool, visible: bool| {
+            let mut i = at(0, z);
+            i.material = mat;
+            i.casts_shadows = casts;
+            i.shadow_only = proxy;
+            i.visible = visible;
+            i
+        };
+        // Materialien: 0 deckend, 1 Ausschnitt, 2 Blending, 3 Impostor
+        let passes = [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend, MaterialPass::Impostor];
+        let insts = [
+            mk(-10.0, 0, true, false, true),  // 0: Caster deckend
+            mk(-11.0, 1, true, false, true),  // 1: Caster Alpha-Test
+            mk(-12.0, 0, false, false, true), // 2: kein castsShadows
+            mk(-13.0, 0, true, true, true),   // 3: Proxy (nur Schatten)
+            mk(-14.0, 2, true, false, true),  // 4: Blending → kein Schatten
+            mk(-15.0, 3, true, false, true),  // 5: Impostor
+            mk(-16.0, 0, true, false, false), // 6: unsichtbar
+        ];
+        set.set(&insts, &s);
+        let sun = Vec3::new(0.3, 0.8, 0.2).normalize();
+        let (view, proj) = (Mat4::look_to_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y), perspective_reverse_z(60f32.to_radians(), 1.0, 0.1));
+        let cs = crate::shadow::cascades(&view, &proj, 0.1, sun, &ShadowSettings::default());
+        let boxes = cs.map(|c| c.cull);
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        let mut sd: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES] = Default::default();
+        let sc = ShadowCull { boxes: &boxes, min_radius: [0.0; CASCADES], draws: &mut sd };
+        set.cull_with_shadows(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws, Some(sc));
+        let main_len: usize = draws.iter().flatten().map(|d| d.instance_count as usize).sum();
+        let main: Vec<u32> = vis[..main_len].iter().map(|&p| set.sorted[p as usize]).collect();
+        assert!(!main.contains(&3), "Proxy nicht im Bild: {main:?}");
+        assert!(main.contains(&2) && main.contains(&0) && !main.contains(&6));
+        // ohne Schatten: identisch zur Hauptliste
+        let (mut vis0, mut draws0) = (Vec::new(), Default::default());
+        set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis0, &mut draws0);
+        assert_eq!((&vis0[..], &draws0), (&vis[..main_len], &draws));
+        // Kaskade, die z = −10…−16 enthält: alle Caster; Slots je Art
+        let slots = |k: usize, t: usize| -> Vec<u32> {
+            let mut v: Vec<u32> = sd[k][t].iter().flat_map(|d| vis[d.first_instance as usize..(d.first_instance + d.instance_count) as usize].iter().map(|&p| set.sorted[p as usize])).collect();
+            v.sort();
+            v
+        };
+        let k = (0..CASCADES).find(|&k| !slots(k, 0).is_empty()).expect("eine Kaskade mit Castern");
+        assert_eq!(slots(k, 0), vec![0, 3], "deckend: Caster + Proxy");
+        assert_eq!(slots(k, 1), vec![1], "Alpha-Test");
+        assert_eq!(slots(k, 2), vec![5], "Impostor");
+        assert!(sd.iter().flatten().flatten().all(|d| d.first_instance as usize >= main_len), "Shadow-Listen hinter den Hauptlisten");
+        // Mindestradius: zu kleine Caster entfallen
+        let mut sd2: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES] = Default::default();
+        let (mut vis2, mut draws2) = (Vec::new(), Default::default());
+        let sc = ShadowCull { boxes: &boxes, min_radius: [2.0; CASCADES], draws: &mut sd2 };
+        set.cull_with_shadows(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis2, &mut draws2, Some(sc));
+        assert_eq!(vis2.len(), main_len, "nur Hauptlisten");
+        assert!(sd2.iter().flatten().all(Vec::is_empty));
     }
 
     /// Nach `append_geometry` gibt es mehr Meshes als beim letzten `set` – Culling darf nicht abstürzen

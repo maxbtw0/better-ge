@@ -10,6 +10,10 @@ struct Camera {
     // x = Vorzeichen Normal-Map-Grün bzgl. dP/dv (-1 = OpenGL/Y+), y = Texturen an, z = Normal Maps an,
     // w = Umgebungslicht-Faktor
     material_options: vec4<f32>,
+    // Sonnenfarbe (linear, rgb; aus <Light type="directional">)
+    sun_color: vec4<f32>,
+    // Position der Hauptkamera (LOD/Ausblenden; im Shadow-Pass ≠ position = Pseudo-Lichtposition)
+    view_pos: vec4<f32>,
 };
 
 struct Instance {
@@ -22,6 +26,49 @@ struct Instance {
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 // Ergebnis des CPU-Cullings: Indizes in `instances`, pro Draw ab `first_instance`.
 @group(0) @binding(2) var<storage, read> visible: array<u32>;
+
+// ---------------------------------------------------------------- Sonnenschatten (Cascaded Shadow Maps)
+// Siehe render::shadow. Nur in den Haupt-Pipelines gebunden (Shadow-Pässe nutzen Binding 0–2).
+
+struct Shadow {
+    view_proj: array<mat4x4<f32>, 4>,
+    splits: vec4<f32>,     // Ende der Kaskaden (Abstand entlang der Blickrichtung)
+    texel: vec4<f32>,      // Texelgröße (m)
+    depth_bias: vec4<f32>, // Tiefen-Bias (Shadow-Map-Tiefe) je Kaskade
+    params: vec4<f32>,     // x = aktiv, y/z = Ausblenden von/bis (m), w = 1/Auflösung
+};
+
+@group(0) @binding(3) var<uniform> shadow: Shadow;
+@group(0) @binding(4) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(5) var shadow_cmp: sampler_comparison;
+
+// Anteil Sonnenlicht (0 = Schatten, 1 = voll) an `world_pos` mit geometrischer Normale `n`.
+// Ohne Schleifen (FXC): Kaskade per Vergleich, 4 Vergleichs-Taps (je 2×2 bilinear = weiches PCF).
+fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (shadow.params.x < 0.5) {
+        return 1.0;
+    }
+    let d = -(cam.view * vec4<f32>(world_pos, 1.0)).z;
+    if (d >= shadow.params.z) {
+        return 1.0;
+    }
+    let c = u32(d > shadow.splits.x) + u32(d > shadow.splits.y) + u32(d > shadow.splits.z);
+    let l = normalize(cam.sun_dir.xyz);
+    let ndl = clamp(dot(n, l), 0.0, 1.0);
+    let texel = shadow.texel[c];
+    // Normal-Offset gegen Akne (stärker bei streifendem Licht)
+    let p = world_pos + n * (texel * (0.6 + 1.4 * (1.0 - ndl)));
+    let q = shadow.view_proj[c] * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+    let z = q.z - shadow.depth_bias[c];
+    let o = shadow.params.w * 0.75;
+    let s = textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(-o, -o), c, z)
+        + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(o, -o), c, z)
+        + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(-o, o), c, z)
+        + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(o, o), c, z);
+    let fade = smoothstep(shadow.params.y, shadow.params.z, d);
+    return mix(s * 0.25, 1.0, fade);
+}
 
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
     let sky = vec3<f32>(0.20, 0.23, 0.29);

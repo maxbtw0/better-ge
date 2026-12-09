@@ -200,6 +200,12 @@ impl BetterEditorApp {
                     terrain_textures: config.terrain_textures,
                     show_foliage: config.show_foliage,
                     foliage_distance: config.foliage_distance.clamp(0.1, 4.0),
+                    shadows: render::ShadowSettings {
+                        enabled: config.shadows,
+                        resolution: config.shadow_resolution.clamp(512, 8192),
+                        distance: config.shadow_distance.clamp(50.0, 2000.0),
+                        foliage: config.shadow_foliage,
+                    },
                     ..Default::default()
                 },
                 has_wgpu,
@@ -285,6 +291,10 @@ impl BetterEditorApp {
         self.config.terrain_textures = v.render_settings.terrain_textures;
         self.config.show_foliage = v.render_settings.show_foliage;
         self.config.foliage_distance = v.render_settings.foliage_distance;
+        self.config.shadows = v.render_settings.shadows.enabled;
+        self.config.shadow_resolution = v.render_settings.shadows.resolution;
+        self.config.shadow_distance = v.render_settings.shadows.distance;
+        self.config.shadow_foliage = v.render_settings.shadows.foliage;
         self.config.current_layout = Some(self.layout.clone());
         self.config.save();
     }
@@ -481,8 +491,34 @@ impl BetterEditorApp {
             });
         });
         ui.separator();
-        ui.label(RichText::new("Foliage").weak());
+        ui.label(RichText::new("Schatten").weak());
         let v = &mut self.panels.viewport;
+        let sh = &mut v.render_settings.shadows;
+        changed |= ui
+            .checkbox(&mut sh.enabled, "Sonnenschatten")
+            .on_hover_text("Cascaded Shadow Maps (4 Kaskaden) der Sonne der Szene (<Light type=\"directional\">).")
+            .changed();
+        ui.add_enabled_ui(sh.enabled, |ui| {
+            ui.menu_button(format!("Qualität: {} px, {:.0} m", sh.resolution, sh.distance), |ui| {
+                for (label, res, dist) in [("Niedrig", 1024u32, 250.0f32), ("Mittel", 2048, 400.0), ("Hoch", 4096, 600.0), ("Sehr hoch", 4096, 1000.0)] {
+                    if ui.radio(sh.resolution == res && sh.distance == dist, format!("{label} ({res} px, {dist:.0} m)")).clicked() {
+                        sh.resolution = res;
+                        sh.distance = dist;
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            changed |= ui
+                .add(egui::Slider::new(&mut sh.distance, 100.0..=1500.0).text("Schattendistanz (m)").step_by(10.0))
+                .changed();
+            changed |= ui
+                .checkbox(&mut sh.foliage, "Foliage wirft Schatten")
+                .on_hover_text("Gras/Feldfrüchte in den beiden nahen Kaskaden (kostet Leistung).")
+                .changed();
+        });
+        ui.separator();
+        ui.label(RichText::new("Foliage").weak());
         changed |= ui
             .checkbox(&mut v.render_settings.show_foliage, "Foliage")
             .on_hover_text("Gras, Feldfrüchte, Bodenbewuchs und Steine aus den Density Maps (FoliageSystem) im Kamera-Umkreis.")
@@ -792,6 +828,7 @@ impl BetterEditorApp {
         let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
+        apply_sun(&mut self.panels.viewport.render_settings, &map);
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -1048,6 +1085,9 @@ impl BetterEditorApp {
             o.map.commit_transaction();
         }
         let changes = o.map.take_changes();
+        if changes.structure_changed || !changes.attributes_changed.is_empty() || !changes.transforms_changed.is_empty() {
+            apply_sun(&mut self.panels.viewport.render_settings, &o.map);
+        }
         let mut rebuild = std::mem::take(&mut self.force_instance_upload);
         if changes.materials_changed || changes.files_changed {
             if let Some(tm) = &mut self.panels.textures {
@@ -1213,7 +1253,7 @@ impl BetterEditorApp {
         if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
             let s = self.panels.viewport.stats;
             let report = format!(
-                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms",
+                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms; Schatten {} Caster, {} Draws, {:.2} Mio. Dreiecke",
                 s.instances,
                 s.visible_instances,
                 s.draw_calls,
@@ -1224,7 +1264,10 @@ impl BetterEditorApp {
                 s.foliage.visible,
                 s.foliage.generated,
                 s.foliage.cells,
-                s.foliage.cpu_ms
+                s.foliage.cpu_ms,
+                s.shadow_instances,
+                s.shadow_draws,
+                s.shadow_triangles as f64 / 1e6
             );
             tracing::info!("{report}");
             eprintln!("{report}");
@@ -1488,6 +1531,22 @@ impl eframe::App for BetterEditorApp {
     fn on_exit(&mut self) {
         self.persist();
         tracing::info!("Einstellungen gespeichert");
+    }
+}
+
+/// Sonne der Szene (`<Light type="directional">`, bevorzugt `sun`) als Lichtrichtung/-farbe des Renderers; ohne
+/// Sonne die Standardrichtung (Mittagssonne schräg von Süd-Ost) und weißes Licht.
+fn apply_sun(st: &mut render::RenderSettings, map: &scene::MapDocument) {
+    let d = render::RenderSettings::default();
+    match map.sun_light() {
+        Some(s) => {
+            st.sun_direction = s.direction;
+            st.sun_color = s.color;
+        }
+        None => {
+            st.sun_direction = d.sun_direction;
+            st.sun_color = d.sun_color;
+        }
     }
 }
 

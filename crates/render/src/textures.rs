@@ -36,7 +36,8 @@ const BINDLESS_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
 /// Ergänzt einen Device-Deskriptor um die optionalen Features/Limits für Materialtexturen
 /// (nur was der Adapter kann). Für `egui_wgpu::WgpuSetupCreateNew::device_descriptor`.
 pub fn request_texture_features(adapter_features: wgpu::Features, adapter_limits: &wgpu::Limits, desc: &mut wgpu::DeviceDescriptor<'_>) {
-    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES);
+    // INDIRECT_FIRST_INSTANCE: Shadow-Pässe zeichnen per multi_draw_indexed_indirect (sonst Einzel-Draws)
+    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE);
     // Geometrie-Arena (Map + ReferenceNodes) kann das WebGPU-Standardlimit von 256 MB pro Puffer übersteigen.
     desc.required_limits.max_buffer_size = desc.required_limits.max_buffer_size.max(adapter_limits.max_buffer_size);
     if adapter_features.contains(BINDLESS_FEATURES) {

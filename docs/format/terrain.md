@@ -62,12 +62,27 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
   Gewicht 255, alle anderen 0 (Summe überall 255, nie 0, nie dazwischen). „Alle Weight-Maps zusammen ergeben die
   komplette Karte“ stimmt also exakt. 6 Layer sind leer (grassFreshMiddle01/02, rockFloorTilesPattern01/02,
   asphaltDusty01/02).
-- **CombinedLayer [V Daten, H Bedeutung]:** die Aufteilung zwischen 01 und 02 ist bereits in die Weight-Maps
+- **CombinedLayer [V Daten]:** die Aufteilung zwischen 01 und 02 ist bereits in die Weight-Maps
   eingebacken – an jedem Texel eines Combined-Bereichs ist entweder 01 oder 02 gesetzt (≈ 50/50, räumlich als
-  Rauschmuster aus Flecken von 1–10 m). `noiseFrequency` wirkt also beim Malen im GE (Pinsel verteilt auf die
-  Varianten), nicht beim Rendern. Übergänge zwischen verschiedenen Layern sind ebenfalls gedithert.
-- Weiche Übergänge im GE entstehen daher erst beim Rendern [H]: bilineare Gewichte der 2×2 Nachbartexel +
-  Höhen-Blending mit der `heightMap` der Layer (Steinchen „ragen“ ins Gras), Schärfe über `blendContrast`.
+  Rauschmuster aus Flecken von 1–10 m). Übergänge zwischen verschiedenen Layern sind ebenfalls gedithert.
+- **[V] GIANTS rendert genau diese Index-Karte – 01/02 bleiben getrennte Layer:** `terrainShader.xml`
+  (`$data/shaders`, Basis-Terrain: `getIndicesAndWeights(lodTypeMap …)` → `readMaterialLayerColor(indices.x/y/z)`)
+  liest je Texel *einen* Layer-Index aus der `lodTypeMap`; das ist `*.terrain.lod.type.cache` (12 B Header +
+  2048² × 2 Byte): **Byte 0 = Index des Layers mit Gewicht 255, an allen 4.194.304 Texeln identisch zu unserer
+  Index-Karte** (Test `terrain::weights::tests::map_us_lod_type_cache_is_dithered_index`), Byte 1 = LOD-Index der
+  Fern-Farbtextur `lodDiffuseMap` (mapUS: an 99,8 % der Texel 255 = keine). Es gibt also beim Rendern **kein**
+  Zusammenfassen der Varianten und kein Rauschen über `noiseFrequency` – das Rauschen (`noiseScale`) im Shader gilt
+  nur den Feld-Bodentypen (Detail-/Fill-Layer). `noiseFrequency` wirkt damit beim Malen im GE [H].
+  (Frühere Hypothese aus dem Händler-Bug „GIANTS summiert 01+02 und mischt per Rauschen“: widerlegt.)
+- Weiche Übergänge entstehen beim Rendern [V Ablauf, H Formel]: 3 Nachbartexel mit baryzentrischen Gewichten
+  (wir: 2×2 bilinear), dann `getBlendWeights(linearWeights, texAlpha, contrast)` mit **`texAlpha` = Alpha der
+  Diffuse Map** des Layers (nicht die `heightMap`; die nutzt GIANTS nur fürs Parallax-Mapping) und
+  `contrast` = `blendContrast`. `getBlendWeights` selbst liegt im verschlüsselten Engine-Kern (`shader.gar`).
+- **dirtValue [V Shader-Code]:** Albedo × `(noise − 0,5) · 0,5 + 1` mit `noiseMap` =
+  `$data/maps/textures/terrain/terrainNoise.dds` (1024², BC4), UV = Terrain-UV (0…1) × 8,2 → großflächige,
+  weiche Helligkeitswolken (0,75…1,25) – das „gewolkte“ Aussehen im GE.
+- Ferne [V Shader-Code]: `terrainDistanceWeight` mischt die Detailtextur mit sich selbst bei 1/10 der Kachelung
+  (gegen Kachelmuster); nicht umgesetzt.
 - Lage [H]: die Weight-Map überdeckt dieselbe Fläche wie die Heightmap (2048 m), Texel `(wx, wz)` hat sein
   Zentrum bei `x = (wx + 0,5) · 2048/W − 1024` (analog z).
 - Terrain-Attribute `lodBlendStart="200" lodBlendEnd="300" lodTextureSize="2048"` [H]: Entfernung, ab der GIANTS die
@@ -80,16 +95,26 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
   gepackt: RGBA8-Uint-Index + RGBA8-Gewicht (8 Byte/Texel = 32 MB statt 86 × 4 MB = 344 MB). Index 255 =
   Standard-Layer (Fallback wählbar ohne Neupacken). Die Shader-Schleife läuft nur über so viele Slots, wie die Map
   braucht (mapUS: 1).
-- Pixel: `textureGather` der 2×2 Nachbartexel → bis zu 4 Layer mit bilinearen Gewichten; nur wenn > 1 Layer: Höhen
-  sampeln, Schlüssel `w + h · 1,0`, Übergangsbreite `0,02 + 0,12 · (1 − blendContrast)` [H, visuell abgestimmt];
-  Diffuse/Normal nur für Layer mit Anteil > 0. Detail-Normalen (Rahmen T = +x, B = +z, Grün wie bei Meshes) auf die
-  Terrain-Normale.
+- Pixel: `textureGather` der 2×2 Nachbartexel → bis zu 4 Layer mit bilinearen Gewichten `l_j`; Diffuse aller
+  beteiligten Layer, deren Alpha `a_j` ist die Blend-Höhe. Gewichte [H, Nachbildung von `getBlendWeights`]:
+  `w_j ∝ l_j · 2^(s · (a_j − max a))`, `s = min(8c / (1 − c), 64)`, `c` = gewichteter `blendContrast`
+  (mapUS überall 0,2 → s = 2: weich, höhere Alpha-Stellen setzen sich leicht durch). CPU-Referenz mit Tests:
+  `crates/terrain/src/blend.rs` (Shader und Referenz müssen gleich bleiben). Danach dirtValue (s. o.).
+  Detail-Normalen (Rahmen T = +x, B = +z, Grün wie bei Meshes) auf die Terrain-Normale. Height-Maps der Layer werden
+  nicht mehr geladen.
+- **Händler-Bug (Nutzer, 2026-12-09):** Parkplatz „Axle & Tractor“ (Welt ≈ −120, −165; asphalt01/02 +
+  asphaltTwigs01/02 gedithert) zeigte hart abgegrenzte 1-Texel-Blöcke. Ursache: alte Formel `Schlüssel = w + h`,
+  Übergangsbreite 0,116 → praktisch harter Wechsel an jeder Texelgrenze, sobald die Layer gleich hoch sind (die
+  Asphalt-Height-Maps sind fast flach, σ = 3,5/255), außerdem sprang ein Layer mit Gewicht ≈ 0 bei größerer Höhe
+  voll durch. Roter Test `terrain::blend::tests::equal_layers_blend_smoothly_across_texel` (vorher: Sprung 0,121 je
+  1/100 Texel, Übergangsbreite 0,11 Texel), `weights_sum_to_one_and_follow_linear_extremes` (Gewicht 0,5 bei
+  linearem Gewicht 0). Nachher stetig; Screenshots `target/scratch/dealer_before.png` / `dealer_after1.png`.
 - Ferne: Farbkarte (gewichtete Mittelfarbe der Layer aus deren Vorschaubild, 2048² mit Mips, sRGB), Überblendung
   zwischen `lodBlendStart` und `lodBlendEnd` → kein Flimmern der Index-Karte in der Ferne.
 - Layertexturen liegen im Material-Binding-Array (gleiches Laden/Cache wie Materialien, beliebige Größen/Formate).
   Ohne Binding-Arrays: nur Farbkarte bzw. einfarbig.
 - Offen: `OverlayLayer`/`groundDetail` (Feld-Bodentypen aus densityMap_ground.gdm), `displacementMap`,
-  Bedeutung des Diffuse-Alpha, exakte GE-Blendformel.
+  exakte `getBlendWeights`-Formel (GE-Vergleich), baryzentrisch statt bilinear, `terrainDistanceWeight`.
 
 ## GRLE (Info-Layer) [V] – 46/46 Basegame-Dateien byte-identisch
 ```
@@ -134,7 +159,8 @@ GRLE 46/46, GDM 20/20 byte-identisch; 4096²-GDM dekodieren ≈ 40 ms, kodieren 
 - `!MDF` nur synthetisch getestet (im FS25-Basegame keine Datei vorhanden).
 
 ## Cache-Dateien – offen
-- `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2 [H]
+- `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2: `lodTypeMap` des terrainShader, Byte 0 =
+  Layer-Index (= geditherte Weight-Index-Karte) [V], Byte 1 = LOD-Index (255 = keiner) [H]
 - `*.terrain.nmap.cache` 8.388.608 B = 2048²·2 (Normal Map?) [H]
 - `*.terrain.occluders.cache` – unbekannt
 GE erzeugt alle drei beim Speichern [GE, T3]. Nach Änderung nur von densityMap_ground: `lod.type` ändert sich lokal

@@ -114,8 +114,43 @@ Basegame: 53× `treeSeasonal`, 17× `tree`, 12× `treeSeasonalFlowers`. Customma
 Baum-i3ds haben neben `LOD0`/`LOD1` einen `proxyMesh` (+ `branch`) mit `renderedInViewports="false"`
 `castsShadows="true" receiveShadows="false"`, außerhalb der LOD-Distanzliste (→ sonst immer sichtbar). Basegame:
 ~500 Shapes mit `renderedInViewports="false"` + `castsShadows="true"`; die 3.108 Terrain-Decals haben
-`castsShadows="false"`. Editor: `renderedInViewports="false"` **und** `castsShadows="true"` wird nicht gezeichnet
-(`RenderInstance::is_shadow_proxy`), Decals unverändert. GE-Verhalten offen (GE-Test).
+`castsShadows="false"`. Baum-`LOD0` (+ `LOD0Attachments`) haben `castsShadows="false"`, `LOD1` (Impostor) `true`
+→ den Schatten der nahen Bäume liefert der Proxy. Editor: `renderedInViewports="false"` **und** `castsShadows="true"`
+zeichnet **nur im Shadow-Pass** (`SceneInstance::shadow_only`, nicht anklickbar), Decals unverändert. In
+Referenzdateien mit Impostor gilt der Proxy nur im LOD0-Bereich (`[0, Beginn LOD1)`), dahinter wirft der Impostor
+(`references::limit_shadow_proxies_to_lod0`, eigene Festlegung gegen doppelte/teure Schatten ferner Bäume).
+GE-Verhalten offen (GE-Test).
+
+## Sonne und Schatten (Editor-Renderer)
+Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow Map, Pässe), `sun_shadow` in
+`shaders/common.wgsl`; Sonne: `scene::MapDocument::sun_light`.
+- **Sonne [V an mapUS]:** erstes sichtbares `<Light type="directional">`, bevorzugt `name="sun"`. Richtung zur Sonne =
+  lokale **+Z**-Achse der Weltmatrix (GIANTS-Lichter strahlen entlang −Z); mapUS `rotation="-47.2604 -28.1861 0"` →
+  (−0,321, 0,734, 0,598), 47° hoch. Farbe = `color`; Intensität fest (`DEFAULT_SUN_INTENSITY` 1,0, vorher 1,5 – an
+  der Händlerfläche so gewählt, dass besonnter Asphalt etwa der Texturfarbe entspricht). Ohne Sonne: Standardrichtung.
+- Attribute der mapUS-Sonne (nur gelesen, Richtwerte): `castShadowMap`, `depthMapResolution="2048"`,
+  `shadowFarDistance="1000"`, `numShadowMapSplits="5"`, `shadowMapSplitDistancesParameter="0.9"`,
+  `shadowExtrusionDistance="200"`, `depthMapBias`/`depthMapSlopeScaleBias`.
+- **Cascaded Shadow Maps:** 4 Kaskaden (Depth32Float-Array), Grenzen log/linear gemischt (λ 0,9), Schattendistanz
+  einstellbar (Standard 400 m). Je Kaskade Ortho-Projektion um die Bounding-Sphere des Frustum-Abschnitts (Größe
+  unabhängig von der Blickrichtung), Zentrum im Lichtraum auf Texel gerastet → kein Flimmern beim Bewegen
+  (Test `texel_snapping_is_stable_under_small_camera_moves`), Box zur Sonne hin um 400 m verlängert (Caster außerhalb
+  des Bildes). Empfänger: Normal-Offset (0,6…2 Texel je nach N·L) + ½ Texel Tiefen-Bias + Slope-Bias der Pipeline,
+  4 Vergleichs-Taps (je 2×2 bilinear), Ausblenden auf den letzten 10 % der Distanz.
+- **Caster:** `castsShadows="true"` oder Schatten-Proxy; LOD/`clipDistance` wie im Bild (Hauptkamera); deckend
+  (nur Tiefe), Alpha-Test (gleiche Maske wie im Bild, z. B. Laub `mMaskMap`), Impostor (Ebene zur Sonne gedreht,
+  Silhouette aus dem Atlas); überblendete Materialien werfen keinen Schatten; Caster < ¾ Texel Radius entfallen je
+  Kaskade. Culling pro Kaskade im Lichtraum, ein Durchlauf über alle Instanzen. Foliage optional (nur Kaskade 0/1,
+  ohne Billboards). Ohne Backface-Culling. Haupt- und Schatten-Culling in *einem* Durchlauf über die Instanzen.
+  Zeichnen per `multi_draw_indexed_indirect` (mit `INDIRECT_FIRST_INSTANCE`), Alpha-Caster mit nur einem
+  Texturzugriff eine Mip gröber (`shadow_alpha`).
+- **Caching:** Die Shadow Map wird nur neu gezeichnet, wenn sich Kamera, Einstellungen, Instanzen, Materialien/
+  Texturen ändern (mit Foliage-Schatten jedes Frame). Env `BETTEREDITOR_SHADOW_ALWAYS=1` erzwingt jedes Frame
+  (Benchmark „Kamera in Bewegung“).
+- **Empfänger:** Terrain, Meshes mit `receiveShadows="true"`, projizierte Decals, Foliage. Impostoren empfangen nicht
+  (Ebene zeigt im Bild zur Kamera, im Shadow-Pass zur Sonne → Selbstschatten-Artefakte). Terrain wirft (noch) keinen
+  Schatten.
+- Menü Ansicht → Schatten: an/aus, Qualität (Auflösung/Distanz), Distanz-Regler, Foliage; gespeichert in der Config.
 
 ## Offen
 - Jahreszeiten (Auswahl im Editor), `seasonalTintIntensity` je Baum, Blüten (`SEASONAL_FLOWERS`), Wind.

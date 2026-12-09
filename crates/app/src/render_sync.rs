@@ -113,6 +113,7 @@ struct NodeSig {
     decal_layer: Option<String>,
     rendered_in_viewports: Option<String>,
     casts_shadows: Option<String>,
+    receive_shadows: Option<String>,
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
@@ -130,6 +131,7 @@ impl NodeSig {
             decal_layer: g("decalLayer"),
             rendered_in_viewports: g("renderedInViewports"),
             casts_shadows: g("castsShadows"),
+            receive_shadows: g("receiveShadows"),
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
@@ -242,9 +244,9 @@ impl RenderSync {
             }
             let Some(inst) = map.render_instance(n) else { continue };
             // nonRenderable-terrainDecals behalten einen Slot (nur für die Projektion, Mesh ausgeblendet);
-            // Schatten-Proxys (renderedInViewports=false + castsShadows) werden nicht gezeichnet [H]
+            // Schatten-Proxys (renderedInViewports=false + castsShadows) zeichnen nur im Shadow-Pass [H]
             let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
-            if !is_decal && (inst.non_renderable || inst.is_shadow_proxy()) {
+            if !is_decal && inst.non_renderable {
                 continue;
             }
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
@@ -270,6 +272,9 @@ impl RenderSync {
                 si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
                 let decal = if is_decal { DecalInfo::read(map, n, i as u32) } else { None };
                 si.hide_mesh = decal.is_some_and(|d| d.non_renderable);
+                si.casts_shadows = inst.casts_shadows;
+                si.receive_shadows = inst.receive_shadows;
+                si.shadow_only = !is_decal && inst.is_shadow_proxy();
                 rs.instances.push(si);
                 rs.slot_decal.push(decal);
                 rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
@@ -311,6 +316,9 @@ impl RenderSync {
             si.billboard = f.billboard;
             si.lod = c.lod;
             si.hide_mesh = f.decal.is_some_and(|d| d.non_renderable);
+            si.casts_shadows = f.casts_shadows;
+            si.receive_shadows = f.receive_shadows;
+            si.shadow_only = f.shadow_only;
             self.instances.push(si);
             self.slot_decal.push(f.decal);
             self.spheres.push(world_sphere(&c.model, f.sphere));
@@ -701,10 +709,11 @@ pub(crate) mod tests {
         assert!(!rs.instances[both].hide_mesh && rs.instances[only].hide_mesh);
     }
 
-    /// Schatten-Proxys (`renderedInViewports="false"` + `castsShadows="true"`, z. B. `proxyMesh` der Bäume) werden nicht
-    /// gezeichnet [H]; Terrain-Decals mit `renderedInViewports="false"` (ohne Schattenwurf) schon.
+    /// Schatten-Proxys (`renderedInViewports="false"` + `castsShadows="true"`, z. B. `proxyMesh` der Bäume) zeichnen
+    /// nur im Shadow-Pass [H]; Terrain-Decals mit `renderedInViewports="false"` (ohne Schattenwurf) normal.
+    /// castsShadows/receiveShadows gehen in die Instanz.
     #[test]
-    fn shadow_proxies_are_hidden() {
+    fn shadow_proxies_are_shadow_only() {
         let xml = XML.replace(
             r#"<Shape name="unknownMesh" shapeId="99" nodeId="7"/>"#,
             r#"<Shape name="proxyMesh" shapeId="6" castsShadows="true" receiveShadows="false" renderedInViewports="false" nodeId="9"/>
@@ -713,8 +722,11 @@ pub(crate) mod tests {
         let map = doc(&xml);
         let rs = RenderSync::extract(&map, &table());
         let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
-        assert!(!names.contains(&"proxyMesh".to_string()));
-        assert!(names.contains(&"decalAndMesh".to_string()));
+        let slot = |name: &str| names.iter().position(|n| n == name).unwrap();
+        let proxy = &rs.instances[slot("proxyMesh")];
+        assert!(proxy.shadow_only && proxy.casts_shadows && !proxy.receive_shadows);
+        let decal = &rs.instances[slot("decalAndMesh")];
+        assert!(!decal.shadow_only && !decal.casts_shadows);
     }
 
     fn map_changes(map: &mut MapDocument) -> ChangeSet {

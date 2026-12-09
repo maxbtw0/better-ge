@@ -59,6 +59,9 @@ pub struct TerrainLayers {
     pub lod_blend_start: Option<f32>,
     pub lod_blend_end: Option<f32>,
     pub lod_texture_size: Option<u32>,
+    /// `noiseMap` des GIANTS-Terrain-Shaders (`defaultFilename` `$data/maps/textures/terrain/terrainNoise.png`,
+    /// dirtValue / großflächige Helligkeitsvariation) [V terrainShader.xml].
+    pub noise: Option<PathBuf>,
 }
 
 impl TerrainLayers {
@@ -96,6 +99,7 @@ impl MapDocument {
             lod_blend_start: num(terrain, "lodBlendStart"),
             lod_blend_end: num(terrain, "lodBlendEnd"),
             lod_texture_size: num(terrain, "lodTextureSize").map(|v| v as u32),
+            noise: Some(self.resolve_path("$data/maps/textures/terrain/terrainNoise.png")),
             ..Default::default()
         };
         let Some(layers) = doc.find(terrain, "Layers") else {

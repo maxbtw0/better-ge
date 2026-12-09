@@ -48,6 +48,8 @@ struct MeshOut {
     @location(3) uv: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) @interpolate(flat) material: u32,
+    // 1 = empfängt Schatten (receiveShadows)
+    @location(6) @interpolate(flat) receive: u32,
 };
 
 // Impostor (eigene Pipelines, damit Standard-Meshes keine zusätzlichen Varyings/Register tragen).
@@ -116,6 +118,7 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
     out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
     out.color = inst.color;
     out.material = inst.params.x;
+    out.receive = inst.params.z;
     return out;
 }
 
@@ -235,7 +238,8 @@ fn sample_surface(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, 
 }
 
 // Beleuchtung (gemeinsam für Meshes und Impostoren). `gloss`: Werte der Gloss Map (falls vorhanden).
-fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool) -> vec3<f32> {
+// `shadow`: Anteil Sonnenlicht (sun_shadow), 1 = unbeschattet.
+fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
     let family = mat.shader.x;
     var smoothness = mat.pbr.x;
     var metal = mat.pbr.y;
@@ -256,7 +260,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let v = normalize(cam.position.xyz - world_pos);
     let l = normalize(cam.sun_dir.xyz);
     let rough = clamp(1.0 - smoothness, 0.04, 1.0);
-    let sun = vec3<f32>(1.0, 0.96, 0.9) * cam.sun_dir.w;
+    let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
     // diffuse Bestrahlung (GET_LIGHTING_POST_SHADING_ANGLES_FS der Baum-Shader)
     let ndl = dot(n, l);
     var irr = max(ndl, 0.0);
@@ -329,7 +333,11 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32) -> vec4<f32> {
         n = -n;
     }
 
-    var c = shade_lit(mat, base.rgb, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on);
+    var sh = 1.0;
+    if (in.receive != 0u) {
+        sh = sun_shadow(in.world_pos, select(-n0, n0, front));
+    }
+    var c = shade_lit(mat, base.rgb, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
     }
@@ -384,6 +392,61 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
         n = normalize(ox * t.x + oy * t.y + cross(ox, oy) * t.z);
     }
     let gloss = s1.gloss * w1 + s2.gloss * w2 + s3.gloss * w3;
-    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on);
+    // Impostoren empfangen keine Schatten: ihre Ebene zeigt zur Kamera, im Shadow-Pass zur Sonne → Selbstschatten-
+    // Artefakte. Den Schatten am Boden werfen sie trotzdem.
+    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0);
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
+}
+
+// ---------------------------------------------------------------- Shadow-Pass (nur Tiefe)
+
+// Nur das Alpha (wie sample_surface, aber mit genau einem Texturzugriff); Ableitungen ×2 = eine Mip gröber
+// (Shadow Map braucht keine Detailschärfe, spart Bandbreite bei viel Laub-Überzeichnung).
+fn shadow_alpha(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    if (cam.material_options.y < 0.5) {
+        return mat.color.a;
+    }
+    let gx = ddx * 2.0;
+    let gy = ddy * 2.0;
+    if (mat.shader.z == ALPHA_MASK_RED && mat.shader.y != 0u) {
+        return sample_tex(mat.shader.y, uv, gx, gy).r;
+    }
+    if (mat.shader.z == ALPHA_SEASONAL && mat.shader.y != 0u) {
+        let m = sample_tex(mat.shader.y, uv, gx, gy);
+        return m.r + m.g;
+    }
+    if (mat.textures.x != 0u) {
+        if (mat.shader.w != 0u) {
+            return sample_tex(mat.textures.x, uv * 0.5 + vec2<f32>(0.5, 0.0), gx * 0.5, gy * 0.5).a;
+        }
+        return sample_tex(mat.textures.x, uv, gx, gy).a;
+    }
+    return mat.color.a;
+}
+
+// Alpha-Test-Caster (Laub, Zäune …): gleicher Ausschnitt wie im Bild.
+@fragment
+fn fs_shadow_cutout(in: MeshOut) {
+    let mat = materials[in.material];
+    if (shadow_alpha(mat, in.uv, dpdx(in.uv), dpdy(in.uv)) < mat.params.x) {
+        discard;
+    }
+}
+
+// Impostor-Silhouette (Ebene zur Sonne ausgerichtet, da cam.position im Shadow-Pass auf der Sonnenseite liegt).
+@fragment
+fn fs_shadow_billboard(in: BillboardOut) {
+    let mat = materials[in.material];
+    let n_grid = max(mat.bb_center.w, 1.0);
+    let ddx = dpdx(in.uv12.xy) / n_grid;
+    let ddy = dpdy(in.uv12.xy) / n_grid;
+    let w1 = in.uv3w.z;
+    let w2 = in.uv3w.w;
+    let w3 = max(1.0 - w1 - w2, 0.0);
+    let a = shadow_alpha(mat, bb_atlas_uv(in.uv12.xy, in.frames.x, n_grid), ddx, ddy) * w1
+        + shadow_alpha(mat, bb_atlas_uv(in.uv12.zw, in.frames.y, n_grid), ddx, ddy) * w2
+        + shadow_alpha(mat, bb_atlas_uv(in.uv3w.xy, in.frames.z, n_grid), ddx, ddy) * w3;
+    if (a < mat.params.x) {
+        discard;
+    }
 }

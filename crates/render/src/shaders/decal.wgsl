@@ -107,6 +107,7 @@ fn fs_decal(d: DecalOut) -> @location(0) vec4<f32> {
     m.uv = d.uv;
     m.tangent = d.tangent;
     m.material = d.material;
+    m.receive = 1u;
     let c = shade_mesh(m, true, 2u);
     return vec4<f32>(c.rgb, c.a * d.alpha);
 }

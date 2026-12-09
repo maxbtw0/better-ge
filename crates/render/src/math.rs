@@ -52,6 +52,10 @@ pub struct CameraUniform {
     /// Material-Optionen: x = Vorzeichen des Normal-Map-Grünkanals bezogen auf dP/dv (−1 = OpenGL/„Y+“,
     /// +1 = DirectX/„Y−“), y = Texturen an (1/0), z = Normal Maps an (1/0), w = Umgebungslicht-Faktor.
     pub material_options: [f32; 4],
+    /// Sonnenfarbe (linear), w unbenutzt.
+    pub sun_color: [f32; 4],
+    /// Position der Hauptkamera (für LOD/Ausblenden; im Shadow-Pass weicht `position` davon ab), w = 1.
+    pub view_pos: [f32; 4],
 }
 
 impl CameraUniform {
@@ -64,6 +68,8 @@ impl CameraUniform {
             position: cam.position.extend(1.0).to_array(),
             sun_dir: sun_dir.normalize_or(Vec3::Y).extend(sun_intensity).to_array(),
             material_options: [-1.0, 1.0, 1.0, 1.0],
+            sun_color: [1.0, 0.96, 0.9, 1.0],
+            view_pos: cam.position.extend(1.0).to_array(),
         }
     }
 }
@@ -163,7 +169,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Instance>(), 96);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
         assert_eq!(std::mem::size_of::<Vertex>(), 48);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 3 * 16);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 5 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }
 

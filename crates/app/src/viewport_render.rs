@@ -55,6 +55,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         }
         r.scene.settings = self.settings;
         r.scene.prepare(device, queue, &self.camera);
+        r.scene.render_shadows(egui_encoder);
         {
             let mut pass = r.target.begin_pass(egui_encoder, self.settings.clear_color);
             r.scene.render(&mut pass);

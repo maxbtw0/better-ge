@@ -95,3 +95,78 @@ pub fn group_by_shape(instances: &[RenderInstance]) -> BTreeMap<u32, Vec<usize>>
     }
     m
 }
+
+/// Die Sonne der Szene: erstes `<Light type="directional">`, bevorzugt mit Namen `sun` (mapUS: `sun`, FS25-Maps
+/// haben genau eine). Unsichtbare Lichter zählen nicht.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunLight {
+    pub node: NodeId,
+    /// Richtung **zur** Sonne (Welt, normiert): GIANTS-Lichter strahlen entlang ihrer lokalen −Z-Achse.
+    pub direction: glam::Vec3,
+    /// `color` (linear, Standard 1 1 1).
+    pub color: glam::Vec3,
+}
+
+impl crate::document::MapDocument {
+    /// Sonne der Szene (siehe [`SunLight`]).
+    pub fn sun_light(&self) -> Option<SunLight> {
+        let mut best: Option<(bool, SunLight)> = None;
+        for &n in self.nodes() {
+            if self.kind(n) != crate::graph::NodeKind::Light || self.attr(n, "type").as_deref() != Some("directional") || !self.is_visible(n) {
+                continue;
+            }
+            let Some(w) = self.world_matrix(n) else { continue };
+            let z = glam::Mat3::from_mat4(w).z_axis;
+            if z.length_squared() < 1e-12 {
+                continue;
+            }
+            let color = self
+                .attr(n, "color")
+                .map(|c| c.split_ascii_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>())
+                .filter(|v| v.len() >= 3)
+                .map_or(glam::Vec3::ONE, |v| glam::Vec3::new(v[0], v[1], v[2]));
+            let named = self.name(n).eq_ignore_ascii_case("sun");
+            let l = SunLight { node: n, direction: z.normalize(), color };
+            if best.as_ref().is_none_or(|(b, _)| named && !*b) {
+                best = Some((named, l));
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+#[cfg(test)]
+mod sun_tests {
+    use crate::paths::PathConfig;
+
+    fn map(scene: &str) -> crate::document::MapDocument {
+        let xml = format!(r#"<?xml version="1.0" encoding="iso-8859-1"?><i3D name="t" version="1.6"><Scene>{scene}</Scene></i3D>"#);
+        let doc = i3dxml::Document::from_bytes(xml.as_bytes()).unwrap();
+        crate::document::MapDocument::from_document(doc, None, PathConfig::with_data_dir("C:/game/data"))
+    }
+
+    /// mapUS-Sonne: `rotation="-47.2604 -28.1861 0"` → Richtung zur Sonne ≈ (−0,321, 0,734, 0,598) (47° hoch).
+    #[test]
+    fn sun_from_directional_light() {
+        let m = map(r#"<Light name="spot" type="spot" rotation="-90 0 0" nodeId="1"/>
+<TransformGroup name="g" rotation="0 0 0" nodeId="2"><Light name="sun" translation="0 400 0" rotation="-47.2604 -28.1861 0" type="directional" color="1 0.9 0.8" nodeId="3"/></TransformGroup>"#);
+        let s = m.sun_light().unwrap();
+        assert_eq!(m.name(s.node), "sun");
+        assert!((s.direction - glam::Vec3::new(-0.321, 0.734, 0.598)).length() < 0.01, "{}", s.direction);
+        assert_eq!(s.color, glam::Vec3::new(1.0, 0.9, 0.8));
+    }
+
+    #[test]
+    fn prefers_light_named_sun_and_ignores_hidden() {
+        let m = map(r#"<Light name="fill" type="directional" rotation="-90 0 0" nodeId="1"/>
+<Light name="sun" type="directional" rotation="-30 0 0" nodeId="2"/>
+<Light name="sun2" type="directional" rotation="-60 0 0" visibility="false" nodeId="3"/>"#);
+        let s = m.sun_light().unwrap();
+        assert_eq!(m.name(s.node), "sun");
+        assert_eq!(s.color, glam::Vec3::ONE);
+        // rotation −90° um X: lokale +Z zeigt nach oben
+        let only = map(r#"<Light name="l" type="directional" rotation="-90 0 0" nodeId="1"/>"#).sun_light().unwrap();
+        assert!((only.direction - glam::Vec3::Y).length() < 1e-4);
+        assert!(map(r#"<Light name="p" type="point" nodeId="1"/>"#).sun_light().is_none());
+    }
+}

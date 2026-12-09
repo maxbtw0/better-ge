@@ -21,6 +21,8 @@ pub mod material;
 pub mod math;
 pub mod mesh;
 pub mod renderer;
+pub mod shadow;
+mod shadow_gpu;
 pub mod target;
 pub mod terrain;
 pub mod terrain_textures;
@@ -81,6 +83,7 @@ pub use decal::{DecalSource, DecalVertex, TerrainDecal};
 pub use terrain::{TerrainChunk, TerrainData};
 pub use terrain_textures::{TerrainLayerDesc, TerrainWeightsRef, MAX_TERRAIN_LAYERS, TERRAIN_FALLBACK_INDEX};
 pub use target::{Blitter, RenderTarget};
+pub use shadow::{ShadowSettings, CASCADES};
 
 #[cfg(test)]
 mod shader_tests {

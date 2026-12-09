@@ -141,6 +141,10 @@ pub struct FlatInstance {
     pub double_sided: bool,
     /// Billboard-Näherung (siehe [`render::SceneInstance::billboard`]).
     pub billboard: bool,
+    pub casts_shadows: bool,
+    pub receive_shadows: bool,
+    /// Schatten-Proxy (nur Shadow-Pass), siehe [`render::SceneInstance::shadow_only`].
+    pub shadow_only: bool,
     pub sphere: Vec4,
     /// Datei (Index in der Bibliothek) und shapeId – fürs Picking.
     pub file: u32,
@@ -157,6 +161,17 @@ impl FlatInstance {
             l.center = m.transform_point3(l.center);
         }
         f
+    }
+}
+
+/// Schatten-Proxys einer Datei (z. B. Baum-`proxyMesh`/`branch`, außerhalb der LOD-Liste) werfen nur, solange
+/// LOD0 aktiv ist; dahinter wirft der Impostor (`LOD1`, `castsShadows="true"`) – sonst werfen ferne Bäume doppelt
+/// und die teuren alpha-getesteten Proxy-Äste füllen alle Kaskaden [H, eigene Festlegung; GIANTS-Verhalten offen].
+/// Bereich = [0, Beginn der Impostor-Stufe) um dasselbe LOD-Zentrum.
+pub fn limit_shadow_proxies_to_lod0(inst: &mut [FlatInstance]) {
+    let Some(bb) = inst.iter().filter(|f| f.billboard).find_map(|f| f.lod) else { return };
+    for f in inst.iter_mut().filter(|f| f.shadow_only && f.lod.is_none()) {
+        f.lod = Some(LodRange { center: bb.center, min: 0.0, max: bb.min });
     }
 }
 
@@ -450,12 +465,16 @@ impl RefLibrary {
                 lod: t.inst.lod,
                 double_sided: t.inst.double_sided,
                 billboard: t.inst.billboard,
+                casts_shadows: t.inst.casts_shadows,
+                receive_shadows: t.inst.receive_shadows,
+                shadow_only: t.inst.shadow_only,
                 sphere: t.sphere,
                 file: i as u32,
                 shape_id: t.shape_id,
                 decal: t.decal,
             })
             .collect();
+        limit_shadow_proxies_to_lod0(&mut out);
         let nested = l.nested.clone();
         let mut cut = false;
         stack.push(i);
@@ -915,6 +934,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shadow_proxies_get_lod0_range_of_impostor() {
+        let base = FlatInstance {
+            model: Mat4::IDENTITY,
+            mesh: MeshId(0),
+            material: None,
+            color: Vec4::ONE,
+            clip_distance: f32::INFINITY,
+            lod: None,
+            double_sided: false,
+            billboard: false,
+            casts_shadows: true,
+            receive_shadows: true,
+            shadow_only: false,
+            sphere: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            file: 0,
+            shape_id: 1,
+            decal: None,
+        };
+        let c = Vec3::new(0.0, 5.0, 0.0);
+        let lod0 = FlatInstance { lod: Some(LodRange { center: c, min: 0.0, max: 70.0 }), casts_shadows: false, ..base };
+        let lod1 = FlatInstance { lod: Some(LodRange { center: c, min: 70.0, max: 1500.0 }), billboard: true, ..base };
+        let proxy = FlatInstance { shadow_only: true, ..base };
+        let mut v = vec![lod0, lod1, proxy];
+        limit_shadow_proxies_to_lod0(&mut v);
+        assert_eq!(v[2].lod, Some(LodRange { center: c, min: 0.0, max: 70.0 }), "Proxy nur im LOD0-Bereich");
+        assert_eq!((v[0].lod, v[1].lod), (lod0.lod, lod1.lod), "übrige unverändert");
+        // ohne Impostor: Proxy bleibt immer aktiv
+        let mut w = vec![lod0, proxy];
+        limit_shadow_proxies_to_lod0(&mut w);
+        assert_eq!(w[1].lod, None);
+    }
+
+    #[test]
     fn flat_instance_composition_transforms_model_and_lod_center() {
         let f = FlatInstance {
             model: Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
@@ -925,6 +977,9 @@ pub(crate) mod tests {
             lod: Some(LodRange { center: Vec3::new(0.0, 0.0, 2.0), min: 0.0, max: 50.0 }),
             double_sided: false,
             billboard: false,
+            casts_shadows: false,
+            receive_shadows: false,
+            shadow_only: false,
             sphere: Vec4::new(0.0, 0.0, 0.0, 1.0),
             file: 0,
             shape_id: 1,

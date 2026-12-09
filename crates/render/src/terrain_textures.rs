@@ -81,6 +81,8 @@ pub(crate) struct TerrainTextures {
     pub weights: Option<(u32, u32, u32)>,
     pub layer_count: u32,
     pub has_color_map: bool,
+    /// Noise-Map (Material-Binding-Array) für GIANTS' dirtValue.
+    pub noise: Option<TextureId>,
     pub dirty: bool,
 }
 
@@ -144,6 +146,7 @@ impl TerrainTextures {
             weights: None,
             layer_count: 0,
             has_color_map: false,
+            noise: None,
             dirty: true,
         }
     }
@@ -165,6 +168,7 @@ impl TerrainTextures {
         self.weights = None;
         self.layer_count = 0;
         self.has_color_map = false;
+        self.noise = None;
         self.dirty = true;
     }
 

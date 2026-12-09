@@ -1,0 +1,287 @@
+//! GPU-Teil der Sonnenschatten: Shadow-Map-Array (Depth32Float, eine Schicht je Kaskade), Kamera-Uniform und
+//! Bind-Group je Kaskade, Depth-only-Pipelines (deckend, Alpha-Test, Impostor) und die Shadow-Pässe.
+//! Mathematik und Kaskaden: [`crate::shadow`].
+
+use crate::geometry::MeshRange;
+use crate::material::MaterialPass;
+use crate::math::{DrawCommand, Vertex};
+use crate::renderer::GrowBuffer;
+use crate::shadow::{Cascade, ShadowUniform, CASCADES};
+
+pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Caster-Arten = Pipelines im Shadow-Pass: deckend, Alpha-Test, Impostor.
+pub const SHADOW_KINDS: usize = 3;
+
+/// Pipeline-Art eines Material-Passes im Shadow-Pass (`None` = wirft keinen Schatten: Blending).
+pub fn shadow_kind(pass: MaterialPass) -> Option<usize> {
+    match pass {
+        MaterialPass::Opaque => Some(0),
+        MaterialPass::Cutout => Some(1),
+        MaterialPass::Impostor => Some(2),
+        MaterialPass::Blend => None,
+    }
+}
+
+pub(crate) struct ShadowGpu {
+    /// Gruppe 0 der Shadow-Pipelines: Kamera, Instanzen, sichtbare Indizes (= Binding 0–2 des Frame-Layouts).
+    pub layout: wgpu::BindGroupLayout,
+    cams: Vec<wgpu::Buffer>,
+    bind_groups: Vec<wgpu::BindGroup>,
+    /// Schattendaten für die Empfänger (Frame-Binding 3).
+    pub uniform: wgpu::Buffer,
+    _texture: wgpu::Texture,
+    /// Alle Kaskaden (Frame-Binding 4).
+    pub array_view: wgpu::TextureView,
+    layer_views: Vec<wgpu::TextureView>,
+    /// Vergleichs-Sampler (Frame-Binding 5).
+    pub cmp_sampler: wgpu::Sampler,
+    pub resolution: u32,
+    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Draws je Kaskade und Caster-Art (`first_instance` zeigt in den gemeinsamen Visible-Puffer).
+    pub draws: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES],
+    /// Kaskaden des aktuellen Frames (`None` = Schatten aus).
+    pub cascades: Option<[Cascade; CASCADES]>,
+    pub foliage: bool,
+    /// Alle Draws hintereinander (Kaskade × Art) für `multi_draw_indexed_indirect`; `None` ohne
+    /// `INDIRECT_FIRST_INSTANCE` (dann Einzel-Draws).
+    indirect: Option<GrowBuffer>,
+    /// Start (Draw-Index) je Kaskade × Art im Indirect-Puffer.
+    indirect_start: [[u32; SHADOW_KINDS]; CASCADES],
+    /// Shadow Map entspricht dem aktuellen Stand (Kamera, Caster, Materialien) → Pässe überspringen.
+    pub valid: bool,
+}
+
+fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow map"),
+        size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: CASCADES as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SHADOW_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let array = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    let layers = (0..CASCADES as u32)
+        .map(|i| {
+            tex.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (tex, array, layers)
+}
+
+impl ShadowGpu {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+        mesh_shader: &wgpu::ShaderModule,
+        camera_size: u64,
+    ) -> Self {
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow pipeline layout"),
+            bind_group_layouts: &[Some(&layout), Some(material_layout)],
+            immediate_size: 0,
+        });
+        let mk = |vs: &str, fs: Option<&str>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow pipeline"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: mesh_shader,
+                    entry_point: Some(vs),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                    }],
+                    compilation_options: Default::default(),
+                },
+                // ohne Culling: einseitige Meshes werfen von beiden Seiten Schatten (geschlossene Hüllen dicht)
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(depth_state()),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: fs.map(|fs| wgpu::FragmentState { module: mesh_shader, entry_point: Some(fs), targets: &[], compilation_options: Default::default() }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipelines = vec![mk("vs_mesh", None), mk("vs_mesh", Some("fs_shadow_cutout")), mk("vs_billboard", Some("fs_shadow_billboard"))];
+        let cams = (0..CASCADES)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("shadow camera"),
+                    size: camera_size,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow uniform"),
+            size: std::mem::size_of::<ShadowUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cmp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow compare sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let (texture, array_view, layer_views) = make_texture(device, 1);
+        let indirect = device
+            .features()
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+            .then(|| GrowBuffer::new(device, "shadow indirect", wgpu::BufferUsages::INDIRECT, 64 * 1024));
+        Self {
+            layout,
+            cams,
+            bind_groups: Vec::new(),
+            uniform,
+            _texture: texture,
+            array_view,
+            layer_views,
+            cmp_sampler,
+            resolution: 1,
+            pipelines,
+            draws: Default::default(),
+            cascades: None,
+            foliage: false,
+            indirect,
+            indirect_start: [[0; SHADOW_KINDS]; CASCADES],
+            valid: false,
+        }
+    }
+
+    /// Draw-Listen in den Indirect-Puffer schreiben (nach dem Culling).
+    pub fn upload_draws(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(buf) = &mut self.indirect else { return };
+        let mut all: Vec<DrawCommand> = Vec::new();
+        for k in 0..CASCADES {
+            for t in 0..SHADOW_KINDS {
+                self.indirect_start[k][t] = all.len() as u32;
+                all.extend_from_slice(&self.draws[k][t]);
+            }
+        }
+        if !all.is_empty() {
+            buf.write_all(device, queue, bytemuck::cast_slice(&all));
+        }
+    }
+
+    /// Shadow Map in der gewünschten Auflösung anlegen (1 = aus, Platzhalter). `true` → Frame-Bind-Group neu bauen.
+    pub fn ensure_resolution(&mut self, device: &wgpu::Device, res: u32) -> bool {
+        let res = res.clamp(1, device.limits().max_texture_dimension_2d);
+        if res == self.resolution {
+            return false;
+        }
+        let (t, a, l) = make_texture(device, res);
+        self._texture = t;
+        self.array_view = a;
+        self.layer_views = l;
+        self.resolution = res;
+        self.valid = false;
+        true
+    }
+
+    /// Bind-Groups der Kaskaden (nach Wachsen der Instanz-/Visible-Puffer neu bauen).
+    pub fn rebind(&mut self, device: &wgpu::Device, instances: &wgpu::Buffer, visible: &wgpu::Buffer) {
+        self.bind_groups = self
+            .cams
+            .iter()
+            .map(|cam| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow frame bind group"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: cam.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: visible.as_entire_binding() },
+                    ],
+                })
+            })
+            .collect();
+    }
+
+    pub fn write_camera(&self, queue: &wgpu::Queue, k: usize, bytes: &[u8]) {
+        queue.write_buffer(&self.cams[k], 0, bytes);
+    }
+
+    /// Rendert alle Kaskaden (vor dem Hauptpass, im selben Encoder) – nur wenn sich seit dem letzten Mal etwas
+    /// geändert hat ([`Self::valid`]); die Editor-Kamera steht meist still.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        material_bg: &wgpu::BindGroup,
+        vertices: &wgpu::Buffer,
+        indices: &wgpu::Buffer,
+        foliage: &crate::foliage_gpu::FoliageGpu,
+        meshes: &[MeshRange],
+    ) {
+        if self.cascades.is_none() || self.bind_groups.len() != CASCADES || self.valid {
+            return;
+        }
+        self.valid = true;
+        for k in 0..CASCADES {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.layer_views[k],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_groups[k], &[]);
+            pass.set_bind_group(1, material_bg, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (kind, pipeline) in self.pipelines.iter().enumerate() {
+                let draws = &self.draws[k][kind];
+                if draws.is_empty() {
+                    continue;
+                }
+                pass.set_pipeline(pipeline);
+                match &self.indirect {
+                    Some(buf) => {
+                        let offset = self.indirect_start[k][kind] as u64 * std::mem::size_of::<DrawCommand>() as u64;
+                        pass.multi_draw_indexed_indirect(&buf.buffer, offset, draws.len() as u32);
+                    }
+                    None => {
+                        for d in draws {
+                            pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
+                        }
+                    }
+                }
+            }
+            // Foliage nur in den beiden nahen Kaskaden (Instanzen gibt es nur im Kamera-Umkreis)
+            if self.foliage && k < 2 {
+                foliage.draw_shadow(&mut pass, material_bg, vertices, indices, meshes);
+            }
+        }
+    }
+}
+
+/// Tiefenzustand der Shadow-Pipelines (Standard-Z: 0 = zur Sonne).
+pub(crate) fn depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: SHADOW_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState { constant: 0, slope_scale: 1.5, clamp: 0.0 },
+    }
+}

@@ -41,7 +41,7 @@ pub use graph::{NodeKind, NODE_TAGS};
 pub use i3dxml::NodeId;
 pub use math::Transform;
 pub use paths::PathConfig;
-pub use render::{group_by_shape, ExtractOptions, RenderInstance};
+pub use render::{group_by_shape, ExtractOptions, RenderInstance, SunLight};
 pub use selection::Selection;
 pub use tables::{CustomMap, FileEntry, Material, MaterialTexture};
 pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};

@@ -4,7 +4,7 @@
 // Layer-Blending (siehe docs/format/terrain.md):
 // - Weight-Maps als Top-4 (Index, Gewicht) pro Texel; die 2×2 Nachbartexel werden bilinear gewichtet
 //   zusammengeführt (höchstens 4 verschiedene Layer pro Pixel).
-// - Höhen-Blending [H]: Schlüssel = Gewicht + Höhe·HEIGHT_INFLUENCE, Übergangsbreite aus blendContrast.
+// - Höhen-Blending [H] mit dem Diffuse-Alpha als Höhe (GIANTS texAlpha), Formel = terrain::blend::blend_weights.
 // - Ferne: zwischen lodBlendStart und lodBlendEnd Überblendung zur Farbkarte (gewichtete Layer-Mittelfarben, mit Mips).
 
 struct TerrainParams {
@@ -15,7 +15,7 @@ struct TerrainParams {
     layer_params: vec4<f32>,
     // x/y = Weight-Map-Größe, z = lodBlendStart, w = lodBlendEnd (m)
     lod_params: vec4<f32>,
-    // x = Farbkarte vorhanden (1), y = Detail-Texturen aktiv (1), z = Detail-Normalen aktiv (1), w = –
+    // x = Farbkarte vorhanden (1), y = Detail-Texturen aktiv (1), z = Detail-Normalen aktiv (1), w = Noise-Textur (0 = keine)
     detail_params: vec4<f32>,
 };
 
@@ -36,8 +36,6 @@ struct TerrainLayer {
 @group(1) @binding(8) var gather_sampler: sampler; // nearest, für textureGather der Weights
 
 const FALLBACK_INDEX: u32 = 255u;
-// Einfluss der Layer-Höhe auf das Überblenden [H, visuell abgestimmt].
-const HEIGHT_INFLUENCE: f32 = 1.0;
 
 fn terrain_texel(t: vec2<i32>) -> vec2<i32> {
     return clamp(t, vec2<i32>(0, 0), vec2<i32>(i32(terr.dims.x) - 1, i32(terr.dims.y) - 1));
@@ -178,53 +176,44 @@ fn terrain_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f3
         out.albedo = terr.color.rgb;
         return out;
     }
-    let tot = dot(ws, vec4<f32>(1.0));
-
-    // Höhen-Blending [H]
-    var keys = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-    var bw = array<f32, 4>(1.0, 0.0, 0.0, 0.0);
-    if (cnt > 1u) {
-        var kmax = -1e9;
-        var contrast = 0.0;
-        for (var j = 0u; j < cnt; j++) {
-            let L = layers[ids[j]];
-            let k = L.params.x;
-            var h = 0.5;
-            if (L.textures.z != 0u) {
-                h = layer_tex(L.textures.z, lp * k, dlx * k, dly * k).r;
-            }
-            let w = ws[j] / tot;
-            keys[j] = w + h * HEIGHT_INFLUENCE;
-            kmax = max(kmax, keys[j]);
-            contrast += L.params.y * w;
+    // Diffuse aller beteiligten Layer; Alpha = Blend-Höhe (GIANTS: texAlpha → getBlendWeights) [V Shader-Code]
+    var cols = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var hs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var contrast = 0.0;
+    var hmax = -1.0;
+    for (var j = 0u; j < cnt; j++) {
+        let L = layers[ids[j]];
+        let k = L.params.x;
+        var a = vec4<f32>(L.color.rgb, 0.5);
+        if (L.textures.x != 0u) {
+            a = layer_tex(L.textures.x, lp * k, dlx * k, dly * k);
         }
-        let depth = 0.02 + 0.12 * (1.0 - clamp(contrast, 0.0, 1.0));
-        var bsum = 0.0;
-        for (var j = 0u; j < cnt; j++) {
-            bw[j] = max(keys[j] - (kmax - depth), 0.0);
-            bsum += bw[j];
-        }
-        for (var j = 0u; j < cnt; j++) {
-            bw[j] = bw[j] / max(bsum, 1e-6);
-        }
+        cols[j] = a.rgb;
+        hs[j] = a.a;
+        hmax = max(hmax, a.a);
+        contrast += L.params.y * ws[j];
+    }
+    // Nachbildung von getBlendWeights [H] – identisch zu terrain::blend::blend_weights (CPU-Referenz + Tests):
+    // w_j ∝ linear_j · 2^(s · (h_j − h_max)), s = sharpness(Kontrast). Gleich hohe Layer → bilinear (stetig).
+    let tot = max(dot(ws, vec4<f32>(1.0)), 1e-6);
+    let c = clamp(contrast / tot, 0.0, 0.98);
+    let sharp = min(8.0 * c / (1.0 - c), 64.0);
+    var bw = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var bsum = 0.0;
+    for (var j = 0u; j < cnt; j++) {
+        bw[j] = ws[j] * exp2(sharp * (hs[j] - hmax));
+        bsum += bw[j];
     }
 
     let normals_on = terr.detail_params.z > 0.5;
     for (var j = 0u; j < cnt; j++) {
-        if (bw[j] <= 0.0) {
-            continue;
-        }
+        let b = bw[j] / max(bsum, 1e-12);
+        out.albedo += cols[j] * b;
         let L = layers[ids[j]];
-        let k = L.params.x;
-        let uv = lp * k;
-        var a = L.color.rgb;
-        if (L.textures.x != 0u) {
-            a = layer_tex(L.textures.x, uv, dlx * k, dly * k).rgb;
-        }
-        out.albedo += a * bw[j];
-        if (normals_on && L.textures.y != 0u) {
-            let s = layer_tex(L.textures.y, uv, dlx * k, dly * k);
-            out.pert += vec3<f32>((s.xy * 2.0 - 1.0) * bw[j], bw[j]);
+        if (normals_on && L.textures.y != 0u && b > 0.002) {
+            let k = L.params.x;
+            let s = layer_tex(L.textures.y, lp * k, dlx * k, dly * k);
+            out.pert += vec3<f32>((s.xy * 2.0 - 1.0) * b, b);
         }
     }
     return out;
@@ -268,10 +257,18 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
             }
         }
     }
+    // GIANTS dirtValue: Albedo · ((noise − 0,5) · 0,5 + 1), terrainNoise über die Terrainfläche 8,2-mal
+    // wiederholt [V terrainShader.xml]; gibt die großflächige „Wolkung“.
+    if (LAYER_TEXTURES && terr.layer_params.x > 0.5 && terr.detail_params.w > 0.5) {
+        let duv = map_uv * 8.2;
+        let nz = layer_tex(u32(terr.detail_params.w), duv, dpdx(duv), dpdy(duv)).r;
+        albedo = albedo * ((nz - 0.5) * 0.5 + 1.0);
+    }
     let l = normalize(cam.sun_dir.xyz);
     let ndl = max(dot(n, l), 0.0);
-    let sun = vec3<f32>(1.0, 0.96, 0.9) * cam.sun_dir.w;
-    var c = albedo * (sun * ndl + sky_ambient(n) * cam.material_options.w);
+    let sun = cam.sun_color.rgb * cam.sun_dir.w;
+    let sh = sun_shadow(in.world_pos, n0);
+    var c = albedo * (sun * ndl * sh + sky_ambient(n) * cam.material_options.w);
     c = distance_fog(c, in.world_pos);
     return vec4<f32>(c, 1.0);
 }

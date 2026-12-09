@@ -140,6 +140,7 @@ impl TerrainTexState {
         // Layer-Tabelle
         if textures_changed || changed || fallback != self.fallback {
             let descs = layer_descs(layers, tm);
+            renderer.set_terrain_noise(noise_texture(layers, tm));
             renderer.set_terrain_layers(
                 queue,
                 &descs,
@@ -238,15 +239,22 @@ fn load_weight_file(p: &Path) -> Result<Grid<u8>, String> {
     Err(format!("{} nicht gefunden", p.display()))
 }
 
-/// Pfade aller Layertexturen mit Farbraum (Diffuse sRGB, Normal/Height linear).
+/// Pfade aller Layertexturen mit Farbraum (Diffuse sRGB, Normal linear) + Noise-Map (linear). Die Height-Maps
+/// der Layer braucht der Renderer nicht: Blend-Höhe ist das Diffuse-Alpha (GIANTS `texAlpha`).
 pub fn layer_texture_keys(layers: &TerrainLayers) -> Vec<(PathBuf, bool)> {
     layers
         .layers
         .iter()
         .take(render::MAX_TERRAIN_LAYERS)
-        .flat_map(|l| [(l.detail.clone(), true), (l.normal.clone(), false), (l.height.clone(), false)])
+        .flat_map(|l| [(l.detail.clone(), true), (l.normal.clone(), false)])
+        .chain(std::iter::once((layers.noise.clone(), false)))
         .filter_map(|(p, srgb)| Some((p?, srgb)))
         .collect()
+}
+
+/// Geladene Noise-Map des Terrains.
+pub fn noise_texture(layers: &TerrainLayers, tm: Option<&TextureManager>) -> Option<render::TextureId> {
+    loaded(tm, &layers.noise, false).map(|d| d.0)
 }
 
 /// Mittlere Farbe (linear) aus einem RGBA8-Vorschaubild (sRGB-Werte).
@@ -279,7 +287,7 @@ pub fn layer_descs(layers: &TerrainLayers, tm: Option<&TextureManager>) -> Vec<T
             TerrainLayerDesc {
                 diffuse: diffuse.map(|d| d.0),
                 normal: loaded(tm, &l.normal, false).map(|d| d.0),
-                height: loaded(tm, &l.height, false).map(|d| d.0),
+                height: None,
                 unit_size: l.unit_size,
                 blend_contrast: l.blend_contrast,
                 color: diffuse.and_then(|d| d.1).unwrap_or(TerrainLayerDesc::default().color),
@@ -333,8 +341,9 @@ mod tests {
         let map = crate::render_sync::tests::doc(xml);
         let l = map.terrain_layers().unwrap();
         let keys = layer_texture_keys(&l);
-        assert_eq!(keys.len(), 2);
-        assert!(keys[0].1 && !keys[1].1, "Diffuse sRGB, Normal linear");
+        assert_eq!(keys.len(), 3, "Diffuse, Normal, Noise-Map");
+        assert!(keys[0].1 && !keys[1].1 && !keys[2].1, "Diffuse sRGB, Normal/Noise linear");
+        assert!(keys[2].0.ends_with("maps/textures/terrain/terrainNoise.png"));
         let d = layer_descs(&l, None);
         assert_eq!(d.len(), 1);
         assert_eq!((d[0].diffuse, d[0].unit_size, d[0].blend_contrast), (None, 3.0, 0.4));
@@ -357,7 +366,7 @@ mod tests {
         let r = load_and_pack(&paths).unwrap();
         assert!(r.missing.is_empty(), "{:?}", r.missing);
         assert_eq!(r.packed.stats.zero_sum, 0);
-        assert_eq!(layer_texture_keys(&l).len(), 86 * 3);
+        assert_eq!(layer_texture_keys(&l).len(), 86 * 2 + 1, "Diffuse + Normal je Layer + Noise-Map");
         eprintln!("mapUS Weights: laden {:.0} ms, packen {:.0} ms", r.load_ms, r.pack_ms);
     }
 }

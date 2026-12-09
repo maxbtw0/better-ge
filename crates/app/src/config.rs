@@ -59,6 +59,14 @@ pub struct AppConfig {
     pub show_foliage: bool,
     /// Faktor auf die Foliage-Sichtweiten.
     pub foliage_distance: f32,
+    /// Sonnenschatten (Cascaded Shadow Maps).
+    pub shadows: bool,
+    /// Auflösung einer Schattenkaskade (px).
+    pub shadow_resolution: u32,
+    /// Schattendistanz (m).
+    pub shadow_distance: f32,
+    /// Foliage wirft Schatten (kostet).
+    pub shadow_foliage: bool,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -144,6 +152,10 @@ impl Default for AppConfig {
             hide_decal_meshes: true,
             show_foliage: true,
             foliage_distance: 1.0,
+            shadows: true,
+            shadow_resolution: 2048,
+            shadow_distance: 400.0,
+            shadow_foliage: false,
         }
     }
 }
