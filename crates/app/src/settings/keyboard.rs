@@ -93,11 +93,14 @@ impl KeyboardPreview {
 
         let caps = layout(self.layout);
         let width = ui.available_width();
-        let unit = width / WIDTH;
         let controls_height = ui.next_widget_position().y - top;
         let rows_height = max_height - controls_height - ui.spacing().interact_size.y - 6.0;
-        let height = (rows_height / 6.28).max(16.0).min(unit.clamp(24.0, 38.0));
-        let (_, board) = ui.allocate_space(egui::vec2(width, 6.28 * height));
+        // Quadratische Tasten: das Raster richtet sich nach der knapperen Seite und wird zentriert,
+        // statt in die Breite gezogen zu werden.
+        let unit = (width / WIDTH).min(rows_height / 6.28).clamp(14.0, 46.0).min(width / WIDTH);
+        let height = unit;
+        let (_, row) = ui.allocate_space(egui::vec2(width, 6.28 * height));
+        let board = egui::Rect::from_center_size(row.center(), egui::vec2(WIDTH * unit, 6.28 * height));
         let bindings: Vec<_> = GROUPS
             .iter()
             .flat_map(|&(group, commands, gestures)| {
@@ -121,7 +124,9 @@ impl KeyboardPreview {
             })
             .collect();
         let accent = ui.visuals().selection;
-        let font_size = (unit * 0.41).clamp(8.0, 14.0);
+        // Kleiner Innenabstand, damit auch kurze Beschriftungen wie "F10" auf kleinen Tasten Platz haben.
+        let padding = std::mem::replace(&mut ui.spacing_mut().button_padding, egui::vec2(1.0, 0.0));
+        let font_size = (unit * 0.36).clamp(7.5, 14.0);
         for (index, cap) in caps.iter().enumerate() {
             let cap_bindings = || {
                 bindings
@@ -139,7 +144,9 @@ impl KeyboardPreview {
                 min,
                 egui::vec2(cap.w * unit - 3.0, cap.h * height - 3.0),
             );
-            let mut label = RichText::new(cap.label).size(font_size);
+            // Lange Beschriftungen (Druck, Bild↑, Pause …) etwas kleiner, damit sie nicht abgeschnitten werden.
+            let size = if cap.label.chars().count() > 4 { font_size * 0.8 } else { font_size };
+            let mut label = RichText::new(cap.label).size(size);
             if system {
                 label = label.weak();
             } else if occupied {
@@ -188,9 +195,10 @@ impl KeyboardPreview {
             }
         }
 
+        ui.spacing_mut().button_padding = padding;
         ui.label(
             RichText::new(
-                "● Belegt    ·    Ohne Punkt frei    ·    Blass: vom Editor nicht belegbar",
+                "Punkt oben rechts: belegt    ·    ohne Punkt: frei    ·    blass: vom Editor nicht belegbar",
             )
             .weak(),
         );
@@ -471,7 +479,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
             } else {
                 glyphs("= +", Equals, Plus)
             },
-            n("⌫", Backspace).wide(2.0),
+            n("\u{E0AE}", Backspace).wide(2.0),
         ],
     );
 
@@ -508,7 +516,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         if de { 13.75 } else { 13.5 },
         2.25,
         &[if de {
-            n("↵", Enter).wide(1.25).tall()
+            n("\u{E782}", Enter).wide(1.25).tall()
         } else {
             glyphs("\\ |", Backslash, Pipe).wide(1.5)
         }],
@@ -547,7 +555,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &mut caps,
         0.0,
         4.25,
-        &[modifier("⇧", Modifiers::SHIFT).wide(if de { 1.25 } else { 2.25 })],
+        &[modifier("\u{E52E}", Modifiers::SHIFT).wide(if de { 1.25 } else { 2.25 })],
     );
     if de {
         row(
@@ -584,7 +592,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
             } else {
                 glyphs("/ ?", Slash, Questionmark)
             },
-            modifier("⇧", Modifiers::SHIFT).wide(2.75),
+            modifier("\u{E52E}", Modifiers::SHIFT).wide(2.75),
         ],
     );
     let ctrl = localized("Strg", "Ctrl");
@@ -619,7 +627,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &[
             n(localized("Einfg", "Ins"), Insert),
             n(localized("Pos1", "Home"), Home),
-            n(localized("Bild↑", "PgUp"), PageUp),
+            n(localized("Bild\u{E13C}", "PgUp"), PageUp),
         ],
     );
     row(
@@ -629,15 +637,15 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &[
             n(localized("Entf", "Del"), Delete),
             n(localized("Ende", "End"), End),
-            n(localized("Bild↓", "PgDn"), PageDown),
+            n(localized("Bild\u{E136}", "PgDn"), PageDown),
         ],
     );
-    row(&mut caps, NAV + 1.0, 4.25, &[n("↑", ArrowUp)]);
+    row(&mut caps, NAV + 1.0, 4.25, &[n("\u{E08E}", ArrowUp)]);
     row(
         &mut caps,
         NAV,
         5.25,
-        &[n("←", ArrowLeft), n("↓", ArrowDown), n("→", ArrowRight)],
+        &[n("\u{E058}", ArrowLeft), n("\u{E03E}", ArrowDown), n("\u{E06C}", ArrowRight)],
     );
 
     row(
@@ -657,7 +665,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &mut caps,
         NUM,
         4.25,
-        &[k(Num1), k(Num2), k(Num3), n("↵", Enter).tall()],
+        &[k(Num1), k(Num2), k(Num3), n("\u{E782}", Enter).tall()],
     );
     row(
         &mut caps,

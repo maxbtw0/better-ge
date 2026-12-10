@@ -1,4 +1,5 @@
-//! Einstellungen mit separatem Entwurf bis zum Speichern.
+//! Einstellungen mit separatem Entwurf bis zum Speichern. Die Darstellung wird als Live-Vorschau
+//! angewendet (siehe SettingsWindow::preview_theme) und beim Abbrechen zurückgenommen.
 
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
@@ -6,13 +7,17 @@ use egui_phosphor::regular as icons;
 use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
+use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ACCENTS, FONT_SIZES};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
 
 mod keyboard;
+mod widgets;
 use keyboard::KeyboardPreview;
+use widgets::{card, hint, row, toggle_row};
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
+    pub appearance: Appearance,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
     pub show_grid: bool,
@@ -30,6 +35,7 @@ pub struct Settings {
 impl From<&AppConfig> for Settings {
     fn from(config: &AppConfig) -> Self {
         Self {
+            appearance: config.appearance.clone(),
             nav_scheme: config.nav_scheme,
             nav_speed: config.nav_speed,
             show_grid: config.show_grid,
@@ -48,6 +54,7 @@ impl From<&AppConfig> for Settings {
 
 impl Settings {
     pub fn write_to(&self, config: &mut AppConfig) {
+        config.appearance.clone_from(&self.appearance);
         config.nav_scheme = self.nav_scheme;
         config.nav_speed = self.nav_speed;
         config.show_grid = self.show_grid;
@@ -65,6 +72,7 @@ impl Settings {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Appearance,
     Navigation,
     Viewport,
     Graphics,
@@ -72,10 +80,51 @@ enum Page {
     Keybinds,
 }
 
+impl Page {
+    const ALL: [Page; 6] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Graphics, Page::Toolbar, Page::Keybinds];
+
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Appearance => icons::PALETTE,
+            Page::Navigation => icons::MOUSE,
+            Page::Viewport => icons::CUBE,
+            Page::Graphics => icons::MONITOR,
+            Page::Toolbar => icons::TOOLBOX,
+            Page::Keybinds => icons::KEYBOARD,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Appearance => "Darstellung",
+            Page::Navigation => "Navigation",
+            Page::Viewport => "Viewport",
+            Page::Graphics => "Grafik",
+            Page::Toolbar => "Werkzeugleiste",
+            Page::Keybinds => "Tastenkürzel",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Page::Appearance => "Theme, Akzentfarbe und Schriftgröße. Änderungen sind sofort als Vorschau sichtbar.",
+            Page::Navigation => "Kamerasteuerung und Fluggeschwindigkeit im 3D-Fenster.",
+            Page::Viewport => "Zusätzliche Einblendungen im 3D-Fenster.",
+            Page::Graphics => "Renderer, Texturen und Bildwiederholung.",
+            Page::Toolbar => "Inhalt und Reihenfolge der Leiste unter dem Menü.",
+            Page::Keybinds => "Kürzel anklicken und die neue Taste oder Kombination drücken.",
+        }
+    }
+}
+
 pub enum Action {
     Save(Settings),
     Cancel,
 }
+
+/// Standardgröße des Dialogs; wird auf den Bildschirm begrenzt und bleibt für alle Seiten gleich.
+const DEFAULT_SIZE: egui::Vec2 = egui::vec2(1040.0, 720.0);
+const MIN_SIZE: egui::Vec2 = egui::vec2(640.0, 420.0);
 
 pub struct SettingsWindow {
     page: Page,
@@ -83,7 +132,7 @@ pub struct SettingsWindow {
     draft: Settings,
     first_frame: bool,
     position: Option<egui::Pos2>,
-    dialog_sizes: [Option<egui::Vec2>; 2],
+    dialog_size: Option<egui::Vec2>,
     recording: Option<Command>,
     keybind_error: Option<(Command, String)>,
     keybind_search: String,
@@ -96,12 +145,12 @@ impl SettingsWindow {
     pub fn new(config: &AppConfig) -> Self {
         let initial = Settings::from(config);
         Self {
-            page: Page::Navigation,
+            page: Page::Appearance,
             initial: initial.clone(),
             draft: initial,
             first_frame: true,
             position: None,
-            dialog_sizes: [None, None],
+            dialog_size: None,
             recording: None,
             keybind_error: None,
             keybind_search: String::new(),
@@ -109,6 +158,11 @@ impl SettingsWindow {
             keyboard_match: 0,
             save_error: None,
         }
+    }
+
+    /// Theme des Entwurfs; die App zeigt es als Vorschau, solange der Dialog offen ist.
+    pub fn preview_theme(&self) -> Theme {
+        self.draft.appearance.theme()
     }
 
     pub fn capture_key(&mut self, ctx: &egui::Context) {
@@ -173,23 +227,11 @@ impl SettingsWindow {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Action> {
         let first_frame = std::mem::take(&mut self.first_frame);
         let id = egui::Id::new("editor-settings");
-        let show_keyboard = self.page == Page::Keybinds && self.keyboard.visible;
-        let size_slot = usize::from(show_keyboard);
-        let custom_size = self.dialog_sizes[size_slot];
+        let theme = self.preview_theme();
         let screen = ctx.content_rect();
         let max_size = (screen.size() - egui::vec2(36.0, 36.0)).max(egui::Vec2::splat(1.0));
-        let min_size = egui::vec2(490.0, if show_keyboard { 405.0 } else { 205.0 }).min(max_size);
-        let default_size = if show_keyboard {
-            egui::vec2(980.0, 640.0)
-        } else if matches!(self.page, Page::Keybinds | Page::Toolbar) {
-            egui::vec2(640.0, 435.0)
-        } else {
-            egui::vec2(640.0, 280.0)
-        };
-        let size = custom_size
-            .unwrap_or(default_size)
-            .max(min_size)
-            .min(max_size);
+        let min_size = MIN_SIZE.min(max_size);
+        let size = self.dialog_size.unwrap_or(DEFAULT_SIZE).max(min_size).min(max_size);
         let mut area = egui::Area::new(id)
             .kind(egui::UiKind::Modal)
             .order(egui::Order::Foreground)
@@ -199,138 +241,71 @@ impl SettingsWindow {
         if let Some(position) = self.position {
             area = area.pivot(egui::Align2::LEFT_TOP).current_pos(position);
         }
-        let modal = egui::Modal::new(id)
-            .area(area)
-            .frame(egui::Frame::window(&ctx.global_style()));
+        let frame = egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::ZERO).fill(theme.bg_panel.c());
+        let modal = egui::Modal::new(id).area(area).frame(frame);
         let modal = modal.show(ctx, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(size.x);
-            if show_keyboard {
-                ui.set_min_height(size.y);
-            }
+            ui.set_min_height(size.y);
             let top = ui.next_widget_position().y;
-            let heading = ui.heading("Einstellungen");
-            let title_bar = egui::Rect::from_min_max(
-                heading.rect.min,
-                egui::pos2(ui.max_rect().right(), heading.rect.bottom() + 4.0),
-            );
-            let title = ui.interact(title_bar, id.with("title-bar"), egui::Sense::drag());
-            let cursor = if title.dragged() {
-                egui::CursorIcon::Grabbing
-            } else {
-                egui::CursorIcon::Grab
-            };
-            let movement = title.on_hover_and_drag_cursor(cursor).drag_delta();
-            ui.add_space(8.0);
+
+            // Titelleiste (zum Verschieben ziehen)
+            let (movement, close) = self.title_bar(ui, id, &theme);
+            let line_y = ui.next_widget_position().y;
+            ui.painter().hline(ui.max_rect().x_range(), line_y, egui::Stroke::new(1.0, theme.border.c()));
+            ui.add_space(1.0);
+
+            // Seitenleiste | Inhalt
+            let footer_row = ui.spacing().interact_size.y.max(26.0);
+            let footer_height = footer_row + 2.0 * FOOTER_PADDING + 1.0;
+            let body_top = ui.next_widget_position().y;
+            let body_height = (top + size.y - footer_height - body_top).max(40.0);
+            let (body, _) = ui.allocate_exact_size(egui::vec2(size.x, body_height), egui::Sense::hover());
+            let sidebar_width = if size.x < 820.0 { 176.0 } else { 212.0 };
+            let sidebar = egui::Rect::from_min_size(body.min, egui::vec2(sidebar_width, body_height));
+            ui.painter().rect_filled(sidebar, 0.0, theme.bg_tabbar.c());
+            ui.painter().vline(sidebar.right(), sidebar.y_range(), egui::Stroke::new(1.0, theme.border.c()));
             let previous_page = self.page;
-            ui.horizontal_wrapped(|ui| {
-                for (page, icon, label) in [
-                    (Page::Navigation, icons::MOUSE, "Navigation"),
-                    (Page::Viewport, icons::CUBE, "Viewport"),
-                    (Page::Graphics, icons::MONITOR, "Grafik"),
-                    (Page::Toolbar, icons::TOOLBOX, "Werkzeugleiste"),
-                    (Page::Keybinds, icons::KEYBOARD, "Tastenkürzel"),
-                ] {
-                    let tab = ui.selectable_value(&mut self.page, page, format!("{icon} {label}"));
-                    if first_frame && page == self.page {
-                        tab.request_focus();
-                    }
-                }
-            });
+            let mut side = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("settings-sidebar")
+                    .max_rect(sidebar.shrink2(egui::vec2(10.0, 12.0)))
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min)),
+            );
+            self.sidebar(&mut side, &theme, first_frame);
             if previous_page != self.page {
                 self.recording = None;
                 self.keybind_error = None;
                 ctx.request_repaint();
             }
-            ui.separator();
-            if self.page == Page::Keybinds {
-                self.keybind_toolbar(ui);
-            }
+            let content = egui::Rect::from_min_max(egui::pos2(sidebar.right() + 1.0, body.top()), body.max).shrink2(egui::vec2(24.0, 0.0));
+            let mut inner = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("settings-content", self.page as u8))
+                    .max_rect(content)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            inner.spacing_mut().item_spacing.y = 4.0;
+            self.content(&mut inner, &theme, content.bottom());
 
-            let footer_height = ui.spacing().interact_size.y.max(24.0);
-            let footer_space = footer_height
-                + 2.0 * ui.spacing().item_spacing.y
-                + 8.0
-                + if self.save_error.is_some() { 30.0 } else { 0.0 };
-            let content_bottom = top + size.y - footer_space;
-            let (matches, jump, scroll_to_top) =
-                if self.page == Page::Keybinds && show_keyboard && self.keyboard.visible {
-                    let available = content_bottom - ui.next_widget_position().y;
-                    // Unter der Tastatur bleiben Platz für den Status und mehrere Listeneinträge.
-                    self.keyboard_section(ui, available - 146.0)
-                } else {
-                    (Vec::new(), None, false)
-                };
-            let content_height = (content_bottom - ui.next_widget_position().y).max(1.0);
-            let mut list = egui::ScrollArea::vertical()
-                .id_salt(("settings-content", self.page as u8))
-                .auto_shrink([false, custom_size.is_none() && !show_keyboard])
-                .animated(false)
-                .max_height(content_height);
-            if scroll_to_top {
-                list = list.vertical_scroll_offset(0.0);
-            }
-            list.show(ui, |ui| {
-                ui.add_space(8.0);
-                match self.page {
-                    Page::Navigation => self.navigation(ui),
-                    Page::Viewport => self.viewport(ui),
-                    Page::Graphics => self.graphics(ui),
-                    Page::Toolbar => self.toolbar(ui),
-                    Page::Keybinds => self.keybinds(ui, &matches, jump),
-                }
-            });
-
-            ui.separator();
-            if let Some(error) = &self.save_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            let (action, resize) = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), footer_height),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let (_, rect) = ui.allocate_space(egui::vec2(22.0, footer_height));
-                        let grip = ui.interact(rect, id.with("resize"), egui::Sense::drag());
-                        let grip = grip
-                            .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
-                            .on_hover_text("Ziehen, um die Fenstergröße zu ändern");
-                        if grip.dragged() {
-                            ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-                        }
-                        let corner = rect.right_bottom() - egui::vec2(3.0, 3.0);
-                        let stroke = ui.style().interact(&grip).fg_stroke;
-                        for length in [5.0, 9.0, 13.0] {
-                            ui.painter().line_segment(
-                                [
-                                    corner - egui::vec2(length, 0.0),
-                                    corner - egui::vec2(0.0, length),
-                                ],
-                                stroke,
-                            );
-                        }
-                        let save =
-                            egui::Button::new("Speichern").fill(ui.visuals().selection.bg_fill);
-                        let save = ui.add_enabled(self.draft != self.initial, save).clicked();
-                        let cancel = ui.button("Abbrechen").clicked();
-                        let action = if save {
-                            Some(Action::Save(self.draft.clone()))
-                        } else {
-                            cancel.then_some(Action::Cancel)
-                        };
-                        (action, grip.drag_delta())
-                    },
-                )
-                .inner;
-            (action, movement, resize, ui.min_size())
+            // Fußleiste
+            let line_y = ui.next_widget_position().y;
+            ui.painter().hline(ui.max_rect().x_range(), line_y, egui::Stroke::new(1.0, theme.border.c()));
+            ui.add_space(1.0 + FOOTER_PADDING);
+            let (action, resize) = self.footer(ui, id, &theme, footer_row);
+            ui.add_space(FOOTER_PADDING);
+            let action = action.or(close.then_some(Action::Cancel));
+            (action, movement, resize)
         });
 
         if modal.should_close() {
             return Some(Action::Cancel);
         }
-        let (action, movement, resize, used_size) = modal.inner;
+        let (action, movement, resize) = modal.inner;
         if resize != egui::Vec2::ZERO {
-            let previous = custom_size.map_or(used_size, |_| size);
-            self.dialog_sizes[size_slot] = Some((previous + resize).max(min_size).min(max_size));
+            let previous = self.dialog_size.unwrap_or(size).max(min_size).min(max_size);
+            self.dialog_size = Some((previous + resize).max(min_size).min(max_size));
         }
         if movement != egui::Vec2::ZERO || resize != egui::Vec2::ZERO {
             self.position = Some(modal.response.rect.min + movement);
@@ -339,45 +314,326 @@ impl SettingsWindow {
         action
     }
 
-    fn navigation(&mut self, ui: &mut egui::Ui) {
-        let scheme_label = ui.strong("Kamerasteuerung");
-        egui::ComboBox::from_id_salt("nav-scheme")
-            .selected_text(self.draft.nav_scheme.label())
-            .show_ui(ui, |ui| {
-                for scheme in [NavScheme::Giants, NavScheme::Blender] {
-                    ui.selectable_value(&mut self.draft.nav_scheme, scheme, scheme.label());
-                }
+    fn title_bar(&mut self, ui: &mut egui::Ui, id: egui::Id, theme: &Theme) -> (egui::Vec2, bool) {
+        let fs = theme.font_size;
+        let header = egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icons::GEAR_SIX).size(fs + 9.0).color(theme.accent_text()));
+                ui.add_space(2.0);
+                ui.label(RichText::new("Einstellungen").size(fs + 7.0).strong().color(theme.text_strong.c()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Button::new(RichText::new(icons::X).size(fs + 3.0)).frame_when_inactive(false).min_size(egui::vec2(30.0, 30.0)))
+                        .on_hover_text("Schließen ohne zu speichern (Esc)")
+                })
+                .inner
             })
-            .response
-            .labelled_by(scheme_label.id);
+            .inner
+        });
+        let close = header.inner;
+        let mut drag_rect = header.response.rect;
+        drag_rect.max.x = close.rect.left() - 4.0;
+        let title = ui.interact(drag_rect, id.with("title-bar"), egui::Sense::drag());
+        let cursor = if title.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
+        (title.on_hover_and_drag_cursor(cursor).drag_delta(), close.clicked())
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, theme: &Theme, first_frame: bool) {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for page in Page::ALL {
+            let selected = self.page == page;
+            let item = widgets::nav_item(ui, theme, selected, page.icon(), page.label());
+            if first_frame && selected {
+                item.request_focus();
+            }
+            if item.clicked() {
+                self.page = page;
+            }
+        }
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui, theme: &Theme, bottom: f32) {
+        ui.add_space(18.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(self.page.label()).size(theme.font_size + 7.0).strong().color(theme.text_strong.c()));
+        });
+        ui.label(RichText::new(self.page.description()).color(theme.text_weak.c()));
+        ui.add_space(12.0);
+        if self.page == Page::Keybinds {
+            self.keybind_toolbar(ui, theme);
+            ui.add_space(6.0);
+        }
+        let (matches, jump, scroll_to_top) = if self.page == Page::Keybinds && self.keyboard.visible {
+            let available = bottom - ui.next_widget_position().y;
+            // Unter der Tastatur bleiben Platz für den Status und mehrere Listeneinträge.
+            self.keyboard_section(ui, theme, available - 150.0)
+        } else {
+            (Vec::new(), None, false)
+        };
+        let height = (bottom - ui.next_widget_position().y).max(1.0);
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt(("settings-scroll", self.page as u8))
+            .auto_shrink([false, false])
+            .animated(false)
+            .max_height(height);
+        if scroll_to_top {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        list.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.set_width(ui.available_width() - 6.0);
+            match self.page {
+                Page::Appearance => self.appearance(ui, theme),
+                Page::Navigation => self.navigation(ui, theme),
+                Page::Viewport => self.viewport(ui, theme),
+                Page::Graphics => self.graphics(ui, theme),
+                Page::Toolbar => self.toolbar(ui, theme),
+                Page::Keybinds => self.keybinds(ui, theme, &matches, jump),
+            }
+            ui.add_space(14.0);
+        });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui, id: egui::Id, theme: &Theme, height: f32) -> (Option<Action>, egui::Vec2) {
+        let changed = self.draft != self.initial;
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width() - 6.0, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(error) = &self.save_error {
+                    ui.label(RichText::new(format!("{} {error}", icons::WARNING_CIRCLE)).color(theme.error.c()));
+                } else if changed {
+                    ui.label(RichText::new(icons::CIRCLE).size(9.0).color(theme.accent_text()));
+                    ui.label(RichText::new("Ungespeicherte Änderungen").color(theme.text.c()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (_, rect) = ui.allocate_space(egui::vec2(18.0, height));
+                    let grip = ui.interact(rect, id.with("resize"), egui::Sense::drag());
+                    let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeNwSe).on_hover_text("Ziehen, um die Fenstergröße zu ändern");
+                    if grip.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    }
+                    let corner = rect.right_bottom() + egui::vec2(2.0, 2.0);
+                    let stroke = egui::Stroke::new(1.0, if grip.hovered() || grip.dragged() { theme.text.c() } else { theme.text_weak.c() });
+                    for length in [5.0, 9.0, 13.0] {
+                        ui.painter().line_segment([corner - egui::vec2(length, 0.0), corner - egui::vec2(0.0, length)], stroke);
+                    }
+                    ui.add_space(6.0);
+                    let button_size = egui::vec2(110.0, height);
+                    let save = ui.add_enabled(changed, theme.primary_button("Speichern").min_size(button_size)).clicked();
+                    let cancel = ui.add(egui::Button::new("Abbrechen").min_size(button_size)).clicked();
+                    let action = if save {
+                        Some(Action::Save(self.draft.clone()))
+                    } else {
+                        cancel.then_some(Action::Cancel)
+                    };
+                    (action, grip.drag_delta())
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+    }
+
+    // ------------------------------------------------------------------ Seiten
+
+    fn appearance(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let a = &mut self.draft.appearance;
+        card(ui, theme, "Theme", |ui| {
+            let gap = 12.0;
+            let width = ((ui.available_width() - 2.0 * gap) / 3.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for kind in ThemeKind::ALL {
+                    if widgets::theme_tile(ui, theme, Theme::new(kind, a.accent, theme.font_size), a.theme == kind, width).clicked() {
+                        a.theme = kind;
+                    }
+                }
+            });
+        });
+        card(ui, theme, "Akzentfarbe", |ui| {
+            ui.label(RichText::new("Markiert Auswahl, aktive Elemente und die wichtigste Aktion jedes Dialogs.").color(theme.text_weak.c()));
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                for (name, color) in ACCENTS {
+                    if widgets::swatch(ui, theme, color, a.accent == color).on_hover_text(name).clicked() {
+                        a.accent = color;
+                    }
+                }
+                ui.add_space(8.0);
+                let mut rgb = [a.accent.0, a.accent.1, a.accent.2];
+                if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Eigene Farbe wählen").changed() {
+                    a.accent = Rgb(rgb[0], rgb[1], rgb[2]);
+                }
+                let name = ACCENTS.iter().find(|(_, c)| *c == a.accent).map_or_else(|| format!("Eigene · #{:02X}{:02X}{:02X}", a.accent.0, a.accent.1, a.accent.2), |(n, _)| (*n).to_owned());
+                ui.label(RichText::new(name).color(theme.text.c()));
+            });
+        });
+        card(ui, theme, "Schrift", |ui| {
+            row(ui, theme, "Schriftgröße", "Gilt für die ganze Oberfläche.", |ui| {
+                ui.add(egui::Slider::new(&mut a.font_size, FONT_SIZES).step_by(0.5).suffix(" pt"))
+            });
+        });
+        if *a != Appearance::default() {
+            if ui.button(format!("{} Darstellung zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                *a = Appearance::default();
+            }
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let keys = &self.draft.keybinds;
         let controls = match self.draft.nav_scheme {
             NavScheme::Giants => format!("Rechte Maustaste + {} zum Fliegen", keys.flight_keys()),
-            NavScheme::Blender => format!(
-                "Mittlere Maustaste zum Drehen, {} zum Verschieben",
-                keys.modifier(crate::keybinds::Gesture::Pan).label()
-            ),
+            NavScheme::Blender => format!("Mittlere Maustaste zum Drehen, {} zum Verschieben", keys.modifier(crate::keybinds::Gesture::Pan).label()),
         };
-        ui.label(RichText::new(controls).weak());
-        ui.add_space(10.0);
-        let speed_label = ui.strong("Navigationsgeschwindigkeit");
-        egui::ComboBox::from_id_salt("nav-speed")
-            .selected_text(format!("{} m/s", self.draft.nav_speed))
-            .show_ui(ui, |ui| {
-                for speed in SPEED_STEPS {
-                    ui.selectable_value(&mut self.draft.nav_speed, speed, format!("{speed} m/s"));
-                }
-            })
-            .response
-            .labelled_by(speed_label.id);
+        let draft = &mut self.draft;
+        card(ui, theme, "Kamera", |ui| {
+            row(ui, theme, "Kamerasteuerung", "Belegung der Maustasten im 3D-Fenster.", |ui| {
+                widgets::segmented(ui, theme, &mut draft.nav_scheme, &[(NavScheme::Giants, "GIANTS"), (NavScheme::Blender, "Blender")])
+            });
+            hint(ui, theme, icons::MOUSE, &controls);
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Navigationsgeschwindigkeit", "Grundtempo beim Fliegen; im Viewport mit den Tempo-Kürzeln änderbar.", |ui| {
+                egui::ComboBox::from_id_salt("nav-speed")
+                    .width(160.0)
+                    .selected_text(format!("{} m/s", draft.nav_speed))
+                    .show_ui(ui, |ui| {
+                        for speed in SPEED_STEPS {
+                            ui.selectable_value(&mut draft.nav_speed, speed, format!("{speed} m/s"));
+                        }
+                    })
+                    .response
+            });
+        });
     }
 
-    fn keybind_toolbar(&mut self, ui: &mut egui::Ui) {
+    fn viewport(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let d = &mut self.draft;
+        card(ui, theme, "Einblendungen", |ui| {
+            toggle_row(ui, theme, &mut d.show_grid, "Bodengitter", "Raster auf Höhe null zur Orientierung.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.show_axes, "Achsen", "Weltachsen X, Y und Z im Ursprung.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.show_polycount, "Renderstatistik einblenden", "Instanzen und Dreiecke oben links im Viewport.");
+        });
+        card(ui, theme, "Sichtweite", |ui| {
+            toggle_row(ui, theme, &mut d.use_view_distance, "Sichtweite der Szene beachten", "Objekte jenseits ihrer clipDistance wie im Spiel ausblenden.");
+        });
+    }
+
+    fn graphics(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let d = &mut self.draft;
+        card(ui, theme, "Renderer", |ui| {
+            row(ui, theme, "Grafik-Backend", "Schnittstelle zur Grafikkarte.", |ui| {
+                egui::ComboBox::from_id_salt("gpu-backend")
+                    .width(180.0)
+                    .selected_text(d.gpu_backend.label())
+                    .show_ui(ui, |ui| {
+                        for backend in GpuBackend::ALL {
+                            ui.selectable_value(&mut d.gpu_backend, backend, backend.label());
+                        }
+                    })
+                    .response
+            });
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.vsync, "VSync", "Bildrate an den Monitor koppeln, verhindert Tearing.");
+            ui.add_space(6.0);
+            widgets::callout(ui, theme, icons::INFO, "Backend und VSync greifen erst beim nächsten Start.");
+        });
+        card(ui, theme, "Texturen", |ui| {
+            row(ui, theme, "Maximale Texturgröße", "Größere Mip-Stufen werden übersprungen und sparen Grafikspeicher.", |ui| {
+                egui::ComboBox::from_id_salt("texture-size")
+                    .width(140.0)
+                    .selected_text(format!("{} px", d.texture_max_size))
+                    .show_ui(ui, |ui| {
+                        for size in TEXTURE_SIZES {
+                            ui.selectable_value(&mut d.texture_max_size, size, format!("{size} px"));
+                        }
+                    })
+                    .response
+            });
+        });
+        card(ui, theme, "Leistung", |ui| {
+            toggle_row(ui, theme, &mut d.continuous_repaint, "Kontinuierlich rendern", "Jedes Bild neu zeichnen, auch ohne Änderung (Benchmark).");
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let tb = &mut self.draft.toolbar;
+        card(ui, theme, "Anzeige", |ui| {
+            toggle_row(ui, theme, &mut tb.visible, "Werkzeugleiste anzeigen", "Nicht mögliche Aktionen werden in der Leiste ausgegraut.");
+        });
+        let (mut shift, mut remove, mut add) = (None, None, None);
+        let item_row = |ui: &mut egui::Ui, item: ToolbarItem| {
+            if item == ToolbarItem::Separator {
+                ui.label(RichText::new("──── Trenner").color(theme.text_weak.c()));
+            } else {
+                ui.label(RichText::new(item.icon()).size(theme.font_size + 3.0).color(theme.accent_text()));
+                ui.label(item.label());
+            }
+        };
+        ui.columns(2, |cols| {
+            let count = tb.items.len();
+            card(&mut cols[0], theme, "In der Leiste", |ui| {
+                for (i, &item) in tb.items.iter().enumerate() {
+                    ui.push_id(("toolbar-item", i), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(ui.spacing().interact_size.y + 4.0);
+                            if ui.small_button(icons::X).on_hover_text("Entfernen").clicked() {
+                                remove = Some(i);
+                            }
+                            if ui.add_enabled(i > 0, egui::Button::new(icons::ARROW_UP).small()).on_hover_text("Nach links").clicked() {
+                                shift = Some((i, -1));
+                            }
+                            if ui.add_enabled(i + 1 < count, egui::Button::new(icons::ARROW_DOWN).small()).on_hover_text("Nach rechts").clicked() {
+                                shift = Some((i, 1));
+                            }
+                            ui.add_space(4.0);
+                            item_row(ui, item);
+                        });
+                    });
+                }
+                if count == 0 {
+                    ui.label(RichText::new("(leer)").color(theme.text_weak.c()));
+                }
+            });
+            card(&mut cols[1], theme, "Verfügbar", |ui| {
+                for item in tb.available() {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(ui.spacing().interact_size.y + 4.0);
+                        if ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked() {
+                            add = Some(item);
+                        }
+                        ui.add_space(4.0);
+                        item_row(ui, item);
+                    });
+                }
+                ui.add_space(8.0);
+                if ui.add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
+                    *tb = ToolbarConfig::default();
+                }
+            });
+        });
+        if let Some(i) = remove {
+            tb.remove(i);
+        }
+        if let Some((i, d)) = shift {
+            tb.shift(i, d);
+        }
+        if let Some(item) = add {
+            tb.add(item);
+        }
+    }
+
+    fn keybind_toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(icons::MAGNIFYING_GLASS).size(theme.font_size + 2.0).color(theme.text_weak.c()));
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.keybind_search)
                     .hint_text("Aktion oder Kürzel suchen …")
-                    .desired_width(210.0)
+                    .desired_width(240.0)
+                    .min_size(egui::vec2(0.0, ui.spacing().interact_size.y + 4.0))
                     .id_salt("keybind-search"),
             );
             if search.gained_focus() || search.changed() {
@@ -391,20 +647,12 @@ impl SettingsWindow {
                 self.keyboard.clear_selection();
                 search.request_focus();
             }
-            if ui
-                .toggle_value(&mut self.keyboard.visible, "Tastatur anzeigen")
-                .changed()
-            {
+            ui.add_space(8.0);
+            if ui.toggle_value(&mut self.keyboard.visible, "Tastatur anzeigen").changed() {
                 self.recording = None;
                 ui.ctx().request_repaint();
             }
-            if ui
-                .add_enabled(
-                    !self.draft.keybinds.is_default(),
-                    egui::Button::new("Alle auf Standard zurücksetzen"),
-                )
-                .clicked()
-            {
+            if ui.add_enabled(!self.draft.keybinds.is_default(), egui::Button::new("Alle auf Standard zurücksetzen")).clicked() {
                 self.draft.keybinds = Keybinds::default();
                 self.recording = None;
                 self.keybind_error = None;
@@ -412,11 +660,7 @@ impl SettingsWindow {
         });
     }
 
-    fn keyboard_section(
-        &mut self,
-        ui: &mut egui::Ui,
-        max_height: f32,
-    ) -> (Vec<Command>, Option<Command>, bool) {
+    fn keyboard_section(&mut self, ui: &mut egui::Ui, theme: &Theme, max_height: f32) -> (Vec<Command>, Option<Command>, bool) {
         ui.add_space(6.0);
         let changed = self.keyboard.show(ui, &self.draft.keybinds, max_height);
         let selection = self.keyboard.selected_key();
@@ -436,16 +680,15 @@ impl SettingsWindow {
         if changed {
             self.recording = None;
         }
-        ui.add_space(9.0);
-        ui.separator();
+        ui.add_space(6.0);
         let next = ui
             .horizontal(|ui| {
                 ui.set_min_height(ui.spacing().interact_size.y.max(24.0));
                 let Some(key) = selection else {
-                    ui.strong("Tastenbelegung");
+                    ui.label(RichText::new("Taste anklicken, um ihre Belegungen zu sehen.").color(theme.text_weak.c()));
                     return false;
                 };
-                ui.strong(format!("Taste {}", key.label));
+                ui.label(RichText::new(format!("Taste {}", key.label)).strong().color(theme.text_strong.c()));
                 if matches.is_empty() {
                     ui.label(key.status());
                 } else if matches.len() == 1 {
@@ -460,18 +703,12 @@ impl SettingsWindow {
         if next {
             self.keyboard_match = (self.keyboard_match + 1) % matches.len();
         }
-        let jump = if changed || next {
-            matches.get(self.keyboard_match).copied()
-        } else {
-            None
-        };
+        ui.add_space(4.0);
+        let jump = if changed || next { matches.get(self.keyboard_match).copied() } else { None };
         (matches, jump, changed && selection.is_none())
     }
 
-    fn keybinds(&mut self, ui: &mut egui::Ui, matches: &[Command], jump: Option<Command>) {
-        if !self.keyboard.visible {
-            ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
-        }
+    fn keybinds(&mut self, ui: &mut egui::Ui, theme: &Theme, matches: &[Command], jump: Option<Command>) {
         let query = search_text(&self.keybind_search);
         let mut found = false;
         for &(heading, commands, gestures) in GROUPS {
@@ -481,9 +718,7 @@ impl SettingsWindow {
                 .copied()
                 .filter(|command| {
                     let shortcut = keys.text(*command);
-                    self.keyboard.matches_command(keys.key(*command))
-                        && (matches.contains(command)
-                            || search_matches(&query, heading, command.label(), &shortcut))
+                    self.keyboard.matches_command(keys.key(*command)) && (matches.contains(command) || search_matches(&query, heading, command.label(), &shortcut))
                 })
                 .collect();
             let gestures: Vec<_> = gestures
@@ -491,224 +726,107 @@ impl SettingsWindow {
                 .copied()
                 .filter(|gesture| {
                     let modifier = keys.modifier(*gesture);
-                    self.keyboard.matches_gesture(modifier)
-                        && search_matches(&query, heading, gesture.label(), modifier.label())
+                    self.keyboard.matches_gesture(modifier) && search_matches(&query, heading, gesture.label(), modifier.label())
                 })
                 .collect();
             if commands.is_empty() && gestures.is_empty() {
                 continue;
             }
             found = true;
-            ui.add_space(12.0);
-            ui.strong(heading);
-            ui.separator();
-            for command in commands {
-                let frame = if matches.contains(&command) {
-                    let active = matches.get(self.keyboard_match) == Some(&command);
-                    egui::Frame::new()
-                        .fill(ui.visuals().selection.bg_fill.gamma_multiply(if active {
-                            0.58
-                        } else {
-                            0.28
-                        }))
-                        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
-                } else {
-                    egui::Frame::new()
-                };
-                let row = ui.push_id(command, |ui| {
-                    frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let label = ui.label(command.label());
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+            card(ui, theme, heading, |ui| {
+                let mut first = true;
+                for command in commands {
+                    if !std::mem::take(&mut first) {
+                        widgets::row_separator(ui, theme);
+                    }
+                    let frame = if matches.contains(&command) {
+                        let active = matches.get(self.keyboard_match) == Some(&command);
+                        egui::Frame::new()
+                            .fill(theme.selection_fill(theme.bg_card).gamma_multiply(if active { 1.0 } else { 0.55 }))
+                            .corner_radius(theme.control_radius())
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                    } else {
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 2))
+                    };
+                    let row = ui.push_id(command, |ui| {
+                        frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(ui.spacing().interact_size.y + 4.0);
+                                let label = ui.label(RichText::new(command.label()).color(theme.text_strong.c()));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let recording = self.recording == Some(command);
                                     let current = self.draft.keybinds.key(command);
                                     let default = command.default_key();
-                                    if ui
-                                        .add_enabled(
-                                            current != default,
-                                            egui::Button::new("Standard"),
-                                        )
-                                        .on_hover_text("Dieses Kürzel zurücksetzen")
-                                        .clicked()
-                                    {
+                                    let reset = egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE)).frame_when_inactive(false);
+                                    if ui.add_enabled(current != default, reset).on_hover_text("Dieses Kürzel auf Standard zurücksetzen").clicked() {
                                         self.recording = None;
-                                        self.keybind_error = self
-                                            .draft
-                                            .keybinds
-                                            .set_key(command, default)
-                                            .err()
-                                            .map(|message| (command, message));
+                                        self.keybind_error = self.draft.keybinds.set_key(command, default).err().map(|message| (command, message));
                                     }
-                                    let shortcut = if recording {
-                                        "Taste drücken …".into()
+                                    let shortcut = if recording { "Taste drücken …".into() } else { self.draft.keybinds.text(command) };
+                                    let text = RichText::new(shortcut).monospace().color(if recording { theme.on_accent() } else { theme.text_strong.c() });
+                                    let mut button = egui::Button::new(text).min_size(egui::vec2(150.0, ui.spacing().interact_size.y + 2.0));
+                                    if recording {
+                                        button = button.fill(theme.accent.c());
                                     } else {
-                                        self.draft.keybinds.text(command)
-                                    };
-                                    let response = ui
-                                        .add_sized(
-                                            [108.0, 24.0],
-                                            egui::Button::new(shortcut).selected(recording),
-                                        )
-                                        .labelled_by(label.id)
-                                        .on_hover_text(if recording {
-                                            "Klicken, um die Aufnahme abzubrechen"
-                                        } else {
-                                            "Klicken, um das Kürzel zu ändern"
-                                        });
+                                        button = button.fill(theme.bg_input.c()).stroke(egui::Stroke::new(1.0, theme.border.c()));
+                                    }
+                                    let response = ui.add(button).labelled_by(label.id).on_hover_text(if recording {
+                                        "Klicken, um die Aufnahme abzubrechen"
+                                    } else {
+                                        "Klicken, um das Kürzel zu ändern"
+                                    });
                                     if response.clicked() {
                                         self.recording = (!recording).then_some(command);
                                         self.keybind_error = None;
                                     }
-                                },
-                            );
+                                });
+                            });
+                            if let Some((_, error)) = self.keybind_error.as_ref().filter(|(row, _)| *row == command) {
+                                ui.label(RichText::new(format!("{} {error}", icons::WARNING_CIRCLE)).color(theme.error.c()));
+                            }
                         });
-                        if let Some((_, error)) = self
-                            .keybind_error
-                            .as_ref()
-                            .filter(|(row, _)| *row == command)
-                        {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
                     });
-                });
-                if jump == Some(command) {
-                    row.response.scroll_to_me(Some(egui::Align::Center));
+                    if jump == Some(command) {
+                        row.response.scroll_to_me(Some(egui::Align::Center));
+                    }
                 }
-            }
-            for gesture in gestures {
-                ui.horizontal(|ui| {
-                    let label = ui.label(gesture.label());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut modifier = self.draft.keybinds.modifier(gesture);
-                        egui::ComboBox::from_id_salt(gesture)
-                            .width(100.0)
-                            .selected_text(modifier.label())
-                            .show_ui(ui, |ui| {
-                                for option in Modifier::ALL {
-                                    ui.selectable_value(&mut modifier, option, option.label());
+                for gesture in gestures {
+                    if !std::mem::take(&mut first) {
+                        widgets::row_separator(ui, theme);
+                    }
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(ui.spacing().interact_size.y + 4.0);
+                            let label = ui.label(RichText::new(gesture.label()).color(theme.text_strong.c()));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(ui.spacing().interact_size.y + 6.0);
+                                let mut modifier = self.draft.keybinds.modifier(gesture);
+                                egui::ComboBox::from_id_salt(gesture)
+                                    .width(150.0)
+                                    .selected_text(modifier.label())
+                                    .show_ui(ui, |ui| {
+                                        for option in Modifier::ALL {
+                                            ui.selectable_value(&mut modifier, option, option.label());
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                                if modifier != self.draft.keybinds.modifier(gesture) {
+                                    self.draft.keybinds.set_modifier(gesture, modifier);
                                 }
-                            })
-                            .response
-                            .labelled_by(label.id);
-                        if modifier != self.draft.keybinds.modifier(gesture) {
-                            self.draft.keybinds.set_modifier(gesture, modifier);
-                        }
+                            });
+                        });
                     });
-                });
-            }
+                }
+            });
         }
         if !found {
-            ui.label("Keine passenden Tastenkürzel gefunden.");
+            ui.label(RichText::new("Keine passenden Tastenkürzel gefunden.").color(theme.text_weak.c()));
         }
-    }
-
-    fn viewport(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Anzeige");
-        ui.checkbox(&mut self.draft.show_grid, "Bodengitter");
-        ui.checkbox(&mut self.draft.show_axes, "Achsen");
-        ui.checkbox(&mut self.draft.show_polycount, "Renderstatistik einblenden");
-        ui.checkbox(
-            &mut self.draft.use_view_distance,
-            "Sichtweite der Szene beachten (clipDistance)",
-        );
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let tb = &mut self.draft.toolbar;
-        ui.checkbox(&mut tb.visible, "Werkzeugleiste anzeigen");
-        ui.label(RichText::new("Links die Leiste in ihrer Reihenfolge, rechts die noch freien Einträge. Nicht mögliche Aktionen werden in der Leiste ausgegraut.").weak());
-        ui.add_space(6.0);
-        let row = |ui: &mut egui::Ui, item: ToolbarItem| {
-            if item == ToolbarItem::Separator {
-                ui.label(RichText::new("──── Trenner").weak());
-            } else {
-                ui.label(format!("{}  {}", item.icon(), item.label()));
-            }
-        };
-        let (mut shift, mut remove, mut add) = (None, None, None);
-        ui.columns(2, |cols| {
-            cols[0].strong("In der Leiste");
-            let count = tb.items.len();
-            for (i, &item) in tb.items.iter().enumerate() {
-                cols[0].push_id(("toolbar-item", i), |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.small_button(icons::X).on_hover_text("Entfernen").clicked() {
-                            remove = Some(i);
-                        }
-                        if ui.add_enabled(i > 0, egui::Button::new(icons::ARROW_UP).small()).on_hover_text("Nach links").clicked() {
-                            shift = Some((i, -1));
-                        }
-                        if ui.add_enabled(i + 1 < count, egui::Button::new(icons::ARROW_DOWN).small()).on_hover_text("Nach rechts").clicked() {
-                            shift = Some((i, 1));
-                        }
-                        row(ui, item);
-                    });
-                });
-            }
-            if count == 0 {
-                cols[0].label(RichText::new("(leer)").weak());
-            }
-            cols[1].strong("Verfügbar");
-            for item in tb.available() {
-                cols[1].horizontal(|ui| {
-                    if ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked() {
-                        add = Some(item);
-                    }
-                    row(ui, item);
-                });
-            }
-            cols[1].add_space(10.0);
-            if cols[1].add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
-                *tb = ToolbarConfig::default();
-            }
-        });
-        if let Some(i) = remove {
-            tb.remove(i);
-        }
-        if let Some((i, d)) = shift {
-            tb.shift(i, d);
-        }
-        if let Some(item) = add {
-            tb.add(item);
-        }
-    }
-
-    fn graphics(&mut self, ui: &mut egui::Ui) {
-        let backend_label = ui.strong("Grafik-Backend");
-        egui::ComboBox::from_id_salt("gpu-backend")
-            .selected_text(self.draft.gpu_backend.label())
-            .show_ui(ui, |ui| {
-                for backend in GpuBackend::ALL {
-                    ui.selectable_value(&mut self.draft.gpu_backend, backend, backend.label());
-                }
-            })
-            .response
-            .labelled_by(backend_label.id);
-        ui.checkbox(&mut self.draft.vsync, "VSync");
-        ui.label(RichText::new("Backend und VSync greifen beim nächsten Start.").weak());
-        ui.add_space(8.0);
-        let texture_size_label = ui.strong("Maximale Texturgröße");
-        egui::ComboBox::from_id_salt("texture-size")
-            .selected_text(format!("{} px", self.draft.texture_max_size))
-            .show_ui(ui, |ui| {
-                for size in TEXTURE_SIZES {
-                    ui.selectable_value(
-                        &mut self.draft.texture_max_size,
-                        size,
-                        format!("{size} px"),
-                    );
-                }
-            })
-            .response
-            .labelled_by(texture_size_label.id);
-        ui.checkbox(
-            &mut self.draft.continuous_repaint,
-            "Kontinuierlich rendern (Benchmark)",
-        );
     }
 }
+
+const FOOTER_PADDING: f32 = 12.0;
 
 fn search_text(text: &str) -> String {
     text.to_lowercase()
@@ -730,6 +848,7 @@ fn search_matches(query: &str, group: &str, action: &str, shortcut: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemeKind;
 
     fn frame(
         ctx: &egui::Context,
@@ -740,7 +859,7 @@ mod tests {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(800.0, 500.0),
+                egui::vec2(1400.0, 900.0),
             )),
             events,
             ..Default::default()
@@ -809,7 +928,7 @@ mod tests {
     fn dialog_moves_with_its_title_bar() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         frame(&ctx, &mut window, Vec::new());
         let (output, _) = frame(&ctx, &mut window, Vec::new());
@@ -841,7 +960,7 @@ mod tests {
     fn dialog_resizes_from_the_bottom_right() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         let id = egui::Id::new("editor-settings").with("resize");
         for _ in 0..4 {
@@ -860,7 +979,7 @@ mod tests {
         frame(&ctx, &mut window, vec![pointer(end, false)]);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
 
-        assert!(window.dialog_sizes[0].is_some());
+        assert!(window.dialog_size.is_some());
         assert!(text_position(&output, "Einstellungen").distance(title) < 2.0);
         let grip = ctx.read_response(id).unwrap().rect.center();
         assert!(
@@ -874,7 +993,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut config = AppConfig::default();
         config.active_workspace = "Fahrzeuglayout".into();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
 
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Viewport").is_none());
@@ -901,7 +1020,7 @@ mod tests {
     fn toolbar_tab_customizes_the_draft_and_saves_it() {
         let ctx = egui::Context::default();
         let mut config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Werkzeugleiste").is_none());
         assert!(click(&ctx, &mut window, "Werkzeugleiste anzeigen").is_none());
@@ -923,7 +1042,7 @@ mod tests {
     fn keybind_tab_records_rejects_conflicts_and_saves() {
         let ctx = egui::Context::default();
         let mut config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Tastenkürzel").is_none());
         let press = |shortcut: egui::KeyboardShortcut| egui::Event::Key {
@@ -967,7 +1086,7 @@ mod tests {
     fn search_matches_actions_and_key_combinations() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         click(&ctx, &mut window, "Tastenkürzel");
         click(&ctx, &mut window, "Aktion oder Kürzel suchen …");
@@ -989,34 +1108,101 @@ mod tests {
     }
 
     #[test]
-    fn hiding_the_keyboard_leaves_a_compact_footer_under_short_results() {
+    fn window_keeps_its_size_on_every_page() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        click(&ctx, &mut window, "Tastenkürzel");
-        click(&ctx, &mut window, "Tastatur anzeigen");
-        assert!(window.keyboard.visible);
-        click(&ctx, &mut window, "Tastatur anzeigen");
-        assert!(!window.keyboard.visible);
-        window.keybind_search = "Ctrl+O".into();
-
+        let mut sizes = Vec::new();
+        for page in Page::ALL {
+            window.page = page;
+            frame(&ctx, &mut window, Vec::new());
+            frame(&ctx, &mut window, Vec::new());
+            let rect = ctx.memory(|m| m.area_rect(egui::Id::new("editor-settings"))).expect("Dialog");
+            sizes.push(rect.size());
+        }
+        window.keyboard.visible = true;
+        window.page = Page::Keybinds;
         frame(&ctx, &mut window, Vec::new());
-        let (output, _) = frame(&ctx, &mut window, Vec::new());
-        let row = text_position(&output, "Öffnen");
-        let footer = text_position(&output, "Abbrechen");
-        let gap = footer.y - row.y;
-        assert!(
-            (10.0..70.0).contains(&gap),
-            "Abstand bis zur Fußleiste: {gap}"
-        );
+        frame(&ctx, &mut window, Vec::new());
+        sizes.push(ctx.memory(|m| m.area_rect(egui::Id::new("editor-settings"))).unwrap().size());
+        for size in &sizes {
+            assert!((*size - sizes[0]).length() < 1.5, "{sizes:?}");
+        }
+        // Plus Fensterrahmen.
+        assert!((sizes[0] - DEFAULT_SIZE).length() < 4.0, "{:?}", sizes[0]);
+    }
+
+    #[test]
+    fn appearance_is_previewed_and_only_saved_on_confirm() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Mitternacht").is_none());
+        assert_eq!(window.preview_theme().kind, ThemeKind::Midnight);
+        assert_eq!(config.theme().kind, ThemeKind::Graphite);
+        assert!(matches!(click(&ctx, &mut window, "Abbrechen"), Some(Action::Cancel)));
+
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Hell").is_none());
+        window.draft.appearance.accent = ACCENTS[4].1;
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Darstellung wird gespeichert");
+        };
+        settings.write_to(&mut config);
+        assert_eq!(config.appearance.theme, ThemeKind::Light);
+        assert_eq!(config.theme().accent, ACCENTS[4].1);
+    }
+
+    #[test]
+    fn keyboard_keys_stay_square_on_wide_dialogs() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        window.page = Page::Keybinds;
+        window.keyboard.visible = true;
+        // Vom Nutzer breit aufgezogener Dialog.
+        window.dialog_size = Some(egui::vec2(2300.0, 760.0));
+        let wide = |ctx: &egui::Context, window: &mut SettingsWindow| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 900.0))),
+                ..Default::default()
+            };
+            let mut out = None;
+            let output = ctx.run_ui(input, |_| out = window.show(ctx));
+            output
+        };
+        wide(&ctx, &mut window);
+        let output = wide(&ctx, &mut window);
+        // Taste "Q" finden und ihr Rechteck über das umgebende Button-Rechteck abschätzen.
+        let q = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Q" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .expect("Q-Taste");
+        let cap = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.contains(q) && r.rect.width() < 120.0 => Some(r.rect),
+                _ => None,
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("Tastenrahmen");
+        let ratio = cap.width() / cap.height();
+        assert!((0.8..1.25).contains(&ratio), "Taste {cap:?} ist verzerrt ({ratio})");
     }
 
     #[test]
     fn on_screen_control_filters_keys_and_a_click_shows_their_actions() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         click(&ctx, &mut window, "Tastenkürzel");
         click(&ctx, &mut window, "Tastatur anzeigen");
@@ -1066,7 +1252,7 @@ mod tests {
     fn keyboard_stays_in_place_while_jumping_between_distant_bindings() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
-        config.theme.apply(&ctx);
+        config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         click(&ctx, &mut window, "Tastenkürzel");
         click(&ctx, &mut window, "Tastatur anzeigen");

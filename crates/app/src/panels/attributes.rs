@@ -370,9 +370,10 @@ fn numeric_edit(ui: &mut egui::Ui, id: egui::Id, value: &mut f64, mixed: bool, s
     DragEvents { started: r.drag_started(), changed: r.changed(), stopped: r.drag_stopped() }
 }
 
-fn vec3_row(ui: &mut egui::Ui, label: &str, v: scene::glam::Vec3, mixed: [bool; 3], speed: f64, theme: &Theme, ev: &mut DragEvents) -> [Option<f32>; 3] {
+fn vec3_row(ui: &mut egui::Ui, label: &str, v: scene::glam::Vec3, mixed: [bool; 3], speed: f64, ev: &mut DragEvents) -> [Option<f32>; 3] {
     ui.label(label);
-    let colors = [theme.error.c(), egui::Color32::from_rgb(90, 190, 90), theme.accent.c()];
+    // Feste Achsfarben, unabhängig von der Akzentfarbe.
+    let colors = [egui::Color32::from_rgb(226, 86, 80), egui::Color32::from_rgb(90, 190, 90), egui::Color32::from_rgb(80, 132, 240)];
     let edits = std::array::from_fn(|i| {
         let color = colors[i];
         ui.horizontal(|ui| {
@@ -395,7 +396,7 @@ fn vec3_row(ui: &mut egui::Ui, label: &str, v: scene::glam::Vec3, mixed: [bool; 
 
 fn section(ui: &mut egui::Ui, title: &str, theme: &Theme) {
     ui.add_space(6.0);
-    ui.label(RichText::new(title).strong().color(theme.text_weak.c()));
+    ui.label(RichText::new(title).strong().size(theme.font_size + 1.0).color(theme.text_strong.c()));
 }
 
 // ------------------------------------------------------------------ Tabs
@@ -428,9 +429,9 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         }
         let mut ev = DragEvents::default();
         let mut axes = [None; 9];
-        axes[..3].copy_from_slice(&vec3_row(ui, "Verschieben", t.translation, different[0], 0.1, theme, &mut ev));
-        axes[3..6].copy_from_slice(&vec3_row(ui, "Rotation", t.rotation_deg, different[1], 1.0, theme, &mut ev));
-        axes[6..].copy_from_slice(&vec3_row(ui, "Skalierung", t.scale, different[2], 0.01, theme, &mut ev));
+        axes[..3].copy_from_slice(&vec3_row(ui, "Verschieben", t.translation, different[0], 0.1, &mut ev));
+        axes[3..6].copy_from_slice(&vec3_row(ui, "Rotation", t.rotation_deg, different[1], 1.0, &mut ev));
+        axes[6..].copy_from_slice(&vec3_row(ui, "Skalierung", t.scale, different[2], 0.01, &mut ev));
         apply_transform_edit(map, node, axes, ev);
     });
     ui.add_space(4.0);

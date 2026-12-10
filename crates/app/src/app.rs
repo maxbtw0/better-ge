@@ -160,7 +160,7 @@ impl BetterGeApp {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         ctx.set_fonts(fonts);
-        config.theme.apply(ctx);
+        config.theme().apply(ctx);
 
         let mut supports_wireframe = false;
         let mut textures = None;
@@ -188,7 +188,7 @@ impl BetterGeApp {
             .unwrap_or_else(|| Self::layout_by_name(&config, &config.active_workspace).unwrap_or_else(|| Preset::Map.layout()));
 
         let panels = PanelState {
-            theme: config.theme.clone(),
+            theme: config.theme(),
             open: None,
             scenegraph: Default::default(),
             object_clipboard: None,
@@ -1807,6 +1807,13 @@ impl eframe::App for BetterGeApp {
         }
         if let Some(window) = &mut self.settings_window {
             window.capture_key(&ctx);
+        }
+        // Darstellung: bei offenem Einstellungsdialog dessen Entwurf als Live-Vorschau, sonst die gespeicherte.
+        let wanted_theme = self.settings_window.as_ref().map_or_else(|| self.config.theme(), SettingsWindow::preview_theme);
+        if wanted_theme != self.panels.theme {
+            wanted_theme.apply(&ctx);
+            self.panels.theme = wanted_theme;
+            ctx.request_repaint();
         }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
             self.shortcuts(&ctx);

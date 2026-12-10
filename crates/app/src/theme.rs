@@ -1,5 +1,6 @@
-//! Zentrales Theme für die dunkle Editor-Oberfläche. Alle Farben der UI kommen von hier,
-//! damit später ein Theme-Editor nur diese Struktur bearbeiten muss.
+//! Zentrales Theme der Editor-Oberfläche. Alle Farben der UI kommen von hier.
+//! Gespeichert wird nur die Appearance (Theme-Art, Akzentfarbe, Schriftgröße); die vollständige
+//! Palette (Theme) wird daraus abgeleitet.
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 use serde::{Deserialize, Serialize};
@@ -15,20 +16,94 @@ impl Rgb {
     pub fn c(self) -> Color32 {
         Color32::from_rgb(self.0, self.1, self.2)
     }
+    /// Relative Helligkeit (0 = schwarz, 1 = weiß), grob nach Rec. 709 im Gamma-Raum.
+    pub fn luma(self) -> f32 {
+        (0.2126 * self.0 as f32 + 0.7152 * self.1 as f32 + 0.0722 * self.2 as f32) / 255.0
+    }
 }
 
+/// Grundfarbschema der Oberfläche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeKind {
+    #[default]
+    Graphite,
+    Midnight,
+    Light,
+}
+
+impl ThemeKind {
+    pub const ALL: [ThemeKind; 3] = [ThemeKind::Graphite, ThemeKind::Midnight, ThemeKind::Light];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeKind::Graphite => "Graphit",
+            ThemeKind::Midnight => "Mitternacht",
+            ThemeKind::Light => "Hell",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ThemeKind::Graphite => "Neutrales Dunkelgrau",
+            ThemeKind::Midnight => "Tiefes Nachtblau",
+            ThemeKind::Light => "Hell für Tageslicht",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        self != ThemeKind::Light
+    }
+}
+
+/// Vorgegebene Akzentfarben (Name, Farbe). Daneben ist jede eigene Farbe möglich.
+pub const ACCENTS: [(&str, Rgb); 9] = [
+    ("Blau", Rgb::hex(0x4b8df8)),
+    ("Türkis", Rgb::hex(0x22b8b0)),
+    ("Grün", Rgb::hex(0x4cb86a)),
+    ("Gelb", Rgb::hex(0xe8b931)),
+    ("Orange", Rgb::hex(0xf0833a)),
+    ("Rot", Rgb::hex(0xe5534b)),
+    ("Pink", Rgb::hex(0xe056a0)),
+    ("Violett", Rgb::hex(0x8f6cf0)),
+    ("Stahl", Rgb::hex(0x9bafbf)),
+];
+
+/// Vom Nutzer wählbare Darstellung (wird in der Konfiguration gespeichert).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Appearance {
+    pub theme: ThemeKind,
+    pub accent: Rgb,
+    pub font_size: f32,
+}
+
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=17.0;
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { theme: ThemeKind::Graphite, accent: ACCENTS[0].1, font_size: 13.0 }
+    }
+}
+
+impl Appearance {
+    pub fn theme(&self) -> Theme {
+        Theme::new(self.theme, self.accent, self.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    pub name: String,
-    /// Hintergrund hinter allem (Menü-/Statusleiste, Dock-Trennlinien).
+    pub kind: ThemeKind,
+    /// Hintergrund hinter allem (Dock-Trennlinien, Fensterhintergrund).
     pub bg_app: Rgb,
     /// Inhalt der Dock-Fenster.
     pub bg_panel: Rgb,
-    /// Tab-Leisten.
+    /// Tab-, Menü-, Werkzeug- und Statusleisten.
     pub bg_tabbar: Rgb,
     /// Eingabefelder, Konsole.
     pub bg_input: Rgb,
+    /// Abgesetzte Karten (z. B. Einstellungsgruppen).
+    pub bg_card: Rgb,
     pub widget: Rgb,
     pub widget_hover: Rgb,
     pub widget_active: Rgb,
@@ -39,6 +114,7 @@ pub struct Theme {
     pub accent: Rgb,
     pub warn: Rgb,
     pub error: Rgb,
+    pub success: Rgb,
     /// Radius der normalen Bedienelemente. Außenrahmen ergänzen ihren Innenabstand.
     pub corner_radius: u8,
     pub font_size: f32,
@@ -46,58 +122,74 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            name: "Graphit".into(),
-            bg_app: Rgb::hex(0x17191c),
-            bg_panel: Rgb::hex(0x222529),
-            bg_tabbar: Rgb::hex(0x1d2024),
-            bg_input: Rgb::hex(0x191c20),
-            widget: Rgb::hex(0x2c3035),
-            widget_hover: Rgb::hex(0x363b41),
-            widget_active: Rgb::hex(0x3c444c),
-            border: Rgb::hex(0x363b42),
-            text: Rgb::hex(0xd0d4da),
-            text_strong: Rgb::hex(0xf1f3f5),
-            text_weak: Rgb::hex(0xa6aeb8),
-            accent: Rgb::hex(0x9bafbf),
-            warn: Rgb::hex(0xd5b587),
-            error: Rgb::hex(0xe4a39e),
-            corner_radius: 6,
-            font_size: 13.0,
-        }
+        Appearance::default().theme()
     }
 }
 
 impl Theme {
-    pub const CONSOLE_WARNING: Rgb = Rgb::hex(0xe5c46e);
-    pub const CONSOLE_ERROR: Rgb = Rgb::hex(0xee928e);
-    pub const CONSOLE_SUCCESS: Rgb = Rgb::hex(0x9bc7a3);
-
-    /// Bisheriges Standard-Theme zum Erkennen unveränderter gespeicherter Farbwerte.
-    pub(crate) fn legacy_black() -> Self {
-        Self {
-            name: "Schwarz".into(),
-            bg_app: Rgb::hex(0x050506),
-            bg_panel: Rgb::hex(0x0c0c0e),
-            bg_tabbar: Rgb::hex(0x08080a),
-            bg_input: Rgb::hex(0x030304),
-            widget: Rgb::hex(0x1a1a1e),
-            widget_hover: Rgb::hex(0x26262c),
-            widget_active: Rgb::hex(0x30303a),
-            border: Rgb::hex(0x202024),
-            text: Rgb::hex(0xc8c8cc),
-            text_strong: Rgb::hex(0xf0f0f2),
-            text_weak: Rgb::hex(0x7a7a82),
-            accent: Rgb::hex(0x3d7fd9),
-            warn: Rgb::hex(0xe0a53a),
-            error: Rgb::hex(0xe0524a),
-            corner_radius: 3,
-            font_size: 13.0,
+    pub fn new(kind: ThemeKind, accent: Rgb, font_size: f32) -> Self {
+        let h = Rgb::hex;
+        let base = |[bg_app, bg_panel, bg_tabbar, bg_input, bg_card, widget, widget_hover, widget_active, border, text, text_strong, text_weak, warn, error, success]: [u32; 15]| Theme {
+            kind,
+            bg_app: h(bg_app),
+            bg_panel: h(bg_panel),
+            bg_tabbar: h(bg_tabbar),
+            bg_input: h(bg_input),
+            bg_card: h(bg_card),
+            widget: h(widget),
+            widget_hover: h(widget_hover),
+            widget_active: h(widget_active),
+            border: h(border),
+            text: h(text),
+            text_strong: h(text_strong),
+            text_weak: h(text_weak),
+            accent,
+            warn: h(warn),
+            error: h(error),
+            success: h(success),
+            corner_radius: 6,
+            font_size,
+        };
+        match kind {
+            ThemeKind::Graphite => base([
+                0x16181b, 0x212428, 0x1b1e22, 0x181b1f, 0x272b30, 0x2e3237, 0x383d44, 0x40474f, 0x363b42, 0xd3d7dd, 0xf4f5f7, 0x949ca7,
+                0xe2c072, 0xee9a94, 0x8fcb9c,
+            ]),
+            ThemeKind::Midnight => base([
+                0x090c12, 0x111622, 0x0d111a, 0x0a0d14, 0x171d2b, 0x1c2332, 0x252e41, 0x2e3a52, 0x232c3d, 0xcdd5e3, 0xf3f6fb, 0x8591a6,
+                0xe6c278, 0xf0918b, 0x84d1a0,
+            ]),
+            ThemeKind::Light => base([
+                0xd9dde3, 0xf5f6f8, 0xe8eaee, 0xffffff, 0xffffff, 0xe3e6eb, 0xd6dae1, 0xc9cfd8, 0xc5cbd4, 0x2a2f36, 0x0d1015, 0x5f6773,
+                0x9a6400, 0xbf3129, 0x2a7f44,
+            ]),
         }
     }
 
+    pub fn is_dark(&self) -> bool {
+        self.kind.is_dark()
+    }
+
+    /// Akzentfarbe für Text, Linien und Symbole auf dem normalen Hintergrund (ausreichend Kontrast).
+    pub fn accent_text(&self) -> Color32 {
+        let a = self.accent;
+        if self.is_dark() {
+            if a.luma() < 0.45 { a.c().lerp_to_gamma(Color32::WHITE, 0.35) } else { a.c() }
+        } else if a.luma() > 0.45 {
+            a.c().lerp_to_gamma(Color32::BLACK, 0.4)
+        } else {
+            a.c()
+        }
+    }
+
+    /// Textfarbe auf vollflächigem Akzent (z. B. Hauptschaltfläche).
+    pub fn on_accent(&self) -> Color32 {
+        if self.accent.luma() > 0.6 { Color32::from_rgb(0x10, 0x12, 0x16) } else { Color32::WHITE }
+    }
+
+    /// Hintergrund markierter Einträge auf dem Untergrund "background".
     pub fn selection_fill(&self, background: Rgb) -> Color32 {
-        background.c().lerp_to_gamma(self.accent.c(), 0.19)
+        background.c().lerp_to_gamma(self.accent.c(), if self.is_dark() { 0.3 } else { 0.22 })
     }
 
     pub fn control_radius(&self) -> CornerRadius {
@@ -108,6 +200,13 @@ impl Theme {
         CornerRadius::same(self.corner_radius.saturating_sub(2))
     }
 
+    /// Vollflächige Hauptschaltfläche in der Akzentfarbe (eine pro Dialog).
+    pub fn primary_button<'a>(&self, text: impl Into<String>) -> egui::Button<'a> {
+        egui::Button::new(egui::RichText::new(text.into()).strong().color(self.on_accent()))
+            .fill(self.accent.c())
+            .stroke(Stroke::NONE)
+    }
+
     /// Setzt egui-Visuals und Textgrößen.
     pub fn apply(&self, ctx: &egui::Context) {
         let mut style = (*ctx.global_style()).clone();
@@ -115,7 +214,8 @@ impl Theme {
         const WINDOW_PADDING: u8 = 8;
         const MENU_PADDING: u8 = 5;
         let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
+        *v = if self.is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.override_text_color = None;
         v.weak_text_color = Some(self.text_weak.c());
         v.panel_fill = self.bg_panel.c();
         v.window_fill = self.bg_panel.c();
@@ -128,16 +228,16 @@ impl Theme {
         v.code_bg_color = self.bg_input.c();
         v.warn_fg_color = self.warn.c();
         v.error_fg_color = self.error.c();
-        v.hyperlink_color = self.accent.c();
+        v.hyperlink_color = self.accent_text();
         v.selection.bg_fill = self.selection_fill(self.widget);
         v.selection.stroke = Stroke::new(1.0, self.text_strong.c());
         v.window_shadow = egui::Shadow {
-            offset: [0, 5],
-            blur: 18,
+            offset: [0, 6],
+            blur: 22,
             spread: 0,
-            color: Color32::from_black_alpha(112),
+            color: Color32::from_black_alpha(if self.is_dark() { 120 } else { 45 }),
         };
-        v.popup_shadow = v.window_shadow;
+        v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: v.window_shadow.color };
 
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = self.bg_panel.c();
@@ -146,11 +246,11 @@ impl Theme {
         w.noninteractive.fg_stroke = Stroke::new(1.0, self.text.c());
         w.inactive.bg_fill = self.widget.c();
         w.inactive.weak_bg_fill = self.widget.c();
-        w.inactive.bg_stroke = Stroke::NONE;
+        w.inactive.bg_stroke = if self.is_dark() { Stroke::NONE } else { Stroke::new(1.0, self.border.c()) };
         w.inactive.fg_stroke = Stroke::new(1.0, self.text.c());
         w.hovered.bg_fill = self.widget_hover.c();
         w.hovered.weak_bg_fill = self.widget_hover.c();
-        w.hovered.bg_stroke = Stroke::new(1.0, self.border.c().lerp_to_gamma(self.text_weak.c(), 0.26));
+        w.hovered.bg_stroke = Stroke::new(1.0, self.border.c().lerp_to_gamma(self.text_weak.c(), 0.3));
         w.hovered.fg_stroke = Stroke::new(1.5, self.text_strong.c());
         w.active.bg_fill = self.widget_active.c();
         w.active.weak_bg_fill = self.widget_active.c();
@@ -167,10 +267,10 @@ impl Theme {
 
         let fs = self.font_size;
         style.text_styles = [
-            (TextStyle::Small, FontId::proportional(fs - 1.0)),
+            (TextStyle::Small, FontId::proportional(fs - 1.5)),
             (TextStyle::Body, FontId::proportional(fs)),
             (TextStyle::Button, FontId::proportional(fs)),
-            (TextStyle::Heading, FontId::proportional(fs + 4.0)),
+            (TextStyle::Heading, FontId::proportional(fs + 6.0)),
             (TextStyle::Monospace, FontId::monospace(fs - 1.0)),
         ]
         .into();
@@ -191,7 +291,7 @@ impl Theme {
         s.main_surface_border_rounding = CornerRadius::ZERO;
         s.separator.width = 4.0;
         s.separator.color_idle = self.bg_app.c();
-        s.separator.color_hovered = self.border.c().lerp_to_gamma(self.accent.c(), 0.35);
+        s.separator.color_hovered = self.border.c().lerp_to_gamma(self.accent.c(), 0.5);
         s.separator.color_dragged = self.accent.c();
         s.tab_bar.bg_fill = self.bg_tabbar.c();
         s.tab_bar.hline_color = self.border.c();
@@ -209,7 +309,7 @@ impl Theme {
         s.tab.active.outline_color = self.border.c();
         s.tab.focused.bg_fill = self.selection_fill(self.widget);
         s.tab.focused.text_color = self.text_strong.c();
-        s.tab.focused.outline_color = self.border.c().lerp_to_gamma(self.accent.c(), 0.35);
+        s.tab.focused.outline_color = self.border.c().lerp_to_gamma(self.accent.c(), 0.6);
         s.tab.inactive.bg_fill = Color32::TRANSPARENT;
         s.tab.inactive.text_color = self.text_weak.c();
         s.tab.inactive.outline_color = Color32::TRANSPARENT;
@@ -238,25 +338,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn theme_roundtrips_through_ron() {
-        let t = Theme::default();
-        let s = ron::to_string(&t).unwrap();
-        let back: Theme = ron::from_str(&s).unwrap();
-        assert_eq!(t, back);
+    fn appearance_roundtrips_through_ron() {
+        let a = Appearance { theme: ThemeKind::Midnight, accent: Rgb(1, 2, 3), font_size: 14.0 };
+        let s = ron::to_string(&a).unwrap();
+        let back: Appearance = ron::from_str(&s).unwrap();
+        assert_eq!(a, back);
     }
 
     #[test]
     fn missing_fields_fall_back_to_default() {
-        let t: Theme = ron::from_str("(name: \"X\")").unwrap();
-        assert_eq!(t.name, "X");
-        assert_eq!(t.bg_panel, Theme::default().bg_panel);
+        let a: Appearance = ron::from_str("(theme: Light)").unwrap();
+        assert_eq!(a.theme, ThemeKind::Light);
+        assert_eq!(a.accent, Appearance::default().accent);
     }
 
     #[test]
-    fn theme_is_dark() {
-        let t = Theme::default();
-        for c in [t.bg_app, t.bg_panel, t.bg_tabbar, t.bg_input] {
-            assert!(c.0 < 0x30 && c.1 < 0x30 && c.2 < 0x30, "{c:?} ist kein dunkler Farbton");
+    fn dark_themes_are_dark_and_light_theme_is_light() {
+        for kind in ThemeKind::ALL {
+            let t = Theme::new(kind, ACCENTS[0].1, 13.0);
+            for c in [t.bg_app, t.bg_panel, t.bg_tabbar, t.bg_input] {
+                assert_eq!(c.luma() < 0.2, kind.is_dark(), "{kind:?}: {c:?}");
+            }
+            // Text hebt sich in jedem Theme deutlich vom Panel ab, schwacher Text weniger stark.
+            let contrast = |c: Rgb| (c.luma() - t.bg_panel.luma()).abs();
+            assert!(contrast(t.text_strong) > contrast(t.text) && contrast(t.text) > contrast(t.text_weak), "{kind:?}");
+            assert!(contrast(t.text_weak) > 0.3, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn accent_text_stays_readable_on_every_theme() {
+        for kind in ThemeKind::ALL {
+            for (name, accent) in ACCENTS {
+                let t = Theme::new(kind, accent, 13.0);
+                let a = t.accent_text();
+                let luma = Rgb(a.r(), a.g(), a.b()).luma();
+                assert!((luma - t.bg_panel.luma()).abs() > 0.25, "{kind:?}/{name}: {luma}");
+            }
         }
     }
 }

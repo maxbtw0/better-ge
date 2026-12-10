@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::camera::{EditorCamera, NavScheme};
-use crate::theme::Theme;
+use crate::theme::{Appearance, Theme};
 use crate::workspace::{Preset, WorkspaceLayout};
 
 pub const CONFIG_VERSION: u32 = 1;
@@ -25,7 +25,8 @@ pub struct AppConfig {
     pub continuous_repaint: bool,
     pub show_grid: bool,
     pub show_axes: bool,
-    pub theme: Theme,
+    /// Theme, Akzentfarbe und Schriftgröße (frühere Felder unter `theme` werden ignoriert).
+    pub appearance: Appearance,
     pub camera: EditorCamera,
     /// Name des zuletzt gewählten Workspaces (Preset oder eigener).
     pub active_workspace: String,
@@ -127,6 +128,11 @@ impl GpuBackend {
 pub const MAX_RECENT: usize = 10;
 
 impl AppConfig {
+    /// Aus der gespeicherten Darstellung abgeleitete Palette.
+    pub fn theme(&self) -> Theme {
+        self.appearance.theme()
+    }
+
     /// Datei an den Anfang der Liste "Zuletzt geöffnet".
     pub fn push_recent(&mut self, path: &Path) {
         let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -146,7 +152,7 @@ impl Default for AppConfig {
             continuous_repaint: false,
             show_grid: true,
             show_axes: true,
-            theme: Theme::default(),
+            appearance: Appearance::default(),
             camera: EditorCamera::default(),
             active_workspace: Preset::Map.name().to_string(),
             current_layout: None,
@@ -217,9 +223,6 @@ impl AppConfig {
             Err(e) => return Err(e.to_string()),
         };
         let mut c: Self = ron::from_str(&text).map_err(|e| e.to_string())?;
-        if c.theme == Theme::legacy_black() {
-            c.theme = Theme::default();
-        }
         if let Some(l) = &mut c.current_layout {
             l.sanitize();
         }
@@ -309,22 +312,22 @@ mod tests {
     }
 
     #[test]
-    fn saved_standard_theme_is_updated_and_custom_theme_is_kept() {
+    fn appearance_is_saved_and_old_theme_entries_are_ignored() {
+        use crate::theme::{Rgb, ThemeKind};
         let path = temp_path("theme");
-        let mut c = AppConfig {
-            theme: Theme::legacy_black(),
-            nav_speed: 75.0,
-            ..Default::default()
-        };
-        c.save_to(&path).unwrap();
-        let saved = AppConfig::load_from(&path).unwrap().unwrap();
-        assert_eq!(saved.theme, Theme::default());
-        assert_eq!(saved.nav_speed, c.nav_speed);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Konfiguration aus Versionen mit vollständig gespeicherter Palette.
+        std::fs::write(&path, "(nav_speed: 75.0, theme: (name: \"Graphit\", bg_app: (23, 25, 28), font_size: 13.0))").unwrap();
+        let old = AppConfig::load_from(&path).unwrap().unwrap();
+        assert_eq!(old.nav_speed, 75.0);
+        assert_eq!(old.appearance, Appearance::default());
 
-        c.theme.accent = crate::theme::Rgb(120, 132, 145);
+        let mut c = AppConfig::default();
+        c.appearance = Appearance { theme: ThemeKind::Light, accent: Rgb(120, 132, 145), font_size: 15.0 };
         c.save_to(&path).unwrap();
         let saved = AppConfig::load_from(&path).unwrap().unwrap();
-        assert_eq!(saved.theme, c.theme);
+        assert_eq!(saved.appearance, c.appearance);
+        assert_eq!(saved.theme().kind, ThemeKind::Light);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -42,9 +42,9 @@ impl ConsoleState {
 
 fn entry_style(theme: &Theme, entry: &LogEntry) -> (&'static str, Color32) {
     match entry.level {
-        Level::ERROR => ("FEHLER", Theme::CONSOLE_ERROR.c()),
-        Level::WARN => ("WARN", Theme::CONSOLE_WARNING.c()),
-        Level::INFO if entry.success => ("OK", Theme::CONSOLE_SUCCESS.c()),
+        Level::ERROR => ("FEHLER", theme.error.c()),
+        Level::WARN => ("WARN", theme.warn.c()),
+        Level::INFO if entry.success => ("OK", theme.success.c()),
         Level::INFO => ("INFO", theme.text.c()),
         Level::DEBUG => ("DEBUG", theme.text_weak.c()),
         Level::TRACE => ("TRACE", theme.text_weak.c()),
@@ -94,14 +94,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
             "Fehler",
             icons::X_CIRCLE,
             &mut st.show_error,
-            Theme::CONSOLE_ERROR.c(),
+            theme.error.c(),
         );
         severity_filter(
             ui,
             "Warnungen",
             icons::WARNING,
             &mut st.show_warn,
-            Theme::CONSOLE_WARNING.c(),
+            theme.warn.c(),
         );
         ui.toggle_value(&mut st.show_info, format!("{} Info", icons::INFO));
         ui.toggle_value(&mut st.show_debug, format!("{} Debug", icons::BUG));
@@ -225,8 +225,8 @@ mod tests {
     fn severity_filters_keep_distinct_fills_when_hovered_or_toggled() {
         let theme = Theme::default();
         for (name, icon, color) in [
-            ("Fehler", icons::X_CIRCLE, Theme::CONSOLE_ERROR.c()),
-            ("Warnungen", icons::WARNING, Theme::CONSOLE_WARNING.c()),
+            ("Fehler", icons::X_CIRCLE, theme.error.c()),
+            ("Warnungen", icons::WARNING, theme.warn.c()),
         ] {
             let ctx = egui::Context::default();
             theme.apply(&ctx);
