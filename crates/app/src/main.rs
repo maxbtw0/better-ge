@@ -17,6 +17,7 @@ mod app;
 mod camera;
 mod config;
 mod field_overlay;
+mod file_dialog;
 mod foliage;
 mod gizmo;
 mod keybinds;

@@ -279,12 +279,51 @@ fn section_title(ui: &mut egui::Ui, theme: &Theme, title: &str, count: Option<us
 }
 
 /// Eingabefelder für 1–4 Komponenten; `Some` bei Änderung.
-fn components_edit(ui: &mut egui::Ui, comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
+/// Farbparameter (`colorScale`, `emitColor`, …): mindestens 3 Komponenten und „color“ im Namen.
+pub fn is_color_param(name: &str, comps: usize) -> bool {
+    comps >= 3 && name.to_ascii_lowercase().contains("color")
+}
+
+/// Beschriftung und Farbe der Komponenten: Farben als R G B A, sonst X Y Z W (gleiche Farbcodierung).
+pub fn component_labels(color: bool) -> [(&'static str, egui::Color32); 4] {
+    let (r, g, b, a) = (egui::Color32::from_rgb(232, 88, 88), egui::Color32::from_rgb(96, 196, 96), egui::Color32::from_rgb(92, 148, 240), egui::Color32::from_rgb(170, 170, 170));
+    if color {
+        [("R", r), ("G", g), ("B", b), ("A", a)]
+    } else {
+        [("X", r), ("Y", g), ("Z", b), ("W", a)]
+    }
+}
+
+/// Eingabefelder für 1–4 Komponenten mit farbigen Kennbuchstaben (bei Farben zusätzlich ein Farbwähler); `Some` bei Änderung.
+fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
     let mut v = value;
     let mut changed = false;
+    let color = is_color_param(name, comps);
     ui.horizontal(|ui| {
-        for c in v.iter_mut().take(comps) {
-            changed |= ui.add(egui::DragValue::new(c).speed(0.01).max_decimals(4)).changed();
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if color {
+            let mut c = egui::Rgba::from_rgba_unmultiplied(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), if comps > 3 { v[3].clamp(0.0, 1.0) } else { 1.0 });
+            let alpha = if comps > 3 { egui::color_picker::Alpha::OnlyBlend } else { egui::color_picker::Alpha::Opaque };
+            if egui::color_picker::color_edit_button_rgba(ui, &mut c, alpha).on_hover_text("Farbe wählen").changed() {
+                v[0] = c.r();
+                v[1] = c.g();
+                v[2] = c.b();
+                if comps > 3 {
+                    v[3] = c.a();
+                }
+                changed = true;
+            }
+            ui.add_space(4.0);
+        }
+        for (i, (c, (label, col))) in v.iter_mut().zip(component_labels(color)).take(comps).enumerate() {
+            if i > 0 {
+                ui.add_space(5.0);
+            }
+            ui.label(RichText::new(label).strong().monospace().color(col));
+            let r = ui.add_sized([62.0, ui.spacing().interact_size.y], egui::DragValue::new(c).speed(0.01).max_decimals(4));
+            // farbige Unterkante als Zuordnungshilfe
+            ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, col));
+            changed |= r.changed();
         }
     });
     changed.then_some(v)
@@ -339,8 +378,12 @@ fn shader_ui(
                     (None, None) => (RichText::new("Kein Shader (Standard)").color(weak), String::new()),
                 };
                 let pick = ui
-                    .add(egui::Button::new(text).truncate().min_size(egui::vec2(row_w.min(320.0) - 40.0, 0.0)))
-                    .on_hover_text(format!("{}Shader aus dem Shader-Ordner des Basisspiels wählen", if hover.is_empty() { String::new() } else { format!("{hover}\n\n") }));
+                    .button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0))
+                    .on_hover_text(if m.custom_shader_file.is_some() { "Anderen Shader wählen (Shader-Ordner des Basisspiels)" } else { "Shader wählen (Shader-Ordner des Basisspiels)" });
+                let label = ui.add(egui::Label::new(text).truncate());
+                if !hover.is_empty() {
+                    label.on_hover_text(hover);
+                }
                 if pick.clicked() {
                     if let Some(p) = pick_shader(map, ms.as_ref().map(|s| s.path.as_path())) {
                         let xml = st.shaders.get(&p);
@@ -412,7 +455,7 @@ fn shader_ui(
             ui.label(RichText::new("Der Shader hat in dieser Variation keine Parameter pro Shape-Instanz.").color(weak).small());
         } else {
             let overrides = map.instance_parameters(shape);
-            egui::Grid::new(("shader-instance-params", node, shape)).num_columns(3).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
+            egui::Grid::new(("shader-instance-params", node, shape)).num_columns(3).spacing([14.0, 7.0]).min_col_width(130.0).striped(true).show(ui, |ui| {
                 for p in inst {
                     let own = overrides.iter().find(|o| o.material_index == material_index && o.name == p.name);
                     let name = RichText::new(&p.name).monospace();
@@ -427,7 +470,7 @@ fn shader_ui(
                         }
                         None => p.value,
                     };
-                    if let Some(v) = components_edit(ui, comps, value) {
+                    if let Some(v) = components_edit(ui, &p.name, comps, value) {
                         edit_in_transaction(
                             map,
                             &format!("Instanz-Parameter {}", p.name),
@@ -448,7 +491,7 @@ fn shader_ui(
 
         // ---- Material Parameters
         section_title(ui, theme, "Material Parameters", Some(r.parameters.len()));
-        egui::Grid::new(("shader-material-params", node)).num_columns(3).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
+        egui::Grid::new(("shader-material-params", node)).num_columns(3).spacing([14.0, 7.0]).min_col_width(130.0).striped(true).show(ui, |ui| {
             for p in &r.parameters {
                 let overridden = p.override_value.is_some();
                 let name = RichText::new(&p.name).monospace();
@@ -459,7 +502,7 @@ fn shader_ui(
                     ui.label(RichText::new(format!("Array [{n}] (nur Anzeige)")).color(weak));
                 } else {
                     let comps = p.kind.components().clamp(1, 4);
-                    if let Some(v) = components_edit(ui, comps, p.value) {
+                    if let Some(v) = components_edit(ui, &p.name, comps, p.value) {
                         let value = fmt_floats(&v[..comps]);
                         edit_in_transaction(map, &format!("Shader-Parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
                     }
@@ -534,7 +577,7 @@ fn pick_shader(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
     let shaders = map.path_config().data_dir.join("shaders");
     let dir = Some(shaders).filter(|p| p.is_dir()).or_else(|| current.and_then(Path::parent).filter(|p| p.is_dir()).map(Path::to_path_buf));
     if let Some(dir) = dir {
-        d = d.set_directory(dir);
+        d = crate::file_dialog::with_dir(d, &dir);
     }
     d.pick_file()
 }
@@ -642,7 +685,7 @@ fn pick_texture(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
     let mut d = rfd::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
     let dir = current.and_then(Path::parent).filter(|p| p.is_dir()).map(Path::to_path_buf).or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf));
     if let Some(dir) = dir {
-        d = d.set_directory(dir);
+        d = crate::file_dialog::with_dir(d, &dir);
     }
     d.pick_file()
 }
@@ -685,6 +728,15 @@ mod tests {
         assert_eq!(map.undo_label(), Some("Diffuse Map entfernen"));
         while map.undo() {}
         assert_eq!(map.document().write(), original, "Undo byte-identisch");
+    }
+
+    #[test]
+    fn color_parameters_are_labelled_rgba() {
+        assert!(is_color_param("colorScale", 3) && is_color_param("emitColor", 4) && is_color_param("placeableColorScale", 4));
+        assert!(!is_color_param("colorMat0", 1), "einzelne Werte sind keine Farbe");
+        assert!(!is_color_param("hideArea", 4));
+        assert_eq!(component_labels(true).map(|l| l.0), ["R", "G", "B", "A"]);
+        assert_eq!(component_labels(false).map(|l| l.0), ["X", "Y", "Z", "W"]);
     }
 
     #[test]

@@ -947,7 +947,7 @@ impl BetterGeApp {
             PendingAction::Open(None) => {
                 let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map öffnen");
                 if let Some(dir) = self.last_dir() {
-                    d = d.set_directory(dir);
+                    d = crate::file_dialog::with_dir(d, &dir);
                 }
                 if let Some(p) = d.pick_file() {
                     self.start_load(ctx, p);
@@ -1152,7 +1152,7 @@ impl BetterGeApp {
                 let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map speichern unter");
                 if let Some(c) = cur {
                     if let Some(dir) = c.parent() {
-                        d = d.set_directory(dir);
+                        d = crate::file_dialog::with_dir(d, dir);
                     }
                     if let Some(f) = c.file_name() {
                         d = d.set_file_name(f.to_string_lossy());

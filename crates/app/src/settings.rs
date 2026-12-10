@@ -584,10 +584,7 @@ impl SettingsWindow {
                     d.game_dir = PathBuf::from(text.trim());
                 }
                 if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-                    let mut dialog = rfd::FileDialog::new().set_title("Basegame-Ordner wählen");
-                    if d.game_dir.is_dir() {
-                        dialog = dialog.set_directory(&d.game_dir);
-                    }
+                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("Basegame-Ordner wählen"), &d.game_dir);
                     if let Some(p) = dialog.pick_folder() {
                         d.game_dir = normalize_game_dir(&p);
                     }
