@@ -251,6 +251,45 @@ fn material_texture_command() {
 }
 
 #[test]
+fn custom_map_assignment_preserves_other_maps_and_undoes_exactly() {
+    let src = MAP.replace(
+        r#"<CustomParameter name="p" value="1 2 3 4"/>"#,
+        "<CustomParameter name=\"p\" value=\"1 2 3 4\"/>\n      <Custommap name=\"otherMap\" fileId=\"2\"/>",
+    );
+    let mut m = open(&src);
+    let material = m.material(5).unwrap().node;
+    let assign = |filename: Option<&str>| Command::SetCustomMap {
+        material,
+        name: "mSparklesNormal".into(),
+        filename: filename.map(str::to_owned),
+    };
+
+    m.execute(assign(Some("textures/sparkles.png"))).unwrap();
+    let with_override = text(&m);
+    assert!(with_override.contains(r#"<Custommap name="mSparklesNormal" fileId="4"/>"#));
+    assert_eq!(text(&open(&with_override)), with_override);
+    assert_eq!(m.file(4).unwrap().filename, "textures/sparkles.png");
+
+    m.execute(assign(Some("textures/b_normal.png"))).unwrap();
+    let maps = &m.material(5).unwrap().custom_maps;
+    assert_eq!(maps.iter().map(|cm| (cm.name.as_str(), cm.file_id)).collect::<Vec<_>>(), [("otherMap", 2), ("mSparklesNormal", 2)]);
+    assert_eq!(m.files().len(), 4);
+    assert_eq!(m.material(5).unwrap().normal_file, Some(2));
+
+    m.execute(assign(None)).unwrap();
+    let maps = &m.material(5).unwrap().custom_maps;
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0].name, "otherMap");
+    assert!(m.undo());
+    assert!(m.undo());
+    assert_eq!(text(&m), with_override);
+    assert!(m.undo());
+    assert_eq!(text(&m), src);
+    assert!(m.redo());
+    assert_eq!(text(&m), with_override);
+}
+
+#[test]
 fn material_fields_from_attributes() {
     let src = MAP.replace(
         r#"<Material name="m2" materialId="5">"#,

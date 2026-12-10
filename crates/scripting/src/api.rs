@@ -1,19 +1,20 @@
-//! Das Python-Modul `bettereditor`. Nodes sind ganze Zahlen (interne Node-Ids, gültig bis zur nächsten
+//! Das Python-Modul `betterGE`, üblicher Import `import betterGE as ge`.
+//! Nodes sind ganze Zahlen (interne Node-Ids, gültig bis zur nächsten
 //! strukturellen Änderung). `node=None` steht bei den Koordinatenfunktionen für den Weltraum.
 //!
 //! | Funktion | |
 //! |---|---|
-//! | `get_selection()` / `set_selection(nodes)` | Auswahl (Auswahlreihenfolge) |
-//! | `sort_by_hierarchy(nodes)` | Baumreihenfolge (Eltern vor Kindern) |
-//! | `get_root_nodes()`, `get_children(n)`, `get_parent(n)` | Hierarchie (`get_parent` → `None` an der Wurzel) |
-//! | `find_by_name(name)` | erster Node mit dem Namen oder `None` |
-//! | `get_name(n)`, `set_name(n, name)`, `get_type(n)` | Name, XML-Tag (`Shape`, `TransformGroup`, …) |
-//! | `get_attribute(n, name)`, `set_attribute(n, name, value)` | XML-Attribut (`value=None` entfernt) |
-//! | `get_translation/rotation/scale(n)`, `set_…(n, x, y, z)` | lokale Transformation (Rotation in Grad) |
-//! | `get_world_translation(n)` | Weltposition des Pivots |
-//! | `world_to_local(n, x, y, z)`, `local_to_world(n, x, y, z)` | Punkte |
-//! | `world_direction_to_local(n, x, y, z)`, `local_direction_to_world(n, x, y, z)` | Richtungen |
-//! | `has_terrain()`, `get_terrain_height(x, z)` | Terrainhöhe an Welt-x/z (`None` außerhalb) |
+//! | `getSelected()` / `setSelection(nodes)` | Auswahl (Auswahlreihenfolge) |
+//! | `sortByHierarchy(nodes)` | Baumreihenfolge (Eltern vor Kindern) |
+//! | `getRootNodes()`, `getChildren(n)`, `getParent(n)` | Hierarchie (`getParent` → `None` an der Wurzel) |
+//! | `findByName(name)` | erster Node mit dem Namen oder `None` |
+//! | `getName(n)`, `setName(n, name)`, `getType(n)` | Name, XML-Tag (`Shape`, `TransformGroup`, …) |
+//! | `getAttribute(n, name)`, `setAttribute(n, name, value)` | XML-Attribut (`value=None` entfernt) |
+//! | `getTranslation(n)`, `getRotation(n)`, `getScale(n)` und die entsprechenden Setter | lokale Transformation (Rotation in Grad) |
+//! | `getWorldTranslation(n)` | Weltposition des Pivots |
+//! | `worldToLocal(n, x, y, z)`, `localToWorld(n, x, y, z)` | Punkte |
+//! | `worldDirectionToLocal(n, x, y, z)`, `localDirectionToWorld(n, x, y, z)` | Richtungen |
+//! | `hasTerrain()`, `getTerrainHeight(x, z)` | Terrainhöhe an Welt-x/z (`None` außerhalb) |
 
 use std::cell::Cell;
 
@@ -46,7 +47,7 @@ pub(crate) fn with_context<R>(mut ctx: Context<'_>, f: impl FnOnce() -> R) -> R 
 fn ctx<R>(f: impl FnOnce(&mut Context<'_>) -> PyResult<R>) -> PyResult<R> {
     let p = CTX.with(|c| c.get());
     if p.is_null() {
-        return Err(PyRuntimeError::new_err("bettereditor: kein Skriptlauf aktiv"));
+        return Err(PyRuntimeError::new_err("Better GE: kein Skriptlauf aktiv"));
     }
     // SAFETY: gesetzt von `with_context` für die Dauer des Skriptlaufs (gleicher Thread, keine Rekursion).
     f(unsafe { &mut *p })
@@ -84,12 +85,12 @@ fn frame(c: &Context<'_>, n: Option<usize>) -> PyResult<Mat4> {
 
 // ------------------------------------------------------------------ Auswahl/Hierarchie
 
-#[pyfunction]
+#[pyfunction(name = "getSelected")]
 fn get_selection() -> PyResult<Vec<usize>> {
     ctx(|c| Ok(c.map.selection.nodes().iter().filter(|&&n| c.map.is_node(n)).map(|n| n.index()).collect()))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setSelection")]
 fn set_selection(nodes: Vec<usize>) -> PyResult<()> {
     ctx(|c| {
         let ids = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
@@ -98,7 +99,7 @@ fn set_selection(nodes: Vec<usize>) -> PyResult<()> {
     })
 }
 
-#[pyfunction]
+#[pyfunction(name = "sortByHierarchy")]
 fn sort_by_hierarchy(nodes: Vec<usize>) -> PyResult<Vec<usize>> {
     ctx(|c| {
         let set = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<std::collections::HashSet<_>>>()?;
@@ -106,32 +107,32 @@ fn sort_by_hierarchy(nodes: Vec<usize>) -> PyResult<Vec<usize>> {
     })
 }
 
-#[pyfunction]
+#[pyfunction(name = "getRootNodes")]
 fn get_root_nodes() -> PyResult<Vec<usize>> {
     ctx(|c| Ok(c.map.roots().iter().map(|n| n.index()).collect()))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getChildren")]
 fn get_children(n: usize) -> PyResult<Vec<usize>> {
     ctx(|c| Ok(c.map.children(node(c, n)?).iter().map(|n| n.index()).collect()))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getParent")]
 fn get_parent(n: usize) -> PyResult<Option<usize>> {
     ctx(|c| Ok(c.map.parent(node(c, n)?).filter(|&p| c.map.is_node(p)).map(|p| p.index())))
 }
 
-#[pyfunction]
+#[pyfunction(name = "findByName")]
 fn find_by_name(name: &str) -> PyResult<Option<usize>> {
     ctx(|c| Ok(c.map.find_by_name(name).map(|n| n.index())))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getName")]
 fn get_name(n: usize) -> PyResult<String> {
     ctx(|c| Ok(c.map.name(node(c, n)?)))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setName")]
 fn set_name(n: usize, name: String) -> PyResult<()> {
     ctx(|c| {
         let node = node(c, n)?;
@@ -139,17 +140,17 @@ fn set_name(n: usize, name: String) -> PyResult<()> {
     })
 }
 
-#[pyfunction]
+#[pyfunction(name = "getType")]
 fn get_type(n: usize) -> PyResult<String> {
     ctx(|c| Ok(c.map.tag(node(c, n)?).to_string()))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getAttribute")]
 fn get_attribute(n: usize, name: &str) -> PyResult<Option<String>> {
     ctx(|c| Ok(c.map.attr(node(c, n)?, name)))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setAttribute")]
 #[pyo3(signature = (n, name, value))]
 fn set_attribute(n: usize, name: String, value: Option<String>) -> PyResult<()> {
     ctx(|c| {
@@ -169,69 +170,69 @@ fn edit_transform(n: usize, f: impl FnOnce(&mut scene::Transform)) -> PyResult<(
     })
 }
 
-#[pyfunction]
+#[pyfunction(name = "getTranslation")]
 fn get_translation(n: usize) -> PyResult<V3> {
     ctx(|c| Ok(v3(c.map.local_transform(node(c, n)?).translation)))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setTranslation")]
 fn set_translation(n: usize, x: f32, y: f32, z: f32) -> PyResult<()> {
     edit_transform(n, |t| t.translation = Vec3::new(x, y, z))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getRotation")]
 fn get_rotation(n: usize) -> PyResult<V3> {
     ctx(|c| Ok(v3(c.map.local_transform(node(c, n)?).rotation_deg)))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setRotation")]
 fn set_rotation(n: usize, x: f32, y: f32, z: f32) -> PyResult<()> {
     edit_transform(n, |t| t.rotation_deg = Vec3::new(x, y, z))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getScale")]
 fn get_scale(n: usize) -> PyResult<V3> {
     ctx(|c| Ok(v3(c.map.local_transform(node(c, n)?).scale)))
 }
 
-#[pyfunction]
+#[pyfunction(name = "setScale")]
 fn set_scale(n: usize, x: f32, y: f32, z: f32) -> PyResult<()> {
     edit_transform(n, |t| t.scale = Vec3::new(x, y, z))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getWorldTranslation")]
 fn get_world_translation(n: usize) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, Some(n))?.w_axis.truncate())))
 }
 
-#[pyfunction]
+#[pyfunction(name = "worldToLocal")]
 fn world_to_local(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, n)?.inverse().transform_point3(Vec3::new(x, y, z)))))
 }
 
-#[pyfunction]
+#[pyfunction(name = "localToWorld")]
 fn local_to_world(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, n)?.transform_point3(Vec3::new(x, y, z)))))
 }
 
-#[pyfunction]
+#[pyfunction(name = "worldDirectionToLocal")]
 fn world_direction_to_local(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, n)?.inverse().transform_vector3(Vec3::new(x, y, z)))))
 }
 
-#[pyfunction]
+#[pyfunction(name = "localDirectionToWorld")]
 fn local_direction_to_world(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, n)?.transform_vector3(Vec3::new(x, y, z)))))
 }
 
 // ------------------------------------------------------------------ Terrain
 
-#[pyfunction]
+#[pyfunction(name = "hasTerrain")]
 fn has_terrain() -> PyResult<bool> {
     ctx(|c| Ok(c.terrain_height.is_some()))
 }
 
-#[pyfunction]
+#[pyfunction(name = "getTerrainHeight")]
 fn get_terrain_height(x: f32, z: f32) -> PyResult<Option<f32>> {
     ctx(|c| match c.terrain_height {
         Some(h) => Ok(h(x, z)),
@@ -239,15 +240,19 @@ fn get_terrain_height(x: f32, z: f32) -> PyResult<Option<f32>> {
     })
 }
 
-/// Legt das Modul `bettereditor` in `sys.modules` ab (einmal pro Interpreter).
+/// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
-    if modules.contains("bettereditor")? {
+    if modules.contains("betterGE")? {
         return Ok(());
     }
-    let m = PyModule::new(py, "bettereditor")?;
+    let m = PyModule::new(py, "betterGE")?;
     macro_rules! add {
-        ($($f:ident),* $(,)?) => { $( m.add_function(wrap_pyfunction!($f, &m)?)?; )* };
+        ($($f:ident),* $(,)?) => { $(
+            let function = wrap_pyfunction!($f, &m)?;
+            m.add(stringify!($f), &function)?;
+            m.add_function(function)?;
+        )* };
     }
     add!(
         get_selection,
@@ -276,6 +281,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         has_terrain,
         get_terrain_height,
     );
-    modules.set_item("bettereditor", m)?;
+    modules.set_item("bettereditor", &m)?;
+    modules.set_item("betterGE", m)?;
     Ok(())
 }

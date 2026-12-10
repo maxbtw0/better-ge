@@ -5,6 +5,8 @@ use egui_dock::{DockState, NodeIndex};
 use egui_phosphor::regular as icons;
 use serde::{Deserialize, Serialize};
 
+use crate::APP_NAME;
+
 /// Ein andockbares Editor-Fenster. Jedes existiert höchstens einmal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
@@ -71,7 +73,7 @@ impl OsWindowLayout {
 
     pub fn title(&self) -> String {
         let names: Vec<&str> = self.dock.iter_all_tabs().map(|(_, t)| t.title()).collect();
-        format!("{} – bettereditor", names.join(", "))
+        format!("{} – {APP_NAME}", names.join(", "))
     }
 }
 

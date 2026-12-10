@@ -126,11 +126,25 @@ impl MapDocument {
 
     /// GE „Felder neu malen“: GroundType im Polygon = `value` (GE: 2 = Cultivated; 0 = „Felder löschen“).
     pub fn paint_field_ground(&mut self, fields: &[NodeId], value: u32) -> Result<PaintReport> {
+        self.paint_field_ground_with_angle(fields, value, None)
+    }
+
+    /// Wie [`Self::paint_field_ground`], dazu optional die Bearbeitungsrichtung (Gruppe „GroundAngle“, Fallback
+    /// Kanäle 4–6; Wert · 180° / 2^Kanäle, siehe docs/format/terrain.md „Feldboden“). Ein Undo-Schritt.
+    pub fn paint_field_ground_with_angle(&mut self, fields: &[NodeId], value: u32, angle: Option<u32>) -> Result<PaintReport> {
         let fs = self.fields_for(fields)?;
         let def = self.plane_or_err(GROUND_LAYER)?;
         let (first, num) = def.group("GroundType").map_or((0, 4), |g| (g.first_channel, g.num_channels));
         let label = if value == 0 { "Feldboden löschen" } else { "Felder neu malen" };
-        let pixels = self.with_transaction(label, |m| m.paint_fields(label, &fs, &def, first, num, &|_| value))?;
+        let pixels = self.with_transaction(label, |m| {
+            let mut n = m.paint_fields(label, &fs, &def, first, num, &|_| value)?;
+            if let Some(a) = angle {
+                let (af, an) = def.group("GroundAngle").map_or((4, 3), |g| (g.first_channel, g.num_channels));
+                let a = a.min(terrain::grid::bit_mask(an));
+                n = n.max(m.paint_fields(label, &fs, &def, af, an, &|_| a)?);
+            }
+            Ok(n)
+        })?;
         Ok(PaintReport { plane: def.name, pixels })
     }
 

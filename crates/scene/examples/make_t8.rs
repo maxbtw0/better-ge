@@ -37,10 +37,10 @@ fn write_mod(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
         out.join("modDesc.xml"),
         r#"<?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="97">
-    <author>bettereditor</author>
+    <author>Better GE</author>
     <version>1.0.0.0</version>
     <title>
-        <en>bettereditor T8 fields</en>
+        <en>Better GE T8 fields</en>
     </title>
     <description>
         <en>GE-Test T8 (Field Toolkit) - nur zum Testen im GIANTS Editor</en>

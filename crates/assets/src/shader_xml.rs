@@ -632,7 +632,7 @@ impl CondParser<'_> {
 // Shader-Familien
 
 /// Darstellungsfamilie im Editor-Renderer, gewählt über den Dateinamen des Shaders.
-/// Neue Familien: hier ergänzen + Zweig in `mesh.wgsl`.
+/// Sichtbare Shader-Effekte haben bei Bedarf einen eigenen Zweig in `mesh.wgsl`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShaderFamily {
     /// Kein Custom-Shader oder unbekannter Shader: Standard-PBR (Diffuse/Normal/Gloss).
@@ -649,6 +649,8 @@ pub enum ShaderFamily {
     VertexPaint,
     /// `puddleShader`: Varianten mit von Nässe abhängiger Deckkraft.
     Puddle,
+    /// `snowHeapShader`: Schnee und Eiszapfen bleiben in der schneefreien Ansicht unsichtbar.
+    SnowHeap,
     /// `oceanShader`: refraktive Wasserflächen, optional mit Fließrichtung aus einer Flow Map.
     Ocean,
     /// `placeableShader`/`buildingShader`/`vehicleShader`/… – Standard-PBR, nur `ALPHA_MAP` wird ausgewertet.
@@ -666,6 +668,7 @@ impl ShaderFamily {
             "fruitgrowthfoliageshader" => ShaderFamily::FruitGrowthFoliage,
             "vertexpaintshader" => ShaderFamily::VertexPaint,
             "puddleshader" => ShaderFamily::Puddle,
+            "snowheapshader" => ShaderFamily::SnowHeap,
             "oceanshader" => ShaderFamily::Ocean,
             _ => ShaderFamily::Generic,
         }
@@ -679,6 +682,7 @@ impl ShaderFamily {
             ShaderFamily::FruitGrowthFoliage => "Foliage (fruitGrowth)",
             ShaderFamily::VertexPaint => "Vertex Paint (Terrain-Decals)",
             ShaderFamily::Puddle => "Pfützen (puddleShader)",
+            ShaderFamily::SnowHeap => "Schnee und Eiszapfen (ausgeblendet)",
             ShaderFamily::Ocean => "Wasser (oceanShader)",
             ShaderFamily::Generic => "Standard-PBR (Näherung)",
         }

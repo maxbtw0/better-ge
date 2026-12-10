@@ -1,4 +1,4 @@
-# bettereditor
+# Better GE
 
 Eigener Editor für GIANTS-Engine-Maps (Farming Simulator 25), funktional angelehnt an den GIANTS Editor,
 aber nach den Bedürfnissen des Nutzers. Kommunikation mit dem Nutzer: Deutsch.
@@ -11,7 +11,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 
 ## Struktur
 - `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain` (Formate), `scene` (Dokumentmodell, Undo), `assets`
-  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `app` (Binary `bettereditor`, egui + egui_dock).
+  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `app` (Binary `betterGE`, egui + egui_dock).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
@@ -27,9 +27,10 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 
 ## Arbeitsweise
 - Editor-Skripte (Menü „Skripte“) werden in **Python** geschrieben, nicht in Rust: eingebaute unter
-  `crates/scripting/scripts/`, API = Modul `bettereditor` (`crates/scripting/src/api.rs`).
+  `crates/scripting/scripts/`. Die API liegt in `crates/scripting/src/api.rs`. Skripte verwenden
+  `import betterGE as ge` und Aufrufe wie `ge.getSelected()`.
 - Nach jeder Änderung am Editor eine Release-EXE mit `cargo build --release -p app` bauen,
-  als `dist/bettereditor.exe` bereitstellen und im Abschluss verlinken.
+  als `dist/betterGE.exe` bereitstellen und im Abschluss verlinken.
 - Vom Nutzer gemeldete Bugs: zuerst roter Regressionstest, dann Fix.
 - Jede Formathypothese wird zuerst per **Byte-Roundtrip** geprüft (parse → write → identisch zum Original),
   danach – wenn es um Semantik geht – per Testmap im GIANTS Editor durch den Nutzer.

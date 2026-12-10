@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use render::assets::TextureData;
-use render::{SceneRenderer, TerrainLayerDesc, TerrainWeightsRef};
-use scene::{MapDocument, TerrainLayers};
+use render::{GroundLayerDesc, GroundTables, SceneRenderer, TerrainLayerDesc, TerrainWeightsRef};
+use scene::{MapDocument, PlaneImage, TerrainLayers};
 use terrain::weights::{color_map, pack_weights, srgb_to_linear, PackedWeights};
 use terrain::Grid;
 
@@ -41,6 +41,30 @@ pub struct TerrainTexState {
     /// Fallback-Layer, mit dem die Layer-Tabelle zuletzt gesetzt wurde.
     pub fallback: usize,
     reported: bool,
+    /// Feldboden: fileId der Ground-Density-Map (Data Plane) und Lade-Thread.
+    pub ground_file: Option<u32>,
+    ground_rx: Option<Receiver<GroundMapResult>>,
+    /// Displacement-Maps (Grund-Layer, dann Overlays) im Hintergrund.
+    disp_rx: Option<Receiver<TerrainDisplacement>>,
+    /// Je Array-Ebene (Grund-Layer, dann Overlays): Displacement-Map geladen.
+    disp_present: Vec<bool>,
+    /// Anzahl Grund-Layer im Displacement-Array (Overlays beginnen dahinter).
+    disp_base: usize,
+}
+
+/// Ergebnis des Ground-Map-Threads: (Kantenlänge, Werte) oder Fehlertext.
+type GroundMapResult = Result<(u32, Vec<u16>), String>;
+
+/// Kantenlänge der Displacement-Ebenen (mapUS: alle 32²; andere Größen werden darauf abgetastet).
+pub const DISPLACEMENT_SIZE: u32 = 32;
+/// Höchstzahl Ebenen im Displacement-Array (wgpu-Standardlimit `max_texture_array_layers`).
+pub const MAX_DISPLACEMENT_LAYERS: usize = 256;
+
+/// Displacement-Maps: R8-Ebenen à [`DISPLACEMENT_SIZE`]², fehlende = 128 (neutral).
+pub struct TerrainDisplacement {
+    pub layers: u32,
+    pub data: Vec<u8>,
+    pub present: Vec<bool>,
 }
 
 impl TerrainTexState {
@@ -64,13 +88,57 @@ impl TerrainTexState {
             let _ = tx.send(load_and_pack(&paths));
             notify();
         });
-        tracing::info!("Terrain: {} Textur-Layer, {} CombinedLayer, {} OverlayLayer (noch nicht dargestellt)", layers.layers.len(), layers.combined.len(), layers.overlay_count);
-        Self { layers: Some(layers), weights_rx: Some(rx), started: Some(Instant::now()), ..Default::default() }
+        tracing::info!(
+            "Terrain: {} Textur-Layer, {} CombinedLayer, {} OverlayLayer, {} CombinedOverlayLayer",
+            layers.layers.len(),
+            layers.combined.len(),
+            layers.overlays.len(),
+            layers.combined_overlays.len()
+        );
+        // Feldboden: Ground-Density-Map (terrainDetail) im Hintergrund dekodieren
+        let mut ground_file = None;
+        let mut ground_rx = None;
+        if let Some(g) = &layers.ground {
+            match map.plane_def_by_name(&g.name) {
+                Some(def) => {
+                    let path = map.path_config().resolve(&map.base_dir(), &def.disk_filename());
+                    let (tx, rx) = channel();
+                    let _ = std::thread::Builder::new().name("terrain-ground".into()).spawn(move || {
+                        let _ = tx.send(load_ground_map(&path));
+                    });
+                    ground_file = Some(def.file_id);
+                    ground_rx = Some(rx);
+                }
+                None => tracing::warn!("Feldboden: DetailLayer {} ohne Datei", g.name),
+            }
+        }
+        // Displacement-Maps: Grund-Layer, dann Overlays (Ebenen des gemeinsamen Arrays)
+        let base: Vec<Option<PathBuf>> = layers.layers.iter().take(render::MAX_TERRAIN_LAYERS).map(|l| l.displacement.clone()).collect();
+        let disp_base = base.len().min(MAX_DISPLACEMENT_LAYERS);
+        let mut disp_paths: Vec<Option<PathBuf>> = base.into_iter().take(disp_base).collect();
+        if layers.ground.is_some() {
+            disp_paths.extend(layers.overlays.iter().take(render::MAX_GROUND_LAYERS).map(|o| o.displacement.clone()));
+        }
+        disp_paths.truncate(MAX_DISPLACEMENT_LAYERS);
+        let (dtx, drx) = channel();
+        let _ = std::thread::Builder::new().name("terrain-displacement".into()).spawn(move || {
+            let _ = dtx.send(load_displacement(&disp_paths));
+        });
+        Self {
+            layers: Some(layers),
+            weights_rx: Some(rx),
+            started: Some(Instant::now()),
+            ground_file,
+            ground_rx,
+            disp_rx: Some(drx),
+            disp_base,
+            ..Default::default()
+        }
     }
 
     /// Noch etwas zu tun (Weights oder Farbkarte im Bau)?
     pub fn busy(&self) -> bool {
-        self.weights_rx.is_some() || self.color_rx.is_some()
+        self.weights_rx.is_some() || self.color_rx.is_some() || self.ground_rx.is_some() || self.disp_rx.is_some()
     }
 
     /// Index des Fallback-Layers zum Konfigurationsnamen (leer = automatisch).
@@ -80,17 +148,59 @@ impl TerrainTexState {
 
     /// Fertige Weights hochladen, Layer-Tabelle aktualisieren (`textures_changed` = Texturen kamen an),
     /// Farbkarte bauen/hochladen. `true`, wenn sich am Bild etwas ändert.
+    #[allow(clippy::too_many_arguments)]
     pub fn pump(
         &mut self,
         device: &render::wgpu::Device,
         queue: &render::wgpu::Queue,
         renderer: &mut SceneRenderer,
+        map: &MapDocument,
         tm: Option<&TextureManager>,
         fallback: usize,
         textures_changed: bool,
     ) -> bool {
         let Some(layers) = &self.layers else { return false };
         let mut changed = false;
+        // Ground-Map fertig → hochladen. Wurde die Plane inzwischen im Dokument bearbeitet (Field Toolkit), gilt
+        // deren Stand statt der Datei.
+        if let Some(rx) = &self.disp_rx {
+            match rx.try_recv() {
+                Ok(disp) => {
+                    self.disp_rx = None;
+                    let view = layers.displacement.map_or((25.0, 5.0), |d| (d.view_distance, d.blend_out_distance));
+                    let n = disp.present.iter().filter(|p| **p).count();
+                    renderer.set_terrain_displacement(
+                        device,
+                        queue,
+                        (n > 0).then_some(&render::TerrainDisplacementRef { size: DISPLACEMENT_SIZE, layers: disp.layers, data: &disp.data }),
+                        view,
+                    );
+                    tracing::info!("Terrain-Displacement: {n} von {} Maps geladen (bis {:.0} m)", disp.present.len(), view.0);
+                    self.disp_present = disp.present;
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.disp_rx = None,
+            }
+        }
+        if let Some(rx) = &self.ground_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.ground_rx = None;
+                    let doc = self.ground_file.and_then(|id| map.plane(id)).map(plane_values);
+                    match doc.map(Ok).unwrap_or(r) {
+                        Ok((size, data)) => {
+                            renderer.set_terrain_ground_map(device, queue, Some((size, &data)));
+                            tracing::info!("Feldboden: Ground-Map {size}² geladen");
+                            changed = true;
+                        }
+                        Err(e) => tracing::warn!("Feldboden: {e} – nicht dargestellt"),
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.ground_rx = None,
+            }
+        }
         if let Some(rx) = &self.weights_rx {
             match rx.try_recv() {
                 Ok(Ok(r)) => {
@@ -140,7 +250,7 @@ impl TerrainTexState {
         }
         // Layer-Tabelle
         if textures_changed || changed || fallback != self.fallback {
-            let descs = layer_descs(layers, tm);
+            let descs = layer_descs(layers, tm, &self.disp_present);
             renderer.set_terrain_noise(noise_texture(layers, tm));
             renderer.set_terrain_layers(
                 queue,
@@ -148,6 +258,10 @@ impl TerrainTexState {
                 (layers.lod_blend_start.unwrap_or(200.0), layers.lod_blend_end.unwrap_or(300.0)),
             );
             renderer.settings.terrain_fallback_layer = fallback as u32;
+            let overlay_disp = self.disp_present.get(self.disp_base..).unwrap_or(&[]);
+            if let Some((g, t)) = ground_descs(layers, tm, overlay_disp, self.disp_base as u32) {
+                renderer.set_terrain_ground_layers(queue, &g, &t);
+            }
             self.fallback = fallback;
             changed = true;
             // Farbkarte, sobald alle Diffuse Maps geladen (oder endgültig fehlend) sind
@@ -241,16 +355,135 @@ fn load_weight_file(p: &Path) -> Result<Grid<u8>, String> {
 }
 
 /// Pfade aller Layertexturen mit Farbraum (Diffuse sRGB, Normal linear) + Noise-Map (linear). Die Height-Maps
-/// der Layer braucht der Renderer nicht: Blend-Höhe ist das Diffuse-Alpha (GIANTS `texAlpha`).
+/// der Grund-Layer braucht der Renderer nicht (Blend-Höhe ist das Diffuse-Alpha, GIANTS `texAlpha`), die der
+/// Feldboden-Overlays schon (Parallax). Dazu die DistanceTextures des Feldbodens (sRGB).
 pub fn layer_texture_keys(layers: &TerrainLayers) -> Vec<(PathBuf, bool)> {
-    layers
+    let overlays = if layers.ground.is_some() { &layers.overlays[..layers.overlays.len().min(render::MAX_GROUND_LAYERS)] } else { &[] };
+    let distance = layers.ground.iter().flat_map(|g| g.distance_textures.iter().map(|d| (d.path.clone(), true)));
+    let mut keys: Vec<(PathBuf, bool)> = layers
         .layers
         .iter()
         .take(render::MAX_TERRAIN_LAYERS)
         .flat_map(|l| [(l.detail.clone(), true), (l.normal.clone(), false)])
         .chain(std::iter::once((layers.noise.clone(), false)))
+        .chain(overlays.iter().flat_map(|l| [(l.detail.clone(), true), (l.normal.clone(), false), (l.height.clone(), false)]))
+        .chain(distance)
         .filter_map(|(p, srgb)| Some((p?, srgb)))
-        .collect()
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|k| seen.insert(k.clone()));
+    keys
+}
+
+/// Ground-Density-Map als u16-Werte (Kantenlänge, Werte zeilenweise).
+fn load_ground_map(path: &Path) -> Result<(u32, Vec<u16>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let gdm = terrain::Gdm::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data: Vec<u16> = match &gdm.image {
+        terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
+        terrain::GdmImage::U16(g) => g.data.clone(),
+        terrain::GdmImage::U32(_) => return Err(format!("{}: mehr als 16 Kanäle", path.display())),
+    };
+    Ok((gdm.size() as u32, data))
+}
+
+/// Displacement-Maps laden (BC4/PNG → R-Kanal), auf [`DISPLACEMENT_SIZE`]² abtasten.
+fn load_displacement(paths: &[Option<PathBuf>]) -> TerrainDisplacement {
+    let s = DISPLACEMENT_SIZE as usize;
+    let mut data = vec![128u8; s * s * paths.len()];
+    let mut present = vec![false; paths.len()];
+    for (i, p) in paths.iter().enumerate() {
+        let Some(file) = p.as_deref().and_then(render::assets::resolve_texture_path) else { continue };
+        let tex = match render::assets::load_texture(&file, &render::assets::LoadOptions { max_size: 256 }) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("Feldboden-Displacement {}: {e}", file.display());
+                continue;
+            }
+        };
+        let Ok(rgba) = tex.decode_level(0) else { continue };
+        let (w, h) = (tex.width as usize, tex.height as usize);
+        for y in 0..s {
+            for x in 0..s {
+                let (sx, sy) = (x * w / s, y * h / s);
+                data[i * s * s + y * s + x] = rgba[(sy * w + sx) * 4];
+            }
+        }
+        present[i] = true;
+    }
+    TerrainDisplacement { layers: paths.len() as u32, data, present }
+}
+
+
+/// Alle Werte einer (im Dokument geladenen) Plane als u16.
+pub fn plane_values(img: &PlaneImage) -> (u32, Vec<u16>) {
+    let (w, h) = (img.width(), img.height());
+    let mut v = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            v.push(img.get(x, y) as u16);
+        }
+    }
+    (w as u32, v)
+}
+
+/// Rechteck `[x, y, w, h]` einer Plane als u16 (für das Nachladen nach dem Malen).
+pub fn plane_rect_values(img: &PlaneImage, [x0, y0, w, h]: [usize; 4]) -> Vec<u16> {
+    let mut v = Vec::with_capacity(w * h);
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            v.push(img.get(x, y) as u16);
+        }
+    }
+    v
+}
+
+/// Feldboden-Layer und Wert-Tabellen (`None` ohne groundDetail-DetailLayer).
+/// `disp`: Displacement geladen je Overlay, `disp_offset`: Array-Ebene des ersten Overlays.
+pub fn ground_descs(layers: &TerrainLayers, tm: Option<&TextureManager>, disp: &[bool], disp_offset: u32) -> Option<(Vec<GroundLayerDesc>, GroundTables)> {
+    let g = layers.ground.as_ref()?;
+    let descs: Vec<GroundLayerDesc> = layers
+        .overlays
+        .iter()
+        .take(render::MAX_GROUND_LAYERS)
+        .enumerate()
+        .map(|(i, l)| {
+            let diffuse = loaded(tm, &l.detail, true);
+            GroundLayerDesc {
+                displacement: disp.get(i).copied().unwrap_or(false).then_some(disp_offset + i as u32),
+                diffuse: diffuse.map(|d| d.0),
+                normal: loaded(tm, &l.normal, false).map(|d| d.0),
+                height: loaded(tm, &l.height, false).map(|d| d.0),
+                unit_size: l.unit_size,
+                blend_contrast: l.blend_contrast,
+                noise_scale: l.noise_scale,
+                depth: l.displacement_max_height,
+                color: diffuse.and_then(|d| d.1).unwrap_or(GroundLayerDesc::default().color),
+            }
+        })
+        .collect();
+    let idx = |name: &str| layers.overlay_index(name).filter(|&i| i < descs.len());
+    let mut t = GroundTables { distance: vec![None; render::GROUND_TYPE_VALUES * render::GROUND_SPRAY_VALUES], ..Default::default() };
+    for (k, c) in t.channels.iter_mut().enumerate() {
+        *c = g.channel(k);
+    }
+    for v in 1..render::GROUND_TYPE_VALUES as u32 {
+        let Some(c) = layers.overlay_for_value(0, v) else { continue };
+        let mut it = c.layers.iter().filter_map(|n| idx(n));
+        if let Some(first) = it.next() {
+            t.types[v as usize] = Some((first, it.next(), c.custom_layer.as_deref().and_then(idx)));
+        }
+    }
+    for v in 1..render::GROUND_SPRAY_VALUES as u32 {
+        t.sprays[v as usize] = layers.overlay_for_value(2, v).and_then(|c| c.layers.first()).and_then(|n| idx(n));
+    }
+    for ty in 0..render::GROUND_TYPE_VALUES as u32 {
+        for s in 0..render::GROUND_SPRAY_VALUES as u32 {
+            let p = g.distance_texture(ty, 0, s).cloned();
+            t.distance[(ty * 8 + s) as usize] = loaded(tm, &p, true).map(|d| d.0);
+        }
+    }
+    Some((descs, t))
 }
 
 /// Geladene Noise-Map des Terrains.
@@ -277,13 +510,14 @@ fn loaded(tm: Option<&TextureManager>, path: &Option<PathBuf>, srgb: bool) -> Op
     }
 }
 
-/// Layer-Tabelle für den Renderer aus den geladenen Texturen.
-pub fn layer_descs(layers: &TerrainLayers, tm: Option<&TextureManager>) -> Vec<TerrainLayerDesc> {
+/// Layer-Tabelle für den Renderer aus den geladenen Texturen; `disp`: Displacement geladen je Layer (= Array-Ebene).
+pub fn layer_descs(layers: &TerrainLayers, tm: Option<&TextureManager>, disp: &[bool]) -> Vec<TerrainLayerDesc> {
     layers
         .layers
         .iter()
         .take(render::MAX_TERRAIN_LAYERS)
-        .map(|l| {
+        .enumerate()
+        .map(|(i, l)| {
             let diffuse = loaded(tm, &l.detail, true);
             TerrainLayerDesc {
                 diffuse: diffuse.map(|d| d.0),
@@ -292,6 +526,8 @@ pub fn layer_descs(layers: &TerrainLayers, tm: Option<&TextureManager>) -> Vec<T
                 unit_size: l.unit_size,
                 blend_contrast: l.blend_contrast,
                 color: diffuse.and_then(|d| d.1).unwrap_or(TerrainLayerDesc::default().color),
+                displacement: disp.get(i).copied().unwrap_or(false).then_some(i as u32),
+                displacement_height: l.displacement_max_height,
             }
         })
         .collect()
@@ -345,7 +581,7 @@ mod tests {
         assert_eq!(keys.len(), 3, "Diffuse, Normal, Noise-Map");
         assert!(keys[0].1 && !keys[1].1 && !keys[2].1, "Diffuse sRGB, Normal/Noise linear");
         assert!(keys[2].0.ends_with("maps/textures/terrain/terrainNoise.png"));
-        let d = layer_descs(&l, None);
+        let d = layer_descs(&l, None, &[]);
         assert_eq!(d.len(), 1);
         assert_eq!((d[0].diffuse, d[0].unit_size, d[0].blend_contrast), (None, 3.0, 0.4));
         assert!(diffuse_settled(&l, None));
@@ -367,7 +603,48 @@ mod tests {
         let r = load_and_pack(&paths).unwrap();
         assert!(r.missing.is_empty(), "{:?}", r.missing);
         assert_eq!(r.packed.stats.zero_sum, 0);
-        assert_eq!(layer_texture_keys(&l).len(), 86 * 2 + 1, "Diffuse + Normal je Layer + Noise-Map");
+        let keys = layer_texture_keys(&l);
+        // Diffuse + Normal je Layer + Noise-Map + Diffuse/Normal/Height je Overlay + 20 Distanz-Texturen, ohne Doppelte
+        // (z. B. teilt rolledSeedbed die rollerLines-Texturen)
+        let mut all: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for x in &l.layers {
+            all.extend([x.detail.clone(), x.normal.clone()].into_iter().flatten());
+        }
+        for x in &l.overlays {
+            all.extend([x.detail.clone(), x.normal.clone(), x.height.clone()].into_iter().flatten());
+        }
+        all.extend(l.ground.as_ref().unwrap().distance_textures.iter().filter_map(|d| d.path.clone()));
+        all.insert(l.noise.clone().unwrap());
+        assert_eq!(keys.len(), all.len());
+        assert!(keys.len() > 86 * 2 + 1 + 37 * 2, "Overlays + Distanz-Texturen dabei: {}", keys.len());
+        let (g, t) = ground_descs(&l, None, &[], 0).unwrap();
+        // Displacement-Maps: alle 37 vorhanden, Dämme mit großem Hub
+        let paths: Vec<Option<PathBuf>> = l.overlays.iter().map(|o| o.displacement.clone()).collect();
+        let d = load_displacement(&paths);
+        assert!(d.present.iter().all(|p| *p), "{:?}", d.present);
+        let s = (DISPLACEMENT_SIZE * DISPLACEMENT_SIZE) as usize;
+        let ridge = l.overlay_index("ridge01").unwrap();
+        let (lo, hi) = d.data[ridge * s..][..s].iter().fold((255u8, 0u8), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(lo < 64 && hi > 200, "ridge01 {lo}..{hi}");
+        let g2 = ground_descs(&l, None, &d.present, 86).unwrap().0;
+        assert_eq!(g2[0].displacement, Some(86), "Overlays hinter den 86 Grund-Layern");
+        // Grund-Layer: alle 86 Displacement-Maps, forestRockRoots mit echtem Relief
+        let base: Vec<Option<PathBuf>> = l.layers.iter().map(|x| x.displacement.clone()).collect();
+        let bd = load_displacement(&base);
+        assert!(bd.present.iter().all(|p| *p));
+        let rr = l.index_of("forestRockRoots01").unwrap();
+        let hi = bd.data[rr * s..][..s].iter().max().copied().unwrap();
+        assert!(hi > 180, "forestRockRoots01 max {hi}");
+        let descs = layer_descs(&l, None, &bd.present);
+        assert_eq!((descs[rr].displacement, descs[rr].displacement_height), (Some(rr as u32), 0.25));
+        assert_eq!(g.len(), 37);
+        let plowed = |i: usize| l.overlays[i].name.as_str();
+        let (a, b, c) = t.types[4].unwrap();
+        assert_eq!((plowed(a), b.map(plowed), c.map(plowed)), ("plowed01", Some("plowed02"), Some("plowShare")));
+        assert_eq!(plowed(t.sprays[3].unwrap()), "liquidManure");
+        assert!(t.types[0].is_none() && t.sprays[7].is_none());
+        assert_eq!(t.channels, [(0, 4), (4, 3), (7, 3), (10, 1)]);
+        assert!((g[a].depth - 0.25).abs() < 1e-6 && (g[a].unit_size - 2.65).abs() < 1e-6);
         eprintln!("mapUS Weights: laden {:.0} ms, packen {:.0} ms", r.load_ms, r.pack_ms);
     }
 }

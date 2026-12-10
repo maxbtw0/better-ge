@@ -23,6 +23,8 @@ pub struct FieldToolkitState {
     pub all_fields: bool,
     /// GroundType-Wert für „Felder neu malen“ (GE: 2 = Cultivated).
     pub ground_value: u32,
+    /// GroundAngle beim Malen (`None` = Richtung im Feld unverändert lassen).
+    pub ground_angle: Option<u32>,
     pub simplify_threshold: f32,
     pub sort_highest_z_first: bool,
     pub issues: Vec<FieldIssue>,
@@ -37,6 +39,7 @@ impl Default for FieldToolkitState {
         Self {
             all_fields: false,
             ground_value: 2,
+            ground_angle: None,
             simplify_threshold: SIMPLIFY_THRESHOLD,
             sort_highest_z_first: false,
             issues: Vec::new(),
@@ -50,7 +53,7 @@ impl Default for FieldToolkitState {
 impl FieldToolkitState {
     /// Neue Map geöffnet.
     pub fn reset(&mut self) {
-        *self = Self { ground_value: self.ground_value, simplify_threshold: self.simplify_threshold, ..Default::default() };
+        *self = Self { ground_value: self.ground_value, ground_angle: self.ground_angle, simplify_threshold: self.simplify_threshold, ..Default::default() };
     }
 }
 
@@ -423,29 +426,43 @@ fn names_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     });
 }
 
-/// Hinweis nach dem Boden-Malen: Die Daten stimmen, der Viewport zeigt den Feldboden aber noch nicht.
-const GROUND_NOT_RENDERED: &str = "im Viewport noch nicht sichtbar (Feldboden-Rendering fehlt), im GE nach dem Speichern zu sehen";
-
 fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, tg: &[NodeId], keys: &Keybinds) {
     let has = no_targets_hint(ui, tg);
     let ground = o.map.plane_def_by_name(GROUND_LAYER);
     let options: Vec<(u32, String)> = ground.as_ref().and_then(|d| d.group("GroundType")).map(|g| g.options.clone()).unwrap_or_default();
+    let angle_group = ground.as_ref().and_then(|d| d.group("GroundAngle"));
+    let angle_bits = angle_group.map_or(3, |g| g.num_channels).min(8);
+    let angle_names: Vec<(u32, String)> = angle_group.map(|g| g.options.clone()).unwrap_or_default();
+    // Optionsname aus der i3d, sonst Wert · 180° / 2^Kanäle (GIANTS applyRot)
+    let angle_label = |v: u32| match angle_names.iter().find(|x| x.0 == v) {
+        Some((_, n)) => format!("{v}: {n}"),
+        None => format!("{v}: {:.1}°", v as f32 * 180.0 / (1u32 << angle_bits) as f32),
+    };
     ui.add_enabled_ui(has, |ui| {
         grid(ui, "paint", |ui| {
-            row(ui, "Boden", "GroundType im Polygon (terrainDetail). Wird gespeichert und im GE angezeigt; unser Viewport rendert den Feldboden noch nicht.", |ui| {
+            row(ui, "Boden", "GroundType im Polygon (terrainDetail), optional mit Bearbeitungsrichtung (GroundAngle). Sichtbar im Viewport (Ansicht → Feldboden) und nach dem Speichern im GE.", |ui| {
                 let cur = options.iter().find(|x| x.0 == st.ground_value).map_or(st.ground_value.to_string(), |x| x.1.clone());
                 egui::ComboBox::from_id_salt("ground_value").selected_text(cur).show_ui(ui, |ui| {
                     for (v, n) in &options {
                         ui.selectable_value(&mut st.ground_value, *v, format!("{v} {n}"));
                     }
                 });
+                let cur_angle = st.ground_angle.map_or("Richtung unverändert".to_string(), &angle_label);
+                egui::ComboBox::from_id_salt("ground_angle").selected_text(cur_angle).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.ground_angle, None, "Richtung unverändert");
+                    for v in 0..(1u32 << angle_bits) {
+                        ui.selectable_value(&mut st.ground_angle, Some(v), angle_label(v));
+                    }
+                })
+                .response
+                .on_hover_text("Drehung der Bodentextur (Furchen-/Fahrrichtung), Kanäle der Gruppe GroundAngle");
                 if ui.button("Malen").on_hover_text("GE „Felder neu malen“").clicked() {
-                    let r = o.map.paint_field_ground(tg, st.ground_value);
-                    report(st, "Boden malen", r, |p| format!("{} px gesetzt – {GROUND_NOT_RENDERED}", p.pixels));
+                    let r = o.map.paint_field_ground_with_angle(tg, st.ground_value, st.ground_angle);
+                    report(st, "Boden malen", r, |p| format!("{} px gesetzt", p.pixels));
                 }
                 if ui.button("Löschen").on_hover_text("GroundType = 0 (GE „Felder löschen“)").clicked() {
                     let r = o.map.paint_field_ground(tg, 0);
-                    report(st, "Boden löschen", r, |p| format!("{} px gelöscht – {GROUND_NOT_RENDERED}", p.pixels));
+                    report(st, "Boden löschen", r, |p| format!("{} px gelöscht", p.pixels));
                 }
             });
             row(ui, "Foliage", "Alle FoliageMultiLayer im Polygon leeren: Früchte, Wiese, Büsche, Unkraut, Steine … (Boden bleibt)", |ui| {

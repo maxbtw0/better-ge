@@ -1,4 +1,4 @@
-//! render – eigener wgpu-Renderer für bettereditor.
+//! render – eigener wgpu-Renderer für Better GE.
 //!
 //! Unabhängig von egui: Die API arbeitet ausschließlich mit `wgpu::Device`, `wgpu::Queue` und
 //! `wgpu::RenderPass`. Die App bindet den Renderer über einen egui_wgpu-Paint-Callback ein.
@@ -36,7 +36,7 @@ pub use mesh::{MeshData, MeshError, OwnedMesh};
 pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};
-pub use renderer::{draw_list_index, CullVariant, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, DRAW_LISTS};
+pub use renderer::{GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, DRAW_LISTS};
 pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
 pub use assets;
 
@@ -91,7 +91,10 @@ pub(crate) mod shaders {
 pub use foliage::{DensityMap, FoliageDesc, FoliageField, FoliageGroup, FoliageInstance, FoliageLodDesc, FoliageMapLayer, FoliagePart, FoliageStateDesc, FoliageSubLayer, FoliageTypeDesc};
 pub use decal::{DecalSource, DecalVertex, TerrainDecal};
 pub use terrain::{TerrainChunk, TerrainData};
-pub use terrain_textures::{TerrainLayerDesc, TerrainWeightsRef, MAX_TERRAIN_LAYERS, TERRAIN_FALLBACK_INDEX};
+pub use terrain_textures::{
+    GroundLayerDesc, GroundTables, TerrainDisplacementRef, TerrainLayerDesc, TerrainWeightsRef, GROUND_SPRAY_VALUES, GROUND_TYPE_VALUES, MAX_GROUND_LAYERS, MAX_TERRAIN_LAYERS,
+    TERRAIN_FALLBACK_INDEX,
+};
 pub use target::{Blitter, RenderTarget};
 pub use shadow::{ShadowSettings, CASCADES};
 

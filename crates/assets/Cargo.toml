@@ -1,6 +1,6 @@
 [package]
 name = "assets"
-description = "Asset loading for bettereditor: texture path resolution, DDS/PNG decoding, mip handling"
+description = "Asset loading for Better GE, including texture path resolution, DDS/PNG decoding and mip handling"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

@@ -62,6 +62,12 @@ pub struct AppConfig {
     pub show_foliage: bool,
     /// Faktor auf die Foliage-Sichtweiten.
     pub foliage_distance: f32,
+    /// Feldboden (gegrubbert, gepflügt, …) aus der Ground-Density-Map anzeigen.
+    pub ground_detail: bool,
+    /// Faktor auf das Bodenrelief (Displacement + Parallax; 0 = flach).
+    pub ground_parallax: f32,
+    /// Pflugschar (customLayer) auf gepflügten Feldern einblenden.
+    pub plow_share: bool,
     /// Sonnenschatten (Cascaded Shadow Maps).
     pub shadows: bool,
     /// Auflösung einer Schattenkaskade (px).
@@ -158,6 +164,9 @@ impl Default for AppConfig {
             hide_decal_meshes: true,
             show_foliage: true,
             foliage_distance: 1.0,
+            ground_detail: true,
+            ground_parallax: 1.0,
+            plow_share: false,
             shadows: true,
             shadow_resolution: 2048,
             shadow_distance: 400.0,

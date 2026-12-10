@@ -37,8 +37,9 @@ Der Parser hebt alles auf (Attributlisten, unbekannte Elemente roh, Code als Tex
 - `<Custommap name fileId>` belegt die gleichnamige `<Texture>`; ohne Custommap gilt `defaultFilename` [H].
 - Material-Fenster: Abschnitt „Benutzerdefinierter Shader“ (Datei, Darstellungsfamilie, Variante als Auswahl aus der
   XML, Defines, Parameter mit Default/Override – Bearbeiten per `Command::SetCustomParameter` (neues Element nach dem
-  letzten `<CustomParameter>`, sonst zuerst; Undo byte-identisch), Zurücksetzen entfernt das Element; Custom-Maps nur
-  Anzeige). Variante wechseln = `SetAttribute customShaderVariation`.
+  letzten `<CustomParameter>`, sonst zuerst; Undo byte-identisch), Zurücksetzen entfernt das Element). Variante wechseln
+  = `SetAttribute customShaderVariation`. Custom-Maps werden angezeigt. Für `snowHeapShader` unterstützt das Fenster
+  auch das Zuweisen und Zurücksetzen der Textur über `Command::SetCustomMap`.
 
 ## Shader-Familien im Editor-Renderer
 Auswahl über den Dateinamen (`ShaderFamily::from_filename`), Erweiterung: Familie + Zweig in `mesh.wgsl`.
@@ -51,12 +52,26 @@ Auswahl über den Dateinamen (`ShaderFamily::from_filename`), Erweiterung: Famil
 | FruitGrowthFoliage | `fruitGrowthFoliageShader.xml` | Foliage: Ausschnitt `alphaMap`/`mMaskMap`, `BILLBOARD*` 8-Ansichten-Quad, `PLANT_ROTATION` (siehe foliage.md) |
 | VertexPaint | `vertexPaintShader.xml` | Projizierte Terrain-Decals: zweite Oberflächenschicht, Alpha-Maske und Alpha-Verlauf |
 | Puddle | `puddleShader.xml` | Nässeabhängige Decals bleiben in der trockenen Ansicht ausgeblendet |
+| SnowHeap | `snowHeapShader.xml` | Schnee und Eiszapfen bleiben in der schneefreien Ansicht ausgeblendet |
 | Ocean | `oceanShader.xml` | Animierte Wasserflächen mit Brechung und Reflexion im separaten Wasserpass |
 | Generic | alle anderen | PBR; `ALPHA_MAP`: Alpha = `alphaMap.r`, aber nur wenn der Shader ausschneidet (`ALPHA_TESTED`) oder blendet |
 
 Ausschnitt (Alpha-Test 0,5): `ALPHA_TESTED` nach `CONFIG_DEFINES` (Baum-Shader: `SEASONAL` bzw. `TREE`; placeableShader:
 `ALPHA_MAP` ohne Blending [V: Test `alpha_map_alpha_test_follows_config_defines`]) **oder** die bisherige Heuristik
 „Diffuse-Alpha genutzt“ – letztere nur, solange das Alpha aus der Diffuse Map kommt.
+
+## snowHeapShader (Schnee und Eiszapfen)
+
+- **[V, Shader-XML]** Die Basis und die Variante `icicle` haben keine `<Parameter>`-Einträge. Beide deklarieren
+  die lineare Custom-Map `mSparklesNormal` mit der Standarddatei `$data/shared/sparkles_normal.png`. Eine eigene
+  Datei wird als `<Custommap name="mSparklesNormal" fileId="…"/>` im Material gespeichert. Zurücksetzen entfernt
+  den Eintrag und stellt die Standardtextur wieder her. `icicle` setzt das Define `ICICLE`.
+- **[V, Shader-XML und Test an `mapUS.i3d`]** `VS_END` verschiebt die Geometrie in beiden Varianten bei
+  `cShared4 < 1` aus dem Bild. Better GE nutzt dafür in der schneefreien Ansicht den ausgeblendeten
+  Materialpass. Der Test prüft `snow_mat` und `icicles_mat`. Der visuelle GE-Vergleich ist offen.
+- **Optionaler Debug-Modus** für die Vorschau von Schneedächern bei verschiedenen Höhen. Die XML berechnet
+  `snowLevel = min(cShared4 / 5, 1)` und verschiebt die Vertices um
+  `(2 * vertexColor.rgb - 1) * (1 - snowLevel²)`. `cShared4` ist eine Laufzeitvariable des Spiels.
 
 ## vertexPaintShader (projizierte Terrain-Decals)
 

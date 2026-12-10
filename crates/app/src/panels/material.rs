@@ -358,10 +358,22 @@ fn custom_shader_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocu
                 ui.label(RichText::new(&cm.name).monospace()).on_hover_text(format!("Gruppe {}{}", cm.group, if cm.srgb { ", sRGB" } else { ", linear" }));
                 let (text, path) = match (cm.file_id.and_then(|f| map.file(f)), &cm.default_filename) {
                     (Some(f), _) => (RichText::new(&f.filename).monospace(), Some(f.path.clone())),
+                    (None, _) if cm.file_id.is_some() => (RichText::new("Dateiverweis fehlt").color(theme.error.c()), None),
                     (None, Some(d)) => (RichText::new(format!("(Standard) {d}")).monospace().color(weak), Some(map.resolve_path(d))),
                     (None, None) => (RichText::new("–").color(weak), None),
                 };
                 ui.horizontal(|ui| {
+                    if ms.family == render::ShaderFamily::SnowHeap {
+                        if ui.small_button(format!("{} Datei…", icons::FOLDER_OPEN)).clicked() {
+                            if let Some(p) = pick_texture(map, path.as_deref()) {
+                                let filename = map.path_config().to_i3d_filename(&map.base_dir(), &p);
+                                run(map.execute(Command::SetCustomMap { material: node, name: cm.name.clone(), filename: Some(filename) }));
+                            }
+                        }
+                        if cm.file_id.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Standardtextur zurücksetzen").clicked() {
+                            run(map.execute(Command::SetCustomMap { material: node, name: cm.name.clone(), filename: None }));
+                        }
+                    }
                     let r = ui.add(egui::Label::new(text).truncate());
                     if let Some(p) = &path {
                         r.on_hover_text(p.display().to_string());

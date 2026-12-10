@@ -48,7 +48,7 @@ pub use paths::PathConfig;
 pub use render::{group_by_shape, ExtractOptions, RenderInstance, SunLight};
 pub use selection::Selection;
 pub use tables::{CustomMap, FileEntry, Material, MaterialTexture};
-pub use terrain_layers::{CombinedLayer, TerrainLayer, TerrainLayers};
+pub use terrain_layers::{CombinedLayer, CombinedOverlayLayer, DisplacementLayerDef, DistanceTexture, GroundDetailDef, OverlayLayer, TerrainLayer, TerrainLayers, DEFAULT_GROUND_CHANNELS};
 pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 pub use fields::{Field, FieldPoint, FieldSet};
 pub use planes::{PlaneDef, PlaneGroup, PlaneImage, PlaneKind};

@@ -33,6 +33,8 @@ pub enum Command {
     /// otherwise a new one with `fileId = max + 1` is appended to `<Files>`. Other attributes of an existing
     /// slot element (e.g. `bumpDepth`) are kept. Unused `<File>` entries are not removed.
     SetMaterialTexture { material: NodeId, slot: String, filename: Option<String> },
+    /// Assign a `<Custommap name fileId>` override or remove it to use the shader's default texture.
+    SetCustomMap { material: NodeId, name: String, filename: Option<String> },
     /// Set (`Some(value)`) or remove (`None`) a `<CustomParameter name value>` child of a `<Material>` (custom-shader
     /// parameter override). A new element goes after the last `<CustomParameter>`, otherwise first (GE 10 order:
     /// `CustomParameter, Custommap, Texture, …`).
@@ -52,6 +54,8 @@ impl Command {
             Command::MoveNode { .. } => "Verschieben".into(),
             Command::SetMaterialTexture { slot, filename: Some(_), .. } => format!("{slot} zuweisen"),
             Command::SetMaterialTexture { slot, filename: None, .. } => format!("{slot} entfernen"),
+            Command::SetCustomMap { name, filename: Some(_), .. } => format!("{name} zuweisen"),
+            Command::SetCustomMap { name, filename: None, .. } => format!("{name} zurücksetzen"),
             Command::SetCustomParameter { name, value: Some(_), .. } => format!("Shader-Parameter {name}"),
             Command::SetCustomParameter { name, value: None, .. } => format!("Shader-Parameter {name} zurücksetzen"),
         }

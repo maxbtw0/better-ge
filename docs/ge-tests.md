@@ -91,7 +91,7 @@ Ziel: Material-Hypothesen aus `docs/format/i3d-scene.md` („Materialien“) im 
 2. Glätte 0,7 / Metalligkeit 0,3 setzen und speichern → steht `specularColor="0.7 1 0.3"` in der i3d (G = 1)?
 3. Bump Tiefe auf 1 zurücksetzen → verschwindet `bumpDepth`? Shading Rate 1x1 → verschwindet `shadingRate`?
 4. Diffuse Map zuweisen (DDS wählen): schreibt GE `.dds` oder `.png` in `<File filename>`? Verschwindet `diffuseColor`?
-5. Normal-Map-Richtung: Silo-Nahaufnahme im GE und in bettereditor (OpenGL vs. „DirectX (Y−)“) vergleichen.
+5. Normal-Map-Richtung: Silo-Nahaufnahme im GE und in Better GE (OpenGL vs. „DirectX (Y−)“) vergleichen.
 
 ## T8_fields (Field Toolkit)
 Erzeugt mit `cargo run --release -p scene --example make_t8` aus T3 (alle Pfade lokal → **Speichern ist sicher**,
@@ -127,3 +127,25 @@ Mitte-Regel; exakt passt „Texel-Quadrat schneidet das Polygon echt“, bei Inf
 Farmland 742 px = GE-Werte).
 2. Lauf: ✅ GE-Validierung von fieldT8 ohne Meldung → Rasterregel im GE bestätigt.
 
+
+## T9_groundDetail (Feldboden-Rendering)
+Erzeugt mit `cargo run --release -p scene --example make_t9` aus T3 (alle Pfade lokal → **Speichern ist sicher**).
+Auf `field5` (Mitte Welt ca. **x −486, z −868**) ein Raster 120 × 210 m in `densityMap_ground`:
+- Zeilen von Süd (z −973) nach Nord, je 12 m, dazwischen 2 m Gras: **GroundType 1–15** (Stoppelbearbeitung, Gegrubbert,
+  Saatbett, Gepflügt, Gewalztes Saatbett, Dämme, Gesät, Direktsaat, Gepflanzt, Dämme gesät, Walzenspuren, Erntereif,
+  Erntereif andere, Gras, Gras gemäht).
+- Spalten von West (x −546) nach Ost, je 12 m: **GroundAngle 0, 2, 4, 6** (Spray 0), danach **Spraytyp 1–6** bei Winkel 0
+  (Dünger, Mist, Gülle, Kalk, Strohhäcksel, Maishäcksel).
+Für die Kamera in Better GE `--camera -522,81.5,-937,180,-32` verwenden (gepflügte Zeile, Winkel 2/4).
+Prüfen (GE und Better GE nebeneinander, gleiche Stelle):
+1. Zeigt jede Zeile den erwarteten Boden (Name der Zeile = GroundType-Option)? → bestätigt die Zuordnung Wert → n-ter
+   `CombinedOverlayLayer`.
+2. Laufen die Furchen in den Winkelspalten gleich wie bei uns (Drehsinn, 0 = Richtung?) – Screenshot von oben.
+3. Spray-Spalten: Farbe/Deckung wie bei uns? Gülle in den Senken stärker?
+4. Wechsel 01/02-Variante: Sieht man im GE Flecken der zweiten Variante? Wie groß?
+5. Rand zum Gras (2-m-Streifen): ähnlich ausgefranst?
+6. Fernansicht (> 300 m): Farben der DistanceTextures ähnlich?
+Ergebnis (2026-12-10): ✅ lädt, Reihenfolge wie erwartet (je Zeile 4 Richtungen, dann Fertilizer, Manure, Liquid Manure,
+Lime, Straw Chopper, Maize Chopper). Laut Nutzer gibt es mehr Richtungen (22,5°-Schritte, Kanalzahl erhöhbar) – unser
+Shader/Toolkit rechnet mit 2^Kanäle Stufen. Abweichung: im GE echte Höhe (Displacement), v. a. Ridge (Sown) → umgesetzt
+(terrain.md „Feldboden“, Relief). Vergleichskamera Dämme: `--camera -526,74.8,-849,200,-28`.

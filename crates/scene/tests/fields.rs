@@ -79,6 +79,25 @@ fn count(map: &MapDocument, file_id: u32, pred: impl Fn(u32) -> bool) -> usize {
 }
 
 #[test]
+fn paint_ground_with_angle_is_one_undo_step() {
+    let dir = std::env::temp_dir().join("bettereditor_fields_angle_test");
+    let path = make_map(&dir);
+    let mut map = open(&path);
+    let f = map.create_field(&square(10.0, 10.0, 10.0), Vec3::new(15.0, 0.0, 15.0)).unwrap();
+    let r = map.paint_field_ground_with_angle(&[f], 4, Some(5)).unwrap();
+    assert_eq!(r.pixels, 1600);
+    assert_eq!(count(&map, 3, |v| v & 0xF == 4 && (v >> 4) & 7 == 5), 1600, "Typ in Kanal 0–3, Winkel in 4–6");
+    // ohne Winkel bleibt die Richtung erhalten
+    map.paint_field_ground_with_angle(&[f], 2, None).unwrap();
+    assert_eq!(count(&map, 3, |v| v & 0xF == 2 && (v >> 4) & 7 == 5), 1600);
+    assert!(map.undo());
+    assert_eq!(count(&map, 3, |v| v & 0xF == 4 && (v >> 4) & 7 == 5), 1600);
+    assert!(map.undo(), "Typ + Winkel = ein Schritt");
+    assert_eq!(count(&map, 3, |v| v & 0x7F != 0), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn paint_clear_farmland_undo_save_validate_sort() {
     let dir = std::env::temp_dir().join("bettereditor_fields_test");
     let path = make_map(&dir);

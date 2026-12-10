@@ -9,6 +9,8 @@
 //! `y = v / 65535 * heightScale`. Siehe `docs/format/terrain.md`.
 
 use glam::{Mat4, Vec3, Vec4};
+#[cfg(test)]
+use glam::Vec2;
 
 use crate::culling::Frustum;
 
@@ -18,6 +20,9 @@ pub const PATCH_QUADS: u32 = 64;
 /// Zulässiger Höhenfehler eines LOD-Chunks relativ zum Abstand bei `detail = 1` (Winkel in rad; bei 60° FOV und
 /// 1000 px Bildhöhe ≈ 5 px, bei detail 2 ≈ 2,6 px). [`TerrainData::select_chunks`] teilt mit `LOD_ERROR_RATIO / detail`.
 pub const LOD_ERROR_RATIO: f32 = 0.006;
+
+/// Kleinste Schrittweite (Texel) der Feinunterteilung für Displacement (mapUS: 0,125 m Vertexabstand).
+pub const FINE_MIN_STRIDE: f32 = 0.125;
 
 /// Heightmap + Parameter des TerrainTransformGroup.
 #[derive(Clone, Debug)]
@@ -272,15 +277,51 @@ impl TerrainData {
     /// Wählt die Chunks für eine Kamera. `detail`: Unterteilung, solange Abstand < Chunkgröße · detail oder
     /// Höhenfehler des Knotens > Abstand · [`LOD_ERROR_RATIO`] / detail.
     pub fn select_chunks(&self, cam_world: Vec3, frustum: &Frustum, detail: f32, out: &mut Vec<TerrainChunk>) {
+        self.select_chunks_fine(cam_world, frustum, detail, 0.0, out);
+    }
+
+    /// Wie [`Self::select_chunks`]; zusätzlich werden Chunks näher als `fine_radius` (m, 0 = aus) unter Stride 1
+    /// weiter unterteilt (bis [`FINE_MIN_STRIDE`]), damit der Vertex-Shader Displacement darstellen kann. Feine
+    /// Chunks liegen exakt auf der Stride-1-Oberfläche (gleiche Diagonalen), Risse nur durch das Displacement selbst,
+    /// das bis zum Rand des Radius auf 0 ausgeblendet wird.
+    pub fn select_chunks_fine(&self, cam_world: Vec3, frustum: &Frustum, detail: f32, fine_radius: f32, out: &mut Vec<TerrainChunk>) {
         out.clear();
         let inv = self.model.inverse();
         let cam = inv.transform_point3(cam_world);
         let top = self.levels.len() - 1;
-        self.visit(top, 0, 0, cam, frustum, detail, out);
+        self.visit(top, 0, 0, cam, frustum, detail, fine_radius, out);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn visit(&self, level: usize, x: u32, z: u32, cam: Vec3, frustum: &Frustum, detail: f32, out: &mut Vec<TerrainChunk>) {
+    fn visit_fine(&self, x0: f32, z0: f32, stride: f32, (lo, hi): (f32, f32), cam: Vec3, frustum: &Frustum, detail: f32, fine_radius: f32, out: &mut Vec<TerrainChunk>) {
+        let size = PATCH_QUADS as f32 * stride;
+        let (w1, h1) = ((self.width - 1) as f32, (self.height - 1) as f32);
+        if x0 >= w1 || z0 >= h1 {
+            return;
+        }
+        let (ax, az) = self.texel_to_local(x0, z0);
+        let (bx, bz) = self.texel_to_local((x0 + size).min(w1), (z0 + size).min(h1));
+        // Spielraum fürs Displacement (±0,5 m)
+        let amin = Vec3::new(ax, lo - 0.5, az);
+        let amax = Vec3::new(bx, hi + 0.5, bz);
+        let (wmin, wmax) = transform_aabb(&self.model, amin, amax);
+        if !frustum.intersects_aabb(wmin, wmax) {
+            return;
+        }
+        let d = cam.clamp(amin, amax).distance(cam);
+        let chunk_m = size * self.units_per_pixel;
+        if stride > FINE_MIN_STRIDE && d < fine_radius && d < chunk_m * detail {
+            let h = size * 0.5;
+            for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                self.visit_fine(x0 + dx * h, z0 + dz * h, stride * 0.5, (lo, hi), cam, frustum, detail, fine_radius, out);
+            }
+        } else {
+            out.push(TerrainChunk { x0, z0, stride, skirt: 1.0 + (hi - lo) * 0.1 });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(&self, level: usize, x: u32, z: u32, cam: Vec3, frustum: &Frustum, detail: f32, fine_radius: f32, out: &mut Vec<TerrainChunk>) {
         let size = PATCH_QUADS << level; // Texel
         let (x0, z0) = (x * size, z * size);
         if x0 >= self.width - 1 || z0 >= self.height - 1 {
@@ -303,8 +344,10 @@ impl TerrainData {
         let err = l.error[(z * l.n + x) as usize];
         if level > 0 && (d < chunk_m * detail || err > d * LOD_ERROR_RATIO / detail) {
             for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                self.visit(level - 1, x * 2 + dx, z * 2 + dz, cam, frustum, detail, out);
+                self.visit(level - 1, x * 2 + dx, z * 2 + dz, cam, frustum, detail, fine_radius, out);
             }
+        } else if level == 0 && fine_radius > 0.0 && d < fine_radius {
+            self.visit_fine(x0 as f32, z0 as f32, 1.0, (self.raw_to_m(lo), self.raw_to_m(hi)), cam, frustum, detail, fine_radius, out);
         } else {
             out.push(TerrainChunk {
                 x0: x0 as f32,
@@ -381,6 +424,36 @@ pub fn patch_mesh() -> (Vec<[f32; 3]>, Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_chunks_near_camera_only() {
+        let t = TerrainData::new(513, 513, vec![0; 513 * 513], 255.0, 1.0, Mat4::IDENTITY);
+        let eye = Vec3::new(10.0, 3.0, 10.0);
+        let view = Mat4::look_at_rh(eye, Vec3::new(10.0, 0.0, 30.0), Vec3::Y);
+        let f = Frustum::from_view_proj(perspective_reverse_z(1.2, 1.5, 0.1) * view);
+        let mut coarse = Vec::new();
+        t.select_chunks(eye, &f, 2.0, &mut coarse);
+        assert!(coarse.iter().all(|c| c.stride >= 1.0));
+        let mut out = Vec::new();
+        t.select_chunks_fine(eye, &f, 2.0, 25.0, &mut out);
+        assert!(out.iter().any(|c| c.stride == FINE_MIN_STRIDE), "feinste Stufe direkt unter der Kamera");
+        let cam = t.model.inverse().transform_point3(eye);
+        for c in out.iter().filter(|c| c.stride < 1.0) {
+            let size = PATCH_QUADS as f32 * c.stride;
+            let (ax, az) = t.texel_to_local(c.x0, c.z0);
+            let (bx, bz) = t.texel_to_local(c.x0 + size, c.z0 + size);
+            let p = Vec3::new(cam.x.clamp(ax, bx), cam.y, cam.z.clamp(az, bz));
+            // Elternchunk (doppelte Kantenlänge) lag im Radius
+            assert!(Vec2::new(p.x - cam.x, p.z - cam.z).length() < 25.0 + 2.0 * size * std::f32::consts::SQRT_2, "{c:?}");
+        }
+        // Jeder feine Chunk liegt in einem Stride-1-Chunk der groben Auswahl, auf dessen Raster (64 · Stride)
+        for c in out.iter().filter(|c| c.stride < 1.0) {
+            let s = PATCH_QUADS as f32 * c.stride;
+            assert_eq!((c.x0 % s, c.z0 % s), (0.0, 0.0), "{c:?}");
+            let p = coarse.iter().find(|p| p.stride == 1.0 && c.x0 >= p.x0 && c.z0 >= p.z0 && c.x0 + s <= p.x0 + 64.0 && c.z0 + s <= p.z0 + 64.0);
+            assert!(p.is_some(), "{c:?}");
+        }
+    }
     use crate::math::perspective_reverse_z;
 
     fn ramp(w: u32) -> TerrainData {

@@ -21,6 +21,7 @@ use crate::settings::{self, Settings, SettingsWindow};
 use crate::textures::TextureManager;
 use crate::viewport_render::{self, ViewportResources};
 use crate::workspace::{Preset, Tab, WorkspaceLayout};
+use crate::APP_NAME;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,15 +32,15 @@ pub enum PendingAction {
     Close,
 }
 
-/// Titelleiste: `bettereditor – datei.i3d*`.
+/// Titelleiste: `Better GE – datei.i3d*`.
 pub fn window_title(path: Option<&Path>, modified: bool) -> String {
     match path {
         Some(p) => format!(
-            "bettereditor – {}{}",
+            "{APP_NAME} – {}{}",
             p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
             if modified { "*" } else { "" }
         ),
-        None => "bettereditor".to_string(),
+        None => APP_NAME.to_string(),
     }
 }
 
@@ -101,7 +102,7 @@ impl Bench {
     }
 }
 
-pub struct BetterEditorApp {
+pub struct BetterGeApp {
     config: AppConfig,
     layout: WorkspaceLayout,
     panels: PanelState,
@@ -146,7 +147,7 @@ pub struct BetterEditorApp {
     refs_reported: bool,
 }
 
-impl BetterEditorApp {
+impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs) -> Self {
         let crate::CliArgs { map: open, camera: start_camera, bench, select, .. } = cli;
         let ctx = &cc.egui_ctx;
@@ -205,6 +206,9 @@ impl BetterEditorApp {
                     terrain_textures: config.terrain_textures,
                     show_foliage: config.show_foliage,
                     foliage_distance: config.foliage_distance.clamp(0.1, 4.0),
+                    ground_detail: config.ground_detail,
+                    ground_parallax: config.ground_parallax.clamp(0.0, 3.0),
+                    plow_share: config.plow_share,
                     shadows: render::ShadowSettings {
                         enabled: config.shadows,
                         resolution: config.shadow_resolution.clamp(512, 8192),
@@ -230,7 +234,7 @@ impl BetterEditorApp {
             },
             field_toolkit: Default::default(),
         };
-        tracing::info!("bettereditor gestartet – Workspace \"{}\"", config.active_workspace);
+        tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
         let mut app = Self {
             config,
@@ -305,6 +309,9 @@ impl BetterEditorApp {
         self.config.terrain_textures = v.render_settings.terrain_textures;
         self.config.show_foliage = v.render_settings.show_foliage;
         self.config.foliage_distance = v.render_settings.foliage_distance;
+        self.config.ground_detail = v.render_settings.ground_detail;
+        self.config.ground_parallax = v.render_settings.ground_parallax;
+        self.config.plow_share = v.render_settings.plow_share;
         self.config.shadows = v.render_settings.shadows.enabled;
         self.config.shadow_resolution = v.render_settings.shadows.resolution;
         self.config.shadow_distance = v.render_settings.shadows.distance;
@@ -346,7 +353,7 @@ impl BetterEditorApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("{} Über bettereditor", icons::INFO)).clicked() {
+                if ui.button(format!("{} Über {APP_NAME}", icons::INFO)).clicked() {
                     self.show_about = true;
                     ui.close();
                 }
@@ -501,6 +508,21 @@ impl BetterEditorApp {
         changed |= ui
             .checkbox(&mut v.render_settings.terrain_textures, "Terrain-Texturen")
             .on_hover_text("Textur-Layer (Weight-Maps) mit Höhen-Blending; aus = einfarbiges Terrain.")
+            .changed();
+        changed |= ui
+            .checkbox(&mut v.render_settings.ground_detail, "Feldboden")
+            .on_hover_text("Feldzustände aus der Ground-Density-Map (terrainDetail: gegrubbert, gepflügt, gesät, Dünger …) mit den OverlayLayer-Texturen.")
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut v.render_settings.ground_parallax, 0.0..=3.0).text("Bodenrelief").step_by(0.05))
+            .on_hover_text(format!(
+                "Höhe von Dämmen, Furchen, Schollen, Felsen und Wurzeln; 0 = flach, 1 = wie definiert (displacementMaxHeight). Bis zur Sichtweite des DisplacementLayer (mapUS 25 m) echte Geometrie aus den Displacement Maps (Grund-Layer und Feldboden, wirft Schatten), beim Feldboden danach Parallax aus den Height Maps bis {:.0} m.",
+                render::GROUND_PARALLAX_DISTANCE
+            ))
+            .changed();
+        changed |= ui
+            .add_enabled(v.render_settings.ground_detail, egui::Checkbox::new(&mut v.render_settings.plow_share, "Pflugschar auf gepflügten Feldern"))
+            .on_hover_text("customLayer von „plowed“ (plowShare) einblenden. Im Spiel erscheint er nur dort, wo der Pflug gerade gefahren ist (Laufzeit-Flag); der GIANTS Editor hat diese Daten nicht.")
             .changed();
         let names: Vec<String> =
             self.panels.open.as_ref().and_then(|o| o.terrain_tex.layers.as_ref()).map(|l| l.layers.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
@@ -1272,11 +1294,20 @@ impl BetterEditorApp {
             self.materials_dirty = true;
             self.refs_extract_pending = true;
         }
-        // Field Toolkit: geänderte Density Maps an die Foliage geben (betroffene Zellen neu erzeugen)
+        // Field Toolkit: geänderte Density Maps an Feldboden und Foliage geben (betroffene Zellen neu erzeugen)
         if !planes_changed.is_empty() {
             let defs = o.map.plane_defs();
             let base = o.map.base_dir();
             for (file_id, rect) in &planes_changed {
+                // Feldboden: geändertes Rechteck in die GPU-Ground-Map (Malen, Undo/Redo)
+                if Some(*file_id) == o.terrain_tex.ground_file {
+                    if let Some(img) = o.map.plane(*file_id) {
+                        let v = crate::terrain_tex::plane_rect_values(img, *rect);
+                        let r = rect.map(|v| v as u32);
+                        res.scene.update_terrain_ground_map(&rs.queue, r, &v);
+                    }
+                    continue;
+                }
                 let (Some(def), Some(scene::PlaneImage::Gdm(g))) = (defs.iter().find(|d| d.file_id == *file_id), o.map.plane(*file_id)) else { continue };
                 if def.kind != scene::PlaneKind::Foliage {
                     continue;
@@ -1364,7 +1395,7 @@ impl BetterEditorApp {
         }
         // Terrain-Layer: Weights hochladen, Layer-Tabelle bei neuen Texturen, Farbkarte
         let fallback = o.terrain_tex.fallback_index(&self.config.terrain_fallback_layer);
-        if o.terrain_tex.pump(&rs.device, &rs.queue, &mut res.scene, self.panels.textures.as_ref(), fallback, self.materials_dirty) {
+        if o.terrain_tex.pump(&rs.device, &rs.queue, &mut res.scene, &o.map, self.panels.textures.as_ref(), fallback, self.materials_dirty) {
             ctx.request_repaint();
         }
         if o.terrain_tex.busy() {
@@ -1644,8 +1675,8 @@ impl BetterEditorApp {
                 });
             });
 
-        egui::Window::new("Über bettereditor").open(&mut self.show_about).resizable(false).show(ctx, |ui| {
-            ui.label(format!("bettereditor {}", env!("CARGO_PKG_VERSION")));
+        egui::Window::new(format!("Über {APP_NAME}")).open(&mut self.show_about).resizable(false).show(ctx, |ui| {
+            ui.label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
             ui.label("Editor für GIANTS-Engine-Maps (Farming Simulator 25).");
             ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
         });
@@ -1706,7 +1737,7 @@ fn fmt_speed(s: f32) -> String {
     }
 }
 
-impl eframe::App for BetterEditorApp {
+impl eframe::App for BetterGeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -1849,9 +1880,9 @@ mod tests {
 
     #[test]
     fn title_shows_file_and_modified_flag() {
-        assert_eq!(window_title(None, false), "bettereditor");
-        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), false), "bettereditor – mapUS.i3d");
-        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), true), "bettereditor – mapUS.i3d*");
+        assert_eq!(window_title(None, false), "Better GE");
+        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), false), "Better GE – mapUS.i3d");
+        assert_eq!(window_title(Some(Path::new("C:/maps/mapUS.i3d")), true), "Better GE – mapUS.i3d*");
     }
 
     #[test]

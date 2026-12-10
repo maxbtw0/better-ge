@@ -1,7 +1,7 @@
 # Plan: Field Toolkit (eigenes Fenster)
 
 Stand 2026-12-09. Status: **umgesetzt** (F1–F5 + Fenster/Overlay/Zeichenmodus/Startfrucht), GE-Test T8 ✅,
-Feldboden-Rendering (F6) offen. Vorbild: GE-Skript `fieldToolkit.lua` (10.0.0–10.0.11,
+Feldboden-Rendering (F6) umgesetzt (2026-12-10). Vorbild: GE-Skript `fieldToolkit.lua` (10.0.0–10.0.11,
 `scripts/map/farmlandFields/`) bzw. dessen Nachfolger, das Plugin `MapToolkitField.lua` (seit 10.0.12 im MapToolkit,
 gelesen in 10.0.14). Im GE ist es ein Lua-Skript, bei uns ein **eigenes Fenster** (Titel „Field Toolkit“, Menü
 Fenster → Field Toolkit, ein normaler Tab: andocken oder herausziehen wie jedes andere Fenster). Weitere Funde aus dem GE-Ordner:
@@ -135,11 +135,8 @@ Bewusst **nicht** übernommene GE-Eigenheiten: zufällige Debug-Farben, „Map�
 5. **Darstellung**: (a) Feld-Overlay im Viewport (Linien/Punkte/gefüllte Polygone auf Terrainhöhe + 0,1 m,
    Sicherheitsrand, Warnungen, Feldname + ha als Text am Label-Punkt). (b) Farmland-Overlay als Textur über das
    Terrain (GRLE → Farbe nach ID). (c) Nach D-Aktionen die betroffenen Foliage-Zellen neu erzeugen (der Renderer ist
-   zellbasiert, also ein Invalidate-Rechteck). (d) **Abhängigkeit:** Feldboden (`OverlayLayer`/`groundDetail` aus
-   `densityMap_ground`) wird noch nicht gerendert (terrain.md „Offen“). Ohne das sieht man „Felder neu malen“ nur
-   über ein Debug-Overlay der GroundType-Werte. Empfehlung: einfache GroundType-Farbansicht zuerst, echte
-   Overlay-Layer-Texturen danach.
-
+   zellbasiert, also ein Invalidate-Rechteck). (d) Feldboden (`OverlayLayer`/`groundDetail` aus
+   `densityMap_ground`) wird seit 2026-12-10 gerendert (terrain.md „Feldboden“).
 ## Reihenfolge
 | Schritt | Inhalt | Prüfung |
 |---|---|---|
@@ -159,7 +156,8 @@ Bewusst **nicht** übernommene GE-Eigenheiten: zufällige Debug-Farben, „Map�
    Boden kultiviert.
 
 ## Offen
-- F6: Feldboden rendern (OverlayLayer/groundDetail aus densityMap_ground) – bis dahin sieht man „Felder neu malen“ nur im GE.
+- ~~F6: Feldboden rendern~~ ✅ 2026-12-10 (docs/format/terrain.md „Feldboden“); Toolkit malt zusätzlich die Richtung
+  (GroundAngle). GE-Vergleich: T9.
 - Punkte im Viewport direkt ziehen/einfügen (Gizmo funktioniert schon auf den Punkt-Nodes; `insert_field_point` existiert
   im Backend, aber noch ohne UI).
 - Undo für fields.xml-Änderungen (bisher nur Speichern/Nicht-Speichern).

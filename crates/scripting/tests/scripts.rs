@@ -87,10 +87,24 @@ fn place_without_selection_or_terrain_only_prints() {
 }
 
 #[test]
+fn better_ge_api_and_legacy_import_share_selection() {
+    let mut map = doc();
+    let src = "import betterGE as ge
+import bettereditor as be
+assert ge.getSelected() == []
+a = ge.findByName('a')
+child = ge.findByName('child')
+ge.setSelection([child, a])
+assert ge.getSelected() == be.get_selection() == [child, a]
+assert ge.getName(ge.getParent(child)) == 'a'";
+    run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
+}
+
+#[test]
 fn exception_rolls_back_everything() {
     let mut map = doc();
     let before = map.document().to_bytes().unwrap();
-    let src = "import bettereditor as be\nn = be.find_by_name('a')\nbe.set_translation(n, 1, 2, 3.5)\nbe.set_name(n, 'b')\nprint('vorher')\nraise ValueError('kaputt')\n";
+    let src = "import betterGE as ge\nn = ge.findByName('a')\nge.setTranslation(n, 1, 2, 3.5)\nge.setName(n, 'b')\nprint('vorher')\nraise ValueError('kaputt')\n";
     let e = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap_err();
     assert!(e.message.contains("ValueError: kaputt") && e.message.contains("line 6"), "{}", e.message);
     assert_eq!(e.lines, ["vorher"]);
@@ -98,7 +112,7 @@ fn exception_rolls_back_everything() {
     assert_eq!(map.document().to_bytes().unwrap(), before);
     // Syntaxfehler, ungültige Node-Ids
     assert!(run(&script("def ("), Context { map: &mut map, terrain_height: None }).unwrap_err().message.contains("SyntaxError"));
-    let e = run(&script("import bettereditor as be\nbe.get_name(99999)"), Context { map: &mut map, terrain_height: None }).unwrap_err();
+    let e = run(&script("import betterGE as ge\nge.getName(99999)"), Context { map: &mut map, terrain_height: None }).unwrap_err();
     assert!(e.message.contains("kein Scene-Node"), "{}", e.message);
 }
 
@@ -108,7 +122,7 @@ fn system_exit_ends_normally_and_api_outside_run_fails() {
     let out = run(&script("import sys\nprint('a')\nsys.exit()\nprint('b')"), Context { map: &mut map, terrain_height: None }).unwrap();
     assert_eq!(out.lines, ["a"]);
     // Aus einem anderen Thread gibt es keinen Zugriff auf die Map.
-    let src = "import threading, bettereditor as be\nr = []\ndef f():\n    try: be.get_root_nodes()\n    except RuntimeError as e: r.append(str(e))\nt = threading.Thread(target=f)\nt.start(); t.join()\nprint(r[0])";
+    let src = "import threading, betterGE as ge\nr = []\ndef f():\n    try: ge.getRootNodes()\n    except RuntimeError as e: r.append(str(e))\nt = threading.Thread(target=f)\nt.start(); t.join()\nprint(r[0])";
     let out = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
-    assert_eq!(out.lines, ["bettereditor: kein Skriptlauf aktiv"]);
+    assert_eq!(out.lines, ["Better GE: kein Skriptlauf aktiv"]);
 }

@@ -1,6 +1,6 @@
-//! bettereditor – Editor für GIANTS-Engine-Maps (FS25).
+//! Better GE – Editor für GIANTS-Engine-Maps (FS25).
 //!
-//! Aufruf: `bettereditor [--backend dx12|vulkan|auto] [--no-vsync] [--camera x,y,z,yaw,pitch] [--bench s] [map.i3d]`
+//! Aufruf: `betterGE [--backend dx12|vulkan|auto] [--no-vsync] [--camera x,y,z,yaw,pitch] [--bench s] [map.i3d]`
 //! (`--camera`: Startkamera nach dem Laden statt `persp`, Winkel in Grad – für Benchmarks/Screenshots;
 //! `--bench s`: nach dem Laden (inkl. Texturen) `s` Sekunden kontinuierlich rendern, FPS loggen, beenden;
 //! `--select name`: Node nach dem Laden auswählen)
@@ -40,6 +40,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui_wgpu::{self, wgpu};
+
+const APP_NAME: &str = "Better GE";
 
 /// Kommandozeile.
 #[derive(Debug, Default, PartialEq)]
@@ -105,7 +107,8 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("bettereditor")
+            .with_title(APP_NAME)
+            .with_app_id("bettereditor")
             .with_inner_size([1600.0, 950.0])
             .with_min_inner_size([800.0, 500.0]),
         renderer: eframe::Renderer::Wgpu,
@@ -117,9 +120,9 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "bettereditor",
+        APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::BetterEditorApp::new(cc, logs, cfg, cli)))),
+        Box::new(move |cc| Ok(Box::new(app::BetterGeApp::new(cc, logs, cfg, cli)))),
     )
 }
 

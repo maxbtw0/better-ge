@@ -16,6 +16,7 @@ use crate::keybinds::{Command, Keybinds};
 use crate::render_sync::{MeshTable, RenderSync};
 use crate::theme::Theme;
 use crate::workspace::Tab;
+use crate::APP_NAME;
 
 /// Eine geöffnete Map mit abgeleiteten Render-Daten.
 pub struct OpenMap {
@@ -121,7 +122,7 @@ impl PanelState {
 }
 
 fn clipboard_label(clipboard: &scene::SceneClipboard) -> String {
-    format!("BetterEditor – {} kopierte Scenegraph-Objekt(e)", clipboard.len())
+    format!("{APP_NAME} – {} kopierte Scenegraph-Objekt(e)", clipboard.len())
 }
 
 /// Aktionen aus den Panels, die nach dem Zeichnen ausgeführt werden.

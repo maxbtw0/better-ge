@@ -113,8 +113,78 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
   zwischen `lodBlendStart` und `lodBlendEnd` → kein Flimmern der Index-Karte in der Ferne.
 - Layertexturen liegen im Material-Binding-Array (gleiches Laden/Cache wie Materialien, beliebige Größen/Formate).
   Ohne Binding-Arrays: nur Farbkarte bzw. einfarbig.
-- Offen: `OverlayLayer`/`groundDetail` (Feld-Bodentypen aus densityMap_ground.gdm), `displacementMap`,
-  exakte `getBlendWeights`-Formel (GE-Vergleich), baryzentrisch statt bilinear, `terrainDistanceWeight`.
+- Offen: `displacementMap`, exakte `getBlendWeights`-Formel (GE-Vergleich), baryzentrisch statt bilinear,
+  `terrainDistanceWeight`. Feldboden: s. u.
+
+## Feldboden (`DetailLayer` mit `groundDetail`, densityMap_ground)
+Code: `crates/scene/src/terrain_layers.rs` (`OverlayLayer`, `CombinedOverlayLayer`, `GroundDetailDef`),
+`crates/app/src/terrain_tex.rs` (`ground_descs`, Laden), `crates/render/src/terrain_textures.rs` (GPU),
+`crates/render/src/shaders/terrain.wgsl` (`ground_detail`). Testmap: T9 (`docs/ge-tests.md`).
+```xml
+<OverlayLayer type="groundDetail" name="plowed01" detailMapId normalMapId heightMapId displacementMapId unitSize="2.65"
+              displacementMaxHeight="0.25" blendContrast="0.5" noiseScale="0.5" …/>
+<CombinedOverlayLayer name="plowed" type="groundDetail" layers="plowed01;plowed02" customLayer="plowShare"/>
+<DetailLayer name="terrainDetail" densityMapId="614" numDensityMapChannels="11" combinedValuesChannels="0 4 0;4 3 0;7 3 0;10 1 0"
+             channelOverlayTypes="groundDetail;;spray" viewDistance="75" blendOutDistance="5">
+  <Group name="GroundType" firstChannel="0" numChannels="4"> <Option value="1" name="Stubble Tillage"/> … </Group>
+  <DistanceTexture match="1;*;0" fileId="615"/>  <!-- match = Typ;Winkel;Spray, * = beliebig -->
+</DetailLayer>
+```
+- Kanäle (mapUS, = `maps_fieldGround.xml`) [V Daten]: Typ 0–3, Winkel 4–6, Spray 7–9, Wasser 10. Die Gruppen von
+  `combinedValuesChannels` sind positional Typ/Winkel/Spray/Wasser (GIANTS `terrainDetailShifts` x/y/z/w) [V Shader-Code].
+- **Wert → Layer [H, gestützt]:** Typwert v = der v-te `CombinedOverlayLayer` vom Typ `channelOverlayTypes[0]`
+  (`groundDetail`) in Dokumentreihenfolge, Spraywert v = der v-te vom Typ `spray`. In mapUS stimmen alle 15 Typnamen
+  und 6 Spraynamen in Reihenfolge mit `maps_fieldGround.xml` überein (Test `scene::terrain_layers::tests::map_us_layers`).
+  GE-Bestätigung: T9.
+- Winkel [V Shader-Code `applyRot`]: UV um Wert / (1 + Maske) · π gedreht (3 Bit → 22,5°-Schritte, 0–157,5°), Normalen
+  um −Winkel. Die i3d-Optionsnamen („-22.5 Degrees“ … „-177.5 Degrees“) passen nicht exakt dazu; Drehsinn gegenüber dem GE
+  im GE-Vergleich T9 unauffällig.
+- Spray [V Shader-Code `processSpray`]: Diffuse des Spray-Layers (eigene Kachelung, ungedreht) per dessen Alpha
+  über den Boden; Spraytyp 3 (Gülle) zusätzlich nach Höhe (`getManureLerpFactor`, sammelt sich in Senken).
+- Rand zum Grundterrain [V Shader-Code]: Gewicht der Feldboden-Texel + (Rauschen − 0,5) · 2 · `noiseScale`, geschärft
+  `saturate((w − 0,25) / 0,5)`; Rauschen = `noiseMap` mit Terrain-UV · 192. Innerhalb des Feldbodens Höhen-Blending wie
+  beim Grundterrain (Diffuse-Alpha, `blendContrast`).
+- Varianten 01/02 [H]: welche Variante die Engine wo zeigt, steht nicht im Shader-Code (`getDetailIndicesAndWeights`
+  liegt im verschlüsselten Kern). Wir mischen per prozeduralem Rauschen mit ~32-m-Flecken (in Vertex- und Fragment-Shader
+  gleich, damit Displacement und Textur zusammenpassen).
+- **Relief [V Shader-Code, H Maßstab]:** GIANTS verschiebt die Geometrie (`DisplacementLayer` mapUS
+  `viewDistance="25" blendOutDistance="5" maxHeight="0.2"`, `terrainDisplacementMap`) und nutzt die `heightMap` zusätzlich
+  für Parallax (`processHeightmapPixel`, 0,5 = neutral). Displacement-Maps der Overlays [V Daten]: BC4 32², flache Böden
+  ≈ 0,5 (±0,05), `ridge*`/`ridgeSown*` je Kachel 4 Dämme: 6 Texel 0,9 (Krone) + 2 Texel 0,2 (Rinne), `plowed` 0,27–0,53,
+  `plowShare` 0. GE-Bild (Nutzer, 2026-12-10, Ridge (Sown)): runde Dämme, schmale tiefe Rinnen, an Winkelgrenzen gezackt.
+  **Wir:** Terrain-Chunks näher als die Sichtweite werden unter Stride 1 bis 0,125 Texel (bei mapUS 0,125 m) verfeinert
+  (`TerrainData::select_chunks_fine`, feine Punkte exakt auf der Stride-1-Oberfläche); der Vertex-Shader verschiebt um
+  (Wert · 2 − 1) · `displacementMaxHeight` [H] (Dämme −0,15…+0,2 m), gewichtet wie der Feldboden (2×2 Ground-Texel,
+  Winkel, Variante), volle Höhe bis Sichtweite − Ausblendstrecke, Normalen aus dem Gradienten. Zwischen den 32²-Texeln
+  Smoothstep statt linear (runde Kanten, Extremwerte bleiben) [H, nach GE-Bild]. Parallax Occlusion Mapping (10–28 Schritte)
+  nur außerhalb des Displacement-Bereichs, bis 60 m. Regler „Feldboden-Relief“ (Ansicht) skaliert beides.
+  **Höhenmaßstab (Wert · 2 − 1) · displacementMaxHeight ist nicht verifiziert** (Nutzer 2026-12-10: „nicht ganz optimal,
+  sieht optisch aber gut aus“) – bei einem GE-Messvergleich (Damm-Höhe im GE nachmessen) ggf. nachjustieren.
+- **Grundterrain-Displacement [V Daten, H Maßstab]:** Jeder `<Layer>` hat `displacementMapId` (BC4 32²) und
+  `displacementMaxHeight` (mapUS 0,25, Steinplatten/Sand 0,125, mudPebbles/gravelSmall 0). Werte: Asphalt, Gras, Sand
+  exakt 0,5 (flach) → bestätigt 0,5 = neutral; Relief bei forestRockRoots (0,49–0,74), rock/rockForest, pebbles. Wir mischen
+  die Layer im Vertex-Shader nach den Weight-Maps (2×2 Texel bilinear, wie die Textur) und legen den Feldboden mit seinem
+  Anteil darüber. Gemeinsames Displacement-Array: Ebenen 0…85 Grund-Layer, dahinter die 37 Overlays.
+- **Pflugschar (`customLayer`) [V Shader-Code]:** `readCustomLayer` mischt Farbe, Normale, Höhe und Porosität des
+  Custom-Layers (mapUS: `plowShare` bei „plowed“, feiner glatt geschnittener Boden, Displacement-Map durchgehend 0) mit
+  `customBlendFactor` = Custom-Flag der Laufzeit-Displacement-Karte (`sampleDisplacementCustomFlagUV`), die das Spiel
+  hinter dem Pflug schreibt. Die gibt es in keiner Datei → im Editor Schalter „Pflugschar auf gepflügten Feldern“
+  (Ansicht, Standard aus = wie der GE ohne Laufzeitdaten [H]). Das Displacement der Pflugschar wird nicht übernommen.
+- **Schatten des Reliefs:** Selbstschatten per Raymarching im Fragment-Shader (`displacement_shadow`): vom Pixel 10 Schritte
+  Richtung Sonne (bis min(1,5 m, 0,5 m / Steigung)), Höhe = Stride-1-Terrain + Displacement; ragt die Oberfläche über den
+  Strahl → Schatten, kombiniert per min() mit den Sonnenschatten. Kostet bei mapUS/RTX 3070 kaum etwas (128 FPS am
+  Damm-Feld). Ein Terrain-Shadow-Pass (feine Chunks in Kaskade 0/1) wurde verworfen: im Wald (x 424, z −31) verdunkelte er
+  die Lichtflecken unter dem Blätterdach, bis der Caster ~2 m abgesenkt wurde; Akne, veraltete Shadow Map, Schürzen,
+  Grund-Layer-Displacement und Kaskade 1 als Ursache ausgeschlossen, echte Ursache offen. Großflächige Geländeschatten
+  (Hügel) gibt es damit weiterhin nicht.
+- Ferne [V Shader-Code]: `DistanceTexture` je (Typ, Winkel, Spray) wird in die LOD-Farbe eingebacken und mit
+  Terrain-UV · 16 gekachelt, Winkel auf 0°/90° quantisiert (`quantizeRotation`). Auswahl bei mehreren Treffern [H]: Eintrag
+  mit den meisten festen Feldern (1;*;1 → stubbleTillageFertilized vor *;*;1 → fertilizer). Wir blenden zwischen
+  `lodBlendStart` und `lodBlendEnd` auf die DistanceTexture über (ohne Treffer: Mittelfarbe des Layers).
+- Wasser (Kanal 10, nass) wird nicht dargestellt (Editor zeigt trockenes Wetter).
+- mapUS-Basegame: densityMap_ground ist leer (alle 0) – Feldzustände setzt das Spiel zur Laufzeit aus `fields.xml`.
+- Editor: Ground-Map (4096², R16Uint, 32 MB) wird im Hintergrund dekodiert; Field-Toolkit-Änderungen (und Undo/Redo)
+  laden nur das geänderte Rechteck nach (`planes_changed`).
 
 ## GRLE (Info-Layer) [V] – 46/46 Basegame-Dateien byte-identisch
 ```

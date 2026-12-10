@@ -55,6 +55,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   - **Blender**: mittlere Maustaste = Orbit, Shift+MMB = Pan, Mausrad = Zoom.
 
 ## Skript-API [E: Python]
+- Python-Skripte in Better GE verwenden `import betterGE as ge`. `ge.getSelected()` liefert die ausgewählten Nodes in Auswahlreihenfolge.
 - Alle Editor-Funktionen sind Befehle/Abfragen im Rust-Kern; UI und Skripte nutzen dieselben Befehle → alles skriptbar
   und undo-fähig. Bindings werden generiert (PyO3, eingebettetes CPython).
 - Performance: rechenintensive Operationen (Malen auf 4096²-Karten, Massen-Node-Operationen) sind Batch-Befehle im
@@ -76,7 +77,7 @@ crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX1
                    Shader-XMLs (`shader_xml`: Parser, Material-Auflösung, Shader-Familien, docs/format/shaders.md)
 crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending,
                    Shader-Familien: Baum-Laub mit Maske, Halbkugel-Oktaeder-Impostor)
-crates/app       – Binary `bettereditor` (egui + egui_dock); ReferenceNodes: `references.rs` (Hintergrund-Loader,
+crates/app       – Binary `betterGE` (egui + egui_dock); ReferenceNodes: `references.rs` (Hintergrund-Loader,
                    Bibliothek, Flattening), Geometrie per `SceneRenderer::append_geometry` an die Arena gehängt
 ```
 Tests: `cargo test` (schnell, nutzt mapUS/samples falls vorhanden), `cargo test -- --ignored` (Basegame-Sweep).

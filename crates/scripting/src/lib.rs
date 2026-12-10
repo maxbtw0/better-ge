@@ -1,13 +1,13 @@
-//! Python-Skripte für bettereditor (eingebettetes CPython über PyO3).
+//! Python-Skripte für Better GE (eingebettetes CPython über PyO3).
 //!
 //! Ein Skript ist eine `.py`-Datei mit Kopfzeilen wie im GIANTS Editor:
 //! ```text
 //! # Name: Place Objects on Terrain
 //! # Description: Setzt die ausgewählten Objekte auf das Terrain
 //! ```
-//! Skripte sprechen den Editor über das Modul `bettereditor` an (siehe [`api`]). Alle Änderungen laufen über
-//! Commands des [`MapDocument`]; ein Skriptlauf ist genau ein Undo-Schritt und wird bei einer Exception komplett
-//! zurückgerollt.
+//! Mit `import betterGE as ge` greifen Skripte auf die API zu (siehe [`api`]), etwa mit `ge.getSelected()`.
+//! Alle Änderungen laufen über Commands des [`MapDocument`]. Ein Skriptlauf ist genau ein Undo-Schritt und
+//! wird bei einer Exception komplett zurückgerollt.
 //!
 //! Die EXE linkt gegen `python3.dll` (stabile ABI, jedes Python >= 3.8): Python muss installiert und im PATH sein.
 

@@ -467,7 +467,8 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         foliage_billboard: false,
         plant_rotation: None,
         vertex_paint: None,
-        hidden: false,
+        // VS_END blendet bei cShared4 < 1 aus, bei Schnee und Eiszapfen gleichermaßen.
+        hidden: ms.family == ShaderFamily::SnowHeap,
         ocean: (ms.family == ShaderFamily::Ocean).then(OceanShader::default),
     };
     let Some(r) = &ms.resolved else { return out };
@@ -568,7 +569,7 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
                 flow: if r.has_define("FLOW_MAP") { map_source("flowMap") } else { None },
             });
         }
-        ShaderFamily::Generic | ShaderFamily::Standard => {}
+        ShaderFamily::SnowHeap | ShaderFamily::Generic | ShaderFamily::Standard => {}
     }
     out
 }
@@ -789,6 +790,32 @@ mod tests {
             let shader = shader_render_of(&decals, material);
             let desc = material_desc(material, Some(&shader), &|_, _| None);
             assert_eq!(desc.pass(), render::MaterialPass::Hidden, "{name}");
+        }
+    }
+
+    #[test]
+    fn snow_heap_and_icicle_materials_are_hidden() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let cache = ShaderCache::default();
+        let file = |id| map.file(id).map(|f| (f.filename.clone(), f.path.clone()));
+        for (id, variation) in [(524, None), (359, Some("icicle"))] {
+            let material = map.material(id).unwrap();
+            assert_eq!(material.custom_shader_variation.as_deref(), variation);
+            let shader = cache.material_shader(material, &file).unwrap();
+            let render = shader_render(&shader, &|f| map.resolve_path(f));
+            let desc = material_desc(material, Some(&render), &|_, _| None);
+            assert_eq!(desc.pass(), render::MaterialPass::Hidden, "{}", material.name);
+            if shader.path.is_file() {
+                let resolved = shader.resolved.as_ref().expect("Basegame-Shader-XML muss lesbar sein");
+                assert!(resolved.variation_known);
+                assert_eq!(resolved.has_define("ICICLE"), variation.is_some());
+                assert!(resolved.parameters.is_empty());
+                let [sparkles] = resolved.maps.as_slice() else { panic!("genau eine Custom-Map erwartet") };
+                assert_eq!(sparkles.name, "mSparklesNormal");
+                assert!(!sparkles.srgb);
+                assert_eq!(sparkles.default_filename.as_deref(), Some("$data/shared/sparkles_normal.png"));
+            }
         }
     }
 

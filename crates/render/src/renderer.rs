@@ -89,7 +89,17 @@ pub struct RenderSettings {
     pub show_foliage: bool,
     /// Faktor auf die Foliage-Sichtweiten (`viewDistance` der Foliage-XMLs).
     pub foliage_distance: f32,
+    /// Feldboden (DetailLayer `groundDetail`: gegrubbert, gepflügt, …) anzeigen.
+    pub ground_detail: bool,
+    /// Faktor auf das Bodenrelief: Displacement (Grund-Layer und Feldboden) und Parallax des Feldbodens (0 = flach).
+    pub ground_parallax: f32,
+    /// Pflugschar (`customLayer` von „plowed“) auf gepflügten Feldern einblenden. GIANTS blendet sie nur, wo das Spiel
+    /// zur Laufzeit ein Flag in die Displacement-Karte schreibt (hinter dem Pflug) – im Editor gibt es das nicht.
+    pub plow_share: bool,
 }
+
+/// Reichweite (m) des Feldboden-Parallax; ausgeblendet ab 60 % davon.
+pub const GROUND_PARALLAX_DISTANCE: f32 = 60.0;
 
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -114,6 +124,9 @@ impl Default for RenderSettings {
             terrain_fallback_layer: 0,
             show_foliage: true,
             foliage_distance: 1.0,
+            ground_detail: true,
+            ground_parallax: 1.0,
+            plow_share: false,
         }
     }
 }
@@ -666,6 +679,13 @@ struct TerrainUniform {
     lod_params: [f32; 4],
     /// Farbkarte vorhanden, Detailtexturen an, Detail-Normalen an, –
     detail_params: [f32; 4],
+    /// Feldboden aktiv, Ground-Map-Größe, Parallax-Tiefenfaktor (0 = aus), Parallax-Reichweite (m)
+    ground_params: [f32; 4],
+    /// Wiederholungen der Distanz-Texturen über das Terrain, Displacement-Faktor (0 = aus), Displacement-Sichtweite,
+    /// Ausblendstrecke (m)
+    ground_params2: [f32; 4],
+    /// Position der Hauptkamera (Welt; Displacement-Ausblendung auch im Shadow-Pass), Pflugschar-Anteil
+    ground_params3: [f32; 4],
 }
 
 /// Der Szenen-Renderer. Unabhängig von egui: arbeitet nur mit wgpu-Device/Queue/RenderPass.
@@ -721,6 +741,12 @@ pub struct SceneRenderer {
     terrain_tex: TerrainTextures,
     /// lodBlendStart/-End (m): Übergang Detailtexturen → Farbkarte.
     terrain_lod_blend: (f32, f32),
+    /// Feldboden-Displacement: Sichtweite und Ausblendstrecke (m, GIANTS `DisplacementLayer`).
+    ground_displacement: (f32, f32),
+    /// Radius der Feinunterteilung bei der letzten Chunk-Auswahl.
+    last_fine: f32,
+    /// Position der Hauptkamera (Displacement-Ausblendung).
+    eye: Vec3,
     /// Aufs Terrain projizierte terrainDecals.
     decals: crate::decal_gpu::DecalGpu,
     foliage: crate::foliage_gpu::FoliageGpu,
@@ -826,9 +852,10 @@ impl SceneRenderer {
             label: Some("terrain layout"),
             entries: &[
                 uniform_entry(0, std::mem::size_of::<TerrainUniform>() as u64),
+                // Heightmap auch im Fragment-Shader (Selbstschatten des Displacements)
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Uint,
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -837,9 +864,24 @@ impl SceneRenderer {
                     count: None,
                 },
                 storage_entry(2, wgpu::ShaderStages::VERTEX, std::mem::size_of::<TerrainChunk>() as u64),
-                fragment_texture_entry(3, wgpu::TextureSampleType::Uint),
-                fragment_texture_entry(4, wgpu::TextureSampleType::Float { filterable: false }),
-                storage_entry(5, wgpu::ShaderStages::FRAGMENT, std::mem::size_of::<crate::terrain_textures::GpuTerrainLayer>() as u64),
+                // Weights und Layer-Tabelle auch im Vertex-Shader (Displacement der Grund-Layer)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage_entry(5, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<crate::terrain_textures::GpuTerrainLayer>() as u64),
                 fragment_texture_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
@@ -851,6 +893,30 @@ impl SceneRenderer {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                storage_entry(10, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<crate::terrain_textures::GpuTerrainLayer>() as u64),
+                storage_entry(11, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<crate::terrain_textures::GpuGroundMeta>() as u64),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1203,6 +1269,9 @@ impl SceneRenderer {
             terrain: None,
             terrain_tex: TerrainTextures::new(device, queue),
             terrain_lod_blend: (200.0, 300.0),
+            ground_displacement: (25.0, 5.0),
+            last_fine: 0.0,
+            eye: Vec3::ZERO,
             decals,
             foliage,
             material_foliage: vec![(true, false)],
@@ -1442,8 +1511,28 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&tex.color_view) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&tex.sampler) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&tex.gather_sampler) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&tex.ground_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: tex.ground_layers.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: tex.ground_meta.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&tex.disp_view) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&tex.disp_sampler) },
             ],
         })
+    }
+
+    fn ground_active(&self) -> bool {
+        let (st, tt) = (&self.settings, &self.terrain_tex);
+        st.ground_detail && st.terrain_textures && tt.ground_size.is_some() && tt.ground_layer_count > 0
+    }
+
+    /// Displacement-Faktor (0 = aus): Relief-Regler, mit Terrain-Texturen und geladenen Displacement-Maps.
+    fn displacement_factor(&self) -> f32 {
+        let tt = &self.terrain_tex;
+        if self.settings.terrain_textures && tt.has_displacement && (tt.weights.is_some() || self.ground_active()) {
+            self.settings.ground_parallax.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn write_terrain_uniform(&self, queue: &wgpu::Queue, t: &TerrainGpu) {
@@ -1462,6 +1551,15 @@ impl SceneRenderer {
             layer_params: [b(active), slots as f32, fallback as f32, tt.layer_count as f32],
             lod_params: [ww as f32, wh as f32, lod0, lod1.max(lod0 + 1.0)],
             detail_params: [b(tt.has_color_map), b(tt.weights.is_some() && st.textures), b(st.normal_maps), tt.noise.filter(|_| st.textures).map_or(0.0, |t| t.0 as f32)],
+            ground_params: [
+                b(self.ground_active()),
+                tt.ground_size.unwrap_or(1) as f32,
+                if st.textures { st.ground_parallax.max(0.0) } else { 0.0 },
+                GROUND_PARALLAX_DISTANCE,
+            ],
+            // GIANTS: Distanz-/LOD-Texturen mit defaultTexCoords · 16 [V terrainShader.xml]
+            ground_params2: [16.0, self.displacement_factor(), self.ground_displacement.0, self.ground_displacement.1.max(0.01)],
+            ground_params3: [self.eye.x, self.eye.y, self.eye.z, b(st.plow_share)],
         };
         queue.write_buffer(&t.uniform, 0, bytemuck::bytes_of(&u));
     }
@@ -1477,6 +1575,34 @@ impl SceneRenderer {
     pub fn set_terrain_layers(&mut self, queue: &wgpu::Queue, layers: &[TerrainLayerDesc], lod_blend: (f32, f32)) {
         self.terrain_tex.set_layers(queue, layers);
         self.terrain_lod_blend = lod_blend;
+    }
+
+    /// Feldboden-Density-Map (Kantenlänge, Werte zeilenweise) hochladen; `None` = kein Feldboden.
+    pub fn set_terrain_ground_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: Option<(u32, &[u16])>) {
+        self.terrain_tex.set_ground_map(device, queue, map);
+    }
+
+    /// Rechteck `[x, y, w, h]` der Feldboden-Map aktualisieren (nach dem Malen/Undo).
+    pub fn update_terrain_ground_map(&mut self, queue: &wgpu::Queue, rect: [u32; 4], data: &[u16]) -> bool {
+        self.terrain_tex.update_ground_map(queue, rect, data)
+    }
+
+    /// Displacement-Maps (Grund-Layer + Overlays) und Sichtweite/Ausblendstrecke des `DisplacementLayer` (m).
+    pub fn set_terrain_displacement(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        d: Option<&crate::terrain_textures::TerrainDisplacementRef<'_>>,
+        view: (f32, f32),
+    ) {
+        self.terrain_tex.set_displacement(device, queue, d);
+        self.ground_displacement = view;
+        self.cull_dirty = true;
+    }
+
+    /// Overlay-Layer und Wert-Tabellen des Feldbodens.
+    pub fn set_terrain_ground_layers(&mut self, queue: &wgpu::Queue, layers: &[crate::terrain_textures::GroundLayerDesc], tables: &crate::terrain_textures::GroundTables) {
+        self.terrain_tex.set_ground_layers(queue, layers, tables);
     }
 
     /// Noise-Map des Terrains (GIANTS `noiseMap`, dirtValue); `None` = keine Variation.
@@ -1535,6 +1661,7 @@ impl SceneRenderer {
 
     /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams, time: f32) {
+        self.eye = camera.position;
         let mut u = CameraUniform::new(camera, self.settings.sun_direction, self.settings.sun_intensity);
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
@@ -1621,7 +1748,9 @@ impl SceneRenderer {
         // Culling nur bei Änderung von Kamera, Instanzen oder Einstellungen
         let vp = camera.view_proj();
         let key = (vp, camera.position, self.settings.use_view_distance);
-        if self.cull_dirty || self.last_cull != Some(key) {
+        // Feinunterteilung fürs Feldboden-Displacement (Radius = Sichtweite des DisplacementLayer)
+        let fine_radius = if self.displacement_factor() > 0.0 { self.ground_displacement.0 } else { 0.0 };
+        if self.cull_dirty || self.last_cull != Some(key) || self.last_fine != fine_radius {
             let t = Instant::now();
             let frustum = Frustum::from_view_proj(vp);
             let mut visible = std::mem::take(&mut self.visible);
@@ -1647,8 +1776,10 @@ impl SceneRenderer {
             if !self.visible.is_empty() {
                 rebind |= self.visible_buf.write_all(device, queue, bytemuck::cast_slice(&self.visible));
             }
+            self.last_fine = fine_radius;
             if let Some(tg) = &mut self.terrain {
-                tg.data.select_chunks(camera.position, &frustum, self.settings.terrain_detail.max(0.5), &mut tg.chunk_list);
+                let fine = fine_radius;
+                tg.data.select_chunks_fine(camera.position, &frustum, self.settings.terrain_detail.max(0.5), fine, &mut tg.chunk_list);
                 self.decals.update_lod(queue, &tg.data, &tg.chunk_list);
                 let set = &self.set;
                 self.decals.cull(&frustum, camera.position, self.settings.use_view_distance, |slot| set.slot_cull(slot, &self.passes));

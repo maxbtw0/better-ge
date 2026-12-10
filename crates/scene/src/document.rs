@@ -977,7 +977,8 @@ impl MapDocument {
                 })?;
                 Ok((none, delta))
             }
-            Command::SetMaterialTexture { material, slot, filename } => self.apply_material_texture(*material, slot, filename.as_deref()),
+            Command::SetMaterialTexture { material, slot, filename } => self.apply_material_texture(*material, slot, None, filename.as_deref()),
+            Command::SetCustomMap { material, name, filename } => self.apply_material_texture(*material, "Custommap", Some(name), filename.as_deref()),
             Command::SetCustomParameter { material, name, value } => self.apply_custom_parameter(*material, name, value.as_deref()),
         }
     }
@@ -1022,7 +1023,7 @@ impl MapDocument {
         }
     }
 
-    fn apply_material_texture(&mut self, mat: NodeId, slot: &str, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
+    fn apply_material_texture(&mut self, mat: NodeId, slot: &str, custom_name: Option<&str>, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(mat)?;
         if self.doc.tag(mat) != "Material" {
             return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
@@ -1030,7 +1031,12 @@ impl MapDocument {
         if slot.is_empty() || !slot.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(SceneError::Invalid(format!("invalid texture slot {slot:?}")));
         }
-        let existing = self.doc.children(mat).find(|&c| self.doc.tag(c) == slot);
+        if custom_name.is_some_and(str::is_empty) {
+            return Err(SceneError::Invalid("empty custom map name".into()));
+        }
+        let existing = self.doc.children(mat).find(|&c| {
+            self.doc.tag(c) == slot && custom_name.is_none_or(|name| self.doc.get(c, "name").as_deref() == Some(name))
+        });
         let root = self.doc.root();
         let mut slots = Vec::new();
         let mut attr_nodes = vec![mat];
@@ -1061,13 +1067,17 @@ impl MapDocument {
                 // insertion index (element children) for a new slot element
                 let rank = |t: &str| crate::tables::MATERIAL_SLOT_ORDER.iter().position(|s| *s == t);
                 let elems: Vec<NodeId> = self.doc.children(mat).collect();
-                let at = match rank(slot) {
-                    Some(r) => elems
-                        .iter()
-                        .position(|&c| rank(self.doc.tag(c)).is_some_and(|rc| rc > r))
-                        .or_else(|| elems.iter().rposition(|&c| rank(self.doc.tag(c)).is_some()).map(|i| i + 1))
-                        .unwrap_or(elems.len()),
-                    None => elems.len(),
+                let at = if custom_name.is_some() {
+                    elems.iter().rposition(|&c| matches!(self.doc.tag(c), "CustomParameter" | "Custommap")).map_or(0, |i| i + 1)
+                } else {
+                    match rank(slot) {
+                        Some(r) => elems
+                            .iter()
+                            .position(|&c| rank(self.doc.tag(c)).is_some_and(|rc| rc > r))
+                            .or_else(|| elems.iter().rposition(|&c| rank(self.doc.tag(c)).is_some()).map(|i| i + 1))
+                            .unwrap_or(elems.len()),
+                        None => elems.len(),
+                    }
                 };
                 let (slot, name) = (slot.to_string(), name.to_string());
                 let (_, delta) = history::record(&mut self.doc, slots, structural, attr_nodes, |d| {
@@ -1082,7 +1092,11 @@ impl MapDocument {
                     match existing {
                         Some(e) => d.set(e, "fileId", &fid.to_string()),
                         None => {
-                            let e = d.create_element_with(&slot, &[("fileId", &fid.to_string())]);
+                            let fid = fid.to_string();
+                            let e = match custom_name {
+                                Some(name) => d.create_element_with(&slot, &[("name", name), ("fileId", &fid)]),
+                                None => d.create_element_with(&slot, &[("fileId", &fid)]),
+                            };
                             d.insert_child(mat, at, e)?;
                         }
                     }
