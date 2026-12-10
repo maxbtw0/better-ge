@@ -77,11 +77,13 @@ pub struct SettingsWindow {
     initial: Settings,
     draft: Settings,
     first_frame: bool,
-    next_position: Option<egui::Pos2>,
+    position: Option<egui::Pos2>,
+    dialog_sizes: [Option<egui::Vec2>; 2],
     recording: Option<Command>,
     keybind_error: Option<(Command, String)>,
     keybind_search: String,
     keyboard: KeyboardPreview,
+    keyboard_match: usize,
     pub save_error: Option<String>,
 }
 
@@ -93,11 +95,13 @@ impl SettingsWindow {
             initial: initial.clone(),
             draft: initial,
             first_frame: true,
-            next_position: None,
+            position: None,
+            dialog_sizes: [None, None],
             recording: None,
             keybind_error: None,
             keybind_search: String::new(),
             keyboard: KeyboardPreview::default(),
+            keyboard_match: 0,
             save_error: None,
         }
     }
@@ -164,29 +168,41 @@ impl SettingsWindow {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Action> {
         let first_frame = std::mem::take(&mut self.first_frame);
         let id = egui::Id::new("editor-settings");
+        let show_keyboard = self.page == Page::Keybinds && self.keyboard.visible;
+        let size_slot = usize::from(show_keyboard);
+        let custom_size = self.dialog_sizes[size_slot];
+        let screen = ctx.content_rect();
+        let max_size = (screen.size() - egui::vec2(36.0, 36.0)).max(egui::Vec2::splat(1.0));
+        let min_size = egui::vec2(490.0, if show_keyboard { 405.0 } else { 205.0 }).min(max_size);
+        let default_size = if show_keyboard {
+            egui::vec2(980.0, 640.0)
+        } else if self.page == Page::Keybinds {
+            egui::vec2(640.0, 435.0)
+        } else {
+            egui::vec2(640.0, 280.0)
+        };
+        let size = custom_size
+            .unwrap_or(default_size)
+            .max(min_size)
+            .min(max_size);
         let mut area = egui::Area::new(id)
             .kind(egui::UiKind::Modal)
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
+            .default_pos(screen.center())
             .movable(false);
-        if let Some(position) = self.next_position.take() {
-            area = area.current_pos(position);
+        if let Some(position) = self.position {
+            area = area.pivot(egui::Align2::LEFT_TOP).current_pos(position);
         }
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(egui::Frame::window(&ctx.global_style()));
         let modal = modal.show(ctx, |ui| {
-            let width_limit = if self.page == Page::Keybinds {
-                if self.keyboard.visible {
-                    1040.0
-                } else {
-                    530.0
-                }
-            } else {
-                420.0
-            };
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, width_limit));
+            ui.set_width(size.x);
+            if show_keyboard {
+                ui.set_min_height(size.y);
+            }
+            let top = ui.next_widget_position().y;
             let heading = ui.heading("Einstellungen");
             let title_bar = egui::Rect::from_min_max(
                 heading.rect.min,
@@ -217,58 +233,100 @@ impl SettingsWindow {
             if previous_page != self.page {
                 self.recording = None;
                 self.keybind_error = None;
+                ctx.request_repaint();
             }
             ui.separator();
             if self.page == Page::Keybinds {
                 self.keybind_toolbar(ui);
             }
 
-            let height_limit = if self.page == Page::Keybinds {
-                if self.keyboard.visible {
-                    610.0
+            let footer_height = ui.spacing().interact_size.y.max(24.0);
+            let footer_space = footer_height
+                + 2.0 * ui.spacing().item_spacing.y
+                + 8.0
+                + if self.save_error.is_some() { 30.0 } else { 0.0 };
+            let content_bottom = top + size.y - footer_space;
+            let (matches, jump, scroll_to_top) =
+                if self.page == Page::Keybinds && show_keyboard && self.keyboard.visible {
+                    let available = content_bottom - ui.next_widget_position().y;
+                    // Unter der Tastatur bleiben Platz für den Status und mehrere Listeneinträge.
+                    self.keyboard_section(ui, available - 146.0)
                 } else {
-                    430.0
-                }
-            } else {
-                180.0
-            };
-            let content_height = (ctx.content_rect().height() - 160.0).clamp(0.0, height_limit);
-            egui::ScrollArea::vertical()
+                    (Vec::new(), None, false)
+                };
+            let content_height = (content_bottom - ui.next_widget_position().y).max(1.0);
+            let mut list = egui::ScrollArea::vertical()
                 .id_salt(("settings-content", self.page as u8))
-                .auto_shrink([false, false])
-                .max_height(content_height)
-                .show(ui, |ui| {
-                    ui.add_space(8.0);
-                    match self.page {
-                        Page::Navigation => self.navigation(ui),
-                        Page::Viewport => self.viewport(ui),
-                        Page::Graphics => self.graphics(ui),
-                        Page::Keybinds => self.keybinds(ui),
-                    }
-                });
+                .auto_shrink([false, custom_size.is_none() && !show_keyboard])
+                .animated(false)
+                .max_height(content_height);
+            if scroll_to_top {
+                list = list.vertical_scroll_offset(0.0);
+            }
+            list.show(ui, |ui| {
+                ui.add_space(8.0);
+                match self.page {
+                    Page::Navigation => self.navigation(ui),
+                    Page::Viewport => self.viewport(ui),
+                    Page::Graphics => self.graphics(ui),
+                    Page::Keybinds => self.keybinds(ui, &matches, jump),
+                }
+            });
 
             ui.separator();
             if let Some(error) = &self.save_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let action = ui
-                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let save = egui::Button::new("Speichern").fill(ui.visuals().selection.bg_fill);
-                    if ui.add_enabled(self.draft != self.initial, save).clicked() {
-                        return Some(Action::Save(self.draft.clone()));
-                    }
-                    ui.button("Abbrechen").clicked().then_some(Action::Cancel)
-                })
+            let (action, resize) = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), footer_height),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let (_, rect) = ui.allocate_space(egui::vec2(22.0, footer_height));
+                        let grip = ui.interact(rect, id.with("resize"), egui::Sense::drag());
+                        let grip = grip
+                            .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+                            .on_hover_text("Ziehen, um die Fenstergröße zu ändern");
+                        if grip.dragged() {
+                            ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                        }
+                        let corner = rect.right_bottom() - egui::vec2(3.0, 3.0);
+                        let stroke = ui.style().interact(&grip).fg_stroke;
+                        for length in [5.0, 9.0, 13.0] {
+                            ui.painter().line_segment(
+                                [
+                                    corner - egui::vec2(length, 0.0),
+                                    corner - egui::vec2(0.0, length),
+                                ],
+                                stroke,
+                            );
+                        }
+                        let save =
+                            egui::Button::new("Speichern").fill(ui.visuals().selection.bg_fill);
+                        let save = ui.add_enabled(self.draft != self.initial, save).clicked();
+                        let cancel = ui.button("Abbrechen").clicked();
+                        let action = if save {
+                            Some(Action::Save(self.draft.clone()))
+                        } else {
+                            cancel.then_some(Action::Cancel)
+                        };
+                        (action, grip.drag_delta())
+                    },
+                )
                 .inner;
-            (action, movement)
+            (action, movement, resize, ui.min_size())
         });
 
         if modal.should_close() {
             return Some(Action::Cancel);
         }
-        let (action, movement) = modal.inner;
-        if movement != egui::Vec2::ZERO {
-            self.next_position = Some(modal.response.rect.center() + movement);
+        let (action, movement, resize, used_size) = modal.inner;
+        if resize != egui::Vec2::ZERO {
+            let previous = custom_size.map_or(used_size, |_| size);
+            self.dialog_sizes[size_slot] = Some((previous + resize).max(min_size).min(max_size));
+        }
+        if movement != egui::Vec2::ZERO || resize != egui::Vec2::ZERO {
+            self.position = Some(modal.response.rect.min + movement);
             ctx.request_repaint();
         }
         action
@@ -318,8 +376,12 @@ impl SettingsWindow {
             if search.gained_focus() || search.changed() {
                 self.recording = None;
             }
+            if search.changed() {
+                self.keyboard.clear_selection();
+            }
             if !self.keybind_search.is_empty() && ui.button("Leeren").clicked() {
                 self.keybind_search.clear();
+                self.keyboard.clear_selection();
                 search.request_focus();
             }
             if ui
@@ -327,6 +389,7 @@ impl SettingsWindow {
                 .changed()
             {
                 self.recording = None;
+                ui.ctx().request_repaint();
             }
             if ui
                 .add_enabled(
@@ -342,12 +405,66 @@ impl SettingsWindow {
         });
     }
 
-    fn keybinds(&mut self, ui: &mut egui::Ui) {
-        if self.keyboard.visible {
-            self.keyboard.show(ui, &self.draft.keybinds);
-            ui.separator();
+    fn keyboard_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        max_height: f32,
+    ) -> (Vec<Command>, Option<Command>, bool) {
+        ui.add_space(6.0);
+        let changed = self.keyboard.show(ui, &self.draft.keybinds, max_height);
+        let selection = self.keyboard.selected_key();
+        let matches: Vec<_> = selection.map_or_else(Vec::new, |key| {
+            GROUPS
+                .iter()
+                .flat_map(|(_, commands, _)| commands.iter().copied())
+                .filter(|&command| {
+                    let shortcut = self.draft.keybinds.key(command);
+                    self.keyboard.matches_command(shortcut) && key.matches_command(shortcut)
+                })
+                .collect()
+        });
+        if changed || self.keyboard_match >= matches.len() {
+            self.keyboard_match = 0;
         }
-        ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
+        if changed {
+            self.recording = None;
+        }
+        ui.add_space(9.0);
+        ui.separator();
+        let next = ui
+            .horizontal(|ui| {
+                ui.set_min_height(ui.spacing().interact_size.y.max(24.0));
+                let Some(key) = selection else {
+                    ui.strong("Tastenbelegung");
+                    return false;
+                };
+                ui.strong(format!("Taste {}", key.label));
+                if matches.is_empty() {
+                    ui.label(key.status());
+                } else if matches.len() == 1 {
+                    ui.label("1 Belegung");
+                } else {
+                    ui.label(format!("{} Belegungen", matches.len()));
+                    return ui.button("Nächste Belegung").clicked();
+                }
+                false
+            })
+            .inner;
+        if next {
+            self.keyboard_match = (self.keyboard_match + 1) % matches.len();
+        }
+        let jump = if changed || next {
+            matches.get(self.keyboard_match).copied()
+        } else {
+            None
+        };
+        (matches, jump, changed && selection.is_none())
+    }
+
+    fn keybinds(&mut self, ui: &mut egui::Ui, matches: &[Command], jump: Option<Command>) {
+        if !self.keyboard.visible {
+            ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
+        }
         let query = search_text(&self.keybind_search);
         let mut found = false;
         for &(heading, commands, gestures) in GROUPS {
@@ -358,7 +475,8 @@ impl SettingsWindow {
                 .filter(|command| {
                     let shortcut = keys.text(*command);
                     self.keyboard.matches_command(keys.key(*command))
-                        && search_matches(&query, heading, command.label(), &shortcut)
+                        && (matches.contains(command)
+                            || search_matches(&query, heading, command.label(), &shortcut))
                 })
                 .collect();
             let gestures: Vec<_> = gestures
@@ -378,56 +496,79 @@ impl SettingsWindow {
             ui.strong(heading);
             ui.separator();
             for command in commands {
-                ui.push_id(command, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = ui.label(command.label());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let recording = self.recording == Some(command);
-                            let current = self.draft.keybinds.key(command);
-                            let default = command.default_key();
-                            if ui
-                                .add_enabled(current != default, egui::Button::new("Standard"))
-                                .on_hover_text("Dieses Kürzel zurücksetzen")
-                                .clicked()
-                            {
-                                self.recording = None;
-                                self.keybind_error = self
-                                    .draft
-                                    .keybinds
-                                    .set_key(command, default)
-                                    .err()
-                                    .map(|message| (command, message));
-                            }
-                            let shortcut = if recording {
-                                "Taste drücken …".into()
-                            } else {
-                                self.draft.keybinds.text(command)
-                            };
-                            let response = ui
-                                .add_sized(
-                                    [108.0, 24.0],
-                                    egui::Button::new(shortcut).selected(recording),
-                                )
-                                .labelled_by(label.id)
-                                .on_hover_text(if recording {
-                                    "Klicken, um die Aufnahme abzubrechen"
-                                } else {
-                                    "Klicken, um das Kürzel zu ändern"
-                                });
-                            if response.clicked() {
-                                self.recording = (!recording).then_some(command);
-                                self.keybind_error = None;
-                            }
+                let frame = if matches.contains(&command) {
+                    let active = matches.get(self.keyboard_match) == Some(&command);
+                    egui::Frame::new()
+                        .fill(ui.visuals().selection.bg_fill.gamma_multiply(if active {
+                            0.58
+                        } else {
+                            0.28
+                        }))
+                        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+                } else {
+                    egui::Frame::new()
+                };
+                let row = ui.push_id(command, |ui| {
+                    frame.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(command.label());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let recording = self.recording == Some(command);
+                                    let current = self.draft.keybinds.key(command);
+                                    let default = command.default_key();
+                                    if ui
+                                        .add_enabled(
+                                            current != default,
+                                            egui::Button::new("Standard"),
+                                        )
+                                        .on_hover_text("Dieses Kürzel zurücksetzen")
+                                        .clicked()
+                                    {
+                                        self.recording = None;
+                                        self.keybind_error = self
+                                            .draft
+                                            .keybinds
+                                            .set_key(command, default)
+                                            .err()
+                                            .map(|message| (command, message));
+                                    }
+                                    let shortcut = if recording {
+                                        "Taste drücken …".into()
+                                    } else {
+                                        self.draft.keybinds.text(command)
+                                    };
+                                    let response = ui
+                                        .add_sized(
+                                            [108.0, 24.0],
+                                            egui::Button::new(shortcut).selected(recording),
+                                        )
+                                        .labelled_by(label.id)
+                                        .on_hover_text(if recording {
+                                            "Klicken, um die Aufnahme abzubrechen"
+                                        } else {
+                                            "Klicken, um das Kürzel zu ändern"
+                                        });
+                                    if response.clicked() {
+                                        self.recording = (!recording).then_some(command);
+                                        self.keybind_error = None;
+                                    }
+                                },
+                            );
                         });
+                        if let Some((_, error)) = self
+                            .keybind_error
+                            .as_ref()
+                            .filter(|(row, _)| *row == command)
+                        {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
                     });
-                    if let Some((_, error)) = self
-                        .keybind_error
-                        .as_ref()
-                        .filter(|(row, _)| *row == command)
-                    {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
                 });
+                if jump == Some(command) {
+                    row.response.scroll_to_me(Some(egui::Align::Center));
+                }
             }
             for gesture in gestures {
                 ui.horizontal(|ui| {
@@ -558,6 +699,16 @@ mod tests {
             .expect(label)
     }
 
+    fn visible_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                let center = text.visual_bounding_rect().center();
+                shape.clip_rect.contains(center).then_some(center)
+            }
+            _ => None,
+        })
+    }
+
     fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -596,7 +747,7 @@ mod tests {
         frame(&ctx, &mut window, Vec::new());
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         let start = text_position(&output, "Einstellungen");
-        let end = start + egui::vec2(80.0, 40.0);
+        let end = start + egui::vec2(52.0, 40.0);
 
         frame(
             &ctx,
@@ -617,6 +768,38 @@ mod tests {
             click(&ctx, &mut window, "Abbrechen"),
             Some(Action::Cancel)
         ));
+    }
+
+    #[test]
+    fn dialog_resizes_from_the_bottom_right() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        let id = egui::Id::new("editor-settings").with("resize");
+        for _ in 0..4 {
+            frame(&ctx, &mut window, Vec::new());
+        }
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let title = text_position(&output, "Einstellungen");
+        let start = ctx.read_response(id).unwrap().rect.center();
+        let end = start + egui::vec2(46.0, 60.0);
+        frame(
+            &ctx,
+            &mut window,
+            vec![egui::Event::PointerMoved(start), pointer(start, true)],
+        );
+        frame(&ctx, &mut window, vec![egui::Event::PointerMoved(end)]);
+        frame(&ctx, &mut window, vec![pointer(end, false)]);
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+
+        assert!(window.dialog_sizes[0].is_some());
+        assert!(text_position(&output, "Einstellungen").distance(title) < 2.0);
+        let grip = ctx.read_response(id).unwrap().rect.center();
+        assert!(
+            grip.x > start.x + 30.0 && grip.y > start.y + 35.0,
+            "{grip:?}"
+        );
     }
 
     #[test]
@@ -717,6 +900,30 @@ mod tests {
     }
 
     #[test]
+    fn hiding_the_keyboard_leaves_a_compact_footer_under_short_results() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        click(&ctx, &mut window, "Tastenkürzel");
+        click(&ctx, &mut window, "Tastatur anzeigen");
+        assert!(window.keyboard.visible);
+        click(&ctx, &mut window, "Tastatur anzeigen");
+        assert!(!window.keyboard.visible);
+        window.keybind_search = "Ctrl+O".into();
+
+        frame(&ctx, &mut window, Vec::new());
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let row = text_position(&output, "Öffnen");
+        let footer = text_position(&output, "Abbrechen");
+        let gap = footer.y - row.y;
+        assert!(
+            (10.0..70.0).contains(&gap),
+            "Abstand bis zur Fußleiste: {gap}"
+        );
+    }
+
+    #[test]
     fn on_screen_control_filters_keys_and_a_click_shows_their_actions() {
         let ctx = egui::Context::default();
         let config = AppConfig::default();
@@ -758,11 +965,35 @@ mod tests {
             .expect("S-Taste");
         click_at(&ctx, &mut window, s);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
-        let _ = text_position(&output, "Speichern (Datei)");
-        let _ = text_position(&output, "Speichern unter (Datei)");
+        assert!(visible_text(&output, "Speichern unter").is_some());
+        assert!(visible_text(&output, "Nächste Belegung").is_some());
         click(&ctx, &mut window, "English (US) · QWERTY");
         click(&ctx, &mut window, "F10");
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         let _ = text_position(&output, "In dieser Ansicht frei");
+    }
+
+    #[test]
+    fn keyboard_stays_in_place_while_jumping_between_distant_bindings() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        click(&ctx, &mut window, "Tastenkürzel");
+        click(&ctx, &mut window, "Tastatur anzeigen");
+        frame(&ctx, &mut window, Vec::new());
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let escape = visible_text(&output, "Esc").expect("Esc-Taste");
+        assert!(visible_text(&output, "Transformation abbrechen").is_none());
+        click_at(&ctx, &mut window, escape);
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        assert_eq!(visible_text(&output, "Esc"), Some(escape));
+        assert!(visible_text(&output, "Transformation abbrechen").is_some());
+        assert!(visible_text(&output, "Nächste Belegung").is_some());
+
+        click(&ctx, &mut window, "Nächste Belegung");
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        assert_eq!(visible_text(&output, "Esc"), Some(escape));
+        assert!(visible_text(&output, "Zeichnen abbrechen").is_some());
     }
 }

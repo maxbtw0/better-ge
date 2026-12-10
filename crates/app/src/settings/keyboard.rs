@@ -16,10 +16,34 @@ pub(super) struct KeyboardPreview {
     pub(super) visible: bool,
     layout: Layout,
     filter: Option<Modifiers>,
-    selected: Option<usize>,
+    selected: Option<(usize, SelectedKey)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SelectedKey {
+    pub(super) label: &'static str,
+    kind: Kind,
+}
+
+impl SelectedKey {
+    pub(super) fn matches_command(self, shortcut: KeyboardShortcut) -> bool {
+        self.kind.matches(Input::Command(shortcut))
+    }
+
+    pub(super) fn status(self) -> &'static str {
+        self.kind.status()
+    }
 }
 
 impl KeyboardPreview {
+    pub(super) fn selected_key(&self) -> Option<SelectedKey> {
+        self.selected.map(|(_, key)| key)
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
     pub(super) fn matches_command(&self, shortcut: KeyboardShortcut) -> bool {
         !self.visible
             || self.filter.is_none_or(|filter| {
@@ -38,16 +62,16 @@ impl KeyboardPreview {
             })
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, keys: &Keybinds) {
-        let previous = self.layout;
+    /// Gibt bei einem Tastenklick oder Filterwechsel einen neuen Sprung zur Liste frei.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, keys: &Keybinds, max_height: f32) -> bool {
+        let top = ui.next_widget_position().y;
+        let previous_layout = self.layout;
+        let previous_filter = self.filter;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Windows-Tastatur");
             ui.selectable_value(&mut self.layout, Layout::German, "Deutsch · QWERTZ");
             ui.selectable_value(&mut self.layout, Layout::Us, "English (US) · QWERTY");
         });
-        if self.layout != previous {
-            self.selected = None;
-        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Belegung");
             ui.selectable_value(&mut self.filter, None, "Alle Kombinationen");
@@ -62,11 +86,17 @@ impl KeyboardPreview {
                 }
             }
         });
+        let mut changed = self.layout != previous_layout || self.filter != previous_filter;
+        if changed {
+            self.clear_selection();
+        }
 
         let caps = layout(self.layout);
         let width = ui.available_width();
         let unit = width / WIDTH;
-        let height = unit.clamp(24.0, 40.0);
+        let controls_height = ui.next_widget_position().y - top;
+        let rows_height = max_height - controls_height - ui.spacing().interact_size.y - 6.0;
+        let height = (rows_height / 6.28).max(16.0).min(unit.clamp(24.0, 38.0));
         let (_, board) = ui.allocate_space(egui::vec2(width, 6.28 * height));
         let bindings: Vec<_> = GROUPS
             .iter()
@@ -102,7 +132,7 @@ impl KeyboardPreview {
             let system = matches!(cap.kind, Kind::System);
             let selected = match cap.kind {
                 Kind::Modifier(part) => self.uses_filter(part),
-                _ => self.selected == Some(index),
+                _ => self.selected.is_some_and(|(selected, _)| selected == index),
             };
             let min = board.min + egui::vec2(cap.x * unit, cap.y * height);
             let rect = egui::Rect::from_min_size(
@@ -141,9 +171,18 @@ impl KeyboardPreview {
                 .on_hover_text(format!("{}\n{tooltip}", cap.label))
                 .clicked()
             {
-                self.selected = Some(index);
+                changed = true;
                 if let Kind::Modifier(part) = cap.kind {
                     self.toggle_filter(part);
+                    self.clear_selection();
+                } else {
+                    self.selected = Some((
+                        index,
+                        SelectedKey {
+                            label: cap.label,
+                            kind: cap.kind,
+                        },
+                    ));
                 }
                 ui.ctx().request_repaint();
             }
@@ -155,19 +194,7 @@ impl KeyboardPreview {
             )
             .weak(),
         );
-        if let Some(cap) = self.selected.and_then(|index| caps.get(index)) {
-            ui.strong(cap.label);
-            let mut matches = bindings
-                .iter()
-                .filter(|binding| cap.kind.matches(binding.input))
-                .peekable();
-            if matches.peek().is_none() {
-                ui.label(cap.kind.status());
-            }
-            for binding in matches {
-                ui.label(binding.description());
-            }
-        }
+        changed
     }
 
     fn uses_filter(&self, part: Modifiers) -> bool {
