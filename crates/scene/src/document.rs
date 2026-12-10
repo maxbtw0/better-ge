@@ -15,7 +15,7 @@ use crate::math::{fmt_g, fmt_vec3, parse_vec3, Transform};
 use crate::paths::PathConfig;
 use crate::render::{ExtractOptions, RenderInstance};
 use crate::selection::Selection;
-use crate::tables::{FileEntry, Material, Tables};
+use crate::tables::{FileEntry, InstanceParameter, Material, Tables};
 use crate::{SceneClipboard, SceneError};
 
 pub type Result<T> = std::result::Result<T, SceneError>;
@@ -980,6 +980,167 @@ impl MapDocument {
             Command::SetMaterialTexture { material, slot, filename } => self.apply_material_texture(*material, slot, None, filename.as_deref()),
             Command::SetCustomMap { material, name, filename } => self.apply_material_texture(*material, "Custommap", Some(name), filename.as_deref()),
             Command::SetCustomParameter { material, name, value } => self.apply_custom_parameter(*material, name, value.as_deref()),
+            Command::SetCustomShader { material, filename } => self.apply_custom_shader(*material, filename.as_deref()),
+            Command::SetInstanceParameter { shape, material_index, name, value } => {
+                self.apply_instance_parameter(*shape, *material_index, name, value.as_deref())
+            }
+        }
+    }
+
+    fn apply_custom_shader(&mut self, mat: NodeId, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
+        self.check_el(mat)?;
+        if self.doc.tag(mat) != "Material" {
+            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+        }
+        let Some(name) = filename else {
+            if self.doc.get_raw(mat, "customShaderId").is_none() {
+                return Err(SceneError::Invalid("material has no custom shader".into()));
+            }
+            let (_, delta) = history::record(&mut self.doc, [mat], false, vec![mat], |d| {
+                d.remove_attr(mat, "customShaderId");
+                Ok::<_, SceneError>(())
+            })?;
+            return Ok((CommandOutput::default(), delta));
+        };
+        if name.is_empty() {
+            return Err(SceneError::Invalid("empty shader filename".into()));
+        }
+        let root = self.doc.root();
+        let files = self.doc.find(root, "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
+        let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
+        let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
+        let mut slots = vec![mat];
+        if reuse.is_none() {
+            history::parent_slots(&self.doc, files, &mut slots);
+        }
+        let name = name.to_string();
+        let (_, delta) = history::record(&mut self.doc, slots, reuse.is_none(), vec![mat], |d| {
+            let fid = match reuse {
+                Some(f) => f,
+                None => {
+                    let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
+                    d.append_child(files, f)?;
+                    new_id
+                }
+            };
+            d.set(mat, "customShaderId", &fid.to_string());
+            Ok::<_, SceneError>(())
+        })?;
+        Ok((CommandOutput::default(), delta))
+    }
+
+    /// `<PerInstanceMaterialParameter>` of a shape (by its `nodeId`).
+    fn instance_entry(&self, node_id: u32) -> (Option<NodeId>, Option<NodeId>) {
+        let section = self.doc.find(self.doc.root(), "PerInstanceMaterialParameters");
+        let entry = section.and_then(|s| {
+            self.doc.children(s).find(|&c| {
+                self.doc.tag(c) == "PerInstanceMaterialParameter" && self.doc.get_raw(c, "nodeId").and_then(|v| v.parse().ok()) == Some(node_id)
+            })
+        });
+        (section, entry)
+    }
+
+    /// Per-shape-instance shader parameters of a `<Shape>` (`<PerInstanceMaterialParameters>`), in document order.
+    pub fn instance_parameters(&self, shape: NodeId) -> Vec<InstanceParameter> {
+        let Some(node_id) = self.node_id_attr(shape) else { return Vec::new() };
+        let Some(entry) = self.instance_entry(node_id).1 else { return Vec::new() };
+        self.doc
+            .children(entry)
+            .filter(|&c| self.doc.tag(c) == "CustomParameter")
+            .map(|c| InstanceParameter {
+                material_index: self.doc.get_raw(c, "materialIndex").and_then(|v| v.parse().ok()).unwrap_or(0),
+                name: self.doc.get(c, "name").map(|s| s.into_owned()).unwrap_or_default(),
+                value: self.doc.get(c, "value").map(|s| s.into_owned()).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn apply_instance_parameter(&mut self, shape: NodeId, material_index: u32, name: &str, value: Option<&str>) -> Result<(CommandOutput, Delta)> {
+        self.check_el(shape)?;
+        if self.doc.tag(shape) != "Shape" {
+            return Err(SceneError::Invalid(format!("{shape:?} is not a <Shape>")));
+        }
+        if name.is_empty() {
+            return Err(SceneError::Invalid("empty instance parameter name".into()));
+        }
+        let node_id = self.node_id_attr(shape).ok_or_else(|| SceneError::Invalid("shape has no nodeId".into()))?;
+        let (section, entry) = self.instance_entry(node_id);
+        let param = entry.and_then(|e| {
+            self.doc.children(e).find(|&c| {
+                self.doc.tag(c) == "CustomParameter"
+                    && self.doc.get_raw(c, "materialIndex").and_then(|v| v.parse().ok()) == Some(material_index)
+                    && self.doc.get(c, "name").as_deref() == Some(name)
+            })
+        });
+        let root = self.doc.root();
+        let none = CommandOutput::default();
+        match (param, value) {
+            (Some(p), Some(v)) => {
+                let v = v.to_string();
+                let (_, delta) = history::record(&mut self.doc, [p], false, vec![shape, p], |d| {
+                    d.set(p, "value", &v);
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, delta))
+            }
+            (Some(p), None) => {
+                let (entry, section) = (entry.expect("param ⇒ entry"), section.expect("entry ⇒ section"));
+                // leere Einträge/Abschnitte verschwinden mit (GE schreibt sie nicht)
+                let target = if self.doc.children(entry).count() > 1 {
+                    p
+                } else if self.doc.children(section).count() > 1 {
+                    entry
+                } else {
+                    section
+                };
+                let mut slots = Vec::new();
+                history::structural_slots(&self.doc, target, &mut slots);
+                let (_, delta) = history::record(&mut self.doc, slots, true, vec![shape], |d| d.remove(target).map_err(SceneError::from))?;
+                Ok((none, delta))
+            }
+            (None, Some(v)) => {
+                let mut slots = Vec::new();
+                let (mi, name, v) = (material_index.to_string(), name.to_string(), v.to_string());
+                let id = node_id.to_string();
+                // Einfügeposition: Einträge nach nodeId sortiert, Abschnitt hinter <Materials>
+                let entry_at = section.map(|s| {
+                    let kids: Vec<NodeId> = self.doc.children(s).collect();
+                    kids.iter()
+                        .position(|&c| self.doc.get_raw(c, "nodeId").and_then(|x| x.parse::<u32>().ok()).is_some_and(|n| n > node_id))
+                        .unwrap_or(kids.len())
+                });
+                let section_at = {
+                    let kids: Vec<NodeId> = self.doc.children(root).collect();
+                    let pos = |t: &str| kids.iter().position(|&c| self.doc.tag(c) == t);
+                    pos("Materials").map(|i| i + 1).or_else(|| pos("Shapes")).or_else(|| pos("Scene")).unwrap_or(kids.len())
+                };
+                match (section, entry) {
+                    (_, Some(e)) => history::parent_slots(&self.doc, e, &mut slots),
+                    (Some(s), None) => history::parent_slots(&self.doc, s, &mut slots),
+                    (None, None) => history::parent_slots(&self.doc, root, &mut slots),
+                }
+                let (_, delta) = history::record(&mut self.doc, slots, true, vec![shape], |d| {
+                    let p = d.create_element_with("CustomParameter", &[("materialIndex", &mi), ("name", &name), ("value", &v)]);
+                    match (section, entry) {
+                        (_, Some(e)) => d.append_child(e, p)?,
+                        (Some(s), None) => {
+                            let e = d.create_element_with("PerInstanceMaterialParameter", &[("nodeId", &id)]);
+                            d.insert_child(s, entry_at.unwrap_or(0), e)?;
+                            d.append_child(e, p)?;
+                        }
+                        (None, None) => {
+                            let s = d.create_element("PerInstanceMaterialParameters");
+                            d.insert_child(root, section_at, s)?;
+                            let e = d.create_element_with("PerInstanceMaterialParameter", &[("nodeId", &id)]);
+                            d.append_child(s, e)?;
+                            d.append_child(e, p)?;
+                        }
+                    }
+                    Ok::<_, SceneError>(())
+                })?;
+                Ok((none, delta))
+            }
+            (None, None) => Err(SceneError::Invalid(format!("shape has no instance parameter {name:?}"))),
         }
     }
 

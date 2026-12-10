@@ -29,6 +29,17 @@ pub struct MaterialTexture {
     pub file_id: u32,
 }
 
+/// `<PerInstanceMaterialParameter nodeId><CustomParameter materialIndex name value>`: shader parameter of one shape
+/// instance (shader XML `perShapeInstance="true"`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanceParameter {
+    /// Index into the shape's `materialIds`.
+    pub material_index: u32,
+    pub name: String,
+    /// As stored (GE: every component followed by a space, e.g. `"-0.008 "`).
+    pub value: String,
+}
+
 /// `<Custommap name fileId>` (custom-shader texture, names defined by the shader XML).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomMap {

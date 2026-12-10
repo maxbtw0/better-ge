@@ -39,6 +39,15 @@ pub enum Command {
     /// parameter override). A new element goes after the last `<CustomParameter>`, otherwise first (GE 10 order:
     /// `CustomParameter, Custommap, Texture, …`).
     SetCustomParameter { material: NodeId, name: String, value: Option<String> },
+    /// Assign (`Some(filename)`) or remove (`None`) the custom shader of a `<Material>` (`customShaderId`).
+    /// The `<File>` is reused or created as in [`Command::SetMaterialTexture`]. Variation, parameters and
+    /// custom maps are left alone (combine with other commands).
+    SetCustomShader { material: NodeId, filename: Option<String> },
+    /// Set (`Some(value)`) or remove (`None`) a per-shape-instance shader parameter of a `<Shape>`:
+    /// `<PerInstanceMaterialParameters><PerInstanceMaterialParameter nodeId><CustomParameter materialIndex name value>`.
+    /// Section and entry are created (section after `<Materials>`, entries sorted by `nodeId`) and removed
+    /// again when they become empty. `value` is written as is (GE: every component followed by a space).
+    SetInstanceParameter { shape: NodeId, material_index: u32, name: String, value: Option<String> },
 }
 
 impl Command {
@@ -58,6 +67,10 @@ impl Command {
             Command::SetCustomMap { name, filename: None, .. } => format!("{name} zurücksetzen"),
             Command::SetCustomParameter { name, value: Some(_), .. } => format!("Shader-Parameter {name}"),
             Command::SetCustomParameter { name, value: None, .. } => format!("Shader-Parameter {name} zurücksetzen"),
+            Command::SetCustomShader { filename: Some(_), .. } => "Shader zuweisen".into(),
+            Command::SetCustomShader { filename: None, .. } => "Shader entfernen".into(),
+            Command::SetInstanceParameter { name, value: Some(_), .. } => format!("Instanz-Parameter {name}"),
+            Command::SetInstanceParameter { name, value: None, .. } => format!("Instanz-Parameter {name} zurücksetzen"),
         }
     }
 }

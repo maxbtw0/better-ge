@@ -186,6 +186,68 @@ fn all_commands(m: &MapDocument) -> Vec<Command> {
 }
 
 #[test]
+fn custom_shader_command() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let m1 = m.material(4).unwrap().node;
+    // neue Datei: <File> mit fileId = max + 1, customShaderId an GE-Position
+    m.execute(Command::SetCustomShader { material: m1, filename: Some("$data/shaders/placeableShader.xml".into()) }).unwrap();
+    assert_eq!(m.material(4).unwrap().custom_shader_file, Some(4));
+    let t = text(&m);
+    assert!(t.contains("<File fileId=\"4\" filename=\"$data/shaders/placeableShader.xml\"/>"), "{t}");
+    assert!(t.contains("<Material name=\"m1\" materialId=\"4\" diffuseColor=\"0.5 0.25 1 1\" customShaderId=\"4\">"), "{t}");
+    // vorhandene Datei wiederverwenden
+    let m2 = m.material(5).unwrap().node;
+    m.execute(Command::SetCustomShader { material: m2, filename: Some("$data/shaders/placeableShader.xml".into()) }).unwrap();
+    assert_eq!(m.material(5).unwrap().custom_shader_file, Some(4));
+    assert_eq!(m.files().len(), 4);
+    m.execute(Command::SetCustomShader { material: m1, filename: None }).unwrap();
+    assert_eq!(m.material(4).unwrap().custom_shader_file, None);
+    assert!(m.execute(Command::SetCustomShader { material: m1, filename: None }).is_err());
+    assert!(m.execute(Command::SetCustomShader { material: by_name(&m, "g"), filename: Some("x.xml".into()) }).is_err());
+    assert_eq!(m.undo_label(), Some("Shader entfernen"));
+    while m.undo() {}
+    assert_eq!(text(&m), original, "Undo byte-identisch");
+}
+
+#[test]
+fn instance_parameter_command() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let (s1, s2) = (by_name(&m, "s1"), by_name(&m, "s2"));
+    assert!(m.instance_parameters(s1).is_empty());
+    // Abschnitt wird hinter <Materials> angelegt (Layout wie GE, vgl. mapUS.i3d)
+    m.execute(Command::SetInstanceParameter { shape: s2, material_index: 0, name: "yOffset".into(), value: Some("0.5 ".into()) }).unwrap();
+    let t = text(&m);
+    assert!(
+        t.contains("  </Materials>\n\n\n  <PerInstanceMaterialParameters>\n    <PerInstanceMaterialParameter nodeId=\"15\">\n      <CustomParameter materialIndex=\"0\" name=\"yOffset\" value=\"0.5 \"/>\n    </PerInstanceMaterialParameter>\n  </PerInstanceMaterialParameters>\n\n\n  <Shapes"),
+        "{t}"
+    );
+    // zweiter Eintrag nach nodeId sortiert davor, zweiter Parameter dahinter
+    m.execute(Command::SetInstanceParameter { shape: s1, material_index: 1, name: "yOffset".into(), value: Some("1 ".into()) }).unwrap();
+    m.execute(Command::SetInstanceParameter { shape: s1, material_index: 1, name: "hideSectionStates".into(), value: Some("1 0 1 1 ".into()) }).unwrap();
+    let t = text(&m);
+    assert!(t.find("PerInstanceMaterialParameter nodeId=\"13\"").unwrap() < t.find("PerInstanceMaterialParameter nodeId=\"15\"").unwrap(), "{t}");
+    let p = m.instance_parameters(s1);
+    assert_eq!(p.iter().map(|p| (p.material_index, p.name.as_str(), p.value.as_str())).collect::<Vec<_>>(), vec![(1, "yOffset", "1 "), (1, "hideSectionStates", "1 0 1 1 ")]);
+    // ändern
+    m.execute(Command::SetInstanceParameter { shape: s1, material_index: 1, name: "yOffset".into(), value: Some("2 ".into()) }).unwrap();
+    assert_eq!(m.instance_parameters(s1)[0].value, "2 ");
+    // entfernen: leere Einträge und der leere Abschnitt verschwinden
+    for (shape, mi, name) in [(s1, 1, "yOffset"), (s1, 1, "hideSectionStates"), (s2, 0, "yOffset")] {
+        m.execute(Command::SetInstanceParameter { shape, material_index: mi, name: name.into(), value: None }).unwrap();
+    }
+    assert_eq!(text(&m), original, "leere Abschnitte werden entfernt");
+    assert!(m.execute(Command::SetInstanceParameter { shape: s1, material_index: 0, name: "yOffset".into(), value: None }).is_err());
+    assert!(m.execute(Command::SetInstanceParameter { shape: by_name(&m, "g"), material_index: 0, name: "a".into(), value: Some("1 ".into()) }).is_err());
+    assert_eq!(m.undo_label(), Some("Instanz-Parameter yOffset zurücksetzen"));
+    while m.undo() {}
+    assert_eq!(text(&m), original, "Undo byte-identisch");
+    while m.redo() {}
+    assert_eq!(text(&m), original);
+}
+
+#[test]
 fn custom_parameter_command() {
     let mut m = open(MAP);
     let original = text(&m);

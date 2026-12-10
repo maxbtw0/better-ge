@@ -138,6 +138,31 @@ Datenbasis: mapUS (662 Materialien) + alle 5.079 Basegame-i3ds (39.072 Materiali
   `Command::SetMaterialTexture` fügt neue Slots entsprechend ein, neue `<File>` mit `fileId = max+1` ans Ende von `<Files>`.
 - Ohne `specularColor` und Gloss Map [H]: Editor nimmt Glätte 0,25, Verdeckung 1, Metall 0 (GE-Wert unbekannt → GE-Test T7).
 
+### Shape Instance Material Parameters (`<PerInstanceMaterialParameters>`)
+Shader-Parameter mit `perShapeInstance="true"` (z. B. `yOffset`, `hideSectionStates` im placeableShader) lassen sich je
+Shape überschreiben. Struktur in mapUS (960 Einträge) und den Basegame-Placeables [V]:
+
+```xml
+  </Materials>
+
+
+  <PerInstanceMaterialParameters>
+    <PerInstanceMaterialParameter nodeId="25181">
+      <CustomParameter materialIndex="0" name="yOffset" value="-0.00832367 "/>
+    </PerInstanceMaterialParameter>
+  </PerInstanceMaterialParameters>
+
+
+  <Shapes ...>
+```
+
+- `nodeId` = `nodeId` der Shape, `materialIndex` = Index in deren `materialIds`; Einträge aufsteigend nach `nodeId` [V].
+- `value`: jede Komponente gefolgt von einem Leerzeichen. Bei `float` verifiziert (3130 Werte im Basegame, alle `float`), bei
+  mehreren Komponenten `"x y z w "` [H].
+- Abschnitt nur vorhanden, wenn es Einträge gibt [V: 3 von 208 Basegame-i3ds]. Der Editor entfernt leere Einträge/Abschnitte.
+- Ohne Instanzwert gilt der Material-Parameter (`<CustomParameter>` bzw. Default der Shader-XML) [H].
+- Offen [H]: Was GE beim Löschen/Kopieren einer Shape mit Instanzwerten macht (der Editor lässt Einträge bisher stehen).
+
 ### Texturdateien [V]
 - mapUS referenziert 1.193 Texturdateien, **alle** als `.png` (eine als `.PNG`); auf der Platte liegt jeweils die
   gleichnamige `.dds` (keine einzige `.png`). Auflösung im Editor: erst `<Stamm>.dds`, dann der exakte Pfad.
