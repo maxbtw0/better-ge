@@ -7,6 +7,9 @@ use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 
+mod keyboard;
+use keyboard::KeyboardPreview;
+
 #[derive(Clone, PartialEq)]
 pub struct Settings {
     pub nav_scheme: NavScheme,
@@ -77,6 +80,8 @@ pub struct SettingsWindow {
     next_position: Option<egui::Pos2>,
     recording: Option<Command>,
     keybind_error: Option<(Command, String)>,
+    keybind_search: String,
+    keyboard: KeyboardPreview,
     pub save_error: Option<String>,
 }
 
@@ -91,6 +96,8 @@ impl SettingsWindow {
             next_position: None,
             recording: None,
             keybind_error: None,
+            keybind_search: String::new(),
+            keyboard: KeyboardPreview::default(),
             save_error: None,
         }
     }
@@ -110,7 +117,20 @@ impl SettingsWindow {
                         pressed: true,
                         repeat: false,
                         ..
-                    } => Some(Ok(KeyboardShortcut::new(*modifiers, *key))),
+                    } if !matches!(
+                        key,
+                        Key::ControlLeft
+                            | Key::ControlRight
+                            | Key::ShiftLeft
+                            | Key::ShiftRight
+                            | Key::AltLeft
+                            | Key::AltRight
+                            | Key::SuperLeft
+                            | Key::SuperRight
+                    ) =>
+                    {
+                        Some(Ok(KeyboardShortcut::new(*modifiers, *key)))
+                    }
                     Event::Copy if input.modifiers.matches_exact(Modifiers::COMMAND) => {
                         Some(Ok(Command::Copy.default_key()))
                     }
@@ -158,7 +178,11 @@ impl SettingsWindow {
             .frame(egui::Frame::window(&ctx.global_style()));
         let modal = modal.show(ctx, |ui| {
             let width_limit = if self.page == Page::Keybinds {
-                510.0
+                if self.keyboard.visible {
+                    1040.0
+                } else {
+                    530.0
+                }
             } else {
                 420.0
             };
@@ -195,9 +219,16 @@ impl SettingsWindow {
                 self.keybind_error = None;
             }
             ui.separator();
+            if self.page == Page::Keybinds {
+                self.keybind_toolbar(ui);
+            }
 
             let height_limit = if self.page == Page::Keybinds {
-                430.0
+                if self.keyboard.visible {
+                    610.0
+                } else {
+                    430.0
+                }
             } else {
                 180.0
             };
@@ -276,24 +307,77 @@ impl SettingsWindow {
             .labelled_by(speed_label.id);
     }
 
+    fn keybind_toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.keybind_search)
+                    .hint_text("Aktion oder Kürzel suchen …")
+                    .desired_width(210.0)
+                    .id_salt("keybind-search"),
+            );
+            if search.gained_focus() || search.changed() {
+                self.recording = None;
+            }
+            if !self.keybind_search.is_empty() && ui.button("Leeren").clicked() {
+                self.keybind_search.clear();
+                search.request_focus();
+            }
+            if ui
+                .toggle_value(&mut self.keyboard.visible, "Tastatur anzeigen")
+                .changed()
+            {
+                self.recording = None;
+            }
+            if ui
+                .add_enabled(
+                    !self.draft.keybinds.is_default(),
+                    egui::Button::new("Alle auf Standard zurücksetzen"),
+                )
+                .clicked()
+            {
+                self.draft.keybinds = Keybinds::default();
+                self.recording = None;
+                self.keybind_error = None;
+            }
+        });
+    }
+
     fn keybinds(&mut self, ui: &mut egui::Ui) {
-        ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
-        if ui
-            .add_enabled(
-                !self.draft.keybinds.is_default(),
-                egui::Button::new("Alle auf Standard zurücksetzen"),
-            )
-            .clicked()
-        {
-            self.draft.keybinds = Keybinds::default();
-            self.recording = None;
-            self.keybind_error = None;
+        if self.keyboard.visible {
+            self.keyboard.show(ui, &self.draft.keybinds);
+            ui.separator();
         }
+        ui.label("Ein Kürzel anklicken und die neue Taste oder Kombination drücken.");
+        let query = search_text(&self.keybind_search);
+        let mut found = false;
         for &(heading, commands, gestures) in GROUPS {
+            let keys = &self.draft.keybinds;
+            let commands: Vec<_> = commands
+                .iter()
+                .copied()
+                .filter(|command| {
+                    let shortcut = keys.text(*command);
+                    self.keyboard.matches_command(keys.key(*command))
+                        && search_matches(&query, heading, command.label(), &shortcut)
+                })
+                .collect();
+            let gestures: Vec<_> = gestures
+                .iter()
+                .copied()
+                .filter(|gesture| {
+                    let modifier = keys.modifier(*gesture);
+                    self.keyboard.matches_gesture(modifier)
+                        && search_matches(&query, heading, gesture.label(), modifier.label())
+                })
+                .collect();
+            if commands.is_empty() && gestures.is_empty() {
+                continue;
+            }
+            found = true;
             ui.add_space(12.0);
             ui.strong(heading);
             ui.separator();
-            for &command in commands {
+            for command in commands {
                 ui.push_id(command, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label(command.label());
@@ -345,7 +429,7 @@ impl SettingsWindow {
                     }
                 });
             }
-            for &gesture in gestures {
+            for gesture in gestures {
                 ui.horizontal(|ui| {
                     let label = ui.label(gesture.label());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -366,6 +450,9 @@ impl SettingsWindow {
                     });
                 });
             }
+        }
+        if !found {
+            ui.label("Keine passenden Tastenkürzel gefunden.");
         }
     }
 
@@ -413,6 +500,23 @@ impl SettingsWindow {
             "Kontinuierlich rendern (Benchmark)",
         );
     }
+}
+
+fn search_text(text: &str) -> String {
+    text.to_lowercase()
+        .replace("steuerung", "strg")
+        .replace("ctrl", "strg")
+        .replace("shift", "umschalt")
+        .replace(" +", "+")
+        .replace("+ ", "+")
+}
+
+fn search_matches(query: &str, group: &str, action: &str, shortcut: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let text = search_text(&format!("{group} {action} {shortcut}"));
+    query.split_whitespace().all(|term| text.contains(term))
 }
 
 #[cfg(test)]
@@ -467,6 +571,14 @@ mod tests {
         frame(ctx, window, Vec::new());
         let (output, _) = frame(ctx, window, Vec::new());
         let pos = text_position(&output, label);
+        click_at(ctx, window, pos)
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        window: &mut SettingsWindow,
+        pos: egui::Pos2,
+    ) -> Option<Action> {
         frame(
             ctx,
             window,
@@ -562,7 +674,10 @@ mod tests {
         assert_eq!(window.draft.keybinds, config.keybinds);
 
         assert!(click(&ctx, &mut window, &config.keybinds.text(Command::Open)).is_none());
-        let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F8);
+        let control = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::ControlLeft);
+        assert!(frame(&ctx, &mut window, vec![press(control)]).1.is_none());
+        assert_eq!(window.recording, Some(Command::Open));
+        let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F8);
         assert!(frame(&ctx, &mut window, vec![press(shortcut)]).1.is_none());
         assert_eq!(window.draft.keybinds.key(Command::Open), shortcut);
         assert_eq!(
@@ -574,5 +689,80 @@ mod tests {
         };
         settings.write_to(&mut config);
         assert_eq!(config.keybinds.key(Command::Open), shortcut);
+    }
+
+    #[test]
+    fn search_matches_actions_and_key_combinations() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        click(&ctx, &mut window, "Tastenkürzel");
+        click(&ctx, &mut window, "Aktion oder Kürzel suchen …");
+        let (output, _) = frame(
+            &ctx,
+            &mut window,
+            vec![egui::Event::Text("Ctrl + O".into())],
+        );
+        let _ = text_position(&output, "Öffnen");
+        assert!(!output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Auswahl kopieren")
+        }));
+        assert!(search_matches(
+            "speichern unter",
+            "Datei",
+            "Speichern unter",
+            "Strg+Umschalt+S"
+        ));
+    }
+
+    #[test]
+    fn on_screen_control_filters_keys_and_a_click_shows_their_actions() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        click(&ctx, &mut window, "Tastenkürzel");
+        click(&ctx, &mut window, "Tastatur anzeigen");
+        assert!(window.keyboard.visible);
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let control = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Strg" => {
+                    let center = text.visual_bounding_rect().center();
+                    shape.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("Strg-Taste");
+        click_at(&ctx, &mut window, control);
+        assert!(window
+            .keyboard
+            .matches_command(Command::SaveAs.default_key()));
+        assert!(!window
+            .keyboard
+            .matches_command(Command::Focus.default_key()));
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let s = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "S" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("S-Taste");
+        click_at(&ctx, &mut window, s);
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let _ = text_position(&output, "Speichern (Datei)");
+        let _ = text_position(&output, "Speichern unter (Datei)");
+        click(&ctx, &mut window, "English (US) · QWERTY");
+        click(&ctx, &mut window, "F10");
+        let (output, _) = frame(&ctx, &mut window, Vec::new());
+        let _ = text_position(&output, "In dieser Ansicht frei");
     }
 }
