@@ -284,27 +284,39 @@ pub fn is_color_param(name: &str, comps: usize) -> bool {
     comps >= 3 && name.to_ascii_lowercase().contains("color")
 }
 
-/// Beschriftung und Farbe der Komponenten: Farben als R G B A, sonst X Y Z W (gleiche Farbcodierung).
-pub fn component_labels(color: bool) -> [(&'static str, egui::Color32); 4] {
-    let (r, g, b, a) = (egui::Color32::from_rgb(232, 88, 88), egui::Color32::from_rgb(96, 196, 96), egui::Color32::from_rgb(92, 148, 240), egui::Color32::from_rgb(170, 170, 170));
-    if color {
-        [("R", r), ("G", g), ("B", b), ("A", a)]
-    } else {
-        [("X", r), ("Y", g), ("Z", b), ("W", a)]
-    }
-}
+/// Kanalbuchstaben und -farben für Farbparameter (R G B A).
+pub const COLOR_CHANNELS: [(&str, egui::Color32); 4] = [
+    ("R", egui::Color32::from_rgb(232, 88, 88)),
+    ("G", egui::Color32::from_rgb(96, 196, 96)),
+    ("B", egui::Color32::from_rgb(92, 148, 240)),
+    ("A", egui::Color32::from_rgb(170, 170, 170)),
+];
 
-/// Eingabefelder für 1–4 Komponenten mit farbigen Kennbuchstaben (bei Farben zusätzlich ein Farbwähler); `Some` bei Änderung.
+/// Breiten der festen Spalten, damit die Felder aller Parameter untereinander stehen.
+const SWATCH_W: f32 = 34.0;
+const CHANNEL_W: f32 = 11.0;
+const FIELD_W: f32 = 62.0;
+
+/// Eingabefelder für 1–4 Komponenten in festen Spalten: vorne der Farbwähler (nur bei Farben, sonst bleibt der Platz
+/// frei), jede Komponente mit Platz für den Kanalbuchstaben (nur bei Farben R G B A, farbig unterstrichen).
+/// `Some` bei Änderung.
 fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
     let mut v = value;
     let mut changed = false;
     let color = is_color_param(name, comps);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
+        let h = ui.spacing().interact_size.y;
         if color {
             let mut c = egui::Rgba::from_rgba_unmultiplied(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), if comps > 3 { v[3].clamp(0.0, 1.0) } else { 1.0 });
             let alpha = if comps > 3 { egui::color_picker::Alpha::OnlyBlend } else { egui::color_picker::Alpha::Opaque };
-            if egui::color_picker::color_edit_button_rgba(ui, &mut c, alpha).on_hover_text("Farbe wählen").changed() {
+            let picked = ui
+                .allocate_ui_with_layout(egui::vec2(SWATCH_W, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().interact_size.x = SWATCH_W;
+                    egui::color_picker::color_edit_button_rgba(ui, &mut c, alpha).on_hover_text("Farbe wählen").changed()
+                })
+                .inner;
+            if picked {
                 v[0] = c.r();
                 v[1] = c.g();
                 v[2] = c.b();
@@ -313,16 +325,20 @@ fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4])
                 }
                 changed = true;
             }
-            ui.add_space(4.0);
+        } else {
+            ui.allocate_exact_size(egui::vec2(SWATCH_W, h), egui::Sense::hover());
         }
-        for (i, (c, (label, col))) in v.iter_mut().zip(component_labels(color)).take(comps).enumerate() {
-            if i > 0 {
-                ui.add_space(5.0);
+        for (i, c) in v.iter_mut().take(comps).enumerate() {
+            ui.add_space(4.0);
+            let channel = color.then(|| COLOR_CHANNELS[i]);
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(CHANNEL_W, h), egui::Sense::hover());
+            if let Some((label, col)) = channel {
+                ui.painter().text(slot.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::monospace(ui.style().text_styles[&egui::TextStyle::Body].size), col);
             }
-            ui.label(RichText::new(label).strong().monospace().color(col));
-            let r = ui.add_sized([62.0, ui.spacing().interact_size.y], egui::DragValue::new(c).speed(0.01).max_decimals(4));
-            // farbige Unterkante als Zuordnungshilfe
-            ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, col));
+            let r = ui.add_sized([FIELD_W, h], egui::DragValue::new(c).speed(0.01).max_decimals(4));
+            if let Some((_, col)) = channel {
+                ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, col));
+            }
             changed |= r.changed();
         }
     });
@@ -735,8 +751,7 @@ mod tests {
         assert!(is_color_param("colorScale", 3) && is_color_param("emitColor", 4) && is_color_param("placeableColorScale", 4));
         assert!(!is_color_param("colorMat0", 1), "einzelne Werte sind keine Farbe");
         assert!(!is_color_param("hideArea", 4));
-        assert_eq!(component_labels(true).map(|l| l.0), ["R", "G", "B", "A"]);
-        assert_eq!(component_labels(false).map(|l| l.0), ["X", "Y", "Z", "W"]);
+        assert_eq!(COLOR_CHANNELS.map(|l| l.0), ["R", "G", "B", "A"]);
     }
 
     #[test]
