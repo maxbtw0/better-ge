@@ -440,7 +440,8 @@ impl SettingsWindow {
         let a = &mut self.draft.appearance;
         card(ui, theme, "Theme", |ui| {
             let gap = 12.0;
-            let width = ((ui.available_width() - 2.0 * gap) / 3.0).max(80.0);
+            let count = ThemeKind::ALL.len() as f32;
+            let width = ((ui.available_width() - (count - 1.0) * gap) / count).max(80.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for kind in ThemeKind::ALL {
@@ -1140,7 +1141,7 @@ mod tests {
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Mitternacht").is_none());
-        assert_eq!(window.preview_theme().kind, ThemeKind::Midnight);
+        assert_eq!(window.preview_theme().kind, ThemeKind::Black);
         assert_eq!(config.theme().kind, ThemeKind::Graphite);
         assert!(matches!(click(&ctx, &mut window, "Abbrechen"), Some(Action::Cancel)));
 

@@ -27,17 +27,22 @@ impl Rgb {
 pub enum ThemeKind {
     #[default]
     Graphite,
-    Midnight,
+    /// Tiefes Schwarz („Mitternacht“).
+    Black,
+    /// Nachtblau; hieß früher „Mitternacht“ und wurde als `Midnight` gespeichert.
+    #[serde(alias = "Midnight")]
+    NightBlue,
     Light,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 3] = [ThemeKind::Graphite, ThemeKind::Midnight, ThemeKind::Light];
+    pub const ALL: [ThemeKind; 4] = [ThemeKind::Graphite, ThemeKind::Black, ThemeKind::NightBlue, ThemeKind::Light];
 
     pub fn label(self) -> &'static str {
         match self {
             ThemeKind::Graphite => "Graphit",
-            ThemeKind::Midnight => "Mitternacht",
+            ThemeKind::Black => "Mitternacht",
+            ThemeKind::NightBlue => "Nachtblau",
             ThemeKind::Light => "Hell",
         }
     }
@@ -45,7 +50,8 @@ impl ThemeKind {
     pub fn description(self) -> &'static str {
         match self {
             ThemeKind::Graphite => "Neutrales Dunkelgrau",
-            ThemeKind::Midnight => "Tiefes Nachtblau",
+            ThemeKind::Black => "Tiefes Schwarz",
+            ThemeKind::NightBlue => "Dunkles Blau",
             ThemeKind::Light => "Hell für Tageslicht",
         }
     }
@@ -155,7 +161,11 @@ impl Theme {
                 0x16181b, 0x212428, 0x1b1e22, 0x181b1f, 0x272b30, 0x2e3237, 0x383d44, 0x40474f, 0x363b42, 0xd3d7dd, 0xf4f5f7, 0x949ca7,
                 0xe2c072, 0xee9a94, 0x8fcb9c,
             ]),
-            ThemeKind::Midnight => base([
+            ThemeKind::Black => base([
+                0x000000, 0x0a0a0b, 0x050506, 0x000000, 0x111113, 0x1a1a1d, 0x242428, 0x2e2e33, 0x222226, 0xd4d4d8, 0xf5f5f6, 0x8e8e96,
+                0xe3c070, 0xf0928c, 0x8acf9c,
+            ]),
+            ThemeKind::NightBlue => base([
                 0x090c12, 0x111622, 0x0d111a, 0x0a0d14, 0x171d2b, 0x1c2332, 0x252e41, 0x2e3a52, 0x232c3d, 0xcdd5e3, 0xf3f6fb, 0x8591a6,
                 0xe6c278, 0xf0918b, 0x84d1a0,
             ]),
@@ -339,10 +349,28 @@ mod tests {
 
     #[test]
     fn appearance_roundtrips_through_ron() {
-        let a = Appearance { theme: ThemeKind::Midnight, accent: Rgb(1, 2, 3), font_size: 14.0 };
+        let a = Appearance { theme: ThemeKind::NightBlue, accent: Rgb(1, 2, 3), font_size: 14.0 };
         let s = ron::to_string(&a).unwrap();
         let back: Appearance = ron::from_str(&s).unwrap();
         assert_eq!(a, back);
+    }
+
+    #[test]
+    fn old_midnight_setting_stays_night_blue() {
+        let a: Appearance = ron::from_str("(theme: Midnight)").unwrap();
+        assert_eq!(a.theme, ThemeKind::NightBlue);
+        assert!(ron::to_string(&a).unwrap().contains("NightBlue"));
+    }
+
+    #[test]
+    fn midnight_is_neutral_black() {
+        let t = Theme::new(ThemeKind::Black, ACCENTS[0].1, 13.0);
+        for c in [t.bg_app, t.bg_panel, t.bg_tabbar, t.bg_input, t.bg_card, t.widget, t.border] {
+            assert!(c.luma() < 0.16, "{c:?} ist nicht tiefschwarz");
+            let spread = c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2);
+            assert!(spread <= 6, "{c:?} hat einen Farbstich");
+        }
+        assert_eq!(t.bg_app, Rgb(0, 0, 0));
     }
 
     #[test]
