@@ -976,7 +976,7 @@ impl BetterGeApp {
         tracing::info!("Lade {}", path.display());
         self.load_started = Some(std::time::Instant::now());
         let c = ctx.clone();
-        self.load_job = Some(LoadJob::spawn(path, move || c.request_repaint()));
+        self.load_job = Some(LoadJob::spawn(path, self.config.paths(), move || c.request_repaint()));
     }
 
     fn poll_load(&mut self, frame: &eframe::Frame) {
@@ -1554,7 +1554,14 @@ impl BetterGeApp {
         next.save()?;
 
         let reload_textures = next.texture_max_size != self.config.texture_max_size;
+        let game_dir_changed = next.game_dir != self.config.game_dir;
         self.config = next;
+        if game_dir_changed {
+            if let Some(o) = &mut self.panels.open {
+                o.map.set_path_config(self.config.paths());
+                tracing::info!("Basegame-Pfad geändert – `$data` zeigt jetzt auf {} (Referenzen erst nach erneutem Öffnen)", self.config.paths().data_dir.display());
+            }
+        }
         let v = &mut self.panels.viewport;
         v.nav.scheme = draft.nav_scheme;
         v.nav.speed = draft.nav_speed;
@@ -1562,7 +1569,7 @@ impl BetterGeApp {
         v.render_settings.show_axes = draft.show_axes;
         v.show_polycount = draft.show_polycount;
         v.render_settings.use_view_distance = draft.use_view_distance;
-        if reload_textures {
+        if reload_textures || game_dir_changed {
             self.reload_textures(Some(draft.texture_max_size));
         }
         tracing::info!(success = true, "Einstellungen gespeichert");
@@ -1795,7 +1802,7 @@ impl eframe::App for BetterGeApp {
         }
         self.poll_load(frame);
         if std::mem::take(&mut self.new_map_pending) && self.load_job.is_none() {
-            self.install(frame, crate::loader::new_map(), None);
+            self.install(frame, crate::loader::new_map(self.config.paths()), None);
             tracing::info!(success = true, "Neue Map angelegt – Speicherort wird beim ersten Speichern gewählt");
         }
 

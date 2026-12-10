@@ -48,7 +48,7 @@ pub struct LoadJob {
 
 impl LoadJob {
     /// Startet den Ladevorgang; `notify` wird nach Fortschrittsänderungen/Ende aufgerufen (Repaint).
-    pub fn spawn(path: PathBuf, notify: impl Fn() + Send + 'static) -> LoadJob {
+    pub fn spawn(path: PathBuf, paths: scene::PathConfig, notify: impl Fn() + Send + 'static) -> LoadJob {
         let progress = Arc::new(Mutex::new(Progress { stage: "Lese i3d und shapes…".into(), fraction: 0.05 }));
         let (tx, rx) = mpsc::channel();
         let p = progress.clone();
@@ -62,7 +62,7 @@ impl LoadJob {
                     }
                     notify();
                 };
-                let r = load(&path2, &set).map(Box::new);
+                let r = load(&path2, paths, &set).map(Box::new);
                 let _ = tx.send(r);
                 notify();
             })
@@ -85,10 +85,10 @@ impl LoadJob {
 }
 
 /// Lädt synchron (auch für Tests/Benchmarks).
-pub fn load(path: &Path, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, String> {
+pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, String> {
     let t0 = Instant::now();
     let mut rep = LoadReport::default();
-    let map = MapDocument::open_with(path, OpenOptions::default()).map_err(|e| e.to_string())?;
+    let map = MapDocument::open_with(path, OpenOptions { paths, ..OpenOptions::default() }).map_err(|e| e.to_string())?;
     rep.open_ms = t0.elapsed().as_secs_f64() * 1e3;
     progress("Bereite Meshes vor…", 0.45);
     let t = Instant::now();
@@ -124,9 +124,9 @@ const EMPTY_I3D: &str = "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n\n\
 </i3D>\n";
 
 /// Neue, leere und noch ungespeicherte Map („Datei → Neu“). Der Pfad wird beim ersten Speichern erfragt.
-pub fn new_map() -> LoadedMap {
+pub fn new_map(paths: scene::PathConfig) -> LoadedMap {
     let doc = i3dxml::Document::parse(EMPTY_I3D).expect("eingebautes i3d-Gerüst ist gültig");
-    let map = MapDocument::from_document(doc, None, scene::PathConfig::default());
+    let map = MapDocument::from_document(doc, None, paths);
     let (geometry, table) = build_geometry(&map);
     let sync = RenderSync::extract(&map, &table);
     LoadedMap { map, geometry, table, sync, terrain: None, timings: LoadReport::default() }
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn new_map_is_empty_unsaved_and_saves_to_a_reloadable_i3d() {
-        let mut l = new_map();
+        let mut l = new_map(scene::PathConfig::default());
         assert!(l.map.path().is_none(), "neue Map hat noch keinen Pfad");
         assert!(!l.map.is_modified());
         assert_eq!(l.map.node_count(), 0);
@@ -166,7 +166,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("neu.i3d");
         crate::app::save_map(&mut l.map, &target, (Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO)).expect("speichern");
-        let back = load(&target, &|_, _| {}).expect("gespeicherte neue Map lädt");
+        let back = load(&target, scene::PathConfig::default(), &|_, _| {}).expect("gespeicherte neue Map lädt");
         assert!(back.map.persp_camera().is_some(), "Editor-Kamera wird wie bei GE mitgespeichert");
         let text = std::fs::read_to_string(&target).unwrap();
         assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>"));
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn map_us_full_load_and_terrain_alignment() {
         let Some(path) = map_us() else { return };
-        let l = load(&path, &|_, _| {}).expect("mapUS lädt");
+        let l = load(&path, scene::PathConfig::default(), &|_, _| {}).expect("mapUS lädt");
         let r = &l.timings;
         eprintln!(
             "mapUS: {:.0} ms gesamt (open {:.0}, meshes {:.0}, extract {:.0}, terrain {:.0}); {} meshes, {:.2} Mio. Dreiecke, {} Instanzen; subsets abs {} rel {}",

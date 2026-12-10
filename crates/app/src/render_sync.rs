@@ -850,7 +850,7 @@ pub(crate) mod tests {
     #[ignore = "Zeitmessung mit der mapUS-Referenzmap"]
     fn map_us_drop_twenty_fields_timing() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
-        let mut loaded = crate::loader::load(&path, &|_, _| {}).expect("mapUS");
+        let mut loaded = crate::loader::load(&path, scene::PathConfig::default(), &|_, _| {}).expect("mapUS");
         let fields = loaded.map.find_by_name("fields").unwrap();
         let children = loaded.map.children(fields);
         assert!(children.len() > 20);

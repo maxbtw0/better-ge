@@ -81,6 +81,8 @@ pub struct AppConfig {
     pub gizmo: crate::gizmo::GizmoSettings,
     /// Werkzeugleiste unter der Menüleiste (Inhalt/Reihenfolge frei wählbar).
     pub toolbar: crate::toolbar::ToolbarConfig,
+    /// Installationsordner des Basisspiels (`$data` = `<game_dir>/data`, Shader unter `data/shaders`).
+    pub game_dir: PathBuf,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -133,6 +135,11 @@ impl AppConfig {
         self.appearance.theme()
     }
 
+    /// `$data`-Auflösung und Schreibschutz aus dem Basegame-Pfad.
+    pub fn paths(&self) -> scene::PathConfig {
+        scene::PathConfig::with_game_dir(&self.game_dir)
+    }
+
     /// Datei an den Anfang der Liste "Zuletzt geöffnet".
     pub fn push_recent(&mut self, path: &Path) {
         let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -181,6 +188,7 @@ impl Default for AppConfig {
             shadow_foliage: false,
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
+            game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
         }
     }
 }

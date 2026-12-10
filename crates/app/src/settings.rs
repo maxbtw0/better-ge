@@ -1,6 +1,8 @@
 //! Einstellungen mit separatem Entwurf bis zum Speichern. Die Darstellung wird als Live-Vorschau
 //! angewendet (siehe SettingsWindow::preview_theme) und beim Abbrechen zurückgenommen.
 
+use std::path::{Path, PathBuf};
+
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 
@@ -30,6 +32,7 @@ pub struct Settings {
     pub continuous_repaint: bool,
     pub keybinds: Keybinds,
     pub toolbar: ToolbarConfig,
+    pub game_dir: PathBuf,
 }
 
 impl From<&AppConfig> for Settings {
@@ -48,6 +51,7 @@ impl From<&AppConfig> for Settings {
             continuous_repaint: config.continuous_repaint,
             keybinds: config.keybinds.clone(),
             toolbar: config.toolbar.clone(),
+            game_dir: config.game_dir.clone(),
         }
     }
 }
@@ -67,6 +71,7 @@ impl Settings {
         config.continuous_repaint = self.continuous_repaint;
         config.keybinds.clone_from(&self.keybinds);
         config.toolbar.clone_from(&self.toolbar);
+        config.game_dir.clone_from(&self.game_dir);
     }
 }
 
@@ -76,12 +81,13 @@ enum Page {
     Navigation,
     Viewport,
     Graphics,
+    Paths,
     Toolbar,
     Keybinds,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Graphics, Page::Toolbar, Page::Keybinds];
+    const ALL: [Page; 7] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Graphics, Page::Paths, Page::Toolbar, Page::Keybinds];
 
     fn icon(self) -> &'static str {
         match self {
@@ -89,6 +95,7 @@ impl Page {
             Page::Navigation => icons::MOUSE,
             Page::Viewport => icons::CUBE,
             Page::Graphics => icons::MONITOR,
+            Page::Paths => icons::FOLDER_OPEN,
             Page::Toolbar => icons::TOOLBOX,
             Page::Keybinds => icons::KEYBOARD,
         }
@@ -100,6 +107,7 @@ impl Page {
             Page::Navigation => "Navigation",
             Page::Viewport => "Viewport",
             Page::Graphics => "Grafik",
+            Page::Paths => "Pfade",
             Page::Toolbar => "Werkzeugleiste",
             Page::Keybinds => "Tastenkürzel",
         }
@@ -111,6 +119,7 @@ impl Page {
             Page::Navigation => "Kamerasteuerung und Fluggeschwindigkeit im 3D-Fenster.",
             Page::Viewport => "Zusätzliche Einblendungen im 3D-Fenster.",
             Page::Graphics => "Renderer, Texturen und Bildwiederholung.",
+            Page::Paths => "Wo das Basisspiel installiert ist. Daraus ergeben sich `$data` und der Shader-Ordner.",
             Page::Toolbar => "Inhalt und Reihenfolge der Leiste unter dem Menü.",
             Page::Keybinds => "Kürzel anklicken und die neue Taste oder Kombination drücken.",
         }
@@ -386,6 +395,7 @@ impl SettingsWindow {
                 Page::Navigation => self.navigation(ui, theme),
                 Page::Viewport => self.viewport(ui, theme),
                 Page::Graphics => self.graphics(ui, theme),
+                Page::Paths => self.paths(ui, theme),
                 Page::Toolbar => self.toolbar(ui, theme),
                 Page::Keybinds => self.keybinds(ui, theme, &matches, jump),
             }
@@ -558,6 +568,42 @@ impl SettingsWindow {
         card(ui, theme, "Leistung", |ui| {
             toggle_row(ui, theme, &mut d.continuous_repaint, "Kontinuierlich rendern", "Jedes Bild neu zeichnen, auch ohne Änderung (Benchmark).");
         });
+    }
+
+    fn paths(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let d = &mut self.draft;
+        card(ui, theme, "Basisspiel", |ui| {
+            ui.label(RichText::new("Basegame-Pfad").color(theme.text_strong.c()));
+            ui.label(RichText::new("Installationsordner von Farming Simulator 25 (enthält den Ordner `data`).").small().color(theme.text_weak.c()));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mut text = d.game_dir.display().to_string();
+                let buttons = 230.0;
+                let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - buttons).max(160.0)).hint_text(scene::paths::DEFAULT_GAME_DIR);
+                if ui.add(edit).on_hover_text("Pfad zum Spielordner").changed() {
+                    d.game_dir = PathBuf::from(text.trim());
+                }
+                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
+                    let mut dialog = rfd::FileDialog::new().set_title("Basegame-Ordner wählen");
+                    if d.game_dir.is_dir() {
+                        dialog = dialog.set_directory(&d.game_dir);
+                    }
+                    if let Some(p) = dialog.pick_folder() {
+                        d.game_dir = normalize_game_dir(&p);
+                    }
+                }
+                let default = Path::new(scene::paths::DEFAULT_GAME_DIR);
+                if ui.add_enabled(d.game_dir != default, egui::Button::new("Standard")).on_hover_text(scene::paths::DEFAULT_GAME_DIR).clicked() {
+                    d.game_dir = default.to_path_buf();
+                }
+            });
+            ui.add_space(6.0);
+            match game_dir_status(&d.game_dir) {
+                Ok(n) => hint(ui, theme, icons::CHECK_CIRCLE, &format!("Shader-Ordner gefunden ({n} Shader): {}", shader_dir(&d.game_dir).display())),
+                Err(e) => widgets::callout(ui, theme, icons::WARNING, &e),
+            }
+        });
+        widgets::callout(ui, theme, icons::INFO, "Das Basisspiel wird nur gelesen; Speichern in diesen Ordner ist gesperrt. Referenzierte i3ds einer offenen Map folgen erst nach erneutem Öffnen.");
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -829,6 +875,30 @@ impl SettingsWindow {
 
 const FOOTER_PADDING: f32 = 12.0;
 
+/// Shader-Ordner des Basisspiels.
+pub fn shader_dir(game_dir: &Path) -> PathBuf {
+    game_dir.join("data").join("shaders")
+}
+
+/// Anzahl der Shader-XMLs im Shader-Ordner, sonst eine Meldung für den Nutzer.
+fn game_dir_status(game_dir: &Path) -> Result<usize, String> {
+    if game_dir.as_os_str().is_empty() {
+        return Err("Kein Pfad angegeben.".into());
+    }
+    let dir = shader_dir(game_dir);
+    let entries = std::fs::read_dir(&dir).map_err(|_| format!("Kein Basisspiel-Ordner: {} fehlt.", dir.display()))?;
+    Ok(entries.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).count())
+}
+
+/// Wurde der `data`-Ordner selbst gewählt, gilt sein Elternordner als Spielordner.
+fn normalize_game_dir(picked: &Path) -> PathBuf {
+    let is_data = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case("data"));
+    match picked.parent() {
+        Some(parent) if is_data && picked.join("shaders").is_dir() && !shader_dir(picked).is_dir() => parent.to_path_buf(),
+        _ => picked.to_path_buf(),
+    }
+}
+
 fn search_text(text: &str) -> String {
     text.to_lowercase()
         .replace("steuerung", "strg")
@@ -1015,6 +1085,37 @@ mod tests {
         settings.write_to(&mut config);
         assert!(!config.show_grid);
         assert_eq!(config.active_workspace, "Fahrzeuglayout");
+    }
+
+    #[test]
+    fn paths_page_validates_and_saves_the_basegame_path() {
+        let dir = std::env::temp_dir().join(format!("be-gamedir-{}", std::process::id()));
+        let shaders = dir.join("data").join("shaders");
+        std::fs::create_dir_all(&shaders).unwrap();
+        std::fs::write(shaders.join("a.xml"), "").unwrap();
+        std::fs::write(shaders.join("b.XML"), "").unwrap();
+        std::fs::write(shaders.join("c.txt"), "").unwrap();
+        assert_eq!(game_dir_status(&dir), Ok(2));
+        assert!(game_dir_status(&dir.join("nope")).is_err());
+        assert!(game_dir_status(Path::new("")).is_err());
+        assert_eq!(normalize_game_dir(&dir.join("data")), dir, "data-Ordner gewählt → Spielordner");
+        assert_eq!(normalize_game_dir(&dir), dir);
+
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        assert_eq!(config.game_dir, Path::new(scene::paths::DEFAULT_GAME_DIR));
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Pfade").is_none());
+        window.draft.game_dir = dir.clone();
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Entwurf wird gespeichert");
+        };
+        settings.write_to(&mut config);
+        assert_eq!(config.game_dir, dir);
+        assert_eq!(config.paths().data_dir, dir.join("data"));
+        assert!(config.paths().is_protected(&shaders.join("a.xml")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
