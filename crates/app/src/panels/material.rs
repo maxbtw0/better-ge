@@ -80,7 +80,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
     let weak = theme.text_weak.c();
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Map geladen").color(weak));
+        ui.label(RichText::new("Keine I3D geladen").color(weak));
         return;
     };
     let shape = map.selection.primary().filter(|&n| map.is_node(n)).and_then(|n| map.render_instance(n).map(|r| (n, r.material_ids)));

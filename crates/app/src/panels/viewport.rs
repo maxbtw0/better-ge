@@ -243,7 +243,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             .inner_margin(egui::Margin::same(CARD_PADDING as i8))
             .show(&mut overlay, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Keine Map geladen").strong().size(theme.font_size + 3.0));
+                ui.label(RichText::new("Keine I3D geladen").strong().size(theme.font_size + 3.0));
                 ui.add_space(4.0);
                 ui.button(format!("{}  Map öffnen…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
             })

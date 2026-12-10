@@ -133,7 +133,7 @@ impl ScenegraphState {
 pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme, keys: &Keybinds) {
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Map geladen").weak());
+        ui.label(RichText::new("Keine I3D geladen").weak());
         return;
     };
     // Auswahl von außen (Viewport) → aufklappen + hinscrollen

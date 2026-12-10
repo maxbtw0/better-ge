@@ -122,7 +122,7 @@ fn edit_text(ui: &mut egui::Ui, id: egui::Id, current: &str, width: f32, hint: &
 pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocument>, refs: Option<&RefLibrary>, theme: &Theme) {
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Map geladen").color(theme.text_weak.c()));
+        ui.label(RichText::new("Keine I3D geladen").color(theme.text_weak.c()));
         return;
     };
     let Some(node) = map.selection.primary().filter(|&n| !map.document().is_removed(n)) else {

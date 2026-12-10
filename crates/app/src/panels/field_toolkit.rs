@@ -184,7 +184,7 @@ pub fn ui(
     keys: &Keybinds,
 ) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine Map geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
         return;
     };
     let rev = o.map.revision();
