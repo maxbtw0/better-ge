@@ -162,19 +162,18 @@ fn material_grid(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocumen
                 "Glossmap" => {
                     let spec = m.specular_color.unwrap_or(DEFAULT_SPECULAR);
                     let enabled = m.gloss_file.is_none();
-                    for (i, name) in [(0usize, "Glätte"), (2, "Metalligkeit")] {
+                    // mit Gloss Map wirken die Regler nicht – dann ausblenden
+                    for (i, name) in [(0usize, "Glätte"), (2, "Metalligkeit")].into_iter().filter(|_| enabled) {
                         ui.label(name);
                         ui.horizontal(|ui| {
                             let mut v = spec[i];
-                            let r = ui.add_enabled(enabled, egui::Slider::new(&mut v, 0.0..=1.0).max_decimals(4));
+                            let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).max_decimals(4));
                             if r.changed() {
                                 let mut s = spec;
                                 s[i] = v;
                                 edit_in_transaction(map, name, Command::SetAttribute { node, name: "specularColor".into(), value: Some(fmt_floats(&s)) });
                             }
-                            if !enabled {
-                                ui.label(RichText::new("(aus Gloss Map)").color(weak));
-                            } else if m.specular_color.is_none() {
+                            if m.specular_color.is_none() {
                                 ui.label(RichText::new("(Standard [H])").color(weak));
                             }
                         });
@@ -284,32 +283,85 @@ pub fn is_color_param(name: &str, comps: usize) -> bool {
     comps >= 3 && name.to_ascii_lowercase().contains("color")
 }
 
-/// Kanalbuchstaben und -farben für Farbparameter (R G B A).
-pub const COLOR_CHANNELS: [(&str, egui::Color32); 4] = [
-    ("R", egui::Color32::from_rgb(232, 88, 88)),
-    ("G", egui::Color32::from_rgb(96, 196, 96)),
-    ("B", egui::Color32::from_rgb(92, 148, 240)),
-    ("A", egui::Color32::from_rgb(170, 170, 170)),
-];
+/// Kanal einer Parameterkomponente: Buchstabe (z. B. `X`, `R`) und Erklärung aus der Shader-Beschreibung.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Channel {
+    pub letter: Option<char>,
+    pub help: Option<String>,
+}
+
+/// Komponentenindex eines Kanalbuchstabens.
+fn channel_index(c: char) -> Option<usize> {
+    match c {
+        'X' | 'R' => Some(0),
+        'Y' | 'G' => Some(1),
+        'Z' | 'B' => Some(2),
+        'W' | 'A' => Some(3),
+        _ => None,
+    }
+}
+
+/// Farbe eines Kanals (X/R rot, Y/G grün, Z/B blau, W/A grau).
+pub fn channel_color(c: char) -> egui::Color32 {
+    match channel_index(c) {
+        Some(0) => egui::Color32::from_rgb(232, 88, 88),
+        Some(1) => egui::Color32::from_rgb(96, 196, 96),
+        Some(2) => egui::Color32::from_rgb(92, 148, 240),
+        _ => egui::Color32::from_rgb(170, 170, 170),
+    }
+}
+
+/// Kanäle eines Parameters. Der Shader legt sie selbst fest: Zeilen seiner Beschreibung wie `XYZ - Position`,
+/// `W - Intensität` oder `RGB - Farbe` beschriften die entsprechenden Komponenten. Ohne solche Zeilen bekommen
+/// Farbparameter R G B A, alle anderen keine Buchstaben. Einzelwerte bleiben unbeschriftet (nur Erklärung).
+pub fn parameter_channels(name: &str, description: Option<&str>, comps: usize) -> [Channel; 4] {
+    let mut out: [Channel; 4] = Default::default();
+    let mut found = false;
+    for line in description.unwrap_or("").split("\\n").flat_map(|l| l.split('\n')) {
+        let line = line.trim();
+        let letters: String = line.chars().take_while(|c| "XYZWRGBA".contains(*c)).collect();
+        let rest = line[letters.len()..].trim_start();
+        let Some(text) = rest.strip_prefix('-').or_else(|| rest.strip_prefix(':')) else { continue };
+        let idx: Vec<usize> = letters.chars().filter_map(channel_index).collect();
+        // Buchstaben in Reihenfolge, nicht wiederholt, innerhalb der Komponentenanzahl
+        if letters.is_empty() || letters.len() > 4 || idx.windows(2).any(|w| w[1] <= w[0]) || idx.iter().any(|&i| i >= comps.max(1)) {
+            continue;
+        }
+        found = true;
+        for (c, i) in letters.chars().zip(idx) {
+            out[i] = Channel { letter: Some(c), help: Some(format!("{letters} – {}", text.trim())) };
+        }
+    }
+    if !found && is_color_param(name, comps) {
+        for (i, c) in "RGBA".chars().enumerate() {
+            out[i].letter = Some(c);
+        }
+    }
+    if comps <= 1 {
+        out[0].letter = None;
+    }
+    out
+}
 
 /// Breiten der festen Spalten, damit die Felder aller Parameter untereinander stehen.
 const SWATCH_W: f32 = 34.0;
 const CHANNEL_W: f32 = 11.0;
 const FIELD_W: f32 = 62.0;
 
-/// Eingabefelder für 1–4 Komponenten in festen Spalten: vorne der Farbwähler (nur bei Farben, sonst bleibt der Platz
-/// frei), jede Komponente mit Platz für den Kanalbuchstaben (nur bei Farben R G B A, farbig unterstrichen).
-/// `Some` bei Änderung.
-fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
+/// Eingabefelder für 1–4 Komponenten in festen Spalten: vorne der Farbwähler (nur wenn die Kanäle R G B sind, sonst
+/// bleibt der Platz frei), jede Komponente mit Platz für ihren Kanalbuchstaben (farbig unterstrichen, Erklärung als
+/// Tooltip). `Some` bei Änderung.
+fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
     let mut v = value;
     let mut changed = false;
-    let color = is_color_param(name, comps);
+    let color = comps >= 3 && channels[..3].iter().map(|c| c.letter).eq([Some('R'), Some('G'), Some('B')]);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         let h = ui.spacing().interact_size.y;
         if color {
-            let mut c = egui::Rgba::from_rgba_unmultiplied(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), if comps > 3 { v[3].clamp(0.0, 1.0) } else { 1.0 });
-            let alpha = if comps > 3 { egui::color_picker::Alpha::OnlyBlend } else { egui::color_picker::Alpha::Opaque };
+            let with_alpha = comps > 3 && channels[3].letter == Some('A');
+            let mut c = egui::Rgba::from_rgba_unmultiplied(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), if with_alpha { v[3].clamp(0.0, 1.0) } else { 1.0 });
+            let alpha = if with_alpha { egui::color_picker::Alpha::OnlyBlend } else { egui::color_picker::Alpha::Opaque };
             let picked = ui
                 .allocate_ui_with_layout(egui::vec2(SWATCH_W, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().interact_size.x = SWATCH_W;
@@ -320,7 +372,7 @@ fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4])
                 v[0] = c.r();
                 v[1] = c.g();
                 v[2] = c.b();
-                if comps > 3 {
+                if with_alpha {
                     v[3] = c.a();
                 }
                 changed = true;
@@ -330,14 +382,17 @@ fn components_edit(ui: &mut egui::Ui, name: &str, comps: usize, value: [f32; 4])
         }
         for (i, c) in v.iter_mut().take(comps).enumerate() {
             ui.add_space(4.0);
-            let channel = color.then(|| COLOR_CHANNELS[i]);
+            let ch = &channels[i];
             let (slot, _) = ui.allocate_exact_size(egui::vec2(CHANNEL_W, h), egui::Sense::hover());
-            if let Some((label, col)) = channel {
-                ui.painter().text(slot.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::monospace(ui.style().text_styles[&egui::TextStyle::Body].size), col);
+            if let Some(l) = ch.letter {
+                ui.painter().text(slot.center(), egui::Align2::CENTER_CENTER, l, egui::FontId::monospace(ui.style().text_styles[&egui::TextStyle::Body].size), channel_color(l));
             }
-            let r = ui.add_sized([FIELD_W, h], egui::DragValue::new(c).speed(0.01).max_decimals(4));
-            if let Some((_, col)) = channel {
-                ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, col));
+            let mut r = ui.add_sized([FIELD_W, h], egui::DragValue::new(c).speed(0.01).max_decimals(4));
+            if let Some(l) = ch.letter {
+                ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, channel_color(l)));
+            }
+            if let Some(help) = &ch.help {
+                r = r.on_hover_text(help);
             }
             changed |= r.changed();
         }
@@ -486,7 +541,7 @@ fn shader_ui(
                         }
                         None => p.value,
                     };
-                    if let Some(v) = components_edit(ui, &p.name, comps, value) {
+                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, value) {
                         edit_in_transaction(
                             map,
                             &format!("Instanz-Parameter {}", p.name),
@@ -518,7 +573,7 @@ fn shader_ui(
                     ui.label(RichText::new(format!("Array [{n}] (nur Anzeige)")).color(weak));
                 } else {
                     let comps = p.kind.components().clamp(1, 4);
-                    if let Some(v) = components_edit(ui, &p.name, comps, p.value) {
+                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, p.value) {
                         let value = fmt_floats(&v[..comps]);
                         edit_in_transaction(map, &format!("Shader-Parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
                     }
@@ -549,27 +604,31 @@ fn shader_ui(
             for cm in &r.maps {
                 ui.label(RichText::new(&cm.name).monospace()).on_hover_text(format!("Gruppe {}{}", cm.group, if cm.srgb { ", sRGB" } else { ", linear" }));
                 let (text, path) = match (cm.file_id.and_then(|f| map.file(f)), &cm.default_filename) {
-                    (Some(f), _) => (RichText::new(&f.filename).monospace(), Some(f.path.clone())),
+                    (Some(f), _) => (RichText::new(shorten_path(&f.filename, PATH_CHARS)).monospace(), Some(f.path.clone())),
                     (None, _) if cm.file_id.is_some() => (RichText::new("Dateiverweis fehlt").color(theme.error.c()), None),
-                    (None, Some(d)) => (RichText::new(format!("(Standard) {d}")).monospace().color(weak), Some(map.resolve_path(d))),
+                    (None, Some(d)) => (RichText::new(format!("(Standard) {}", shorten_path(d, PATH_CHARS))).monospace().color(weak), Some(map.resolve_path(d))),
                     (None, None) => (RichText::new("–").color(weak), None),
                 };
                 ui.horizontal(|ui| {
-                    if ui.small_button(format!("{} Datei…", icons::FOLDER_OPEN)).clicked() {
+                    if ui.button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0)).on_hover_text("Textur wählen").clicked() {
                         if let Some(p) = pick_texture(map, path.as_deref()) {
                             let filename = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                             run(map.execute(Command::SetCustomMap { material: node, name: cm.name.clone(), filename: Some(filename) }));
                         }
                     }
-                    if cm.file_id.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Standardtextur des Shaders zurücksetzen").clicked() {
-                        run(map.execute(Command::SetCustomMap { material: node, name: cm.name.clone(), filename: None }));
-                    }
+                    let size = path.as_ref().and_then(|p| match textures.and_then(|t| t.get(p, cm.srgb)) {
+                        Some(TexState::Loaded { info, .. }) => Some(format!("{}×{} {:?}", info.width, info.height, info.format)),
+                        _ => None,
+                    });
                     let r = ui.add(egui::Label::new(text).truncate());
                     if let Some(p) = &path {
-                        r.on_hover_text(p.display().to_string());
-                        if let Some(TexState::Loaded { info, .. }) = textures.and_then(|t| t.get(p, cm.srgb)) {
-                            ui.label(RichText::new(format!("{}×{} {:?}", info.width, info.height, info.format)).small().color(weak));
-                        }
+                        r.on_hover_text(match &size {
+                            Some(s) => format!("{}\n{s}", p.display()),
+                            None => p.display().to_string(),
+                        });
+                    }
+                    if cm.file_id.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Standardtextur des Shaders zurücksetzen").clicked() {
+                        run(map.execute(Command::SetCustomMap { material: node, name: cm.name.clone(), filename: None }));
                     }
                 });
                 ui.end_row();
@@ -585,6 +644,26 @@ fn shader_ui(
             });
         }
     });
+}
+
+/// Längste angezeigte Pfadlänge (Zeichen); längere Pfade werden vorne gekürzt, der Dateiname bleibt sichtbar.
+const PATH_CHARS: usize = 44;
+
+/// `$data/…/sehr/langer/pfad/datei.dds` → `…/pfad/datei.dds` (ganze Ordnernamen, mind. der Dateiname).
+pub fn shorten_path(path: &str, max: usize) -> String {
+    if path.chars().count() <= max {
+        return path.to_string();
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let mut tail = parts.last().copied().unwrap_or_default().to_string();
+    for p in parts.iter().rev().skip(1) {
+        let next = format!("{p}/{tail}");
+        if next.chars().count() + 2 > max {
+            break;
+        }
+        tail = next;
+    }
+    format!("…/{tail}")
 }
 
 /// Shader-XML wählen; startet im Shader-Ordner des Basisspiels (`$data/shaders`).
@@ -751,7 +830,36 @@ mod tests {
         assert!(is_color_param("colorScale", 3) && is_color_param("emitColor", 4) && is_color_param("placeableColorScale", 4));
         assert!(!is_color_param("colorMat0", 1), "einzelne Werte sind keine Farbe");
         assert!(!is_color_param("hideArea", 4));
-        assert_eq!(COLOR_CHANNELS.map(|l| l.0), ["R", "G", "B", "A"]);
+        let letters = |c: [Channel; 4]| c.map(|c| c.letter);
+        assert_eq!(letters(parameter_channels("colorScale", None, 4)), [Some('R'), Some('G'), Some('B'), Some('A')]);
+        assert_eq!(letters(parameter_channels("hideArea", None, 4)), [None; 4], "ohne Angabe keine Buchstaben");
+        // Der Shader legt die Kanäle über seine Beschreibung fest (placeableShader.xml)
+        let c = parameter_channels("harvestPosition", Some("XYZ - current harvest world postion // shaking center point\\nW   - harvest intensity"), 4);
+        assert_eq!(letters(c.clone()), [Some('X'), Some('Y'), Some('Z'), Some('W')]);
+        assert_eq!(c[3].help.as_deref(), Some("W – harvest intensity"));
+        let c = parameter_channels("shakeScale", Some("XY - max xz offset\\nZ - max intensity\\nW  - max distance"), 4);
+        assert_eq!(letters(c), [Some('X'), Some('Y'), Some('Z'), Some('W')]);
+        let c = parameter_channels("hideByIndex", Some("hide sub-mesh with index > X\\nY - amount of indexes"), 2);
+        assert_eq!(letters(c), [None, Some('Y'), None, None]);
+        // Beschreibung schlägt den Namen: placeableColorScale ist XYZ + W
+        let c = parameter_channels("placeableColorScale", Some("XYZ - color\\nW>0 - blend XYZ to diffuseColor"), 4);
+        assert_eq!(letters(c), [Some('X'), Some('Y'), Some('Z'), None]);
+        let c = parameter_channels("tint", Some("RGB - tint color"), 3);
+        assert_eq!(letters(c), [Some('R'), Some('G'), Some('B'), None]);
+        // Einzelwerte ohne Buchstaben, die Erklärung bleibt
+        let c = parameter_channels("yOffset", Some("X - offset vertices"), 1);
+        assert_eq!(c[0], Channel { letter: None, help: Some("X – offset vertices".into()) });
+        // ungültige Angaben werden ignoriert
+        assert_eq!(letters(parameter_channels("p", Some("YX - falsch\\nZ - zu groß"), 2)), [None; 4]);
+    }
+
+    #[test]
+    fn long_texture_paths_are_shortened_from_the_front() {
+        assert_eq!(shorten_path("tex/a.dds", 44), "tex/a.dds");
+        let p = "$data/vehicles/someBrand/someVehicle/textures/detail/shared_diffuse.dds";
+        let s = shorten_path(p, 44);
+        assert!(s.starts_with("…/") && s.ends_with("/detail/shared_diffuse.dds") && s.chars().count() <= 44, "{s}");
+        assert_eq!(shorten_path("$data/x/a_very_long_file_name_that_does_not_fit.dds", 20), "…/a_very_long_file_name_that_does_not_fit.dds");
     }
 
     #[test]
