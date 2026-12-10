@@ -113,6 +113,25 @@ pub fn load(path: &Path, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, Stri
     Ok(LoadedMap { map, geometry, table, sync, terrain, timings: rep })
 }
 
+/// Gerüst einer leeren Map im GE-Format (Dateikopf und Abschnittsfolge wie GE 10).
+const EMPTY_I3D: &str = "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n\n\
+<i3D name=\"untitled\" version=\"1.6\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"http://i3d.giants.ch/schema/i3d-1.6.xsd\">\n\
+  <Asset>\n    <Export program=\"GIANTS Editor 64bit\" version=\"10.0.14\"/>\n  </Asset>\n\n\
+  <Files>\n  </Files>\n\n\n\
+  <Materials>\n  </Materials>\n\n\n\
+  <Shapes>\n  </Shapes>\n\n\n\
+  <Scene>\n  </Scene>\n\n\
+</i3D>\n";
+
+/// Neue, leere und noch ungespeicherte Map („Datei → Neu“). Der Pfad wird beim ersten Speichern erfragt.
+pub fn new_map() -> LoadedMap {
+    let doc = i3dxml::Document::parse(EMPTY_I3D).expect("eingebautes i3d-Gerüst ist gültig");
+    let map = MapDocument::from_document(doc, None, scene::PathConfig::default());
+    let (geometry, table) = build_geometry(&map);
+    let sync = RenderSync::extract(&map, &table);
+    LoadedMap { map, geometry, table, sync, terrain: None, timings: LoadReport::default() }
+}
+
 /// Heightmap des ersten TerrainTransformGroup (heightMapId → File → 16-bit-PNG). Basegame wird nur gelesen.
 pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
     let Some(node) = map.nodes().iter().copied().find(|&n| map.kind(n) == NodeKind::TerrainTransformGroup) else {
@@ -133,6 +152,26 @@ pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
 mod tests {
     use super::*;
     use render::glam::Vec3;
+
+    #[test]
+    fn new_map_is_empty_unsaved_and_saves_to_a_reloadable_i3d() {
+        let mut l = new_map();
+        assert!(l.map.path().is_none(), "neue Map hat noch keinen Pfad");
+        assert!(!l.map.is_modified());
+        assert_eq!(l.map.node_count(), 0);
+        assert!(l.map.scene_element().is_some(), "Scene-Element vorhanden");
+        assert!(l.terrain.is_none() && l.sync.instances.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("be-newmap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("neu.i3d");
+        crate::app::save_map(&mut l.map, &target, (Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO)).expect("speichern");
+        let back = load(&target, &|_, _| {}).expect("gespeicherte neue Map lädt");
+        assert!(back.map.persp_camera().is_some(), "Editor-Kamera wird wie bei GE mitgespeichert");
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn map_us() -> Option<PathBuf> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");

@@ -7,7 +7,7 @@ use render::glam::{Vec2, Vec3};
 use render::{RenderSettings, RenderStats};
 
 use crate::camera::{apply_navigation, EditorCamera, NavInput, NavOutcome, NavScheme, NavSettings};
-use crate::gizmo::{self, DragState, GizmoMode, GizmoSettings, GizmoSpace, Handle};
+use crate::gizmo::{self, DragState, GizmoSettings, Handle};
 use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::panels::OpenMap;
 use crate::theme::Theme;
@@ -36,8 +36,6 @@ pub struct ViewportState {
     pub gizmo_drag: Option<DragState>,
     /// Griff unter dem Mauszeiger.
     pub gizmo_hover: Option<Handle>,
-    /// Gizmo-Symbolleiste im letzten Frame (Klicks dort gehen nicht ans Gizmo/Picking).
-    pub toolbar_rect: Option<egui::Rect>,
     /// Gizmo-Einstellungen wurden in der Symbolleiste geändert → Config speichern.
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
@@ -258,7 +256,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
-    gizmo_toolbar(ui, st, rect, theme, keys);
     badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
     if st.show_polycount {
         let p = st.camera.position;
@@ -339,8 +336,7 @@ fn gizmo_input(
 
     st.gizmo_hover = None;
     let Some(p) = pointer else { return false };
-    let over_toolbar = st.toolbar_rect.is_some_and(|r| r.contains(egui::pos2(p.x, p.y)));
-    if !resp.hovered() || st.navigating || over_toolbar || !rect.contains(egui::pos2(p.x, p.y)) {
+    if !resp.hovered() || st.navigating || !rect.contains(egui::pos2(p.x, p.y)) {
         return false;
     }
     let Some(frame) = gizmo::pivot_world(&o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
@@ -375,58 +371,6 @@ fn draw_gizmo(painter: &egui::Painter, st: &ViewportState, o: &OpenMap, view: &g
             painter.galley(at + egui::vec2(6.0, 3.0), galley, theme.text.c());
         }
     }
-}
-
-/// Symbolleiste oben rechts: Modus (Q/W/E/R), Objekt/Welt, Raster.
-fn gizmo_toolbar(ui: &mut egui::Ui, st: &mut ViewportState, rect: egui::Rect, theme: &Theme, keys: &Keybinds) {
-    let anchor = rect.right_top() + egui::vec2(-8.0, 8.0);
-    let area = egui::Rect::from_min_max(egui::pos2(rect.left(), anchor.y), anchor + egui::vec2(0.0, 40.0));
-    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Min)));
-    bar.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let inner = egui::Frame::new()
-        .fill(theme.bg_input.c())
-        .corner_radius(theme.compact_radius())
-        .inner_margin(egui::Margin::symmetric(4, 3))
-        .show(&mut bar, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let g = &mut st.gizmo;
-                let mut changed = false;
-                for (mode, icon, tip) in [
-                    (GizmoMode::All, icons::CUBE_FOCUS, "Alles: Verschieben, Drehen, Skalieren"),
-                    (GizmoMode::Translate, icons::ARROWS_OUT_CARDINAL, "Verschieben"),
-                    (GizmoMode::Rotate, icons::ARROW_CLOCKWISE, "Drehen"),
-                    (GizmoMode::Scale, icons::ARROWS_OUT, "Skalieren"),
-                ] {
-                    changed |= ui.selectable_value(&mut g.mode, mode, icon)
-                        .on_hover_text(format!("{tip} ({})", keys.text(mode.into()))).changed();
-                }
-                ui.separator();
-                let (icon, tip) = match g.space {
-                    GizmoSpace::Local => (icons::CUBE, "Achsen: Objekt (klicken für Welt)"),
-                    GizmoSpace::World => (icons::GLOBE, "Achsen: Welt (klicken für Objekt)"),
-                };
-                if ui.button(format!("{icon} {}", g.space.label())).on_hover_text(tip).clicked() {
-                    g.space = match g.space {
-                        GizmoSpace::Local => GizmoSpace::World,
-                        GizmoSpace::World => GizmoSpace::Local,
-                    };
-                    changed = true;
-                }
-                let snap_tip = format!(
-                    "Raster: {} m · {}° · {} ({} beim Ziehen kehrt um; Schritte unter Ansicht → Gizmo)",
-                    crate::gizmo::fmt_num(g.snap.translate),
-                    crate::gizmo::fmt_num(g.snap.rotate_deg),
-                    crate::gizmo::fmt_num(g.snap.scale),
-                    keys.modifier(Gesture::InvertSnap).label()
-                );
-                changed |= ui.toggle_value(&mut g.snap.enabled, icons::MAGNET).on_hover_text(snap_tip).changed();
-                changed
-            })
-            .inner
-        });
-    st.settings_changed |= inner.inner;
-    st.toolbar_rect = Some(inner.response.rect);
 }
 
 #[cfg(test)]
@@ -465,7 +409,6 @@ mod tests {
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             gizmo_hover: None,
-            toolbar_rect: None,
             settings_changed: false,
             fields: Default::default(),
         };
@@ -532,7 +475,6 @@ mod tests {
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             gizmo_hover: None,
-            toolbar_rect: None,
             settings_changed: false,
             fields: Default::default(),
         }

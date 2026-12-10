@@ -6,6 +6,7 @@ use egui_phosphor::regular as icons;
 use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
+use crate::toolbar::{ToolbarConfig, ToolbarItem};
 
 mod keyboard;
 use keyboard::KeyboardPreview;
@@ -23,6 +24,7 @@ pub struct Settings {
     pub texture_max_size: u32,
     pub continuous_repaint: bool,
     pub keybinds: Keybinds,
+    pub toolbar: ToolbarConfig,
 }
 
 impl From<&AppConfig> for Settings {
@@ -39,6 +41,7 @@ impl From<&AppConfig> for Settings {
             texture_max_size: config.texture_max_size,
             continuous_repaint: config.continuous_repaint,
             keybinds: config.keybinds.clone(),
+            toolbar: config.toolbar.clone(),
         }
     }
 }
@@ -56,6 +59,7 @@ impl Settings {
         config.texture_max_size = self.texture_max_size;
         config.continuous_repaint = self.continuous_repaint;
         config.keybinds.clone_from(&self.keybinds);
+        config.toolbar.clone_from(&self.toolbar);
     }
 }
 
@@ -64,6 +68,7 @@ enum Page {
     Navigation,
     Viewport,
     Graphics,
+    Toolbar,
     Keybinds,
 }
 
@@ -176,7 +181,7 @@ impl SettingsWindow {
         let min_size = egui::vec2(490.0, if show_keyboard { 405.0 } else { 205.0 }).min(max_size);
         let default_size = if show_keyboard {
             egui::vec2(980.0, 640.0)
-        } else if self.page == Page::Keybinds {
+        } else if matches!(self.page, Page::Keybinds | Page::Toolbar) {
             egui::vec2(640.0, 435.0)
         } else {
             egui::vec2(640.0, 280.0)
@@ -222,6 +227,7 @@ impl SettingsWindow {
                     (Page::Navigation, icons::MOUSE, "Navigation"),
                     (Page::Viewport, icons::CUBE, "Viewport"),
                     (Page::Graphics, icons::MONITOR, "Grafik"),
+                    (Page::Toolbar, icons::TOOLBOX, "Werkzeugleiste"),
                     (Page::Keybinds, icons::KEYBOARD, "Tastenkürzel"),
                 ] {
                     let tab = ui.selectable_value(&mut self.page, page, format!("{icon} {label}"));
@@ -269,6 +275,7 @@ impl SettingsWindow {
                     Page::Navigation => self.navigation(ui),
                     Page::Viewport => self.viewport(ui),
                     Page::Graphics => self.graphics(ui),
+                    Page::Toolbar => self.toolbar(ui),
                     Page::Keybinds => self.keybinds(ui, &matches, jump),
                 }
             });
@@ -608,6 +615,66 @@ impl SettingsWindow {
         );
     }
 
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let tb = &mut self.draft.toolbar;
+        ui.checkbox(&mut tb.visible, "Werkzeugleiste anzeigen");
+        ui.label(RichText::new("Links die Leiste in ihrer Reihenfolge, rechts die noch freien Einträge. Nicht mögliche Aktionen werden in der Leiste ausgegraut.").weak());
+        ui.add_space(6.0);
+        let row = |ui: &mut egui::Ui, item: ToolbarItem| {
+            if item == ToolbarItem::Separator {
+                ui.label(RichText::new("──── Trenner").weak());
+            } else {
+                ui.label(format!("{}  {}", item.icon(), item.label()));
+            }
+        };
+        let (mut shift, mut remove, mut add) = (None, None, None);
+        ui.columns(2, |cols| {
+            cols[0].strong("In der Leiste");
+            let count = tb.items.len();
+            for (i, &item) in tb.items.iter().enumerate() {
+                cols[0].push_id(("toolbar-item", i), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.small_button(icons::X).on_hover_text("Entfernen").clicked() {
+                            remove = Some(i);
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new(icons::ARROW_UP).small()).on_hover_text("Nach links").clicked() {
+                            shift = Some((i, -1));
+                        }
+                        if ui.add_enabled(i + 1 < count, egui::Button::new(icons::ARROW_DOWN).small()).on_hover_text("Nach rechts").clicked() {
+                            shift = Some((i, 1));
+                        }
+                        row(ui, item);
+                    });
+                });
+            }
+            if count == 0 {
+                cols[0].label(RichText::new("(leer)").weak());
+            }
+            cols[1].strong("Verfügbar");
+            for item in tb.available() {
+                cols[1].horizontal(|ui| {
+                    if ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked() {
+                        add = Some(item);
+                    }
+                    row(ui, item);
+                });
+            }
+            cols[1].add_space(10.0);
+            if cols[1].add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
+                *tb = ToolbarConfig::default();
+            }
+        });
+        if let Some(i) = remove {
+            tb.remove(i);
+        }
+        if let Some((i, d)) = shift {
+            tb.shift(i, d);
+        }
+        if let Some(item) = add {
+            tb.add(item);
+        }
+    }
+
     fn graphics(&mut self, ui: &mut egui::Ui) {
         let backend_label = ui.strong("Grafik-Backend");
         egui::ComboBox::from_id_salt("gpu-backend")
@@ -828,6 +895,28 @@ mod tests {
         settings.write_to(&mut config);
         assert!(!config.show_grid);
         assert_eq!(config.active_workspace, "Fahrzeuglayout");
+    }
+
+    #[test]
+    fn toolbar_tab_customizes_the_draft_and_saves_it() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Werkzeugleiste").is_none());
+        assert!(click(&ctx, &mut window, "Werkzeugleiste anzeigen").is_none());
+        assert!(!window.draft.toolbar.visible);
+        window.draft.toolbar.remove(0);
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Entwurf wird gespeichert");
+        };
+        settings.write_to(&mut config);
+        assert!(!config.toolbar.visible);
+        assert_eq!(config.toolbar.available(), [ToolbarItem::Separator, ToolbarItem::New]);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Werkzeugleiste").is_none());
+        assert!(click(&ctx, &mut window, &format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE)).is_none());
+        assert_eq!(window.draft.toolbar.items, ToolbarConfig::default().items);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::gizmo::GizmoMode;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum Command {
+    New,
     Open,
     Save,
     SaveAs,
@@ -51,7 +52,7 @@ enum Scope {
 }
 
 pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
-    ("Datei", &[Open, Save, SaveAs], &[]),
+    ("Datei", &[New, Open, Save, SaveAs], &[]),
     (
         "Bearbeiten",
         &[
@@ -101,6 +102,7 @@ impl Command {
         const CTRL_SHIFT: Modifiers = CTRL.plus(Modifiers::SHIFT);
         const NONE: Modifiers = Modifiers::NONE;
         match self {
+            New => ("Neue Map", CTRL, N, Editor),
             Open => ("Öffnen", CTRL, O, Editor),
             Save => ("Speichern", CTRL, S, Editor),
             SaveAs => ("Speichern unter", CTRL_SHIFT, S, Editor),

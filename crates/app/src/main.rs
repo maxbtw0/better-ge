@@ -33,6 +33,7 @@ mod terrain_decals;
 mod terrain_tex;
 mod textures;
 mod theme;
+mod toolbar;
 mod viewport_render;
 mod workspace;
 

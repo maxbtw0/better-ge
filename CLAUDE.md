@@ -31,6 +31,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   `import betterGE as ge` und Aufrufe wie `ge.getSelected()`.
 - Nach jeder Änderung am Editor eine Release-EXE mit `cargo build --release -p app` bauen,
   als `dist/betterGE.exe` bereitstellen und im Abschluss verlinken.
+- Jede abgeschlossene Änderung direkt **committen** (ohne Rückfrage; Nachbesserungen folgen als weitere Commits).
+  Fremde, nicht committete Änderungen im Arbeitsbaum als eigenen Commit davon trennen.
 - Vom Nutzer gemeldete Bugs: zuerst roter Regressionstest, dann Fix.
 - Jede Formathypothese wird zuerst per **Byte-Roundtrip** geprüft (parse → write → identisch zum Original),
   danach – wenn es um Semantik geht – per Testmap im GIANTS Editor durch den Nutzer.

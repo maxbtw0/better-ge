@@ -26,6 +26,8 @@ use crate::APP_NAME;
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PendingAction {
+    /// Neue, leere Map.
+    New,
     /// Datei öffnen (`None` = Dateidialog).
     Open(Option<PathBuf>),
     /// Programm beenden.
@@ -145,6 +147,8 @@ pub struct BetterGeApp {
     /// egui-Kontext zum Aufwecken aus Lade-Threads.
     render_ctx: Option<egui::Context>,
     refs_reported: bool,
+    /// „Neu“ bestätigt: leere Map im nächsten Frame einsetzen (braucht den wgpu-Zustand des Frames).
+    new_map_pending: bool,
 }
 
 impl BetterGeApp {
@@ -228,7 +232,6 @@ impl BetterGeApp {
                 gizmo: config.gizmo,
                 gizmo_drag: None,
                 gizmo_hover: None,
-                toolbar_rect: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
             },
@@ -267,6 +270,7 @@ impl BetterGeApp {
             load_started: None,
             refs_reported: false,
             render_ctx: Some(ctx.clone()),
+            new_map_pending: false,
         };
         if let Some(p) = open {
             app.start_load(ctx, p);
@@ -361,9 +365,43 @@ impl BetterGeApp {
         });
     }
 
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let open = self.panels.open.as_ref();
+        let tctx = crate::toolbar::ToolbarContext {
+            loading: self.load_job.is_some(),
+            has_map: open.is_some(),
+            undo: open.and_then(|o| o.map.undo_label()).map(str::to_string),
+            redo: open.and_then(|o| o.map.redo_label()).map(str::to_string),
+            gizmo: self.panels.viewport.gizmo,
+        };
+        let Some(item) = crate::toolbar::show(ui, &self.config.toolbar.items, &tctx, &self.config.keybinds) else { return };
+        use crate::toolbar::ToolbarItem as T;
+        match item {
+            T::New => self.request(ui.ctx(), PendingAction::New),
+            T::Open => self.request(ui.ctx(), PendingAction::Open(None)),
+            T::Save => {
+                self.save(false);
+            }
+            T::SaveAs => {
+                self.save(true);
+            }
+            T::Undo => self.undo_redo(true),
+            T::Redo => self.undo_redo(false),
+            item => {
+                if crate::toolbar::apply_gizmo(item, &mut self.panels.viewport.gizmo) {
+                    self.persist();
+                }
+            }
+        }
+    }
+
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let loading = self.load_job.is_some();
         let has_map = self.panels.open.is_some();
+        if ui.add_enabled(!loading, egui::Button::new(format!("{} Neu", icons::FILE_PLUS)).shortcut_text(self.config.keybinds.text(Command::New))).clicked() {
+            ui.close();
+            self.request(ui.ctx(), PendingAction::New);
+        }
         if ui.add_enabled(!loading, egui::Button::new(format!("{} Öffnen…", icons::FOLDER_OPEN)).shortcut_text(self.config.keybinds.text(Command::Open))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::Open(None));
@@ -904,6 +942,7 @@ impl BetterGeApp {
 
     fn perform(&mut self, ctx: &egui::Context, action: PendingAction) {
         match action {
+            PendingAction::New => self.new_map_pending = true,
             PendingAction::Open(Some(p)) => self.start_load(ctx, p),
             PendingAction::Open(None) => {
                 let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map öffnen");
@@ -954,7 +993,7 @@ impl BetterGeApp {
         self.load_job = None;
         self.panels.viewport.loading = None;
         match result {
-            Ok(loaded) => self.install(frame, *loaded, &path),
+            Ok(loaded) => self.install(frame, *loaded, Some(&path)),
             Err(e) => {
                 tracing::error!("Laden fehlgeschlagen: {e}");
                 self.error_dialog = Some(format!("{}\n\n{e}", path.display()));
@@ -962,7 +1001,8 @@ impl BetterGeApp {
         }
     }
 
-    fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: &Path) {
+    /// Setzt eine geladene (oder neue, `path = None`) Map ein.
+    fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
         let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
         let terrain_cpu = terrain.clone().map(std::sync::Arc::new);
         let t = std::time::Instant::now();
@@ -994,7 +1034,7 @@ impl BetterGeApp {
         tracing::info!(
             success = true,
             "Map geladen: {} – {} Nodes, {} Meshes ({:.2} Mio. Dreiecke), {} Instanzen",
-            path.display(),
+            path.map_or_else(|| "Neue Map".into(), |p| p.display().to_string()),
             map.node_count(),
             geometry.meshes.len(),
             geometry.triangle_count() as f64 / 1e6,
@@ -1095,7 +1135,9 @@ impl BetterGeApp {
         self.panels.viewport.fields.draw = None;
         self.panels.viewport.fields.invalidate();
         self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
-        self.config.push_recent(path);
+        if let Some(path) = path {
+            self.config.push_recent(path);
+        }
         self.persist();
     }
 
@@ -1189,6 +1231,9 @@ impl BetterGeApp {
         }
         if file(&self.config.keybinds, Command::Open) && self.load_job.is_none() {
             self.request(ctx, PendingAction::Open(None));
+        }
+        if file(&self.config.keybinds, Command::New) && self.load_job.is_none() {
+            self.request(ctx, PendingAction::New);
         }
         self.panels.object_shortcuts(ctx, &self.config.keybinds);
         if focused {
@@ -1490,7 +1535,10 @@ impl BetterGeApp {
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
-        let t = window_title(self.panels.open.as_ref().and_then(|o| o.map.path()), self.is_modified());
+        let t = match &self.panels.open {
+            Some(o) if o.map.path().is_none() => format!("{APP_NAME} – Unbenannt{}", if self.is_modified() { "*" } else { "" }),
+            o => window_title(o.as_ref().and_then(|o| o.map.path()), self.is_modified()),
+        };
         if t != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
             self.title = t;
@@ -1746,6 +1794,10 @@ impl eframe::App for BetterGeApp {
             self.panels.viewport.stats = viewport_render::stats(rs);
         }
         self.poll_load(frame);
+        if std::mem::take(&mut self.new_map_pending) && self.load_job.is_none() {
+            self.install(frame, crate::loader::new_map(), None);
+            tracing::info!(success = true, "Neue Map angelegt – Speicherort wird beim ersten Speichern gewählt");
+        }
 
         // Schließen: bei ungespeicherten Änderungen nachfragen
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_modified() {
@@ -1764,6 +1816,11 @@ impl eframe::App for BetterGeApp {
         egui::Panel::top("menubar")
             .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| self.menu_bar(ui));
+        if self.config.toolbar.visible && !self.config.toolbar.items.is_empty() {
+            egui::Panel::top("toolbar")
+                .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(6, 3)))
+                .show(ui, |ui| self.toolbar(ui));
+        }
         egui::Panel::bottom("statusbar")
             .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status_bar(ui, now));

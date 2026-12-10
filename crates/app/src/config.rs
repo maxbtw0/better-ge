@@ -78,6 +78,8 @@ pub struct AppConfig {
     pub shadow_foliage: bool,
     /// Transform-Gizmo: Modus, Ausrichtung, Raster.
     pub gizmo: crate::gizmo::GizmoSettings,
+    /// Werkzeugleiste unter der Menüleiste (Inhalt/Reihenfolge frei wählbar).
+    pub toolbar: crate::toolbar::ToolbarConfig,
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -172,6 +174,7 @@ impl Default for AppConfig {
             shadow_distance: 400.0,
             shadow_foliage: false,
             gizmo: crate::gizmo::GizmoSettings::default(),
+            toolbar: Default::default(),
         }
     }
 }
