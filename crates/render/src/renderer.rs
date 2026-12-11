@@ -145,6 +145,25 @@ impl SelectionStyle {
     }
 }
 
+/// Pipeline einer Auswahl-Einblendung nach dem transparenten Pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionOverlay {
+    /// Halbtransparente Fläche (ausgeblendete, aber ausgewählte Meshes).
+    HiddenFill,
+    /// Kanten in der Auswahlfarbe.
+    Wire,
+}
+
+/// Welche Draw-Listen mit welcher Einblendung gezeichnet werden.
+fn selection_overlays(style: SelectionStyle, wire_available: bool) -> Vec<(SelectionOverlay, usize)> {
+    if style == SelectionStyle::Wireframe && wire_available {
+        // auch ausgeblendete ausgewählte Meshes nur als Kanten (wie im GE)
+        vec![(SelectionOverlay::Wire, HIDDEN_HIGHLIGHT_LIST), (SelectionOverlay::Wire, SELECTION_WIRE_LIST)]
+    } else {
+        vec![(SelectionOverlay::HiddenFill, HIDDEN_HIGHLIGHT_LIST)]
+    }
+}
+
 /// Reichweite (m) des Feldboden-Parallax; ausgeblendet ab 60 % davon.
 pub const GROUND_PARALLAX_DISTANCE: f32 = 60.0;
 
@@ -2067,15 +2086,15 @@ impl SceneRenderer {
 
     fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.render_meshes(pass, MaterialPass::Blend);
-        if !self.draws[HIDDEN_HIGHLIGHT_LIST].is_empty() {
-            pass.set_pipeline(&self.hidden_highlight_pipeline);
-            self.draw_mesh_list(pass, HIDDEN_HIGHLIGHT_LIST);
-        }
-        if let Some(p) = self.selection_wire_pipeline.as_ref().filter(|_| self.settings.selection_style == SelectionStyle::Wireframe) {
-            if !self.draws[SELECTION_WIRE_LIST].is_empty() {
-                pass.set_pipeline(p);
-                self.draw_mesh_list(pass, SELECTION_WIRE_LIST);
+        for (overlay, k) in selection_overlays(self.settings.selection_style, self.selection_wire_pipeline.is_some()) {
+            if self.draws[k].is_empty() {
+                continue;
             }
+            match (overlay, &self.selection_wire_pipeline) {
+                (SelectionOverlay::Wire, Some(p)) => pass.set_pipeline(p),
+                _ => pass.set_pipeline(&self.hidden_highlight_pipeline),
+            }
+            self.draw_mesh_list(pass, k);
         }
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
@@ -2339,6 +2358,17 @@ mod tests {
             .flat_map(|d| vis[d.first_instance as usize..(d.first_instance + d.instance_count) as usize].to_vec())
             .collect();
         assert_eq!(wire, [1], "nur das sichtbare, ausgewählte Standard-Mesh");
+    }
+
+    #[test]
+    fn hidden_selected_meshes_follow_the_selection_style() {
+        use SelectionOverlay::*;
+        // Einfärben: ausgeblendete ausgewählte Meshes als halbtransparente Fläche
+        assert_eq!(selection_overlays(SelectionStyle::Tint, true), [(HiddenFill, HIDDEN_HIGHLIGHT_LIST)]);
+        // Drahtgitter: auch ausgeblendete ausgewählte Meshes nur als Kanten
+        assert_eq!(selection_overlays(SelectionStyle::Wireframe, true), [(Wire, HIDDEN_HIGHLIGHT_LIST), (Wire, SELECTION_WIRE_LIST)]);
+        // ohne Line-Rasterung: Fläche
+        assert_eq!(selection_overlays(SelectionStyle::Wireframe, false), [(HiddenFill, HIDDEN_HIGHLIGHT_LIST)]);
     }
 
     #[test]
