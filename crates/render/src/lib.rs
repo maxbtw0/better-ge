@@ -104,9 +104,36 @@ mod shader_tests {
 
     fn validate_with(src: &str, caps: Capabilities) {
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        builtin_indices_only_in_entry_points(&module);
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+    }
+
+
+    /// `instance_index`/`vertex_index` nur direkt im Entry Point lesen: naga addiert für DX12 (HLSL) den
+    /// `first_instance`/`first_vertex`-Offset nur dort. Reicht ein Entry Point seine Eingabe-Struktur an eine
+    /// Hilfsfunktion weiter, fehlt der Offset, und jeder Draw liest die Instanzen des ersten (früherer Bug: fast
+    /// alle deckenden Meshes und alle Schatten verschwanden).
+    fn builtin_indices_only_in_entry_points(module: &naga::Module) {
+        use naga::{Binding, BuiltIn, TypeInner};
+        let is_index = |b: &Option<Binding>| matches!(b, Some(Binding::BuiltIn(BuiltIn::InstanceIndex | BuiltIn::VertexIndex)));
+        for (_, f) in module.functions.iter() {
+            for arg in &f.arguments {
+                let carries = is_index(&arg.binding)
+                    || matches!(&module.types[arg.ty].inner, TypeInner::Struct { members, .. } if members.iter().any(|m| is_index(&m.binding)));
+                assert!(!carries, "Hilfsfunktion {:?} bekommt instance_index/vertex_index – unter DX12 fehlt dort der Draw-Offset", f.name);
+            }
+        }
+    }
+
+    #[test]
+    fn helper_taking_instance_index_is_rejected() {
+        let src = "struct I { @builtin(instance_index) i: u32 };
+fn helper(in: I) -> u32 { return in.i; }
+@vertex fn vs(in: I) -> @builtin(position) vec4<f32> { return vec4<f32>(f32(helper(in))); }";
+        let module = naga::front::wgsl::parse_str(src).unwrap();
+        assert!(std::panic::catch_unwind(|| builtin_indices_only_in_entry_points(&module)).is_err());
     }
 
     fn validate(src: &str) {

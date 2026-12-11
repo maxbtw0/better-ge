@@ -116,10 +116,6 @@ fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
 
 @vertex
 fn vs_mesh(in: MeshIn) -> MeshOut {
-    return mesh_vertex(in);
-}
-
-fn mesh_vertex(in: MeshIn) -> MeshOut {
     let inst = instances[visible[in.instance]];
     var out: MeshOut;
     let world = inst.model * vec4<f32>(in.position, 1.0);
@@ -436,8 +432,19 @@ fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
 // 2 mm pro Meter Abstand.
 @vertex
 fn vs_selection_wire(in: MeshIn) -> MeshOut {
-    var out = mesh_vertex(in);
+    // Kein Aufruf von vs_mesh über eine Hilfsfunktion: unter DX12 ging dabei der Instanz-Offset verloren.
+    let inst = instances[visible[in.instance]];
+    var out: MeshOut;
+    let world = inst.model * vec4<f32>(in.position, 1.0);
+    out.clip = cam.view_proj * world;
     out.clip.z = out.clip.z * 1.002;
+    out.world_pos = world.xyz;
+    out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.uv = in.uv;
+    out.tangent = vec4<f32>(0.0);
+    out.color = inst.color;
+    out.material = inst.params.x;
+    out.receive = 0u;
     return out;
 }
 
