@@ -22,6 +22,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
+    pub blender_transforms: bool,
+    pub transform_guides: bool,
     pub show_grid: bool,
     pub show_axes: bool,
     pub show_polycount: bool,
@@ -41,6 +43,8 @@ impl From<&AppConfig> for Settings {
             appearance: config.appearance.clone(),
             nav_scheme: config.nav_scheme,
             nav_speed: config.nav_speed,
+            blender_transforms: config.blender_transforms,
+            transform_guides: config.transform_guides,
             show_grid: config.show_grid,
             show_axes: config.show_axes,
             show_polycount: config.show_polycount,
@@ -61,6 +65,8 @@ impl Settings {
         config.appearance.clone_from(&self.appearance);
         config.nav_scheme = self.nav_scheme;
         config.nav_speed = self.nav_speed;
+        config.blender_transforms = self.blender_transforms;
+        config.transform_guides = self.transform_guides;
         config.show_grid = self.show_grid;
         config.show_axes = self.show_axes;
         config.show_polycount = self.show_polycount;
@@ -116,7 +122,7 @@ impl Page {
     fn description(self) -> &'static str {
         match self {
             Page::Appearance => "Theme, Akzentfarbe und Schriftgröße. Änderungen sind sofort als Vorschau sichtbar.",
-            Page::Navigation => "Kamerasteuerung und Fluggeschwindigkeit im 3D-Fenster.",
+            Page::Navigation => "Kamera- und Objektsteuerung im 3D-Fenster.",
             Page::Viewport => "Zusätzliche Einblendungen im 3D-Fenster.",
             Page::Graphics => "Renderer, Texturen und Bildwiederholung.",
             Page::Paths => "Wo das Basisspiel installiert ist. Daraus ergeben sich `$data` und der Shader-Ordner.",
@@ -515,6 +521,13 @@ impl SettingsWindow {
                         }
                     })
                     .response
+            });
+        });
+        card(ui, theme, "Objekttransformation", |ui| {
+            toggle_row(ui, theme, &mut draft.blender_transforms, "Blender-Transformationen", "G verschiebt, R dreht, S skaliert im Viewport.");
+            widgets::row_separator(ui, theme);
+            ui.add_enabled_ui(draft.blender_transforms, |ui| {
+                toggle_row(ui, theme, &mut draft.transform_guides, "Transformationsachsen einblenden", "Zeigt die aktiven Achsen bei einer Transformation mit G, R oder S.");
             });
         });
     }
@@ -990,6 +1003,23 @@ mod tests {
             vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
         );
         frame(ctx, window, vec![pointer(pos, false)]).1
+    }
+
+    #[test]
+    fn navigation_saves_both_blender_transform_switches() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        click(&ctx, &mut window, "Navigation");
+        click(&ctx, &mut window, "Transformationsachsen einblenden");
+        click(&ctx, &mut window, "Blender-Transformationen");
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Einstellungen wurden nicht übernommen");
+        };
+        settings.write_to(&mut config);
+        assert!(!config.blender_transforms);
+        assert!(!config.transform_guides);
     }
 
     #[test]

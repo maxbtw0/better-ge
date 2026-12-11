@@ -7,7 +7,7 @@ use render::glam::{Vec2, Vec3};
 use render::{RenderSettings, RenderStats};
 
 use crate::camera::{apply_navigation, EditorCamera, NavInput, NavOutcome, NavScheme, NavSettings};
-use crate::gizmo::{self, DragState, GizmoSettings, Handle};
+use crate::gizmo::{self, DragState, GizmoSettings, Handle, ModalTransform};
 use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::panels::OpenMap;
 use crate::theme::Theme;
@@ -34,6 +34,13 @@ pub struct ViewportState {
     pub gizmo: GizmoSettings,
     /// Laufender Gizmo-Zieh-Vorgang.
     pub gizmo_drag: Option<DragState>,
+    pub blender_transforms: bool,
+    pub transform_guides: bool,
+    pub modal_transform: Option<ModalTransform>,
+    /// Übernehmen/Abbrechen gehört bis zum Loslassen dem Modus.
+    pub modal_click: Option<PointerButton>,
+    /// Der Viewport hat den laufenden Modus in diesem Frame verarbeitet.
+    pub modal_seen: bool,
     /// Griff unter dem Mauszeiger.
     pub gizmo_hover: Option<Handle>,
     /// Gizmo-Einstellungen wurden in der Symbolleiste geändert → Config speichern.
@@ -59,12 +66,18 @@ pub fn wheel_notches(events: &[egui::Event]) -> f32 {
 
 /// Gibt `true` zurück, wenn der Datei-Dialog geöffnet werden soll.
 pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option<&mut OpenMap>, keys: &Keybinds, shortcuts_enabled: bool) -> bool {
+    let mut open = open;
     let has_map = open.is_some();
     let rect = ui.available_rect_before_wrap();
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+    let make_view = |cam: &EditorCamera| gizmo::View::new(cam, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
+    let mut view = make_view(&st.camera);
+    let modal_consumed = open.as_deref_mut().is_some_and(|o| {
+        modal_input(ui, st, o, &view, &resp, keys, shortcuts_enabled)
+    });
 
     // ---- Eingabe
-    let pressed_on = shortcuts_enabled && resp.is_pointer_button_down_on();
+    let pressed_on = shortcuts_enabled && !modal_consumed && resp.is_pointer_button_down_on();
     let hovered = resp.hovered();
     let input = ui.input(|i| {
         let rmb = pressed_on && i.pointer.button_down(PointerButton::Secondary);
@@ -86,7 +99,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             rmb_down: rmb,
             mmb_down: mmb,
             shift: keys.held(match st.nav.scheme { NavScheme::Giants => Gesture::Boost, NavScheme::Blender => Gesture::Pan }, i.modifiers),
-            wheel_notches: if hovered && shortcuts_enabled { wheel_notches(&i.events) } else { 0.0 },
+            wheel_notches: if hovered && shortcuts_enabled && !modal_consumed { wheel_notches(&i.events) } else { 0.0 },
             move_axes,
             dt: i.stable_dt,
             viewport_height_px: rect.height(),
@@ -95,6 +108,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     st.navigating = input.rmb_down || input.mmb_down;
     let outcome = apply_navigation(&mut st.camera, &st.nav, &input);
     st.last_outcome = outcome;
+    if outcome.moved {
+        view = make_view(&st.camera);
+    }
     if outcome.moved || outcome.continuous {
         // Nur während Bewegung kontinuierlich zeichnen; sonst reaktiv.
         ui.ctx().request_repaint();
@@ -108,15 +124,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     }
 
     // ---- Gizmo (vor dem Picking: Klicks auf Griffe ändern die Auswahl nicht)
-    let mut open = open;
-    let view = gizmo::View::new(&st.camera, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
     if let Some(o) = open.as_deref_mut() {
         o.last_view_ray = Some(view.ray(Vec2::new(rect.center().x, rect.center().y)));
     }
     // Field-Toolkit-Zeichenmodus hat Vorrang vor Gizmo und Picking
     let tool_keys = (shortcuts_enabled && !ui.ctx().text_edit_focused()).then_some(keys);
     let tool_consumed = match open.as_deref_mut() {
-        Some(o) if shortcuts_enabled && st.loading.is_none() && st.fields.draw.is_some() => {
+        Some(o) if !modal_consumed && shortcuts_enabled && st.loading.is_none() && st.fields.draw.is_some() => {
             crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp, tool_keys)
         }
         _ => false,
@@ -124,7 +138,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if tool_consumed {
         ui.ctx().request_repaint();
     }
-    let gizmo_consumed = tool_consumed
+    let gizmo_consumed = modal_consumed || tool_consumed
         || match open.as_deref_mut() {
             Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
             _ => false,
@@ -171,24 +185,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             }
         }
     }
-    resp.context_menu(|ui| {
-        let s = &mut st.render_settings;
-        ui.add_enabled_ui(st.supports_wireframe, |ui| {
-            if ui.radio(s.wireframe, "Wireframe").on_disabled_hover_text("GPU unterstützt kein Drahtgitter").clicked() {
-                s.wireframe = true;
+    if !modal_consumed {
+        resp.context_menu(|ui| {
+            let s = &mut st.render_settings;
+            ui.add_enabled_ui(st.supports_wireframe, |ui| {
+                if ui.radio(s.wireframe, "Wireframe").on_disabled_hover_text("GPU unterstützt kein Drahtgitter").clicked() {
+                    s.wireframe = true;
+                    ui.close();
+                }
+            });
+            if ui.radio(!s.wireframe, "Schattiert").clicked() {
+                s.wireframe = false;
                 ui.close();
             }
+            ui.separator();
+            ui.checkbox(&mut s.show_grid, "Gitter");
+            ui.checkbox(&mut st.show_polycount, "Polyanzahl");
+            ui.checkbox(&mut s.show_terrain, "Terrain");
+            ui.checkbox(&mut s.use_view_distance, "Sichtweite beachten (clipDistance)");
         });
-        if ui.radio(!s.wireframe, "Schattiert").clicked() {
-            s.wireframe = false;
-            ui.close();
-        }
-        ui.separator();
-        ui.checkbox(&mut s.show_grid, "Gitter");
-        ui.checkbox(&mut st.show_polycount, "Polyanzahl");
-        ui.checkbox(&mut s.show_terrain, "Terrain");
-        ui.checkbox(&mut s.use_view_distance, "Sichtweite beachten (clipDistance)");
-    });
+    }
 
     // ---- Rendering
     let painter = ui.painter_at(rect);
@@ -252,11 +268,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
 
     if let Some(o) = open.as_deref() {
         st.fields.paint(&painter, o, &view);
-        if st.fields.draw.is_none() {
+        if let Some(transform) = &st.modal_transform {
+            if st.transform_guides {
+                transform.draw_guides(&painter, &view);
+            }
+            badge(inset.left_bottom(), Align2::LEFT_BOTTOM, transform.label());
+        } else if st.fields.draw.is_none() {
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
-    badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
+    if st.modal_transform.is_none() {
+        badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
+    }
     if st.show_polycount {
         let p = st.camera.position;
         let s = &st.stats;
@@ -281,6 +304,114 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         badge(inset.left_top(), Align2::LEFT_TOP, info);
     }
     false
+}
+
+fn modal_input(
+    ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View,
+    resp: &egui::Response, keys: &Keybinds, shortcuts_enabled: bool,
+) -> bool {
+    if let Some(button) = st.modal_click {
+        if !ui.input(|i| i.pointer.button_down(button)) {
+            st.modal_click = None;
+        }
+        return true;
+    }
+    let allowed = shortcuts_enabled && st.blender_transforms && st.loading.is_none() && st.fields.draw.is_none() && ui.input(|i| i.focused);
+    if !allowed {
+        let cancelled = st.modal_transform.take().is_some();
+        if cancelled {
+            o.map.cancel_transaction();
+        }
+        return cancelled;
+    }
+    if st.modal_transform.is_none() {
+        if !resp.hovered() || st.gizmo_drag.is_some() || o.map.in_transaction()
+            || ui.ctx().text_edit_focused() || ui.input(|i| i.pointer.any_down())
+        {
+            return false;
+        }
+        let start_mode = |event: &egui::Event| match event {
+            egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
+                gizmo::modal_mode(*key).map(|mode| (mode, *repeat))
+            }
+            _ => None,
+        };
+        let Some((mode, repeat)) = ui.input(|i| i.events.iter().find_map(start_mode)) else {
+            return false;
+        };
+        let Some((pointer, pivot)) = ui.input(|i| i.pointer.latest_pos()).zip(gizmo::pivot_world(&o.map)) else {
+            return false;
+        };
+        let Some(frame) = gizmo::GizmoFrame::new(&pivot, gizmo::GizmoSpace::Local, view) else {
+            return false;
+        };
+        let targets = gizmo::targets(&o.map);
+        if targets.is_empty() || targets.iter().any(|target| !target.parent_world.inverse().is_finite()) {
+            return false;
+        }
+        ui.input_mut(|i| i.events.retain(|event| start_mode(event).is_none()));
+        if repeat {
+            return false;
+        }
+        o.map.begin_transaction("Transformieren");
+        st.modal_transform = Some(ModalTransform::new(mode, frame, Vec2::new(pointer.x, pointer.y), targets));
+        st.gizmo_hover = None;
+    }
+
+    let transform = st.modal_transform.as_mut().unwrap();
+    st.modal_seen = true;
+    let (pointer, left, right, invert_snap) = ui.input(|i| {
+        (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.secondary_pressed(), keys.held(Gesture::InvertSnap, i.modifiers))
+    });
+    let mut confirm = left && resp.contains_pointer();
+    let mut cancel = right || left && !confirm || !o.map.in_transaction();
+    ui.input_mut(|i| i.events.retain(|event| {
+        let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
+        let allowed = *modifiers == egui::Modifiers::NONE || *modifiers == egui::Modifiers::SHIFT;
+        if !allowed {
+            return true;
+        }
+        match key {
+            egui::Key::Escape => cancel = true,
+            egui::Key::Enter => confirm = true,
+            egui::Key::X | egui::Key::Y | egui::Key::Z => {
+                if !repeat {
+                    transform.constrain(*key, modifiers.shift);
+                }
+            }
+            _ => return true,
+        }
+        false
+    }));
+    if !cancel {
+        if let Some(p) = pointer {
+            if let Some(nodes) = transform.update(view, Vec2::new(p.x, p.y), &st.gizmo.snap, st.gizmo.snap.enabled != invert_snap) {
+                if nodes.is_empty() {
+                    if o.map.transaction_len().is_some_and(|len| len > 0) {
+                        o.map.cancel_transaction();
+                        o.map.begin_transaction("Transformieren");
+                    }
+                } else if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
+                    tracing::error!("Transformieren: {e}");
+                    cancel = true;
+                }
+            }
+        }
+    }
+    if cancel || confirm {
+        if cancel {
+            o.map.cancel_transaction();
+        } else {
+            o.map.commit_transaction();
+        }
+        st.modal_transform = None;
+        st.modal_click = if right { Some(PointerButton::Secondary) } else if left && resp.contains_pointer() {
+            Some(PointerButton::Primary)
+        } else {
+            None
+        };
+    }
+    true
 }
 
 /// Hover, Start, Ziehen, Abbruch und Ende des Gizmo-Ziehens. Gibt `true` zurück, wenn der
@@ -408,6 +539,11 @@ mod tests {
             last_pick_ms: None,
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
+            blender_transforms: true,
+            transform_guides: true,
+            modal_transform: None,
+            modal_click: None,
+            modal_seen: false,
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
@@ -474,6 +610,11 @@ mod tests {
             last_pick_ms: None,
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
+            blender_transforms: true,
+            transform_guides: true,
+            modal_transform: None,
+            modal_click: None,
+            modal_seen: false,
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
@@ -514,14 +655,21 @@ mod tests {
             h
         }
 
-        fn run(&mut self, events: Vec<egui::Event>) {
+        fn run(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
             let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
             let (st, o, theme, rect) = (&mut self.st, &mut self.o, &self.theme, &mut self.rect);
             let keys = &self.keys;
-            let _ = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
+            self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
                 *rect = root.available_rect_before_wrap();
                 ui(root, st, theme, Some(o), keys, true);
-            });
+            })
+        }
+
+        fn guide_count(&mut self) -> usize {
+            let width = self.rect.width();
+            self.run(Vec::new()).shapes.iter().filter(|s| {
+                matches!(&s.shape, egui::Shape::LineSegment { points, .. } if points[0].distance(points[1]) > width)
+            }).count()
         }
 
         fn view(&self) -> gizmo::View {
@@ -544,7 +692,11 @@ mod tests {
         }
 
         fn key(&mut self, key: egui::Key) {
-            self.run(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+            self.key_with(key, egui::Modifiers::NONE);
+        }
+
+        fn key_with(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            self.run([true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec());
         }
 
         /// Drücken bei `from`, in Schritten nach `to` ziehen (ohne Loslassen).
@@ -627,6 +779,79 @@ mod tests {
         h.st.fields.show_fields = false;
         click(&mut h, p3);
         assert!(h.o.map.selection.is_empty());
+    }
+
+    #[test]
+    fn blender_move_switches_from_axis_to_plane_and_confirms_with_one_click() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        let anchor = Vec3::new(0.7, 0.3, 0.0);
+        let from = h.screen(anchor);
+        let to = h.screen(anchor + Vec3::new(1.0, 0.8, 0.4));
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.key(egui::Key::G);
+        assert_eq!(h.guide_count(), 0);
+        h.key(egui::Key::X);
+        assert_eq!(h.guide_count(), 1);
+        h.run(vec![egui::Event::PointerMoved(to)]);
+        let first = h.o.map.local_transform(a).translation;
+        assert!(first.x.abs() > 0.1);
+        assert_eq!((first.y, first.z), (0.0, 0.0));
+        h.key_with(egui::Key::X, egui::Modifiers::SHIFT);
+        assert_eq!(h.guide_count(), 2);
+        let second = h.o.map.local_transform(a).translation;
+        assert_eq!(second.x, 0.0);
+        assert!(second.length() > 0.1);
+        h.st.transform_guides = false;
+        assert_eq!(h.guide_count(), 0);
+        h.button(to, PointerButton::Primary, true);
+        h.button(to, PointerButton::Primary, false);
+        assert_eq!(h.o.map.selection.nodes(), [a]);
+        assert_eq!(h.o.map.local_transform(a).translation, second);
+        assert!(h.o.map.undo());
+        assert!(!h.o.map.can_undo());
+        assert_eq!(h.o.map.local_transform(a).translation, Vec3::ZERO);
+    }
+
+    #[test]
+    fn blender_rotation_cancels_and_plane_scale_accepts_with_enter() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        let original = h.o.map.document().write();
+        let center = h.screen(Vec3::ZERO);
+        let from = center + egui::vec2(80.0, 0.0);
+        let rotated = center + egui::vec2(0.0, 80.0);
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.key(egui::Key::R);
+        h.key(egui::Key::Y);
+        h.run(vec![egui::Event::PointerMoved(rotated)]);
+        assert!(h.o.map.local_transform(a).rotation_deg.y.abs() > 1.0);
+        h.key(egui::Key::Escape);
+        assert_eq!(h.o.map.document().write(), original);
+        assert!(!h.o.map.can_undo());
+
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.key(egui::Key::S);
+        h.key_with(egui::Key::Y, egui::Modifiers::SHIFT);
+        h.run(vec![egui::Event::PointerMoved(center + egui::vec2(160.0, 0.0))]);
+        h.key(egui::Key::Enter);
+        let scale = h.o.map.local_transform(a).scale;
+        assert!((scale - Vec3::new(2.0, 1.0, 2.0)).abs().max_element() < 1e-4);
+        assert!(h.o.map.can_undo());
+    }
+
+    #[test]
+    fn disabling_blender_transforms_leaves_r_available_for_the_gizmo() {
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        h.st.blender_transforms = false;
+        h.run(vec![egui::Event::PointerMoved(h.screen(Vec3::ZERO))]);
+        h.key(egui::Key::R);
+        assert!(h.st.modal_transform.is_none());
+        assert!(h.keys.take(&h.ctx, Command::GizmoScale));
     }
 
     #[test]

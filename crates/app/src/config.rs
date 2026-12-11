@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub version: u32,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
+    pub blender_transforms: bool,
+    pub transform_guides: bool,
     #[serde(skip_serializing_if = "crate::keybinds::Keybinds::is_default")]
     pub keybinds: crate::keybinds::Keybinds,
     /// Immer neu zeichnen (Benchmark/Debug); sonst reaktiv.
@@ -154,6 +156,8 @@ impl Default for AppConfig {
         Self {
             version: CONFIG_VERSION,
             nav_scheme: NavScheme::Giants,
+            blender_transforms: true,
+            transform_guides: true,
             nav_speed: 30.0,
             keybinds: Default::default(),
             continuous_repaint: false,
@@ -271,7 +275,13 @@ mod tests {
         use crate::keybinds::{Command, Gesture, Modifier};
         use egui::{Key, KeyboardShortcut, Modifiers};
         let path = temp_path("roundtrip");
-        let mut c = AppConfig { nav_scheme: NavScheme::Blender, nav_speed: 75.0, ..Default::default() };
+        let mut c = AppConfig {
+            nav_scheme: NavScheme::Blender,
+            nav_speed: 75.0,
+            blender_transforms: false,
+            transform_guides: false,
+            ..Default::default()
+        };
         c.keybinds.set_key(Command::Save, KeyboardShortcut::new(Modifiers::ALT, Key::F8)).unwrap();
         c.keybinds.set_modifier(Gesture::Pan, Modifier::Control);
         let mut l = Preset::Vehicle.layout();
@@ -282,6 +292,8 @@ mod tests {
         let back = AppConfig::load_from(&path).unwrap().unwrap();
         assert_eq!(back.nav_scheme, NavScheme::Blender);
         assert_eq!(back.nav_speed, 75.0);
+        assert!(!back.blender_transforms);
+        assert!(!back.transform_guides);
         assert_eq!(back.saved_workspaces["Mein Layout"].os_windows.len(), 1);
         assert_eq!(back.camera, c.camera);
         assert_eq!(back.keybinds, c.keybinds);
@@ -313,6 +325,8 @@ mod tests {
         let c = AppConfig::load_from(&path).unwrap().unwrap();
         assert_eq!(c.nav_speed, 5.0);
         assert_eq!(c.nav_scheme, NavScheme::Giants);
+        assert!(c.blender_transforms);
+        assert!(c.transform_guides);
         assert!(c.keybinds.is_default());
         std::fs::write(&path, "kaputt(").unwrap();
         assert!(AppConfig::load_from(&path).is_err());

@@ -1,0 +1,318 @@
+//! Tastaturgestartete Transformation im Viewport.
+
+use super::*;
+use egui::Key;
+
+const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Constraint {
+    Free,
+    Axis(usize, GizmoSpace),
+    Plane(usize, GizmoSpace),
+}
+
+impl Constraint {
+    fn allows(self, axis: usize) -> bool {
+        match self {
+            Self::Free => true,
+            Self::Axis(i, _) => axis == i,
+            Self::Plane(i, _) => axis != i,
+        }
+    }
+
+    fn space(self) -> GizmoSpace {
+        match self {
+            Self::Free => GizmoSpace::World,
+            Self::Axis(_, space) | Self::Plane(_, space) => space,
+        }
+    }
+}
+
+pub struct ModalTransform {
+    mode: GizmoMode,
+    constraint: Constraint,
+    local_frame: GizmoFrame,
+    start_mouse: Vec2,
+    targets: Vec<Target>,
+    last_op: Option<Op>,
+    angle: f32,
+    previous_angle: f32,
+}
+
+pub fn modal_mode(key: Key) -> Option<GizmoMode> {
+    match key {
+        Key::G => Some(GizmoMode::Translate),
+        Key::R => Some(GizmoMode::Rotate),
+        Key::S => Some(GizmoMode::Scale),
+        _ => None,
+    }
+}
+
+impl ModalTransform {
+    pub fn new(
+        mode: GizmoMode,
+        local_frame: GizmoFrame,
+        start_mouse: Vec2,
+        targets: Vec<Target>,
+    ) -> Self {
+        Self {
+            mode,
+            constraint: Constraint::Free,
+            local_frame,
+            start_mouse,
+            targets,
+            last_op: None,
+            angle: 0.0,
+            previous_angle: 0.0,
+        }
+    }
+
+    pub fn constrain(&mut self, key: Key, shift: bool) {
+        let axis = match key {
+            Key::X => 0,
+            Key::Y => 1,
+            Key::Z => 2,
+            _ => return,
+        };
+        let constraint = if shift && self.mode != GizmoMode::Rotate {
+            Constraint::Plane
+        } else {
+            Constraint::Axis
+        };
+        let world = constraint(axis, GizmoSpace::World);
+        let local = constraint(axis, GizmoSpace::Local);
+        self.constraint = if self.constraint == world {
+            local
+        } else if self.constraint == local {
+            Constraint::Free
+        } else {
+            world
+        };
+        self.last_op = None;
+    }
+
+    fn frame(&self) -> GizmoFrame {
+        if self.constraint.space() == GizmoSpace::Local {
+            self.local_frame
+        } else {
+            GizmoFrame {
+                axes: Mat3::IDENTITY,
+                ..self.local_frame
+            }
+        }
+    }
+
+    /// `Some([])` setzt die Vorschau auf den unveränderten Startzustand zurück.
+    pub fn update(
+        &mut self,
+        view: &View,
+        mouse: Vec2,
+        settings: &SnapSettings,
+        snap_on: bool,
+    ) -> Option<Vec<(NodeId, Transform)>> {
+        let frame = self.frame();
+        let origin = frame.origin;
+        let center = view.project(origin)?;
+        let from = self.start_mouse - center;
+        let to = mouse - center;
+        let delta = mouse - self.start_mouse;
+        let op = match self.mode {
+            GizmoMode::Translate if self.constraint == Constraint::Free => {
+                let delta = delta * view.world_per_px(origin);
+                let snap_axis = |value| snap(value, settings.translate, snap_on);
+                Op::Translate(view.right * snap_axis(delta.x) - view.up * snap_axis(delta.y))
+            }
+            GizmoMode::Translate => {
+                let start_ray = view.ray(self.start_mouse);
+                let ray = view.ray(mouse);
+                let in_plane = |normal: Vec3| {
+                    if start_ray.dir.dot(normal).abs() < 0.15 || ray.dir.dot(normal).abs() < 0.15 {
+                        return None;
+                    }
+                    Some(ray_plane(&ray, origin, normal)? - ray_plane(&start_ray, origin, normal)?)
+                };
+                let screen_move =
+                    || (view.right * delta.x - view.up * delta.y) * view.world_per_px(origin);
+                let movement = match self.constraint {
+                    Constraint::Free => unreachable!(),
+                    Constraint::Plane(i, _) => in_plane(frame.axis(i)).unwrap_or_else(screen_move),
+                    Constraint::Axis(i, _) => {
+                        let axis = frame.axis(i);
+                        let distance = if axis.dot(view.forward).abs() < 0.98 {
+                            closest_on_line(origin, axis, &start_ray)
+                                .zip(closest_on_line(origin, axis, &ray))
+                                .map(|(start, end)| end - start)
+                        } else {
+                            None
+                        };
+                        axis * distance.unwrap_or_else(|| {
+                            let direction =
+                                screen_axis(view, origin, axis).normalize_or(Vec2::NEG_Y);
+                            delta.dot(direction) * view.world_per_px(origin)
+                        })
+                    }
+                };
+                let components = frame.axes.transpose() * movement;
+                let allowed = Vec3::from_array(std::array::from_fn(|i| {
+                    if self.constraint.allows(i) {
+                        snap(components[i], settings.translate, snap_on)
+                    } else {
+                        0.0
+                    }
+                }));
+                Op::Translate(frame.axes * allowed)
+            }
+            GizmoMode::Rotate => {
+                let axis = match self.constraint {
+                    Constraint::Axis(i, _) => frame.axis(i),
+                    _ => view.forward,
+                };
+                if from.length() < 8.0 {
+                    self.angle = delta.x / RADIUS_PX;
+                } else if to.length() > 2.0 {
+                    let angle = from.perp_dot(to).atan2(from.dot(to));
+                    self.angle += wrap_pi(angle - self.previous_angle);
+                    self.previous_angle = angle;
+                }
+                let angle_deg = self.angle.to_degrees()
+                    * if axis.dot(view.forward) < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                Op::Rotate {
+                    axis,
+                    angle_deg: snap(angle_deg, settings.rotate_deg, snap_on),
+                }
+            }
+            GizmoMode::Scale => {
+                let factor = if from.length() < 8.0 {
+                    let direction = match self.constraint {
+                        Constraint::Axis(i, _) => {
+                            screen_axis(view, origin, frame.axis(i)).normalize_or(Vec2::X)
+                        }
+                        _ => Vec2::X,
+                    };
+                    1.0 + delta.dot(direction) / RADIUS_PX
+                } else {
+                    to.length() / from.length() * if from.dot(to) < 0.0 { -1.0 } else { 1.0 }
+                };
+                let factor = snap(factor - 1.0, settings.scale, snap_on) + 1.0;
+                Op::Scale(Vec3::from_array(std::array::from_fn(|i| {
+                    if self.constraint.allows(i) {
+                        factor
+                    } else {
+                        1.0
+                    }
+                })))
+            }
+            GizmoMode::All => unreachable!("Kein Tastenkürzel für diesen Transformationsmodus"),
+        };
+        if self.last_op == Some(op) {
+            return None;
+        }
+        self.last_op = Some(op);
+        let mut nodes = match op {
+            Op::Translate(delta) if delta == Vec3::ZERO => Vec::new(),
+            Op::Rotate { angle_deg: 0.0, .. } => Vec::new(),
+            Op::Scale(factors) if factors == Vec3::ONE => Vec::new(),
+            Op::Scale(factors) => self.scale(&frame, factors),
+            _ => apply_op(op, &frame, &self.targets),
+        };
+        if nodes
+            .iter()
+            .zip(&self.targets)
+            .all(|((_, transform), target)| *transform == target.start)
+        {
+            nodes.clear();
+        }
+        Some(nodes)
+    }
+
+    fn scale(&self, frame: &GizmoFrame, factors: Vec3) -> Vec<(NodeId, Transform)> {
+        let stretch = frame.axes * Mat3::from_diagonal(factors) * frame.axes.transpose();
+        self.targets
+            .iter()
+            .map(|t| {
+                let parent = Mat3::from_mat4(t.parent_world);
+                let in_parent = parent.inverse() * stretch * parent;
+                let translation = parent.inverse()
+                    * (stretch - Mat3::IDENTITY)
+                    * (t.parent_world.transform_point3(t.start.translation) - frame.origin);
+                // TRS kann keine Scherung speichern. Bei Weltachsen bleiben deshalb die
+                // lokalen Drehachsen erhalten und übernehmen jeweils ihre gestreckte Länge.
+                let local_factors = if self.constraint.space() == GizmoSpace::Local
+                    || factors.x == factors.y && factors.y == factors.z
+                {
+                    factors
+                } else {
+                    let rotation = scene::math::rotation_matrix(t.start.rotation_deg);
+                    Vec3::from_array(std::array::from_fn(|i| {
+                        let axis = rotation.col(i);
+                        let scaled = in_parent * axis;
+                        scaled.length().copysign(scaled.dot(axis))
+                    }))
+                };
+                (
+                    t.node,
+                    Transform {
+                        translation: keep_unchanged(
+                            t.start.translation + translation,
+                            t.start.translation,
+                            1e-6,
+                        ),
+                        scale: keep_unchanged(t.start.scale * local_factors, t.start.scale, 1e-6),
+                        ..t.start
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn label(&self) -> String {
+        let axes = match self.constraint {
+            Constraint::Free => String::new(),
+            Constraint::Axis(i, space) => format!(" · {} ({})", AXIS_NAMES[i], space.label()),
+            Constraint::Plane(i, space) => {
+                let (a, b) = other_axes(i);
+                format!(" · {}{} ({})", AXIS_NAMES[a], AXIS_NAMES[b], space.label())
+            }
+        };
+        format!(
+            "{}{axes} · Enter übernehmen · Esc abbrechen",
+            self.mode.label()
+        )
+    }
+
+    pub fn draw_guides(&self, painter: &egui::Painter, view: &View) {
+        if self.constraint == Constraint::Free {
+            return;
+        }
+        let frame = self.frame();
+        let Some(center) = view.project(frame.origin) else {
+            return;
+        };
+        for (i, color) in COL_AXIS.into_iter().enumerate() {
+            if self.constraint.allows(i) {
+                let direction = screen_axis(view, frame.origin, frame.axis(i));
+                if direction.length_squared() > 0.0001 {
+                    let extent = direction.normalize() * view.size.length();
+                    painter.line_segment(
+                        [pos(center - extent), pos(center + extent)],
+                        Stroke::new(1.5, color),
+                    );
+                } else {
+                    painter.circle_filled(pos(center), 3.0, color);
+                }
+            }
+        }
+    }
+}
+
+/// Richtung einer 3D-Geraden im Bild, unabhängig davon, ob ein Ende hinter der Kamera liegt.
+fn screen_axis(view: &View, origin: Vec3, axis: Vec3) -> Vec2 {
+    let c = view.view_proj * origin.extend(1.0);
+    let a = view.view_proj * axis.extend(0.0);
+    Vec2::new(a.x - a.w * c.x / c.w, a.w * c.y / c.w - a.y) * view.size
+}

@@ -231,6 +231,11 @@ impl BetterGeApp {
                 last_pick_ms: None,
                 gizmo: config.gizmo,
                 gizmo_drag: None,
+                blender_transforms: config.blender_transforms,
+                transform_guides: config.transform_guides,
+                modal_transform: None,
+                modal_click: None,
+                modal_seen: false,
                 gizmo_hover: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
@@ -301,6 +306,8 @@ impl BetterGeApp {
         let v = &self.panels.viewport;
         self.config.nav_scheme = v.nav.scheme;
         self.config.nav_speed = v.nav.speed;
+        self.config.blender_transforms = v.blender_transforms;
+        self.config.transform_guides = v.transform_guides;
         self.config.camera = v.camera;
         self.config.show_grid = v.render_settings.show_grid;
         self.config.show_axes = v.render_settings.show_axes;
@@ -850,9 +857,6 @@ impl BetterGeApp {
             let multi_viewport = self.multi_viewport;
             let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
-                if allow_edits && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-                    panels.object_shortcuts(ui.ctx(), keys);
-                }
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
                     DockArea::new(&mut win.dock)
@@ -861,6 +865,9 @@ impl BetterGeApp {
                         .show_leaf_collapse_buttons(false)
                         .show_inside(ui, &mut viewer);
                 });
+                if allow_edits && panels.viewport.modal_transform.is_none() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                    panels.object_shortcuts(ui.ctx(), keys);
+                }
                 let (close, inner, outer) =
                     ui.input(|i| (i.viewport().close_requested(), i.viewport().inner_rect, i.viewport().outer_rect));
                 if let Some(r) = inner {
@@ -1134,6 +1141,8 @@ impl BetterGeApp {
         self.panels.field_toolkit.reset();
         self.panels.viewport.fields.draw = None;
         self.panels.viewport.fields.invalidate();
+        self.panels.viewport.modal_transform = None;
+        self.panels.viewport.modal_click = None;
         self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
         if let Some(path) = path {
             self.config.push_recent(path);
@@ -1283,8 +1292,12 @@ impl BetterGeApp {
     /// nachladen.
     fn sync_render(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(o) = self.panels.open.as_mut() else { return };
+        let viewport = &mut self.panels.viewport;
+        if !std::mem::take(&mut viewport.modal_seen) && viewport.modal_transform.take().is_some() {
+            o.map.cancel_transaction();
+        }
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
-        if o.map.in_transaction() && !ctx.input(|i| i.pointer.any_down()) {
+        if viewport.modal_transform.is_none() && o.map.in_transaction() && !ctx.input(|i| i.pointer.any_down()) {
             o.map.commit_transaction();
         }
         let changes = o.map.take_changes();
@@ -1565,6 +1578,8 @@ impl BetterGeApp {
         let v = &mut self.panels.viewport;
         v.nav.scheme = draft.nav_scheme;
         v.nav.speed = draft.nav_speed;
+        v.blender_transforms = draft.blender_transforms;
+        v.transform_guides = draft.transform_guides;
         v.render_settings.show_grid = draft.show_grid;
         v.render_settings.show_axes = draft.show_axes;
         v.show_polycount = draft.show_polycount;
@@ -1727,6 +1742,21 @@ impl BetterGeApp {
                         ui.label(v);
                         ui.end_row();
                     }
+                    if self.config.blender_transforms {
+                        ui.strong("Blender-Transformationen");
+                        ui.end_row();
+                        for (key, action) in [
+                            ("G / R / S", "Verschieben / Drehen / Skalieren"),
+                            ("X / Y / Z", "Weltachse, erneut Objektachse, danach frei"),
+                            ("Umschalt + X / Y / Z", "Ebene beim Verschieben oder Skalieren"),
+                            ("Enter / Linksklick", "Übernehmen"),
+                            ("Esc / Rechtsklick", "Abbrechen"),
+                        ] {
+                            ui.label(key);
+                            ui.label(action);
+                            ui.end_row();
+                        }
+                    }
                 });
             });
 
@@ -1822,10 +1852,6 @@ impl eframe::App for BetterGeApp {
             self.panels.theme = wanted_theme;
             ctx.request_repaint();
         }
-        if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
-            self.shortcuts(&ctx);
-        }
-
         let theme = self.panels.theme.clone();
         egui::Panel::top("menubar")
             .frame(egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(8, 4)))
@@ -1858,6 +1884,10 @@ impl eframe::App for BetterGeApp {
         });
 
         self.show_os_windows(&ctx);
+        // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
+        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.process_requests(&ctx);
         self.dialogs(&ctx);
         if self.confirm.is_none() && self.error_dialog.is_none() {

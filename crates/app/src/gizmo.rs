@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::camera::EditorCamera;
 use crate::picking::Ray;
 
+mod modal;
+pub use modal::{ModalTransform, modal_mode};
+
 /// Gizmo-Radius auf dem Bildschirm (Punkte).
 pub const RADIUS_PX: f32 = 90.0;
 /// Fangradius für Linien/Ringe (Punkte).
