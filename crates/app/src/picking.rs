@@ -85,8 +85,8 @@ pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]
 pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
     let mut cands: Vec<(f32, usize)> = Vec::new();
     for (i, (inst, s)) in sync.instances.iter().zip(&sync.spheres).enumerate() {
-        // Schatten-Proxys sind im Bild unsichtbar → nicht anklickbar
-        if !inst.visible || inst.shadow_only {
+        // Ausgeblendete Meshes können im Szenengraphen gewählt werden; projizierte Decals sind weiterhin anklickbar.
+        if !inst.visible || inst.shadow_only || sync.selection_only(i) {
             continue;
         }
         let clip = if use_view_distance { inst.clip_distance } else { f32::INFINITY };

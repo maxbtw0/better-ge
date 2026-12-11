@@ -34,6 +34,7 @@ const FAMILY_FOLIAGE: u32 = 3u;
 const ALPHA_DIFFUSE: u32 = 0u;
 const ALPHA_MASK_RED: u32 = 1u;
 const ALPHA_SEASONAL: u32 = 2u;
+const SELECTION_COLOR: vec3<f32> = vec3<f32>(1.0, 0.45, 0.05);
 
 @group(1) @binding(0) var<storage, read> materials: array<Material>;
 @group(1) @binding(1) var tex_sampler: sampler;
@@ -246,6 +247,11 @@ fn sample_surface(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, 
     return s;
 }
 
+fn selection_glow(ndv: f32) -> vec3<f32> {
+    let rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.0);
+    return vec3<f32>(1.0, 0.55, 0.1) * (0.25 + rim * 1.2);
+}
+
 // Beleuchtung (gemeinsam für Meshes und Impostoren). `gloss`: Werte der Gloss Map (falls vorhanden).
 // `shadow`: Anteil Sonnenlicht (sun_shadow), 1 = unbeschattet.
 fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
@@ -264,7 +270,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     }
     var albedo = base;
     if (selected) {
-        albedo = mix(albedo, vec3<f32>(1.0, 0.45, 0.05), 0.65);
+        albedo = mix(albedo, SELECTION_COLOR, 0.65);
     }
     let v = normalize(cam.position.xyz - world_pos);
     let l = normalize(cam.sun_dir.xyz);
@@ -290,9 +296,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let amb = cam.material_options.w;
     c += (albedo * (1.0 - metal) * (vec3<f32>(1.0) - fr) * sky_ambient(n) + fr * sky_ambient(r) * mix(1.6, 0.6, rough)) * ao * amb;
     if (selected) {
-        // Rand-Leuchten (Fresnel) als Outline-Ersatz
-        let rim = pow(1.0 - ndv, 2.0);
-        c += vec3<f32>(1.0, 0.55, 0.1) * (0.25 + rim * 1.2);
+        c += selection_glow(ndv);
     }
     return c;
 }
@@ -409,6 +413,13 @@ fn fs_mesh_cutout(in: MeshOut, @builtin(front_facing) front: bool) -> @location(
 @fragment
 fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     return shade_mesh(in, front, 2u, vec4<f32>(0.0));
+}
+
+@fragment
+fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
+    let v = normalize(cam.position.xyz - in.world_pos);
+    let ndv = abs(dot(normalize(in.normal), v));
+    return vec4<f32>(0.6 * SELECTION_COLOR + 0.5 * selection_glow(ndv), 0.6);
 }
 
 // Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.

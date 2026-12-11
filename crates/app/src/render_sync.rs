@@ -186,8 +186,8 @@ pub struct RenderSync {
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
-    /// Hervorgehobene Shape-Nodes.
-    highlighted: HashSet<NodeId>,
+    /// Hervorgehobene Nodes; der Wert erlaubt auch für ausgeblendete Meshes eine Markierung.
+    highlighted: HashMap<NodeId, bool>,
     /// TerrainTransformGroup (für Transform-/Sichtbarkeitsupdates).
     pub terrain: Option<NodeId>,
     /// materialIds in Dokumentreihenfolge beim Extrahieren (Instanzen speichern Positionen darin).
@@ -253,18 +253,11 @@ impl RenderSync {
                 _ => continue,
             }
             let Some(inst) = map.render_instance(n) else { continue };
-            // nonRenderable-terrainDecals behalten einen Slot (nur für die Projektion, Mesh ausgeblendet);
-            // Schatten-Proxys (renderedInViewports=false + castsShadows) zeichnen nur im Shadow-Pass [H]
+            // nonRenderable-Meshes bleiben für Auswahl und (bei Decals) Projektion verfügbar.
             let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
-            if !is_decal && inst.non_renderable {
-                continue;
-            }
             // Die abgesenkten Wasserflächen der Basegame-Spiegel sind in der Hauptkamera doppelte Geometrie.
-            if map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000)
-                && parent.is_some_and(|p| is_water_mirror_group(map, p))
-            {
-                continue;
-            }
+            let mirror_water = map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000)
+                && parent.is_some_and(|p| is_water_mirror_group(map, p));
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
             let start = rs.instances.len() as u32;
             let visible = map.is_visible(n);
@@ -286,8 +279,8 @@ impl RenderSync {
                 si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
                 si.double_sided = inst.double_sided || si.billboard;
                 si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
-                let decal = if is_decal { DecalInfo::read(map, n, i as u32) } else { None };
-                si.hide_mesh = decal.is_some_and(|d| d.non_renderable);
+                let decal = if is_decal && !mirror_water { DecalInfo::read(map, n, i as u32) } else { None };
+                si.hide_mesh = inst.non_renderable || mirror_water;
                 si.casts_shadows = inst.casts_shadows;
                 si.receive_shadows = inst.receive_shadows;
                 si.shadow_only = !is_decal && inst.is_shadow_proxy();
@@ -366,6 +359,11 @@ impl RenderSync {
     /// Anzahl der Slots, die zu ReferenceNodes gehören.
     pub fn reference_slots(&self) -> usize {
         self.slot_ref.iter().filter(|r| r.is_some()).count()
+    }
+
+    /// Mesh ist nur für die Auswahl im Szenengraphen angelegt.
+    pub fn selection_only(&self, slot: usize) -> bool {
+        self.instances[slot].hide_mesh && self.slot_decal[slot].is_none()
     }
 
     /// Übernimmt Änderungen. Bei `rebuild` sind `instances` veraltet – der Aufrufer extrahiert neu.
@@ -468,11 +466,12 @@ impl RenderSync {
 
     /// Hervorhebung an `map.selection` anpassen (ausgewählte Nodes inkl. Teilbaum). Gibt geänderte Slots zurück.
     pub fn sync_selection(&mut self, map: &MapDocument) -> Vec<u32> {
-        let mut now = HashSet::new();
+        let mut now = HashMap::new();
         for &sel in map.selection.nodes() {
+            let hidden_subtree = !map.is_visible(sel);
             for &n in map.subtree(sel) {
                 if self.node_slots.contains_key(&n) {
-                    now.insert(n);
+                    *now.entry(n).or_insert(false) |= n == sel || hidden_subtree;
                 }
             }
         }
@@ -480,12 +479,14 @@ impl RenderSync {
             return Vec::new();
         }
         let mut changed = Vec::new();
-        for (&n, on) in self.highlighted.difference(&now).map(|n| (n, false)).chain(now.difference(&self.highlighted).map(|n| (n, true))) {
-            if let Some(&(start, count)) = self.node_slots.get(&n) {
-                for s in start..start + count {
-                    self.instances[s as usize].selected = on;
-                    changed.push(s);
-                }
+        let removed = self.highlighted.keys().filter(|n| !now.contains_key(n)).map(|&n| (n, false, false));
+        let updated = now.iter().filter(|(n, hidden)| self.highlighted.get(n) != Some(*hidden)).map(|(&n, &hidden)| (n, true, hidden));
+        for (n, selected, highlight_hidden) in removed.chain(updated) {
+            let (start, count) = self.node_slots[&n];
+            for s in start..start + count {
+                self.instances[s as usize].selected = selected;
+                self.instances[s as usize].highlight_hidden = highlight_hidden;
+                changed.push(s);
             }
         }
         self.highlighted = now;
@@ -497,9 +498,14 @@ impl RenderSync {
         let mut spheres = Vec::new();
         for &sel in nodes {
             let before = spheres.len();
+            let hidden_subtree = !map.is_visible(sel);
             for &n in map.subtree(sel) {
                 if let Some(&(start, count)) = self.node_slots.get(&n) {
-                    spheres.extend_from_slice(&self.spheres[start as usize..(start + count) as usize]);
+                    spheres.extend(
+                        (start as usize..(start + count) as usize)
+                            .filter(|&i| n == sel || hidden_subtree || !self.selection_only(i))
+                            .map(|i| self.spheres[i]),
+                    );
                 }
             }
             if spheres.len() == before {
@@ -587,13 +593,13 @@ pub(crate) mod tests {
     fn extraction_reads_colors_clip_and_lod() {
         let map = doc(XML);
         let rs = RenderSync::extract(&map, &table());
-        // a: 2 Subsets, LOD0, LOD1; col (nonRenderable) und unknownMesh fehlen
-        assert_eq!(rs.instances.len(), 4);
+        // a: 2 Subsets, LOD0, LOD1 und col für die Auswahl; unknownMesh fehlt
+        assert_eq!(rs.instances.len(), 5);
         let names: Vec<String> = rs.slot_node.iter().map(|&n| map.name(n)).collect();
-        assert_eq!(names, ["a", "a", "LOD0", "LOD1"]);
+        assert_eq!(names, ["a", "a", "LOD0", "LOD1", "col"]);
         assert_eq!(rs.instances[0].color, Vec4::new(1.0, 0.0, 0.0, 1.0));
         assert_eq!(rs.instances[1].color, DEFAULT_COLOR);
-        assert_eq!(rs.instances.iter().map(|i| i.material).collect::<Vec<_>>(), [1, 2, 2, 2], "Materialposition + 1");
+        assert_eq!(rs.instances.iter().map(|i| i.material).collect::<Vec<_>>(), [1, 2, 2, 2, 0], "Materialposition + 1");
         // [GE, T6] clipDistance einer TransformGroup wirkt nicht auf die Kinder
         assert_eq!(rs.instances[0].clip_distance, f32::INFINITY, "nicht vererbt");
         assert_eq!(rs.instances[2].clip_distance, 100.0, "eigener Wert");
@@ -619,7 +625,7 @@ pub(crate) mod tests {
         let c = map_changes(&mut map);
         let up = rs.apply_changes(&map, &c);
         assert!(!up.rebuild);
-        assert_eq!(up.slots, vec![0, 1, 2, 3]);
+        assert_eq!(up.slots, vec![0, 1, 2, 3, 4]);
         assert_eq!(rs.instances[0].model.w_axis.truncate(), Vec3::new(0.0, 7.0, 0.0));
         assert_eq!(rs.instances[2].lod.unwrap().center, Vec3::new(0.0, 7.0, 5.0), "LOD-Zentrum folgt");
         let lod = map.find_by_name("lod").unwrap();
@@ -647,7 +653,7 @@ pub(crate) mod tests {
         let map = doc(XML);
         let rs = RenderSync::extract(&map, &table());
         let ds: Vec<bool> = rs.instances.iter().map(|i| i.double_sided).collect();
-        assert_eq!(ds, [false, false, false, true], "nur LOD1 hat doubleSided=\"true\"");
+        assert_eq!(ds, [false, false, false, true, false], "nur LOD1 hat doubleSided=\"true\"");
         let lod1 = map.find_by_name("LOD1").unwrap();
         assert!(map.render_instance(lod1).unwrap().double_sided);
     }
@@ -794,7 +800,7 @@ pub(crate) mod tests {
         let c = map.take_changes();
         assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
-        assert_eq!(rs.instances.len(), 2);
+        assert_eq!(rs.instances.len(), 3); // LOD0, LOD1 und col
     }
 
     #[test]
@@ -911,6 +917,34 @@ pub(crate) mod tests {
         changed.sort();
         assert_eq!(changed, vec![0, 1, 2, 3]);
         assert!(!rs.instances[2].selected && rs.instances[1].selected);
+    }
+
+    #[test]
+    fn hidden_mesh_highlight_follows_explicit_selection() {
+        let mut map = doc(XML);
+        let mut rs = RenderSync::extract(&map, &table());
+        let root = map.find_by_name("root").unwrap();
+        let collision = map.find_by_name("col").unwrap();
+        let slot = rs.node_slots[&collision].0 as usize;
+        assert!(rs.instances[slot].hide_mesh);
+
+        map.selection.set([root]);
+        rs.sync_selection(&map);
+        assert!(rs.instances[slot].selected && !rs.instances[slot].highlight_hidden);
+
+        map.selection.set([root, collision]);
+        assert_eq!(rs.sync_selection(&map), [slot as u32]);
+        assert!(rs.instances[slot].highlight_hidden && rs.instances[slot].hide_mesh);
+
+        map.selection.set([root]);
+        assert_eq!(rs.sync_selection(&map), [slot as u32]);
+        assert!(!rs.instances[slot].highlight_hidden);
+
+        map.execute(Command::SetVisibility { node: root, visible: false }).unwrap();
+        let changes = map.take_changes();
+        rs.apply_changes(&map, &changes);
+        assert_eq!(rs.sync_selection(&map).len(), rs.instances.len());
+        assert!(rs.instances.iter().all(|i| i.highlight_hidden && !i.visible));
     }
 
     /// Tangenten-Konvention der mapUS-Meshes (Option 0x080, f32[4]): Zeigt `xyz` entlang dP/du und ist
@@ -1151,7 +1185,7 @@ pub(crate) mod tests {
         assert!(is_billboard_material(&map, 2) && !is_billboard_material(&map, 3) && !is_billboard_material(&map, 1));
         let rs = RenderSync::extract(&map, &table());
         let bb: Vec<bool> = rs.instances.iter().map(|i| i.billboard).collect();
-        assert_eq!(bb, [false, true, true, true], "Subset 2 von a, LOD0, LOD1 nutzen Material 2");
+        assert_eq!(bb, [false, true, true, true, false], "Subset 2 von a, LOD0, LOD1 nutzen Material 2");
         assert!(rs.instances[1].double_sided);
     }
 

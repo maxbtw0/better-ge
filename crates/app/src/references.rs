@@ -92,7 +92,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     let (geometry, table) = build_geometry(&doc);
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
-        .filter(|&i| rs.instances[i].visible)
+        .filter(|&i| rs.instances[i].visible && !rs.selection_only(i))
         .map(|i| Template { inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i] })
         .collect();
     let decal_meshes = crate::terrain_decals::decal_meshes(&doc, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));

@@ -149,6 +149,8 @@ pub struct SceneInstance {
     pub lod: Option<LodRange>,
     pub visible: bool,
     pub selected: bool,
+    /// Auch dann eine Auswahl-Markierung zeichnen, wenn das Mesh im Hauptpass ausgeblendet ist.
+    pub highlight_hidden: bool,
     /// `doubleSided="true"`: ohne Backface-Culling zeichnen (sonst einseitig wie im GE).
     pub double_sided: bool,
     /// Impostor (`billboardSemiOctahedronShader`, Baum-LOD1). Die Platzierung zur Kamera und die Kachelwahl macht
@@ -211,6 +213,8 @@ impl CullVariant {
 
 /// Anzahl Draw-Listen: Material-Pass × Cull-Variante.
 pub const DRAW_LISTS: usize = MaterialPass::DRAWN.len() * CullVariant::COUNT;
+const HIDDEN_HIGHLIGHT_LIST: usize = DRAW_LISTS;
+const SCENE_DRAW_LISTS: usize = DRAW_LISTS + 1;
 
 /// Index der Draw-Liste (Pass-weise hintereinander: deckend, Ausschnitt, Blending).
 pub fn draw_list_index(pass: MaterialPass, variant: CullVariant) -> usize {
@@ -228,6 +232,7 @@ impl SceneInstance {
             lod: None,
             visible: true,
             selected: false,
+            highlight_hidden: false,
             double_sided: false,
             billboard: false,
             hide_mesh: false,
@@ -389,6 +394,7 @@ struct CullEntry {
     lod: Option<LodRange>,
     visible: bool,
     hide_mesh: bool,
+    highlight_hidden: bool,
     material: u32,
     variant: CullVariant,
     casts: bool,
@@ -439,6 +445,7 @@ impl InstanceSet {
                 lod: None,
                 visible: false,
                 hide_mesh: false,
+                highlight_hidden: false,
                 material: 0,
                 variant: CullVariant::ALL[0],
                 casts: false,
@@ -469,6 +476,7 @@ impl InstanceSet {
             lod: inst.lod,
             visible: inst.visible,
             hide_mesh: inst.hide_mesh,
+            highlight_hidden: inst.highlight_hidden,
             material: inst.material,
             variant: CullVariant::of(inst.double_sided, &inst.model),
             casts: inst.casts_shadows || inst.shadow_only,
@@ -504,7 +512,8 @@ impl InstanceSet {
 
     /// Culling: füllt `visible` (sortierte Positionen) und `draws` je Draw-Liste ([`draw_list_index`]:
     /// Material-Pass × [`CullVariant`]). `passes[material]` = Pass des Materials (unbekannte Materialien:
-    /// deckend). In `visible` liegen die Instanzen listenweise hintereinander, `first_instance` zeigt hinein.
+    /// deckend), gefolgt von der Markierung ausgeblendeter Shapes. In `visible` liegen die Instanzen
+    /// listenweise hintereinander, `first_instance` zeigt hinein.
     #[allow(clippy::too_many_arguments)]
     pub fn cull(
         &self,
@@ -514,7 +523,7 @@ impl InstanceSet {
         cam: Vec3,
         use_view_distance: bool,
         visible: &mut Vec<u32>,
-        draws: &mut [Vec<DrawCommand>; DRAW_LISTS],
+        draws: &mut [Vec<DrawCommand>; SCENE_DRAW_LISTS],
     ) {
         self.cull_with_shadows(meshes, passes, frustum, cam, use_view_distance, visible, draws, None);
     }
@@ -530,11 +539,11 @@ impl InstanceSet {
         cam: Vec3,
         use_view_distance: bool,
         visible: &mut Vec<u32>,
-        draws: &mut [Vec<DrawCommand>; DRAW_LISTS],
+        draws: &mut [Vec<DrawCommand>; SCENE_DRAW_LISTS],
         mut shadow: Option<ShadowCull<'_>>,
     ) {
         visible.clear();
-        let mut lists: [Vec<u32>; DRAW_LISTS] = Default::default();
+        let mut lists: [Vec<u32>; SCENE_DRAW_LISTS] = Default::default();
         for d in draws.iter_mut() {
             d.clear();
         }
@@ -545,7 +554,7 @@ impl InstanceSet {
             }
         }
         let rot = shadow.as_ref().map_or(Mat4::IDENTITY, |sc| sc.boxes[0].rot);
-        let mut firsts = [0usize; DRAW_LISTS];
+        let mut firsts = [0usize; SCENE_DRAW_LISTS];
         let mut sfirsts = [[0usize; SHADOW_KINDS]; CASCADES];
         // Meshes, die nach dem letzten `set` angehängt wurden, haben noch keine Instanzen.
         let known = self.mesh_start.len().saturating_sub(1);
@@ -559,15 +568,17 @@ impl InstanceSet {
             }
             for p in s..e {
                 let c = &self.cull[p];
-                if !c.visible || c.hide_mesh {
+                let mesh_visible = c.visible && !c.hide_mesh;
+                if !mesh_visible && !c.highlight_hidden {
                     continue;
                 }
                 let clip = if use_view_distance { c.clip_distance } else { f32::INFINITY };
-                if !within_view_distance(c.sphere, clip, c.lod.as_ref(), cam) {
-                    continue;
-                }
                 let pass = passes.get(c.material as usize).copied().unwrap_or_default();
-                if pass == MaterialPass::Hidden {
+                let active = mesh_visible && pass != MaterialPass::Hidden && within_view_distance(c.sphere, clip, c.lod.as_ref(), cam);
+                if c.highlight_hidden && (!active || c.shadow_only) && frustum.intersects_sphere(c.sphere.truncate(), c.sphere.w) {
+                    lists[HIDDEN_HIGHLIGHT_LIST].push(p as u32);
+                }
+                if !active {
                     continue;
                 }
                 if let (Some(sc), true) = (&shadow, c.casts) {
@@ -608,7 +619,7 @@ impl InstanceSet {
                 base_vertex: range.base_vertex,
                 first_instance: first as u32,
             };
-            for k in 0..DRAW_LISTS {
+            for k in 0..SCENE_DRAW_LISTS {
                 let count = lists[k].len() - firsts[k];
                 if count > 0 {
                     draws[k].push(cmd(count, firsts[k]));
@@ -625,7 +636,7 @@ impl InstanceSet {
                 }
             }
         }
-        for k in 0..DRAW_LISTS {
+        for k in 0..SCENE_DRAW_LISTS {
             let offset = visible.len() as u32;
             for d in &mut draws[k] {
                 d.first_instance += offset;
@@ -702,8 +713,8 @@ pub struct SceneRenderer {
     instances: GrowBuffer,
     visible_buf: GrowBuffer,
     visible: Vec<u32>,
-    /// Draws je Liste ([`draw_list_index`]: Pass × Cull-Variante).
-    draws: [Vec<DrawCommand>; DRAW_LISTS],
+    /// Draws je Material-Pass und Cull-Variante, gefolgt von der Auswahl ausgeblendeter Shapes.
+    draws: [Vec<DrawCommand>; SCENE_DRAW_LISTS],
     cull_dirty: bool,
     last_cull: Option<(Mat4, Vec3, bool)>,
     stats: RenderStats,
@@ -715,6 +726,7 @@ pub struct SceneRenderer {
     /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
+    hidden_highlight_pipeline: wgpu::RenderPipeline,
     water_input_layout: wgpu::BindGroupLayout,
 
     material_layout: wgpu::BindGroupLayout,
@@ -1049,6 +1061,11 @@ impl SceneRenderer {
             write_mask: wgpu::ColorWrites::ALL,
         })];
 
+        let mesh_vertices = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+        }];
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh pipeline"),
@@ -1060,11 +1077,7 @@ impl SceneRenderer {
                     MaterialPass::Impostor => "vs_billboard",
                     _ => "vs_mesh",
                 }),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
-                }],
+                buffers: &mesh_vertices,
                 compilation_options: Default::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -1102,6 +1115,27 @@ impl SceneRenderer {
         }
         // Drahtgitter: alle Kanten, ohne Culling
         let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+        let hidden_highlight_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hidden selection highlight"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &mesh_vertices,
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth(false),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_hidden_highlight"),
+                targets: &alpha_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
@@ -1246,6 +1280,7 @@ impl SceneRenderer {
             frame_bind_group,
             mesh_pipelines,
             mesh_wire_pipeline,
+            hidden_highlight_pipeline,
             water_input_layout,
             material_layout,
             material_buf,
@@ -1932,16 +1967,24 @@ impl SceneRenderer {
             }
             pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
             pass.set_bind_group(1, &self.material_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
-            pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for d in &self.draws[k] {
-                pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
-            }
+            self.draw_mesh_list(pass, k);
+        }
+    }
+
+    fn draw_mesh_list(&self, pass: &mut wgpu::RenderPass<'_>, k: usize) {
+        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for d in &self.draws[k] {
+            pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
         }
     }
 
     fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.render_meshes(pass, MaterialPass::Blend);
+        if !self.draws[HIDDEN_HIGHLIGHT_LIST].is_empty() {
+            pass.set_pipeline(&self.hidden_highlight_pipeline);
+            self.draw_mesh_list(pass, HIDDEN_HIGHLIGHT_LIST);
+        }
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
         if self.settings.show_grid {
@@ -2161,6 +2204,31 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_selected_hidden_meshes_get_a_highlight_only() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        let selected = SceneInstance { selected: true, highlight_hidden: true, ..at(0, -10.0) };
+        let hidden = SceneInstance { visible: false, ..selected };
+        let shader_hidden = SceneInstance { material: 1, ..selected };
+        let mesh_hidden = SceneInstance { hide_mesh: true, ..selected };
+        let shadow_proxy = SceneInstance { shadow_only: true, ..selected };
+        let distant = SceneInstance { clip_distance: 1.0, ..selected };
+        let behind_camera = SceneInstance { model: Mat4::from_translation(Vec3::Z * 10.0), ..hidden };
+        set.set(&[selected, hidden, shader_hidden, mesh_hidden, shadow_proxy, distant, behind_camera], &s);
+        let passes = [MaterialPass::Opaque, MaterialPass::Hidden];
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert_eq!(vis, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(draws[0][0].instance_count, 1);
+        assert_eq!(draws[HIDDEN_HIGHLIGHT_LIST][0].first_instance, 1);
+        assert_eq!(draws[HIDDEN_HIGHLIGHT_LIST][0].instance_count, 5);
+
+        assert!(set.update(1, &SceneInstance { selected: false, highlight_hidden: false, ..hidden }, &s));
+        set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        assert_eq!(vis, [0, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn cull_variant_from_double_sided_and_mirroring() {
         let m = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(CullVariant::of(false, &m), CullVariant { double_sided: false, mirrored: false });
@@ -2210,7 +2278,7 @@ mod tests {
         set.set(&[ds(-10.0, false, false), ds(-11.0, true, false), ds(-12.0, false, true), ds(-13.0, true, true)], &s);
         let (mut vis, mut draws) = (Vec::new(), Default::default());
         set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
-        let count = |draws: &[Vec<DrawCommand>; DRAW_LISTS], d, mi| {
+        let count = |draws: &[Vec<DrawCommand>; SCENE_DRAW_LISTS], d, mi| {
             draws[draw_list_index(MaterialPass::Opaque, CullVariant { double_sided: d, mirrored: mi })].iter().map(|c| c.instance_count).sum::<u32>()
         };
         assert_eq!([count(&draws, false, false), count(&draws, true, false), count(&draws, false, true), count(&draws, true, true)], [1, 1, 1, 1]);
