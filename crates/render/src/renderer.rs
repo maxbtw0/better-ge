@@ -60,6 +60,10 @@ pub struct RenderSettings {
     pub show_sky: bool,
     /// Drahtgitter statt schattiert (nur wenn das Gerät `POLYGON_MODE_LINE` hat).
     pub wireframe: bool,
+    /// Darstellung ausgewählter Objekte.
+    pub selection_style: SelectionStyle,
+    /// Auswahlfarbe (sRGB, 0–1). Gilt für Einfärbung, Drahtgitter und die Markierung ausgeblendeter Meshes.
+    pub selection_color: Vec3,
     /// `clipDistance` beachten (aus = unbegrenzte Sichtweite; LOD-Bereiche gelten immer).
     pub use_view_distance: bool,
     /// Terrain-Detail: Chunk wird unterteilt, solange Abstand < Chunkgröße · Faktor.
@@ -98,6 +102,49 @@ pub struct RenderSettings {
     pub plow_share: bool,
 }
 
+/// Darstellung ausgewählter Objekte im Viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionStyle {
+    /// Ganzes Objekt in der Auswahlfarbe einfärben (mit Leuchtrand).
+    #[default]
+    Tint,
+    /// Objekt normal schattiert, Dreieckskanten in der Auswahlfarbe darüber (wie im GE). Braucht
+    /// `POLYGON_MODE_LINE`; ohne wird eingefärbt.
+    Wireframe,
+}
+
+/// Standard-Auswahlfarbe (sRGB): Gelb-Orange, entspricht der früher fest eingebauten Farbe (linear 1 / 0,45 / 0,05).
+pub const DEFAULT_SELECTION_COLOR: Vec3 = Vec3::new(1.0, 0.70, 0.25);
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Umkehrung des ACES-Tonemappings im Blit (`aces` in blit.wgsl): Linearwert, der nach dem Tonemapping `y` ergibt.
+/// Damit erscheint das Auswahl-Drahtgitter genau in der eingestellten Farbe.
+fn inverse_aces(y: f32) -> f32 {
+    let (a, b, c, d, e) = (2.51f32, 0.03f32, 2.43f32, 0.59f32, 0.14f32);
+    let y = y.clamp(0.0, 0.98);
+    // (a − y·c)·x² + (b − y·d)·x − y·e = 0
+    let qa = a - y * c;
+    let qb = b - y * d;
+    let qc = -y * e;
+    (-qb + (qb * qb - 4.0 * qa * qc).max(0.0).sqrt()) / (2.0 * qa)
+}
+
+impl SelectionStyle {
+    /// Uniform-Werte: rgb = Farbe (linear; beim Drahtgitter vor dem Tonemapping), w = 1, wenn Meshes eingefärbt werden.
+    pub fn uniform(self, srgb: Vec3, wire_available: bool) -> [f32; 4] {
+        let lin = Vec3::new(srgb_to_linear(srgb.x), srgb_to_linear(srgb.y), srgb_to_linear(srgb.z));
+        if self == SelectionStyle::Wireframe && wire_available {
+            let lin = lin.clamp(Vec3::ZERO, Vec3::ONE);
+            [inverse_aces(lin.x), inverse_aces(lin.y), inverse_aces(lin.z), 0.0]
+        } else {
+            lin.extend(1.0).to_array()
+        }
+    }
+}
+
 /// Reichweite (m) des Feldboden-Parallax; ausgeblendet ab 60 % davon.
 pub const GROUND_PARALLAX_DISTANCE: f32 = 60.0;
 
@@ -109,6 +156,8 @@ impl Default for RenderSettings {
             show_terrain: true,
             show_sky: true,
             wireframe: false,
+            selection_style: SelectionStyle::Tint,
+            selection_color: DEFAULT_SELECTION_COLOR,
             use_view_distance: true,
             terrain_detail: 2.0,
             sun_direction: Vec3::new(0.45, 0.8, 0.35),
@@ -214,7 +263,9 @@ impl CullVariant {
 /// Anzahl Draw-Listen: Material-Pass × Cull-Variante.
 pub const DRAW_LISTS: usize = MaterialPass::DRAWN.len() * CullVariant::COUNT;
 const HIDDEN_HIGHLIGHT_LIST: usize = DRAW_LISTS;
-const SCENE_DRAW_LISTS: usize = DRAW_LISTS + 1;
+/// Sichtbare ausgewählte Meshes für das Auswahl-Drahtgitter ([`SelectionStyle::Wireframe`]).
+const SELECTION_WIRE_LIST: usize = DRAW_LISTS + 1;
+const SCENE_DRAW_LISTS: usize = DRAW_LISTS + 2;
 
 /// Index der Draw-Liste (Pass-weise hintereinander: deckend, Ausschnitt, Blending).
 pub fn draw_list_index(pass: MaterialPass, variant: CullVariant) -> usize {
@@ -395,6 +446,7 @@ struct CullEntry {
     visible: bool,
     hide_mesh: bool,
     highlight_hidden: bool,
+    selected: bool,
     material: u32,
     variant: CullVariant,
     casts: bool,
@@ -446,6 +498,7 @@ impl InstanceSet {
                 visible: false,
                 hide_mesh: false,
                 highlight_hidden: false,
+                selected: false,
                 material: 0,
                 variant: CullVariant::ALL[0],
                 casts: false,
@@ -477,6 +530,7 @@ impl InstanceSet {
             visible: inst.visible,
             hide_mesh: inst.hide_mesh,
             highlight_hidden: inst.highlight_hidden,
+            selected: inst.selected,
             material: inst.material,
             variant: CullVariant::of(inst.double_sided, &inst.model),
             casts: inst.casts_shadows || inst.shadow_only,
@@ -608,6 +662,10 @@ impl InstanceSet {
                     continue;
                 }
                 lists[draw_list_index(pass, c.variant)].push(p as u32);
+                // Impostoren platziert erst vs_billboard; das Drahtgitter nutzt vs_mesh.
+                if c.selected && pass != MaterialPass::Impostor {
+                    lists[SELECTION_WIRE_LIST].push(p as u32);
+                }
             }
             if range.index_count == 0 {
                 continue;
@@ -727,6 +785,8 @@ pub struct SceneRenderer {
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
     hidden_highlight_pipeline: wgpu::RenderPipeline,
+    /// Kanten ausgewählter Meshes ([`SelectionStyle::Wireframe`]); nur mit `POLYGON_MODE_LINE`.
+    selection_wire_pipeline: Option<wgpu::RenderPipeline>,
     water_input_layout: wgpu::BindGroupLayout,
 
     material_layout: wgpu::BindGroupLayout,
@@ -1137,6 +1197,30 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let selection_wire_pipeline = wire_ok.then(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("selection wireframe"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_selection_wire"),
+                    buffers: &mesh_vertices,
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState { polygon_mode: wgpu::PolygonMode::Line, cull_mode: None, ..Default::default() },
+                depth_stencil: depth(false),
+                multisample,
+                fragment: Some(wgpu::FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_selection_wire"),
+                    targets: &opaque_target,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
             layout: Some(&layout),
@@ -1281,6 +1365,7 @@ impl SceneRenderer {
             mesh_pipelines,
             mesh_wire_pipeline,
             hidden_highlight_pipeline,
+            selection_wire_pipeline,
             water_input_layout,
             material_layout,
             material_buf,
@@ -1703,6 +1788,7 @@ impl SceneRenderer {
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
         u.sun_color = st.sun_color.extend(time).to_array();
         u.set_sky(st.show_sky && !st.wireframe);
+        u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
@@ -1985,6 +2071,12 @@ impl SceneRenderer {
             pass.set_pipeline(&self.hidden_highlight_pipeline);
             self.draw_mesh_list(pass, HIDDEN_HIGHLIGHT_LIST);
         }
+        if let Some(p) = self.selection_wire_pipeline.as_ref().filter(|_| self.settings.selection_style == SelectionStyle::Wireframe) {
+            if !self.draws[SELECTION_WIRE_LIST].is_empty() {
+                pass.set_pipeline(p);
+                self.draw_mesh_list(pass, SELECTION_WIRE_LIST);
+            }
+        }
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
         if self.settings.show_grid {
@@ -2218,14 +2310,54 @@ mod tests {
         let passes = [MaterialPass::Opaque, MaterialPass::Hidden];
         let (mut vis, mut draws) = (Vec::new(), Default::default());
         set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
-        assert_eq!(vis, [0, 1, 2, 3, 4, 5]);
+        // zuletzt: Auswahl-Drahtgitter, nur das sichtbare ausgewählte Mesh
+        assert_eq!(vis, [0, 1, 2, 3, 4, 5, 0]);
         assert_eq!(draws[0][0].instance_count, 1);
         assert_eq!(draws[HIDDEN_HIGHLIGHT_LIST][0].first_instance, 1);
         assert_eq!(draws[HIDDEN_HIGHLIGHT_LIST][0].instance_count, 5);
+        assert_eq!(draws[SELECTION_WIRE_LIST], [DrawCommand { first_instance: 6, ..draws[0][0] }]);
 
         assert!(set.update(1, &SceneInstance { selected: false, highlight_hidden: false, ..hidden }, &s));
         set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
-        assert_eq!(vis, [0, 2, 3, 4, 5]);
+        assert_eq!(vis, [0, 2, 3, 4, 5, 0]);
+    }
+
+    #[test]
+    fn selection_wireframe_lists_only_visible_selected_meshes() {
+        let (m, s) = meshes();
+        let mut set = InstanceSet::default();
+        let plain = at(0, -10.0);
+        let selected = SceneInstance { selected: true, ..plain };
+        let selected_hidden = SceneInstance { visible: false, ..selected };
+        let selected_impostor = SceneInstance { material: 1, ..selected };
+        set.set(&[plain, selected, selected_hidden, selected_impostor], &s);
+        let passes = [MaterialPass::Opaque, MaterialPass::Impostor];
+        let (mut vis, mut draws) = (Vec::new(), Default::default());
+        set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+        let wire: Vec<u32> = draws[SELECTION_WIRE_LIST]
+            .iter()
+            .flat_map(|d| vis[d.first_instance as usize..(d.first_instance + d.instance_count) as usize].to_vec())
+            .collect();
+        assert_eq!(wire, [1], "nur das sichtbare, ausgewählte Standard-Mesh");
+    }
+
+    #[test]
+    fn selection_colour_uniform_per_style() {
+        // Einfärben: lineare Farbe, w = 1; Standard entspricht der früheren festen Farbe
+        let tint = SelectionStyle::Tint.uniform(DEFAULT_SELECTION_COLOR, true);
+        assert_eq!(tint[3], 1.0);
+        for (a, b) in tint[..3].iter().zip([1.0, 0.45, 0.05]) {
+            assert!((a - b).abs() < 0.01, "{tint:?}");
+        }
+        // Drahtgitter: vor dem Tonemapping so gewählt, dass nach ACES die lineare Farbe herauskommt
+        let wire = SelectionStyle::Wireframe.uniform(Vec3::new(0.0, 1.0, 0.5), true);
+        assert_eq!(wire[3], 0.0);
+        let aces = |x: f32| ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+        assert!(aces(wire[0]).abs() < 1e-4);
+        assert!((aces(wire[1]) - 0.98).abs() < 1e-3, "Weiß wird knapp unter 1 begrenzt");
+        assert!((aces(wire[2]) - srgb_to_linear(0.5)).abs() < 1e-3);
+        // ohne Line-Rasterung: zurück zum Einfärben
+        assert_eq!(SelectionStyle::Wireframe.uniform(DEFAULT_SELECTION_COLOR, false), tint);
     }
 
     #[test]

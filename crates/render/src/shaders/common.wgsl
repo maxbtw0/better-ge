@@ -15,6 +15,7 @@ struct Camera {
     // Position der Hauptkamera (LOD/Ausblenden), w = prozeduraler Himmel aktiv.
     view_pos: vec4<f32>,
     sky: vec4<f32>, // Horizontfarbe (linear, rgb), Tageslichtanteil
+    selection: vec4<f32>, // Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben
 };
 
 struct Instance {

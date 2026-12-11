@@ -184,8 +184,8 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
         effect = mix(underwater, reflection, weight);
     }
     var color = mix(original, effect, clamp(mat.water_surface.w, 0.0, 1.0));
-    if (in.selected != 0u) {
-        color = mix(color, vec3<f32>(1.0, 0.45, 0.05), 0.4);
+    if (in.selected != 0u && cam.selection.w > 0.5) {
+        color = mix(color, cam.selection.rgb, 0.4);
     }
     return vec4<f32>(color, 1.0);
 }

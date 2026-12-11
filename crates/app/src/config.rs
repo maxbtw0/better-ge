@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::camera::{EditorCamera, NavScheme};
-use crate::theme::{Appearance, Theme};
+use crate::theme::{Appearance, Rgb, Theme};
 use crate::workspace::{Preset, WorkspaceLayout};
 
 pub const CONFIG_VERSION: u32 = 1;
@@ -28,6 +28,10 @@ pub struct AppConfig {
     pub continuous_repaint: bool,
     pub show_grid: bool,
     pub show_axes: bool,
+    /// Darstellung der Auswahl im Viewport.
+    pub selection_display: SelectionDisplay,
+    /// Auswahlfarbe im Viewport (sRGB).
+    pub selection_color: Rgb,
     /// Theme, Akzentfarbe und Schriftgröße (frühere Felder unter `theme` werden ignoriert).
     pub appearance: Appearance,
     pub camera: EditorCamera,
@@ -86,6 +90,33 @@ pub struct AppConfig {
     pub toolbar: crate::toolbar::ToolbarConfig,
     /// Installationsordner des Basisspiels (`$data` = `<game_dir>/data`, Shader unter `data/shaders`).
     pub game_dir: PathBuf,
+}
+
+/// Darstellung ausgewählter Objekte im Viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelectionDisplay {
+    /// Ganzes Objekt einfärben.
+    #[default]
+    Object,
+    /// Dreieckskanten des Meshes in der Auswahlfarbe (wie im GIANTS Editor).
+    Wireframe,
+}
+
+impl SelectionDisplay {
+    pub fn style(self) -> render::SelectionStyle {
+        match self {
+            SelectionDisplay::Object => render::SelectionStyle::Tint,
+            SelectionDisplay::Wireframe => render::SelectionStyle::Wireframe,
+        }
+    }
+}
+
+/// Standard-Auswahlfarbe (= [`render::DEFAULT_SELECTION_COLOR`]).
+pub const DEFAULT_SELECTION_COLOR: Rgb = Rgb(255, 179, 64);
+
+/// Auswahlfarbe für den Renderer (sRGB 0–1).
+pub fn selection_color_vec(c: Rgb) -> render::glam::Vec3 {
+    render::glam::Vec3::new(c.0 as f32, c.1 as f32, c.2 as f32) / 255.0
 }
 
 /// Grafik-Backend. Standard unter Windows: DX12 (Vulkan-Overlay-Layer anderer Programme erzeugen sonst
@@ -165,6 +196,8 @@ impl Default for AppConfig {
             continuous_repaint: false,
             show_grid: true,
             show_axes: true,
+            selection_display: SelectionDisplay::Object,
+            selection_color: DEFAULT_SELECTION_COLOR,
             appearance: Appearance::default(),
             camera: EditorCamera::default(),
             active_workspace: Preset::Map.name().to_string(),
@@ -283,6 +316,8 @@ mod tests {
             blender_transforms: false,
             blender_z_up_keys: true,
             transform_guides: false,
+            selection_display: SelectionDisplay::Wireframe,
+            selection_color: Rgb(0, 255, 0),
             ..Default::default()
         };
         c.keybinds.set_key(Command::Save, KeyboardShortcut::new(Modifiers::ALT, Key::F8)).unwrap();
@@ -298,6 +333,8 @@ mod tests {
         assert!(!back.blender_transforms);
         assert!(back.blender_z_up_keys);
         assert!(!back.transform_guides);
+        assert_eq!(back.selection_display, SelectionDisplay::Wireframe);
+        assert_eq!(back.selection_color, Rgb(0, 255, 0));
         assert_eq!(back.saved_workspaces["Mein Layout"].os_windows.len(), 1);
         assert_eq!(back.camera, c.camera);
         assert_eq!(back.keybinds, c.keybinds);
@@ -332,6 +369,8 @@ mod tests {
         assert!(c.blender_transforms);
         assert!(!c.blender_z_up_keys);
         assert!(c.transform_guides);
+        assert_eq!(c.selection_display, SelectionDisplay::Object);
+        assert_eq!(c.selection_color, DEFAULT_SELECTION_COLOR);
         assert!(c.keybinds.is_default());
         std::fs::write(&path, "kaputt(").unwrap();
         assert!(AppConfig::load_from(&path).is_err());

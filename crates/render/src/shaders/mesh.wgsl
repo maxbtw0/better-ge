@@ -34,7 +34,6 @@ const FAMILY_FOLIAGE: u32 = 3u;
 const ALPHA_DIFFUSE: u32 = 0u;
 const ALPHA_MASK_RED: u32 = 1u;
 const ALPHA_SEASONAL: u32 = 2u;
-const SELECTION_COLOR: vec3<f32> = vec3<f32>(1.0, 0.45, 0.05);
 
 @group(1) @binding(0) var<storage, read> materials: array<Material>;
 @group(1) @binding(1) var tex_sampler: sampler;
@@ -117,6 +116,10 @@ fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
 
 @vertex
 fn vs_mesh(in: MeshIn) -> MeshOut {
+    return mesh_vertex(in);
+}
+
+fn mesh_vertex(in: MeshIn) -> MeshOut {
     let inst = instances[visible[in.instance]];
     var out: MeshOut;
     let world = inst.model * vec4<f32>(in.position, 1.0);
@@ -249,7 +252,12 @@ fn sample_surface(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, 
 
 fn selection_glow(ndv: f32) -> vec3<f32> {
     let rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.0);
-    return vec3<f32>(1.0, 0.55, 0.1) * (0.25 + rim * 1.2);
+    return mix(cam.selection.rgb, vec3<f32>(1.0), 0.05) * (0.25 + rim * 1.2);
+}
+
+// Auswahl einfärben? (Im Drahtgitter-Modus bleibt das Mesh unverändert.)
+fn tint_selected(selected: bool) -> bool {
+    return selected && cam.selection.w > 0.5;
 }
 
 // Beleuchtung (gemeinsam für Meshes und Impostoren). `gloss`: Werte der Gloss Map (falls vorhanden).
@@ -269,8 +277,9 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
         metal = 0.0; // Baum-Shader: „we do not have metalness on the branches“
     }
     var albedo = base;
-    if (selected) {
-        albedo = mix(albedo, SELECTION_COLOR, 0.65);
+    let tint = tint_selected(selected);
+    if (tint) {
+        albedo = mix(albedo, cam.selection.rgb, 0.65);
     }
     let v = normalize(cam.position.xyz - world_pos);
     let l = normalize(cam.sun_dir.xyz);
@@ -295,7 +304,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let r = reflect(-v, n);
     let amb = cam.material_options.w;
     c += (albedo * (1.0 - metal) * (vec3<f32>(1.0) - fr) * sky_ambient(n) + fr * sky_ambient(r) * mix(1.6, 0.6, rough)) * ao * amb;
-    if (selected) {
+    if (tint) {
         c += selection_glow(ndv);
     }
     return c;
@@ -419,7 +428,22 @@ fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0
 fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
     let v = normalize(cam.position.xyz - in.world_pos);
     let ndv = abs(dot(normalize(in.normal), v));
-    return vec4<f32>(0.6 * SELECTION_COLOR + 0.5 * selection_glow(ndv), 0.6);
+    return vec4<f32>(0.6 * cam.selection.rgb + 0.5 * selection_glow(ndv), 0.6);
+}
+
+// Auswahl-Drahtgitter: Kanten leicht zur Kamera gezogen, damit sie nicht mit der Fläche um die Tiefe kämpfen.
+// Reverse-Z mit unendlicher Far-Plane: z_clip = near (konstant), z_ndc = near / Abstand → Faktor 1,002 entspricht
+// 2 mm pro Meter Abstand.
+@vertex
+fn vs_selection_wire(in: MeshIn) -> MeshOut {
+    var out = mesh_vertex(in);
+    out.clip.z = out.clip.z * 1.002;
+    return out;
+}
+
+@fragment
+fn fs_selection_wire(in: MeshOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(cam.selection.rgb, 1.0);
 }
 
 // Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.

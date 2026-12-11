@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 
 use crate::camera::{NavScheme, SPEED_STEPS};
-use crate::config::{AppConfig, GpuBackend, TEXTURE_SIZES};
+use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ACCENTS, FONT_SIZES};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
@@ -27,6 +27,8 @@ pub struct Settings {
     pub transform_guides: bool,
     pub show_grid: bool,
     pub show_axes: bool,
+    pub selection_display: SelectionDisplay,
+    pub selection_color: Rgb,
     pub show_polycount: bool,
     pub use_view_distance: bool,
     pub gpu_backend: GpuBackend,
@@ -49,6 +51,8 @@ impl From<&AppConfig> for Settings {
             transform_guides: config.transform_guides,
             show_grid: config.show_grid,
             show_axes: config.show_axes,
+            selection_display: config.selection_display,
+            selection_color: config.selection_color,
             show_polycount: config.show_polycount,
             use_view_distance: config.use_view_distance,
             gpu_backend: config.gpu_backend,
@@ -72,6 +76,8 @@ impl Settings {
         config.transform_guides = self.transform_guides;
         config.show_grid = self.show_grid;
         config.show_axes = self.show_axes;
+        config.selection_display = self.selection_display;
+        config.selection_color = self.selection_color;
         config.show_polycount = self.show_polycount;
         config.use_view_distance = self.use_view_distance;
         config.gpu_backend = self.gpu_backend;
@@ -83,6 +89,16 @@ impl Settings {
         config.game_dir.clone_from(&self.game_dir);
     }
 }
+
+/// Vorgaben für die Auswahlfarbe (Name, Farbe); daneben ist jede eigene Farbe möglich.
+const SELECTION_COLORS: [(&str, Rgb); 6] = [
+    ("Gelb-Orange (Standard)", DEFAULT_SELECTION_COLOR),
+    ("Gelb", Rgb(255, 225, 0)),
+    ("Grün (wie GIANTS Editor)", Rgb(60, 255, 40)),
+    ("Türkis", Rgb(0, 220, 255)),
+    ("Pink", Rgb(255, 60, 200)),
+    ("Weiß", Rgb(255, 255, 255)),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -545,6 +561,27 @@ impl SettingsWindow {
             toggle_row(ui, theme, &mut d.show_axes, "Achsen", "Weltachsen X, Y und Z im Ursprung.");
             widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut d.show_polycount, "Renderstatistik einblenden", "Instanzen und Dreiecke oben links im Viewport.");
+        });
+        card(ui, theme, "Auswahl", |ui| {
+            row(ui, theme, "Darstellung", "Ganzes Objekt einfärben oder nur die Dreieckskanten des Meshes zeigen (wie im GIANTS Editor).", |ui| {
+                widgets::segmented(ui, theme, &mut d.selection_display, &[(SelectionDisplay::Object, "Ganzes Objekt"), (SelectionDisplay::Wireframe, "Drahtgitter")])
+            });
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Auswahlfarbe", "Farbe ausgewählter Objekte im Viewport.", |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (name, color) in SELECTION_COLORS {
+                        if widgets::swatch(ui, theme, color, d.selection_color == color).on_hover_text(name).clicked() {
+                            d.selection_color = color;
+                        }
+                    }
+                    let mut rgb = [d.selection_color.0, d.selection_color.1, d.selection_color.2];
+                    if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Eigene Farbe wählen").changed() {
+                        d.selection_color = Rgb(rgb[0], rgb[1], rgb[2]);
+                    }
+                })
+                .response
+            });
         });
         card(ui, theme, "Sichtweite", |ui| {
             toggle_row(ui, theme, &mut d.use_view_distance, "Sichtweite der Szene beachten", "Objekte jenseits ihrer clipDistance wie im Spiel ausblenden.");
@@ -1091,6 +1128,24 @@ mod tests {
             grip.x > start.x + 30.0 && grip.y > start.y + 35.0,
             "{grip:?}"
         );
+    }
+
+    #[test]
+    fn viewport_page_saves_selection_display() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        assert!(click(&ctx, &mut window, "Viewport").is_none());
+        assert!(click(&ctx, &mut window, "Drahtgitter").is_none());
+        assert_eq!(window.draft.selection_display, SelectionDisplay::Wireframe);
+        window.draft.selection_color = SELECTION_COLORS[2].1;
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+            panic!("Erwartet wurde der bestätigte Einstellungsentwurf");
+        };
+        settings.write_to(&mut config);
+        assert_eq!(config.selection_display, SelectionDisplay::Wireframe);
+        assert_eq!(config.selection_color, SELECTION_COLORS[2].1);
     }
 
     #[test]

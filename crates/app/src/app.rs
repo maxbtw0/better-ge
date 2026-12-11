@@ -203,6 +203,8 @@ impl BetterGeApp {
                     show_grid: config.show_grid,
                     show_axes: config.show_axes,
                     wireframe: config.wireframe && supports_wireframe,
+                    selection_style: config.selection_display.style(),
+                    selection_color: crate::config::selection_color_vec(config.selection_color),
                     use_view_distance: config.use_view_distance,
                     textures: config.textures,
                     normal_maps: config.normal_maps,
@@ -1585,6 +1587,8 @@ impl BetterGeApp {
         v.transform_guides = draft.transform_guides;
         v.render_settings.show_grid = draft.show_grid;
         v.render_settings.show_axes = draft.show_axes;
+        v.render_settings.selection_style = draft.selection_display.style();
+        v.render_settings.selection_color = crate::config::selection_color_vec(draft.selection_color);
         v.show_polycount = draft.show_polycount;
         v.render_settings.use_view_distance = draft.use_view_distance;
         if reload_textures || game_dir_changed {
