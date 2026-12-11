@@ -23,6 +23,7 @@ pub struct Settings {
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
     pub blender_transforms: bool,
+    pub blender_z_up_keys: bool,
     pub transform_guides: bool,
     pub show_grid: bool,
     pub show_axes: bool,
@@ -44,6 +45,7 @@ impl From<&AppConfig> for Settings {
             nav_scheme: config.nav_scheme,
             nav_speed: config.nav_speed,
             blender_transforms: config.blender_transforms,
+            blender_z_up_keys: config.blender_z_up_keys,
             transform_guides: config.transform_guides,
             show_grid: config.show_grid,
             show_axes: config.show_axes,
@@ -66,6 +68,7 @@ impl Settings {
         config.nav_scheme = self.nav_scheme;
         config.nav_speed = self.nav_speed;
         config.blender_transforms = self.blender_transforms;
+        config.blender_z_up_keys = self.blender_z_up_keys;
         config.transform_guides = self.transform_guides;
         config.show_grid = self.show_grid;
         config.show_axes = self.show_axes;
@@ -527,6 +530,8 @@ impl SettingsWindow {
             toggle_row(ui, theme, &mut draft.blender_transforms, "Blender-Transformationen", "G verschiebt, R dreht, S skaliert im Viewport.");
             widgets::row_separator(ui, theme);
             ui.add_enabled_ui(draft.blender_transforms, |ui| {
+                toggle_row(ui, theme, &mut draft.blender_z_up_keys, "Z als Höhenkürzel", "Vertauscht Y und Z bei G, R und S. Damit steuert die Taste Z die Höhenachse Y.");
+                widgets::row_separator(ui, theme);
                 toggle_row(ui, theme, &mut draft.transform_guides, "Transformationsachsen einblenden", "Zeigt die aktiven Achsen bei einer Transformation mit G, R oder S.");
             });
         });
@@ -1006,12 +1011,13 @@ mod tests {
     }
 
     #[test]
-    fn navigation_saves_both_blender_transform_switches() {
+    fn navigation_saves_the_blender_transform_switches() {
         let ctx = egui::Context::default();
         let mut config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         click(&ctx, &mut window, "Navigation");
+        click(&ctx, &mut window, "Z als Höhenkürzel");
         click(&ctx, &mut window, "Transformationsachsen einblenden");
         click(&ctx, &mut window, "Blender-Transformationen");
         let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
@@ -1019,6 +1025,7 @@ mod tests {
         };
         settings.write_to(&mut config);
         assert!(!config.blender_transforms);
+        assert!(config.blender_z_up_keys);
         assert!(!config.transform_guides);
     }
 

@@ -35,6 +35,7 @@ pub struct ViewportState {
     /// Laufender Gizmo-Zieh-Vorgang.
     pub gizmo_drag: Option<DragState>,
     pub blender_transforms: bool,
+    pub blender_z_up_keys: bool,
     pub transform_guides: bool,
     pub modal_transform: Option<ModalTransform>,
     /// Übernehmen/Abbrechen gehört bis zum Loslassen dem Modus.
@@ -376,7 +377,7 @@ fn modal_input(
             egui::Key::Enter => confirm = true,
             egui::Key::X | egui::Key::Y | egui::Key::Z => {
                 if !repeat {
-                    transform.constrain(*key, modifiers.shift);
+                    transform.constrain(*key, modifiers.shift, st.blender_z_up_keys);
                 }
             }
             _ => return true,
@@ -540,6 +541,7 @@ mod tests {
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             blender_transforms: true,
+            blender_z_up_keys: false,
             transform_guides: true,
             modal_transform: None,
             modal_click: None,
@@ -611,6 +613,7 @@ mod tests {
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             blender_transforms: true,
+            blender_z_up_keys: false,
             transform_guides: true,
             modal_transform: None,
             modal_click: None,
@@ -840,6 +843,35 @@ mod tests {
         let scale = h.o.map.local_transform(a).scale;
         assert!((scale - Vec3::new(2.0, 1.0, 2.0)).abs().max_element() < 1e-4);
         assert!(h.o.map.can_undo());
+    }
+
+    #[test]
+    fn blender_z_up_swaps_axis_shortcuts_and_plane_lock() {
+        for (z_up_keys, z_axis, y_axis, z_label) in [
+            (false, Vec3::Z, Vec3::Y, "Z (Welt)"),
+            (true, Vec3::Y, Vec3::Z, "Y (Welt)"),
+        ] {
+            let mut h = Harness::new();
+            let a = node(&h.o, "a");
+            h.o.map.selection.set([a]);
+            h.st.blender_z_up_keys = z_up_keys;
+            h.run(vec![egui::Event::PointerMoved(h.screen(Vec3::ZERO))]);
+            h.key(egui::Key::G);
+            h.key(egui::Key::Z);
+            h.run(vec![egui::Event::PointerMoved(h.screen(z_axis))]);
+            assert!((h.o.map.local_transform(a).translation - z_axis).length() < 1e-4);
+            assert!(h.st.modal_transform.as_ref().unwrap().label().contains(z_label));
+
+            h.key(egui::Key::Y);
+            h.run(vec![egui::Event::PointerMoved(h.screen(y_axis))]);
+            assert!((h.o.map.local_transform(a).translation - y_axis).length() < 1e-4);
+
+            h.key_with(egui::Key::Z, egui::Modifiers::SHIFT);
+            let in_plane = Vec3::X + y_axis;
+            h.run(vec![egui::Event::PointerMoved(h.screen(in_plane))]);
+            h.key(egui::Key::Enter);
+            assert!((h.o.map.local_transform(a).translation - in_plane).length() < 1e-4);
+        }
     }
 
     #[test]

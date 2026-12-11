@@ -68,11 +68,11 @@ impl ModalTransform {
         }
     }
 
-    pub fn constrain(&mut self, key: Key, shift: bool) {
-        let axis = match key {
-            Key::X => 0,
-            Key::Y => 1,
-            Key::Z => 2,
+    pub fn constrain(&mut self, key: Key, shift: bool, z_up_keys: bool) {
+        let axis = match (key, z_up_keys) {
+            (Key::X, _) => 0,
+            (Key::Y, false) | (Key::Z, true) => 1,
+            (Key::Z, false) | (Key::Y, true) => 2,
             _ => return,
         };
         let constraint = if shift && self.mode != GizmoMode::Rotate {

@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
     pub blender_transforms: bool,
+    pub blender_z_up_keys: bool,
     pub transform_guides: bool,
     #[serde(skip_serializing_if = "crate::keybinds::Keybinds::is_default")]
     pub keybinds: crate::keybinds::Keybinds,
@@ -157,6 +158,7 @@ impl Default for AppConfig {
             version: CONFIG_VERSION,
             nav_scheme: NavScheme::Giants,
             blender_transforms: true,
+            blender_z_up_keys: false,
             transform_guides: true,
             nav_speed: 30.0,
             keybinds: Default::default(),
@@ -279,6 +281,7 @@ mod tests {
             nav_scheme: NavScheme::Blender,
             nav_speed: 75.0,
             blender_transforms: false,
+            blender_z_up_keys: true,
             transform_guides: false,
             ..Default::default()
         };
@@ -293,6 +296,7 @@ mod tests {
         assert_eq!(back.nav_scheme, NavScheme::Blender);
         assert_eq!(back.nav_speed, 75.0);
         assert!(!back.blender_transforms);
+        assert!(back.blender_z_up_keys);
         assert!(!back.transform_guides);
         assert_eq!(back.saved_workspaces["Mein Layout"].os_windows.len(), 1);
         assert_eq!(back.camera, c.camera);
@@ -326,6 +330,7 @@ mod tests {
         assert_eq!(c.nav_speed, 5.0);
         assert_eq!(c.nav_scheme, NavScheme::Giants);
         assert!(c.blender_transforms);
+        assert!(!c.blender_z_up_keys);
         assert!(c.transform_guides);
         assert!(c.keybinds.is_default());
         std::fs::write(&path, "kaputt(").unwrap();

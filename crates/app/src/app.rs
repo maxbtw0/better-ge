@@ -232,6 +232,7 @@ impl BetterGeApp {
                 gizmo: config.gizmo,
                 gizmo_drag: None,
                 blender_transforms: config.blender_transforms,
+                blender_z_up_keys: config.blender_z_up_keys,
                 transform_guides: config.transform_guides,
                 modal_transform: None,
                 modal_click: None,
@@ -307,6 +308,7 @@ impl BetterGeApp {
         self.config.nav_scheme = v.nav.scheme;
         self.config.nav_speed = v.nav.speed;
         self.config.blender_transforms = v.blender_transforms;
+        self.config.blender_z_up_keys = v.blender_z_up_keys;
         self.config.transform_guides = v.transform_guides;
         self.config.camera = v.camera;
         self.config.show_grid = v.render_settings.show_grid;
@@ -1579,6 +1581,7 @@ impl BetterGeApp {
         v.nav.scheme = draft.nav_scheme;
         v.nav.speed = draft.nav_speed;
         v.blender_transforms = draft.blender_transforms;
+        v.blender_z_up_keys = draft.blender_z_up_keys;
         v.transform_guides = draft.transform_guides;
         v.render_settings.show_grid = draft.show_grid;
         v.render_settings.show_axes = draft.show_axes;
@@ -1745,9 +1748,14 @@ impl BetterGeApp {
                     if self.config.blender_transforms {
                         ui.strong("Blender-Transformationen");
                         ui.end_row();
+                        let axes = if self.config.blender_z_up_keys {
+                            "Weltachse (Y und Z vertauscht), erneut Objektachse, danach frei"
+                        } else {
+                            "Weltachse, erneut Objektachse, danach frei"
+                        };
                         for (key, action) in [
                             ("G / R / S", "Verschieben / Drehen / Skalieren"),
-                            ("X / Y / Z", "Weltachse, erneut Objektachse, danach frei"),
+                            ("X / Y / Z", axes),
                             ("Umschalt + X / Y / Z", "Ebene beim Verschieben oder Skalieren"),
                             ("Enter / Linksklick", "Übernehmen"),
                             ("Esc / Rechtsklick", "Abbrechen"),
