@@ -1,11 +1,29 @@
 # GIANTS-Shader-XMLs (`$data/shaders/*.xml`) und Baum-Shader
 
-Stand 2026-12-09. **[V]** = verifiziert (Sweep/Test an Basegame-Daten), **[H]** = Hypothese.
+Stand 2026-12-12. **[V]** = verifiziert (Sweep/Test an Basegame-Daten), **[H]** = Hypothese.
 Code: `crates/assets/src/shader_xml.rs` (Parser, Material-Auflösung, Halbkugel-Oktaeder-Formeln, Präprozessor),
 `crates/app/src/textures.rs` (`ShaderCache`, `shader_render`, `material_desc`), `crates/render/src/shaders/mesh.wgsl`
 (Shader-Familien), Material-Fenster `crates/app/src/panels/material.rs`.
 Tests: `cargo test -p assets --test shaders` (Baum-Shader, Material-Auflösung, ALPHA_TESTED),
 Sweep `cargo test -p assets --release --test shaders -- --ignored --nocapture`, App: `cargo test -p app --release textures::`.
+
+## Placeable-Farbe zur Laufzeit
+
+**[V]** `cargo test -p app placeable_gsl` prüft die Übersetzung des ersten LODs mit dem installierten
+`placeableShader.xml` und `sharedFunctions.gsl`. Geprüft sind Basis, `alphaMap`, `hsl_color`, `customDiffuseBlend`
+und `customAlphaBlend`, einschließlich sRGB für die zweite Farbtextur und linearer Maske. Ein separater
+Test variiert eine lokale XML, eine relative GSL-Datei und einen Materialwert unabhängig voneinander.
+
+`crates/render/src/gsl.rs` übersetzt aktive Zeilen von `POST_DIFFUSE_COLOR_FS` und verwendete Hilfsfunktionen
+aus direkten Includes von `LIB_FUNCTION`. Naga prüft den erzeugten Mesh-Shader. Der Materialpuffer hält
+pro Material bis zu vier Parameter und drei 2D-Texturindizes. Die normalen Mesh-Pässe verwenden das Ergebnis
+vor der Beleuchtung. Bei unbekannten Operationen protokolliert Better GE Datei, Variante und Fehler und
+behält die Standardvorschau. Das gilt auch für die noch fehlenden Terrain- und Moosdaten. Andere Einfügepunkte,
+verschachtelte Includes und allgemeine Makroexpansion sind offen. Der Schneezweig entfällt im trockenen Viewport.
+**Ansicht → Texturen und Shader neu laden** leert die Caches auch für Referenzmaterialien.
+
+**[H]** Die Engine-Funktion `getFresnel` wird mit einer Schlick-Formel angenähert. Für `facing` dient der
+Betrag des Skalarprodukts aus Oberflächennormale und Blickrichtung. Der visuelle GE-Vergleich steht aus.
 
 ## Aufbau [V: Sweep über alle 78 Shader-XMLs des Basegames, 0 unbekannte Elemente]
 Wurzel `<CustomShader version="5">` (UTF-8 mit BOM), optional `description`, `shaderType` (`FOLIAGE`, `TERRAIN`, …).

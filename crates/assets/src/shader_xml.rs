@@ -448,21 +448,33 @@ impl ShaderXml {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Präprozessor (nur für Defines, z. B. CONFIG_DEFINES → ALPHA_TESTED)
+// Präprozessor für Defines und aktive Codezeilen
 
 /// Wertet die Präprozessor-Direktiven eines Code-Blocks für eine Define-Menge aus und liefert die Defines danach.
 /// Unterstützt `#define/#undef/#if/#ifdef/#ifndef/#elif/#else/#endif` mit `defined(X)`, `!`, `&&`, `||` und
 /// Klammern; Vergleiche und unbekannte Ausdrücke gelten als falsch (z. B. `GPU_PROFILE >= …`). Kommentare werden
-/// entfernt. Für mehr als Defines (Code) ist das nicht gedacht.
+/// entfernt.
 pub fn preprocess_defines(code: &str, defines: &[String]) -> Vec<String> {
+    preprocess(code, defines).0
+}
+
+/// Aktive Zeilen und Defines eines CodeInjection-Blocks.
+pub fn preprocess(code: &str, defines: &[String]) -> (Vec<String>, String) {
     let code = strip_comments(code);
+    let mut body = String::new();
     let mut out: Vec<String> = defines.to_vec();
     // Stapel: (aktiv, schon ein Zweig genommen, Eltern aktiv)
     let mut stack: Vec<(bool, bool, bool)> = Vec::new();
     let active = |stack: &[(bool, bool, bool)]| stack.last().is_none_or(|s| s.0);
     for line in code.lines() {
         let l = line.trim();
-        let Some(d) = l.strip_prefix('#') else { continue };
+        let Some(d) = l.strip_prefix('#') else {
+            if active(&stack) {
+                body.push_str(line);
+                body.push('\n');
+            }
+            continue;
+        };
         let d = d.trim_start();
         let (kw, rest) = d.split_once(char::is_whitespace).map_or((d, ""), |(a, b)| (a, b.trim()));
         match kw {
@@ -498,13 +510,17 @@ pub fn preprocess_defines(code: &str, defines: &[String]) -> Vec<String> {
                 }
             }
             "undef" if active(&stack) => out.retain(|x| x != rest),
+            _ if active(&stack) => {
+                body.push_str(line);
+                body.push('\n');
+            }
             _ => {}
         }
     }
-    out
+    (out, body)
 }
 
-fn strip_comments(code: &str) -> String {
+pub fn strip_comments(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut rest = code;
     while !rest.is_empty() {

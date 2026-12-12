@@ -124,7 +124,7 @@ pub struct OceanMaterial {
 }
 
 /// Material, wie die App es übergibt.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialDesc {
     /// Diffuse-Farbe (linear, RGBA) – wird verwendet, wenn keine Diffuse Map gesetzt/geladen ist.
     pub color: [f32; 4],
@@ -167,6 +167,7 @@ pub struct MaterialDesc {
     pub vertex_paint: Option<VertexPaint<TextureId>>,
     pub hidden: bool,
     pub ocean: Option<OceanMaterial>,
+    pub diffuse_program: Option<crate::gsl::Binding<TextureId>>,
 }
 
 impl Default for MaterialDesc {
@@ -196,6 +197,7 @@ impl Default for MaterialDesc {
             vertex_paint: None,
             hidden: false,
             ocean: None,
+            diffuse_program: None,
         }
     }
 }
@@ -290,6 +292,8 @@ impl MaterialDesc {
             }),
             water_flow: ocean.map_or([0.0; 4], |o| o.params.flow_scale_speed_distort),
             water_surface: ocean.map_or([0.0; 4], |o| [o.params.wind_scale, o.params.wind_min, o.params.depth_scale, o.refraction_scale]),
+            gsl: [0; 4],
+            gsl_params: [[0.0; 4]; 4],
             water_options: ocean.map_or([0; 4], |o| {
                 [t(o.flow), o.params.simple as u32, o.ssr as u32, o.params.ssr_roughness.to_bits()]
             }),
@@ -328,6 +332,8 @@ pub(crate) struct GpuMaterial {
     pub water_flow: [f32; 4],
     pub water_surface: [f32; 4],
     pub water_options: [u32; 4],
+    pub gsl: [u32; 4],
+    pub gsl_params: [[f32; 4]; 4],
 }
 
 #[cfg(test)]
@@ -347,7 +353,7 @@ mod tests {
         m.blend = true;
         assert_eq!(m.pass(), MaterialPass::Blend);
         assert_eq!(m.gpu().params[0], 0.0);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 272);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 352);
     }
 
     #[test]

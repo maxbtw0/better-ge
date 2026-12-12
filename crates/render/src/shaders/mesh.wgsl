@@ -24,6 +24,8 @@ struct Material {
     water_flow: vec4<f32>,
     water_surface: vec4<f32>,
     water_options: vec4<u32>,
+    gsl: vec4<u32>, // Programm, bis zu drei Texturen
+    gsl_params: array<vec4<f32>, 4>,
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -393,7 +395,9 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     if (in.receive != 0u) {
         sh = sun_shadow(in.world_pos, select(-n0, n0, front));
     }
-    var c = shade_lit(mat, base.rgb, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
+    var diffuseColor = base.rgb;
+    // POST_DIFFUSE_COLOR_FS
+    var c = shade_lit(mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
     }

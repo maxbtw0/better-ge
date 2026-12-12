@@ -656,7 +656,7 @@ impl BetterGeApp {
                 }
             }
         });
-        if ui.button(format!("{} Texturen neu laden", icons::ARROW_CLOCKWISE)).clicked() {
+        if ui.button(format!("{} Texturen und Shader neu laden", icons::ARROW_CLOCKWISE)).clicked() {
             self.reload_textures(None);
             changed = true;
             ui.close();
@@ -1562,6 +1562,7 @@ impl BetterGeApp {
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).
     fn reload_textures(&mut self, max_size: Option<u32>) {
+        self.panels.material.reset();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {
             let mut r = rs.renderer.write();
@@ -1569,6 +1570,7 @@ impl BetterGeApp {
         }
         if let Some(o) = &self.panels.open {
             tm.request_map(&o.map);
+            tm.request_refs(&o.refs, &|s| o.map.resolve_path(s));
             if let Some(l) = &o.terrain_tex.layers {
                 tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
             }

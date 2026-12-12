@@ -801,6 +801,8 @@ pub struct SceneRenderer {
     frame_bind_group: wgpu::BindGroup,
 
     /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
+    mesh_layout: wgpu::PipelineLayout,
+    programs: Vec<std::sync::Arc<crate::gsl::Program>>,
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
     hidden_highlight_pipeline: wgpu::RenderPipeline,
@@ -890,6 +892,74 @@ fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
+}
+
+fn mesh_pipeline(
+    device: &wgpu::Device, config: RendererConfig, layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule, polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant,
+) -> wgpu::RenderPipeline {
+    let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
+    let depth = |write: bool| {
+        Some(wgpu::DepthStencilState {
+            format: config.depth_format,
+            depth_write_enabled: Some(write),
+            // Reverse-Z.
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        })
+    };
+    let opaque_target = [Some(wgpu::ColorTargetState { format: config.color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+    let alpha_target = [Some(wgpu::ColorTargetState {
+        format: config.color_format,
+        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+
+    let mesh_vertices = [wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+    }];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mesh pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(match pass {
+                MaterialPass::Water => "vs_ocean",
+                MaterialPass::Impostor => "vs_billboard",
+                _ => "vs_mesh",
+            }),
+            buffers: &mesh_vertices,
+            compilation_options: Default::default(),
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            // GE: einseitig (Backface-Culling), außer `doubleSided="true"`; gespiegelte Instanzen mit CW.
+            front_face: variant.front_face(),
+            cull_mode: if polygon_mode == wgpu::PolygonMode::Fill { variant.cull_mode() } else { None },
+            polygon_mode,
+            ..Default::default()
+        },
+        depth_stencil: depth(!matches!(pass, MaterialPass::Blend | MaterialPass::Water)),
+        multisample,
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(match pass {
+                MaterialPass::Opaque => "fs_mesh",
+                MaterialPass::Cutout => "fs_mesh_cutout",
+                MaterialPass::Blend => "fs_mesh_blend",
+                MaterialPass::Impostor => "fs_billboard",
+                MaterialPass::Water => "fs_ocean",
+                MaterialPass::Hidden => unreachable!("unsichtbare Materialien haben keine Pipeline"),
+            }),
+            targets: if pass == MaterialPass::Blend { &alpha_target } else { &opaque_target },
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl SceneRenderer {
@@ -1146,45 +1216,10 @@ impl SceneRenderer {
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
         }];
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
-        let mk_mesh = |polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh pipeline"),
-            layout: Some(if pass == MaterialPass::Water { &water_layout } else { &mesh_layout }),
-            vertex: wgpu::VertexState {
-                module: if pass == MaterialPass::Water { &water_shader } else { &mesh_shader },
-                entry_point: Some(match pass {
-                    MaterialPass::Water => "vs_ocean",
-                    MaterialPass::Impostor => "vs_billboard",
-                    _ => "vs_mesh",
-                }),
-                buffers: &mesh_vertices,
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                // GE: einseitig (Backface-Culling), außer `doubleSided="true"`; gespiegelte Instanzen mit CW.
-                front_face: variant.front_face(),
-                cull_mode: if polygon_mode == wgpu::PolygonMode::Fill { variant.cull_mode() } else { None },
-                polygon_mode,
-                ..Default::default()
-            },
-            depth_stencil: depth(!matches!(pass, MaterialPass::Blend | MaterialPass::Water)),
-            multisample,
-            fragment: Some(wgpu::FragmentState {
-                module: if pass == MaterialPass::Water { &water_shader } else { &mesh_shader },
-                entry_point: Some(match pass {
-                    MaterialPass::Opaque => "fs_mesh",
-                    MaterialPass::Cutout => "fs_mesh_cutout",
-                    MaterialPass::Blend => "fs_mesh_blend",
-                    MaterialPass::Impostor => "fs_billboard",
-                    MaterialPass::Water => "fs_ocean",
-                    MaterialPass::Hidden => unreachable!("unsichtbare Materialien haben keine Pipeline"),
-                }),
-                targets: if pass == MaterialPass::Blend { &alpha_target } else { &opaque_target },
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let mk_mesh = |mode, pass, variant| {
+            let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
+            mesh_pipeline(device, config, layout, module, mode, pass, variant)
+        };
         let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
         for pass in MaterialPass::DRAWN {
             for variant in CullVariant::ALL {
@@ -1381,6 +1416,8 @@ impl SceneRenderer {
             camera_buf,
             frame_layout,
             frame_bind_group,
+            mesh_layout,
+            programs: Vec::new(),
             mesh_pipelines,
             mesh_wire_pipeline,
             hidden_highlight_pipeline,
@@ -1488,7 +1525,36 @@ impl SceneRenderer {
     pub fn set_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, materials: &[MaterialDesc]) {
         let defaults = [MaterialDesc::default()];
         let src = if materials.is_empty() { &defaults[..] } else { materials };
-        self.materials = src.iter().map(MaterialDesc::gpu).collect();
+        let mut programs = Vec::new();
+        self.materials = src.iter().map(|m| {
+            let mut gpu = m.gpu();
+            if let Some(binding) = &m.diffuse_program {
+                let idx = programs.iter().position(|p| p == &binding.program).unwrap_or_else(|| {
+                    programs.push(binding.program.clone());
+                    programs.len() - 1
+                });
+                gpu.gsl[0] = idx as u32 + 1;
+                gpu.gsl_params = binding.params;
+                for (slot, (id, _)) in gpu.gsl[1..].iter_mut().zip(&binding.textures) {
+                    *slot = id.0;
+                }
+            }
+            gpu
+        }).collect();
+        if programs != self.programs {
+            let source = crate::gsl::mesh_source(self.texture_caps().bindless, &programs);
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+            });
+            for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
+                for variant in CullVariant::ALL {
+                    self.mesh_pipelines[draw_list_index(pass, variant)] = mesh_pipeline(
+                        device, self.config, &self.mesh_layout, &shader, wgpu::PolygonMode::Fill, pass, variant,
+                    );
+                }
+            }
+            self.programs = programs;
+        }
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
         let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
         if mf != self.material_foliage {

@@ -143,7 +143,7 @@ impl TextureManager {
             .materials()
             .iter()
             .flat_map(|m| {
-                let sr = self.shaders.material_shader(m, &map_file).map(|ms| shader_render(&ms, &data));
+                let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
                 material_texture_sources(m, sr.as_ref())
             })
             .filter_map(|(src, srgb)| {
@@ -164,7 +164,7 @@ impl TextureManager {
             .iter()
             .flat_map(|rm| {
                 let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
-                let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| shader_render(&ms, data));
+                let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, data));
                 material_texture_sources(&rm.material, sr.as_ref()).into_iter().filter_map(|(src, srgb)| {
                     let path = match src {
                         TexSource::File(fid) => rm.files.get(&fid)?.clone(),
@@ -219,6 +219,7 @@ impl TextureManager {
                 }
             }
         }
+        self.shaders = ShaderCache::default();
         self.entries.clear();
         self.warned.clear();
         self.started = None;
@@ -340,7 +341,7 @@ impl TextureManager {
         };
         let mut out: Vec<MaterialDesc> = std::iter::once(MaterialDesc { color: DEFAULT_COLOR, ..Default::default() })
             .chain(map.materials().iter().map(|m| {
-                let sr = self.shaders.material_shader(m, &map_file).map(|ms| shader_render(&ms, &data));
+                let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
                 material_desc(m, sr.as_ref(), &lookup)
             }))
             .collect();
@@ -350,7 +351,7 @@ impl TextureManager {
                 TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
                 TexSource::Path(p) => self.loaded(p, srgb),
             };
-            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| shader_render(&ms, &data));
+            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, &data));
             out.push(material_desc(&rm.material, sr.as_ref(), &lookup));
         }
         out
@@ -364,6 +365,7 @@ impl TextureManager {
 #[derive(Default)]
 pub struct ShaderCache {
     entries: Mutex<HashMap<PathBuf, Option<Arc<ShaderXml>>>>,
+    programs: Mutex<HashMap<(PathBuf, Option<String>, Vec<String>), Option<Arc<render::gsl::Program>>>>,
 }
 
 /// Custom-Shader eines Materials (Datei, Familie, XML und aufgelöste Parameter/Maps).
@@ -379,6 +381,47 @@ pub struct MaterialShader {
 }
 
 impl ShaderCache {
+    fn render(&self, ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> ShaderRender {
+        let mut out = shader_render(ms, data);
+        let (Some(xml), Some(r)) = (&ms.xml, &ms.resolved) else { return out };
+        // Auch umbenannte Mod-Kopien erkennen.
+        if !ms.path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("placeableShader"))
+            && !(ms.family == ShaderFamily::Generic && xml.parameter("placeableColorScale").is_some()
+                && xml.variation("customAlphaBlend").is_some())
+        {
+            return out;
+        }
+        let resolve = |name: &str| {
+            if name.starts_with('$') { data(name) } else { ms.path.parent().unwrap_or(Path::new("")).join(name) }
+        };
+        let key = (ms.path.clone(), r.variation.clone(), r.config_defines.clone());
+        let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
+        let program = programs.entry(key).or_insert_with(|| {
+            render::gsl::compile(xml, r, &|name| {
+                let path = resolve(name);
+                std::fs::read(&path).map(|bytes| shader_xml::decode_text(&bytes))
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            }).map_err(|e| {
+                tracing::warn!("{} [{}] POST_DIFFUSE_COLOR_FS: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
+            }).ok()
+        });
+        if let Some(program) = program {
+            let mut params = [[0.0; 4]; 4];
+            for (dst, name) in params.iter_mut().zip(&program.parameters) {
+                *dst = r.value(name, [0.0; 4]);
+            }
+            let textures = program.maps.iter().map(|name| {
+                let m = r.map(name)?;
+                let src = m.file_id.map(TexSource::File).or_else(|| m.default_filename.as_deref().map(|f| TexSource::Path(resolve(f))))?;
+                Some((src, m.srgb))
+            }).collect::<Option<Vec<_>>>();
+            if let Some(textures) = textures {
+                out.diffuse_program = Some(render::gsl::Binding { program: program.clone(), params, textures });
+            }
+        }
+        out
+    }
+
     pub fn get(&self, path: &Path) -> Option<Arc<ShaderXml>> {
         let mut e = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         e.entry(path.to_path_buf())
@@ -450,6 +493,7 @@ pub struct ShaderRender {
     /// Der Viewport zeigt trockenes Sommerwetter.
     pub hidden: bool,
     pub ocean: Option<OceanShader>,
+    pub diffuse_program: Option<render::gsl::Binding<TexSource>>,
 }
 
 /// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
@@ -469,6 +513,7 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         vertex_paint: None,
         // VS_END blendet bei cShared4 < 1 aus, bei Schnee und Eiszapfen gleichermaßen.
         hidden: ms.family == ShaderFamily::SnowHeap,
+        diffuse_program: None,
         ocean: (ms.family == ShaderFamily::Ocean).then(OceanShader::default),
     };
     let Some(r) = &ms.resolved else { return out };
@@ -588,6 +633,9 @@ pub fn material_texture_sources(m: &Material, shader: Option<&ShaderRender>) -> 
             .into_iter()
             .filter_map(|(src, srgb)| src.map(|src| (src.clone(), srgb))));
     }
+    if let Some(p) = shader.and_then(|s| s.diffuse_program.as_ref()) {
+        v.extend(p.textures.iter().cloned());
+    }
     if let Some(flow) = shader.and_then(|s| s.ocean.as_ref()?.flow.clone()) {
         v.push((flow, false));
     }
@@ -616,6 +664,10 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
     };
     if let Some(s) = shader {
         d.family = s.family;
+        d.diffuse_program = s.diffuse_program.as_ref().and_then(|p| {
+            let textures = p.textures.iter().map(|(src, srgb)| Some((tex(src, *srgb)?.0, *srgb))).collect::<Option<Vec<_>>>()?;
+            Some(render::gsl::Binding { program: p.program.clone(), params: p.params, textures })
+        });
         d.mask = s.mask.as_ref().and_then(|src| tex(src, false)).map(|t| t.0);
         d.alpha_source = s.alpha_source;
         // Ausschnitt: ALPHA_TESTED des Shaders oder die Diffuse-Alpha-Heuristik bei Diffuse als Alpha-Quelle.
@@ -732,6 +784,79 @@ mod tests {
   </Materials>
   <Scene/>
 </i3D>"#;
+
+    #[test]
+    fn placeable_gsl_reload_and_fallback() {
+        let dir = std::env::temp_dir().join(format!("betterge-gsl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("placeableShader.xml");
+        let lib = dir.join("tint.gsl");
+        let source = r#"<CustomShader version="5">
+            <Parameters><Parameter name="amount" target="factor" type="float" group="base" defaultValue="0.5"/></Parameters>
+            <LodLevel><CodeInjections>
+            <CodeInjection position="LIB_FUNCTION"><![CDATA[#include "tint.gsl"]]></CodeInjection>
+            <CodeInjection position="POST_DIFFUSE_COLOR_FS"><![CDATA[
+                diffuseColor = tint(diffuseColor) * object.factor;
+            ]]></CodeInjection>
+            </CodeInjections></LodLevel></CustomShader>"#;
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(&lib, "float3 tint(float3 c) { return c * 0.4; }").unwrap();
+        let map = doc(XML);
+        let mut m = map.material(1).unwrap().clone();
+        m.custom_shader_file = Some(4);
+        let render = |cache: &ShaderCache, m: &Material| {
+            let ms = cache.material_shader(m, &|_| Some(("placeableShader.xml".into(), path.clone()))).unwrap();
+            cache.render(&ms, &|_| panic!("Mod-Include muss relativ zum Shader aufgelöst werden")).diffuse_program
+        };
+        let cache = ShaderCache::default();
+        let a = render(&cache, &m).unwrap();
+        assert_eq!(a.params[0][0], 0.5);
+        m.custom_parameters.push(("amount".into(), "0.8".into()));
+        let b = render(&cache, &m).unwrap();
+        assert_eq!(b.params[0][0], 0.8);
+        assert!(Arc::ptr_eq(&a.program, &b.program));
+        std::fs::write(&lib, "float3 tint(float3 c) { return c * 0.9; }").unwrap();
+        let reload = || render(&ShaderCache::default(), &m);
+        let c = reload().unwrap();
+        assert_ne!(b.program, c.program);
+        std::fs::write(&path, source.replace("* object.factor", "+ object.factor")).unwrap();
+        assert_ne!(c.program, reload().unwrap().program);
+        std::fs::write(&path, source.replace("tint(", "unknownOperation(")).unwrap();
+        assert!(reload().is_none());
+        std::fs::remove_file(lib).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn placeable_gsl_basegame() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let Ok(map) = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }) else { return };
+        let path = map.resolve_path("$data/shaders/placeableShader.xml");
+        if !path.is_file() { return }
+        let xml = ShaderXml::load(&path).unwrap();
+        for variation in [None, Some("alphaMap"), Some("hsl_color"), Some("customDiffuseBlend"), Some("customAlphaBlend")] {
+            let r = shader_xml::resolve(&xml, &MaterialShaderInput { variation, parameters: &[], custom_maps: &[], alpha_blending: false });
+            let prog = render::gsl::compile(&xml, &r, &|f| Ok(shader_xml::decode_text(&std::fs::read(map.resolve_path(f)).unwrap())))
+                .unwrap_or_else(|e| panic!("{variation:?}: {e}"));
+            assert!(prog.parameters.iter().any(|s| s == "placeableColorScale"));
+            if variation == Some("customAlphaBlend") {
+                let ms = MaterialShader {
+                    filename: "placeableShader.xml".into(), path: path.clone(), family: ShaderFamily::Generic,
+                    xml: Some(Arc::new(xml.clone())), resolved: Some(r.clone()),
+                };
+                let sr = ShaderCache::default().render(&ms, &|s| map.resolve_path(s));
+                let binding = sr.diffuse_program.as_ref().unwrap();
+                assert_eq!(binding.textures.iter().map(|t| t.1).collect::<Vec<_>>(), [true, false]);
+                let m = &map.materials()[0];
+                assert!(material_desc(m, Some(&sr), &|_, _| None).diffuse_program.is_none());
+                let d = material_desc(m, Some(&sr), &|_, srgb| Some((TextureId(if srgb { 7 } else { 8 }), false)));
+                assert_eq!(d.diffuse_program.unwrap().textures, [(TextureId(7), true), (TextureId(8), false)]);
+            }
+            assert_eq!(prog.parameters.iter().any(|s| s == "HSL"), variation == Some("hsl_color"));
+            assert_eq!(prog.maps.len(), match variation { Some("customAlphaBlend") => 2, Some("customDiffuseBlend") => 1, _ => 0 });
+        }
+    }
 
     #[test]
     fn material_desc_mapping() {
@@ -891,6 +1016,7 @@ mod tests {
             vertex_paint: None,
             hidden: false,
             ocean: None,
+            diffuse_program: None,
         };
         let map = doc(XML);
         let m = map.material(2).unwrap();

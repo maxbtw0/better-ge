@@ -35,6 +35,7 @@ pub use math::{perspective_reverse_z, CameraParams, CameraUniform, DrawCommand, 
 pub use mesh::{MeshData, MeshError, OwnedMesh};
 pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
+pub mod gsl;
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};
 pub use renderer::{GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, SelectionStyle, DEFAULT_SELECTION_COLOR, DRAW_LISTS};
 pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
