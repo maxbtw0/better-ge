@@ -1009,9 +1009,12 @@ mod tests {
         let binding=materials[0].gsl_program.as_mut().unwrap();
         let color=binding.program.parameters.iter().position(|n|n=="placeableColorScale").unwrap();
         binding.params[color]=[1.,0.,0.,1.];
+        renderer.update_materials(&device, &queue, &materials, &[0]);
+        let partial = draw(&mut renderer, &mut target);
         renderer.set_materials(&device,&queue,&materials);
         renderer.wait_for_shaders(&device,&queue);
         let after=draw(&mut renderer,&mut target);
+        assert_eq!(partial, after, "partial material update matches a full upload");
         assert!(before.chunks_exact(8).zip(after.chunks_exact(8)).filter(|(a,b)|a!=b).count()>20);
     }
 
@@ -1033,7 +1036,13 @@ mod tests {
         renderer.set_geometry(&device, &queue, &batch);
         let count = (limit / std::mem::size_of::<render::Instance>() as u64 + 20_000) as usize;
         let inst = render::SceneInstance::new(render::MeshId(0), Mat4::from_translation(render::glam::Vec3::new(0., 0., -5.)));
-        renderer.set_scene_instances(&vec![inst; count]);
+        renderer.set_materials(&device, &queue, &[MaterialDesc::default()]);
+        renderer.set_scene_instances(&[inst]);
+        renderer.prepare(&device, &queue, &Default::default(), 0.0);
+        let mut materials = vec![MaterialDesc::default(); 128];
+        materials[0].color = [0.2, 0.3, 0.4, 1.0];
+        renderer.update_materials(&device, &queue, &materials, &[0]);
+        assert!(renderer.append_scene_instances(1, &vec![inst; count - 1]));
         let mut target = render::target::RenderTarget::new(&device, [64, 64], renderer.config().sample_count);
         renderer.prepare(&device, &queue, &Default::default(), 1.0);
         let mut encoder = device.create_command_encoder(&Default::default());
