@@ -1413,6 +1413,7 @@ impl BetterGeApp {
         if changes.materials_changed || changes.files_changed {
             if let Some(tm) = &mut self.panels.textures {
                 tm.request_map(&o.map);
+                tm.request_refs(&o.refs, &|s| o.map.resolve_path(s));
                 if let Some(l) = &o.terrain_tex.layers {
                     tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
                 }
@@ -1571,11 +1572,11 @@ impl BetterGeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
         if std::mem::take(&mut self.materials_dirty) {
-            let descs = match &self.panels.textures {
-                Some(tm) => tm.material_descs(&o.map, Some(&o.refs)),
-                None => Vec::new(),
-            };
-            res.scene.set_materials(&rs.device, &rs.queue, &descs);
+            if let Some(tm) = &mut self.panels.textures {
+                tm.sync_materials(&o.map, &o.refs, &mut res.scene, &rs.device, &rs.queue);
+            } else {
+                res.scene.set_materials(&rs.device, &rs.queue, &[]);
+            }
             ctx.request_repaint();
         }
         if !rebuild && slots.is_empty() && terrain.is_none() && !decals_dirty {

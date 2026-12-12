@@ -1682,16 +1682,7 @@ impl SceneRenderer {
             b.program.clone()
         })).collect();
         self.wanted_programs = wanted;
-        self.materials = src.iter().map(|m| {
-            let mut gpu = m.gpu();
-            if let Some(binding) = &m.gsl_program {
-                gpu.gsl_params = binding.params;
-                for (slot, (id, _)) in gpu.gsl_maps.iter_mut().flatten().zip(&binding.textures) {
-                    *slot = id.0;
-                }
-            }
-            gpu
-        }).collect();
+        self.materials = src.iter().map(Self::gpu_material).collect();
         self.assign_gsl_indices();
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
         let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
@@ -1707,6 +1698,74 @@ impl SceneRenderer {
             self.material_bind_dirty = true;
         }
         self.request_mesh_shaders(device, queue);
+    }
+
+    fn gpu_material(m: &MaterialDesc) -> GpuMaterial {
+        let mut gpu = m.gpu();
+        if let Some(binding) = &m.gsl_program {
+            gpu.gsl_params = binding.params;
+            for (slot, (id, _)) in gpu.gsl_maps.iter_mut().flatten().zip(&binding.textures) {
+                *slot = id.0;
+            }
+        }
+        gpu
+    }
+
+    /// Texture arrivals keep the program of existing slots. New references append
+    /// slots. A table reorder or shader change requires a full material reset.
+    pub fn update_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, src: &[MaterialDesc], dirty: &[u32]) {
+        let old = self.materials.len();
+        if src.len() < old || self.material_programs.len() != old || dirty.iter().any(|&slot| {
+            let i = slot as usize;
+            i < old && self.material_programs[i].as_ref() != src[i].gsl_program.as_ref().map(|b| &b.program)
+        }) {
+            self.set_materials(device, queue, src);
+            return;
+        }
+        let split = dirty.partition_point(|&i| (i as usize) < old);
+        for i in dirty[..split].iter().map(|&i| i as usize).chain(old..src.len()) {
+            let m = &src[i];
+            let program = m.gsl_program.as_ref().map(|b| b.program.clone());
+            let mut gpu = Self::gpu_material(m);
+            gpu.gsl[0] = program.as_ref().and_then(|p| self.programs.iter().position(|q| q == p)).map_or(0, |i| i as u32 + 1);
+            let pass = m.pass();
+            let foliage = (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard);
+            if i < old {
+                self.cull_dirty |= self.passes[i] != pass;
+                self.foliage.dirty |= self.material_foliage[i] != foliage;
+                self.passes[i] = pass;
+                self.material_foliage[i] = foliage;
+                self.materials[i] = gpu;
+            } else {
+                if let Some(p) = &program {
+                    if !self.wanted_programs.contains(p) {
+                        self.wanted_programs.push(p.clone());
+                    }
+                }
+                self.material_programs.push(program);
+                self.passes.push(pass);
+                self.material_foliage.push(foliage);
+                self.materials.push(gpu);
+            }
+        }
+        self.shadow.valid = false;
+        let stride = std::mem::size_of::<GpuMaterial>();
+        if src.len() > old {
+            self.cull_dirty = true;
+            self.foliage.dirty = true;
+            let bytes = bytemuck::cast_slice(&self.materials[old..]);
+            let max = device.limits().max_buffer_size;
+            if let Some((_, grew)) = self.material_buf.append(device, queue, bytes, max) {
+                self.material_bind_dirty |= grew;
+            } else {
+                self.set_materials(device, queue, src);
+                return;
+            }
+            self.request_mesh_shaders(device, queue);
+        }
+        for r in upload_ranges(&dirty[..split], old, stride) {
+            queue.write_buffer(&self.material_buf.buffer, (r.start * stride) as u64, bytemuck::cast_slice(&self.materials[r]));
+        }
     }
 
     /// GSL-Index je Material bezogen auf die aktiven Pipelines; Programme, die (noch) nicht im Shader sind,

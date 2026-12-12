@@ -90,7 +90,42 @@ pub struct TexStats {
 
 type Queue = Arc<(Mutex<VecDeque<Job>>, Condvar)>;
 
+#[derive(Default)]
+struct MaterialCache {
+    shaders: Vec<Option<ShaderRender>>,
+    descs: Vec<MaterialDesc>,
+    users: HashMap<TexKey, Vec<u32>>,
+    dirty: HashSet<u32>,
+    refs: usize,
+    reset: bool,
+}
+
+impl MaterialCache {
+    fn add(&mut self, material: &Material, shader: Option<ShaderRender>, file: impl Fn(u32) -> Option<PathBuf>, keys: &mut Vec<TexKey>) {
+        let slot = self.descs.len() as u32;
+        for (src, srgb) in material_texture_sources(material, shader.as_ref()) {
+            let path = match src {
+                TexSource::File(fid) => match file(fid) { Some(p) => p, None => continue },
+                TexSource::Path(p) => p,
+            };
+            let key = TexKey { path, srgb };
+            self.users.entry(key.clone()).or_default().push(slot);
+            keys.push(key);
+        }
+        self.dirty.insert(slot);
+        self.shaders.push(shader);
+        self.descs.push(MaterialDesc::default());
+    }
+
+    fn invalidate(&mut self, key: &TexKey) {
+        if let Some(users) = self.users.get(key) {
+            self.dirty.extend(users.iter().copied());
+        }
+    }
+}
+
 pub struct TextureManager {
+    cache: MaterialCache,
     caps: TextureCaps,
     opts: LoadOptions,
     entries: HashMap<TexKey, TexState>,
@@ -132,6 +167,7 @@ impl TextureManager {
             load_seconds: None,
             upload_budget: 96 << 20,
             shaders: ShaderCache::default(),
+            cache: MaterialCache::default(),
         }
     }
 
@@ -139,41 +175,29 @@ impl TextureManager {
     pub fn request_map(&mut self, map: &MapDocument) {
         let data = |s: &str| map.resolve_path(s);
         let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
-        let keys: Vec<TexKey> = map
-            .materials()
-            .iter()
-            .flat_map(|m| {
-                let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
-                material_texture_sources(m, sr.as_ref())
-            })
-            .filter_map(|(src, srgb)| {
-                let path = match src {
-                    TexSource::File(fid) => map.file(fid)?.path.clone(),
-                    TexSource::Path(p) => p,
-                };
-                Some(TexKey { path, srgb })
-            })
-            .collect();
+        self.cache = MaterialCache {
+            shaders: vec![None],
+            descs: vec![MaterialDesc { color: DEFAULT_COLOR, ..Default::default() }],
+            reset: true,
+            ..Default::default()
+        };
+        let mut keys = Vec::new();
+        for m in map.materials() {
+            let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
+            self.cache.add(m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
+        }
         self.request_keys(keys);
     }
 
-    /// Texturen der Materialien aus Referenzdateien anfordern.
+    /// The reference library only appends materials during streaming.
     pub fn request_refs(&mut self, refs: &RefLibrary, data: &dyn Fn(&str) -> PathBuf) {
-        let keys: Vec<TexKey> = refs
-            .materials
-            .iter()
-            .flat_map(|rm| {
-                let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
-                let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, data));
-                material_texture_sources(&rm.material, sr.as_ref()).into_iter().filter_map(|(src, srgb)| {
-                    let path = match src {
-                        TexSource::File(fid) => rm.files.get(&fid)?.clone(),
-                        TexSource::Path(p) => p,
-                    };
-                    Some(TexKey { path, srgb })
-                })
-            })
-            .collect();
+        let mut keys = Vec::new();
+        for rm in &refs.materials[self.cache.refs..] {
+            let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
+            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, data));
+            self.cache.add(&rm.material, sr, |id| rm.files.get(&id).cloned(), &mut keys);
+        }
+        self.cache.refs = refs.materials.len();
         self.request_keys(keys);
     }
 
@@ -220,6 +244,7 @@ impl TextureManager {
             }
         }
         self.shaders = ShaderCache::default();
+        self.cache = MaterialCache::default();
         self.entries.clear();
         self.warned.clear();
         self.started = None;
@@ -273,6 +298,7 @@ impl TextureManager {
                     e
                 }
             };
+            self.cache.invalidate(&done.key);
             self.entries.insert(done.key, state);
             changed = true;
         }
@@ -330,31 +356,32 @@ impl TextureManager {
         }
     }
 
-    /// Materialtabelle für den Renderer: Index 0 = Standard, danach `map.materials()` in Reihenfolge, danach
-    /// die Materialien der Referenzdateien ([`RefLibrary::materials`]).
-    pub fn material_descs(&self, map: &MapDocument, refs: Option<&RefLibrary>) -> Vec<MaterialDesc> {
-        let data = |s: &str| map.resolve_path(s);
-        let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
-        let lookup = |src: &TexSource, srgb: bool| match src {
-            TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
-            TexSource::Path(p) => self.loaded(p, srgb),
-        };
-        let mut out: Vec<MaterialDesc> = std::iter::once(MaterialDesc { color: DEFAULT_COLOR, ..Default::default() })
-            .chain(map.materials().iter().map(|m| {
-                let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
-                material_desc(m, sr.as_ref(), &lookup)
-            }))
-            .collect();
-        for rm in refs.map_or(&[][..], |r| &r.materials[..]) {
-            let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
-            let lookup = |src: &TexSource, srgb: bool| match src {
-                TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
-                TexSource::Path(p) => self.loaded(p, srgb),
+    pub fn sync_materials(&mut self, map: &MapDocument, refs: &RefLibrary, renderer: &mut SceneRenderer,
+                          device: &render::wgpu::Device, queue: &render::wgpu::Queue) {
+        let mut dirty: Vec<_> = self.cache.dirty.drain().collect();
+        dirty.sort_unstable();
+        for &slot in &dirty {
+            let i = slot as usize;
+            let shader = self.cache.shaders[i].as_ref();
+            let desc = if let Some(m) = map.materials().get(i - 1) {
+                material_desc(m, shader, &|src, srgb| match src {
+                    TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
+                    TexSource::Path(p) => self.loaded(p, srgb),
+                })
+            } else {
+                let rm = &refs.materials[i - 1 - map.materials().len()];
+                material_desc(&rm.material, shader, &|src, srgb| match src {
+                    TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
+                    TexSource::Path(p) => self.loaded(p, srgb),
+                })
             };
-            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, &data));
-            out.push(material_desc(&rm.material, sr.as_ref(), &lookup));
+            self.cache.descs[i] = desc;
         }
-        out
+        if std::mem::take(&mut self.cache.reset) {
+            renderer.set_materials(device, queue, &self.cache.descs);
+        } else if !dirty.is_empty() {
+            renderer.update_materials(device, queue, &self.cache.descs, &dirty);
+        }
     }
 }
 
@@ -1014,6 +1041,21 @@ mod tests {
         renderer.render(&device, &mut encoder, &mut target);
         queue.submit([encoder.finish()]);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[test]
+    fn texture_updates_only_invalidate_users_in_the_right_color_space() {
+        let map = doc(XML);
+        let mut cache = MaterialCache::default();
+        let mut keys = Vec::new();
+        for id in [1, 2, 2] {
+            cache.add(map.material(id).unwrap(), None, |fid| Some(PathBuf::from(fid.to_string())), &mut keys);
+        }
+        cache.dirty.clear();
+        cache.invalidate(&TexKey { path: "1".into(), srgb: false });
+        assert!(cache.dirty.is_empty());
+        cache.invalidate(&TexKey { path: "1".into(), srgb: true });
+        assert_eq!(cache.dirty, HashSet::from([1, 2]));
     }
 
     #[test]
