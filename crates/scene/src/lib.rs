@@ -35,6 +35,7 @@ mod tables;
 mod terrain_layers;
 mod foliage_layers;
 pub mod fields;
+pub mod insert;
 mod planes;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
@@ -51,6 +52,7 @@ pub use tables::{CustomMap, FileEntry, InstanceParameter, Material, MaterialText
 pub use terrain_layers::{CombinedLayer, CombinedOverlayLayer, DisplacementLayerDef, DistanceTexture, GroundDetailDef, OverlayLayer, TerrainLayer, TerrainLayers, DEFAULT_GROUND_CHANNELS};
 pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 pub use fields::{Field, FieldPoint, FieldSet};
+pub use insert::{InsertKind, Primitive};
 pub use planes::{PlaneDef, PlaneGroup, PlaneImage, PlaneKind};
 
 /// Re-exports for consumers (math types in the API).

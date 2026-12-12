@@ -354,6 +354,7 @@ impl BetterGeApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Datei", |ui| self.file_menu(ui));
             ui.menu_button("Bearbeiten", |ui| self.edit_menu(ui));
+            ui.menu_button("Einfügen", |ui| self.insert_menu(ui));
             ui.menu_button("Ansicht", |ui| self.view_menu(ui));
             ui.menu_button("Skripte", |ui| self.scripts_menu(ui));
             ui.menu_button("Fenster", |ui| self.window_menu(ui));
@@ -452,6 +453,48 @@ impl BetterGeApp {
         ui.separator();
         if ui.button(format!("{} Beenden", icons::SIGN_OUT)).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Menü „Einfügen“ (wie GE „Create“): alles am Ursprung, oberste Szenenebene, ein Undo-Schritt.
+    fn insert_menu(&mut self, ui: &mut egui::Ui) {
+        use scene::{InsertKind, Primitive};
+        let has_map = self.panels.open.is_some();
+        let mut pick = None;
+        let unsupported = |ui: &mut egui::Ui, label: &str| {
+            ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text("Noch nicht unterstützt");
+        };
+        for kind in [InsertKind::TransformGroup, InsertKind::Light, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
+            if ui.add_enabled(has_map, egui::Button::new(kind.label())).clicked() {
+                pick = Some(kind);
+            }
+        }
+        unsupported(ui, "Spline Oberfläche");
+        unsupported(ui, "Navigations Mesh…");
+        if ui.add_enabled(has_map, egui::Button::new(InsertKind::Note.label())).clicked() {
+            pick = Some(InsertKind::Note);
+        }
+        unsupported(ui, "PP Höhenmanipulator");
+        ui.add_enabled_ui(has_map, |ui| {
+            ui.menu_button("Geometrische Körper", |ui| {
+                for p in Primitive::ALL {
+                    if ui.button(p.label()).clicked() {
+                        pick = Some(InsertKind::Primitive(p));
+                    }
+                }
+            });
+        });
+        if let Some(kind) = pick {
+            ui.close();
+            self.insert_object(kind);
+        }
+    }
+
+    fn insert_object(&mut self, kind: scene::InsertKind) {
+        let Some(o) = self.panels.open.as_mut() else { return };
+        match o.map.insert_object(kind) {
+            Ok(_) => tracing::info!(success = true, "{} am Ursprung eingefügt", kind.label()),
+            Err(e) => tracing::error!("{} einfügen: {e}", kind.label()),
         }
     }
 
@@ -1337,6 +1380,20 @@ impl BetterGeApp {
             ctx.request_repaint();
         }
         let changes = o.map.take_changes();
+        // Menü „Einfügen“: Meshes neuer Körper an die Geometrie-Arena hängen, bevor neu extrahiert wird
+        let new_meshes = crate::render_sync::missing_meshes(&o.map, &o.table, &changes.added);
+        if !new_meshes.is_empty() {
+            if let Some(rs) = frame.wgpu_render_state() {
+                let mut r = rs.renderer.write();
+                if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                    let (batch, table) = crate::render_sync::build_geometry_for(&o.map, &new_meshes);
+                    match res.scene.append_geometry(&rs.device, &rs.queue, &batch) {
+                        Ok(base) => o.table.merge_appended(table, base),
+                        Err(e) => tracing::error!("Neue Meshes nicht hochgeladen: {e}"),
+                    }
+                }
+            }
+        }
         let planes_changed = changes.planes_changed.clone();
         // Avoid scanning the entire scene for the sun on every camera movement.
         if changes.structure_changed || changes.attributes_changed.iter().chain(&changes.transforms_changed)

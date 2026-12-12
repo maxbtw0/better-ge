@@ -286,6 +286,24 @@ impl MapDocument {
         self.shapes.as_mut()
     }
 
+    /// Hängt eine Entity mit neuer shapeId (größte vergebene + 1) an und gibt die Id zurück. Legt die Shapes
+    /// bei Bedarf an (neue Map). Nicht Teil des Undo; die Datei wird beim Speichern neu kodiert.
+    pub(crate) fn add_shape_entity(&mut self, make: impl FnOnce(u32) -> Entity) -> u32 {
+        let used = self
+            .graph
+            .scene
+            .map(|s| self.doc.descendants(s).filter_map(|e| self.doc.get_raw(e, "shapeId")?.trim().parse::<u32>().ok()).max().unwrap_or(0))
+            .unwrap_or(0);
+        let shapes = self
+            .shapes
+            .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
+        let id = shapes.entities.iter().filter_map(Entity::id).max().unwrap_or(0).max(used) + 1;
+        shapes.entities.push(make(id));
+        self.shapes_index = shapes.id_index();
+        self.shapes_dirty = true;
+        id
+    }
+
     /// Entity with the given shapeId.
     pub fn shape_entity(&self, shape_id: u32) -> Option<&Entity> {
         let shapes = self.shapes.as_ref()?;
@@ -1432,6 +1450,12 @@ impl MapDocument {
             return Err(SceneError::ProtectedPath(target));
         }
         let new_base = target.parent().map(Path::to_path_buf).unwrap_or_default();
+        // Neu angelegte Shapes (Menü „Einfügen“ in einer Map ohne Shapes-Datei): GE-Name `<i3d>.shapes`
+        if self.shapes_file_ref().is_none() && self.shapes.as_ref().is_some_and(|s| !s.entities.is_empty()) {
+            let el = self.doc.find(self.doc.root(), "Shapes").ok_or_else(|| SceneError::Invalid("i3d ohne <Shapes>".into()))?;
+            let name = format!("{}.shapes", target.file_name().map(|f| f.to_string_lossy()).unwrap_or_default());
+            self.execute(Command::SetAttribute { node: el, name: "externalShapesFile".into(), value: Some(name) })?;
+        }
         // shapes target
         let mut shapes_plan: Option<(PathBuf, bool)> = None; // (target, encode)
         if let Some(r) = self.shapes_file_ref() {

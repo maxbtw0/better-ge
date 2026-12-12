@@ -45,6 +45,50 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
     let mut table = MeshTable::default();
     let Some(shapes) = map.shapes() else { return (batch, table) };
     for mesh in shapes.meshes() {
+        push_mesh(&mut batch, &mut table, mesh);
+    }
+    (batch, table)
+}
+
+/// shapeIds neuer Shape-Nodes, deren Mesh erst nach dem Laden entstanden ist (Menü „Einfügen“) und noch nicht in
+/// der Tabelle steht.
+pub fn missing_meshes(map: &MapDocument, table: &MeshTable, added: &[NodeId]) -> Vec<u32> {
+    let mut ids: Vec<u32> = added
+        .iter()
+        .filter(|&&n| map.is_node(n) && map.kind(n) == NodeKind::Shape)
+        .filter_map(|&n| map.attr(n, "shapeId")?.trim().parse().ok())
+        .filter(|id| !table.shapes.contains_key(id))
+        .filter(|&id| map.shape_entity(id).is_some_and(|e| e.as_mesh().is_some()))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Nur die Meshes `ids` als eigener Batch (MeshIds ab 0), zum Anhängen an die Geometrie-Arena.
+pub fn build_geometry_for(map: &MapDocument, ids: &[u32]) -> (GeometryBatch, MeshTable) {
+    let mut batch = GeometryBatch::default();
+    let mut table = MeshTable::default();
+    for mesh in ids.iter().filter_map(|&id| map.shape_entity(id)?.as_mesh()) {
+        push_mesh(&mut batch, &mut table, mesh);
+    }
+    (batch, table)
+}
+
+impl MeshTable {
+    /// Übernimmt die Einträge eines an die Arena angehängten Batches (seine MeshIds beginnen dort bei `base`).
+    pub fn merge_appended(&mut self, other: MeshTable, base: u32) {
+        for (id, mut s) in other.shapes {
+            for p in s.parts.iter_mut().flatten() {
+                p.0 += base;
+            }
+            self.shapes.insert(id, s);
+        }
+    }
+}
+
+fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Mesh) {
+    {
         let indices = mesh.indices_u32();
         let n = mesh.positions.len() as u32;
         let mut parts = Vec::new();
@@ -75,7 +119,6 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
         let sphere = render::geometry::bounding_sphere(&mesh.positions);
         table.shapes.insert(mesh.id, ShapeMeshes { parts: ids, sphere });
     }
-    (batch, table)
 }
 
 /// terrainDecal-Eigenschaften eines Slots (siehe `docs/format/i3d-scene.md`).
@@ -619,6 +662,29 @@ pub(crate) mod tests {
         t.shapes.insert(5, ShapeMeshes { parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s });
         t.shapes.insert(6, ShapeMeshes { parts: vec![Some(MeshId(2))], sphere: s });
         t
+    }
+
+    /// Menü „Einfügen“: Das Mesh eines neuen Körpers fehlt in der beim Laden gebauten Tabelle, wird als eigener
+    /// Batch gebaut und mit verschobenen MeshIds übernommen; danach entsteht eine Instanz.
+    #[test]
+    fn inserted_primitive_mesh_is_appended_and_extracted() {
+        let mut map = doc(XML);
+        let (_, mut t) = build_geometry(&map);
+        t.merge_appended(table(), 0);
+        map.take_changes();
+        let n = map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+        let c = map.take_changes();
+        let id: u32 = map.attr(n, "shapeId").unwrap().parse().unwrap();
+        assert_eq!(id, 100, "nach der größten benutzten shapeId (99)");
+        assert_eq!(missing_meshes(&map, &t, &c.added), [id]);
+        let (batch, new) = build_geometry_for(&map, &[id]);
+        assert_eq!(batch.meshes.len(), 1);
+        t.merge_appended(new, 3);
+        assert_eq!(t.shapes[&id].parts, [Some(MeshId(3))]);
+        assert!(missing_meshes(&map, &t, &c.added).is_empty());
+        let rs = RenderSync::extract(&map, &t);
+        let slot = rs.slot_node.iter().position(|&s| s == n).expect("Instanz des Würfels");
+        assert_eq!(rs.instances[slot].mesh, MeshId(3));
     }
 
     #[test]
