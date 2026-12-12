@@ -93,6 +93,8 @@ pub struct ChangeSet {
     pub move_parents: Option<Vec<NodeId>>,
     /// Data-Plane-Rechtecke (fileId, [x, y, w, h] in Texeln), deren Pixel sich geändert haben.
     pub planes_changed: Vec<(u32, [usize; 4])>,
+    /// shapeIds, deren Spline-CVs sich geändert haben.
+    pub splines_changed: Vec<u32>,
     /// Scene nodes that appeared (create, undo of delete, ...).
     pub added: Vec<NodeId>,
     /// Scene nodes that disappeared; their ids are dead now.
@@ -116,6 +118,8 @@ impl ChangeSet {
             v.sort_unstable();
             v.dedup();
         }
+        self.splines_changed.sort_unstable();
+        self.splines_changed.dedup();
         if let Some(parents) = &mut self.move_parents {
             parents.sort_unstable();
             parents.dedup();

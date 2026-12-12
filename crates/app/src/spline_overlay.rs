@@ -1,0 +1,461 @@
+//! Splines im Viewport: alle sichtbaren Splines als GPU-Linien, die ausgewählte Spline als Overlay mit
+//! Start (S) / Ende (E), Abständen an den Edit Points, Laufrichtung und ziehbaren Punkten:
+//! **rot** = Edit Point (liegt auf der Kurve), **blau** = Control Vertex (Eckpunkt des Kontrollpolygons).
+//!
+//! Ziehen bewegt den Punkt in der Waagerechten durch seine Startposition, mit Shift nur in der Höhe (Y).
+//! Ein Ziehvorgang ist ein Undo-Schritt; Esc oder Rechtsklick bricht ab.
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke};
+use render::glam::{Mat4, Vec2, Vec3};
+use scene::spline::{move_edit_point, Curve};
+use scene::{MapDocument, NodeId};
+use shapes::SplineKind;
+
+use crate::gizmo::View;
+use crate::keybinds::{Command, Keybinds};
+use crate::panels::OpenMap;
+use crate::picking::Ray;
+
+/// Fangradius der Punkte in Bildschirmpunkten.
+pub const PICK_PX: f32 = 8.0;
+/// Unterteilung eines kubischen Segments für die Darstellung.
+const PER_SEGMENT: usize = 8;
+
+pub const EP_COLOR: Color32 = Color32::from_rgb(235, 45, 45);
+pub const CV_COLOR: Color32 = Color32::from_rgb(70, 90, 255);
+/// Farbe nicht ausgewählter Splines (GPU-Linien).
+const LINE_COLOR: [f32; 4] = [0.92, 0.92, 0.92, 1.0];
+const SELECTED_LINE_COLOR: [f32; 4] = [1.0, 0.85, 0.2, 1.0];
+
+/// Liniensegment für den Renderer: Start, Ende, sRGB-Farbe.
+pub type LineSegment = ([f32; 3], [f32; 3], [f32; 4]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointKind {
+    /// Punkt auf der Kurve (rot).
+    Edit,
+    /// Kontrollpunkt (blau).
+    Control,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointHandle {
+    pub node: NodeId,
+    pub index: usize,
+    pub kind: PointKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct PointDrag {
+    pub handle: PointHandle,
+    /// Startposition (Welt) des gezogenen Punkts.
+    start: Vec3,
+    /// Versatz Punkt − Treffpunkt beim Greifen.
+    grab: Vec3,
+    vertical: bool,
+    world_inv: Mat4,
+    pub cancelled: bool,
+}
+
+/// Viewport-Zustand für Splines.
+#[derive(Default)]
+pub struct SplineViewState {
+    pub hover: Option<PointHandle>,
+    pub drag: Option<PointDrag>,
+    /// Lokale Polylinien je shapeId (für die GPU-Linien).
+    polylines: HashMap<u32, Vec<Vec3>>,
+    /// Stand der hochgeladenen Linien: (Revision, Auswahl).
+    uploaded: Option<(u64, Vec<NodeId>)>,
+    /// Alle Spline-Shape-Nodes (neu bei Struktur-/Attributänderungen).
+    nodes: Option<Vec<NodeId>>,
+}
+
+/// Ausgewertete, ausgewählte Spline (Weltkoordinaten).
+pub struct SplineView {
+    pub node: NodeId,
+    pub kind: SplineKind,
+    pub closed: bool,
+    pub world: Mat4,
+    pub cvs: Vec<Vec3>,
+    pub eps: Vec<Vec3>,
+    pub distances: Vec<f32>,
+    pub length: f32,
+    pub polyline: Vec<Vec3>,
+    /// Polylinien-Index jedes EP.
+    pub ep_index: Vec<usize>,
+}
+
+impl SplineView {
+    pub fn new(map: &MapDocument, node: NodeId) -> Option<SplineView> {
+        let s = map.spline(node)?;
+        let world = map.world_matrix(node)?;
+        let cvs: Vec<Vec3> = s.points.iter().map(|&p| world.transform_point3(Vec3::from(p))).collect();
+        let curve = Curve::new(s.kind, s.is_closed(), &cvs);
+        let per = if s.kind == SplineKind::Linear { 1 } else { PER_SEGMENT };
+        Some(SplineView {
+            ep_index: curve.ep_knots().iter().map(|&k| k * per).collect(),
+            node,
+            kind: s.kind,
+            closed: s.is_closed(),
+            world,
+            eps: curve.edit_points(),
+            distances: curve.ep_distances(),
+            length: curve.length(),
+            polyline: curve.polyline(PER_SEGMENT),
+            cvs,
+        })
+    }
+
+    /// CV `i` fällt mit seinem EP zusammen (offene Enden, lineare Splines) → nur der rote Punkt.
+    pub fn cv_is_ep(&self, i: usize) -> bool {
+        self.kind == SplineKind::Linear || self.cvs.len() < 3 || (!self.closed && (i == 0 || i + 1 == self.cvs.len()))
+    }
+
+    pub fn point(&self, h: PointHandle) -> Vec3 {
+        match h.kind {
+            PointKind::Edit => self.eps[h.index],
+            PointKind::Control => self.cvs[h.index],
+        }
+    }
+}
+
+/// Ausgewählte Spline-Nodes (Primärauswahl zuletzt).
+pub fn selected_splines(map: &MapDocument) -> Vec<NodeId> {
+    map.selection.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect()
+}
+
+/// Nächster Punkt unter der Maus (EPs vor CVs bei Gleichstand).
+pub fn hit_test(views: &[SplineView], view: &View, mouse: Vec2) -> Option<PointHandle> {
+    let mut best: Option<(f32, PointHandle)> = None;
+    for sv in views {
+        let candidates = (0..sv.eps.len())
+            .map(|i| (PointKind::Edit, i, sv.eps[i]))
+            .chain((0..sv.cvs.len()).filter(|&i| !sv.cv_is_ep(i)).map(|i| (PointKind::Control, i, sv.cvs[i])));
+        for (kind, index, p) in candidates {
+            let Some(q) = view.project(p) else { continue };
+            let d = q.distance(mouse) - if kind == PointKind::Edit { 0.5 } else { 0.0 };
+            if d <= PICK_PX && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, PointHandle { node: sv.node, index, kind }));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+fn ray_plane(ray: &Ray, origin: Vec3, normal: Vec3) -> Option<Vec3> {
+    let denom = ray.dir.dot(normal);
+    if denom.abs() < 1e-6 {
+        return None;
+    }
+    let t = (origin - ray.origin).dot(normal) / denom;
+    (t > 0.0).then(|| ray.origin + ray.dir * t)
+}
+
+/// Punkt auf der senkrechten Geraden durch `p`, der dem Strahl am nächsten liegt.
+fn closest_on_vertical(p: Vec3, ray: &Ray) -> Option<Vec3> {
+    let (d1, d2) = (Vec3::Y, ray.dir);
+    let r = p - ray.origin;
+    let (a, b, e) = (1.0, d1.dot(d2), d2.dot(d2));
+    let denom = a * e - b * b;
+    if denom.abs() < 1e-6 {
+        return None;
+    }
+    let (c, f) = (d1.dot(r), d2.dot(r));
+    let s = (b * f - c * e) / denom;
+    Some(p + Vec3::Y * s)
+}
+
+impl PointDrag {
+    fn target(&self, view: &View, mouse: Vec2) -> Option<Vec3> {
+        let ray = view.ray(mouse);
+        if self.vertical {
+            return closest_on_vertical(self.start, &ray).map(|p| Vec3::new(self.start.x, p.y + self.grab.y, self.start.z));
+        }
+        // waagerecht; bei streifendem Blick in der Bildebene
+        let normal = if ray.dir.y.abs() > 0.08 { Vec3::Y } else { -view.forward };
+        ray_plane(&ray, self.start, normal).map(|p| {
+            let q = p + self.grab;
+            if normal == Vec3::Y { Vec3::new(q.x, self.start.y, q.z) } else { q }
+        })
+    }
+}
+
+impl SplineViewState {
+    /// Eingabe: Hover, Ziehen starten/aktualisieren/beenden. `true`, wenn die Maus einem Punkt gehört
+    /// (kein Picking, kein Gizmo).
+    pub fn input(&mut self, ui: &egui::Ui, o: &mut OpenMap, view: &View, resp: &egui::Response, keys: Option<&Keybinds>) -> bool {
+        let (pointer, pressed, down, cancel, shift) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                keys.is_some_and(|k| k.pressed(i, Command::GizmoCancel)) || i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.modifiers.shift,
+            )
+        });
+        let pointer = pointer.map(|p| Vec2::new(p.x, p.y));
+
+        if let Some(d) = &mut self.drag {
+            if !d.cancelled && (cancel || !o.map.in_transaction()) {
+                if cancel {
+                    o.map.cancel_transaction();
+                }
+                d.cancelled = true;
+            }
+            if down && !d.cancelled {
+                if let Some(target) = pointer.and_then(|p| d.target(view, p)) {
+                    if let Err(e) = apply_drag(&mut o.map, d, target) {
+                        tracing::error!("Spline-Punkt verschieben: {e}");
+                    }
+                }
+            }
+            if !down {
+                if !d.cancelled {
+                    o.map.commit_transaction();
+                }
+                self.drag = None;
+            }
+            ui.ctx().request_repaint();
+            return true;
+        }
+
+        self.hover = None;
+        let Some(p) = pointer else { return false };
+        if !resp.hovered() {
+            return false;
+        }
+        let views: Vec<SplineView> = selected_splines(&o.map).into_iter().filter_map(|n| SplineView::new(&o.map, n)).collect();
+        self.hover = hit_test(&views, view, p);
+        let Some(h) = self.hover else { return false };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        if pressed {
+            let sv = views.iter().find(|v| v.node == h.node).expect("aus views");
+            let start = sv.point(h);
+            let vertical = shift;
+            let grab = if vertical {
+                closest_on_vertical(start, &view.ray(p)).map_or(Vec3::ZERO, |q| Vec3::new(0.0, start.y - q.y, 0.0))
+            } else {
+                let ray = view.ray(p);
+                let normal = if ray.dir.y.abs() > 0.08 { Vec3::Y } else { -view.forward };
+                ray_plane(&ray, start, normal).map_or(Vec3::ZERO, |q| start - q)
+            };
+            o.map.begin_transaction("Spline-Punkt verschieben");
+            self.drag = Some(PointDrag { handle: h, start, grab, vertical, world_inv: sv.world.inverse(), cancelled: false });
+        }
+        true
+    }
+
+    /// GPU-Linien neu bauen, wenn sich Map oder Auswahl geändert haben (`None` = unverändert).
+    pub fn lines_if_changed(&mut self, map: &MapDocument, changes: &scene::ChangeSet) -> Option<Vec<LineSegment>> {
+        for id in &changes.splines_changed {
+            self.polylines.remove(id);
+        }
+        if changes.structure_changed || !changes.attributes_changed.is_empty() {
+            self.nodes = None;
+        }
+        let key = (map.revision(), map.selection.nodes().to_vec());
+        if self.uploaded.as_ref() == Some(&key) {
+            return None;
+        }
+        self.uploaded = Some(key);
+        Some(self.build_lines(map))
+    }
+
+    /// Nach dem Öffnen einer anderen Map.
+    pub fn reset(&mut self) {
+        *self = SplineViewState::default();
+    }
+
+    fn build_lines(&mut self, map: &MapDocument) -> Vec<LineSegment> {
+        let mut out = Vec::new();
+        let nodes = self.nodes.get_or_insert_with(|| map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect());
+        for &n in nodes.iter() {
+            if !map.is_node(n) {
+                continue;
+            }
+            let selected = map.selection.contains(n);
+            if !selected && !map.is_visible(n) {
+                continue;
+            }
+            let Some(s) = map.spline(n) else { continue };
+            let Some(world) = map.world_matrix(n) else { continue };
+            let local = self.polylines.entry(s.id).or_insert_with(|| {
+                let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
+                Curve::new(s.kind, s.is_closed(), &cvs).polyline(PER_SEGMENT)
+            });
+            let color = if selected { SELECTED_LINE_COLOR } else { LINE_COLOR };
+            for w in local.windows(2) {
+                out.push((world.transform_point3(w[0]).to_array(), world.transform_point3(w[1]).to_array(), color));
+            }
+        }
+        out
+    }
+
+    /// Overlay der ausgewählten Splines.
+    pub fn paint(&self, painter: &egui::Painter, map: &MapDocument, view: &View) {
+        for n in selected_splines(map) {
+            let Some(sv) = SplineView::new(map, n) else { continue };
+            paint_spline(painter, &sv, view, self.hover, self.drag.as_ref().filter(|d| !d.cancelled).map(|d| d.handle));
+        }
+    }
+}
+
+fn apply_drag(map: &mut MapDocument, d: &PointDrag, target_world: Vec3) -> Result<(), scene::SceneError> {
+    let Some(s) = map.spline(d.handle.node) else { return Ok(()) };
+    let target = d.world_inv.transform_point3(target_world);
+    let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
+    let new = match d.handle.kind {
+        PointKind::Edit => move_edit_point(s.kind, s.is_closed(), &cvs, d.handle.index, target),
+        PointKind::Control => {
+            let mut c = cvs.clone();
+            c[d.handle.index] = target;
+            c
+        }
+    };
+    map.set_spline_points(d.handle.node, new.iter().map(|v| v.to_array()).collect())
+}
+
+fn pos(v: Vec2) -> Pos2 {
+    Pos2::new(v.x, v.y)
+}
+
+fn outlined_text(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+    let font = FontId::proportional(size);
+    for o in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, 1.0), egui::vec2(1.0, -1.0), egui::vec2(-1.0, -1.0)] {
+        painter.text(at + o, align, text, font.clone(), Color32::from_black_alpha(170));
+    }
+    painter.text(at, align, text, font, color);
+}
+
+fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, hover: Option<PointHandle>, active: Option<PointHandle>) {
+    let proj = |p: Vec3| view.project(p).map(pos);
+    // Kurve (immer obenauf)
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let mut run: Vec<Pos2> = Vec::new();
+    for &p in &sv.polyline {
+        match proj(p) {
+            Some(q) => run.push(q),
+            None => {
+                if run.len() > 1 {
+                    painter.add(Shape::line(std::mem::take(&mut run), stroke));
+                }
+                run.clear();
+            }
+        }
+    }
+    if run.len() > 1 {
+        painter.add(Shape::line(run, stroke));
+    }
+    // Kontrollpolygon (blau, dünn)
+    let cv_line = Stroke::new(1.0, CV_COLOR.gamma_multiply(0.55));
+    if sv.kind == SplineKind::Cubic && sv.cvs.len() >= 3 {
+        let n = sv.cvs.len();
+        let edges = if sv.closed { n } else { n - 1 };
+        for k in 0..edges {
+            if let (Some(a), Some(b)) = (proj(sv.cvs[k]), proj(sv.cvs[(k + 1) % n])) {
+                painter.add(Shape::dashed_line(&[a, b], cv_line, 5.0, 4.0));
+            }
+        }
+    }
+    // Richtungspfeile in der Mitte jeder EP-Strecke (bei vielen Punkten nur jede vierte)
+    let last = sv.polyline.len().saturating_sub(1);
+    let mut spans: Vec<(usize, usize)> = sv.ep_index.windows(2).map(|w| (w[0], w[1])).collect();
+    if sv.closed {
+        if let Some(&s) = sv.ep_index.last() {
+            spans.push((s, last));
+        }
+    }
+    let step = if spans.len() > 40 { 4 } else { 1 };
+    for &(s, e) in spans.iter().step_by(step) {
+        if e <= s || e > last {
+            continue;
+        }
+        let k = ((s + e) / 2).min(last - 1);
+        let (Some(a), Some(b)) = (proj(sv.polyline[k]), proj(sv.polyline[k + 1])) else { continue };
+        let dir = b - a;
+        if dir.length() < 0.5 {
+            continue;
+        }
+        let d = dir.normalized();
+        let side = egui::vec2(-d.y, d.x);
+        let tip = if e - s == 1 { a + dir * 0.5 + d * 5.0 } else { a + d * 5.0 };
+        let back = tip - d * 9.0;
+        painter.add(Shape::convex_polygon(vec![tip, back + side * 4.5, back - side * 4.5], Color32::from_rgb(255, 215, 60), Stroke::NONE));
+    }
+    // CVs (blau, Quadrat)
+    for i in 0..sv.cvs.len() {
+        if sv.cv_is_ep(i) {
+            continue;
+        }
+        let Some(q) = proj(sv.cvs[i]) else { continue };
+        let h = PointHandle { node: sv.node, index: i, kind: PointKind::Control };
+        let r = if hover == Some(h) || active == Some(h) { 5.5 } else { 4.0 };
+        painter.rect_filled(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, CV_COLOR);
+        if hover == Some(h) || active == Some(h) {
+            painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r + 3.0, 2.0 * r + 3.0)), 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Middle);
+        }
+    }
+    // EPs (rot) mit Abständen, S/E
+    let n = sv.eps.len();
+    for i in 0..n {
+        let Some(q) = proj(sv.eps[i]) else { continue };
+        let h = PointHandle { node: sv.node, index: i, kind: PointKind::Edit };
+        let hot = hover == Some(h) || active == Some(h);
+        painter.circle_filled(q, if hot { 5.5 } else { 4.0 }, EP_COLOR);
+        if hot {
+            painter.circle_stroke(q, 7.5, Stroke::new(1.5, Color32::WHITE));
+        }
+        if n <= 200 || i % (n / 100).max(1) == 0 || i + 1 == n {
+            outlined_text(painter, q + egui::vec2(0.0, 8.0), Align2::CENTER_TOP, &format!("{:.2}", sv.distances[i]), 11.0, Color32::WHITE);
+        }
+        let label = if i == 0 { Some(if sv.closed { "S/E" } else { "S" }) } else if i + 1 == n && !sv.closed { Some("E") } else { None };
+        if let Some(l) = label {
+            outlined_text(painter, q + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, l, 16.0, Color32::WHITE);
+        }
+    }
+    if sv.closed {
+        if let Some(q) = sv.eps.first().and_then(|&p| proj(p)) {
+            outlined_text(painter, q + egui::vec2(0.0, 21.0), Align2::CENTER_TOP, &format!("{:.2}", sv.length), 11.0, Color32::LIGHT_GRAY);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closest_on_vertical_finds_the_height_under_the_ray() {
+        let ray = Ray { origin: Vec3::new(10.0, 3.0, 0.0), dir: Vec3::NEG_X };
+        let p = closest_on_vertical(Vec3::new(0.0, 0.0, 0.0), &ray).unwrap();
+        assert!((p - Vec3::new(0.0, 3.0, 0.0)).length() < 1e-5, "{p}");
+    }
+
+    /// mapUS: alle Splines als Linien – Anzahl und Bauzeit (Cache kalt/warm).
+    #[test]
+    fn map_us_spline_lines() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        if !p.exists() {
+            return;
+        }
+        let map = MapDocument::open(&p).unwrap();
+        let splines = map.nodes().iter().filter(|&&n| map.spline(n).is_some()).count();
+        let mut st = SplineViewState::default();
+        let t = std::time::Instant::now();
+        let none = scene::ChangeSet::default();
+        let lines = st.lines_if_changed(&map, &none).unwrap();
+        let cold = t.elapsed().as_secs_f64() * 1e3;
+        st.uploaded = None;
+        let t = std::time::Instant::now();
+        let again = st.lines_if_changed(&map, &none).unwrap();
+        let warm = t.elapsed().as_secs_f64() * 1e3;
+        let visible = map.nodes().iter().filter(|&&n| map.spline(n).is_some() && map.is_visible(n)).count();
+        let cvs: usize = map.nodes().iter().filter_map(|&n| map.spline(n)).map(|s| s.points.len()).sum();
+        eprintln!("{visible} sichtbar, {cvs} CVs gesamt");
+        eprintln!("{splines} Splines, {} Liniensegmente, kalt {cold:.1} ms, warm {warm:.1} ms", lines.len());
+        assert!(splines > 1000);
+        assert_eq!(lines.len(), again.len());
+    }
+}

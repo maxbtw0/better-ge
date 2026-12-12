@@ -18,6 +18,7 @@ mod camera;
 mod active_camera;
 mod config;
 mod field_overlay;
+mod spline_overlay;
 mod file_dialog;
 mod foliage;
 mod gizmo;

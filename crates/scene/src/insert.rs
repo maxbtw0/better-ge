@@ -198,7 +198,8 @@ impl MapDocument {
                         name: "splineShape".into(),
                         id,
                         flags1: 0,
-                        points: vec![[0.0, 0.0, 0.0], [3.0, 0.0, 2.0], [7.0, 0.0, -2.0], [10.0, 0.0, 0.0]],
+                        // Start S, ein Mittelpunkt, Ende E (Richtung S → E)
+                        points: vec![[0.0, 0.0, 0.0], [5.0, 0.0, 5.0], [10.0, 0.0, 0.0]],
                         flags2: (version >= 10).then_some(0),
                         tail: Vec::new(),
                     })
@@ -512,8 +513,55 @@ mod tests {
         let id: u32 = m.attr(n, "shapeId").unwrap().parse().unwrap();
         let s = m.shape_entity(id).and_then(Entity::as_spline).unwrap();
         assert_eq!(s.kind, SplineKind::Cubic);
-        assert_eq!(s.points.len(), 4);
+        assert_eq!(s.points.len(), 3, "S, Mitte, E");
         assert!(m.attr(n, "materialIds").is_none());
+        assert_eq!(m.spline(n).map(|s| s.id), Some(id));
+    }
+
+    #[test]
+    fn spline_point_edits_are_undoable_and_saved() {
+        let mut m = map();
+        let n = m.insert_object(InsertKind::Spline).unwrap();
+        let original = m.spline(n).unwrap().points.clone();
+        m.take_changes();
+        // Ziehen: mehrere Updates in einer Transaktion = ein Undo-Schritt
+        m.begin_transaction("Spline-Punkt verschieben");
+        for k in 1..=5 {
+            let mut p = original.clone();
+            p[1] = [5.0, k as f32, 5.0];
+            m.set_spline_points(n, p).unwrap();
+        }
+        m.commit_transaction();
+        assert_eq!(m.spline(n).unwrap().points[1], [5.0, 5.0, 5.0]);
+        let id = m.spline(n).unwrap().id;
+        assert_eq!(m.take_changes().splines_changed, [id]);
+        assert_eq!(m.undo_label(), Some("Spline-Punkt verschieben"));
+        assert!(m.undo());
+        assert_eq!(m.spline(n).unwrap().points, original);
+        assert_eq!(m.take_changes().splines_changed, [id]);
+        assert!(m.undo(), "Einfügen");
+        assert!(!m.is_node(n));
+        assert!(m.redo());
+        assert!(m.redo());
+        assert_eq!(m.spline(n).unwrap().points[1], [5.0, 5.0, 5.0]);
+        // ungültig
+        assert!(m.set_spline_points(n, vec![[0.0; 3]]).is_err());
+        let group = m.find_by_name("group").unwrap();
+        assert!(m.set_spline_points(group, original.clone()).is_err());
+        // Abbrechen stellt wieder her
+        m.begin_transaction("x");
+        m.set_spline_points(n, original.clone()).unwrap();
+        m.cancel_transaction();
+        assert_eq!(m.spline(n).unwrap().points[1], [5.0, 5.0, 5.0]);
+
+        let dir = std::env::temp_dir().join(format!("be-spline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("spline.i3d");
+        m.save(&target).unwrap();
+        let back = MapDocument::open(&target).unwrap();
+        let bn = back.find_by_name("spline").unwrap();
+        assert_eq!(back.spline(bn).unwrap().points, vec![[0.0, 0.0, 0.0], [5.0, 5.0, 5.0], [10.0, 0.0, 0.0]]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

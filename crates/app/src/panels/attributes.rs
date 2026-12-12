@@ -593,16 +593,22 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
         sphere: m.bounding_sphere,
         vtx_compression: m.vtx_compression,
     });
-    let spline = entity.and_then(|e| e.as_spline()).map(|s| (s.kind == shapes::SplineKind::Cubic, s.is_closed()));
+    let spline = entity.and_then(|e| e.as_spline()).map(|s| {
+        let world = map.world_matrix(node).unwrap_or_default();
+        let len = scene::spline::Curve::of(s, |p| world.transform_point3(p)).length();
+        (s.kind == shapes::SplineKind::Cubic, s.is_closed(), s.points.len(), len)
+    });
     let skin = map.attr(node, "skinBindNodeIds");
     let bones: Vec<String> = skin.as_deref().map(|s| s.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
     let materials = map.attr(node, "materialIds").map_or(0, |m| m.split(',').filter(|p| !p.trim().is_empty()).count());
     let yes = |b: bool| if b { "Ja" } else { "Nein" };
     grid(ui, "attr-form", |ui| {
         readonly(ui, "Geometrie", geometry, theme);
-        if let Some((cubic, closed)) = spline {
+        if let Some((cubic, closed, points, len)) = spline {
             readonly(ui, "Spline Typ", if cubic { "Kubisch" } else { "Linear" }, theme);
             readonly(ui, "Spline Geschlossen", yes(closed), theme);
+            readonly(ui, "Spline Punkte", points.to_string(), theme);
+            readonly(ui, "Spline Länge", format!("{len:.2} m"), theme);
         }
         readonly(ui, "Instanzen", instances.to_string(), theme);
         readonly(ui, "Skinning", yes(skin.is_some()), theme);

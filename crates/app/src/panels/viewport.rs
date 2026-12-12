@@ -48,6 +48,8 @@ pub struct ViewportState {
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
+    /// Splines: GPU-Linien, Overlay und Punkt-Ziehen.
+    pub splines: crate::spline_overlay::SplineViewState,
 }
 
 /// Mausrad-Ereignisse dieses Frames in "Rasten" (positiv = Rad vom Nutzer weg).
@@ -144,6 +146,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
             _ => false,
         };
+
+    // ---- Spline-Punkte (rot = Edit Point, blau = Control Vertex): nach dem Gizmo, vor dem Picking
+    let spline_consumed = !modal_consumed && !tool_consumed
+        && (st.splines.drag.is_some() || (!gizmo_consumed && st.gizmo_hover.is_none() && !st.navigating))
+        && match open.as_deref_mut() {
+            Some(o) if shortcuts_enabled && st.loading.is_none() => st.splines.input(ui, o, &view, &resp, tool_keys),
+            _ => false,
+        };
+    let gizmo_consumed = gizmo_consumed || spline_consumed;
 
     // ---- Feld-Overlay: Klick auf Polygonpunkt oder Feld-Label wählt diesen Node (vor dem normalen Picking)
     let mut overlay_consumed = false;
@@ -272,6 +283,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
 
     if let Some(o) = open.as_deref() {
         st.fields.paint(&painter, o, &view);
+        st.splines.paint(&painter, &o.map, &view);
         if let Some(transform) = &st.modal_transform {
             if st.transform_guides {
                 transform.draw_guides(&painter, &view);
@@ -552,6 +564,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            splines: Default::default(),
         };
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
         let mut requested = false;
@@ -624,6 +637,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            splines: Default::default(),
         }
     }
 
@@ -649,6 +663,7 @@ mod tests {
         st: ViewportState,
         o: OpenMap,
         rect: egui::Rect,
+        mods: egui::Modifiers,
     }
 
     impl Harness {
@@ -656,7 +671,7 @@ mod tests {
             let ctx = egui::Context::default();
             let theme = Theme::default();
             theme.apply(&ctx);
-            let mut h = Harness { ctx, theme, keys: Keybinds::default(), st: test_state(), o: test_map(), rect: egui::Rect::NOTHING };
+            let mut h = Harness { ctx, theme, keys: Keybinds::default(), st: test_state(), o: test_map(), rect: egui::Rect::NOTHING, mods: egui::Modifiers::NONE };
             h.run(Vec::new());
             h
         }
@@ -665,7 +680,8 @@ mod tests {
             let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
             let (st, o, theme, rect) = (&mut self.st, &mut self.o, &self.theme, &mut self.rect);
             let keys = &self.keys;
-            self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
+            let modifiers = self.mods;
+            self.ctx.run_ui(egui::RawInput { screen_rect, events, modifiers, ..Default::default() }, |root| {
                 *rect = root.available_rect_before_wrap();
                 ui(root, st, theme, Some(o), keys, true);
             })
@@ -963,5 +979,93 @@ mod tests {
         h.button(far, PointerButton::Primary, true);
         h.button(far, PointerButton::Primary, false);
         assert!(h.o.map.selection.is_empty(), "Klick ins Leere hebt die Auswahl auf");
+    }
+
+    // ---------------------------------------------------------------- Splines
+
+    fn spline_harness() -> (Harness, scene::NodeId) {
+        let mut h = Harness::new();
+        let n = h.o.map.insert_object(scene::InsertKind::Spline).unwrap();
+        h.o.map.take_changes();
+        h.st.camera.look_at(Vec3::new(5.0, 18.0, 9.0), Vec3::new(5.0, 0.0, 2.0));
+        h.run(Vec::new());
+        (h, n)
+    }
+
+    fn eps(h: &Harness, n: scene::NodeId) -> Vec<Vec3> {
+        let s = h.o.map.spline(n).unwrap();
+        let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
+        scene::spline::edit_points(s.kind, s.is_closed(), &cvs)
+    }
+
+    #[test]
+    fn dragging_the_red_edit_point_moves_it_on_the_curve_in_one_undo_step() {
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        let from = h.screen(before[1]);
+        let to = h.screen(before[1] + Vec3::new(2.0, 0.0, 1.0));
+        h.press_and_move(from, to);
+        assert!(h.st.splines.drag.is_some(), "Drag auf dem roten Punkt gestartet");
+        h.button(to, PointerButton::Primary, false);
+        let after = eps(&h, n);
+        assert!((after[1] - (before[1] + Vec3::new(2.0, 0.0, 1.0))).length() < 0.05, "{} → {}", before[1], after[1]);
+        assert!((after[0] - before[0]).length() < 1e-4 && (after[2] - before[2]).length() < 1e-4, "S und E bleiben");
+        assert_eq!(h.o.map.selection.nodes(), [n], "Klick auf den Punkt ändert die Auswahl nicht");
+        assert_eq!(h.o.map.undo_label(), Some("Spline-Punkt verschieben"));
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+    }
+
+    #[test]
+    fn dragging_the_blue_control_vertex_moves_the_cv_and_escape_cancels() {
+        let (mut h, n) = spline_harness();
+        let cv = Vec3::from(h.o.map.spline(n).unwrap().points[1]);
+        let from = h.screen(cv);
+        let to = h.screen(cv + Vec3::new(-1.0, 0.0, 2.0));
+        h.press_and_move(from, to);
+        assert_eq!(h.st.splines.drag.as_ref().map(|d| d.handle.kind), Some(crate::spline_overlay::PointKind::Control));
+        let moved = Vec3::from(h.o.map.spline(n).unwrap().points[1]);
+        assert!((moved - (cv + Vec3::new(-1.0, 0.0, 2.0))).length() < 0.05, "{moved}");
+        h.key(egui::Key::Escape);
+        assert_eq!(Vec3::from(h.o.map.spline(n).unwrap().points[1]), cv, "Esc stellt wieder her");
+        h.button(to, PointerButton::Primary, false);
+        assert_ne!(h.o.map.undo_label(), Some("Spline-Punkt verschieben"), "kein Undo-Schritt nach Abbruch");
+    }
+
+    #[test]
+    fn shift_drag_changes_only_the_height() {
+        let (mut h, n) = spline_harness();
+        h.st.camera.look_at(Vec3::new(5.0, 4.0, 20.0), Vec3::new(5.0, 0.0, 0.0));
+        h.run(Vec::new());
+        let end = eps(&h, n)[2];
+        let from = h.screen(end);
+        let to = h.screen(end + Vec3::new(0.0, 3.0, 0.0));
+        h.mods = egui::Modifiers::SHIFT;
+        h.press_and_move(from, to);
+        h.mods = egui::Modifiers::NONE;
+        h.button(to, PointerButton::Primary, false);
+        let moved = eps(&h, n)[2];
+        assert!((moved - (end + Vec3::new(0.0, 3.0, 0.0))).length() < 0.05, "{end} → {moved}");
+    }
+
+    #[test]
+    fn spline_lines_rebuild_on_edits_and_selection() {
+        let (mut h, n) = spline_harness();
+        let none = scene::ChangeSet::default();
+        let lines = h.st.splines.lines_if_changed(&h.o.map, &none).expect("erste Linien");
+        assert_eq!(lines.len(), 4 * 8, "4 Segmente à 8 Abschnitte");
+        assert!(h.st.splines.lines_if_changed(&h.o.map, &none).is_none(), "unverändert");
+        let mut p = h.o.map.spline(n).unwrap().points.clone();
+        p[1][1] = 4.0;
+        h.o.map.set_spline_points(n, p).unwrap();
+        let changed = h.o.map.take_changes();
+        let lines = h.st.splines.lines_if_changed(&h.o.map, &changed).unwrap();
+        assert!(lines.iter().any(|l| l.0[1] > 0.5), "neue Form");
+        h.o.map.selection.clear();
+        assert!(h.st.splines.lines_if_changed(&h.o.map, &none).is_some(), "Auswahl geändert");
+        // neue Spline (Struktur) erscheint
+        h.o.map.insert_object(scene::InsertKind::Spline).unwrap();
+        let changed = h.o.map.take_changes();
+        assert_eq!(h.st.splines.lines_if_changed(&h.o.map, &changed).unwrap().len(), 2 * 4 * 8);
     }
 }

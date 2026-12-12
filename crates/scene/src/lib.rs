@@ -37,6 +37,7 @@ mod foliage_layers;
 pub mod fields;
 pub mod insert;
 mod planes;
+pub mod spline;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use clipboard::SceneClipboard;

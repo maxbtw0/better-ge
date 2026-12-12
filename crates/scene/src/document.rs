@@ -628,6 +628,78 @@ impl MapDocument {
         }
     }
 
+    // ------------------------------------------------------------------ splines
+
+    /// Spline-Entity eines `<Shape>`-Nodes (None für Meshes, fehlende Shapes, andere Nodes).
+    pub fn spline(&self, node: NodeId) -> Option<&shapes::Spline> {
+        if self.graph.pos(node).is_none() || self.doc.tag(node) != "Shape" {
+            return None;
+        }
+        let id = self.doc.get_raw(node, "shapeId")?.trim().parse().ok()?;
+        self.shape_entity(id)?.as_spline()
+    }
+
+    /// Setzt die CVs (lokal zum Node) der Spline eines `<Shape>`-Nodes. Undo-fähig; innerhalb einer Transaktion
+    /// verschmelzen aufeinanderfolgende Änderungen derselben Spline (Ziehen = ein Undo-Schritt).
+    pub fn set_spline_points(&mut self, node: NodeId, points: Vec<[f32; 3]>) -> Result<()> {
+        self.check_node(node)?;
+        if self.spline(node).is_none() {
+            return Err(SceneError::Invalid("Node ist keine Spline".into()));
+        }
+        if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(SceneError::Invalid("Spline braucht mindestens 2 endliche Punkte".into()));
+        }
+        let shape_id: u32 = self.doc.get_raw(node, "shapeId").and_then(|v| v.trim().parse().ok()).expect("geprüft");
+        let s = self.spline_entity_mut(shape_id).expect("geprüft");
+        if s.points == points {
+            return Ok(());
+        }
+        let before = std::mem::replace(&mut s.points, points.clone());
+        self.shapes_dirty = true;
+        self.revision += 1;
+        self.changes.splines_changed.push(shape_id);
+        let delta = history::SplineDelta { shape_id, before, after: points };
+        match &mut self.history.open {
+            Some(tx) => match tx.splines.last_mut() {
+                Some(last) if last.shape_id == shape_id => last.after = delta.after,
+                _ => tx.splines.push(delta),
+            },
+            None => {
+                let mut e = self.history.new_entry("Spline bearbeiten");
+                e.splines.push(delta);
+                self.history.push(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn spline_entity_mut(&mut self, shape_id: u32) -> Option<&mut shapes::Spline> {
+        let shapes = self.shapes.as_mut()?;
+        if self.shapes_index.is_empty() {
+            self.shapes_index = shapes.id_index();
+        }
+        let &i = self.shapes_index.get(&shape_id)?;
+        match &mut shapes.entities[i] {
+            Entity::Spline(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn apply_splines(&mut self, deltas: &[history::SplineDelta], undo: bool) {
+        if deltas.is_empty() {
+            return;
+        }
+        self.revision += 1;
+        self.shapes_dirty = true;
+        let ordered: Vec<&history::SplineDelta> = if undo { deltas.iter().rev().collect() } else { deltas.iter().collect() };
+        for d in ordered {
+            if let Some(s) = self.spline_entity_mut(d.shape_id) {
+                s.points = if undo { d.before.clone() } else { d.after.clone() };
+            }
+            self.changes.splines_changed.push(d.shape_id);
+        }
+    }
+
     /// Capture detached copies of scene subtrees in this map.
     pub fn copy_subtrees(&self, roots: &[NodeId]) -> Result<SceneClipboard> {
         for &root in roots {
@@ -809,6 +881,7 @@ impl MapDocument {
             }
             self.after_deltas(&e.deltas);
             self.apply_planes(&e.planes, true);
+            self.apply_splines(&e.splines, true);
         }
     }
 
@@ -846,6 +919,7 @@ impl MapDocument {
         }
         self.after_deltas(&e.deltas);
         self.apply_planes(&e.planes, true);
+        self.apply_splines(&e.splines, true);
         self.history.redo.push(e);
         true
     }
@@ -858,6 +932,7 @@ impl MapDocument {
         }
         self.after_deltas(&e.deltas);
         self.apply_planes(&e.planes, false);
+        self.apply_splines(&e.splines, false);
         self.history.undo.push(e);
         true
     }
@@ -875,7 +950,7 @@ impl MapDocument {
     pub fn is_modified(&self) -> bool {
         self.shapes_dirty
             || self.history.top_id() != self.history.saved_id
-            || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty() || !e.planes.is_empty())
+            || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty() || !e.planes.is_empty() || !e.splines.is_empty())
             || !self.dirty_planes().is_empty()
     }
 

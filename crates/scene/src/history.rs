@@ -141,6 +141,16 @@ pub(crate) struct Entry {
     pub deltas: Vec<Delta>,
     /// Änderungen an Data Planes (GDM/GRLE).
     pub planes: Vec<crate::planes::PlaneDelta>,
+    /// Geänderte Spline-CVs (`.i3d.shapes`).
+    pub splines: Vec<SplineDelta>,
+}
+
+/// CVs einer Spline-Entity vor und nach einer Bearbeitung.
+#[derive(Clone, Debug)]
+pub(crate) struct SplineDelta {
+    pub shape_id: u32,
+    pub before: Vec<[f32; 3]>,
+    pub after: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -157,7 +167,7 @@ pub(crate) struct History {
 impl History {
     pub fn new_entry(&mut self, label: impl Into<String>) -> Entry {
         self.next_id += 1;
-        Entry { id: self.next_id, label: label.into(), deltas: Vec::new(), planes: Vec::new() }
+        Entry { id: self.next_id, label: label.into(), deltas: Vec::new(), planes: Vec::new(), splines: Vec::new() }
     }
 
     pub fn top_id(&self) -> u64 {
@@ -165,7 +175,7 @@ impl History {
     }
 
     pub fn push(&mut self, entry: Entry) {
-        if entry.deltas.is_empty() && entry.planes.is_empty() {
+        if entry.deltas.is_empty() && entry.planes.is_empty() && entry.splines.is_empty() {
             return;
         }
         self.redo.clear();

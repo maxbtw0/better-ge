@@ -829,6 +829,8 @@ pub struct SceneRenderer {
     line_pipeline: wgpu::RenderPipeline,
     axis_lines: wgpu::Buffer,
     axis_vertex_count: u32,
+    /// Zusätzliche Linien (Splines) als LineList: Puffer und Vertexzahl.
+    scene_lines: Option<(wgpu::Buffer, u32)>,
 
     terrain_layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
@@ -1433,6 +1435,7 @@ impl SceneRenderer {
             line_pipeline,
             axis_lines,
             axis_vertex_count: axis_data.len() as u32,
+            scene_lines: None,
             terrain_layout,
             terrain_pipeline,
             terrain_wire_pipeline,
@@ -1495,6 +1498,37 @@ impl SceneRenderer {
     }
 
     // ------------------------------------------------------------------ Materialien & Texturen
+
+    /// Linien im Weltraum (tiefengetestet), z. B. Splines. `segments`: Paare von Endpunkten mit sRGB-Farbe
+    /// (RGBA, wird gegen das Tonemapping kompensiert, damit sie wie angegeben erscheint). Leer = keine Linien.
+    pub fn set_lines(&mut self, device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) {
+        if segments.is_empty() {
+            self.scene_lines = None;
+            return;
+        }
+        let tone = |c: [f32; 4]| {
+            let ch = |v: f32| inverse_aces(srgb_to_linear(v.clamp(0.0, 1.0)));
+            [ch(c[0]), ch(c[1]), ch(c[2]), c[3]]
+        };
+        let data: Vec<LineVertex> = segments
+            .iter()
+            .flat_map(|&(a, b, c)| {
+                let color = tone(c);
+                [LineVertex { position: a, color }, LineVertex { position: b, color }]
+            })
+            .collect();
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene lines"),
+            contents: bytemuck::cast_slice(&data),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.scene_lines = Some((buf, data.len() as u32));
+    }
+
+    /// Anzahl der Linien-Vertices (2 pro Segment).
+    pub fn line_vertex_count(&self) -> u32 {
+        self.scene_lines.as_ref().map_or(0, |l| l.1)
+    }
 
     /// Fähigkeiten des Geräts für Materialtexturen.
     pub fn texture_caps(&self) -> TextureCaps {
@@ -2147,6 +2181,11 @@ impl SceneRenderer {
             pass.set_pipeline(&self.line_pipeline);
             pass.set_vertex_buffer(0, self.axis_lines.slice(..));
             pass.draw(0..self.axis_vertex_count, 0..1);
+        }
+        if let Some((buf, count)) = &self.scene_lines {
+            pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..*count, 0..1);
         }
     }
 

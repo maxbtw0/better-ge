@@ -123,6 +123,12 @@ Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
 ```
 PartHeader · u32 flags1 (bit0 = geschlossen) · u32 numPoints · f32[3] points[n] · u32 flags2 (nur v10, bisher 0)
 ```
+- [V GE-Skripte] `points` sind **Control Vertices** (lokal zum Shape-Node). Zu jedem CV gibt es einen **Edit Point** auf
+  der Kurve (`getSplineEP(i)` für `i < getSplineNumOfCV`, `MapToolkitUtils.alignSplineToCollision`); GE zeigt EPs rot,
+  CVs blau.
+- [H, Screenshot] Kubisch = uniforme kubische B-Spline, offen mit dreifachen End-CVs geklemmt (Start = CV0, Ende =
+  letzter CV), geschlossen periodisch: `EP_i = (P_{i-1} + 4·P_i + P_{i+1}) / 6`. Linear: Polygon durch die CVs.
+  Umsetzung `scene::spline`; Entscheidung der Randbedingung per GE-Test T10.
 
 ## 6. NavigationMesh (Typ 3) [V] – identisch in v7/v9/v10, Recast-artig
 ```

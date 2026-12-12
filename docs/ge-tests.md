@@ -149,3 +149,19 @@ Ergebnis (2026-12-10): ✅ lädt, Reihenfolge wie erwartet (je Zeile 4 Richtunge
 Lime, Straw Chopper, Maize Chopper). Laut Nutzer gibt es mehr Richtungen (22,5°-Schritte, Kanalzahl erhöhbar) – unser
 Shader/Toolkit rechnet mit 2^Kanäle Stufen. Abweichung: im GE echte Höhe (Displacement), v. a. Ridge (Sown) → umgesetzt
 (terrain.md „Feldboden“, Relief). Vergleichskamera Dämme: `--camera -526,74.8,-849,200,-28`.
+
+
+## T10_splines (Spline-Kurvenform)
+Erzeugt mit `cargo run -p scene --example make_t10` als **eigenständige Mini-Map** `tests/T10_splines/T10_splines.i3d`
+(keine `$data`-Pfade → Speichern ist sicher). Vier Splines nebeneinander entlang X:
+| Spline | CVs (lokal) | Better GE (dreifache End-CVs) | Alternative (gespiegelte Phantompunkte) |
+|---|---|---|---|
+| `T10_open3` (x 0) | (0,0,0) (20,0,80) (100,0,0) | 0.00 / 65.15 / 154.58 | 0.00 / 64.98 / 154.35 |
+| `T10_open5` (x 150) | 5 CVs, Zickzack, Mitte 5 m hoch | 0.00 / 22.84 / 49.85 / 83.55 / 122.32 | 0.00 / 22.75 / 49.76 / 83.45 / 122.14 |
+| `T10_closed4` (x 300) | Rechteck 60 × 40, geschlossen | 0.00 / 41.78 / 73.67 / 115.45, Länge 147.34 | (periodisch, keine Alternative) |
+| `T10_linear3` (x 450) | linear | 0.00 / 50.00 / 110.00 | – |
+Prüfen: Jede Spline im GE auswählen und die Zahlen an den roten Punkten ablesen (wie im Screenshot mit S/E).
+1. Lädt die Map ohne Warnung? Liegen S und E an den End-CVs?
+2. Welche Spalte passt bei `T10_open3`/`T10_open5`? → entscheidet die Randbedingung (`scene::spline`, [H]).
+3. `T10_closed4`: Stimmen die Abstände (periodische B-Spline)?
+4. Liegen die blauen Punkte im GE dort, wo die CVs stehen (bei `T10_open3` x 20 / z 80)?

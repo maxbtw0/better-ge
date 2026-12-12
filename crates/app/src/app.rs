@@ -234,6 +234,7 @@ impl BetterGeApp {
                 last_pick_ms: None,
                 gizmo: config.gizmo,
                 gizmo_drag: None,
+                splines: Default::default(),
                 blender_transforms: config.blender_transforms,
                 blender_z_up_keys: config.blender_z_up_keys,
                 transform_guides: config.transform_guides,
@@ -1218,6 +1219,7 @@ impl BetterGeApp {
         self.panels.viewport.fields.invalidate();
         self.panels.viewport.modal_transform = None;
         self.panels.viewport.modal_click = None;
+        self.panels.viewport.splines.reset();
         self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
         if let Some(path) = path {
             self.config.push_recent(path);
@@ -1395,6 +1397,12 @@ impl BetterGeApp {
             }
         }
         let planes_changed = changes.planes_changed.clone();
+        let spline_changes = scene::ChangeSet {
+            structure_changed: changes.structure_changed,
+            attributes_changed: changes.attributes_changed.clone(),
+            splines_changed: changes.splines_changed.clone(),
+            ..Default::default()
+        };
         // Avoid scanning the entire scene for the sun on every camera movement.
         if changes.structure_changed || changes.attributes_changed.iter().chain(&changes.transforms_changed)
             .any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::Light)
@@ -1439,6 +1447,10 @@ impl BetterGeApp {
         let Some(rs) = frame.wgpu_render_state() else { return };
         let mut r = rs.renderer.write();
         let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        if let Some(lines) = self.panels.viewport.splines.lines_if_changed(&o.map, &spline_changes) {
+            res.scene.set_lines(&rs.device, &lines);
+            ctx.request_repaint();
+        }
         // Referenzdateien übernehmen (Geometrie an die Arena hängen, Budget pro Frame)
         let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
         if arrived > 0 {
