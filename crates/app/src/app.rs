@@ -132,6 +132,7 @@ pub struct BetterGeApp {
     decals_dirty: bool,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
+    active_camera: crate::active_camera::ActiveCamera,
     /// `--bench`: läuft, sobald die Map (inkl. Texturen) geladen ist.
     bench: Option<Bench>,
     /// Materialtabelle beim nächsten Sync neu an den Renderer geben.
@@ -269,6 +270,7 @@ impl BetterGeApp {
             force_instance_upload: false,
             decals_dirty: false,
             start_camera,
+            active_camera: Default::default(),
             bench: bench.map(Bench::new),
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
@@ -665,10 +667,10 @@ impl BetterGeApp {
             v.camera = EditorCamera::default();
             ui.close();
         }
-        let persp = self.panels.open.as_ref().and_then(|o| o.map.persp_camera().map(|c| o.map.local_transform(c)));
+        let persp = self.panels.open.as_ref().and_then(|o| o.map.persp_camera());
         if ui.add_enabled(persp.is_some(), egui::Button::new(format!("{} Kamera auf persp setzen", icons::VIDEO_CAMERA))).clicked() {
-            if let Some(t) = persp {
-                v.camera.set_from_persp(t.translation, t.rotation_deg);
+            if let (Some(n), Some(open)) = (persp, &mut self.panels.open) {
+                open.map.selection.set([n]);
             }
             ui.close();
         }
@@ -815,6 +817,16 @@ impl BetterGeApp {
             ui.label(format!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed)));
             ui.separator();
             ui.label(RichText::new(format!("{} {}", icons::MOUSE, nav.scheme.label())).weak());
+            if let (Some(open), Some(node)) = (&mut self.panels.open, self.active_camera.node()) {
+                if open.map.is_node(node) {
+                    ui.separator();
+                    if ui.button(format!("{} {}", icons::VIDEO_CAMERA, open.map.name(node)))
+                        .on_hover_text("Aktive Kamera im Szenengrafen auswählen").clicked()
+                    {
+                        open.map.selection.set([node]);
+                    }
+                }
+            }
             if changed {
                 self.persist();
             }
@@ -1078,11 +1090,14 @@ impl BetterGeApp {
         }
         let mut map = map;
         install_camera(&mut map, &mut self.panels.viewport.camera);
+        self.active_camera = Default::default();
+        self.active_camera.sync(&mut map, &mut self.panels.viewport.camera);
         if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
             let c = &mut self.panels.viewport.camera;
             c.position = scene::glam::Vec3::new(x, y, z);
             c.yaw = yaw.to_radians();
             c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
+            c.roll = 0.0;
         }
         self.panels.scenegraph.reset();
         self.panels.object_clipboard = None;
@@ -1162,8 +1177,9 @@ impl BetterGeApp {
     /// Speichern (bzw. "Speichern unter", wenn `ask` oder noch kein Pfad). Aktualisiert `persp` mit der
     /// Editor-Kamera wie GE. Gibt `true` bei Erfolg zurück.
     fn save(&mut self, ask: bool) -> bool {
-        let persp = self.panels.viewport.camera.to_persp();
         let Some(open) = self.panels.open.as_mut() else { return false };
+        self.active_camera.sync(&mut open.map, &mut self.panels.viewport.camera);
+        let persp = self.panels.viewport.camera.to_persp();
         let target = match (ask, open.map.path()) {
             (false, Some(p)) => p.to_path_buf(),
             (_, cur) => {
@@ -1309,9 +1325,15 @@ impl BetterGeApp {
         if viewport.modal_transform.is_none() && o.map.in_transaction() && !ctx.input(|i| i.pointer.any_down()) {
             o.map.commit_transaction();
         }
+        if self.active_camera.sync(&mut o.map, &mut viewport.camera) {
+            ctx.request_repaint();
+        }
         let changes = o.map.take_changes();
         let planes_changed = changes.planes_changed.clone();
-        if changes.structure_changed || !changes.attributes_changed.is_empty() || !changes.transforms_changed.is_empty() {
+        // Avoid scanning the entire scene for the sun on every camera movement.
+        if changes.structure_changed || changes.attributes_changed.iter().chain(&changes.transforms_changed)
+            .any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::Light)
+        {
             apply_sun(&mut self.panels.viewport.render_settings, &o.map);
         }
         let mut rebuild = std::mem::take(&mut self.force_instance_upload);
@@ -1844,7 +1866,8 @@ pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Resu
 
 /// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.
 pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3, scene::glam::Vec3)) -> Result<String, SceneError> {
-    let save_view = map.persp_camera().is_some() || !map.has_camera();
+    // Existing cameras already carry their own pose. Only synthesize a missing camera.
+    let save_view = !map.has_camera();
     let rep = map.save_with(target, &SaveOptions { persp: save_view.then_some(persp) })?;
     let mut msg = format!("Gespeichert: {}", rep.i3d.display());
     if let Some(s) = &rep.shapes {

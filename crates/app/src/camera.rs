@@ -34,6 +34,8 @@ pub struct EditorCamera {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default)]
+    pub roll: f32,
     /// Abstand zum Orbit-Drehpunkt (Blender-Schema) entlang der Blickrichtung.
     pub orbit_distance: f32,
     pub fov_y: f32,
@@ -46,6 +48,7 @@ impl Default for EditorCamera {
             position: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
+            roll: 0.0,
             orbit_distance: 120.0,
             fov_y: 60f32.to_radians(),
             near: 0.1,
@@ -64,7 +67,9 @@ impl EditorCamera {
 
     pub fn right(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
-        Vec3::new(cy, 0.0, -sy)
+        let right = Vec3::new(cy, 0.0, -sy);
+        let (s, c) = self.roll.sin_cos();
+        right * c + right.cross(self.forward()) * s
     }
 
     pub fn up(&self) -> Vec3 {
@@ -87,11 +92,12 @@ impl EditorCamera {
         self.position = eye;
         self.pitch = f.y.clamp(-1.0, 1.0).asin().clamp(-MAX_PITCH, MAX_PITCH);
         self.yaw = (-f.x).atan2(-f.z);
+        self.roll = 0.0;
         self.orbit_distance = len.clamp(MIN_ORBIT, MAX_ORBIT);
     }
 
     pub fn view(&self) -> Mat4 {
-        Mat4::look_to_rh(self.position, self.forward(), Vec3::Y)
+        Mat4::look_to_rh(self.position, self.forward(), self.up())
     }
 
     pub fn proj(&self, aspect: f32) -> Mat4 {
@@ -154,14 +160,13 @@ impl EditorCamera {
 
     /// Übernimmt die i3d-Kamera `persp` (translation, rotation in Grad, R = Rz·Ry·Rx, Blick entlang lokal −Z).
     pub fn set_from_persp(&mut self, translation: Vec3, rotation_deg: Vec3) {
-        let fwd = scene::math::rotation_matrix(rotation_deg) * Vec3::NEG_Z;
-        let dist = self.orbit_distance.max(1.0);
-        self.look_at(translation, translation + fwd * dist);
+        self.position = translation;
+        (self.yaw, self.pitch, self.roll) = scene::math::rotation_matrix(rotation_deg).to_euler(render::glam::EulerRot::YXZ);
     }
 
-    /// Editor-Kamera als `persp`-Werte (translation, rotation in Grad): R = Ry(yaw)·Rx(pitch), ohne Roll.
+    /// Editor-Kamera als i3d-Werte (translation, rotation in Grad).
     pub fn to_persp(self) -> (Vec3, Vec3) {
-        let r = render::glam::Mat3::from_rotation_y(self.yaw) * render::glam::Mat3::from_rotation_x(self.pitch);
+        let r = render::glam::Mat3::from_euler(render::glam::EulerRot::YXZ, self.yaw, self.pitch, self.roll);
         // +0.0 macht aus -0 eine 0 (GE-Format schreibt sonst "-0")
         (self.position + Vec3::ZERO, scene::math::euler_xyz_deg(&r) + Vec3::ZERO)
     }

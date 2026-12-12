@@ -544,6 +544,23 @@ impl MapDocument {
         Ok(out)
     }
 
+    /// Continuous navigation on a user camera is one undo step per gesture.
+    pub fn navigate_camera(&mut self, node: NodeId, transform: Transform, continuous: bool) -> Result<()> {
+        const LABEL: &str = "Kamera bewegen";
+        let (_, delta) = self.apply(&Command::SetTransform { node, transform })?;
+        if continuous && !self.in_transaction() && self.history.redo.is_empty()
+            && self.history.top_id() != self.history.saved_id
+            && self.history.undo.last_mut().is_some_and(|entry| {
+                entry.label == LABEL && entry.deltas.len() == 1 && entry.deltas[0].try_merge(&delta)
+            })
+        {
+            self.after_deltas(&[delta]);
+        } else {
+            self.record_edit(LABEL, delta);
+        }
+        Ok(())
+    }
+
     /// Änderungszähler (steigt bei jeder Änderung von Szene oder Data Planes, auch Undo/Redo).
     pub fn revision(&self) -> u64 {
         self.revision

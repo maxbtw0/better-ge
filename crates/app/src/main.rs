@@ -15,6 +15,7 @@
 mod actions;
 mod app;
 mod camera;
+mod active_camera;
 mod config;
 mod field_overlay;
 mod file_dialog;
