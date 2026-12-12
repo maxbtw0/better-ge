@@ -262,7 +262,16 @@ pub fn remove_shader_commands(m: &Material) -> Vec<Command> {
 /// Wert eines Instanz-Parameters wie GE ihn schreibt: jede Komponente gefolgt von einem Leerzeichen
 /// (`yOffset="-0.00832367 "`; bei mehreren Komponenten [H]).
 pub fn fmt_instance_value(v: &[f32]) -> String {
-    v.iter().map(|&f| format!("{} ", fmt_g(f))).collect()
+    format!("{} ", fmt_shader_values(v))
+}
+
+/// GE-Format bevorzugen, aber beim Ändern eines Kanals keinen Nachbarkanal
+/// runden und keine präzise XML-Grenze überschreiten.
+fn fmt_shader_values(v: &[f32]) -> String {
+    v.iter().map(|&f| {
+        let s = fmt_g(f);
+        if s.parse::<f32>() == Ok(f) { s } else { f.to_string() }
+    }).collect::<Vec<_>>().join(" ")
 }
 
 /// Zwischenüberschrift eines Shader-Abschnitts.
@@ -348,10 +357,48 @@ const SWATCH_W: f32 = 34.0;
 const CHANNEL_W: f32 = 11.0;
 const FIELD_W: f32 = 62.0;
 
+type Limits = (f32, f32);
+const UNBOUNDED: Limits = (f32::NEG_INFINITY, f32::INFINITY);
+
+/// Ein einzelner Grenzwert gilt für alle Kanäle. Fehlerhafte Einträge dürfen
+/// die Zuordnung der folgenden Komponenten nicht verschieben.
+fn component_limits(min: Option<&str>, max: Option<&str>, default: Option<&str>, i: usize) -> Limits {
+    let read = |s: &str| {
+        let mut parts = s.split_ascii_whitespace();
+        let first = parts.next()?;
+        let token = if i == 0 || parts.clone().next().is_none() { first } else { parts.nth(i - 1)? };
+        token.parse::<f32>().ok().filter(|v| v.is_finite())
+    };
+    if min.is_none() && max.is_none() && default.and_then(read).is_some_and(|v| (0.0..=1.0).contains(&v)) {
+        return (0.0, 1.0);
+    }
+    let lo = min.and_then(read).unwrap_or(f32::NEG_INFINITY);
+    let hi = max.and_then(read).unwrap_or(f32::INFINITY);
+    if lo <= hi { (lo, hi) } else { UNBOUNDED }
+}
+
+fn parameter_limits(xml: &ShaderXml, p: &ResolvedParameter) -> [Limits; 4] {
+    let Some(x) = xml.parameter(&p.name) else { return [UNBOUNDED; 4] };
+    std::array::from_fn(|i| component_limits(x.min_value.as_deref(), x.max_value.as_deref(), p.default_value.as_deref(), i))
+}
+
+fn edited_components(original: [f32; 4], mut edited: [f32; 4], limits: [Limits; 4]) -> Option<[f32; 4]> {
+    let mut changed = false;
+    for (i, v) in edited.iter_mut().enumerate() {
+        if !v.is_finite() {
+            *v = original[i];
+        } else if *v != original[i] {
+            *v = v.clamp(limits[i].0, limits[i].1);
+            changed |= *v != original[i];
+        }
+    }
+    changed.then_some(edited)
+}
+
 /// Eingabefelder für 1–4 Komponenten in festen Spalten: vorne der Farbwähler (nur wenn die Kanäle R G B sind, sonst
 /// bleibt der Platz frei), jede Komponente mit Platz für ihren Kanalbuchstaben (farbig unterstrichen, Erklärung als
 /// Tooltip). `Some` bei Änderung.
-fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, value: [f32; 4]) -> Option<[f32; 4]> {
+fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, value: [f32; 4], limits: [Limits; 4]) -> Option<[f32; 4]> {
     let mut v = value;
     let mut changed = false;
     let color = comps >= 3 && channels[..3].iter().map(|c| c.letter).eq([Some('R'), Some('G'), Some('B')]);
@@ -387,7 +434,12 @@ fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, val
             if let Some(l) = ch.letter {
                 ui.painter().text(slot.center(), egui::Align2::CENTER_CENTER, l, egui::FontId::monospace(ui.style().text_styles[&egui::TextStyle::Body].size), channel_color(l));
             }
-            let mut r = ui.add_sized([FIELD_W, h], egui::DragValue::new(c).speed(0.01).max_decimals(4));
+            let (lo, hi) = limits[i];
+            let field = egui::DragValue::new(c).speed(0.01).max_decimals(4).range(lo..=hi).clamp_existing_to_range(false);
+            let mut r = ui.add_sized([FIELD_W, h], field);
+            if limits[i] != UNBOUNDED {
+                r = r.on_hover_text(format!("Bereich: {lo} … {hi}"));
+            }
             if let Some(l) = ch.letter {
                 ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, channel_color(l)));
             }
@@ -397,7 +449,7 @@ fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, val
             changed |= r.changed();
         }
     });
-    changed.then_some(v)
+    if changed { edited_components(value, v, limits) } else { None }
 }
 
 /// Tooltip eines Parameters (Beschreibung, Typ, Gruppe, Default, Bereich).
@@ -541,7 +593,7 @@ fn shader_ui(
                         }
                         None => p.value,
                     };
-                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, value) {
+                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, value, parameter_limits(xml, p)) {
                         edit_in_transaction(
                             map,
                             &format!("Instanz-Parameter {}", p.name),
@@ -573,8 +625,8 @@ fn shader_ui(
                     ui.label(RichText::new(format!("Array [{n}] (nur Anzeige)")).color(weak));
                 } else {
                     let comps = p.kind.components().clamp(1, 4);
-                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, p.value) {
-                        let value = fmt_floats(&v[..comps]);
+                    if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, p.value, parameter_limits(xml, p)) {
+                        let value = fmt_shader_values(&v[..comps]);
                         edit_in_transaction(map, &format!("Shader-Parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
                     }
                 }
@@ -788,6 +840,35 @@ fn pick_texture(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_limits_follow_xml_per_component() {
+        let hsl = |i| component_limits(Some("-1 0 0"), Some("1 4 8"), Some("0 1 1"), i);
+        assert_eq!([hsl(0), hsl(1), hsl(2)], [(-1., 1.), (0., 4.), (0., 8.)]);
+        assert_eq!(component_limits(Some("0.001"), Some("1"), None, 0), (0.001, 1.));
+        assert_eq!(component_limits(Some("-10"), None, Some("0"), 2), (-10., f32::INFINITY));
+        assert_eq!(component_limits(None, Some("2"), Some("0"), 0), (f32::NEG_INFINITY, 2.));
+        assert_eq!(component_limits(Some("2"), Some("1"), None, 0), UNBOUNDED);
+        assert_eq!(component_limits(Some("0 bad -2"), Some("1"), None, 2), (-2., 1.));
+    }
+
+    #[test]
+    fn shader_limits_only_infer_normalized_defaults() {
+        let infer = |i| component_limits(None, None, Some("0 1 -1 1.5"), i);
+        assert_eq!([infer(0), infer(1), infer(2), infer(3)], [(0., 1.), (0., 1.), UNBOUNDED, UNBOUNDED]);
+        assert_eq!(component_limits(None, None, None, 0), UNBOUNDED);
+    }
+
+    #[test]
+    fn shader_limits_preserve_unedited_outliers() {
+        let original = [1.2345678, -2., 0.5, 0.];
+        let limits = [(0., 1.); 4];
+        assert_eq!(edited_components(original, original, limits), None);
+        let edited = edited_components(original, [original[0], -2., 5., -4.], limits).unwrap();
+        assert_eq!(edited, [original[0], -2., 1., 0.]);
+        assert_eq!(parse_floats(&fmt_instance_value(&edited)), edited);
+        assert_eq!(parse_floats(&fmt_shader_values(&edited)), edited);
+    }
     use crate::render_sync::tests::doc;
 
     const XML: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
