@@ -237,6 +237,7 @@ pub struct RenderSync {
     sigs: HashMap<NodeId, NodeSig>,
     /// Hervorgehobene Nodes; der Wert erlaubt auch für ausgeblendete Meshes eine Markierung.
     highlighted: HashMap<NodeId, bool>,
+    selection_snapshot: Option<Vec<(NodeId, bool)>>,
     /// TerrainTransformGroup (für Transform-/Sichtbarkeitsupdates).
     pub terrain: Option<NodeId>,
     /// materialIds in Dokumentreihenfolge beim Extrahieren (Instanzen speichern Positionen darin).
@@ -442,6 +443,9 @@ impl RenderSync {
     /// Übernimmt Änderungen. Bei `rebuild` sind `instances` veraltet – der Aufrufer extrahiert neu.
     pub fn apply_changes(&mut self, map: &MapDocument, changes: &ChangeSet) -> SyncUpdate {
         let mut up = SyncUpdate::default();
+        if changes.structure_changed {
+            self.selection_snapshot = None;
+        }
         // Material-Attribute ändern nur die Materialtabelle; neue/entfernte/umsortierte Materialien
         // verschieben die Indizes der Instanzen → Neuaufbau.
         let materials_moved = changes.materials_changed
@@ -541,6 +545,12 @@ impl RenderSync {
 
     /// Hervorhebung an `map.selection` anpassen (ausgewählte Nodes inkl. Teilbaum). Gibt geänderte Slots zurück.
     pub fn sync_selection(&mut self, map: &MapDocument) -> Vec<u32> {
+        // Even an unchanged selection can gain children or inherit visibility.
+        let selected = map.selection.nodes().iter().map(|&n| (n, map.is_visible(n)));
+        if self.selection_snapshot.as_ref().is_some_and(|last| selected.clone().eq(last.iter().copied())) {
+            return Vec::new();
+        }
+        self.selection_snapshot = Some(selected.collect());
         let mut now = HashMap::new();
         for &sel in map.selection.nodes() {
             let hidden_subtree = !map.is_visible(sel);

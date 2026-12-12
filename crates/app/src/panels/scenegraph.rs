@@ -1,7 +1,7 @@
 //! Scenegraph: Baumansicht des [`MapDocument`] mit virtuellem Scrollen (nur sichtbare Zeilen werden
 //! gezeichnet), Lazy-Aufklappen, Suche, Mehrfachauswahl, Sichtbarkeit, Umbenennen, Löschen, Drag&Drop.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke};
 use egui_phosphor::regular as icons;
@@ -70,9 +70,10 @@ pub struct ScenegraphState {
     search: String,
     search_open: bool,
     expanded: HashSet<NodeId>,
-    rows: Vec<Row>,
+    rows: Arc<[Row]>,
+    order: Arc<[NodeId]>,
     rows_valid: bool,
-    hits: Vec<NodeId>,
+    hits: Arc<[NodeId]>,
     hits_for: Option<String>,
     anchor: Option<NodeId>,
     /// (Node, Text, Fokus schon gesetzt)
@@ -104,7 +105,8 @@ impl ScenegraphState {
 
     pub fn rows(&mut self, map: &MapDocument) -> &[Row] {
         if !self.rows_valid {
-            self.rows = flatten(map, &self.expanded);
+            self.rows = flatten(map, &self.expanded).into();
+            self.order = self.rows.iter().map(|r| r.node).collect();
             self.rows_valid = true;
         }
         &self.rows
@@ -168,8 +170,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     ui.label(RichText::new(format!("{} Knoten · {} ausgewählt", map.node_count(), map.selection.len())).small().color(theme.text_weak.c()));
     ui.separator();
 
-    let list = st.rows(map).to_vec();
-    let order: Vec<NodeId> = list.iter().map(|r| r.node).collect();
+    st.rows(map);
+    let list = st.rows.clone();
+    let order = st.order.clone();
     let mut area = egui::ScrollArea::vertical().id_salt("scenegraph").auto_shrink([false, false]);
     if let Some(i) = st.scroll_to.take() {
         let view_h = ui.available_height();
@@ -214,7 +217,7 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
         return;
     }
     if st.hits_for.as_deref() != Some(st.search.as_str()) {
-        st.hits = search(map, &st.search);
+        st.hits = search(map, &st.search).into();
         st.hits_for = Some(st.search.clone());
     }
     if st.hits.is_empty() {
@@ -286,7 +289,7 @@ fn row_ui(
     map: &MapDocument,
     row: &Row,
     next: Option<&Row>,
-    order: &[NodeId],
+    order: &Arc<[NodeId]>,
     searching: bool,
     row_h: f32,
     theme: &Theme,
@@ -433,7 +436,7 @@ fn row_ui(
             keys.held(Gesture::ToggleSelection, i.modifiers),
             keys.held(Gesture::RangeSelection, i.modifiers),
         ));
-        let order = order.to_vec();
+        let order = order.clone();
         let anchor = st.anchor;
         if !range {
             st.anchor = Some(n);
