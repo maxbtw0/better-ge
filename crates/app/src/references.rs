@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -236,8 +236,19 @@ struct Done {
     result: Result<RefFileData, String>,
 }
 
+impl Done {
+    fn bytes(&self) -> usize {
+        self.result.as_ref().map_or(0, |d| {
+            d.geometry.vertices.len() * std::mem::size_of::<render::Vertex>()
+                + d.geometry.indices.len() * 4
+                + d.pick.values().map(|m| m.positions.len() * 12 + m.indices.len() * 4).sum::<usize>()
+        })
+    }
+}
+
 #[derive(Default)]
 struct QueueState {
+    queued_bytes: usize,
     jobs: VecDeque<Job>,
     closed: bool,
 }
@@ -254,7 +265,7 @@ pub struct RefLibrary {
     flat: Vec<Arc<Vec<FlatInstance>>>,
     shared: Option<Shared>,
     rx: Option<Receiver<Done>>,
-    tx: Option<Sender<Done>>,
+    tx: Option<SyncSender<Done>>,
     notify: Arc<dyn Fn() + Send + Sync>,
     workers: usize,
     warned_cycles: HashSet<(usize, usize)>,
@@ -267,7 +278,7 @@ pub struct RefLibrary {
 impl RefLibrary {
     /// Bibliothek mit `workers` Lade-Threads (0 = nur synchron über [`Self::load_blocking`], für Tests).
     pub fn new(paths: PathConfig, workers: usize, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(workers.max(1) * 2);
         RefLibrary {
             paths,
             files: Vec::new(),
@@ -332,7 +343,7 @@ impl RefLibrary {
         if let Some(sh) = self.ensure_workers() {
             let (lock, cv) = &*sh;
             lock.lock().unwrap_or_else(|e| e.into_inner()).jobs.push_back(Job { index: i, path: path.to_path_buf() });
-            cv.notify_one();
+            cv.notify_all();
         }
         i
     }
@@ -376,14 +387,19 @@ impl RefLibrary {
     pub fn pump(&mut self, upload: &mut dyn FnMut(&GeometryBatch) -> Result<u32, String>, budget: usize) -> usize {
         let mut n = 0;
         let mut used = 0usize;
-        while used < budget {
+        let start = Instant::now();
+        while used < budget && (n == 0 || start.elapsed() < std::time::Duration::from_millis(5)) {
             let Some(rx) = &self.rx else { break };
             let done = match rx.try_recv() {
                 Ok(d) => d,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             };
-            if let Ok(d) = &done.result {
-                used += d.geometry.vertices.len() * std::mem::size_of::<render::Vertex>() + d.geometry.indices.len() * 4;
+            let bytes = done.bytes();
+            used += bytes;
+            if let Some(sh) = &self.shared {
+                let (lock, cv) = &**sh;
+                lock.lock().unwrap_or_else(|e| e.into_inner()).queued_bytes -= bytes;
+                cv.notify_all();
             }
             self.integrate(done, upload);
             n += 1;
@@ -562,7 +578,7 @@ impl Drop for RefLibrary {
     }
 }
 
-fn worker(shared: Shared, tx: Sender<Done>, notify: Arc<dyn Fn() + Send + Sync>, paths: PathConfig) {
+fn worker(shared: Shared, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, paths: PathConfig) {
     let (lock, cv) = &*shared;
     loop {
         let job = {
@@ -578,7 +594,20 @@ fn worker(shared: Shared, tx: Sender<Done>, notify: Arc<dyn Fn() + Send + Sync>,
             }
         };
         let result = load_ref_file(&job.path, &paths);
-        if tx.send(Done { index: job.index, result }).is_err() {
+        let done = Done { index: job.index, result };
+        let bytes = done.bytes();
+        {
+            // Permit one oversized file to make progress. Never hold the queue lock during send.
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !q.closed && q.queued_bytes != 0 && q.queued_bytes + bytes > 128 << 20 {
+                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+            if q.closed {
+                return;
+            }
+            q.queued_bytes += bytes;
+        }
+        if tx.send(done).is_err() {
             return;
         }
         notify();
