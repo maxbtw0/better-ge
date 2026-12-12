@@ -22,6 +22,7 @@ pub enum Command {
     Delete,
     Rename,
     Focus,
+    PlaceAtClick,
     FlyForward,
     FlyBackward,
     FlyLeft,
@@ -84,7 +85,7 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
     ),
     (
         "Transformieren",
-        &[GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoCancel],
+        &[GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoCancel, PlaceAtClick],
         &[Gesture::InvertSnap],
     ),
     (
@@ -115,6 +116,7 @@ impl Command {
             Command::Delete => ("Auswahl löschen", NONE, Key::Delete, Editor),
             Rename => ("Auswahl umbenennen", NONE, F2, Editor),
             Focus => ("Auswahl fokussieren", NONE, F, View),
+            PlaceAtClick => ("Auswahl an Klickposition setzen", CTRL, B, View),
             FlyForward => ("Vorwärts", NONE, W, Fly),
             FlyBackward => ("Rückwärts", NONE, S, Fly),
             FlyLeft => ("Nach links", NONE, A, Fly),

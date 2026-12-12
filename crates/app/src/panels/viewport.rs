@@ -50,6 +50,8 @@ pub struct ViewportState {
     pub fields: crate::field_overlay::FieldViewState,
     /// Splines: GPU-Linien, Overlay und Punkt-Ziehen.
     pub splines: crate::spline_overlay::SplineViewState,
+    /// Strg+B: der nächste Linksklick setzt die Auswahl an die getroffene Stelle.
+    pub placing: bool,
 }
 
 /// Mausrad-Ereignisse dieses Frames in "Rasten" (positiv = Rad vom Nutzer weg).
@@ -65,6 +67,42 @@ pub fn wheel_notches(events: &[egui::Event]) -> f32 {
             _ => None,
         })
         .sum()
+}
+
+/// Pick-Strahl durch eine Bildschirmposition, ab der Near-Plane; dazu cos(Strahl, Blickrichtung) für den Far-Test.
+fn click_ray(camera: &EditorCamera, rect: egui::Rect, pos: egui::Pos2) -> (crate::picking::Ray, f32) {
+    let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
+    let mut ray = camera.ray(ndc, rect.width() / rect.height());
+    let cos = ray.dir.dot(camera.forward()).max(1e-8);
+    ray.origin += ray.dir * (camera.near / cos);
+    (ray, cos)
+}
+
+/// Platzier-Modus (Strg+B): Linksklick setzt die Auswahl auf die Oberfläche unter dem Mauszeiger, Esc bricht ab.
+/// Navigation (RMB/MMB) bleibt möglich. Gibt `true` zurück, solange der Modus die Eingabe besitzt.
+fn place_input(ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, rect: egui::Rect, resp: &egui::Response, keys: Option<&Keybinds>) -> bool {
+    if o.map.selection.is_empty() || keys.is_some_and(|k| k.take(ui.ctx(), Command::GizmoCancel)) {
+        st.placing = false;
+        return true;
+    }
+    if resp.hovered() && !st.navigating {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let (ray, cos) = click_ray(&st.camera, rect, pos);
+            let skip = crate::placement::moved_nodes(&o.map);
+            let max_dist = (st.camera.far - st.camera.near) / cos;
+            match crate::placement::surface_point(o, &ray, st.camera.position, st.render_settings.use_view_distance, max_dist, &skip) {
+                Some(p) => {
+                    crate::placement::move_selection_to(&mut o.map, p);
+                    st.placing = false;
+                }
+                None => tracing::info!("Keine Oberfläche unter dem Mauszeiger"),
+            }
+        }
+    }
+    true
 }
 
 /// Gibt `true` zurück, wenn der Datei-Dialog geöffnet werden soll.
@@ -138,6 +176,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         }
         _ => false,
     };
+    // ---- Strg+B: Auswahl an die angeklickte Stelle setzen (vor Gizmo und Picking)
+    if let (Some(k), Some(o)) = (tool_keys, open.as_deref()) {
+        if !modal_consumed && st.loading.is_none() && k.take(ui.ctx(), Command::PlaceAtClick) {
+            st.placing = !o.map.selection.is_empty();
+        }
+    }
+    if st.fields.draw.is_some() || modal_consumed {
+        st.placing = false;
+    }
+    let tool_consumed = tool_consumed
+        || (st.placing
+            && match open.as_deref_mut() {
+                Some(o) if shortcuts_enabled && st.loading.is_none() => place_input(ui, st, o, rect, &resp, tool_keys),
+                _ => false,
+            });
     if tool_consumed {
         ui.ctx().request_repaint();
     }
@@ -182,10 +235,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if let Some(o) = open.as_deref_mut() {
         if resp.clicked() && !gizmo_consumed && !overlay_consumed {
             if let Some(pos) = resp.interact_pointer_pos() {
-                let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
-                let mut ray = st.camera.ray(ndc, rect.width() / rect.height());
-                let cos = ray.dir.dot(st.camera.forward()).max(1e-8);
-                ray.origin += ray.dir * (st.camera.near / cos);
+                let (ray, cos) = click_ray(&st.camera, rect, pos);
                 let t = std::time::Instant::now();
                 let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance)
                     .filter(|&(_, distance)| distance * cos <= st.camera.far - st.camera.near);
@@ -255,6 +305,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         painter.rect_filled(bounds, theme.compact_radius(), theme.bg_input.c());
         painter.galley(bounds.min + padding, galley, color);
     };
+    if st.placing && has_map && st.loading.is_none() {
+        badge(inset.center_top(), Align2::CENTER_TOP, format!("Klicken: Auswahl hierhin setzen · {} bricht ab", keys.text(Command::GizmoCancel)));
+    }
     if let Some(loading) = &st.loading {
         badge(rect.center(), Align2::CENTER_CENTER, loading.clone());
         return false;
@@ -565,6 +618,7 @@ mod tests {
             settings_changed: false,
             fields: Default::default(),
             splines: Default::default(),
+            placing: false,
         };
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
         let mut requested = false;
@@ -638,6 +692,7 @@ mod tests {
             settings_changed: false,
             fields: Default::default(),
             splines: Default::default(),
+            placing: false,
         }
     }
 
@@ -979,6 +1034,76 @@ mod tests {
         h.button(far, PointerButton::Primary, true);
         h.button(far, PointerButton::Primary, false);
         assert!(h.o.map.selection.is_empty(), "Klick ins Leere hebt die Auswahl auf");
+    }
+
+    // ---------------------------------------------------------------- Strg+B
+
+    fn click(h: &mut Harness, world: Vec3) {
+        let p = h.screen(world);
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        h.button(p, PointerButton::Primary, true);
+        h.button(p, PointerButton::Primary, false);
+    }
+
+    /// Strg+B, dann Klick: Auswahl landet auf der Bodenebene (ohne Terrain), Esc bricht ab, ein Undo-Schritt.
+    #[test]
+    fn ctrl_b_places_selection_at_clicked_point() {
+        let mut h = Harness::new();
+        let (a, b, c) = (node(&h.o, "a"), node(&h.o, "b"), node(&h.o, "c"));
+        h.o.map.selection.set([c]);
+        h.key_with(egui::Key::B, egui::Modifiers::COMMAND);
+        assert!(h.st.placing);
+        h.key(egui::Key::Escape);
+        assert!(!h.st.placing, "Esc bricht ab");
+        assert_eq!(h.o.map.selection.nodes(), [c], "Esc lässt die Auswahl stehen");
+
+        h.key_with(egui::Key::B, egui::Modifiers::COMMAND);
+        let target = Vec3::new(2.0, 0.0, -1.5);
+        click(&mut h, target);
+        assert!(!h.st.placing);
+        let w = h.o.map.world_matrix(c).unwrap().w_axis.truncate();
+        assert!(w.abs_diff_eq(target, 1e-3), "{w}");
+        assert_eq!(h.o.map.selection.nodes(), [c], "Klick wählt nichts anderes");
+        assert!(h.o.map.undo());
+        assert!(h.o.map.world_matrix(c).unwrap().w_axis.truncate().abs_diff_eq(Vec3::new(0.0, 0.0, 5.0), 1e-6));
+
+        // Mehrfachauswahl: Pivot (Primärauswahl) landet am Punkt, Kind b wird nicht doppelt bewegt
+        h.o.map.selection.set([a, b, c]);
+        h.o.map.selection.set_primary(c);
+        h.key_with(egui::Key::B, egui::Modifiers::COMMAND);
+        click(&mut h, target);
+        let wc = h.o.map.world_matrix(c).unwrap().w_axis.truncate();
+        let wa = h.o.map.world_matrix(a).unwrap().w_axis.truncate();
+        let wb = h.o.map.world_matrix(b).unwrap().w_axis.truncate();
+        assert!(wc.abs_diff_eq(target, 1e-3), "{wc}");
+        assert!(wa.abs_diff_eq(target - Vec3::new(0.0, 0.0, 5.0), 1e-3), "Abstand bleibt: {wa}");
+        assert!((wb - wa).abs_diff_eq(Vec3::X, 1e-5), "Kind relativ unverändert");
+    }
+
+    /// Strg+B setzt auf die Mesh-Oberfläche; das verschobene Objekt selbst ist kein Ziel.
+    #[test]
+    fn ctrl_b_places_on_mesh_surface_but_not_on_itself() {
+        let mut h = Harness::new();
+        let cube = h.o.map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+        let (_, table) = crate::render_sync::build_geometry(&h.o.map);
+        h.o.table = table;
+        h.o.sync = crate::render_sync::RenderSync::extract(&h.o.map, &h.o.table);
+        let id: u32 = h.o.map.attr(cube, "shapeId").unwrap().parse().unwrap();
+        let top = h.o.map.shape_entity(id).unwrap().as_mesh().unwrap().positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!(top > 0.1);
+        let c = node(&h.o, "c");
+        h.o.map.selection.set([c]);
+        h.key_with(egui::Key::B, egui::Modifiers::COMMAND);
+        click(&mut h, Vec3::new(0.1, top, 0.1));
+        let w = h.o.map.world_matrix(c).unwrap().w_axis.truncate();
+        assert!(w.abs_diff_eq(Vec3::new(0.1, top, 0.1), 1e-3), "auf dem Würfel: {w}");
+
+        // Würfel selbst platzieren: der Strahl geht durch ihn hindurch auf den Boden
+        h.o.map.selection.set([cube]);
+        h.key_with(egui::Key::B, egui::Modifiers::COMMAND);
+        click(&mut h, Vec3::new(0.1, top, 0.1));
+        let w = h.o.map.world_matrix(cube).unwrap().w_axis.truncate();
+        assert!(w.y.abs() < 1e-3, "nicht auf sich selbst: {w}");
     }
 
     // ---------------------------------------------------------------- Splines

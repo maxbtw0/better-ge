@@ -232,6 +232,7 @@ impl BetterGeApp {
                 gizmo: config.gizmo,
                 gizmo_drag: None,
                 splines: Default::default(),
+                placing: false,
                 blender_transforms: config.blender_transforms,
                 blender_z_up_keys: config.blender_z_up_keys,
                 transform_guides: config.transform_guides,
@@ -548,6 +549,10 @@ impl BetterGeApp {
         }
         if ui.add_enabled(has_sel, egui::Button::new(format!("{} Auswahl fokussieren", icons::CROSSHAIR)).shortcut_text(self.config.keybinds.text(Command::Focus))).clicked() {
             self.focus_selection();
+            ui.close();
+        }
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} An Klickposition setzen", icons::MAP_PIN)).shortcut_text(self.config.keybinds.text(Command::PlaceAtClick))).clicked() {
+            self.panels.viewport.placing = true;
             ui.close();
         }
         ui.separator();

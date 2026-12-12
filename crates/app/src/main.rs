@@ -27,6 +27,7 @@ mod loader;
 mod logging;
 mod panels;
 mod picking;
+mod placement;
 mod references;
 mod render_sync;
 mod scene_model;

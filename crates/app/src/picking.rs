@@ -191,11 +191,24 @@ pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]
 /// Wählt das nächste sichtbare Shape unter dem Strahl. `cam` für Sichtweite/LOD (wie beim Rendern).
 /// Treffer auf Inhalte einer Referenz wählen den ReferenceNode (Slot-Zuordnung in [`RenderSync`]).
 pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
+    pick_excluding(map, sync, refs, ray, cam, use_view_distance, &|_| false)
+}
+
+/// Wie [`pick`], überspringt aber Slots, deren Node `skip` ist (Strg+B: die verschobenen Objekte selbst).
+pub fn pick_excluding(
+    map: &MapDocument,
+    sync: &RenderSync,
+    refs: Option<&RefLibrary>,
+    ray: &Ray,
+    cam: Vec3,
+    use_view_distance: bool,
+    skip: &dyn Fn(NodeId) -> bool,
+) -> Option<(NodeId, f32)> {
     let mut cands: Vec<(f32, usize)> = Vec::new();
     for i in sync.pick_tree.candidates(ray, sync.spheres.len()) {
         let (inst, s) = (&sync.instances[i], &sync.spheres[i]);
         // Ausgeblendete Meshes können im Szenengraphen gewählt werden; projizierte Decals sind weiterhin anklickbar.
-        if !inst.visible || inst.shadow_only || sync.selection_only(i) {
+        if !inst.visible || inst.shadow_only || sync.selection_only(i) || skip(sync.slot_node[i]) {
             continue;
         }
         let clip = if use_view_distance { inst.clip_distance } else { f32::INFINITY };
