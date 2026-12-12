@@ -198,7 +198,7 @@ impl BetterGeApp {
             textures,
             console: ConsoleState::new(logs),
             viewport: ViewportState {
-                camera: config.camera,
+                camera: EditorCamera::default(),
                 nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },
                 render_settings: render::RenderSettings {
                     show_grid: config.show_grid,
@@ -1089,9 +1089,7 @@ impl BetterGeApp {
             tracing::warn!("Terrain: {n}");
         }
         let mut map = map;
-        install_camera(&mut map, &mut self.panels.viewport.camera);
-        self.active_camera = Default::default();
-        self.active_camera.sync(&mut map, &mut self.panels.viewport.camera);
+        self.active_camera = install_camera(&mut map, &mut self.panels.viewport.camera);
         if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
             let c = &mut self.panels.viewport.camera;
             c.position = scene::glam::Vec3::new(x, y, z);
@@ -1830,17 +1828,11 @@ fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings, keys: &Key
     changed
 }
 
-pub(crate) fn install_camera(map: &mut MapDocument, camera: &mut EditorCamera) {
+pub(crate) fn install_camera(map: &mut MapDocument, camera: &mut EditorCamera) -> crate::active_camera::ActiveCamera {
     map.pin_editor_camera();
-    if let Some(c) = map.persp_camera() {
-        let t = map.local_transform(c);
-        camera.set_from_persp(t.translation, t.rotation_deg);
-    } else if !map.has_camera() {
-        let (pos, rot) = camera.to_persp();
-        if let Err(e) = map.set_persp_camera(pos, rot) {
-            tracing::warn!("Editor-Kamera konnte nicht angelegt werden: {e}");
-        }
-    }
+    let mut active = crate::active_camera::ActiveCamera::default();
+    active.sync(map, camera);
+    active
 }
 
 pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Result<(), SceneError> {
@@ -1907,7 +1899,8 @@ impl eframe::App for BetterGeApp {
             self.panels.viewport.stats = viewport_render::stats(rs);
         }
         self.poll_load(frame);
-        if std::mem::take(&mut self.new_map_pending) && self.load_job.is_none() {
+        // Even without a file, expose the active camera in the scene graph and attributes.
+        if self.load_job.is_none() && (std::mem::take(&mut self.new_map_pending) || self.panels.open.is_none()) {
             self.install(frame, crate::loader::new_map(self.config.paths()), None);
             tracing::info!(success = true, "Neue Map angelegt – Speicherort wird beim ersten Speichern gewählt");
         }

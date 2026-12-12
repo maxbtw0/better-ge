@@ -85,7 +85,7 @@ impl Default for EditorCamera {
             orthographic: false,
             ortho_height: HEIGHT.default as f32,
         };
-        c.look_at(Vec3::new(-90.0, 70.0, 110.0), Vec3::new(0.0, 0.0, 0.0));
+        c.look_at(Vec3::splat(20.0), Vec3::ZERO);
         c
     }
 }

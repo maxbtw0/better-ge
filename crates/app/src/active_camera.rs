@@ -31,21 +31,35 @@ impl ActiveCamera {
             .or_else(|| self.node.filter(camera))
             .or_else(|| map.persp_camera())
             .or_else(|| map.nodes().iter().copied().find(camera));
-        let Some(node) = next else {
-            *self = Self::default();
-            return false;
+        let node = match next {
+            Some(n) => n,
+            None => {
+                *view = EditorCamera::default();
+                let (pos, rot) = view.to_persp();
+                match map.set_persp_camera(pos, rot) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        tracing::warn!("Editor-Kamera konnte nicht angelegt werden: {e}");
+                        return false;
+                    }
+                }
+            }
         };
         let Some(world) = map.world_matrix(node) else {
             return false;
         };
         let projection_changed = view.read_projection(map, node);
-        if self.node != next || self.world != Some(world) {
+        if self.node != Some(node) || self.world != Some(world) {
             // Selection, attribute edits, parent transforms and undo take priority.
-            let rotation = parent_rotation(map, node)
-                * scene::math::rotation_matrix(map.local_transform(node).rotation_deg);
-            view.position = world.w_axis.truncate();
-            (view.yaw, view.pitch, view.roll) = rotation.to_euler(scene::glam::EulerRot::YXZ);
-            self.node = next;
+            let local = map.local_transform(node);
+            if map.parent(node).is_none() {
+                view.set_from_persp(local.translation, local.rotation_deg);
+            } else {
+                let rotation = parent_rotation(map, node) * scene::math::rotation_matrix(local.rotation_deg);
+                view.position = world.w_axis.truncate();
+                (view.yaw, view.pitch, view.roll) = rotation.to_euler(scene::glam::EulerRot::YXZ);
+            }
+            self.node = Some(node);
             self.last_move = None;
         } else {
             let old = self.last_view.unwrap();
@@ -100,6 +114,35 @@ mod tests {
     use super::*;
     use crate::render_sync::tests::doc;
     use scene::glam::Vec3;
+
+    #[test]
+    fn missing_camera_starts_at_twenty_and_looks_at_origin_even_after_deletion() {
+        let mut map = crate::loader::new_map(scene::PathConfig::default()).map;
+        let mut view = EditorCamera::default();
+        view.position = Vec3::splat(-123.0);
+        view.orthographic = true;
+        let mut active = crate::app::install_camera(&mut map, &mut view);
+        assert!(!map.is_modified());
+        for pass in 0..2 {
+            if pass == 1 {
+                view.position = Vec3::X;
+                active.sync(&mut map, &mut view);
+                map.selection.set([active.node().unwrap()]);
+                crate::actions::delete_selection(&mut map).unwrap();
+                active.sync(&mut map, &mut view);
+            }
+            let cam = map.persp_camera().unwrap();
+            assert_eq!(active.node(), Some(cam));
+            assert_eq!(map.roots(), [cam]);
+            assert_eq!(map.local_transform(cam).translation, Vec3::splat(20.0));
+            assert!(view.pivot().abs_diff_eq(Vec3::ZERO, 0.0001));
+            assert!(!view.orthographic);
+        }
+        assert!(map.undo());
+        active.sync(&mut map, &mut view);
+        assert_eq!(map.roots().len(), 1);
+        assert_eq!(view.position, Vec3::X);
+    }
 
     #[test]
     fn navigation_and_attributes_update_each_other() {
