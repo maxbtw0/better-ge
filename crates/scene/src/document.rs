@@ -494,7 +494,8 @@ impl MapDocument {
                 ] {
                     self.doc.set(cam, k, v);
                 }
-                self.doc.insert_child(scene, 0, cam)?;
+                // Mod XML addresses existing roots by index (e.g. 0> for the main object).
+                self.doc.append_child(scene, cam)?;
                 self.after_structure_change(&[cam], &[cam], None);
                 cam
             }

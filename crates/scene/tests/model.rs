@@ -542,7 +542,24 @@ fn persp_camera() {
     assert!(m.persp_camera().is_none());
     let cam = m.set_persp_camera(Vec3::ONE, Vec3::ZERO).unwrap();
     assert_eq!(m.persp_camera(), Some(cam));
-    assert_eq!(m.roots()[0], cam);
+    assert_eq!(m.roots().last(), Some(&cam));
+}
+
+#[test]
+fn persp_preserves_mod_root_on_save_and_reload() {
+    let mut m = open(r#"<i3D><Scene><TransformGroup name="mod" nodeId="1"/></Scene></i3D>"#);
+    let dir = common::scratch("persp_mod");
+    let path = dir.join("mod.i3d");
+    for pos in [Vec3::ONE, Vec3::new(4.5, 6.0, -8.0)] {
+        let rot = Vec3::new(-20.0, 90.0, 0.0);
+        m.save_with(&path, &SaveOptions { persp: Some((pos, rot)) }).unwrap();
+        m = open(&std::fs::read_to_string(&path).unwrap());
+        let cam = m.persp_camera().unwrap();
+        assert_eq!(m.roots(), [by_name(&m, "mod"), cam]);
+        assert_eq!(m.attr(cam, "visibility").as_deref(), Some("false"));
+        assert_eq!(m.local_transform(cam).translation, pos);
+        assert_eq!(m.local_transform(cam).rotation_deg, rot);
+    }
 }
 
 #[test]
