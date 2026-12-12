@@ -219,6 +219,7 @@ pub struct RenderSync {
     pub instances: Vec<SceneInstance>,
     /// Bounding-Sphere (Welt) pro Slot.
     pub spheres: Vec<Vec4>,
+    pub pick_tree: crate::picking::PickTree,
     /// Node pro Slot (bei Referenz-Inhalten der ReferenceNode).
     pub slot_node: Vec<NodeId>,
     /// shapeId pro Slot (bei Referenz-Inhalten die shapeId in der Referenzdatei).
@@ -372,6 +373,7 @@ impl RenderSync {
                 rs.node_slots.insert(n, (start, count));
             }
         }
+        rs.pick_tree.refit(&rs.spheres, 0, rs.spheres.len());
         rs
     }
 
@@ -504,6 +506,7 @@ impl RenderSync {
                 }
             }
         }
+        let mut moved = Vec::new();
         for &n in &changes.transforms_changed {
             if Some(n) == self.terrain {
                 if let Some(m) = map.world_matrix(n) {
@@ -532,12 +535,20 @@ impl RenderSync {
                 if model_changed {
                     inst.model = model;
                     self.spheres[i] = world_sphere(&model, self.slot_sphere[i]);
+                    moved.push(i);
                     up.decal_geometry_changed |= self.slot_decal[i].is_some();
                 }
                 inst.visible = visible;
                 if (model_changed || visible_changed || lod_changed) && touched.insert(s) {
                     up.slots.push(s);
                 }
+            }
+        }
+        if moved.len() > self.spheres.len() / 64 {
+            self.pick_tree.refit(&self.spheres, 0, self.spheres.len());
+        } else {
+            for i in moved {
+                self.pick_tree.refit(&self.spheres, i, i + 1);
             }
         }
         up

@@ -1,6 +1,6 @@
 //! Picking auf der CPU: Strahl gegen Bounding-Spheres, dann gegen die Dreiecke des Meshes (lokal).
 
-use render::glam::{Mat4, Vec3};
+use render::glam::{Mat4, Vec3, Vec4};
 use render::culling::within_view_distance;
 use scene::{MapDocument, NodeId};
 
@@ -18,6 +18,114 @@ impl Ray {
     #[cfg(test)]
     pub fn at(&self, t: f32) -> Vec3 {
         self.origin + self.dir * t
+    }
+}
+
+/// BVH over contiguous scene slots. Keeping slot order preserves ties and makes
+/// appends and refitting moved objects independent of the rest of the map.
+#[derive(Clone, Debug, Default)]
+pub struct PickTree {
+    levels: Vec<Vec<Bounds>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Bounds(Vec3, Vec3);
+
+impl Bounds {
+    fn intersects(self, ray: &Ray) -> bool {
+        let mut near = 0.0_f32;
+        let mut far = f32::INFINITY;
+        for axis in 0..3 {
+            let origin = ray.origin[axis];
+            let dir = ray.dir[axis];
+            if dir == 0.0 {
+                if origin < self.0[axis] || origin > self.1[axis] {
+                    return false;
+                }
+            } else {
+                let a = (self.0[axis] - origin) / dir;
+                let b = (self.1[axis] - origin) / dir;
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+                if far < near {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+impl PickTree {
+    const WIDTH: usize = 8;
+
+    pub fn refit(&mut self, spheres: &[Vec4], first: usize, end: usize) {
+        if first >= end { return; }
+        let (mut lo, mut hi, mut count) = (first, end, spheres.len());
+        let mut level = 0;
+        loop {
+            lo /= Self::WIDTH;
+            hi = hi.div_ceil(Self::WIDTH);
+            if level == self.levels.len() {
+                self.levels.push(Vec::new());
+                lo = 0;
+            }
+            let (lower, upper) = self.levels.split_at_mut(level);
+            let dst = &mut upper[0];
+            dst.resize(count.div_ceil(Self::WIDTH), Bounds(Vec3::ZERO, Vec3::ZERO));
+            for i in lo..hi {
+                let mut bounds = Bounds(Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                for j in i * Self::WIDTH..((i + 1) * Self::WIDTH).min(count) {
+                    let b = if level == 0 {
+                        let s = spheres[j];
+                        let r = Vec3::splat(s.w.abs() + 0.001);
+                        Bounds(s.truncate() - r, s.truncate() + r)
+                    } else {
+                        lower[level - 1][j]
+                    };
+                    bounds.0 = bounds.0.min(b.0);
+                    bounds.1 = bounds.1.max(b.1);
+                }
+                dst[i] = bounds;
+            }
+            count = dst.len();
+            if count == 1 { break; }
+            level += 1;
+        }
+    }
+
+    fn candidates(&self, ray: &Ray, count: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        if self.levels.is_empty() { return (0..count).collect(); }
+        let mut stack = vec![(self.levels.len() - 1, 0)];
+        while let Some((level, i)) = stack.pop() {
+            if !self.levels[level][i].intersects(ray) { continue; }
+            let start = i * Self::WIDTH;
+            if level == 0 {
+                out.extend(start..(start + Self::WIDTH).min(count));
+            } else {
+                let end = (start + Self::WIDTH).min(self.levels[level - 1].len());
+                stack.extend((start..end).rev().map(|j| (level - 1, j)));
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn pick_tree_preserves_hits_after_append_and_move() {
+    let mut spheres: Vec<_> = (0..1031).map(|i| Vec4::new(i as f32, 0., 0., 0.5)).collect();
+    let mut tree = PickTree::default();
+    tree.refit(&spheres[..61], 0, 61);
+    tree.refit(&spheres, 61, spheres.len());
+    spheres[1000].x = 0.;
+    tree.refit(&spheres, 1000, 1001);
+    for origin in [Vec3::ZERO, Vec3::new(0.5, 0., -3.), Vec3::new(1030., 0., -4.)] {
+        let ray = Ray { origin, dir: Vec3::Z };
+        let hits = |indices: Vec<usize>| indices.into_iter().filter(|&i| ray_sphere(&ray, spheres[i].truncate(), spheres[i].w).is_some()).collect::<Vec<_>>();
+        let candidates = tree.candidates(&ray, spheres.len());
+        assert!(candidates.len() < 32);
+        assert_eq!(hits(candidates), hits((0..spheres.len()).collect()));
     }
 }
 
@@ -84,7 +192,8 @@ pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]
 /// Treffer auf Inhalte einer Referenz wählen den ReferenceNode (Slot-Zuordnung in [`RenderSync`]).
 pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
     let mut cands: Vec<(f32, usize)> = Vec::new();
-    for (i, (inst, s)) in sync.instances.iter().zip(&sync.spheres).enumerate() {
+    for i in sync.pick_tree.candidates(ray, sync.spheres.len()) {
+        let (inst, s) = (&sync.instances[i], &sync.spheres[i]);
         // Ausgeblendete Meshes können im Szenengraphen gewählt werden; projizierte Decals sind weiterhin anklickbar.
         if !inst.visible || inst.shadow_only || sync.selection_only(i) {
             continue;
