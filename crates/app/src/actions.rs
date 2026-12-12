@@ -123,6 +123,11 @@ pub fn move_nodes(map: &mut MapDocument, nodes: &[NodeId], target: DropTarget) -
 }
 
 pub fn can_drop(map: &MapDocument, nodes: &[NodeId], target: DropTarget) -> bool {
+    if let Some(cam) = map.persp_camera() {
+        if nodes.contains(&cam) || matches!(target, DropTarget::After(n) | DropTarget::Into(Some(n)) if n == cam) {
+            return false;
+        }
+    }
     let parent = match target {
         DropTarget::Into(parent) => parent,
         DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => map.parent(s),

@@ -489,6 +489,14 @@ impl BetterGeApp {
             }
         }
         ui.separator();
+        if let Some(open) = &mut self.panels.open {
+            if ui.button(format!("{} Kamera aus aktueller Ansicht erstellen", icons::VIDEO_CAMERA)).clicked() {
+                if let Err(e) = create_camera(&mut open.map, self.panels.viewport.camera) {
+                    tracing::error!("Kamera erstellen: {e}");
+                }
+                ui.close();
+            }
+        }
         if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text(self.config.keybinds.text(Command::Delete))).clicked() {
             self.delete_selection();
             ui.close();
@@ -1068,10 +1076,8 @@ impl BetterGeApp {
         if let Some(n) = &timings.terrain_note {
             tracing::warn!("Terrain: {n}");
         }
-        if let Some(c) = map.persp_camera() {
-            let t = map.local_transform(c);
-            self.panels.viewport.camera.set_from_persp(t.translation, t.rotation_deg);
-        }
+        let mut map = map;
+        install_camera(&mut map, &mut self.panels.viewport.camera);
         if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
             let c = &mut self.panels.viewport.camera;
             c.position = scene::glam::Vec3::new(x, y, z);
@@ -1080,7 +1086,6 @@ impl BetterGeApp {
         }
         self.panels.scenegraph.reset();
         self.panels.object_clipboard = None;
-        let mut map = map;
         let terrain_tex = {
             let c = self.render_ctx.clone();
             crate::terrain_tex::TerrainTexState::start(&map, move || {
@@ -1803,9 +1808,44 @@ fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings, keys: &Key
     changed
 }
 
+pub(crate) fn install_camera(map: &mut MapDocument, camera: &mut EditorCamera) {
+    map.pin_editor_camera();
+    if let Some(c) = map.persp_camera() {
+        let t = map.local_transform(c);
+        camera.set_from_persp(t.translation, t.rotation_deg);
+    } else if !map.has_camera() {
+        let (pos, rot) = camera.to_persp();
+        if let Err(e) = map.set_persp_camera(pos, rot) {
+            tracing::warn!("Editor-Kamera konnte nicht angelegt werden: {e}");
+        }
+    }
+}
+
+pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Result<(), SceneError> {
+    let (pos, rot) = camera.to_persp();
+    let out = map.execute(scene::Command::CreateNode {
+        parent: None,
+        index: None,
+        tag: "Camera".into(),
+        attrs: vec![
+            ("name".into(), "Camera".into()),
+            ("translation".into(), scene::math::fmt_vec3(pos)),
+            ("rotation".into(), scene::math::fmt_vec3(rot)),
+            ("fov".into(), camera.fov_y.to_degrees().to_string()),
+            ("nearClip".into(), "0.01".into()),
+            ("farClip".into(), "6000".into()),
+        ],
+    })?;
+    if let Some(n) = out.created {
+        map.selection.set([n]);
+    }
+    Ok(())
+}
+
 /// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.
 pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3, scene::glam::Vec3)) -> Result<String, SceneError> {
-    let rep = map.save_with(target, &SaveOptions { persp: Some(persp) })?;
+    let save_view = map.persp_camera().is_some() || !map.has_camera();
+    let rep = map.save_with(target, &SaveOptions { persp: save_view.then_some(persp) })?;
     let mut msg = format!("Gespeichert: {}", rep.i3d.display());
     if let Some(s) = &rep.shapes {
         msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { ", neu kodiert" } else { ", kopiert" });

@@ -451,7 +451,9 @@ fn row_ui(
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
         let nodes = if selected { map.nodes().iter().copied().filter(|&node| map.selection.contains(node)).collect() } else { vec![n] };
-        resp.dnd_set_drag_payload(DragNodes(nodes));
+        if !map.persp_camera().is_some_and(|cam| nodes.contains(&cam)) {
+            resp.dnd_set_drag_payload(DragNodes(nodes));
+        }
     }
     if let Some((target, _, nodes)) = drop_target.filter(|_| ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))) {
         egui::DragAndDrop::clear_payload(ui.ctx());
@@ -523,6 +525,45 @@ fn row_ui(
 mod tests {
     use super::*;
     use crate::render_sync::tests::{doc, XML};
+
+    #[test]
+    fn persp_is_pinned_but_deletable_and_custom_camera_can_move() {
+        let mut map = doc(r#"<i3D><Scene><TransformGroup name="mod" nodeId="1"/></Scene></i3D>"#);
+        let mut camera = crate::camera::EditorCamera::default();
+        crate::app::install_camera(&mut map, &mut camera);
+        let rows = flatten(&map, &HashSet::new());
+        assert_eq!(names(&map, &rows), ["mod", "persp"]);
+        assert!(!map.is_modified());
+        let cam = rows[1].node;
+        assert!(!map.own_visibility(cam));
+        assert!(!actions::can_drop(&map, &[cam], DropTarget::Into(Some(rows[0].node))));
+        assert_eq!(actions::move_nodes(&mut map, &[cam], DropTarget::Before(rows[0].node)).unwrap(), 0);
+        assert!(!actions::can_drop(&map, &[rows[0].node], DropTarget::After(cam)));
+        crate::app::create_camera(&mut map, camera).unwrap();
+        let custom = map.selection.primary().unwrap();
+        assert_eq!(map.roots(), [rows[0].node, custom, cam]);
+        assert!(map.undo());
+        assert_eq!(map.roots(), [rows[0].node, cam]);
+        assert!(map.redo());
+        assert_eq!(map.roots(), [rows[0].node, custom, cam]);
+        assert_eq!(actions::move_nodes(&mut map, &[custom], DropTarget::Before(rows[0].node)).unwrap(), 1);
+        map.selection.set([cam]);
+        actions::delete_selection(&mut map).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("be-persp-{}.i3d", std::process::id()));
+        crate::app::save_map(&mut map, &path, camera.to_persp()).unwrap();
+        let mut back = doc(&std::fs::read_to_string(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+        crate::app::install_camera(&mut back, &mut camera);
+        assert_eq!(names(&back, &flatten(&back, &HashSet::new())), ["Camera", "mod"]);
+    }
+
+    #[test]
+    fn existing_persp_moves_to_end_on_open() {
+        let mut map = doc(r#"<i3D><Scene><Camera name="persp" nodeId="2"/><TransformGroup name="mod" nodeId="1"/></Scene></i3D>"#);
+        crate::app::install_camera(&mut map, &mut crate::camera::EditorCamera::default());
+        assert_eq!(names(&map, &flatten(&map, &HashSet::new())), ["mod", "persp"]);
+        assert!(!map.is_modified());
+    }
 
     #[test]
     fn drag_follows_pointer_and_only_drops_on_a_row() {

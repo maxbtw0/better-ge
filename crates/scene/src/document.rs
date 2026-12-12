@@ -85,6 +85,7 @@ pub struct MapDocument {
     /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
     revision: u64,
     max_node_id: u32,
+    pin_persp: bool,
     timings: LoadTimings,
     /// Current selection (not part of undo).
     pub selection: Selection,
@@ -201,6 +202,7 @@ impl MapDocument {
             planes: Default::default(),
             revision: 0,
             max_node_id,
+            pin_persp: false,
             timings: *timings,
             selection: Selection::new(),
         }
@@ -466,6 +468,29 @@ impl MapDocument {
 
     // ------------------------------------------------------------------ camera persp
 
+    /// Opt in only for interactive documents. Format-only loads preserve the original order.
+    pub fn pin_editor_camera(&mut self) {
+        self.pin_persp = true;
+        if self.move_persp_to_end() {
+            self.after_structure_change(&[], &[], None);
+        }
+    }
+
+    fn move_persp_to_end(&mut self) -> bool {
+        let Some(cam) = self.persp_camera() else { return false };
+        let scene = self.graph.scene.unwrap();
+        let last = self.doc.children(scene).count() - 1;
+        if self.doc.children(scene).last() == Some(cam) {
+            return false;
+        }
+        self.doc.move_node(cam, scene, last).expect("existing direct scene child");
+        true
+    }
+
+    pub fn has_camera(&self) -> bool {
+        self.nodes().iter().any(|&n| self.kind(n) == NodeKind::Camera)
+    }
+
     /// Camera `persp` (direct child of `<Scene>`).
     pub fn persp_camera(&self) -> Option<NodeId> {
         let scene = self.graph.scene?;
@@ -631,6 +656,9 @@ impl MapDocument {
         }
         let parent = self.scene_parent_el(parent)?;
         let moving: HashSet<_> = nodes.iter().copied().collect();
+        if self.pin_persp && self.persp_camera().is_some_and(|cam| moving.contains(&cam)) {
+            return Ok(0);
+        }
         if moving.len() != nodes.len() {
             return Err(SceneError::Invalid("Verschiebeauswahl enthält doppelte Knoten".into()));
         }
@@ -956,6 +984,9 @@ impl MapDocument {
             }
             Command::MoveNode { node, new_parent, index, keep_world } => {
                 self.check_node(*node)?;
+                if self.pin_persp && self.persp_camera() == Some(*node) {
+                    return Err(SceneError::Invalid("Die Editor-Kamera bleibt am Ende der Szene.".into()));
+                }
                 let parent = self.scene_parent_el(*new_parent)?;
                 let at = self.element_index(parent, *index, Some(*node));
                 let new_local = if *keep_world {
@@ -1306,6 +1337,9 @@ impl MapDocument {
 
     /// `attr_changed`: nodes whose attributes changed too (their local transform is re-read).
     fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId], move_parents: Option<Vec<NodeId>>) {
+        if self.pin_persp {
+            self.move_persp_to_end();
+        }
         let old = std::mem::take(&mut self.graph);
         let changed: std::collections::HashSet<NodeId> = attr_changed.iter().copied().collect();
         self.graph = SceneGraph::build_reusing(&self.doc, Some(&old), &changed);
