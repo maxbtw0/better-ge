@@ -508,6 +508,35 @@ pub(crate) struct InstanceSet {
     dirty_all: bool,
 }
 
+/// Sorted, unique dirty indices. Merge small gaps to amortize staging allocations.
+/// Charge each write an estimated 4 KiB and bound the number of queue calls.
+fn upload_ranges(dirty: &[u32], len: usize, stride: usize) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut cost = 0;
+    for &index in dirty {
+        let i = index as usize;
+        if let Some(last) = ranges.last_mut().filter(|r| (i - r.end) * stride <= 4096) {
+            cost += (i + 1 - last.end) * stride;
+            last.end = i + 1;
+        } else {
+            ranges.push(i..i + 1);
+            cost += stride + 4096;
+        }
+        if cost >= len * stride + 4096 || ranges.len() > 1024 {
+            return vec![0..len];
+        }
+    }
+    ranges
+}
+
+#[test]
+fn upload_ranges_follow_cost_and_fragmentation() {
+    assert_eq!(upload_ranges(&(100..5100).collect::<Vec<_>>(), 718748, 192), [100..5100]);
+    assert_eq!(upload_ranges(&[1, 3, 99], 1000, 192), [1..4, 99..100]);
+    assert!(upload_ranges(&[], 0, 192).is_empty());
+    assert_eq!(upload_ranges(&(0..50000).step_by(40).collect::<Vec<_>>(), 50000, 192), [0..50000]);
+}
+
 impl InstanceSet {
     /// Baut die Menge neu. Instanzen mit unbekanntem Mesh (`mesh >= spheres.len()`) werden ignoriert.
     pub fn set(&mut self, instances: &[SceneInstance], mesh_spheres: &[Vec4]) {
@@ -2170,22 +2199,12 @@ impl SceneRenderer {
             d.sort_unstable();
             d.dedup();
             d.retain(|&s| (s as usize) < gpu.len());
-            if d.len() > 4096 {
-                queue.write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(gpu));
-            } else {
-                // zusammenhängende Läufe gemeinsam schreiben
-                let size = std::mem::size_of::<Instance>() as u64;
-                let mut i = 0;
-                while i < d.len() {
-                    let mut j = i + 1;
-                    while j < d.len() && d[j] == d[j - 1] + 1 {
-                        j += 1;
-                    }
-                    let (a, b) = (d[i] as usize, d[j - 1] as usize + 1);
-                    queue.write_buffer(&self.instances.buffer, a as u64 * size, bytemuck::cast_slice(&gpu[a..b]));
-                    i = j;
-                }
+            let stride = std::mem::size_of::<Instance>();
+            for range in upload_ranges(&d, gpu.len(), stride) {
+                queue.write_buffer(&self.instances.buffer, (range.start * stride) as u64, bytemuck::cast_slice(&gpu[range]));
             }
+            d.clear();
+            self.set.dirty = d;
         }
 
         // Culling nur bei Änderung von Kamera, Instanzen oder Einstellungen
