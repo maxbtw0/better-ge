@@ -65,7 +65,13 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
             }
             parts.push(MeshPart { first_index: s.first_index, index_count: s.num_indices, base_vertex: base });
         }
+        let first = batch.vertices.len();
         let ids = batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), &indices, &parts);
+        for (i, v) in batch.vertices[first..].iter_mut().enumerate() {
+            if let Some(uv) = &mesh.uvs[1] { v.uv1 = render::geometry::gpu_uv(uv[i]); }
+            if let Some(g) = &mesh.generic { v.generic = g[i]; }
+            if let Some(c) = &mesh.colors { v.color = c[i].map(|x| (x * 255.0).round() as u8); }
+        }
         let sphere = render::geometry::bounding_sphere(&mesh.positions);
         table.shapes.insert(mesh.id, ShapeMeshes { parts: ids, sphere });
     }
@@ -211,6 +217,14 @@ fn parse_f32(s: Option<String>) -> Option<f32> {
     s.and_then(|v| v.trim().parse().ok())
 }
 
+fn shader_overrides(map: &MapDocument, n: NodeId, subset: u32) -> render::gsl::Overrides {
+    let mut out = render::gsl::Overrides::default();
+    for p in map.instance_parameters(n).into_iter().filter(|p| p.material_index == subset) {
+        out.set(&p.name, &render::assets::shader_xml::parse_floats(&p.value));
+    }
+    out
+}
+
 impl RenderSync {
     /// Nur die Shapes der Map (ohne Referenz-Inhalte).
     pub fn extract(map: &MapDocument, table: &MeshTable) -> RenderSync {
@@ -219,6 +233,20 @@ impl RenderSync {
 
     /// Shapes der Map und – falls `refs` gegeben – die geladenen Inhalte der ReferenceNodes.
     pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
+        // Ein gemeinsamer Index verhindert einen linearen Durchlauf der Instanztabelle pro Subset.
+        let mut overrides = HashMap::<(u32,u32), render::gsl::Overrides>::new();
+        let doc = map.document();
+        if let Some(section) = doc.find(doc.root(), "PerInstanceMaterialParameters") {
+            for entry in doc.children(section) {
+                let Some(id) = doc.get_raw(entry, "nodeId").and_then(|v| v.parse().ok()) else { continue };
+                for p in doc.children(entry).filter(|&p| doc.tag(p) == "CustomParameter") {
+                    let subset = doc.get_raw(p, "materialIndex").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    if let (Some(name), Some(value)) = (doc.get(p, "name"), doc.get(p, "value")) {
+                        overrides.entry((id,subset)).or_default().set(&name, &render::assets::shader_xml::parse_floats(&value));
+                    }
+                }
+            }
+        }
         let mut rs = RenderSync { material_ids: map.materials().iter().map(|m| m.material_id).collect(), ..Default::default() };
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
@@ -271,6 +299,7 @@ impl RenderSync {
                 let lod_info = lod[n.index()];
                 let mut si = SceneInstance::new(*mesh, inst.world);
                 si.color = color;
+                si.overrides = map.node_id_attr(n).and_then(|id| overrides.get(&(id,i as u32))).copied().unwrap_or_default();
                 // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
                 si.material = mat.and_then(|m| map.material_position(m)).map_or(0, |p| p as u32 + 1);
                 // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
@@ -318,6 +347,7 @@ impl RenderSync {
             let c = f.composed(&world);
             let mut si = SceneInstance::new(f.mesh, c.model);
             si.color = f.color;
+            si.overrides = f.overrides;
             si.material = f.material.map_or(0, |m| mat_base + m);
             si.clip_distance = f.clip_distance;
             si.visible = visible;
@@ -417,7 +447,9 @@ impl RenderSync {
                 }
                 let inst = &mut self.instances[s as usize];
                 let double_sided = ds || inst.billboard;
-                if inst.double_sided != double_sided {
+                let overrides = shader_overrides(map, n, s - start);
+                if inst.double_sided != double_sided || inst.overrides != overrides {
+                    inst.overrides = overrides;
                     inst.double_sided = double_sided;
                     if touched.insert(s) {
                         up.slots.push(s);
@@ -587,6 +619,27 @@ pub(crate) mod tests {
         t.shapes.insert(5, ShapeMeshes { parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s });
         t.shapes.insert(6, ShapeMeshes { parts: vec![Some(MeshId(2))], sphere: s });
         t
+    }
+
+    #[test]
+    fn placeable_instance_parameter_tracks_subset_and_undo() {
+        let mut map = doc(XML);
+        let mut rs = RenderSync::extract(&map,&table());
+        map.take_changes();
+        let shape=map.find_by_name("a").unwrap();
+        map.execute(Command::SetInstanceParameter {shape, material_index:1, name:"yOffset".into(),value:Some("0.75".into())}).unwrap();
+        let changes=map_changes(&mut map);
+        let update=rs.apply_changes(&map,&changes);
+        if update.rebuild { rs=RenderSync::extract(&map,&table()); }
+        let mut expected=render::gsl::Overrides::default();
+        expected.set("yOffset",&[0.75]);
+        assert_eq!(rs.instances[0].overrides,Default::default());
+        assert_eq!(rs.instances[1].overrides,expected);
+        assert_eq!(RenderSync::extract(&map,&table()).instances[1].overrides,expected);
+        assert!(map.undo());
+        let changes=map_changes(&mut map);
+        if rs.apply_changes(&map,&changes).rebuild { rs=RenderSync::extract(&map,&table()); }
+        assert_eq!(rs.instances[1].overrides,Default::default());
     }
 
     #[test]

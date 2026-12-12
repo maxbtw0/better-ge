@@ -130,6 +130,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
 /// Instanz einer Referenzdatei mit globalen Ids, relativ zur Wurzel der Datei (inkl. verschachtelter Dateien).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlatInstance {
+    pub overrides: render::gsl::Overrides,
     pub model: Mat4,
     pub mesh: MeshId,
     /// Index in [`RefLibrary::materials`] (`None` = Standardmaterial).
@@ -462,6 +463,7 @@ impl RefLibrary {
                 model: t.inst.model,
                 mesh: MeshId(l.mesh_base + t.inst.mesh.0),
                 material: (t.inst.material > 0 && t.inst.material <= l.material_count).then(|| l.material_base + t.inst.material - 1),
+                overrides: t.inst.overrides,
                 color: t.inst.color,
                 clip_distance: t.inst.clip_distance,
                 lod: t.inst.lod,
@@ -941,6 +943,7 @@ pub(crate) mod tests {
             model: Mat4::IDENTITY,
             mesh: MeshId(0),
             material: None,
+            overrides: Default::default(),
             color: Vec4::ONE,
             clip_distance: f32::INFINITY,
             lod: None,
@@ -974,6 +977,7 @@ pub(crate) mod tests {
             model: Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
             mesh: MeshId(0),
             material: None,
+            overrides: Default::default(),
             color: Vec4::ONE,
             clip_distance: 100.0,
             lod: Some(LodRange { center: Vec3::new(0.0, 0.0, 2.0), min: 0.0, max: 50.0 }),

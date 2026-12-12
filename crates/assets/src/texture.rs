@@ -113,6 +113,7 @@ impl TextureData {
             TexFormat::Bc4 => texture2ddecoder::decode_bc4(src, wu, hu, &mut px),
             TexFormat::Bc5 => texture2ddecoder::decode_bc5(src, wu, hu, &mut px),
             TexFormat::Bc7 => texture2ddecoder::decode_bc7(src, wu, hu, &mut px),
+            TexFormat::Rgba16Float => return Err(TextureError::Decode("Animationsdaten haben keine Farbvorschau".into())),
             TexFormat::Rgba8 => unreachable!(),
         };
         r.map_err(|e| TextureError::Decode(e.to_string()))?;
@@ -182,6 +183,9 @@ fn downsample_rgba8(src: &[u8], w: u32, h: u32) -> Vec<u8> {
 /// Lädt eine Textur aus Bytes (Format nach Magic: DDS oder PNG).
 pub fn load_texture_bytes(bytes: &[u8], opts: &LoadOptions) -> Result<TextureData, TextureError> {
     if bytes.starts_with(b"DDS ") {
+        if let Some(anim) = dds::animation_planes(bytes)? {
+            return Ok(anim);
+        }
         let info = dds::parse_header(bytes)?;
         let max = opts.max_size.max(1);
         let mut skip = 0;

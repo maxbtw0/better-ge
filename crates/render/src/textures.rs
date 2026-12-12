@@ -60,6 +60,7 @@ pub fn wgpu_format(f: TexFormat, srgb: bool) -> wgpu::TextureFormat {
         (TexFormat::Bc5, _) => W::Bc5RgUnorm,
         (TexFormat::Bc7, false) => W::Bc7RgbaUnorm,
         (TexFormat::Bc7, true) => W::Bc7RgbaUnormSrgb,
+        (TexFormat::Rgba16Float, _) => W::Rgba16Float,
         (TexFormat::Rgba8, false) => W::Rgba8Unorm,
         (TexFormat::Rgba8, true) => W::Rgba8UnormSrgb,
     }

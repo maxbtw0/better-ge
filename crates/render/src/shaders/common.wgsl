@@ -16,12 +16,14 @@ struct Camera {
     view_pos: vec4<f32>,
     sky: vec4<f32>, // Horizontfarbe (linear, rgb), Tageslichtanteil
     selection: vec4<f32>, // Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben
+    weather: vec4f, // Wind, Schnee, Nässe, Diagnose
 };
 
 struct Instance {
     model: mat4x4<f32>,
     color: vec4<f32>,
-    params: vec4<u32>, // x = Material-Index, y = Billboard (1)
+    params: vec4<u32>, // x Material, y Billboard, z Schatten, w Instanzparameter-Maske
+    overrides: array<vec4f, 6>,
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;

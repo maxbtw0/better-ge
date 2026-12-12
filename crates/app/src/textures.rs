@@ -402,11 +402,11 @@ impl ShaderCache {
                 std::fs::read(&path).map(|bytes| shader_xml::decode_text(&bytes))
                     .map_err(|e| format!("{}: {e}", path.display()))
             }).map_err(|e| {
-                tracing::warn!("{} [{}] POST_DIFFUSE_COLOR_FS: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
+                tracing::warn!("{} [{}] Placeable-GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
             }).ok()
         });
         if let Some(program) = program {
-            let mut params = [[0.0; 4]; 4];
+            let mut params = [[0.0; 4]; 16];
             for (dst, name) in params.iter_mut().zip(&program.parameters) {
                 *dst = r.value(name, [0.0; 4]);
             }
@@ -416,7 +416,7 @@ impl ShaderCache {
                 Some((src, m.srgb))
             }).collect::<Option<Vec<_>>>();
             if let Some(textures) = textures {
-                out.diffuse_program = Some(render::gsl::Binding { program: program.clone(), params, textures });
+                out.gsl_program = Some(render::gsl::Binding { program: program.clone(), params, textures });
             }
         }
         out
@@ -493,7 +493,7 @@ pub struct ShaderRender {
     /// Der Viewport zeigt trockenes Sommerwetter.
     pub hidden: bool,
     pub ocean: Option<OceanShader>,
-    pub diffuse_program: Option<render::gsl::Binding<TexSource>>,
+    pub gsl_program: Option<render::gsl::Binding<TexSource>>,
 }
 
 /// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
@@ -513,7 +513,7 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         vertex_paint: None,
         // VS_END blendet bei cShared4 < 1 aus, bei Schnee und Eiszapfen gleichermaßen.
         hidden: ms.family == ShaderFamily::SnowHeap,
-        diffuse_program: None,
+        gsl_program: None,
         ocean: (ms.family == ShaderFamily::Ocean).then(OceanShader::default),
     };
     let Some(r) = &ms.resolved else { return out };
@@ -633,7 +633,7 @@ pub fn material_texture_sources(m: &Material, shader: Option<&ShaderRender>) -> 
             .into_iter()
             .filter_map(|(src, srgb)| src.map(|src| (src.clone(), srgb))));
     }
-    if let Some(p) = shader.and_then(|s| s.diffuse_program.as_ref()) {
+    if let Some(p) = shader.and_then(|s| s.gsl_program.as_ref()) {
         v.extend(p.textures.iter().cloned());
     }
     if let Some(flow) = shader.and_then(|s| s.ocean.as_ref()?.flow.clone()) {
@@ -664,9 +664,11 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
     };
     if let Some(s) = shader {
         d.family = s.family;
-        d.diffuse_program = s.diffuse_program.as_ref().and_then(|p| {
-            let textures = p.textures.iter().map(|(src, srgb)| Some((tex(src, *srgb)?.0, *srgb))).collect::<Option<Vec<_>>>()?;
-            Some(render::gsl::Binding { program: p.program.clone(), params: p.params, textures })
+        // Reserviere die Variante schon vor dem Textur-Upload, damit jeder nachgeladene
+        // Texturslot nur ein Puffer-Update benötigt.
+        d.gsl_program = s.gsl_program.as_ref().map(|p| {
+            let textures = p.textures.iter().map(|(src, srgb)| (tex(src, *srgb).map_or(TextureId(0),|t|t.0),*srgb)).collect();
+            render::gsl::Binding { program: p.program.clone(), params: p.params, textures }
         });
         d.mask = s.mask.as_ref().and_then(|src| tex(src, false)).map(|t| t.0);
         d.alpha_source = s.alpha_source;
@@ -806,7 +808,7 @@ mod tests {
         m.custom_shader_file = Some(4);
         let render = |cache: &ShaderCache, m: &Material| {
             let ms = cache.material_shader(m, &|_| Some(("placeableShader.xml".into(), path.clone()))).unwrap();
-            cache.render(&ms, &|_| panic!("Mod-Include muss relativ zum Shader aufgelöst werden")).diffuse_program
+            cache.render(&ms, &|_| panic!("Mod-Include muss relativ zum Shader aufgelöst werden")).gsl_program
         };
         let cache = ShaderCache::default();
         let a = render(&cache, &m).unwrap();
@@ -835,27 +837,148 @@ mod tests {
         let path = map.resolve_path("$data/shaders/placeableShader.xml");
         if !path.is_file() { return }
         let xml = ShaderXml::load(&path).unwrap();
-        for variation in [None, Some("alphaMap"), Some("hsl_color"), Some("customDiffuseBlend"), Some("customAlphaBlend")] {
-            let r = shader_xml::resolve(&xml, &MaterialShaderInput { variation, parameters: &[], custom_maps: &[], alpha_blending: false });
-            let prog = render::gsl::compile(&xml, &r, &|f| Ok(shader_xml::decode_text(&std::fs::read(map.resolve_path(f)).unwrap())))
-                .unwrap_or_else(|e| panic!("{variation:?}: {e}"));
-            assert!(prog.parameters.iter().any(|s| s == "placeableColorScale"));
+        let mut programs = Vec::new();
+        let mut errors = Vec::new();
+        for (variation, alpha_blending) in std::iter::once(None).chain(xml.variations.iter().map(|v| Some(v.name.as_str())))
+            .flat_map(|v| [(v,false),(v,true)]) {
+            let r = shader_xml::resolve(&xml, &MaterialShaderInput { variation, parameters: &[], custom_maps: &[], alpha_blending });
+            let prog = match render::gsl::compile(&xml, &r, &|f| Ok(shader_xml::decode_text(&std::fs::read(map.resolve_path(f)).unwrap()))) {
+                Ok(p) => p,
+                Err(e) => { errors.push(format!("{variation:?}: {e}")); continue; }
+            };
+            for p in &r.parameters {
+                assert!(prog.parameters.contains(&p.name), "{variation:?}: {}",p.name);
+            }
+            for m in &r.maps {
+                assert!(m.name == "alphaMap" || prog.maps.contains(&m.name), "{variation:?}: {}",m.name);
+            }
             if variation == Some("customAlphaBlend") {
                 let ms = MaterialShader {
                     filename: "placeableShader.xml".into(), path: path.clone(), family: ShaderFamily::Generic,
                     xml: Some(Arc::new(xml.clone())), resolved: Some(r.clone()),
                 };
                 let sr = ShaderCache::default().render(&ms, &|s| map.resolve_path(s));
-                let binding = sr.diffuse_program.as_ref().unwrap();
-                assert_eq!(binding.textures.iter().map(|t| t.1).collect::<Vec<_>>(), [true, false]);
+                let binding = sr.gsl_program.as_ref().unwrap();
+                assert_eq!(binding.textures.iter().map(|t| t.1).collect::<Vec<_>>(), [false, false, true, false]);
                 let m = &map.materials()[0];
-                assert!(material_desc(m, Some(&sr), &|_, _| None).diffuse_program.is_none());
+                assert!(material_desc(m, Some(&sr), &|_, _| None).gsl_program.unwrap().textures.iter().all(|t| t.0 == TextureId(0)));
                 let d = material_desc(m, Some(&sr), &|_, srgb| Some((TextureId(if srgb { 7 } else { 8 }), false)));
-                assert_eq!(d.diffuse_program.unwrap().textures, [(TextureId(7), true), (TextureId(8), false)]);
+                assert_eq!(d.gsl_program.unwrap().textures, [(TextureId(8), false), (TextureId(8), false), (TextureId(7), true), (TextureId(8), false)]);
             }
-            assert_eq!(prog.parameters.iter().any(|s| s == "HSL"), variation == Some("hsl_color"));
-            assert_eq!(prog.maps.len(), match variation { Some("customAlphaBlend") => 2, Some("customDiffuseBlend") => 1, _ => 0 });
+            assert_eq!(prog.parameters.iter().any(|s| s == "HSL"), r.has_define("HSL_COLOR"));
+            if !programs.contains(&prog) { programs.push(prog); }
         }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+        render::gsl::validate_programs(&programs).unwrap();
+        let cache=ShaderCache::default();
+        let file=|id| map.file(id).map(|f| (f.filename.clone(),f.path.clone()));
+        let mut count=0;
+        for m in map.materials() {
+            if m.custom_shader_file.and_then(|id| map.file(id)).is_none_or(|f| f.path != path) { continue }
+            let ms=cache.material_shader(m,&file).unwrap();
+            let sr=cache.render(&ms,&|s| map.resolve_path(s));
+            assert!(sr.gsl_program.is_some(), "Fallback für {}",m.name);
+            count+=1;
+        }
+        assert!(count>0);
+        eprintln!("{} Placeable-Varianten inkl. Basis, mit/ohne Blending, {} Programme, {count} mapUS-Materialien", xml.variations.len()+1, programs.len());
+    }
+
+    #[test]
+    #[ignore = "benötigt FS25 und wgpu-Adapter"]
+    fn placeable_gpu() {
+        use render::{glam::Mat4, wgpu};
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let path = map.resolve_path("$data/shaders/placeableShader.xml");
+        let xml = ShaderXml::load(&path).unwrap();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        eprintln!("Adapter: {:?}", adapter.get_info());
+        let mut desc = wgpu::DeviceDescriptor::default();
+        desc.required_features |= adapter.features() & wgpu::Features::POLYGON_MODE_LINE;
+        render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let mut renderer = SceneRenderer::new(&device, &queue, Default::default());
+        let mut batch = render::GeometryBatch::default();
+        batch.push_mesh(&[[-4.,0.,0.],[4.,0.,0.],[0.,6.,0.]],None,Some(&[[0.,0.],[1.,0.],[0.5,1.]]),Some(&[[1.,0.,0.,1.];3]),&[0,1,2],
+            &[render::MeshPart { first_index:0,index_count:3,base_vertex:0 }]);
+        renderer.set_geometry(&device,&queue,&batch);
+        renderer.set_terrain(&device,&queue,Some(render::terrain::TerrainData::new(33,33,vec![0;1089],1.,1.,Mat4::IDENTITY)));
+        let mut materials = vec![];
+        let mut instances = vec![];
+        let cache = ShaderCache::default();
+        let mut uploaded = HashMap::new();
+        for m in &xml.textures {
+            let src = map.resolve_path(m.default_filename.as_ref().unwrap());
+            let data = assets::load_texture(&assets::resolve_texture_path(&src).unwrap(), &LoadOptions{max_size:512}).unwrap();
+            let id = renderer.upload_texture(&device,&queue,&data,m.is_srgb(),&m.name).unwrap();
+            uploaded.insert(src,id);
+        }
+        let mut material = map.materials()[0].clone();
+        material.diffuse_file=None;
+        material.normal_file=None;
+        material.emissive_file=None;
+        material.gloss_file=None;
+        material.alpha_blending=false;
+        material.diffuse_color=Some([0.6,0.6,0.6,1.0]);
+        material.custom_shader_file = Some(1);
+        material.custom_maps.clear();
+        material.custom_parameters.clear();
+        for variation in std::iter::once(None).chain(xml.variations.iter().map(|v| Some(v.name.clone()))) {
+            material.custom_shader_variation = variation;
+            let ms = cache.material_shader(&material,&|_| Some(("placeableShader.xml".into(),path.clone()))).unwrap();
+            let sr = cache.render(&ms,&|s| map.resolve_path(s));
+            let d = material_desc(&material,Some(&sr),&|src,_| match src {
+                TexSource::Path(p)=>Some((uploaded[p],false)), _=>None,
+            });
+            assert!(d.gsl_program.is_some(),"{:?}",material.custom_shader_variation);
+            let mut inst = render::SceneInstance::new(render::MeshId(0),Mat4::IDENTITY);
+            inst.material = materials.len() as u32;
+            inst.double_sided = true;
+            inst.casts_shadows = true;
+            instances.push(inst);
+            materials.push(d);
+        }
+        let mut target=render::target::RenderTarget::new(&device,[64,64],renderer.config().sample_count);
+        let draw = |renderer: &mut SceneRenderer, target: &mut render::target::RenderTarget| {
+            renderer.prepare(&device,&queue,&Default::default(),1.0);
+            let mut encoder=device.create_command_encoder(&Default::default());
+            renderer.render_shadows(&mut encoder);
+            renderer.render(&device,&mut encoder,target);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Placeable-Test"), size:64*64*8,
+                usage:wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation:false,
+            });
+            encoder.copy_texture_to_buffer(target.color_texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo{buffer:&buffer,layout:wgpu::TexelCopyBufferLayout{
+                    offset:0,bytes_per_row:Some(512),rows_per_image:None}},
+                wgpu::Extent3d{width:64,height:64,depth_or_array_layers:1});
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read,|r|r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes=buffer.slice(..).get_mapped_range().to_vec();
+            assert!(bytes.chunks_exact(2).all(|x|u16::from_le_bytes([x[0],x[1]]) & 0x7c00 != 0x7c00));
+            bytes
+        };
+        renderer.set_materials(&device,&queue,&materials);
+        // Jede Variante einzeln zeichnen, damit kein vorheriges Dreieck die Fragmente verdeckt.
+        for inst in &instances {
+            renderer.set_scene_instances(std::slice::from_ref(inst));
+            draw(&mut renderer,&mut target);
+        }
+        renderer.settings.weather = [0.8,1.0,0.5,0.0];
+        renderer.set_scene_instances(&instances);
+        draw(&mut renderer,&mut target);
+        renderer.settings.weather = [0.3,0.0,0.0,0.0];
+        renderer.set_scene_instances(&instances[..1]);
+        let before=draw(&mut renderer,&mut target);
+        let binding=materials[0].gsl_program.as_mut().unwrap();
+        let color=binding.program.parameters.iter().position(|n|n=="placeableColorScale").unwrap();
+        binding.params[color]=[1.,0.,0.,1.];
+        renderer.set_materials(&device,&queue,&materials);
+        let after=draw(&mut renderer,&mut target);
+        assert!(before.chunks_exact(8).zip(after.chunks_exact(8)).filter(|(a,b)|a!=b).count()>20);
     }
 
     #[test]
@@ -1016,7 +1139,7 @@ mod tests {
             vertex_paint: None,
             hidden: false,
             ocean: None,
-            diffuse_program: None,
+            gsl_program: None,
         };
         let map = doc(XML);
         let m = map.material(2).unwrap();

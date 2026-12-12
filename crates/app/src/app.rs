@@ -645,6 +645,16 @@ impl BetterGeApp {
             .add(egui::Slider::new(&mut v.render_settings.foliage_distance, 0.25..=3.0).text("Sichtweiten-Faktor").step_by(0.05))
             .on_hover_text("Multipliziert die viewDistance der Foliage-XMLs (1 = wie im Spiel).")
             .changed();
+        ui.menu_button("Placeable-Vorschau", |ui| {
+            let weather = &mut v.render_settings.weather;
+            for (i, label) in ["Wind", "Schnee", "Nässe"].iter().enumerate() {
+                changed |= ui.add(egui::Slider::new(&mut weather[i], 0.0..=1.0).text(*label)).changed();
+            }
+            ui.label("Diagnose");
+            for (i, label) in ["Aus", "Moosmaske", "Terrainmaske", "Vorheriges Bild der Animationstextur"].iter().enumerate() {
+                changed |= ui.radio_value(&mut weather[3], i as f32, *label).changed();
+            }
+        });
         let max_size = self.config.texture_max_size;
         ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
             for s in TEXTURE_SIZES {

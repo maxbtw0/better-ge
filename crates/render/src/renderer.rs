@@ -53,6 +53,7 @@ pub const DEFAULT_SUN_INTENSITY: f32 = 1.0;
 /// Darstellungsoptionen (später: Viewport-Menü).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSettings {
+    pub weather: [f32; 4],
     pub show_grid: bool,
     pub show_axes: bool,
     pub show_terrain: bool,
@@ -170,6 +171,7 @@ pub const GROUND_PARALLAX_DISTANCE: f32 = 60.0;
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
+            weather: [0.3, 0.0, 0.0, 0.0],
             show_grid: true,
             show_axes: true,
             show_terrain: true,
@@ -206,6 +208,7 @@ pub struct MeshId(pub u32);
 /// Eine Instanz, wie die App sie übergibt (Slot-Reihenfolge).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneInstance {
+    pub overrides: crate::gsl::Overrides,
     pub mesh: MeshId,
     pub model: Mat4,
     /// Linearer RGB-Grundfarbwert (nur Anzeige ohne Material, z. B. Tests).
@@ -295,6 +298,7 @@ impl SceneInstance {
     pub fn new(mesh: MeshId, model: Mat4) -> Self {
         Self {
             mesh,
+            overrides: Default::default(),
             model,
             color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             material: 0,
@@ -320,6 +324,8 @@ impl SceneInstance {
         i.params[0] = self.material;
         i.params[1] = self.billboard as u32;
         i.params[2] = self.receive_shadows as u32;
+        i.params[3] = self.overrides.mask;
+        i.overrides = self.overrides.values;
         i
     }
 }
@@ -919,7 +925,7 @@ fn mesh_pipeline(
     let mesh_vertices = [wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+        attributes: &Vertex::ATTRIBUTES,
     }];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("mesh pipeline"),
@@ -960,6 +966,46 @@ fn mesh_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule)
+    -> (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>) {
+    let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+    let make = |wire: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if wire { "selection wireframe" } else { "hidden selection highlight" }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: mesh_shader,
+            entry_point: Some(if wire { "vs_selection_wire" } else { "vs_mesh" }),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &Vertex::ATTRIBUTES,
+            }],
+            compilation_options: Default::default(),
+        },
+        primitive: wgpu::PrimitiveState {
+            polygon_mode: if wire { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
+            cull_mode: None, ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: config.depth_format, depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(), bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: config.sample_count, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: mesh_shader,
+            entry_point: Some(if wire { "fs_selection_wire" } else { "fs_hidden_highlight" }),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: config.color_format, blend: (!wire).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None, cache: None,
+    });
+    (make(false), wire_ok.then(|| make(true)))
 }
 
 impl SceneRenderer {
@@ -1093,7 +1139,7 @@ impl SceneRenderer {
             storage_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<GpuMaterial>() as u64),
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -1101,7 +1147,7 @@ impl SceneRenderer {
         if caps.bindless {
             material_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -1210,11 +1256,6 @@ impl SceneRenderer {
             write_mask: wgpu::ColorWrites::ALL,
         })];
 
-        let mesh_vertices = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
-        }];
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |mode, pass, variant| {
             let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
@@ -1229,51 +1270,7 @@ impl SceneRenderer {
         }
         // Drahtgitter: alle Kanten, ohne Culling
         let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
-        let hidden_highlight_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hidden selection highlight"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &mesh_vertices,
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: depth(false),
-            multisample,
-            fragment: Some(wgpu::FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_hidden_highlight"),
-                targets: &alpha_target,
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let selection_wire_pipeline = wire_ok.then(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("selection wireframe"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &mesh_shader,
-                    entry_point: Some("vs_selection_wire"),
-                    buffers: &mesh_vertices,
-                    compilation_options: Default::default(),
-                },
-                primitive: wgpu::PrimitiveState { polygon_mode: wgpu::PolygonMode::Line, cull_mode: None, ..Default::default() },
-                depth_stencil: depth(false),
-                multisample,
-                fragment: Some(wgpu::FragmentState {
-                    module: &mesh_shader,
-                    entry_point: Some("fs_selection_wire"),
-                    targets: &opaque_target,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let (hidden_highlight_pipeline, selection_wire_pipeline) = selection_pipelines(device, config, &mesh_layout, &mesh_shader);
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
@@ -1528,32 +1525,22 @@ impl SceneRenderer {
         let mut programs = Vec::new();
         self.materials = src.iter().map(|m| {
             let mut gpu = m.gpu();
-            if let Some(binding) = &m.diffuse_program {
+            if let Some(binding) = &m.gsl_program {
                 let idx = programs.iter().position(|p| p == &binding.program).unwrap_or_else(|| {
                     programs.push(binding.program.clone());
                     programs.len() - 1
                 });
                 gpu.gsl[0] = idx as u32 + 1;
                 gpu.gsl_params = binding.params;
-                for (slot, (id, _)) in gpu.gsl[1..].iter_mut().zip(&binding.textures) {
+                for (slot, (id, _)) in gpu.gsl_maps.iter_mut().flatten().zip(&binding.textures) {
                     *slot = id.0;
                 }
             }
             gpu
         }).collect();
         if programs != self.programs {
-            let source = crate::gsl::mesh_source(self.texture_caps().bindless, &programs);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
-            });
-            for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
-                for variant in CullVariant::ALL {
-                    self.mesh_pipelines[draw_list_index(pass, variant)] = mesh_pipeline(
-                        device, self.config, &self.mesh_layout, &shader, wgpu::PolygonMode::Fill, pass, variant,
-                    );
-                }
-            }
             self.programs = programs;
+            self.update_mesh_shaders(device);
         }
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
         let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
@@ -1568,6 +1555,37 @@ impl SceneRenderer {
         if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {
             self.material_bind_dirty = true;
         }
+    }
+
+    fn update_mesh_shaders(&mut self, device: &wgpu::Device) {
+        let terrain = self.mesh_terrain();
+        let layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Placeables mit Terrain"),
+            bind_group_layouts: &[Some(&self.frame_layout), Some(&self.material_layout), Some(&self.terrain_layout)],
+            immediate_size: 0,
+        }));
+        let source = crate::gsl::mesh_source(self.texture_caps().bindless, &self.programs, terrain);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+        });
+        self.shadow.update_shader(device, &self.material_layout, &shader);
+        for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
+            for variant in CullVariant::ALL {
+                self.mesh_pipelines[draw_list_index(pass, variant)] = mesh_pipeline(
+                    device, self.config, layout.as_ref().unwrap_or(&self.mesh_layout), &shader, wgpu::PolygonMode::Fill, pass, variant,
+                );
+            }
+        }
+        (self.hidden_highlight_pipeline, self.selection_wire_pipeline) =
+            selection_pipelines(device, self.config, &self.mesh_layout, &shader);
+        if self.mesh_wire_pipeline.is_some() {
+            self.mesh_wire_pipeline = Some(mesh_pipeline(device, self.config, layout.as_ref().unwrap_or(&self.mesh_layout),
+                &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+        }
+    }
+
+    fn mesh_terrain(&self) -> bool {
+        self.terrain.is_some() && self.texture_caps().bindless && self.programs.iter().any(|p| p.terrain)
     }
 
     fn rebind_frame(&mut self, device: &wgpu::Device) {
@@ -1652,6 +1670,7 @@ impl SceneRenderer {
 
     /// Setzt das Terrain (oder entfernt es mit `None`).
     pub fn set_terrain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: Option<TerrainData>) {
+        let old = self.mesh_terrain();
         self.terrain = data.map(|data| {
             let size = wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 };
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1683,6 +1702,7 @@ impl SceneRenderer {
             self.write_terrain_uniform(queue, &t);
             t
         });
+        if self.mesh_terrain() != old { self.update_mesh_shaders(device); }
         self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (&t.data, &t.uniform, &t.texture_view)));
         self.decals.set_decals(device, None, &[]);
         self.cull_dirty = true;
@@ -1871,6 +1891,7 @@ impl SceneRenderer {
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
+        u.weather = st.weather;
         u.sun_color = st.sun_color.extend(time).to_array();
         u.set_sky(st.show_sky && !st.wireframe);
         u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());
@@ -2138,6 +2159,9 @@ impl SceneRenderer {
             }
             pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
             pass.set_bind_group(1, &self.material_bind_group, &[]);
+            if self.mesh_terrain() && (wire.is_some() || matches!(material_pass, MaterialPass::Opaque | MaterialPass::Cutout | MaterialPass::Blend)) {
+                pass.set_bind_group(2, &self.terrain.as_ref().unwrap().bind_group, &[]);
+            }
             self.draw_mesh_list(pass, k);
         }
     }
@@ -2156,6 +2180,7 @@ impl SceneRenderer {
             if self.draws[k].is_empty() {
                 continue;
             }
+            pass.set_bind_group(1, &self.material_bind_group, &[]);
             match (overlay, &self.selection_wire_pipeline) {
                 (SelectionOverlay::Wire, Some(p)) => pass.set_pipeline(p),
                 _ => pass.set_pipeline(&self.hidden_highlight_pipeline),

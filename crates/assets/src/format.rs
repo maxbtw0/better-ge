@@ -18,11 +18,13 @@ pub enum TexFormat {
     Bc7,
     /// 8 Bit pro Kanal, RGBA.
     Rgba8,
+    /// Zwei gestapelte Ebenen der Placeable-Animation (Position, Quaternion).
+    Rgba16Float,
 }
 
 impl TexFormat {
     pub fn is_compressed(self) -> bool {
-        self != TexFormat::Rgba8
+        !matches!(self, TexFormat::Rgba8 | TexFormat::Rgba16Float)
     }
 
     /// Bytes pro 4×4-Block (komprimiert) bzw. pro Pixel (`Rgba8`).
@@ -31,6 +33,7 @@ impl TexFormat {
             TexFormat::Bc1 | TexFormat::Bc4 => 8,
             TexFormat::Bc2 | TexFormat::Bc3 | TexFormat::Bc5 | TexFormat::Bc7 => 16,
             TexFormat::Rgba8 => 4,
+            TexFormat::Rgba16Float => 8,
         }
     }
 
@@ -58,7 +61,7 @@ impl TexFormat {
 
     /// Format kann einen Alpha-Kanal tragen (BC1: 1-bit Punch-Through).
     pub fn can_have_alpha(self) -> bool {
-        !matches!(self, TexFormat::Bc4 | TexFormat::Bc5)
+        !matches!(self, TexFormat::Bc4 | TexFormat::Bc5 | TexFormat::Rgba16Float)
     }
 }
 

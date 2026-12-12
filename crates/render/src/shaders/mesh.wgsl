@@ -24,8 +24,9 @@ struct Material {
     water_flow: vec4<f32>,
     water_surface: vec4<f32>,
     water_options: vec4<u32>,
-    gsl: vec4<u32>, // Programm, bis zu drei Texturen
-    gsl_params: array<vec4<f32>, 4>,
+    gsl: vec4<u32>, // Programm und Flags
+    gsl_params: array<vec4f, 16>,
+    gsl_maps: array<vec4u, 2>,
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -48,6 +49,9 @@ struct MeshIn {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
+    @location(4) uv1: vec2f,
+    @location(5) generic: f32,
+    @location(6) paint: vec4f,
     @builtin(instance_index) instance: u32,
 };
 
@@ -61,6 +65,11 @@ struct MeshOut {
     @location(5) @interpolate(flat) material: u32,
     // 1 = empfängt Schatten (receiveShadows)
     @location(6) @interpolate(flat) receive: u32,
+    @location(7) local_pos: vec3f,
+    @location(8) local_normal: vec3f,
+    @location(9) uv1: vec2f,
+    @location(10) @interpolate(flat) sections: vec4f,
+    @location(11) hide: f32,
 };
 
 // Impostor (eigene Pipelines, damit Standard-Meshes keine zusätzlichen Varyings/Register tragen).
@@ -120,13 +129,22 @@ fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
 fn vs_mesh(in: MeshIn) -> MeshOut {
     let inst = instances[visible[in.instance]];
     var out: MeshOut;
-    let world = inst.model * vec4<f32>(in.position, 1.0);
+    // PLACEABLE_MATERIAL
+    var pos = in.position;
+    var norm = in.normal;
+    var tangent = in.tangent.xyz;
+    out.local_pos = pos;
+    out.local_normal = norm;
+    out.uv1 = in.uv1;
+    // GET_POSITION_VS
+    let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
+    // VS_END
     out.world_pos = world.xyz;
     // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
-    out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.normal = (inst.model * vec4<f32>(norm, 0.0)).xyz;
     out.uv = in.uv;
-    out.tangent = vec4<f32>((inst.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.tangent = vec4<f32>((inst.model * vec4<f32>(tangent, 0.0)).xyz, in.tangent.w);
     out.color = inst.color;
     out.material = inst.params.x;
     out.receive = inst.params.z;
@@ -318,7 +336,15 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     let dpx = dpdx(in.world_pos);
     let dpy = dpdy(in.world_pos);
     let tex_on = cam.material_options.y > 0.5;
-    var surf = sample_surface(mat, in.uv, ddx, ddy, tex_on);
+    var uv = in.uv;
+    var normal_uv = in.uv1;
+    let local_dx = dpdx(in.local_pos);
+    let local_dy = dpdy(in.local_pos);
+    let uv1_dx = dpdx(in.uv1);
+    let uv1_dy = dpdy(in.uv1);
+    // START_FS
+    var surf = sample_surface(mat, uv, ddx, ddy, tex_on);
+    // GET_UNNORMALIZED_TANGENT_SPACE_NORMAL_FS
     var detail_normal = vec3<f32>(0.0);
     if (mode == 3u) {
         if (tex_on && mat.paint_params.w != 0.0) {
@@ -355,6 +381,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
             surf.base.a *= paint.w;
         }
     }
+    // ALPHA_FS
     let base = surf.base;
     if (mode == 1u && base.a < mat.params.x) {
         discard;
@@ -397,10 +424,13 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     }
     var diffuseColor = base.rgb;
     // POST_DIFFUSE_COLOR_FS
-    var c = shade_lit(mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
+    var lit_mat = mat;
+    // POST_GLOSS_COLOR_FS
+    var c = shade_lit(lit_mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
     }
+    // FINAL_POS_FS
     c = distance_fog(c, in.world_pos);
     var alpha = 1.0;
     if (mode >= 2u) {
@@ -439,8 +469,14 @@ fn vs_selection_wire(in: MeshIn) -> MeshOut {
     // Kein Aufruf von vs_mesh über eine Hilfsfunktion: unter DX12 ging dabei der Instanz-Offset verloren.
     let inst = instances[visible[in.instance]];
     var out: MeshOut;
-    let world = inst.model * vec4<f32>(in.position, 1.0);
+    // PLACEABLE_MATERIAL
+    var pos = in.position;
+    var norm = in.normal;
+    var tangent = in.tangent.xyz;
+    // GET_POSITION_VS
+    let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
+    // VS_END
     out.clip.z = out.clip.z * 1.002;
     out.world_pos = world.xyz;
     out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
@@ -521,6 +557,7 @@ fn shadow_alpha(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) ->
 @fragment
 fn fs_shadow_cutout(in: MeshOut) {
     let mat = materials[in.material];
+    // SHADOW_ALPHA
     if (shadow_alpha(mat, in.uv, dpdx(in.uv), dpdy(in.uv)) < mat.params.x) {
         discard;
     }

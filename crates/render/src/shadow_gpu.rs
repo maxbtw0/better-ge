@@ -77,16 +77,14 @@ fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::Textur
 }
 
 impl ShadowGpu {
-    pub fn new(
-        device: &wgpu::Device,
-        layout: wgpu::BindGroupLayout,
-        material_layout: &wgpu::BindGroupLayout,
-        mesh_shader: &wgpu::ShaderModule,
-        camera_size: u64,
-    ) -> Self {
+    pub(crate) fn update_shader(&mut self, device: &wgpu::Device, material_layout: &wgpu::BindGroupLayout, shader: &wgpu::ShaderModule) {
+        self.pipelines = Self::mesh_pipelines(device, &self.layout, material_layout, shader);
+    }
+
+    fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule) -> Vec<wgpu::RenderPipeline> {
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow pipeline layout"),
-            bind_group_layouts: &[Some(&layout), Some(material_layout)],
+            bind_group_layouts: &[Some(layout), Some(material_layout)],
             immediate_size: 0,
         });
         let mk = |vs: &str, fs: Option<&str>| {
@@ -99,7 +97,7 @@ impl ShadowGpu {
                     buffers: &[wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<Vertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                        attributes: &Vertex::ATTRIBUTES,
                     }],
                     compilation_options: Default::default(),
                 },
@@ -112,7 +110,17 @@ impl ShadowGpu {
                 cache: None,
             })
         };
-        let pipelines = vec![mk("vs_mesh", None), mk("vs_mesh", Some("fs_shadow_cutout")), mk("vs_billboard", Some("fs_shadow_billboard"))];
+        vec![mk("vs_mesh", None), mk("vs_mesh", Some("fs_shadow_cutout")), mk("vs_billboard", Some("fs_shadow_billboard"))]
+    }
+
+    pub fn new(
+        device: &wgpu::Device,
+        layout: wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+        mesh_shader: &wgpu::ShaderModule,
+        camera_size: u64,
+    ) -> Self {
+        let pipelines = Self::mesh_pipelines(device, &layout, material_layout, mesh_shader);
         let cams = (0..CASCADES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {

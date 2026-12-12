@@ -7,23 +7,41 @@ Code: `crates/assets/src/shader_xml.rs` (Parser, Material-Auflösung, Halbkugel-
 Tests: `cargo test -p assets --test shaders` (Baum-Shader, Material-Auflösung, ALPHA_TESTED),
 Sweep `cargo test -p assets --release --test shaders -- --ignored --nocapture`, App: `cargo test -p app --release textures::`.
 
-## Placeable-Farbe zur Laufzeit
+## Placeable-Shader zur Laufzeit
 
-**[V]** `cargo test -p app placeable_gsl` prüft die Übersetzung des ersten LODs mit dem installierten
-`placeableShader.xml` und `sharedFunctions.gsl`. Geprüft sind Basis, `alphaMap`, `hsl_color`, `customDiffuseBlend`
-und `customAlphaBlend`, einschließlich sRGB für die zweite Farbtextur und linearer Maske. Ein separater
-Test variiert eine lokale XML, eine relative GSL-Datei und einen Materialwert unabhängig voneinander.
+**[V] Varianten und Materialdaten.** `cargo test -p app placeable_ -- --nocapture` durchläuft die
+Basis und alle 43 benannten Varianten des installierten `placeableShader.xml` mit und ohne Blending.
+Der Test prüft aktive Parameter, Texturen und Naga-Validierung einzeln und kombiniert. Er fordert
+ein erzeugtes Programm für alle 348 Placeable-Materialien der lokalen mapUS. Weitere Tests ändern
+eine Mod-XML und ein relatives Include, setzen Parameter pro Subset und prüfen Undo.
+Ohne lokale Referenzdateien entfällt der Basegame-Test.
 
-`crates/render/src/gsl.rs` übersetzt aktive Zeilen von `POST_DIFFUSE_COLOR_FS` und verwendete Hilfsfunktionen
-aus direkten Includes von `LIB_FUNCTION`. Naga prüft den erzeugten Mesh-Shader. Der Materialpuffer hält
-pro Material bis zu vier Parameter und drei 2D-Texturindizes. Die normalen Mesh-Pässe verwenden das Ergebnis
-vor der Beleuchtung. Bei unbekannten Operationen protokolliert Better GE Datei, Variante und Fehler und
-behält die Standardvorschau. Das gilt auch für die noch fehlenden Terrain- und Moosdaten. Andere Einfügepunkte,
-verschachtelte Includes und allgemeine Makroexpansion sind offen. Der Schneezweig entfällt im trockenen Viewport.
-**Ansicht → Texturen und Shader neu laden** leert die Caches auch für Referenzmaterialien.
+**[V] GPU-Test.** `cargo test -p app placeable_gpu -- --ignored --nocapture` benötigt FS25 und einen
+Adapter mit Textur-Binding-Arrays. Unter Windows lässt sich mit `$env:WGPU_BACKEND='dx12'` oder
+`$env:WGPU_BACKEND='vulkan'` das Backend wählen. Der Test zeichnet Testgeometrie mit Original-Defaulttexturen
+und liest HDR-Pixel zurück. Er prüft auf ungültige Zahlen und auf eine sichtbare Änderung bei
+`placeableColorScale`. Die Tests liefern keinen pixelweisen Vergleich mit dem GIANTS Editor.
 
-**[H]** Die Engine-Funktion `getFresnel` wird mit einer Schlick-Formel angenähert. Für `facing` dient der
-Betrag des Skalarprodukts aus Oberflächennormale und Blickrichtung. Der visuelle GE-Vergleich steht aus.
+### Woher die Vorschau ihre Daten bezieht
+
+| Bereich | Umsetzung |
+|---|---|
+| GSL → WGSL | `crates/render/src/gsl.rs` wertet aktive Zweige und direkte Includes aus. Übersetzt werden u. a. die gewählte Positionsfunktion, Rotationen, Farb- und Glanzformeln, HSL, Moos- und Schneemasken, nasse Normalen, Quaternionrotation und Abschnittsberechnungen. Gleiche Funktionen und Blöcke werden im kombinierten Shader zusammengefasst. |
+| Geometrie | UV1, Vertexfarbe und generisches Attribut kommen aus den Shapes. Der Renderer übergibt sechs mögliche Instanzparameter pro Subset auch für Referenzobjekte. Schatten und Auswahl verwenden dieselbe Verformung. |
+| Material | Bis zu 16 Parameter und acht zusätzliche Texturen pro Programm. `alphaMap` nutzt den regulären Maskenslot. Der Materialpuffer kann unabhängig vom Programm aktualisiert werden. |
+| Animation | DX10-DDS mit RGBA16F. Die ersten beiden Array-Ebenen der höchsten Auflösung liegen untereinander in einer Textur. Der Shader interpoliert horizontal zwischen Keyframes und liest Position und Orientierung am Zeilenzentrum. `prevScrollPos` ist in der Diagnose auswählbar. |
+| Terrain | Die Terrain-VT-Varianten verwenden die Höhe und die gemeinsame Oberflächenabfrage des Terrain-Renderers einschließlich Layern und Feldboden. Ohne Terrain entfällt die Überblendung. |
+| Bedienung | **Ansicht → Placeable-Vorschau** enthält Wetterregler und Diagnoseansichten. Für flüssige Animation **Kontinuierlich rendern** aktivieren. **Ansicht → Texturen und Shader neu laden** setzt die Caches auch für Referenzmaterialien zurück. |
+
+**[H] Grenzen.** Engine-Eingaben, Projektionen, Fragment- und Vertex-Verknüpfungen werden teilweise durch
+Rust und WGSL bereitgestellt. Die Vorschau verwendet eine Schlick-Näherung für `getFresnel`, den Betrag
+von N·V für `facing`, eine feste Windrichtung, einfachen Parallax-Versatz, eine geschätzte Terrainrauheit
+und Nässe ohne Regenabschattung. Der Editor hat keinen Bewegungsvektor-Pass oder vollständiges Skinning.
+Die Regler beeinflussen Placeables, andere Shader behalten ihre eigenen Wetterregeln.
+Neue Syntax in übersetzten Blöcken kann zur Standardvorschau mit Logmeldung führen. Änderungen an manuell
+angebundenen Einfügepunkten, verschachtelte Includes oder komplexe Makros können eine Anpassung erfordern.
+Für die optische Prüfung offen sind insbesondere die UV-Orientierung von Masken, Windrichtung, Höhenübergänge,
+Animationsindizes und die Übereinstimmung der Beleuchtung.
 
 ## Aufbau [V: Sweep über alle 78 Shader-XMLs des Basegames, 0 unbekannte Elemente]
 Wurzel `<CustomShader version="5">` (UTF-8 mit BOM), optional `description`, `shaderType` (`FOLIAGE`, `TERRAIN`, …).

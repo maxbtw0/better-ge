@@ -62,6 +62,7 @@ impl GeometryBatch {
         let uvs = uvs.filter(|u| u.len() == n);
         let tangents = tangents.filter(|t| t.len() == n);
         self.vertices.extend((0..n).map(|i| Vertex {
+            uv1: [0.0; 2], generic: 0.0, color: [255; 4],
             position: positions[i],
             normal: normals[i],
             uv: uvs.map_or([0.0; 2], |u| gpu_uv(u[i])),

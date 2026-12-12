@@ -77,6 +77,26 @@ pub struct DdsInfo {
     pub data_offset: usize,
 }
 
+/// DX10 R16G16B16A16_FLOAT. Die ersten zwei Array-Slices bleiben bitgenau erhalten.
+/// Das Basegame-Default-Array hat eine dritte Ebene, die Placeables nicht abfragen.
+pub(crate) fn animation_planes(b: &[u8]) -> Result<Option<TextureData>, TextureError> {
+    let start = HEADER_LEN + DX10_LEN;
+    if b.len() < start || &b[84..88] != b"DX10" || u32_at(b, 128) != 10
+        || u32_at(b, 132) != 3 || u32_at(b, 140) < 2 || u32_at(b, 136) & 4 != 0 {
+        return Ok(None);
+    }
+    let (w,h,levels) = (u32_at(b,16),u32_at(b,12),u32_at(b,28).max(1));
+    if w == 0 || h == 0 || w > 16384 || h > 8192 || levels > 15 {
+        return Err(err("Ungültige Größe der Animationsdaten"));
+    }
+    let format = TexFormat::Rgba16Float;
+    let stride: usize = (0..levels).map(|i| format.level_size(w>>i,h>>i)).sum();
+    let size = format.level_size(w,h);
+    if b.len() < start + stride + size { return Err(err("Animationsdaten unvollständig")); }
+    let pixels = [&b[start..start+size], &b[start+stride..start+stride+size]].concat();
+    Ok(Some(TextureData { width:w, height:h*2, format, srgb_hint:Some(false), mips:vec![pixels] }))
+}
+
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
@@ -310,6 +330,17 @@ mod tests {
             put(&mut b, 92 + 4 * i, *m);
         }
         b
+    }
+
+    #[test]
+    fn animation_keeps_half_floats_and_skips_lower_mips() {
+        let mut b = build(2, 1, 2, b"DX10", Some(10), &[1;48]);
+        b[140..144].copy_from_slice(&2u32.to_le_bytes());
+        b[148+24..].fill(2);
+        let t = animation_planes(&b).unwrap().unwrap();
+        assert_eq!((t.width,t.height,t.format),(2,2,TexFormat::Rgba16Float));
+        assert_eq!(t.mips[0], [[1;16],[2;16]].concat());
+        assert!(animation_planes(&b[..180]).is_err());
     }
 
     #[test]

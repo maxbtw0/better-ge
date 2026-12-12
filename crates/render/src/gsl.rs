@@ -1,11 +1,13 @@
-//! Begrenzter GSL-Übersetzer für POST_DIFFUSE_COLOR_FS. Nur bekannte Operationen
+//! GSL-Übersetzer für die Placeable-Vorschau. Nur bekannte Operationen
 //! erzeugen WGSL. Materialwerte und Textur-IDs bleiben Daten im Materialpuffer.
 use assets::shader_xml::{self, ResolvedShader, ShaderXml};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
-    body: String,
+    stages: std::collections::BTreeMap<&'static str, String>,
+    pub(crate) terrain: bool,
+    pub(crate) cutout: bool,
     helpers: String,
     pub parameters: Vec<String>,
     pub maps: Vec<String>,
@@ -14,7 +16,7 @@ pub struct Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding<T> {
     pub program: Arc<Program>,
-    pub params: [[f32; 4]; 4],
+    pub params: [[f32; 4]; 16],
     pub textures: Vec<(T, bool)>,
 }
 
@@ -86,6 +88,8 @@ struct Compiler<'a> {
     resolved: &'a ResolvedShader,
     program: Program,
     library: String,
+    defines: Vec<String>,
+    expanding: Vec<String>,
 }
 
 impl Compiler<'_> {
@@ -94,6 +98,10 @@ impl Compiler<'_> {
         if self.program.helpers.contains(&format!("fn gsl_ID_{name}(")) {
             return Ok(());
         }
+        if self.expanding.len() >= 8 || self.expanding.iter().any(|n| n == name) {
+            return Err(format!("Rekursive Funktion {name}"));
+        }
+        self.expanding.push(name.into());
         let lib = self.library.clone();
         let all = tokens(&lib);
         for (i, w) in all.windows(3).enumerate() {
@@ -102,6 +110,9 @@ impl Compiler<'_> {
                 continue;
             }
             let mut t = &all[i + 3..];
+            if t.first() == Some(&")") {
+                t = &t[1..];
+            }
             let mut args = vec![];
             let mut locals = vec![];
             let mut init = String::new();
@@ -124,6 +135,7 @@ impl Compiler<'_> {
                 "fn gsl_ID_{name}({}) -> {ret} {{\n{init}{body}\n}}\n",
                 args.join(", ")
             );
+            self.expanding.pop();
             return Ok(());
         }
         Err(format!("Fehlende GSL-Funktion {name}"))
@@ -143,30 +155,126 @@ impl Compiler<'_> {
             let s = t[0];
             let mut n = 1;
             let word = match t {
-                // Im trockenen Viewport ist dieser Zweig immer inaktiv.
+                // Wetterzustand der Editor-Vorschau.
                 ["if", "(", "globals", ".", "gIsSnowing", ")", "{", ..] => {
-                    t = &t[7 + block_end(&t[6..])?..];
+                    n = 6;
+                    "if snowActive".into()
+                }
+                ["object" | "instance", ".", target, ..] if !helper => {
+                    n = 3;
+                    let value = self.param(target)?;
+                    if value.ends_with(".x") && matches!(t.get(3..5), Some([".", "r" | "x"])) {
+                        n += 2;
+                    }
+                    value
+                }
+                [var, ".", "xy", "+=", ..]
+                    if locals.iter().any(|(v, k)| v == var && *k == "vec3f") =>
+                {
+                    // WGSL erlaubt keine Zuweisung an mehrere Komponenten gleichzeitig.
+                    let end = t
+                        .iter()
+                        .position(|&x| x == ";")
+                        .ok_or("Zuweisung ohne Abschluss")?;
+                    let expr = self.translate(&t[4..end], locals.clone(), helper)?;
+                    n = end;
+                    format!("v_{var} = vec3f(v_{var}.xy + {expr},v_{var}.z)")
+                }
+                ["const", ..] => {
+                    t = &t[1..];
                     continue;
                 }
-                ["object", ".", target, ..] if !helper => {
-                    let p = self
-                        .xml
-                        .parameters
-                        .iter()
-                        .find(|p| p.target == *target || (p.target.is_empty() && p.name == *target))
-                        .filter(|p| self.resolved.param(&p.name).is_some())
-                        .ok_or_else(|| format!("Parameter {target}"))?;
-                    let i = slot(&mut self.program.parameters, &p.name, 4)?;
-                    let suffix = match p.kind.components() {
-                        1 => ".x",
-                        2 => ".xy",
-                        3 => ".xyz",
-                        4 => "",
-                        _ => return Err(target.to_string()),
-                    };
-                    n = 3;
-                    format!("mat.gsl_params[{i}]{suffix}")
+                ["float", a, ",", b, ";", ..] => {
+                    locals.extend([(a.to_string(), "f32"), (b.to_string(), "f32")]);
+                    n = 5;
+                    format!("var v_{a}: f32; var v_{b}: f32;")
                 }
+                ["sincos", "(", angle, ",", a, ",", b, ")", ..] => {
+                    n = 8;
+                    format!("v_{a} = sin(v_{angle}); v_{b} = cos(v_{angle})")
+                }
+                ["In", ".", "position", ..] => {
+                    n = 3;
+                    "in.position".into()
+                }
+                ["In", ".", "color", ..] => {
+                    n = 3;
+                    "in.paint".into()
+                }
+                ["In", ".", "gMask", ..] => {
+                    n = 3;
+                    "shakeMask".into()
+                }
+                ["In", ".", "gHarvestSqueezeMask", ..] => {
+                    n = 3;
+                    "squeezeMask".into()
+                }
+                ["In", ".", "vs", ".", "defaultTexCoords", ..] => {
+                    n = 5;
+                    "uv".into()
+                }
+                [
+                    "convertDefaultTexCoords",
+                    "(",
+                    "In",
+                    ",",
+                    "object",
+                    ",",
+                    "In",
+                    ".",
+                    "texCoords1",
+                    ".",
+                    "xy",
+                    ")",
+                    ..,
+                ] => {
+                    n = 12;
+                    "in.uv1".into()
+                }
+                ["getWindDirection", "(", ")", ..] => {
+                    n = 3;
+                    "vec3f(1.0,0.0,0.0)".into()
+                }
+                ["getWindStrength", "(", ")", ..] => {
+                    n = 3;
+                    "cam.weather.x".into()
+                }
+                ["cShared0", ..] => "cam.weather.x".into(),
+                ["frac", ..] => "fract".into(),
+                ["globals", ".", "gSnowMaskGradient", ..] => {
+                    n = 3;
+                    "snowGradient".into()
+                }
+                ["globals", ".", field, ..] if !helper => {
+                    n = 3;
+                    match *field {
+                        "gTerrainHeightMask" => "terrainHeight".into(),
+                        "gTerrainDiffuse" => "groundSample.color".into(),
+                        "gTerrainNormal" => "groundSample.normal".into(),
+                        "gTerrainRoughness" => "groundSample.roughness".into(),
+                        "gSnowSpecular" | "gMossMask" | "gMossMapDetail" | "gNormalMapDetail"
+                        | "gSnowDiffuse" | "gSnowMask" => field.to_string(),
+                        _ => return Err(format!("Unbekanntes Feld {field}")),
+                    }
+                }
+                ["instanceState", ..] => "in.sections".into(),
+                ["normal", ..] if !helper => "n".into(),
+                ["roughness" | "bakedAO" | "metalness", ..] if !helper => s.into(),
+                [
+                    "getHeightAboveTerrain",
+                    "(",
+                    "worldPos",
+                    ",",
+                    displacement,
+                    ")",
+                    ..,
+                ] => {
+                    n = 6;
+                    format!(
+                        "(worldPos.y - groundSample.height - v_{displacement} * groundSample.displacement)"
+                    )
+                }
+                ["floor" | "cross" | "distance" | "smoothstep" | "round", ..] => s.into(),
                 [
                     "tex2DSample",
                     "(",
@@ -181,9 +289,11 @@ impl Compiler<'_> {
                     self.resolved
                         .map(name)
                         .ok_or_else(|| format!("Textur {name}"))?;
-                    let i = slot(&mut self.program.maps, name, 3)? + 1;
+                    let map = self.map(name)?;
                     n = 8;
-                    format!("sample_tex(mat.gsl[{i}], in.uv, ddx, ddy)")
+                    format!(
+                        "select(vec4f(diffuseColor,1.0), sample_tex({map}, uv, ddx, ddy), tex_on && {map} != 0u)"
+                    )
                 }
                 ["diffuseColor", ".", "rgb" | "xyz", ..] if !helper => {
                     n = 3;
@@ -200,6 +310,16 @@ impl Compiler<'_> {
                     } else {
                         ty(kind).unwrap().into()
                     }
+                }
+                ["float3", "mOffset", "=", "sin", ..] => {
+                    n = 2;
+                    locals.push(("mOffset".into(), "f32"));
+                    "var v_mOffset: f32".into()
+                }
+                ["float3", var, "=", _, "*", "mOffset", ..] => {
+                    n = 2;
+                    locals.push((var.to_string(), "f32"));
+                    format!("var v_{var}: f32")
                 }
                 [kind, var, ..] if ty(kind).is_some() => {
                     locals.push((var.to_string(), ty(kind).unwrap()));
@@ -221,20 +341,28 @@ impl Compiler<'_> {
                     ..,
                 ] => s.into(),
                 _ if s.parse::<f32>().is_ok() => s.into(),
+                [var, ".", "x" | "r", ..]
+                    if locals.iter().any(|(v, k)| v == var && *k == "f32") =>
+                {
+                    n = 3;
+                    format!("v_{var}")
+                }
                 [var, ".", sw @ ("xx" | "xxx" | "xxxx"), ..]
-                    if locals.iter().any(|(v, kind)| v == var && *kind == "f32") => {
+                    if locals.iter().any(|(v, kind)| v == var && *kind == "f32") =>
+                {
                     n = 3;
                     format!("vec{}f(v_{var})", sw.len())
                 }
                 _ if locals.iter().any(|(v, _)| v == s) => format!("v_{s}"),
-                [name, "(", ..] if !helper => {
+                ["cShared4", ..] => "cam.weather.y".into(),
+                [name, "(", ..] => {
                     self.helper(name)?;
                     format!("gsl_ID_{name}")
                 }
                 _ => return Err(format!("Nicht unterstützt: {s}")),
             };
             out.push_str(&word);
-            out.push(' ');
+            out.push(if word.ends_with(';') { '\n' } else { ' ' });
             t = &t[n..];
         }
         Ok(out)
@@ -253,26 +381,510 @@ fn gsl_fresnel(f:f32, bias:f32, power:f32)->f32 {
 }
 "#;
 
-pub(crate) fn mesh_source(bindless: bool, programs: &[Arc<Program>]) -> String {
-    let base = crate::shaders::mesh(bindless);
+const INSTANCE_NAMES: [&str; 6] = [
+    "yOffset",
+    "hideSectionStates",
+    "shakeScale",
+    "harvestPosition",
+    "harvestSqueezePosition",
+    "harvestSqueezeScale",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overrides {
+    pub(crate) mask: u32,
+    pub(crate) values: [[f32; 4]; 6],
+}
+
+impl Overrides {
+    pub fn set(&mut self, name: &str, values: &[f32]) {
+        if let Some(i) = INSTANCE_NAMES.iter().position(|&n| n == name) {
+            self.mask |= 1 << i;
+            for (dst, src) in self.values[i].iter_mut().zip(values) {
+                *dst = *src
+            }
+        }
+    }
+}
+
+impl Compiler<'_> {
+    fn active(&self, name: &str) -> bool {
+        self.defines.iter().any(|d| d == name)
+    }
+
+    fn block(&self, name: &str) -> String {
+        let text = self.xml.lod_levels[0]
+            .injection(name)
+            .unwrap_or_default()
+            .replace("GPU_PROFILE >= GPU_PROFILE_HIGH", "defined(BETTER_GE_HIGH)");
+        shader_xml::preprocess(&text, &self.defines).1
+    }
+
+    fn emit(&mut self, stage: &'static str, code: String) {
+        if !code.trim().is_empty() {
+            self.program
+                .stages
+                .entry(stage)
+                .or_default()
+                .push_str(&code)
+        }
+    }
+
+    fn param(&mut self, target: &str) -> Result<String, String> {
+        let p = self
+            .xml
+            .parameters
+            .iter()
+            .find(|p| p.target == target || (p.target.is_empty() && p.name == target))
+            .filter(|p| self.resolved.param(&p.name).is_some())
+            .ok_or_else(|| format!("Parameter {target}"))?;
+        let i = slot(&mut self.program.parameters, &p.name, 16)?;
+        let suffix = match p.kind.components() {
+            1 => ".x",
+            2 => ".xy",
+            3 => ".xyz",
+            4 => "",
+            _ => return Err(target.into()),
+        };
+        let mut expr = format!("mat.gsl_params[{i}]");
+        if p.per_shape_instance {
+            let j = INSTANCE_NAMES
+                .iter()
+                .position(|&n| n == target)
+                .ok_or_else(|| format!("Instanzparameter {target}"))?;
+            expr = format!(
+                "select({expr},inst.overrides[{j}], (inst.params.w & {}u)!=0u)",
+                1 << j
+            );
+        }
+        Ok(expr + suffix)
+    }
+
+    fn map(&mut self, name: &str) -> Result<String, String> {
+        self.resolved
+            .map(name)
+            .ok_or_else(|| format!("Textur {name}"))?;
+        let i = slot(&mut self.program.maps, name, 8)?;
+        Ok(format!("mat.gsl_maps[{}][{}]", i / 4, i % 4))
+    }
+
+    fn vertex(&mut self) -> Result<(), String> {
+        let entry = self.block("GET_POSITION_VS");
+        if entry.is_empty() {
+            return Ok(());
+        }
+        let vs = self.block("LIB_FUNCTION_VS");
+        let entry_tokens = tokens(&entry);
+        let name = entry_tokens
+            .windows(4)
+            .find(|w| w[0] == "mDeformed" && w[1] == "=" && w[3] == "(")
+            .map(|w| w[2])
+            .ok_or("GET_POSITION_VS: unbekannter Aufruf")?;
+        let all = tokens(&vs);
+        let start = all
+            .windows(3)
+            .position(|w| w == ["float3", name, "("])
+            .ok_or_else(|| format!("Funktion {name} fehlt"))?;
+        let start = start
+            + all[start..]
+                .iter()
+                .position(|&t| t == "{")
+                .ok_or("VS-Funktion ohne Block")?;
+        let end = start + block_end(&all[start..])?;
+        let body = &all[start + 1..end];
+        let mut init = String::from("var v_mTime = cam.sun_color.w;\n");
+        let mut locals = vec![("mTime".to_string(), "f32")];
+        for (arg, parameter, kind) in [
+            ("windFrequency", "windFrequency", "f32"),
+            ("intensity", "animationIntensity", "f32"),
+            ("floatSettings", "simpleFloating", "vec3f"),
+        ] {
+            if body.contains(&arg) {
+                init += &format!("var v_{arg} = {};\n", self.param(parameter)?);
+                locals.push((arg.to_string(), kind));
+            }
+        }
+        for (arg, value, kind) in [
+            ("windStrength", "cam.weather.x", "f32"),
+            ("inPos", "in.position", "vec3f"),
+        ] {
+            if body.contains(&arg) {
+                init += &format!("let v_{arg} = {value};\n");
+                locals.push((arg.to_string(), kind));
+            }
+        }
+        if self.active("HARVEST_SHAKE") {
+            let hp = self.param("harvestPosition")?;
+            let sc = self.param("shakeScale")?;
+            init += &format!(
+                "let shakeMask = saturate(1.0-distance({hp}.xyz, (inst.model * vec4f(pos,1)).xyz)/max({sc}.w,0.0001));\n"
+            );
+        }
+        if self.active("HARVEST_SQUEEZE") {
+            let hp = self.param("harvestSqueezePosition")?;
+            let sc = self.param("harvestSqueezeScale")?;
+            init += &format!(
+                "let squeezeMask = saturate(({sc}.y-distance({hp}, (inst.model * vec4f(pos,1)).xyz))/max({sc}.z,0.0001));\n"
+            );
+        }
+        if self.active("HIDE_UV_SHIFT") || self.active("HIDE_ALPHA") {
+            init += &format!("out.sections = {};\n", self.param("hideSectionStates")?);
+        }
+        if self.active("MERGE_CHILDREN_HIDE_BY_INDEX") {
+            let index = self.param("hideByIndex")?;
+            let op = tokens(&self.block("VS_END"))
+                .windows(3)
+                .find(|w| w[2] == "getMergeChildrenObjectDataIndexAsFloat")
+                .and_then(|w| match w[1] {
+                    ">" => Some(">"),
+                    "<" => Some("<"),
+                    ">=" => Some(">="),
+                    "<=" => Some("<="),
+                    _ => None,
+                })
+                .ok_or("VS_END: Vergleich fehlt")?;
+            self.emit(
+                "VS_END",
+                format!(
+                    "if {index}.x {op} 32767.0*in.generic {{ out.clip = vec4f(-1e6,-1e6,-1e6,1); }}"
+                ),
+            );
+        }
+        if self.active("VERTEX_ANIMATION_TEXTURE") {
+            let map = self.map("animationArray")?;
+            self.helper("quaternionRotate")?;
+            let time = self.param("scrollPos")?;
+            let previous = self.param("prevScrollPos")?;
+            let hide = self.param("hidePieces")?;
+            init += &format!(
+                "let anim = gsl_animation({map}, in.generic, select({time},{previous},cam.weather.w==3.0));
+                pos = gsl_ID_quaternionRotate(anim.q,pos) + anim.p;
+                norm = gsl_ID_quaternionRotate(anim.q,norm);
+                tangent = gsl_ID_quaternionRotate(anim.q,tangent);
+                if {hide} > 0.0 {{ out.hide = saturate(-1.0 + 2.0*{hide} + anim.index)*4.0; }}"
+            );
+            self.emit("GET_POSITION_VS", init);
+            let discard = "if round(in.hide) > f32((u32(in.clip.x) + 2u*u32(in.clip.y) + 1u) & 3u) { discard; }";
+            for stage in ["ALPHA_FS", "SHADOW_ALPHA"] {
+                self.emit(stage, discard.into())
+            }
+            return Ok(());
+        }
+        // GIANTS verwendet kamerarelative Matrizen. Die Translation in Better GE ist schon absolut.
+        let mut code = Vec::new();
+        let mut t = body;
+        while !t.is_empty() {
+            if t.starts_with(&["float3", "mObjPos", "="]) {
+                let count = t
+                    .iter()
+                    .position(|&s| s == ";")
+                    .ok_or("mObjPos ohne Abschluss")?
+                    + 1;
+                t = &t[count..];
+                init += "let v_mObjPos = inst.model[3].xyz;\n";
+                locals.push(("mObjPos".into(), "vec3f"));
+            } else if t[0] == "return" {
+                code.extend(["positionResult", "="]);
+                t = &t[1..];
+            } else {
+                code.push(t[0]);
+                t = &t[1..];
+            }
+        }
+        locals.push(("positionResult".into(), "vec3f"));
+        let translated = self
+            .translate(&code, locals, false)?
+            .replace("v_positionResult", "pos");
+        self.emit("GET_POSITION_VS", init + &translated);
+        Ok(())
+    }
+}
+
+impl Compiler<'_> {
+    fn assignment(&mut self, src: &str, name: &str) -> Result<String, String> {
+        let t = tokens(src);
+        let start = t
+            .windows(2)
+            .position(|w| w == [name, "="])
+            .ok_or_else(|| format!("{name} fehlt"))?
+            + 2;
+        let end = t[start..]
+            .iter()
+            .position(|&x| x == ";")
+            .ok_or("Zuweisung ohne Abschluss")?;
+        self.translate(&t[start..start + end], vec![], false)
+    }
+
+    fn fragment(&mut self) -> Result<(), String> {
+        let start = self.block("START_FS");
+        let mut pre = String::new();
+        if self.active("HIDE_UV_SHIFT") || self.active("HIDE_ALPHA") {
+            let (_, rest) = start
+                .split_once("float sectionIndex")
+                .ok_or("START_FS: sectionIndex fehlt")?;
+            let src = format!(
+                "float sectionIndex{}",
+                rest.replace("instance.hideSectionStates", "instanceState")
+            );
+            let body = self.translate(&tokens(&src), vec![], false)?;
+            pre += &body;
+            if self.active("HIDE_ALPHA") {
+                let alpha = self.block("ALPHA_FS");
+                let line = alpha
+                    .lines()
+                    .find(|s| s.contains("hideIsInArea"))
+                    .ok_or("HIDE_ALPHA ohne Maske")?;
+                let hide = self.translate(
+                    &tokens(line),
+                    vec![
+                        ("alpha".into(), "f32"),
+                        ("hideIsInArea".into(), "f32"),
+                        ("hideSectionState".into(), "f32"),
+                    ],
+                    false,
+                )?;
+                pre += &format!(
+                    "var v_alpha = 1.0; {hide} if v_alpha <= 0.0 {{discard;}} sectionAlpha = v_alpha;"
+                );
+            }
+            self.emit("SHADOW_ALPHA", pre.replace("sectionAlpha = v_alpha;", ""));
+        }
+        if self.active("CUSTOM_PARALLAX") {
+            self.helper("fixDDSCompressionHeightMap")?;
+            let id = self.map("mParallaxMap")?;
+            pre+=&format!("if tex_on && {id} != 0u {{
+                let eye = normalize(cam.position.xyz-in.world_pos);
+                let tangent = normalize(in.tangent.xyz + vec3f(1e-8));
+                let bitangent = cross(normalize(in.normal),tangent)*in.tangent.w;
+                let ray = vec2f(dot(eye,tangent),dot(eye,bitangent))/max(0.2,abs(dot(eye,normalize(in.normal))));
+                let h = gsl_ID_fixDDSCompressionHeightMap(sample_tex({id},uv,ddx,ddy).x);
+                uv += ray*(h-0.5)*mat.pbr.w*0.025;
+            }}");
+        }
+        self.emit("START_FS", pre);
+        let mut samples = String::new();
+        if self.active("NORMAL_UV1") {
+            samples += "if tex_on && mat.textures.y != 0u {surf.normal = sample_tex(mat.textures.y,normal_uv,uv1_dx,uv1_dy);}";
+        }
+        let mut diffuse = String::new();
+        if self.active("ROCK_DETAIL") {
+            self.helper("getMossMask")?;
+            let level = self.param("mossLevel")?;
+            let normal = self.param("isMossNormal")?;
+            let moss_uv = projection_scale(&start, "mMossDetail")?;
+            let normal_uv = projection_scale(&start, "mNormalDetail")?;
+            let moss = self.map("mMossDetail")?;
+            let detail = self.map("mNormalDetail")?;
+            samples += &format!(
+                "if tex_on && {moss} != 0u && {detail} != 0u {{
+                gMossMask = gsl_ID_getMossMask(normalize(in.normal),{level});
+                gNormalMapDetail = sample_tex({detail},projected*{normal_uv},px*{normal_uv},py*{normal_uv}).rgb;
+                gMossMapDetail = sample_tex({moss},projected*{moss_uv},px*{moss_uv},py*{moss_uv}).rgb;
+                var xy = surf.normal.xy + gNormalMapDetail.xy - 0.5;
+                if {normal} > 0.005 {{xy = mix(xy,gNormalMapDetail.xy,gMossMask*{normal});}}
+                surf.normal = vec4f(xy,surf.normal.zw);
+            }}"
+            );
+            self.emit(
+                "FINAL_POS_FS",
+                "if cam.weather.w == 1.0 {c = vec3f(gMossMask);}".into(),
+            );
+        }
+        if self.active("TERRAIN_VT") {
+            self.program.terrain = true;
+            let height = self.param("heightMask")?;
+            self.emit(
+                "GROUND_INPUT",
+                format!("worldPos.y += {height}; sampleGround = true;"),
+            );
+            self.emit(
+                "FINAL_POS_FS",
+                "if cam.weather.w == 2.0 {c = vec3f(terrainMask);}".into(),
+            );
+        }
+        let fs = self.block("POST_DIFFUSE_COLOR_FS");
+        if fs.is_empty() {
+            return Err("POST_DIFFUSE_COLOR_FS fehlt".into());
+        }
+        if start.contains("gIsSnowing") {
+            let scale = self.param("snowScale")?;
+            let wet = self.param("wetnessScale")?;
+            let spec = self.map("mSnowSpecular")?;
+            let drops = self.map("waterDroplets")?;
+            self.helper("makeWetNormal")?;
+            let snow_color = self.assignment(&start, "gSnowDiffuse")?;
+            let snow_uv = projection_scale(&start, "mSnowSpecular")?;
+            let drop_uv = projection_scale(&start, "waterDroplets")?;
+            samples += &format!(
+                "gSnowDiffuse = {snow_color};\n                snowActive = cam.weather.y > 0.001 && {scale} > 0.0 && uv.x > 0.0;
+                if tex_on && {spec} != 0u && (snowActive || {}) {{
+                    gSnowSpecular = sample_tex({spec}, projected*{snow_uv},px*{snow_uv},py*{snow_uv}).rgb;
+                }}
+                if mat.textures.z != 0u && tex_on {{snowGradient = surf.gloss.a;}}
+                if uv.x > 0.0 {{wet = cam.weather.z*{wet};}}
+                if tex_on && wet>0.0 && {drops} != 0u {{
+                    let drops = sample_tex({drops},projected*{drop_uv},px*{drop_uv},py*{drop_uv}).xy;
+                    surf.normal = vec4f(gsl_ID_makeWetNormal(surf.normal.xyz-0.5,drops,wet)+0.5,surf.normal.w);
+                }}",
+                self.active("ROCK_DETAIL")
+            );
+            if self.active("CUSTOM_SNOWMASK") {
+                let mask = self.map("mCustomSnowMask")?;
+                samples += &format!(
+                    "if tex_on && {mask} != 0u {{snowGradient *= sample_tex({mask},uv,ddx,ddy).r;}}"
+                );
+            }
+        }
+        self.emit("GET_UNNORMALIZED_TANGENT_SPACE_NORMAL_FS", samples);
+        let mut both = fs;
+        both.push_str(&self.block("POST_GLOSS_COLOR_FS"));
+        let translated = self.translate(&tokens(&both), vec![], false)?;
+        diffuse += &translated;
+        if self.program.terrain {
+            diffuse += "terrainMask = v_terrainHeightMask;";
+        }
+        if start.contains("gIsWetActivated") {
+            let shine = self.param("wetShininess")?;
+            let porosity = self.param("porosityBySmoothness")?;
+            diffuse += &format!(
+                "if wet>0.0 {{
+                let absorption = saturate({porosity}.x + roughness*{porosity}.y*(1.0-gSnowMask));
+                diffuseColor *= 1.0-wet*absorption;
+                roughness = saturate(roughness-wet*{shine});
+            }}"
+            );
+        }
+        if self.active("ALPHA_BLENDED") {
+            diffuse += "base.a = mix(base.a,1.0,gSnowMask);";
+            if self.active("DECAL_RENDER") {
+                diffuse += "metalness *= base.a; roughness = mix(1.0,roughness,base.a);";
+            }
+        }
+        self.emit("POST_DIFFUSE_COLOR_FS", diffuse);
+        Ok(())
+    }
+}
+
+fn projection_scale(src: &str, texture: &str) -> Result<f32, String> {
+    let t = tokens(src);
+    let scale = t
+        .windows(9)
+        .find(|w| w[0] == "tex2DSample" && w[2] == texture && w[7] == "*" && w[8] == "uvs")
+        .and_then(|w| w[6].parse::<f32>().ok())
+        .filter(|v| v.is_finite());
+    scale.ok_or_else(|| format!("UV-Projektion {texture}"))
+}
+
+const FRAGMENT_INPUTS: &str = r#"
+    var sectionAlpha = 1.0;
+    var gMossMask = 0.0;
+    var gMossMapDetail = vec3f(0.0);
+    var gNormalMapDetail = vec3f(0.5,0.5,1.0);
+    var gSnowSpecular = vec3f(0.0,1.0,0.0);
+    var gSnowDiffuse = vec3f(0.0);
+    var gSnowMask = 0.0;
+    var snowActive = false;
+    var snowGradient = 1.0;
+    var wet = 0.0;
+    var terrainMask = 0.0;
+    let anLocal = abs(in.local_normal);
+    let xMajor = anLocal.x > max(anLocal.y,anLocal.z);
+    let yMajor = anLocal.y > anLocal.z;
+    let projected = select(select(in.local_pos.xy,in.local_pos.zx,yMajor),in.local_pos.zy,xMajor);
+    let px = select(select(local_dx.xy,local_dx.zx,yMajor),local_dx.zy,xMajor);
+    let py = select(select(local_dy.xy,local_dy.zx,yMajor),local_dy.zy,xMajor);
+"#;
+const PBR_INPUTS: &str = r#"
+    let facing = abs(dot(n,normalize(cam.position.xyz - in.world_pos)));
+    let glossOn = tex_on && mat.textures.z != 0u;
+    var roughness = 1.0-select(mat.pbr.x,surf.gloss.r,glossOn);
+    var bakedAO = select(mat.pbr.z,surf.gloss.g,glossOn);
+    var metalness = select(mat.pbr.y,surf.gloss.b,glossOn);
+"#;
+
+pub(crate) fn mesh_source(bindless: bool, programs: &[Arc<Program>], terrain: bool) -> String {
+    let mut source = crate::shaders::mesh(bindless);
     if programs.is_empty() {
-        return base;
+        return source;
     }
     let mut helpers = BUILTINS.to_string();
-    let mut code = String::from(
-        "if mat.gsl.x != 0u { let facing = abs(dot(n, normalize(cam.position.xyz - in.world_pos)));\n",
-    );
+    // Eine Funktion und einen gemeinsamen Block pro unterschiedlichem Quelltext.
+    // Das vermeidet insbesondere Dutzende Kopien der Schnee- und Terrainberechnungen in FXC.
+    use std::collections::BTreeMap;
+    let mut functions = BTreeMap::<String, String>::new();
+    let mut stages = BTreeMap::<&str, BTreeMap<String, Vec<String>>>::new();
     for (idx, p) in programs.iter().enumerate() {
-        let id = (idx + 1).to_string();
-        helpers += &p.helpers.replace("_ID_", &format!("_{id}_"));
-        let guard = if p.maps.is_empty() { "" } else { " && tex_on" };
-        code += &format!(
-            "if mat.gsl.x == {id}u{guard} {{ {} }}\n",
-            p.body.replace("_ID_", &format!("_{id}_"))
+        let mut names = Vec::<(String, String)>::new();
+        // Hilfsfunktionen stehen in Abhängigkeitsreihenfolge.
+        for def in p.helpers.split("fn ").skip(1) {
+            let (name, rest) = def.split_once('(').unwrap();
+            let mut body = rest.to_string();
+            for (from, to) in &names {
+                body = body.replace(from, to);
+            }
+            let next = format!("gsl_fn_{}", functions.len());
+            let actual = functions.entry(body.clone()).or_insert_with(|| {
+                helpers += &format!("fn {next}({body}");
+                next
+            });
+            names.push((format!("{name} ("), format!("{actual}(")));
+            names.push((format!("{name}("), format!("{actual}(")));
+        }
+        for (stage, body) in &p.stages {
+            let mut body = body.clone();
+            for (from, to) in &names {
+                body = body.replace(from, to);
+            }
+            stages
+                .entry(stage)
+                .or_default()
+                .entry(body)
+                .or_default()
+                .push(format!("{}u", idx + 1));
+        }
+    }
+    source=source.replace("    // PLACEABLE_MATERIAL","    let mat = materials[inst.params.x];")
+        .replace("    // START_FS",&format!("{FRAGMENT_INPUTS}\n    // START_FS"))
+        .replace("    // POST_DIFFUSE_COLOR_FS",&format!("{PBR_INPUTS}\n    // POST_DIFFUSE_COLOR_FS"))
+        .replace("    // POST_GLOSS_COLOR_FS","if mat.gsl.x != 0u { lit_mat.pbr = vec4f(1.0-roughness,metalness,bakedAO,mat.pbr.w); surf.gloss = vec4f(1.0-roughness,bakedAO,metalness,surf.gloss.a); }")
+        .replace("    let base = surf.base;","    surf.base.a *= sectionAlpha; var base = surf.base;")
+        .replace("    // SHADOW_ALPHA","    var uv = in.uv;\n    // SHADOW_ALPHA")
+        .replace("shadow_alpha(mat, in.uv,","shadow_alpha(mat, uv,");
+    if programs.iter().any(|p| p.terrain) {
+        source = source.replace(
+            "    // POST_DIFFUSE_COLOR_FS",
+            "var terrainHeight = 0.0;
+    var worldPos = in.world_pos;
+    var sampleGround = false;
+    var groundSample: GslGround;
+    // GROUND_INPUT
+    if sampleGround { groundSample = gsl_ground(worldPos,dpx,dpy); }
+    // POST_DIFFUSE_COLOR_FS",
         );
     }
-    code += "}";
-    base.replace("// POST_DIFFUSE_COLOR_FS", &code) + &helpers
+    for (stage, groups) in stages {
+        let mut code = String::from("switch mat.gsl.x {\n");
+        for (body, ids) in groups {
+            code += &format!("case {}: {{ {body} }}\n", ids.join(","));
+        }
+        code += "default: {} }\n";
+        let marker = format!("    // {stage}");
+        assert!(
+            source.contains(&marker),
+            "Fehlender Shader-Einfügepunkt {stage}"
+        );
+        source = source.replace(&marker, &code);
+    }
+    if programs.iter().any(|p| p.terrain) {
+        helpers += &ground_source(terrain && bindless)
+    }
+    if programs
+        .iter()
+        .any(|p| p.maps.iter().any(|m| m == "animationArray"))
+    {
+        helpers += &animation_source(bindless)
+    }
+    source + &helpers
 }
 
 pub fn compile(
@@ -283,48 +895,126 @@ pub fn compile(
     if !r.variation_known {
         return Err("Unbekannte Variante".into());
     }
-    let lod = xml.lod_levels.first().ok_or("LodLevel fehlt")?;
-    let body = shader_xml::preprocess(
-        lod.injection("POST_DIFFUSE_COLOR_FS")
-            .ok_or("POST_DIFFUSE_COLOR_FS fehlt")?,
-        &r.config_defines,
-    )
-    .1;
-    let mut library = String::new();
-    let lib = shader_xml::preprocess(
-        lod.injection("LIB_FUNCTION").unwrap_or_default(),
-        &r.config_defines,
-    )
-    .1;
-    for line in lib.lines() {
-        if let Some(path) = line.trim().strip_prefix("#include") {
-            let path = path.trim().trim_matches('"');
-            library += &shader_xml::strip_comments(&read(path)?);
-        } else {
-            library += line
-        }
-        library.push('\n');
-    }
+    xml.lod_levels.first().ok_or("LodLevel fehlt")?;
+    let mut defines = r.config_defines.clone();
+    defines.push("BETTER_GE_HIGH".into());
     let mut c = Compiler {
         xml,
         resolved: r,
-        library,
+        library: String::new(),
+        defines,
+        expanding: vec![],
         program: Program {
-            body: String::new(),
+            stages: Default::default(),
             helpers: String::new(),
+            terrain: false,
+            cutout: r.has_define("HIDE_ALPHA") || r.has_define("VERTEX_ANIMATION_TEXTURE"),
             parameters: vec![],
             maps: vec![],
         },
     };
-    c.program.body = c.translate(&tokens(&body), vec![], false)?;
+    for section in ["LIB_FUNCTION", "LIB_FUNCTION_FS"] {
+        for line in c.block(section).lines() {
+            if let Some(path) = line.trim().strip_prefix("#include") {
+                let path = path.trim().trim_matches('"');
+                c.library += &shader_xml::strip_comments(&read(path)?);
+            } else {
+                c.library += line
+            }
+            c.library.push('\n');
+        }
+    }
+    // Gemeinsame Parameter belegen in allen Varianten dieselben Slots.
+    for p in &r.parameters {
+        if p.group == "base" {
+            slot(&mut c.program.parameters, &p.name, 16)?;
+        }
+    }
+    for m in &r.maps {
+        if m.group == "base" {
+            slot(&mut c.program.maps, &m.name, 8)?;
+        }
+    }
+    c.vertex()?;
+    c.fragment()?;
     let p = Arc::new(c.program);
-    let source = mesh_source(true, std::slice::from_ref(&p));
-    let module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+    validate(&mesh_source(true, std::slice::from_ref(&p), p.terrain))?;
+    Ok(p)
+}
+
+fn validate(source: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
-    .map_err(|e| e.emit_to_string(&source))?;
-    Ok(p)
+    .map_err(|e| e.emit_to_string(source))?;
+    Ok(())
+}
+
+fn ground_source(enabled: bool) -> String {
+    let mut source = String::from(
+        "struct GslGround { height:f32, displacement:f32, color:vec3f, normal:vec3f, roughness:f32 };\n",
+    );
+    if !enabled {
+        return source
+            + "fn gsl_ground(w:vec3f,dx:vec3f,dy:vec3f)->GslGround {return GslGround(w.y-10000.0,0.0,vec3f(0),vec3f(0,1,0),1.0);}\n";
+    }
+    let terrain = include_str!("shaders/terrain.wgsl");
+    let (params, rest) = terrain.split_once("@vertex").unwrap();
+    let detail = &rest[rest.find("struct Detail").unwrap()..rest.find("@fragment").unwrap()];
+    source += &params.replace("@group(1)", "@group(2)");
+    source += "const LAYER_TEXTURES: bool = true;\n";
+    source += &detail.replace("layer_tex(", "sample_tex(");
+    source
+        + r#"
+fn gsl_ground(w:vec3f,dx:vec3f,dy:vec3f)->GslGround {
+    let a=terr.model[0].xyz; let b=terr.model[2].xyz;
+    let inv=mat2x3f(a/max(dot(a,a),1e-8),b/max(dot(b,b),1e-8));
+    let p=(w-terr.model[3].xyz)*inv;
+    let ext=(terr.dims.xy-1.0)*terr.dims.w;
+    let t=(p+ext*0.5)/terr.dims.w;
+    let ex=vec2f(1,0); let ez=vec2f(0,1);
+    let h=terrain_surface(clamp(t,vec2f(0),terr.dims.xy-1.0));
+    let n=vec3f(terrain_bilinear(t-ex)-terrain_bilinear(t+ex),2.0*terr.dims.w,terrain_bilinear(t-ez)-terrain_bilinear(t+ez));
+    let sample=terrain_sample(w,normalize((terr.model*vec4f(n,0)).xyz),p,dx*inv,dy*inv);
+    let world=terr.model*vec4f(p.x,h,p.y,1);
+    var disp=0.0;
+    let fade=displacement_fade(world.xyz);
+    if fade>0.0 {disp=total_displacement(p)*fade*terr.model[1].y;}
+    return GslGround(world.y,disp,sample.color,sample.normal,0.85);
+}
+"#
+}
+
+fn animation_source(bindless: bool) -> String {
+    let mut src = String::from(
+        r#"
+struct GslAnim {p:vec3f,q:vec4f,index:f32};
+fn gsl_animation(id:u32,g:f32,t:f32)->GslAnim {
+    var a=GslAnim(vec3f(0),vec4f(0,0,0,1),0.0);
+"#,
+    );
+    if bindless {
+        src += r#"
+    if id != 0u {
+        let size=vec2f(textureDimensions(textures[id],0));
+        let rows=max(size.y*0.5,1.0);
+        let row=clamp(round(g*32767.0),0.0,rows-1.0);
+        let uv=vec2f(saturate(t)*(size.x-1.0)+0.5,row+0.5)/size;
+        a.p=textureSampleLevel(textures[id],tex_sampler,uv,0.0).xyz;
+        a.q=textureSampleLevel(textures[id],tex_sampler,uv+vec2f(0,0.5),0.0);
+        a.index=row/max(rows-1.0,1.0);
+    }
+"#
+    }
+    src + "return a;}\n"
+}
+
+pub fn validate_programs(programs: &[Arc<Program>]) -> Result<(), String> {
+    for (bindless, terrain) in [(true, true), (true, false), (false, false)] {
+        validate(&mesh_source(bindless, programs, terrain))?;
+    }
+    Ok(())
 }

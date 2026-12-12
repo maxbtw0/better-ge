@@ -60,6 +60,7 @@ pub struct CameraUniform {
     pub sky: [f32; 4],
     /// Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben (0: nur Drahtgitter darüber).
     pub selection: [f32; 4],
+    pub weather: [f32; 4],
 }
 
 impl CameraUniform {
@@ -75,6 +76,7 @@ impl CameraUniform {
             sun_color: [1.0, 0.96, 0.9, 1.0],
             view_pos: cam.position.extend(1.0).to_array(),
             sky: [0.0; 4],
+            weather: [0.0; 4],
             selection: [1.0, 0.45, 0.05, 1.0],
         };
         uniform.set_sky(true);
@@ -102,7 +104,7 @@ impl CameraUniform {
     }
 }
 
-/// Instanzdaten im GPU-Storage-Buffer; Layout identisch zu `struct Instance` in WGSL (96 Byte).
+/// Instanzdaten im GPU-Storage-Buffer; Layout identisch zu `struct Instance` in WGSL (192 Byte).
 ///
 /// Erweiterungspunkt für GPU-driven Rendering: Bounding-Sphere, Mesh-/LOD-Index und Flags kommen
 /// später hier hinzu, damit ein Compute-Shader pro Instanz cullen kann.
@@ -115,15 +117,16 @@ pub struct Instance {
     /// x = Material-Index (0 = Standardmaterial), y = Impostor (1, nur informativ – der Shader nutzt die
     /// Material-Familie), zw reserviert.
     pub params: [u32; 4],
+    pub overrides: [[f32; 4]; 6],
 }
 
 impl Instance {
     pub fn new(model: Mat4, color: Vec4) -> Self {
-        Self { model: model.to_cols_array_2d(), color: color.to_array(), params: [0; 4] }
+        Self { model: model.to_cols_array_2d(), color: color.to_array(), params: [0; 4], overrides: Default::default() }
     }
 }
 
-/// Vertex-Layout des Geometrie-Arenapuffers (interleaved, 48 Byte).
+/// Vertex-Layout des Geometrie-Arenapuffers (interleaved, 64 Byte).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Vertex {
@@ -135,6 +138,16 @@ pub struct Vertex {
     /// (Sampling-Koordinaten, siehe [`crate::geometry::gpu_tangent`]). `w = 0`: keine Tangente vorhanden →
     /// Shader rechnet über Bildschirm-Ableitungen.
     pub tangent: [f32; 4],
+    pub uv1: [f32; 2],
+    pub generic: f32,
+    pub color: [u8; 4],
+}
+
+impl Vertex {
+    pub const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+        0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4,
+        4 => Float32x2, 5 => Float32, 6 => Unorm8x4
+    ];
 }
 
 /// Ein indizierter Instanz-Draw. Layout identisch zu `wgpu::util::DrawIndexedIndirectArgs`,
@@ -194,10 +207,10 @@ mod tests {
 
     #[test]
     fn gpu_struct_sizes_match_wgsl() {
-        assert_eq!(std::mem::size_of::<Instance>(), 96);
+        assert_eq!(std::mem::size_of::<Instance>(), 192);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Vertex>(), 48);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 7 * 16);
+        assert_eq!(std::mem::size_of::<Vertex>(), 64);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 8 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }
 

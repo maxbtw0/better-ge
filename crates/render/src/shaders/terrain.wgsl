@@ -727,19 +727,15 @@ fn displacement_shadow(lp: vec2<f32>, fade: f32) -> f32 {
     return 1.0 - occ;
 }
 
-@fragment
-fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
-    let n0 = normalize(in.normal);
-    let lp = in.local_xz;
+// Diese Abfrage nutzen sowohl das Terrain als auch die Terrain-VT-Varianten der Placeables.
+struct TerrainSample { color: vec3f, normal: vec3f };
+fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) -> TerrainSample {
     let ext = (terr.dims.xy - 1.0) * terr.dims.w;
     let map_uv = (lp + ext * 0.5) / ext;
-    // Ableitungen im uniformen Kontrollfluss; Texturzugriffe danach per textureSampleGrad.
-    let dlx = dpdx(lp);
-    let dly = dpdy(lp);
-    let dmx = dpdx(map_uv);
-    let dmy = dpdy(map_uv);
+    let dmx = dlx / ext;
+    let dmy = dly / ext;
     let cm = textureSampleGrad(color_map, map_sampler, map_uv, dmx, dmy).rgb;
-    let dist = distance(in.world_pos, cam.position.xyz);
+    let dist = distance(world, cam.position.xyz);
     // Tangentenrahmen: T = lokale +x, B = lokale +z (uv = lokal / unitSize), auf n0 orthogonalisiert
     let tx = (terr.model * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz;
     let tan = normalize(tx - n0 * dot(n0, tx));
@@ -761,7 +757,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     g.alpha_near = 0.0;
     g.alpha_far = 0.0;
     if (terr.ground_params.x > 0.5) {
-        let v = normalize(cam.position.xyz - in.world_pos);
+        let v = normalize(cam.position.xyz - world);
         g = ground_detail(map_uv, lp, dlx, dly, dmx, dmy, far_t, dist, vec3<f32>(dot(v, tan), dot(v, bit), dot(v, n0)));
     }
     if (layers_on && LAYER_TEXTURES && terr.detail_params.y > 0.5 && far_t < 1.0 && g.alpha_near < 0.999) {
@@ -792,6 +788,16 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         let nz = layer_tex(u32(terr.detail_params.w), duv, dmx * 8.2, dmy * 8.2).r;
         albedo = albedo * ((nz - 0.5) * 0.5 + 1.0);
     }
+    return TerrainSample(albedo,n);
+}
+
+@fragment
+fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
+    let n0 = normalize(in.normal);
+    let lp = in.local_xz;
+    let surface = terrain_sample(in.world_pos,n0,lp,dpdx(lp),dpdy(lp));
+    let n = surface.normal;
+    let albedo = surface.color;
     let l = normalize(cam.sun_dir.xyz);
     let ndl = max(dot(n, l), 0.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w;
