@@ -170,3 +170,8 @@ Ergebnis (2026-12-12): GE zeigt open3 0.00 / 64.98 / 154.53 (vermutlich Zahlendr
 49.75 / 83.44 / 122.13, closed4 0.00 / 41.78 / 73.66 / 115.44, linear3 0.00 / 50.00 / 110.00 → ✅ **gespiegelte
 Phantompunkte**. Die übrigen −0,01 erklärt GEs Längenmessung per Sehnenzug (29–36 Sehnen/Segment bei Rundung passen,
 wir nehmen 32). Umgesetzt in `scene::spline`, Test `ep_distances_match_ge_t10`.
+Nachtrag: 154.53 war ein Ablesefehler, GE zeigt 154.35 ✅. Roten Punkt ziehen: die anderen EPs bleiben liegen (wie bei uns,
+3-Punkt-Spline). Geschlossene Spline (im GE vermutlich nicht anlegbar, wird aber angezeigt): S/E stehen am ersten/letzten
+**CV**, keine Gesamtlänge. GE-gespeicherter Stand mit einer im GE eingefügten Spline: `tests/T10b_splines_ge_save` –
+GE-Standard: Entity `splineGeometry`, CVs (1,0,0) (0,0,0) (−1,0,0), Node `castsShadows/receiveShadows/distanceBlending="false"`
+(GE setzt castsShadows/receiveShadows auch bei unseren Splines beim Speichern auf false).

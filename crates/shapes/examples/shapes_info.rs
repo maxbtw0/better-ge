@@ -1,5 +1,5 @@
 //! Prints statistics of a `.i3d.shapes` file.
-//! `cargo run -p shapes --release --example shapes_info -- mapUS.i3d.shapes [--list]`
+//! `cargo run -p shapes --release --example shapes_info -- mapUS.i3d.shapes [--list] [--splines]`
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -12,7 +12,9 @@ fn main() {
         eprintln!("usage: shapes_info <file.i3d.shapes> [--list]");
         std::process::exit(2);
     };
-    let list = args.any(|a| a == "--list");
+    let rest: Vec<String> = args.collect();
+    let list = rest.iter().any(|a| a == "--list");
+    let dump_splines = rest.iter().any(|a| a == "--splines");
     let t = Instant::now();
     let file = match ShapesFile::load(&path) {
         Ok(f) => f,
@@ -52,4 +54,12 @@ fn main() {
     println!("options: {}", opts.iter().map(|(o, n)| format!("{o:#x}:{n}")).collect::<Vec<_>>().join(" "));
     println!("attachment flags: {att_flags:?}");
     println!("splines: {}, navmeshes: {}", file.splines().count(), file.navmeshes().count());
+    if dump_splines {
+        for s in file.splines() {
+            println!("spline {} \"{}\" {:?} flags1={} flags2={:?} tail={}B", s.id, s.name, s.kind, s.flags1, s.flags2, s.tail.len());
+            for p in &s.points {
+                println!("    {} {} {}", p[0], p[1], p[2]);
+            }
+        }
+    }
 }

@@ -195,17 +195,21 @@ impl MapDocument {
                 let id = m.add_shape_entity(|id| {
                     Entity::Spline(Spline {
                         kind: SplineKind::Cubic,
-                        name: "splineShape".into(),
+                        name: "splineGeometry".into(),
                         id,
                         flags1: 0,
-                        // Start S, ein Mittelpunkt, Ende E (Richtung S → E)
-                        points: vec![[0.0, 0.0, 0.0], [5.0, 0.0, 5.0], [10.0, 0.0, 0.0]],
+                        // wie GE 10.0.14: S, Mitte, E – 2 m gerade von +X nach −X
+                        points: vec![[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
                         flags2: (version >= 10).then_some(0),
                         tail: Vec::new(),
                     })
                 });
                 let id = id.to_string();
-                m.create_top("Shape", "spline", vec![("shapeId", &id)])
+                m.create_top(
+                    "Shape",
+                    "spline",
+                    vec![("shapeId", &id), ("castsShadows", "false"), ("receiveShadows", "false"), ("distanceBlending", "false")],
+                )
             }
             InsertKind::Primitive(p) => {
                 let version = m.shapes().map_or(DEFAULT_SHAPES_VERSION, |s| s.version);
@@ -513,7 +517,12 @@ mod tests {
         let id: u32 = m.attr(n, "shapeId").unwrap().parse().unwrap();
         let s = m.shape_entity(id).and_then(Entity::as_spline).unwrap();
         assert_eq!(s.kind, SplineKind::Cubic);
-        assert_eq!(s.points.len(), 3, "S, Mitte, E");
+        // wie GE 10.0.14 (T10b): 2 m gerade von +X nach −X
+        assert_eq!(s.points, vec![[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], "S, Mitte, E");
+        assert_eq!(s.name, "splineGeometry");
+        for a in ["castsShadows", "receiveShadows", "distanceBlending"] {
+            assert_eq!(m.attr(n, a).as_deref(), Some("false"), "{a}");
+        }
         assert!(m.attr(n, "materialIds").is_none());
         assert_eq!(m.spline(n).map(|s| s.id), Some(id));
     }
@@ -560,7 +569,7 @@ mod tests {
         m.save(&target).unwrap();
         let back = MapDocument::open(&target).unwrap();
         let bn = back.find_by_name("spline").unwrap();
-        assert_eq!(back.spline(bn).unwrap().points, vec![[0.0, 0.0, 0.0], [5.0, 5.0, 5.0], [10.0, 0.0, 0.0]]);
+        assert_eq!(back.spline(bn).unwrap().points, vec![original[0], [5.0, 5.0, 5.0], original[2]]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

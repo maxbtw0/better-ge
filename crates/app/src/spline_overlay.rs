@@ -410,14 +410,11 @@ fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, hover: Op
         if n <= 200 || i % (n / 100).max(1) == 0 || i + 1 == n {
             outlined_text(painter, q + egui::vec2(0.0, 8.0), Align2::CENTER_TOP, &format!("{:.2}", sv.distances[i]), 11.0, Color32::WHITE);
         }
-        let label = if i == 0 { Some(if sv.closed { "S/E" } else { "S" }) } else if i + 1 == n && !sv.closed { Some("E") } else { None };
-        if let Some(l) = label {
-            outlined_text(painter, q + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, l, 16.0, Color32::WHITE);
-        }
     }
-    if sv.closed {
-        if let Some(q) = sv.eps.first().and_then(|&p| proj(p)) {
-            outlined_text(painter, q + egui::vec2(0.0, 21.0), Align2::CENTER_TOP, &format!("{:.2}", sv.length), 11.0, Color32::LIGHT_GRAY);
+    // S/E wie im GE am ersten/letzten CV (bei offenen Splines = erster/letzter EP)
+    for (label, p) in [("S", sv.cvs.first()), ("E", sv.cvs.last())] {
+        if let Some(q) = p.and_then(|&p| proj(p)) {
+            outlined_text(painter, q + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, label, 16.0, Color32::WHITE);
         }
     }
 }

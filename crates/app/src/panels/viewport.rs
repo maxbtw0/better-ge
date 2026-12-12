@@ -986,6 +986,8 @@ mod tests {
     fn spline_harness() -> (Harness, scene::NodeId) {
         let mut h = Harness::new();
         let n = h.o.map.insert_object(scene::InsertKind::Spline).unwrap();
+        h.o.map.set_spline_points(n, vec![[0.0, 0.0, 0.0], [5.0, 0.0, 5.0], [10.0, 0.0, 0.0]]).unwrap();
+        h.o.map.clear_history();
         h.o.map.take_changes();
         h.st.camera.look_at(Vec3::new(5.0, 18.0, 9.0), Vec3::new(5.0, 0.0, 2.0));
         h.run(Vec::new());
@@ -1030,6 +1032,29 @@ mod tests {
         assert_eq!(Vec3::from(h.o.map.spline(n).unwrap().points[1]), cv, "Esc stellt wieder her");
         h.button(to, PointerButton::Primary, false);
         assert_ne!(h.o.map.undo_label(), Some("Spline-Punkt verschieben"), "kein Undo-Schritt nach Abbruch");
+    }
+
+    /// Wie GE: bei geschlossenen Splines stehen S und E am ersten bzw. letzten CV, keine Gesamtlänge.
+    #[test]
+    fn closed_spline_labels_s_and_e_at_the_first_and_last_cv() {
+        let (mut h, n) = spline_harness();
+        let pts = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 6.0], [0.0, 0.0, 6.0]];
+        let id = h.o.map.spline(n).unwrap().id;
+        let Some(shapes::Entity::Spline(s)) = h.o.map.shapes_mut().unwrap().entities.iter_mut().find(|e| e.id() == Some(id)) else { panic!() };
+        s.flags1 = 1;
+        h.o.map.set_spline_points(n, pts.clone()).unwrap();
+        let out = h.run(Vec::new());
+        let texts: Vec<(String, egui::Pos2)> = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect();
+        let near = |label: &str, p: [f32; 3]| {
+            let q = h.screen(Vec3::from(p));
+            texts.iter().any(|(t, c)| t == label && c.distance(q) < 25.0)
+        };
+        assert!(near("S", pts[0]), "S am CV0: {texts:?}");
+        assert!(near("E", pts[3]), "E am letzten CV: {texts:?}");
+        assert!(!texts.iter().any(|(t, _)| t == "S/E"));
     }
 
     #[test]
