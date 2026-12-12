@@ -46,9 +46,11 @@ fn water_scene_point(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return p.xyz / p.w;
 }
 
-// Für die unendliche Reverse-Z-Projektion ist deviceDepth = near / eyeDepth.
-fn water_thickness(depth: f32, surface_eye_depth: f32) -> f32 {
-    return clamp(cam.position.w / max(depth, 1e-8) - surface_eye_depth, 0.0, 100.0);
+// Reconstruct view-space depth for finite perspective and orthographic cameras.
+fn water_thickness(uv: vec2<f32>, depth: f32, surface: vec3<f32>) -> f32 {
+    if (depth <= 0.0) { return 100.0; }
+    let delta = water_scene_point(uv, depth) - surface;
+    return clamp(-(cam.view * vec4<f32>(delta, 0.0)).z, 0.0, 100.0);
 }
 
 fn ocean_normal(in: OceanOut, mat: Material, base: vec3<f32>) -> vec3<f32> {
@@ -102,7 +104,7 @@ fn ocean_reflection_hit(ray: vec3<f32>, surface: vec3<f32>, normal: vec3<f32>, t
         return vec3<f32>(0.0);
     }
     let depth = water_depth_at(uv);
-    if (depth <= clip.z / clip.w || clip.w - cam.position.w / depth > tolerance) {
+    if (depth <= clip.z / clip.w || depth <= 0.0) {
         return vec3<f32>(0.0);
     }
     let hit = water_scene_point(uv, depth);
@@ -153,8 +155,7 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let view = normalize(cam.position.xyz - in.world);
     let screen = in.clip.xy / vec2<f32>(textureDimensions(water_depth));
     let scene_depth = water_depth_at(screen);
-    let water_view_depth = 1.0 / in.clip.w;
-    let distance_in_water = water_thickness(scene_depth, water_view_depth);
+    let distance_in_water = water_thickness(screen, scene_depth, in.world);
     let normal_delta = (cam.view * vec4<f32>(normal - base, 0.0)).xy;
     let original = water_scene_color(screen);
     var floor_color = original;
@@ -166,7 +167,7 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Keine vor der Wasserfläche liegenden Uferpixel in die Brechung ziehen.
         if (distorted_depth > 0.0 && dot(water_scene_point(distorted, distorted_depth) - in.world, base) < 0.0) {
             floor_color = water_scene_color(distorted);
-            depth = water_thickness(distorted_depth, water_view_depth);
+            depth = water_thickness(distorted, distorted_depth, in.world);
         }
     }
     let fog = clamp(mat.water_fog_color.rgb * mat.water_fog_color.w, vec3<f32>(0.01), vec3<f32>(1.0));

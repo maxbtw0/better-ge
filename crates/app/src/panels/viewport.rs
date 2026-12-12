@@ -172,9 +172,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         if resp.clicked() && !gizmo_consumed && !overlay_consumed {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let ndc = Vec2::new((pos.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
-                let ray = st.camera.ray(ndc, rect.width() / rect.height());
+                let mut ray = st.camera.ray(ndc, rect.width() / rect.height());
+                let cos = ray.dir.dot(st.camera.forward()).max(1e-8);
+                ray.origin += ray.dir * (st.camera.near / cos);
                 let t = std::time::Instant::now();
-                let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance);
+                let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance)
+                    .filter(|&(_, distance)| distance * cos <= st.camera.far - st.camera.near);
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
                 let toggle = ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers));
                 match hit {

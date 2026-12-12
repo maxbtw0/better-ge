@@ -515,7 +515,8 @@ impl MapDocument {
                     ("nodeId", id.as_str()),
                     ("fov", "60"),
                     ("nearClip", "0.01"),
-                    ("farClip", "6000"),
+                    ("farClip", "1000"),
+                    ("orthographicHeight", "1"),
                 ] {
                     self.doc.set(cam, k, v);
                 }
@@ -1508,6 +1509,9 @@ fn write_transform(d: &mut Document, n: NodeId, t: &Transform) {
         ("rotation", t.rotation_deg, Vec3::ZERO),
         ("scale", t.scale, Vec3::ONE),
     ] {
+        if name == "scale" && d.tag(n) == "Camera" {
+            continue;
+        }
         match d.get_raw(n, name) {
             Some(cur) if parse_vec3(cur, default) == v => {}
             Some(cur) => {

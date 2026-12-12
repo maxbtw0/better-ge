@@ -38,6 +38,7 @@ impl ActiveCamera {
         let Some(world) = map.world_matrix(node) else {
             return false;
         };
+        let projection_changed = view.read_projection(map, node);
         if self.node != next || self.world != Some(world) {
             // Selection, attribute edits, parent transforms and undo take priority.
             let rotation = parent_rotation(map, node)
@@ -51,7 +52,7 @@ impl ActiveCamera {
             let moved = old.position != view.position;
             let rotated = (old.yaw, old.pitch, old.roll) != (view.yaw, view.pitch, view.roll);
             if !moved && !rotated {
-                return false;
+                return projection_changed;
             }
             let mut local = map.local_transform(node);
             if moved {

@@ -11,6 +11,7 @@ use scene::attributes::{self, fmt_hex, FieldKind, FieldSpec, FieldValue, USER_AT
 use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody};
 
 use crate::references::{RefLibrary, RefState};
+use crate::camera::{CameraField, FAR, FOV, HEIGHT, NEAR};
 use crate::scene_model::kind_icon;
 use crate::theme::Theme;
 
@@ -19,17 +20,19 @@ use crate::theme::Theme;
 pub enum AttrTab {
     #[default]
     Transform,
+    Camera,
     Form,
     Visibility,
     User,
 }
 
 impl AttrTab {
-    const ALL: [AttrTab; 4] = [AttrTab::Transform, AttrTab::Form, AttrTab::Visibility, AttrTab::User];
+    const ALL: [AttrTab; 5] = [AttrTab::Transform, AttrTab::Camera, AttrTab::Form, AttrTab::Visibility, AttrTab::User];
 
     fn label(self) -> &'static str {
         match self {
             AttrTab::Transform => "Transform",
+            AttrTab::Camera => "Kamera",
             AttrTab::Form => "Form",
             AttrTab::Visibility => "Sichtbarkeit Bedingungen",
             AttrTab::User => "Benutzerattribute",
@@ -68,11 +71,23 @@ fn mixed<T: PartialEq>(map: &MapDocument, node: NodeId, primary: &T, value: impl
 }
 
 fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<String>) {
+    let field = [FOV, NEAR, FAR, HEIGHT].into_iter().find(|f| f.name == name);
     let edits: Vec<_> = edit_nodes(map, &node)
         .iter()
         .copied()
-        .filter(|&n| map.attr(n, name) != value)
-        .map(|node| Command::SetAttribute { node, name: name.into(), value: value.clone() })
+        .filter_map(|node| {
+            let mut value = value.clone();
+            if map.kind(node) == NodeKind::Camera {
+                if name == "scale" && value.is_some() {
+                    return None;
+                }
+                if let (Some(field), Some(text)) = (field, &value) {
+                    let number = text.trim().replace(',', ".").parse::<f64>().ok()?;
+                    value = Some(field.validate(number).to_string());
+                }
+            }
+            (map.attr(node, name) != value).then(|| Command::SetAttribute { node, name: name.into(), value })
+        })
         .collect();
     if !edits.is_empty() {
         run(map.execute_all(&format!("Attribut {name}"), edits));
@@ -144,8 +159,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
         reference_info(ui, map, node, refs, theme);
     }
     if is_node {
+        let cameras = edit_nodes(map, &node).iter().all(|&n| map.kind(n) == NodeKind::Camera);
+        if !cameras && st.tab == AttrTab::Camera {
+            st.tab = AttrTab::Transform;
+        } else if cameras && st.tab == AttrTab::Form {
+            st.tab = AttrTab::Camera;
+        }
         ui.horizontal_wrapped(|ui| {
             for t in AttrTab::ALL {
+                if (t == AttrTab::Camera && !cameras) || (t == AttrTab::Form && cameras) {
+                    continue;
+                }
                 ui.selectable_value(&mut st.tab, t, t.label());
             }
         });
@@ -157,6 +181,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
             if is_node {
                 match st.tab {
                     AttrTab::Transform => transform_tab(ui, map, node, theme),
+                    AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
@@ -332,6 +357,9 @@ fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>;
                         }
                     }
                 }
+                if map.kind(node) == NodeKind::Camera {
+                    transform.scale = old.scale;
+                }
                 (old != transform).then_some(Command::SetTransform { node, transform })
             })
             .collect();
@@ -431,6 +459,9 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         let mut axes = [None; 9];
         axes[..3].copy_from_slice(&vec3_row(ui, "Verschieben", t.translation, different[0], 0.1, &mut ev));
         axes[3..6].copy_from_slice(&vec3_row(ui, "Rotation", t.rotation_deg, different[1], 1.0, &mut ev));
+        if edit_nodes(map, &node).iter().any(|&n| map.kind(n) == NodeKind::Camera) {
+            ui.disable();
+        }
         axes[6..].copy_from_slice(&vec3_row(ui, "Skalierung", t.scale, different[2], 0.01, &mut ev));
         apply_transform_edit(map, node, axes, ev);
     });
@@ -491,6 +522,44 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         readonly(ui, "Objekt Maske (Hex)", c.object_mask.map_or("Standard".into(), fmt_hex), theme);
     });
     ui.label(RichText::new("[H] Minimum/Maximum/UND entlang der Vorfahren; nur Anzeige (Viewport nutzt eigene Werte, T6)").small().color(theme.text_weak.c()));
+}
+
+fn camera_number(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, field: CameraField) {
+    let mut value = field.read(map, node);
+    let different = mixed(map, node, &value, |n| field.read(map, n));
+    ui.label(field.label).on_hover_text(format!("{} – {}", field.min, field.max));
+    let ev = numeric_edit(ui, ui.id().with(field.name), &mut value, different, field.speed, 0, 6);
+    if ev.started {
+        map.begin_transaction(field.label);
+    }
+    if ev.changed && value.is_finite() {
+        set_attr(map, node, field.name, Some(value.to_string()));
+    }
+    if ev.stopped {
+        map.commit_transaction();
+    }
+    ui.end_row();
+}
+
+fn camera_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
+    grid(ui, "attr-camera", |ui| {
+        ui.spacing_mut().interact_size.x = 120.0;
+        for field in [FOV, NEAR, FAR] {
+            camera_number(ui, map, node, field);
+        }
+        ui.label("Orthografisch");
+        let ortho = |n| map.document().get_raw(n, "orthographic") == Some("true");
+        let mut enabled = ortho(node);
+        let different = mixed(map, node, &enabled, ortho);
+        if ui.add(egui::Checkbox::new(&mut enabled, "").indeterminate(different)).changed() {
+            set_attr(map, node, "orthographic", enabled.then(|| "true".into()));
+        }
+        ui.end_row();
+        camera_number(ui, map, node, HEIGHT);
+    });
+    if NEAR.read(map, node) >= FAR.read(map, node) {
+        ui.colored_label(ui.visuals().warn_fg_color, "Far Clip muss größer als Near Clip sein.");
+    }
 }
 
 fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, theme: &Theme) {
@@ -732,6 +801,25 @@ mod tests {
     use super::*;
     use crate::render_sync::tests::{doc, XML};
     use scene::glam::Vec3;
+
+    #[test]
+    fn camera_scale_is_locked_and_new_camera_uses_clip_defaults() {
+        let mut map = doc(r#"<i3D><Scene/></i3D>"#);
+        let cam = map.set_persp_camera(Vec3::ZERO, Vec3::ZERO).unwrap();
+        let mut axes = [None; 9];
+        axes[6] = Some(3.0);
+        apply_transform_edit(&mut map, cam, axes, DragEvents { changed: true, ..Default::default() });
+        assert_eq!(map.local_transform(cam).scale, Vec3::ONE);
+        assert_eq!(map.attr(cam, "farClip").as_deref(), Some("1000"));
+        set_attr(&mut map, cam, "nearClip", Some("0".into()));
+        set_attr(&mut map, cam, "farClip", Some("99999".into()));
+        set_attr(&mut map, cam, "fov", Some("181".into()));
+        set_attr(&mut map, cam, "orthographicHeight", Some("0,5".into()));
+        assert_eq!(map.attr(cam, "nearClip").as_deref(), Some("0.01"));
+        assert_eq!(map.attr(cam, "farClip").as_deref(), Some("65535"));
+        assert_eq!(map.attr(cam, "fov").as_deref(), Some("180"));
+        assert_eq!(map.attr(cam, "orthographicHeight").as_deref(), Some("1"));
+    }
 
     #[test]
     fn one_undo_step_per_drag() {

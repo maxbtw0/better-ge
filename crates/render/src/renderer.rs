@@ -1818,7 +1818,7 @@ impl SceneRenderer {
         self.shadow.foliage = sh.foliage && st.show_foliage;
         let sun = st.sun_direction.normalize_or(Vec3::Y);
         self.shadow.cascades = shadows_on.then(|| {
-            let near = camera.proj.w_axis.z.abs().max(0.05);
+            let near = (-camera.proj.inverse().project_point3(glam::Vec3::Z).z).max(0.05);
             let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
             crate::shadow::cascades(&camera.view, &camera.proj, near, sun, &s)
         });

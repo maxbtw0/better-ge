@@ -1853,9 +1853,10 @@ pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Resu
             ("name".into(), "Camera".into()),
             ("translation".into(), scene::math::fmt_vec3(pos)),
             ("rotation".into(), scene::math::fmt_vec3(rot)),
-            ("fov".into(), camera.fov_y.to_degrees().to_string()),
+            ("fov".into(), "60".into()),
             ("nearClip".into(), "0.01".into()),
-            ("farClip".into(), "6000".into()),
+            ("farClip".into(), "1000".into()),
+            ("orthographicHeight".into(), "1".into()),
         ],
     })?;
     if let Some(n) = out.created {

@@ -155,6 +155,7 @@ pub struct View {
     pub right: Vec3,
     pub up: Vec3,
     pub tan_half_fov: f32,
+    pub ortho_height: Option<f32>,
     pub rect_min: Vec2,
     pub size: Vec2,
     pub near: f32,
@@ -170,6 +171,7 @@ impl View {
             right: cam.right(),
             up: cam.up(),
             tan_half_fov: (cam.fov_y * 0.5).tan(),
+            ortho_height: cam.orthographic.then_some(cam.ortho_height),
             rect_min,
             size,
             near: cam.near,
@@ -190,6 +192,10 @@ impl View {
     pub fn ray(&self, pos: Vec2) -> Ray {
         let ndc = Vec2::new((pos.x - self.rect_min.x) / self.size.x * 2.0 - 1.0, 1.0 - (pos.y - self.rect_min.y) / self.size.y * 2.0);
         let aspect = self.size.x / self.size.y.max(1.0);
+        if let Some(h) = self.ortho_height {
+            let offset = (self.right * ndc.x * aspect + self.up * ndc.y) * (h * 0.5);
+            return Ray { origin: self.eye + offset, dir: self.forward };
+        }
         let dir = self.forward + self.right * (ndc.x * self.tan_half_fov * aspect) + self.up * (ndc.y * self.tan_half_fov);
         Ray { origin: self.eye, dir: dir.normalize() }
     }
@@ -197,7 +203,7 @@ impl View {
     /// Weltmeter pro Bildschirmpunkt in der Tiefe von `p`.
     pub fn world_per_px(&self, p: Vec3) -> f32 {
         let depth = (p - self.eye).dot(self.forward);
-        depth * 2.0 * self.tan_half_fov / self.size.y.max(1.0)
+        self.ortho_height.unwrap_or(depth * 2.0 * self.tan_half_fov) / self.size.y.max(1.0)
     }
 }
 

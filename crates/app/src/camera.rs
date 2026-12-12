@@ -3,7 +3,7 @@
 //! Konvention: Y oben, rechtshändig, `yaw = 0` blickt entlang -Z, positiver `pitch` blickt nach oben.
 
 use render::glam::{Mat4, Vec2, Vec3};
-use render::{perspective_reverse_z, CameraParams};
+use render::CameraParams;
 use serde::{Deserialize, Serialize};
 
 /// Steuerungsschema des Viewports.
@@ -29,7 +29,33 @@ const MAX_PITCH: f32 = 89.0 * std::f32::consts::PI / 180.0;
 const MIN_ORBIT: f32 = 0.05;
 const MAX_ORBIT: f32 = 20_000.0;
 
+#[derive(Clone, Copy)]
+pub struct CameraField {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+    pub speed: f64,
+}
+
+pub const FOV: CameraField = CameraField { name: "fov", label: "Sichtfeld", default: 60.0, min: 1.0, max: 180.0, speed: 0.1 };
+pub const NEAR: CameraField = CameraField { name: "nearClip", label: "Near Clip", default: 0.01, min: 0.01, max: 65535.0, speed: 0.01 };
+pub const FAR: CameraField = CameraField { name: "farClip", label: "Far Clip", default: 1000.0, speed: 1.0, ..NEAR };
+pub const HEIGHT: CameraField = CameraField { name: "orthographicHeight", label: "Ortho. Höhe", default: 1.0, min: 1.0, max: 10000.0, speed: 0.1 };
+
+impl CameraField {
+    pub fn validate(self, v: f64) -> f64 {
+        if v.is_finite() { v.clamp(self.min, self.max) } else { self.default }
+    }
+
+    pub fn read(self, map: &scene::MapDocument, n: scene::NodeId) -> f64 {
+        self.validate(map.document().get_raw(n, self.name).and_then(|v| v.parse().ok()).unwrap_or(self.default))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditorCamera {
     pub position: Vec3,
     pub yaw: f32,
@@ -40,6 +66,9 @@ pub struct EditorCamera {
     pub orbit_distance: f32,
     pub fov_y: f32,
     pub near: f32,
+    pub far: f32,
+    pub orthographic: bool,
+    pub ortho_height: f32,
 }
 
 impl Default for EditorCamera {
@@ -51,7 +80,10 @@ impl Default for EditorCamera {
             roll: 0.0,
             orbit_distance: 120.0,
             fov_y: 60f32.to_radians(),
-            near: 0.1,
+            near: NEAR.default as f32,
+            far: FAR.default as f32,
+            orthographic: false,
+            ortho_height: HEIGHT.default as f32,
         };
         c.look_at(Vec3::new(-90.0, 70.0, 110.0), Vec3::new(0.0, 0.0, 0.0));
         c
@@ -100,8 +132,27 @@ impl EditorCamera {
         Mat4::look_to_rh(self.position, self.forward(), self.up())
     }
 
+    pub fn read_projection(&mut self, map: &scene::MapDocument, n: scene::NodeId) -> bool {
+        let before = *self;
+        // At precisely 180 degrees a perspective projection collapses to zero.
+        self.fov_y = (FOV.read(map, n) as f32).min(179.99).to_radians();
+        self.near = NEAR.read(map, n) as f32;
+        self.far = FAR.read(map, n) as f32;
+        self.orthographic = map.document().get_raw(n, "orthographic") == Some("true");
+        self.ortho_height = HEIGHT.read(map, n) as f32;
+        *self != before
+    }
+
     pub fn proj(&self, aspect: f32) -> Mat4 {
-        perspective_reverse_z(self.fov_y, aspect, self.near)
+        let aspect = aspect.max(1e-6);
+        let far = self.far.max(self.near + 0.01);
+        // Swap the depth limits for reverse Z (near = 1, far = 0).
+        if self.orthographic {
+            let h = self.ortho_height * 0.5;
+            Mat4::orthographic_rh(-h * aspect, h * aspect, -h, h, far, self.near)
+        } else {
+            Mat4::perspective_rh(self.fov_y, aspect, far, self.near)
+        }
     }
 
     pub fn params(&self, aspect: f32) -> CameraParams {
@@ -138,7 +189,8 @@ impl EditorCamera {
 
     /// Verschieben parallel zur Bildebene, sodass der Drehpunkt dem Mauszeiger folgt.
     pub fn pan(&mut self, delta: Vec2, viewport_height_px: f32) {
-        let world_per_px = 2.0 * self.orbit_distance * (self.fov_y * 0.5).tan() / viewport_height_px.max(1.0);
+        let height = if self.orthographic { self.ortho_height } else { 2.0 * self.orbit_distance * (self.fov_y * 0.5).tan() };
+        let world_per_px = height / viewport_height_px.max(1.0);
         self.position += (-self.right() * delta.x + self.up() * delta.y) * world_per_px;
     }
 
@@ -153,6 +205,10 @@ impl EditorCamera {
 impl EditorCamera {
     /// Strahl durch einen Punkt in NDC (`x`, `y` ∈ [-1, 1], y nach oben).
     pub fn ray(&self, ndc: Vec2, aspect: f32) -> crate::picking::Ray {
+        if self.orthographic {
+            let offset = (self.right() * ndc.x * aspect + self.up() * ndc.y) * (self.ortho_height * 0.5);
+            return crate::picking::Ray { origin: self.position + offset, dir: self.forward() };
+        }
         let th = (self.fov_y * 0.5).tan();
         let dir = self.forward() + self.right() * (ndc.x * th * aspect) + self.up() * (ndc.y * th);
         crate::picking::Ray { origin: self.position, dir: dir.normalize() }
@@ -475,6 +531,44 @@ mod tests {
         assert!(c.pivot().abs_diff_eq(Vec3::new(0.0, 0.0, -100.0), 1e-3));
         let d = c.position.distance(Vec3::new(0.0, 0.0, -100.0));
         assert!(d > 10.0 / (c.fov_y * 0.5).sin());
+    }
+
+    #[test]
+    fn camera_input_limits_and_live_projection() {
+        for (field, min, max) in [(FOV, 1.0, 180.0), (NEAR, 0.01, 65535.0), (FAR, 0.01, 65535.0), (HEIGHT, 1.0, 10000.0)] {
+            assert_eq!(field.validate(0.0), min);
+            assert_eq!(field.validate(-1.0), min);
+            assert_eq!(field.validate(100000.0), max);
+            assert_eq!(field.validate(f64::NAN), field.default);
+        }
+        let mut map = crate::render_sync::tests::doc(r#"<i3D><Scene><Camera name="persp" nodeId="1"/></Scene></i3D>"#);
+        let node = map.persp_camera().unwrap();
+        let mut active = crate::active_camera::ActiveCamera::default();
+        let mut c = cam_at_origin();
+        active.sync(&mut map, &mut c);
+        assert_eq!((c.fov_y, c.near, c.far, c.orthographic, c.ortho_height), (60f32.to_radians(), 0.01, 1000.0, false, 1.0));
+        for (key, value) in [("fov", "180"), ("nearClip", "2"), ("farClip", "300"), ("orthographicHeight", "12")] {
+            map.execute(scene::Command::SetAttribute { node, name: key.into(), value: Some(value.into()) }).unwrap();
+        }
+        assert!(active.sync(&mut map, &mut c));
+        assert!(c.proj(2.0).x_axis.x > 0.0);
+        assert_eq!((c.near, c.far), (2.0, 300.0));
+        for ortho in [false, true] {
+            if ortho {
+                map.execute(scene::Command::SetAttribute { node, name: "orthographic".into(), value: Some("true".into()) }).unwrap();
+                assert!(active.sync(&mut map, &mut c));
+            }
+            assert_eq!(c.orthographic, ortho);
+            let p = c.proj(2.0);
+            assert!((p.project_point3(Vec3::NEG_Z * c.near).z - 1.0).abs() < 1e-5);
+            assert!(p.project_point3(Vec3::NEG_Z * c.far).z.abs() < 1e-5);
+        }
+        let ray = c.ray(Vec2::ONE, 2.0);
+        assert_eq!(ray.origin, Vec3::new(12.0, 6.0, 0.0));
+        assert_eq!(ray.dir, Vec3::NEG_Z);
+        assert!(map.undo());
+        assert!(active.sync(&mut map, &mut c));
+        assert!(!c.orthographic);
     }
 
     #[test]

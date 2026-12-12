@@ -123,7 +123,12 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
     let res = s.resolution.max(16) as f32;
     let mut out = [Cascade { view_proj: Mat4::IDENTITY, split_far: 0.0, texel: 0.0, depth_range: 1.0, cull: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, light_pos: Vec3::ZERO }; CASCADES];
     for (i, o) in out.iter_mut().enumerate() {
-        let (c, r) = slice_sphere(splits[i], splits[i + 1], tan_x, tan_y);
+        let (c, r) = if proj.w_axis.w == 1.0 {
+            let half_depth = (splits[i + 1] - splits[i]) * 0.5;
+            (splits[i] + half_depth, tan_x.hypot(tan_y).hypot(half_depth))
+        } else {
+            slice_sphere(splits[i], splits[i + 1], tan_x, tan_y)
+        };
         // Radius auf 1/16 m aufrunden: kleinste Rundungsschwankungen ändern die Texelgröße nicht
         let r = (r * 16.0).ceil() / 16.0;
         let texel = 2.0 * r / res;
