@@ -671,6 +671,20 @@ impl RenderSync {
                 }
             }
             if spheres.len() == before {
+                // Nur nicht gerenderte Meshes (z. B. eine „collisions“-Gruppe): dann eben deren Bounds.
+                for &n in map.subtree(sel) {
+                    if let Some(&(start, count)) = self.node_slots.get(&n) {
+                        spheres.extend((start as usize..(start + count) as usize).map(|i| self.spheres[i]));
+                    }
+                }
+            }
+            // Splines haben kein Mesh: ihre Punkte (CVs, die Kurve liegt in deren Hülle) zählen.
+            for &n in map.subtree(sel) {
+                if let (Some(s), Some(m)) = (map.spline(n), map.world_matrix(n)) {
+                    spheres.extend(s.points.iter().map(|&p| m.transform_point3(Vec3::from(p)).extend(0.0)));
+                }
+            }
+            if spheres.len() == before {
                 if let Some(m) = map.world_matrix(sel) {
                     spheres.push(m.w_axis.truncate().extend(1.0));
                 }
@@ -1393,6 +1407,44 @@ pub(crate) mod tests {
         let bb: Vec<bool> = rs.instances.iter().map(|i| i.billboard).collect();
         assert_eq!(bb, [false, true, true, true, false], "Subset 2 von a, LOD0, LOD1 nutzen Material 2");
         assert!(rs.instances[1].double_sided);
+    }
+
+    /// Nutzer-Bug: F sprang bei Gruppen, die nur nicht gerenderte Meshes enthalten (mapUS: „collisions“,
+    /// „ShipStatic_vehicleBarge01“ ohne geladene Referenz), auf den Node-Ursprung statt aufs Mesh.
+    #[test]
+    fn focus_bounds_use_non_rendered_meshes_when_nothing_else_is_there() {
+        let xml = XML.replace(
+            r#"<TerrainTransformGroup"#,
+            r#"<TransformGroup name="collisions" translation="50 0 0" nodeId="9"><Shape name="col2" shapeId="6" translation="0 7 0" nonRenderable="true" nodeId="10"/></TransformGroup>
+    <TerrainTransformGroup"#,
+        );
+        let map = doc(&xml);
+        let rs = RenderSync::extract(&map, &table());
+        let b = rs.bounds_of(&map, &[map.find_by_name("collisions").unwrap()]).unwrap();
+        assert!(b.truncate().abs_diff_eq(Vec3::new(50.0, 7.0, 0.0), 1e-5), "{b}");
+        // Gruppen mit sichtbaren Meshes lassen nonRenderable-Kinder weiterhin außen vor
+        let b = rs.bounds_of(&map, &[map.find_by_name("root").unwrap()]).unwrap();
+        assert!(b.truncate().abs_diff_eq(Vec3::new(10.0, 0.0, 2.5), 1e-5), "{b}");
+    }
+
+    /// Nutzer-Wunsch: F fokussiert bei Splines deren Punkte (Splines haben kein Mesh, vorher: Ursprung).
+    #[test]
+    fn focus_bounds_of_spline_cover_its_points() {
+        let mut map = doc(XML);
+        let n = map.insert_object(scene::InsertKind::Spline).unwrap();
+        map.set_spline_points(n, vec![[0.0, 0.0, 0.0], [20.0, 0.0, 10.0], [40.0, 0.0, 0.0]]).unwrap();
+        let t = Transform { translation: Vec3::new(100.0, 3.0, 0.0), ..map.local_transform(n) };
+        map.execute(Command::SetTransform { node: n, transform: t }).unwrap();
+        let rs = RenderSync::extract(&map, &table());
+        let b = rs.bounds_of(&map, &[n]).unwrap();
+        assert!(b.truncate().abs_diff_eq(Vec3::new(120.0, 3.0, 5.0), 1e-4), "{b}");
+        assert!(b.w >= 20.0, "alle Punkte im Bild: {b}");
+        // Gruppe mit Spline: die Spline zählt mit
+        let g = map.insert_object(scene::InsertKind::TransformGroup).unwrap();
+        map.execute(Command::MoveNode { node: n, new_parent: Some(g), index: None, keep_world: true }).unwrap();
+        let rs = RenderSync::extract(&map, &table());
+        let b = rs.bounds_of(&map, &[g]).unwrap();
+        assert!(b.truncate().abs_diff_eq(Vec3::new(120.0, 3.0, 5.0), 1e-4), "{b}");
     }
 
     #[test]
