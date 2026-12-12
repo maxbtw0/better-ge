@@ -820,6 +820,32 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn streamed_references_match_full_extraction_with_selection() {
+        let dir = temp_dir("stream");
+        let mut map = map_with_refs(&dir);
+        let lib = loaded_lib(&map);
+        let table = crate::render_sync::MeshTable::default();
+        let mut streamed = RenderSync::extract(&map, &table);
+        let mut full = RenderSync::extract_with(&map, &table, Some(&lib));
+        map.selection.set([map.find_by_name("r2").unwrap()]);
+        full.sync_selection(&map);
+        streamed.sync_selection(&map);
+        assert!(streamed.queue_references(&map, &lib));
+        streamed.append_references(&map, &lib, 1);
+        assert!(streamed.references_pending());
+        assert_eq!(streamed.instances.len(), 2);
+        streamed.sync_selection(&map);
+        assert!(streamed.queue_references(&map, &lib));
+        streamed.append_references(&map, &lib, 1);
+        streamed.sync_selection(&map);
+        assert!(!streamed.references_pending());
+        assert_eq!(streamed.instances, full.instances);
+        assert_eq!(streamed.spheres, full.spheres);
+        assert_eq!(streamed.node_slots, full.node_slots);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Transform/Sichtbarkeit des ReferenceNode (oder eines Eltern-Nodes) wirken live auf alle Instanzen
     /// (ohne Neuaufbau); Löschen und referenceId-Änderung bauen neu auf.
     #[test]
@@ -943,6 +969,25 @@ pub(crate) mod tests {
         let t = Instant::now();
         let rs = RenderSync::extract_with(&map, &table, Some(&l));
         let extract_ms = t.elapsed().as_secs_f64() * 1e3;
+        let mut streamed = RenderSync::extract(&map, &table);
+        let start = Instant::now();
+        assert!(streamed.queue_references(&map, &l));
+        let queue_ms = start.elapsed().as_secs_f64() * 1e3;
+        let mut times = Vec::new();
+        while streamed.references_pending() {
+            let batch = Instant::now();
+            streamed.append_references(&map, &l, 16384);
+            times.push(batch.elapsed().as_secs_f64() * 1e3);
+        }
+        eprintln!("Incremental references: {:.1} ms (queue {queue_ms:.1} ms), {} batches, max {:.1} ms", start.elapsed().as_secs_f64() * 1e3,
+            times.len(), times.into_iter().fold(0.0, f64::max));
+        assert_eq!(streamed.instances.len(), rs.instances.len());
+        for (&node, &(offset, len)) in &rs.node_slots {
+            let (other, count) = streamed.node_slots[&node];
+            assert_eq!(len, count);
+            assert_eq!(&rs.instances[offset as usize..(offset + len) as usize],
+                       &streamed.instances[other as usize..(other + count) as usize]);
+        }
         let st = l.stats();
         let tris: u64 = (0..rs.instances.len()).filter(|&i| rs.slot_ref[i].is_some()).count() as u64;
         eprintln!(

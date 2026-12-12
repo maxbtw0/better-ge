@@ -236,6 +236,10 @@ pub struct RenderSync {
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
+    // Group by document file ID so repeated props only resolve their path once per batch.
+    waiting: std::collections::BTreeMap<u32, Vec<NodeId>>,
+    ready: std::collections::VecDeque<(NodeId, usize)>,
+    queued_slots: usize,
     /// Hervorgehobene Nodes; der Wert erlaubt auch für ausgeblendete Meshes eine Markierung.
     highlighted: HashMap<NodeId, bool>,
     selection_snapshot: Option<Vec<(NodeId, bool)>>,
@@ -318,8 +322,13 @@ impl RenderSync {
                 NodeKind::TerrainTransformGroup if rs.terrain.is_none() => rs.terrain = Some(n),
                 NodeKind::Shape => {}
                 NodeKind::ReferenceNode => {
+                    if let Some(entry) = map.reference_file(n) {
+                        rs.waiting.entry(entry.file_id).or_default().push(n);
+                    }
                     if let Some(lib) = refs {
-                        rs.push_reference(map, lib, n);
+                        if let Some(file) = lib.node_file(map, n) {
+                            rs.push_reference(map, lib, n, file);
+                        }
                     }
                     continue;
                 }
@@ -377,9 +386,66 @@ impl RenderSync {
         rs
     }
 
+    /// Queue only complete files. A nested graph may still grow while dependencies
+    /// are pending. A full extraction during an edit may have emitted a partial
+    /// graph already, in which case its contiguous slot range must be rebuilt.
+    pub fn queue_references(&mut self, map: &MapDocument, lib: &RefLibrary) -> bool {
+        let pending = lib.pending() != 0;
+        let mut compatible = true;
+        let mut added = 0;
+        self.waiting.retain(|&id, nodes| {
+            let Some(file) = map.file(id).and_then(|f| lib.file_index(&f.path)) else { return true };
+            let Some(loaded) = lib.loaded(file) else { return pending };
+            if pending && !loaded.nested.is_empty() { return true; }
+            let count = lib.flat(file).len();
+            for &n in nodes.iter() {
+                if let Some(&(_, old)) = self.node_slots.get(&n) {
+                    compatible &= old as usize == count;
+                } else if count > 0 {
+                    self.ready.push_back((n, file));
+                    added += count;
+                }
+            }
+            false
+        });
+        // Reserve before filling batches: avoid a large reallocation in the middle
+        // of a frame when many instances of a single prop become available.
+        if compatible && added > 0 {
+            self.queued_slots += added;
+            let n = self.queued_slots;
+            self.instances.reserve(n);
+            self.spheres.reserve(n);
+            self.slot_node.reserve(n);
+            self.slot_shape.reserve(n);
+            self.slot_ref.reserve(n);
+            self.slot_local.reserve(n);
+            self.slot_sphere.reserve(n);
+            self.slot_lod.reserve(n);
+            self.slot_decal.reserve(n);
+        }
+        compatible
+    }
+
+    pub fn references_pending(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
+    /// Keep a node's subsets together even when one prop exceeds the batch budget.
+    pub fn append_references(&mut self, map: &MapDocument, lib: &RefLibrary, budget: usize) {
+        let start = self.instances.len();
+        while self.instances.len() - start < budget {
+            let Some((n, file)) = self.ready.pop_front() else { break };
+            self.queued_slots -= lib.flat(file).len();
+            self.push_reference(map, lib, n, file);
+        }
+        if self.instances.len() > start {
+            self.selection_snapshot = None;
+            self.pick_tree.refit(&self.spheres, start, self.spheres.len());
+        }
+    }
+
     /// Slots für den Inhalt eines ReferenceNode (zusammenhängend, alle dem ReferenceNode zugeordnet).
-    fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId) {
-        let Some(file) = lib.node_file(map, n) else { return };
+    fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId, file: usize) {
         let flat = lib.flat(file);
         if flat.is_empty() {
             return;
@@ -466,7 +532,7 @@ impl RenderSync {
                             .any(|n| map.document().get_raw(n, "lodDistance").is_some())
                 }) || changes.transforms_changed.iter().any(|&n| map.kind(n) == NodeKind::TerrainTransformGroup)
             });
-        if structure_needs_rebuild || materials_moved {
+        if structure_needs_rebuild || materials_moved || changes.files_changed {
             up.rebuild = true;
             return up;
         }

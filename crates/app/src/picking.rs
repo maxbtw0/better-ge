@@ -206,7 +206,10 @@ pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray
             cands.push((t, i));
         }
     }
-    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Streaming order depends on worker completion. Preserve scene order on ties.
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| {
+        map.scene_position(sync.slot_node[a.1]).cmp(&map.scene_position(sync.slot_node[b.1]))
+    }));
     let mut best: Option<(NodeId, f32)> = None;
     let mut done_nodes = std::collections::HashSet::new();
     for (t_enter, i) in cands {

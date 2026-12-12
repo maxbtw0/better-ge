@@ -95,7 +95,7 @@ pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, te
     let map_ids = sync.slot_decal.iter().enumerate().filter(|(s, d)| d.is_some() && sync.slot_ref[*s].is_none()).map(|(s, _)| sync.slot_shape[s]);
     let map_meshes = decal_meshes(map, map_ids);
     // Mesh je Slot seriell auflösen (RefLibrary ist nicht Sync), dann parallel projizieren (mapUS: ~1.700 Decals)
-    let jobs: Vec<(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)> = (0..sync.slot_decal.len())
+    let mut jobs: Vec<(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)> = (0..sync.slot_decal.len())
         .filter_map(|s| {
             let d = sync.slot_decal[s]?;
             let mesh = match sync.slot_ref[s] {
@@ -105,6 +105,8 @@ pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, te
             Some((s, mesh, d))
         })
         .collect();
+    // Equal layer/height uses list order. Streamed slots can arrive in any order.
+    jobs.sort_by_key(|(slot, _, _)| map.scene_position(sync.slot_node[*slot]));
     let drape_job = |(s, mesh, d): &(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)| {
         let mut vertices = Vec::new();
         let height = mesh.drape(t, sync.instances[*s].model, d.subset, &mut vertices);

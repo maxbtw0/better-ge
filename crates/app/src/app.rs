@@ -140,9 +140,6 @@ pub struct BetterGeApp {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// `--select`: nach dem ersten Laden auswählen.
     start_select: Option<String>,
-    /// Neu geladene Referenzdateien warten auf die (gedrosselte) Neu-Extraktion der Instanzen.
-    refs_extract_pending: bool,
-    last_refs_extract: Option<std::time::Instant>,
     /// Ladebeginn der Map (für die Gesamtzeit inkl. Referenzen).
     load_started: Option<std::time::Instant>,
     /// egui-Kontext zum Aufwecken aus Lade-Threads.
@@ -276,8 +273,6 @@ impl BetterGeApp {
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
-            refs_extract_pending: false,
-            last_refs_extract: None,
             load_started: None,
             refs_reported: false,
             render_ctx: Some(ctx.clone()),
@@ -1198,7 +1193,6 @@ impl BetterGeApp {
         let mut refs = RefLibrary::new(map.path_config().clone(), workers, notify);
         refs.request_map(&map);
         tracing::info!("{} Referenzdateien angefordert", refs.files().len());
-        self.refs_extract_pending = false;
         self.refs_reported = false;
         let foliage = {
             let c = self.render_ctx.clone();
@@ -1437,7 +1431,6 @@ impl BetterGeApp {
                 o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
                 tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
                 rebuild = true;
-                self.refs_extract_pending = false;
                 terrain = o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n))));
             } else {
                 slots = up.slots;
@@ -1459,7 +1452,6 @@ impl BetterGeApp {
                 tm.request_refs(&o.refs, &|s: &str| o.map.resolve_path(s));
             }
             self.materials_dirty = true;
-            self.refs_extract_pending = true;
         }
         // Field Toolkit: geänderte Density Maps an Feldboden und Foliage geben (betroffene Zellen neu erzeugen)
         if !planes_changed.is_empty() {
@@ -1513,18 +1505,19 @@ impl BetterGeApp {
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        // Instanzen gedrosselt neu extrahieren, solange Referenzen nachströmen
-        let due = self.last_refs_extract.is_none_or(|t| t.elapsed().as_secs_f32() > 0.5);
-        if self.refs_extract_pending && (due || refs_pending == 0) {
-            let t = std::time::Instant::now();
+        let first = o.sync.instances.len();
+        if arrived > 0 && !o.sync.queue_references(&o.map, &o.refs) {
             o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
-            tracing::debug!("Instanzen mit Referenzen neu extrahiert ({:.1} ms, {} Slots)", t.elapsed().as_secs_f64() * 1e3, o.sync.instances.len());
-            self.refs_extract_pending = false;
-            self.last_refs_extract = Some(std::time::Instant::now());
             rebuild = true;
             slots.clear();
         }
-        if refs_pending == 0 && !self.refs_reported && !o.refs.files().is_empty() && !self.refs_extract_pending {
+        if o.sync.references_pending() {
+            o.sync.append_references(&o.map, &o.refs, 16384);
+            decal_geometry_changed |= o.sync.slot_decal[first..].iter().any(Option::is_some);
+            ctx.request_repaint();
+        }
+        let appended = !rebuild && o.sync.instances.len() > first;
+        if refs_pending == 0 && !self.refs_reported && !o.refs.files().is_empty() && !o.sync.references_pending() {
             self.refs_reported = true;
             let st = o.refs.stats();
             let geo = res.scene.geometry_bytes().0;
@@ -1579,11 +1572,15 @@ impl BetterGeApp {
             }
             ctx.request_repaint();
         }
-        if !rebuild && slots.is_empty() && terrain.is_none() && !decals_dirty {
+        if !rebuild && !appended && slots.is_empty() && terrain.is_none() && !decals_dirty {
             return;
+        }
+        if appended {
+            rebuild = !res.scene.append_scene_instances(first, &o.sync.instances[first..]);
         }
         if !rebuild {
             for &s in &slots {
+                if appended && s as usize >= first { continue; }
                 if !res.scene.update_instance(s as usize, &o.sync.instances[s as usize]) {
                     rebuild = true;
                     break;
@@ -1639,7 +1636,7 @@ impl BetterGeApp {
 
     fn bench_ready(&self) -> bool {
         self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
-            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && self.refs_reported && !o.terrain_tex.busy() && !o.foliage.busy)
+            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && !o.sync.references_pending() && self.refs_reported && !o.terrain_tex.busy() && !o.foliage.busy)
             && self.panels.viewport.stats.foliage.pending == 0
     }
 

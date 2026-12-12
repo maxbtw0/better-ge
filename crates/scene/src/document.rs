@@ -330,6 +330,11 @@ impl MapDocument {
         &self.graph.order
     }
 
+    /// Index in `nodes()`. Stable until the next structural edit.
+    pub fn scene_position(&self, id: NodeId) -> Option<usize> {
+        self.graph.pos(id)
+    }
+
     /// `true` if `id` is a live scene node.
     pub fn is_node(&self, id: NodeId) -> bool {
         self.graph.pos(id).is_some()
