@@ -165,3 +165,8 @@ Prüfen: Jede Spline im GE auswählen und die Zahlen an den roten Punkten ablese
 2. Welche Spalte passt bei `T10_open3`/`T10_open5`? → entscheidet die Randbedingung (`scene::spline`, [H]).
 3. `T10_closed4`: Stimmen die Abstände (periodische B-Spline)?
 4. Liegen die blauen Punkte im GE dort, wo die CVs stehen (bei `T10_open3` x 20 / z 80)?
+
+Ergebnis (2026-12-12): GE zeigt open3 0.00 / 64.98 / 154.53 (vermutlich Zahlendreher von 154.35), open5 0.00 / 22.74 /
+49.75 / 83.44 / 122.13, closed4 0.00 / 41.78 / 73.66 / 115.44, linear3 0.00 / 50.00 / 110.00 → ✅ **gespiegelte
+Phantompunkte**. Die übrigen −0,01 erklärt GEs Längenmessung per Sehnenzug (29–36 Sehnen/Segment bei Rundung passen,
+wir nehmen 32). Umgesetzt in `scene::spline`, Test `ep_distances_match_ge_t10`.

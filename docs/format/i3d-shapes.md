@@ -126,9 +126,9 @@ PartHeader · u32 flags1 (bit0 = geschlossen) · u32 numPoints · f32[3] points[
 - [V GE-Skripte] `points` sind **Control Vertices** (lokal zum Shape-Node). Zu jedem CV gibt es einen **Edit Point** auf
   der Kurve (`getSplineEP(i)` für `i < getSplineNumOfCV`, `MapToolkitUtils.alignSplineToCollision`); GE zeigt EPs rot,
   CVs blau.
-- [H, Screenshot] Kubisch = uniforme kubische B-Spline, offen mit dreifachen End-CVs geklemmt (Start = CV0, Ende =
-  letzter CV), geschlossen periodisch: `EP_i = (P_{i-1} + 4·P_i + P_{i+1}) / 6`. Linear: Polygon durch die CVs.
-  Umsetzung `scene::spline`; Entscheidung der Randbedingung per GE-Test T10.
+- [V GE-Test T10] Kubisch = uniforme kubische B-Spline, offen mit gespiegelten Phantompunkten `2·P0 − P1` /
+  `2·Pn−1 − Pn−2` (Start = CV0, Ende = letzter CV), geschlossen periodisch: `EP_i = (P_{i-1} + 4·P_i + P_{i+1}) / 6`.
+  Linear: Polygon durch die CVs. GE misst Längen per Sehnenzug (~32 Sehnen/Segment, [H]). Umsetzung `scene::spline`.
 
 ## 6. NavigationMesh (Typ 3) [V] – identisch in v7/v9/v10, Recast-artig
 ```

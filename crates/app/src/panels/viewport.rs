@@ -1053,7 +1053,7 @@ mod tests {
         let (mut h, n) = spline_harness();
         let none = scene::ChangeSet::default();
         let lines = h.st.splines.lines_if_changed(&h.o.map, &none).expect("erste Linien");
-        assert_eq!(lines.len(), 4 * 8, "4 Segmente à 8 Abschnitte");
+        assert_eq!(lines.len(), 2 * 8, "2 Segmente à 8 Abschnitte");
         assert!(h.st.splines.lines_if_changed(&h.o.map, &none).is_none(), "unverändert");
         let mut p = h.o.map.spline(n).unwrap().points.clone();
         p[1][1] = 4.0;
@@ -1066,6 +1066,6 @@ mod tests {
         // neue Spline (Struktur) erscheint
         h.o.map.insert_object(scene::InsertKind::Spline).unwrap();
         let changed = h.o.map.take_changes();
-        assert_eq!(h.st.splines.lines_if_changed(&h.o.map, &changed).unwrap().len(), 2 * 4 * 8);
+        assert_eq!(h.st.splines.lines_if_changed(&h.o.map, &changed).unwrap().len(), 2 * 2 * 8);
     }
 }

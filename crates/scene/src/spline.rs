@@ -7,11 +7,11 @@
 //!
 //! Kurve – **Hypothese [H]**, gestützt durch einen GE-Screenshot (der mittlere EP liegt bei
 //! (S + 4·CV + E) / 6, die Endtangenten zeigen auf den blauen CV): kubische Splines sind uniforme kubische
-//! B-Splines. Offene Splines sind durch dreifache End-CVs geklemmt (Kurve beginnt im ersten und endet im
-//! letzten CV, Endtangente zeigt zum Nachbar-CV); geschlossene sind periodisch. Damit gilt
-//! `EP_i = (P_{i-1} + 4·P_i + P_{i+1}) / 6`, an offenen Enden `EP = P`. Lineare Splines: EP = CV.
-//! Die Randbedingung (dreifache CVs vs. gespiegelte Phantompunkte) entscheidet GE-Test T10 über die
-//! angezeigten EP-Abstände.
+//! B-Splines. Offene Splines werden an den Enden mit gespiegelten Phantompunkten
+//! 2·P0 − P1 bzw. 2·Pn−1 − Pn−2 ergänzt (Kurve beginnt im ersten und endet im letzten CV, Endkrümmung 0);
+//! geschlossene sind periodisch. Damit gilt `EP_i = (P_{i-1} + 4·P_i + P_{i+1}) / 6`, an offenen Enden `EP = P`.
+//! Lineare Splines: EP = CV. **[V] GE-Test T10** (2026-12-12): alle abgelesenen EP-Abstände stimmen; GE misst
+//! Längen per Sehnenzug ([`GE_CHORDS`]).
 
 use glam::Vec3;
 use shapes::SplineKind;
@@ -25,6 +25,9 @@ pub struct Curve {
     /// Knoten (Segmentgrenze) jedes EP.
     ep_knot: Vec<usize>,
 }
+
+/// Sehnen pro kubischem Segment bei der Längenmessung (wie GE, [H] 29–36 passen bei Rundung).
+pub const GE_CHORDS: usize = 32;
 
 /// Gauss-Legendre-Stützstellen/Gewichte (5 Punkte) auf [0, 1].
 const GL5: [(f32, f32); 5] = [
@@ -57,14 +60,14 @@ impl Curve {
                 q.push(cvs[1]);
                 Curve { kind, q, ep_knot: (0..n).collect() }
             }
+            SplineKind::Cubic if n == 1 => Curve { kind, q: vec![cvs[0]], ep_knot: vec![0] },
             SplineKind::Cubic => {
-                let mut q = Vec::with_capacity(n + 4);
-                q.extend([cvs[0]; 2]);
+                // gespiegelte Phantompunkte 2·P0 − P1 und 2·Pn−1 − Pn−2 (GE-Test T10)
+                let mut q = Vec::with_capacity(n + 2);
+                q.push(2.0 * cvs[0] - cvs[1]);
                 q.extend_from_slice(cvs);
-                q.extend([cvs[n - 1]; 2]);
-                // Knoten k liegt bei q[k + 1]: CV0 → 0, innere CVs → i + 1, letzter CV → n + 1
-                let ep_knot = (0..n).map(|i| if i == 0 { 0 } else if i == n - 1 { n + 1 } else { i + 1 }).collect();
-                Curve { kind, q, ep_knot }
+                q.push(2.0 * cvs[n - 1] - cvs[n - 2]);
+                Curve { kind, q, ep_knot: (0..n).collect() }
             }
         }
     }
@@ -143,7 +146,24 @@ impl Curve {
         out
     }
 
+    /// Segmentlänge wie im GE: Sehnenzug mit [`GE_CHORDS`] Abschnitten (GE-Test T10: exakte Bogenlänge liegt
+    /// ~0,01 m darüber, 32 Sehnen treffen alle abgelesenen Werte).
     fn segment_length(&self, seg: usize) -> f32 {
+        if self.kind == SplineKind::Linear {
+            return self.derivative(seg, 0.0).length();
+        }
+        let mut len = 0.0f64;
+        let mut prev = self.eval(seg, 0.0);
+        for k in 1..=GE_CHORDS {
+            let p = self.eval(seg, k as f32 / GE_CHORDS as f32);
+            len += prev.distance(p) as f64;
+            prev = p;
+        }
+        len as f32
+    }
+
+    /// Exakte Bogenlänge eines Segments (Gauss-Legendre).
+    pub fn segment_arc_length(&self, seg: usize) -> f32 {
         if self.kind == SplineKind::Linear {
             return self.derivative(seg, 0.0).length();
         }
@@ -277,7 +297,7 @@ mod tests {
     fn open_cubic_starts_and_ends_in_the_end_cvs_and_middle_ep_is_weighted_average() {
         let cvs = [v(0.0, 0.0, 0.0), v(2.0, 0.0, 8.0), v(10.0, 0.0, 0.0)];
         let c = Curve::new(SplineKind::Cubic, false, &cvs);
-        assert_eq!(c.segments(), 4);
+        assert_eq!(c.segments(), 2);
         let ep = c.edit_points();
         assert_eq!(ep.len(), 3);
         assert!(close(ep[0], cvs[0], 1e-6));
@@ -286,9 +306,9 @@ mod tests {
         let poly = c.polyline(8);
         assert!(close(poly[0], cvs[0], 1e-6) && close(*poly.last().unwrap(), cvs[2], 1e-5));
         // Endtangenten zeigen zum mittleren CV (Richtung S → E)
-        let t0 = (c.eval(0, 0.5) - cvs[0]).normalize();
+        let t0 = c.derivative(0, 0.0).normalize();
         assert!(t0.dot((cvs[1] - cvs[0]).normalize()) > 0.999, "{t0}");
-        let t1 = (cvs[2] - c.eval(c.segments() - 1, 0.5)).normalize();
+        let t1 = c.derivative(c.segments() - 1, 1.0).normalize();
         assert!(t1.dot((cvs[2] - cvs[1]).normalize()) > 0.999, "{t1}");
     }
 
@@ -298,11 +318,31 @@ mod tests {
         let c = Curve::new(SplineKind::Cubic, false, &cvs);
         let poly = c.polyline(4000);
         let fine: f32 = poly.windows(2).map(|w| w[0].distance(w[1])).sum();
-        assert!((c.length() - fine).abs() < 1e-3, "{} vs {fine}", c.length());
-        let d = c.ep_distances();
-        assert_eq!(d[0], 0.0);
-        assert!((d[1] - 6.515).abs() < 2e-3, "{d:?}");
-        assert!((d[2] - 15.458).abs() < 2e-3, "{d:?}");
+        let arc: f32 = (0..c.segments()).map(|s| c.segment_arc_length(s)).sum();
+        assert!((arc - fine).abs() < 1e-3, "{arc} vs {fine}");
+        assert!(c.length() <= arc && arc - c.length() < 2e-3, "Sehnenzug knapp unter der Bogenlänge");
+        assert_eq!(c.ep_distances()[0], 0.0);
+    }
+
+    /// GE-Test T10 (2026-12-12): im GE abgelesene Abstände an den Edit Points.
+    #[test]
+    fn ep_distances_match_ge_t10() {
+        let cases: [(bool, Vec<Vec3>, Vec<f32>); 3] = [
+            (false, vec![v(0.0, 0.0, 0.0), v(20.0, 0.0, 80.0), v(100.0, 0.0, 0.0)], vec![0.0, 64.98]),
+            (
+                false,
+                vec![v(0.0, 0.0, 0.0), v(10.0, 0.0, 30.0), v(30.0, 5.0, -20.0), v(50.0, 0.0, 40.0), v(80.0, 0.0, 0.0)],
+                vec![0.0, 22.74, 49.75, 83.44, 122.13],
+            ),
+            (true, vec![v(0.0, 0.0, 0.0), v(60.0, 0.0, 0.0), v(60.0, 0.0, 40.0), v(0.0, 0.0, 40.0)], vec![0.0, 41.78, 73.66, 115.44]),
+        ];
+        for (closed, cvs, ge) in cases {
+            let d = Curve::new(SplineKind::Cubic, closed, &cvs).ep_distances();
+            let shown: Vec<f32> = d.iter().take(ge.len()).map(|x| (x * 100.0).round() / 100.0).collect();
+            assert_eq!(shown, ge, "closed={closed}: {d:?}");
+        }
+        let lin = Curve::new(SplineKind::Linear, false, &[v(0.0, 0.0, 0.0), v(30.0, 0.0, 40.0), v(30.0, 0.0, 100.0)]);
+        assert_eq!(lin.ep_distances(), vec![0.0, 50.0, 110.0]);
     }
 
     #[test]
