@@ -961,7 +961,13 @@ mod tests {
             assert!(bytes.chunks_exact(2).all(|x|u16::from_le_bytes([x[0],x[1]]) & 0x7c00 != 0x7c00));
             bytes
         };
+        // Regression: Shader-Neubau (~10 s mit FXC) darf den UI-Thread nicht blockieren.
+        let t = std::time::Instant::now();
         renderer.set_materials(&device,&queue,&materials);
+        assert!(t.elapsed().as_secs_f32() < 1.0, "set_materials blockiert {:.1} s", t.elapsed().as_secs_f32());
+        assert!(renderer.shaders_pending());
+        renderer.wait_for_shaders(&device,&queue);
+        assert!(!renderer.shaders_pending());
         // Jede Variante einzeln zeichnen, damit kein vorheriges Dreieck die Fragmente verdeckt.
         for inst in &instances {
             renderer.set_scene_instances(std::slice::from_ref(inst));
@@ -977,8 +983,37 @@ mod tests {
         let color=binding.program.parameters.iter().position(|n|n=="placeableColorScale").unwrap();
         binding.params[color]=[1.,0.,0.,1.];
         renderer.set_materials(&device,&queue,&materials);
+        renderer.wait_for_shaders(&device,&queue);
         let after=draw(&mut renderer,&mut target);
         assert!(before.chunks_exact(8).zip(after.chunks_exact(8)).filter(|(a,b)|a!=b).count()>20);
+    }
+
+    /// Regression: mehr Instanzdaten als das Storage-Binding-Limit des Geräts (mapUS mit Referenzen: 138 MB
+    /// bei 128 MB Standardlimit) dürfen nicht abstürzen.
+    #[test]
+    #[ignore = "benötigt wgpu-Adapter"]
+    fn instances_above_binding_limit_gpu() {
+        use render::{glam::Mat4, wgpu};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        // bewusst Standardlimits (128 MB pro Storage-Binding)
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let limit = device.limits().max_storage_buffer_binding_size;
+        let mut renderer = SceneRenderer::new(&device, &queue, Default::default());
+        let mut batch = render::GeometryBatch::default();
+        batch.push_mesh(&[[-1.,0.,0.],[1.,0.,0.],[0.,1.,0.]], None, None, None, &[0,1,2],
+            &[render::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }]);
+        renderer.set_geometry(&device, &queue, &batch);
+        let count = (limit / std::mem::size_of::<render::Instance>() as u64 + 20_000) as usize;
+        let inst = render::SceneInstance::new(render::MeshId(0), Mat4::from_translation(render::glam::Vec3::new(0., 0., -5.)));
+        renderer.set_scene_instances(&vec![inst; count]);
+        let mut target = render::target::RenderTarget::new(&device, [64, 64], renderer.config().sample_count);
+        renderer.prepare(&device, &queue, &Default::default(), 1.0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.render_shadows(&mut encoder);
+        renderer.render(&device, &mut encoder, &mut target);
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
     #[test]

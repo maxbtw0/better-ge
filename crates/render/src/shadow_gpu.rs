@@ -77,11 +77,13 @@ fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::Textur
 }
 
 impl ShadowGpu {
-    pub(crate) fn update_shader(&mut self, device: &wgpu::Device, material_layout: &wgpu::BindGroupLayout, shader: &wgpu::ShaderModule) {
-        self.pipelines = Self::mesh_pipelines(device, &self.layout, material_layout, shader);
+    /// Übernimmt neu erzeugte Pipelines (siehe [`Self::mesh_pipelines`]).
+    pub(crate) fn set_pipelines(&mut self, pipelines: Vec<wgpu::RenderPipeline>) {
+        self.pipelines = pipelines;
+        self.valid = false;
     }
 
-    fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule) -> Vec<wgpu::RenderPipeline> {
+    pub(crate) fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule) -> Vec<wgpu::RenderPipeline> {
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow pipeline layout"),
             bind_group_layouts: &[Some(layout), Some(material_layout)],
@@ -202,7 +204,7 @@ impl ShadowGpu {
     }
 
     /// Bind-Groups der Kaskaden (nach Wachsen der Instanz-/Visible-Puffer neu bauen).
-    pub fn rebind(&mut self, device: &wgpu::Device, instances: &wgpu::Buffer, visible: &wgpu::Buffer) {
+    pub fn rebind(&mut self, device: &wgpu::Device, instances: wgpu::BufferBinding<'_>, visible: &wgpu::Buffer) {
         self.bind_groups = self
             .cams
             .iter()
@@ -212,7 +214,7 @@ impl ShadowGpu {
                     layout: &self.layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: cam.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(instances.clone()) },
                         wgpu::BindGroupEntry { binding: 2, resource: visible.as_entire_binding() },
                     ],
                 })

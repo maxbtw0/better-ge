@@ -1505,6 +1505,9 @@ impl BetterGeApp {
         if o.foliage.busy || res.scene.stats().foliage.pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        if res.scene.shaders_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let refs_pending = o.refs.pending();
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

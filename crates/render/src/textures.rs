@@ -40,6 +40,10 @@ pub fn request_texture_features(adapter_features: wgpu::Features, adapter_limits
     desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE);
     // Geometrie-Arena (Map + ReferenceNodes) kann das WebGPU-Standardlimit von 256 MB pro Puffer übersteigen.
     desc.required_limits.max_buffer_size = desc.required_limits.max_buffer_size.max(adapter_limits.max_buffer_size);
+    // Instanzdaten (192 Byte je Instanz): mapUS mit Referenzen ~720k Instanzen = 138 MB > Standardlimit 128 MB
+    // pro Storage-Binding. DX12/Vulkan erlauben meist 2–4 GB.
+    desc.required_limits.max_storage_buffer_binding_size =
+        desc.required_limits.max_storage_buffer_binding_size.max(adapter_limits.max_storage_buffer_binding_size);
     if adapter_features.contains(BINDLESS_FEATURES) {
         desc.required_limits.max_binding_array_elements_per_shader_stage =
             adapter_limits.max_binding_array_elements_per_shader_stage.min(MAX_TEXTURE_SLOTS.max(desc.required_limits.max_binding_array_elements_per_shader_stage));
@@ -220,5 +224,19 @@ mod tests {
         request_texture_features(wgpu::Features::all(), &lim, &mut d);
         assert!(d.required_features.contains(BINDLESS_FEATURES));
         assert_eq!(d.required_limits.max_binding_array_elements_per_shader_stage, MAX_TEXTURE_SLOTS);
+    }
+
+    /// Regression: mapUS mit allen Referenzen hat ~720k Instanzen à 192 Byte (138 MB) – mehr als das
+    /// WebGPU-Standardlimit von 128 MB pro Storage-Binding (Absturz beim Laden).
+    #[test]
+    fn requested_limits_allow_large_instance_buffers() {
+        let mut d = wgpu::DeviceDescriptor::default();
+        let lim = wgpu::Limits { max_storage_buffer_binding_size: (1 << 31) - 1, max_buffer_size: 1 << 40, ..Default::default() };
+        request_texture_features(wgpu::Features::empty(), &lim, &mut d);
+        assert_eq!(d.required_limits.max_storage_buffer_binding_size, (1 << 31) - 1);
+        // nie unter das Standardlimit
+        let mut d = wgpu::DeviceDescriptor::default();
+        request_texture_features(wgpu::Features::empty(), &wgpu::Limits::downlevel_defaults(), &mut d);
+        assert_eq!(d.required_limits.max_storage_buffer_binding_size, wgpu::Limits::default().max_storage_buffer_binding_size);
     }
 }

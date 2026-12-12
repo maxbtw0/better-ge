@@ -458,6 +458,18 @@ pub(crate) fn grow_capacity(current: u64, needed: u64) -> u64 {
     cap
 }
 
+/// Bindung eines Storage-Puffers, höchstens `max` Byte (Gerätelimit `max_storage_buffer_binding_size`; die
+/// Kapazität eines [`GrowBuffer`] kann es durch die Verdopplung überschreiten).
+pub(crate) fn storage_binding(buf: &GrowBuffer, max: u64) -> wgpu::BufferBinding<'_> {
+    let size = buf.capacity.min(max & !255);
+    wgpu::BufferBinding { buffer: &buf.buffer, offset: 0, size: std::num::NonZeroU64::new(size) }
+}
+
+/// Anzahl Instanzen, die in ein Storage-Binding von höchstens `max` Byte passen.
+fn max_bound_instances(max: u64) -> usize {
+    ((max & !255) / std::mem::size_of::<Instance>() as u64) as usize
+}
+
 pub(crate) fn align_to(v: u64, align: u64) -> u64 {
     v.div_ceil(align) * align
 }
@@ -808,7 +820,17 @@ pub struct SceneRenderer {
 
     /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
     mesh_layout: wgpu::PipelineLayout,
+    /// GSL-Programme der aktiven Mesh-Pipelines (Index + 1 = `GpuMaterial::gsl[0]`).
     programs: Vec<std::sync::Arc<crate::gsl::Program>>,
+    /// Aktive Mesh-Pipelines erwarten die Terrain-Bindgruppe (Gruppe 2).
+    active_terrain: bool,
+    /// Von den Materialien benötigte Programme; weichen sie von `programs` ab, läuft ein Neubau ([`Self::shader_job`]).
+    wanted_programs: Vec<std::sync::Arc<crate::gsl::Program>>,
+    /// GSL-Programm je Material (für die Indizes nach einem Shader-Wechsel).
+    material_programs: Vec<Option<std::sync::Arc<crate::gsl::Program>>>,
+    shader_job: Option<ShaderJob>,
+    /// Warnung „zu viele Instanzen“ schon ausgegeben.
+    instance_limit_warned: bool,
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
     mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
     hidden_highlight_pipeline: wgpu::RenderPipeline,
@@ -968,6 +990,67 @@ fn mesh_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// Eingaben für [`build_mesh_shaders`] – alles klonbar, damit der Neubau in einem Hintergrund-Thread laufen kann.
+#[derive(Clone)]
+struct MeshShaderInputs {
+    device: wgpu::Device,
+    config: RendererConfig,
+    bindless: bool,
+    wire: bool,
+    mesh_layout: wgpu::PipelineLayout,
+    frame_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
+    terrain_layout: wgpu::BindGroupLayout,
+    shadow_layout: wgpu::BindGroupLayout,
+}
+
+/// Mesh-Pipelines (Haupt-, Auswahl-, Drahtgitter- und Schattenpässe) für eine GSL-Programmliste.
+struct MeshShaders {
+    programs: Vec<std::sync::Arc<crate::gsl::Program>>,
+    /// Pipeline-Layout mit Terrain-Bindgruppe (Gruppe 2).
+    terrain: bool,
+    /// (Draw-Liste, Pipeline) für Opaque/Cutout/Blend.
+    pipelines: Vec<(usize, wgpu::RenderPipeline)>,
+    wire: Option<wgpu::RenderPipeline>,
+    hidden_highlight: wgpu::RenderPipeline,
+    selection_wire: Option<wgpu::RenderPipeline>,
+    shadow: Vec<wgpu::RenderPipeline>,
+}
+
+/// Laufender Neubau der Mesh-Shader im Hintergrund.
+struct ShaderJob {
+    /// Mutex nur, damit der Renderer `Sync` bleibt (egui-Callback-Ressourcen); Zugriff über `get_mut`.
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<MeshShaders>>,
+}
+
+/// Erzeugt Shader und Pipelines für `programs`. Mit vielen GSL-Programmen dauert das (DX12/FXC) etliche Sekunden,
+/// deshalb läuft es im Hintergrund (siehe [`SceneRenderer::set_materials`]).
+fn build_mesh_shaders(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate::gsl::Program>>, terrain: bool) -> MeshShaders {
+    let t = Instant::now();
+    let device = &inp.device;
+    let terrain_layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Placeables mit Terrain"),
+        bind_group_layouts: &[Some(&inp.frame_layout), Some(&inp.material_layout), Some(&inp.terrain_layout)],
+        immediate_size: 0,
+    }));
+    let layout = terrain_layout.as_ref().unwrap_or(&inp.mesh_layout);
+    let source = crate::gsl::mesh_source(inp.bindless, &programs, terrain);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+    });
+    let shadow = ShadowGpu::mesh_pipelines(device, &inp.shadow_layout, &inp.material_layout, &shader);
+    let mut pipelines = Vec::new();
+    for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
+        for variant in CullVariant::ALL {
+            pipelines.push((draw_list_index(pass, variant), mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant)));
+        }
+    }
+    let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader);
+    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+    tracing::info!("Mesh-Shader mit {} GSL-Programmen erzeugt ({:.1} s)", programs.len(), t.elapsed().as_secs_f32());
+    MeshShaders { programs, terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
 fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule)
@@ -1175,9 +1258,10 @@ impl SceneRenderer {
         });
         let pool = TexturePool::new(device, queue, caps);
         let mut shadow = ShadowGpu::new(device, shadow_frame_layout, &material_layout, &mesh_shader, std::mem::size_of::<CameraUniform>() as u64);
-        shadow.rebind(device, &instances.buffer, &visible_buf.buffer);
+        let max_binding = device.limits().max_storage_buffer_binding_size;
+        shadow.rebind(device, storage_binding(&instances, max_binding), &visible_buf.buffer);
         queue.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled()));
-        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, &instances.buffer, &visible_buf.buffer, &shadow);
+        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, storage_binding(&instances, max_binding), &visible_buf.buffer, &shadow);
         let materials = vec![MaterialDesc::default().gpu()];
         let mut material_buf = GrowBuffer::new(device, "materials", wgpu::BufferUsages::STORAGE, 64 * 1024);
         material_buf.write_all(device, queue, bytemuck::cast_slice(&materials));
@@ -1417,6 +1501,11 @@ impl SceneRenderer {
             frame_bind_group,
             mesh_layout,
             programs: Vec::new(),
+            active_terrain: false,
+            wanted_programs: Vec::new(),
+            material_programs: Vec::new(),
+            shader_job: None,
+            instance_limit_warned: false,
             mesh_pipelines,
             mesh_wire_pipeline,
             hidden_highlight_pipeline,
@@ -1461,7 +1550,7 @@ impl SceneRenderer {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         camera: &wgpu::Buffer,
-        instances: &wgpu::Buffer,
+        instances: wgpu::BufferBinding<'_>,
         visible: &wgpu::Buffer,
         shadow: &ShadowGpu,
     ) -> wgpu::BindGroup {
@@ -1470,7 +1559,7 @@ impl SceneRenderer {
             layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(instances) },
                 wgpu::BindGroupEntry { binding: 2, resource: visible.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: shadow.uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow.array_view) },
@@ -1556,15 +1645,17 @@ impl SceneRenderer {
     pub fn set_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, materials: &[MaterialDesc]) {
         let defaults = [MaterialDesc::default()];
         let src = if materials.is_empty() { &defaults[..] } else { materials };
-        let mut programs = Vec::new();
+        let mut wanted = Vec::new();
+        self.material_programs = src.iter().map(|m| m.gsl_program.as_ref().map(|b| {
+            if !wanted.contains(&b.program) {
+                wanted.push(b.program.clone());
+            }
+            b.program.clone()
+        })).collect();
+        self.wanted_programs = wanted;
         self.materials = src.iter().map(|m| {
             let mut gpu = m.gpu();
             if let Some(binding) = &m.gsl_program {
-                let idx = programs.iter().position(|p| p == &binding.program).unwrap_or_else(|| {
-                    programs.push(binding.program.clone());
-                    programs.len() - 1
-                });
-                gpu.gsl[0] = idx as u32 + 1;
                 gpu.gsl_params = binding.params;
                 for (slot, (id, _)) in gpu.gsl_maps.iter_mut().flatten().zip(&binding.textures) {
                     *slot = id.0;
@@ -1572,10 +1663,7 @@ impl SceneRenderer {
             }
             gpu
         }).collect();
-        if programs != self.programs {
-            self.programs = programs;
-            self.update_mesh_shaders(device);
-        }
+        self.assign_gsl_indices();
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
         let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
         if mf != self.material_foliage {
@@ -1589,43 +1677,126 @@ impl SceneRenderer {
         if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {
             self.material_bind_dirty = true;
         }
+        self.request_mesh_shaders(device, queue);
     }
 
-    fn update_mesh_shaders(&mut self, device: &wgpu::Device) {
-        let terrain = self.mesh_terrain();
-        let layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Placeables mit Terrain"),
-            bind_group_layouts: &[Some(&self.frame_layout), Some(&self.material_layout), Some(&self.terrain_layout)],
-            immediate_size: 0,
-        }));
-        let source = crate::gsl::mesh_source(self.texture_caps().bindless, &self.programs, terrain);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+    /// GSL-Index je Material bezogen auf die aktiven Pipelines; Programme, die (noch) nicht im Shader sind,
+    /// zeichnen bis zum Ende des Neubaus mit dem Standardpfad (Index 0).
+    fn assign_gsl_indices(&mut self) {
+        for (gpu, p) in self.materials.iter_mut().zip(&self.material_programs) {
+            gpu.gsl[0] = p.as_ref().and_then(|p| self.programs.iter().position(|q| q == p)).map_or(0, |i| i as u32 + 1);
+        }
+    }
+
+    fn wanted_terrain(&self) -> bool {
+        self.terrain.is_some() && self.texture_caps().bindless && self.wanted_programs.iter().any(|p| p.terrain)
+    }
+
+    fn shader_inputs(&self, device: &wgpu::Device) -> MeshShaderInputs {
+        MeshShaderInputs {
+            device: device.clone(),
+            config: self.config,
+            bindless: self.texture_caps().bindless,
+            wire: self.mesh_wire_pipeline.is_some(),
+            mesh_layout: self.mesh_layout.clone(),
+            frame_layout: self.frame_layout.clone(),
+            material_layout: self.material_layout.clone(),
+            terrain_layout: self.terrain_layout.clone(),
+            shadow_layout: self.shadow.layout.clone(),
+        }
+    }
+
+    /// Stößt bei Bedarf den Neubau der Mesh-Shader an. Er läuft im Hintergrund (höchstens ein Auftrag; danach
+    /// wird erneut geprüft), damit nachströmende Referenzdateien mit neuen GSL-Programmen den UI-Thread nicht
+    /// für jeweils ~10 s (DX12/FXC) blockieren. Bis dahin zeichnen die alten Pipelines.
+    fn request_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let terrain = self.wanted_terrain();
+        if self.active_terrain && self.terrain.is_none() {
+            // Die aktiven Pipelines erwarten eine Terrain-Bindgruppe, die es nicht mehr gibt → sofort ersetzen.
+            self.shader_job = None;
+            let s = build_mesh_shaders(&self.shader_inputs(device), self.wanted_programs.clone(), terrain);
+            self.install_mesh_shaders(device, queue, s);
+            return;
+        }
+        if self.shader_job.is_some() || (self.programs == self.wanted_programs && self.active_terrain == terrain) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (inputs, programs) = (self.shader_inputs(device), self.wanted_programs.clone());
+        let spawned = std::thread::Builder::new().name("mesh-shaders".into()).spawn(move || {
+            let _ = tx.send(build_mesh_shaders(&inputs, programs, terrain));
         });
-        self.shadow.update_shader(device, &self.material_layout, &shader);
-        for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
-            for variant in CullVariant::ALL {
-                self.mesh_pipelines[draw_list_index(pass, variant)] = mesh_pipeline(
-                    device, self.config, layout.as_ref().unwrap_or(&self.mesh_layout), &shader, wgpu::PolygonMode::Fill, pass, variant,
-                );
+        match spawned {
+            Ok(_) => self.shader_job = Some(ShaderJob { rx: std::sync::Mutex::new(rx) }),
+            Err(e) => {
+                tracing::warn!("Shader-Thread nicht startbar ({e}), baue synchron");
+                let s = build_mesh_shaders(&self.shader_inputs(device), self.wanted_programs.clone(), terrain);
+                self.install_mesh_shaders(device, queue, s);
             }
         }
-        (self.hidden_highlight_pipeline, self.selection_wire_pipeline) =
-            selection_pipelines(device, self.config, &self.mesh_layout, &shader);
-        if self.mesh_wire_pipeline.is_some() {
-            self.mesh_wire_pipeline = Some(mesh_pipeline(device, self.config, layout.as_ref().unwrap_or(&self.mesh_layout),
-                &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+    }
+
+    fn install_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: MeshShaders) {
+        for (k, p) in s.pipelines {
+            self.mesh_pipelines[k] = p;
+        }
+        if s.wire.is_some() {
+            self.mesh_wire_pipeline = s.wire;
+        }
+        self.hidden_highlight_pipeline = s.hidden_highlight;
+        self.selection_wire_pipeline = s.selection_wire;
+        self.shadow.set_pipelines(s.shadow);
+        self.programs = s.programs;
+        self.active_terrain = s.terrain;
+        self.assign_gsl_indices();
+        if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {
+            self.material_bind_dirty = true;
+        }
+        self.cull_dirty = true;
+    }
+
+    /// Übernimmt einen fertigen Shader-Neubau (nicht blockierend) und stößt ggf. den nächsten an.
+    fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(job) = &mut self.shader_job else { return };
+        let received = job.rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv();
+        match received {
+            Ok(s) => {
+                self.shader_job = None;
+                self.install_mesh_shaders(device, queue, s);
+                self.request_mesh_shaders(device, queue);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.shader_job = None;
+                tracing::error!("Neubau der Mesh-Shader abgebrochen");
+            }
         }
     }
 
-    fn mesh_terrain(&self) -> bool {
-        self.terrain.is_some() && self.texture_caps().bindless && self.programs.iter().any(|p| p.terrain)
+    /// Ein Shader-Neubau läuft im Hintergrund (die App sollte weiter neu zeichnen, damit er übernommen wird).
+    pub fn shaders_pending(&self) -> bool {
+        self.shader_job.is_some()
+    }
+
+    /// Wartet auf laufende Shader-Neubauten und übernimmt sie (Tests, Screenshots).
+    pub fn wait_for_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        while let Some(job) = self.shader_job.take() {
+            match job.rx.into_inner().unwrap_or_else(|e| e.into_inner()).recv() {
+                Ok(s) => {
+                    self.install_mesh_shaders(device, queue, s);
+                    self.request_mesh_shaders(device, queue);
+                }
+                Err(_) => tracing::error!("Neubau der Mesh-Shader abgebrochen"),
+            }
+        }
     }
 
     fn rebind_frame(&mut self, device: &wgpu::Device) {
-        self.frame_bind_group =
-            Self::make_frame_bind_group(device, &self.frame_layout, &self.camera_buf, &self.instances.buffer, &self.visible_buf.buffer, &self.shadow);
-        self.shadow.rebind(device, &self.instances.buffer, &self.visible_buf.buffer);
+        let max = device.limits().max_storage_buffer_binding_size;
+        self.frame_bind_group = Self::make_frame_bind_group(
+            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow,
+        );
+        self.shadow.rebind(device, storage_binding(&self.instances, max), &self.visible_buf.buffer);
     }
 
     pub fn config(&self) -> RendererConfig {
@@ -1704,7 +1875,6 @@ impl SceneRenderer {
 
     /// Setzt das Terrain (oder entfernt es mit `None`).
     pub fn set_terrain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: Option<TerrainData>) {
-        let old = self.mesh_terrain();
         self.terrain = data.map(|data| {
             let size = wgpu::Extent3d { width: data.width, height: data.height, depth_or_array_layers: 1 };
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1736,7 +1906,7 @@ impl SceneRenderer {
             self.write_terrain_uniform(queue, &t);
             t
         });
-        if self.mesh_terrain() != old { self.update_mesh_shaders(device); }
+        self.request_mesh_shaders(device, queue);
         self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (&t.data, &t.uniform, &t.texture_view)));
         self.decals.set_decals(device, None, &[]);
         self.cull_dirty = true;
@@ -1921,6 +2091,7 @@ impl SceneRenderer {
     /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams, time: f32) {
         self.eye = camera.position;
+        self.pump_mesh_shaders(device, queue);
         let mut u = CameraUniform::new(camera, self.settings.sun_direction, self.settings.sun_intensity);
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
@@ -1980,16 +2151,27 @@ impl SceneRenderer {
         }
 
         // Instanzdaten
+        // (höchstens so viele, wie in ein Storage-Binding passen – darüber hinaus bleiben Instanzen unsichtbar)
+        let max_instances = max_bound_instances(device.limits().max_storage_buffer_binding_size);
+        let gpu = &self.set.gpu[..self.set.gpu.len().min(max_instances)];
+        if gpu.len() < self.set.gpu.len() && !self.instance_limit_warned {
+            self.instance_limit_warned = true;
+            tracing::warn!(
+                "{} Instanzen, die GPU kann nur {} binden (Limit {} MB) – der Rest wird nicht gezeichnet",
+                self.set.gpu.len(), max_instances, device.limits().max_storage_buffer_binding_size >> 20
+            );
+        }
         if self.set.dirty_all {
-            rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(&self.set.gpu));
+            rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(gpu));
             self.set.dirty_all = false;
             self.set.dirty.clear();
         } else if !self.set.dirty.is_empty() {
             let mut d = std::mem::take(&mut self.set.dirty);
             d.sort_unstable();
             d.dedup();
+            d.retain(|&s| (s as usize) < gpu.len());
             if d.len() > 4096 {
-                queue.write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(&self.set.gpu));
+                queue.write_buffer(&self.instances.buffer, 0, bytemuck::cast_slice(gpu));
             } else {
                 // zusammenhängende Läufe gemeinsam schreiben
                 let size = std::mem::size_of::<Instance>() as u64;
@@ -2000,7 +2182,7 @@ impl SceneRenderer {
                         j += 1;
                     }
                     let (a, b) = (d[i] as usize, d[j - 1] as usize + 1);
-                    queue.write_buffer(&self.instances.buffer, a as u64 * size, bytemuck::cast_slice(&self.set.gpu[a..b]));
+                    queue.write_buffer(&self.instances.buffer, a as u64 * size, bytemuck::cast_slice(&gpu[a..b]));
                     i = j;
                 }
             }
@@ -2198,7 +2380,7 @@ impl SceneRenderer {
             }
             pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
             pass.set_bind_group(1, &self.material_bind_group, &[]);
-            if self.mesh_terrain() && (wire.is_some() || matches!(material_pass, MaterialPass::Opaque | MaterialPass::Cutout | MaterialPass::Blend)) {
+            if self.active_terrain && (wire.is_some() || matches!(material_pass, MaterialPass::Opaque | MaterialPass::Cutout | MaterialPass::Blend)) {
                 pass.set_bind_group(2, &self.terrain.as_ref().unwrap().bind_group, &[]);
             }
             self.draw_mesh_list(pass, k);
