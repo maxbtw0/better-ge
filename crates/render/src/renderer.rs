@@ -499,8 +499,8 @@ pub(crate) struct InstanceSet {
     slot_pos: Vec<u32>,
     /// Slot → Mesh
     slot_mesh: Vec<MeshId>,
-    /// `mesh_start[m]..mesh_start[m+1]` = sortierte Positionen von Mesh m
-    mesh_start: Vec<u32>,
+    /// One contiguous range per mesh and streamed batch. Earlier GPU indices stay stable.
+    mesh_runs: Vec<Vec<std::ops::Range<usize>>>,
     cull: Vec<CullEntry>,
     gpu: Vec<Instance>,
     /// Sortierte Positionen, deren GPU-Daten sich geändert haben.
@@ -540,6 +540,14 @@ fn upload_ranges_follow_cost_and_fragmentation() {
 impl InstanceSet {
     /// Baut die Menge neu. Instanzen mit unbekanntem Mesh (`mesh >= spheres.len()`) werden ignoriert.
     pub fn set(&mut self, instances: &[SceneInstance], mesh_spheres: &[Vec4]) {
+        *self = Self::default();
+        self.append(instances, mesh_spheres);
+        self.dirty_all = true;
+    }
+
+    fn append(&mut self, instances: &[SceneInstance], mesh_spheres: &[Vec4]) {
+        let base = self.sorted.len();
+        let slot_base = self.slot_pos.len();
         let nm = mesh_spheres.len();
         let mut counts = vec![0u32; nm + 1];
         for i in instances {
@@ -550,13 +558,18 @@ impl InstanceSet {
         for m in 0..nm {
             counts[m + 1] += counts[m];
         }
-        self.mesh_start = counts.clone();
-        let total = counts[nm] as usize;
+        self.mesh_runs.resize_with(nm, Vec::new);
+        for (runs, pair) in self.mesh_runs.iter_mut().zip(counts.windows(2)) {
+            if pair[0] != pair[1] {
+                runs.push(base + pair[0] as usize..base + pair[1] as usize);
+            }
+        }
+        let total = base + counts[nm] as usize;
         let mut next = counts;
-        self.sorted = vec![u32::MAX; total];
-        self.slot_pos = vec![u32::MAX; instances.len()];
-        self.slot_mesh = instances.iter().map(|i| i.mesh).collect();
-        self.cull = vec![
+        self.sorted.resize(total, u32::MAX);
+        self.slot_pos.resize(slot_base + instances.len(), u32::MAX);
+        self.slot_mesh.extend(instances.iter().map(|i| i.mesh));
+        self.cull.resize(total,
             CullEntry {
                 sphere: Vec4::ZERO,
                 clip_distance: 0.0,
@@ -569,23 +582,21 @@ impl InstanceSet {
                 variant: CullVariant::ALL[0],
                 casts: false,
                 shadow_only: false,
-            };
-            total
-        ];
-        self.gpu = vec![Instance::new(Mat4::IDENTITY, Vec4::ZERO); total];
+            });
+        self.gpu.resize(total, Instance::new(Mat4::IDENTITY, Vec4::ZERO));
         for (slot, inst) in instances.iter().enumerate() {
             let m = inst.mesh.0 as usize;
             if m >= nm {
                 continue;
             }
-            let p = next[m] as usize;
+            let slot = slot_base + slot;
+            let p = base + next[m] as usize;
             next[m] += 1;
             self.sorted[p] = slot as u32;
             self.slot_pos[slot] = p as u32;
             self.write(p, inst, mesh_spheres[m]);
         }
-        self.dirty.clear();
-        self.dirty_all = true;
+
     }
 
     fn write(&mut self, p: usize, inst: &SceneInstance, local_sphere: Vec4) {
@@ -677,16 +688,15 @@ impl InstanceSet {
         let mut firsts = [0usize; SCENE_DRAW_LISTS];
         let mut sfirsts = [[0usize; SHADOW_KINDS]; CASCADES];
         // Meshes, die nach dem letzten `set` angehängt wurden, haben noch keine Instanzen.
-        let known = self.mesh_start.len().saturating_sub(1);
-        for (m, range) in meshes.iter().enumerate().take(known) {
-            let (s, e) = (self.mesh_start[m] as usize, self.mesh_start[m + 1] as usize);
+        for (range, runs) in meshes.iter().zip(&self.mesh_runs) {
+            if runs.is_empty() { continue; }
             for (f, l) in firsts.iter_mut().zip(&lists) {
                 *f = l.len();
             }
             for (f, l) in sfirsts.iter_mut().flatten().zip(slists.iter().flatten()) {
                 *f = l.len();
             }
-            for p in s..e {
+            for p in runs.iter().cloned().flatten() {
                 let c = &self.cull[p];
                 let mesh_visible = c.visible && !c.hide_mesh;
                 if !mesh_visible && !c.highlight_hidden {
@@ -1953,6 +1963,14 @@ impl SceneRenderer {
         self.cull_dirty = true;
     }
 
+    /// Append without moving existing slots, including their selection and decal bindings.
+    pub fn append_scene_instances(&mut self, first: usize, instances: &[SceneInstance]) -> bool {
+        if first != self.set.slot_pos.len() { return false; }
+        self.set.append(instances, &self.mesh_spheres);
+        self.cull_dirty = true;
+        true
+    }
+
     /// Aktualisiert eine Instanz. `false`, wenn der Slot unbekannt ist oder das Mesh wechselt
     /// (dann [`Self::set_scene_instances`] aufrufen).
     pub fn update_instance(&mut self, slot: usize, inst: &SceneInstance) -> bool {
@@ -2253,7 +2271,16 @@ impl SceneRenderer {
             rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(gpu));
             self.set.dirty_all = false;
             self.set.dirty.clear();
-        } else if !self.set.dirty.is_empty() {
+        } else {
+            let old = self.instances.len as usize / std::mem::size_of::<Instance>();
+            if old < gpu.len() {
+                let bytes = bytemuck::cast_slice(&gpu[old..]);
+                let max = device.limits().max_storage_buffer_binding_size;
+                rebind |= self.instances.append(device, queue, bytes, max)
+                    .expect("instance slice is capped at the binding limit").1;
+            }
+        }
+        if !self.set.dirty.is_empty() {
             let mut d = std::mem::take(&mut self.set.dirty);
             d.sort_unstable();
             d.dedup();
@@ -2547,6 +2574,27 @@ mod tests {
         let (mut visible, mut draws) = (Vec::new(), Default::default());
         set.cull(&batch.meshes, &[MaterialPass::Water], &frustum, Vec3::ZERO, true, &mut visible, &mut draws);
         assert_eq!(visible, [1]);
+    }
+
+    #[test]
+    fn streamed_slots_match_full_culling_and_keep_previous_gpu_indices() {
+        let (meshes, spheres) = meshes();
+        let mut set = InstanceSet::default();
+        let mut insts = [at(1, -5.), at(0, -3.), at(1, -10.), at(0, -8.)];
+        set.set(&insts[..1], &spheres);
+        set.dirty_all = false;
+        set.append(&insts[1..], &spheres);
+        assert_eq!(set.slot_pos[0], 0);
+        insts[1] = at(0, 5.);
+        assert!(set.update(1, &insts[1], &spheres));
+        let mut full = InstanceSet::default();
+        full.set(&insts, &spheres);
+        let visible = |s: &InstanceSet| {
+            let (mut vis, mut draws) = (Vec::new(), Default::default());
+            s.cull(&meshes, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+            (vis.iter().map(|&i| s.sorted[i as usize]).collect::<Vec<_>>(), draws)
+        };
+        assert_eq!(visible(&set), visible(&full));
     }
 
     #[test]
