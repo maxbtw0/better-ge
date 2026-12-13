@@ -22,18 +22,20 @@ pub enum AttrTab {
     Transform,
     Camera,
     Form,
+    Light,
     Visibility,
     User,
 }
 
 impl AttrTab {
-    const ALL: [AttrTab; 5] = [AttrTab::Transform, AttrTab::Camera, AttrTab::Form, AttrTab::Visibility, AttrTab::User];
+    const ALL: [AttrTab; 6] = [AttrTab::Transform, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::Visibility, AttrTab::User];
 
     fn label(self) -> &'static str {
         match self {
             AttrTab::Transform => "Transform",
             AttrTab::Camera => "Kamera",
             AttrTab::Form => "Form",
+            AttrTab::Light => "Licht",
             AttrTab::Visibility => "Sichtbarkeit Bedingungen",
             AttrTab::User => "Benutzerattribute",
         }
@@ -159,15 +161,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
         reference_info(ui, map, node, refs, theme);
     }
     if is_node {
-        let cameras = edit_nodes(map, &node).iter().all(|&n| map.kind(n) == NodeKind::Camera);
-        if !cameras && st.tab == AttrTab::Camera {
-            st.tab = AttrTab::Transform;
-        } else if cameras && st.tab == AttrTab::Form {
-            st.tab = AttrTab::Camera;
-        }
+        let all = |k| edit_nodes(map, &node).iter().all(|&n| map.kind(n) == k);
+        let (cameras, lights) = (all(NodeKind::Camera), all(NodeKind::Light));
+        st.tab = visible_tab(st.tab, cameras, lights);
         ui.horizontal_wrapped(|ui| {
             for t in AttrTab::ALL {
-                if (t == AttrTab::Camera && !cameras) || (t == AttrTab::Form && cameras) {
+                if visible_tab(t, cameras, lights) != t {
                     continue;
                 }
                 ui.selectable_value(&mut st.tab, t, t.label());
@@ -183,6 +182,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Transform => transform_tab(ui, map, node, theme),
                     AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
+                    AttrTab::Light => light_tab(ui, map, node),
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
                 }
@@ -191,6 +191,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
             raw_xml(ui, st, map, node, !is_node);
         })
     });
+}
+
+/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ statt „Form“ (wie GE).
+pub fn visible_tab(tab: AttrTab, cameras: bool, lights: bool) -> AttrTab {
+    match tab {
+        AttrTab::Camera if !cameras => AttrTab::Transform,
+        AttrTab::Light if !lights => AttrTab::Transform,
+        AttrTab::Form if cameras => AttrTab::Camera,
+        AttrTab::Form if lights => AttrTab::Light,
+        t => t,
+    }
 }
 
 // ------------------------------------------------------------------ Referenz
@@ -324,6 +335,60 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
             if let Some(nv) = edit_text(ui, id, &text, 160.0, hint, mixed) {
                 set_attr(map, node, spec.name, spec.format(&FieldValue::Text(nv)));
             }
+        }
+        FieldKind::NumAlways { int, .. } => {
+            let FieldValue::Num(mut v) = cur else { return };
+            let speed = if int { 0.1 } else { (v.abs() * 0.01).clamp(1e-4, 1.0) };
+            let ev = numeric_edit(ui, id, &mut v, mixed, speed, 0, if int { 0 } else { 6 });
+            if int {
+                v = v.round();
+            }
+            apply_field_edit(map, node, spec, FieldValue::Num(v), ev);
+        }
+        FieldKind::Choice { options, .. } => {
+            let cur_text = match &cur {
+                FieldValue::Text(t) if !mixed => t.clone(),
+                _ => String::new(),
+            };
+            let mut sel = cur_text.clone();
+            egui::ComboBox::from_id_salt(id).selected_text(if mixed { "Unterschiedlich" } else { sel.as_str() }).width(120.0).show_ui(ui, |ui| {
+                for o in options {
+                    ui.selectable_value(&mut sel, o.to_string(), *o);
+                }
+            });
+            if sel != cur_text {
+                if spec.name == "type" {
+                    let kind = sel.clone();
+                    edit_each(map, node, "Lichttyp", |map, n| map.set_light_type(n, &kind));
+                } else {
+                    set_attr(map, node, spec.name, spec.format(&FieldValue::Text(sel)));
+                }
+            }
+        }
+        FieldKind::Color { .. } => {
+            let FieldValue::Color(c) = cur else { return };
+            ui.horizontal(|ui| {
+                let colors = [egui::Color32::from_rgb(226, 86, 80), egui::Color32::from_rgb(90, 190, 90), egui::Color32::from_rgb(80, 132, 240)];
+                let mut v = c;
+                let mut ev = DragEvents::default();
+                for i in 0..3 {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(2.0, ui.spacing().interact_size.y), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, colors[i]);
+                    let e = numeric_edit(ui, id.with(i), &mut v[i], mixed, 0.01, 0, 6);
+                    v[i] = v[i].max(0.0);
+                    ev.started |= e.started;
+                    ev.changed |= e.changed;
+                    ev.stopped |= e.stopped;
+                }
+                // Farbwähler (… im GE); Werte > 1 (HDR) bleiben über die Zahlenfelder möglich.
+                let mut rgb = [c[0] as f32, c[1] as f32, c[2] as f32].map(|x| x.clamp(0.0, 1.0));
+                let r = egui::color_picker::color_edit_button_rgb(ui, &mut rgb);
+                if r.changed() {
+                    v = rgb.map(f64::from);
+                    ev.changed = true;
+                }
+                apply_field_edit(map, node, spec, FieldValue::Color(v), ev);
+            });
         }
     }
     ui.end_row();
@@ -640,6 +705,15 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     });
 }
 
+fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
+    grid(ui, "attr-light", |ui| {
+        ui.spacing_mut().interact_size.x = 90.0;
+        for f in attributes::fields_for(attributes::Tab::Light, NodeKind::Light) {
+            field_row(ui, map, node, f.name);
+        }
+    });
+}
+
 fn visibility_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     grid(ui, "attr-vis", |ui| {
         ui.label("Parent verwenden").on_hover_text("[H] an = keine eigenen Bedingungsattribute; Einschalten entfernt sie");
@@ -920,5 +994,19 @@ mod tests {
         assert!(!is_xml_name("1a"));
         assert!(!is_xml_name("a b"));
         assert!(!is_xml_name(""));
+    }
+}
+
+#[cfg(test)]
+mod light_tab_tests {
+    use super::{visible_tab, AttrTab};
+
+    #[test]
+    fn lights_show_the_light_tab_instead_of_form() {
+        assert_eq!(visible_tab(AttrTab::Form, false, true), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Light, false, false), AttrTab::Transform);
+        assert_eq!(visible_tab(AttrTab::Light, false, true), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Form, true, false), AttrTab::Camera);
+        assert_eq!(visible_tab(AttrTab::Form, false, false), AttrTab::Form);
     }
 }

@@ -436,7 +436,7 @@ impl BetterGeApp {
         let unsupported = |ui: &mut egui::Ui, label: &str| {
             ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text("Noch nicht unterstützt");
         };
-        for kind in [InsertKind::TransformGroup, InsertKind::Light, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
+        for kind in [InsertKind::TransformGroup, InsertKind::Light, InsertKind::SpotLight, InsertKind::DirectionalLight, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
             if ui.add_enabled(has_map, egui::Button::new(kind.label())).clicked() {
                 pick = Some(kind);
             }

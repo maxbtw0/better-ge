@@ -79,7 +79,10 @@ impl Primitive {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InsertKind {
     TransformGroup,
+    /// Punktlicht.
     Light,
+    SpotLight,
+    DirectionalLight,
     Camera,
     AudioSource,
     Spline,
@@ -92,7 +95,9 @@ impl InsertKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::TransformGroup => "Transform Group",
-            Self::Light => "Lichtquelle",
+            Self::Light => "Punktlicht",
+            Self::SpotLight => "Spotlicht",
+            Self::DirectionalLight => "Richtungslicht",
             Self::Camera => "Kamera",
             Self::AudioSource => "Audioquelle",
             Self::Spline => "Spline",
@@ -100,6 +105,37 @@ impl InsertKind {
             Self::Primitive(p) => p.label(),
         }
     }
+}
+
+/// Attribute eines neuen Lichts wie GE 10.0.14 „Erstellen → Licht“ (samples/lichter.i3d, Reihenfolge wie dort).
+pub fn light_attrs(kind: &'static str) -> Vec<(&'static str, &'static str)> {
+    let spot = kind == "spot";
+    let mut a = vec![
+        ("rotation", "-40 0 -30"),
+        ("type", kind),
+        ("color", "1 1 1"),
+        ("emitDiffuse", "true"),
+        ("emitSpecular", "true"),
+        ("castShadowMap", "true"),
+        ("depthMapBias", "0.0012"),
+        ("depthMapSlopeScaleBias", "2"),
+        ("depthMapSlopeClamp", "0.0005"),
+        ("depthMapResolution", "1024"),
+        ("shadowFarDistance", "1000"),
+        ("shadowExtrusionDistance", "200"),
+        ("softShadowsLightSize", if spot { "0.01" } else { "0.5" }),
+        ("softShadowsLightDistance", "15"),
+        ("softShadowsDepthBiasFactor", if spot { "5" } else { "1" }),
+        ("softShadowsMaxPenumbraSize", "0.5"),
+    ];
+    if kind == "directional" {
+        a.extend([("numShadowMapSplits", "5"), ("shadowMapSplitDistancesParameter", "0.9")]);
+    }
+    a.push(("range", "500"));
+    if spot {
+        a.extend([("coneAngle", "60"), ("dropOff", "5")]);
+    }
+    a
 }
 
 /// Erzeugtes Dreiecksnetz eines Körpers.
@@ -174,11 +210,9 @@ impl MapDocument {
         let label = format!("{} einfügen", kind.label());
         let node = self.with_transaction(&label, |m| match kind {
             InsertKind::TransformGroup => m.create_top("TransformGroup", "transform", vec![]),
-            InsertKind::Light => m.create_top(
-                "Light",
-                "pointLight",
-                vec![("type", "point"), ("color", "1 1 1"), ("emitDiffuse", "true"), ("emitSpecular", "true"), ("range", "10")],
-            ),
+            InsertKind::Light => m.create_top("Light", "light", light_attrs("point")),
+            InsertKind::SpotLight => m.create_top("Light", "light", light_attrs("spot")),
+            InsertKind::DirectionalLight => m.create_top("Light", "light", light_attrs("directional")),
             InsertKind::Camera => m.create_top(
                 "Camera",
                 "camera",
@@ -464,6 +498,8 @@ mod tests {
         for (kind, tag) in [
             (InsertKind::TransformGroup, "TransformGroup"),
             (InsertKind::Light, "Light"),
+            (InsertKind::SpotLight, "Light"),
+            (InsertKind::DirectionalLight, "Light"),
             (InsertKind::Camera, "Camera"),
             (InsertKind::AudioSource, "AudioSource"),
             (InsertKind::Note, "Note"),
@@ -480,6 +516,22 @@ mod tests {
             assert!(m.undo());
             assert!(!m.is_node(n));
             assert!(!m.undo(), "genau ein Undo-Schritt");
+        }
+    }
+
+    /// Eingefügte Lichter entsprechen GE (samples/lichter.i3d, ohne nodeId).
+    #[test]
+    fn lights_are_inserted_with_ge_defaults() {
+        let sample = [
+            (InsertKind::Light, r#"<Light name="light" rotation="-40 0 -30" nodeId="8" type="point" color="1 1 1" emitDiffuse="true" emitSpecular="true" castShadowMap="true" depthMapBias="0.0012" depthMapSlopeScaleBias="2" depthMapSlopeClamp="0.0005" depthMapResolution="1024" shadowFarDistance="1000" shadowExtrusionDistance="200" softShadowsLightSize="0.5" softShadowsLightDistance="15" softShadowsDepthBiasFactor="1" softShadowsMaxPenumbraSize="0.5" range="500"/>"#),
+            (InsertKind::SpotLight, r#"<Light name="light" rotation="-40 0 -30" nodeId="8" type="spot" color="1 1 1" emitDiffuse="true" emitSpecular="true" castShadowMap="true" depthMapBias="0.0012" depthMapSlopeScaleBias="2" depthMapSlopeClamp="0.0005" depthMapResolution="1024" shadowFarDistance="1000" shadowExtrusionDistance="200" softShadowsLightSize="0.01" softShadowsLightDistance="15" softShadowsDepthBiasFactor="5" softShadowsMaxPenumbraSize="0.5" range="500" coneAngle="60" dropOff="5"/>"#),
+            (InsertKind::DirectionalLight, r#"<Light name="light" rotation="-40 0 -30" nodeId="8" type="directional" color="1 1 1" emitDiffuse="true" emitSpecular="true" castShadowMap="true" depthMapBias="0.0012" depthMapSlopeScaleBias="2" depthMapSlopeClamp="0.0005" depthMapResolution="1024" shadowFarDistance="1000" shadowExtrusionDistance="200" softShadowsLightSize="0.5" softShadowsLightDistance="15" softShadowsDepthBiasFactor="1" softShadowsMaxPenumbraSize="0.5" numShadowMapSplits="5" shadowMapSplitDistancesParameter="0.9" range="500"/>"#),
+        ];
+        for (kind, expected) in sample {
+            let mut m = map();
+            m.insert_object(kind).unwrap();
+            let text = m.document().write();
+            assert!(text.contains(expected), "{kind:?}:\n{text}");
         }
     }
 

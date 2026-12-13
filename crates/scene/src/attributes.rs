@@ -1,4 +1,4 @@
-//! Typed node attributes as shown by GE's attribute panel (tabs Transform / Form / Sichtbarkeit Bedingungen /
+//! Typed node attributes as shown by GE's attribute panel (tabs Transform / Form or Licht / Sichtbarkeit Bedingungen /
 //! Benutzerattribute), combined values, index path, rigid body and user attributes.
 //!
 //! XML names come from mapUS, the 5.079 basegame i3ds and the attribute-name strings of GE 10.0.14
@@ -22,6 +22,8 @@ pub enum Tab {
     Transform,
     /// "Form" (shape).
     Shape,
+    /// "Licht" (only for `<Light>`, replaces "Form").
+    Light,
     /// "Sichtbarkeit Bedingungen".
     Visibility,
 }
@@ -37,6 +39,13 @@ pub enum FieldKind {
     Hex,
     /// Free text (optional).
     Text,
+    /// Number that is shown with `default` when absent and always written once edited (GE writes the light
+    /// parameters on every light).
+    NumAlways { default: f64, int: bool },
+    /// One of fixed options (always written); absent = `default`.
+    Choice { options: &'static [&'static str], default: &'static str },
+    /// `"r g b"` (linear, always written); absent = `default`.
+    Color { default: [f64; 3] },
 }
 
 /// Which node types show a field.
@@ -46,6 +55,7 @@ pub enum Applies {
     Shape,
     /// TransformGroup-like nodes with physics/LOD (TransformGroup, Shape).
     Group,
+    Light,
 }
 
 impl Applies {
@@ -54,6 +64,7 @@ impl Applies {
             Applies::Any => true,
             Applies::Shape => kind == NodeKind::Shape,
             Applies::Group => matches!(kind, NodeKind::Shape | NodeKind::TransformGroup),
+            Applies::Light => kind == NodeKind::Light,
         }
     }
 }
@@ -78,6 +89,15 @@ const fn f(name: &'static str, label: &'static str, tab: Tab, kind: FieldKind, a
 const fn b(default: bool) -> FieldKind {
     FieldKind::Bool { default, always: false }
 }
+
+const fn light_num(default: f64) -> FieldKind {
+    FieldKind::NumAlways { default, int: false }
+}
+
+/// `type` of `<Light>` (GE 10.0.14 knows `ambient` too, `editor.exe` strings).
+pub const LIGHT_TYPES: &[&str] = &["point", "spot", "directional", "ambient"];
+/// Choices of "Shadow Map Auflösung".
+pub const SHADOW_MAP_RESOLUTIONS: &[&str] = &["128", "256", "512", "1024", "2048", "4096"];
 
 /// Default `clipDistance` (GE shows 1000000 without attribute, T6).
 pub const DEFAULT_CLIP_DISTANCE: f64 = 1_000_000.0;
@@ -116,7 +136,44 @@ pub const FIELDS: &[FieldSpec] = &[
     f("viewerSpacialityPreventMask", "Viewer Spaciality Prevent Mask (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
     f("renderInvisible", "Unsichtbar darstellen", Tab::Visibility, b(false), Applies::Any, true),
     f("visibleShaderParameter", "Sichtbare Shader Parameter", Tab::Visibility, FieldKind::Num { default: None, int: false }, Applies::Any, false),
+    // ---- Licht (Namen: mapUS, Basegame, editor.exe; Standardwerte: GE 10.0.14 „Erstellen → Licht“, samples/lichter.i3d)
+    f("type", "Typ", Tab::Light, FieldKind::Choice { options: LIGHT_TYPES, default: "point" }, Applies::Light, true),
+    f("emitDiffuse", "Diffuse", Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
+    f("emitSpecular", "Specular", Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
+    f("scattering", "Lichtstreuung", Tab::Light, b(false), Applies::Light, true),
+    f("scatteringIntensity", "Intensität der Streuung", Tab::Light, light_num(1.0), Applies::Light, false),
+    f("scatteringConeAngle", "Winkel des Streukegels", Tab::Light, light_num(0.0), Applies::Light, false),
+    f("range", "Reichweite", Tab::Light, light_num(500.0), Applies::Light, true),
+    f("color", "Farbe", Tab::Light, FieldKind::Color { default: [1.0, 1.0, 1.0] }, Applies::Light, true),
+    f("coneAngle", "Kegelwinkel", Tab::Light, light_num(60.0), Applies::Light, true),
+    f("iesProfileFileId", "IES Profil (Datei-ID)", Tab::Light, FieldKind::Num { default: None, int: true }, Applies::Light, false),
+    f("dropOff", "Abfallen", Tab::Light, light_num(5.0), Applies::Light, true),
+    f("castShadowMap", "Cast Shadow Map", Tab::Light, b(false), Applies::Light, true),
+    f("depthMapBias", "Schattenkarte Bias", Tab::Light, light_num(0.0012), Applies::Light, true),
+    f("depthMapSlopeScaleBias", "Shadow Map Slope Scale Bias", Tab::Light, light_num(2.0), Applies::Light, true),
+    f("depthMapSlopeClamp", "Shadow Map Slope Clamp", Tab::Light, light_num(0.0005), Applies::Light, true),
+    f("depthMapResolution", "Shadow Map Auflösung", Tab::Light, FieldKind::Choice { options: SHADOW_MAP_RESOLUTIONS, default: "1024" }, Applies::Light, true),
+    f("shadowFarDistance", "Schatten Fernabstand", Tab::Light, light_num(1000.0), Applies::Light, true),
+    f("shadowExtrusionDistance", "Schattenextrusionsabstand", Tab::Light, light_num(200.0), Applies::Light, true),
+    f("numShadowMapSplits", "Shadow Map Num Splits", Tab::Light, FieldKind::NumAlways { default: 1.0, int: true }, Applies::Light, true),
+    f("shadowMapSplitDistancesParameter", "Auto Split Distance Parameter", Tab::Light, light_num(0.9), Applies::Light, true),
+    f("lastShadowMapSplitBboxMin", "Fixed Bbox Min (x,y,z)", Tab::Light, FieldKind::Text, Applies::Light, true),
+    f("lastShadowMapSplitBboxMax", "Fixed Bbox Max (x,y,z)", Tab::Light, FieldKind::Text, Applies::Light, true),
+    f("softShadowsLightSize", "Weiche Schatten Licht Größe", Tab::Light, light_num(0.5), Applies::Light, true),
+    f("softShadowsLightDistance", "Weiche Schatten Lichtabstand", Tab::Light, light_num(15.0), Applies::Light, true),
+    f("softShadowsDepthBiasFactor", "Weiche Schatten Tiefenverzerrungsfaktor", Tab::Light, light_num(1.0), Applies::Light, true),
+    f("softShadowsMaxPenumbraSize", "Weiche Schatten Maximale Größe des Halbschattens", Tab::Light, light_num(0.5), Applies::Light, true),
 ];
+
+/// Attributes GE writes only for one light type (`coneAngle`/`dropOff` on spots, the split parameters on directional
+/// lights, samples/lichter.i3d). Switching the type in the panel adds the missing ones with their defaults.
+pub fn light_type_attrs(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "spot" => &["coneAngle", "dropOff"],
+        "directional" => &["numShadowMapSplits", "shadowMapSplitDistancesParameter"],
+        _ => &[],
+    }
+}
 
 /// Field by XML name.
 pub fn field(name: &str) -> Option<&'static FieldSpec> {
@@ -135,8 +192,21 @@ pub enum FieldValue {
     Num(f64),
     Hex(u32),
     Text(String),
+    /// `"r g b"` ([`FieldKind::Color`]).
+    Color([f64; 3]),
     /// Optional field without attribute.
     Unset,
+}
+
+/// `"r g b"` (extra components such as alpha are ignored).
+pub fn parse_color(s: &str) -> Option<[f64; 3]> {
+    let v: Vec<f64> = s.split_ascii_whitespace().map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    (v.len() >= 3).then(|| [v[0], v[1], v[2]])
+}
+
+/// GE writes colors as three `%g` numbers (`color="0.25 0.177083 0.03125"`).
+pub fn fmt_color(c: [f64; 3]) -> String {
+    c.map(|v| fmt_g(v as f32)).join(" ")
 }
 
 /// Parse a mask: `0x…` (GE) or decimal.
@@ -172,6 +242,9 @@ impl FieldSpec {
             },
             (FieldKind::Hex, Some(v)) => parse_hex(v).map_or(FieldValue::Unset, FieldValue::Hex),
             (FieldKind::Text, Some(v)) => FieldValue::Text(v.to_string()),
+            (FieldKind::NumAlways { default, .. }, r) => FieldValue::Num(r.and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(default)),
+            (FieldKind::Choice { default, .. }, r) => FieldValue::Text(r.map_or(default, str::trim).to_string()),
+            (FieldKind::Color { default }, r) => FieldValue::Color(r.and_then(parse_color).unwrap_or(default)),
             (_, None) => FieldValue::Unset,
         }
     }
@@ -190,6 +263,9 @@ impl FieldSpec {
             }
             (FieldKind::Hex, FieldValue::Hex(v)) => Some(fmt_hex(*v)),
             (FieldKind::Text, FieldValue::Text(t)) => (!t.trim().is_empty()).then(|| t.clone()),
+            (FieldKind::NumAlways { int, .. }, FieldValue::Num(v)) => Some(fmt_num(*v, int)),
+            (FieldKind::Choice { .. }, FieldValue::Text(t)) => Some(t.trim().to_string()),
+            (_, FieldValue::Color(c)) => Some(fmt_color(*c)),
             // mismatched kinds: keep raw text where possible
             (_, FieldValue::Text(t)) => (!t.trim().is_empty()).then(|| t.clone()),
             (_, FieldValue::Num(v)) => Some(fmt_g(*v as f32)),
@@ -273,6 +349,20 @@ impl MapDocument {
     /// Typed value of a simple field.
     pub fn field_value(&self, node: NodeId, spec: &FieldSpec) -> FieldValue {
         spec.parse(self.document().get(node, spec.name).as_deref())
+    }
+
+    /// Lichttyp setzen und die nur für diesen Typ geschriebenen Attribute mit Standardwert ergänzen
+    /// ([`light_type_attrs`]). Ein Undo-Schritt.
+    pub fn set_light_type(&mut self, node: NodeId, kind: &str) -> Result<(), SceneError> {
+        let mut edits = vec![Command::SetAttribute { node, name: "type".into(), value: Some(kind.to_string()) }];
+        for name in light_type_attrs(kind) {
+            if self.attr(node, name).is_none() {
+                let spec = field(name).expect("light field");
+                let value = spec.format(&spec.parse(None));
+                edits.push(Command::SetAttribute { node, name: name.to_string(), value });
+            }
+        }
+        self.execute_all("Lichttyp", edits).map(|_| ())
     }
 
     /// Command that writes `value` (default → removes the attribute, like GE).

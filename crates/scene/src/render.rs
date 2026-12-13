@@ -96,8 +96,8 @@ pub fn group_by_shape(instances: &[RenderInstance]) -> BTreeMap<u32, Vec<usize>>
     m
 }
 
-/// Die Sonne der Szene: erstes `<Light type="directional">`, bevorzugt mit Namen `sun` (mapUS: `sun`, FS25-Maps
-/// haben genau eine). Unsichtbare Lichter zählen nicht.
+/// Die Sonne der Szene: ein gewöhnliches `<Light type="directional">` (der Name `sun` ist nur Konvention; bei
+/// mehreren gewinnt das mit Namen `sun`, sonst das erste). Unsichtbare Lichter zählen nicht.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SunLight {
     pub node: NodeId,
@@ -105,9 +105,78 @@ pub struct SunLight {
     pub direction: glam::Vec3,
     /// `color` (linear, Standard 1 1 1).
     pub color: glam::Vec3,
+    /// `castShadowMap`.
+    pub cast_shadow: bool,
+}
+
+/// Punkt- oder Spotlicht der Szene (Weltkoordinaten).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalLight {
+    pub node: NodeId,
+    pub position: glam::Vec3,
+    /// Abstrahlrichtung (lokale −Z-Achse, normiert).
+    pub direction: glam::Vec3,
+    pub color: glam::Vec3,
+    /// `range` (Standard 500).
+    pub range: f32,
+    /// Voller Öffnungswinkel in Grad (`coneAngle`), `None` = Punktlicht.
+    pub cone_angle: Option<f32>,
+    /// `dropOff` (Spot, Standard 5).
+    pub drop_off: f32,
+    pub diffuse: bool,
+    pub specular: bool,
+    pub cast_shadow: bool,
+}
+
+/// Alle sichtbaren Lichtquellen der Szene.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneLights {
+    pub sun: Option<SunLight>,
+    pub local: Vec<LocalLight>,
+    /// Lichter-Knoten der Szene (auch unsichtbare): Änderungen an ihnen oder Vorfahren erfordern Neuberechnung.
+    pub nodes: Vec<NodeId>,
 }
 
 impl crate::document::MapDocument {
+    /// Sichtbare Lichter der Szene: Sonne (siehe [`SunLight`]) sowie Punkt- und Spotlichter.
+    pub fn scene_lights(&self) -> SceneLights {
+        let mut out = SceneLights { sun: self.sun_light(), ..Default::default() };
+        let num = |n, name: &str, default: f32| self.attr(n, name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(default);
+        for &n in self.nodes() {
+            if self.kind(n) != crate::graph::NodeKind::Light {
+                continue;
+            }
+            out.nodes.push(n);
+            let kind = self.attr(n, "type");
+            let spot = kind.as_deref() == Some("spot");
+            if !(spot || kind.as_deref() == Some("point")) || !self.is_visible(n) {
+                continue;
+            }
+            let Some(w) = self.world_matrix(n) else { continue };
+            let z = glam::Mat3::from_mat4(w).z_axis;
+            let flag = |name: &str, default: bool| self.attr(n, name).map_or(default, |v| v.trim() == "true");
+            out.local.push(LocalLight {
+                node: n,
+                position: w.w_axis.truncate(),
+                direction: -z.normalize_or(glam::Vec3::Z),
+                color: self.light_color(n),
+                range: num(n, "range", 500.0).max(0.0),
+                cone_angle: spot.then(|| num(n, "coneAngle", 60.0)),
+                drop_off: num(n, "dropOff", 5.0),
+                diffuse: flag("emitDiffuse", true),
+                specular: flag("emitSpecular", true),
+                cast_shadow: flag("castShadowMap", false),
+            });
+        }
+        out
+    }
+
+    fn light_color(&self, n: NodeId) -> glam::Vec3 {
+        self.attr(n, "color")
+            .and_then(|c| crate::attributes::parse_color(&c))
+            .map_or(glam::Vec3::ONE, |v| glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32))
+    }
+
     /// Sonne der Szene (siehe [`SunLight`]).
     pub fn sun_light(&self) -> Option<SunLight> {
         let mut best: Option<(bool, SunLight)> = None;
@@ -120,13 +189,10 @@ impl crate::document::MapDocument {
             if z.length_squared() < 1e-12 {
                 continue;
             }
-            let color = self
-                .attr(n, "color")
-                .map(|c| c.split_ascii_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>())
-                .filter(|v| v.len() >= 3)
-                .map_or(glam::Vec3::ONE, |v| glam::Vec3::new(v[0], v[1], v[2]));
+            let color = self.light_color(n);
             let named = self.name(n).eq_ignore_ascii_case("sun");
-            let l = SunLight { node: n, direction: z.normalize(), color };
+            let cast_shadow = self.attr(n, "castShadowMap").is_some_and(|v| v.trim() == "true");
+            let l = SunLight { node: n, direction: z.normalize(), color, cast_shadow };
             if best.as_ref().is_none_or(|(b, _)| named && !*b) {
                 best = Some((named, l));
             }
@@ -168,6 +234,24 @@ mod sun_tests {
         let only = map(r#"<Light name="l" type="directional" rotation="-90 0 0" nodeId="1"/>"#).sun_light().unwrap();
         assert!((only.direction - glam::Vec3::Y).length() < 1e-4);
         assert!(map(r#"<Light name="p" type="point" nodeId="1"/>"#).sun_light().is_none());
+    }
+
+    #[test]
+    fn point_and_spot_lights_are_collected_in_world_space() {
+        let m = map(r#"<TransformGroup name="g" translation="10 0 0" nodeId="1">
+<Light name="p" translation="0 5 0" type="point" color="0.25 0.5 1" range="6" nodeId="2"/>
+<Light name="s" translation="0 4 0" rotation="-90 0 0" type="spot" range="13" coneAngle="115" dropOff="4" emitSpecular="false" castShadowMap="true" nodeId="3"/>
+<Light name="off" type="point" visibility="false" nodeId="4"/></TransformGroup>
+<Light name="sun" type="directional" rotation="-90 0 0" nodeId="5"/>"#);
+        let l = m.scene_lights();
+        assert_eq!(l.nodes.len(), 4);
+        assert!(l.sun.is_some_and(|s| !s.cast_shadow));
+        assert_eq!(l.local.len(), 2, "unsichtbares Licht fehlt");
+        let p = l.local[0];
+        assert_eq!((p.position, p.color, p.range, p.cone_angle), (glam::Vec3::new(10.0, 5.0, 0.0), glam::Vec3::new(0.25, 0.5, 1.0), 6.0, None));
+        let s = l.local[1];
+        assert!(s.direction.abs_diff_eq(glam::Vec3::NEG_Y, 1e-5), "Spot zeigt nach unten: {}", s.direction);
+        assert_eq!((s.cone_angle, s.drop_off, s.diffuse, s.specular, s.cast_shadow), (Some(115.0), 4.0, true, false, true));
     }
 
     #[test]

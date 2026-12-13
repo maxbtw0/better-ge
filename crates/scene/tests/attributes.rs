@@ -246,6 +246,9 @@ fn map_us_fields_roundtrip() {
     let mut checked = 0;
     for &n in m.nodes() {
         for f in attributes::FIELDS {
+            if !f.applies.matches(m.kind(n)) {
+                continue;
+            }
             let Some(raw) = m.document().get_raw(n, f.name) else { continue };
             let v = m.field_value(n, f);
             let back = f.format(&v);
@@ -258,4 +261,36 @@ fn map_us_fields_roundtrip() {
         }
     }
     assert!(checked > 100_000, "{checked}");
+}
+
+#[test]
+fn light_tab_fields_parse_format_and_type_switch() {
+    let src = SRC.replace(r#"<Light name="sun" nodeId="1"/>"#, r#"<Light name="sun" nodeId="1" type="point" color="0.25 0.177083 0.03125" range="6"/>"#);
+    let mut m = open(&src);
+    let sun = node(&m, "sun");
+    let f = |n| attributes::field(n).unwrap();
+    // Lichter: Tab „Licht“, kein „Form“; andere Knoten haben keinen Licht-Tab
+    assert!(fields_for(Tab::Light, NodeKind::Light).count() > 20);
+    assert_eq!(fields_for(Tab::Shape, NodeKind::Light).count(), 0);
+    assert_eq!(fields_for(Tab::Light, NodeKind::Shape).count(), 0);
+    assert_eq!(m.field_value(sun, f("type")), FieldValue::Text("point".into()));
+    assert_eq!(m.field_value(sun, f("color")), FieldValue::Color([0.25, 0.177083, 0.03125]));
+    assert_eq!(m.field_value(sun, f("range")), FieldValue::Num(6.0));
+    assert_eq!(m.field_value(sun, f("coneAngle")), FieldValue::Num(60.0), "fehlt = GE-Standard");
+    assert_eq!(m.field_value(sun, f("emitDiffuse")), FieldValue::Bool(true));
+    // Lichtwerte werden auch als Standardwert geschrieben (GE schreibt sie immer)
+    let c = m.field_command(sun, f("range"), &FieldValue::Num(500.0));
+    m.execute(c).unwrap();
+    assert_eq!(m.attr(sun, "range").as_deref(), Some("500"));
+    let c = m.field_command(sun, f("color"), &FieldValue::Color([1.0, 0.5, 0.0]));
+    m.execute(c).unwrap();
+    assert_eq!(m.attr(sun, "color").as_deref(), Some("1 0.5 0"));
+    // Typwechsel ergänzt spot-Attribute, ein Undo-Schritt
+    m.set_light_type(sun, "spot").unwrap();
+    assert_eq!((m.attr(sun, "coneAngle").as_deref(), m.attr(sun, "dropOff").as_deref()), (Some("60"), Some("5")));
+    assert!(m.undo());
+    assert_eq!(m.attr(sun, "coneAngle"), None);
+    assert_eq!(m.attr(sun, "type").as_deref(), Some("point"));
+    while m.undo() {}
+    assert_eq!(text(&m), src);
 }
