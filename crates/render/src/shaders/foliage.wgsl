@@ -139,10 +139,9 @@ fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0
     m.uv = in.uv;
     m.tangent = in.tangent;
     m.material = in.material;
-    m.receive = 1u;
     m.vertex_color = vec4<f32>(1.0);
     m.debug_id = 0u; // DrawCalls/MeshLod: Farbe je Material (Foliage-Teil), LOD unbekannt
-    m.tri_anchor = in.anchor;
+    m.tri_anchor = vec4f(in.anchor, 1.0);
     // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
     let c = shade_mesh(m, front, 1u, vec4<f32>(0.0));
     if (!keep) {

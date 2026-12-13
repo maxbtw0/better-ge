@@ -293,8 +293,8 @@ impl MaterialDesc {
             water_flow: ocean.map_or([0.0; 4], |o| o.params.flow_scale_speed_distort),
             water_surface: ocean.map_or([0.0; 4], |o| [o.params.wind_scale, o.params.wind_min, o.params.depth_scale, o.refraction_scale]),
             gsl: [0; 4],
-            gsl_params: [[0.0; 4]; 16],
-            gsl_maps: [[0; 4]; 2],
+            gsl_params: [[0.0; 4]; crate::gslc::MAX_PARAMS],
+            gsl_maps: [[0; 4]; crate::gslc::MAX_MAPS / 4],
             water_options: ocean.map_or([0; 4], |o| {
                 [t(o.flow), o.params.simple as u32, o.ssr as u32, o.params.ssr_roughness.to_bits()]
             }),
@@ -334,8 +334,8 @@ pub(crate) struct GpuMaterial {
     pub water_surface: [f32; 4],
     pub water_options: [u32; 4],
     pub gsl: [u32; 4],
-    pub gsl_params: [[f32; 4]; 16],
-    pub gsl_maps: [[u32; 4]; 2],
+    pub gsl_params: [[f32; 4]; crate::gslc::MAX_PARAMS],
+    pub gsl_maps: [[u32; 4]; crate::gslc::MAX_MAPS / 4],
 }
 
 #[cfg(test)]
@@ -355,7 +355,7 @@ mod tests {
         m.blend = true;
         assert_eq!(m.pass(), MaterialPass::Blend);
         assert_eq!(m.gpu().params[0], 0.0);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 576);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 720);
     }
 
     #[test]

@@ -9,14 +9,28 @@ pub struct Program {
     pub(crate) terrain: bool,
     pub(crate) cutout: bool,
     helpers: String,
+    /// Parameter je vec4-Slot (`name` bzw. `name[i]` für Array-Parameter).
     pub parameters: Vec<String>,
     pub maps: Vec<String>,
+    /// Allgemeine Übersetzung (render::gslc), z. B. vehicleShader.
+    pub(crate) generic: Option<crate::gslc::Generic>,
+}
+
+impl Program {
+    pub(crate) fn generic(g: crate::gslc::Generic, parameters: Vec<String>, maps: Vec<String>, cutout: bool) -> Program {
+        Program { stages: Default::default(), terrain: false, cutout, helpers: String::new(), parameters, maps, generic: Some(g) }
+    }
+
+    /// Programm der allgemeinen Übersetzung (statt der Placeable-Übersetzung).
+    pub fn is_generic(&self) -> bool {
+        self.generic.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding<T> {
     pub program: Arc<Program>,
-    pub params: [[f32; 4]; 16],
+    pub params: [[f32; 4]; crate::gslc::MAX_PARAMS],
     pub textures: Vec<(T, bool)>,
 }
 
@@ -561,10 +575,10 @@ impl Compiler<'_> {
                 pos = gsl_ID_quaternionRotate(anim.q,pos) + anim.p;
                 norm = gsl_ID_quaternionRotate(anim.q,norm);
                 tangent = gsl_ID_quaternionRotate(anim.q,tangent);
-                if {hide} > 0.0 {{ out.hide = saturate(-1.0 + 2.0*{hide} + anim.index)*4.0; }}"
+                if {hide} > 0.0 {{ out.gsl0.x = saturate(-1.0 + 2.0*{hide} + anim.index)*4.0; }}"
             );
             self.emit("GET_POSITION_VS", init);
-            let discard = "if round(in.hide) > f32((u32(in.clip.x) + 2u*u32(in.clip.y) + 1u) & 3u) { discard; }";
+            let discard = "if round(in.gsl0.x) > f32((u32(in.clip.x) + 2u*u32(in.clip.y) + 1u) & 3u) { discard; }";
             for stage in ["ALPHA_FS", "SHADOW_ALPHA"] {
                 self.emit(stage, discard.into())
             }
@@ -880,9 +894,24 @@ pub(crate) fn mesh_source(bindless: bool, programs: &[Arc<Program>], terrain: bo
     }
     if programs
         .iter()
-        .any(|p| p.maps.iter().any(|m| m == "animationArray"))
+        .any(|p| p.generic.is_none() && p.maps.iter().any(|m| m == "animationArray"))
     {
         helpers += &animation_source(bindless)
+    }
+    let generic: Vec<(usize, &crate::gslc::Generic)> =
+        programs.iter().enumerate().filter_map(|(i, p)| p.generic.as_ref().map(|g| (i, g))).collect();
+    if !generic.is_empty() {
+        let (code, vertex, fragment, blend, shadow) = crate::gslc::assemble(&generic, bindless);
+        source = source
+            .replace("    // GSL_VERTEX", &vertex)
+            .replace("    // GSL_FRAGMENT_OPAQUE", &fragment)
+            .replace("    // GSL_FRAGMENT_BLEND", &blend)
+            .replace("    // GSL_SHADOW", &shadow)
+            .replace("    // GSL_VARYINGS", "    @location(6) gsl1: vec4f,");
+        helpers += &code;
+        // Texturzugriffe der GSL-Programme berechnen Ableitungen im Verteiler (Material je Dreieck einheitlich).
+        source = format!("diagnostic(off, derivative_uniformity);
+{source}");
     }
     source + &helpers
 }
@@ -911,6 +940,7 @@ pub fn compile(
             cutout: r.has_define("HIDE_ALPHA") || r.has_define("VERTEX_ANIMATION_TEXTURE"),
             parameters: vec![],
             maps: vec![],
+            generic: None,
         },
     };
     for section in ["LIB_FUNCTION", "LIB_FUNCTION_FS"] {

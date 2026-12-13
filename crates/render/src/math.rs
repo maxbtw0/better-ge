@@ -129,7 +129,7 @@ impl Instance {
     }
 }
 
-/// Vertex-Layout des Geometrie-Arenapuffers (interleaved, 64 Byte).
+/// Vertex-Layout des Geometrie-Arenapuffers (interleaved, 72 Byte).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Vertex {
@@ -144,13 +144,40 @@ pub struct Vertex {
     pub uv1: [f32; 2],
     pub generic: f32,
     pub color: [u8; 4],
+    /// UV2 und UV3 (GPU-Konvention wie `uv`) als f16, für Shader mit `texCoords2/3` (vehicleShader `normalUV3` usw.).
+    pub uv23: [u16; 4],
 }
 
 impl Vertex {
-    pub const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    pub const ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
         0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4,
-        4 => Float32x2, 5 => Float32, 6 => Unorm8x4
+        4 => Float32x2, 5 => Float32, 6 => Unorm8x4, 7 => Float16x4
     ];
+}
+
+/// f32 → IEEE-754-Halbgenauigkeit (gerundet; Überlauf → ±∞, sehr kleine Werte → 0).
+pub fn f16_bits(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 0x1f {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = (man | 0x80_0000) >> (1 - e);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    let half = sign as u32 | ((e as u32) << 10) | (man >> 13);
+    // Rundung zur nächsten Zahl (Übertrag in den Exponenten ist korrekt)
+    (half + ((man >> 12) & 1)) as u16
 }
 
 /// Ein indizierter Instanz-Draw. Layout identisch zu `wgpu::util::DrawIndexedIndirectArgs`,
@@ -209,10 +236,20 @@ mod tests {
     }
 
     #[test]
+    fn half_floats() {
+        let cases = [(1.0, 0x3c00), (0.5, 0x3800), (-2.0, 0xc000), (0.25, 0x3400), (65504.0, 0x7bff), (1e6, 0x7c00), (1e-9, 0), (0.0, 0)];
+        for (x, bits) in cases {
+            assert_eq!(f16_bits(x), bits, "{x}");
+        }
+        // UV in Kachel 7 (Lichter): 7,5 exakt
+        assert_eq!(f16_bits(7.5), 0x4780);
+    }
+
+    #[test]
     fn gpu_struct_sizes_match_wgsl() {
         assert_eq!(std::mem::size_of::<Instance>(), 192);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Vertex>(), 64);
+        assert_eq!(std::mem::size_of::<Vertex>(), 72);
         assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 9 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }

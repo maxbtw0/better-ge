@@ -732,6 +732,9 @@ pub struct ResolvedParameter {
     pub override_value: Option<String>,
     /// Effektiver Wert (Override, sonst Default), auf 4 Komponenten aufgefüllt.
     pub value: [f32; 4],
+    /// Array-Parameter (`arraySize`): Wert je Element aus `<CustomParameter name="name0">` usw., sonst
+    /// `<Default index>`, sonst `defaultValue`.
+    pub array_values: Vec<[f32; 4]>,
     pub description: Option<String>,
 }
 
@@ -783,9 +786,26 @@ impl ResolvedShader {
         self.param(name).map_or(fallback, |p| p.value)
     }
 
+    /// Wert eines Parameter-Slots: `name` oder Array-Element `name[i]` (fehlend = 0).
+    pub fn slot_value(&self, slot: &str) -> [f32; 4] {
+        match slot.strip_suffix(']').and_then(|s| s.split_once('[')) {
+            Some((name, i)) => {
+                let i: usize = i.parse().unwrap_or(usize::MAX);
+                self.param(name).and_then(|p| p.array_values.get(i).copied()).unwrap_or([0.0; 4])
+            }
+            None => self.value(slot, [0.0; 4]),
+        }
+    }
+
     pub fn map(&self, name: &str) -> Option<&ResolvedMap> {
         self.maps.iter().find(|m| m.name == name)
     }
+}
+
+/// `<CustomParameter name="lightIds2">` gehört zum Array-Parameter `lightIds`.
+fn is_array_element(name: &str, p: &ResolvedParameter) -> bool {
+    !p.array_values.is_empty()
+        && name.strip_prefix(p.name.as_str()).and_then(|i| i.parse::<usize>().ok()).is_some_and(|i| i < p.array_values.len())
 }
 
 /// Material gegen eine Shader-XML auflösen: aktive Gruppen aus der Variante, Parameterwerte (Default, überschrieben
@@ -801,6 +821,22 @@ pub fn resolve(shader: &ShaderXml, m: &MaterialShaderInput) -> ResolvedShader {
             let override_value = m.parameters.iter().find(|(n, _)| *n == p.name).map(|(_, v)| v.clone());
             let mut v = override_value.as_deref().map(parse_floats).unwrap_or_else(|| p.default_value.as_deref().map(parse_floats).unwrap_or_default());
             v.resize(4, 0.0);
+            let four = |text: &str| {
+                let mut f = parse_floats(text);
+                f.resize(4, 0.0);
+                [f[0], f[1], f[2], f[3]]
+            };
+            let array_values = (0..p.array_size.unwrap_or(0))
+                .map(|i| {
+                    let key = format!("{}{i}", p.name);
+                    m.parameters
+                        .iter()
+                        .find(|(n, _)| *n == key)
+                        .map(|(_, v)| four(v))
+                        .or_else(|| p.array_defaults.iter().find(|(j, _)| *j == i).map(|(_, v)| four(v)))
+                        .unwrap_or([v[0], v[1], v[2], v[3]])
+                })
+                .collect();
             ResolvedParameter {
                 name: p.name.clone(),
                 kind: p.kind.clone(),
@@ -808,6 +844,7 @@ pub fn resolve(shader: &ShaderXml, m: &MaterialShaderInput) -> ResolvedShader {
                 default_value: p.default_value.clone(),
                 override_value,
                 value: [v[0], v[1], v[2], v[3]],
+                array_values,
                 description: p.description.clone(),
             }
         })
@@ -841,7 +878,12 @@ pub fn resolve(shader: &ShaderXml, m: &MaterialShaderInput) -> ResolvedShader {
         variation_known: m.variation.is_none_or(|v| shader.variation(v).is_some()),
         defines,
         config_defines,
-        unknown_parameters: m.parameters.iter().filter(|(n, _)| !parameters.iter().any(|p| p.name == *n)).map(|(n, _)| n.clone()).collect(),
+        unknown_parameters: m
+            .parameters
+            .iter()
+            .filter(|(n, _)| !parameters.iter().any(|p| p.name == *n || is_array_element(n, p)))
+            .map(|(n, _)| n.clone())
+            .collect(),
         unknown_maps: m.custom_maps.iter().filter(|(n, _)| !maps.iter().any(|x| x.name == *n)).map(|(n, _)| n.clone()).collect(),
         groups,
         parameters,

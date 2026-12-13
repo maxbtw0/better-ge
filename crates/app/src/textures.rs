@@ -396,8 +396,11 @@ impl TextureManager {
 #[derive(Default)]
 pub struct ShaderCache {
     entries: Mutex<HashMap<PathBuf, Option<Arc<ShaderXml>>>>,
-    programs: Mutex<HashMap<(PathBuf, Option<String>, Vec<String>), Option<Arc<render::gsl::Program>>>>,
+    programs: Mutex<HashMap<ProgramKey, Option<Arc<render::gsl::Program>>>>,
 }
+
+/// Shader-Datei, Variante, Defines, Material-Texturen und Custom-Maps ohne Datei (ungebunden).
+type ProgramKey = (PathBuf, Option<String>, Vec<String>, render::gslc::MaterialInput, Vec<String>);
 
 /// Custom-Shader eines Materials (Datei, Familie, XML und aufgelöste Parameter/Maps).
 #[derive(Clone, Debug)]
@@ -409,37 +412,69 @@ pub struct MaterialShader {
     /// `None`: Datei fehlt oder ist nicht lesbar.
     pub xml: Option<Arc<ShaderXml>>,
     pub resolved: Option<ResolvedShader>,
+    /// Material-Texturen der i3d (Engine-Defines `ALBEDO_MAP`, `NORMAL_MAP`, … der GSL-Übersetzung).
+    pub maps: render::gslc::MaterialInput,
+}
+
+/// Welche GSL-Übersetzung einen Shader darstellt (auch umbenannte Mod-Kopien).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GslKind {
+    Placeable,
+    /// Allgemeine Übersetzung (render::gslc).
+    Generic,
+}
+
+fn gsl_kind(ms: &MaterialShader, xml: &ShaderXml) -> Option<GslKind> {
+    let stem = ms.path.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let generic_family = ms.family == ShaderFamily::Generic;
+    if stem == "placeableshader"
+        || (generic_family && xml.parameter("placeableColorScale").is_some() && xml.variation("customAlphaBlend").is_some())
+    {
+        return Some(GslKind::Placeable);
+    }
+    if stem == "vehicleshader"
+        || (generic_family && xml.parameter("scratches_dirt_snow_wetness").is_some() && xml.parameter("clearCoatIntensity").is_some())
+    {
+        return Some(GslKind::Generic);
+    }
+    None
 }
 
 impl ShaderCache {
     fn render(&self, ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> ShaderRender {
         let mut out = shader_render(ms, data);
         let (Some(xml), Some(r)) = (&ms.xml, &ms.resolved) else { return out };
-        // Auch umbenannte Mod-Kopien erkennen.
-        if !ms.path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("placeableShader"))
-            && !(ms.family == ShaderFamily::Generic && xml.parameter("placeableColorScale").is_some()
-                && xml.variation("customAlphaBlend").is_some())
-        {
-            return out;
-        }
+        let Some(kind) = gsl_kind(ms, xml) else { return out };
         let resolve = |name: &str| {
             if name.starts_with('$') { data(name) } else { ms.path.parent().unwrap_or(Path::new("")).join(name) }
         };
-        let key = (ms.path.clone(), r.variation.clone(), r.config_defines.clone());
+        // Die Placeable-Übersetzung hängt nicht von den Material-Texturen ab.
+        let maps = if kind == GslKind::Generic { ms.maps } else { Default::default() };
+        let unbound: Vec<String> = if kind == GslKind::Generic {
+            r.maps.iter().filter(|m| m.file_id.is_none() && m.default_filename.is_none()).map(|m| m.name.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let key = (ms.path.clone(), r.variation.clone(), r.config_defines.clone(), maps, unbound);
         let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
         let program = programs.entry(key).or_insert_with(|| {
-            render::gsl::compile(xml, r, &|name| {
+            let read = |name: &str| {
                 let path = resolve(name);
                 std::fs::read(&path).map(|bytes| shader_xml::decode_text(&bytes))
                     .map_err(|e| format!("{}: {e}", path.display()))
-            }).map_err(|e| {
-                tracing::warn!("{} [{}] Placeable-GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
+            };
+            let result = match kind {
+                GslKind::Placeable => render::gsl::compile(xml, r, &read),
+                GslKind::Generic => render::gslc::compile(xml, r, maps, &read),
+            };
+            result.map_err(|e| {
+                tracing::warn!("{} [{}] GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
             }).ok()
         });
         if let Some(program) = program {
-            let mut params = [[0.0; 4]; 16];
+            let mut params = [[0.0; 4]; render::gslc::MAX_PARAMS];
             for (dst, name) in params.iter_mut().zip(&program.parameters) {
-                *dst = r.value(name, [0.0; 4]);
+                *dst = r.slot_value(name);
             }
             let textures = program.maps.iter().map(|name| {
                 let m = r.map(name)?;
@@ -482,7 +517,13 @@ impl ShaderCache {
                 },
             )
         });
-        Some(MaterialShader { family: ShaderFamily::from_filename(&filename), filename, path, xml, resolved })
+        let maps = render::gslc::MaterialInput {
+            albedo: m.diffuse_file.is_some(),
+            normal: m.normal_file.is_some(),
+            gloss: m.gloss_file.is_some(),
+            emissive: m.emissive_file.is_some(),
+        };
+        Some(MaterialShader { family: ShaderFamily::from_filename(&filename), filename, path, xml, resolved, maps })
     }
 }
 
@@ -888,7 +929,7 @@ mod tests {
             if variation == Some("customAlphaBlend") {
                 let ms = MaterialShader {
                     filename: "placeableShader.xml".into(), path: path.clone(), family: ShaderFamily::Generic,
-                    xml: Some(Arc::new(xml.clone())), resolved: Some(r.clone()),
+                    xml: Some(Arc::new(xml.clone())), resolved: Some(r.clone()), maps: Default::default(),
                 };
                 let sr = ShaderCache::default().render(&ms, &|s| map.resolve_path(s));
                 let binding = sr.gsl_program.as_ref().unwrap();
@@ -1035,6 +1076,220 @@ mod tests {
         let after=draw(&mut renderer,&mut target);
         assert_eq!(partial, after, "partial material update matches a full upload");
         assert!(before.chunks_exact(8).zip(after.chunks_exact(8)).filter(|(a,b)|a!=b).count()>20);
+    }
+
+    /// Sweep: jedes vehicleShader-Material des Basegames erhält ein übersetztes Programm.
+    #[test]
+    #[ignore = "benötigt FS25"]
+    fn vehicle_shader_basegame_sweep() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let shader = map.resolve_path("$data/shaders/vehicleShader.xml");
+        let data = shader.parent().unwrap().parent().unwrap().to_path_buf();
+        let xml = ShaderXml::load(&shader).unwrap();
+        let read = |name: &str| {
+            let path = if name.starts_with('$') { map.resolve_path(name) } else { shader.parent().unwrap().join(name) };
+            std::fs::read(&path).map(|b| shader_xml::decode_text(&b)).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![data.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("i3d")) {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let mut programs: HashMap<_, Result<Arc<render::gsl::Program>, String>> = HashMap::new();
+        let (mut materials, mut i3ds) = (0, 0);
+        let mut failures: HashMap<String, usize> = HashMap::new();
+        for f in &files {
+            let Ok(text) = std::fs::read_to_string(f) else { continue };
+            if !text.contains("vehicleShader") {
+                continue;
+            }
+            let Ok(doc) = MapDocument::open_with(f, scene::OpenOptions { load_shapes: false, ..Default::default() }) else { continue };
+            i3ds += 1;
+            for m in doc.materials() {
+                let Some(fid) = m.custom_shader_file else { continue };
+                if !doc.file(fid).is_some_and(|x| x.filename.ends_with("vehicleShader.xml")) {
+                    continue;
+                }
+                materials += 1;
+                let maps: Vec<(String, u32)> = m.custom_maps.iter().map(|c| (c.name.clone(), c.file_id)).collect();
+                let r = shader_xml::resolve(&xml, &MaterialShaderInput {
+                    variation: m.custom_shader_variation.as_deref(),
+                    parameters: &m.custom_parameters,
+                    custom_maps: &maps,
+                    alpha_blending: m.alpha_blending,
+                });
+                let input = render::gslc::MaterialInput {
+                    albedo: m.diffuse_file.is_some(),
+                    normal: m.normal_file.is_some(),
+                    gloss: m.gloss_file.is_some(),
+                    emissive: m.emissive_file.is_some(),
+                };
+                let unbound: Vec<String> = r.maps.iter().filter(|x| x.file_id.is_none() && x.default_filename.is_none()).map(|x| x.name.clone()).collect();
+                let key = (r.variation.clone(), r.config_defines.clone(), input, unbound);
+                let result = programs.entry(key).or_insert_with(|| render::gslc::compile(&xml, &r, input, &read));
+                if let Err(e) = result {
+                    *failures.entry(format!("{} [{}]: {e}", f.display(), r.variation.as_deref().unwrap_or("base"))).or_default() += 1;
+                }
+            }
+        }
+        let ok: Vec<_> = programs.values().filter_map(|p| p.as_ref().ok().cloned()).collect();
+        eprintln!("{i3ds} i3ds, {materials} Materialien, {} Programme ({} ohne Übersetzung)", programs.len(), programs.len() - ok.len());
+        let mut f: Vec<_> = failures.into_iter().collect();
+        f.sort();
+        for (e, n) in &f {
+            eprintln!("{n}× {e}");
+        }
+        render::gsl::validate_programs(&ok).unwrap();
+        assert!(materials > 10_000);
+        assert!(f.is_empty(), "alle Materialien werden übersetzt");
+    }
+
+    /// Alle vehicleShader-Varianten auf der GPU: Pipelines (Interpolatoren, UV2/UV3 als f16) und Parameterfluss
+    /// (`colorScale`, Array-Parameter `lightIds` mit Lichtkachel aus UV1).
+    #[test]
+    #[ignore = "benötigt FS25 und wgpu-Adapter"]
+    fn vehicle_gpu() {
+        use render::{glam::Mat4, wgpu};
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+        let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
+        let path = map.resolve_path("$data/shaders/vehicleShader.xml");
+        let xml = ShaderXml::load(&path).unwrap();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let mut desc = wgpu::DeviceDescriptor::default();
+        render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let mut renderer = SceneRenderer::new(&device, &queue, Default::default());
+        let mut batch = render::GeometryBatch::default();
+        batch.push_mesh(&[[-4.,0.,0.],[4.,0.,0.],[0.,6.,0.]],None,Some(&[[0.,0.],[1.,0.],[0.5,1.]]),Some(&[[1.,0.,0.,1.];3]),&[0,1,2],
+            &[render::MeshPart { first_index:0,index_count:3,base_vertex:0 }]);
+        for v in &mut batch.vertices {
+            // Lichtkachel 0 (UV1 in GIANTS-Konvention 0,5/0,5), UV2/UV3 gesetzt
+            v.uv1 = render::geometry::gpu_uv([0.5, 0.5]);
+            v.uv23 = [0.25, 0.75, 0.5, 0.5].map(render::math::f16_bits);
+        }
+        renderer.set_geometry(&device,&queue,&batch);
+        let cache = ShaderCache::default();
+        let mut uploaded = HashMap::new();
+        for m in xml.textures.iter().filter(|t| t.default_filename.is_some()) {
+            let src = map.resolve_path(m.default_filename.as_ref().unwrap());
+            let data = assets::load_texture(&assets::resolve_texture_path(&src).unwrap(), &LoadOptions{max_size:256}).unwrap();
+            let id = renderer.upload_texture(&device,&queue,&data,m.is_srgb(),&m.name).unwrap();
+            uploaded.insert(src,id);
+        }
+        let white = renderer.upload_texture(&device, &queue, &assets::TextureData::from_rgba8(4, 4, vec![200; 64]), true, "weiß").unwrap();
+        let mut material = map.materials()[0].clone();
+        material.alpha_blending = false;
+        material.diffuse_color = Some([0.6,0.6,0.6,1.0]);
+        material.custom_shader_file = Some(1);
+        material.custom_maps.clear();
+        material.custom_parameters.clear();
+        let mut materials = vec![];
+        let mut instances = vec![];
+        let tex = |src: &TexSource, _: bool| match src {
+            TexSource::Path(p) => Some((uploaded[p], false)),
+            TexSource::File(_) => Some((white, false)),
+        };
+        // trackArray hat keine Default-Datei: ohne Custommap bleibt die Standardvorschau (Glieder fielen sonst in
+        // den Ursprung), mit Custommap greift die Übersetzung.
+        let mut track = map.materials().iter().flat_map(|m| m.custom_maps.iter()).next().unwrap().clone();
+        track.name = "trackArray".into();
+        track.file_id = 1;
+        let only = std::env::var("VEHICLE_ONLY").ok();
+        for variation in std::iter::once(None).chain(xml.variations.iter().map(|v| Some(v.name.clone()))) {
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == variation.as_deref().unwrap_or("base"))) {
+                continue;
+            }
+            let uses_track = variation.as_deref().and_then(|v| xml.variation(v)).is_some_and(|v| v.groups.iter().any(|g| g == "track"));
+            if uses_track {
+                material.custom_shader_variation = variation.clone();
+                material.custom_maps.clear();
+                let ms = cache.material_shader(&material,&|_| Some(("vehicleShader.xml".into(),path.clone()))).unwrap();
+                assert!(cache.render(&ms,&|s| map.resolve_path(s)).gsl_program.is_none(), "{variation:?} ohne trackArray");
+                material.custom_maps = vec![track.clone()];
+            } else if variation.as_deref() == Some("staticLight") {
+                let mut lights = track.clone();
+                lights.name = "lightsIntensity".into();
+                material.custom_maps = vec![lights];
+            } else {
+                material.custom_maps.clear();
+            }
+            for with_maps in [false, true] {
+                material.custom_shader_variation = variation.clone();
+                material.diffuse_file = with_maps.then_some(1);
+                material.normal_file = with_maps.then_some(1);
+                material.gloss_file = with_maps.then_some(1);
+                let ms = cache.material_shader(&material,&|_| Some(("vehicleShader.xml".into(),path.clone()))).unwrap();
+                let sr = cache.render(&ms,&|s| map.resolve_path(s));
+                let d = material_desc(&material,Some(&sr),&tex);
+                assert!(d.gsl_program.as_ref().is_some_and(|p| p.program.is_generic()),"{:?}",material.custom_shader_variation);
+                let mut inst = render::SceneInstance::new(render::MeshId(0),Mat4::IDENTITY);
+                inst.material = materials.len() as u32;
+                inst.double_sided = true;
+                inst.casts_shadows = true;
+                instances.push(inst);
+                materials.push(d);
+            }
+        }
+        let mut target=render::target::RenderTarget::new(&device,[64,64],renderer.config().sample_count);
+        let draw = |renderer: &mut SceneRenderer, target: &mut render::target::RenderTarget| {
+            renderer.prepare(&device,&queue,&Default::default(),1.0);
+            let mut encoder=device.create_command_encoder(&Default::default());
+            renderer.render_shadows(&mut encoder);
+            renderer.render(&device,&mut encoder,target);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Vehicle-Test"), size:64*64*8,
+                usage:wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation:false,
+            });
+            encoder.copy_texture_to_buffer(target.color_texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo{buffer:&buffer,layout:wgpu::TexelCopyBufferLayout{
+                    offset:0,bytes_per_row:Some(512),rows_per_image:None}},
+                wgpu::Extent3d{width:64,height:64,depth_or_array_layers:1});
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read,|r|r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes=buffer.slice(..).get_mapped_range().to_vec();
+            assert!(bytes.chunks_exact(2).all(|x|u16::from_le_bytes([x[0],x[1]]) & 0x7c00 != 0x7c00), "NaN/Inf im Bild");
+            bytes
+        };
+        let t = std::time::Instant::now();
+        renderer.set_materials(&device,&queue,&materials);
+        renderer.wait_for_shaders(&device,&queue);
+        eprintln!("{} Programme, Shader-Neubau {:.1} s ({:?})", materials.len(), t.elapsed().as_secs_f32(), adapter.get_info().backend);
+        for inst in &instances {
+            renderer.set_scene_instances(std::slice::from_ref(inst));
+            draw(&mut renderer,&mut target);
+        }
+        if only.is_some() {
+            return;
+        }
+        let differs = |a: &[u8], b: &[u8]| a.chunks_exact(8).zip(b.chunks_exact(8)).filter(|(x, y)| x != y).count();
+        // colorScale färbt die Grundfarbe
+        renderer.set_scene_instances(&instances[..1]);
+        let before = draw(&mut renderer, &mut target);
+        let binding = materials[0].gsl_program.as_mut().unwrap();
+        let slot = binding.program.parameters.iter().position(|n| n == "colorScale").unwrap();
+        binding.params[slot] = [1.0, 0.0, 0.0, 0.0];
+        renderer.update_materials(&device, &queue, &materials, &[0]);
+        assert!(differs(&before, &draw(&mut renderer, &mut target)) > 20, "colorScale wirkt");
+        // staticLight: lightIds[0].x schaltet Kachel 0 ein (Emissive aus lightsIntensity, hier weiß)
+        let index = 2 * (1 + xml.variations.iter().position(|v| v.name == "staticLight").unwrap());
+        renderer.set_scene_instances(&instances[index..index + 1]);
+        let off = draw(&mut renderer, &mut target);
+        let binding = materials[index].gsl_program.as_mut().unwrap();
+        let slot = binding.program.parameters.iter().position(|n| n == "lightIds[0]").unwrap();
+        binding.params[slot] = [4.0, 0.0, 0.0, 0.0];
+        renderer.update_materials(&device, &queue, &materials, &[index as u32]);
+        assert!(differs(&off, &draw(&mut renderer, &mut target)) > 20, "lightIds[0] schaltet das Licht ein");
     }
 
     /// Regression: mehr Instanzdaten als das Storage-Binding-Limit des Geräts (mapUS mit Referenzen: 138 MB

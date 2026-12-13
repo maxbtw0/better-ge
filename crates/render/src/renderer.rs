@@ -1006,6 +1006,8 @@ pub struct SceneRenderer {
     active_terrain: bool,
     /// Von den Materialien benötigte Programme; weichen sie von `programs` ab, läuft ein Neubau ([`Self::shader_job`]).
     wanted_programs: Vec<std::sync::Arc<crate::gsl::Program>>,
+    /// Programmliste des letzten Neubaus (auch wenn der Treiber nicht alle annahm), verhindert Endlos-Neubauten.
+    built_for: Vec<std::sync::Arc<crate::gsl::Program>>,
     /// GSL-Programm je Material (für die Indizes nach einem Shader-Wechsel).
     material_programs: Vec<Option<std::sync::Arc<crate::gsl::Program>>>,
     shader_job: Option<ShaderJob>,
@@ -1194,6 +1196,8 @@ struct MeshShaderInputs {
 /// Mesh-Pipelines (Haupt-, Auswahl-, Drahtgitter- und Schattenpässe) für eine GSL-Programmliste.
 struct MeshShaders {
     programs: Vec<std::sync::Arc<crate::gsl::Program>>,
+    /// Angefragte Programme (`programs` kann weniger enthalten, wenn der Treiber den Shader ablehnte).
+    requested: Vec<std::sync::Arc<crate::gsl::Program>>,
     /// Pipeline-Layout mit Terrain-Bindgruppe (Gruppe 2).
     terrain: bool,
     /// (Draw-Liste, Pipeline) für Opaque/Cutout/Blend.
@@ -1213,6 +1217,37 @@ struct ShaderJob {
 /// Erzeugt Shader und Pipelines für `programs`. Mit vielen GSL-Programmen dauert das (DX12/FXC) etliche Sekunden,
 /// deshalb läuft es im Hintergrund (siehe [`SceneRenderer::set_materials`]).
 fn build_mesh_shaders(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate::gsl::Program>>, terrain: bool) -> MeshShaders {
+    let requested = programs.clone();
+    let mut programs = programs;
+    loop {
+        // Treibergrenzen (z. B. FXC bei sehr vielen allgemeinen GSL-Programmen in einem Shader) als Fehler abfangen
+        // und mit weniger allgemeinen Programmen neu bauen; deren Materialien zeigen dann die Standardvorschau.
+        let validation = inp.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = inp.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mut s = build_mesh_shaders_once(inp, programs.clone(), terrain);
+        let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
+        let Some(error) = error else {
+            s.requested = requested;
+            return s;
+        };
+        let generic: Vec<usize> = (0..programs.len()).filter(|&i: &usize| programs[i].is_generic()).collect();
+        if generic.is_empty() {
+            tracing::error!("Mesh-Shader: {error}");
+            s.requested = requested;
+            return s;
+        }
+        let drop = generic[generic.len() / 2..].to_vec();
+        tracing::warn!(
+            "Mesh-Shader mit {} allgemeinen GSL-Programmen vom Treiber abgelehnt, baue mit {} ({})",
+            generic.len(),
+            generic.len() - drop.len(),
+            error.to_string().lines().find(|l| l.contains("error")).unwrap_or("")
+        );
+        programs = programs.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, p)| p).collect::<Vec<_>>();
+    }
+}
+
+fn build_mesh_shaders_once(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate::gsl::Program>>, terrain: bool) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
     let terrain_layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1235,7 +1270,7 @@ fn build_mesh_shaders(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader);
     let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
     tracing::info!("Mesh-Shader mit {} GSL-Programmen erzeugt ({:.1} s)", programs.len(), t.elapsed().as_secs_f32());
-    MeshShaders { programs, terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
+    MeshShaders { requested: programs.clone(), programs, terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
 fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule)
@@ -1716,6 +1751,7 @@ impl SceneRenderer {
             programs: Vec::new(),
             active_terrain: false,
             wanted_programs: Vec::new(),
+            built_for: Vec::new(),
             material_programs: Vec::new(),
             shader_job: None,
             instance_limit_warned: false,
@@ -1994,7 +2030,8 @@ impl SceneRenderer {
             self.install_mesh_shaders(device, queue, s);
             return;
         }
-        if self.shader_job.is_some() || (self.programs == self.wanted_programs && self.active_terrain == terrain) {
+        let current = self.programs == self.wanted_programs || self.built_for == self.wanted_programs;
+        if self.shader_job.is_some() || (current && self.active_terrain == terrain) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2023,6 +2060,7 @@ impl SceneRenderer {
         self.selection_wire_pipeline = s.selection_wire;
         self.shadow.set_pipelines(s.shadow);
         self.programs = s.programs;
+        self.built_for = s.requested;
         self.active_terrain = s.terrain;
         self.assign_gsl_indices();
         if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {

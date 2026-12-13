@@ -340,6 +340,7 @@ mod tests {
             family: ShaderFamily::Generic,
             xml: Some(xml.into()),
             resolved: Some(resolved),
+            maps: Default::default(),
         })
     }
 

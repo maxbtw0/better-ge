@@ -110,10 +110,9 @@ fn fs_decal(d: DecalOut) -> @location(0) vec4<f32> {
     m.uv = d.uv;
     m.tangent = d.tangent;
     m.material = d.material;
-    m.receive = 1u;
     // Vertexfarbe für Debug-Ansichten: R, G und A der Originalfarbe (Blau wird nicht übertragen)
     m.vertex_color = vec4<f32>(d.paint.x, d.paint.y, 0.0, d.paint.z);
     m.debug_id = 0u;
-    m.tri_anchor = d.anchor;
+    m.tri_anchor = vec4f(d.anchor, 1.0);
     return shade_mesh(m, true, 3u, d.paint);
 }

@@ -25,8 +25,8 @@ struct Material {
     water_surface: vec4<f32>,
     water_options: vec4<u32>,
     gsl: vec4<u32>, // Programm und Flags
-    gsl_params: array<vec4f, 16>,
-    gsl_maps: array<vec4u, 2>,
+    gsl_params: array<vec4f, 24>,
+    gsl_maps: array<vec4u, 3>,
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -52,6 +52,8 @@ struct MeshIn {
     @location(4) uv1: vec2f,
     @location(5) generic: f32,
     @location(6) paint: vec4f,
+    // UV2/UV3 (GIANTS texCoords2/3, halbe Genauigkeit)
+    @location(7) uv23: vec4f,
     @builtin(instance_index) instance: u32,
 };
 
@@ -63,17 +65,19 @@ struct MeshOut {
     @location(3) uv: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) @interpolate(flat) material: u32,
-    // 1 = empfängt Schatten (receiveShadows)
-    @location(6) @interpolate(flat) receive: u32,
     @location(7) local_pos: vec3f,
     @location(8) local_normal: vec3f,
     @location(9) uv1: vec2f,
+    // GSL-Programme: Placeable-Abschnitte bzw. flache VS_OUTPUT-Felder der allgemeinen Übersetzung
     @location(10) @interpolate(flat) sections: vec4f,
-    @location(11) hide: f32,
+    // GSL-Programme: x = Placeable-Ausblendung, sonst VS_OUTPUT-Felder (mit local_pos, local_normal, uv1, gsl1)
+    @location(11) gsl0: vec4f,
     // Debug-Ansichten: Vertexfarbe, Instanz-Id (Bits 0–25) + LOD-Code (Bits 26–31, Stufe + 1), Provoking Vertex
     @location(12) vertex_color: vec4f,
     @location(13) @interpolate(flat) debug_id: u32,
-    @location(14) @interpolate(flat) tri_anchor: vec3f,
+    // w = 1: empfängt Schatten (receiveShadows)
+    @location(14) @interpolate(flat) tri_anchor: vec4f,
+    // GSL_VARYINGS
 };
 
 // Impostor (eigene Pipelines, damit Standard-Meshes keine zusätzlichen Varyings/Register tragen).
@@ -144,24 +148,27 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     var pos = in.position;
     var norm = in.normal;
     var tangent = in.tangent.xyz;
+    var tangent_w = in.tangent.w;
+    var uv = in.uv;
+    var vertex_color = in.paint;
     out.local_pos = pos;
     out.local_normal = norm;
     out.uv1 = in.uv1;
     // GET_POSITION_VS
+    // GSL_VERTEX
     let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
     // VS_END
     out.world_pos = world.xyz;
     // Annahme: uniforme Skalierung. Für nicht-uniforme Skalierung kommt später eine Normalenmatrix in Instance.
     out.normal = (inst.model * vec4<f32>(norm, 0.0)).xyz;
-    out.uv = in.uv;
-    out.tangent = vec4<f32>((inst.model * vec4<f32>(tangent, 0.0)).xyz, in.tangent.w);
+    out.uv = uv;
+    out.tangent = vec4<f32>((inst.model * vec4<f32>(tangent, 0.0)).xyz, tangent_w);
     out.color = inst.color;
     out.material = inst.params.x;
-    out.receive = inst.params.z;
-    out.vertex_color = in.paint;
+    out.vertex_color = vertex_color;
     out.debug_id = mesh_debug_id(visible[input.instance], inst.params.y);
-    out.tri_anchor = world.xyz;
+    out.tri_anchor = vec4f(world.xyz, f32(inst.params.z));
     return out;
 }
 
@@ -512,7 +519,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     }
 
     var sh = 1.0;
-    if (in.receive != 0u) {
+    if (in.tri_anchor.w != 0.0) {
         sh = sun_shadow(in.world_pos, select(-n0, n0, front));
     }
     var diffuseColor = base.rgb;
@@ -526,7 +533,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     if (debug_view() != 0u) {
         var dbg_in = material_debug_in(lit_mat, diffuseColor, surf.gloss, n, select(-n0, n0, front), surf.normal.xyz, in.world_pos, sh, tex_on, ddx, ddy);
         dbg_in.vertex_color = in.vertex_color;
-        dbg_in.anchor = in.tri_anchor;
+        dbg_in.anchor = in.tri_anchor.xyz;
         dbg_in.pixel_world = max(length(dpx), length(dpy));
         dbg_in.alpha_mode = mode;
         dbg_in.id = (in.debug_id & 0x03ffffffu) * 7919u + in.material;
@@ -547,17 +554,23 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
 
 @fragment
 fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 0u, vec4<f32>(0.0));
+    let mode = 0u;
+    // GSL_FRAGMENT_OPAQUE
+    return shade_mesh(in, front, mode, vec4<f32>(0.0));
 }
 
 @fragment
 fn fs_mesh_cutout(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 1u, vec4<f32>(0.0));
+    let mode = 1u;
+    // GSL_FRAGMENT_OPAQUE
+    return shade_mesh(in, front, mode, vec4<f32>(0.0));
 }
 
 @fragment
 fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return shade_mesh(in, front, 2u, vec4<f32>(0.0));
+    let mode = 2u;
+    // GSL_FRAGMENT_BLEND
+    return shade_mesh(in, front, mode, vec4<f32>(0.0));
 }
 
 @fragment
@@ -581,18 +594,21 @@ fn vs_selection_wire(input: MeshIn) -> MeshOut {
     var pos = in.position;
     var norm = in.normal;
     var tangent = in.tangent.xyz;
+    var tangent_w = in.tangent.w;
+    var uv = in.uv;
+    var vertex_color = in.paint;
     // GET_POSITION_VS
+    // GSL_VERTEX
     let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
     // VS_END
     out.clip.z = out.clip.z * 1.002;
     out.world_pos = world.xyz;
-    out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.normal = (inst.model * vec4<f32>(norm, 0.0)).xyz;
     out.uv = in.uv;
     out.tangent = vec4<f32>(0.0);
     out.color = inst.color;
     out.material = inst.params.x;
-    out.receive = 0u;
     return out;
 }
 
@@ -677,6 +693,7 @@ fn shadow_alpha(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) ->
 @fragment
 fn fs_shadow_cutout(in: MeshOut) {
     let mat = materials[in.material];
+    // GSL_SHADOW
     // SHADOW_ALPHA
     if (shadow_alpha(mat, in.uv, dpdx(in.uv), dpdy(in.uv)) < mat.params.x) {
         discard;

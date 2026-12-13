@@ -193,6 +193,13 @@ fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Me
         };
         for (i, v) in batch.vertices[first..].iter_mut().enumerate() {
             if let Some(uv) = &mesh.uvs[1] { v.uv1 = render::geometry::gpu_uv(uv[i]); }
+            for (k, set) in [&mesh.uvs[2], &mesh.uvs[3]].into_iter().enumerate() {
+                if let Some(uv) = set {
+                    let [u, w] = render::geometry::gpu_uv(uv[i]);
+                    v.uv23[2 * k] = render::math::f16_bits(u);
+                    v.uv23[2 * k + 1] = render::math::f16_bits(w);
+                }
+            }
             if let Some(g) = &mesh.generic { v.generic = g[i]; }
             if let Some(c) = &mesh.colors { v.color = c[i].map(|x| (x * 255.0).round() as u8); }
         }
