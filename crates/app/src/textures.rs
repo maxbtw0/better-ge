@@ -141,6 +141,10 @@ pub struct TextureManager {
 }
 
 impl TextureManager {
+    pub fn requirements(&self, index: u32) -> Option<&crate::vertex_check::Requirements> {
+        Some(&self.cache.shaders.get(index as usize)?.as_ref()?.requirements)
+    }
+
     /// Startet die Worker. `notify` weckt die UI (Repaint), wenn Texturen fertig sind.
     pub fn new(caps: TextureCaps, max_size: u32, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let queue: Queue = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
@@ -501,6 +505,7 @@ pub struct OceanShader {
 /// Was der Renderer aus einem Custom-Shader auswertet (siehe `docs/format/shaders.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderRender {
+    pub requirements: crate::vertex_check::Requirements,
     pub family: ShaderFamily,
     /// Maske für den Ausschnitt (`mMaskMap` bzw. `alphaMap`, linear).
     pub mask: Option<TexSource>,
@@ -527,6 +532,7 @@ pub struct ShaderRender {
 pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> ShaderRender {
     let mut out = ShaderRender {
         family: ms.family,
+        requirements: crate::vertex_check::Requirements::new(ms),
         mask: None,
         alpha_source: AlphaSource::Diffuse,
         alpha_test: false,
@@ -1000,6 +1006,19 @@ mod tests {
             renderer.set_scene_instances(std::slice::from_ref(inst));
             draw(&mut renderer,&mut target);
         }
+        // UV0 statt des fehlenden UV1 muss die echte Vertex-Position verändern.
+        let index = 1 + xml.variations.iter().position(|v| v.name == "vertexOffset").unwrap();
+        let binding = materials[index].gsl_program.as_mut().unwrap();
+        let offset = binding.program.parameters.iter().position(|n| n == "yOffset").unwrap();
+        binding.params[offset][0] = 3.0;
+        renderer.update_materials(&device, &queue, &materials, &[index as u32]);
+        let mut inst = instances[index];
+        renderer.set_scene_instances(&[inst]);
+        let original = draw(&mut renderer, &mut target);
+        inst.uv0_as_uv1 = true;
+        renderer.set_scene_instances(&[inst]);
+        let copied = draw(&mut renderer, &mut target);
+        assert!(original.chunks_exact(8).zip(copied.chunks_exact(8)).filter(|(a,b)| a != b).count() > 10);
         renderer.settings.weather = [0.8,1.0,0.5,0.0];
         renderer.set_scene_instances(&instances);
         draw(&mut renderer,&mut target);
@@ -1211,6 +1230,7 @@ mod tests {
     #[test]
     fn mask_alpha_source_disables_diffuse_heuristic() {
         let sr = ShaderRender {
+            requirements: Default::default(),
             family: ShaderFamily::Generic,
             mask: Some(TexSource::File(9)),
             alpha_source: AlphaSource::MaskRed,

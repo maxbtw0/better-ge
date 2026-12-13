@@ -24,6 +24,7 @@ pub const DEFAULT_COLOR: Vec4 = Vec4::new(0.3, 0.3, 0.29, 1.0);
 /// Meshes einer shapeId.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeMeshes {
+    pub attributes: crate::vertex_check::Attributes,
     /// Ein Eintrag pro Subset (`None` = ungültiges Subset, wird nicht gezeichnet).
     pub parts: Vec<Option<MeshId>>,
     /// Lokale Bounding-Sphere des ganzen Meshes.
@@ -117,7 +118,7 @@ fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Me
             if let Some(c) = &mesh.colors { v.color = c[i].map(|x| (x * 255.0).round() as u8); }
         }
         let sphere = render::geometry::bounding_sphere(&mesh.positions);
-        table.shapes.insert(mesh.id, ShapeMeshes { parts: ids, sphere });
+        table.shapes.insert(mesh.id, ShapeMeshes { attributes: crate::vertex_check::Attributes::from_mesh(mesh), parts: ids, sphere });
     }
 }
 
@@ -224,6 +225,7 @@ pub struct RenderSync {
     pub slot_node: Vec<NodeId>,
     /// shapeId pro Slot (bei Referenz-Inhalten die shapeId in der Referenzdatei).
     pub slot_shape: Vec<u32>,
+    pub slot_source: Vec<crate::vertex_check::Source>,
     /// Referenzdatei (Index in [`RefLibrary`]) pro Slot, `None` für Shapes der Map.
     pub slot_ref: Vec<Option<u32>>,
     /// Matrix relativ zum Node (Identität für Shapes; Vorlage für Referenz-Inhalte).
@@ -372,6 +374,7 @@ impl RenderSync {
                 rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
                 rs.slot_node.push(n);
                 rs.slot_shape.push(inst.shape_id);
+                rs.slot_source.push(crate::vertex_check::Source { node: n, attributes: meshes.attributes });
                 rs.slot_ref.push(None);
                 rs.slot_local.push(Mat4::IDENTITY);
                 rs.slot_sphere.push(meshes.sphere);
@@ -475,6 +478,7 @@ impl RenderSync {
             self.spheres.push(world_sphere(&c.model, f.sphere));
             self.slot_node.push(n);
             self.slot_shape.push(f.shape_id);
+            self.slot_source.push(f.source);
             self.slot_ref.push(Some(f.file));
             self.slot_local.push(f.model);
             self.slot_sphere.push(f.sphere);
@@ -760,8 +764,8 @@ pub(crate) mod tests {
     pub(crate) fn table() -> MeshTable {
         let mut t = MeshTable::default();
         let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
-        t.shapes.insert(5, ShapeMeshes { parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s });
-        t.shapes.insert(6, ShapeMeshes { parts: vec![Some(MeshId(2))], sphere: s });
+        t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s });
+        t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s });
         t
     }
 

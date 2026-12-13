@@ -208,7 +208,7 @@ pub fn pick_excluding(
     for i in sync.pick_tree.candidates(ray, sync.spheres.len()) {
         let (inst, s) = (&sync.instances[i], &sync.spheres[i]);
         // Ausgeblendete Meshes können im Szenengraphen gewählt werden; projizierte Decals sind weiterhin anklickbar.
-        if !inst.visible || inst.shadow_only || sync.selection_only(i) || skip(sync.slot_node[i]) {
+        if inst.invalid_attributes || !inst.visible || inst.shadow_only || sync.selection_only(i) || skip(sync.slot_node[i]) {
             continue;
         }
         let clip = if use_view_distance { inst.clip_distance } else { f32::INFINITY };

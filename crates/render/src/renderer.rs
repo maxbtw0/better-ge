@@ -208,6 +208,9 @@ pub struct MeshId(pub u32);
 /// Eine Instanz, wie die App sie übergibt (Slot-Reihenfolge).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneInstance {
+    /// Nur für die Vorschau, unabhängig von der Dokument-Sichtbarkeit.
+    pub invalid_attributes: bool,
+    pub uv0_as_uv1: bool,
     pub overrides: crate::gsl::Overrides,
     pub mesh: MeshId,
     pub model: Mat4,
@@ -309,6 +312,8 @@ impl SceneInstance {
             highlight_hidden: false,
             double_sided: false,
             billboard: false,
+            invalid_attributes: false,
+            uv0_as_uv1: false,
             hide_mesh: false,
             casts_shadows: false,
             receive_shadows: false,
@@ -322,7 +327,7 @@ impl SceneInstance {
         c.w = if self.selected { 2.0 } else { 1.0 };
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
-        i.params[1] = self.billboard as u32;
+        i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1);
         i.params[2] = self.receive_shadows as u32;
         i.params[3] = self.overrides.mask;
         i.overrides = self.overrides.values;
@@ -604,9 +609,9 @@ impl InstanceSet {
             sphere: world_sphere(&inst.model, local_sphere),
             clip_distance: inst.clip_distance,
             lod: inst.lod,
-            visible: inst.visible,
+            visible: inst.visible && !inst.invalid_attributes,
             hide_mesh: inst.hide_mesh,
-            highlight_hidden: inst.highlight_hidden,
+            highlight_hidden: inst.highlight_hidden && !inst.invalid_attributes,
             selected: inst.selected,
             material: inst.material,
             variant: CullVariant::of(inst.double_sided, &inst.model),
@@ -2763,7 +2768,8 @@ mod tests {
         let shadow_proxy = SceneInstance { shadow_only: true, ..selected };
         let distant = SceneInstance { clip_distance: 1.0, ..selected };
         let behind_camera = SceneInstance { model: Mat4::from_translation(Vec3::Z * 10.0), ..hidden };
-        set.set(&[selected, hidden, shader_hidden, mesh_hidden, shadow_proxy, distant, behind_camera], &s);
+        let invalid = SceneInstance { invalid_attributes: true, ..selected };
+        set.set(&[selected, hidden, shader_hidden, mesh_hidden, shadow_proxy, distant, behind_camera, invalid], &s);
         let passes = [MaterialPass::Opaque, MaterialPass::Hidden];
         let (mut vis, mut draws) = (Vec::new(), Default::default());
         set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);

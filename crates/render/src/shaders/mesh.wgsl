@@ -126,8 +126,10 @@ fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
 }
 
 @vertex
-fn vs_mesh(in: MeshIn) -> MeshOut {
-    let inst = instances[visible[in.instance]];
+fn vs_mesh(input: MeshIn) -> MeshOut {
+    let inst = instances[visible[input.instance]];
+    var in = input;
+    if (inst.params.y & 2u) != 0u { in.uv1 = input.uv; }
     var out: MeshOut;
     // PLACEABLE_MATERIAL
     var pos = in.position;
@@ -465,9 +467,11 @@ fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
 // Reverse-Z mit unendlicher Far-Plane: z_clip = near (konstant), z_ndc = near / Abstand → Faktor 1,002 entspricht
 // 2 mm pro Meter Abstand.
 @vertex
-fn vs_selection_wire(in: MeshIn) -> MeshOut {
+fn vs_selection_wire(input: MeshIn) -> MeshOut {
     // Kein Aufruf von vs_mesh über eine Hilfsfunktion: unter DX12 ging dabei der Instanz-Offset verloren.
-    let inst = instances[visible[in.instance]];
+    let inst = instances[visible[input.instance]];
+    var in = input;
+    if (inst.params.y & 2u) != 0u { in.uv1 = input.uv; }
     var out: MeshOut;
     // PLACEABLE_MATERIAL
     var pos = in.position;

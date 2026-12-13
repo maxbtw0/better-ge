@@ -126,6 +126,7 @@ pub struct BetterGeApp {
     error_dialog: Option<String>,
     title: String,
     wgpu_ok: bool,
+    vertex_check: crate::vertex_check::Validation,
     /// Instanzen beim nächsten Sync komplett hochladen (nach Neu-Extraktion außerhalb von sync_render).
     force_instance_upload: bool,
     /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
@@ -266,6 +267,7 @@ impl BetterGeApp {
             error_dialog: None,
             title: String::new(),
             wgpu_ok: has_wgpu,
+            vertex_check: Default::default(),
             force_instance_upload: false,
             decals_dirty: false,
             start_camera,
@@ -933,7 +935,7 @@ impl BetterGeApp {
             let requests = &mut self.requests;
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
-            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none();
+            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
@@ -1219,6 +1221,7 @@ impl BetterGeApp {
         self.panels.viewport.modal_transform = None;
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
+        self.vertex_check = Default::default();
         self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
         if let Some(path) = path {
             self.config.push_recent(path);
@@ -1542,6 +1545,13 @@ impl BetterGeApp {
                 self.load_started.map_or(0.0, |t| t.elapsed().as_secs_f32())
             );
         }
+        if let Some(tm) = &self.panels.textures {
+            let full = rebuild || changes.materials_changed || changes.files_changed || self.vertex_check.dirty;
+            if full || appended {
+                self.vertex_check.refresh(&o.map, &o.refs, &mut o.sync, tm, if full { 0 } else { first }, &mut slots);
+                ctx.request_repaint();
+            }
+        }
         // terrainDecal-Projektionen: nach Neuaufbau, Terrain-Änderung, Option oder Bewegen eines Decals
         let decals_dirty = rebuild
             || terrain.is_some()
@@ -1647,6 +1657,7 @@ impl BetterGeApp {
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).
     fn reload_textures(&mut self, max_size: Option<u32>) {
+        self.vertex_check.dirty = true;
         self.panels.material.reset();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {
@@ -2027,7 +2038,7 @@ impl eframe::App for BetterGeApp {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
-                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none(),
+                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending(),
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
@@ -2041,11 +2052,14 @@ impl eframe::App for BetterGeApp {
 
         self.show_os_windows(&ctx);
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
-        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() {
+        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() {
             self.shortcuts(&ctx);
         }
         self.process_requests(&ctx);
         self.dialogs(&ctx);
+        if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
+            self.vertex_check.dialog(&ctx);
+        }
         if self.confirm.is_none() && self.error_dialog.is_none() {
             self.show_settings(&ctx);
         }

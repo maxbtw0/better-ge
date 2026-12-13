@@ -30,6 +30,7 @@ mod picking;
 mod placement;
 mod references;
 mod render_sync;
+mod vertex_check;
 mod scene_model;
 mod scripts;
 mod settings;

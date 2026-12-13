@@ -53,6 +53,7 @@ pub fn ref_key(path: &Path) -> String {
 /// Eine Render-Instanz einer Referenzdatei relativ zu deren Wurzel (Mesh-/Material-Ids lokal zur Datei).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Template {
+    pub source: crate::vertex_check::Source,
     /// `mesh` = Index im Batch der Datei, `material` = Position in den Materialien der Datei + 1 (0 = Standard),
     /// `model` = Weltmatrix innerhalb der Datei, `lod.center` in Dateikoordinaten.
     pub inst: render::SceneInstance,
@@ -93,7 +94,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
         .filter(|&i| rs.instances[i].visible && !rs.selection_only(i))
-        .map(|i| Template { inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i] })
+        .map(|i| Template { source: rs.slot_source[i], inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i] })
         .collect();
     let decal_meshes = crate::terrain_decals::decal_meshes(&doc, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));
     let nested = doc
@@ -130,6 +131,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
 /// Instanz einer Referenzdatei mit globalen Ids, relativ zur Wurzel der Datei (inkl. verschachtelter Dateien).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlatInstance {
+    pub source: crate::vertex_check::Source,
     pub overrides: render::gsl::Overrides,
     pub model: Mat4,
     pub mesh: MeshId,
@@ -476,6 +478,7 @@ impl RefLibrary {
             .templates
             .iter()
             .map(|t| FlatInstance {
+                source: t.source,
                 model: t.inst.model,
                 mesh: MeshId(l.mesh_base + t.inst.mesh.0),
                 material: (t.inst.material > 0 && t.inst.material <= l.material_count).then(|| l.material_base + t.inst.material - 1),
@@ -1014,6 +1017,7 @@ pub(crate) mod tests {
     #[test]
     fn shadow_proxies_get_lod0_range_of_impostor() {
         let base = FlatInstance {
+            source: crate::vertex_check::Source { node: NodeId::from_index(0), attributes: Default::default() },
             model: Mat4::IDENTITY,
             mesh: MeshId(0),
             material: None,
@@ -1048,6 +1052,7 @@ pub(crate) mod tests {
     #[test]
     fn flat_instance_composition_transforms_model_and_lod_center() {
         let f = FlatInstance {
+            source: crate::vertex_check::Source { node: NodeId::from_index(0), attributes: Default::default() },
             model: Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
             mesh: MeshId(0),
             material: None,
