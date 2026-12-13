@@ -391,6 +391,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             crate::view_overlay::paint_bounding_volumes(&painter, o, &view);
         }
         if let Some(transform) = &st.modal_transform {
+            transform.draw_group_crosses(&painter, &view, &o.map);
             if st.transform_guides {
                 transform.draw_guides(&painter, &view);
             }
@@ -765,7 +766,7 @@ mod tests {
         let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
         let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
         let foliage = crate::foliage::FoliageState::start(&map, || {});
-        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None }
+        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None, skin: Default::default() }
     }
 
     fn node(o: &OpenMap, name: &str) -> scene::NodeId {

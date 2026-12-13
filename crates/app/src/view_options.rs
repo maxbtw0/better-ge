@@ -22,6 +22,8 @@ pub struct ShowFlags {
     pub notes: bool,
     pub terrain_wireframe: bool,
     pub terrain_decals: bool,
+    /// Bones der Skins als Symbol mit Linie zum Eltern-Bone.
+    pub bones: bool,
 }
 
 impl Default for ShowFlags {
@@ -37,6 +39,7 @@ impl Default for ShowFlags {
             notes: true,
             terrain_wireframe: false,
             terrain_decals: true,
+            bones: true,
         }
     }
 }
@@ -57,6 +60,8 @@ pub struct PickFlags {
     /// `nonRenderable`-Shapes (z. B. Kollisionen).
     pub non_renderable: bool,
     pub terrain_decals: bool,
+    /// Bone-Symbole (GE: „Einzelne Gewichtsknoten“).
+    pub bones: bool,
 }
 
 impl Default for PickFlags {
@@ -73,6 +78,7 @@ impl Default for PickFlags {
             notes: true,
             non_renderable: true,
             terrain_decals: false,
+            bones: true,
         }
     }
 }

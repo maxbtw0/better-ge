@@ -84,6 +84,7 @@ pub struct ScenegraphState {
     pub request_rename: bool,
     /// Vom Kontextmenü: Auswahl fokussieren (die App bewegt die Kamera).
     pub request_focus: bool,
+    bones: crate::scene_model::BoneCache,
 }
 
 impl ScenegraphState {
@@ -371,8 +372,10 @@ fn row_ui(
     }
     let icon_x = x0 + indent + 2.0;
     let kind = map.kind(n);
-    let icon_size = if kind == NodeKind::TransformGroup { theme.font_size + 5.0 } else { theme.font_size };
-    painter.text(egui::pos2(icon_x, rect.center().y), Align2::LEFT_CENTER, kind_icon(kind), FontId::proportional(icon_size), text_color);
+    let bone = kind == NodeKind::TransformGroup && st.bones.get(map).contains(&n);
+    let icon_size = if kind == NodeKind::TransformGroup && !bone { theme.font_size + 5.0 } else { theme.font_size };
+    let icon = crate::scene_model::node_icon(kind, bone);
+    painter.text(egui::pos2(icon_x, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(icon_size), text_color);
     let name_x = icon_x + theme.font_size + 9.0;
     let eye_icon = if map.own_visibility(n) { icons::EYE } else { icons::EYE_SLASH };
     let eye_color = if eye.hovered() { ui.visuals().strong_text_color() } else { theme.text_weak.c() };

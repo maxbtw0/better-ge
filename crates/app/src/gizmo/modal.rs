@@ -285,6 +285,29 @@ impl ModalTransform {
         )
     }
 
+    /// Kleines Achsenkreuz an jeder verschobenen TransformGroup (sie hat sonst keine sichtbare Geometrie).
+    pub fn draw_group_crosses(&self, painter: &egui::Painter, view: &View, map: &scene::MapDocument) {
+        for t in &self.targets {
+            if map.kind(t.node) != scene::NodeKind::TransformGroup {
+                continue;
+            }
+            let Some(world) = map.world_matrix(t.node) else { continue };
+            let p = world.w_axis.truncate();
+            let Some(c) = view.project(p) else { continue };
+            // ~14 px Armlänge unabhängig vom Abstand
+            let len = 14.0;
+            for (i, color) in COL_AXIS.into_iter().enumerate() {
+                let dir = screen_axis(view, p, world.col(i).truncate().normalize_or_zero());
+                if dir.length_squared() < 1e-6 {
+                    continue;
+                }
+                let d = dir.normalize() * len;
+                painter.line_segment([pos(c - d), pos(c + d)], Stroke::new(2.0, color));
+            }
+            painter.circle_filled(pos(c), 2.5, egui::Color32::WHITE);
+        }
+    }
+
     pub fn draw_guides(&self, painter: &egui::Painter, view: &View) {
         if self.constraint == Constraint::Free {
             return;

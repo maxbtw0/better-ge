@@ -333,7 +333,7 @@ impl App {
         ui.add_enabled_ui(false, |ui| ui.menu_button("Physikalische Auswahl", |_| {})).response.on_disabled_hover_text(NOT_AVAILABLE);
         changed |= ui.checkbox(&mut sh.bounding_volumes, "Form BVs").on_hover_text("Bounding-Kugeln der ausgewählten Shapes.").changed();
         changed |= ui.checkbox(&mut sh.cameras, "Kameras").changed();
-        unavailable(ui, "Bones");
+        changed |= ui.checkbox(&mut sh.bones, "Bones").on_hover_text("Gelenke der Skins als Knochen-Symbol mit Linie zum Eltern-Bone.").changed();
         unavailable(ui, "Navigation Meshes");
         unavailable(ui, "Dynamik");
         changed |= ui.checkbox(&mut sh.selected, "Ausgewählt").on_hover_text("Auswahl im Viewport hervorheben.").changed();
@@ -364,8 +364,7 @@ impl App {
         changed |= ui.checkbox(&mut p.meshes, "Meshes").changed();
         changed |= ui.checkbox(&mut p.notes, "Notizen").changed();
         changed |= ui.checkbox(&mut p.non_renderable, "Nicht darstellbar").on_hover_text("nonRenderable-Shapes (z. B. Kollisionen) per Klick auswählbar.").changed();
-        let mut bones = false;
-        ui.add_enabled(false, egui::Checkbox::new(&mut bones, "Einzelne Gewichtsknoten")).on_disabled_hover_text(NOT_AVAILABLE);
+        changed |= ui.checkbox(&mut p.bones, "Einzelne Gewichtsknoten").on_hover_text("Bone-Symbole im Viewport anklickbar.").changed();
         changed |= ui.checkbox(&mut p.terrain_decals, "Terrain-Decals").changed();
         if !(p.lights || p.audio || p.cameras) {
             // nichts weiter: Symbole bleiben sichtbar, sind aber nicht klickbar

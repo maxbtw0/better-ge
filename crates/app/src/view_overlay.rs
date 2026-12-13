@@ -21,6 +21,10 @@ pub const ICON_PICK_PX: f32 = 11.0;
 /// Bis zu dieser Entfernung werden Lichter/Audioquellen gezeichnet (m).
 const ICON_DISTANCE: f32 = 600.0;
 
+/// Bones (oft viele pro Fahrzeug) nur aus der Nähe.
+const BONE_DISTANCE: f32 = 60.0;
+pub const BONE_COLOR: Color32 = Color32::from_rgb(235, 225, 200);
+
 pub const LIGHT_COLOR: Color32 = Color32::from_rgb(255, 240, 60);
 pub const LIGHT_DIR_COLOR: Color32 = Color32::from_rgb(255, 40, 255);
 
@@ -28,6 +32,7 @@ pub const LIGHT_DIR_COLOR: Color32 = Color32::from_rgb(255, 40, 255);
 #[derive(Default)]
 pub struct IconCache {
     revision: Option<u64>,
+    /// Bones erscheinen hier als `TransformGroup` (andere TransformGroups haben kein Symbol).
     nodes: Vec<(NodeId, NodeKind)>,
 }
 
@@ -44,6 +49,7 @@ impl IconCache {
                     matches!(k, NodeKind::Light | NodeKind::Camera | NodeKind::AudioSource | NodeKind::Note).then_some((n, k))
                 })
                 .collect();
+            self.nodes.extend(crate::scene_model::skin_bones(map).into_iter().map(|b| (b, NodeKind::TransformGroup)));
         }
         &self.nodes
     }
@@ -55,6 +61,7 @@ fn shown(kind: NodeKind, show: &ShowFlags) -> bool {
         NodeKind::Camera => show.cameras,
         NodeKind::AudioSource => show.audio,
         NodeKind::Note => show.notes,
+        NodeKind::TransformGroup => show.bones,
         _ => false,
     }
 }
@@ -65,6 +72,7 @@ fn pickable(kind: NodeKind, pick: &PickFlags) -> bool {
         NodeKind::Camera => pick.cameras,
         NodeKind::AudioSource => pick.audio,
         NodeKind::Note => pick.notes,
+        NodeKind::TransformGroup => pick.bones,
         _ => false,
     }
 }
@@ -74,6 +82,7 @@ fn icon(kind: NodeKind) -> &'static str {
         NodeKind::Light => icons::LIGHTBULB,
         NodeKind::Camera => icons::VIDEO_CAMERA,
         NodeKind::AudioSource => icons::SPEAKER_HIGH,
+        NodeKind::TransformGroup => icons::BONE,
         _ => icons::NOTE,
     }
 }
@@ -90,7 +99,11 @@ fn visible_nodes<'a>(cache: &'a mut IconCache, map: &'a MapDocument, view: &'a V
         }
         let world = map.world_matrix(n)?;
         let p = world.w_axis.truncate();
-        let far = matches!(kind, NodeKind::Light | NodeKind::AudioSource) && p.distance(view.eye) > ICON_DISTANCE;
+        let far = match kind {
+            NodeKind::Light | NodeKind::AudioSource => p.distance(view.eye) > ICON_DISTANCE,
+            NodeKind::TransformGroup => p.distance(view.eye) > BONE_DISTANCE,
+            _ => false,
+        };
         let is_view = kind == NodeKind::Camera && p.distance(view.eye) < 0.5;
         (!far && !is_view).then_some((n, kind, world))
     })
@@ -167,6 +180,15 @@ pub fn paint_light(painter: &egui::Painter, view: &View, map: &MapDocument, n: N
 /// Zeichnet Lichtformen, Symbole und Notiztexte.
 pub fn paint(painter: &egui::Painter, cache: &mut IconCache, map: &MapDocument, view: &View, show: ShowFlags, accent: Color32) {
     let list: Vec<_> = visible_nodes(cache, map, view, show).collect();
+    // Bones: Linie zum Eltern-Bone (Skelett)
+    let bones: std::collections::HashSet<NodeId> = list.iter().filter(|(_, k, _)| *k == NodeKind::TransformGroup).map(|(n, _, _)| *n).collect();
+    for (n, _, world) in list.iter().filter(|(_, k, _)| *k == NodeKind::TransformGroup) {
+        let Some(parent) = map.parent(*n).filter(|p| bones.contains(p)) else { continue };
+        let Some(pw) = map.world_matrix(parent) else { continue };
+        let selected = map.selection.contains(*n);
+        let c = if selected { accent } else { BONE_COLOR.gamma_multiply(0.8) };
+        line3(painter, view, pw.w_axis.truncate(), world.w_axis.truncate(), Stroke::new(if selected { 2.0 } else { 1.0 }, c));
+    }
     for (n, kind, world) in &list {
         let selected = map.selection.contains(*n);
         if *kind == NodeKind::Light {
@@ -181,9 +203,13 @@ pub fn paint(painter: &egui::Painter, cache: &mut IconCache, map: &MapDocument, 
         }
         let Some(q) = view.project(world.w_axis.truncate()) else { continue };
         let q = pos(q);
-        let fg = if selected { accent } else { Color32::WHITE };
-        painter.circle_filled(q, 9.0, Color32::from_black_alpha(150));
-        painter.text(q, Align2::CENTER_CENTER, icon(*kind), FontId::proportional(13.0), fg);
+        let fg = if selected { accent } else if *kind == NodeKind::TransformGroup { BONE_COLOR } else { Color32::WHITE };
+        let (r, size) = if *kind == NodeKind::TransformGroup { (7.5, 11.0) } else { (9.0, 13.0) };
+        painter.circle_filled(q, r, Color32::from_black_alpha(150));
+        if selected {
+            painter.circle_stroke(q, r, Stroke::new(1.5, accent));
+        }
+        painter.text(q, Align2::CENTER_CENTER, icon(*kind), FontId::proportional(size), fg);
         if *kind == NodeKind::Note {
             if let Some(text) = map.attr(*n, "text").filter(|t| !t.is_empty()) {
                 painter.text(q + egui::vec2(12.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(12.0), fg);
