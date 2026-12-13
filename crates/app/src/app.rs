@@ -1032,7 +1032,8 @@ impl BetterGeApp {
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
         self.vertex_check = Default::default();
-        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None });
+        let skin = crate::skinning::Skinning::new(&map, &table);
+        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
         if let Some(path) = path {
             self.config.push_recent(path);
         }
@@ -1259,6 +1260,23 @@ impl BetterGeApp {
         let Some(rs) = frame.wgpu_render_state() else { return };
         let mut r = rs.renderer.write();
         let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        // CPU-Skinning: Skins, deren Bones sich relativ zum Shape bewegt haben, verformen und hochladen
+        if !changes.is_empty() || rebuild {
+            for n in o.skin.affected(&o.map, &o.table, &changes, rebuild) {
+                let Some(d) = o.skin.deform(&o.map, &o.table, n) else { continue };
+                upload_skin(&mut res.scene, &rs.queue, &o.table, &d);
+                let deformed = o.skin.deformed_nodes().contains(&n);
+                slots.extend(o.sync.set_skinned(n, deformed.then(|| d.positions.clone()), d.sphere));
+            }
+            if rebuild {
+                // neu extrahierte Instanzen kennen die (weiterhin hochgeladene) Verformung noch nicht
+                for n in o.skin.deformed_nodes() {
+                    if let Some(d) = o.skin.current(&o.map, &o.table, n) {
+                        o.sync.set_skinned(n, Some(d.positions.clone()), d.sphere);
+                    }
+                }
+            }
+        }
         if let Some(lines) = self.panels.viewport.splines.lines_if_changed(&o.map, &spline_changes) {
             res.scene.set_lines(&rs.device, &lines);
             ctx.request_repaint();
@@ -2026,5 +2044,18 @@ mod tests {
     fn speed_formatting() {
         assert_eq!(fmt_speed(30.0), "30");
         assert_eq!(fmt_speed(0.5), "0.5");
+    }
+}
+
+/// Verformte Skin-Vertices in die Geometrie-Arena schreiben (alle Teile des Meshes liegen zusammenhängend).
+fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
+    let Some(sm) = table.shapes.get(&d.shape_id) else { return };
+    let Some(src) = &sm.skin else { return };
+    let ids: Vec<render::MeshId> = sm.parts.iter().flatten().copied().collect();
+    let first = sm.parts.iter().zip(&src.part_bases).find_map(|(p, &base)| Some(scene.mesh_base_vertex((*p)?)? - base as i32));
+    if let Some(first) = first {
+        if !scene.write_vertices(queue, first, &d.vertices, &ids, d.sphere) {
+            tracing::warn!("Skin von Shape {} nicht hochgeladen", d.shape_id);
+        }
     }
 }

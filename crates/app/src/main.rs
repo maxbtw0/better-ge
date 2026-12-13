@@ -33,6 +33,7 @@ mod render_sync;
 mod vertex_check;
 mod scene_model;
 mod scripts;
+mod skinning;
 mod settings;
 mod terrain_decals;
 mod terrain_tex;

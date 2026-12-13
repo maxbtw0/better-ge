@@ -108,7 +108,8 @@ Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
 - Basegame-Sweep (`data/**/*.i3d.shapes`, 5061 Dateien): Skin ohne Single Blend 1382, Single Blend + 0x80000000
   1535 (davon 444 mit 0x40000000), Single Blend ohne 0x80000000 19.
 - Editor: `render_sync::MergedShape` teilt Merged Meshes in Draw-Teile pro (Subset, Bone); die beiden anderen Fälle
-  werden in der Ausgangspose gezeichnet (Verformung beim Bewegen der Bones fehlt noch).
+  verformt `app::skinning` auf der CPU (Bind-Pose = Pose beim Öffnen der Map [H]). Teilen sich mehrere Shape-Nodes
+  ein gewichtetes Mesh, sehen alle die zuletzt berechnete Verformung (gemeinsamer Vertexbereich).
 
 ### UV-Konvention [V, 2026-12-09]
 - **V zeigt nach oben** (OpenGL/Maya): `v = 0` ist die *unterste* Bildzeile, DDS/PNG speichern die oberste Zeile

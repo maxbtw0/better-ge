@@ -35,6 +35,8 @@ pub struct OpenMap {
     pub fields_config: field_toolkit::FieldConfigState,
     /// Strahl durch die Viewport-Mitte (letzter Frame) – „an der Blickposition“.
     pub last_view_ray: Option<crate::picking::Ray>,
+    /// CPU-Skinning (Bind-Pose beim Öffnen, aktuelle Verformung).
+    pub skin: crate::skinning::Skinning,
 }
 
 /// Zustand aller Panels (UI-unabhängig von der Dock-Anordnung).

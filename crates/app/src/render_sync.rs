@@ -32,6 +32,8 @@ pub struct ShapeMeshes {
     pub sphere: Vec4,
     /// Merged Mesh: Teile pro (Subset, Bone) statt `parts` (dort dann `None`).
     pub merged: Option<Arc<MergedShape>>,
+    /// Gewichteter Skin / Single Blend im Shape-Raum: Daten fürs CPU-Skinning.
+    pub skin: Option<Arc<crate::skinning::SkinSource>>,
 }
 
 /// Merged Mesh (Options `SKIN | SINGLE_BLEND | NO_BIND_POSE`): Jeder Vertex liegt im lokalen Raum seines Bones
@@ -180,6 +182,7 @@ fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Me
             parts.push(MeshPart { first_index: s.first_index, index_count: s.num_indices, base_vertex: base });
         }
         let first = batch.vertices.len();
+        let gpu_parts = parts.clone();
         let merged = is_merged_mesh(mesh).then(|| merged_layout(mesh, &indices, &parts));
         let ids = match &merged {
             None => batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), &indices, &parts),
@@ -206,7 +209,8 @@ fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Me
                 (vec![None; parts.len()], Some(Arc::new(MergedShape { indices: Arc::new(idx), parts: mparts })))
             }
         };
-        table.shapes.insert(mesh.id, ShapeMeshes { attributes: crate::vertex_check::Attributes::from_mesh(mesh), parts, sphere, merged });
+        let skin = crate::skinning::SkinSource::from_mesh(mesh, &batch.vertices[first..], &gpu_parts).map(Arc::new);
+        table.shapes.insert(mesh.id, ShapeMeshes { attributes: crate::vertex_check::Attributes::from_mesh(mesh), parts, sphere, merged, skin });
     }
 }
 
@@ -330,6 +334,8 @@ pub struct RenderSync {
     pub merged_indices: HashMap<u32, Arc<Vec<u32>>>,
     /// Slots, die ein Bone bewegt.
     bone_slots: HashMap<NodeId, Vec<u32>>,
+    /// Verformte Positionen (Shape-Raum) der Skin-Shapes, siehe [`crate::skinning`] – fürs Picking.
+    pub skinned_positions: HashMap<NodeId, Arc<Vec<[f32; 3]>>>,
     slot_lod: Vec<SlotLod>,
     /// terrainDecal-Eigenschaften pro Slot.
     pub slot_decal: Vec<Option<DecalInfo>>,
@@ -618,6 +624,21 @@ impl RenderSync {
         self.node_slots.insert(n, (start, self.instances.len() as u32 - start));
     }
 
+    /// Verformung eines Skin-Shapes übernehmen (`None` = Ruhelage): Bounding-Spheres und Picking. Rückgabe: Slots.
+    pub fn set_skinned(&mut self, node: NodeId, positions: Option<Arc<Vec<[f32; 3]>>>, sphere: Vec4) -> Vec<u32> {
+        match positions {
+            Some(p) => self.skinned_positions.insert(node, p),
+            None => self.skinned_positions.remove(&node),
+        };
+        let Some(&(start, count)) = self.node_slots.get(&node) else { return Vec::new() };
+        for i in start as usize..(start + count) as usize {
+            self.slot_sphere[i] = sphere;
+            self.spheres[i] = world_sphere(&self.instances[i].model, sphere);
+            self.pick_tree.refit(&self.spheres, i, i + 1);
+        }
+        (start..start + count).collect()
+    }
+
     /// Blendet die Meshes von terrainDecal-Slots je nach Darstellung aus/ein ([`DecalInfo::hide_mesh`]).
     /// Rückgabe: geänderte Slots.
     pub fn apply_decal_visibility(&mut self, projected: bool, hide_not_in_viewports: bool) -> Vec<u32> {
@@ -899,8 +920,8 @@ pub(crate) mod tests {
     pub(crate) fn table() -> MeshTable {
         let mut t = MeshTable::default();
         let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
-        t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s, merged: None });
-        t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s, merged: None });
+        t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s, merged: None, skin: None });
+        t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s, merged: None, skin: None });
         t
     }
 

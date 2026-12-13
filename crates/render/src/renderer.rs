@@ -2124,6 +2124,30 @@ impl SceneRenderer {
         Ok(base)
     }
 
+    /// Erster Vertex eines Meshes in der Arena.
+    pub fn mesh_base_vertex(&self, id: MeshId) -> Option<i32> {
+        self.meshes.get(id.0 as usize).map(|m| m.base_vertex)
+    }
+
+    /// Überschreibt Vertices ab `first_vertex` (Arena) – CPU-Skinning. `meshes` bekommen die lokale
+    /// Bounding-Sphere `sphere`; ihre Instanzen danach mit [`Self::update_instance`] neu schreiben.
+    pub fn write_vertices(&mut self, queue: &wgpu::Queue, first_vertex: i32, vertices: &[Vertex], meshes: &[MeshId], sphere: Vec4) -> bool {
+        let vsize = std::mem::size_of::<Vertex>() as u64;
+        let (Ok(first), false) = (u64::try_from(first_vertex), vertices.is_empty()) else { return false };
+        if (first + vertices.len() as u64) * vsize > self.vertices.len {
+            return false;
+        }
+        queue.write_buffer(&self.vertices.buffer, first * vsize, bytemuck::cast_slice(vertices));
+        for m in meshes {
+            if let Some(r) = self.meshes.get_mut(m.0 as usize) {
+                r.sphere = sphere;
+                self.mesh_spheres[m.0 as usize] = sphere;
+            }
+        }
+        self.cull_dirty = true;
+        true
+    }
+
     /// Anzahl der Meshes in der Arena (nächste Id von [`Self::append_geometry`]).
     pub fn mesh_count(&self) -> u32 {
         self.meshes.len() as u32

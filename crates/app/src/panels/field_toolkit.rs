@@ -713,7 +713,7 @@ mod tests {
         let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
         let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
         let foliage = crate::foliage::FoliageState::start(&map, || {});
-        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None }
+        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None, skin: Default::default() }
     }
 
     /// Fenster mit und ohne Felder/Auswahl zeichnen (kein Absturz), Schaltfläche „Quadrat“ legt ein Feld an.
