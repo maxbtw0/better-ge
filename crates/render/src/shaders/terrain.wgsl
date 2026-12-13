@@ -814,7 +814,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     if (dfade > 0.0 && sh > 0.0) {
         sh = min(sh, displacement_shadow(lp, dfade));
     }
-    var c = albedo * (sun * ndl * sh + sky_ambient(n) * cam.material_options.w);
+    var c = albedo * (sun * ndl * sh + local_diffuse(in.world_pos, n) + sky_ambient(n) * cam.material_options.w);
     if (debug_view() != 0u) {
         // Terrain: keine Glätte/Metalligkeit/Spiegelung, AO = 1, keine Vertexfarbe; Normal Map nicht einzeln abrufbar
         var d = debug_in_default(in.world_pos, n, albedo);

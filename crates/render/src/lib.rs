@@ -17,6 +17,7 @@ pub mod foliage;
 pub mod foliage_gpu;
 mod decal_gpu;
 pub mod geometry;
+pub mod lights;
 pub mod material;
 pub mod math;
 pub mod mesh;
@@ -98,6 +99,7 @@ pub use terrain_textures::{
 };
 pub use target::{Blitter, RenderTarget};
 pub use shadow::{ShadowSettings, CASCADES};
+pub use lights::{LocalLight, MAX_LOCAL_LIGHTS};
 
 #[cfg(test)]
 mod shader_tests {

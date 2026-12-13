@@ -243,6 +243,19 @@ materialHolder terrainDecal renderedInViewports distanceBlending occluder`, Mask
 | Form | Materialien / Draw Calls | Anzahl `materialIds` / Anzahl Subsets | – | [H] |
 | Form | BV Radius / center | Bounding-Sphere der Mesh-Entity | – | [V] |
 | Form | Vertex Kompressionsbereich | `vtx_compression` der Mesh-Entity (`vertexCompressionRange`) | – | [H] |
+| Licht | (statt „Form“ bei `<Light>`) Typ | `type` (`point`, `spot`, `directional`, `ambient`) | immer geschrieben | [V] Namen (mapUS, Basegame, `editor.exe`) |
+| Licht | Diffuse / Specular | `emitDiffuse` / `emitSpecular` | immer geschrieben, true | [V] |
+| Licht | Lichtstreuung / Intensität / Streukegel | `scattering` (nur `true` geschrieben) / `scatteringIntensity` / `scatteringConeAngle` | false / 1 / 0 | Namen [V], Standard [H] |
+| Licht | Reichweite / Farbe R G B / Kegelwinkel / Abfallen | `range` / `color="r g b"` / `coneAngle` / `dropOff` | 500 / 1 1 1 / 60 / 5 | [V] (GE „Erstellen → Licht“, samples/lichter.i3d); `coneAngle`/`dropOff` schreibt GE nur bei Spots |
+| Licht | IES Profil | `iesProfileFileId` (File-ID) | – | [V] Name |
+| Licht | Cast Shadow Map | `castShadowMap` (nur `true` geschrieben) | false | [V] |
+| Licht | Schattenkarte Bias / Slope Scale Bias / Slope Clamp | `depthMapBias` / `depthMapSlopeScaleBias` / `depthMapSlopeClamp` | 0.0012 / 2 / 0.0005 | [V] (GE zeigt 3 Nachkommastellen: 0.001) |
+| Licht | Shadow Map Auflösung / Fernabstand / Extrusionsabstand | `depthMapResolution` / `shadowFarDistance` / `shadowExtrusionDistance` | 1024 / 1000 / 200 | [V] |
+| Licht | Num Splits / Auto Split Distance Parameter | `numShadowMapSplits` / `shadowMapSplitDistancesParameter` (GE schreibt sie nur bei Richtungslichtern, dort 5 / 0.9) | 1 / 0.9 | [V] |
+| Licht | Split Distance #1–#8 | `shadowMapSplitDistance%u` (`editor.exe`) | automatisch | [H] Index-Basis unbekannt, im Panel noch nicht editierbar |
+| Licht | Final Cascade Fixed Bbox Min/Max | `lastShadowMapSplitBboxMin` / `…Max` (`"x,y,z"`, Komma!) | – | [V] |
+| Licht | Weiche Schatten Licht Größe / Lichtabstand / Tiefenverzerrungsfaktor / max. Halbschatten | `softShadowsLightSize` / `softShadowsLightDistance` / `softShadowsDepthBiasFactor` / `softShadowsMaxPenumbraSize` | 0.5 (Spot 0.01) / 15 / 1 (Spot 5) / 0.5 | [V] |
+| Licht | Dynamisch, Scattering Richtung X/Y/Z, Shadow Map Viewer | kein XML-Attribut gefunden | – | [H] nicht gespeichert, im Panel weggelassen |
 | Sichtb. | Parent verwenden | kein Attribut: an = keines der Bedingungsattribute gesetzt | an | [H] (GE kennt „Vis. Cond. Use Parent“, schreibt aber kein eigenes Attribut) |
 | Sichtb. | Minute des Tages (Start/Ende) | `minuteOfDayStart` / `minuteOfDayEnd` | nicht gesetzt | [V] |
 | Sichtb. | Tag des Jahres (Start/Ende) | `dayOfYearStart` / `dayOfYearEnd` | nicht gesetzt | [V] |

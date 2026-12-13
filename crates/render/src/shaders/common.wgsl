@@ -92,6 +92,56 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return mix(s * 0.25, 1.0, fade);
 }
 
+// ---------------------------------------------------------------- Punkt- und Spotlichter (render::lights)
+
+const MAX_LOCAL_LIGHTS: u32 = 64u;
+
+struct LocalLight {
+    pos_range: vec4<f32>,  // xyz Position, w Reichweite
+    dir_cos: vec4<f32>,    // xyz Abstrahlrichtung, w cos(halber Kegelwinkel), -2 = Punktlicht
+    color_drop: vec4<f32>, // rgb Farbe (linear), w dropOff
+    flags: vec4<f32>,      // x diffus, y spiegelnd
+};
+
+struct LocalLights {
+    count: vec4<u32>,
+    lights: array<LocalLight, 64>,
+};
+
+@group(0) @binding(6) var<uniform> local_lights: LocalLights;
+
+fn local_light_count() -> u32 {
+    return min(local_lights.count.x, MAX_LOCAL_LIGHTS);
+}
+
+// Richtung zum Licht (xyz) und Abschwächung (w) an `world_pos` [H]: weich auf 0 bei der Reichweite,
+// Spots zusätzlich (cosθ − cos(Kegel/2)) / (1 − cos(Kegel/2)) hoch dropOff/4.
+fn local_light(i: u32, world_pos: vec3<f32>) -> vec4<f32> {
+    let li = local_lights.lights[i];
+    let d = li.pos_range.xyz - world_pos;
+    let dist = length(d);
+    let x = clamp(1.0 - (dist * dist) / max(li.pos_range.w * li.pos_range.w, 1e-6), 0.0, 1.0);
+    var att = x * x;
+    let l = d / max(dist, 1e-4);
+    if (li.dir_cos.w > -1.5) {
+        let t = clamp((dot(-l, li.dir_cos.xyz) - li.dir_cos.w) / max(1.0 - li.dir_cos.w, 1e-4), 0.0, 1.0);
+        att = att * pow(t, max(li.color_drop.w * 0.25, 0.01));
+    }
+    return vec4<f32>(l, att);
+}
+
+// Diffuse Bestrahlung aller Punkt-/Spotlichter (Lambert, für Terrain).
+fn local_diffuse(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var c = vec3<f32>(0.0);
+    let count = local_light_count();
+    for (var i = 0u; i < count; i = i + 1u) {
+        let a = local_light(i, world_pos);
+        let li = local_lights.lights[i];
+        c = c + li.color_drop.rgb * (a.w * max(dot(n, a.xyz), 0.0) * li.flags.x);
+    }
+    return c;
+}
+
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
     let sky = vec3<f32>(0.20, 0.23, 0.29);
     let ground = vec3<f32>(0.06, 0.055, 0.05);
@@ -266,7 +316,7 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
             }
             c = dbg_raw(tint * (0.55 + 0.45 * sqrt(clamp(lum, 0.0, 1.0))));
         }
-        case 10u: { c = sun * d.irr * d.shadow + indirect * cam.material_options.w; }
+        case 10u: { c = sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal) + indirect * cam.material_options.w; }
         case 11u: { c = d.spec; }
         case 12u: { c = indirect; }
         case 13u: {

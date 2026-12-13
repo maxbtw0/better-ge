@@ -207,6 +207,8 @@ impl BetterGeApp {
                     config.apply_to_render(&mut rs, supports_wireframe);
                     rs
                 },
+                scene_lights: Default::default(),
+                light_nodes: Default::default(),
                 has_wgpu,
                 stats: Default::default(),
                 last_outcome: Default::default(),
@@ -902,7 +904,7 @@ impl BetterGeApp {
         let terrain_cpu = terrain.clone().map(std::sync::Arc::new);
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
-        apply_sun(&mut self.panels.viewport.render_settings, &map);
+        apply_lights(&mut self.panels.viewport, &map);
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -1213,11 +1215,11 @@ impl BetterGeApp {
             splines_changed: changes.splines_changed.clone(),
             ..Default::default()
         };
-        // Avoid scanning the entire scene for the sun on every camera movement.
-        if changes.structure_changed || changes.attributes_changed.iter().chain(&changes.transforms_changed)
-            .any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::Light)
+        // Lichter nur neu sammeln, wenn sich ein Licht oder ein Vorfahr eines Lichts geändert hat.
+        if changes.structure_changed
+            || changes.attributes_changed.iter().chain(&changes.transforms_changed).any(|n| self.panels.viewport.light_nodes.contains(n))
         {
-            apply_sun(&mut self.panels.viewport.render_settings, &o.map);
+            apply_lights(&mut self.panels.viewport, &o.map);
         }
         let mut rebuild = std::mem::take(&mut self.force_instance_upload);
         if changes.materials_changed || changes.files_changed {
@@ -1880,21 +1882,46 @@ impl eframe::App for BetterGeApp {
     }
 }
 
-/// Richtungslicht der Szene als Beleuchtung übernehmen. Nur ein sichtbares `sun` aktiviert den Himmel.
-fn apply_sun(st: &mut render::RenderSettings, map: &scene::MapDocument) {
-    let d = render::RenderSettings::default();
-    let sun = map.sun_light();
-    st.show_sky = sun.is_some_and(|s| map.name(s.node).eq_ignore_ascii_case("sun"));
-    match sun {
-        Some(s) => {
-            st.sun_direction = s.direction;
-            st.sun_color = s.color;
-        }
-        None => {
-            st.sun_direction = d.sun_direction;
-            st.sun_color = d.sun_color;
+/// Lichter der Szene in den Viewport übernehmen (siehe [`apply_lighting`]).
+fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::MapDocument) {
+    let lights = map.scene_lights();
+    let mut nodes = std::collections::HashSet::new();
+    for &n in &lights.nodes {
+        let mut cur = Some(n);
+        while let Some(c) = cur.filter(|&c| nodes.insert(c)) {
+            cur = map.parent(c);
         }
     }
+    vp.light_nodes = nodes;
+    vp.scene_lights = std::sync::Arc::new(apply_lighting(&mut vp.render_settings, &lights));
+}
+
+/// Beleuchtung aus den Szenenlichtern (Roadmap „Viewport-Beleuchtung“):
+/// - Richtungslicht (die Sonne ist ein gewöhnliches `directional`-Licht, bevorzugt mit Namen `sun`): Richtung, Farbe,
+///   Himmel; Schatten nur mit `castShadowMap`.
+/// - Nur Punkt-/Spotlichter: keine Sonne, kein Himmel – die Lichter bestimmen die direkte Beleuchtung.
+/// - Gar keine sichtbaren Lichter: neutrale Standardbeleuchtung ohne Schatten (wie Blenders Solid-Ansicht).
+fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) -> Vec<render::LocalLight> {
+    let d = render::RenderSettings::default();
+    st.show_sky = lights.sun.is_some();
+    st.sun_direction = lights.sun.map_or(d.sun_direction, |s| s.direction);
+    st.sun_color = lights.sun.map_or(d.sun_color, |s| s.color);
+    st.sun_intensity = if lights.sun.is_none() && !lights.local.is_empty() { 0.0 } else { d.sun_intensity };
+    st.sun_shadows = lights.sun.is_some_and(|s| s.cast_shadow);
+    lights
+        .local
+        .iter()
+        .map(|l| render::LocalLight {
+            position: l.position,
+            direction: l.direction,
+            color: l.color,
+            range: l.range,
+            cone_angle: l.cone_angle,
+            drop_off: l.drop_off,
+            diffuse: l.diffuse,
+            specular: l.specular,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1902,23 +1929,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sky_requires_a_visible_directional_sun() {
+    fn any_visible_directional_light_is_the_sun() {
         let mut settings = render::RenderSettings::default();
         for (lights, expected) in [
             (r#"<Light name="SuN" type="directional" rotation="-30 0 0" nodeId="1"/>"#, true),
             ("", false),
-            (r#"<Light name="fill" type="directional" nodeId="1"/>"#, false),
+            (r#"<Light name="fill" type="directional" nodeId="1"/>"#, true),
             (r#"<Light name="sun" type="point" nodeId="1"/>"#, false),
             (r#"<TransformGroup name="hidden" visibility="false" nodeId="2">
                 <Light name="sun" type="directional" nodeId="1"/>
             </TransformGroup>"#, false),
         ] {
-            let xml = format!(r#"<i3D name="test" version="1.6"><Scene>{lights}</Scene></i3D>"#);
-            let doc = i3dxml::Document::from_bytes(xml.as_bytes()).unwrap();
-            let map = scene::MapDocument::from_document(doc, None, scene::PathConfig::with_data_dir("C:/game/data"));
-            apply_sun(&mut settings, &map);
+            apply_lighting(&mut settings, &light_map(lights).scene_lights());
             assert_eq!(settings.show_sky, expected, "{lights}");
         }
+    }
+
+    fn light_map(lights: &str) -> scene::MapDocument {
+        let xml = format!(r#"<i3D name="test" version="1.6"><Scene>{lights}</Scene></i3D>"#);
+        let doc = i3dxml::Document::from_bytes(xml.as_bytes()).unwrap();
+        scene::MapDocument::from_document(doc, None, scene::PathConfig::with_data_dir("C:/game/data"))
+    }
+
+    /// Roadmap „Viewport-Beleuchtung“: ohne Lichter neutral und schattenfrei, sonst bestimmen die Szenenlichter.
+    #[test]
+    fn scene_lights_drive_direct_lighting_and_shadows() {
+        let d = render::RenderSettings::default();
+        let mut st = d;
+        // keine Lichter: neutrale Standardsonne, keine Schatten
+        assert!(apply_lighting(&mut st, &light_map("").scene_lights()).is_empty());
+        assert_eq!((st.sun_intensity, st.sun_shadows, st.show_sky), (d.sun_intensity, false, false));
+        // nur ein Punktlicht: keine Sonne, das Licht wird übergeben
+        let local = apply_lighting(&mut st, &light_map(r#"<Light name="l" type="point" translation="1 2 3" color="1 0.5 0" range="6" nodeId="1"/>"#).scene_lights());
+        assert_eq!(st.sun_intensity, 0.0);
+        assert!(!st.sun_shadows);
+        assert_eq!(local.len(), 1);
+        assert_eq!((local[0].position, local[0].range, local[0].cone_angle), (render::glam::Vec3::new(1.0, 2.0, 3.0), 6.0, None));
+        // Sonne mit/ohne castShadowMap
+        apply_lighting(&mut st, &light_map(r#"<Light name="sun" type="directional" castShadowMap="true" nodeId="1"/>"#).scene_lights());
+        assert_eq!((st.sun_intensity, st.sun_shadows), (d.sun_intensity, true));
+        apply_lighting(&mut st, &light_map(r#"<Light name="sun" type="directional" nodeId="1"/>"#).scene_lights());
+        assert!(!st.sun_shadows);
     }
 
     #[test]

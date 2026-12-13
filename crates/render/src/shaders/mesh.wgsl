@@ -218,6 +218,11 @@ const PI: f32 = 3.14159265;
 // GGX/Smith/Schlick (Cook-Torrance), mit π multipliziert (Sonnenintensität = Lambert-Skala wie bisher).
 // `irr` = diffuse Bestrahlung (Standard: N·L; Baum-Shader: Licht von hinten über backfaceDiffuseScale).
 fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32) -> vec3<f32> {
+    return brdf_split(n, v, l, albedo, rough, metal, irr, 1.0);
+}
+
+// Wie brdf, spiegelnder Anteil mit `spec_scale` (emitSpecular der Lichter).
+fn brdf_split(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32, spec_scale: f32) -> vec3<f32> {
     let h = normalize(l + v);
     let ndl = max(dot(n, l), 0.0);
     let ndv = max(dot(n, v), 1e-4);
@@ -233,7 +238,7 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32,
     let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
     let spec = d * g * f / max(4.0 * ndl * ndv, 1e-4);
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metal);
-    return kd * albedo * irr + spec * PI * ndl;
+    return kd * albedo * irr + spec * (PI * ndl * spec_scale);
 }
 
 // Oberfläche an einer UV: Grundfarbe + Alpha (je nach Alpha-Quelle/Jahreszeiten-Atlas), Normal- und Gloss-Map roh.
@@ -324,6 +329,22 @@ fn diffuse_irr(mat: Material, ndl: f32) -> f32 {
     return irr;
 }
 
+// Beitrag der Punkt-/Spotlichter (render::lights); `diffuse_scale` 0 = nur spiegelnd (Debug-Ansicht).
+fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, diffuse_scale: f32) -> vec3<f32> {
+    var c = vec3<f32>(0.0);
+    let count = local_light_count();
+    for (var i = 0u; i < count; i = i + 1u) {
+        let a = local_light(i, world_pos);
+        if (a.w <= 0.0) {
+            continue;
+        }
+        let li = local_lights.lights[i];
+        let irr = diffuse_irr(mat, dot(n, a.xyz)) * li.flags.x * diffuse_scale;
+        c = c + brdf_split(n, v, a.xyz, albedo, rough, metal, irr, li.flags.y) * li.color_drop.rgb * a.w;
+    }
+    return c;
+}
+
 fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
     let pbr = pbr_values(mat, gloss, tex_on);
     let smoothness = pbr.x;
@@ -339,7 +360,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let rough = clamp(1.0 - smoothness, 0.04, 1.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
     let irr = diffuse_irr(mat, dot(n, l));
-    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun;
+    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 1.0);
     // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
@@ -360,7 +381,7 @@ fn lit_specular(mat: Material, albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, 
     let rough = clamp(1.0 - pbr.x, 0.04, 1.0);
     let metal = pbr.y;
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
-    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun;
+    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 0.0);
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
     let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);

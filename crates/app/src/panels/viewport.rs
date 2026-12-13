@@ -17,6 +17,10 @@ pub struct ViewportState {
     pub camera: EditorCamera,
     pub nav: NavSettings,
     pub render_settings: RenderSettings,
+    /// Punkt-/Spotlichter der Szene (aus `apply_lights`).
+    pub scene_lights: std::sync::Arc<Vec<render::LocalLight>>,
+    /// Lichter und ihre Vorfahren: Änderungen an diesen Knoten berechnen die Beleuchtung neu.
+    pub light_nodes: std::collections::HashSet<scene::NodeId>,
     pub has_wgpu: bool,
     pub stats: RenderStats,
     /// Letztes Navigationsergebnis (für die Repaint-Entscheidung).
@@ -328,6 +332,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                     }),
                     ..st.render_settings
                 },
+                lights: st.scene_lights.clone(),
                 time,
             },
         ));
@@ -646,6 +651,8 @@ mod tests {
             camera: EditorCamera::default(),
             nav: NavSettings::default(),
             render_settings: RenderSettings::default(),
+            scene_lights: Default::default(),
+            light_nodes: Default::default(),
             has_wgpu: true,
             stats: RenderStats::default(),
             last_outcome: NavOutcome::default(),
@@ -722,6 +729,8 @@ mod tests {
             camera,
             nav: NavSettings::default(),
             render_settings: RenderSettings::default(),
+            scene_lights: Default::default(),
+            light_nodes: Default::default(),
             has_wgpu: true,
             stats: RenderStats::default(),
             last_outcome: NavOutcome::default(),

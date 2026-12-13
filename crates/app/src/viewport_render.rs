@@ -34,6 +34,8 @@ pub struct ViewportCallback {
     pub size_px: [u32; 2],
     pub camera: CameraParams,
     pub settings: RenderSettings,
+    /// Punkt-/Spotlichter der Szene.
+    pub lights: std::sync::Arc<Vec<render::LocalLight>>,
     pub time: f32,
 }
 
@@ -55,6 +57,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.bound_generation = r.target.generation();
         }
         r.scene.settings = self.settings;
+        if !std::sync::Arc::ptr_eq(&r.scene.lights, &self.lights) {
+            r.scene.lights = self.lights.clone();
+        }
         r.scene.prepare(device, queue, &self.camera, self.time);
         r.scene.render_shadows(egui_encoder);
         r.scene.render(device, egui_encoder, &mut r.target);

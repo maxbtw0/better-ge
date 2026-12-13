@@ -76,6 +76,9 @@ pub struct RenderSettings {
     pub sun_color: Vec3,
     /// Sonnenschatten (Cascaded Shadow Maps).
     pub shadows: ShadowSettings,
+    /// Die Sonne wirft Schatten (`castShadowMap` des Richtungslichts; ohne Szenenlicht aus). Gilt zusätzlich zu
+    /// `shadows.enabled` (Benutzereinstellung).
+    pub sun_shadows: bool,
     /// Hintergrundfarbe (linear).
     pub clear_color: [f64; 4],
     /// Materialtexturen verwenden (aus = nur Farben/Zahlenwerte).
@@ -275,6 +278,7 @@ impl Default for RenderSettings {
             sun_intensity: DEFAULT_SUN_INTENSITY,
             sun_color: Vec3::new(1.0, 0.96, 0.9),
             shadows: ShadowSettings::default(),
+            sun_shadows: true,
             clear_color: [0.012, 0.013, 0.016, 1.0],
             textures: true,
             normal_maps: true,
@@ -971,6 +975,9 @@ struct TerrainUniform {
 pub struct SceneRenderer {
     config: RendererConfig,
     pub settings: RenderSettings,
+    /// Punkt- und Spotlichter der Szene (pro Bild auf die sichtbaren, nächsten begrenzt).
+    pub lights: std::sync::Arc<Vec<crate::lights::LocalLight>>,
+    lights_buf: wgpu::Buffer,
 
     vertices: GrowBuffer,
     indices: GrowBuffer,
@@ -1304,6 +1311,7 @@ impl SceneRenderer {
         // Hauptpässe: + Schattendaten (Uniform, Shadow-Map-Array, Vergleichs-Sampler); Shadow-Pässe nur 0–2
         let mut frame_entries = base_entries.to_vec();
         frame_entries.push(uniform_entry(3, std::mem::size_of::<ShadowUniform>() as u64));
+        // Binding 6: Punkt-/Spotlichter (nach 4/5, siehe unten)
         frame_entries.push(wgpu::BindGroupLayoutEntry {
             binding: 4,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1316,7 +1324,14 @@ impl SceneRenderer {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             count: None,
         });
+        frame_entries.push(uniform_entry(6, std::mem::size_of::<crate::lights::LocalLightsUniform>() as u64));
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame layout"), entries: &frame_entries });
+        let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("local lights uniform"),
+            size: std::mem::size_of::<crate::lights::LocalLightsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow frame layout"), entries: &base_entries });
         let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain layout"),
@@ -1439,7 +1454,7 @@ impl SceneRenderer {
         let max_binding = device.limits().max_storage_buffer_binding_size;
         shadow.rebind(device, storage_binding(&instances, max_binding), &visible_buf.buffer);
         queue.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled()));
-        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, storage_binding(&instances, max_binding), &visible_buf.buffer, &shadow);
+        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, storage_binding(&instances, max_binding), &visible_buf.buffer, &shadow, &lights_buf);
         let materials = vec![MaterialDesc::default().gpu()];
         let mut material_buf = GrowBuffer::new(device, "materials", wgpu::BufferUsages::STORAGE, 64 * 1024);
         material_buf.write_all(device, queue, bytemuck::cast_slice(&materials));
@@ -1693,6 +1708,8 @@ impl SceneRenderer {
             last_cull: None,
             stats: RenderStats::default(),
             camera_buf,
+            lights: Default::default(),
+            lights_buf,
             frame_layout,
             frame_bind_group,
             mesh_layout,
@@ -1751,6 +1768,7 @@ impl SceneRenderer {
         instances: wgpu::BufferBinding<'_>,
         visible: &wgpu::Buffer,
         shadow: &ShadowGpu,
+        lights: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame bind group"),
@@ -1762,6 +1780,7 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 3, resource: shadow.uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow.array_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&shadow.cmp_sampler) },
+                wgpu::BindGroupEntry { binding: 6, resource: lights.as_entire_binding() },
             ],
         })
     }
@@ -2051,7 +2070,7 @@ impl SceneRenderer {
     fn rebind_frame(&mut self, device: &wgpu::Device) {
         let max = device.limits().max_storage_buffer_binding_size;
         self.frame_bind_group = Self::make_frame_bind_group(
-            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow,
+            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow, &self.lights_buf,
         );
         self.shadow.rebind(device, storage_binding(&self.instances, max), &self.visible_buf.buffer);
     }
@@ -2371,11 +2390,14 @@ impl SceneRenderer {
         u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), 0.0, 0.0];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
+        let local = if st.wireframe { Vec::new() } else { self.lights.to_vec() };
+        let lights = crate::lights::select(&local, &crate::culling::Frustum::from_view_proj(camera.view_proj()), camera.position);
+        queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&lights));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
         let mut rebind = false;
         let sh = st.shadows;
-        let shadows_on = sh.enabled && !st.wireframe;
+        let shadows_on = sh.enabled && st.sun_shadows && st.sun_intensity > 0.0 && !st.wireframe;
         rebind |= self.shadow.ensure_resolution(device, if shadows_on { sh.resolution.clamp(256, 8192) } else { 1 });
         self.shadow.foliage = sh.foliage && st.show_foliage;
         let sun = st.sun_direction.normalize_or(Vec3::Y);
