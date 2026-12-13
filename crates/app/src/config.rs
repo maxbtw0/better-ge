@@ -84,6 +84,22 @@ pub struct AppConfig {
     pub shadow_distance: f32,
     /// Foliage wirft Schatten (kostet).
     pub shadow_foliage: bool,
+    /// Weiche Schatten (PCF); aus = harte Kanten.
+    pub soft_shadows: bool,
+    /// Terrain anzeigen.
+    pub show_terrain: bool,
+    /// Terrain-Detail (Chunk-Unterteilung, siehe `RenderSettings::terrain_detail`).
+    pub terrain_detail: f32,
+    /// Placeable-Vorschau: Wind, Schnee, Nässe, Diagnose (siehe `RenderSettings::weather`).
+    pub weather: [f32; 4],
+    /// Ansicht-Menü: Anzeigen/Auswählbar, Kameramodi, Lupe.
+    pub view: crate::view_options::ViewOptions,
+    /// Zuletzt gewähltes Qualitätsprofil (Ansicht → Profil).
+    pub quality_profile: crate::view_options::QualityProfile,
+    /// Texture Streaming aktiv (aus = alle Mips laden).
+    pub texture_streaming: bool,
+    /// Texture Streaming → Verhalten.
+    pub streaming_mode: crate::view_options::StreamingMode,
     /// Transform-Gizmo: Modus, Ausrichtung, Raster.
     pub gizmo: crate::gizmo::GizmoSettings,
     /// Werkzeugleiste unter der Menüleiste (Inhalt/Reihenfolge frei wählbar).
@@ -174,6 +190,63 @@ impl AppConfig {
         scene::PathConfig::with_game_dir(&self.game_dir)
     }
 
+    /// Überträgt die gespeicherten Darstellungsoptionen in die Renderer-Einstellungen.
+    pub fn apply_to_render(&self, rs: &mut render::RenderSettings, supports_wireframe: bool) {
+        rs.show_grid = self.show_grid;
+        rs.show_axes = self.show_axes;
+        rs.show_terrain = self.show_terrain;
+        rs.wireframe = self.wireframe && supports_wireframe;
+        rs.selection_style = self.selection_display.style();
+        rs.selection_color = selection_color_vec(self.selection_color);
+        rs.use_view_distance = self.use_view_distance;
+        rs.textures = self.textures;
+        rs.normal_maps = self.normal_maps;
+        rs.normal_map_directx = self.normal_map_directx;
+        rs.terrain_textures = self.terrain_textures;
+        rs.show_foliage = self.show_foliage;
+        rs.foliage_distance = self.foliage_distance.clamp(0.1, 4.0);
+        rs.ground_detail = self.ground_detail;
+        rs.ground_parallax = self.ground_parallax.clamp(0.0, 3.0);
+        rs.plow_share = self.plow_share;
+        rs.terrain_detail = self.terrain_detail.clamp(0.5, 4.0);
+        rs.weather = self.weather;
+        rs.soft_shadows = self.soft_shadows;
+        rs.shadows = render::ShadowSettings {
+            enabled: self.shadows,
+            resolution: self.shadow_resolution.clamp(512, 8192),
+            distance: self.shadow_distance.clamp(50.0, 2000.0),
+            foliage: self.shadow_foliage,
+        };
+        rs.show_selection = self.view.show.selected;
+        rs.show_decals = self.view.show.terrain_decals;
+        rs.terrain_wireframe = self.view.show.terrain_wireframe && supports_wireframe;
+    }
+
+    /// Gegenstück zu [`AppConfig::apply_to_render`] (Laufzeitzustand → Konfiguration).
+    pub fn read_from_render(&mut self, rs: &render::RenderSettings) {
+        self.show_grid = rs.show_grid;
+        self.show_axes = rs.show_axes;
+        self.show_terrain = rs.show_terrain;
+        self.wireframe = rs.wireframe;
+        self.use_view_distance = rs.use_view_distance;
+        self.textures = rs.textures;
+        self.normal_maps = rs.normal_maps;
+        self.normal_map_directx = rs.normal_map_directx;
+        self.terrain_textures = rs.terrain_textures;
+        self.show_foliage = rs.show_foliage;
+        self.foliage_distance = rs.foliage_distance;
+        self.ground_detail = rs.ground_detail;
+        self.ground_parallax = rs.ground_parallax;
+        self.plow_share = rs.plow_share;
+        self.terrain_detail = rs.terrain_detail;
+        self.weather = rs.weather;
+        self.soft_shadows = rs.soft_shadows;
+        self.shadows = rs.shadows.enabled;
+        self.shadow_resolution = rs.shadows.resolution;
+        self.shadow_distance = rs.shadows.distance;
+        self.shadow_foliage = rs.shadows.foliage;
+    }
+
     /// Datei an den Anfang der Liste "Zuletzt geöffnet".
     pub fn push_recent(&mut self, path: &Path) {
         let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -225,6 +298,14 @@ impl Default for AppConfig {
             shadow_resolution: 2048,
             shadow_distance: 400.0,
             shadow_foliage: false,
+            soft_shadows: true,
+            show_terrain: true,
+            terrain_detail: 2.0,
+            weather: [0.3, 0.0, 0.0, 0.0],
+            view: Default::default(),
+            quality_profile: Default::default(),
+            texture_streaming: true,
+            streaming_mode: Default::default(),
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),

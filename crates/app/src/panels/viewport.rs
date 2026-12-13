@@ -52,6 +52,10 @@ pub struct ViewportState {
     pub splines: crate::spline_overlay::SplineViewState,
     /// Strg+B: der nächste Linksklick setzt die Auswahl an die getroffene Stelle.
     pub placing: bool,
+    /// Ansicht-Menü: Anzeigen/Auswählbar, Framed Rotate, Egoperspektive, Lupe.
+    pub view: crate::view_options::ViewOptions,
+    /// Nodes mit Symbol/Lichtform (Ansicht → Anzeigen).
+    pub icons: crate::view_overlay::IconCache,
 }
 
 /// Mausrad-Ereignisse dieses Frames in "Rasten" (positiv = Rad vom Nutzer weg).
@@ -147,7 +151,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         }
     });
     st.navigating = input.rmb_down || input.mmb_down;
-    let outcome = apply_navigation(&mut st.camera, &st.nav, &input);
+    st.nav.framed_rotate = st.view.framed_rotate;
+    let mut outcome = apply_navigation(&mut st.camera, &st.nav, &input);
+    // Egoperspektive: Augenhöhe über dem Terrain halten
+    if st.view.first_person {
+        if let Some(h) = open.as_deref().and_then(|o| o.terrain.as_deref()).and_then(|t| t.height_at_world(st.camera.position.x, st.camera.position.z)) {
+            let y = h + crate::view_options::EYE_HEIGHT;
+            if (st.camera.position.y - y).abs() > 1e-3 {
+                st.camera.position.y = y;
+                outcome.moved = true;
+            }
+        }
+    }
     st.last_outcome = outcome;
     if outcome.moved {
         view = make_view(&st.camera);
@@ -201,6 +216,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         };
 
     // ---- Spline-Punkte (rot = Edit Point, blau = Control Vertex): nach dem Gizmo, vor dem Picking
+    st.splines.points = crate::spline_overlay::PointOptions {
+        show_cvs: st.view.show.spline_cvs,
+        show_eps: st.view.show.spline_eps,
+        pick_cvs: st.view.pick.spline_cvs,
+        pick_eps: st.view.pick.spline_eps,
+    };
     let spline_consumed = !modal_consumed && !tool_consumed
         && (st.splines.drag.is_some() || (!gizmo_consumed && st.gizmo_hover.is_none() && !st.navigating))
         && match open.as_deref_mut() {
@@ -237,8 +258,16 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             if let Some(pos) = resp.interact_pointer_pos() {
                 let (ray, cos) = click_ray(&st.camera, rect, pos);
                 let t = std::time::Instant::now();
-                let hit = crate::picking::pick(&o.map, &o.sync, Some(&o.refs), &ray, st.camera.position, st.render_settings.use_view_distance)
-                    .filter(|&(_, distance)| distance * cos <= st.camera.far - st.camera.near);
+                let mouse = Vec2::new(pos.x, pos.y);
+                let (show, pick) = (st.view.show, st.view.pick);
+                // Symbole (Lichter, Kameras, …) und Spline-Kurven vor den Meshes
+                let hit = crate::view_overlay::hit(&mut st.icons, &o.map, &view, show, pick, mouse)
+                    .map(|n| (n, 0.0))
+                    .or_else(|| pick.splines.then(|| st.splines.pick_line(&o.map, &view, mouse)).flatten())
+                    .or_else(|| {
+                        crate::view_overlay::pick_filtered(o, &ray, st.camera.position, st.render_settings.use_view_distance, pick)
+                            .filter(|&(_, distance)| distance * cos <= st.camera.far - st.camera.near)
+                    });
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
                 let toggle = ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers));
                 match hit {
@@ -273,6 +302,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
 
     // ---- Rendering
     let painter = ui.painter_at(rect);
+    let magnifier = st.view.magnifier.then(|| resp.hover_pos()).flatten().filter(|_| !st.navigating);
+    if magnifier.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    }
     if st.has_wgpu && rect.width() >= 1.0 && rect.height() >= 1.0 {
         let ppp = ui.ctx().pixels_per_point();
         let size_px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
@@ -283,7 +316,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             ViewportCallback {
                 size_px,
                 camera: st.camera.params(aspect),
-                settings: RenderSettings { show_sky: has_map && st.render_settings.show_sky, ..st.render_settings },
+                settings: RenderSettings {
+                    show_sky: has_map && st.render_settings.show_sky,
+                    show_selection: st.view.show.selected,
+                    show_decals: st.view.show.terrain_decals,
+                    terrain_wireframe: st.view.show.terrain_wireframe && st.supports_wireframe,
+                    magnifier: magnifier.map(|c| render::Magnifier {
+                        center: [(c.x - rect.left()) * ppp, (c.y - rect.top()) * ppp],
+                        radius: crate::view_options::MAGNIFIER_RADIUS * ppp,
+                        zoom: crate::view_options::MAGNIFIER_ZOOM,
+                    }),
+                    ..st.render_settings
+                },
                 time,
             },
         ));
@@ -337,6 +381,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if let Some(o) = open.as_deref() {
         st.fields.paint(&painter, o, &view);
         st.splines.paint(&painter, &o.map, &view);
+        crate::view_overlay::paint(&painter, &mut st.icons, &o.map, &view, st.view.show, theme.accent_text());
+        if st.view.show.bounding_volumes {
+            crate::view_overlay::paint_bounding_volumes(&painter, o, &view);
+        }
         if let Some(transform) = &st.modal_transform {
             if st.transform_guides {
                 transform.draw_guides(&painter, &view);
@@ -619,6 +667,8 @@ mod tests {
             fields: Default::default(),
             splines: Default::default(),
             placing: false,
+            view: Default::default(),
+            icons: Default::default(),
         };
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 300.0)));
         let mut requested = false;
@@ -693,6 +743,8 @@ mod tests {
             fields: Default::default(),
             splines: Default::default(),
             placing: false,
+            view: Default::default(),
+            icons: Default::default(),
         }
     }
 

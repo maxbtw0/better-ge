@@ -59,10 +59,36 @@ pub struct PointDrag {
     pub cancelled: bool,
 }
 
+/// Ansicht → Anzeigen/Auswählbar für Spline-Punkte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointOptions {
+    pub show_cvs: bool,
+    pub show_eps: bool,
+    pub pick_cvs: bool,
+    pub pick_eps: bool,
+}
+
+impl Default for PointOptions {
+    fn default() -> Self {
+        Self { show_cvs: true, show_eps: true, pick_cvs: true, pick_eps: true }
+    }
+}
+
+impl PointOptions {
+    fn pickable(self, kind: PointKind) -> bool {
+        match kind {
+            PointKind::Edit => self.show_eps && self.pick_eps,
+            PointKind::Control => self.show_cvs && self.pick_cvs,
+        }
+    }
+}
+
 /// Viewport-Zustand für Splines.
 #[derive(Default)]
 pub struct SplineViewState {
     pub hover: Option<PointHandle>,
+    /// Sichtbarkeit und Auswählbarkeit der Punkte (vom Ansicht-Menü gesetzt).
+    pub points: PointOptions,
     pub drag: Option<PointDrag>,
     /// Lokale Polylinien je shapeId (für die GPU-Linien).
     polylines: HashMap<u32, Vec<Vec3>>,
@@ -127,13 +153,13 @@ pub fn selected_splines(map: &MapDocument) -> Vec<NodeId> {
 }
 
 /// Nächster Punkt unter der Maus (EPs vor CVs bei Gleichstand).
-pub fn hit_test(views: &[SplineView], view: &View, mouse: Vec2) -> Option<PointHandle> {
+pub fn hit_test(views: &[SplineView], view: &View, mouse: Vec2, opts: PointOptions) -> Option<PointHandle> {
     let mut best: Option<(f32, PointHandle)> = None;
     for sv in views {
         let candidates = (0..sv.eps.len())
             .map(|i| (PointKind::Edit, i, sv.eps[i]))
             .chain((0..sv.cvs.len()).filter(|&i| !sv.cv_is_ep(i)).map(|i| (PointKind::Control, i, sv.cvs[i])));
-        for (kind, index, p) in candidates {
+        for (kind, index, p) in candidates.filter(|c| opts.pickable(c.0)) {
             let Some(q) = view.project(p) else { continue };
             let d = q.distance(mouse) - if kind == PointKind::Edit { 0.5 } else { 0.0 };
             if d <= PICK_PX && best.is_none_or(|(bd, _)| d < bd) {
@@ -227,7 +253,7 @@ impl SplineViewState {
             return false;
         }
         let views: Vec<SplineView> = selected_splines(&o.map).into_iter().filter_map(|n| SplineView::new(&o.map, n)).collect();
-        self.hover = hit_test(&views, view, p);
+        self.hover = hit_test(&views, view, p, self.points);
         let Some(h) = self.hover else { return false };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         if pressed {
@@ -265,7 +291,41 @@ impl SplineViewState {
 
     /// Nach dem Öffnen einer anderen Map.
     pub fn reset(&mut self) {
-        *self = SplineViewState::default();
+        let points = self.points;
+        *self = SplineViewState { points, ..SplineViewState::default() };
+    }
+
+    /// Sichtbare Spline, deren Kurve am Bildschirm höchstens `PICK_PX` von `mouse` entfernt ist
+    /// (Ansicht → Auswählbar → Splines). Bei mehreren gewinnt die der Kamera nächste.
+    pub fn pick_line(&mut self, map: &MapDocument, view: &View, mouse: Vec2) -> Option<(NodeId, f32)> {
+        let nodes = self.nodes.get_or_insert_with(|| map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect());
+        let mut best: Option<(f32, NodeId, f32)> = None;
+        for &n in nodes.iter() {
+            if !map.is_node(n) || !map.is_visible(n) {
+                continue;
+            }
+            let Some(s) = map.spline(n) else { continue };
+            let Some(world) = map.world_matrix(n) else { continue };
+            let local = self.polylines.entry(s.id).or_insert_with(|| {
+                let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
+                Curve::new(s.kind, s.is_closed(), &cvs).polyline(PER_SEGMENT)
+            });
+            for w in local.windows(2) {
+                let (a, b) = (world.transform_point3(w[0]), world.transform_point3(w[1]));
+                let (Some(pa), Some(pb)) = (view.project(a), view.project(b)) else { continue };
+                let ab = pb - pa;
+                let t = if ab.length_squared() > 1e-6 { ((mouse - pa).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let d = (pa + ab * t).distance(mouse);
+                if d > PICK_PX {
+                    continue;
+                }
+                let depth = (a + (b - a) * t).distance(view.eye);
+                if best.is_none_or(|(bd, _, bdepth)| d < bd - 1.0 || (d <= bd + 1.0 && depth < bdepth)) {
+                    best = Some((d, n, depth));
+                }
+            }
+        }
+        best.map(|(_, n, depth)| (n, depth))
     }
 
     fn build_lines(&mut self, map: &MapDocument) -> Vec<LineSegment> {
@@ -297,7 +357,7 @@ impl SplineViewState {
     pub fn paint(&self, painter: &egui::Painter, map: &MapDocument, view: &View) {
         for n in selected_splines(map) {
             let Some(sv) = SplineView::new(map, n) else { continue };
-            paint_spline(painter, &sv, view, self.hover, self.drag.as_ref().filter(|d| !d.cancelled).map(|d| d.handle));
+            paint_spline(painter, &sv, view, self.points, self.hover, self.drag.as_ref().filter(|d| !d.cancelled).map(|d| d.handle));
         }
     }
 }
@@ -329,7 +389,7 @@ fn outlined_text(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, s
     painter.text(at, align, text, font, color);
 }
 
-fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, hover: Option<PointHandle>, active: Option<PointHandle>) {
+fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, opts: PointOptions, hover: Option<PointHandle>, active: Option<PointHandle>) {
     let proj = |p: Vec3| view.project(p).map(pos);
     // Kurve (immer obenauf)
     let stroke = Stroke::new(2.0, Color32::WHITE);
@@ -386,7 +446,7 @@ fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, hover: Op
     }
     // CVs (blau, Quadrat)
     for i in 0..sv.cvs.len() {
-        if sv.cv_is_ep(i) {
+        if sv.cv_is_ep(i) || !opts.show_cvs {
             continue;
         }
         let Some(q) = proj(sv.cvs[i]) else { continue };
@@ -398,7 +458,7 @@ fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, hover: Op
         }
     }
     // EPs (rot) mit Abständen, S/E
-    let n = sv.eps.len();
+    let n = if opts.show_eps { sv.eps.len() } else { 0 };
     for i in 0..n {
         let Some(q) = proj(sv.eps[i]) else { continue };
         let h = PointHandle { node: sv.node, index: i, kind: PointKind::Edit };

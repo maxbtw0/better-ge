@@ -188,6 +188,7 @@ pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]
     best
 }
 
+#[cfg(test)]
 /// Wählt das nächste sichtbare Shape unter dem Strahl. `cam` für Sichtweite/LOD (wie beim Rendern).
 /// Treffer auf Inhalte einer Referenz wählen den ReferenceNode (Slot-Zuordnung in [`RenderSync`]).
 pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {
@@ -204,11 +205,25 @@ pub fn pick_excluding(
     use_view_distance: bool,
     skip: &dyn Fn(NodeId) -> bool,
 ) -> Option<(NodeId, f32)> {
+    pick_with(map, sync, refs, ray, cam, use_view_distance, &|i| !sync.selection_only(i) && !skip(sync.slot_node[i]))
+}
+
+/// Wie [`pick`] mit eigenem Filter je Slot (`allow(slot)`); nonRenderable-Shapes sind nur über den Filter
+/// ausgeschlossen (Ansicht → Auswählbar → Nicht darstellbar).
+pub fn pick_with(
+    map: &MapDocument,
+    sync: &RenderSync,
+    refs: Option<&RefLibrary>,
+    ray: &Ray,
+    cam: Vec3,
+    use_view_distance: bool,
+    allow: &dyn Fn(usize) -> bool,
+) -> Option<(NodeId, f32)> {
     let mut cands: Vec<(f32, usize)> = Vec::new();
     for i in sync.pick_tree.candidates(ray, sync.spheres.len()) {
         let (inst, s) = (&sync.instances[i], &sync.spheres[i]);
         // Ausgeblendete Meshes können im Szenengraphen gewählt werden; projizierte Decals sind weiterhin anklickbar.
-        if inst.invalid_attributes || !inst.visible || inst.shadow_only || sync.selection_only(i) || skip(sync.slot_node[i]) {
+        if inst.invalid_attributes || !inst.visible || inst.shadow_only || !allow(i) {
             continue;
         }
         let clip = if use_view_distance { inst.clip_distance } else { f32::INFINITY };

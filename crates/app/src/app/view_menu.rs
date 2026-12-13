@@ -1,0 +1,407 @@
+//! Menü „Ansicht“ nach dem Vorbild des GIANTS Editors 10. Jeder (Unter-)Menüpunkt hat eine Funktion;
+//! was Better GE (noch) nicht darstellen kann, steht ausgegraut mit Begründung im Tooltip da.
+//! „Menü abtrennen“ öffnet das jeweilige Menü als schwebendes Fenster.
+
+use eframe::egui::{self, RichText};
+use egui_phosphor::regular as icons;
+use render::DebugView;
+
+use super::{create_camera, BetterGeApp as App};
+use crate::camera::EditorCamera;
+use crate::view_options::{QualityProfile, StreamingMode};
+
+/// Abtrennbare Teile des Ansicht-Menüs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewPart {
+    Main,
+    Camera,
+    Show,
+    Pick,
+    Profile,
+    Debug,
+    DebugMaterial,
+    DebugLighting,
+    DebugPerformance,
+    DebugMisc,
+    Streaming,
+    StreamingBehavior,
+}
+
+impl ViewPart {
+    fn title(self) -> &'static str {
+        match self {
+            ViewPart::Main => "Ansicht",
+            ViewPart::Camera => "Kamera",
+            ViewPart::Show => "Anzeigen",
+            ViewPart::Pick => "Auswählbar",
+            ViewPart::Profile => "Profil",
+            ViewPart::Debug => "Debug",
+            ViewPart::DebugMaterial => "Debug · Material",
+            ViewPart::DebugLighting => "Debug · Beleuchtung",
+            ViewPart::DebugPerformance => "Debug · Leistung",
+            ViewPart::DebugMisc => "Debug · Misc",
+            ViewPart::Streaming => "Texture Streaming",
+            ViewPart::StreamingBehavior => "Texture Streaming · Verhalten",
+        }
+    }
+}
+
+const NOT_AVAILABLE: &str = "In Better GE nicht verfügbar: der Renderer hat diese Daten bzw. diesen Pass nicht.";
+
+/// Debug-Einträge wie im GE; `None` = nicht verfügbar.
+const DEBUG_MATERIAL: &[(&str, Option<DebugView>)] = &[
+    ("Albedo anzeigen", Some(DebugView::Albedo)),
+    ("Normals anzeigen", Some(DebugView::Normals)),
+    ("Tangent Space Normals anzeigen", Some(DebugView::TangentSpaceNormals)),
+    ("Smoothness anzeigen", Some(DebugView::Smoothness)),
+    ("Metalness anzeigen", Some(DebugView::Metalness)),
+    ("Ambient Occlusion anzeigen", Some(DebugView::AmbientOcclusion)),
+    ("Baked Ambient Occlusion anzeigen", None),
+    ("Screen Space Ambient Occlusion anzeigen", None),
+    ("Specular Occlusion anzeigen", None),
+    ("Nässe anzeigen", None),
+    ("Porosität visualisieren", None),
+    ("Vertex Color anzeigen", Some(DebugView::VertexColor)),
+    ("Vertex Alpha anzeigen", Some(DebugView::VertexAlpha)),
+    ("Visualisierung der Intensität des Klarlacks", None),
+    ("Visualisierung der Glätte des Klarlacks", None),
+    ("Visualisierung der Parallaxenhöhe", None),
+    ("Parallax Mapping hervorheben", None),
+    ("Alpha-Test/Blend hervorheben", Some(DebugView::AlphaTestBlend)),
+    ("Custom 1 anzeigen", None),
+    ("Custom 2 anzeigen", None),
+];
+const DEBUG_LIGHTING: &[(&str, Option<DebugView>)] = &[
+    ("Diffuse Lighting anzeigen", Some(DebugView::DiffuseLighting)),
+    ("Specular Lighting anzeigen", Some(DebugView::SpecularLighting)),
+    ("Indirect Lighting anzeigen", Some(DebugView::IndirectLighting)),
+    ("Light Grid anzeigen", None),
+    ("Shadow Splits anzeigen", Some(DebugView::ShadowSplits)),
+    ("Shadow Casters anzeigen", None),
+];
+const DEBUG_PERFORMANCE: &[(&str, Option<DebugView>)] = &[
+    ("Triangle Density anzeigen", Some(DebugView::TriangleDensity)),
+    ("Shading Rate anzeigen", None),
+    ("Mesh LOD visualisieren", Some(DebugView::MeshLod)),
+    ("Mip Levels anzeigen", Some(DebugView::MipLevels)),
+    ("Quad Overdraw anzeigen", None),
+    ("Alpha-Überzeichnung visualisieren", None),
+    ("Visualisierung der ZPass-Überzeichnung", None),
+    ("Zeichnungsaufrufe visualisieren", Some(DebugView::DrawCalls)),
+    ("Draw-Calls visualisieren", Some(DebugView::DrawCalls)),
+];
+const DEBUG_MISC: &[(&str, Option<DebugView>)] = &[
+    ("Depth anzeigen", Some(DebugView::Depth)),
+    ("Motion Vectors anzeigen", None),
+    ("Terrain Slopes anzeigen", Some(DebugView::TerrainSlopes)),
+];
+
+/// Ob `view` in einer Debug-Gruppe liegt (für das Häkchen am Untermenü).
+fn group_contains(group: &[(&str, Option<DebugView>)], view: DebugView) -> bool {
+    group.iter().any(|(_, v)| *v == Some(view))
+}
+
+fn close(ui: &mut egui::Ui, torn: bool) {
+    if !torn {
+        ui.close();
+    }
+}
+
+fn unavailable(ui: &mut egui::Ui, label: &str) {
+    ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text(NOT_AVAILABLE);
+}
+
+impl App {
+    pub(super) fn view_menu(&mut self, ui: &mut egui::Ui) {
+        self.view_part(ViewPart::Main, ui, false);
+    }
+
+    /// Abgetrennte Menüs als schwebende Fenster.
+    pub(super) fn torn_view_menus(&mut self, ctx: &egui::Context) {
+        let parts = self.torn_menus.clone();
+        for part in parts {
+            let mut open = true;
+            egui::Window::new(part.title())
+                .id(egui::Id::new(("torn-view-menu", part as u8)))
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(true)
+                .show(ctx, |ui| self.view_part(part, ui, true));
+            if !open {
+                self.torn_menus.retain(|p| *p != part);
+            }
+        }
+    }
+
+    fn submenu(&mut self, ui: &mut egui::Ui, label: &str, part: ViewPart) {
+        ui.menu_button(label, |ui| self.view_part(part, ui, false));
+    }
+
+    fn view_part(&mut self, part: ViewPart, ui: &mut egui::Ui, torn: bool) {
+        let mut changed = false;
+        match part {
+            ViewPart::Main => changed |= self.view_main(ui, torn),
+            ViewPart::Camera => self.view_camera(ui, torn),
+            ViewPart::Show => changed |= self.view_show(ui),
+            ViewPart::Pick => changed |= self.view_pick(ui),
+            ViewPart::Profile => changed |= self.view_profile(ui, torn),
+            ViewPart::Debug => {
+                let v = &mut self.panels.viewport.render_settings;
+                if ui.radio(v.debug_view == DebugView::Standard, "Standard").clicked() {
+                    v.debug_view = DebugView::Standard;
+                    close(ui, torn);
+                }
+                let current = v.debug_view;
+                for (label, group, sub) in [
+                    ("Material", DEBUG_MATERIAL, ViewPart::DebugMaterial),
+                    ("Beleuchtung", DEBUG_LIGHTING, ViewPart::DebugLighting),
+                    ("Leistung", DEBUG_PERFORMANCE, ViewPart::DebugPerformance),
+                    ("Misc", DEBUG_MISC, ViewPart::DebugMisc),
+                ] {
+                    let label = if group_contains(group, current) { format!("{} {label}", icons::CHECK) } else { label.to_owned() };
+                    self.submenu(ui, &label, sub);
+                }
+            }
+            ViewPart::DebugMaterial => self.debug_group(ui, DEBUG_MATERIAL, torn),
+            ViewPart::DebugLighting => self.debug_group(ui, DEBUG_LIGHTING, torn),
+            ViewPart::DebugPerformance => self.debug_group(ui, DEBUG_PERFORMANCE, torn),
+            ViewPart::DebugMisc => self.debug_group(ui, DEBUG_MISC, torn),
+            ViewPart::Streaming => {
+                if ui.checkbox(&mut self.config.texture_streaming, "Aktivieren").on_hover_text("Aus = alle Mip-Stufen in voller Größe laden.").changed() {
+                    self.reload_textures(Some(self.config.effective_texture_size()));
+                    changed = true;
+                }
+                self.submenu(ui, "Verhalten", ViewPart::StreamingBehavior);
+            }
+            ViewPart::StreamingBehavior => {
+                for mode in StreamingMode::ALL {
+                    let r = ui.add_enabled(self.config.texture_streaming, egui::RadioButton::new(self.config.streaming_mode == mode, mode.label()));
+                    if r.clicked() {
+                        self.config.streaming_mode = mode;
+                        self.reload_textures(Some(self.config.effective_texture_size()));
+                        changed = true;
+                        close(ui, torn);
+                    }
+                }
+            }
+        }
+        if !torn {
+            ui.separator();
+            if ui.button("Menü abtrennen").clicked() {
+                if !self.torn_menus.contains(&part) {
+                    self.torn_menus.push(part);
+                }
+                ui.close();
+            }
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn debug_group(&mut self, ui: &mut egui::Ui, group: &[(&str, Option<DebugView>)], torn: bool) {
+        let v = &mut self.panels.viewport.render_settings;
+        for (label, view) in group {
+            match view {
+                Some(view) => {
+                    if ui.radio(v.debug_view == *view, *label).clicked() {
+                        // erneuter Klick schaltet zurück auf Standard (wie ein Umschalter im GE)
+                        v.debug_view = if v.debug_view == *view { DebugView::Standard } else { *view };
+                        close(ui, torn);
+                    }
+                }
+                None => unavailable(ui, label),
+            }
+        }
+    }
+
+    fn view_main(&mut self, ui: &mut egui::Ui, torn: bool) -> bool {
+        let mut changed = false;
+        self.submenu(ui, "Kamera", ViewPart::Camera);
+        let v = &mut self.panels.viewport;
+        changed |= ui
+            .checkbox(&mut v.view.framed_rotate, "Framed Rotate")
+            .on_hover_text("Rechte Maustaste ohne Flugtasten dreht um den zuletzt gerahmten Punkt (F) statt um die Kamera.")
+            .changed();
+        changed |= ui
+            .checkbox(&mut v.view.first_person, "Egoperspektive")
+            .on_hover_text(format!("Kamera bleibt in Augenhöhe ({} m) über dem Terrain.", crate::view_options::EYE_HEIGHT))
+            .changed();
+        changed |= ui
+            .checkbox(&mut v.view.magnifier, "Pixel-Lupenmodus")
+            .on_hover_text("Vergrößert die Pixel um den Mauszeiger im Viewport (ohne Filterung).")
+            .changed();
+        ui.separator();
+        let s = &mut v.render_settings;
+        ui.add_enabled_ui(v.supports_wireframe, |ui| {
+            if ui.radio(s.wireframe, "Wireframe").on_disabled_hover_text("GPU unterstützt kein Drahtgitter").clicked() {
+                s.wireframe = true;
+                changed = true;
+                close(ui, torn);
+            }
+        });
+        if ui.radio(!s.wireframe, "Schattiert").clicked() {
+            s.wireframe = false;
+            changed = true;
+            close(ui, torn);
+        }
+        ui.separator();
+        self.submenu(ui, "Anzeigen", ViewPart::Show);
+        self.submenu(ui, "Auswählbar", ViewPart::Pick);
+        ui.separator();
+        let v = &mut self.panels.viewport;
+        changed |= ui.checkbox(&mut v.render_settings.show_grid, "Gitter").changed();
+        changed |= ui.checkbox(&mut v.show_polycount, "Polyanzahl").changed();
+        let mut taa = false;
+        ui.add_enabled(false, egui::Checkbox::new(&mut taa, "TAA aktivieren"))
+            .on_disabled_hover_text("Better GE rendert ohne temporales Anti-Aliasing (MSAA ist fest aktiv).");
+        ui.separator();
+        self.submenu(ui, "Profil", ViewPart::Profile);
+        self.submenu(ui, "Debug", ViewPart::Debug);
+        let v = &mut self.panels.viewport;
+        let soft = v.render_settings.soft_shadows;
+        if ui
+            .button(format!("{}Weiche Schatten umschalten", if soft { "✔ " } else { "" }))
+            .on_hover_text(if soft { "Aktuell: weiche Schatten (PCF)" } else { "Aktuell: harte Schatten" })
+            .clicked()
+        {
+            v.render_settings.soft_shadows = !soft;
+            changed = true;
+            close(ui, torn);
+        }
+        self.submenu(ui, "Texture Streaming", ViewPart::Streaming);
+        changed
+    }
+
+    fn view_camera(&mut self, ui: &mut egui::Ui, torn: bool) {
+        let active = self.active_camera.node();
+        if let Some(open) = &mut self.panels.open {
+            let cameras: Vec<_> = open.map.nodes().iter().copied().filter(|&n| open.map.kind(n) == scene::NodeKind::Camera).collect();
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for n in cameras {
+                    let name = open.map.name(n);
+                    if ui.radio(active == Some(n), name).on_hover_text("Durch diese Kamera schauen (wählt sie aus).").clicked() {
+                        open.map.selection.set([n]);
+                        close(ui, torn);
+                    }
+                }
+            });
+            ui.separator();
+            if ui.button(format!("{} Kamera aus aktueller Ansicht erstellen", icons::VIDEO_CAMERA)).clicked() {
+                if let Err(e) = create_camera(&mut open.map, self.panels.viewport.camera) {
+                    tracing::error!("Kamera erstellen: {e}");
+                }
+                close(ui, torn);
+            }
+        } else {
+            ui.label(RichText::new("Keine Map geladen").weak());
+        }
+        if ui.button(format!("{} Kamera zurücksetzen", icons::CROSSHAIR)).clicked() {
+            self.panels.viewport.camera = EditorCamera::default();
+            close(ui, torn);
+        }
+    }
+
+    fn view_show(&mut self, ui: &mut egui::Ui) -> bool {
+        let v = &mut self.panels.viewport;
+        let sh = &mut v.view.show;
+        let mut changed = false;
+        changed |= ui.checkbox(&mut sh.lights, "Lichter").on_hover_text("Lichtform: Punktlicht = Kugel (range), Spot = Kegel (coneAngle), Richtungslicht = Pfeile.").changed();
+        changed |= ui.checkbox(&mut sh.audio, "Audio Quelle").on_hover_text("Symbol und Reichweite (range) der Audioquellen.").changed();
+        unavailable(ui, "Physik");
+        ui.add_enabled_ui(false, |ui| ui.menu_button("Physikalische Auswahl", |_| {})).response.on_disabled_hover_text(NOT_AVAILABLE);
+        changed |= ui.checkbox(&mut sh.bounding_volumes, "Form BVs").on_hover_text("Bounding-Kugeln der ausgewählten Shapes.").changed();
+        changed |= ui.checkbox(&mut sh.cameras, "Kameras").changed();
+        unavailable(ui, "Bones");
+        unavailable(ui, "Navigation Meshes");
+        unavailable(ui, "Dynamik");
+        changed |= ui.checkbox(&mut sh.selected, "Ausgewählt").on_hover_text("Auswahl im Viewport hervorheben.").changed();
+        unavailable(ui, "Occluders");
+        changed |= ui.checkbox(&mut v.render_settings.show_foliage, "Foliage").changed();
+        let sh = &mut v.view.show;
+        changed |= ui.checkbox(&mut sh.spline_cvs, "Spline-Kontrollpunkte").changed();
+        changed |= ui.checkbox(&mut sh.spline_eps, "Spline Edit Points").changed();
+        changed |= ui.checkbox(&mut sh.notes, "Notizen").changed();
+        changed |= ui
+            .add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut sh.terrain_wireframe, "Terrain Drahtgitter"))
+            .on_disabled_hover_text("GPU unterstützt kein Drahtgitter")
+            .changed();
+        changed |= ui.checkbox(&mut sh.terrain_decals, "Terrain-Decals").changed();
+        changed
+    }
+
+    fn view_pick(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = &mut self.panels.viewport.view.pick;
+        let mut changed = false;
+        changed |= ui.checkbox(&mut p.lights, "Lichter").changed();
+        changed |= ui.checkbox(&mut p.audio, "Audio Quelle").changed();
+        changed |= ui.checkbox(&mut p.cameras, "Kameras").changed();
+        changed |= ui.checkbox(&mut p.splines, "Splines").on_hover_text("Klick auf die Kurve wählt die Spline.").changed();
+        changed |= ui.checkbox(&mut p.spline_cvs, "Spline-Kontrollpunkte").changed();
+        changed |= ui.checkbox(&mut p.spline_eps, "Spline Edit Points").changed();
+        changed |= ui.checkbox(&mut p.terrains, "Terrains").changed();
+        changed |= ui.checkbox(&mut p.meshes, "Meshes").changed();
+        changed |= ui.checkbox(&mut p.notes, "Notizen").changed();
+        changed |= ui.checkbox(&mut p.non_renderable, "Nicht darstellbar").on_hover_text("nonRenderable-Shapes (z. B. Kollisionen) per Klick auswählbar.").changed();
+        let mut bones = false;
+        ui.add_enabled(false, egui::Checkbox::new(&mut bones, "Einzelne Gewichtsknoten")).on_disabled_hover_text(NOT_AVAILABLE);
+        changed |= ui.checkbox(&mut p.terrain_decals, "Terrain-Decals").changed();
+        if !(p.lights || p.audio || p.cameras) {
+            // nichts weiter: Symbole bleiben sichtbar, sind aber nicht klickbar
+        }
+        changed
+    }
+
+    fn view_profile(&mut self, ui: &mut egui::Ui, torn: bool) -> bool {
+        self.sync_config();
+        let current = self.config.active_profile();
+        if current == QualityProfile::Custom {
+            ui.label(RichText::new("Aktuell: benutzerdefiniert").weak());
+        }
+        for p in QualityProfile::ALL {
+            if ui.radio(current == p, p.label()).clicked() {
+                self.apply_profile(p);
+                close(ui, torn);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Profil anwenden: Werte in Konfiguration und Renderer, Texturen bei geänderter Größe neu laden.
+    pub(super) fn apply_profile(&mut self, p: QualityProfile) {
+        self.sync_config();
+        let before = self.config.effective_texture_size();
+        p.apply(&mut self.config);
+        let v = &mut self.panels.viewport;
+        self.config.apply_to_render(&mut v.render_settings, v.supports_wireframe);
+        if self.config.effective_texture_size() != before {
+            self.reload_textures(Some(self.config.effective_texture_size()));
+        }
+        tracing::info!("Qualitätsprofil: {}", p.label());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_available_debug_view_is_reachable_from_the_menu() {
+        let all = [DEBUG_MATERIAL, DEBUG_LIGHTING, DEBUG_PERFORMANCE, DEBUG_MISC].concat();
+        for v in [
+            DebugView::Albedo, DebugView::Normals, DebugView::TangentSpaceNormals, DebugView::Smoothness, DebugView::Metalness,
+            DebugView::AmbientOcclusion, DebugView::VertexColor, DebugView::VertexAlpha, DebugView::AlphaTestBlend,
+            DebugView::DiffuseLighting, DebugView::SpecularLighting, DebugView::IndirectLighting, DebugView::ShadowSplits,
+            DebugView::TriangleDensity, DebugView::MipLevels, DebugView::DrawCalls, DebugView::MeshLod, DebugView::Depth,
+            DebugView::TerrainSlopes,
+        ] {
+            assert!(all.iter().any(|(_, x)| *x == Some(v)), "{v:?} fehlt im Menü");
+        }
+        // Einträge wie im GE (Screenshots 10.0.x)
+        assert_eq!(DEBUG_MATERIAL.len(), 20);
+        assert_eq!(DEBUG_LIGHTING.len(), 6);
+        assert_eq!(DEBUG_PERFORMANCE.len(), 9);
+        assert_eq!(DEBUG_MISC.len(), 3);
+    }
+}

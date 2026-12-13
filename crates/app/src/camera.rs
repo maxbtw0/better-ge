@@ -265,11 +265,13 @@ pub struct NavSettings {
     pub speed: f32,
     /// rad/Pixel.
     pub look_sensitivity: f32,
+    /// Ansicht → Framed Rotate: RMB-Ziehen ohne Flugtasten dreht um den gerahmten Punkt (F).
+    pub framed_rotate: bool,
 }
 
 impl Default for NavSettings {
     fn default() -> Self {
-        Self { scheme: NavScheme::Giants, speed: 30.0, look_sensitivity: 0.0035 }
+        Self { scheme: NavScheme::Giants, speed: 30.0, look_sensitivity: 0.0035, framed_rotate: false }
     }
 }
 
@@ -289,7 +291,11 @@ pub fn apply_navigation(cam: &mut EditorCamera, nav: &NavSettings, input: &NavIn
     match nav.scheme {
         NavScheme::Giants => {
             if input.rmb_down {
-                cam.look(input.mouse_delta, nav.look_sensitivity);
+                if nav.framed_rotate && input.move_axes == Vec3::ZERO {
+                    cam.orbit(input.mouse_delta, nav.look_sensitivity);
+                } else {
+                    cam.look(input.mouse_delta, nav.look_sensitivity);
+                }
                 if input.move_axes != Vec3::ZERO {
                     let boost = if input.shift { 3.0 } else { 1.0 };
                     cam.fly(input.move_axes, nav.speed * boost * input.dt.min(0.1));
@@ -577,4 +583,22 @@ mod tests {
         let clip = c.proj(1.0) * Vec3::new(0.0, 0.0, -c.near).extend(1.0);
         assert!((clip.z / clip.w - 1.0).abs() < 1e-4);
     }
+
+    #[test]
+    fn framed_rotate_orbits_around_the_framed_point() {
+        let mut cam = cam_at_origin();
+        cam.focus(Vec3::new(0.0, 0.0, -20.0), 2.0);
+        let pivot = cam.pivot();
+        let nav = NavSettings { framed_rotate: true, ..Default::default() };
+        let input = NavInput { rmb_down: true, mouse_delta: Vec2::new(120.0, 0.0), dt: 0.016, ..Default::default() };
+        apply_navigation(&mut cam, &nav, &input);
+        assert!(cam.pivot().abs_diff_eq(pivot, 1e-3), "Drehpunkt bleibt: {} vs {}", cam.pivot(), pivot);
+        assert!(cam.position.distance(pivot) > 1.0);
+        let mut free = cam_at_origin();
+        free.focus(Vec3::new(0.0, 0.0, -20.0), 2.0);
+        let start = free.position;
+        apply_navigation(&mut free, &NavSettings::default(), &input);
+        assert!(free.position.abs_diff_eq(start, 1e-4), "ohne Framed Rotate dreht die Kamera auf der Stelle");
+    }
+
 }

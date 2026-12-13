@@ -40,6 +40,8 @@ mod textures;
 mod theme;
 mod toolbar;
 mod viewport_render;
+mod view_options;
+mod view_overlay;
 mod workspace;
 
 use std::path::PathBuf;

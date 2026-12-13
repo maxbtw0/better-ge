@@ -9,8 +9,8 @@ use egui_phosphor::regular as icons;
 use scene::{MapDocument, SaveOptions, SceneError};
 
 use crate::actions;
-use crate::camera::{step_speed, EditorCamera, NavScheme, NavSettings};
-use crate::config::{config_path, AppConfig, TEXTURE_SIZES};
+use crate::camera::{step_speed, EditorCamera, NavSettings};
+use crate::config::{config_path, AppConfig};
 use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::loader::{LoadJob, LoadedMap};
 use crate::logging::LogBuffer;
@@ -22,6 +22,8 @@ use crate::textures::TextureManager;
 use crate::viewport_render::{self, ViewportResources};
 use crate::workspace::{Preset, Tab, WorkspaceLayout};
 use crate::APP_NAME;
+
+mod view_menu;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +136,8 @@ pub struct BetterGeApp {
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     active_camera: crate::active_camera::ActiveCamera,
+    /// Abgetrennte Teile des Ansicht-Menüs.
+    torn_menus: Vec<view_menu::ViewPart>,
     /// `--bench`: läuft, sobald die Map (inkl. Texturen) geladen ist.
     bench: Option<Bench>,
     /// Materialtabelle beim nächsten Sync neu an den Renderer geben.
@@ -168,7 +172,7 @@ impl BetterGeApp {
                 let res = ViewportResources::new(rs);
                 supports_wireframe = res.scene.supports_wireframe();
                 let c = ctx.clone();
-                textures = Some(TextureManager::new(res.scene.texture_caps(), config.texture_max_size, std::sync::Arc::new(move || c.request_repaint())));
+                textures = Some(TextureManager::new(res.scene.texture_caps(), config.effective_texture_size(), std::sync::Arc::new(move || c.request_repaint())));
                 rs.renderer.write().callback_resources.insert(res);
                 let info = rs.adapter.get_info();
                 tracing::info!("GPU: {} ({:?}), Ausgabeformat {:?}", info.name, info.backend, rs.target_format);
@@ -198,29 +202,10 @@ impl BetterGeApp {
             viewport: ViewportState {
                 camera: EditorCamera::default(),
                 nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },
-                render_settings: render::RenderSettings {
-                    show_grid: config.show_grid,
-                    show_axes: config.show_axes,
-                    wireframe: config.wireframe && supports_wireframe,
-                    selection_style: config.selection_display.style(),
-                    selection_color: crate::config::selection_color_vec(config.selection_color),
-                    use_view_distance: config.use_view_distance,
-                    textures: config.textures,
-                    normal_maps: config.normal_maps,
-                    normal_map_directx: config.normal_map_directx,
-                    terrain_textures: config.terrain_textures,
-                    show_foliage: config.show_foliage,
-                    foliage_distance: config.foliage_distance.clamp(0.1, 4.0),
-                    ground_detail: config.ground_detail,
-                    ground_parallax: config.ground_parallax.clamp(0.0, 3.0),
-                    plow_share: config.plow_share,
-                    shadows: render::ShadowSettings {
-                        enabled: config.shadows,
-                        resolution: config.shadow_resolution.clamp(512, 8192),
-                        distance: config.shadow_distance.clamp(50.0, 2000.0),
-                        foliage: config.shadow_foliage,
-                    },
-                    ..Default::default()
+                render_settings: {
+                    let mut rs = render::RenderSettings::default();
+                    config.apply_to_render(&mut rs, supports_wireframe);
+                    rs
                 },
                 has_wgpu,
                 stats: Default::default(),
@@ -234,6 +219,8 @@ impl BetterGeApp {
                 gizmo_drag: None,
                 splines: Default::default(),
                 placing: false,
+                view: config.view,
+                icons: Default::default(),
                 blender_transforms: config.blender_transforms,
                 blender_z_up_keys: config.blender_z_up_keys,
                 transform_guides: config.transform_guides,
@@ -272,6 +259,7 @@ impl BetterGeApp {
             decals_dirty: false,
             start_camera,
             active_camera: Default::default(),
+            torn_menus: Vec::new(),
             bench: bench.map(Bench::new),
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
@@ -314,25 +302,10 @@ impl BetterGeApp {
         self.config.blender_z_up_keys = v.blender_z_up_keys;
         self.config.transform_guides = v.transform_guides;
         self.config.camera = v.camera;
-        self.config.show_grid = v.render_settings.show_grid;
-        self.config.show_axes = v.render_settings.show_axes;
+        self.config.read_from_render(&v.render_settings);
         self.config.show_polycount = v.show_polycount;
-        self.config.wireframe = v.render_settings.wireframe;
-        self.config.use_view_distance = v.render_settings.use_view_distance;
-        self.config.textures = v.render_settings.textures;
-        self.config.normal_maps = v.render_settings.normal_maps;
-        self.config.normal_map_directx = v.render_settings.normal_map_directx;
-        self.config.terrain_textures = v.render_settings.terrain_textures;
-        self.config.show_foliage = v.render_settings.show_foliage;
-        self.config.foliage_distance = v.render_settings.foliage_distance;
-        self.config.ground_detail = v.render_settings.ground_detail;
-        self.config.ground_parallax = v.render_settings.ground_parallax;
-        self.config.plow_share = v.render_settings.plow_share;
-        self.config.shadows = v.render_settings.shadows.enabled;
-        self.config.shadow_resolution = v.render_settings.shadows.resolution;
-        self.config.shadow_distance = v.render_settings.shadows.distance;
-        self.config.shadow_foliage = v.render_settings.shadows.foliage;
         self.config.gizmo = v.gizmo;
+        self.config.view = v.view;
         self.config.current_layout = Some(self.layout.clone());
     }
 
@@ -560,178 +533,13 @@ impl BetterGeApp {
         ui.separator();
         if ui.button(format!("{} Einstellungen…", icons::GEAR)).clicked() {
             self.sync_config();
-            self.settings_window = Some(SettingsWindow::new(&self.config));
+            let mut window = SettingsWindow::new(&self.config);
+            if let Some(o) = &self.panels.open {
+                window.terrain_layers = o.terrain_tex.layers.as_ref().map(|l| l.layers.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
+                window.auto_layer = window.terrain_layers.get(o.terrain_tex.fallback_index("")).cloned();
+            }
+            self.settings_window = Some(window);
             ui.close();
-        }
-    }
-
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
-        let v = &mut self.panels.viewport;
-        let keys = &self.config.keybinds;
-        ui.label(RichText::new("Kamerasteuerung").weak());
-        let mut changed = false;
-        changed |= ui
-            .radio_value(&mut v.nav.scheme, NavScheme::Giants, format!("GIANTS (RMB + {}, Rad = vor/zurück)", keys.flight_keys()))
-            .changed();
-        changed |= ui
-            .radio_value(&mut v.nav.scheme, NavScheme::Blender, format!("Blender (MMB Orbit, {}+MMB Pan, Rad = Zoom)", keys.modifier(Gesture::Pan).label()))
-            .changed();
-        ui.separator();
-        changed |= ui.checkbox(&mut v.render_settings.show_grid, "Bodengitter").changed();
-        changed |= ui.checkbox(&mut v.render_settings.show_axes, "Achsen").changed();
-        changed |= ui.checkbox(&mut v.render_settings.show_terrain, "Terrain").changed();
-        changed |= ui.add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut v.render_settings.wireframe, "Wireframe")).changed();
-        changed |= ui.checkbox(&mut v.show_polycount, "Polyanzahl").changed();
-        changed |= ui.checkbox(&mut v.render_settings.use_view_distance, "Sichtweite beachten (clipDistance)").changed();
-        if ui
-            .checkbox(&mut self.config.hide_decal_meshes, "terrainDecal: nur Projektion bei renderedInViewports=false")
-            .on_hover_text(
-                "terrainDecal-Shapes werden aufs Terrain projiziert. Mit renderedInViewports=\"false\" wird das Mesh selbst \
-                 nicht gezeichnet [H]; aus = Mesh zusätzlich zeichnen. nonRenderable-Decals zeigen immer nur die Projektion.",
-            )
-            .changed()
-        {
-            self.decals_dirty = true;
-            changed = true;
-        }
-        if ui.checkbox(&mut self.config.continuous_repaint, "Kontinuierlich rendern (Benchmark)").changed() {
-            changed = true;
-        }
-        ui.separator();
-        changed |= gizmo_menu(ui, &mut self.panels.viewport.gizmo, keys);
-        let v = &mut self.panels.viewport;
-        ui.separator();
-        ui.label(RichText::new("Materialien").weak());
-        changed |= ui.checkbox(&mut v.render_settings.textures, "Texturen").changed();
-        changed |= ui.checkbox(&mut v.render_settings.normal_maps, "Normal Maps").changed();
-        changed |= ui
-            .checkbox(&mut v.render_settings.normal_map_directx, "Normal Maps als DirectX (Y−) lesen")
-            .on_hover_text("Standard: OpenGL-Konvention (Y+), an den mapUS-Normal-Maps plausibilisiert [H].")
-            .changed();
-        ui.separator();
-        ui.label(RichText::new("Terrain").weak());
-        changed |= ui
-            .checkbox(&mut v.render_settings.terrain_textures, "Terrain-Texturen")
-            .on_hover_text("Textur-Layer (Weight-Maps) mit Höhen-Blending; aus = einfarbiges Terrain.")
-            .changed();
-        changed |= ui
-            .checkbox(&mut v.render_settings.ground_detail, "Feldboden")
-            .on_hover_text("Feldzustände aus der Ground-Density-Map (terrainDetail: gegrubbert, gepflügt, gesät, Dünger …) mit den OverlayLayer-Texturen.")
-            .changed();
-        changed |= ui
-            .add(egui::Slider::new(&mut v.render_settings.ground_parallax, 0.0..=3.0).text("Bodenrelief").step_by(0.05))
-            .on_hover_text(format!(
-                "Höhe von Dämmen, Furchen, Schollen, Felsen und Wurzeln; 0 = flach, 1 = wie definiert (displacementMaxHeight). Bis zur Sichtweite des DisplacementLayer (mapUS 25 m) echte Geometrie aus den Displacement Maps (Grund-Layer und Feldboden, wirft Schatten), beim Feldboden danach Parallax aus den Height Maps bis {:.0} m.",
-                render::GROUND_PARALLAX_DISTANCE
-            ))
-            .changed();
-        changed |= ui
-            .add_enabled(v.render_settings.ground_detail, egui::Checkbox::new(&mut v.render_settings.plow_share, "Pflugschar auf gepflügten Feldern"))
-            .on_hover_text("customLayer von „plowed“ (plowShare) einblenden. Im Spiel erscheint er nur dort, wo der Pflug gerade gefahren ist (Laufzeit-Flag); der GIANTS Editor hat diese Daten nicht.")
-            .changed();
-        let names: Vec<String> =
-            self.panels.open.as_ref().and_then(|o| o.terrain_tex.layers.as_ref()).map(|l| l.layers.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
-        let auto = self.panels.open.as_ref().map(|o| o.terrain_tex.fallback_index("")).and_then(|i| names.get(i).cloned());
-        let current = if self.config.terrain_fallback_layer.is_empty() {
-            format!("automatisch ({})", auto.as_deref().unwrap_or("–"))
-        } else {
-            self.config.terrain_fallback_layer.clone()
-        };
-        ui.menu_button(format!("Standard-Layer ohne Gewicht: {current}"), |ui| {
-            ui.label(RichText::new("Für Terrain-Texel, an denen alle Weight-Maps 0 sind.").weak());
-            if ui.radio(self.config.terrain_fallback_layer.is_empty(), format!("automatisch ({})", auto.as_deref().unwrap_or("–"))).clicked() {
-                self.config.terrain_fallback_layer.clear();
-                changed = true;
-                ui.close();
-            }
-            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                for n in &names {
-                    if ui.radio(&self.config.terrain_fallback_layer == n, n).clicked() {
-                        self.config.terrain_fallback_layer = n.clone();
-                        changed = true;
-                        ui.close();
-                    }
-                }
-            });
-        });
-        ui.separator();
-        ui.label(RichText::new("Schatten").weak());
-        let v = &mut self.panels.viewport;
-        let sh = &mut v.render_settings.shadows;
-        changed |= ui
-            .checkbox(&mut sh.enabled, "Sonnenschatten")
-            .on_hover_text("Cascaded Shadow Maps (4 Kaskaden) der Sonne der Szene (<Light type=\"directional\">).")
-            .changed();
-        ui.add_enabled_ui(sh.enabled, |ui| {
-            ui.menu_button(format!("Qualität: {} px, {:.0} m", sh.resolution, sh.distance), |ui| {
-                for (label, res, dist) in [("Niedrig", 1024u32, 250.0f32), ("Mittel", 2048, 400.0), ("Hoch", 4096, 600.0), ("Sehr hoch", 4096, 1000.0)] {
-                    if ui.radio(sh.resolution == res && sh.distance == dist, format!("{label} ({res} px, {dist:.0} m)")).clicked() {
-                        sh.resolution = res;
-                        sh.distance = dist;
-                        changed = true;
-                        ui.close();
-                    }
-                }
-            });
-            changed |= ui
-                .add(egui::Slider::new(&mut sh.distance, 100.0..=1500.0).text("Schattendistanz (m)").step_by(10.0))
-                .changed();
-            changed |= ui
-                .checkbox(&mut sh.foliage, "Foliage wirft Schatten")
-                .on_hover_text("Gras/Feldfrüchte in den beiden nahen Kaskaden (kostet Leistung).")
-                .changed();
-        });
-        ui.separator();
-        ui.label(RichText::new("Foliage").weak());
-        changed |= ui
-            .checkbox(&mut v.render_settings.show_foliage, "Foliage")
-            .on_hover_text("Gras, Feldfrüchte, Bodenbewuchs und Steine aus den Density Maps (FoliageSystem) im Kamera-Umkreis.")
-            .changed();
-        changed |= ui
-            .add(egui::Slider::new(&mut v.render_settings.foliage_distance, 0.25..=3.0).text("Sichtweiten-Faktor").step_by(0.05))
-            .on_hover_text("Multipliziert die viewDistance der Foliage-XMLs (1 = wie im Spiel).")
-            .changed();
-        ui.menu_button("Placeable-Vorschau", |ui| {
-            let weather = &mut v.render_settings.weather;
-            for (i, label) in ["Wind", "Schnee", "Nässe"].iter().enumerate() {
-                changed |= ui.add(egui::Slider::new(&mut weather[i], 0.0..=1.0).text(*label)).changed();
-            }
-            ui.label("Diagnose");
-            for (i, label) in ["Aus", "Moosmaske", "Terrainmaske", "Vorheriges Bild der Animationstextur"].iter().enumerate() {
-                changed |= ui.radio_value(&mut weather[3], i as f32, *label).changed();
-            }
-        });
-        let max_size = self.config.texture_max_size;
-        ui.menu_button(format!("Max. Texturgröße: {max_size} px"), |ui| {
-            for s in TEXTURE_SIZES {
-                if ui.radio(max_size == s, format!("{s} px")).clicked() {
-                    self.config.texture_max_size = s;
-                    self.reload_textures(Some(s));
-                    changed = true;
-                    ui.close();
-                }
-            }
-        });
-        if ui.button(format!("{} Texturen und Shader neu laden", icons::ARROW_CLOCKWISE)).clicked() {
-            self.reload_textures(None);
-            changed = true;
-            ui.close();
-        }
-        ui.separator();
-        let v = &mut self.panels.viewport;
-        if ui.button(format!("{} Kamera zurücksetzen", icons::CROSSHAIR)).clicked() {
-            v.camera = EditorCamera::default();
-            ui.close();
-        }
-        let persp = self.panels.open.as_ref().and_then(|o| o.map.persp_camera());
-        if ui.add_enabled(persp.is_some(), egui::Button::new(format!("{} Kamera auf persp setzen", icons::VIDEO_CAMERA))).clicked() {
-            if let (Some(n), Some(open)) = (persp, &mut self.panels.open) {
-                open.map.selection.set([n]);
-            }
-            ui.close();
-        }
-        if changed {
-            self.persist();
         }
     }
 
@@ -1693,7 +1501,10 @@ impl BetterGeApp {
         draft.write_to(&mut next);
         next.save()?;
 
-        let reload_textures = next.texture_max_size != self.config.texture_max_size;
+        let reload_textures = next.effective_texture_size() != self.config.effective_texture_size();
+        if next.hide_decal_meshes != self.config.hide_decal_meshes {
+            self.decals_dirty = true;
+        }
         let game_dir_changed = next.game_dir != self.config.game_dir;
         self.config = next;
         if game_dir_changed {
@@ -1708,14 +1519,11 @@ impl BetterGeApp {
         v.blender_transforms = draft.blender_transforms;
         v.blender_z_up_keys = draft.blender_z_up_keys;
         v.transform_guides = draft.transform_guides;
-        v.render_settings.show_grid = draft.show_grid;
-        v.render_settings.show_axes = draft.show_axes;
-        v.render_settings.selection_style = draft.selection_display.style();
-        v.render_settings.selection_color = crate::config::selection_color_vec(draft.selection_color);
         v.show_polycount = draft.show_polycount;
-        v.render_settings.use_view_distance = draft.use_view_distance;
+        v.gizmo = draft.gizmo;
+        self.config.apply_to_render(&mut v.render_settings, v.supports_wireframe);
         if reload_textures || game_dir_changed {
-            self.reload_textures(Some(draft.texture_max_size));
+            self.reload_textures(Some(self.config.effective_texture_size()));
         }
         tracing::info!(success = true, "Einstellungen gespeichert");
         Ok(())
@@ -1733,11 +1541,16 @@ impl BetterGeApp {
                 }
             }
             Some(settings::Action::Cancel) => {}
+            Some(settings::Action::ReloadTextures) => {
+                self.reload_textures(None);
+                self.settings_window = Some(window);
+            }
             None => self.settings_window = Some(window),
         }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.torn_view_menus(ctx);
         if let Some(action) = self.confirm.clone() {
             let name = self.panels.open.as_ref().and_then(|o| o.map.path()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
             let mut choice = None;
@@ -1901,29 +1714,6 @@ impl BetterGeApp {
             ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
         });
     }
-}
-
-/// Abschnitt „Gizmo“ im Ansicht-Menü. Gibt `true` bei Änderungen zurück.
-fn gizmo_menu(ui: &mut egui::Ui, g: &mut crate::gizmo::GizmoSettings, keys: &Keybinds) -> bool {
-    use crate::gizmo::{GizmoMode, GizmoSpace};
-    let mut changed = false;
-    ui.label(RichText::new("Gizmo").weak());
-    for m in GizmoMode::ALL {
-        changed |= ui.radio_value(&mut g.mode, m, format!("{} ({})", m.label(), keys.text(m.into()))).changed();
-    }
-    ui.horizontal(|ui| {
-        ui.label("Achsen:");
-        for s in [GizmoSpace::Local, GizmoSpace::World] {
-            changed |= ui.radio_value(&mut g.space, s, s.label()).changed();
-        }
-    });
-    changed |= ui.checkbox(&mut g.snap.enabled, format!("Raster ({} beim Ziehen kehrt um)", keys.modifier(Gesture::InvertSnap).label())).changed();
-    ui.horizontal(|ui| {
-        changed |= ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut g.snap.scale).range(0.001..=10.0).speed(0.01).prefix("× ")).changed();
-    });
-    changed
 }
 
 pub(crate) fn install_camera(map: &mut MapDocument, camera: &mut EditorCamera) -> crate::active_camera::ActiveCamera {

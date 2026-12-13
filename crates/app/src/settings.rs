@@ -10,7 +10,9 @@ use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ACCENTS, FONT_SIZES};
+use crate::gizmo::{GizmoMode, GizmoSettings, GizmoSpace};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
+use crate::view_options::{ProfileValues, QualityProfile, StreamingMode};
 
 mod keyboard;
 mod widgets;
@@ -38,6 +40,29 @@ pub struct Settings {
     pub keybinds: Keybinds,
     pub toolbar: ToolbarConfig,
     pub game_dir: PathBuf,
+    pub show_terrain: bool,
+    pub hide_decal_meshes: bool,
+    pub textures: bool,
+    pub normal_maps: bool,
+    pub normal_map_directx: bool,
+    pub terrain_textures: bool,
+    pub terrain_fallback_layer: String,
+    pub ground_detail: bool,
+    pub ground_parallax: f32,
+    pub plow_share: bool,
+    pub show_foliage: bool,
+    pub foliage_distance: f32,
+    pub weather: [f32; 4],
+    pub shadows: bool,
+    pub shadow_resolution: u32,
+    pub shadow_distance: f32,
+    pub shadow_foliage: bool,
+    pub soft_shadows: bool,
+    pub terrain_detail: f32,
+    pub quality_profile: QualityProfile,
+    pub texture_streaming: bool,
+    pub streaming_mode: StreamingMode,
+    pub gizmo: GizmoSettings,
 }
 
 impl From<&AppConfig> for Settings {
@@ -62,6 +87,29 @@ impl From<&AppConfig> for Settings {
             keybinds: config.keybinds.clone(),
             toolbar: config.toolbar.clone(),
             game_dir: config.game_dir.clone(),
+            show_terrain: config.show_terrain,
+            hide_decal_meshes: config.hide_decal_meshes,
+            textures: config.textures,
+            normal_maps: config.normal_maps,
+            normal_map_directx: config.normal_map_directx,
+            terrain_textures: config.terrain_textures,
+            terrain_fallback_layer: config.terrain_fallback_layer.clone(),
+            ground_detail: config.ground_detail,
+            ground_parallax: config.ground_parallax,
+            plow_share: config.plow_share,
+            show_foliage: config.show_foliage,
+            foliage_distance: config.foliage_distance,
+            weather: config.weather,
+            shadows: config.shadows,
+            shadow_resolution: config.shadow_resolution,
+            shadow_distance: config.shadow_distance,
+            shadow_foliage: config.shadow_foliage,
+            soft_shadows: config.soft_shadows,
+            terrain_detail: config.terrain_detail,
+            quality_profile: config.quality_profile,
+            texture_streaming: config.texture_streaming,
+            streaming_mode: config.streaming_mode,
+            gizmo: config.gizmo,
         }
     }
 }
@@ -87,6 +135,59 @@ impl Settings {
         config.keybinds.clone_from(&self.keybinds);
         config.toolbar.clone_from(&self.toolbar);
         config.game_dir.clone_from(&self.game_dir);
+        config.show_terrain = self.show_terrain;
+        config.hide_decal_meshes = self.hide_decal_meshes;
+        config.textures = self.textures;
+        config.normal_maps = self.normal_maps;
+        config.normal_map_directx = self.normal_map_directx;
+        config.terrain_textures = self.terrain_textures;
+        config.terrain_fallback_layer.clone_from(&self.terrain_fallback_layer);
+        config.ground_detail = self.ground_detail;
+        config.ground_parallax = self.ground_parallax;
+        config.plow_share = self.plow_share;
+        config.show_foliage = self.show_foliage;
+        config.foliage_distance = self.foliage_distance;
+        config.weather = self.weather;
+        config.shadows = self.shadows;
+        config.shadow_resolution = self.shadow_resolution;
+        config.shadow_distance = self.shadow_distance;
+        config.shadow_foliage = self.shadow_foliage;
+        config.soft_shadows = self.soft_shadows;
+        config.terrain_detail = self.terrain_detail;
+        config.quality_profile = self.quality_profile;
+        config.texture_streaming = self.texture_streaming;
+        config.streaming_mode = self.streaming_mode;
+        config.gizmo = self.gizmo;
+    }
+
+    fn profile_values(&self) -> ProfileValues {
+        ProfileValues {
+            shadows: self.shadows,
+            shadow_resolution: self.shadow_resolution,
+            shadow_distance: self.shadow_distance,
+            soft_shadows: self.soft_shadows,
+            foliage_distance: self.foliage_distance,
+            terrain_detail: self.terrain_detail,
+            texture_max_size: self.texture_max_size,
+        }
+    }
+
+    /// Gewähltes Profil, solange seine Werte gelten; sonst benutzerdefiniert.
+    fn active_profile(&self) -> QualityProfile {
+        let p = self.quality_profile;
+        if p.values() == Some(self.profile_values()) { p } else { QualityProfile::Custom }
+    }
+
+    fn apply_profile(&mut self, p: QualityProfile) {
+        self.quality_profile = p;
+        let Some(v) = p.values() else { return };
+        self.shadows = v.shadows;
+        self.shadow_resolution = v.shadow_resolution;
+        self.shadow_distance = v.shadow_distance;
+        self.soft_shadows = v.soft_shadows;
+        self.foliage_distance = v.foliage_distance;
+        self.terrain_detail = v.terrain_detail;
+        self.texture_max_size = v.texture_max_size;
     }
 }
 
@@ -105,6 +206,7 @@ enum Page {
     Appearance,
     Navigation,
     Viewport,
+    Scene,
     Graphics,
     Paths,
     Toolbar,
@@ -112,13 +214,14 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 7] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Graphics, Page::Paths, Page::Toolbar, Page::Keybinds];
+    const ALL: [Page; 8] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Scene, Page::Graphics, Page::Paths, Page::Toolbar, Page::Keybinds];
 
     fn icon(self) -> &'static str {
         match self {
             Page::Appearance => icons::PALETTE,
             Page::Navigation => icons::MOUSE,
             Page::Viewport => icons::CUBE,
+            Page::Scene => icons::MOUNTAINS,
             Page::Graphics => icons::MONITOR,
             Page::Paths => icons::FOLDER_OPEN,
             Page::Toolbar => icons::TOOLBOX,
@@ -131,6 +234,7 @@ impl Page {
             Page::Appearance => "Darstellung",
             Page::Navigation => "Navigation",
             Page::Viewport => "Viewport",
+            Page::Scene => "Szene",
             Page::Graphics => "Grafik",
             Page::Paths => "Pfade",
             Page::Toolbar => "Werkzeugleiste",
@@ -143,7 +247,8 @@ impl Page {
             Page::Appearance => "Theme, Akzentfarbe und Schriftgröße. Änderungen sind sofort als Vorschau sichtbar.",
             Page::Navigation => "Kamera- und Objektsteuerung im 3D-Fenster.",
             Page::Viewport => "Zusätzliche Einblendungen im 3D-Fenster.",
-            Page::Graphics => "Renderer, Texturen und Bildwiederholung.",
+            Page::Scene => "Materialien, Terrain, Feldboden, Foliage und die Vorschau der Placeable-Shader.",
+            Page::Graphics => "Renderer, Qualitätsprofil, Schatten, Texturen und Bildwiederholung.",
             Page::Paths => "Wo das Basisspiel installiert ist. Daraus ergeben sich `$data` und der Shader-Ordner.",
             Page::Toolbar => "Inhalt und Reihenfolge der Leiste unter dem Menü.",
             Page::Keybinds => "Kürzel anklicken und die neue Taste oder Kombination drücken.",
@@ -154,6 +259,8 @@ impl Page {
 pub enum Action {
     Save(Settings),
     Cancel,
+    /// Texturen und Shader sofort neu laden (Dialog bleibt offen).
+    ReloadTextures,
 }
 
 /// Standardgröße des Dialogs; wird auf den Bildschirm begrenzt und bleibt für alle Seiten gleich.
@@ -173,6 +280,11 @@ pub struct SettingsWindow {
     keyboard: KeyboardPreview,
     keyboard_match: usize,
     pub save_error: Option<String>,
+    /// Terrain-Layer der offenen Map (für „Standard-Layer ohne Gewicht“) und der automatisch gewählte.
+    pub terrain_layers: Vec<String>,
+    pub auto_layer: Option<String>,
+    /// Vom Inhalt ausgelöste Aktion (z. B. Neu laden).
+    pending: Option<Action>,
 }
 
 impl SettingsWindow {
@@ -191,6 +303,9 @@ impl SettingsWindow {
             keyboard: KeyboardPreview::default(),
             keyboard_match: 0,
             save_error: None,
+            terrain_layers: Vec::new(),
+            auto_layer: None,
+            pending: None,
         }
     }
 
@@ -345,7 +460,7 @@ impl SettingsWindow {
             self.position = Some(modal.response.rect.min + movement);
             ctx.request_repaint();
         }
-        action
+        action.or_else(|| self.pending.take())
     }
 
     fn title_bar(&mut self, ui: &mut egui::Ui, id: egui::Id, theme: &Theme) -> (egui::Vec2, bool) {
@@ -419,6 +534,7 @@ impl SettingsWindow {
                 Page::Appearance => self.appearance(ui, theme),
                 Page::Navigation => self.navigation(ui, theme),
                 Page::Viewport => self.viewport(ui, theme),
+                Page::Scene => self.scene(ui, theme),
                 Page::Graphics => self.graphics(ui, theme),
                 Page::Paths => self.paths(ui, theme),
                 Page::Toolbar => self.toolbar(ui, theme),
@@ -551,6 +667,27 @@ impl SettingsWindow {
                 toggle_row(ui, theme, &mut draft.transform_guides, "Transformationsachsen einblenden", "Zeigt die aktiven Achsen bei einer Transformation mit G, R oder S.");
             });
         });
+        let g = &mut draft.gizmo;
+        card(ui, theme, "Gizmo", |ui| {
+            row(ui, theme, "Modus", "Welche Griffe das Gizmo zeigt.", |ui| {
+                widgets::segmented(ui, theme, &mut g.mode, &[(GizmoMode::All, "Alle"), (GizmoMode::Translate, "Verschieben"), (GizmoMode::Rotate, "Drehen"), (GizmoMode::Scale, "Skalieren")])
+            });
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Achsen", "Ausrichtung der Gizmo-Achsen.", |ui| {
+                widgets::segmented(ui, theme, &mut g.space, &[(GizmoSpace::Local, GizmoSpace::Local.label()), (GizmoSpace::World, GizmoSpace::World.label())])
+            });
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut g.snap.enabled, "Raster", "Beim Ziehen auf Schritte einrasten; die Rastertaste kehrt das vorübergehend um.");
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Rasterschritte", "Verschieben, Drehen und Skalieren.", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m"));
+                    ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut g.snap.scale).range(0.001..=10.0).speed(0.01).prefix("× "));
+                })
+                .response
+            });
+        });
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -561,6 +698,16 @@ impl SettingsWindow {
             toggle_row(ui, theme, &mut d.show_axes, "Achsen", "Weltachsen X, Y und Z im Ursprung.");
             widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut d.show_polycount, "Renderstatistik einblenden", "Instanzen und Dreiecke oben links im Viewport.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.show_terrain, "Terrain", "Terrain im Viewport zeichnen.");
+            widgets::row_separator(ui, theme);
+            toggle_row(
+                ui,
+                theme,
+                &mut d.hide_decal_meshes,
+                "terrainDecal: nur Projektion",
+                "Bei renderedInViewports=\"false\" das Decal-Mesh selbst nicht zeichnen, nur die Projektion aufs Terrain [H]. nonRenderable-Decals zeigen immer nur die Projektion.",
+            );
         });
         card(ui, theme, "Auswahl", |ui| {
             row(ui, theme, "Darstellung", "Ganzes Objekt einfärben oder nur die Dreieckskanten des Meshes zeigen (wie im GIANTS Editor).", |ui| {
@@ -588,6 +735,78 @@ impl SettingsWindow {
         });
     }
 
+    fn scene(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let d = &mut self.draft;
+        card(ui, theme, "Materialien", |ui| {
+            toggle_row(ui, theme, &mut d.textures, "Texturen", "Materialtexturen verwenden; aus = nur Farben und Zahlenwerte.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.normal_maps, "Normal Maps", "Oberflächendetails aus den Normal Maps.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.normal_map_directx, "Normal Maps als DirectX (Y−) lesen", "Standard: OpenGL-Konvention (Y+), an den mapUS-Normal-Maps plausibilisiert [H].");
+        });
+        card(ui, theme, "Terrain", |ui| {
+            toggle_row(ui, theme, &mut d.terrain_textures, "Terrain-Texturen", "Textur-Layer (Weight-Maps) mit Höhen-Blending; aus = einfarbiges Terrain.");
+            widgets::row_separator(ui, theme);
+            let auto = format!("automatisch ({})", self.auto_layer.as_deref().unwrap_or("–"));
+            let layers = &self.terrain_layers;
+            row(ui, theme, "Standard-Layer ohne Gewicht", "Für Terrain-Texel, an denen alle Weight-Maps 0 sind. Liste aus der geöffneten Map.", |ui| {
+                egui::ComboBox::from_id_salt("terrain-fallback")
+                    .width(200.0)
+                    .selected_text(if d.terrain_fallback_layer.is_empty() { auto.clone() } else { d.terrain_fallback_layer.clone() })
+                    .height(400.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.terrain_fallback_layer, String::new(), auto.clone());
+                        for n in layers {
+                            ui.selectable_value(&mut d.terrain_fallback_layer, n.clone(), n);
+                        }
+                    })
+                    .response
+            });
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.ground_detail, "Feldboden", "Feldzustände aus der Ground-Density-Map (gegrubbert, gepflügt, gesät, Dünger …) mit den OverlayLayer-Texturen.");
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Bodenrelief", "Höhe von Dämmen, Furchen, Schollen und Felsen (Displacement + Parallax); 0 = flach, 1 = wie definiert.", |ui| {
+                ui.add(egui::Slider::new(&mut d.ground_parallax, 0.0..=3.0).step_by(0.05))
+            });
+            widgets::row_separator(ui, theme);
+            ui.add_enabled_ui(d.ground_detail, |ui| {
+                toggle_row(ui, theme, &mut d.plow_share, "Pflugschar auf gepflügten Feldern", "customLayer von „plowed“ einblenden. Im Spiel erscheint er nur hinter dem Pflug (Laufzeit-Flag).");
+            });
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Terrain-Detail", "Unterteilung der Terrain-Chunks in Kameranähe (höher = feiner, kostet).", |ui| {
+                ui.add(egui::Slider::new(&mut d.terrain_detail, 0.5..=4.0).step_by(0.25))
+            });
+        });
+        card(ui, theme, "Foliage", |ui| {
+            toggle_row(ui, theme, &mut d.show_foliage, "Foliage", "Gras, Feldfrüchte, Bodenbewuchs und Steine aus den Density Maps im Kamera-Umkreis.");
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Sichtweiten-Faktor", "Multipliziert die viewDistance der Foliage-XMLs (1 = wie im Spiel).", |ui| {
+                ui.add(egui::Slider::new(&mut d.foliage_distance, 0.25..=3.0).step_by(0.05))
+            });
+        });
+        card(ui, theme, "Placeable-Vorschau", |ui| {
+            for (i, (label, hint_text)) in [("Wind", "Windbewegung der Vegetation."), ("Schnee", "Schneebedeckung der Placeable-Shader."), ("Nässe", "Nässe der Placeable-Shader.")].into_iter().enumerate() {
+                if i > 0 {
+                    widgets::row_separator(ui, theme);
+                }
+                row(ui, theme, label, hint_text, |ui| ui.add(egui::Slider::new(&mut d.weather[i], 0.0..=1.0)));
+            }
+            widgets::row_separator(ui, theme);
+            row(ui, theme, "Diagnose", "Masken der Placeable-Shader sichtbar machen.", |ui| {
+                let labels = ["Aus", "Moosmaske", "Terrainmaske", "Vorheriges Bild der Animationstextur"];
+                egui::ComboBox::from_id_salt("placeable-diagnose")
+                    .width(240.0)
+                    .selected_text(labels[(d.weather[3] as usize).min(3)])
+                    .show_ui(ui, |ui| {
+                        for (i, l) in labels.iter().enumerate() {
+                            ui.selectable_value(&mut d.weather[3], i as f32, *l);
+                        }
+                    })
+                    .response
+            });
+        });
+    }
+
     fn graphics(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let d = &mut self.draft;
         card(ui, theme, "Renderer", |ui| {
@@ -607,6 +826,52 @@ impl SettingsWindow {
             ui.add_space(6.0);
             widgets::callout(ui, theme, icons::INFO, "Backend und VSync greifen erst beim nächsten Start.");
         });
+        card(ui, theme, "Qualität", |ui| {
+            let current = d.active_profile();
+            row(ui, theme, "Profil", "Setzt Schatten, Foliage-Sichtweite, Terrain-Detail und Texturgröße (wie Ansicht → Profil).", |ui| {
+                let mut picked = None;
+                let r = egui::ComboBox::from_id_salt("quality-profile")
+                    .width(180.0)
+                    .selected_text(current.label())
+                    .show_ui(ui, |ui| {
+                        for p in QualityProfile::ALL {
+                            if ui.selectable_label(current == p, p.label()).clicked() {
+                                picked = Some(p);
+                            }
+                        }
+                    })
+                    .response;
+                if let Some(p) = picked {
+                    d.apply_profile(p);
+                }
+                r
+            });
+        });
+        card(ui, theme, "Schatten", |ui| {
+            toggle_row(ui, theme, &mut d.shadows, "Sonnenschatten", "Cascaded Shadow Maps (4 Kaskaden) der Sonne der Szene.");
+            ui.add_enabled_ui(d.shadows, |ui| {
+                widgets::row_separator(ui, theme);
+                row(ui, theme, "Auflösung", "Kantenlänge einer Kaskade.", |ui| {
+                    egui::ComboBox::from_id_salt("shadow-res")
+                        .width(140.0)
+                        .selected_text(format!("{} px", d.shadow_resolution))
+                        .show_ui(ui, |ui| {
+                            for r in [1024u32, 2048, 4096, 8192] {
+                                ui.selectable_value(&mut d.shadow_resolution, r, format!("{r} px"));
+                            }
+                        })
+                        .response
+                });
+                widgets::row_separator(ui, theme);
+                row(ui, theme, "Schattendistanz", "Ende der letzten Kaskade.", |ui| {
+                    ui.add(egui::Slider::new(&mut d.shadow_distance, 100.0..=1500.0).step_by(10.0).suffix(" m"))
+                });
+                widgets::row_separator(ui, theme);
+                toggle_row(ui, theme, &mut d.soft_shadows, "Weiche Schatten", "PCF-gefilterte Schattenkanten; aus = harte Kanten (Ansicht → Weiche Schatten umschalten).");
+                widgets::row_separator(ui, theme);
+                toggle_row(ui, theme, &mut d.shadow_foliage, "Foliage wirft Schatten", "Gras/Feldfrüchte in den beiden nahen Kaskaden (kostet Leistung).");
+            });
+        });
         card(ui, theme, "Texturen", |ui| {
             row(ui, theme, "Maximale Texturgröße", "Größere Mip-Stufen werden übersprungen und sparen Grafikspeicher.", |ui| {
                 egui::ComboBox::from_id_salt("texture-size")
@@ -619,7 +884,28 @@ impl SettingsWindow {
                     })
                     .response
             });
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.texture_streaming, "Texture Streaming", "Mip-Stufen nach Verhalten begrenzen; aus = alle Mips in voller Größe.");
+            widgets::row_separator(ui, theme);
+            ui.add_enabled_ui(d.texture_streaming, |ui| {
+                row(ui, theme, "Verhalten", "Wie Ansicht → Texture Streaming → Verhalten.", |ui| {
+                    egui::ComboBox::from_id_salt("streaming-mode")
+                        .width(240.0)
+                        .selected_text(d.streaming_mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in StreamingMode::ALL {
+                                ui.selectable_value(&mut d.streaming_mode, m, m.label());
+                            }
+                        })
+                        .response
+                });
+            });
+            widgets::row_separator(ui, theme);
+            if ui.button(format!("{} Texturen und Shader jetzt neu laden", icons::ARROW_CLOCKWISE)).clicked() {
+                self.pending = Some(Action::ReloadTextures);
+            }
         });
+        let d = &mut self.draft;
         card(ui, theme, "Leistung", |ui| {
             toggle_row(ui, theme, &mut d.continuous_repaint, "Kontinuierlich rendern", "Jedes Bild neu zeichnen, auch ohne Änderung (Benchmark).");
         });
