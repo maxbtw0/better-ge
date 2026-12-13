@@ -29,6 +29,8 @@ struct FoliageOut {
     @location(5) @interpolate(flat) fade: vec4<f32>,
     // Billboard: Kachelgewicht
     @location(6) @interpolate(flat) tile_w: f32,
+    // Provoking Vertex (Debug-Ansicht Dreiecksdichte)
+    @location(7) @interpolate(flat) anchor: vec3<f32>,
 };
 
 fn foliage_fade(part: FoliagePartGpu, pos: vec3<f32>) -> vec2<f32> {
@@ -72,6 +74,7 @@ fn vs_foliage(in: MeshIn) -> FoliageOut {
     out.material = part.material.x;
     out.fade = vec4<f32>(foliage_fade(part, inst.pos_yaw.xyz), 0.0, 0.0);
     out.tile_w = 0.0;
+    out.anchor = world;
     return out;
 }
 
@@ -115,6 +118,7 @@ fn vs_foliage_billboard(in: MeshIn) -> FoliageOut {
     out.material = part.material.x;
     out.fade = vec4<f32>(foliage_fade(part, base), fract(shift1), fract(shift1 + 0.125));
     out.tile_w = clamp(2.0 * (tile_f - t1) - 0.5, 0.0, 1.0);
+    out.anchor = world;
     return out;
 }
 
@@ -136,6 +140,9 @@ fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0
     m.tangent = in.tangent;
     m.material = in.material;
     m.receive = 1u;
+    m.vertex_color = vec4<f32>(1.0);
+    m.debug_id = 0u; // DrawCalls/MeshLod: Farbe je Material (Foliage-Teil), LOD unbekannt
+    m.tri_anchor = in.anchor;
     // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
     let c = shade_mesh(m, front, 1u, vec4<f32>(0.0));
     if (!keep) {
@@ -160,7 +167,16 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     // Fläche zeigt zur Kamera; Licht eher wie die nach oben gerichteten LOD0-Normalen [Näherung]
     let n = normalize(mix(normalize(in.normal), vec3<f32>(0.0, 1.0, 0.0), 0.6));
     let gloss = mix(s1.gloss, s2.gloss, in.tile_w);
-    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sun_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0)));
+    let sh = sun_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0));
+    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sh);
+    if (debug_view() != 0u) {
+        let nm = mix(s1.normal.xyz, s2.normal.xyz, in.tile_w);
+        var dbg_in = material_debug_in(mat, base.rgb, gloss, n, normalize(in.normal), select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
+            in.world_pos, sh, tex_on, ddx, ddy);
+        dbg_in.alpha_mode = 1u;
+        dbg_in.id = in.material;
+        c = debug_shade(debug_view(), dbg_in);
+    }
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
 }
 

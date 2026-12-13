@@ -1,0 +1,172 @@
+//! GPU-Test der Ansicht-Einstellungen (Debug-Ansichten, Pixel-Lupe, Terrain-Drahtgitter, Auswahl/Decals/Schatten):
+//! alle Pipelines/Bindings ohne wgpu-Validierungsfehler, Debug-Farben kommen unverfälscht im Zielbild an.
+//! `cargo test -p render --test debug_views_gpu -- --ignored`
+
+use render::glam::{Mat4, Vec3};
+use render::target::RenderTarget;
+use render::{wgpu, Blitter, DebugView, Magnifier, RenderSettings, SceneRenderer};
+
+const SIZE: u32 = 64;
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+fn gpu() -> Gpu {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("wgpu-Adapter");
+    eprintln!("Adapter: {:?}", adapter.get_info());
+    let mut desc = wgpu::DeviceDescriptor::default();
+    desc.required_features |= adapter.features() & wgpu::Features::POLYGON_MODE_LINE;
+    render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+    Gpu { device, queue }
+}
+
+/// Zeichnet ein Bild und blittet es in ein Rgba8Unorm-Ziel (wie die App: Blitter ohne MSAA); liefert RGBA8-Pixel.
+fn frame(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Blitter, settings: RenderSettings) -> Vec<u8> {
+    let (device, queue) = (&g.device, &g.queue);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    r.settings = settings;
+    let camera = render::CameraParams {
+        view: Mat4::look_at_rh(Vec3::new(0.0, 3.0, 10.0), Vec3::new(0.0, 3.0, 0.0), Vec3::Y),
+        proj: render::perspective_reverse_z(60f32.to_radians(), 1.0, 0.1),
+        position: Vec3::new(0.0, 3.0, 10.0),
+    };
+    r.prepare(device, queue, &camera, 1.0);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    r.render_shadows(&mut encoder);
+    r.render(device, &mut encoder, target);
+    let out = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("blit out"),
+        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = out.create_view(&Default::default());
+    let bind_group = blitter.bind_group(device, target);
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("blit test"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        blitter.draw(&mut pass, &bind_group);
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (SIZE * SIZE * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        out.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 4), rows_per_image: None } },
+        wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("wgpu-Validierung ({:?}): {e}", settings.debug_view);
+    }
+    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    bytes
+}
+
+fn pixel(img: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * SIZE + x) * 4) as usize;
+    [img[i], img[i + 1], img[i + 2]]
+}
+
+fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
+    a.iter().zip(b).all(|(&x, y)| (x as i32 - y as i32).abs() <= tol)
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn view_settings_render_without_validation_errors() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    // Dreieck in der Bildmitte (Normale +z, zur Kamera), Vertexfarbe rot
+    let mut batch = render::GeometryBatch::default();
+    batch.push_mesh(
+        &[[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 6.0, 0.0]],
+        Some(&[[0.0, 0.0, 1.0]; 3]),
+        Some(&[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+        None,
+        &[0, 1, 2],
+        &[render::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }],
+    );
+    for v in &mut batch.vertices {
+        v.color = [255, 0, 0, 128];
+    }
+    r.set_geometry(&g.device, &g.queue, &batch);
+    let mut inst = render::SceneInstance::new(render::MeshId(0), Mat4::IDENTITY);
+    inst.receive_shadows = true;
+    inst.casts_shadows = true;
+    inst.selected = true;
+    r.set_scene_instances(&[inst]);
+    let heights = vec![0u16; 33 * 33];
+    r.set_terrain(&g.device, &g.queue, Some(render::terrain::TerrainData::new(33, 33, heights, 1.0, 1.0, Mat4::IDENTITY)));
+    r.wait_for_shaders(&g.device, &g.queue);
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+
+    let base = RenderSettings { show_selection: false, show_grid: false, show_axes: false, ..Default::default() };
+    let mut images = Vec::new();
+    for view in DebugView::ALL {
+        images.push(frame(&g, &mut r, &mut target, &blitter, RenderSettings { debug_view: view, ..base }));
+    }
+    let center = |img: &Vec<u8>| pixel(img, SIZE / 2, SIZE / 2);
+    for (v, img) in DebugView::ALL.iter().zip(&images) {
+        eprintln!("{v:?}: Mitte {:?}, unten {:?}", center(img), pixel(img, SIZE / 2, SIZE - 4));
+    }
+    // Bildmitte = Dreieck (Standardmaterial: Farbe 0,3/0,3/0,29 linear, Glätte 0, Metall 0, AO 1)
+    let at = |v: DebugView| center(&images[v as usize]);
+    assert!(near(at(DebugView::VertexColor), [255, 0, 0], 2), "Vertexfarbe {:?}", at(DebugView::VertexColor));
+    assert!(near(at(DebugView::VertexAlpha), [128, 128, 128], 2), "Vertex-Alpha {:?}", at(DebugView::VertexAlpha));
+    assert!(near(at(DebugView::Normals), [128, 128, 255], 3), "Normalen {:?}", at(DebugView::Normals));
+    assert!(near(at(DebugView::TangentSpaceNormals), [128, 128, 255], 3), "Normal Map {:?}", at(DebugView::TangentSpaceNormals));
+    assert!(near(at(DebugView::Albedo), [149, 149, 147], 3), "Albedo {:?}", at(DebugView::Albedo));
+    assert!(near(at(DebugView::Smoothness), [0, 0, 0], 1));
+    assert!(near(at(DebugView::Metalness), [0, 0, 0], 1));
+    assert!(near(at(DebugView::AmbientOcclusion), [255, 255, 255], 1));
+    // Hangneigung: senkrechte Wand = rot
+    let slope = at(DebugView::TerrainSlopes);
+    assert!(slope[0] > 120 && slope[1] < 60, "Hang {slope:?}");
+    assert_ne!(at(DebugView::Standard), at(DebugView::Albedo));
+
+    // Auswahl eingeblendet: Einfärbung ändert die Albedo-Ansicht
+    let sel = frame(&g, &mut r, &mut target, &blitter, RenderSettings { debug_view: DebugView::Albedo, show_selection: true, ..base });
+    assert_ne!(center(&sel), at(DebugView::Albedo));
+
+    // Übrige Schalter: harte Schatten, ohne Decals, Terrain-Drahtgitter, Pixel-Lupe
+    let lens = Magnifier { center: [32.0, 32.0], radius: 16.0, zoom: 8.0 };
+    let img = frame(
+        &g,
+        &mut r,
+        &mut target,
+        &blitter,
+        RenderSettings { soft_shadows: false, show_decals: false, terrain_wireframe: true, magnifier: Some(lens), ..base },
+    );
+    // heller Rand auf dem Kreis
+    let ring = pixel(&img, 48, 32);
+    assert!(ring.iter().all(|&c| c >= 170), "Lupenrand {ring:?}");
+    // ohne Lupe kein Rand
+    let plain = frame(&g, &mut r, &mut target, &blitter, base);
+    assert_ne!(pixel(&plain, 48, 32), ring);
+}

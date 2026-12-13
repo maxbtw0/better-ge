@@ -37,7 +37,7 @@ pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
 pub mod gsl;
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};
-pub use renderer::{GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, SelectionStyle, DEFAULT_SELECTION_COLOR, DRAW_LISTS};
+pub use renderer::{GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, DebugView, Magnifier, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, SelectionStyle, DEFAULT_SELECTION_COLOR, DRAW_LISTS};
 pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
 pub use assets;
 
@@ -180,6 +180,21 @@ fn helper(in: I) -> u32 { return in.i; }
             &super::shaders::foliage(true),
             Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
         );
+    }
+
+    /// Jede DebugView hat im Shader eine Konstante mit demselben Wert und einen Fall in debug_shade.
+    #[test]
+    fn every_debug_view_is_handled_in_the_shader() {
+        let src = include_str!("shaders/common.wgsl");
+        let body = &src[src.find("fn debug_shade(").expect("debug_shade")..];
+        for v in super::DebugView::ALL.iter().skip(1) {
+            let n = *v as u32;
+            assert!(body.contains(&format!("case {n}u:")), "{v:?} ({n}) fehlt in debug_shade");
+        }
+        let consts = src.lines().filter(|l| l.starts_with("const DBG_")).count();
+        assert_eq!(consts, super::DebugView::ALL.len() - 1, "DBG_-Konstanten");
+        assert!(src.contains("const DBG_TERRAIN_SLOPES: u32 = 19u;"));
+        assert!(src.contains("const DBG_ALBEDO: u32 = 1u;"));
     }
 
     #[test]

@@ -70,6 +70,10 @@ struct MeshOut {
     @location(9) uv1: vec2f,
     @location(10) @interpolate(flat) sections: vec4f,
     @location(11) hide: f32,
+    // Debug-Ansichten: Vertexfarbe, Instanz-Id (Bits 0–25) + LOD-Code (Bits 26–31, Stufe + 1), Provoking Vertex
+    @location(12) vertex_color: vec4f,
+    @location(13) @interpolate(flat) debug_id: u32,
+    @location(14) @interpolate(flat) tri_anchor: vec3f,
 };
 
 // Impostor (eigene Pipelines, damit Standard-Meshes keine zusätzlichen Varyings/Register tragen).
@@ -85,7 +89,7 @@ struct BillboardOut {
     // kachellokale UV der drei überblendeten Kacheln, Gewichte w1/w2 (w3 = 1 − w1 − w2)
     @location(5) uv12: vec4<f32>,
     @location(6) uv3w: vec4<f32>,
-    // Kacheln (x | y << 16) im GIANTS-Raster (Zeile 0 = unten im Bild)
+    // Kacheln (x | y << 16) im GIANTS-Raster (Zeile 0 = unten im Bild), w = Debug-Id wie MeshOut.debug_id
     @location(7) @interpolate(flat) frames: vec4<u32>,
 };
 
@@ -125,6 +129,11 @@ fn bb_atlas_uv(local: vec2<f32>, frame: u32, n: f32) -> vec2<f32> {
     return vec2<f32>((f.x + l.x) / n, (n - 1.0 - f.y + l.y) / n);
 }
 
+// Debug-Id: Instanz (sortierte GPU-Position) in Bits 0–25, LOD-Code aus Instance.params.y (Bits 2–7) in Bits 26–31.
+fn mesh_debug_id(gpu_index: u32, params_y: u32) -> u32 {
+    return (gpu_index & 0x03ffffffu) | (((params_y >> 2u) & 63u) << 26u);
+}
+
 @vertex
 fn vs_mesh(input: MeshIn) -> MeshOut {
     let inst = instances[visible[input.instance]];
@@ -150,6 +159,9 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     out.color = inst.color;
     out.material = inst.params.x;
     out.receive = inst.params.z;
+    out.vertex_color = in.paint;
+    out.debug_id = mesh_debug_id(visible[input.instance], inst.params.y);
+    out.tri_anchor = world.xyz;
     return out;
 }
 
@@ -190,7 +202,7 @@ fn vs_billboard(in: MeshIn) -> BillboardOut {
     let vert_ray = pivot_ray - vpos;
     out.uv12 = vec4<f32>(bb_plane_uv(f1, n1, pivot_ray, vert_ray, half), bb_plane_uv(f2, n1, pivot_ray, vert_ray, half));
     out.uv3w = vec4<f32>(bb_plane_uv(f3, n1, pivot_ray, vert_ray, half), w.x, w.y);
-    out.frames = vec4<u32>(bb_pack(f1), bb_pack(f2), bb_pack(f3), 0u);
+    out.frames = vec4<u32>(bb_pack(f1), bb_pack(f2), bb_pack(f3), mesh_debug_id(visible[in.instance], inst.params.y));
     let world = inst.model * vec4<f32>(mat.bb_center.xyz + vpos, 1.0);
     out.clip = cam.view_proj * world;
     out.world_pos = world.xyz;
@@ -280,8 +292,8 @@ fn tint_selected(selected: bool) -> bool {
 
 // Beleuchtung (gemeinsam für Meshes und Impostoren). `gloss`: Werte der Gloss Map (falls vorhanden).
 // `shadow`: Anteil Sonnenlicht (sun_shadow), 1 = unbeschattet.
-fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
-    let family = mat.shader.x;
+// Glätte, Metalligkeit, Verdeckung eines Materials (Werte bzw. Gloss Map), wie in shade_lit verwendet.
+fn pbr_values(mat: Material, gloss: vec4<f32>, tex_on: bool) -> vec3<f32> {
     var smoothness = mat.pbr.x;
     var metal = mat.pbr.y;
     var ao = mat.pbr.z;
@@ -291,20 +303,15 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
         ao = gloss.g;
         metal = gloss.b;
     }
-    if (family != FAMILY_STANDARD) {
+    if (mat.shader.x != FAMILY_STANDARD) {
         metal = 0.0; // Baum-Shader: „we do not have metalness on the branches“
     }
-    var albedo = base;
-    let tint = tint_selected(selected);
-    if (tint) {
-        albedo = mix(albedo, cam.selection.rgb, 0.65);
-    }
-    let v = normalize(cam.position.xyz - world_pos);
-    let l = normalize(cam.sun_dir.xyz);
-    let rough = clamp(1.0 - smoothness, 0.04, 1.0);
-    let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
-    // diffuse Bestrahlung (GET_LIGHTING_POST_SHADING_ANGLES_FS der Baum-Shader)
-    let ndl = dot(n, l);
+    return vec3<f32>(smoothness, metal, ao);
+}
+
+// diffuse Bestrahlung (GET_LIGHTING_POST_SHADING_ANGLES_FS der Baum-Shader); `ndl` = N·L ungeklemmt.
+fn diffuse_irr(mat: Material, ndl: f32) -> f32 {
+    let family = mat.shader.x;
     var irr = max(ndl, 0.0);
     if (family == FAMILY_TREE_BRANCH) {
         irr = select(clamp(-ndl * mat.params.y + mat.params.z, 0.0, 1.0), ndl, ndl > 0.0);
@@ -314,6 +321,24 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
         // fruitGrowthFoliageShader: Rückseite mit translucencyAmount (params.y)
         irr = clamp(select(-ndl * mat.params.y, ndl, ndl > 0.0), 0.0, 1.0);
     }
+    return irr;
+}
+
+fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
+    let pbr = pbr_values(mat, gloss, tex_on);
+    let smoothness = pbr.x;
+    let metal = pbr.y;
+    let ao = pbr.z;
+    var albedo = base;
+    let tint = tint_selected(selected);
+    if (tint) {
+        albedo = mix(albedo, cam.selection.rgb, 0.65);
+    }
+    let v = normalize(cam.position.xyz - world_pos);
+    let l = normalize(cam.sun_dir.xyz);
+    let rough = clamp(1.0 - smoothness, 0.04, 1.0);
+    let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
+    let irr = diffuse_irr(mat, dot(n, l));
     var c = brdf(n, v, l, albedo, rough, metal, irr) * sun;
     // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)
     let ndv = max(dot(n, v), 0.0);
@@ -326,6 +351,51 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
         c += selection_glow(ndv);
     }
     return c;
+}
+
+// Nur der spiegelnde Anteil von shade_lit (Sonne + Umgebungsreflexion), für die Debug-Ansicht SpecularLighting.
+fn lit_specular(mat: Material, albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32) -> vec3<f32> {
+    let v = normalize(cam.position.xyz - world_pos);
+    let l = normalize(cam.sun_dir.xyz);
+    let rough = clamp(1.0 - pbr.x, 0.04, 1.0);
+    let metal = pbr.y;
+    let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
+    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun;
+    let ndv = max(dot(n, v), 0.0);
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
+    c += fr * sky_ambient(reflect(-v, n)) * mix(1.6, 0.6, rough) * pbr.z * cam.material_options.w;
+    return c;
+}
+
+// Mip-Stufe der Albedo-Textur aus den UV-Ableitungen und der echten Texturgröße (tex_size; ohne Binding-Array
+// eine angenommene Größe von 1024²). < -100 = keine Albedo-Textur.
+fn albedo_mip(mat: Material, ddx: vec2<f32>, ddy: vec2<f32>, tex_on: bool) -> f32 {
+    if (!tex_on || mat.textures.x == 0u) {
+        return -1000.0;
+    }
+    var size = tex_size(mat.textures.x);
+    if (mat.shader.w != 0u) {
+        size = size * 0.5; // 2×2-Jahreszeiten-Atlas: Ableitungen ×0,5
+    }
+    let a = ddx * size;
+    let b = ddy * size;
+    return 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12));
+}
+
+// Debug-Eingaben einer beleuchteten Material-Oberfläche (Werte wie in shade_lit).
+fn material_debug_in(mat: Material, albedo: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, geo_n: vec3<f32>, normal_map: vec3<f32>,
+    world_pos: vec3<f32>, shadow: f32, tex_on: bool, ddx: vec2<f32>, ddy: vec2<f32>) -> DebugIn {
+    var d = debug_in_default(world_pos, n, albedo);
+    let pbr = pbr_values(mat, gloss, tex_on);
+    d.geo_normal = geo_n;
+    d.normal_map = normal_map;
+    d.pbr = pbr;
+    d.shadow = shadow;
+    d.irr = diffuse_irr(mat, dot(n, normalize(cam.sun_dir.xyz)));
+    d.spec = lit_specular(mat, albedo, pbr, n, world_pos, shadow);
+    d.mip = albedo_mip(mat, ddx, ddy, tex_on);
+    return d;
 }
 
 // Mode: 0 = deckend, 1 = Alpha-Test, 2 = Alpha-Blending, 3 = projiziertes Decal.
@@ -432,6 +502,19 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
     }
+    if (debug_view() != 0u) {
+        var dbg_in = material_debug_in(lit_mat, diffuseColor, surf.gloss, n, select(-n0, n0, front), surf.normal.xyz, in.world_pos, sh, tex_on, ddx, ddy);
+        dbg_in.vertex_color = in.vertex_color;
+        dbg_in.anchor = in.tri_anchor;
+        dbg_in.pixel_world = max(length(dpx), length(dpy));
+        dbg_in.alpha_mode = mode;
+        dbg_in.id = (in.debug_id & 0x03ffffffu) * 7919u + in.material;
+        dbg_in.lod = in.debug_id >> 26u;
+        c = debug_shade(debug_view(), dbg_in);
+        if (tint_selected(in.color.a > 1.5)) {
+            c = mix(c, cam.selection.rgb, 0.45);
+        }
+    }
     // FINAL_POS_FS
     c = distance_fog(c, in.world_pos);
     var alpha = 1.0;
@@ -460,7 +543,7 @@ fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0
 fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
     let v = normalize(cam.position.xyz - in.world_pos);
     let ndv = abs(dot(normalize(in.normal), v));
-    return vec4<f32>(0.6 * cam.selection.rgb + 0.5 * selection_glow(ndv), 0.6);
+    return vec4<f32>(post_tonemap(0.6 * cam.selection.rgb + 0.5 * selection_glow(ndv)), 0.6);
 }
 
 // Auswahl-Drahtgitter: Kanten leicht zur Kamera gezogen, damit sie nicht mit der Fläche um die Tiefe kämpfen.
@@ -494,7 +577,7 @@ fn vs_selection_wire(input: MeshIn) -> MeshOut {
 
 @fragment
 fn fs_selection_wire(in: MeshOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(cam.selection.rgb, 1.0);
+    return vec4<f32>(post_tonemap(cam.selection.rgb), 1.0);
 }
 
 // Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.
@@ -527,7 +610,19 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     let gloss = s1.gloss * w1 + s2.gloss * w2 + s3.gloss * w3;
     // Impostoren empfangen keine Schatten: ihre Ebene zeigt zur Kamera, im Shadow-Pass zur Sonne → Selbstschatten-
     // Artefakte. Den Schatten am Boden werfen sie trotzdem.
-    let c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0);
+    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0);
+    if (debug_view() != 0u) {
+        let nm = (s1.normal.xyz * w1 + s2.normal.xyz * w2 + s3.normal.xyz * w3);
+        var dbg_in = material_debug_in(mat, base.rgb, gloss, n, n, select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
+            in.world_pos, 1.0, tex_on, ddx, ddy);
+        dbg_in.alpha_mode = 1u;
+        dbg_in.id = (in.frames.w & 0x03ffffffu) * 7919u + in.material;
+        dbg_in.lod = in.frames.w >> 26u;
+        c = debug_shade(debug_view(), dbg_in);
+        if (tint_selected(in.color.a > 1.5)) {
+            c = mix(c, cam.selection.rgb, 0.45);
+        }
+    }
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
 }
 

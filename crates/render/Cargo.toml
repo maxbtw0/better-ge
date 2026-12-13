@@ -17,3 +17,4 @@ naga = { version = "29", features = ["wgsl-in"] }
 
 [dev-dependencies]
 naga = { version = "29", features = ["wgsl-in", "hlsl-out"] }
+pollster = "0.4"

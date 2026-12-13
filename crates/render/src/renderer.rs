@@ -101,6 +101,85 @@ pub struct RenderSettings {
     /// Pflugschar (`customLayer` von „plowed“) auf gepflügten Feldern einblenden. GIANTS blendet sie nur, wo das Spiel
     /// zur Laufzeit ein Flag in die Displacement-Karte schreibt (hinter dem Pflug) – im Editor gibt es das nicht.
     pub plow_share: bool,
+    /// Debug-Ansicht (Ansicht → Debug, wie im GIANTS Editor). `Standard` = normale Beleuchtung.
+    pub debug_view: DebugView,
+    /// Weiche Schatten (PCF-Filter); aus = harte Kanten (ein Vergleich je Pixel).
+    pub soft_shadows: bool,
+    /// Auswahl hervorheben (Ansicht → Anzeigen → Ausgewählt).
+    pub show_selection: bool,
+    /// Terrain-Decals projizieren (Ansicht → Anzeigen → Terrain-Decals).
+    pub show_decals: bool,
+    /// Terrain-Drahtgitter über dem schattierten Terrain (Ansicht → Anzeigen → Terrain Drahtgitter).
+    pub terrain_wireframe: bool,
+    /// Pixel-Lupe um den Mauszeiger (Ansicht → Pixel-Lupenmodus); None = aus.
+    pub magnifier: Option<Magnifier>,
+}
+
+/// Pixel-Lupe: vergrößert einen Kreis um `center` (Pixel im Zielbild, oben links = 0) im Blit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnifier {
+    pub center: [f32; 2],
+    /// Radius des Lupenkreises in Pixeln.
+    pub radius: f32,
+    /// Vergrößerung (z. B. 8 = ein Quellpixel wird 8×8 Pixel groß, ohne Filterung).
+    pub zoom: f32,
+}
+
+/// Debug-Ansichten (Ansicht → Debug). Reihenfolge = Shader-Konstante (`as u32`), siehe common.wgsl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum DebugView {
+    #[default]
+    Standard = 0,
+    // Material
+    Albedo = 1,
+    Normals = 2,
+    TangentSpaceNormals = 3,
+    Smoothness = 4,
+    Metalness = 5,
+    AmbientOcclusion = 6,
+    VertexColor = 7,
+    VertexAlpha = 8,
+    AlphaTestBlend = 9,
+    // Beleuchtung
+    DiffuseLighting = 10,
+    SpecularLighting = 11,
+    IndirectLighting = 12,
+    ShadowSplits = 13,
+    // Leistung
+    TriangleDensity = 14,
+    MipLevels = 15,
+    DrawCalls = 16,
+    MeshLod = 17,
+    // Misc
+    Depth = 18,
+    TerrainSlopes = 19,
+}
+
+impl DebugView {
+    /// Alle Ansichten in Shader-Reihenfolge (Index = `as u32`).
+    pub const ALL: [DebugView; 20] = [
+        DebugView::Standard,
+        DebugView::Albedo,
+        DebugView::Normals,
+        DebugView::TangentSpaceNormals,
+        DebugView::Smoothness,
+        DebugView::Metalness,
+        DebugView::AmbientOcclusion,
+        DebugView::VertexColor,
+        DebugView::VertexAlpha,
+        DebugView::AlphaTestBlend,
+        DebugView::DiffuseLighting,
+        DebugView::SpecularLighting,
+        DebugView::IndirectLighting,
+        DebugView::ShadowSplits,
+        DebugView::TriangleDensity,
+        DebugView::MipLevels,
+        DebugView::DrawCalls,
+        DebugView::MeshLod,
+        DebugView::Depth,
+        DebugView::TerrainSlopes,
+    ];
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -131,6 +210,17 @@ fn inverse_aces(y: f32) -> f32 {
     let qb = b - y * d;
     let qc = -y * e;
     (-qb + (qb * qb - 4.0 * qa * qc).max(0.0).sqrt()) / (2.0 * qa)
+}
+
+/// Blit-Parameter aus den Einstellungen: Debug-Ansicht (ohne Tonemapping) und Pixel-Lupe.
+pub(crate) fn blit_uniform(st: &RenderSettings) -> crate::target::BlitUniform {
+    let mut u = crate::target::BlitUniform::default();
+    u.flags[0] = if st.debug_view != DebugView::Standard { 1.0 } else { 0.0 };
+    if let Some(m) = st.magnifier {
+        u.magnifier = [m.center[0], m.center[1], m.radius.max(0.0), m.zoom.max(1.0)];
+        u.flags[1] = 1.0;
+    }
+    u
 }
 
 impl SelectionStyle {
@@ -197,6 +287,12 @@ impl Default for RenderSettings {
             ground_detail: true,
             ground_parallax: 1.0,
             plow_share: false,
+            debug_view: DebugView::Standard,
+            soft_shadows: true,
+            show_selection: true,
+            show_decals: true,
+            terrain_wireframe: false,
+            magnifier: None,
         }
     }
 }
@@ -321,13 +417,14 @@ impl SceneInstance {
         }
     }
 
-    fn gpu(&self) -> Instance {
+    /// GPU-Daten; `lod_code` = LOD-Stufe + 1 (0 = keine LOD-Gruppe) für die Debug-Ansicht MeshLod.
+    fn gpu(&self, lod_code: u32) -> Instance {
         let mut c = self.color;
         // a > 1.5 markiert die Auswahl (Shader hebt hervor).
         c.w = if self.selected { 2.0 } else { 1.0 };
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
-        i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1);
+        i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1) | (lod_code.min(63) << 2);
         i.params[2] = self.receive_shadows as u32;
         i.params[3] = self.overrides.mask;
         i.overrides = self.overrides.values;
@@ -513,6 +610,30 @@ pub(crate) struct InstanceSet {
     dirty_all: bool,
 }
 
+/// LOD-Code je Instanz für die Debug-Ansicht MeshLod: 0 = keine LOD-Gruppe, sonst Stufe + 1. Die Stufe ist der Rang
+/// von `min` unter den verschiedenen LOD-Bereichen mit demselben `center` (alle LODs einer Gruppe teilen ihr Zentrum).
+/// Gilt je hinzugefügtem Block; über Blöcke verteilte Gruppen werden getrennt gezählt [Näherung].
+fn lod_codes(instances: &[SceneInstance]) -> Vec<u32> {
+    let key = |c: Vec3| [(c.x + 0.0).to_bits(), (c.y + 0.0).to_bits(), (c.z + 0.0).to_bits()];
+    let mut groups: std::collections::HashMap<[u32; 3], Vec<f32>> = std::collections::HashMap::new();
+    for l in instances.iter().filter_map(|i| i.lod) {
+        groups.entry(key(l.center)).or_default().push(l.min + 0.0);
+    }
+    for mins in groups.values_mut() {
+        mins.sort_by(f32::total_cmp);
+        mins.dedup();
+    }
+    instances
+        .iter()
+        .map(|i| {
+            i.lod.map_or(0, |l| {
+                let rank = groups[&key(l.center)].iter().position(|&m| m == l.min + 0.0).unwrap_or(0);
+                (rank as u32 + 1).min(63)
+            })
+        })
+        .collect()
+}
+
 /// Sorted, unique dirty indices. Merge small gaps to amortize staging allocations.
 /// Charge each write an estimated 4 KiB and bound the number of queue calls.
 fn upload_ranges(dirty: &[u32], len: usize, stride: usize) -> Vec<std::ops::Range<usize>> {
@@ -571,6 +692,7 @@ impl InstanceSet {
         }
         let total = base + counts[nm] as usize;
         let mut next = counts;
+        let lod_codes = lod_codes(instances);
         self.sorted.resize(total, u32::MAX);
         self.slot_pos.resize(slot_base + instances.len(), u32::MAX);
         self.slot_mesh.extend(instances.iter().map(|i| i.mesh));
@@ -599,12 +721,12 @@ impl InstanceSet {
             next[m] += 1;
             self.sorted[p] = slot as u32;
             self.slot_pos[slot] = p as u32;
-            self.write(p, inst, mesh_spheres[m]);
+            self.write(p, inst, mesh_spheres[m], lod_codes[slot - slot_base]);
         }
 
     }
 
-    fn write(&mut self, p: usize, inst: &SceneInstance, local_sphere: Vec4) {
+    fn write(&mut self, p: usize, inst: &SceneInstance, local_sphere: Vec4, lod_code: u32) {
         self.cull[p] = CullEntry {
             sphere: world_sphere(&inst.model, local_sphere),
             clip_distance: inst.clip_distance,
@@ -618,7 +740,7 @@ impl InstanceSet {
             casts: inst.casts_shadows || inst.shadow_only,
             shadow_only: inst.shadow_only,
         };
-        self.gpu[p] = inst.gpu();
+        self.gpu[p] = inst.gpu(lod_code);
     }
 
     /// Aktualisiert einen Slot. `false`, wenn ein Neuaufbau nötig ist (unbekannter Slot oder anderes Mesh).
@@ -627,7 +749,14 @@ impl InstanceSet {
         if p == u32::MAX || self.slot_mesh[slot] != inst.mesh {
             return false;
         }
-        self.write(p as usize, inst, mesh_spheres[inst.mesh.0 as usize]);
+        // LOD-Stufe: bei unverändertem LOD-Bereich die beim Aufbau ermittelte behalten
+        let p_us = p as usize;
+        let lod_code = match inst.lod {
+            None => 0,
+            Some(l) if self.cull[p_us].lod == Some(l) => (self.gpu[p_us].params[1] >> 2) & 63,
+            Some(l) => if l.min <= 0.0 { 1 } else { 2 },
+        };
+        self.write(p_us, inst, mesh_spheres[inst.mesh.0 as usize], lod_code);
         if !self.dirty_all {
             self.dirty.push(p);
         }
@@ -901,6 +1030,8 @@ pub struct SceneRenderer {
     terrain_layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_wire_pipeline: Option<wgpu::RenderPipeline>,
+    /// Terrain-Drahtgitter über dem schattierten Terrain ([`RenderSettings::terrain_wireframe`]).
+    terrain_wire_overlay_pipeline: Option<wgpu::RenderPipeline>,
     patch_vertices: wgpu::Buffer,
     patch_indices: wgpu::Buffer,
     patch_index_count: u32,
@@ -922,8 +1053,11 @@ pub struct SceneRenderer {
     shadow: ShadowGpu,
     /// Sonne + Schatteneinstellungen des letzten Shadow-Cullings.
     last_shadow: Option<(Vec3, ShadowSettings)>,
-    /// Einstellungen des letzten Frames (Änderung → Shadow Map neu zeichnen).
+    /// Einstellungen des letzten Frames (Änderung → Shadow Map neu zeichnen; ohne Pixel-Lupe).
     last_settings: Option<RenderSettings>,
+    /// Blit-Parameter (Debug-Ansicht, Pixel-Lupe) aus den RenderSettings; [`Self::render`] kopiert sie in das
+    /// Ziel ([`RenderTarget::blit_params`]), damit der Aufrufer des Blitters nichts übergeben muss.
+    blit_params: wgpu::Buffer,
 }
 
 #[repr(C)]
@@ -1469,8 +1603,8 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let mk_terrain = |polygon_mode: wgpu::PolygonMode| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain pipeline"),
+        let mk_terrain = |polygon_mode: wgpu::PolygonMode, overlay: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if overlay { "terrain wire overlay pipeline" } else { "terrain pipeline" }),
             layout: Some(&terrain_pl),
             vertex: wgpu::VertexState {
                 module: &terrain_shader,
@@ -1483,19 +1617,37 @@ impl SceneRenderer {
                 compilation_options: Default::default(),
             },
             primitive: wgpu::PrimitiveState { cull_mode: None, polygon_mode, ..Default::default() },
-            depth_stencil: depth(true),
+            depth_stencil: if overlay {
+                // Kanten über der eigenen Fläche: kein Tiefenschreiben, Bias zur Kamera (Reverse-Z: positiv = näher)
+                Some(wgpu::DepthStencilState {
+                    format: config.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState { constant: 64, slope_scale: 1.0, clamp: 0.0 },
+                })
+            } else {
+                depth(true)
+            },
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &terrain_shader,
-                entry_point: Some("fs_terrain"),
+                entry_point: Some(if overlay { "fs_terrain_wire" } else { "fs_terrain" }),
                 targets: &opaque_target,
                 compilation_options: Default::default(),
             }),
             multiview_mask: None,
             cache: None,
         });
-        let terrain_pipeline = mk_terrain(wgpu::PolygonMode::Fill);
-        let terrain_wire_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line));
+        let terrain_pipeline = mk_terrain(wgpu::PolygonMode::Fill, false);
+        let terrain_wire_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, false));
+        let terrain_wire_overlay_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, true));
+        let blit_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit params (source)"),
+            size: std::mem::size_of::<crate::target::BlitUniform>() as u64,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let axis = |p: [f32; 3], c: [f32; 4]| [LineVertex { position: [0.0; 3], color: c }, LineVertex { position: p, color: c }];
         let axis_data: Vec<LineVertex> = [
@@ -1572,6 +1724,7 @@ impl SceneRenderer {
             terrain_layout,
             terrain_pipeline,
             terrain_wire_pipeline,
+            terrain_wire_overlay_pipeline,
             patch_vertices,
             patch_indices,
             patch_index_count: pi.len() as u32,
@@ -1587,6 +1740,7 @@ impl SceneRenderer {
             shadow,
             last_shadow: None,
             last_settings: None,
+            blit_params,
         }
     }
 
@@ -2211,7 +2365,12 @@ impl SceneRenderer {
         u.sun_color = st.sun_color.extend(time).to_array();
         u.set_sky(st.show_sky && !st.wireframe);
         u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());
+        if !st.show_selection {
+            u.selection[3] = 0.0;
+        }
+        u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), 0.0, 0.0];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
         let mut rebind = false;
@@ -2246,7 +2405,9 @@ impl SceneRenderer {
         }
         // Shadow Map ungültig bei jeder Änderung von Einstellungen, Kamera/Culling, Instanzen, Materialien/Texturen
         // oder (mit Foliage-Schatten) jedem Frame, da Foliage-Zellen nachwachsen.
-        let mut invalidate = self.last_settings != Some(self.settings) || self.cull_dirty || self.shadow.foliage || rebind;
+        // Die Pixel-Lupe folgt der Maus und betrifft nur den Blit – sie darf die Shadow Map nicht ungültig machen.
+        let shadow_settings = RenderSettings { magnifier: None, ..self.settings };
+        let mut invalidate = self.last_settings != Some(shadow_settings) || self.cull_dirty || self.shadow.foliage || rebind;
         invalidate |= self.set.dirty_all || !self.set.dirty.is_empty() || self.pool.dirty || self.material_bind_dirty;
         invalidate |= self.last_cull != Some((camera.view_proj(), camera.position, self.settings.use_view_distance));
         // BETTEREDITOR_SHADOW_ALWAYS: jedes Frame neu zeichnen (Benchmark „Kamera in Bewegung“)
@@ -2254,7 +2415,7 @@ impl SceneRenderer {
         if invalidate || *ALWAYS.get_or_init(|| std::env::var_os("BETTEREDITOR_SHADOW_ALWAYS").is_some()) {
             self.shadow.valid = false;
         }
-        self.last_settings = Some(self.settings);
+        self.last_settings = Some(shadow_settings);
         if self.pool.dirty || self.material_bind_dirty {
             self.material_bind_group = Self::make_material_bind_group(device, &self.material_layout, &self.material_buf.buffer, &self.sampler, &self.pool);
             self.pool.dirty = false;
@@ -2382,7 +2543,8 @@ impl SceneRenderer {
         let sky = (self.settings.show_sky && !self.settings.wireframe) as u32;
         self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32 + sky;
         self.stats.terrain_chunks = terrain_chunks;
-        let (_, decal_draws, decal_tris) = if terrain_chunks > 0 && !self.settings.wireframe { self.decals.stats() } else { (0, 0, 0) };
+        let decals_on = terrain_chunks > 0 && !self.settings.wireframe && self.settings.show_decals;
+        let (_, decal_draws, decal_tris) = if decals_on { self.decals.stats() } else { (0, 0, 0) };
         self.stats.terrain_decals = decal_draws;
         self.stats.water_draws = if self.settings.wireframe && self.mesh_wire_pipeline.is_some() { 0 } else {
             CullVariant::ALL.iter().map(|&v| self.draws[draw_list_index(MaterialPass::Water, v)].len() as u32).sum()
@@ -2416,6 +2578,8 @@ impl SceneRenderer {
 
     /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
     pub fn render(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
+        // Blit-Parameter (in prepare geschrieben) ins Ziel, das der Blitter bindet
+        encoder.copy_buffer_to_buffer(&self.blit_params, 0, target.blit_params(), 0, std::mem::size_of::<crate::target::BlitUniform>() as u64);
         let water = self.stats.water_draws > 0;
         if water {
             target.prepare_water_inputs(device, &self.water_input_layout);
@@ -2453,7 +2617,11 @@ impl SceneRenderer {
             pass.set_vertex_buffer(0, self.patch_vertices.slice(..));
             pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
-            if !self.settings.wireframe {
+            if let Some(overlay) = self.terrain_wire_overlay_pipeline.as_ref().filter(|_| self.settings.terrain_wireframe && !self.settings.wireframe) {
+                pass.set_pipeline(overlay);
+                pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
+            }
+            if !self.settings.wireframe && self.settings.show_decals {
                 self.decals.draw(pass, &self.material_bind_group);
             }
         }
@@ -2507,7 +2675,8 @@ impl SceneRenderer {
 
     fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.render_meshes(pass, MaterialPass::Blend);
-        for (overlay, k) in selection_overlays(self.settings.selection_style, self.selection_wire_pipeline.is_some()) {
+        let overlays = if self.settings.show_selection { selection_overlays(self.settings.selection_style, self.selection_wire_pipeline.is_some()) } else { Vec::new() };
+        for (overlay, k) in overlays {
             if self.draws[k].is_empty() {
                 continue;
             }
@@ -2531,6 +2700,52 @@ impl SceneRenderer {
 mod tests {
     use super::*;
     use crate::math::perspective_reverse_z;
+
+    #[test]
+    fn view_settings_defaults() {
+        let s = RenderSettings::default();
+        assert_eq!(s.debug_view, DebugView::Standard);
+        assert!(s.soft_shadows && s.show_selection && s.show_decals);
+        assert!(!s.terrain_wireframe);
+        assert_eq!(s.magnifier, None);
+        for (i, v) in DebugView::ALL.iter().enumerate() {
+            assert_eq!(*v as usize, i);
+        }
+    }
+
+    #[test]
+    fn blit_uniform_follows_debug_view_and_magnifier() {
+        let mut s = RenderSettings::default();
+        assert_eq!(blit_uniform(&s), crate::target::BlitUniform::default());
+        s.debug_view = DebugView::Normals;
+        s.magnifier = Some(Magnifier { center: [10.0, 20.0], radius: 50.0, zoom: 0.5 });
+        let u = blit_uniform(&s);
+        assert_eq!(u.flags, [1.0, 1.0, 0.0, 0.0]);
+        // Vergrößerung mindestens 1
+        assert_eq!(u.magnifier, [10.0, 20.0, 50.0, 1.0]);
+        assert_eq!(std::mem::size_of::<crate::target::BlitUniform>(), 32);
+    }
+
+    #[test]
+    fn lod_levels_rank_ranges_within_a_group() {
+        let c = Vec3::new(1.0, 2.0, 3.0);
+        let with = |min: f32, max: f32, center: Vec3| {
+            let mut i = at(0, 0.0);
+            i.lod = Some(LodRange { center, min, max });
+            i
+        };
+        let insts = [with(100.0, 500.0, c), with(0.0, 50.0, c), with(50.0, 100.0, c), at(0, 0.0), with(0.0, 30.0, Vec3::ZERO), with(30.0, 90.0, Vec3::ZERO)];
+        assert_eq!(lod_codes(&insts), [3, 1, 2, 0, 1, 2]);
+        // landet als Bits 2–7 in Instance.params.y (neben Impostor- und UV-Bits)
+        let (_, s) = meshes();
+        let mut set = InstanceSet::default();
+        set.set(&insts, &s);
+        let code = |set: &InstanceSet, slot: usize| set.gpu[set.slot_pos[slot] as usize].params[1] >> 2;
+        assert_eq!((0..insts.len()).map(|slot| code(&set, slot)).collect::<Vec<_>>(), [3, 1, 2, 0, 1, 2]);
+        // Update mit unverändertem LOD-Bereich behält die Stufe
+        assert!(set.update(0, &insts[0], &s));
+        assert_eq!(code(&set, 0), 3);
+    }
 
     #[test]
     fn draw_command_matches_wgpu_indirect_layout() {
@@ -2728,13 +2943,13 @@ mod tests {
     #[test]
     fn selected_flag_goes_to_alpha() {
         let mut i = at(0, 0.0);
-        assert_eq!(i.gpu().color[3], 1.0);
+        assert_eq!(i.gpu(0).color[3], 1.0);
         i.selected = true;
-        assert_eq!(i.gpu().color[3], 2.0);
+        assert_eq!(i.gpu(0).color[3], 2.0);
         i.material = 7;
-        assert_eq!(i.gpu().params, [7, 0, 0, 0]);
+        assert_eq!(i.gpu(0).params, [7, 0, 0, 0]);
         i.billboard = true;
-        assert_eq!(i.gpu().params, [7, 1, 0, 0]);
+        assert_eq!(i.gpu(0).params, [7, 1, 0, 0]);
     }
 
     #[test]

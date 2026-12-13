@@ -26,8 +26,20 @@ pub struct RenderTarget {
     resolved_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     water_input: Option<WaterInput>,
+    /// Parameter des Blits ([`BlitUniform`]); schreibt [`crate::SceneRenderer::render`] aus den RenderSettings.
+    blit_params: wgpu::Buffer,
     /// Erhöht sich bei jeder Neuanlage (damit abhängige Bind-Groups neu gebaut werden).
     generation: u64,
+}
+
+/// Uniform des Blits (Layout = `BlitParams` in blit.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlitUniform {
+    /// xy = Mittelpunkt der Pixel-Lupe (Pixel im Zielbild), z = Radius (Pixel), w = Vergrößerung.
+    pub magnifier: [f32; 4],
+    /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv.
+    pub flags: [f32; 4],
 }
 
 impl RenderTarget {
@@ -65,6 +77,12 @@ impl RenderTarget {
             resolved,
             depth_view: depth.create_view(&Default::default()),
             water_input: None,
+            blit_params: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blit params"),
+                size: std::mem::size_of::<BlitUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             generation: 0,
         }
     }
@@ -83,6 +101,11 @@ impl RenderTarget {
 
     pub fn color_view(&self) -> &wgpu::TextureView {
         &self.resolved_view
+    }
+
+    /// Uniform-Puffer des Blits ([`BlitUniform`]).
+    pub fn blit_params(&self) -> &wgpu::Buffer {
+        &self.blit_params
     }
 
     /// Passt die Größe an; `true`, wenn neu angelegt wurde.
@@ -217,6 +240,16 @@ impl Blitter {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<BlitUniform>() as u64),
+                    },
+                    count: None,
+                },
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -265,6 +298,7 @@ impl Blitter {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(target.color_view()) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: target.blit_params.as_entire_binding() },
             ],
         })
     }

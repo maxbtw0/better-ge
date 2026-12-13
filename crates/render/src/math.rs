@@ -61,6 +61,8 @@ pub struct CameraUniform {
     /// Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben (0: nur Drahtgitter darüber).
     pub selection: [f32; 4],
     pub weather: [f32; 4],
+    /// x = Debug-Ansicht ([`crate::DebugView`] als Zahl, 0 = Standard), y = weiche Schatten (1/0), zw frei.
+    pub debug: [f32; 4],
 }
 
 impl CameraUniform {
@@ -77,6 +79,7 @@ impl CameraUniform {
             view_pos: cam.position.extend(1.0).to_array(),
             sky: [0.0; 4],
             weather: [0.0; 4],
+            debug: [0.0, 1.0, 0.0, 0.0],
             selection: [1.0, 0.45, 0.05, 1.0],
         };
         uniform.set_sky(true);
@@ -210,7 +213,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Instance>(), 192);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
         assert_eq!(std::mem::size_of::<Vertex>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 8 * 16);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 9 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }
 

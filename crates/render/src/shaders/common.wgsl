@@ -17,6 +17,8 @@ struct Camera {
     sky: vec4<f32>, // Horizontfarbe (linear, rgb), Tageslichtanteil
     selection: vec4<f32>, // Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben
     weather: vec4f, // Wind, Schnee, Nässe, Diagnose
+    // x = Debug-Ansicht (render::DebugView, 0 = Standard), y = weiche Schatten (1 = PCF, 0 = ein Vergleich), zw frei
+    debug: vec4f,
 };
 
 struct Instance {
@@ -46,8 +48,21 @@ struct Shadow {
 @group(0) @binding(4) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(5) var shadow_cmp: sampler_comparison;
 
+// Kaskade an `world_pos` (0–3), -1 = keine Schatten bzw. außerhalb der Schattendistanz.
+fn shadow_cascade(world_pos: vec3<f32>) -> i32 {
+    if (shadow.params.x < 0.5) {
+        return -1;
+    }
+    let d = -(cam.view * vec4<f32>(world_pos, 1.0)).z;
+    if (d >= shadow.params.z) {
+        return -1;
+    }
+    return i32(d > shadow.splits.x) + i32(d > shadow.splits.y) + i32(d > shadow.splits.z);
+}
+
 // Anteil Sonnenlicht (0 = Schatten, 1 = voll) an `world_pos` mit geometrischer Normale `n`.
-// Ohne Schleifen (FXC): Kaskade per Vergleich, 4 Vergleichs-Taps (je 2×2 bilinear = weiches PCF).
+// Ohne Schleifen (FXC): Kaskade per Vergleich, 4 Vergleichs-Taps (je 2×2 bilinear = weiches PCF);
+// weiche Schatten aus (cam.debug.y = 0): ein Vergleichs-Tap (harte Kante, nur 2×2-Hardwarefilter).
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     if (shadow.params.x < 0.5) {
         return 1.0;
@@ -65,12 +80,15 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let q = shadow.view_proj[c] * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
     let z = q.z - shadow.depth_bias[c];
+    let fade = smoothstep(shadow.params.y, shadow.params.z, d);
+    if (cam.debug.y < 0.5) {
+        return mix(textureSampleCompareLevel(shadow_map, shadow_cmp, uv, c, z), 1.0, fade);
+    }
     let o = shadow.params.w * 0.75;
     let s = textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(-o, -o), c, z)
         + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(o, -o), c, z)
         + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(-o, o), c, z)
         + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2<f32>(o, o), c, z);
-    let fade = smoothstep(shadow.params.y, shadow.params.z, d);
     return mix(s * 0.25, 1.0, fade);
 }
 
@@ -93,8 +111,211 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
 }
 
 fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    // Debug-Ansichten ohne Nebel
+    if (cam.debug.x > 0.5) {
+        return color;
+    }
     let d = distance(world_pos, cam.position.xyz);
     let f = 1.0 - exp(-d * 0.00035);
     return mix(color, cam.sky.rgb, clamp(f, 0.0, 1.0));
 }
 
+
+// ---------------------------------------------------------------- Debug-Ansichten (Ansicht → Debug, wie im GIANTS Editor)
+// Werte = render::DebugView. Bei aktiver Debug-Ansicht verzichtet der Blit auf das ACES-Tonemapping und kodiert nur
+// nach sRGB: Debug-Farben erscheinen damit unverfälscht (auf 0..1 begrenzt). Alles andere (Himmel, Gitter, Linien,
+// Auswahl, Wasser) wendet ACES dann selbst an (post_tonemap), damit es aussieht wie sonst.
+
+const DBG_ALBEDO: u32 = 1u;
+const DBG_NORMALS: u32 = 2u;
+const DBG_TANGENT_NORMALS: u32 = 3u;
+const DBG_SMOOTHNESS: u32 = 4u;
+const DBG_METALNESS: u32 = 5u;
+const DBG_AO: u32 = 6u;
+const DBG_VERTEX_COLOR: u32 = 7u;
+const DBG_VERTEX_ALPHA: u32 = 8u;
+const DBG_ALPHA_TEST_BLEND: u32 = 9u;
+const DBG_DIFFUSE_LIGHTING: u32 = 10u;
+const DBG_SPECULAR_LIGHTING: u32 = 11u;
+const DBG_INDIRECT_LIGHTING: u32 = 12u;
+const DBG_SHADOW_SPLITS: u32 = 13u;
+const DBG_TRIANGLE_DENSITY: u32 = 14u;
+const DBG_MIP_LEVELS: u32 = 15u;
+const DBG_DRAW_CALLS: u32 = 16u;
+const DBG_MESH_LOD: u32 = 17u;
+const DBG_DEPTH: u32 = 18u;
+const DBG_TERRAIN_SLOPES: u32 = 19u;
+
+fn debug_view() -> u32 {
+    return u32(max(cam.debug.x, 0.0) + 0.5);
+}
+
+fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Für alles außer Debug-Oberflächen: bei aktiver Debug-Ansicht das Tonemapping des Blits hier vorwegnehmen.
+fn post_tonemap(c: vec3<f32>) -> vec3<f32> {
+    if (cam.debug.x > 0.5) {
+        return tonemap_aces(c);
+    }
+    return c;
+}
+
+// Datenwert (0..1), der nach der sRGB-Kodierung im Blit genau so am Bildschirm stehen soll (Normalen, Masken …).
+fn dbg_raw(v: vec3<f32>) -> vec3<f32> {
+    let x = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+}
+
+// Kategorie-Farben (Anzeigewerte): 0 grün, 1 gelbgrün, 2 gelb, 3 orange, 4 rot, 5 magenta, 6 violett, 7+ grau.
+fn dbg_palette(i: u32) -> vec3<f32> {
+    var p = array<vec3<f32>, 8>(
+        vec3<f32>(0.10, 0.80, 0.15), vec3<f32>(0.60, 0.90, 0.10), vec3<f32>(1.00, 0.90, 0.10), vec3<f32>(1.00, 0.55, 0.10),
+        vec3<f32>(0.95, 0.15, 0.10), vec3<f32>(0.90, 0.20, 0.85), vec3<f32>(0.50, 0.25, 0.95), vec3<f32>(0.60, 0.60, 0.60),
+    );
+    return p[min(i, 7u)];
+}
+
+// Verlauf grün (0) → gelb (0,5) → rot (1), Anzeigewerte.
+fn dbg_ramp(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0);
+    return select(mix(vec3<f32>(1.0, 0.9, 0.1), vec3<f32>(0.95, 0.12, 0.08), x * 2.0 - 1.0),
+        mix(vec3<f32>(0.10, 0.80, 0.15), vec3<f32>(1.0, 0.9, 0.1), x * 2.0), x < 0.5);
+}
+
+// Zufallsfarbe je Id (PCG-Hash), Anzeigewerte.
+fn dbg_hash_color(id: u32) -> vec3<f32> {
+    var h = id * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0 * 0.8 + 0.2;
+}
+
+// Eingaben einer Debug-Ansicht (von Meshes, Impostoren, Foliage und Terrain gefüllt).
+struct DebugIn {
+    albedo: vec3<f32>,      // Grundfarbe (linear)
+    normal: vec3<f32>,      // Weltnormale nach Normal Map
+    geo_normal: vec3<f32>,  // geometrische Weltnormale (Hangneigung)
+    normal_map: vec3<f32>,  // Rohwert der Normal Map (ohne: 0,5/0,5/1)
+    pbr: vec3<f32>,         // Glätte, Metalligkeit, Verdeckung (wie in shade_lit)
+    vertex_color: vec4<f32>,
+    world_pos: vec3<f32>,
+    anchor: vec3<f32>,      // Weltposition des Provoking Vertex des Dreiecks (Dreiecksdichte)
+    pixel_world: f32,       // Weltgröße eines Bildpixels an dieser Stelle; 0 = Dreiecksdichte unbekannt
+    shadow: f32,            // Sonnenlicht-Anteil (sun_shadow)
+    irr: f32,               // diffuse Bestrahlung (N·L bzw. Regel der Shader-Familie)
+    spec: vec3<f32>,        // spiegelnder Anteil (Sonne + Umgebung), linear
+    mip: f32,               // Mip-Stufe der Albedo-Textur, < -100 = keine Textur
+    alpha_mode: u32,        // 0 deckend, 1 Alpha-Test, 2/3 Alpha-Blending/Decal
+    id: u32,                // Draw-/Instanz-Id (DrawCalls)
+    lod: u32,               // LOD-Stufe + 1, 0 = keine LOD-Gruppe (= LOD0)
+};
+
+fn debug_in_default(world_pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> DebugIn {
+    var d: DebugIn;
+    d.albedo = albedo;
+    d.normal = n;
+    d.geo_normal = n;
+    d.normal_map = vec3<f32>(0.5, 0.5, 1.0);
+    d.pbr = vec3<f32>(0.0, 0.0, 1.0);
+    d.vertex_color = vec4<f32>(1.0);
+    d.world_pos = world_pos;
+    d.anchor = world_pos;
+    d.pixel_world = 0.0;
+    d.shadow = 1.0;
+    d.irr = max(dot(n, normalize(cam.sun_dir.xyz)), 0.0);
+    d.spec = vec3<f32>(0.0);
+    d.mip = -1000.0;
+    d.alpha_mode = 0u;
+    d.id = 0u;
+    d.lod = 0u;
+    return d;
+}
+
+// Farbe der Debug-Ansicht `v` (linear; der Blit kodiert ohne Tonemapping nur nach sRGB).
+fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
+    let l = normalize(cam.sun_dir.xyz);
+    let sun = cam.sun_color.rgb * cam.sun_dir.w;
+    let indirect = sky_ambient(d.normal) * d.pbr.z;
+    // „leichte Beleuchtung“ für Kategorie-Ansichten, damit die Form erkennbar bleibt
+    let shade = 0.45 + 0.55 * clamp(dot(d.normal, l), 0.0, 1.0) * mix(0.4, 1.0, d.shadow);
+    let lum = dot(d.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    var c = d.albedo;
+    switch v {
+        case 1u: { c = d.albedo; }
+        case 2u: { c = dbg_raw(normalize(d.normal) * 0.5 + 0.5); }
+        case 3u: { c = dbg_raw(d.normal_map); }
+        case 4u: { c = dbg_raw(vec3<f32>(d.pbr.x)); }
+        case 5u: { c = dbg_raw(vec3<f32>(d.pbr.y)); }
+        case 6u: { c = dbg_raw(vec3<f32>(d.pbr.z)); }
+        case 7u: { c = dbg_raw(d.vertex_color.rgb); }
+        case 8u: { c = dbg_raw(vec3<f32>(d.vertex_color.a)); }
+        case 9u: {
+            // deckend grau, Alpha-Test grün, Alpha-Blending rot – über die Albedo gelegt
+            var tint = vec3<f32>(0.5, 0.5, 0.5);
+            if (d.alpha_mode == 1u) {
+                tint = vec3<f32>(0.2, 0.85, 0.25);
+            } else if (d.alpha_mode >= 2u) {
+                tint = vec3<f32>(0.95, 0.2, 0.15);
+            }
+            c = dbg_raw(tint * (0.55 + 0.45 * sqrt(clamp(lum, 0.0, 1.0))));
+        }
+        case 10u: { c = sun * d.irr * d.shadow + indirect * cam.material_options.w; }
+        case 11u: { c = d.spec; }
+        case 12u: { c = indirect; }
+        case 13u: {
+            let k = shadow_cascade(d.world_pos);
+            var col = vec3<f32>(0.5);
+            if (k == 0) {
+                col = vec3<f32>(0.95, 0.2, 0.15);
+            } else if (k == 1) {
+                col = vec3<f32>(0.2, 0.85, 0.25);
+            } else if (k == 2) {
+                col = vec3<f32>(0.25, 0.4, 1.0);
+            } else if (k == 3) {
+                col = vec3<f32>(1.0, 0.9, 0.15);
+            }
+            c = dbg_raw(col * shade);
+        }
+        case 14u: {
+            // Näherung: Abstand (in Pixeln) zum Provoking Vertex des eigenen Dreiecks. Kleine Dreiecke haben nur
+            // Pixel nahe ihrer Ecken → rot (≤ 1 px) über gelb (4 px) bis grün (≥ 16 px). Große Dreiecke zeigen
+            // nur an einer Ecke einen kleinen roten Punkt – das Bild entspricht damit eher einer Vertex-Dichte.
+            if (d.pixel_world <= 0.0) {
+                c = dbg_raw(vec3<f32>(0.5) * shade);
+            } else {
+                let px = distance(d.world_pos, d.anchor) / d.pixel_world;
+                c = dbg_raw(dbg_ramp(1.0 - log2(max(px, 1.0)) / 4.0) * shade);
+            }
+        }
+        case 15u: {
+            // Mip-Stufe: 0 grün, 1 gelbgrün, 2 gelb, 3 orange, 4 rot, 5 magenta, 6 violett, 7+ grau;
+            // vergrößert (Textur zu klein, Mip < -0,5) cyan; ohne Textur neutral grau.
+            var col = vec3<f32>(0.5);
+            if (d.mip > -100.0) {
+                col = select(dbg_palette(u32(max(d.mip + 0.5, 0.0))), vec3<f32>(0.1, 0.8, 0.9), d.mip < -0.5);
+            }
+            c = dbg_raw(col * (0.6 + 0.4 * sqrt(clamp(lum, 0.0, 1.0))));
+        }
+        case 16u: { c = dbg_raw(dbg_hash_color(d.id) * shade); }
+        case 17u: { c = dbg_raw(dbg_palette(max(d.lod, 1u) - 1u) * shade); }
+        case 18u: {
+            // lineare Entfernung, logarithmisch bis 2000 m (nah = hell)
+            let dist = distance(d.world_pos, cam.position.xyz);
+            c = dbg_raw(vec3<f32>(1.0 - clamp(log2(1.0 + dist) / log2(2001.0), 0.0, 1.0)));
+        }
+        case 19u: {
+            // Hangneigung: 0° grün → 22,5° gelb → 45° und steiler rot
+            let deg = degrees(acos(clamp(abs(normalize(d.geo_normal).y), 0.0, 1.0)));
+            c = dbg_raw(dbg_ramp(deg / 45.0) * shade);
+        }
+        default: {}
+    }
+    return c;
+}

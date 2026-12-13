@@ -2959,6 +2959,7 @@ dependencies = [
  "glam",
  "half",
  "naga",
+ "pollster",
  "tracing",
  "wgpu",
 ]

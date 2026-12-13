@@ -76,6 +76,9 @@ struct TerrainOut {
     @location(1) normal: vec3<f32>,
     // lokale x/z-Position (m, zentriert um den Ursprung des TerrainTransformGroup)
     @location(2) local_xz: vec2<f32>,
+    // Debug-Ansichten: x = Chunk-Index (DrawCalls), y = LOD-Stufe (log2 der Schrittweite); Provoking Vertex
+    @location(3) @interpolate(flat) chunk: vec2<u32>,
+    @location(4) @interpolate(flat) anchor: vec3<f32>,
 };
 
 // Höhe der Stride-1-Oberfläche an einer gebrochenen Texelposition (gleiche Diagonale wie patch_mesh: (x+1, z)–(x, z+1)).
@@ -153,6 +156,8 @@ fn vs_terrain(@location(0) grid: vec3<f32>, @builtin(instance_index) ii: u32) ->
     out.world_pos = world.xyz;
     out.normal = nw;
     out.local_xz = local.xz;
+    out.chunk = vec2<u32>(ii, u32(max(log2(max(ch.z, 1.0)), 0.0) + 0.5));
+    out.anchor = world.xyz;
     return out;
 }
 
@@ -795,7 +800,10 @@ fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) ->
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let n0 = normalize(in.normal);
     let lp = in.local_xz;
-    let surface = terrain_sample(in.world_pos,n0,lp,dpdx(lp),dpdy(lp));
+    let dlx = dpdx(lp);
+    let dly = dpdy(lp);
+    let pixel_world = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));
+    let surface = terrain_sample(in.world_pos,n0,lp,dlx,dly);
     let n = surface.normal;
     let albedo = surface.color;
     let l = normalize(cam.sun_dir.xyz);
@@ -807,6 +815,32 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         sh = min(sh, displacement_shadow(lp, dfade));
     }
     var c = albedo * (sun * ndl * sh + sky_ambient(n) * cam.material_options.w);
+    if (debug_view() != 0u) {
+        // Terrain: keine Glätte/Metalligkeit/Spiegelung, AO = 1, keine Vertexfarbe; Normal Map nicht einzeln abrufbar
+        var d = debug_in_default(in.world_pos, n, albedo);
+        d.geo_normal = n0;
+        d.shadow = sh;
+        d.irr = ndl;
+        d.anchor = in.anchor;
+        d.pixel_world = pixel_world;
+        d.id = in.chunk.x;
+        d.lod = in.chunk.y + 1u;
+        if (terr.layer_params.x > 0.5 && terr.detail_params.x > 0.5) {
+            // MipLevels: Farbkarte (Fernbild); die Detail-Layer haben je eigene Größen
+            let ext = (terr.dims.xy - 1.0) * terr.dims.w;
+            let size = vec2<f32>(textureDimensions(color_map));
+            let a = dlx / ext * size;
+            let b = dly / ext * size;
+            d.mip = 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12));
+        }
+        c = debug_shade(debug_view(), d);
+    }
     c = distance_fog(c, in.world_pos);
     return vec4<f32>(c, 1.0);
+}
+
+// Terrain-Drahtgitter über dem schattierten Terrain (Ansicht → Anzeigen → Terrain Drahtgitter); dezent dunkelgrün.
+@fragment
+fn fs_terrain_wire(in: TerrainOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.004, 0.02, 0.004, 1.0);
 }
