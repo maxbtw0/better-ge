@@ -1171,11 +1171,7 @@ pub(crate) fn assemble(programs: &[(usize, &Generic)], bindless: bool) -> (Strin
     let mut out = String::from(include_str!("../shaders/gsl_host.wgsl"));
     out += if bindless { TEX_BINDLESS } else { TEX_NONE };
     let mut seen: HashMap<String, String> = HashMap::new();
-    let mut vertex = String::from("switch mat.gsl.x {\n");
-    let mut fragment = String::from("switch materials[in.material].gsl.x {\n");
-    let mut blend = fragment.clone();
-    let mut shadow = String::from("switch mat.gsl.x {\n");
-    // Gleiche Stufenfunktionen teilen sich einen case-Zweig.
+    // Gleiche Stufenfunktionen teilen sich einen Zweig.
     let mut cases: [Vec<(String, Vec<String>)>; 4] = Default::default();
     for (idx, g) in programs {
         let mut names: HashMap<String, String> = HashMap::new();
@@ -1210,38 +1206,37 @@ pub(crate) fn assemble(programs: &[(usize, &Generic)], bindless: bool) -> (Strin
             }
         }
     }
-    for (f, ids) in &cases[0] {
-        vertex += &format!(
-            "case {}: {{
-        let r = {f}(in, inst, &out);
+    // Verteiler als if-Kette statt switch: FXC (DX12) bricht bei switch-Zweigen mit diesen Aufrufen intern ab
+    // („no storage type for block output“).
+    let vertex = dispatch("mat.gsl.x", &cases[0], |f| format!(
+        "let r = {f}(in, inst, &out);
         pos = r.pos;
         norm = r.normal;
         tangent = r.tangent.xyz;
         tangent_w = r.tangent.w;
         uv = r.uv;
-        vertex_color = r.color;
-    }}
-",
-            ids.join(", ")
-        );
-    }
-    for (f, ids) in &cases[1] {
-        // discard nur im Einstiegspunkt: FXC lehnt discard in Funktionen mit Rückgabewert ab (X3507).
-        fragment += &format!(
-            "case {}: {{ let r = {f}(in, front, mode); if mode == 1u && r.alpha < materials[in.material].params.x {{ discard; }} return gsl_finish(in, front, mode, r); }}\n",
-            ids.join(", ")
-        );
-    }
-    for (f, ids) in &cases[3] {
-        blend += &format!("case {}: {{ return gsl_finish(in, front, mode, {f}(in, front, mode)); }}\n", ids.join(", "));
-    }
-    for (f, ids) in &cases[2] {
-        shadow += &format!("case {}: {{ if {f}(in) < mat.params.x {{ discard; }} return; }}\n", ids.join(", "));
-    }
-    for s in [&mut vertex, &mut fragment, &mut blend, &mut shadow] {
-        *s += "default: {}\n}\n";
-    }
+        vertex_color = r.color;"
+    ));
+    // discard nur im Einstiegspunkt: FXC lehnt discard in Funktionen mit Rückgabewert ab (X3507).
+    let fragment = dispatch("materials[in.material].gsl.x", &cases[1], |f| format!(
+        "let r = {f}(in, front, mode); if mode == 1u && r.alpha < materials[in.material].params.x {{ discard; }} return gsl_finish(in, front, mode, r);"
+    ));
+    let blend = dispatch("materials[in.material].gsl.x", &cases[3], |f| format!("return gsl_finish(in, front, mode, {f}(in, front, mode));"));
+    let shadow = dispatch("mat.gsl.x", &cases[2], |f| format!("if {f}(in) < mat.params.x {{ discard; }} return;"));
     (out, vertex, fragment, blend, shadow)
+}
+
+/// `{ let gsl_sel = <selector>; if gsl_sel == 1u || … { <body> } else if … }` für die Programmzweige.
+fn dispatch(selector: &str, cases: &[(String, Vec<String>)], body: impl Fn(&str) -> String) -> String {
+    if cases.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("{{\n    let gsl_sel = {selector};\n    ");
+    for (i, (f, ids)) in cases.iter().enumerate() {
+        let cond: Vec<String> = ids.iter().map(|id| format!("gsl_sel == {id}")).collect();
+        out += &format!("{}if {} {{\n        {}\n    }}", if i > 0 { " else " } else { "" }, cond.join(" || "), body(f));
+    }
+    out + "\n}\n"
 }
 
 /// Ganze Bezeichner ersetzen.

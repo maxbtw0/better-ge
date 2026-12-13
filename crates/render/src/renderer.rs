@@ -2092,6 +2092,11 @@ impl SceneRenderer {
         self.shader_job.is_some()
     }
 
+    /// GSL-Programme, die der Treiber im zuletzt übernommenen Mesh-Shader abgelehnt hat (Standardvorschau).
+    pub fn rejected_gsl_programs(&self) -> usize {
+        self.built_for.len() - self.programs.len()
+    }
+
     /// Wartet auf laufende Shader-Neubauten und übernimmt sie (Tests, Screenshots).
     pub fn wait_for_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         while let Some(job) = self.shader_job.take() {

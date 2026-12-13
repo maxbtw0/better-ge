@@ -1265,6 +1265,9 @@ mod tests {
         renderer.set_materials(&device,&queue,&materials);
         renderer.wait_for_shaders(&device,&queue);
         eprintln!("{} Programme, Shader-Neubau {:.1} s ({:?})", materials.len(), t.elapsed().as_secs_f32(), adapter.get_info().backend);
+        // Bug (Nutzer): unter DX12 lehnte FXC den Mesh-Shader ab („no storage type for block output“), Fahrzeuge
+        // fielen auf die Standardvorschau zurück und das Log füllte sich mit Fehlern.
+        assert_eq!(renderer.rejected_gsl_programs(), 0, "Treiber lehnt GSL-Programme ab");
         for inst in &instances {
             renderer.set_scene_instances(std::slice::from_ref(inst));
             draw(&mut renderer,&mut target);
