@@ -1535,6 +1535,8 @@ impl BetterGeApp {
         let Some(mut window) = self.settings_window.take() else { return };
         match window.show(ctx) {
             Some(settings::Action::Save(draft)) => {
+                // Der Dialog läuft nach dem Viewport: neues Bild mit den übernommenen Einstellungen
+                ctx.request_repaint();
                 if let Err(error) = self.apply_settings(draft) {
                     let msg = format!("Einstellungen konnten nicht gespeichert werden: {error}");
                     tracing::error!("{msg}");

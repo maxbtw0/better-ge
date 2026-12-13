@@ -101,6 +101,20 @@ fn group_contains(group: &[(&str, Option<DebugView>)], view: DebugView) -> bool 
     group.iter().any(|(_, v)| *v == Some(view))
 }
 
+/// Alles, was das Ansicht-Menü am Bild ändern kann.
+type ViewSnapshot = (crate::view_options::ViewOptions, render::RenderSettings, bool);
+
+fn view_snapshot(view: &crate::view_options::ViewOptions, rs: &render::RenderSettings, polycount: bool) -> ViewSnapshot {
+    (*view, *rs, polycount)
+}
+
+/// Menüs und abgetrennte Menüfenster laufen (teils) nach dem Viewport; ohne Anforderung bliebe das alte Bild stehen.
+fn repaint_on_change(ctx: &egui::Context, before: ViewSnapshot, after: ViewSnapshot) {
+    if before != after {
+        ctx.request_repaint();
+    }
+}
+
 fn close(ui: &mut egui::Ui, torn: bool) {
     if !torn {
         ui.close();
@@ -137,7 +151,13 @@ impl App {
         ui.menu_button(label, |ui| self.view_part(part, ui, false));
     }
 
+    fn snapshot(&self) -> ViewSnapshot {
+        let v = &self.panels.viewport;
+        view_snapshot(&v.view, &v.render_settings, v.show_polycount)
+    }
+
     fn view_part(&mut self, part: ViewPart, ui: &mut egui::Ui, torn: bool) {
+        let before = self.snapshot();
         let mut changed = false;
         match part {
             ViewPart::Main => changed |= self.view_main(ui, torn),
@@ -194,6 +214,7 @@ impl App {
                 ui.close();
             }
         }
+        repaint_on_change(ui.ctx(), before, self.snapshot());
         if changed {
             self.persist();
         }
@@ -385,6 +406,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nutzer-Bug: „Lichter“ im Menü eingeschaltet, Lichter erscheinen erst beim nächsten Ereignis. Das Menü
+    /// (bzw. ein abgetrenntes Menüfenster) ändert den Zustand nach dem Zeichnen des Viewports; ohne neues Bild
+    /// bleibt der alte Stand stehen. Jede Änderung der Ansicht muss deshalb ein neues Bild anfordern.
+    #[test]
+    fn view_changes_request_a_new_frame() {
+        let ctx = egui::Context::default();
+        let mut view = crate::view_options::ViewOptions::default();
+        let mut rs = render::RenderSettings::default();
+        let frame = |view: &mut crate::view_options::ViewOptions, rs: &mut render::RenderSettings, change: bool| {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                let before = view_snapshot(view, rs, false);
+                if change {
+                    view.show.lights = !view.show.lights;
+                }
+                repaint_on_change(ui.ctx(), before, view_snapshot(view, rs, false));
+            });
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        frame(&mut view, &mut rs, false);
+        assert!(frame(&mut view, &mut rs, false) > std::time::Duration::from_secs(1), "ohne Änderung kein neues Bild");
+        assert_eq!(frame(&mut view, &mut rs, true), std::time::Duration::ZERO, "Lichter an → sofort neu zeichnen");
+        rs.debug_view = DebugView::Albedo;
+        let before = view_snapshot(&view, &render::RenderSettings::default(), false);
+        assert_ne!(before, view_snapshot(&view, &rs, false), "Debug-Ansicht zählt als Änderung");
+    }
 
     #[test]
     fn every_available_debug_view_is_reachable_from_the_menu() {
