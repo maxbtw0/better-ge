@@ -163,8 +163,13 @@ impl MapDocument {
     /// Wrap an already parsed document (e.g. a new/empty map). `path` is the i3d location used to resolve
     /// relative files (may be `None` for unsaved documents).
     pub fn from_document(doc: Document, path: Option<PathBuf>, paths: PathConfig) -> MapDocument {
+        Self::from_document_with_shapes(doc, path, paths, None)
+    }
+
+    /// Like [`from_document`](Self::from_document) with already loaded shapes (tests, generated maps).
+    pub fn from_document_with_shapes(doc: Document, path: Option<PathBuf>, paths: PathConfig, shapes: Option<ShapesFile>) -> MapDocument {
         let mut t = LoadTimings::default();
-        Self::build(doc, path, paths, None, &mut t)
+        Self::build(doc, path, paths, shapes, &mut t)
     }
 
     fn build(

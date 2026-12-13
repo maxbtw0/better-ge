@@ -249,7 +249,18 @@ pub fn pick_with(
             // Referenz-Inhalte: jede Instanz einzeln (verschiedene Meshes unter einem ReferenceNode)
             Some(file) => {
                 let Some(pm) = refs.and_then(|r| r.pick_mesh(file, sync.slot_shape[i])) else { continue };
-                ray_mesh(ray, &sync.instances[i].model, &pm.positions, &pm.indices)
+                let indices = match sync.slot_tris[i] {
+                    Some((a, n)) => pm.indices.get(a as usize..(a + n) as usize).unwrap_or(&[]),
+                    None => &pm.indices[..],
+                };
+                ray_mesh(ray, &sync.instances[i].model, &pm.positions, indices)
+            }
+            // Merged-Mesh-Teil: eigene Weltmatrix (Bone), nur seine Dreiecke
+            None if sync.slot_tris[i].is_some() => {
+                let (a, n) = sync.slot_tris[i].unwrap_or_default();
+                let Some(mesh) = map.shape_entity(sync.slot_shape[i]).and_then(|e| e.as_mesh()) else { continue };
+                let Some(idx) = sync.merged_indices.get(&sync.slot_shape[i]) else { continue };
+                ray_mesh(ray, &sync.instances[i].model, &mesh.positions, idx.get(a as usize..(a + n) as usize).unwrap_or(&[]))
             }
             None => {
                 if !done_nodes.insert(node) {

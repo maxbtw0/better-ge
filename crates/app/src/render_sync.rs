@@ -10,7 +10,8 @@
 //!   von Knoten mit unveränderter LOD- und Mesh-Zuordnung.
 //! - [`RenderSync::sync_selection`]: Hervorhebung der Auswahl (ausgewählte Nodes samt Teilbaum).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use render::glam::{Mat4, Vec3, Vec4};
 use render::{world_sphere, GeometryBatch, LodRange, MeshId, MeshPart, SceneInstance};
@@ -29,6 +30,69 @@ pub struct ShapeMeshes {
     pub parts: Vec<Option<MeshId>>,
     /// Lokale Bounding-Sphere des ganzen Meshes.
     pub sphere: Vec4,
+    /// Merged Mesh: Teile pro (Subset, Bone) statt `parts` (dort dann `None`).
+    pub merged: Option<Arc<MergedShape>>,
+}
+
+/// Merged Mesh (Options `SKIN | SINGLE_BLEND | NO_BIND_POSE`): Jeder Vertex liegt im lokalen Raum seines Bones
+/// (ein Bone-Index pro Vertex → `skinBindNodeIds`, Eintrag 0 = Shape selbst) [verifiziert an jaguar990TT, Lage
+/// der Teile]. Die Dreiecke sind nach (Subset, Bone) sortiert, jedes Teil wird mit der Weltmatrix seines Bones
+/// gezeichnet. Single-Blend ohne `NO_BIND_POSE` (z. B. Schuppentüren in mapEU) liegt im Shape-Raum und bleibt ein
+/// gewöhnliches Mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergedShape {
+    /// Umsortierte Indizes, absolut (bezogen auf das ganze Mesh), für Picking.
+    pub indices: Arc<Vec<u32>>,
+    pub parts: Vec<MergedPart>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MergedPart {
+    pub subset: u32,
+    /// Index in `skinBindNodeIds`.
+    pub bone: u32,
+    /// Bereich in [`MergedShape::indices`].
+    pub first_index: u32,
+    pub index_count: u32,
+    pub mesh: Option<MeshId>,
+    /// Bone-lokale Bounding-Sphere des Teils.
+    pub sphere: Vec4,
+}
+
+/// Merged Mesh mit bone-lokalen Vertices (siehe [`MergedShape`]).
+pub fn is_merged_mesh(mesh: &shapes::Mesh) -> bool {
+    matches!(mesh.skin, Some(shapes::Skin::SingleBlend(_))) && mesh.options & shapes::opt::NO_BIND_POSE != 0
+}
+
+/// Sortiert die Dreiecke jedes Subsets (`ranges`: Indexbereich + Vertex-Basis) nach dem Bone ihres ersten Vertex.
+/// Rückgabe: absolute Indizes und Teile (ohne MeshIds).
+fn merged_layout(mesh: &shapes::Mesh, indices: &[u32], ranges: &[MeshPart]) -> (Vec<u32>, Vec<MergedPart>) {
+    let Some(shapes::Skin::SingleBlend(bones)) = &mesh.skin else { return (Vec::new(), Vec::new()) };
+    let mut out = Vec::with_capacity(indices.len());
+    let mut parts = Vec::new();
+    for (subset, r) in ranges.iter().enumerate() {
+        let Some(slice) = indices.get(r.first_index as usize..(r.first_index + r.index_count) as usize) else { continue };
+        let mut by_bone: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+        for t in slice.chunks_exact(3) {
+            let abs = [t[0], t[1], t[2]].map(|i| i + r.base_vertex);
+            // [H] alle drei Vertices eines Dreiecks gehören zum selben Bone (Merge Groups trennen ganze Objekte)
+            let bone = bones.get(abs[0] as usize).copied().unwrap_or(0);
+            by_bone.entry(bone).or_default().extend_from_slice(&abs);
+        }
+        for (bone, idx) in by_bone {
+            let pos: Vec<[f32; 3]> = idx.iter().filter_map(|&i| mesh.positions.get(i as usize).copied()).collect();
+            parts.push(MergedPart {
+                subset: subset as u32,
+                bone: bone as u32,
+                first_index: out.len() as u32,
+                index_count: idx.len() as u32,
+                mesh: None,
+                sphere: render::geometry::bounding_sphere(&pos),
+            });
+            out.extend_from_slice(&idx);
+        }
+    }
+    (out, parts)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +147,11 @@ impl MeshTable {
             for p in s.parts.iter_mut().flatten() {
                 p.0 += base;
             }
+            if let Some(m) = &mut s.merged {
+                for id in Arc::make_mut(m).parts.iter_mut().filter_map(|p| p.mesh.as_mut()) {
+                    id.0 += base;
+                }
+            }
             self.shapes.insert(id, s);
         }
     }
@@ -111,14 +180,33 @@ fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Me
             parts.push(MeshPart { first_index: s.first_index, index_count: s.num_indices, base_vertex: base });
         }
         let first = batch.vertices.len();
-        let ids = batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), &indices, &parts);
+        let merged = is_merged_mesh(mesh).then(|| merged_layout(mesh, &indices, &parts));
+        let ids = match &merged {
+            None => batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), &indices, &parts),
+            Some((idx, mparts)) => {
+                let gpu: Vec<MeshPart> = mparts.iter().map(|p| MeshPart { first_index: p.first_index, index_count: p.index_count, base_vertex: 0 }).collect();
+                batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), idx, &gpu)
+            }
+        };
         for (i, v) in batch.vertices[first..].iter_mut().enumerate() {
             if let Some(uv) = &mesh.uvs[1] { v.uv1 = render::geometry::gpu_uv(uv[i]); }
             if let Some(g) = &mesh.generic { v.generic = g[i]; }
             if let Some(c) = &mesh.colors { v.color = c[i].map(|x| (x * 255.0).round() as u8); }
         }
         let sphere = render::geometry::bounding_sphere(&mesh.positions);
-        table.shapes.insert(mesh.id, ShapeMeshes { attributes: crate::vertex_check::Attributes::from_mesh(mesh), parts: ids, sphere });
+        let (parts, merged) = match merged {
+            None => (ids, None),
+            Some((idx, mut mparts)) => {
+                for (p, id) in mparts.iter_mut().zip(ids) {
+                    p.mesh = id;
+                    if let Some(id) = id {
+                        batch.meshes[id.0 as usize].sphere = p.sphere;
+                    }
+                }
+                (vec![None; parts.len()], Some(Arc::new(MergedShape { indices: Arc::new(idx), parts: mparts })))
+            }
+        };
+        table.shapes.insert(mesh.id, ShapeMeshes { attributes: crate::vertex_check::Attributes::from_mesh(mesh), parts, sphere, merged });
     }
 }
 
@@ -168,6 +256,7 @@ struct NodeSig {
     clip: Option<String>,
     lod: Option<String>,
     reference: Option<String>,
+    skin: Option<String>,
     water_mirror_group: bool,
 }
 
@@ -188,6 +277,7 @@ impl NodeSig {
             clip: g("clipDistance"),
             lod: g("lodDistance"),
             reference: g("referenceId"),
+            skin: g("skinBindNodeIds"),
             water_mirror_group: is_water_mirror_group(map, n),
         }
     }
@@ -232,6 +322,14 @@ pub struct RenderSync {
     pub slot_local: Vec<Mat4>,
     /// Lokale Bounding-Sphere des Meshes pro Slot.
     pub slot_sphere: Vec<Vec4>,
+    /// Bone eines Merged-Mesh-Teils, dessen Weltmatrix den Slot bewegt (`None`: der Node selbst).
+    pub slot_bone: Vec<Option<NodeId>>,
+    /// Indexbereich eines Merged-Mesh-Teils in den umsortierten Indizes seines Shapes (Picking).
+    pub slot_tris: Vec<Option<(u32, u32)>>,
+    /// Umsortierte Indizes der Merged Meshes der Map (shapeId →, siehe [`MergedShape`]).
+    pub merged_indices: HashMap<u32, Arc<Vec<u32>>>,
+    /// Slots, die ein Bone bewegt.
+    bone_slots: HashMap<NodeId, Vec<u32>>,
     slot_lod: Vec<SlotLod>,
     /// terrainDecal-Eigenschaften pro Slot.
     pub slot_decal: Vec<Option<DecalInfo>>,
@@ -302,6 +400,8 @@ impl RenderSync {
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
         let mut lod: Vec<LodSlot> = vec![None; size];
+        // nodeId → Node, erst beim ersten Merged Mesh aufgebaut
+        let mut node_ids: Option<HashMap<u32, NodeId>> = None;
         for &n in nodes {
             let parent = map.parent(n);
             let pl = parent.and_then(|p| lod[p.index()]);
@@ -345,15 +445,37 @@ impl RenderSync {
             let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
             let start = rs.instances.len() as u32;
             let visible = map.is_visible(n);
-            for (i, part) in meshes.parts.iter().enumerate() {
-                let Some(mesh) = part else { continue };
+            // (Subset, Mesh, Weltmatrix, lokale Sphere, sichtbar, Bone, Indexbereich)
+            let mut items: Vec<(usize, MeshId, Mat4, Vec4, bool, Option<NodeId>, Option<(u32, u32)>)> = Vec::new();
+            if let Some(merged) = &meshes.merged {
+                let ids = node_ids.get_or_insert_with(|| nodes.iter().filter_map(|&b| Some((map.node_id_attr(b)?, b))).collect());
+                let bones: Vec<Option<NodeId>> = map
+                    .attr(n, "skinBindNodeIds")
+                    .map(|s| s.split_ascii_whitespace().map(|v| v.parse().ok().and_then(|id: u32| ids.get(&id).copied())).collect())
+                    .unwrap_or_default();
+                rs.merged_indices.insert(inst.shape_id, merged.indices.clone());
+                for p in &merged.parts {
+                    let Some(mesh) = p.mesh else { continue };
+                    // Ohne auflösbaren Bone bleibt das Teil am Shape [H].
+                    let bone = bones.get(p.bone as usize).copied().flatten().filter(|&b| b != n);
+                    let model = bone.and_then(|b| map.world_matrix(b)).unwrap_or(inst.world);
+                    let vis = visible && bone.is_none_or(|b| map.is_visible(b));
+                    items.push((p.subset as usize, mesh, model, p.sphere, vis, bone, Some((p.first_index, p.index_count))));
+                }
+            } else {
+                for (i, part) in meshes.parts.iter().enumerate() {
+                    let Some(mesh) = part else { continue };
+                    items.push((i, *mesh, inst.world, meshes.sphere, visible, None, None));
+                }
+            }
+            for (i, mesh, model, sphere, visible, bone, tris) in items {
                 let mat = inst.material_ids.get(i).or(inst.material_ids.last()).copied();
                 let color = mat
                     .and_then(|m| map.material(m))
                     .and_then(|m| m.diffuse_color)
                     .map_or(DEFAULT_COLOR, |c| Vec4::new(c[0], c[1], c[2], 1.0));
                 let lod_info = lod[n.index()];
-                let mut si = SceneInstance::new(*mesh, inst.world);
+                let mut si = SceneInstance::new(mesh, model);
                 si.color = color;
                 si.overrides = map.node_id_attr(n).and_then(|id| overrides.get(&(id,i as u32))).copied().unwrap_or_default();
                 // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
@@ -371,13 +493,18 @@ impl RenderSync {
                 si.shadow_only = !is_decal && inst.is_shadow_proxy();
                 rs.instances.push(si);
                 rs.slot_decal.push(decal);
-                rs.spheres.push(world_sphere(&inst.world, meshes.sphere));
+                if let Some(b) = bone {
+                    rs.bone_slots.entry(b).or_default().push(rs.instances.len() as u32 - 1);
+                }
+                rs.spheres.push(world_sphere(&model, sphere));
                 rs.slot_node.push(n);
                 rs.slot_shape.push(inst.shape_id);
                 rs.slot_source.push(crate::vertex_check::Source { node: n, attributes: meshes.attributes });
                 rs.slot_ref.push(None);
                 rs.slot_local.push(Mat4::IDENTITY);
-                rs.slot_sphere.push(meshes.sphere);
+                rs.slot_sphere.push(sphere);
+                rs.slot_bone.push(bone);
+                rs.slot_tris.push(tris);
                 rs.slot_lod.push(lod_info.map_or(SlotLod::None, |l| SlotLod::Group(l.0)));
             }
             let count = rs.instances.len() as u32 - start;
@@ -423,6 +550,8 @@ impl RenderSync {
             self.slot_ref.reserve(n);
             self.slot_local.reserve(n);
             self.slot_sphere.reserve(n);
+            self.slot_bone.reserve(n);
+            self.slot_tris.reserve(n);
             self.slot_lod.reserve(n);
             self.slot_decal.reserve(n);
         }
@@ -482,6 +611,8 @@ impl RenderSync {
             self.slot_ref.push(Some(f.file));
             self.slot_local.push(f.model);
             self.slot_sphere.push(f.sphere);
+            self.slot_bone.push(None);
+            self.slot_tris.push(f.tris);
             self.slot_lod.push(f.lod.map_or(SlotLod::None, |l| SlotLod::Local(l.center)));
         }
         self.node_slots.insert(n, (start, self.instances.len() as u32 - start));
@@ -583,12 +714,16 @@ impl RenderSync {
                     up.terrain = Some((m, map.is_visible(n)));
                 }
             }
-            let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
-            let Some(world) = map.world_matrix(n) else { continue };
-            let visible = map.is_visible(n);
-            for s in start..start + count {
+            let own = self.node_slots.get(&n).map_or(0..0, |&(start, count)| start..start + count);
+            let by_bone = self.bone_slots.get(&n).map_or(&[][..], |v| &v[..]);
+            for s in own.chain(by_bone.iter().copied()) {
                 let i = s as usize;
-                let model = world * self.slot_local[i];
+                let node = self.slot_node[i];
+                let bone = self.slot_bone[i];
+                let Some(world) = map.world_matrix(node) else { continue };
+                let Some(driver) = bone.map_or(Some(world), |b| map.world_matrix(b)) else { continue };
+                let visible = map.is_visible(node) && bone.is_none_or(|b| map.is_visible(b));
+                let model = driver * self.slot_local[i];
                 let inst = &mut self.instances[i];
                 let model_changed = inst.model != model;
                 let visible_changed = inst.visible != visible;
@@ -764,8 +899,8 @@ pub(crate) mod tests {
     pub(crate) fn table() -> MeshTable {
         let mut t = MeshTable::default();
         let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
-        t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s });
-        t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s });
+        t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s, merged: None });
+        t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s, merged: None });
         t
     }
 
@@ -1000,6 +1135,139 @@ pub(crate) mod tests {
 
     fn map_changes(map: &mut MapDocument) -> ChangeSet {
         map.take_changes()
+    }
+
+    /// Merged Mesh (Basegame z. B. `jaguar990TT_vis`): Vertices liegen im lokalen Raum ihres Bones, ein Bone-Index pro
+    /// Vertex zeigt in `skinBindNodeIds` (Eintrag 0 = Shape selbst). Jedes Teil folgt der Weltmatrix seines Bones.
+    const MERGED_XML: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="t" version="1.6">
+  <Materials>
+    <Material name="red" materialId="1" diffuseColor="1 0 0 1"/>
+  </Materials>
+  <Scene>
+    <TransformGroup name="root" translation="10 0 0" nodeId="1">
+      <Shape name="merged" shapeId="1" materialIds="1" skinBindNodeIds="2 3" nodeId="2">
+        <TransformGroup name="part" translation="0 5 0" nodeId="3"/>
+      </Shape>
+    </TransformGroup>
+  </Scene>
+</i3D>"#;
+
+    /// Zwei Dreiecke um den Ursprung ihres Bones: Dreieck 0 an Bone 0 (Shape), Dreieck 1 an Bone 1 (`part`).
+    pub(crate) fn merged_mesh() -> shapes::Mesh {
+        let tri = [[-1.0, -0.5, 0.0], [1.0, -0.5, 0.0], [0.0, 1.0, 0.0]];
+        let positions: Vec<[f32; 3]> = tri.iter().chain(tri.iter()).copied().collect();
+        let mut mesh = shapes::Mesh {
+            kind: shapes::MeshKind::Shape,
+            name: "mergedShape".into(),
+            id: 1,
+            bounding_sphere: Some([0.0, 0.0, 0.0, 1.0]),
+            options: shapes::opt::NO_BIND_POSE | 0x4000_0000,
+            vtx_compression: Some(0.0),
+            subsets: vec![shapes::Subset { first_vertex: 0, num_vertices: 6, first_index: 0, num_indices: 6, uv_densities: vec![] }],
+            material_slots: Some(vec![String::new()]),
+            indices: shapes::Indices::U16(vec![0, 1, 2, 3, 4, 5]),
+            positions,
+            normals: None,
+            tangents: None,
+            uvs: Default::default(),
+            colors: None,
+            skin: Some(shapes::Skin::SingleBlend(vec![0, 0, 0, 1, 1, 1])),
+            generic: None,
+            trailer: shapes::MeshTrailer::None,
+            tail: Vec::new(),
+        };
+        mesh.sync_options();
+        mesh
+    }
+
+    pub(crate) fn merged_doc() -> MapDocument {
+        let mut shapes = shapes::ShapesFile::new(10, 0);
+        shapes.entities.push(shapes::Entity::Mesh(merged_mesh()));
+        MapDocument::from_document_with_shapes(i3dxml_doc(MERGED_XML), None, PathConfig::default(), Some(shapes))
+    }
+
+    #[test]
+    fn merged_mesh_parts_follow_their_bones() {
+        let mut map = doc_merged_checked();
+        let (batch, table) = build_geometry(&map);
+        let mut rs = RenderSync::extract(&map, &table);
+        let merged = map.find_by_name("merged").unwrap();
+        let part = map.find_by_name("part").unwrap();
+        let (start, count) = rs.node_slots[&merged];
+        assert_eq!(count, 2, "ein Slot pro Bone");
+        let slots: Vec<usize> = (start as usize..(start + count) as usize).collect();
+        let pos = |rs: &RenderSync, s: usize| rs.instances[s].model.w_axis.truncate();
+        assert_eq!(pos(&rs, slots[0]), Vec3::new(10.0, 0.0, 0.0), "Bone 0 = Shape");
+        assert_eq!(pos(&rs, slots[1]), Vec3::new(10.0, 5.0, 0.0), "Bone 1 = part");
+        for &s in &slots {
+            assert_eq!(batch.meshes[rs.instances[s].mesh.0 as usize].index_count, 3, "nur die Dreiecke des eigenen Bones");
+        }
+        assert_eq!(rs.instances[slots[1]].color, Vec4::new(1.0, 0.0, 0.0, 1.0), "Material des Subsets");
+
+        // Picking trifft das Teil an der Bone-Position und wählt den Shape.
+        let ray = |y: f32| crate::picking::Ray { origin: Vec3::new(10.0, y, 10.0), dir: Vec3::NEG_Z };
+        let hit = |rs: &RenderSync, map: &MapDocument, y: f32| crate::picking::pick(map, rs, None, &ray(y), Vec3::ZERO, false).map(|h| h.0);
+        assert_eq!(hit(&rs, &map, 5.0), Some(merged));
+        assert_eq!(hit(&rs, &map, 0.0), Some(merged));
+        assert_eq!(hit(&rs, &map, 2.5), None, "zwischen den Teilen ist nichts");
+
+        // Bone verschieben: nur sein Teil folgt, ohne Neuaufbau.
+        map.take_changes();
+        map.execute(Command::SetTransform { node: part, transform: Transform { translation: Vec3::new(0.0, 8.0, 0.0), ..Transform::IDENTITY } })
+            .unwrap();
+        let c = map_changes(&mut map);
+        let up = rs.apply_changes(&map, &c);
+        assert!(!up.rebuild);
+        assert_eq!(up.slots, vec![slots[1] as u32]);
+        assert_eq!(pos(&rs, slots[1]), Vec3::new(10.0, 8.0, 0.0));
+        assert_eq!(hit(&rs, &map, 8.0), Some(merged));
+        assert_eq!(hit(&rs, &map, 5.0), None);
+
+        // Bone ausblenden: nur sein Teil verschwindet.
+        map.execute(Command::SetVisibility { node: part, visible: false }).unwrap();
+        let c = map_changes(&mut map);
+        let up = rs.apply_changes(&map, &c);
+        assert!(!up.rebuild);
+        assert!(rs.instances[slots[0]].visible && !rs.instances[slots[1]].visible);
+
+        // Shape verschieben: Bone 0 und (als Kind) Bone 1 folgen.
+        map.execute(Command::SetTransform { node: merged, transform: Transform { translation: Vec3::new(0.0, 0.0, 3.0), ..Transform::IDENTITY } })
+            .unwrap();
+        let c = map_changes(&mut map);
+        rs.apply_changes(&map, &c);
+        assert_eq!(pos(&rs, slots[0]), Vec3::new(10.0, 0.0, 3.0));
+        assert_eq!(pos(&rs, slots[1]), Vec3::new(10.0, 8.0, 3.0));
+    }
+
+    /// Basegame-Beispiel des Nutzers: Die Teile von `jaguar990TT_vis` sitzen an ihren Bones (nur lesen).
+    #[test]
+    #[ignore]
+    fn basegame_jaguar_merged_parts_sit_at_their_bones() {
+        let p = std::path::Path::new(
+            "C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25/data/vehicles/claas/jaguar990TT/jaguar990TT.i3d",
+        );
+        if !p.exists() {
+            return;
+        }
+        let map = MapDocument::open(p).unwrap();
+        let (_, table) = build_geometry(&map);
+        let rs = RenderSync::extract(&map, &table);
+        let vis = map.find_by_name("jaguar990TT_vis").unwrap();
+        let (start, count) = rs.node_slots[&vis];
+        eprintln!("jaguar990TT_vis: {count} Slots");
+        assert!(count >= 78, "mind. ein Slot pro Bone, {count}");
+        let pto = map.find_by_name("ptoFrontLeft").unwrap();
+        let slot = (start..start + count).map(|s| s as usize).find(|&s| rs.slot_bone[s] == Some(pto)).expect("Teil von ptoFrontLeft");
+        assert_eq!(rs.instances[slot].model, map.world_matrix(pto).unwrap());
+        let hoses = map.find_by_name("hoses").unwrap();
+        assert!(rs.node_slots[&hoses].1 > 0 && rs.slot_bone[rs.node_slots[&hoses].0 as usize].is_none(), "gewichteter Skin bleibt am Shape");
+    }
+
+    fn doc_merged_checked() -> MapDocument {
+        let map = merged_doc();
+        assert!(map.shape_entity(1).and_then(|e| e.as_mesh()).is_some());
+        map
     }
 
     #[test]

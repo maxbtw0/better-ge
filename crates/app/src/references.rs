@@ -62,6 +62,8 @@ pub struct Template {
     pub shape_id: u32,
     /// terrainDecal-Eigenschaften (Projektion aufs Terrain der Map).
     pub decal: Option<crate::render_sync::DecalInfo>,
+    /// Merged-Mesh-Teil: Indexbereich in [`PickMesh::indices`].
+    pub tris: Option<(u32, u32)>,
 }
 
 /// Dreiecke eines Shapes für das Picking.
@@ -94,7 +96,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
         .filter(|&i| rs.instances[i].visible && !rs.selection_only(i))
-        .map(|i| Template { source: rs.slot_source[i], inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i] })
+        .map(|i| Template { source: rs.slot_source[i], inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i], tris: rs.slot_tris[i] })
         .collect();
     let decal_meshes = crate::terrain_decals::decal_meshes(&doc, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));
     let nested = doc
@@ -111,7 +113,11 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         .map(|s| {
             s.meshes()
                 .filter(|m| table.shapes.contains_key(&m.id))
-                .map(|m| (m.id, Arc::new(PickMesh { positions: m.positions.clone(), indices: m.indices_u32().into_owned() })))
+                .map(|m| {
+                    // Merged Meshes: umsortierte Indizes, damit die Bereiche der Teile passen
+                    let indices = table.shapes[&m.id].merged.as_ref().map_or_else(|| m.indices_u32().into_owned(), |g| g.indices.to_vec());
+                    (m.id, Arc::new(PickMesh { positions: m.positions.clone(), indices }))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -153,6 +159,8 @@ pub struct FlatInstance {
     pub file: u32,
     pub shape_id: u32,
     pub decal: Option<crate::render_sync::DecalInfo>,
+    /// Merged-Mesh-Teil: Indexbereich in den Pick-Indizes.
+    pub tris: Option<(u32, u32)>,
 }
 
 impl FlatInstance {
@@ -495,6 +503,7 @@ impl RefLibrary {
                 file: i as u32,
                 shape_id: t.shape_id,
                 decal: t.decal,
+                tris: t.tris,
             })
             .collect();
         limit_shadow_proxies_to_lod0(&mut out);
@@ -1034,6 +1043,7 @@ pub(crate) mod tests {
             file: 0,
             shape_id: 1,
             decal: None,
+            tris: None,
         };
         let c = Vec3::new(0.0, 5.0, 0.0);
         let lod0 = FlatInstance { lod: Some(LodRange { center: c, min: 0.0, max: 70.0 }), casts_shadows: false, ..base };
@@ -1069,6 +1079,7 @@ pub(crate) mod tests {
             file: 0,
             shape_id: 1,
             decal: None,
+            tris: None,
         };
         let m = Mat4::from_scale_rotation_translation(Vec3::splat(2.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 3.0, 0.0));
         let c = f.composed(&m);

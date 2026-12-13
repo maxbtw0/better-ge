@@ -91,8 +91,24 @@ Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein O
 | 0x100 | Single Blend Weights (Merge Groups) | V (Layout) |
 | 0x200 | Generic Value | V |
 | 0x01000000 | „CPU Mesh“ | H (Community) |
-| 0x80000000 | noBindPose (MergeGroup-Vertices bone-lokal) | H (Community) |
+| 0x40000000 | unbekannt, nur zusammen mit 0x80000000 (Merged Meshes der Fahrzeuge) | – |
+| 0x80000000 | noBindPose: Single-Blend-Vertices liegen bone-lokal | V (Geometrie, s. u.) |
 Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
+
+### Skinning / Merged Meshes [V Geometrie-Analyse 2026-12-13, GE-Vergleich offen]
+`skinBindNodeIds` am Shape listet die Bones (nodeIds); der Bone-Index pro Vertex zeigt in diese Liste.
+- **Merged Mesh** (`0x40|0x100|0x80000000`, z. B. `jaguar990TT_vis` = `0xC00001C3`, 78 Bones): Eintrag 0 ist der
+  Shape selbst, die Vertices jedes Bones liegen **in dessen lokalem Raum** (Schwerpunkte der Bone-Gruppen ≈ 0, im
+  Shape-Raum dagegen Meter daneben). Darstellung: Weltmatrix des Bones · Position. Ausblenden des Bones blendet das
+  Teil aus [H].
+- **Single Blend ohne 0x80000000** (`0x1C3/0x1C7`, 19× in mapEU, z. B. Schuppentüren): Vertices im Shape-Raum,
+  Bind-Pose = Ausgangspose der Szene.
+- **Gewichteter Skin** (`0x40` ohne `0x100`, z. B. `hoses`, 4 Gewichte): Vertices im Shape-Raum, Bind-Pose =
+  Ausgangspose. Bones sind dort eigene `*_joint`-Nodes, Eintrag 0 ist nicht der Shape.
+- Basegame-Sweep (`data/**/*.i3d.shapes`, 5061 Dateien): Skin ohne Single Blend 1382, Single Blend + 0x80000000
+  1535 (davon 444 mit 0x40000000), Single Blend ohne 0x80000000 19.
+- Editor: `render_sync::MergedShape` teilt Merged Meshes in Draw-Teile pro (Subset, Bone); die beiden anderen Fälle
+  werden in der Ausgangspose gezeichnet (Verformung beim Bewegen der Bones fehlt noch).
 
 ### UV-Konvention [V, 2026-12-09]
 - **V zeigt nach oben** (OpenGL/Maya): `v = 0` ist die *unterste* Bildzeile, DDS/PNG speichern die oberste Zeile
