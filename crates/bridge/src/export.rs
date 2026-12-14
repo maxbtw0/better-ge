@@ -169,6 +169,7 @@ fn schema() -> Vec<FieldOut> {
                 FieldKind::Num { default, int } => (if int { "int" } else { "float" }, json!(default), vec![]),
                 FieldKind::NumAlways { default, int } => (if int { "int" } else { "float" }, json!(default), vec![]),
                 FieldKind::Hex => ("hex", json!(null), vec![]),
+                FieldKind::HexDefault { default } => ("hex", json!(default), vec![]),
                 FieldKind::Text => ("text", json!(null), vec![]),
                 FieldKind::Choice { options, default } => ("choice", json!(default), options.iter().map(|s| s.to_string()).collect()),
                 FieldKind::Color { default } => ("color", json!(default), vec![]),
@@ -181,6 +182,7 @@ fn schema() -> Vec<FieldOut> {
                     Tab::Shape => "Form",
                     Tab::Light => "Licht",
                     Tab::Visibility => "Sichtbarkeit",
+                    Tab::RigidBody => "Rigid Body",
                 }
                 .into(),
                 kind: kind.into(),

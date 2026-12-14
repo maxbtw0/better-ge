@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::attributes::{self, fmt_hex, FieldKind, FieldSpec, FieldValue, USER_ATTR_TYPES};
+use scene::collision::CollisionFlags;
 use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody};
 
 use crate::references::{RefLibrary, RefState};
@@ -23,12 +24,13 @@ pub enum AttrTab {
     Camera,
     Form,
     Light,
+    RigidBody,
     Visibility,
     User,
 }
 
 impl AttrTab {
-    const ALL: [AttrTab; 6] = [AttrTab::Transform, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::Visibility, AttrTab::User];
+    const ALL: [AttrTab; 7] = [AttrTab::Transform, AttrTab::RigidBody, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::Visibility, AttrTab::User];
 
     fn label(self) -> &'static str {
         match self {
@@ -36,6 +38,7 @@ impl AttrTab {
             AttrTab::Camera => "Kamera",
             AttrTab::Form => "Form",
             AttrTab::Light => "Licht",
+            AttrTab::RigidBody => "Rigid Body",
             AttrTab::Visibility => "Sichtbarkeit Bedingungen",
             AttrTab::User => "Benutzerattribute",
         }
@@ -52,6 +55,35 @@ pub struct AttributesState {
     new_user_value: String,
     /// (shapeId, Knotenanzahl) → Anzahl Shapes mit dieser shapeId.
     instances: Option<(String, usize, usize)>,
+    /// Offener Bit-Dialog („…“ neben Kollisionsfiltergruppe/-maske).
+    mask_dialog: Option<MaskDialog>,
+}
+
+/// Bit-Dialog wie im GE: 32 Checkboxen mit Namen, Bin/Hex/Dez, Alle entfernen/einstellen.
+struct MaskDialog {
+    /// `collisionFilterGroup` oder `collisionFilterMask`.
+    attr: &'static str,
+    title: &'static str,
+    value: u32,
+}
+
+/// Bit-Namen und Presets: `shared/collisionMaskFlags.xml` des neuesten installierten Farming-GE, sonst die
+/// eingebaute Tabelle (GE 10.0.14). Einmal pro Programmstart geladen.
+pub fn collision_flags() -> &'static CollisionFlags {
+    static FLAGS: std::sync::OnceLock<CollisionFlags> = std::sync::OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let f = CollisionFlags::load_installed(&scene::collision::default_ge_dirs());
+        match &f.source {
+            Some(p) => tracing::info!("Kollisions-Flags aus {}", p.display()),
+            None => tracing::info!("Kollisions-Flags: eingebaute Tabelle (GE 10.0.14), kein GIANTS Editor gefunden"),
+        }
+        f
+    })
+}
+
+thread_local! {
+    /// Während des Rigid-Body-Tabs gelten Änderungen nur für die ausgewählten Rigid Bodies.
+    static RIGID_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn run<T>(r: Result<T, scene::SceneError>) {
@@ -60,11 +92,17 @@ fn run<T>(r: Result<T, scene::SceneError>) {
     }
 }
 
-fn edit_nodes<'a>(map: &'a MapDocument, node: &'a NodeId) -> &'a [NodeId] {
-    if map.selection.contains(*node) && map.selection.nodes().iter().all(|&n| map.is_node(n)) {
+/// Knoten, auf die eine Änderung wirkt: die ganze Auswahl (im Rigid-Body-Tab nur deren Rigid Bodies).
+fn edit_nodes(map: &MapDocument, node: &NodeId) -> Vec<NodeId> {
+    let nodes = if map.selection.contains(*node) && map.selection.nodes().iter().all(|&n| map.is_node(n)) {
         map.selection.nodes()
     } else {
         std::slice::from_ref(node)
+    };
+    if RIGID_ONLY.with(|r| r.get()) {
+        nodes.iter().copied().filter(|&n| n == *node || map.is_rigid_body(n)).collect()
+    } else {
+        nodes.to_vec()
     }
 }
 
@@ -97,7 +135,7 @@ fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<Strin
 }
 
 fn edit_each(map: &mut MapDocument, node: NodeId, label: &str, mut edit: impl FnMut(&mut MapDocument, NodeId) -> Result<(), scene::SceneError>) {
-    let nodes = edit_nodes(map, &node).to_vec();
+    let nodes = edit_nodes(map, &node);
     let own_transaction = !map.in_transaction();
     map.begin_transaction(label);
     for node in nodes {
@@ -163,10 +201,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
     if is_node {
         let all = |k| edit_nodes(map, &node).iter().all(|&n| map.kind(n) == k);
         let (cameras, lights) = (all(NodeKind::Camera), all(NodeKind::Light));
-        st.tab = visible_tab(st.tab, cameras, lights);
+        let rigid = map.is_rigid_body(node);
+        st.tab = visible_tab(st.tab, cameras, lights, rigid);
         ui.horizontal_wrapped(|ui| {
             for t in AttrTab::ALL {
-                if visible_tab(t, cameras, lights) != t {
+                if visible_tab(t, cameras, lights, rigid) != t {
                     continue;
                 }
                 ui.selectable_value(&mut st.tab, t, t.label());
@@ -183,6 +222,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
                     AttrTab::Light => light_tab(ui, map, node),
+                    AttrTab::RigidBody => {
+                        RIGID_ONLY.with(|r| r.set(true));
+                        rigid_body_tab(ui, st, map, node, theme);
+                        RIGID_ONLY.with(|r| r.set(false));
+                    }
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
                 }
@@ -193,9 +237,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
     });
 }
 
-/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ statt „Form“ (wie GE).
-pub fn visible_tab(tab: AttrTab, cameras: bool, lights: bool) -> AttrTab {
+/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ statt „Form“ (wie GE);
+/// „Rigid Body“ nur, solange der primäre Knoten ein Rigid Body ist.
+pub fn visible_tab(tab: AttrTab, cameras: bool, lights: bool, rigid: bool) -> AttrTab {
     match tab {
+        AttrTab::RigidBody if !rigid => AttrTab::Transform,
         AttrTab::Camera if !cameras => AttrTab::Transform,
         AttrTab::Light if !lights => AttrTab::Transform,
         AttrTab::Form if cameras => AttrTab::Camera,
@@ -275,7 +321,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
     let mixed = mixed(map, node, &cur, |n| map.field_value(n, spec));
     let hint = if mixed {
         "Unterschiedlich"
-    } else if spec.kind == FieldKind::Hex {
+    } else if matches!(spec.kind, FieldKind::Hex | FieldKind::HexDefault { .. }) {
         "Standard"
     } else {
         "–"
@@ -307,8 +353,10 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
                 }
             }
         }
-        FieldKind::Hex => {
+        FieldKind::Hex | FieldKind::HexDefault { .. } => {
             let text = match cur {
+                // GE zeigt die Masken ohne 0x (`ff`)
+                FieldValue::Hex(v) if matches!(spec.kind, FieldKind::HexDefault { .. }) => format!("{v:x}"),
                 FieldValue::Hex(v) => fmt_hex(v),
                 _ => String::new(),
             };
@@ -512,7 +560,7 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
     egui::Grid::new("attr-transform").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
         let t = map.local_transform(node);
         let mut different = [[false; 3]; 3];
-        for &n in edit_nodes(map, &node) {
+        for n in edit_nodes(map, &node) {
             let other = map.local_transform(n);
             for (i, (a, b)) in [t.translation, t.rotation_deg, t.scale].into_iter().zip([other.translation, other.rotation_deg, other.scale]).enumerate() {
                 for axis in 0..3 {
@@ -550,32 +598,18 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         }
         if matches!(kind, NodeKind::TransformGroup | NodeKind::Shape) {
             field_row(ui, map, node, "lodDistance");
-            ui.label("Rigid Body").on_hover_text("XML: static / dynamic / kinematic [V]");
-            let cur = map.rigid_body(node);
-            let mut sel = (!mixed(map, node, &cur, |n| map.rigid_body(n))).then_some(cur);
-            let previous = sel;
-            egui::ComboBox::from_id_salt(("rigid", node)).selected_text(sel.map_or("Unterschiedlich", RigidBody::label)).show_ui(ui, |ui| {
-                for rb in RigidBody::ALL {
-                    ui.selectable_value(&mut sel, Some(rb), rb.label());
-                }
-            });
-            if let Some(rb) = sel.filter(|_| sel != previous) {
-                edit_each(map, node, "Rigid Body", |map, n| map.set_rigid_body(n, rb));
+            ui.label("Rigid Body").on_hover_text("An = Tab „Rigid Body“ (neu: Static). XML: static / dynamic / kinematic / compoundChild [V]");
+            let mut on = map.is_rigid_body(node);
+            let different = mixed(map, node, &on, |n| map.is_rigid_body(n));
+            on &= !different;
+            if ui.add(egui::Checkbox::new(&mut on, "").indeterminate(different)).changed() {
+                edit_each(map, node, "Rigid Body", |map, n| match (on, map.is_rigid_body(n)) {
+                    (true, false) => map.set_rigid_body(n, RigidBody::Static),
+                    (false, true) => map.set_rigid_body(n, RigidBody::None),
+                    _ => Ok(()),
+                });
             }
             ui.end_row();
-            if map.rigid_body(node) != RigidBody::None {
-                for name in ["compound", "compoundChild"] {
-                    let value = |n| map.document().get_raw(n, name) == Some("true");
-                    let mut v = value(node);
-                    let different = mixed(map, node, &v, value);
-                    v &= !different;
-                    ui.label(if name == "compound" { "  Compound" } else { "  Compound Child" }).on_hover_text(format!("XML: {name} [V]"));
-                    if ui.add(egui::Checkbox::new(&mut v, "").indeterminate(different)).changed() {
-                        set_attr(map, node, name, v.then(|| "true".into()));
-                    }
-                    ui.end_row();
-                }
-            }
             field_row(ui, map, node, "joint");
         }
     });
@@ -587,6 +621,211 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         readonly(ui, "Objekt Maske (Hex)", c.object_mask.map_or("Standard".into(), fmt_hex), theme);
     });
     ui.label(RichText::new("[H] Minimum/Maximum/UND entlang der Vorfahren; nur Anzeige (Viewport nutzt eigene Werte, T6)").small().color(theme.text_weak.c()));
+}
+
+// ------------------------------------------------------------------ Rigid Body
+
+/// Tab „Rigid Body“ wie im GE. Alle Änderungen gelten für die ausgewählten Rigid Bodies (`RIGID_ONLY`).
+fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, theme: &Theme) {
+    let flags = collision_flags();
+    let count = edit_nodes(map, &node).len();
+    let selected = map.selection.len().max(1);
+    if selected > count {
+        ui.label(RichText::new(format!("Gilt für {count} von {selected} ausgewählten Objekten (nur Rigid Bodies).")).small().color(theme.text_weak.c()));
+    }
+    grid(ui, "attr-rigid", |ui| {
+        ui.spacing_mut().interact_size.x = 120.0;
+        // Typ
+        ui.label("Rigid Body Type").on_hover_text("XML: static / dynamic / kinematic [V]");
+        let child = map.document().get_raw(node, "compoundChild") == Some("true");
+        if child {
+            ui.label(RichText::new("vom Verbindungs-Parent").color(theme.text_weak.c()))
+                .on_hover_text("[H] Verbindungskinder haben im Basegame nie einen eigenen Typ (284/284)");
+        } else {
+            let cur = map.rigid_body(node);
+            let mut sel = (!mixed(map, node, &cur, |n| map.rigid_body(n))).then_some(cur);
+            let previous = sel;
+            egui::ComboBox::from_id_salt(("rigid-type", node)).width(140.0).selected_text(sel.map_or("Unterschiedlich", |r| rigid_label(r))).show_ui(ui, |ui| {
+                for rb in [RigidBody::Static, RigidBody::Dynamic, RigidBody::Kinematic] {
+                    ui.selectable_value(&mut sel, Some(rb), rigid_label(rb));
+                }
+            });
+            if let Some(rb) = sel.filter(|_| sel != previous) {
+                edit_each(map, node, "Rigid Body Type", |map, n| {
+                    if map.document().get_raw(n, "compoundChild") == Some("true") {
+                        return Ok(());
+                    }
+                    map.set_rigid_body(n, rb)
+                });
+            }
+        }
+        ui.end_row();
+        field_row(ui, map, node, "compound");
+        // Verbindungskind: entfernt Typ und Verbindung (eigene Logik)
+        let spec = attributes::field("compoundChild").expect("field");
+        field_label(ui, spec);
+        let value = |n| map.document().get_raw(n, "compoundChild") == Some("true");
+        let mut v = value(node);
+        let different = mixed(map, node, &v, value);
+        v &= !different;
+        if ui.add(egui::Checkbox::new(&mut v, "").indeterminate(different)).on_hover_text("An: Typ kommt vom Verbindungs-Parent (Typ-Attribut wird entfernt) [H]").changed() {
+            edit_each(map, node, "Verbindungskind", |map, n| map.set_compound_child(n, v));
+        }
+        ui.end_row();
+        field_row(ui, map, node, "collision");
+        field_row(ui, map, node, "trigger");
+    });
+    ui.add_space(8.0);
+    grid(ui, "attr-rigid-filter", |ui| {
+        ui.spacing_mut().interact_size.x = 120.0;
+        let gspec = attributes::field("collisionFilterGroup").expect("field");
+        let mspec = attributes::field("collisionFilterMask").expect("field");
+        let filter = |n: NodeId| match (map.field_value(n, gspec), map.field_value(n, mspec)) {
+            (FieldValue::Hex(g), FieldValue::Hex(m)) => (g, m),
+            _ => (scene::collision::DEFAULT_FILTER, scene::collision::DEFAULT_FILTER),
+        };
+        let cur = filter(node);
+        let different = mixed(map, node, &cur, filter);
+        ui.label("Voreinstellung").on_hover_text(match &flags.source {
+            Some(p) => format!("Presets aus {}", p.display()),
+            None => "Presets: eingebaute Tabelle (GE 10.0.14), kein GIANTS Editor gefunden".into(),
+        });
+        let current = if different { "Unterschiedlich".to_string() } else { flags.preset_for(cur.0, cur.1).map_or(String::new(), |p| p.name.clone()) };
+        let mut picked = None;
+        egui::ComboBox::from_id_salt(("rigid-preset", node)).width(200.0).selected_text(current).show_ui(ui, |ui| {
+            for p in &flags.presets {
+                let r = ui.selectable_label(!different && (p.group, p.mask) == cur, &p.name);
+                let r = r.on_hover_text(format!("{}Gruppe {:x} · Maske {:x}", if p.desc.is_empty() { String::new() } else { format!("{}\n", p.desc) }, p.group, p.mask));
+                if r.clicked() {
+                    picked = Some((p.group, p.mask));
+                }
+            }
+        });
+        if let Some((g, m)) = picked {
+            edit_each(map, node, "Kollisionsfilter", |map, n| map.set_collision_filter(n, g, m));
+        }
+        ui.end_row();
+        for (spec, title, value) in [(gspec, "Kollisionsfiltergruppe", cur.0), (mspec, "Kollisionsfiltermaske", cur.1)] {
+            field_label(ui, spec);
+            ui.horizontal(|ui| {
+                let id = ui.id().with(("field", node, spec.name));
+                let text = format!("{value:x}");
+                let dmixed = mixed(map, node, &value, |n| match map.field_value(n, spec) {
+                    FieldValue::Hex(v) => v,
+                    _ => scene::collision::DEFAULT_FILTER,
+                });
+                if let Some(nv) = edit_text(ui, id, &text, 120.0, if dmixed { "Unterschiedlich" } else { "Standard" }, dmixed) {
+                    let t = nv.trim();
+                    let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+                    let val = if t.is_empty() { Some(scene::collision::DEFAULT_FILTER) } else { u32::from_str_radix(h, 16).ok() };
+                    match val {
+                        Some(v) => set_attr(map, node, spec.name, spec.format(&FieldValue::Hex(v))),
+                        None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
+                    }
+                }
+                if ui.button("…").on_hover_text("Bits einzeln setzen").clicked() {
+                    st.mask_dialog = Some(MaskDialog { attr: spec.name, title, value });
+                }
+            });
+            ui.end_row();
+        }
+    });
+    ui.add_space(8.0);
+    grid(ui, "attr-rigid-phys", |ui| {
+        ui.spacing_mut().interact_size.x = 120.0;
+        for name in ["restitution", "staticFriction", "dynamicFriction", "linearDamping", "angularDamping", "density", "solverIterationCount"] {
+            field_row(ui, map, node, name);
+        }
+        let density = match map.field_value(node, attributes::field("density").expect("field")) {
+            FieldValue::Num(d) => d,
+            _ => 1.0,
+        };
+        let vol = map.mesh_volume(node);
+        readonly(ui, "Masse", vol.map_or("–".into(), |(v, _)| scene::math::fmt_g((v * density) as f32)), theme);
+        readonly(ui, "Schwerpunkt", vol.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
+    });
+    ui.label(RichText::new("[H] Masse = Dichte × Mesh-Volumen (geschlossenes Mesh, mit Skalierung), Schwerpunkt lokal.").small().color(theme.text_weak.c()));
+    mask_dialog(ui, st, map, node, flags);
+}
+
+/// GE-Beschriftung der Typen (englisch wie im GE-Dropdown).
+fn rigid_label(rb: RigidBody) -> &'static str {
+    match rb {
+        RigidBody::Static => "Static",
+        RigidBody::Dynamic => "Dynamic",
+        RigidBody::Kinematic => "Kinematic",
+        RigidBody::None => "–",
+    }
+}
+
+/// Beschriftung eines Bits im Dialog: `3: GROUND_TIP_BLOCKING` oder nur `7`.
+pub fn bit_label(flags: &CollisionFlags, bit: u32) -> String {
+    flags.flag(bit).map_or(bit.to_string(), |f| format!("{bit}: {}", f.name))
+}
+
+fn mask_dialog(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, flags: &CollisionFlags) {
+    let Some(dlg) = st.mask_dialog.as_mut() else { return };
+    let mut open = true;
+    let mut result: Option<bool> = None;
+    egui::Window::new(dlg.title).id(egui::Id::new("collision-mask-dialog")).collapsible(false).resizable(false).open(&mut open).show(ui.ctx(), |ui| {
+        egui::Grid::new("mask-bits").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
+            for row in 0..8u32 {
+                for col in 0..4u32 {
+                    let bit = col * 8 + row;
+                    let mut on = dlg.value & (1 << bit) != 0;
+                    let r = ui.checkbox(&mut on, bit_label(flags, bit));
+                    let r = match flags.flag(bit) {
+                        Some(f) if !f.desc.is_empty() => r.on_hover_text(&f.desc),
+                        _ => r,
+                    };
+                    if r.changed() {
+                        dlg.value ^= 1 << bit;
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
+        egui::Grid::new("mask-num").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            let v = dlg.value;
+            for (label, text, radix) in [("Bit Mask (Bin)", format!("{v:032b}"), 2), ("Bit Mask (Hex)", format!("{v:x}"), 16), ("Bit Mask (Dec)", v.to_string(), 10)] {
+                ui.label(label);
+                if let Some(nv) = commit_edit(ui, ui.id().with(("mask-num", label, v)), &text, 260.0) {
+                    let t = nv.trim();
+                    let t = if radix == 16 { t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t) } else { t };
+                    match u32::from_str_radix(t, radix) {
+                        Ok(n) => dlg.value = n,
+                        Err(_) => tracing::warn!("{label}: ungültig: {t:?}"),
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Alle entfernen").clicked() {
+                dlg.value = 0;
+            }
+            if ui.button("Alle einstellen").clicked() {
+                dlg.value = u32::MAX;
+            }
+            ui.add_space(16.0);
+            if ui.button("OK").clicked() {
+                result = Some(true);
+            }
+            if ui.button("Abbrechen").clicked() {
+                result = Some(false);
+            }
+        });
+    });
+    if result == Some(true) {
+        let (attr, value) = (dlg.attr, dlg.value);
+        let spec = attributes::field(attr).expect("filter field");
+        set_attr(map, node, attr, spec.format(&FieldValue::Hex(value)));
+    }
+    if !open || result.is_some() {
+        st.mask_dialog = None;
+    }
 }
 
 fn camera_number(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, field: CameraField) {
@@ -757,7 +996,7 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     }
     let count = nodes.len();
     let mut attrs = BTreeMap::new();
-    for &n in nodes {
+    for &n in &nodes {
         for a in map.user_attributes(n) {
             let row = attrs.entry(a.name).or_insert_with(|| UserRow {
                 kind: a.kind.clone(),
@@ -1003,10 +1242,54 @@ mod light_tab_tests {
 
     #[test]
     fn lights_show_the_light_tab_instead_of_form() {
-        assert_eq!(visible_tab(AttrTab::Form, false, true), AttrTab::Light);
-        assert_eq!(visible_tab(AttrTab::Light, false, false), AttrTab::Transform);
-        assert_eq!(visible_tab(AttrTab::Light, false, true), AttrTab::Light);
-        assert_eq!(visible_tab(AttrTab::Form, true, false), AttrTab::Camera);
-        assert_eq!(visible_tab(AttrTab::Form, false, false), AttrTab::Form);
+        assert_eq!(visible_tab(AttrTab::Form, false, true, false), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Light, false, false, false), AttrTab::Transform);
+        assert_eq!(visible_tab(AttrTab::Light, false, true, false), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Form, true, false, false), AttrTab::Camera);
+        assert_eq!(visible_tab(AttrTab::Form, false, false, false), AttrTab::Form);
+    }
+}
+
+#[cfg(test)]
+mod rigid_body_tests {
+    use super::*;
+    use crate::render_sync::tests::doc;
+
+    #[test]
+    fn rigid_tab_only_for_rigid_bodies() {
+        assert_eq!(visible_tab(AttrTab::RigidBody, false, false, false), AttrTab::Transform);
+        assert_eq!(visible_tab(AttrTab::RigidBody, false, false, true), AttrTab::RigidBody);
+    }
+
+    #[test]
+    fn rigid_tab_edits_all_selected_rigid_bodies_only() {
+        let mut map = doc(r#"<i3D><Scene>
+            <Shape name="a" nodeId="1" static="true"/>
+            <Shape name="b" nodeId="2" dynamic="true"/>
+            <Shape name="c" nodeId="3"/>
+        </Scene></i3D>"#);
+        let [a, b, c] = ["a", "b", "c"].map(|n| map.find_by_name(n).unwrap());
+        map.selection.set([a, b, c]);
+        RIGID_ONLY.with(|r| r.set(true));
+        let spec = attributes::field("density").unwrap();
+        apply_field_edit(&mut map, a, spec, FieldValue::Num(0.2), DragEvents { changed: true, ..Default::default() });
+        edit_each(&mut map, a, "Kollisionsfilter", |map, n| map.set_collision_filter(n, 0x3e, 0xfffffbff));
+        RIGID_ONLY.with(|r| r.set(false));
+        for n in [a, b] {
+            assert_eq!(map.attr(n, "density").as_deref(), Some("0.2"));
+            assert_eq!(map.attr(n, "collisionFilterGroup").as_deref(), Some("0x3e"));
+        }
+        assert_eq!(map.attr(c, "density"), None, "kein Rigid Body → unverändert");
+        assert_eq!(map.attr(c, "collisionFilterGroup"), None);
+        assert!(map.undo() && map.undo());
+        assert!(!map.can_undo(), "je ein Undo-Schritt für alle");
+    }
+
+    #[test]
+    fn bit_labels_like_ge() {
+        let f = CollisionFlags::builtin();
+        assert_eq!(bit_label(&f, 3), "3: GROUND_TIP_BLOCKING");
+        assert_eq!(bit_label(&f, 7), "7");
+        assert_eq!(bit_label(&f, 31), "31: WATER");
     }
 }

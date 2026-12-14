@@ -26,6 +26,8 @@ pub enum Tab {
     Light,
     /// "Sichtbarkeit Bedingungen".
     Visibility,
+    /// "Rigid Body" (only shown while the node is a rigid body).
+    RigidBody,
 }
 
 /// Value type and default of an attribute.
@@ -37,6 +39,8 @@ pub enum FieldKind {
     Num { default: Option<f64>, int: bool },
     /// Bit mask written as `0x%x` (GE); also reads decimal. Always optional (absent = engine default).
     Hex,
+    /// Bit mask with a known default: absent = `default`, writing the default removes the attribute.
+    HexDefault { default: u32 },
     /// Free text (optional).
     Text,
     /// Number that is shown with `default` when absent and always written once edited (GE writes the light
@@ -102,6 +106,13 @@ pub const SHADOW_MAP_RESOLUTIONS: &[&str] = &["128", "256", "512", "1024", "2048
 /// Default `clipDistance` (GE shows 1000000 without attribute, T6).
 pub const DEFAULT_CLIP_DISTANCE: f64 = 1_000_000.0;
 
+/// Default of `collisionFilterGroup` / `collisionFilterMask` (see [`crate::collision::DEFAULT_FILTER`]).
+const FILTER: FieldKind = FieldKind::HexDefault { default: crate::collision::DEFAULT_FILTER };
+
+const fn num(default: f64) -> FieldKind {
+    FieldKind::Num { default: Some(default), int: false }
+}
+
 /// Simple fields in panel order. Composite fields (rigid body, visibility, transform) are handled separately.
 pub const FIELDS: &[FieldSpec] = &[
     // ---- Transform
@@ -136,6 +147,21 @@ pub const FIELDS: &[FieldSpec] = &[
     f("viewerSpacialityPreventMask", "Viewer Spaciality Prevent Mask (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
     f("renderInvisible", "Unsichtbar darstellen", Tab::Visibility, b(false), Applies::Any, true),
     f("visibleShaderParameter", "Sichtbare Shader Parameter", Tab::Visibility, FieldKind::Num { default: None, int: false }, Applies::Any, false),
+    // ---- Rigid Body (Namen: Basegame + editor.exe; Standardwerte: GE-Panel eines neuen Rigid Body, nie im Basegame
+    // geschrieben → beim Standardwert entfernt)
+    f("compound", "Verbindung", Tab::RigidBody, b(false), Applies::Group, true),
+    f("compoundChild", "Verbindungskind", Tab::RigidBody, b(false), Applies::Group, true),
+    f("collision", "Kollision", Tab::RigidBody, b(true), Applies::Group, true),
+    f("trigger", "Auslöser", Tab::RigidBody, b(false), Applies::Group, true),
+    f("collisionFilterGroup", "Kollisionsfiltergruppe (Hex)", Tab::RigidBody, FILTER, Applies::Group, false),
+    f("collisionFilterMask", "Kollisionsfiltermaske (Hex)", Tab::RigidBody, FILTER, Applies::Group, false),
+    f("restitution", "Restitution", Tab::RigidBody, num(0.0), Applies::Group, true),
+    f("staticFriction", "Statische Reibung", Tab::RigidBody, num(0.5), Applies::Group, true),
+    f("dynamicFriction", "Gleitreibung", Tab::RigidBody, num(0.5), Applies::Group, true),
+    f("linearDamping", "Linear Damping", Tab::RigidBody, num(0.0), Applies::Group, true),
+    f("angularDamping", "Angular Damping", Tab::RigidBody, num(0.01), Applies::Group, false),
+    f("density", "Dichte", Tab::RigidBody, num(1.0), Applies::Group, true),
+    f("solverIterationCount", "Solver Iterations", Tab::RigidBody, FieldKind::Num { default: Some(4.0), int: true }, Applies::Group, false),
     // ---- Licht (Namen: mapUS, Basegame, editor.exe; Standardwerte: GE 10.0.14 „Erstellen → Licht“, samples/lichter.i3d)
     f("type", "Typ", Tab::Light, FieldKind::Choice { options: LIGHT_TYPES, default: "point" }, Applies::Light, true),
     f("emitDiffuse", "Diffuse", Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
@@ -241,6 +267,7 @@ impl FieldSpec {
                 None => FieldValue::Unset,
             },
             (FieldKind::Hex, Some(v)) => parse_hex(v).map_or(FieldValue::Unset, FieldValue::Hex),
+            (FieldKind::HexDefault { default }, r) => FieldValue::Hex(r.and_then(parse_hex).unwrap_or(default)),
             (FieldKind::Text, Some(v)) => FieldValue::Text(v.to_string()),
             (FieldKind::NumAlways { default, .. }, r) => FieldValue::Num(r.and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(default)),
             (FieldKind::Choice { default, .. }, r) => FieldValue::Text(r.map_or(default, str::trim).to_string()),
@@ -262,6 +289,7 @@ impl FieldSpec {
                 }
             }
             (FieldKind::Hex, FieldValue::Hex(v)) => Some(fmt_hex(*v)),
+            (FieldKind::HexDefault { default }, FieldValue::Hex(v)) => (*v != default).then(|| fmt_hex(*v)),
             (FieldKind::Text, FieldValue::Text(t)) => (!t.trim().is_empty()).then(|| t.clone()),
             (FieldKind::NumAlways { int, .. }, FieldValue::Num(v)) => Some(fmt_num(*v, int)),
             (FieldKind::Choice { .. }, FieldValue::Text(t)) => Some(t.trim().to_string()),
@@ -434,6 +462,76 @@ impl MapDocument {
         }
     }
 
+    /// Rigid body at all: a type flag or `compoundChild` (compound children carry no type flag in the Basegame,
+    /// 284 of 284; their type follows the compound [H]). Controls GE's "Rigid Body" tab.
+    pub fn is_rigid_body(&self, node: NodeId) -> bool {
+        self.rigid_body(node) != RigidBody::None || self.document().get_raw(node, "compoundChild") == Some("true")
+    }
+
+    /// "Verbindungskind" as one undo step: on removes the type flags and `compound` (a child is never both),
+    /// off makes the node a static rigid body again [H: GE behaviour].
+    pub fn set_compound_child(&mut self, node: NodeId, on: bool) -> Result<(), SceneError> {
+        let has = |k: &str| self.document().get_raw(node, k).is_some();
+        let mut cmds = vec![Command::SetAttribute { node, name: "compoundChild".into(), value: on.then(|| "true".into()) }];
+        if on {
+            for k in ["static", "dynamic", "kinematic", "compound"] {
+                if has(k) {
+                    cmds.push(Command::SetAttribute { node, name: k.into(), value: None });
+                }
+            }
+        } else if self.rigid_body(node) == RigidBody::None {
+            cmds.push(Command::SetAttribute { node, name: "static".into(), value: Some("true".into()) });
+        }
+        self.execute_all("Verbindungskind", cmds).map(|_| ())
+    }
+
+    /// Collision filter group and mask together (preset, bit dialog); defaults remove the attributes.
+    pub fn set_collision_filter(&mut self, node: NodeId, group: u32, mask: u32) -> Result<(), SceneError> {
+        let cmds: Vec<Command> = [("collisionFilterGroup", group), ("collisionFilterMask", mask)]
+            .into_iter()
+            .map(|(name, v)| {
+                let spec = field(name).expect("filter field");
+                self.field_command(node, spec, &FieldValue::Hex(v))
+            })
+            .filter(|c| match c {
+                Command::SetAttribute { node, name, value } => self.attr(*node, name) != *value,
+                _ => true,
+            })
+            .collect();
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.execute_all("Kollisionsfilter", cmds).map(|_| ())
+    }
+
+    /// Volume and center of mass of the node's mesh in local space (scale applied), via the divergence theorem
+    /// over all triangles. GE shows "Masse" = density × volume and "Schwerpunkt" [H: GE presumably uses the cooked
+    /// convex hull for dynamic bodies; for closed meshes both agree]. `None` without mesh or for open/flat meshes.
+    pub fn mesh_volume(&self, node: NodeId) -> Option<(f64, [f64; 3])> {
+        let id = self.document().get_raw(node, "shapeId")?.trim().parse::<u32>().ok()?;
+        let mesh = self.shape_entity(id)?.as_mesh()?;
+        let s = self.local_transform(node).scale;
+        let p = |i: u32| -> Option<[f64; 3]> {
+            let v = mesh.positions.get(i as usize)?;
+            Some([v[0] as f64 * s.x as f64, v[1] as f64 * s.y as f64, v[2] as f64 * s.z as f64])
+        };
+        let idx = mesh.indices.as_u32();
+        let (mut vol, mut c) = (0.0f64, [0.0f64; 3]);
+        for t in idx.chunks_exact(3) {
+            let (a, b, d) = (p(t[0])?, p(t[1])?, p(t[2])?);
+            let v6 = a[0] * (b[1] * d[2] - b[2] * d[1]) - a[1] * (b[0] * d[2] - b[2] * d[0]) + a[2] * (b[0] * d[1] - b[1] * d[0]);
+            vol += v6;
+            for k in 0..3 {
+                c[k] += v6 * (a[k] + b[k] + d[k]);
+            }
+        }
+        if vol.abs() < 1e-12 {
+            return None;
+        }
+        let com = c.map(|x| x / (4.0 * vol));
+        Some(((vol / 6.0).abs(), com))
+    }
+
     /// Set the rigid body type as one undo step (other flags removed).
     pub fn set_rigid_body(&mut self, node: NodeId, rb: RigidBody) -> Result<(), SceneError> {
         let cmds: Vec<Command> = RigidBody::ALL
@@ -444,6 +542,11 @@ impl MapDocument {
                 let has = self.document().get_raw(node, a).is_some();
                 (want || has).then(|| Command::SetAttribute { node, name: a.into(), value: want.then(|| "true".into()) })
             })
+            .chain((self.document().get_raw(node, "compoundChild").is_some() && rb == RigidBody::None).then(|| Command::SetAttribute {
+                node,
+                name: "compoundChild".into(),
+                value: None,
+            }))
             .collect();
         self.execute_all("Rigid Body", cmds).map(|_| ())
     }

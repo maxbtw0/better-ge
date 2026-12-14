@@ -221,7 +221,7 @@ fn field_from_json(spec: &scene::FieldSpec, v: &Value) -> Option<FieldValue> {
     Some(match spec.kind {
         FieldKind::Bool { .. } => FieldValue::Bool(v.as_bool()?),
         FieldKind::Num { .. } | FieldKind::NumAlways { .. } => FieldValue::Num(v.as_f64()?),
-        FieldKind::Hex => match v {
+        FieldKind::Hex | FieldKind::HexDefault { .. } => match v {
             Value::String(s) if s.trim().is_empty() => FieldValue::Unset,
             Value::String(s) => FieldValue::Hex(attributes::parse_hex(s)?),
             Value::Number(n) => FieldValue::Hex(n.as_u64()? as u32),

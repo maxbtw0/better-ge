@@ -195,3 +195,12 @@ Ergebnis (2026-12-14, Nutzertest im GE): ✅ Die Datei lädt ohne Fehler. Die gr
 Material `T11_hoodGreen` sind vorhanden. Beim Ändern von `colorScale` auf Rot färbt sich die Fläche wie erwartet rot.
 Am Merged Mesh sind dem Nutzer keine Probleme aufgefallen. Die Bewegungen von Kabine und Achsen wurden nicht einzeln
 bestätigt.
+
+## T12_rigid_body (offen)
+Kein Testordner nötig – im GE 10.0.14 in einer **neuen, leeren Szene** (nicht mapUS, keine `$data`-Pfade):
+1. Erstellen → Würfel, Rigid Body an, nichts ändern, speichern als `tests/T12_rigid_body/a.i3d`.
+   Prüft: schreibt GE `collisionFilterGroup`/`collisionFilterMask` bei `ff` (Hypothese: nein) und `static="true"`?
+2. Zweiter Würfel: Typ Dynamic, Skalierung 2 1 1, Dichte 2 → Masse im Panel notieren (Better GE rechnet 4).
+3. Dritter Würfel als Kind des ersten: Verbindung am ersten an, beim Kind Verbindungskind an (geht der Haken? was
+   zeigt der Typ?). Preset „STATIC_OBJECT“ am ersten. Speichern als `b.i3d`.
+Ergebnis: –

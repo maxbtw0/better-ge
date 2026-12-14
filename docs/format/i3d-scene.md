@@ -229,7 +229,7 @@ materialHolder terrainDecal renderedInViewports distanceBlending occluder`, Mask
 | Transform | Objekt Maske (Hex) | `objectMask` | unbekannt („Standard“) | Name [V], Standard [H] (Werte: `0xff007f`, `0x8000`, `0xff03ff`, Light `0x83ff0000`) |
 | Transform | Marker Typ / Marker Farbe | `debugMarkerType` / `debugMarkerColor` | – | Name [V: editor.exe], Werteformat [H] (nie in Dateien) |
 | Transform | LOD | `lodDistance` (+ `lodBlending="false"`) | – | [V] |
-| Transform | Rigid Body | `static` / `dynamic` / `kinematic` (`="true"`), dazu `compound`, `compoundChild` | keiner | [V] Namen; Auswahl-Logik [H] |
+| Transform | Rigid Body (Checkbox) | an = `static`/`dynamic`/`kinematic`=`true` **oder** `compoundChild`=`true`; an setzt `static` | aus | [V] Namen; Logik [H] (T12) |
 | Transform | Joint | `joint` (+ `breakableJoint`, `jointBreakForce`, `rotMin/Max*`, `transMin/Max*`) | false | [V]; Detailfelder nur unter „XML (roh)“ |
 | Transform | Kombinierte Werte: Clipdistanz | Minimum über Node + Vorfahren (fehlend = 1000000) | – | [H] passt zum GE-Beispiel (eigene 1000000, Parent 110 → 110); Viewport wendet es nicht an (T6) |
 | Transform | Kombinierte Werte: Min Clip Distanz | Maximum über Node + Vorfahren | – | [H] |
@@ -279,6 +279,41 @@ materialHolder terrainDecal renderedInViewports distanceBlending occluder`, Mask
 - UserAttributes [V an mapUS]: Container nach `<Scene>`/`<ProceduralPlacement>` am Dateiende, `UserAttribute` nach
   `nodeId` aufsteigend, `Attribute` alphabetisch nach `name` [H: Sortierung so beobachtet]. Editor fügt neue Einträge
   entsprechend ein und entfernt ein leeres `<UserAttribute>`.
+
+
+### Tab „Rigid Body“ (GE 10.0.14, nur sichtbar bei Rigid Bodies)
+Quellen: GE-Screenshots des Nutzers (2026-12-14), Basegame-Statistik (mapUS + 400 i3ds, 35.024 Rigid Bodies),
+`editor.exe`-Writer-Block `solverIterationCount joint rollingFriction density linearDamping angularDamping
+staticFriction dynamicFriction collision restitution compound compoundChild` + `trigger collisionFilterGroup
+collisionFilterMask` (`collisionMask` = alter Einzelmasken-Name, wird beim Laden migriert: Wert in Gruppe **und** Maske,
+`sdk/collisionMasks.txt`).
+
+| GE-Feld | XML | Standard | Status |
+|---|---|---|---|
+| Rigid Body Type | `static` / `dynamic` / `kinematic` | Static | [V] |
+| Verbindung | `compound` | false | [V] |
+| Verbindungskind | `compoundChild` | false | [V]; Kinder haben **nie** einen Typ-Flag (284/284) → Typ vom Compound [H] |
+| Kollision | `collision` | true | [V] (nur `false` geschrieben) |
+| Auslöser | `trigger` | false | [V] |
+| Voreinstellung | – (Gruppe+Maske = Preset aus `collisionMaskFlags.xml`) | – | [V] Presets |
+| Kollisionsfiltergruppe (Hex) | `collisionFilterGroup` | `ff` | Anzeige [V Screenshot]; „fehlt = ff“ [H]: fehlt an 48 % der Rigid Bodies, `0xff` nie explizit |
+| Kollisionsfiltermaske (Hex) | `collisionFilterMask` | `ff` | dito; fehlt an 5,6 %, dann immer auch die Gruppe |
+| Restitution | `restitution` | 0 | [V] |
+| Statische Reibung / Gleitreibung | `staticFriction` / `dynamicFriction` | 0.5 / 0.5 | [V] (Basegame: 1.3) |
+| Linear / Angular Damping | `linearDamping` / `angularDamping` | 0 / 0.01 | [V] / Name [V editor.exe] |
+| Dichte | `density` | 1 | [V] (Basegame meist 0.0001) |
+| Solver Iterations | `solverIterationCount` | 4 | Name [V editor.exe], nie in Dateien |
+| Masse / Schwerpunkt | – (berechnet) | – | [H] Dichte × Mesh-Volumen; GE-Würfel 1×1×1, Dichte 1 → 1 ✓ |
+| – | `rollingFriction` | – | nur im Writer, nicht im Panel; bleibt unter „XML (roh)“ |
+
+**Filter-Regel** (`sdk/collisionMasks.txt`): A und B kollidieren, wenn `A.group & B.mask` **und** `B.group & A.mask`;
+Gruppe `0xffffffff` macht die Prüfung einseitig. Bit-Namen + Presets: `<GE>/shared/collisionMaskFlags.xml`; Better GE
+lädt die Datei des neuesten installierten **Farming**-GE (≥ Hälfte der FS25-Bitnamen; GE 10.5.x ist Project Motor
+Racing mit anderen Bits und wird übersprungen), sonst eingebaute Tabelle (= GE 10.0.14, Test `builtin_matches_ge_10_0_14_file`).
+
+**„Warning: Mesh cooking '<Name>'“**: GE erzeugt beim Einschalten von Rigid Body (oder beim Laden ohne vorgekochte
+Daten) die Physikdaten (`tm` Triangle-Mesh für static/kinematic, `cm` Convex Hull für dynamic) – reine Info, kein
+Fehler (T2). Zusatz „(Scale: x,y,z)“, wenn die Kollision nicht Skalierung 1 hat.
 
 ## Undo/Redo-Mechanik (Implementierung)
 Jede Änderung speichert die Arena-Slots, die sie berührt (Element, Text-/Whitespace-Knoten des Elternelements,

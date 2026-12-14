@@ -22,6 +22,7 @@
 //! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
 
 pub mod attributes;
+pub mod collision;
 mod clipboard;
 mod command;
 mod document;

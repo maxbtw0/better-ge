@@ -294,3 +294,69 @@ fn light_tab_fields_parse_format_and_type_switch() {
     while m.undo() {}
     assert_eq!(text(&m), src);
 }
+
+
+const RB: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="t" version="1.6">
+  <Scene>
+    <Shape name="st" shapeId="1" static="true" collisionFilterGroup="0x3e" collisionFilterMask="0xfffffbff" nodeId="1"/>
+    <Shape name="plain" shapeId="1" nodeId="2"/>
+    <Shape name="child" shapeId="1" compoundChild="true" collisionFilterMask="0xff" nodeId="3"/>
+  </Scene>
+</i3D>
+"#;
+
+#[test]
+fn rigid_body_fields_and_defaults() {
+    let mut m = open(RB);
+    let st = node(&m, "st");
+    let f = |n| attributes::field(n).unwrap();
+    assert!(fields_for(Tab::RigidBody, NodeKind::Shape).count() >= 13);
+    assert_eq!(m.field_value(st, f("collisionFilterGroup")), FieldValue::Hex(0x3e));
+    assert_eq!(m.field_value(node(&m, "plain"), f("collisionFilterGroup")), FieldValue::Hex(0xff), "fehlt = ff wie im GE-Panel");
+    assert_eq!(m.field_value(st, f("collision")), FieldValue::Bool(true));
+    assert_eq!(m.field_value(st, f("staticFriction")), FieldValue::Num(0.5));
+    assert_eq!(m.field_value(st, f("angularDamping")), FieldValue::Num(0.01));
+    assert_eq!(m.field_value(st, f("solverIterationCount")), FieldValue::Num(4.0));
+    // Standardwert entfernt, anderer Wert wird 0x%x
+    let c = m.field_command(st, f("collisionFilterGroup"), &FieldValue::Hex(0xff));
+    m.execute(c).unwrap();
+    assert_eq!(m.attr(st, "collisionFilterGroup"), None);
+    m.set_collision_filter(st, 0x2000_0000, 0x10_0000).unwrap();
+    assert_eq!(m.attr(st, "collisionFilterGroup").as_deref(), Some("0x20000000"));
+    assert_eq!(m.attr(st, "collisionFilterMask").as_deref(), Some("0x100000"));
+    assert_eq!(m.undo_label(), Some("Kollisionsfilter"));
+    assert!(m.undo() && m.undo());
+    assert_eq!(text(&m), RB);
+}
+
+#[test]
+fn compound_child_counts_as_rigid_body() {
+    let mut m = open(RB);
+    let (st, plain, child) = (node(&m, "st"), node(&m, "plain"), node(&m, "child"));
+    assert!(m.is_rigid_body(st) && m.is_rigid_body(child) && !m.is_rigid_body(plain));
+    m.set_compound_child(st, true).unwrap();
+    assert_eq!(m.attr(st, "static"), None, "Kind hat keinen eigenen Typ");
+    assert!(m.is_rigid_body(st));
+    m.set_compound_child(st, false).unwrap();
+    assert_eq!(m.rigid_body(st), RigidBody::Static);
+    m.set_rigid_body(child, RigidBody::None).unwrap();
+    assert!(!m.is_rigid_body(child), "Rigid Body aus entfernt auch compoundChild");
+    assert_eq!(m.attr(child, "collisionFilterMask").as_deref(), Some("0xff"), "übrige Attribute bleiben (wie GE)");
+    assert!(m.undo() && m.undo() && m.undo());
+    assert_eq!(text(&m), RB);
+}
+
+#[test]
+fn mass_from_mesh_volume() {
+    let mut m = open(&RB.replace("  <Scene>", "  <Files/>\n  <Materials/>\n  <Shapes externalShapesFile=\"t.i3d.shapes\"/>\n  <Scene>"));
+    let cube = m.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+    let (v, c) = m.mesh_volume(cube).unwrap();
+    assert!((v - 1.0).abs() < 1e-5, "GE-Würfel: Dichte 1 → Masse 1 (GE-Panel) – {v}");
+    assert!(c.iter().all(|x| x.abs() < 1e-5));
+    let mut t = m.local_transform(cube);
+    t.scale = scene::glam::Vec3::new(2.0, 3.0, 1.0);
+    m.execute(Command::SetTransform { node: cube, transform: t }).unwrap();
+    assert!((m.mesh_volume(cube).unwrap().0 - 6.0).abs() < 1e-4);
+    assert_eq!(m.mesh_volume(node(&m, "plain")), None, "Shape ohne geladene Geometrie");
+}
