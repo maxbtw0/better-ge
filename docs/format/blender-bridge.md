@@ -88,7 +88,8 @@ Zuletzt wird `done` geschrieben.
 ## Tests
 `cargo test -p bridge` (Vario-Tests brauchen `samples/vario700`), mit echtem Blender: `cargo test -p bridge -- --ignored`
 (`blender_roundtrip_vario`: leerer Plan + 4 Faces; `blender_edits_vario`: Vertex, Attribut, Umbenennen, Umhängen, Löschen,
-neues Objekt, Gewichte, Undo byte-identisch). GE-Test: T11 (`docs/ge-tests.md`).
+neues Objekt, Gewichte, Undo byte-identisch). [V: GE-Test T11, 2026-12-14] Der GE lädt das zusätzliche Material
+`T11_hoodGreen` und zeigt den Farbwechsel auf der Motorhaube an (siehe `docs/ge-tests.md`).
 
 ## Offen
 - Lichter/Kameras als Blender-Lichter/-Kameras (derzeit Empties mit Attributen).

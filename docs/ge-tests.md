@@ -190,3 +190,8 @@ Prüfen:
 2. Sind genau die 4 Dreiecke oben auf der Haube grün, alles andere wie beim Original-Vario (Farbkonfiguration, Decals)?
 3. Material-Editor: `T11_hoodGreen` mit vehicleShader und den Parametern des Chassis-Materials (colorScale grün)?
 4. Bewegen sich Kabine/Achsen (Merged-Mesh-Teile) beim Verschieben ihrer Transform Groups wie beim Original?
+
+Ergebnis (2026-12-14, Nutzertest im GE): ✅ Die Datei lädt ohne Fehler. Die grüne Fläche auf der Motorhaube und das
+Material `T11_hoodGreen` sind vorhanden. Beim Ändern von `colorScale` auf Rot färbt sich die Fläche wie erwartet rot.
+Am Merged Mesh sind dem Nutzer keine Probleme aufgefallen. Die Bewegungen von Kabine und Achsen wurden nicht einzeln
+bestätigt.
