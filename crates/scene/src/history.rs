@@ -133,6 +133,12 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
     }
 }
 
+impl Entry {
+    pub fn is_empty(&self) -> bool {
+        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty()
+    }
+}
+
 /// One undo step (a single command or a transaction).
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
@@ -143,6 +149,18 @@ pub(crate) struct Entry {
     pub planes: Vec<crate::planes::PlaneDelta>,
     /// Geänderte Spline-CVs (`.i3d.shapes`).
     pub splines: Vec<SplineDelta>,
+    /// Ersetzte, angelegte oder entfernte Shapes-Entities (Meshes aus Blender, Einfügen).
+    pub meshes: Vec<MeshDelta>,
+}
+
+/// Eine Entity der `.i3d.shapes` vor und nach einer Bearbeitung (`None` = nicht vorhanden).
+#[derive(Clone, Debug)]
+pub(crate) struct MeshDelta {
+    pub shape_id: u32,
+    /// Position in `ShapesFile::entities` (vorher bzw. beim Anlegen), damit Undo die Reihenfolge wiederherstellt.
+    pub index: usize,
+    pub before: Option<Box<shapes::Entity>>,
+    pub after: Option<Box<shapes::Entity>>,
 }
 
 /// CVs einer Spline-Entity vor und nach einer Bearbeitung.
@@ -167,7 +185,14 @@ pub(crate) struct History {
 impl History {
     pub fn new_entry(&mut self, label: impl Into<String>) -> Entry {
         self.next_id += 1;
-        Entry { id: self.next_id, label: label.into(), deltas: Vec::new(), planes: Vec::new(), splines: Vec::new() }
+        Entry {
+            id: self.next_id,
+            label: label.into(),
+            deltas: Vec::new(),
+            planes: Vec::new(),
+            splines: Vec::new(),
+            meshes: Vec::new(),
+        }
     }
 
     pub fn top_id(&self) -> u64 {
@@ -175,7 +200,7 @@ impl History {
     }
 
     pub fn push(&mut self, entry: Entry) {
-        if entry.deltas.is_empty() && entry.planes.is_empty() && entry.splines.is_empty() {
+        if entry.is_empty() {
             return;
         }
         self.redo.clear();

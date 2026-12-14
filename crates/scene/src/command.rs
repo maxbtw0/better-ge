@@ -95,6 +95,8 @@ pub struct ChangeSet {
     pub planes_changed: Vec<(u32, [usize; 4])>,
     /// shapeIds, deren Spline-CVs sich geändert haben.
     pub splines_changed: Vec<u32>,
+    /// shapeIds, deren Shapes-Entity ersetzt, angelegt oder entfernt wurde (Mesh neu hochladen).
+    pub meshes_changed: Vec<u32>,
     /// Scene nodes that appeared (create, undo of delete, ...).
     pub added: Vec<NodeId>,
     /// Scene nodes that disappeared; their ids are dead now.
@@ -120,6 +122,8 @@ impl ChangeSet {
         }
         self.splines_changed.sort_unstable();
         self.splines_changed.dedup();
+        self.meshes_changed.sort_unstable();
+        self.meshes_changed.dedup();
         if let Some(parents) = &mut self.move_parents {
             parents.sort_unstable();
             parents.dedup();

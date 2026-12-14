@@ -1195,8 +1195,13 @@ impl BetterGeApp {
             ctx.request_repaint();
         }
         let changes = o.map.take_changes();
-        // Menü „Einfügen“: Meshes neuer Körper an die Geometrie-Arena hängen, bevor neu extrahiert wird
-        let new_meshes = crate::render_sync::missing_meshes(&o.map, &o.table, &changes.added);
+        // Menü „Einfügen“ und Blender-Brücke: Meshes neuer Körper und ersetzte Meshes an die Geometrie-Arena hängen,
+        // bevor neu extrahiert wird (die alte Geometrie bleibt bis zum nächsten Laden ungenutzt in der Arena)
+        let replaced = crate::render_sync::replaced_meshes(&o.map, &changes.meshes_changed);
+        let mut new_meshes = crate::render_sync::missing_meshes(&o.map, &o.table, &changes.added);
+        new_meshes.extend(&replaced);
+        new_meshes.sort_unstable();
+        new_meshes.dedup();
         if !new_meshes.is_empty() {
             if let Some(rs) = frame.wgpu_render_state() {
                 let mut r = rs.renderer.write();
@@ -1223,6 +1228,7 @@ impl BetterGeApp {
             apply_lights(&mut self.panels.viewport, &o.map);
         }
         let mut rebuild = std::mem::take(&mut self.force_instance_upload);
+        let meshes_replaced = !changes.meshes_changed.is_empty();
         if changes.materials_changed || changes.files_changed {
             if let Some(tm) = &mut self.panels.textures {
                 tm.request_map(&o.map);
@@ -1245,7 +1251,7 @@ impl BetterGeApp {
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
             let up = o.sync.apply_changes(&o.map, &changes);
-            if up.rebuild {
+            if up.rebuild || meshes_replaced {
                 let t = std::time::Instant::now();
                 o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
                 tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);

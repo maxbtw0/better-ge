@@ -291,22 +291,96 @@ impl MapDocument {
         self.shapes.as_mut()
     }
 
-    /// Hängt eine Entity mit neuer shapeId (größte vergebene + 1) an und gibt die Id zurück. Legt die Shapes
-    /// bei Bedarf an (neue Map). Nicht Teil des Undo; die Datei wird beim Speichern neu kodiert.
-    pub(crate) fn add_shape_entity(&mut self, make: impl FnOnce(u32) -> Entity) -> u32 {
+    /// Nächste freie shapeId (größte in Shapes-Datei oder Szene vergebene + 1).
+    pub fn next_shape_id(&self) -> u32 {
         let used = self
             .graph
             .scene
             .map(|s| self.doc.descendants(s).filter_map(|e| self.doc.get_raw(e, "shapeId")?.trim().parse::<u32>().ok()).max().unwrap_or(0))
             .unwrap_or(0);
+        let in_file = self.shapes.as_ref().and_then(|s| s.entities.iter().filter_map(Entity::id).max()).unwrap_or(0);
+        in_file.max(used) + 1
+    }
+
+    /// Version der Shapes-Datei (neue Maps: [`crate::insert::DEFAULT_SHAPES_VERSION`]).
+    pub fn shapes_version(&self) -> u8 {
+        self.shapes.as_ref().map_or(crate::insert::DEFAULT_SHAPES_VERSION, |s| s.version)
+    }
+
+    /// Hängt eine Entity mit neuer shapeId ([`Self::next_shape_id`]) an und gibt die Id zurück. Legt die Shapes
+    /// bei Bedarf an (neue Map). Undo-fähig wie [`Self::set_shape_entity`].
+    pub fn add_shape_entity(&mut self, make: impl FnOnce(u32) -> Entity) -> u32 {
+        let id = self.next_shape_id();
+        self.set_shape_entity(id, Some(make(id))).expect("neue shapeId ist frei");
+        id
+    }
+
+    /// Ersetzt (`Some`) die Entity mit `shape_id`, legt sie an (am Ende der Datei) oder entfernt sie (`None`).
+    /// Undo-fähig: in einer offenen Transaktion Teil von deren Schritt, sonst ein eigener Schritt.
+    /// Die Id der neuen Entity muss `shape_id` sein.
+    pub fn set_shape_entity(&mut self, shape_id: u32, entity: Option<Entity>) -> Result<()> {
+        if let Some(e) = &entity {
+            if e.id() != Some(shape_id) {
+                return Err(SceneError::Invalid(format!("Entity-Id {:?} passt nicht zu shapeId {shape_id}", e.id())));
+            }
+        }
         let shapes = self
             .shapes
             .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
-        let id = shapes.entities.iter().filter_map(Entity::id).max().unwrap_or(0).max(used) + 1;
-        shapes.entities.push(make(id));
+        let pos = shapes.entities.iter().position(|e| e.id() == Some(shape_id));
+        let (index, before) = match pos {
+            Some(i) => (i, Some(Box::new(shapes.entities[i].clone()))),
+            None => (shapes.entities.len(), None),
+        };
+        if before.as_deref() == entity.as_ref() {
+            return Ok(());
+        }
+        let delta = history::MeshDelta { shape_id, index, before, after: entity.map(Box::new) };
+        self.apply_mesh_delta(&delta, false);
+        match &mut self.history.open {
+            Some(tx) => tx.meshes.push(delta),
+            None => {
+                let mut e = self.history.new_entry("Mesh ändern");
+                e.meshes.push(delta);
+                self.history.push(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_mesh_delta(&mut self, d: &history::MeshDelta, undo: bool) {
+        let shapes = self
+            .shapes
+            .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
+        let target = if undo { &d.before } else { &d.after };
+        let pos = shapes.entities.iter().position(|e| e.id() == Some(d.shape_id));
+        match (pos, target) {
+            (Some(i), Some(e)) => shapes.entities[i] = (**e).clone(),
+            (Some(i), None) => {
+                shapes.entities.remove(i);
+            }
+            (None, Some(e)) => {
+                let at = d.index.min(shapes.entities.len());
+                shapes.entities.insert(at, (**e).clone());
+            }
+            (None, None) => {}
+        }
         self.shapes_index = shapes.id_index();
         self.shapes_dirty = true;
-        id
+        self.revision += 1;
+        self.changes.meshes_changed.push(d.shape_id);
+    }
+
+    fn apply_meshes(&mut self, deltas: &[history::MeshDelta], undo: bool) {
+        if undo {
+            for d in deltas.iter().rev() {
+                self.apply_mesh_delta(d, true);
+            }
+        } else {
+            for d in deltas {
+                self.apply_mesh_delta(d, false);
+            }
+        }
     }
 
     /// Entity with the given shapeId.
@@ -892,6 +966,7 @@ impl MapDocument {
             self.after_deltas(&e.deltas);
             self.apply_planes(&e.planes, true);
             self.apply_splines(&e.splines, true);
+            self.apply_meshes(&e.meshes, true);
         }
     }
 
@@ -930,6 +1005,7 @@ impl MapDocument {
         self.after_deltas(&e.deltas);
         self.apply_planes(&e.planes, true);
         self.apply_splines(&e.splines, true);
+        self.apply_meshes(&e.meshes, true);
         self.history.redo.push(e);
         true
     }
@@ -943,6 +1019,7 @@ impl MapDocument {
         self.after_deltas(&e.deltas);
         self.apply_planes(&e.planes, false);
         self.apply_splines(&e.splines, false);
+        self.apply_meshes(&e.meshes, false);
         self.history.undo.push(e);
         true
     }
@@ -960,7 +1037,7 @@ impl MapDocument {
     pub fn is_modified(&self) -> bool {
         self.shapes_dirty
             || self.history.top_id() != self.history.saved_id
-            || self.history.open.as_ref().is_some_and(|e| !e.deltas.is_empty() || !e.planes.is_empty() || !e.splines.is_empty())
+            || self.history.open.as_ref().is_some_and(|e| !e.is_empty())
             || !self.dirty_planes().is_empty()
     }
 

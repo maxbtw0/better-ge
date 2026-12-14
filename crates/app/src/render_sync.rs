@@ -132,6 +132,11 @@ pub fn missing_meshes(map: &MapDocument, table: &MeshTable, added: &[NodeId]) ->
     ids
 }
 
+/// shapeIds aus [`scene::ChangeSet::meshes_changed`], deren Entity (noch) ein Mesh ist – sie werden neu hochgeladen.
+pub fn replaced_meshes(map: &MapDocument, changed: &[u32]) -> Vec<u32> {
+    changed.iter().copied().filter(|&id| map.shape_entity(id).is_some_and(|e| e.as_mesh().is_some())).collect()
+}
+
 /// Nur die Meshes `ids` als eigener Batch (MeshIds ab 0), zum Anhängen an die Geometrie-Arena.
 pub fn build_geometry_for(map: &MapDocument, ids: &[u32]) -> (GeometryBatch, MeshTable) {
     let mut batch = GeometryBatch::default();
@@ -930,6 +935,28 @@ pub(crate) mod tests {
         t.shapes.insert(5, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(0)), Some(MeshId(1))], sphere: s, merged: None, skin: None });
         t.shapes.insert(6, ShapeMeshes { attributes: Default::default(), parts: vec![Some(MeshId(2))], sphere: s, merged: None, skin: None });
         t
+    }
+
+    /// Blender-Brücke: Ein ersetztes Mesh (gleiche shapeId) wird neu hochgeladen; Undo meldet es erneut.
+    #[test]
+    fn replaced_mesh_is_reported_for_upload() {
+        let mut map = doc(XML);
+        let n = map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+        let id: u32 = map.attr(n, "shapeId").unwrap().parse().unwrap();
+        map.take_changes();
+        let mut mesh = map.shape_entity(id).unwrap().as_mesh().unwrap().clone();
+        mesh.positions[0][0] += 1.0;
+        map.set_shape_entity(id, Some(shapes::Entity::Mesh(mesh))).unwrap();
+        let c = map.take_changes();
+        assert_eq!(replaced_meshes(&map, &c.meshes_changed), [id]);
+        assert!(map.undo());
+        let c = map.take_changes();
+        assert_eq!(replaced_meshes(&map, &c.meshes_changed), [id]);
+        // Undo des Einfügens entfernt die Entity: nichts mehr hochzuladen
+        assert!(map.undo());
+        let c = map.take_changes();
+        assert_eq!(c.meshes_changed, [id]);
+        assert!(replaced_meshes(&map, &c.meshes_changed).is_empty());
     }
 
     /// Menü „Einfügen“: Das Mesh eines neuen Körpers fehlt in der beim Laden gebauten Tabelle, wird als eigener

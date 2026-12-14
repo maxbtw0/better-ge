@@ -2,8 +2,8 @@
 //! Undo-Schritt und wählt das neue Objekt aus.
 //!
 //! Geometrische Körper und Splines brauchen eine Entity in der `.i3d.shapes` (neue shapeId = größte + 1). Die
-//! Shapes-Datei ist nicht Teil des Undo: nach Rückgängig bleibt die Entity unreferenziert in der Datei (GE lädt
-//! nur referenzierte Shapes). Maps ohne Shapes-Datei bekommen beim Speichern `<i3d-Name>.shapes`.
+//! Entity gehört zum selben Undo-Schritt wie der Node. Maps ohne Shapes-Datei bekommen beim Speichern
+//! `<i3d-Name>.shapes`.
 
 use glam::{Vec2, Vec3};
 use shapes::{Entity, Indices, Mesh, MeshKind, MeshTrailer, Spline, SplineKind, Subset};
