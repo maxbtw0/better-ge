@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         textures: red_out.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
         custom_maps: red_out.custom_maps.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
         attrs: red_out.attrs.clone(),
+        slot_name: None,
         base_color: [0.05, 0.8, 0.05, 1.0],
     });
     let obj = pkg.man.objects.iter_mut().find(|o| o.uid == format!("n{}", n.index())).unwrap();

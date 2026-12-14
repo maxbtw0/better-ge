@@ -151,6 +151,7 @@ def collect_material(mat):
         "textures": textures,
         "custom_maps": maps,
         "attrs": attrs,
+        "slot_name": str(mat["ge_slot"]) if "ge_slot" in mat else None,
         "base_color": col,
     }
 

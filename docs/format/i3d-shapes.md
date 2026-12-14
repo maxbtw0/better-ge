@@ -78,6 +78,12 @@ Typ 1:   u32 numAttachments · Attachment: u32 flags · (f32[3] falls flags&4) �
 Typ 4/5: stattdessen Baumdaten bis Payload-Ende (Layout offen; Typ 5 vermutlich pro Subset = Ast eine Pivot-
          Transformation; Typ 4 hat Options-Bit 0x100000)
 ```
+
+**Material-Slot-Name** (je Subset): Fahrzeug-XMLs adressieren darüber Materialien, z. B.
+`<designConfiguration><material materialSlotName="configColorParts_mat">` (rx125: Subset 9 von `MergedMesh1`).
+Byte-Roundtrip [V]; Semantik aus Basegame-Daten [H, kein GE-Test]. Editor: Material-Tab „Slot-Name“, Python
+`ge.getMaterialSlotName`/`setMaterialSlotName`, Blender-Brücke `ge_slot` (`blender-bridge.md`).
+`cargo run -p shapes --release --example shapes_info -- <datei> --slots` listet sie.
 Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein OBJ-Artefakt).
 
 ### Options-Bits

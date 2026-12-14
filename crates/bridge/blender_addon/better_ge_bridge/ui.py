@@ -209,6 +209,24 @@ class BGE_OT_make_giants(bpy.types.Operator):
         mat["ge_shader"] = "$data/shaders/vehicleShader.xml"
         mat["ge_variation"] = ""
         mat["ge_p_colorScale"] = list(mat.diffuse_color)[:3]
+        if "ge_slot" not in mat:
+            mat["ge_slot"] = ""
+        return {"FINISHED"}
+
+
+class BGE_OT_add_slot_name(bpy.types.Operator):
+    bl_idname = "bge.add_slot_name"
+    bl_label = "Slot-Name setzen"
+    bl_description = "Material-Slot-Name anlegen (Fahrzeug-XML: <material materialSlotName=\"…\">)"
+
+    @classmethod
+    def poll(cls, context):
+        return active_material(context) is not None
+
+    def execute(self, context):
+        mat = active_material(context)
+        if "ge_slot" not in mat:
+            mat["ge_slot"] = ""
         return {"FINISHED"}
 
 
@@ -399,6 +417,12 @@ class BGE_PT_material(bpy.types.Panel):
         mat = active_material(context)
         if mat is None:
             return
+        row = lay.row(align=True)
+        if "ge_slot" in mat:
+            row.prop(mat, '["ge_slot"]', text="Slot-Name")
+        else:
+            row.label(text="Slot-Name: –")
+            row.operator("bge.add_slot_name", text="", icon="ADD")
         if "ge_shader" not in mat:
             lay.label(text="Kein GIANTS-Material", icon="INFO")
             lay.operator("bge.make_giants_material")
@@ -464,6 +488,7 @@ CLASSES = (
     BGE_OT_set_shader,
     BGE_OT_set_variation,
     BGE_OT_make_giants,
+    BGE_OT_add_slot_name,
     BGE_OT_add_param,
     BGE_OT_remove_prop,
     BGE_OT_add_texture,

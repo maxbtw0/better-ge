@@ -84,6 +84,10 @@ g0 = v.groups[0].group
 hoses.vertex_groups[g0].add([0], 0.5, "REPLACE")
 other = (g0 + 1) % len(hoses.vertex_groups)
 hoses.vertex_groups[other].add([0], 0.5, "REPLACE")
+# 9. Material-Slot-Name umbenennen
+chassis = next(m for m in bpy.data.materials if m.get("ge_slot") == "mainChassis_mat")
+chassis["ge_slot"] = "T_chassis_mat"
+print("BGE_SLOTS", sorted({m["ge_slot"] for m in bpy.data.materials if m.get("ge_slot")}))
 bpy.context.view_layer.update()
 seq, d, n_obj, n_mesh = bge.collect.send(bpy.context)
 print("BGE_SENT", seq, n_obj, n_mesh)
@@ -141,10 +145,12 @@ fn blender_edits_vario() {
     assert!(has("exactFillRootNodeFuel: verschoben unter cabin"), "{text:#?}");
     assert!(has("Neu: Shape newCube"), "{text:#?}");
     assert!(has("Mesh hosesShape"), "{text:#?}");
+    assert!(has("Slot-Name → T_chassis_mat"), "{text:#?}");
+    assert!(has("Mesh MergedMesh1 (shapeId 2): Slot-Namen"), "{text:#?}");
     assert_eq!(plan.deletions.len(), 1, "{:#?}", plan.deletions);
     assert_eq!(plan.deletions[0].label, "Löschen: colPart02");
     // nichts sonst
-    assert!(text.len() <= 11, "{text:#?}");
+    assert!(text.len() <= 13, "{text:#?}");
 
     let before_bytes = std::fs::read(&path).unwrap();
     let fuel_world = map.world_matrix(map.find_by_name("exactFillRootNodeFuel").unwrap()).unwrap();
@@ -169,6 +175,8 @@ fn blender_edits_vario() {
     let hoses = map.shape_entity(71).unwrap().as_mesh().unwrap();
     let Some(shapes::Skin::Weighted { weights, .. }) = &hoses.skin else { panic!("weighted") };
     assert!((weights[0][0] - 0.5).abs() < 1e-6 && (weights[0][1] - 0.5).abs() < 1e-6, "{:?}", weights[0]);
+    assert_eq!(map.material_slot_name(2, 0), Some("T_chassis_mat"));
+    assert_eq!(map.material_slot_name(7, 0), Some("interiorChassis_mat"), "andere Slots bleiben");
 
     // Speichern + Neuladen
     let out = temp_dir("blender-edits-save").join("vario700.i3d");

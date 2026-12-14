@@ -10,7 +10,7 @@ use scene::{Command, MapDocument, NodeId, NodeKind, Transform};
 use serde_json::Value;
 
 use crate::display::{normalize_skin, NO_SKIN};
-use crate::export::{bone_matrices, material_out, mesh_uid, STRUCTURAL};
+use crate::export::{bone_matrices, material_out, material_slot_names, mesh_uid, STRUCTURAL};
 use crate::merge::{self, MergeInput, Returned};
 use crate::package::*;
 use crate::session::{NodeBase, Session};
@@ -287,6 +287,34 @@ fn same_file(a: &str, b: &str) -> bool {
     a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
+/// Setzt Material-Slot-Namen: bestehende Subsets (`origin` = `Some`) bekommen den in Blender geänderten Namen
+/// ihres Materials (`changes`), neue Subsets den Slot-Namen ihres Materials (`slot_of`). Liefert, ob sich etwas
+/// geändert hat. Ohne Slot-Liste (Shapes-Version < 9) nichts.
+fn apply_slot_names(
+    mesh: &mut shapes::Mesh,
+    origin: &[Option<usize>],
+    materials: &[u32],
+    changes: &HashMap<u32, String>,
+    slot_of: &HashMap<u32, String>,
+) -> bool {
+    let n = mesh.subsets.len();
+    let Some(names) = mesh.material_slots.as_mut() else { return false };
+    names.resize(n, String::new());
+    let mut changed = false;
+    for (i, name) in names.iter_mut().enumerate() {
+        let Some(&mat) = materials.get(i) else { continue };
+        let want = match origin.get(i).copied().flatten() {
+            Some(_) => changes.get(&mat),
+            None => slot_of.get(&mat).or(changes.get(&mat)),
+        };
+        if let Some(w) = want.filter(|w| *w != name) {
+            *name = w.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Material-Unterschiede (Blender ↔ Stand `base`).
 fn material_cmds(map: &MapDocument, base: &MaterialOut, m: &MaterialIn) -> Vec<(MatCmd, String)> {
     let mut out = Vec::new();
@@ -392,6 +420,18 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut next_mat = map.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
     let mut new_materials = Vec::new();
     let mut material_ops = Vec::new();
+    let cur_slots = material_slot_names(map);
+    // Slot-Namen: in Blender geändert (gilt für alle Subsets der übertragenen Meshes mit dem Material) bzw. für neue
+    // Subsets (Slot-Name des Materials)
+    let mut slot_changes: HashMap<u32, String> = HashMap::new();
+    let mut slot_of: HashMap<u32, String> = HashMap::new();
+    let slot_line = |name: &str, s: &str| {
+        if s.is_empty() {
+            format!("Material {name}: Slot-Name entfernt")
+        } else {
+            format!("Material {name}: Slot-Name → {s}")
+        }
+    };
     for m in &pkg.man.materials {
         if let Some(base) = session.materials.get(&m.uid) {
             let Some(cur) = map.material(base.material_id) else {
@@ -399,22 +439,36 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 continue;
             };
             ctx.mat_ids.insert(m.uid.clone(), base.material_id);
-            let conflict = material_out(map, cur, base.used) != *base;
+            let conflict = material_out(map, cur, base.used, &cur_slots) != *base;
             for (cmd, text) in material_cmds(map, base, m) {
                 lines.push(PlanLine { text: format!("Material {}: {text}", base.name), conflict });
                 material_ops.push(Op::Material { id: base.material_id, cmd });
             }
+            slot_of.insert(base.material_id, m.slot_name.clone().unwrap_or_else(|| base.slot_name.clone()));
+            if let Some(s) = m.slot_name.as_ref().filter(|s| **s != base.slot_name) {
+                // Zeile nur, solange die Map noch nicht so heißt (erneutes Senden); die Änderung gilt trotzdem für den Abgleich
+                if cur_slots.get(&base.material_id).map_or("", String::as_str) != s {
+                    lines.push(PlanLine { text: slot_line(&base.name, s), conflict });
+                }
+                slot_changes.insert(base.material_id, s.clone());
+            }
         } else if let Some(&id) = session.created_materials.get(&m.uid).filter(|id| map.material(**id).is_some()) {
             ctx.mat_ids.insert(m.uid.clone(), id);
-            let cur = material_out(map, map.material(id).unwrap(), true);
+            let cur = material_out(map, map.material(id).unwrap(), true, &cur_slots);
             for (cmd, text) in material_cmds(map, &cur, m) {
                 lines.push(PlanLine { text: format!("Material {}: {text}", cur.name), conflict: false });
                 material_ops.push(Op::Material { id, cmd });
+            }
+            slot_of.insert(id, m.slot_name.clone().unwrap_or_else(|| cur.slot_name.clone()));
+            if let Some(s) = m.slot_name.as_ref().filter(|s| **s != cur.slot_name) {
+                lines.push(PlanLine { text: slot_line(&cur.name, s), conflict: false });
+                slot_changes.insert(id, s.clone());
             }
         } else {
             let id = next_mat;
             next_mat += 1;
             ctx.mat_ids.insert(m.uid.clone(), id);
+            slot_of.insert(id, m.slot_name.clone().unwrap_or_default());
             let base = MaterialOut::default();
             let mut attrs = m.attrs.clone();
             if !m.giants && !attrs.iter().any(|(k, _)| k == "diffuseColor") {
@@ -535,10 +589,15 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 &ret,
             );
             warnings.extend(res.warnings.iter().cloned());
+            let mut mesh = res.mesh.clone();
+            let slots_changed = apply_slot_names(&mut mesh, &res.subset_origin, &res.materials, &slot_changes, &slot_of);
             let current = map.shape_entity(base.shape_id).and_then(|e| e.as_mesh());
-            if res.changed && current != Some(&res.mesh) {
+            if (res.changed || slots_changed) && mesh != base.mesh && current != Some(&mesh) {
                 let s = &res.stats;
                 let mut parts = Vec::new();
+                if slots_changed {
+                    parts.push("Slot-Namen".to_string());
+                }
                 if s.moved_tris > 0 {
                     parts.push(format!("{} Dreiecke in neue Subsets (Material)", s.moved_tris));
                 }
@@ -561,7 +620,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                     parts.push("Vertex-Daten geändert".into());
                 }
                 lines.push(PlanLine { text: format!("Mesh {} (shapeId {}): {}", base.mesh.name, base.shape_id, parts.join(", ")), conflict: false });
-                ops.push(Op::Mesh { shape_id: base.shape_id, mesh: Box::new(res.mesh.clone()) });
+                ops.push(Op::Mesh { shape_id: base.shape_id, mesh: Box::new(mesh) });
             }
             // materialIds aller Nodes mit diesem Shape
             let new_count = res.subset_origin.iter().filter(|o| o.is_none()).count();
@@ -634,7 +693,9 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 .collect();
             ret.skin_known = ret.vert_skin.iter().any(|s| *s != NO_SKIN);
             let name = format!("{}Shape", raw.info.name);
-            let (mesh, _) = merge::build_new(&ret, &slots, &name, id, map.shapes_version(), ret.skin_known);
+            let (mut mesh, mats) = merge::build_new(&ret, &slots, &name, id, map.shapes_version(), ret.skin_known);
+            let origin = vec![None; mats.len()];
+            apply_slot_names(&mut mesh, &origin, &mats, &slot_changes, &slot_of);
             let unchanged = existed && map.shape_entity(id).and_then(|e| e.as_mesh()) == Some(&mesh);
             if !unchanged {
                 lines.push(PlanLine {

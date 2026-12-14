@@ -110,6 +110,7 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
             textures: m.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
             custom_maps: m.custom_maps.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
             attrs: m.attrs.clone(),
+            slot_name: Some(m.slot_name.clone()),
             base_color: [1.0; 4],
         })
         .collect();

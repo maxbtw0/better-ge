@@ -74,8 +74,34 @@ pub fn typed_attrs(map: &MapDocument, n: NodeId) -> (Vec<AttrOut>, Vec<(String, 
     (out, raw)
 }
 
-/// Zustand eines Materials.
-pub fn material_out(map: &MapDocument, m: &Material, used: bool) -> MaterialOut {
+/// Slot-Name je materialId: der häufigste nicht leere Material-Slot-Name der Subsets, die das Material benutzen
+/// (bei Gleichstand der alphabetisch erste).
+pub fn material_slot_names(map: &MapDocument) -> HashMap<u32, String> {
+    let mut counts: HashMap<u32, HashMap<&str, usize>> = HashMap::new();
+    for &n in map.nodes() {
+        if map.kind(n) != NodeKind::Shape {
+            continue;
+        }
+        let Some(id) = map.attr(n, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) else { continue };
+        let Some(slots) = map.shape_entity(id).and_then(|e| e.as_mesh()).and_then(|m| m.material_slots.as_ref()) else { continue };
+        if slots.iter().all(String::is_empty) {
+            continue;
+        }
+        let Some(ids) = map.attr(n, "materialIds") else { continue };
+        for (i, mid) in ids.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter_map(|v| v.trim().parse::<u32>().ok()).enumerate() {
+            if let Some(s) = slots.get(i).filter(|s| !s.is_empty()) {
+                *counts.entry(mid).or_default().entry(s.as_str()).or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(mid, c)| c.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(s, _)| (mid, s.to_string())))
+        .collect()
+}
+
+/// Zustand eines Materials (`slots`: [`material_slot_names`]).
+pub fn material_out(map: &MapDocument, m: &Material, used: bool, slots: &HashMap<u32, String>) -> MaterialOut {
     let file = |id: u32| map.file(id);
     let tex = |slot: &str, id: u32| {
         let f = file(id);
@@ -103,6 +129,7 @@ pub fn material_out(map: &MapDocument, m: &Material, used: bool) -> MaterialOut 
             .into_iter()
             .filter(|(k, _)| !matches!(k.as_str(), "name" | "materialId" | "customShaderId" | "customShaderVariation"))
             .collect(),
+        slot_name: slots.get(&m.material_id).cloned().unwrap_or_default(),
     }
 }
 
@@ -338,8 +365,9 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
         });
     }
 
+    let slots = material_slot_names(map);
     for m in map.materials() {
-        let out = material_out(map, m, used_materials.contains(&m.material_id));
+        let out = material_out(map, m, used_materials.contains(&m.material_id), &slots);
         session.materials.insert(out.uid.clone(), out.clone());
         man.materials.push(out);
     }

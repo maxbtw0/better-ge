@@ -102,6 +102,7 @@ fn four_faces_get_a_new_material_and_nothing_else_changes() {
         textures: red.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
         custom_maps: vec![],
         attrs: vec![],
+        slot_name: None,
         base_color: [1.0; 4],
     });
     let obj = pkg.man.objects.iter_mut().find(|o| o.name == "vario700_vis").unwrap();
@@ -210,4 +211,75 @@ fn four_faces_get_a_new_material_and_nothing_else_changes() {
     assert_eq!(vis_mesh(&map), orig);
     assert_eq!(map.attr(n, "materialIds").unwrap(), orig_ids);
     assert!(map.materials().iter().all(|m| m.name != "hoodTestRed"));
+}
+
+#[test]
+fn material_slot_names_are_exported_and_renamed_from_blender() {
+    let Some(path) = vario() else { return };
+    let mut map = MapDocument::open(&path).unwrap();
+    let n = map.find_by_name("vario700_vis").unwrap();
+    let orig = vis_mesh(&map);
+    assert_eq!(orig.material_slots.as_ref().unwrap()[0], "mainChassis_mat");
+    let mat0: u32 = map.attr(n, "materialIds").unwrap().split(',').next().unwrap().trim().parse().unwrap();
+    let dir = temp_dir("slots");
+    let (mut session, man) = bridge::export(&map, &[n], &dir, "slots").unwrap();
+    let out = man.materials.iter().find(|m| m.material_id == mat0).unwrap();
+    assert_eq!(out.slot_name, "mainChassis_mat");
+    assert!(man.materials.iter().filter(|m| m.material_id != mat0).all(|m| m.slot_name != "mainChassis_mat"));
+
+    let mut pkg = simulate(&dir, &man);
+    let uid = out.uid.clone();
+    pkg.man.materials.iter_mut().find(|m| m.uid == uid).unwrap().slot_name = Some("paintedChassis_mat".into());
+    let plan = bridge::plan(&map, &session, &pkg).unwrap();
+    assert!(plan.warnings.is_empty(), "{:#?}", plan.warnings);
+    let texts: Vec<&str> = plan.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].ends_with("Slot-Name → paintedChassis_mat"), "{texts:#?}");
+    assert!(texts[1].starts_with("Mesh") && texts[1].ends_with(": Slot-Namen"), "{texts:#?}");
+    let before = map.shapes().unwrap().to_bytes().unwrap();
+    bridge::apply(&mut map, &mut session, &plan).unwrap();
+    let m = vis_mesh(&map);
+    let mut want = orig.clone();
+    want.material_slots.as_mut().unwrap()[0] = "paintedChassis_mat".into();
+    assert_eq!(m, want, "nur der Slot-Name ändert sich");
+    assert!(bridge::plan(&map, &session, &pkg).unwrap().lines.is_empty(), "idempotent");
+    assert!(map.undo());
+    assert_eq!(map.shapes().unwrap().to_bytes().unwrap(), before, "Undo byte-identisch");
+}
+
+#[test]
+fn new_subsets_get_the_slot_name_of_their_material() {
+    let Some(path) = vario() else { return };
+    let mut map = MapDocument::open(&path).unwrap();
+    let n = map.find_by_name("vario700_vis").unwrap();
+    let orig = vis_mesh(&map);
+    let dir = temp_dir("slots-new");
+    let (mut session, man) = bridge::export(&map, &[n], &dir, "slots-new").unwrap();
+    let mut pkg = simulate(&dir, &man);
+    let red = man.materials.iter().find(|m| m.name.contains("FENDT_RED")).expect("rotes Material");
+    pkg.man.materials.push(MaterialIn {
+        uid: "bslot".into(),
+        name: "hoodSlot".into(),
+        giants: true,
+        shader: red.shader.clone(),
+        variation: red.variation.clone(),
+        textures: red.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
+        slot_name: Some("hood_mat".into()),
+        base_color: [1.0; 4],
+        ..Default::default()
+    });
+    let obj = pkg.man.objects.iter_mut().find(|o| o.name == "vario700_vis").unwrap();
+    let new_slot = obj.materials.len() as u32;
+    obj.materials.push(Some("bslot".into()));
+    let raw = pkg.meshes.get_mut("s2").unwrap();
+    let picked: Vec<usize> = (0..raw.ret.tri_slot.len()).filter(|&t| raw.ret.tri_slot[t] == 2).take(4).collect();
+    for &t in &picked {
+        raw.ret.tri_slot[t] = new_slot;
+    }
+    let plan = bridge::plan(&map, &session, &pkg).unwrap();
+    bridge::apply(&mut map, &mut session, &plan).unwrap();
+    let slots = vis_mesh(&map).material_slots.unwrap();
+    assert_eq!(slots.len(), orig.subsets.len() + 1);
+    assert_eq!(&slots[..orig.subsets.len()], &orig.material_slots.unwrap()[..], "bestehende Subsets unverändert");
+    assert_eq!(slots.last().unwrap(), "hood_mat");
 }

@@ -31,7 +31,8 @@ EXE eingebettet), App: `crates/app/src/blender_link.rs`. **[V]** = durch Test be
   [V: Kabine +1 m → Vertex +1,0 m]. Bones mit Skalierung ≠ 1 folgen nicht.
 - Attribute als Custom Properties `ge_<name>` (typisiert nach `scene::attributes::FIELDS`; Hex-Masken als Text,
   unbekannte Attribute: `true/false` → bool, sonst Text). Materialien: `ge_shader`, `ge_variation`, `ge_p_<param>`
-  (Zahlenliste), `ge_t_<slot>` (Texture/Normalmap/…), `ge_m_<custommap>`, `ge_a_<attribut>`. Viewport-Näherung:
+  (Zahlenliste), `ge_t_<slot>` (Texture/Normalmap/…), `ge_m_<custommap>`, `ge_a_<attribut>`, `ge_slot`
+  (Material-Slot-Name, s. u.). Viewport-Näherung:
   Principled BSDF mit Diffuse-/Normal-DDS bzw. `colorScale`/`diffuseColor`.
 - Identität: `bge_uid` an Objekten (`n<arena>`), Meshes (`s<shapeId>`), Materialien (`m<materialId>`); neue Objekte
   bekommen `b<zufall>`. Duplikate (Strg+D kopiert Properties) erkennt das Add-on am Blender-Namen (`bge_bl_name`) und
@@ -62,6 +63,12 @@ Zuletzt wird `done` geschrieben.
   Entartete Original-Normalen (≈ 0) kann Blender nicht darstellen; sie gelten als unverändert.
 - Slot-Material in Blender getauscht → nur der `materialIds`-Eintrag ändert sich. `materialIds` aller Nodes mit dem Shape
   folgen den Subsets (andere Instanzen behalten ihre Einträge, neue Subsets bekommen das Blender-Material).
+- **Material-Slot-Namen** (je Subset in der `.i3d.shapes`, v ≥ 9; Fahrzeug-XMLs: `materialSlotName`): Export als
+  `slot_name` des Materials = häufigster nicht leerer Name der Subsets mit diesem Material in der Map (Basegame-Scan:
+  297 Shapes-Dateien mit Slot-Namen, kein Material mit zwei verschiedenen Namen). In Blender `ge_slot` am Material
+  (Seitenleiste → Material → Slot-Name). Geändert → alle Subsets der **übertragenen** Meshes mit diesem Material
+  bekommen den neuen Namen (leer = entfernt); unverändert → Subsets behalten ihren Namen. Neue Subsets/Meshes bekommen
+  den `ge_slot` ihres Materials [V: `vario.rs`, `blender_edits_vario`].
 - Neue Vertex-Gruppen auf Bones → Bone wird an `skinBindNodeIds` angehängt.
 - **Nodes**: Name, Eltern (MoveNode, Transform danach lokal zum neuen Eltern), Transformation (Vergleich als Matrix,
   unveränderte Komponenten behalten ihren Text), Attribute (Schema: `field_command`, d. h. GE-Formatierung, Standardwert

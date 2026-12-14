@@ -60,6 +60,7 @@ def make_material(mo):
     mat["bge_material_id"] = mo["material_id"]
     mat["ge_shader"] = mo.get("shader") or ""
     mat["ge_variation"] = mo.get("variation") or ""
+    mat["ge_slot"] = mo.get("slot_name") or ""
     for name, val in mo["params"]:
         vals = [float(x) for x in val.split()] or [0.0]
         mat["ge_p_" + name] = vals

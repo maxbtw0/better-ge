@@ -131,6 +131,10 @@ pub struct MaterialOut {
     pub custom_maps: Vec<TextureOut>,
     /// Übrige Attribute des `<Material>` (`diffuseColor`, `alphaBlending`, …).
     pub attrs: Vec<(String, String)>,
+    /// Material-Slot-Name (`.i3d.shapes`, je Subset): der häufigste nicht leere Name der Subsets mit diesem
+    /// Material in der Map, sonst leer.
+    #[serde(default)]
+    pub slot_name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -250,6 +254,9 @@ pub struct MaterialIn {
     pub textures: Vec<(String, String)>,
     pub custom_maps: Vec<(String, String)>,
     pub attrs: Vec<(String, String)>,
+    /// `ge_slot` (`None` = Property fehlt, keine Änderung).
+    #[serde(default)]
+    pub slot_name: Option<String>,
     /// Grundfarbe (Principled/Viewport) für Materialien ohne GIANTS-Daten.
     pub base_color: [f32; 4],
 }
