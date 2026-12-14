@@ -175,3 +175,18 @@ Nachtrag: 154.53 war ein Ablesefehler, GE zeigt 154.35 ✅. Roten Punkt ziehen: 
 **CV**, keine Gesamtlänge. GE-gespeicherter Stand mit einer im GE eingefügten Spline: `tests/T10b_splines_ge_save` –
 GE-Standard: Entity `splineGeometry`, CVs (1,0,0) (0,0,0) (−1,0,0), Node `castsShadows/receiveShadows/distanceBlending="false"`
 (GE setzt castsShadows/receiveShadows auch bei unseren Splines beim Speichern auf false).
+
+## T11_blender_material (Blender-Brücke: 4 Faces neues Material)
+Erzeugt mit `cargo run -p bridge --example make_t11` aus `samples/vario700` (Kopie des Basegame-Vario 700) über die
+Blender-Brücke: Rückpaket wie vom Add-on, in dem nur 4 Dreiecke des Merged Meshes `vario700_vis` (Hauptchassis, oben auf
+der Haube, Mitte ca. x −0,15…0,08 / y 2,33 / z 1,01…1,15 im Fahrzeugraum) den neuen Slot `T11_hoodGreen` (Kopie des
+Chassis-Materials, `colorScale 0.05 0.8 0.05`) bekommen. Dateien: `tests/T11_blender_material/vario700.i3d` + `.shapes`.
+Texturen per `$data` aus dem Basegame → **im GE nicht speichern**, nur ansehen.
+Änderungen gegenüber dem Original (per Test belegt, `crates/bridge/tests/vario.rs`): `<Material name="T11_hoodGreen"
+materialId="77">`, `materialIds` von `vario700_vis` + `,77`, Shape 2 mit 17 statt 16 Subsets (neues Subset am Ende: 4
+Dreiecke, 12 bitgenau kopierte Vertices); alle übrigen Vertices, Subsets, Shapes und XML-Zeilen unverändert.
+Prüfen:
+1. Lädt die i3d ohne Warnungen/Fehler in der Konsole (auch keine „Mesh Cooking“-Meldung für Shape 2)?
+2. Sind genau die 4 Dreiecke oben auf der Haube grün, alles andere wie beim Original-Vario (Farbkonfiguration, Decals)?
+3. Material-Editor: `T11_hoodGreen` mit vehicleShader und den Parametern des Chassis-Materials (colorScale grün)?
+4. Bewegen sich Kabine/Achsen (Merged-Mesh-Teile) beim Verschieben ihrer Transform Groups wie beim Original?

@@ -41,6 +41,43 @@ fn unchanged_roundtrip_of_whole_vehicle_is_empty() {
     assert!(plan.is_empty());
 }
 
+/// Ein Vertex des Merged Meshes wird in Blender (Shape-Raum) verschoben: gespeichert wird er im Raum seines Bones;
+/// alle anderen Vertices bleiben bitgenau.
+#[test]
+fn moving_a_merged_vertex_is_stored_in_bone_space() {
+    let Some(path) = vario() else { return };
+    let mut map = MapDocument::open(&path).unwrap();
+    let n = map.find_by_name("vario700_vis").unwrap();
+    let orig = vis_mesh(&map);
+    let dir = temp_dir("merged-move");
+    let (mut session, man) = bridge::export(&map, &[n], &dir, "mm").unwrap();
+    let mut pkg = simulate(&dir, &man);
+    let raw = pkg.meshes.get_mut("s2").unwrap();
+    // ein Blender-Vertex, dessen GIANTS-Vertex an einem anderen Bone als dem Shape selbst hängt
+    let Some(shapes::Skin::SingleBlend(bones)) = &orig.skin else { panic!() };
+    let c = (0..raw.ret.corner_claim.len()).find(|&c| bones[raw.ret.corner_claim[c].unwrap() as usize] > 0).unwrap();
+    let bv = raw.ret.corner_vert[c] as usize;
+    let g = raw.ret.corner_claim[c].unwrap() as usize;
+    let bone = bones[g] as usize;
+    raw.ret.verts[bv][1] += 0.05;
+    let target = raw.ret.verts[bv];
+    let plan = bridge::plan(&map, &session, &pkg).unwrap();
+    assert_eq!(plan.lines.len(), 1, "{:#?}", plan.lines);
+    assert!(plan.lines[0].text.contains("Vertices geändert"), "{:#?}", plan.lines);
+    bridge::apply(&mut map, &mut session, &plan).unwrap();
+    let m = vis_mesh(&map);
+    let base = &session.meshes["s2"];
+    let shape_pos = base.display.bone_mats[bone].transform_point3(glam::Vec3::from(m.positions[g]));
+    assert!(shape_pos.abs_diff_eq(glam::Vec3::from(target), 1e-5), "{shape_pos} vs {target:?}");
+    let changed: Vec<usize> = (0..orig.positions.len()).filter(|&i| m.positions[i] != orig.positions[i]).collect();
+    assert!(changed.contains(&g));
+    // nur die mit diesem Blender-Vertex verschweißten GIANTS-Vertices
+    assert!(changed.len() <= 8, "{changed:?}");
+    assert_eq!(m.indices, orig.indices);
+    assert_eq!(m.subsets, orig.subsets);
+    assert_ne!(m.tangents.as_ref().unwrap()[g], [0.0; 4]);
+}
+
 /// Der Nutzer-Workflow: 4 Faces der Haube bekommen in Blender ein neues Material. Danach darf sich nur das ändern:
 /// ein neues Material, ein neues Subset mit den 4 Dreiecken (kopierte Vertices) und `materialIds` + 1 Eintrag.
 #[test]

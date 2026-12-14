@@ -24,6 +24,12 @@ def manifest(context):
         return None
 
 
+def active_material(context):
+    """Material des aktiven Slots (`context.material` gibt es nur im Properties-Editor)."""
+    ob = context.object
+    return ob.active_material if ob is not None else None
+
+
 def node_tag(ob):
     return ob.get("bge_tag") or ("Shape" if ob.type == "MESH" else "TransformGroup")
 
@@ -147,14 +153,14 @@ class BGE_OT_set_shader(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return active_material(context) is not None
 
     def invoke(self, context, event):
         context.window_manager.invoke_search_popup(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        mat = context.material
+        mat = active_material(context)
         mat["ge_shader"] = self.shader
         if "ge_variation" not in mat:
             mat["ge_variation"] = ""
@@ -163,7 +169,7 @@ class BGE_OT_set_shader(bpy.types.Operator):
 
 def _variation_items(self, context):
     man = manifest(context)
-    mat = context.material
+    mat = active_material(context)
     sd = shader_def(man, mat.get("ge_shader") if mat else None)
     items = [("", "(keine Variation)", "")] + [(v["name"], v["name"], " ".join(v["groups"])) for v in (sd["variations"] if sd else [])]
     _enum_cache["variations"] = items
@@ -178,14 +184,14 @@ class BGE_OT_set_variation(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return active_material(context) is not None
 
     def invoke(self, context, event):
         context.window_manager.invoke_search_popup(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        context.material["ge_variation"] = self.variation
+        active_material(context)["ge_variation"] = self.variation
         return {"FINISHED"}
 
 
@@ -196,10 +202,10 @@ class BGE_OT_make_giants(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return active_material(context) is not None
 
     def execute(self, context):
-        mat = context.material
+        mat = active_material(context)
         mat["ge_shader"] = "$data/shaders/vehicleShader.xml"
         mat["ge_variation"] = ""
         mat["ge_p_colorScale"] = list(mat.diffuse_color)[:3]
@@ -212,7 +218,7 @@ class BGE_OT_add_param(bpy.types.Operator):
     name: StringProperty()
 
     def execute(self, context):
-        mat = context.material
+        mat = active_material(context)
         sd = shader_def(manifest(context), mat.get("ge_shader"))
         p = next((p for p in (sd["params"] if sd else []) if p["name"] == self.name), None)
         mat["ge_p_" + self.name] = [float(x) for x in (p["default"] if p else [0.0])] or [0.0]
@@ -227,7 +233,7 @@ class BGE_OT_remove_prop(bpy.types.Operator):
     target: StringProperty(default="MATERIAL")
 
     def execute(self, context):
-        idb = context.material if self.target == "MATERIAL" else context.object
+        idb = active_material(context) if self.target == "MATERIAL" else context.object
         if idb is not None and self.key in idb:
             if self.key.startswith(("ge_t_", "ge_m_")):
                 idb[self.key] = ""
@@ -251,7 +257,7 @@ class BGE_OT_add_texture(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        context.material[self.key] = bpy.path.abspath(self.filepath).replace("\\", "/")
+        active_material(context)[self.key] = bpy.path.abspath(self.filepath).replace("\\", "/")
         return {"FINISHED"}
 
 
@@ -390,7 +396,7 @@ class BGE_PT_material(bpy.types.Panel):
         ob = context.object
         lay.template_list("MATERIAL_UL_matslots", "", ob, "material_slots", ob, "active_material_index", rows=3)
         lay.operator("bge.pick_material", icon="MATERIAL")
-        mat = context.material
+        mat = active_material(context)
         if mat is None:
             return
         if "ge_shader" not in mat:

@@ -15,6 +15,8 @@ pub mod export;
 pub mod merge;
 pub mod package;
 pub mod session;
+#[doc(hidden)]
+pub mod testing;
 
 pub use apply::{apply, plan, read_return, Applied, Deletion, Plan, PlanLine, ReturnPackage};
 pub use export::export;

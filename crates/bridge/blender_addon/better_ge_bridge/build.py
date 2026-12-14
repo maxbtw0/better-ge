@@ -231,6 +231,10 @@ def add_armature(ob, mo, names, objs, coll):
     mod = ob.modifiers.new("Better GE Bones", "ARMATURE")
     mod.object = ao
     mod.use_vertex_groups = True
+    try:
+        ao.hide_set(True)  # verformt weiter, stört aber nicht im Viewport
+    except Exception:
+        pass
     return ao
 
 
@@ -244,6 +248,9 @@ def clear_default_scene():
         for x in list(coll):
             if x.users == 0:
                 coll.remove(x)
+    for c in list(bpy.data.collections):
+        if not c.objects and not c.children and not c.get("bge_collection"):
+            bpy.data.collections.remove(c)
 
 
 def open_package(pkg_dir, frame=True):
