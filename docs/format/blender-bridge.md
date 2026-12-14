@@ -78,6 +78,11 @@ Zuletzt wird `done` geschrieben.
 - **Materialien**: Name, Shader, Variation, Parameter (Vergleich als Zahlen), Texturen/Custommaps (absolute Pfade →
   `$data/…` bzw. relativ), Attribute. Neue Materialien bekommen `materialId = max + 1`; leere Slots das Standardmaterial
   `lambert1`. Konflikte (Wert auch in Better GE geändert) werden markiert und überschrieben.
+- **Zusammenfassen** (Add-on, Seitenleiste → Better GE → „Identische Materialien zusammenfassen“, Standard aus,
+  `merge_materials` im Rückpaket): neue Materialien, die einem vorhandenen gleichen (Name egal, Zahlen und
+  Dateipfade normalisiert, `MapDocument::identical_material`), werden im selben Undo-Schritt mit diesem
+  zusammengefasst; Logzeile je Material. Aus, damit Blender-Materialien ohne GIANTS-Eigenschaften (alle gleich grau)
+  nicht zu einem einzigen verschmelzen [V: `vario.rs`].
 - Anwenden in einer Transaktion; hat sich die Map seit dem Vergleich geändert, wird neu verglichen.
 
 ## Tests

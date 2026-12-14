@@ -138,6 +138,17 @@ Datenbasis: mapUS (662 Materialien) + alle 5.079 Basegame-i3ds (39.072 Materiali
   `Command::SetMaterialTexture` fügt neue Slots entsprechend ein, neue `<File>` mit `fileId = max+1` ans Ende von `<Files>`.
 - Ohne `specularColor` und Gloss Map [H]: Editor nimmt Glätte 0,25, Verdeckung 1, Metall 0 (GE-Wert unbekannt → GE-Test T7).
 
+### Bearbeiten pro Objekt, geteilter Editor, Zusammenfassen (`scene/src/material_edit.rs`)
+- Wie im GE gehört das Material im Material-Tab dem **ausgewählten Objekt**: verweisen auch andere Elemente darauf
+  (`materialIds` der Shapes, `materialId` an Terrain/DetailLayer/…), bekommt das Objekt vor der ersten Änderung eine
+  Kopie (gleicher Name, `materialId = max + 1`, direkt hinter dem Original; gleicher Undo-Schritt, Logzeile).
+- **Geteilter Editor** (Umschalter im Tab): Änderung am Material selbst, Slot-Name für alle Subsets mit dem Material.
+  Der Name wird immer direkt am Material geändert.
+- Nach jeder Änderung: hat das Material jetzt dieselben Eigenschaften wie ein anderes (Name und materialId egal,
+  Zahlen normalisiert, `fileId`/`customShaderId` über den Dateipfad, Kinder ohne Reihenfolge), fragt Better GE
+  „zusammenfassen?“; Ja stellt alle Verweise um, löscht das Duplikat (eigener Undo-Schritt) und schreibt eine
+  Logzeile. GE fragt ebenso [Nutzerangabe]; genaue GE-Vergleichsregeln [H].
+
 ### Shape Instance Material Parameters (`<PerInstanceMaterialParameters>`)
 Shader-Parameter mit `perShapeInstance="true"` (z. B. `yOffset`, `hideSectionStates` im placeableShader) lassen sich je
 Shape überschreiben. Struktur in mapUS (960 Einträge) und den Basegame-Placeables [V]:

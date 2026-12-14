@@ -100,22 +100,10 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
         .materials
         .iter()
         .filter(|m| used.contains(m.uid.as_str()))
-        .map(|m| MaterialIn {
-            uid: m.uid.clone(),
-            name: m.name.clone(),
-            giants: true,
-            shader: m.shader.clone(),
-            variation: m.variation.clone(),
-            params: m.params.iter().map(|(k, v)| (k.clone(), v.split_whitespace().map(|x| x.parse::<f32>().unwrap() as f64).collect())).collect(),
-            textures: m.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
-            custom_maps: m.custom_maps.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
-            attrs: m.attrs.clone(),
-            slot_name: Some(m.slot_name.clone()),
-            base_color: [1.0; 4],
-        })
+        .map(material_in)
         .collect();
     ReturnPackage {
-        man: ReturnManifest { format: FORMAT, session: man.session.clone(), seq: 1, objects, meshes: mesh_ins, materials },
+        man: ReturnManifest { format: FORMAT, session: man.session.clone(), seq: 1, objects, meshes: mesh_ins, materials, merge_materials: false },
         meshes,
     }
 }
@@ -129,5 +117,22 @@ impl RawI32x4 for BinReader<'_> {
         let s = self.sections.iter().find(|s| s.name == name)?;
         let d = &self.bytes[s.offset as usize..s.offset as usize + s.count as usize * 16];
         Some(d.chunks_exact(16).map(|c| std::array::from_fn(|k| i32::from_le_bytes(c[4 * k..4 * k + 4].try_into().unwrap()))).collect())
+    }
+}
+
+/// Material, wie es das Add-on unverändert zurückschickt.
+pub fn material_in(m: &MaterialOut) -> MaterialIn {
+    MaterialIn {
+        uid: m.uid.clone(),
+        name: m.name.clone(),
+        giants: true,
+        shader: m.shader.clone(),
+        variation: m.variation.clone(),
+        params: m.params.iter().map(|(k, v)| (k.clone(), v.split_whitespace().map(|x| x.parse::<f32>().unwrap() as f64).collect())).collect(),
+        textures: m.textures.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
+        custom_maps: m.custom_maps.iter().map(|t| (t.slot.clone(), t.filename.clone())).collect(),
+        attrs: m.attrs.clone(),
+        slot_name: Some(m.slot_name.clone()),
+        base_color: [1.0; 4],
     }
 }

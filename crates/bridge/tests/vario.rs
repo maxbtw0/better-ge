@@ -283,3 +283,52 @@ fn new_subsets_get_the_slot_name_of_their_material() {
     assert_eq!(&slots[..orig.subsets.len()], &orig.material_slots.unwrap()[..], "bestehende Subsets unverändert");
     assert_eq!(slots.last().unwrap(), "hood_mat");
 }
+
+/// Neues Blender-Material mit denselben Eigenschaften wie ein vorhandenes (anderer Name): nur mit der Add-on-Option
+/// „Identische Materialien zusammenfassen“ wird es zusammengefasst.
+fn duplicate_red(merge: bool) -> (MapDocument, u32, String) {
+    let path = vario().unwrap();
+    let mut map = MapDocument::open(&path).unwrap();
+    let n = map.find_by_name("vario700_vis").unwrap();
+    let dir = temp_dir(if merge { "merge-on" } else { "merge-off" });
+    let (mut session, man) = bridge::export(&map, &[n], &dir, "merge").unwrap();
+    let mut pkg = simulate(&dir, &man);
+    pkg.man.merge_materials = merge;
+    let red = man.materials.iter().find(|m| m.name.contains("FENDT_RED")).expect("rotes Material");
+    let red_id = red.material_id;
+    let mut dup = bridge::testing::material_in(red);
+    dup.uid = "bdup".into();
+    dup.name = "redDuplicate".into();
+    pkg.man.materials.push(dup);
+    let obj = pkg.man.objects.iter_mut().find(|o| o.name == "vario700_vis").unwrap();
+    let new_slot = obj.materials.len() as u32;
+    obj.materials.push(Some("bdup".into()));
+    let raw = pkg.meshes.get_mut("s2").unwrap();
+    let picked: Vec<usize> = (0..raw.ret.tri_slot.len()).filter(|&t| raw.ret.tri_slot[t] == 2).take(4).collect();
+    for &t in &picked {
+        raw.ret.tri_slot[t] = new_slot;
+    }
+    let plan = bridge::plan(&map, &session, &pkg).unwrap();
+    let a = bridge::apply(&mut map, &mut session, &plan).unwrap();
+    let ids = map.attr(n, "materialIds").unwrap();
+    (map, red_id, format!("{ids}|{}", a.merged.join(";")))
+}
+
+#[test]
+fn identical_new_material_is_merged_only_on_request() {
+    if vario().is_none() {
+        return;
+    }
+    let (map, red, out) = duplicate_red(false);
+    assert!(map.materials().iter().any(|m| m.name == "redDuplicate"), "{out}");
+    assert!(out.ends_with('|'), "ohne Option nichts zusammengefasst: {out}");
+
+    let (mut map, red2, out) = duplicate_red(true);
+    assert_eq!(red, red2);
+    assert!(!map.materials().iter().any(|m| m.name == "redDuplicate"), "{out}");
+    let (ids, log) = out.split_once('|').unwrap();
+    assert!(ids.ends_with(&format!(",{red}")), "{ids}");
+    assert!(log.contains("redDuplicate") && log.contains("zusammengefasst"), "{log}");
+    assert!(map.undo());
+    assert!(!map.can_undo(), "Übernehmen inkl. Zusammenfassen ist ein Schritt");
+}

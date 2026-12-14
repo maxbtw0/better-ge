@@ -249,7 +249,15 @@ def send(context):
     ensure_uids(list(meshes.keys()))
     mats = {s.material for ob in objs if ob.type == "MESH" for s in ob.material_slots if s.material}
     ensure_uids(list(mats))
-    out = {"format": pio.FORMAT, "session": man["session"], "seq": pio.next_seq(man["return_dir"]), "objects": [], "meshes": [], "materials": []}
+    out = {
+        "format": pio.FORMAT,
+        "session": man["session"],
+        "seq": pio.next_seq(man["return_dir"]),
+        "objects": [],
+        "meshes": [],
+        "materials": [],
+        "merge_materials": bool(getattr(scene, "bge_merge_materials", False)),
+    }
     for ob in sorted(objs, key=lambda o: (_depth(o), o.name)):
         out["objects"].append(collect_object(ob, members, root))
     bins = {}

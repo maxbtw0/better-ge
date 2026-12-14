@@ -204,6 +204,10 @@ pub struct ReturnManifest {
     pub objects: Vec<ObjectIn>,
     pub meshes: Vec<MeshIn>,
     pub materials: Vec<MaterialIn>,
+    /// Add-on-Option „Identische Materialien zusammenfassen“: neue Materialien, die einem vorhandenen gleichen
+    /// (Name egal), werden nach dem Anwenden mit diesem zusammengefasst. Aus: jedes Blender-Material bleibt eigenes.
+    #[serde(default)]
+    pub merge_materials: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

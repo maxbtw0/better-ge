@@ -208,6 +208,9 @@ impl BlenderLink {
         match bridge::apply(map, session, &plan) {
             Ok(a) => {
                 tracing::info!(success = true, "Aus Blender übernommen: {} Änderungen (ein Undo-Schritt)", a.changes);
+                for m in &a.merged {
+                    tracing::info!("{m}");
+                }
                 true
             }
             Err(bridge::BridgeError::Stale) => {

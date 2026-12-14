@@ -349,6 +349,7 @@ class BGE_PT_main(bpy.types.Panel):
             lay.label(text="In Better GE: Datei → In Blender öffnen")
         else:
             lay.label(text=man["map_name"], icon="FILE_3D")
+            lay.prop(context.scene, "bge_merge_materials")
             lay.operator("bge.send", icon="EXPORT")
         lay.operator("bge.install_addon", icon="PREFERENCES")
 

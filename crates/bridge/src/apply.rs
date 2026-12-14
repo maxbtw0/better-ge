@@ -179,6 +179,8 @@ pub struct Plan {
     ops: Vec<Op>,
     new_materials: Vec<(String, u32)>,
     new_meshes: Vec<(String, u32)>,
+    /// Neue Materialien nach dem Anwenden mit gleichen zusammenfassen ([`ReturnManifest::merge_materials`]).
+    pub merge_materials: bool,
 }
 
 impl Plan {
@@ -867,7 +869,10 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         }
     }
 
-    Ok(Plan { seq: pkg.man.seq, revision: map.revision(), lines, warnings, deletions, ops, new_materials, new_meshes })
+    if pkg.man.merge_materials && !new_materials.is_empty() {
+        lines.push(PlanLine { text: "Neue Materialien werden mit gleichen zusammengefasst (Name egal)".into(), conflict: false });
+    }
+    Ok(Plan { seq: pkg.man.seq, revision: map.revision(), lines, warnings, deletions, ops, new_materials, new_meshes, merge_materials: pkg.man.merge_materials })
 }
 
 /// Zustand eines früher angelegten Nodes als Baseline.
@@ -997,6 +1002,8 @@ fn diff_node(
 #[derive(Clone, Debug, Default)]
 pub struct Applied {
     pub changes: usize,
+    /// Logzeilen der zusammengefassten Materialien.
+    pub merged: Vec<String>,
 }
 
 /// Wendet den Plan als ein Undo-Schritt an und merkt sich neu angelegte Objekte in der Sitzung.
@@ -1005,7 +1012,12 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
         return Err(BridgeError::Stale);
     }
     map.begin_transaction("Aus Blender übernehmen");
-    match run(map, session, plan) {
+    match run(map, session, plan).and_then(|mut a| {
+        if plan.merge_materials {
+            a.merged = merge_new_materials(map, session, plan)?;
+        }
+        Ok(a)
+    }) {
         Ok(a) => {
             map.commit_transaction();
             session.last_seq = session.last_seq.max(plan.seq);
@@ -1016,6 +1028,21 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
             Err(e)
         }
     }
+}
+
+/// Fasst neu angelegte Materialien mit gleichen vorhandenen zusammen (Name egal); die Sitzung vergisst sie, damit
+/// erneutes Senden wieder neu anlegt und zusammenfasst statt das vorhandene Material zu ändern.
+fn merge_new_materials(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Vec<String>, BridgeError> {
+    let mut out = Vec::new();
+    for (uid, id) in &plan.new_materials {
+        let Some(name) = map.material(*id).map(|m| m.name.clone()) else { continue };
+        let Some(into) = map.identical_material(*id) else { continue };
+        let into_name = map.material(into).map(|m| m.name.clone()).unwrap_or_default();
+        let n = map.merge_material(*id, into)?;
+        session.created_materials.remove(uid);
+        out.push(format!("Material „{name}“ aus Blender mit „{into_name}“ (materialId {into}) zusammengefasst, {n} Verweise"));
+    }
+    Ok(out)
 }
 
 fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Applied, BridgeError> {
@@ -1089,7 +1116,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
     for (uid, id) in &plan.new_materials {
         session.created_materials.insert(uid.clone(), *id);
     }
-    Ok(Applied { changes })
+    Ok(Applied { changes, merged: Vec::new() })
 }
 
 fn mat_command(material: NodeId, c: &MatCmd) -> Command {
