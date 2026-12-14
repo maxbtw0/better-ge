@@ -39,6 +39,7 @@ pub enum Command {
     FieldFinish,
     FieldRemovePoint,
     FieldCancel,
+    BrushPick,
 }
 
 use Command::*;
@@ -93,6 +94,7 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
         &[FieldFinish, FieldRemovePoint, FieldCancel],
         &[],
     ),
+    ("Terrain-Pinsel", &[BrushPick], &[]),
 ];
 
 impl Command {
@@ -133,6 +135,7 @@ impl Command {
             FieldFinish => ("Feld abschließen", NONE, Enter, Field),
             FieldRemovePoint => ("Letzten Feldpunkt entfernen", NONE, Backspace, Field),
             FieldCancel => ("Zeichnen abbrechen", NONE, Escape, Field),
+            BrushPick => ("Wert unter dem Pinsel übernehmen", CTRL, R, View),
         }
     }
 

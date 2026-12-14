@@ -147,7 +147,7 @@ impl PlaneDelta {
     }
 }
 
-fn read_rect(img: &PlaneImage, [x0, y0, w, h]: [usize; 4]) -> Vec<u32> {
+pub(crate) fn read_rect(img: &PlaneImage, [x0, y0, w, h]: [usize; 4]) -> Vec<u32> {
     let mut v = Vec::with_capacity(w * h);
     for y in y0..y0 + h {
         for x in x0..x0 + w {
@@ -269,6 +269,11 @@ impl MapDocument {
             return Ok(0);
         }
         let rect = [x, y, x1 - x, y1 - y];
+        if self.stroke.is_some() {
+            // Pinselstrich: Vorher-Zustand kachelweise, Delta erst beim Abschluss (terrain_edit)
+            self.stroke_plane_tiles(file_id, rect);
+        }
+        let p = self.planes.loaded.get_mut(&file_id).expect("geladen");
         let before = read_rect(&p.image, rect);
         f(&mut p.image, rect);
         let after = read_rect(&p.image, rect);
@@ -281,7 +286,11 @@ impl MapDocument {
         }
         p.dirty = true;
         self.changes.planes_changed.push((file_id, rect));
-        self.record_plane_edit(label, PlaneDelta { file_id, rect, before, after });
+        if self.stroke.is_some() {
+            self.revision += 1;
+        } else {
+            self.record_plane_edit(label, PlaneDelta { file_id, rect, before, after });
+        }
         Ok(changed)
     }
 

@@ -204,3 +204,19 @@ Kein Testordner nötig – im GE 10.0.14 in einer **neuen, leeren Szene** (nicht
 3. Dritter Würfel als Kind des ersten: Verbindung am ersten an, beim Kind Verbindungskind an (geht der Haken? was
    zeigt der Typ?). Preset „STATIC_OBJECT“ am ersten. Speichern als `b.i3d`.
 Ergebnis: –
+
+## T13_terrain_brushes (Terrain-Pinsel: Höhe, Textur, Foliage, Info)
+Erzeugt mit `cargo run --release -p scene --example make_t13` aus T3 (alle Pfade lokal → **Speichern ist sicher**,
+`densityMap_ground.gdm` Basegame-Original). Gemalt über `scene::brush` (dieselben Aufrufe wie der Editor) um
+**x −700, z −650** (vorher 74,61 m, Textur mudDark01):
+- Hügel: Mitte +15 m (89,61 m), Radius 25 m, weich.
+- Plateau 45 m östlich (x −655): harte Kante, Radius 10 m, auf 77,61 m (Ausgangshöhe + 3 m).
+- Asphaltstreifen (CombinedLayer ASPHALT, asphalt01/02 fleckig gemischt) 35 m nördlich (z −615), x −730 … −670, 8 m breit.
+- Weizen Zustand 5 im Kreis r = 8 m, 40 m südlich (z −690).
+- farmlands = 250 im Kreis r = 6 m bei x −660, z −690 (im GE: Terrain Bearbeitung → Info → farmlands sichtbar machen).
+Geschrieben: `dem.png`, `asphalt01/02_weight.png`, `mudDark01/02_weight.png`, `densityMap_fruits.gdm`, `infoLayer_farmlands.grle`.
+Prüfen:
+1. Lädt die Map ohne Warnungen? Hügel, Plateau mit Kante, Asphaltstreifen, Weizenkreis an den genannten Stellen?
+2. Sieht der Asphalt-Übergang aus wie selbst im GE gemalter Asphalt (gleiches Dithering/Fleckenmuster)?
+3. Im GE kurz nachmalen (z. B. Asphalt verlängern) und speichern → ich vergleiche dem.png/Weights/GDM pixelweise mit unseren.
+Ergebnis: –

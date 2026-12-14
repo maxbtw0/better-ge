@@ -133,6 +133,9 @@ pub struct BetterGeApp {
     force_instance_upload: bool,
     /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
     decals_dirty: bool,
+    /// Terrain-Pinsel: Höhen bzw. Weights im laufenden Strich geändert (Decals/Farbkarte nach dem Strich).
+    brush_heights_pending: bool,
+    brush_weights_pending: bool,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     active_camera: crate::active_camera::ActiveCamera,
@@ -234,6 +237,7 @@ impl BetterGeApp {
                 gizmo_hover: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
+                brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
             field_toolkit: Default::default(),
         };
@@ -261,6 +265,8 @@ impl BetterGeApp {
             vertex_check: Default::default(),
             force_instance_upload: false,
             decals_dirty: false,
+            brush_heights_pending: false,
+            brush_weights_pending: false,
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
@@ -311,6 +317,7 @@ impl BetterGeApp {
         self.config.show_polycount = v.show_polycount;
         self.config.gizmo = v.gizmo;
         self.config.view = v.view;
+        self.config.brushes = v.brush.cfg.clone();
         self.config.current_layout = Some(self.layout.clone());
     }
 
@@ -364,6 +371,7 @@ impl BetterGeApp {
             undo: open.and_then(|o| o.map.undo_label()).map(str::to_string),
             redo: open.and_then(|o| o.map.redo_label()).map(str::to_string),
             gizmo: self.panels.viewport.gizmo,
+            brush: self.panels.viewport.brush.active.then_some(self.panels.viewport.brush.cfg.tab),
         };
         let Some(item) = crate::toolbar::show(ui, &self.config.toolbar.items, &tctx, &self.config.keybinds) else { return };
         use crate::toolbar::ToolbarItem as T;
@@ -378,6 +386,15 @@ impl BetterGeApp {
             }
             T::Undo => self.undo_redo(true),
             T::Redo => self.undo_redo(false),
+            item if item.brush_tab().is_some() => {
+                let b = &mut self.panels.viewport.brush;
+                if !self.layout.is_open(Tab::TerrainBrushes) {
+                    self.layout.open_or_focus(Tab::TerrainBrushes);
+                    b.window_open = true;
+                    b.active = false;
+                }
+                b.toggle_tab(item.brush_tab().expect("geprüft"));
+            }
             item => {
                 if crate::toolbar::apply_gizmo(item, &mut self.panels.viewport.gizmo) {
                     self.persist();
@@ -630,11 +647,27 @@ impl BetterGeApp {
     }
 
     fn window_menu(&mut self, ui: &mut egui::Ui) {
-        for tab in Tab::MENU {
+        for tab in Tab::MENU.into_iter().filter(|t| t.category().is_none()) {
             let mut open = self.layout.is_open(tab);
             if ui.checkbox(&mut open, tab.label()).changed() {
                 self.layout.toggle(tab);
             }
+        }
+        ui.separator();
+        for cat in crate::workspace::WindowCategory::ALL {
+            let tabs = cat.tabs();
+            ui.add_enabled_ui(!tabs.is_empty(), |ui| {
+                ui.menu_button(format!("{} {}", cat.icon(), cat.label()), |ui| {
+                    for tab in tabs {
+                        let mut open = self.layout.is_open(tab);
+                        if ui.checkbox(&mut open, tab.label()).changed() {
+                            self.layout.toggle(tab);
+                        }
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Noch keine Fenster in dieser Kategorie");
+            });
         }
         ui.separator();
         ui.label(RichText::new("Workspace").weak());
@@ -827,7 +860,17 @@ impl BetterGeApp {
             }
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
-        if std::mem::take(&mut self.panels.viewport.settings_changed) {
+        let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
+        let brush = &mut self.panels.viewport.brush;
+        if brush.window_open != brushes_open {
+            brush.window_open = brushes_open;
+            if !brushes_open {
+                brush.active = false;
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        let brush_changed = std::mem::take(&mut brush.changed) && !brush.in_stroke();
+        if std::mem::take(&mut self.panels.viewport.settings_changed) || brush_changed {
             self.persist();
         }
         if !self.requests.is_empty() {
@@ -991,6 +1034,9 @@ impl BetterGeApp {
             tracing::warn!("Terrain: {n}");
         }
         let mut map = map;
+        if let Some(t) = &terrain_cpu {
+            map.attach_heightmap(terrain::Grid::from_vec(t.width as usize, t.height as usize, t.heights.clone()));
+        }
         self.active_camera = install_camera(&mut map, &mut self.panels.viewport.camera);
         if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
             let c = &mut self.panels.viewport.camera;
@@ -1064,6 +1110,7 @@ impl BetterGeApp {
         self.panels.field_toolkit.reset();
         self.panels.viewport.fields.draw = None;
         self.panels.viewport.fields.invalidate();
+        self.panels.viewport.brush.reset();
         self.panels.viewport.modal_transform = None;
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
@@ -1252,6 +1299,22 @@ impl BetterGeApp {
             }
         }
         let planes_changed = changes.planes_changed.clone();
+        let heights_changed = changes.heights_changed.clone();
+        let weights_changed = changes.weights_changed.clone();
+        // Nach einem Pinselstrich bzw. bei Undo/Redo: Decals neu projizieren, Fern-Farbkarte neu bauen
+        if !heights_changed.is_empty() {
+            self.panels.viewport.fields.invalidate();
+            self.brush_heights_pending = true;
+        }
+        self.brush_weights_pending |= !weights_changed.is_empty();
+        if !o.map.in_stroke() {
+            if std::mem::take(&mut self.brush_heights_pending) {
+                self.decals_dirty = true;
+            }
+            if std::mem::take(&mut self.brush_weights_pending) {
+                o.terrain_tex.weights_edited(o.map.terrain_weights());
+            }
+        }
         let spline_changes = scene::ChangeSet {
             structure_changed: changes.structure_changed,
             attributes_changed: changes.attributes_changed.clone(),
@@ -1331,6 +1394,36 @@ impl BetterGeApp {
                 tm.request_refs(&o.refs, &|s: &str| o.map.resolve_path(s));
             }
             self.materials_dirty = true;
+        }
+        // Terrain-Pinsel: geänderte Höhen (GPU, LOD, CPU-Kopie) und Weights hochladen
+        if !heights_changed.is_empty() {
+            if let Some(g) = o.map.heightmap() {
+                for [x, y, w, h] in coalesce_rects(&heights_changed) {
+                    let mut v = Vec::with_capacity(w * h);
+                    for row in y..y + h {
+                        v.extend_from_slice(&g.data[row * g.width + x..][..w]);
+                    }
+                    let r = [x as u32, y as u32, w as u32, h as u32];
+                    res.scene.update_terrain_heights(&rs.queue, r, &v);
+                    if let Some(t) = o.terrain.as_mut() {
+                        std::sync::Arc::make_mut(t).update_rect(r, &v);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        if !weights_changed.is_empty() {
+            if let Some(p) = o.map.terrain_weights() {
+                for [x, y, w, h] in coalesce_rects(&weights_changed) {
+                    let (mut idx, mut wt) = (Vec::with_capacity(w * h), Vec::with_capacity(w * h));
+                    for row in y..y + h {
+                        idx.extend_from_slice(&p.indices[row * p.width + x..][..w]);
+                        wt.extend_from_slice(&p.weights[row * p.width + x..][..w]);
+                    }
+                    res.scene.update_terrain_weights(&rs.queue, [x as u32, y as u32, w as u32, h as u32], &idx, &wt);
+                }
+            }
+            ctx.request_repaint();
         }
         // Field Toolkit: geänderte Density Maps an Feldboden und Foliage geben (betroffene Zellen neu erzeugen)
         if !planes_changed.is_empty() {
@@ -1444,7 +1537,7 @@ impl BetterGeApp {
         }
         // Terrain-Layer: Weights hochladen, Layer-Tabelle bei neuen Texturen, Farbkarte
         let fallback = o.terrain_tex.fallback_index(&self.config.terrain_fallback_layer);
-        if o.terrain_tex.pump(&rs.device, &rs.queue, &mut res.scene, &o.map, self.panels.textures.as_ref(), fallback, self.materials_dirty) {
+        if o.terrain_tex.pump(&rs.device, &rs.queue, &mut res.scene, &mut o.map, self.panels.textures.as_ref(), fallback, self.materials_dirty) {
             ctx.request_repaint();
         }
         if o.terrain_tex.busy() {
@@ -1991,6 +2084,26 @@ fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) 
             specular: l.specular,
         })
         .collect()
+}
+
+/// Rechtecke für den GPU-Upload zusammenfassen: eine Vereinigung, solange sie klein bleibt (Pinsel, Undo eines
+/// kurzen Strichs), sonst einzeln (Undo eines langen Strichs quer über die Map).
+fn coalesce_rects(rects: &[[usize; 4]]) -> Vec<[usize; 4]> {
+    let Some(&first) = rects.first() else { return Vec::new() };
+    let u = rects.iter().fold(first, |a, b| {
+        let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+        let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+        [x0, y0, x1 - x0, y1 - y0]
+    });
+    let sum: usize = rects.iter().map(|r| r[2] * r[3]).sum();
+    if u[2] * u[3] <= (512 * 512).max(sum * 2) {
+        vec![u]
+    } else {
+        let mut v = rects.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 #[cfg(test)]

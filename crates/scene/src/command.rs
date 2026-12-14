@@ -93,6 +93,10 @@ pub struct ChangeSet {
     pub move_parents: Option<Vec<NodeId>>,
     /// Data-Plane-Rechtecke (fileId, [x, y, w, h] in Texeln), deren Pixel sich geändert haben.
     pub planes_changed: Vec<(u32, [usize; 4])>,
+    /// Heightmap-Rechtecke ([x, y, w, h] in Texeln), deren Höhen sich geändert haben (Terrain-Pinsel, Undo).
+    pub heights_changed: Vec<[usize; 4]>,
+    /// Rechtecke der gepackten Textur-Weights, die sich geändert haben.
+    pub weights_changed: Vec<[usize; 4]>,
     /// shapeIds, deren Spline-CVs sich geändert haben.
     pub splines_changed: Vec<u32>,
     /// shapeIds, deren Shapes-Entity ersetzt, angelegt oder entfernt wurde (Mesh neu hochladen).

@@ -52,6 +52,8 @@ pub struct ViewportState {
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
+    /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
+    pub brush: crate::terrain_brush::BrushState,
     /// Splines: GPU-Linien, Overlay und Punkt-Ziehen.
     pub splines: crate::spline_overlay::SplineViewState,
     /// Strg+B: der nächste Linksklick setzt die Auswahl an die getroffene Stelle.
@@ -128,9 +130,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     // ---- Eingabe
     let pressed_on = shortcuts_enabled && !modal_consumed && resp.is_pointer_button_down_on();
     let hovered = resp.hovered();
+    // Terrain-Pinsel: Strg+Mausrad = Größe; Maustasten mit Operation gehören nicht der Kamera (Alt = doch)
+    if shortcuts_enabled && !modal_consumed && st.loading.is_none() {
+        st.brush.pre_input(ui, hovered);
+    }
+    let brush_buttons = st.brush.buttons(ui.input(|i| i.modifiers.alt), has_map && st.loading.is_none());
     let input = ui.input(|i| {
-        let rmb = pressed_on && i.pointer.button_down(PointerButton::Secondary);
-        let mmb = pressed_on && i.pointer.button_down(PointerButton::Middle);
+        let rmb = pressed_on && i.pointer.button_down(PointerButton::Secondary) && !brush_buttons[2];
+        let mmb = pressed_on && i.pointer.button_down(PointerButton::Middle) && !brush_buttons[1];
         let key = |command| f32::from(i.key_down(keys.key(command).logical_key));
         let fly_keys_active = rmb && st.nav.scheme == NavScheme::Giants;
         let move_axes = if fly_keys_active {
@@ -189,12 +196,21 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     }
     // Field-Toolkit-Zeichenmodus hat Vorrang vor Gizmo und Picking
     let tool_keys = (shortcuts_enabled && !ui.ctx().text_edit_focused()).then_some(keys);
-    let tool_consumed = match open.as_deref_mut() {
-        Some(o) if !modal_consumed && shortcuts_enabled && st.loading.is_none() && st.fields.draw.is_some() => {
-            crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp, tool_keys)
+    let brush_consumed = match open.as_deref_mut() {
+        Some(o) if !modal_consumed && shortcuts_enabled && st.loading.is_none() => st.brush.input(ui, o, &view, &resp, tool_keys),
+        Some(o) => {
+            st.brush.finish(o);
+            false
         }
-        _ => false,
+        None => false,
     };
+    let tool_consumed = brush_consumed
+        || match open.as_deref_mut() {
+            Some(o) if !modal_consumed && shortcuts_enabled && st.loading.is_none() && st.fields.draw.is_some() => {
+                crate::field_overlay::draw_input(ui, &mut st.fields, o, &view, &resp, tool_keys)
+            }
+            _ => false,
+        };
     // ---- Strg+B: Auswahl an die angeklickte Stelle setzen (vor Gizmo und Picking)
     if let (Some(k), Some(o)) = (tool_keys, open.as_deref()) {
         if !modal_consumed && st.loading.is_none() && k.take(ui.ctx(), Command::PlaceAtClick) {
@@ -385,6 +401,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
 
     if let Some(o) = open.as_deref() {
         st.fields.paint(&painter, o, &view);
+        st.brush.paint(&painter, o, &view, theme.accent.c());
         st.splines.paint(&painter, &o.map, &view);
         crate::view_overlay::paint(&painter, &mut st.icons, &o.map, &view, st.view.show, theme.accent_text());
         if st.view.show.bounding_volumes {
@@ -673,6 +690,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            brush: Default::default(),
             splines: Default::default(),
             placing: false,
             view: Default::default(),
@@ -751,6 +769,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            brush: Default::default(),
             splines: Default::default(),
             placing: false,
             view: Default::default(),
@@ -884,6 +903,74 @@ mod tests {
         assert_eq!(h.o.map.selection.nodes(), [f.node]);
         assert!(h.o.map.undo());
         assert!(h.o.map.field_set().root.is_none(), "ein Undo-Schritt entfernt Feld und Wurzel");
+    }
+
+    /// Terrain-Pinsel: Harness mit 64-m-Terrain (Heightmap im Dokument und als CPU-Kopie), Höhen-Reiter aktiv.
+    fn brush_harness() -> Harness {
+        let mut h = Harness::new();
+        let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="data/dem.png"/></Files>
+<Scene><TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1"/>
+<TransformGroup name="c" translation="0 0 5" nodeId="2"/></Scene></i3D>"#;
+        let mut map = scene::MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), Some("D:/maps/t/t.i3d".into()), scene::PathConfig::with_game_dir("G:/game"));
+        map.attach_heightmap(terrain::Grid::new(65, 65));
+        let n = 65u32;
+        h.o.terrain = Some(std::sync::Arc::new(render::terrain::TerrainData::new(n, n, vec![0; (n * n) as usize], 255.0, 1.0, render::glam::Mat4::IDENTITY)));
+        h.o.map = map;
+        h.st.camera.look_at(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
+        let b = &mut h.st.brush;
+        b.window_open = true;
+        b.active = true;
+        b.cfg.tab = crate::terrain_brush::BrushTab::Height;
+        b.cfg.height.size = 6.0;
+        b.cfg.height.opacity = [1.0; 3];
+        h.run(Vec::new());
+        h
+    }
+
+    #[test]
+    fn brush_stroke_raises_terrain_in_one_undo_step_and_alt_keeps_the_camera() {
+        let mut h = brush_harness();
+        let p = h.screen(Vec3::ZERO);
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        assert!(h.st.brush.hover.is_some_and(|q| q.length() < 0.5), "Pinsel auf dem Terrain: {:?}", h.st.brush.hover);
+        h.button(p, PointerButton::Primary, true);
+        let q = h.screen(Vec3::new(3.0, 0.0, 0.0));
+        h.run(vec![egui::Event::PointerMoved(q)]);
+        assert!(h.o.map.in_stroke());
+        h.button(q, PointerButton::Primary, false);
+        assert!(!h.o.map.in_stroke());
+        let raised = h.o.map.terrain_height_at(0.0, 0.0).unwrap();
+        assert!(raised > 0.05, "angehoben: {raised}");
+        assert_eq!(h.o.map.undo_label(), Some("Terrain formen"));
+        assert!(h.o.map.selection.is_empty(), "Klicks im Malmodus picken nicht");
+        assert!(h.o.map.undo());
+        assert_eq!(h.o.map.terrain_height_at(0.0, 0.0), Some(0.0), "ein Strich = ein Undo-Schritt");
+        // Alt gedrückt: Taste gehört der Kamera, kein Strich
+        h.mods = egui::Modifiers::ALT;
+        h.run(vec![egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::ALT }]);
+        h.run(vec![egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::ALT }]);
+        assert!(!h.o.map.can_undo(), "mit Alt wird nicht gemalt");
+        // Pinsel aus: Tasten wieder bei Kamera/Auswahl
+        h.mods = egui::Modifiers::NONE;
+        h.st.brush.active = false;
+        h.run(Vec::new());
+        assert_eq!(h.st.brush.buttons(false, true), [false; 3]);
+    }
+
+    #[test]
+    fn ctrl_r_picks_the_height_and_ctrl_wheel_resizes_the_brush() {
+        let mut h = brush_harness();
+        h.o.map.edit_heights("t", [0, 0, 65, 65], |g, _| g.data.fill(65535 / 5)).unwrap();
+        // CPU-Kopie bleibt flach (die App gleicht sie in sync_render ab) → Pinsel trifft bei y = 0, Wert aus dem Dokument
+        let p = h.screen(Vec3::ZERO);
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        h.key_with(egui::Key::R, egui::Modifiers::COMMAND);
+        assert!((h.st.brush.cfg.height_opts.replace_height - 51.0).abs() < 0.05, "{} {:?} {:?} {}", h.st.brush.cfg.height_opts.replace_height, h.st.brush.hover, h.st.brush.message, h.st.modal_transform.is_some());
+        assert!(h.st.brush.changed);
+        let cam = h.st.camera.position;
+        h.run(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::COMMAND }]);
+        assert!((h.st.brush.cfg.height.size - 6.0 * 1.12).abs() < 1e-3, "{}", h.st.brush.cfg.height.size);
+        assert_eq!(h.st.camera.position, cam, "Strg+Mausrad bewegt die Kamera nicht");
     }
 
     /// Feld-Overlay an: Klick auf einen Polygonpunkt wählt den Punkt, Klick auf das Label (Name/ha) das Feld.

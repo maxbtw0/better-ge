@@ -5,6 +5,7 @@ pub mod console;
 pub mod field_toolkit;
 pub mod material;
 pub mod scenegraph;
+pub mod terrain_brush;
 pub mod viewport;
 
 use eframe::egui;
@@ -174,6 +175,7 @@ impl TabViewer for EditorTabViewer<'_> {
                 None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
             },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme),
+            Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
         }
     }

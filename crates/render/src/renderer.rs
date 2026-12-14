@@ -2263,6 +2263,32 @@ impl SceneRenderer {
         self.cull_dirty = true;
     }
 
+    /// Terrain-Pinsel: Höhen im Texel-Rechteck `[x, z, w, h]` ersetzen (GPU-Teilupload, LOD-Pyramide, betroffene
+    /// Foliage-Zellen). Aufs Terrain projizierte Decals bleiben bis zum nächsten [`Self::set_terrain_decals`].
+    pub fn update_terrain_heights(&mut self, queue: &wgpu::Queue, rect: [u32; 4], values: &[u16]) {
+        let Some(t) = &mut self.terrain else { return };
+        let [x, z, w, h] = rect;
+        if w == 0 || h == 0 || x + w > t.data.width || z + h > t.data.height {
+            return;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t._texture, mip_level: 0, origin: wgpu::Origin3d { x, y: z, z: 0 }, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(values),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 2), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        t.data.update_rect(rect, values);
+        let (ax, az) = t.data.texel_to_local(x as f32, z as f32);
+        let (bx, bz) = t.data.texel_to_local((x + w) as f32, (z + h) as f32);
+        self.foliage.invalidate_rect(glam::Vec2::new(ax, az), glam::Vec2::new(bx, bz));
+        self.cull_dirty = true;
+    }
+
+    /// Terrain-Pinsel: gepackte Weights (Top-4 Index + Gewicht) im Texel-Rechteck ersetzen.
+    pub fn update_terrain_weights(&mut self, queue: &wgpu::Queue, rect: [u32; 4], indices: &[[u8; 4]], weights: &[[u8; 4]]) -> bool {
+        self.terrain_tex.update_weights(queue, rect, indices, weights)
+    }
+
     /// Ersetzt die aufs Terrain projizierten terrainDecals (Geometrie aus [`crate::decal::drape`]). Ohne Terrain
     /// wird nichts gezeichnet.
     pub fn set_terrain_decals(&mut self, device: &wgpu::Device, decals: &[crate::decal::TerrainDecal]) {

@@ -108,6 +108,8 @@ pub struct AppConfig {
     pub game_dir: PathBuf,
     /// Fester Pfad zu `blender.exe` (`None` = neueste gefundene Installation).
     pub blender_path: Option<PathBuf>,
+    /// Terrain-Pinsel: Einstellungen je Reiter und Voreinstellungen.
+    pub brushes: crate::terrain_brush::BrushConfig,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -312,6 +314,7 @@ impl Default for AppConfig {
             toolbar: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
             blender_path: None,
+            brushes: Default::default(),
         }
     }
 }

@@ -252,3 +252,13 @@ GRLE 46/46, GDM 20/20 byte-identisch; 4096²-GDM dekodieren ≈ 40 ms, kodieren 
 GE erzeugt alle drei beim Speichern [GE, T3]. Nach Änderung nur von densityMap_ground: `lod.type` ändert sich lokal
 (97 von 2048 4k-Blöcken), `nmap` und `occluders` identisch → lod.type hängt am Detail-/Bodenlayer, nmap an der Heightmap [H].
 Für unseren Editor: Caches dürfen fehlen bzw. veraltet sein, GE/Spiel erzeugen sie neu [H für das Spiel].
+
+## Bearbeiten und Speichern (Terrain-Pinsel, 2026-12-14)
+Plan/Bedienung: `docs/plans/terrain-brushes.md`, Code: `crates/scene/src/terrain_edit.rs`, `crates/scene/src/brush.rs`.
+- Heightmap: Ecken-Raster, Texel `px` bei `x = Ursprung − Größe/2 + px · unitsPerPixel` (wie beim Rendern), Höhe
+  `v / 65535 · heightScale` + Ursprung y. Gespeichert als 16-bit-Grau-PNG (Pixel-Roundtrip per Test, GE-Abnahme T13 offen).
+- Weight-Maps: Texelmitte bei `(wx + 0,5) · Größe/W`. „Hinzufügen“ setzt den Texel exklusiv (Gewicht 255) auf einen Layer,
+  damit bleibt die Eigenschaft „genau ein Layer je Texel“ der Basegame-Maps erhalten [H: GE malt vermutlich ebenso
+  gedithert, T13]. CombinedLayer: Variante 01/02 per Rauschflecken (~3 m), vgl. die 1–10-m-Flecken in mapUS [H].
+- Speichern schreibt nur Weight-Maps von Layern, die im geänderten Bereich vorher oder nachher Gewicht hatten; außerhalb des
+  geänderten Rechtecks bleibt das Original pixelgleich.

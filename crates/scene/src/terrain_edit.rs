@@ -1,0 +1,449 @@
+//! Bearbeitbare Terrain-Raster: Heightmap (`heightMapId`, 16-bit-PNG) und Textur-Weights (je `<Layer>` eine
+//! 8-bit-Weight-Map, im Editor als Top-4 pro Texel gepackt, siehe `terrain::weights`).
+//!
+//! Die App hängt beide nach dem Laden an das Dokument ([`MapDocument::attach_heightmap`],
+//! [`MapDocument::attach_terrain_weights`]); Änderungen laufen wie Data Planes über den Undo-Verlauf.
+//! Pinselstriche ([`MapDocument::begin_stroke`]) sichern jede berührte Kachel ([`TILE`]²) einmal im Vorher-Zustand
+//! und legen beim Abschluss je geänderter Kachel ein Delta an: ein Strich = ein Undo-Schritt, Speicher ∝ Fläche.
+//! Das gilt auch für Data Planes, die während eines Strichs bearbeitet werden.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use terrain::grid::Grid;
+use terrain::weights::{PackedWeights, SLOTS};
+
+use crate::document::MapDocument;
+use crate::{NodeId, SceneError};
+
+type Result<T> = std::result::Result<T, SceneError>;
+
+/// Kantenlänge einer Undo-Kachel (Texel).
+pub const TILE: usize = 64;
+
+/// Gepackter Weight-Texel: (Layer-Indizes, Gewichte), absteigend nach Gewicht.
+pub type WeightTexel = ([u8; SLOTS], [u8; SLOTS]);
+
+pub(crate) struct HeightStore {
+    pub grid: Grid<u16>,
+    pub dirty: bool,
+}
+
+pub(crate) struct WeightStore {
+    pub packed: PackedWeights,
+    /// Je Layer: geändertes Rechteck seit Laden/Speichern (Vereinigung), `None` = unverändert.
+    pub dirty: Vec<Option<[usize; 4]>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Rasters {
+    pub heights: Option<HeightStore>,
+    pub weights: Option<WeightStore>,
+}
+
+/// Änderung an einem Raster-Rechteck (Teil eines Undo-Eintrags).
+#[derive(Clone, Debug)]
+pub(crate) enum RasterDelta {
+    Heights { rect: [usize; 4], before: Vec<u16>, after: Vec<u16> },
+    Weights { rect: [usize; 4], before: Vec<WeightTexel>, after: Vec<WeightTexel> },
+}
+
+/// Offener Pinselstrich: Vorher-Zustand je berührter Kachel.
+#[derive(Default)]
+pub(crate) struct Stroke {
+    heights: HashMap<(usize, usize), Vec<u16>>,
+    weights: HashMap<(usize, usize), Vec<WeightTexel>>,
+    planes: HashMap<(u32, usize, usize), Vec<u32>>,
+}
+
+/// Rechteck `[x, y, w, h]` auf `width × height` geklemmt (`None` = leer).
+pub(crate) fn clip(rect: [usize; 4], width: usize, height: usize) -> Option<[usize; 4]> {
+    let [x, y, w, h] = rect;
+    let (x1, y1) = ((x + w).min(width), (y + h).min(height));
+    (x < x1 && y < y1).then_some([x, y, x1 - x, y1 - y])
+}
+
+/// Kacheln (Index, Rechteck), die `rect` überdeckt.
+pub(crate) fn tiles(rect: [usize; 4], width: usize, height: usize) -> impl Iterator<Item = ((usize, usize), [usize; 4])> {
+    let [x, y, w, h] = rect;
+    let (tx0, ty0, tx1, ty1) = (x / TILE, y / TILE, (x + w).div_ceil(TILE), (y + h).div_ceil(TILE));
+    (ty0..ty1).flat_map(move |ty| {
+        (tx0..tx1).map(move |tx| {
+            let r = [tx * TILE, ty * TILE, TILE.min(width - tx * TILE), TILE.min(height - ty * TILE)];
+            ((tx, ty), r)
+        })
+    })
+}
+
+pub(crate) fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> [usize; 4] {
+    let Some(a) = a else { return b };
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
+fn read_grid<T: terrain::grid::Pixel>(g: &Grid<T>, [x0, y0, w, h]: [usize; 4]) -> Vec<T> {
+    let mut v = Vec::with_capacity(w * h);
+    for y in y0..y0 + h {
+        v.extend_from_slice(&g.data[y * g.width + x0..][..w]);
+    }
+    v
+}
+
+fn write_grid<T: terrain::grid::Pixel>(g: &mut Grid<T>, [x0, y0, w, h]: [usize; 4], values: &[T]) {
+    for y in 0..h {
+        let row = (y0 + y) * g.width + x0;
+        g.data[row..row + w].copy_from_slice(&values[y * w..][..w]);
+    }
+}
+
+fn read_weights(p: &PackedWeights, [x0, y0, w, h]: [usize; 4]) -> Vec<WeightTexel> {
+    let mut v = Vec::with_capacity(w * h);
+    for y in y0..y0 + h {
+        let i = y * p.width + x0;
+        v.extend(p.indices[i..i + w].iter().copied().zip(p.weights[i..i + w].iter().copied()));
+    }
+    v
+}
+
+fn write_weights(p: &mut PackedWeights, [x0, y0, w, h]: [usize; 4], values: &[WeightTexel]) {
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y0 + y) * p.width + x0 + x;
+            (p.indices[i], p.weights[i]) = values[y * w + x];
+        }
+    }
+}
+
+/// Weight eines Layers an einem gepackten Texel.
+pub fn texel_weight(t: &WeightTexel, layer: usize) -> u8 {
+    (0..SLOTS).find(|&s| t.1[s] > 0 && t.0[s] as usize == layer).map_or(0, |s| t.1[s])
+}
+
+impl WeightStore {
+    /// Alle Layer, die in `texels` Gewicht haben, bekommen `rect` als geändert.
+    fn mark(&mut self, rect: [usize; 4], texels: &[WeightTexel]) {
+        let mut seen = [false; 256];
+        for (idx, w) in texels {
+            for s in 0..SLOTS {
+                if w[s] > 0 {
+                    seen[idx[s] as usize] = true;
+                }
+            }
+        }
+        for (l, _) in seen.iter().enumerate().filter(|(_, s)| **s) {
+            if l < self.dirty.len() {
+                self.dirty[l] = Some(union(self.dirty[l], rect));
+            }
+        }
+    }
+}
+
+/// Was beim Speichern geschrieben wird (Ziele vorab auf Schreibschutz geprüft).
+#[derive(Default)]
+pub(crate) struct RasterSavePlan {
+    heights: Option<PathBuf>,
+    /// (Layer, Ziel, bisherige Datei)
+    weights: Vec<(usize, PathBuf, Option<PathBuf>)>,
+}
+
+impl MapDocument {
+    // ------------------------------------------------------------------ Heightmap
+
+    /// Heightmap anhängen (die App lädt sie ohnehin für das Rendering). Verwirft frühere Änderungen.
+    pub fn attach_heightmap(&mut self, grid: Grid<u16>) {
+        self.rasters.heights = Some(HeightStore { grid, dirty: false });
+    }
+
+    /// Heightmap aus `heightMapId` laden, falls noch nicht angehängt.
+    pub fn load_heightmap(&mut self) -> Result<()> {
+        if self.rasters.heights.is_some() {
+            return Ok(());
+        }
+        let file = self.heightmap_file().ok_or_else(|| SceneError::Invalid("Terrain ohne heightMapId/<File>".into()))?;
+        let path = self.file(file).map(|f| f.path.clone()).expect("geprüft");
+        let grid = terrain::png_io::load_heightmap(&path).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+        self.attach_heightmap(grid);
+        Ok(())
+    }
+
+    pub fn heightmap(&self) -> Option<&Grid<u16>> {
+        self.rasters.heights.as_ref().map(|h| &h.grid)
+    }
+
+    fn heightmap_file(&self) -> Option<u32> {
+        let t = self.terrain_node()?;
+        let id = self.attr(t, "heightMapId")?.trim().parse().ok()?;
+        self.file(id).map(|_| id)
+    }
+
+    /// Ändert ein Rechteck der Heightmap (Teil des offenen Strichs bzw. der Transaktion, sonst eigener
+    /// Undo-Schritt `label`). Rückgabe: geänderte Texel.
+    pub fn edit_heights(&mut self, label: &str, rect: [usize; 4], f: impl FnOnce(&mut Grid<u16>, [usize; 4])) -> Result<usize> {
+        let store = self.rasters.heights.as_mut().ok_or_else(|| SceneError::Invalid("keine Heightmap geladen".into()))?;
+        let (w, h) = (store.grid.width, store.grid.height);
+        let Some(rect) = clip(rect, w, h) else { return Ok(0) };
+        if let Some(s) = &mut self.stroke {
+            for (t, r) in tiles(rect, w, h) {
+                s.heights.entry(t).or_insert_with(|| read_grid(&store.grid, r));
+            }
+        }
+        let before = read_grid(&store.grid, rect);
+        f(&mut store.grid, rect);
+        let after = read_grid(&store.grid, rect);
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        if changed == 0 {
+            return Ok(0);
+        }
+        store.dirty = true;
+        self.changes.heights_changed.push(rect);
+        if self.stroke.is_some() {
+            self.revision += 1;
+        } else {
+            self.record_raster_edit(label, RasterDelta::Heights { rect, before, after });
+        }
+        Ok(changed)
+    }
+
+    // ------------------------------------------------------------------ Weights
+
+    /// Gepackte Weight-Maps anhängen (Layer-Index = Position der `<Layer>`). Verwirft frühere Änderungen.
+    pub fn attach_terrain_weights(&mut self, packed: PackedWeights) {
+        let n = self.weight_files().len();
+        self.rasters.weights = Some(WeightStore { packed, dirty: vec![None; n] });
+    }
+
+    pub fn terrain_weights(&self) -> Option<&PackedWeights> {
+        self.rasters.weights.as_ref().map(|w| &w.packed)
+    }
+
+    /// `weightMapId` je `<Layer>` (Dokumentreihenfolge = Layer-Index).
+    fn weight_files(&self) -> Vec<Option<u32>> {
+        let Some(t) = self.terrain_node() else { return Vec::new() };
+        let doc = self.document();
+        let Some(layers) = doc.find(t, "Layers") else { return Vec::new() };
+        doc.children(layers)
+            .filter(|&c| doc.tag(c) == "Layer")
+            .map(|c| doc.get(c, "weightMapId").and_then(|v| v.trim().parse::<u32>().ok()).filter(|&id| self.file(id).is_some()))
+            .collect()
+    }
+
+    /// Ändert ein Rechteck der gepackten Weights (wie [`Self::edit_heights`]).
+    pub fn edit_weights(&mut self, label: &str, rect: [usize; 4], f: impl FnOnce(&mut PackedWeights, [usize; 4])) -> Result<usize> {
+        let store = self.rasters.weights.as_mut().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let (w, h) = (store.packed.width, store.packed.height);
+        let Some(rect) = clip(rect, w, h) else { return Ok(0) };
+        if let Some(s) = &mut self.stroke {
+            for (t, r) in tiles(rect, w, h) {
+                s.weights.entry(t).or_insert_with(|| read_weights(&store.packed, r));
+            }
+        }
+        let before = read_weights(&store.packed, rect);
+        f(&mut store.packed, rect);
+        let after = read_weights(&store.packed, rect);
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        if changed == 0 {
+            return Ok(0);
+        }
+        store.mark(rect, &before);
+        store.mark(rect, &after);
+        self.changes.weights_changed.push(rect);
+        if self.stroke.is_some() {
+            self.revision += 1;
+        } else {
+            self.record_raster_edit(label, RasterDelta::Weights { rect, before, after });
+        }
+        Ok(changed)
+    }
+
+    // ------------------------------------------------------------------ Striche
+
+    /// Beginnt einen Pinselstrich (= ein Undo-Schritt `label`) bis [`Self::end_stroke`]. Heightmap, Weights und
+    /// Data Planes sichern dabei nur den Vorher-Zustand berührter Kacheln.
+    pub fn begin_stroke(&mut self, label: &str) {
+        if self.stroke.is_none() {
+            self.begin_transaction(label);
+            self.stroke = Some(Stroke::default());
+        }
+    }
+
+    /// Schließt den Strich ab (ein Undo-Schritt, leer = keiner).
+    pub fn end_stroke(&mut self) {
+        self.commit_transaction();
+    }
+
+    pub fn in_stroke(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    /// Vorher-Zustand der Plane-Kacheln im Rechteck sichern (nur im Strich).
+    pub(crate) fn stroke_plane_tiles(&mut self, file_id: u32, rect: [usize; 4]) {
+        let (Some(s), Some(img)) = (self.stroke.as_mut(), self.planes.loaded.get(&file_id).map(|p| &p.image)) else { return };
+        let (w, h) = (img.width(), img.height());
+        for ((tx, ty), r) in tiles(rect, w, h) {
+            s.planes.entry((file_id, tx, ty)).or_insert_with(|| crate::planes::read_rect(img, r));
+        }
+    }
+
+    /// Strich in Deltas umwandeln (Kacheln mit Änderung). Liefert (Raster, Planes).
+    pub(crate) fn take_stroke_deltas(&mut self) -> (Vec<RasterDelta>, Vec<crate::planes::PlaneDelta>) {
+        let Some(s) = self.stroke.take() else { return Default::default() };
+        let mut raster = Vec::new();
+        if let Some(store) = &self.rasters.heights {
+            let (w, h) = (store.grid.width, store.grid.height);
+            for ((tx, ty), before) in s.heights {
+                let rect = clip([tx * TILE, ty * TILE, TILE, TILE], w, h).expect("Kachel im Bild");
+                let after = read_grid(&store.grid, rect);
+                if after != before {
+                    raster.push(RasterDelta::Heights { rect, before, after });
+                }
+            }
+        }
+        if let Some(store) = &self.rasters.weights {
+            let (w, h) = (store.packed.width, store.packed.height);
+            for ((tx, ty), before) in s.weights {
+                let rect = clip([tx * TILE, ty * TILE, TILE, TILE], w, h).expect("Kachel im Bild");
+                let after = read_weights(&store.packed, rect);
+                if after != before {
+                    raster.push(RasterDelta::Weights { rect, before, after });
+                }
+            }
+        }
+        let mut planes = Vec::new();
+        for ((file_id, tx, ty), before) in s.planes {
+            let Some(img) = self.planes.loaded.get(&file_id).map(|p| &p.image) else { continue };
+            let rect = clip([tx * TILE, ty * TILE, TILE, TILE], img.width(), img.height()).expect("Kachel im Bild");
+            let after = crate::planes::read_rect(img, rect);
+            if after != before {
+                planes.push(crate::planes::PlaneDelta { file_id, rect, before, after });
+            }
+        }
+        (raster, planes)
+    }
+
+    /// Strich verwerfen: Vorher-Zustand aller berührten Kacheln zurückschreiben.
+    pub(crate) fn cancel_stroke(&mut self) {
+        let (raster, planes) = self.take_stroke_deltas();
+        self.apply_rasters(&raster, true);
+        for d in planes.iter().rev() {
+            d.undo(&mut self.planes);
+            self.changes.planes_changed.push((d.file_id, d.rect));
+        }
+    }
+
+    pub(crate) fn apply_rasters(&mut self, deltas: &[RasterDelta], undo: bool) {
+        if deltas.is_empty() {
+            return;
+        }
+        self.revision += 1;
+        let ordered: Box<dyn Iterator<Item = &RasterDelta>> = if undo { Box::new(deltas.iter().rev()) } else { Box::new(deltas.iter()) };
+        for d in ordered {
+            match d {
+                RasterDelta::Heights { rect, before, after } => {
+                    let Some(s) = &mut self.rasters.heights else { continue };
+                    write_grid(&mut s.grid, *rect, if undo { before } else { after });
+                    s.dirty = true;
+                    self.changes.heights_changed.push(*rect);
+                }
+                RasterDelta::Weights { rect, before, after } => {
+                    let Some(s) = &mut self.rasters.weights else { continue };
+                    write_weights(&mut s.packed, *rect, if undo { before } else { after });
+                    s.mark(*rect, before);
+                    s.mark(*rect, after);
+                    self.changes.weights_changed.push(*rect);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Speichern
+
+    /// Heightmap oder Weights seit Laden/Speichern geändert.
+    pub fn dirty_rasters(&self) -> bool {
+        self.rasters.heights.as_ref().is_some_and(|h| h.dirty) || self.rasters.weights.as_ref().is_some_and(|w| w.dirty.iter().any(Option::is_some))
+    }
+
+    /// Ziele der geänderten Raster relativ zu `base`; prüft den Schreibschutz, bevor etwas geschrieben wird.
+    pub(crate) fn raster_save_plan(&self, base: &Path) -> Result<RasterSavePlan> {
+        let mut plan = RasterSavePlan::default();
+        let target = |id: u32| -> Result<PathBuf> {
+            let f = self.file(id).expect("geprüft");
+            let t = self.path_config().resolve(base, &f.filename);
+            if self.path_config().is_protected(&t) {
+                return Err(SceneError::ProtectedPath(t));
+            }
+            Ok(t)
+        };
+        if self.rasters.heights.as_ref().is_some_and(|h| h.dirty) {
+            let id = self.heightmap_file().ok_or_else(|| SceneError::Invalid("Terrain ohne heightMapId/<File>".into()))?;
+            plan.heights = Some(target(id)?);
+        }
+        if let Some(w) = &self.rasters.weights {
+            let files = self.weight_files();
+            for (layer, d) in w.dirty.iter().enumerate() {
+                if d.is_none() {
+                    continue;
+                }
+                let Some(Some(id)) = files.get(layer) else { continue };
+                plan.weights.push((layer, target(*id)?, self.file(*id).map(|f| f.path.clone())));
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Schreibt die Raster nach Plan. Weight-Maps: Original lesen und nur das geänderte Rechteck aus den gepackten
+    /// Weights ersetzen (Texel mit mehr als vier Layern bleiben außerhalb davon exakt).
+    pub(crate) fn save_rasters(&mut self, plan: RasterSavePlan) -> Result<Vec<PathBuf>> {
+        let mut written = Vec::new();
+        let io = |p: &Path, e: terrain::Error| SceneError::Invalid(format!("{}: {e}", p.display()));
+        for t in plan.heights.iter().chain(plan.weights.iter().map(|w| &w.1)) {
+            if let Some(dir) = t.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
+            }
+        }
+        if let (Some(t), Some(store)) = (plan.heights, self.rasters.heights.as_mut()) {
+            let mut bytes = Vec::new();
+            terrain::png_io::write_heightmap(&mut bytes, &store.grid).map_err(|e| io(&t, e))?;
+            crate::document::write_atomic(&t, &bytes)?;
+            store.dirty = false;
+            written.push(t);
+        }
+        if let Some(store) = self.rasters.weights.as_mut() {
+            let p = &store.packed;
+            for (layer, target, source) in plan.weights {
+                let rect = store.dirty[layer].expect("im Plan");
+                let mut g = source
+                    .as_deref()
+                    .and_then(|s| terrain::png_io::load_weight(s).ok())
+                    .filter(|g| (g.width, g.height) == (p.width, p.height))
+                    .unwrap_or_else(|| {
+                        // Ohne Original: ganze Karte aus den gepackten Weights
+                        let mut g = Grid::<u8>::new(p.width, p.height);
+                        for (i, v) in g.data.iter_mut().enumerate() {
+                            *v = texel_weight(&(p.indices[i], p.weights[i]), layer);
+                        }
+                        g
+                    });
+                let [x0, y0, w, h] = rect;
+                for y in y0..y0 + h {
+                    for x in x0..x0 + w {
+                        let i = y * p.width + x;
+                        g.data[i] = texel_weight(&(p.indices[i], p.weights[i]), layer);
+                    }
+                }
+                let mut bytes = Vec::new();
+                terrain::png_io::write_weight(&mut bytes, &g).map_err(|e| io(&target, e))?;
+                crate::document::write_atomic(&target, &bytes)?;
+                store.dirty[layer] = None;
+                written.push(target);
+            }
+        }
+        Ok(written)
+    }
+
+    /// Weltlage des Terrain-Ursprungs (für Pinsel und Abfragen).
+    pub(crate) fn terrain_origin(&self) -> Option<glam::Vec3> {
+        let t: NodeId = self.terrain_node()?;
+        Some(self.world_matrix(t).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate()))
+    }
+}

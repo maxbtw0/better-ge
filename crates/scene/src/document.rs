@@ -65,6 +65,8 @@ pub struct SaveReport {
     pub missing_relative_files: Vec<String>,
     /// Geschriebene Data Planes (GDM/GRLE).
     pub planes: Vec<PathBuf>,
+    /// Geschriebene Heightmap/Weight-Maps (PNG).
+    pub rasters: Vec<PathBuf>,
 }
 
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
@@ -82,8 +84,12 @@ pub struct MapDocument {
     history: History,
     pub(crate) changes: ChangeSet,
     pub(crate) planes: crate::planes::Planes,
+    /// Heightmap und Textur-Weights (Terrain-Pinsel).
+    pub(crate) rasters: crate::terrain_edit::Rasters,
+    /// Offener Pinselstrich (Kachel-Undo, siehe `terrain_edit`).
+    pub(crate) stroke: Option<crate::terrain_edit::Stroke>,
     /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
-    revision: u64,
+    pub(crate) revision: u64,
     max_node_id: u32,
     pin_persp: bool,
     timings: LoadTimings,
@@ -205,6 +211,8 @@ impl MapDocument {
             history: History::default(),
             changes: ChangeSet::default(),
             planes: Default::default(),
+            rasters: Default::default(),
+            stroke: None,
             revision: 0,
             max_node_id,
             pin_persp: false,
@@ -731,6 +739,18 @@ impl MapDocument {
         }
     }
 
+    pub(crate) fn record_raster_edit(&mut self, label: &str, delta: crate::terrain_edit::RasterDelta) {
+        self.revision += 1;
+        match &mut self.history.open {
+            Some(tx) => tx.raster.push(delta),
+            None => {
+                let mut e = self.history.new_entry(label);
+                e.raster.push(delta);
+                self.history.push(e);
+            }
+        }
+    }
+
     pub(crate) fn record_plane_edit(&mut self, label: &str, delta: crate::planes::PlaneDelta) {
         self.revision += 1;
         match &mut self.history.open {
@@ -996,14 +1016,19 @@ impl MapDocument {
 
     /// Close the open transaction (no-op if none / empty).
     pub fn commit_transaction(&mut self) {
-        if let Some(e) = self.history.open.take() {
+        let (raster, planes) = self.take_stroke_deltas();
+        if let Some(mut e) = self.history.open.take() {
+            e.raster.extend(raster);
+            e.planes.extend(planes);
             self.history.push(e);
         }
     }
 
     /// Undo everything done in the open transaction and drop it.
     pub fn cancel_transaction(&mut self) {
+        self.cancel_stroke();
         if let Some(e) = self.history.open.take() {
+            self.apply_rasters(&e.raster, true);
             for d in e.deltas.iter().rev() {
                 d.undo(&mut self.doc);
             }
@@ -1050,6 +1075,7 @@ impl MapDocument {
         self.apply_planes(&e.planes, true);
         self.apply_splines(&e.splines, true);
         self.apply_meshes(&e.meshes, true);
+        self.apply_rasters(&e.raster, true);
         self.history.redo.push(e);
         true
     }
@@ -1064,6 +1090,7 @@ impl MapDocument {
         self.apply_planes(&e.planes, false);
         self.apply_splines(&e.splines, false);
         self.apply_meshes(&e.meshes, false);
+        self.apply_rasters(&e.raster, false);
         self.history.undo.push(e);
         true
     }
@@ -1083,6 +1110,7 @@ impl MapDocument {
             || self.history.top_id() != self.history.saved_id
             || self.history.open.as_ref().is_some_and(|e| !e.is_empty())
             || !self.dirty_planes().is_empty()
+            || self.dirty_rasters()
     }
 
     /// Pending change events since the last call.
@@ -1679,7 +1707,9 @@ impl MapDocument {
             }
         }
         // Data Planes zuerst (prüft den Schreibschutz aller Ziele, bevor etwas geschrieben wird).
+        let raster_plan = self.raster_save_plan(&new_base)?;
         let planes_written = self.save_planes(&new_base)?;
+        let rasters_written = self.save_rasters(raster_plan)?;
         if let Some((t, r)) = opts.persp {
             self.set_persp_camera(t, r)?;
         }
@@ -1696,7 +1726,7 @@ impl MapDocument {
             _ => None,
         };
         write_atomic(&target, &bytes)?;
-        let mut report = SaveReport { i3d: target.clone(), planes: planes_written, ..Default::default() };
+        let mut report = SaveReport { i3d: target.clone(), planes: planes_written, rasters: rasters_written, ..Default::default() };
         if let Some((p, encode)) = shapes_plan {
             if encode {
                 write_atomic(&p, shapes_bytes.as_deref().expect("encoded"))?;

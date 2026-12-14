@@ -135,7 +135,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Entry {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty()
+        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty()
     }
 }
 
@@ -151,6 +151,8 @@ pub(crate) struct Entry {
     pub splines: Vec<SplineDelta>,
     /// Ersetzte, angelegte oder entfernte Shapes-Entities (Meshes aus Blender, Einfügen).
     pub meshes: Vec<MeshDelta>,
+    /// Heightmap-/Weight-Änderungen (Terrain-Pinsel).
+    pub raster: Vec<crate::terrain_edit::RasterDelta>,
 }
 
 /// Eine Entity der `.i3d.shapes` vor und nach einer Bearbeitung (`None` = nicht vorhanden).
@@ -192,6 +194,7 @@ impl History {
             planes: Vec::new(),
             splines: Vec::new(),
             meshes: Vec::new(),
+            raster: Vec::new(),
         }
     }
 

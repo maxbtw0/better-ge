@@ -50,6 +50,8 @@ pub struct TerrainTexState {
     disp_present: Vec<bool>,
     /// Anzahl Grund-Layer im Displacement-Array (Overlays beginnen dahinter).
     disp_base: usize,
+    /// Weights wurden bearbeitet → Farbkarte neu bauen.
+    force_color: bool,
 }
 
 /// Ergebnis des Ground-Map-Threads: (Kantenlänge, Werte) oder Fehlertext.
@@ -136,6 +138,16 @@ impl TerrainTexState {
         }
     }
 
+    /// Terrain-Pinsel/Undo: bearbeitete Weights für die Fern-Farbkarte übernehmen (wird beim nächsten
+    /// [`Self::pump`] neu gebaut).
+    pub fn weights_edited(&mut self, packed: Option<&PackedWeights>) {
+        if let Some(p) = packed {
+            self.packed = Some(Arc::new(p.clone()));
+            self.color_key = None;
+            self.force_color = true;
+        }
+    }
+
     /// Noch etwas zu tun (Weights oder Farbkarte im Bau)?
     pub fn busy(&self) -> bool {
         self.weights_rx.is_some() || self.color_rx.is_some() || self.ground_rx.is_some() || self.disp_rx.is_some()
@@ -154,7 +166,7 @@ impl TerrainTexState {
         device: &render::wgpu::Device,
         queue: &render::wgpu::Queue,
         renderer: &mut SceneRenderer,
-        map: &MapDocument,
+        map: &mut MapDocument,
         tm: Option<&TextureManager>,
         fallback: usize,
         textures_changed: bool,
@@ -215,6 +227,8 @@ impl TerrainTexState {
                         tracing::warn!("Terrain-Layer {name}: Weight-Map fehlt ({why}) – Layer trägt nichts bei");
                     }
                     log_stats(layers, &r);
+                    // Terrain-Pinsel bearbeitet die Weights im Dokument (Undo, Speichern)
+                    map.attach_terrain_weights(r.packed.clone());
                     self.packed = Some(Arc::new(r.packed));
                     self.weights_rx = None;
                     changed = true;
@@ -249,7 +263,7 @@ impl TerrainTexState {
             }
         }
         // Layer-Tabelle
-        if textures_changed || changed || fallback != self.fallback {
+        if textures_changed || changed || fallback != self.fallback || self.force_color {
             let descs = layer_descs(layers, tm, &self.disp_present);
             renderer.set_terrain_noise(noise_texture(layers, tm));
             renderer.set_terrain_layers(
@@ -273,6 +287,7 @@ impl TerrainTexState {
                 let key = (key_fallback, key_colors);
                 if self.color_key.as_ref() != Some(&key) {
                     self.color_key = Some(key);
+                    self.force_color = false;
                     let p = p.clone();
                     let (tx, rx) = channel();
                     let _ = std::thread::Builder::new().name("terrain-colormap".into()).spawn(move || {

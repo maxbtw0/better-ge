@@ -1,0 +1,50 @@
+# Terrain-Pinsel (Fenster „Terrain Brushes“)
+
+Stand 2026-12-14. Fenster → Map → **Terrain Brushes** bzw. die Pinsel-Knöpfe der Werkzeugleiste (Terrain formen, Bodentextur,
+Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es geht um das Arbeitsgefühl, nicht um eine
+1:1-Kopie. Die prozedurale Platzierung wird anders gelöst und ist noch nicht enthalten.
+
+## Bedienung
+- **Reiter:** Höhe, Textur, Foliage, Info, Mesh. Ein Werkzeugleisten-Knopf öffnet das Fenster mit seinem Reiter und schaltet
+  den Malmodus ein; ein zweiter Klick schaltet ihn aus. Im Fenster: Schalter „Pinsel aktiv“. Schließen des Fensters beendet
+  den Malmodus. Ohne Malmodus wählt ein Klick im Viewport wie gewohnt aus.
+- **Maustasten:** LMT/MMT/RMT haben je eine Operation (GE-Standard: Hinzufügen / Glätten bzw. – / Entfernen). Bei gedrückter
+  **Alt**-Taste gehören alle Tasten der Kamera; die Operation „Kamera“ lässt eine Taste dauerhaft navigieren.
+- **Strg+Mausrad** ändert die Pinselgröße, **Strg+R** übernimmt den Wert unter dem Pinsel (Tastenkürzel einstellbar):
+  Höhe → „Ersetzen“-Höhe, Textur → Layer (bevorzugt sein CombinedLayer), Foliage → FoliageType **mit Wachstumszustand**,
+  Info → Wert, Mesh → Vorlagen aus der Auswahl.
+- **Ein Strich = ein Undo-Schritt** (`MapDocument::begin_stroke`/`end_stroke`), Speichern mit Strg+S.
+- **Voreinstellungen** je Reiter (Abschnitt „Pinsel“), werden mit allen Pinsel-Einstellungen in `config.ron` gespeichert.
+
+## Operationen (`scene::brush`)
+| Reiter | Operationen | Daten |
+|---|---|---|
+| Höhe | Hinzufügen, Entfernen, Glätten, Ersetzen (Zielhöhe, Limit nur anheben/absenken), Erodieren (Tropfen) | Heightmap (`heightMapId`, 16 bit) |
+| Textur | Hinzufügen, Entfernen; Limit-To: Neigung, nur auf Textur, nur bei Foliage (+ Zustand) | Weight-Maps (je `<Layer>`) |
+| Foliage | Hinzufügen (Typ + Zustand), Entfernen (nur dieser Typ); Limit-To wie Textur | FoliageMultiLayer-GDM |
+| Info | Hinzufügen (Wert in Gruppe/Kanälen), Entfernen (nur dieser Wert oder jeder) | InfoLayer-GRLE |
+| Mesh | Hinzufügen (Kopien der Vorlagen, Abstand min–max, Neigung, Skalierung, Y-Drehung, am Gelände ausrichten), Entfernen (Kinder der Zielgruppe) | Szenengraph |
+
+Stärke je Abdruck = Deckkraft · Falloff (Härte, Rund/Quadratisch) · Rauschen (fBm: Saat, Beständigkeit, Frequenz in 1/m,
+Oktaven; optional nur auf Hinzufügen/Ersetzen), skaliert mit der Zeit seit dem letzten Abdruck. Eigene Festlegungen [H]:
+Anheben = Deckkraft · Radius · 1 m/s, Glätten/Ersetzen/Dichte `1 − (1 − a)^(dt · 10)`, Glätten = Box-Filter (Radius ≈ 10 %
+des Pinsels). Textur „Hinzufügen“ setzt den Texel exklusiv auf einen Layer (die Basegame-Weights sind eine geditherte
+Index-Karte, `docs/format/terrain.md`); bei CombinedLayern wählt ein Rauschmuster (Flecken von einigen Metern) die Variante
+01/02. Foliage/Info: halbe Deckkraft dithert (ein Teil der Texel).
+
+## Technik
+- Heightmap und gepackte Weights hängen im Dokument (`scene::terrain_edit`): die App übergibt sie nach dem Laden
+  (`attach_heightmap`, `attach_terrain_weights`). Striche sichern je berührter 64²-Kachel einmal den Vorher-Zustand
+  (Heightmap, Weights, Data Planes) und erzeugen beim Abschluss Deltas nur für geänderte Kacheln.
+- `ChangeSet::heights_changed`/`weights_changed` → Renderer: GPU-Teilupload, **Teilupdate der LOD-Pyramide** (Min/Max und
+  Höhenfehler je 64er-Block, identisch zum Neuaufbau, Test `update_rect_matches_full_rebuild`), betroffene Foliage-Zellen
+  neu, CPU-Kopie für Raycasts. Nach dem Strich: terrainDecals neu projizieren, Fern-Farbkarte neu bauen.
+- Speichern: Heightmap als 16-bit-Grau-PNG; Weight-Maps: Original lesen, nur das geänderte Rechteck je Layer aus den gepackten
+  Weights ersetzen (Texel mit mehr als vier Layern bleiben außerhalb exakt). Schreibschutz (`$data`) wird vor dem
+  Schreiben geprüft.
+- mapUS (Release): Abdruck Höhe r = 20 m 0,02 ms, Glätten 0,04 ms, Textur/Foliage r = 10 m 0,03 ms; LOD-Teilupdate ≈ 1 ms.
+
+## Offen
+- GE-Test T13 (`docs/ge-tests.md`): übernimmt der GE unsere PNGs, sieht alles gleich aus?
+- Prozedurale Platzierung (eigener Ansatz), Anzeige „Verarbeitete Höhe“, Foliage-Kanal-Checkboxen wie im GE.
+- Raten und Erosionsparameter gegen das GE-Gefühl abstimmen (Nutzer-Feedback).

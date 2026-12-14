@@ -36,6 +36,7 @@ mod scene_model;
 mod scripts;
 mod skinning;
 mod settings;
+mod terrain_brush;
 mod terrain_decals;
 mod terrain_tex;
 mod textures;

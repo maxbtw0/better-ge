@@ -38,6 +38,8 @@ pub struct TerrainData {
     root_size: u32,
     /// Min/Max-Rohwerte je Knoten: `levels[0]` = Blöcke à PATCH_QUADS Texel, jede weitere Stufe halbiert.
     levels: Vec<Level>,
+    /// Höhenfehler (m) je Stufe und Block à PATCH_QUADS Texel (Grundlage von [`Level::error`], Teilupdates).
+    block_err: Vec<Vec<f32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +76,7 @@ impl TerrainData {
             model,
             root_size,
             levels: Vec::new(),
+            block_err: Vec::new(),
         };
         t.build_pyramid();
         t
@@ -120,58 +123,126 @@ impl TerrainData {
         self.build_errors();
     }
 
-    /// Höhenfehler je Knoten und Stufe (siehe [`Level::error`]).
+    /// Höhenfehler je Knoten und Stufe (siehe [`Level::error`]): erst je Block à [`PATCH_QUADS`] Texel und
+    /// Stufe ([`Self::block_error`]), dann je Knoten das Maximum seiner Blöcke und Kinder.
     fn build_errors(&mut self) {
-        let (w, hgt) = (self.width, self.height);
+        let n0 = self.levels[0].n;
+        self.block_err = vec![vec![0.0; (n0 * n0) as usize]; self.levels.len()];
         for level in 1..self.levels.len() {
-            let s = 1u32 << level;
+            for bz in 0..n0 {
+                for bx in 0..n0 {
+                    self.block_err[level][(bz * n0 + bx) as usize] = self.block_error(bx, bz, level);
+                }
+            }
+        }
+        self.aggregate_errors(0, 0, n0, n0);
+    }
+
+    /// Größter Höhenfehler (m) der Stride-`2^level`-Oberfläche gegenüber der vollen Heightmap über die Texel des
+    /// Blocks (inkl. gemeinsamer Randtexel, die zu beiden Nachbarn gehören). Exakt: Die Stride-1-Triangulierung
+    /// verfeinert jede gröbere, die Differenz ist stückweise linear mit Maxima an den Texeln.
+    fn block_error(&self, bx: u32, bz: u32, level: usize) -> f32 {
+        let (w, hgt) = (self.width, self.height);
+        let (x0, z0) = (bx * PATCH_QUADS, bz * PATCH_QUADS);
+        if x0 >= w || z0 >= hgt {
+            return 0.0;
+        }
+        let (x1, z1) = ((x0 + PATCH_QUADS).min(w - 1), (z0 + PATCH_QUADS).min(hgt - 1));
+        let s = 1u32 << level;
+        let r = |px: u32, pz: u32| self.heights[(pz * w + px) as usize] as f32;
+        let mut err = 0f32;
+        for z in z0..=z1 {
+            let gz = z / s * s;
+            let fz = (z - gz) as f32 / s as f32;
+            let zz = (gz + s).min(hgt - 1);
+            for x in x0..=x1 {
+                let gx = x / s * s;
+                let fx = (x - gx) as f32 / s as f32;
+                if fx == 0.0 && fz == 0.0 {
+                    continue;
+                }
+                let xx = (gx + s).min(w - 1);
+                let (a, b, c, d) = (r(gx, gz), r(xx, gz), r(gx, zz), r(xx, zz));
+                let lin = if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) };
+                err = err.max((lin - r(x, z)).abs());
+            }
+        }
+        err * self.height_scale / 65535.0
+    }
+
+    /// Knotenfehler aller Stufen für die Blöcke `bx0..bx1` × `bz0..bz1` (exklusiv) neu bilden.
+    fn aggregate_errors(&mut self, bx0: u32, bz0: u32, bx1: u32, bz1: u32) {
+        let n0 = self.levels[0].n;
+        for level in 1..self.levels.len() {
             let n = self.levels[level].n;
-            let size = PATCH_QUADS << level;
-            let mut err = vec![0f32; (n * n) as usize];
-            for z in 0..hgt {
-                let nz = (z / size).min(n - 1);
-                let gz = z / s * s;
-                let fz = (z - gz) as f32 / s as f32;
-                let z1 = (gz + s).min(hgt - 1);
-                for x in 0..w {
-                    let gx = x / s * s;
-                    let fx = (x - gx) as f32 / s as f32;
-                    if fx == 0.0 && fz == 0.0 {
-                        continue;
+            let per = 1u32 << level; // Blöcke je Knotenkante
+            for nz in bz0 / per..bz1.div_ceil(per).min(n) {
+                for nx in bx0 / per..bx1.div_ceil(per).min(n) {
+                    let mut e = 0f32;
+                    for bz in nz * per..((nz + 1) * per).min(n0) {
+                        for bx in nx * per..((nx + 1) * per).min(n0) {
+                            e = e.max(self.block_err[level][(bz * n0 + bx) as usize]);
+                        }
                     }
-                    let x1 = (gx + s).min(w - 1);
-                    let r = |px: u32, pz: u32| self.heights[(pz * w + px) as usize] as f32;
-                    let (a, b, c, d) = (r(gx, gz), r(x1, gz), r(gx, z1), r(x1, z1));
-                    let lin = if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) };
-                    let e = (lin - r(x, z)).abs();
-                    // Texel auf einer Knotengrenze gehören zu beiden Nachbarn
-                    let nx = (x / size).min(n - 1);
-                    let px = if x % size == 0 && x > 0 { (x / size - 1).min(n - 1) } else { nx };
-                    let pz = if z % size == 0 && z > 0 { (z / size - 1).min(n - 1) } else { nz };
-                    for kz in [pz, nz] {
-                        for kx in [px, nx] {
-                            let k = (kz * n + kx) as usize;
-                            if e > err[k] {
-                                err[k] = e;
-                            }
+                    let child = &self.levels[level - 1];
+                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        e = e.max(child.error[((nz * 2 + dz) * child.n + nx * 2 + dx) as usize]);
+                    }
+                    self.levels[level].error[(nz * n + nx) as usize] = e;
+                }
+            }
+        }
+    }
+
+    /// Ersetzt die Höhen im Texel-Rechteck `[x, z, w, h]` (zeilenweise `values`) und aktualisiert Min/Max und
+    /// Höhenfehler nur der betroffenen Blöcke und Knoten (Terrain-Pinsel).
+    pub fn update_rect(&mut self, [x, z, w, h]: [u32; 4], values: &[u16]) {
+        assert_eq!(values.len(), (w * h) as usize, "Rechteckgröße");
+        if w == 0 || h == 0 {
+            return;
+        }
+        for row in 0..h {
+            let i = ((z + row) * self.width + x) as usize;
+            self.heights[i..i + w as usize].copy_from_slice(&values[(row * w) as usize..][..w as usize]);
+        }
+        let n0 = self.levels[0].n;
+        // Ein Block mehr je Seite: gemeinsame Randtexel und Zellen gröberer Stufen reichen in den Nachbarn.
+        let (bx0, bz0) = ((x / PATCH_QUADS).saturating_sub(1), (z / PATCH_QUADS).saturating_sub(1));
+        let (bx1, bz1) = (((x + w) / PATCH_QUADS + 2).min(n0), ((z + h) / PATCH_QUADS + 2).min(n0));
+        for bz in bz0..bz1 {
+            for bx in bx0..bx1 {
+                let (tx0, tz0) = (bx * PATCH_QUADS, bz * PATCH_QUADS);
+                let mut mm = (u16::MAX, 0u16);
+                if tx0 < self.width && tz0 < self.height {
+                    let (tx1, tz1) = ((tx0 + PATCH_QUADS).min(self.width - 1), (tz0 + PATCH_QUADS).min(self.height - 1));
+                    for tz in tz0..=tz1 {
+                        for &v in &self.heights[(tz * self.width + tx0) as usize..=(tz * self.width + tx1) as usize] {
+                            mm = (mm.0.min(v), mm.1.max(v));
                         }
                     }
                 }
-            }
-            let scale = self.height_scale / 65535.0;
-            // Kindfehler einschließen (Knoten kann gröber sein als jedes Kind, nie feiner)
-            let child = &self.levels[level - 1];
-            for zz in 0..n {
-                for xx in 0..n {
-                    let mut e = err[(zz * n + xx) as usize] * scale;
-                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        e = e.max(child.error[((zz * 2 + dz) * child.n + xx * 2 + dx) as usize]);
-                    }
-                    err[(zz * n + xx) as usize] = e;
+                self.levels[0].minmax[(bz * n0 + bx) as usize] = mm;
+                for level in 1..self.levels.len() {
+                    self.block_err[level][(bz * n0 + bx) as usize] = self.block_error(bx, bz, level);
                 }
             }
-            self.levels[level].error = err;
         }
+        for level in 1..self.levels.len() {
+            let n = self.levels[level].n;
+            let per = 1u32 << level;
+            for nz in bz0 / per..bz1.div_ceil(per).min(n) {
+                for nx in bx0 / per..bx1.div_ceil(per).min(n) {
+                    let prev = &self.levels[level - 1];
+                    let mut mm = (u16::MAX, 0u16);
+                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let p = prev.minmax[((nz * 2 + dz) * prev.n + nx * 2 + dx) as usize];
+                        mm = (mm.0.min(p.0), mm.1.max(p.1));
+                    }
+                    self.levels[level].minmax[(nz * n + nx) as usize] = mm;
+                }
+            }
+        }
+        self.aggregate_errors(bx0, bz0, bx1, bz1);
     }
 
     /// Höhenfehler (m) eines gewählten Chunks gegenüber der vollen Heightmap (0 bei Stride 1).
@@ -558,6 +629,46 @@ mod tests {
         }
         assert!(worst.0 <= ratio * worst.1 + 1e-3, "Chunk mit Fehler {:.3} m bei {:.0} m (stride {})", worst.0, worst.1, worst.2);
         assert!(out.len() < 6000, "{} Chunks", out.len());
+    }
+
+    /// Terrain-Pinsel: Teilupdate ergibt dieselbe Pyramide und dieselben Fehler wie ein Neuaufbau.
+    #[test]
+    fn update_rect_matches_full_rebuild() {
+        let mut t = bumpy_small();
+        let (x, z, w, h) = (150u32, 70u32, 40u32, 90u32);
+        let vals: Vec<u16> = (0..w * h).map(|i| (i * 37 % 60000) as u16).collect();
+        t.update_rect([x, z, w, h], &vals);
+        let mut heights = t.heights.clone();
+        for row in 0..h {
+            for col in 0..w {
+                heights[((z + row) * t.width + x + col) as usize] = vals[(row * w + col) as usize];
+            }
+        }
+        let full = TerrainData::new(t.width, t.height, heights, t.height_scale, t.units_per_pixel, t.model);
+        assert_eq!(t.heights, full.heights);
+        for (a, b) in t.levels.iter().zip(&full.levels) {
+            assert_eq!(a.minmax, b.minmax);
+            assert_eq!(a.error, b.error);
+        }
+    }
+
+    /// Kosten eines Teilupdates auf 2049² (Pinselabdruck 40², Undo-Kachel 64²).
+    #[test]
+    #[ignore]
+    fn update_rect_timing_2049() {
+        let mut t = bumpy();
+        let v = vec![31000u16; 40 * 40];
+        let s = std::time::Instant::now();
+        for i in 0..100 {
+            t.update_rect([500 + i, 700, 40, 40], &v);
+        }
+        eprintln!("update_rect 40²: {:.3} ms", s.elapsed().as_secs_f64() * 10.0);
+    }
+
+    fn bumpy_small() -> TerrainData {
+        let w = 257u32;
+        let heights = (0..w * w).map(|i| (30000.0 + 2000.0 * ((i % w) as f32 * 0.4).sin() * ((i / w) as f32 * 0.3).sin()) as u16).collect();
+        TerrainData::new(w, w, heights, 255.0, 1.0, Mat4::IDENTITY)
     }
 
     #[test]

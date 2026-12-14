@@ -204,6 +204,15 @@ impl FoliageGpu {
         hit
     }
 
+    /// Zellen im lokalen Rechteck `lo..hi` (m) verwerfen, z. B. nach Höhenänderung (Terrain-Pinsel).
+    pub fn invalidate_rect(&mut self, lo: glam::Vec2, hi: glam::Vec2) {
+        if let Some(f) = &mut self.field {
+            if f.invalidate_rect(lo, hi) > 0 {
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Zellen nachführen, Instanzen hochladen, Sichtbarkeit bei Kamera-/Datenänderung neu bauen.
     /// `materials(i)` → (darstellbar, Billboard).
     #[allow(clippy::too_many_arguments)]

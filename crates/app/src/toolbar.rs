@@ -59,7 +59,7 @@ impl ToolbarItem {
             PaintTexture => "Bodentextur malen",
             PaintFoliage => "Foliage malen",
             PaintInfoLayer => "Info-Layer malen",
-            PaintPlacement => "Prozentuale Platzierung",
+            PaintPlacement => "Prozedurale Platzierung",
         }
     }
 
@@ -113,9 +113,16 @@ impl ToolbarItem {
         }
     }
 
-    /// Malwerkzeuge: bisher nur als Symbol hinterlegt.
-    pub fn is_paint_tool(self) -> bool {
-        matches!(self, PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer | PaintPlacement)
+    /// Reiter des Pinsel-Fensters (`None`: kein Pinsel bzw. noch nicht umgesetzt).
+    pub fn brush_tab(self) -> Option<crate::terrain_brush::BrushTab> {
+        use crate::terrain_brush::BrushTab;
+        match self {
+            PaintTerrain => Some(BrushTab::Height),
+            PaintTexture => Some(BrushTab::Texture),
+            PaintFoliage => Some(BrushTab::Foliage),
+            PaintInfoLayer => Some(BrushTab::Info),
+            _ => None,
+        }
     }
 }
 
@@ -177,6 +184,8 @@ pub struct ToolbarContext {
     pub undo: Option<String>,
     pub redo: Option<String>,
     pub gizmo: GizmoSettings,
+    /// Aktiver Pinsel-Reiter (Malmodus an).
+    pub brush: Option<crate::terrain_brush::BrushTab>,
 }
 
 impl ToolbarContext {
@@ -188,13 +197,15 @@ impl ToolbarContext {
             Undo => self.undo.is_some(),
             Redo => self.redo.is_some(),
             GizmoAll | GizmoMove | GizmoRotate | GizmoScale | GizmoSpace | Snap => self.has_map,
-            PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer | PaintPlacement => false,
+            PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer => self.has_map && !self.loading,
+            PaintPlacement => false,
         }
     }
 
     pub fn selected(&self, item: ToolbarItem) -> bool {
         match item {
             Snap => self.gizmo.snap.enabled,
+            _ if item.brush_tab().is_some() => item.brush_tab() == self.brush,
             _ => item.gizmo_mode().is_some_and(|m| m == self.gizmo.mode),
         }
     }
@@ -222,7 +233,7 @@ impl ToolbarContext {
     }
 
     fn disabled_tooltip(&self, item: ToolbarItem) -> String {
-        let why = if item.is_paint_tool() {
+        let why = if item == PaintPlacement {
             "kommt später"
         } else if self.loading {
             "Map wird geladen"
@@ -328,7 +339,10 @@ mod tests {
         assert!(ctx.enabled(Save) && ctx.enabled(GizmoRotate) && !ctx.enabled(Undo));
         ctx.undo = Some("Löschen".into());
         assert!(ctx.enabled(Undo) && !ctx.enabled(Redo));
-        assert!(ToolbarItem::ALL.iter().filter(|i| i.is_paint_tool()).all(|&i| !ctx.enabled(i)), "Malwerkzeuge folgen später");
+        assert!(ctx.enabled(PaintTerrain) && ctx.enabled(PaintFoliage), "Pinsel mit Map");
+        assert!(!ctx.enabled(PaintPlacement), "Prozedurale Platzierung folgt später");
+        ctx.brush = Some(crate::terrain_brush::BrushTab::Foliage);
+        assert!(ctx.selected(PaintFoliage) && !ctx.selected(PaintTerrain));
         ctx.loading = true;
         assert!(!ctx.enabled(Open) && !ctx.enabled(Save) && !ctx.enabled(New));
     }

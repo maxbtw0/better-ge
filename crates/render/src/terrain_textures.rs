@@ -444,6 +444,23 @@ impl TerrainTextures {
         self.dirty = true;
     }
 
+    /// Teilupload der gepackten Weights (`false` ohne Weights oder außerhalb).
+    pub fn update_weights(&mut self, queue: &wgpu::Queue, [x, y, w, h]: [u32; 4], indices: &[[u8; 4]], weights: &[[u8; 4]]) -> bool {
+        let (Some((tw, th, _)), Some((it, wt))) = (self.weights, &self._weight_textures) else { return false };
+        if w == 0 || h == 0 || x + w > tw || y + h > th || indices.len() != (w * h) as usize || weights.len() != indices.len() {
+            return false;
+        }
+        for (tex, data) in [(it, indices), (wt, weights)] {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(data),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
+        true
+    }
+
     pub fn set_layers(&mut self, queue: &wgpu::Queue, layers: &[TerrainLayerDesc]) {
         let gpu: Vec<GpuTerrainLayer> = layers.iter().take(MAX_TERRAIN_LAYERS).map(TerrainLayerDesc::gpu).collect();
         if !gpu.is_empty() {

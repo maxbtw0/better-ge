@@ -17,6 +17,41 @@ pub enum Tab {
     Material,
     /// Werkzeug-Fenster (nicht Teil der Workspace-Presets).
     FieldToolkit,
+    /// Terrain-Pinsel (Höhe, Textur, Foliage, Info, Mesh).
+    TerrainBrushes,
+}
+
+/// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCategory {
+    Map,
+    Vehicle,
+    Building,
+}
+
+impl WindowCategory {
+    pub const ALL: [WindowCategory; 3] = [WindowCategory::Map, WindowCategory::Vehicle, WindowCategory::Building];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowCategory::Map => "Map",
+            WindowCategory::Vehicle => "Fahrzeug",
+            WindowCategory::Building => "Gebäude",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            WindowCategory::Map => icons::MAP_TRIFOLD,
+            WindowCategory::Vehicle => icons::TRACTOR,
+            WindowCategory::Building => icons::WAREHOUSE,
+        }
+    }
+
+    /// Fenster dieser Kategorie in Menüreihenfolge.
+    pub fn tabs(self) -> Vec<Tab> {
+        Tab::MENU.into_iter().filter(|t| t.category() == Some(self)).collect()
+    }
 }
 
 impl Tab {
@@ -24,7 +59,16 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 6] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::FieldToolkit];
+    pub const MENU: [Tab; 7] =
+        [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::FieldToolkit, Tab::TerrainBrushes];
+
+    /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
+    pub fn category(self) -> Option<WindowCategory> {
+        match self {
+            Tab::FieldToolkit | Tab::TerrainBrushes => Some(WindowCategory::Map),
+            _ => None,
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -34,6 +78,7 @@ impl Tab {
             Tab::Attributes => "Attributes",
             Tab::Material => "Material",
             Tab::FieldToolkit => "Field Toolkit",
+            Tab::TerrainBrushes => "Terrain Brushes",
         }
     }
 
@@ -45,6 +90,7 @@ impl Tab {
             Tab::Attributes => icons::SLIDERS,
             Tab::Material => icons::PALETTE,
             Tab::FieldToolkit => icons::PLANT,
+            Tab::TerrainBrushes => icons::PAINT_BRUSH,
         }
     }
 
@@ -353,6 +399,19 @@ mod tests {
         assert_eq!(l.locate(Tab::FieldToolkit), Some(TabLocation::OsWindow(id)), "lässt sich herausziehen");
         l.toggle(Tab::FieldToolkit);
         assert!(!l.is_open(Tab::FieldToolkit));
+    }
+
+    #[test]
+    fn window_menu_categories() {
+        let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
+        assert_eq!(standard, Tab::ALL.to_vec().into_iter().filter(|t| standard.contains(t)).collect::<Vec<_>>());
+        assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes]);
+        assert!(WindowCategory::Vehicle.tabs().is_empty() && WindowCategory::Building.tabs().is_empty());
+        let mut l = Preset::Map.layout();
+        l.toggle(Tab::TerrainBrushes);
+        assert_eq!(l.locate(Tab::TerrainBrushes), Some(TabLocation::Main));
+        assert!(l.pop_out(Tab::TerrainBrushes, [400.0, 600.0]).is_some(), "lässt sich herausziehen");
     }
 
     #[test]

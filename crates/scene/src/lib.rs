@@ -40,6 +40,8 @@ pub mod fields;
 pub mod insert;
 mod planes;
 pub mod spline;
+pub mod terrain_edit;
+pub mod brush;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use clipboard::SceneClipboard;
