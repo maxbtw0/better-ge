@@ -14,6 +14,7 @@
 
 mod actions;
 mod app;
+mod blender_link;
 mod camera;
 mod active_camera;
 mod config;

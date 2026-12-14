@@ -152,6 +152,8 @@ pub struct BetterGeApp {
     refs_reported: bool,
     /// „Neu“ bestätigt: leere Map im nächsten Frame einsetzen (braucht den wgpu-Zustand des Frames).
     new_map_pending: bool,
+    /// Sitzung mit Blender (Datei → In Blender öffnen).
+    blender: crate::blender_link::BlenderLink,
 }
 
 impl BetterGeApp {
@@ -270,6 +272,7 @@ impl BetterGeApp {
             refs_reported: false,
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
+            blender: Default::default(),
         };
         if let Some(p) = open {
             app.start_load(ctx, p);
@@ -425,9 +428,37 @@ impl BetterGeApp {
             self.save(true);
         }
         ui.separator();
+        let has_selection = self.panels.open.as_ref().is_some_and(|o| !o.map.selection.nodes().is_empty());
+        if ui
+            .add_enabled(has_map && !loading, egui::Button::new(format!("{} In Blender öffnen", icons::CUBE)))
+            .on_hover_text("Ganze Szene in der neuesten Blender-Version öffnen; Änderungen kommen über „An Better GE senden“ zurück")
+            .clicked()
+        {
+            ui.close();
+            self.open_in_blender(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(has_map && !loading && has_selection, egui::Button::new(format!("{} Auswahl in Blender öffnen", icons::CUBE_FOCUS)))
+            .on_hover_text("Ausgewählte Objekte samt Kindern in Blender öffnen")
+            .clicked()
+        {
+            ui.close();
+            self.open_in_blender(ui.ctx(), true);
+        }
+        ui.separator();
         if ui.button(format!("{} Beenden", icons::SIGN_OUT)).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+/// Datei → In Blender öffnen (`selection`: nur die ausgewählten Teilbäume).
+    fn open_in_blender(&mut self, ctx: &egui::Context, selection: bool) {
+        let Some(o) = self.panels.open.as_ref() else { return };
+        let roots = if selection { actions::top_level(&o.map, o.map.selection.nodes()) } else { Vec::new() };
+        if selection && roots.is_empty() {
+            return;
+        }
+        self.blender.open(&o.map, &roots, self.config.blender_path.clone(), self.config.game_dir.clone(), ctx);
     }
 
     /// Menü „Einfügen“ (wie GE „Create“): alles am Ursprung, oberste Szenenebene, ein Undo-Schritt.
@@ -664,6 +695,11 @@ impl BetterGeApp {
             ui.label(RichText::new(fps).monospace())
                 .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
             ui.separator();
+            if self.blender.active() {
+                ui.label(RichText::new(format!("{} Blender", icons::CUBE)))
+                    .on_hover_text("Blender-Sitzung aktiv: „An Better GE senden“ in Blender zeigt hier die Änderungen zum Übernehmen");
+                ui.separator();
+            }
             let fol = self.panels.viewport.stats.foliage;
             if self.panels.viewport.render_settings.show_foliage && fol.generated > 0 {
                 ui.label(RichText::new(format!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
@@ -1033,6 +1069,7 @@ impl BetterGeApp {
         self.panels.viewport.splines.reset();
         self.vertex_check = Default::default();
         let skin = crate::skinning::Skinning::new(&map, &table);
+        self.blender.reset();
         self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
         if let Some(path) = path {
             self.config.push_recent(path);
@@ -1875,6 +1912,12 @@ impl eframe::App for BetterGeApp {
         }
         self.process_requests(&ctx);
         self.dialogs(&ctx);
+        if let Some(o) = self.panels.open.as_mut() {
+            self.blender.poll(&o.map, now, &ctx);
+            if self.confirm.is_none() && self.error_dialog.is_none() {
+                self.blender.dialog(&ctx, &mut o.map);
+            }
+        }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
             self.vertex_check.dialog(&ctx);
         }

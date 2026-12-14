@@ -40,6 +40,7 @@ pub struct Settings {
     pub keybinds: Keybinds,
     pub toolbar: ToolbarConfig,
     pub game_dir: PathBuf,
+    pub blender_path: Option<PathBuf>,
     pub show_terrain: bool,
     pub hide_decal_meshes: bool,
     pub textures: bool,
@@ -87,6 +88,7 @@ impl From<&AppConfig> for Settings {
             keybinds: config.keybinds.clone(),
             toolbar: config.toolbar.clone(),
             game_dir: config.game_dir.clone(),
+            blender_path: config.blender_path.clone(),
             show_terrain: config.show_terrain,
             hide_decal_meshes: config.hide_decal_meshes,
             textures: config.textures,
@@ -135,6 +137,7 @@ impl Settings {
         config.keybinds.clone_from(&self.keybinds);
         config.toolbar.clone_from(&self.toolbar);
         config.game_dir.clone_from(&self.game_dir);
+        config.blender_path.clone_from(&self.blender_path);
         config.show_terrain = self.show_terrain;
         config.hide_decal_meshes = self.hide_decal_meshes;
         config.textures = self.textures;
@@ -942,6 +945,39 @@ impl SettingsWindow {
             }
         });
         widgets::callout(ui, theme, icons::INFO, "Das Basisspiel wird nur gelesen; Speichern in diesen Ordner ist gesperrt. Referenzierte i3ds einer offenen Map folgen erst nach erneutem Öffnen.");
+        let d = &mut self.draft;
+        card(ui, theme, "Blender", |ui| {
+            ui.label(RichText::new("blender.exe").color(theme.text_strong.c()));
+            ui.label(
+                RichText::new("Leer = automatisch die neueste Installation (Steam-Bibliotheken, Program Files). Wird von Datei → In Blender öffnen benutzt.")
+                    .small()
+                    .color(theme.text_weak.c()),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mut text = d.blender_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - 230.0).max(160.0)).hint_text("automatisch");
+                if ui.add(edit).changed() {
+                    let t = text.trim();
+                    d.blender_path = (!t.is_empty()).then(|| PathBuf::from(t));
+                }
+                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
+                    let start = d.blender_path.clone().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("C:/Program Files"));
+                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("blender.exe wählen").add_filter("Blender", &["exe"]), &start);
+                    if let Some(p) = dialog.pick_file() {
+                        d.blender_path = Some(p);
+                    }
+                }
+                if ui.add_enabled(d.blender_path.is_some(), egui::Button::new("Automatisch")).clicked() {
+                    d.blender_path = None;
+                }
+            });
+            if let Some(p) = &d.blender_path {
+                if !p.is_file() {
+                    widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden – es wird automatisch gesucht.");
+                }
+            }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {

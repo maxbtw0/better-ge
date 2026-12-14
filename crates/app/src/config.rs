@@ -106,6 +106,8 @@ pub struct AppConfig {
     pub toolbar: crate::toolbar::ToolbarConfig,
     /// Installationsordner des Basisspiels (`$data` = `<game_dir>/data`, Shader unter `data/shaders`).
     pub game_dir: PathBuf,
+    /// Fester Pfad zu `blender.exe` (`None` = neueste gefundene Installation).
+    pub blender_path: Option<PathBuf>,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -309,6 +311,7 @@ impl Default for AppConfig {
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
+            blender_path: None,
         }
     }
 }
