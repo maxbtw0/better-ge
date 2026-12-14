@@ -269,3 +269,47 @@ fn map_us_brush_timings() {
     let c = map.take_changes();
     eprintln!("Rechtecke nach Undo: Höhen {}, Weights {}, Planes {}", c.heights_changed.len(), c.weights_changed.len(), c.planes_changed.len());
 }
+
+/// Review: Rechtecke außerhalb des Rasters liefern 0 statt (im Debug-Build) eines Überlaufs.
+#[test]
+fn rects_outside_the_raster_are_empty() {
+    let p = make_map("bettereditor_brush_outside");
+    let mut map = open(&p);
+    assert_eq!(map.edit_heights("x", [100, 0, 1, 1], |_, _| unreachable!()).unwrap(), 0);
+    assert_eq!(map.brush_heights(&dab(500.0, 500.0, 5.0, 1.0, 1), &HeightOp::Raise).unwrap(), 0);
+    assert_eq!(map.brush_texture(&dab(-500.0, 0.0, 5.0, 1.0, 1), &[1], PaintOp::Add, &PaintFilter::default()).unwrap(), 0);
+}
+
+/// Review: Texel mit mehr als vier Layern zwischen zwei Abdrücken bleiben beim Speichern exakt (das Top-4-Packen
+/// verliert das fünfte Gewicht, es darf aber nicht in die Datei zurückgeschrieben werden).
+#[test]
+fn saving_keeps_untouched_fifth_weights() {
+    let dir = std::env::temp_dir().join("bettereditor_brush_fifth");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let names = ["l0", "l1", "l2", "l3", "l4"];
+    let files: String = names.iter().enumerate().map(|(i, n)| format!(r#"<File fileId="{}" filename="data/{n}_weight.png"/>"#, 10 + i)).collect();
+    let layers: String = names.iter().enumerate().map(|(i, n)| format!(r#"<Layer name="{n}" weightMapId="{}"/>"#, 10 + i)).collect();
+    let xml = format!(r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="data/dem.png"/>{files}</Files><Scene>
+<TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1"><Layers>{layers}</Layers></TerrainTransformGroup></Scene></i3D>"#);
+    std::fs::write(dir.join("t.i3d"), xml).unwrap();
+    terrain::png_io::save_heightmap(dir.join("data/dem.png"), &Grid::new(65, 65)).unwrap();
+    // Texel (32, 32): fünf Layer, l4 am schwächsten; sonst überall l0
+    let t = 32 * 64 + 32;
+    for (i, n) in names.iter().enumerate() {
+        let mut g = Grid::filled(64, 64, if i == 0 { 255u8 } else { 0 });
+        g.data[t] = [60, 55, 50, 50, 40][i];
+        terrain::png_io::save_weight(dir.join(format!("data/{n}_weight.png")), &g).unwrap();
+    }
+    let mut map = MapDocument::open_with(dir.join("t.i3d"), OpenOptions { paths: PathConfig::with_data_dir("C:/nonexistent/data"), load_shapes: false }).unwrap();
+    let maps: Vec<Option<Grid<u8>>> = names.iter().map(|n| terrain::png_io::load_weight(dir.join(format!("data/{n}_weight.png"))).ok()).collect();
+    map.attach_terrain_weights(terrain::weights::pack_weights(&maps).unwrap());
+    // l4 links und rechts von (32, 32) malen → Dirty-Rechteck von l4 überdeckt den Texel
+    for x in [-20.0, 20.0] {
+        map.brush_texture(&dab(x, 0.5, 3.0, 1.0, 1), &[4], PaintOp::Add, &PaintFilter::default()).unwrap();
+    }
+    map.save(dir.join("t.i3d")).unwrap();
+    let l4 = terrain::png_io::load_weight(dir.join("data/l4_weight.png")).unwrap();
+    assert_eq!(l4.data[t], 40, "unberührtes fünftes Gewicht bleibt");
+    assert_eq!(l4.data[32 * 64 + 12], 255, "gemalter Texel");
+}

@@ -1757,6 +1757,7 @@ impl MapDocument {
         if moved {
             self.rebuild_tables();
         }
+        self.mark_rasters_saved();
         self.history.saved_id = self.history.top_id();
         Ok(report)
     }

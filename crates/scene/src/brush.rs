@@ -202,7 +202,7 @@ impl RasterMap {
         let y0 = (lo.y.floor() - m).max(0.0) as usize;
         let x1 = ((hi.x.ceil() + m + 1.0).max(0.0) as usize).min(self.width);
         let y1 = ((hi.y.ceil() + m + 1.0).max(0.0) as usize).min(self.height);
-        (x0 < x1 && y0 < y1).then_some([x0, y0, x1 - x0, y1 - y0])
+        (x0 < x1 && y0 < y1).then(|| [x0, y0, x1 - x0, y1 - y0])
     }
 }
 

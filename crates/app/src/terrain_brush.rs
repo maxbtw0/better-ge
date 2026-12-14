@@ -505,6 +505,11 @@ impl BrushState {
         let (now, alt, down, pressed) = ui.input(|i| {
             (i.time, i.modifiers.alt, BUTTONS.map(|b| i.pointer.button_down(b)), BUTTONS.map(|b| i.pointer.button_pressed(b)))
         });
+        // Strich extern beendet (Strg+Z, Speichern während des Malens) oder Alt gedrückt → nicht weitermalen;
+        // ein neuer Strich beginnt erst mit dem nächsten Drücken.
+        if self.stroke.is_some() && (!o.map.in_stroke() || alt) {
+            self.finish(o);
+        }
         let tab = self.cfg.tab;
         if self.stroke.is_none() && !alt && resp.hovered() {
             let b = self.cfg.brush(tab);
@@ -824,7 +829,7 @@ impl BrushState {
         let (lo, hi) = (m.min_dist.max(0.0), m.max_dist.max(m.min_dist));
         let area = std::f32::consts::PI * b.radius * b.radius;
         let cell = (lo * lo).max(0.25);
-        let attempts = ((area / cell) * sb::rate(b.opacity, dab.dt)).ceil().clamp(1.0, 64.0) as u32;
+        let attempts = ((area / cell) * sb::rate(b.opacity, dab.dt)).ceil().clamp(0.0, 64.0) as u32;
         for k in 0..attempts {
             let r1 = sb::hash01(k as i64, 1, dab.seed);
             let r2 = sb::hash01(k as i64, 2, dab.seed);

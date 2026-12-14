@@ -957,6 +957,33 @@ mod tests {
         assert_eq!(h.st.brush.buttons(false, true), [false; 3]);
     }
 
+    /// Review: Undo während des Malens bzw. Alt im laufenden Strich beenden den Strich, statt weiterzumalen.
+    #[test]
+    fn undo_or_alt_during_a_stroke_stops_painting() {
+        let mut h = brush_harness();
+        let p = h.screen(Vec3::ZERO);
+        let q = h.screen(Vec3::new(3.0, 0.0, 0.0));
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        h.button(p, PointerButton::Primary, true);
+        assert!(h.o.map.undo(), "Strg+Z mitten im Strich");
+        let after_undo = h.o.map.heightmap().unwrap().data.clone();
+        h.run(vec![egui::Event::PointerMoved(q)]);
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        assert!(!h.st.brush.in_stroke() && !h.o.map.in_stroke());
+        assert_eq!(h.o.map.heightmap().unwrap().data, after_undo, "nach Undo wird nicht weitergemalt");
+        assert!(h.o.map.can_redo(), "Redo bleibt erhalten");
+        h.button(p, PointerButton::Primary, false);
+        // Alt mitten im Strich
+        h.button(p, PointerButton::Primary, true);
+        assert!(h.st.brush.in_stroke());
+        h.mods = egui::Modifiers::ALT;
+        h.run(vec![egui::Event::PointerMoved(q)]);
+        assert!(!h.st.brush.in_stroke(), "Alt beendet den Strich");
+        let snapshot = h.o.map.heightmap().unwrap().data.clone();
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        assert_eq!(h.o.map.heightmap().unwrap().data, snapshot);
+    }
+
     #[test]
     fn ctrl_r_picks_the_height_and_ctrl_wheel_resizes_the_brush() {
         let mut h = brush_harness();

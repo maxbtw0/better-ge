@@ -33,6 +33,9 @@ pub(crate) struct WeightStore {
     pub packed: PackedWeights,
     /// Je Layer: geändertes Rechteck seit Laden/Speichern (Vereinigung), `None` = unverändert.
     pub dirty: Vec<Option<[usize; 4]>>,
+    /// Bit je Texel: seit Laden/Speichern verändert. Nur diese Texel werden beim Speichern aus den (verlustbehafteten,
+    /// Top-4) gepackten Weights geschrieben, alle anderen bleiben exakt wie im Original.
+    pub touched: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -60,7 +63,7 @@ pub(crate) struct Stroke {
 pub(crate) fn clip(rect: [usize; 4], width: usize, height: usize) -> Option<[usize; 4]> {
     let [x, y, w, h] = rect;
     let (x1, y1) = ((x + w).min(width), (y + h).min(height));
-    (x < x1 && y < y1).then_some([x, y, x1 - x, y1 - y])
+    (x < x1 && y < y1).then(|| [x, y, x1 - x, y1 - y])
 }
 
 /// Kacheln (Index, Rechteck), die `rect` überdeckt.
@@ -121,6 +124,20 @@ pub fn texel_weight(t: &WeightTexel, layer: usize) -> u8 {
 }
 
 impl WeightStore {
+    /// Texel, deren Wert zwischen `before` und `after` wechselt, als verändert markieren.
+    fn touch(&mut self, [x0, y0, w, _]: [usize; 4], before: &[WeightTexel], after: &[WeightTexel]) {
+        for (k, (a, b)) in before.iter().zip(after).enumerate() {
+            if a != b {
+                let i = (y0 + k / w) * self.packed.width + x0 + k % w;
+                self.touched[i / 64] |= 1 << (i % 64);
+            }
+        }
+    }
+
+    fn is_touched(&self, i: usize) -> bool {
+        self.touched[i / 64] & (1 << (i % 64)) != 0
+    }
+
     /// Alle Layer, die in `texels` Gewicht haben, bekommen `rect` als geändert.
     fn mark(&mut self, rect: [usize; 4], texels: &[WeightTexel]) {
         let mut seen = [false; 256];
@@ -210,7 +227,8 @@ impl MapDocument {
     /// Gepackte Weight-Maps anhängen (Layer-Index = Position der `<Layer>`). Verwirft frühere Änderungen.
     pub fn attach_terrain_weights(&mut self, packed: PackedWeights) {
         let n = self.weight_files().len();
-        self.rasters.weights = Some(WeightStore { packed, dirty: vec![None; n] });
+        let touched = vec![0u64; (packed.width * packed.height).div_ceil(64)];
+        self.rasters.weights = Some(WeightStore { packed, dirty: vec![None; n], touched });
     }
 
     pub fn terrain_weights(&self) -> Option<&PackedWeights> {
@@ -247,6 +265,7 @@ impl MapDocument {
         }
         store.mark(rect, &before);
         store.mark(rect, &after);
+        store.touch(rect, &before, &after);
         self.changes.weights_changed.push(rect);
         if self.stroke.is_some() {
             self.revision += 1;
@@ -350,6 +369,7 @@ impl MapDocument {
                     write_weights(&mut s.packed, *rect, if undo { before } else { after });
                     s.mark(*rect, before);
                     s.mark(*rect, after);
+                    s.touch(*rect, before, after);
                     self.changes.weights_changed.push(*rect);
                 }
             }
@@ -405,7 +425,6 @@ impl MapDocument {
             let mut bytes = Vec::new();
             terrain::png_io::write_heightmap(&mut bytes, &store.grid).map_err(|e| io(&t, e))?;
             crate::document::write_atomic(&t, &bytes)?;
-            store.dirty = false;
             written.push(t);
         }
         if let Some(store) = self.rasters.weights.as_mut() {
@@ -428,17 +447,30 @@ impl MapDocument {
                 for y in y0..y0 + h {
                     for x in x0..x0 + w {
                         let i = y * p.width + x;
-                        g.data[i] = texel_weight(&(p.indices[i], p.weights[i]), layer);
+                        if store.is_touched(i) {
+                            g.data[i] = texel_weight(&(p.indices[i], p.weights[i]), layer);
+                        }
                     }
                 }
                 let mut bytes = Vec::new();
                 terrain::png_io::write_weight(&mut bytes, &g).map_err(|e| io(&target, e))?;
                 crate::document::write_atomic(&target, &bytes)?;
-                store.dirty[layer] = None;
                 written.push(target);
             }
         }
         Ok(written)
+    }
+
+    /// Nach vollständig erfolgreichem Speichern (auch der i3d): Raster gelten als sauber. Schlägt vorher etwas fehl,
+    /// bleiben sie geändert und werden beim nächsten Speichern erneut geschrieben.
+    pub(crate) fn mark_rasters_saved(&mut self) {
+        if let Some(h) = &mut self.rasters.heights {
+            h.dirty = false;
+        }
+        if let Some(w) = &mut self.rasters.weights {
+            w.dirty.iter_mut().for_each(|d| *d = None);
+            w.touched.iter_mut().for_each(|t| *t = 0);
+        }
     }
 
     /// Weltlage des Terrain-Ursprungs (für Pinsel und Abfragen).
