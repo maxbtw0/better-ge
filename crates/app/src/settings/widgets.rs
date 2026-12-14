@@ -33,17 +33,34 @@ pub(super) fn row_separator(ui: &mut egui::Ui, theme: &Theme) {
 
 /// Titel und Beschreibung links, ein Bedienelement rechts.
 pub(super) fn row(ui: &mut egui::Ui, theme: &Theme, title: &str, description: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+    settings_row(ui, theme, title, description, CONTROL_WIDTH, add);
+}
+
+fn settings_row(ui: &mut egui::Ui, theme: &Theme, title: &str, description: &str, control_width: f32, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+    let text_width = ui.available_width() - control_width - 12.0;
+    let label = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let label = ui.label(RichText::new(title).color(theme.text_strong.c()));
+        if !description.is_empty() {
+            ui.label(RichText::new(description).small().color(theme.text_weak.c()));
+        }
+        label
+    };
+    if text_width < 120.0 {
+        let label = ui.vertical(label).inner;
+        ui.add_space(4.0);
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add(ui).labelled_by(label.id)
+        });
+        return;
+    }
+
     ui.horizontal(|ui| {
-        let text_width = (ui.available_width() - CONTROL_WIDTH - 12.0).max(120.0);
         let label = ui
             .allocate_ui_with_layout(egui::vec2(text_width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(text_width);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let label = ui.label(RichText::new(title).color(theme.text_strong.c()));
-                if !description.is_empty() {
-                    ui.label(RichText::new(description).small().color(theme.text_weak.c()));
-                }
-                label
+                label(ui)
             })
             .inner;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui).labelled_by(label.id));
@@ -147,39 +164,58 @@ pub(super) fn nav_item(ui: &mut egui::Ui, theme: &Theme, selected: bool, icon: &
     response
 }
 
-/// Umschalter zwischen wenigen Optionen; die gewählte ist in der Akzentfarbe gefüllt.
-pub(super) fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> egui::Response {
-    egui::Frame::new()
+/// Einstellungszeile mit einer kompakten Auswahlgruppe.
+pub(super) fn segmented_row<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    description: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
+    const GAP: f32 = 2.0;
+    const BUTTON_PADDING_X: f32 = 6.0;
+    let frame = egui::Frame::new()
         .fill(theme.bg_input.c())
         .stroke(Stroke::new(1.0, theme.border.c()))
         .corner_radius(theme.control_radius() + 2)
-        .inner_margin(egui::Margin::same(2))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            // Rechts-nach-links-Layout des Aufrufers: Reihenfolge umkehren, damit sie links beginnt.
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let mut union: Option<egui::Response> = None;
-                for &(option, label) in options {
+        .inner_margin(egui::Margin::same(2));
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widths: Vec<_> = options.iter().map(|(_, label)| {
+        let text = ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), theme.text.c());
+        (text.size().x + 2.0 * BUTTON_PADDING_X).ceil().max(44.0)
+    }).collect();
+    let margin = frame.total_margin().sum();
+    let width = widths.iter().sum::<f32>() + GAP * options.len().saturating_sub(1) as f32 + margin.x;
+    let height = ui.spacing().interact_size.y;
+
+    settings_row(ui, theme, title, description, width, |ui| {
+        let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(width > ui.available_width());
+        let size = egui::vec2(width.min(ui.available_width()), height + margin.y);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            frame.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(GAP);
+                ui.spacing_mut().button_padding.x = BUTTON_PADDING_X;
+                let max_width = ui.available_width();
+                options.iter().zip(widths).map(|(&(option, label), width)| {
                     let selected = *value == option;
                     let text = RichText::new(label).color(if selected { theme.on_accent() } else { theme.text.c() });
-                    let mut button = egui::Button::new(text).min_size(egui::vec2(82.0, ui.spacing().interact_size.y)).frame_when_inactive(selected);
+                    let mut button = egui::Button::new(text)
+                        .min_size(egui::vec2(width.min(max_width), height))
+                        .truncate()
+                        .frame_when_inactive(selected);
                     if selected {
                         button = button.fill(theme.accent.c());
                     }
-                    let r = ui.add(button);
-                    if r.clicked() {
+                    let response = ui.add(button);
+                    if response.clicked() {
                         *value = option;
                     }
-                    union = Some(match union {
-                        Some(u) => u | r,
-                        None => r,
-                    });
-                }
-                union.expect("mindestens eine Option")
-            })
-            .inner
-        })
-        .inner
+                    response
+                }).reduce(|a, b| a | b).expect("mindestens eine Option")
+            }).inner
+        }).inner
+    });
 }
 
 /// Farbfeld für eine vorgegebene Akzentfarbe.

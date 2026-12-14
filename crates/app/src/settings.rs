@@ -644,9 +644,10 @@ impl SettingsWindow {
         };
         let draft = &mut self.draft;
         card(ui, theme, "Kamera", |ui| {
-            row(ui, theme, "Kamerasteuerung", "Belegung der Maustasten im 3D-Fenster.", |ui| {
-                widgets::segmented(ui, theme, &mut draft.nav_scheme, &[(NavScheme::Giants, "GIANTS"), (NavScheme::Blender, "Blender")])
-            });
+            widgets::segmented_row(ui, theme, "Kamerasteuerung", "Belegung der Maustasten im 3D-Fenster.", &mut draft.nav_scheme, &[
+                (NavScheme::Giants, "GIANTS"),
+                (NavScheme::Blender, "Blender"),
+            ]);
             hint(ui, theme, icons::MOUSE, &controls);
             widgets::row_separator(ui, theme);
             row(ui, theme, "Navigationsgeschwindigkeit", "Grundtempo beim Fliegen; im Viewport mit den Tempo-Kürzeln änderbar.", |ui| {
@@ -672,21 +673,26 @@ impl SettingsWindow {
         });
         let g = &mut draft.gizmo;
         card(ui, theme, "Gizmo", |ui| {
-            row(ui, theme, "Modus", "Welche Griffe das Gizmo zeigt.", |ui| {
-                widgets::segmented(ui, theme, &mut g.mode, &[(GizmoMode::All, "Alle"), (GizmoMode::Translate, "Verschieben"), (GizmoMode::Rotate, "Drehen"), (GizmoMode::Scale, "Skalieren")])
-            });
+            widgets::segmented_row(ui, theme, "Modus", "Welche Griffe das Gizmo zeigt.", &mut g.mode, &[
+                (GizmoMode::All, "Alle"),
+                (GizmoMode::Translate, "Verschieben"),
+                (GizmoMode::Rotate, "Drehen"),
+                (GizmoMode::Scale, "Skalieren"),
+            ]);
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Achsen", "Ausrichtung der Gizmo-Achsen.", |ui| {
-                widgets::segmented(ui, theme, &mut g.space, &[(GizmoSpace::Local, GizmoSpace::Local.label()), (GizmoSpace::World, GizmoSpace::World.label())])
-            });
+            widgets::segmented_row(ui, theme, "Achsen", "Ausrichtung der Gizmo-Achsen.", &mut g.space, &[
+                (GizmoSpace::Local, GizmoSpace::Local.label()),
+                (GizmoSpace::World, GizmoSpace::World.label()),
+            ]);
             widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut g.snap.enabled, "Raster", "Beim Ziehen auf Schritte einrasten; die Rastertaste kehrt das vorübergehend um.");
             widgets::row_separator(ui, theme);
             row(ui, theme, "Rasterschritte", "Verschieben, Drehen und Skalieren.", |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m"));
-                    ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°"));
+                    // Von der rechten Kante aus belegen, damit die visuelle Reihenfolge der Beschreibung entspricht.
                     ui.add(egui::DragValue::new(&mut g.snap.scale).range(0.001..=10.0).speed(0.01).prefix("× "));
+                    ui.add(egui::DragValue::new(&mut g.snap.rotate_deg).range(0.1..=180.0).speed(0.5).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut g.snap.translate).range(0.001..=1000.0).speed(0.05).suffix(" m"));
                 })
                 .response
             });
@@ -713,9 +719,10 @@ impl SettingsWindow {
             );
         });
         card(ui, theme, "Auswahl", |ui| {
-            row(ui, theme, "Darstellung", "Ganzes Objekt einfärben oder nur die Dreieckskanten des Meshes zeigen (wie im GIANTS Editor).", |ui| {
-                widgets::segmented(ui, theme, &mut d.selection_display, &[(SelectionDisplay::Object, "Ganzes Objekt"), (SelectionDisplay::Wireframe, "Drahtgitter")])
-            });
+            widgets::segmented_row(ui, theme, "Darstellung", "Ganzes Objekt einfärben oder nur die Dreieckskanten des Meshes zeigen (wie im GIANTS Editor).", &mut d.selection_display, &[
+                (SelectionDisplay::Object, "Ganzes Objekt"),
+                (SelectionDisplay::Wireframe, "Drahtgitter"),
+            ]);
             widgets::row_separator(ui, theme);
             row(ui, theme, "Auswahlfarbe", "Farbe ausgewählter Objekte im Viewport.", |ui| {
                 ui.horizontal(|ui| {
@@ -1367,6 +1374,52 @@ mod tests {
             vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
         );
         frame(ctx, window, vec![pointer(pos, false)]).1
+    }
+
+    #[test]
+    fn navigation_segments_fit_their_cards_and_end_at_the_last_option() {
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        config.appearance.font_size = *FONT_SIZES.end();
+        config.nav_scheme = NavScheme::Blender;
+        config.gizmo.mode = GizmoMode::Scale;
+        config.gizmo.space = GizmoSpace::World;
+        let theme = config.theme();
+        theme.apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+
+        for width in [350.0, 760.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1200.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| window.navigation(ui, &theme));
+            let rects = |fill| {
+                output.shapes.iter().filter_map(move |shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+                    _ => None,
+                })
+            };
+            let cards: Vec<_> = rects(theme.bg_card.c()).collect();
+            let groups: Vec<_> = rects(theme.bg_input.c()).collect();
+            assert_eq!(cards.len(), 3);
+            assert_eq!(groups.len(), 3, "Auswahlgruppen bei {width} pt: {groups:?}");
+            for card in &cards {
+                assert!(card.right() <= width + 1.0, "Karte ragt bei {width} pt hinaus: {card:?}");
+            }
+            for ((group, card), label) in groups.iter().zip([cards[0], cards[2], cards[2]])
+                .zip(["Blender", "Skalieren", "Welt"])
+            {
+                assert!(
+                    (card.right() - group.right() - 15.0).abs() <= 1.0,
+                    "{label} bei {width} pt: Karte {card:?}, Auswahlgruppe {group:?}"
+                );
+                let center = text_position(&output, label);
+                let button = rects(theme.accent.c()).find(|rect| rect.contains(center)).expect(label);
+                assert!(group.contains_rect(button));
+                assert!(group.right() - button.right() <= 5.0, "Leerraum hinter {label}");
+            }
+        }
     }
 
     #[test]
