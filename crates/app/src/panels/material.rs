@@ -102,7 +102,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
             ui.label(RichText::new(map.name(node)).strong().size(theme.font_size + 2.0));
         });
         if ids.len() > 1 {
-            let label = |i: usize| format!("Subset {i}: {}", map.material(ids[i]).map_or("?".into(), |m| m.name.clone()));
+            let shape_id = map.attr(node, "shapeId").and_then(|s| s.trim().parse::<u32>().ok());
+            let label = |i: usize| {
+                let mat = map.material(ids[i]).map_or("?".into(), |m| m.name.clone());
+                match shape_id.and_then(|id| map.material_slot_name(id, i)).filter(|s| !s.is_empty()) {
+                    Some(slot) => format!("Subset {i}: {mat} [{slot}]"),
+                    None => format!("Subset {i}: {mat}"),
+                }
+            };
             egui::ComboBox::from_id_salt("material-subset").selected_text(label(st.subset)).width(260.0).show_ui(ui, |ui| {
                 for i in 0..ids.len() {
                     ui.selectable_value(&mut st.subset, i, label(i));
@@ -114,13 +121,24 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
             return;
         };
         ui.add_space(4.0);
-        material_grid(ui, st, map, &m, textures, theme);
+        let shape_id = map.attr(node, "shapeId").and_then(|s| s.trim().parse::<u32>().ok());
+        material_grid(ui, st, map, &m, shape_id.map(|id| (id, st.subset)), textures, theme);
         ui.add_space(8.0);
         shader_ui(ui, st, map, node, st.subset as u32, &m, textures, theme);
     });
 }
 
-fn material_grid(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &Material, textures: Option<&TextureManager>, theme: &Theme) {
+/// `slot`: (shapeId, Subset) der ausgewählten Shape für den Material-Slot-Namen.
+#[allow(clippy::too_many_arguments)]
+fn material_grid(
+    ui: &mut egui::Ui,
+    st: &mut MaterialState,
+    map: &mut MapDocument,
+    m: &Material,
+    slot: Option<(u32, usize)>,
+    textures: Option<&TextureManager>,
+    theme: &Theme,
+) {
     let weak = theme.text_weak.c();
     let node = m.node;
     let row_w = (ui.available_width() - 130.0).max(120.0);
@@ -132,6 +150,20 @@ fn material_grid(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocumen
         ui.end_row();
         ui.label("materialId");
         ui.label(RichText::new(m.material_id.to_string()).monospace());
+        ui.end_row();
+        ui.label("Slot-Name").on_hover_text(
+            "Material-Slot-Name des Subsets (steht in der .i3d.shapes).\nFahrzeug-XMLs sprechen das Material darüber an, z. B. in Konfigurationen:\n<material materialSlotName=\"…\">",
+        );
+        match slot.and_then(|(id, s)| map.material_slot_name(id, s).map(|n| (id, s, n.to_string()))) {
+            Some((id, s, cur)) => {
+                if let Some(v) = commit_edit(ui, ui.id().with(("mat-slot", id, s)), &cur, row_w) {
+                    run(map.set_material_slot_name(id, s, v.trim()));
+                }
+            }
+            None => {
+                ui.label(RichText::new("– (kein Mesh dieser Map oder Shapes-Version < 9)").color(weak));
+            }
+        }
         ui.end_row();
 
         for (slot, label, srgb) in SLOTS {

@@ -1,5 +1,5 @@
 //! Prints statistics of a `.i3d.shapes` file.
-//! `cargo run -p shapes --release --example shapes_info -- mapUS.i3d.shapes [--list] [--splines]`
+//! `cargo run -p shapes --release --example shapes_info -- mapUS.i3d.shapes [--list] [--splines] [--slots]`
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -15,6 +15,7 @@ fn main() {
     let rest: Vec<String> = args.collect();
     let list = rest.iter().any(|a| a == "--list");
     let dump_splines = rest.iter().any(|a| a == "--splines");
+    let dump_slots = rest.iter().any(|a| a == "--slots");
     let t = Instant::now();
     let file = match ShapesFile::load(&path) {
         Ok(f) => f,
@@ -41,6 +42,11 @@ fn main() {
                 for a in a {
                     *att_flags.entry(a.flags).or_default() += 1;
                 }
+            }
+        }
+        if let (true, Entity::Mesh(m)) = (dump_slots, e) {
+            if let Some(s) = m.material_slots.as_ref().filter(|s| s.iter().any(|n| !n.is_empty())) {
+                println!("  slots id {:>6} {}: {s:?}", m.id, m.name);
             }
         }
         if list {

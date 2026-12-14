@@ -315,6 +315,50 @@ impl MapDocument {
         id
     }
 
+    /// Material-Slot-Name eines Subsets (`.i3d.shapes` ab Version 9, `""` = keiner). Über ihn adressieren
+    /// Fahrzeug-XMLs Materialien (`<material materialSlotName="…">` in Konfigurationen). `None`: kein Mesh,
+    /// Subset fehlt oder Shapes-Version < 9.
+    pub fn material_slot_name(&self, shape_id: u32, subset: usize) -> Option<&str> {
+        let m = self.shape_entity(shape_id)?.as_mesh()?;
+        if subset >= m.subsets.len() {
+            return None;
+        }
+        Some(m.material_slots.as_ref()?.get(subset).map_or("", String::as_str))
+    }
+
+    /// Setzt den Material-Slot-Namen eines Subsets (ein Undo-Schritt „Slot-Name ändern“ bzw. Teil der offenen
+    /// Transaktion). Fehler: kein Mesh, Subset fehlt, Shapes-Version < 9 oder Name nicht Latin-1.
+    pub fn set_material_slot_name(&mut self, shape_id: u32, subset: usize, name: &str) -> Result<()> {
+        let Some(mut m) = self.shape_entity(shape_id).and_then(|e| e.as_mesh()).cloned() else {
+            return Err(SceneError::Invalid(format!("shapeId {shape_id} ist kein Mesh")));
+        };
+        if subset >= m.subsets.len() {
+            return Err(SceneError::Invalid(format!("Mesh {} hat kein Subset {subset}", m.name)));
+        }
+        if self.shapes_version() < 9 {
+            return Err(SceneError::Invalid("Slot-Namen gibt es erst ab Shapes-Version 9".into()));
+        }
+        if name.chars().any(|c| c as u32 > 0xff) || name.len() > u16::MAX as usize {
+            return Err(SceneError::Invalid(format!("Slot-Name {name:?} ist nicht speicherbar (Latin-1, max. 65535 Zeichen)")));
+        }
+        let n = m.subsets.len();
+        let slots = m.material_slots.get_or_insert_with(Vec::new);
+        slots.resize(n, String::new());
+        if slots[subset] == name {
+            return Ok(());
+        }
+        slots[subset] = name.to_string();
+        let own = self.history.open.is_none();
+        if own {
+            self.begin_transaction("Slot-Name ändern");
+        }
+        let r = self.set_shape_entity(shape_id, Some(Entity::Mesh(m)));
+        if own {
+            self.commit_transaction();
+        }
+        r
+    }
+
     /// Ersetzt (`Some`) die Entity mit `shape_id`, legt sie an (am Ende der Datei) oder entfernt sie (`None`).
     /// Undo-fähig: in einer offenen Transaktion Teil von deren Schritt, sonst ein eigener Schritt.
     /// Die Id der neuen Entity muss `shape_id` sein.

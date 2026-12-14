@@ -108,3 +108,33 @@ fn unchanged_entity_records_nothing() {
     m.set_shape_entity(1, Some(tri(1, 0.0))).unwrap();
     assert!(!m.can_undo());
 }
+
+#[test]
+fn material_slot_name_is_undoable() {
+    let mut m = doc();
+    assert_eq!(m.material_slot_name(1, 0), Some(""));
+    assert_eq!(m.material_slot_name(1, 1), None);
+    m.set_material_slot_name(1, 0, "configColorParts_mat").unwrap();
+    assert_eq!(m.material_slot_name(1, 0), Some("configColorParts_mat"));
+    assert!(m.is_modified());
+    // unverändert → kein weiterer Schritt
+    m.set_material_slot_name(1, 0, "configColorParts_mat").unwrap();
+    assert!(m.undo());
+    assert_eq!(m.material_slot_name(1, 0), Some(""));
+    assert!(!m.can_undo());
+    assert!(m.redo());
+    assert_eq!(m.material_slot_name(1, 0), Some("configColorParts_mat"));
+    assert!(m.set_material_slot_name(1, 3, "x").is_err());
+    assert!(m.set_material_slot_name(2, 0, "x").is_err());
+    assert!(m.set_material_slot_name(1, 0, "€").is_err());
+}
+
+#[test]
+fn material_slot_name_survives_save() {
+    let mut m = doc();
+    m.set_material_slot_name(1, 0, "paint_mat").unwrap();
+    let bytes = m.shapes().unwrap().to_bytes().unwrap();
+    let back = ShapesFile::from_bytes(&bytes).unwrap();
+    let mesh = back.get(1).and_then(|e| e.as_mesh()).unwrap();
+    assert_eq!(mesh.material_slots.as_deref(), Some(&["paint_mat".to_string()][..]));
+}

@@ -10,6 +10,7 @@
 //! | `findByName(name)` | erster Node mit dem Namen oder `None` |
 //! | `getName(n)`, `setName(n, name)`, `getType(n)` | Name, XML-Tag (`Shape`, `TransformGroup`, …) |
 //! | `getAttribute(n, name)`, `setAttribute(n, name, value)` | XML-Attribut (`value=None` entfernt) |
+//! | `getMaterialSlotName(n, subset=0)`, `setMaterialSlotName(n, name, subset=0)` | Material-Slot-Name eines Shape-Subsets (`.i3d.shapes`) |
 //! | `getTranslation(n)`, `getRotation(n)`, `getScale(n)` und die entsprechenden Setter | lokale Transformation (Rotation in Grad) |
 //! | `getWorldTranslation(n)` | Weltposition des Pivots |
 //! | `worldToLocal(n, x, y, z)`, `localToWorld(n, x, y, z)` | Punkte |
@@ -159,6 +160,35 @@ fn set_attribute(n: usize, name: String, value: Option<String>) -> PyResult<()> 
     })
 }
 
+fn shape_id(c: &Context<'_>, n: usize) -> PyResult<u32> {
+    let node = node(c, n)?;
+    c.map
+        .attr(node, "shapeId")
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or_else(|| PyValueError::new_err(format!("{} hat keine shapeId", c.map.name(node))))
+}
+
+#[pyfunction(name = "getMaterialSlotName")]
+#[pyo3(signature = (n, subset=0))]
+fn get_material_slot_name(n: usize, subset: usize) -> PyResult<String> {
+    ctx(|c| {
+        let id = shape_id(c, n)?;
+        c.map
+            .material_slot_name(id, subset)
+            .map(str::to_string)
+            .ok_or_else(|| PyValueError::new_err(format!("shapeId {id}: kein Subset {subset} (oder Shapes-Version < 9)")))
+    })
+}
+
+#[pyfunction(name = "setMaterialSlotName")]
+#[pyo3(signature = (n, name, subset=0))]
+fn set_material_slot_name(n: usize, name: String, subset: usize) -> PyResult<()> {
+    ctx(|c| {
+        let id = shape_id(c, n)?;
+        c.map.set_material_slot_name(id, subset, &name).map_err(err)
+    })
+}
+
 // ------------------------------------------------------------------ Transformation
 
 fn edit_transform(n: usize, f: impl FnOnce(&mut scene::Transform)) -> PyResult<()> {
@@ -267,6 +297,8 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_type,
         get_attribute,
         set_attribute,
+        get_material_slot_name,
+        set_material_slot_name,
         get_translation,
         set_translation,
         get_rotation,

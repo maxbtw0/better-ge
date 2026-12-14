@@ -126,3 +126,67 @@ fn system_exit_ends_normally_and_api_outside_run_fails() {
     let out = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
     assert_eq!(out.lines, ["Better GE: kein Skriptlauf aktiv"]);
 }
+
+#[test]
+fn material_slot_name_api() {
+    use shapes::{Entity, Indices, Mesh, MeshKind, MeshTrailer, ShapesFile, Subset};
+    let xml = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="t" version="1.6">
+  <Materials>
+    <Material name="a" materialId="1"/>
+    <Material name="b" materialId="2"/>
+  </Materials>
+  <Shapes externalShapesFile="t.i3d.shapes"/>
+  <Scene>
+    <Shape name="s" shapeId="1" materialIds="1,2" nodeId="1"/>
+    <TransformGroup name="tg" nodeId="2"/>
+  </Scene>
+</i3D>"#;
+    let sub = |first: u32| Subset { first_vertex: 0, num_vertices: 3, first_index: first, num_indices: 3, uv_densities: vec![] };
+    let mut m = Mesh {
+        kind: MeshKind::Shape,
+        name: "sShape".into(),
+        id: 1,
+        bounding_sphere: Some([0.0, 0.0, 0.0, 1.0]),
+        options: 0,
+        vtx_compression: Some(0.0),
+        subsets: vec![sub(0), sub(3)],
+        material_slots: Some(vec![String::new(), "paint_mat".into()]),
+        indices: Indices::U16(vec![0, 1, 2, 0, 2, 1]),
+        positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        normals: None,
+        tangents: None,
+        uvs: [None, None, None, None],
+        colors: None,
+        skin: None,
+        generic: None,
+        trailer: MeshTrailer::Attachments(vec![]),
+        tail: vec![],
+    };
+    m.sync_options();
+    let mut s = ShapesFile::new(10, 1);
+    s.entities.push(Entity::Mesh(m));
+    let mut map = MapDocument::from_document_with_shapes(
+        i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(),
+        None,
+        PathConfig::default(),
+        Some(s),
+    );
+    let src = "import betterGE as ge
+s = ge.findByName('s')
+assert ge.getMaterialSlotName(s) == ''
+assert ge.getMaterialSlotName(s, 1) == 'paint_mat'
+ge.setMaterialSlotName(s, 'chassis_mat')
+ge.setMaterialSlotName(s, 'decal_mat', subset=1)
+try:
+    ge.getMaterialSlotName(ge.findByName('tg'))
+    raise AssertionError('TransformGroup hat keinen Slot')
+except ValueError:
+    pass";
+    run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
+    assert_eq!(map.material_slot_name(1, 0), Some("chassis_mat"));
+    assert_eq!(map.material_slot_name(1, 1), Some("decal_mat"));
+    assert!(map.undo());
+    assert!(!map.can_undo(), "ein Undo-Schritt für den ganzen Skriptlauf");
+    assert_eq!(map.material_slot_name(1, 1), Some("paint_mat"));
+}
