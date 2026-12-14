@@ -1,0 +1,16 @@
+[package]
+name = "bridge"
+description = "Blender bridge for Better GE: export to Blender, minimal re-import of edited meshes, materials and attributes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+scene = { path = "../scene" }
+shapes = { path = "../shapes" }
+i3dxml = { path = "../i3dxml" }
+assets = { path = "../assets" }
+glam = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
