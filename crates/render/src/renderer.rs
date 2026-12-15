@@ -2417,6 +2417,10 @@ impl SceneRenderer {
     }
 
     /// Fern-Farbkarte (RGBA8, sRGB-Werte, mit Mips).
+    pub fn patch_terrain_color(&self, queue: &wgpu::Queue, level: usize, rect: [usize; 4], bytes: &[u8]) {
+        self.terrain_tex.patch_color(queue, level as u32, rect.map(|v| v as u32), bytes);
+    }
+
     pub fn set_terrain_color_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &assets::TextureData) {
         self.terrain_tex.set_color_map(device, queue, data);
     }

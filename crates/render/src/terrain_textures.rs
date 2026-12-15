@@ -469,6 +469,16 @@ impl TerrainTextures {
         self.layer_count = gpu.len() as u32;
     }
 
+    pub fn patch_color(&self, queue: &wgpu::Queue, level: u32, [x, y, w, h]: [u32; 4], bytes: &[u8]) {
+        let Some(texture) = &self._color_texture else { return };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+
     /// Fern-Farbkarte (RGBA8 sRGB mit Mips).
     pub fn set_color_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData) {
         assert_eq!(data.format, assets::TexFormat::Rgba8, "Farbkarte RGBA8");

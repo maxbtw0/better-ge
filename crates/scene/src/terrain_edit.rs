@@ -31,7 +31,7 @@ pub(crate) struct HeightStore {
 }
 
 pub(crate) struct WeightStore {
-    pub packed: PackedWeights,
+    pub packed: Arc<PackedWeights>,
     /// Je Layer: geändertes Rechteck seit Laden/Speichern (Vereinigung), `None` = unverändert.
     pub dirty: Vec<Option<[usize; 4]>>,
     /// Bit je Texel: seit Laden/Speichern verändert. Nur diese Texel werden beim Speichern aus den (verlustbehafteten,
@@ -235,11 +235,16 @@ impl MapDocument {
     pub fn attach_terrain_weights(&mut self, packed: PackedWeights) {
         let n = self.weight_files().len();
         let touched = vec![0u64; (packed.width * packed.height).div_ceil(64)];
-        self.rasters.weights = Some(WeightStore { packed, dirty: vec![None; n], touched });
+        self.rasters.weights = Some(WeightStore { packed: Arc::new(packed), dirty: vec![None; n], touched });
     }
 
     pub fn terrain_weights(&self) -> Option<&PackedWeights> {
-        self.rasters.weights.as_ref().map(|w| &w.packed)
+        self.rasters.weights.as_ref().map(|w| w.packed.as_ref())
+    }
+
+    /// Nur während eines vollständigen Farbaufbaus hält der Worker einen Snapshot.
+    pub fn weight_snapshot(&self) -> Option<Arc<PackedWeights>> {
+        self.rasters.weights.as_ref().map(|w| w.packed.clone())
     }
 
     /// `weightMapId` je `<Layer>` (Dokumentreihenfolge = Layer-Index).
@@ -264,7 +269,7 @@ impl MapDocument {
             }
         }
         let before = read_weights(&store.packed, rect);
-        f(&mut store.packed, rect);
+        f(Arc::make_mut(&mut store.packed), rect);
         let after = read_weights(&store.packed, rect);
         let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
         if changed == 0 {
@@ -374,7 +379,7 @@ impl MapDocument {
                 }
                 RasterDelta::Weights { rect, before, after } => {
                     let Some(s) = &mut self.rasters.weights else { continue };
-                    write_weights(&mut s.packed, *rect, if undo { before } else { after });
+                    write_weights(Arc::make_mut(&mut s.packed), *rect, if undo { before } else { after });
                     s.mark(*rect, before);
                     s.mark(*rect, after);
                     s.touch(*rect, before, after);

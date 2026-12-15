@@ -135,7 +135,6 @@ pub struct BetterGeApp {
     decals_dirty: bool,
     /// Terrain-Pinsel: Höhen bzw. Weights im laufenden Strich geändert (Decals/Farbkarte nach dem Strich).
     brush_heights_pending: bool,
-    brush_weights_pending: bool,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     active_camera: crate::active_camera::ActiveCamera,
@@ -266,7 +265,6 @@ impl BetterGeApp {
             force_instance_upload: false,
             decals_dirty: false,
             brush_heights_pending: false,
-            brush_weights_pending: false,
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
@@ -1280,7 +1278,7 @@ impl BetterGeApp {
         if self.active_camera.sync(&mut o.map, &mut viewport.camera) {
             ctx.request_repaint();
         }
-        let changes = o.map.take_changes();
+        let mut changes = o.map.take_changes();
         // Menü „Einfügen“ und Blender-Brücke: Meshes neuer Körper und ersetzte Meshes an die Geometrie-Arena hängen,
         // bevor neu extrahiert wird (die alte Geometrie bleibt bis zum nächsten Laden ungenutzt in der Arena)
         let replaced = crate::render_sync::replaced_meshes(&o.map, &changes.meshes_changed);
@@ -1300,21 +1298,17 @@ impl BetterGeApp {
                 }
             }
         }
-        let planes_changed = changes.planes_changed.clone();
-        let heights_changed = changes.heights_changed.clone();
-        let weights_changed = changes.weights_changed.clone();
+        let planes_changed = std::mem::take(&mut changes.planes_changed);
+        let heights_changed = std::mem::take(&mut changes.heights_changed);
+        let weights_changed = std::mem::take(&mut changes.weights_changed);
         // Nach einem Pinselstrich bzw. bei Undo/Redo: Decals neu projizieren, Fern-Farbkarte neu bauen
         if !heights_changed.is_empty() {
             self.panels.viewport.fields.invalidate();
             self.brush_heights_pending = true;
         }
-        self.brush_weights_pending |= !weights_changed.is_empty();
         if !o.map.in_stroke() {
             if std::mem::take(&mut self.brush_heights_pending) {
                 self.decals_dirty = true;
-            }
-            if std::mem::take(&mut self.brush_weights_pending) {
-                o.terrain_tex.weights_edited(o.map.terrain_weights());
             }
         }
         let spline_changes = scene::ChangeSet {
@@ -1414,6 +1408,7 @@ impl BetterGeApp {
                         idx.extend_from_slice(&p.indices[row * p.width + x..][..w]);
                         wt.extend_from_slice(&p.weights[row * p.width + x..][..w]);
                     }
+                    o.terrain_tex.weights_edited([x, y, w, h]);
                     res.scene.update_terrain_weights(&rs.queue, [x as u32, y as u32, w as u32, h as u32], &idx, &wt);
                 }
             }

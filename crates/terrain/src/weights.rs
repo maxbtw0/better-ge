@@ -194,38 +194,43 @@ pub fn linear_to_srgb(c: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
-/// Farbkarte für die Ferne (GIANTS: `lodTextureSize`): pro Texel gewichtetes Mittel der Layer-Mittelfarben
-/// (`colors` linear RGB je Layer, `fallback` für [`FALLBACK_INDEX`]). Ergebnis RGBA8 sRGB, Größe wie `p`.
-pub fn color_map(p: &PackedWeights, colors: &[[f32; 3]], fallback: usize) -> Vec<u8> {
+/// Ein einzelner Farbtexel, identisch für Vollaufbau und Pinsel.
+#[inline]
+pub fn color_texel(p: &PackedWeights, colors: &[[f32; 3]], fallback: usize, i: usize) -> [u8; 4] {
     let color = |i: u8| -> [f32; 3] {
         let l = if i == FALLBACK_INDEX { fallback } else { i as usize };
         colors.get(l).copied().unwrap_or([0.1, 0.12, 0.06])
     };
+    let (idx, w) = (p.indices[i], p.weights[i]);
+    let mut acc = [0.0f32; 3];
+    let mut tot = 0.0;
+    for s in 0..SLOTS {
+        if w[s] == 0 {
+            continue;
+        }
+        let c = color(idx[s]);
+        let f = w[s] as f32;
+        for (a, c) in acc.iter_mut().zip(c) {
+            *a += c * f;
+        }
+        tot += f;
+    }
+    let tot = if tot > 0.0 { tot } else { 1.0 };
+    [linear_to_srgb(acc[0] / tot), linear_to_srgb(acc[1] / tot), linear_to_srgb(acc[2] / tot), 255]
+}
+
+/// Farbkarte für die Ferne (GIANTS: `lodTextureSize`): pro Texel gewichtetes Mittel der Layer-Mittelfarben
+/// (`colors` linear RGB je Layer, `fallback` für [`FALLBACK_INDEX`]). Ergebnis RGBA8 sRGB, Größe wie `p`.
+pub fn color_map(p: &PackedWeights, colors: &[[f32; 3]], fallback: usize) -> Vec<u8> {
     let mut out = vec![0u8; p.width * p.height * 4];
     let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
     let per = p.indices.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for (k, chunk) in out.chunks_mut(per * 4).enumerate() {
-            let color = &color;
             s.spawn(move || {
                 for (j, px) in chunk.chunks_exact_mut(4).enumerate() {
                     let i = k * per + j;
-                    let (idx, w) = (p.indices[i], p.weights[i]);
-                    let mut acc = [0.0f32; 3];
-                    let mut tot = 0.0;
-                    for s in 0..SLOTS {
-                        if w[s] == 0 {
-                            continue;
-                        }
-                        let c = color(idx[s]);
-                        let f = w[s] as f32;
-                        for (a, c) in acc.iter_mut().zip(c) {
-                            *a += c * f;
-                        }
-                        tot += f;
-                    }
-                    let tot = if tot > 0.0 { tot } else { 1.0 };
-                    px.copy_from_slice(&[linear_to_srgb(acc[0] / tot), linear_to_srgb(acc[1] / tot), linear_to_srgb(acc[2] / tot), 255]);
+                    px.copy_from_slice(&color_texel(p, colors, fallback, i));
                 }
             });
         }

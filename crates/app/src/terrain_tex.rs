@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use render::assets::TextureData;
@@ -33,10 +33,12 @@ pub struct WeightsResult {
 pub struct TerrainTexState {
     pub layers: Option<TerrainLayers>,
     weights_rx: Option<Receiver<Result<WeightsResult, String>>>,
-    packed: Option<Arc<PackedWeights>>,
+    color_mips: Option<ColorMips>,
+    colors: Vec<[f32; 3]>,
+    patches: Vec<[usize; 4]>,
     color_rx: Option<Receiver<(TextureData, f64)>>,
     /// Farbkarte gebaut für (Fallback-Layer, Layerfarben).
-    color_key: Option<(usize, Vec<[u8; 3]>)>,
+    color_key: Option<(usize, Vec<[u32; 3]>)>,
     started: Option<Instant>,
     /// Fallback-Layer, mit dem die Layer-Tabelle zuletzt gesetzt wurde.
     pub fallback: usize,
@@ -50,8 +52,7 @@ pub struct TerrainTexState {
     disp_present: Vec<bool>,
     /// Anzahl Grund-Layer im Displacement-Array (Overlays beginnen dahinter).
     disp_base: usize,
-    /// Weights wurden bearbeitet → Farbkarte neu bauen.
-    force_color: bool,
+
 }
 
 /// Ergebnis des Ground-Map-Threads: (Kantenlänge, Werte) oder Fehlertext.
@@ -138,13 +139,10 @@ impl TerrainTexState {
         }
     }
 
-    /// Terrain-Pinsel/Undo: bearbeitete Weights für die Fern-Farbkarte übernehmen (wird beim nächsten
-    /// [`Self::pump`] neu gebaut).
-    pub fn weights_edited(&mut self, packed: Option<&PackedWeights>) {
-        if let Some(p) = packed {
-            self.packed = Some(Arc::new(p.clone()));
-            self.color_key = None;
-            self.force_color = true;
+    pub fn weights_edited(&mut self, rect: [usize; 4]) {
+        // Vor dem ersten Snapshot sind alle Änderungen bereits im Vollaufbau enthalten.
+        if self.color_mips.is_some() || self.color_rx.is_some() {
+            self.patches.push(rect);
         }
     }
 
@@ -228,8 +226,7 @@ impl TerrainTexState {
                     }
                     log_stats(layers, &r);
                     // Terrain-Pinsel bearbeitet die Weights im Dokument (Undo, Speichern)
-                    map.attach_terrain_weights(r.packed.clone());
-                    self.packed = Some(Arc::new(r.packed));
+                    map.attach_terrain_weights(r.packed);
                     self.weights_rx = None;
                     changed = true;
                 }
@@ -245,7 +242,9 @@ impl TerrainTexState {
         if let Some(rx) = &self.color_rx {
             match rx.try_recv() {
                 Ok((data, ms)) => {
+                    let width = data.width;
                     renderer.set_terrain_color_map(device, queue, &data);
+                    self.color_mips = Some(ColorMips::new(data));
                     self.color_rx = None;
                     changed = true;
                     if !self.reported {
@@ -254,7 +253,7 @@ impl TerrainTexState {
                             success = true,
                             "Terrain-Texturen bereit nach {:.2} s (Farbkarte {}² in {ms:.0} ms)",
                             self.started.map_or(0.0, |t| t.elapsed().as_secs_f32()),
-                            data.width
+                            width
                         );
                     }
                 }
@@ -263,7 +262,7 @@ impl TerrainTexState {
             }
         }
         // Layer-Tabelle
-        if textures_changed || changed || fallback != self.fallback || self.force_color {
+        if textures_changed || changed || fallback != self.fallback {
             let descs = layer_descs(layers, tm, &self.disp_present);
             renderer.set_terrain_noise(noise_texture(layers, tm));
             renderer.set_terrain_layers(
@@ -279,16 +278,15 @@ impl TerrainTexState {
             self.fallback = fallback;
             changed = true;
             // Farbkarte, sobald alle Diffuse Maps geladen (oder endgültig fehlend) sind
-            if let (Some(p), true) = (&self.packed, self.color_rx.is_none() && diffuse_settled(layers, tm)) {
+            if map.terrain_weights().is_some() && self.color_rx.is_none() && diffuse_settled(layers, tm) {
                 let colors: Vec<[f32; 3]> = descs.iter().map(|d| d.color).collect();
-                let key_colors: Vec<[u8; 3]> = colors.iter().map(|c| c.map(|v| (v * 1000.0) as u8)).collect();
-                // Fallback wirkt nur auf Texel mit Summe 0
-                let key_fallback = if p.stats.zero_sum > 0 { fallback } else { 0 };
-                let key = (key_fallback, key_colors);
+                // Auch nachträglich entfernte Layer können Fallback-Texel erzeugen.
+                let key = (fallback, colors.iter().map(|c| c.map(f32::to_bits)).collect());
                 if self.color_key.as_ref() != Some(&key) {
                     self.color_key = Some(key);
-                    self.force_color = false;
-                    let p = p.clone();
+                    self.colors.clone_from(&colors);
+                    self.patches.clear();
+                    let p = map.weight_snapshot().unwrap();
                     let (tx, rx) = channel();
                     let _ = std::thread::Builder::new().name("terrain-colormap".into()).spawn(move || {
                         let t = Instant::now();
@@ -300,7 +298,91 @@ impl TerrainTexState {
                 }
             }
         }
+        // Änderungen während eines Hintergrundaufbaus erst auf dessen Ergebnis anwenden.
+        if self.color_rx.is_none() && !self.patches.is_empty() {
+            if let (Some(cache), Some(p)) = (&mut self.color_mips, map.terrain_weights()) {
+                for rect in self.patches.drain(..) {
+                    cache.patch(p, &self.colors, self.fallback, rect, |level, r, bytes| {
+                        renderer.patch_terrain_color(queue, level, r, bytes);
+                    });
+                }
+                changed = true;
+            }
+        }
         changed
+    }
+}
+
+/// Nur ab Stufe 3 speichern (2048² → 341 KiB). Die feineren Stufen entstehen
+/// jeweils lokal aus einem auf 8×8 ausgerichteten Ausschnitt der Weights.
+struct ColorMips(Vec<Vec<u8>>);
+
+impl ColorMips {
+    const FIRST: usize = 3;
+
+    fn new(data: TextureData) -> Self {
+        Self(data.mips.into_iter().skip(Self::FIRST).collect())
+    }
+
+    fn patch(
+        &mut self,
+        p: &PackedWeights,
+        colors: &[[f32; 3]],
+        fallback: usize,
+        [x, y, w, h]: [usize; 4],
+        mut upload: impl FnMut(usize, [usize; 4], &[u8]),
+    ) {
+        let align = 1 << Self::FIRST;
+        let (mut a, mut b) = (x / align * align, y / align * align);
+        let mut r = (x + w).next_multiple_of(align).min(p.width) - a;
+        let mut s = (y + h).next_multiple_of(align).min(p.height) - b;
+        let mut bytes = Vec::with_capacity(r * s * 4);
+        for j in b..b + s {
+            for i in a..a + r {
+                bytes.extend(terrain::weights::color_texel(p, colors, fallback, j * p.width + i));
+            }
+        }
+        let (mut tw, mut th) = (p.width, p.height);
+        for level in 0.. {
+            upload(level, [a, b, r, s], &bytes);
+            if tw == 1 && th == 1 {
+                break;
+            }
+            let (src, stride, ox, oy) = if level >= Self::FIRST {
+                let cache = &mut self.0[level - Self::FIRST];
+                for j in 0..s {
+                    let i = ((b + j) * tw + a) * 4;
+                    cache[i..i + r * 4].copy_from_slice(&bytes[j * r * 4..(j + 1) * r * 4]);
+                }
+                (cache.as_slice(), tw, 0, 0)
+            } else {
+                (bytes.as_slice(), r, a, b)
+            };
+            let (nw, nh) = ((tw / 2).max(1), (th / 2).max(1));
+            let (end_x, end_y) = ((a + r).div_ceil(2).min(nw), (b + s).div_ceil(2).min(nh));
+            a /= 2;
+            b /= 2;
+            if a >= end_x || b >= end_y {
+                break;
+            }
+            (r, s) = (end_x - a, end_y - b);
+            let mut next = Vec::with_capacity(r * s * 4);
+            for j in b..end_y {
+                for i in a..end_x {
+                    let sample = |dx: usize, dy: usize, c: usize| {
+                        let x = (2 * i + dx).min(tw - 1) - ox;
+                        let y = (2 * j + dy).min(th - 1) - oy;
+                        src[(y * stride + x) * 4 + c] as u16
+                    };
+                    for c in 0..4 {
+                        let sum = sample(0, 0, c) + sample(1, 0, c) + sample(0, 1, c) + sample(1, 1, c);
+                        next.push(((sum + 2) / 4) as u8);
+                    }
+                }
+            }
+            bytes = next;
+            (tw, th) = (nw, nh);
+        }
     }
 }
 
@@ -577,6 +659,43 @@ mod tests {
         // keine einzige Map → Fehler (Terrain bleibt einfarbig)
         assert!(load_and_pack(&paths[1..3]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn color_patches_match_rebuild_through_last_mip() {
+        let colors = [[0.1, 0.3, 0.2], [0.8, 0.4, 0.5]];
+        for (w, h) in [(64, 32), (17, 13), (1, 8), (1, 1)] {
+            let mut p = pack_weights(&[Some(Grid::from_vec(w, h, vec![255; w * h]))]).unwrap();
+            let build = |p: &PackedWeights| TextureData::from_rgba8(w as u32, h as u32, color_map(p, &colors, 0));
+            let mut gpu = build(&p);
+            let mut cache = ColorMips::new(build(&p));
+            for (x, y) in [(0, 0), (w / 2, h / 2), (w - 1, h - 1)] {
+                p.indices[y * w + x][0] = 1;
+                cache.patch(&p, &colors, 0, [x, y, 1, 1], |level, [a, b, r, s], bytes| {
+                    let stride = gpu.mip_size(level).0 as usize;
+                    for j in 0..s {
+                        let i = ((b + j) * stride + a) * 4;
+                        gpu.mips[level][i..i + r * 4].copy_from_slice(&bytes[j * r * 4..(j + 1) * r * 4]);
+                    }
+                });
+                assert_eq!(gpu.mips, build(&p).mips);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn color_patch_timing_2048() {
+        let p = pack_weights(&[Some(Grid::from_vec(2048, 2048, vec![255; 2048 * 2048]))]).unwrap();
+        let colors = [[0.1, 0.3, 0.2]];
+        let mut cache = ColorMips::new(TextureData::from_rgba8(2048, 2048, color_map(&p, &colors, 0)));
+        let start = Instant::now();
+        for x in 0..100 {
+            cache.patch(&p, &colors, 0, [x, 101, 40, 40], |_, _, bytes| {
+                std::hint::black_box(bytes);
+            });
+        }
+        eprintln!("Farbkarte 40×40 inkl. Mips: {:.3} ms", start.elapsed().as_secs_f64() * 10.0);
     }
 
     #[test]
