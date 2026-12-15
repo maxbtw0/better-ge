@@ -2302,6 +2302,13 @@ impl SceneRenderer {
         self.cull_dirty = true;
     }
 
+    pub fn patch_terrain_decals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue,
+                                decals: Vec<crate::decal::TerrainDecal>, order: impl Fn(u32) -> usize) -> bool {
+        let Some(t) = &self.terrain else { return false };
+        self.cull_dirty = true;
+        self.decals.patch(device, queue, &t.data, decals, order)
+    }
+
     fn terrain_bind_group(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,

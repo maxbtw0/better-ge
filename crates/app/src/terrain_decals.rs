@@ -75,14 +75,12 @@ impl DecalMesh {
 
 /// CPU-Geometrie der angegebenen Shapes eines Dokuments.
 pub fn decal_meshes(doc: &MapDocument, shape_ids: impl IntoIterator<Item = u32>) -> HashMap<u32, Arc<DecalMesh>> {
-    let wanted: std::collections::HashSet<u32> = shape_ids.into_iter().collect();
     let mut out = HashMap::new();
-    if wanted.is_empty() {
-        return out;
-    }
-    if let Some(shapes) = doc.shapes() {
-        for m in shapes.meshes().filter(|m| wanted.contains(&m.id)) {
-            out.insert(m.id, Arc::new(DecalMesh::from_mesh(m)));
+    for id in shape_ids {
+        if let std::collections::hash_map::Entry::Vacant(entry) = out.entry(id) {
+            if let Some(mesh) = doc.shape_entity(id).and_then(|e| e.as_mesh()) {
+                entry.insert(Arc::new(DecalMesh::from_mesh(mesh)));
+            }
         }
     }
     out
@@ -90,11 +88,16 @@ pub fn decal_meshes(doc: &MapDocument, shape_ids: impl IntoIterator<Item = u32>)
 
 /// Projektionen aller terrainDecal-Slots (Map + Referenz-Inhalte). Leer ohne Terrain.
 pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>) -> Vec<TerrainDecal> {
+    let slots = sync.slot_decal.iter().enumerate().filter_map(|(s, d)| d.map(|_| s));
+    build_slots(map, sync, refs, terrain, slots)
+}
+
+pub fn build_slots(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>,
+                   slots: impl Iterator<Item = usize> + Clone) -> Vec<TerrainDecal> {
     let Some(t) = terrain else { return Vec::new() };
-    let map_ids = sync.slot_decal.iter().enumerate().filter(|(s, d)| d.is_some() && sync.slot_ref[*s].is_none()).map(|(s, _)| sync.slot_shape[s]);
+    let map_ids = slots.clone().filter(|&s| sync.slot_ref[s].is_none()).map(|s| sync.slot_shape[s]);
     let map_meshes = decal_meshes(map, map_ids);
-    // Mesh je Slot seriell auflösen (RefLibrary ist nicht Sync), dann parallel projizieren (mapUS: ~1.700 Decals)
-    let mut jobs: Vec<(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)> = (0..sync.slot_decal.len())
+    let mut jobs: Vec<(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)> = slots
         .filter_map(|s| {
             let d = sync.slot_decal[s]?;
             let mesh = match sync.slot_ref[s] {

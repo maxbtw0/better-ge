@@ -1333,7 +1333,7 @@ impl BetterGeApp {
         }
         let mut slots = Vec::new();
         let mut terrain = None;
-        let mut decal_geometry_changed = false;
+        let mut changed_decals = Vec::new();
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
             let up = o.sync.apply_changes(&o.map, &changes);
@@ -1346,7 +1346,9 @@ impl BetterGeApp {
             } else {
                 slots = up.slots;
                 terrain = up.terrain;
-                decal_geometry_changed = up.decal_geometry_changed;
+                if up.decal_geometry_changed {
+                    changed_decals.extend(slots.iter().map(|&s| s as usize).filter(|&i| o.sync.slot_decal[i].is_some()));
+                }
             }
         }
         let Some(rs) = frame.wgpu_render_state() else { return };
@@ -1470,7 +1472,7 @@ impl BetterGeApp {
         }
         if o.sync.references_pending() {
             o.sync.append_references(&o.map, &o.refs, 16384);
-            decal_geometry_changed |= o.sync.slot_decal[first..].iter().any(Option::is_some);
+            changed_decals.extend((first..o.sync.instances.len()).filter(|&s| o.sync.slot_decal[s].is_some()));
             ctx.request_repaint();
         }
         let appended = !rebuild && o.sync.instances.len() > first;
@@ -1504,10 +1506,9 @@ impl BetterGeApp {
             }
         }
         // terrainDecal-Projektionen: nach Neuaufbau, Terrain-Änderung, Option oder Bewegen eines Decals
-        let decals_dirty = rebuild
-            || terrain.is_some()
-            || std::mem::take(&mut self.decals_dirty)
-            || decal_geometry_changed;
+        let full_projection = rebuild || terrain.is_some();
+        let visibility_changed = std::mem::take(&mut self.decals_dirty);
+        let decals_dirty = full_projection || visibility_changed || !changed_decals.is_empty();
         if decals_dirty {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
@@ -1559,7 +1560,15 @@ impl BetterGeApp {
         if let Some((m, vis)) = terrain {
             res.scene.set_terrain_transform(&rs.queue, m, vis);
         }
-        if decals_dirty {
+        let mut project_all = full_projection;
+        if !project_all && !changed_decals.is_empty() && res.scene.terrain().is_some() {
+            changed_decals.sort_unstable();
+            changed_decals.dedup();
+            let patches = crate::terrain_decals::build_slots(&o.map, &o.sync, Some(&o.refs), res.scene.terrain(), changed_decals.iter().copied());
+            project_all = patches.len() != changed_decals.len() || !res.scene.patch_terrain_decals(&rs.device, &rs.queue, patches,
+                |slot| o.map.scene_position(o.sync.slot_node[slot as usize]).unwrap_or_default());
+        }
+        if project_all {
             let decals = crate::terrain_decals::build(&o.map, &o.sync, Some(&o.refs), res.scene.terrain());
             res.scene.set_terrain_decals(&rs.device, &decals);
         }

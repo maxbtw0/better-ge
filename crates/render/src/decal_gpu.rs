@@ -23,6 +23,7 @@ struct DecalRange {
     slot: u32,
     first: u32,
     count: u32,
+    capacity: u32,
     sphere: Vec4,
 }
 
@@ -39,6 +40,7 @@ pub(crate) struct DecalGpu {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     vbuf: Option<wgpu::Buffer>,
+    used: u64,
     ranges: Vec<DecalRange>,
     /// (erster Vertex, Anzahl, Instanz-Index) in Zeichenreihenfolge.
     draws: Vec<(u32, u32, u32)>,
@@ -127,7 +129,7 @@ impl DecalGpu {
             multiview_mask: None,
             cache: None,
         });
-        Self { layout, pipeline, vbuf: None, ranges: Vec::new(), draws: Vec::new(), lod_tex: None, lod_data: Vec::new(), bind_group: None }
+        Self { layout, pipeline, vbuf: None, used: 0, ranges: Vec::new(), draws: Vec::new(), lod_tex: None, lod_data: Vec::new(), bind_group: None }
     }
 
     /// Neues Terrain: LOD-Karte und Bind-Group anlegen (bzw. verwerfen).
@@ -165,27 +167,101 @@ impl DecalGpu {
         self.ranges.clear();
         self.draws.clear();
         self.vbuf = None;
+        self.used = 0;
         let Some(t) = terrain else { return };
-        let mut order: Vec<usize> = (0..decals.len()).filter(|&i| !decals[i].vertices.is_empty()).collect();
-        order.sort_by(|&a, &b| decals[a].layer.cmp(&decals[b].layer).then(decals[a].height.total_cmp(&decals[b].height)));
-        let mut all: Vec<DecalVertex> = Vec::with_capacity(order.iter().map(|&i| decals[i].vertices.len()).sum());
-        for i in order {
-            let d = &decals[i];
-            let bounds = d.bounds();
-            self.ranges.push(DecalRange {
-                slot: d.slot, first: all.len() as u32, count: d.vertices.len() as u32, sphere: bounds.sphere(t),
-                order: i, layer: d.layer, height: d.height, bounds, samples: d.samples.clone(),
-            });
-            all.extend_from_slice(&d.vertices);
+        let size = std::mem::size_of::<DecalVertex>() as u64;
+        let bytes = decals.iter().map(|d| d.vertices.len() as u64 * size).sum::<u64>();
+        if bytes == 0 { return; }
+        // Direkt in den gemappten Puffer schreiben, ohne zweite CPU-Liste.
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain decal vertices"),
+            size: bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        {
+            let mut view = buffer.slice(..).get_mapped_range_mut();
+            for (order, d) in decals.iter().enumerate().filter(|(_, d)| !d.vertices.is_empty()) {
+                let first = (self.used / size) as u32;
+                let data = bytemuck::cast_slice(&d.vertices);
+                view.slice(self.used as usize..self.used as usize + data.len()).copy_from_slice(data);
+                self.used += data.len() as u64;
+                let bounds = d.bounds();
+                self.ranges.push(DecalRange {
+                    slot: d.slot, first, count: d.vertices.len() as u32, capacity: d.vertices.len() as u32,
+                    sphere: bounds.sphere(t), order, layer: d.layer, height: d.height, bounds, samples: d.samples.clone(),
+                });
+            }
         }
-        if !all.is_empty() {
-            use wgpu::util::DeviceExt;
-            self.vbuf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        buffer.unmap();
+        self.vbuf = Some(buffer);
+        self.sort_ranges();
+    }
+
+    fn sort_ranges(&mut self) {
+        self.ranges.sort_unstable_by(|a, b| {
+            a.layer.cmp(&b.layer).then(a.height.total_cmp(&b.height)).then(a.order.cmp(&b.order)).then(a.slot.cmp(&b.slot))
+        });
+    }
+
+    /// Ersetzt nur bewegte oder neu geladene Projektionen. Bei starker
+    /// Fragmentierung übernimmt der Aufrufer einen kompakten Neuaufbau.
+    pub fn patch(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &TerrainData,
+                 decals: Vec<TerrainDecal>, order: impl Fn(u32) -> usize) -> bool {
+        let size = std::mem::size_of::<DecalVertex>() as u64;
+        let positions: std::collections::HashMap<_, _> = self.ranges.iter().enumerate().map(|(i,r)| (r.slot, i)).collect();
+        let mut seen = std::collections::HashSet::new();
+        if decals.iter().any(|d| !seen.insert(d.slot)) { return false; }
+        let mut live: u64 = self.ranges.iter().map(|r| r.count as u64 * size).sum();
+        let mut needed = self.used;
+        for d in &decals {
+            let old = positions.get(&d.slot).map(|&i| &self.ranges[i]);
+            let n = d.vertices.len() as u64;
+            live = live - old.map_or(0, |r| r.count as u64) * size + n * size;
+            if n > old.map_or(0, |r| r.capacity as u64) { needed += n * size; }
+        }
+        let max = device.limits().max_buffer_size;
+        if needed > max || needed.saturating_sub(live) > (live / 3).max(4 << 20) { return false; }
+        if needed > self.vbuf.as_ref().map_or(0, |b| b.size()) {
+            let new = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("terrain decal vertices"),
-                contents: bytemuck::cast_slice(&all),
-                usage: wgpu::BufferUsages::VERTEX,
-            }));
+                size: ((needed + needed / 4 + 255) & !255).min(max & !3),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            if let Some(old) = &self.vbuf {
+                let mut enc = device.create_command_encoder(&Default::default());
+                enc.copy_buffer_to_buffer(old, 0, &new, 0, self.used);
+                queue.submit([enc.finish()]);
+            }
+            self.vbuf = Some(new);
         }
+        for d in decals {
+            let old = positions.get(&d.slot).copied();
+            let count = d.vertices.len() as u32;
+            if count == 0 {
+                if let Some(i) = old { self.ranges[i].count = 0; }
+                continue;
+            }
+            let (first, capacity) = match old.map(|i| &self.ranges[i]) {
+                Some(r) if r.capacity >= count => (r.first, r.capacity),
+                _ => {
+                    let first = (self.used / size) as u32;
+                    self.used += size * count as u64;
+                    (first, count)
+                }
+            };
+            queue.write_buffer(self.vbuf.as_ref().unwrap(), first as u64 * size, bytemuck::cast_slice(&d.vertices));
+            let bounds = d.bounds();
+            let range = DecalRange { first, count, capacity, order: 0, slot: d.slot, sphere: bounds.sphere(t),
+                layer: d.layer, height: d.height, bounds, samples: d.samples };
+            if let Some(i) = old { self.ranges[i] = range; } else { self.ranges.push(range); }
+        }
+        self.ranges.retain(|r| r.count > 0);
+        for r in &mut self.ranges { r.order = order(r.slot); }
+        self.sort_ranges();
+        self.draws.clear();
+        true
     }
 
     /// Der Shader liest Höhen direkt. Die unveränderten Dreiecke bleiben im GPU-Puffer.
@@ -198,11 +274,7 @@ impl DecalGpu {
             reorder |= r.height != height;
             r.height = height;
         }
-        if reorder {
-            self.ranges.sort_unstable_by(|a, b| {
-                a.layer.cmp(&b.layer).then(a.height.total_cmp(&b.height)).then(a.order.cmp(&b.order))
-            });
-        }
+        if reorder { self.sort_ranges(); }
     }
 
     /// LOD-Karte aus der aktuellen Chunk-Auswahl hochladen (nur bei Änderung).

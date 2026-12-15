@@ -192,3 +192,23 @@ fn view_settings_render_without_validation_errors() {
     let plain = frame(&g, &mut r, &mut target, &blitter, base);
     assert_ne!(pixel(&plain, 48, 32), ring);
 }
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn decal_buffer_replaces_grows_and_removes_slots() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let terrain = render::TerrainData::new(65, 65, vec![0; 65 * 65], 1.0, 1.0, Mat4::IDENTITY);
+    r.set_terrain(&g.device, &g.queue, Some(terrain));
+    let decal = |slot, n| render::TerrainDecal {
+        slot, vertices: vec![render::DecalVertex::default(); n], ..Default::default()
+    };
+    r.set_terrain_decals(&g.device, &[decal(0, 6), decal(1, 3)]);
+    for patches in [vec![decal(0, 3)], vec![decal(0, 9), decal(2, 6)], vec![decal(1, 0)]] {
+        assert!(r.patch_terrain_decals(&g.device, &g.queue, patches, |slot| slot as usize));
+    }
+    g.queue.submit([]);
+    g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(pollster::block_on(scope.pop()).is_none());
+}
