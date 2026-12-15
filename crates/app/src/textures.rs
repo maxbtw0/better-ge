@@ -1520,6 +1520,34 @@ mod tests {
             assert!(bytes.chunks_exact(2).all(|x|u16::from_le_bytes([x[0],x[1]]) & 0x7c00 != 0x7c00), "NaN/Inf im Bild");
             bytes
         };
+        // Reproduzierbarer Vergleich mit demselben Mesh und wechselnden Programmen.
+        if std::env::var_os("BETTERGE_SHADER_BENCH").is_some() {
+            assert!(materials.len() >= 10);
+            eprintln!("GPU {} {:?}", adapter.get_info().name, adapter.get_info().backend);
+            for n in [8, 10, 8, 10] {
+                let t = std::time::Instant::now();
+                renderer.set_materials(&device, &queue, &materials[..n]);
+                renderer.wait_for_shaders(&device, &queue);
+                eprintln!("{n} Materialien: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                assert_eq!(renderer.rejected_gsl_programs(), 0);
+            }
+            renderer.set_scene_instances(&instances[..10]);
+            draw(&mut renderer, &mut target);
+            let mut target = render::target::RenderTarget::new(&device, [640, 360], renderer.config().sample_count);
+            for _ in 0..4 {
+                let t = std::time::Instant::now();
+                for _ in 0..60 {
+                    renderer.prepare(&device, &queue, &Default::default(), 640. / 360.);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    renderer.render_shadows(&mut encoder);
+                    renderer.render(&device, &mut encoder, &mut target);
+                    queue.submit([encoder.finish()]);
+                }
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                eprintln!("640x360: {:.3} ms/Frame", t.elapsed().as_secs_f64() * 1000. / 60.);
+            }
+            return;
+        }
         let t = std::time::Instant::now();
         renderer.set_materials(&device,&queue,&materials);
         renderer.wait_for_shaders(&device,&queue);
