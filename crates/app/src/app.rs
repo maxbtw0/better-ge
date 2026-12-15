@@ -1529,7 +1529,11 @@ impl BetterGeApp {
         slots.extend(o.sync.sync_selection(&o.map));
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
-            if tm.pump(&rs.device, &rs.queue, &mut res.scene) {
+            let interacting = !tm.is_idle() && ctx.input(|i| {
+                i.pointer.any_down() || i.pointer.delta() != egui::Vec2::ZERO || !i.keys_down.is_empty()
+                    || i.smooth_scroll_delta != egui::Vec2::ZERO
+            });
+            if tm.pump(&rs.device, &rs.queue, &mut res.scene, interacting) {
                 self.materials_dirty = true;
             }
             if !tm.is_idle() {

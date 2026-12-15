@@ -263,12 +263,15 @@ impl TextureManager {
     }
 
     /// Fertige Texturen hochladen (bis zum Byte-Budget). `true`, wenn sich Materialien ändern.
-    pub fn pump(&mut self, device: &render::wgpu::Device, queue: &render::wgpu::Queue, renderer: &mut SceneRenderer) -> bool {
+    pub fn pump(&mut self, device: &render::wgpu::Device, queue: &render::wgpu::Queue, renderer: &mut SceneRenderer, interacting: bool) -> bool {
         let generation = self.generation.load(Ordering::SeqCst);
         let mut budget = self.upload_budget as i64;
         let mut changed = false;
         let start = Instant::now();
-        while budget > 0 && (!changed || start.elapsed() < std::time::Duration::from_millis(6)) {
+        // Bei Eingaben kurze Uploads, im Leerlauf weniger Zwischenbilder
+        // und damit weniger Bindgruppen- und Materialupdates.
+        let limit = std::time::Duration::from_millis(if interacting { 6 } else { 20 });
+        while budget > 0 && (!changed || start.elapsed() < limit) {
             let done = match self.results.try_recv() {
                 Ok(d) => d,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
