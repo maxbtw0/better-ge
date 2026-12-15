@@ -29,7 +29,7 @@ pub const FINE_MIN_STRIDE: f32 = 0.125;
 pub struct TerrainData {
     pub width: u32,
     pub height: u32,
-    pub heights: Vec<u16>,
+    pub heights: std::sync::Arc<std::sync::RwLock<::terrain::Grid<u16>>>,
     pub height_scale: f32,
     pub units_per_pixel: f32,
     /// Weltmatrix des TerrainTransformGroup.
@@ -70,7 +70,7 @@ impl TerrainData {
         let mut t = TerrainData {
             width,
             height,
-            heights,
+            heights: std::sync::Arc::new(std::sync::RwLock::new(::terrain::Grid::from_vec(width as usize, height as usize, heights))),
             height_scale,
             units_per_pixel: if units_per_pixel > 0.0 { units_per_pixel } else { 1.0 },
             model,
@@ -83,6 +83,7 @@ impl TerrainData {
     }
 
     fn build_pyramid(&mut self) {
+        let grid = self.heights.read().unwrap();
         let n0 = self.root_size / PATCH_QUADS;
         let mut l0 = Level { n: n0, minmax: vec![(u16::MAX, 0); (n0 * n0) as usize], error: vec![0.0; (n0 * n0) as usize] };
         // Blöcke inkl. der gemeinsamen Randtexel (x0..=x0+64)
@@ -95,7 +96,7 @@ impl TerrainData {
                 let (x1, z1) = ((x0 + PATCH_QUADS).min(self.width - 1), (z0 + PATCH_QUADS).min(self.height - 1));
                 let mut mm = (u16::MAX, 0u16);
                 for z in z0..=z1 {
-                    let row = &self.heights[(z * self.width) as usize..][..self.width as usize];
+                    let row = &grid.data[(z * self.width) as usize..][..self.width as usize];
                     for &h in &row[x0 as usize..=x1 as usize] {
                         mm = (mm.0.min(h), mm.1.max(h));
                     }
@@ -120,6 +121,7 @@ impl TerrainData {
             }
             self.levels.push(l);
         }
+        drop(grid);
         self.build_errors();
     }
 
@@ -149,7 +151,8 @@ impl TerrainData {
         }
         let (x1, z1) = ((x0 + PATCH_QUADS).min(w - 1), (z0 + PATCH_QUADS).min(hgt - 1));
         let s = 1u32 << level;
-        let r = |px: u32, pz: u32| self.heights[(pz * w + px) as usize] as f32;
+        let grid = self.heights.read().unwrap();
+        let r = |px: u32, pz: u32| grid.data[(pz * w + px) as usize] as f32;
         let mut err = 0f32;
         for z in z0..=z1 {
             let gz = z / s * s;
@@ -201,28 +204,43 @@ impl TerrainData {
         if w == 0 || h == 0 {
             return;
         }
+        let mut grid = self.heights.write().unwrap();
         for row in 0..h {
             let i = ((z + row) * self.width + x) as usize;
-            self.heights[i..i + w as usize].copy_from_slice(&values[(row * w) as usize..][..w as usize]);
+            grid.data[i..i + w as usize].copy_from_slice(&values[(row * w) as usize..][..w as usize]);
         }
+        drop(grid);
+        self.refresh_rect([x, z, w, h]);
+    }
+
+    /// Die Heightmap ist gemeinsam mit dem Dokument. Nur abgeleitete Daten erneuern.
+    pub fn refresh_rect(&mut self, [x, z, w, h]: [u32; 4]) {
         let n0 = self.levels[0].n;
-        // Ein Block mehr je Seite: gemeinsame Randtexel und Zellen gröberer Stufen reichen in den Nachbarn.
-        let (bx0, bz0) = ((x / PATCH_QUADS).saturating_sub(1), (z / PATCH_QUADS).saturating_sub(1));
-        let (bx1, bz1) = (((x + w) / PATCH_QUADS + 2).min(n0), ((z + h) / PATCH_QUADS + 2).min(n0));
+        // Ein geänderter Stützpunkt kann beide angrenzenden Zellen seiner Stufe beeinflussen.
+        let radius = 1u32 << (self.levels.len() - 1);
+        let (bx0, bz0) = (x.saturating_sub(radius) / PATCH_QUADS, z.saturating_sub(radius) / PATCH_QUADS);
+        let (bx1, bz1) = (((x + w - 1 + radius).div_ceil(PATCH_QUADS)).min(n0),
+                          ((z + h - 1 + radius).div_ceil(PATCH_QUADS)).min(n0));
         for bz in bz0..bz1 {
             for bx in bx0..bx1 {
                 let (tx0, tz0) = (bx * PATCH_QUADS, bz * PATCH_QUADS);
                 let mut mm = (u16::MAX, 0u16);
                 if tx0 < self.width && tz0 < self.height {
                     let (tx1, tz1) = ((tx0 + PATCH_QUADS).min(self.width - 1), (tz0 + PATCH_QUADS).min(self.height - 1));
+                    let grid = self.heights.read().unwrap();
                     for tz in tz0..=tz1 {
-                        for &v in &self.heights[(tz * self.width + tx0) as usize..=(tz * self.width + tx1) as usize] {
+                        for &v in &grid.data[(tz * self.width + tx0) as usize..=(tz * self.width + tx1) as usize] {
                             mm = (mm.0.min(v), mm.1.max(v));
                         }
                     }
                 }
                 self.levels[0].minmax[(bz * n0 + bx) as usize] = mm;
                 for level in 1..self.levels.len() {
+                    let s = 1 << level;
+                    if tx0 + PATCH_QUADS <= x.saturating_sub(s) || tz0 + PATCH_QUADS <= z.saturating_sub(s)
+                        || tx0 >= x + w - 1 + s || tz0 >= z + h - 1 + s {
+                        continue;
+                    }
                     self.block_err[level][(bz * n0 + bx) as usize] = self.block_error(bx, bz, level);
                 }
             }
@@ -267,7 +285,7 @@ impl TerrainData {
     pub fn texel_height(&self, x: i64, z: i64) -> f32 {
         let x = x.clamp(0, self.width as i64 - 1) as u32;
         let z = z.clamp(0, self.height as i64 - 1) as u32;
-        self.raw_to_m(self.heights[(z * self.width + x) as usize])
+        self.raw_to_m(self.heights.read().unwrap().data[(z * self.width + x) as usize])
     }
 
     /// Min/Max-Höhe (lokal, m) im Texel-Rechteck `lo..=hi` (konservativ über die Blöcke der Min/Max-Pyramide).
@@ -311,7 +329,8 @@ impl TerrainData {
         let (x0, z0) = (px.floor() as u32, pz.floor() as u32);
         let (x1, z1) = ((x0 + 1).min(self.width - 1), (z0 + 1).min(self.height - 1));
         let (fx, fz) = (px - x0 as f32, pz - z0 as f32);
-        let h = |x: u32, z: u32| self.raw_to_m(self.heights[(z * self.width + x) as usize]);
+        let grid = self.heights.read().unwrap();
+        let h = |x: u32, z: u32| self.raw_to_m(grid.data[(z * self.width + x) as usize]);
         let a = h(x0, z0) * (1.0 - fx) + h(x1, z0) * fx;
         let b = h(x0, z1) * (1.0 - fx) + h(x1, z1) * fx;
         Some(a * (1.0 - fz) + b * fz)
@@ -328,10 +347,11 @@ impl TerrainData {
         }
         let (gx, gz) = ((px / s).floor(), (pz / s).floor());
         let (fx, fz) = (px / s - gx, pz / s - gz);
+        let grid = self.heights.read().unwrap();
         let h = |ix: f32, iz: f32| {
             let tx = ((ix * s) as u32).min(self.width - 1);
             let tz = ((iz * s) as u32).min(self.height - 1);
-            self.raw_to_m(self.heights[(tz * self.width + tx) as usize])
+            self.raw_to_m(grid.data[(tz * self.width + tx) as usize])
         };
         let (a, b, c, d) = (h(gx, gz), h(gx + 1.0, gz), h(gx, gz + 1.0), h(gx + 1.0, gz + 1.0));
         Some(if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) })
@@ -636,16 +656,18 @@ mod tests {
     fn update_rect_matches_full_rebuild() {
         let mut t = bumpy_small();
         let (x, z, w, h) = (150u32, 70u32, 40u32, 90u32);
+        let shared = t.clone();
         let vals: Vec<u16> = (0..w * h).map(|i| (i * 37 % 60000) as u16).collect();
         t.update_rect([x, z, w, h], &vals);
-        let mut heights = t.heights.clone();
+        assert_eq!(shared.texel_height(x as i64, z as i64), 0.0);
+        let mut heights = t.heights.read().unwrap().data.clone();
         for row in 0..h {
             for col in 0..w {
                 heights[((z + row) * t.width + x + col) as usize] = vals[(row * w + col) as usize];
             }
         }
         let full = TerrainData::new(t.width, t.height, heights, t.height_scale, t.units_per_pixel, t.model);
-        assert_eq!(t.heights, full.heights);
+        assert_eq!(t.heights.read().unwrap().data, full.heights.read().unwrap().data);
         for (a, b) in t.levels.iter().zip(&full.levels) {
             assert_eq!(a.minmax, b.minmax);
             assert_eq!(a.error, b.error);

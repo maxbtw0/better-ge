@@ -2981,6 +2981,7 @@ dependencies = [
  "half",
  "naga",
  "pollster",
+ "terrain",
  "tracing",
  "wgpu",
 ]

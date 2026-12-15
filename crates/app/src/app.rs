@@ -980,7 +980,7 @@ impl BetterGeApp {
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
         let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
-        let terrain_cpu = terrain.clone().map(std::sync::Arc::new);
+        let mut terrain_cpu = None;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
         apply_lights(&mut self.panels.viewport, &map);
@@ -991,6 +991,7 @@ impl BetterGeApp {
                 sync.apply_decal_visibility(terrain.is_some(), self.config.hide_decal_meshes);
                 res.scene.set_scene_instances(&sync.instances);
                 res.scene.set_terrain(&rs.device, &rs.queue, terrain);
+                terrain_cpu = res.scene.shared_terrain();
                 if let Some((m, vis)) = terrain_state {
                     res.scene.set_terrain_transform(&rs.queue, m, vis);
                 }
@@ -1036,7 +1037,7 @@ impl BetterGeApp {
         let mut map = map;
         map.set_undo_steps(self.config.undo_steps);
         if let Some(t) = &terrain_cpu {
-            map.attach_heightmap(terrain::Grid::from_vec(t.width as usize, t.height as usize, t.heights.clone()));
+            map.attach_shared_heightmap(t.heights.clone());
         }
         self.active_camera = install_camera(&mut map, &mut self.panels.viewport.camera);
         if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
@@ -1398,19 +1399,11 @@ impl BetterGeApp {
         }
         // Terrain-Pinsel: geänderte Höhen (GPU, LOD, CPU-Kopie) und Weights hochladen
         if !heights_changed.is_empty() {
-            if let Some(g) = o.map.heightmap() {
-                for [x, y, w, h] in coalesce_rects(&heights_changed) {
-                    let mut v = Vec::with_capacity(w * h);
-                    for row in y..y + h {
-                        v.extend_from_slice(&g.data[row * g.width + x..][..w]);
-                    }
-                    let r = [x as u32, y as u32, w as u32, h as u32];
-                    res.scene.update_terrain_heights(&rs.queue, r, &v);
-                    if let Some(t) = o.terrain.as_mut() {
-                        std::sync::Arc::make_mut(t).update_rect(r, &v);
-                    }
-                }
+            o.terrain = None; // Renderer kann die LOD-Daten jetzt direkt ändern.
+            for rect in coalesce_rects(&heights_changed) {
+                res.scene.update_terrain_heights(&rs.queue, rect.map(|v| v as u32));
             }
+            o.terrain = res.scene.shared_terrain();
             ctx.request_repaint();
         }
         if !weights_changed.is_empty() {

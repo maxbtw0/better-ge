@@ -11,6 +11,7 @@ glam = { version = "0.30", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
 half = "2"
 tracing = "0.1"
+terrain = { path = "../terrain" }
 assets = { path = "../assets" }
 
 naga = { version = "29", features = ["wgsl-in"] }

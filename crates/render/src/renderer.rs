@@ -939,7 +939,7 @@ pub(crate) struct ShadowCull<'a> {
 }
 
 struct TerrainGpu {
-    data: TerrainData,
+    data: std::sync::Arc<TerrainData>,
     uniform: wgpu::Buffer,
     _texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
@@ -2240,7 +2240,7 @@ impl SceneRenderer {
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                bytemuck::cast_slice(&data.heights),
+                bytemuck::cast_slice(&data.heights.read().unwrap().data),
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(data.width * 2), rows_per_image: Some(data.height) },
                 size,
             );
@@ -2253,19 +2253,19 @@ impl SceneRenderer {
             });
             let chunks = GrowBuffer::new(device, "terrain chunks", wgpu::BufferUsages::STORAGE, 16 * 1024);
             let bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &uniform, &texture_view, &chunks.buffer, &self.terrain_tex);
-            let t = TerrainGpu { data, uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(), bind_group, visible: true };
+            let t = TerrainGpu { data: std::sync::Arc::new(data), uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(), bind_group, visible: true };
             self.write_terrain_uniform(queue, &t);
             t
         });
         self.request_mesh_shaders(device, queue);
-        self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (&t.data, &t.uniform, &t.texture_view)));
+        self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (t.data.as_ref(), &t.uniform, &t.texture_view)));
         self.decals.set_decals(device, None, &[]);
         self.cull_dirty = true;
     }
 
     /// Terrain-Pinsel: Höhen im Texel-Rechteck `[x, z, w, h]` ersetzen (GPU-Teilupload, LOD-Pyramide, betroffene
     /// Foliage-Zellen). Aufs Terrain projizierte Decals bleiben bis zum nächsten [`Self::set_terrain_decals`].
-    pub fn update_terrain_heights(&mut self, queue: &wgpu::Queue, rect: [u32; 4], values: &[u16]) {
+    pub fn update_terrain_heights(&mut self, queue: &wgpu::Queue, rect: [u32; 4]) {
         let Some(t) = &mut self.terrain else { return };
         let [x, z, w, h] = rect;
         if w == 0 || h == 0 || x + w > t.data.width || z + h > t.data.height {
@@ -2273,11 +2273,11 @@ impl SceneRenderer {
         }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &t._texture, mip_level: 0, origin: wgpu::Origin3d { x, y: z, z: 0 }, aspect: wgpu::TextureAspect::All },
-            bytemuck::cast_slice(values),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 2), rows_per_image: Some(h) },
+            bytemuck::cast_slice(&t.data.heights.read().unwrap().data[((z * t.data.width + x) as usize)..]),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.data.width * 2), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        t.data.update_rect(rect, values);
+        std::sync::Arc::make_mut(&mut t.data).refresh_rect(rect);
         let (ax, az) = t.data.texel_to_local(x as f32, z as f32);
         let (bx, bz) = t.data.texel_to_local((x + w) as f32, (z + h) as f32);
         self.foliage.invalidate_rect(glam::Vec2::new(ax, az), glam::Vec2::new(bx, bz));
@@ -2292,7 +2292,7 @@ impl SceneRenderer {
     /// Ersetzt die aufs Terrain projizierten terrainDecals (Geometrie aus [`crate::decal::drape`]). Ohne Terrain
     /// wird nichts gezeichnet.
     pub fn set_terrain_decals(&mut self, device: &wgpu::Device, decals: &[crate::decal::TerrainDecal]) {
-        self.decals.set_decals(device, self.terrain.as_ref().map(|t| &t.data), decals);
+        self.decals.set_decals(device, self.terrain.as_ref().map(|t| t.data.as_ref()), decals);
         self.cull_dirty = true;
     }
 
@@ -2429,7 +2429,7 @@ impl SceneRenderer {
     /// Weltmatrix/Sichtbarkeit des Terrains ändern (z. B. nach Verschieben des TerrainTransformGroup).
     pub fn set_terrain_transform(&mut self, queue: &wgpu::Queue, model: Mat4, visible: bool) {
         if let Some(t) = &mut self.terrain {
-            t.data.model = model;
+            if t.data.model != model { std::sync::Arc::make_mut(&mut t.data).model = model; }
             t.visible = visible;
             self.cull_dirty = true;
         }
@@ -2461,8 +2461,12 @@ impl SceneRenderer {
     }
 
     /// Terrain-Daten (Höhenabfrage, Picking).
+    pub fn shared_terrain(&self) -> Option<std::sync::Arc<TerrainData>> {
+        self.terrain.as_ref().map(|t| t.data.clone())
+    }
+
     pub fn terrain(&self) -> Option<&TerrainData> {
-        self.terrain.as_ref().map(|t| &t.data)
+        self.terrain.as_ref().map(|t| t.data.as_ref())
     }
 
     /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
@@ -2639,7 +2643,7 @@ impl SceneRenderer {
             self.foliage.prepare(
                 device,
                 queue,
-                self.terrain.as_ref().map(|t| &t.data),
+                self.terrain.as_ref().map(|t| t.data.as_ref()),
                 foliage_on,
                 self.settings.foliage_distance,
                 vp,

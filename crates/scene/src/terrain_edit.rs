@@ -8,6 +8,7 @@
 //! Das gilt auch für Data Planes, die während eines Strichs bearbeitet werden.
 
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::path::{Path, PathBuf};
 
 use terrain::grid::Grid;
@@ -25,7 +26,7 @@ pub const TILE: usize = 64;
 pub type WeightTexel = ([u8; SLOTS], [u8; SLOTS]);
 
 pub(crate) struct HeightStore {
-    pub grid: Grid<u16>,
+    pub grid: Arc<RwLock<Grid<u16>>>,
     pub dirty: bool,
 }
 
@@ -169,6 +170,10 @@ impl MapDocument {
 
     /// Heightmap anhängen (die App lädt sie ohnehin für das Rendering). Verwirft frühere Änderungen.
     pub fn attach_heightmap(&mut self, grid: Grid<u16>) {
+        self.attach_shared_heightmap(Arc::new(RwLock::new(grid)));
+    }
+
+    pub fn attach_shared_heightmap(&mut self, grid: Arc<RwLock<Grid<u16>>>) {
         self.rasters.heights = Some(HeightStore { grid, dirty: false });
     }
 
@@ -184,8 +189,8 @@ impl MapDocument {
         Ok(())
     }
 
-    pub fn heightmap(&self) -> Option<&Grid<u16>> {
-        self.rasters.heights.as_ref().map(|h| &h.grid)
+    pub fn heightmap(&self) -> Option<RwLockReadGuard<'_, Grid<u16>>> {
+        self.rasters.heights.as_ref().map(|h| h.grid.read().unwrap())
     }
 
     fn heightmap_file(&self) -> Option<u32> {
@@ -198,16 +203,18 @@ impl MapDocument {
     /// Undo-Schritt `label`). Rückgabe: geänderte Texel.
     pub fn edit_heights(&mut self, label: &str, rect: [usize; 4], f: impl FnOnce(&mut Grid<u16>, [usize; 4])) -> Result<usize> {
         let store = self.rasters.heights.as_mut().ok_or_else(|| SceneError::Invalid("keine Heightmap geladen".into()))?;
-        let (w, h) = (store.grid.width, store.grid.height);
+        let mut grid = store.grid.write().unwrap();
+        let (w, h) = (grid.width, grid.height);
         let Some(rect) = clip(rect, w, h) else { return Ok(0) };
         if let Some(s) = &mut self.stroke {
             for (t, r) in tiles(rect, w, h) {
-                s.heights.entry(t).or_insert_with(|| read_grid(&store.grid, r));
+                s.heights.entry(t).or_insert_with(|| read_grid(&grid, r));
             }
         }
-        let before = read_grid(&store.grid, rect);
-        f(&mut store.grid, rect);
-        let after = read_grid(&store.grid, rect);
+        let before = read_grid(&grid, rect);
+        f(&mut grid, rect);
+        let after = read_grid(&grid, rect);
+        drop(grid);
         let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
         if changed == 0 {
             return Ok(0);
@@ -309,10 +316,11 @@ impl MapDocument {
         let Some(s) = self.stroke.take() else { return Default::default() };
         let mut raster = Vec::new();
         if let Some(store) = &self.rasters.heights {
-            let (w, h) = (store.grid.width, store.grid.height);
+            let grid = store.grid.read().unwrap();
+            let (w, h) = (grid.width, grid.height);
             for ((tx, ty), before) in s.heights {
                 let rect = clip([tx * TILE, ty * TILE, TILE, TILE], w, h).expect("Kachel im Bild");
-                let after = read_grid(&store.grid, rect);
+                let after = read_grid(&grid, rect);
                 if after != before {
                     raster.push(RasterDelta::Heights { rect, before, after });
                 }
@@ -360,7 +368,7 @@ impl MapDocument {
             match d {
                 RasterDelta::Heights { rect, before, after } => {
                     let Some(s) = &mut self.rasters.heights else { continue };
-                    write_grid(&mut s.grid, *rect, if undo { before } else { after });
+                    write_grid(&mut s.grid.write().unwrap(), *rect, if undo { before } else { after });
                     s.dirty = true;
                     self.changes.heights_changed.push(*rect);
                 }
@@ -423,7 +431,7 @@ impl MapDocument {
         }
         if let (Some(t), Some(store)) = (plan.heights, self.rasters.heights.as_mut()) {
             let mut bytes = Vec::new();
-            terrain::png_io::write_heightmap(&mut bytes, &store.grid).map_err(|e| io(&t, e))?;
+            terrain::png_io::write_heightmap(&mut bytes, &store.grid.read().unwrap()).map_err(|e| io(&t, e))?;
             crate::document::write_atomic(&t, &bytes)?;
             written.push(t);
         }
