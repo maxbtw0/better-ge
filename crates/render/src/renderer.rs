@@ -1016,18 +1016,11 @@ pub struct SceneRenderer {
 
     /// Mesh-Pipelines je Draw-Liste ([`draw_list_index`]).
     mesh_layout: wgpu::PipelineLayout,
-    /// GSL-Programme der aktiven Mesh-Pipelines (Index + 1 = `GpuMaterial::gsl[0]`).
-    programs: Vec<std::sync::Arc<crate::gsl::Program>>,
-    /// Aktive Mesh-Pipelines erwarten die Terrain-Bindgruppe (Gruppe 2).
-    active_terrain: bool,
-    /// Von den Materialien benötigte Programme; weichen sie von `programs` ab, läuft ein Neubau ([`Self::shader_job`]).
-    wanted_programs: Vec<std::sync::Arc<crate::gsl::Program>>,
-    /// Programmliste des letzten Neubaus (auch wenn der Treiber nicht alle annahm), verhindert Endlos-Neubauten.
-    built_for: Vec<std::sync::Arc<crate::gsl::Program>>,
-    /// GSL-Programm je Material (für die Indizes nach einem Shader-Wechsel).
-    material_programs: Vec<Option<std::sync::Arc<crate::gsl::Program>>>,
-    shader_job: Option<ShaderJob>,
-    defer_shader_rebuild: bool,
+    shaders: ShaderManager,
+    material_slots: Vec<usize>,
+    mesh_runs: [Vec<PipelineRun>; SCENE_DRAW_LISTS],
+    wanted_programs: Vec<Program>,
+    material_programs: Vec<Option<Program>>,
     /// Warnung „zu viele Instanzen“ schon ausgegeben.
     instance_limit_warned: bool,
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
@@ -1214,61 +1207,20 @@ struct MeshShaderInputs {
     shadow_layout: wgpu::BindGroupLayout,
 }
 
-/// Mesh-Pipelines (Haupt-, Auswahl-, Drahtgitter- und Schattenpässe) für eine GSL-Programmliste.
-struct MeshShaders {
-    programs: Vec<std::sync::Arc<crate::gsl::Program>>,
-    /// Angefragte Programme (`programs` kann weniger enthalten, wenn der Treiber den Shader ablehnte).
-    requested: Vec<std::sync::Arc<crate::gsl::Program>>,
-    /// Pipeline-Layout mit Terrain-Bindgruppe (Gruppe 2).
+mod pipelines;
+pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
+use pipelines::Program;
+
+pub(crate) struct MeshShaders {
     terrain: bool,
-    /// (Draw-Liste, Pipeline) für Opaque/Cutout/Blend.
-    pipelines: Vec<(usize, wgpu::RenderPipeline)>,
+    pipelines: Vec<wgpu::RenderPipeline>,
     wire: Option<wgpu::RenderPipeline>,
     hidden_highlight: wgpu::RenderPipeline,
     selection_wire: Option<wgpu::RenderPipeline>,
-    shadow: Vec<wgpu::RenderPipeline>,
+    pub(crate) shadow: Vec<wgpu::RenderPipeline>,
 }
 
-/// Laufender Neubau der Mesh-Shader im Hintergrund.
-struct ShaderJob {
-    /// Mutex nur, damit der Renderer `Sync` bleibt (egui-Callback-Ressourcen); Zugriff über `get_mut`.
-    rx: std::sync::Mutex<std::sync::mpsc::Receiver<MeshShaders>>,
-}
-
-/// Erzeugt Shader und Pipelines für `programs`. Mit vielen GSL-Programmen dauert das (DX12/FXC) etliche Sekunden,
-/// deshalb läuft es im Hintergrund (siehe [`SceneRenderer::set_materials`]).
-fn build_mesh_shaders(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate::gsl::Program>>, terrain: bool) -> MeshShaders {
-    let requested = programs.clone();
-    let mut programs = programs;
-    loop {
-        // Treibergrenzen (z. B. FXC bei sehr vielen allgemeinen GSL-Programmen in einem Shader) als Fehler abfangen
-        // und mit weniger allgemeinen Programmen neu bauen; deren Materialien zeigen dann die Standardvorschau.
-        let validation = inp.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let internal = inp.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let mut s = build_mesh_shaders_once(inp, programs.clone(), terrain);
-        let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
-        let Some(error) = error else {
-            s.requested = requested;
-            return s;
-        };
-        let generic: Vec<usize> = (0..programs.len()).filter(|&i: &usize| programs[i].is_generic()).collect();
-        if generic.is_empty() {
-            tracing::error!("Mesh-Shader: {error}");
-            s.requested = requested;
-            return s;
-        }
-        let drop = generic[generic.len() / 2..].to_vec();
-        tracing::warn!(
-            "Mesh-Shader mit {} allgemeinen GSL-Programmen vom Treiber abgelehnt, baue mit {} ({})",
-            generic.len(),
-            generic.len() - drop.len(),
-            error.to_string().lines().find(|l| l.contains("error")).unwrap_or("")
-        );
-        programs = programs.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, p)| p).collect::<Vec<_>>();
-    }
-}
-
-fn build_mesh_shaders_once(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<crate::gsl::Program>>, terrain: bool) -> MeshShaders {
+fn build_mesh_shaders(inp: &MeshShaderInputs, program: &Program, terrain: bool) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
     let terrain_layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1277,7 +1229,7 @@ fn build_mesh_shaders_once(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<
         immediate_size: 0,
     }));
     let layout = terrain_layout.as_ref().unwrap_or(&inp.mesh_layout);
-    let source = crate::gsl::mesh_source(inp.bindless, &programs, terrain);
+    let source = crate::gsl::mesh_source(inp.bindless, std::slice::from_ref(program), terrain);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
     });
@@ -1285,13 +1237,14 @@ fn build_mesh_shaders_once(inp: &MeshShaderInputs, programs: Vec<std::sync::Arc<
     let mut pipelines = Vec::new();
     for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
         for variant in CullVariant::ALL {
-            pipelines.push((draw_list_index(pass, variant), mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant)));
+            debug_assert_eq!(pipelines.len(), draw_list_index(pass, variant));
+            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant));
         }
     }
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader);
     let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
-    tracing::info!("Mesh-Shader mit {} GSL-Programmen erzeugt ({:.1} s)", programs.len(), t.elapsed().as_secs_f32());
-    MeshShaders { requested: programs.clone(), programs, terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
+    tracing::debug!("GSL-Pipelines erzeugt ({:.2} s)", t.elapsed().as_secs_f32());
+    MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
 fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule)
@@ -1769,13 +1722,11 @@ impl SceneRenderer {
             frame_layout,
             frame_bind_group,
             mesh_layout,
-            programs: Vec::new(),
-            active_terrain: false,
+            shaders: ShaderManager::default(),
+            material_slots: vec![0],
+            mesh_runs: Default::default(),
             wanted_programs: Vec::new(),
-            built_for: Vec::new(),
             material_programs: Vec::new(),
-            shader_job: None,
-            defer_shader_rebuild: false,
             instance_limit_warned: false,
             mesh_pipelines,
             mesh_wire_pipeline,
@@ -1997,7 +1948,8 @@ impl SceneRenderer {
             let m = &src[i];
             let program = m.gsl_program.as_ref().map(|b| b.program.clone());
             let mut gpu = Self::gpu_material(m);
-            gpu.gsl[0] = program.as_ref().and_then(|p| self.programs.iter().position(|q| q == p)).map_or(0, |i| i as u32 + 1);
+            let slot = self.shaders.slot(program.as_ref(), self.terrain_available());
+            gpu.gsl[0] = u32::from(slot != 0);
             let pass = m.pass();
             let foliage = (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard);
             if i < old {
@@ -2012,6 +1964,7 @@ impl SceneRenderer {
                         self.wanted_programs.push(p.clone());
                     }
                 }
+                self.material_slots.push(slot);
                 self.material_programs.push(program);
                 self.passes.push(pass);
                 self.material_foliage.push(foliage);
@@ -2038,16 +1991,21 @@ impl SceneRenderer {
         }
     }
 
-    /// GSL-Index je Material bezogen auf die aktiven Pipelines; Programme, die (noch) nicht im Shader sind,
-    /// zeichnen bis zum Ende des Neubaus mit dem Standardpfad (Index 0).
-    fn assign_gsl_indices(&mut self) {
-        for (gpu, p) in self.materials.iter_mut().zip(&self.material_programs) {
-            gpu.gsl[0] = p.as_ref().and_then(|p| self.programs.iter().position(|q| q == p)).map_or(0, |i| i as u32 + 1);
-        }
+    fn terrain_available(&self) -> bool {
+        self.terrain.is_some() && self.texture_caps().bindless
     }
 
-    fn wanted_terrain(&self) -> bool {
-        self.terrain.is_some() && self.texture_caps().bindless && self.wanted_programs.iter().any(|p| p.terrain)
+    fn assign_gsl_indices(&mut self) {
+        let terrain = self.terrain_available();
+        self.material_slots.clear();
+        for (gpu, program) in self.materials.iter_mut().zip(&self.material_programs) {
+            let slot = self.shaders.slot(program.as_ref(), terrain);
+            self.material_slots.push(slot);
+            // Jedes Modul enthält genau ein Programm mit lokaler ID 1.
+            gpu.gsl[0] = u32::from(slot != 0);
+        }
+        self.cull_dirty = true;
+        self.shadow.valid = false;
     }
 
     fn shader_inputs(&self, device: &wgpu::Device) -> MeshShaderInputs {
@@ -2064,104 +2022,42 @@ impl SceneRenderer {
         }
     }
 
-    /// Stößt bei Bedarf den Neubau der Mesh-Shader an. Er läuft im Hintergrund (höchstens ein Auftrag; danach
-    /// wird erneut geprüft), damit nachströmende Referenzdateien mit neuen GSL-Programmen den UI-Thread nicht
-    /// für jeweils ~10 s (DX12/FXC) blockieren. Bis dahin zeichnen die alten Pipelines.
     fn request_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let terrain = self.wanted_terrain();
-        if self.active_terrain && self.terrain.is_none() {
-            // Die aktiven Pipelines erwarten eine Terrain-Bindgruppe, die es nicht mehr gibt → sofort ersetzen.
-            self.shader_job = None;
-            let s = build_mesh_shaders(&self.shader_inputs(device), self.wanted_programs.clone(), terrain);
-            self.install_mesh_shaders(device, queue, s);
+        if self.wanted_programs.is_empty() && !self.shaders.pending() && self.material_programs.is_empty() {
             return;
         }
-        if self.defer_shader_rebuild { return; }
-        let current = self.programs == self.wanted_programs || self.built_for == self.wanted_programs;
-        if self.shader_job.is_some() || (current && self.active_terrain == terrain) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (inputs, programs) = (self.shader_inputs(device), self.wanted_programs.clone());
-        let spawned = std::thread::Builder::new().name("mesh-shaders".into()).spawn(move || {
-            let _ = tx.send(build_mesh_shaders(&inputs, programs, terrain));
-        });
-        match spawned {
-            Ok(_) => self.shader_job = Some(ShaderJob { rx: std::sync::Mutex::new(rx) }),
-            Err(e) => {
-                tracing::warn!("Shader-Thread nicht startbar ({e}), baue synchron");
-                let s = build_mesh_shaders(&self.shader_inputs(device), self.wanted_programs.clone(), terrain);
-                self.install_mesh_shaders(device, queue, s);
-            }
+        let inputs = self.shader_inputs(device);
+        if self.shaders.request(&inputs, &self.wanted_programs, self.terrain_available()) {
+            self.refresh_programs(device, queue);
         }
     }
 
-    fn install_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: MeshShaders) {
-        for (k, p) in s.pipelines {
-            self.mesh_pipelines[k] = p;
-        }
-        if s.wire.is_some() {
-            self.mesh_wire_pipeline = s.wire;
-        }
-        self.hidden_highlight_pipeline = s.hidden_highlight;
-        self.selection_wire_pipeline = s.selection_wire;
-        self.shadow.set_pipelines(s.shadow);
-        self.programs = s.programs;
-        self.built_for = s.requested;
-        self.active_terrain = s.terrain;
+    fn refresh_programs(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.assign_gsl_indices();
         if self.material_buf.write_all(device, queue, bytemuck::cast_slice(&self.materials)) {
             self.material_bind_dirty = true;
         }
-        self.cull_dirty = true;
     }
 
-    /// Übernimmt einen fertigen Shader-Neubau (nicht blockierend) und stößt ggf. den nächsten an.
     pub fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let Some(job) = &mut self.shader_job else { return };
-        let received = job.rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv();
-        match received {
-            Ok(s) => {
-                self.shader_job = None;
-                self.install_mesh_shaders(device, queue, s);
-                self.request_mesh_shaders(device, queue);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.shader_job = None;
-                tracing::error!("Neubau der Mesh-Shader abgebrochen");
-            }
-        }
-    }
-
-    /// Während Referenzen eintreffen, nur die endgültige Kombination
-    /// übersetzen. Die vorhandenen Pipelines zeichnen die Vorschau.
-    pub fn defer_shader_updates(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, defer: bool) {
-        if std::mem::replace(&mut self.defer_shader_rebuild, defer) && !defer {
+        if self.shaders.collect(false) {
+            self.refresh_programs(device, queue);
             self.request_mesh_shaders(device, queue);
         }
     }
 
-    /// Ein Shader-Neubau läuft im Hintergrund (die App sollte weiter neu zeichnen, damit er übernommen wird).
     pub fn shaders_pending(&self) -> bool {
-        self.shader_job.is_some()
+        self.shaders.pending()
     }
 
-    /// GSL-Programme, die der Treiber im zuletzt übernommenen Mesh-Shader abgelehnt hat (Standardvorschau).
     pub fn rejected_gsl_programs(&self) -> usize {
-        self.built_for.len() - self.programs.len()
+        self.shaders.rejected(&self.wanted_programs, self.terrain_available())
     }
 
-    /// Wartet auf laufende Shader-Neubauten und übernimmt sie (Tests, Screenshots).
     pub fn wait_for_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        while let Some(job) = self.shader_job.take() {
-            match job.rx.into_inner().unwrap_or_else(|e| e.into_inner()).recv() {
-                Ok(s) => {
-                    self.install_mesh_shaders(device, queue, s);
-                    self.request_mesh_shaders(device, queue);
-                }
-                Err(_) => tracing::error!("Neubau der Mesh-Shader abgebrochen"),
-            }
+        while self.shaders.collect(true) {
+            self.refresh_programs(device, queue);
+            self.request_mesh_shaders(device, queue);
         }
     }
 
@@ -2336,6 +2232,7 @@ impl SceneRenderer {
             self.write_terrain_uniform(queue, &t);
             t
         });
+        if !self.material_programs.is_empty() { self.refresh_programs(device, queue); }
         self.request_mesh_shaders(device, queue);
         self.decals.set_terrain(device, self.terrain.as_ref().map(|t| (t.data.as_ref(), &t.uniform, &t.texture_view)));
         self.decals.set_decals(device, None, &[]);
@@ -2691,12 +2588,22 @@ impl SceneRenderer {
                     let sc = ShadowCull { boxes: &boxes, min_radius: cs.map(|c| c.texel * 1.5), draws: &mut sd };
                     self.set.cull_with_shadows(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws, Some(sc));
                     self.shadow.draws = sd;
+                    self.shadow.group_draws(&visible, |p| {
+                        self.material_slots.get(self.set.cull[p as usize].material as usize).copied().unwrap_or(0)
+                    });
                     self.shadow.upload_draws(device, queue);
                 }
                 None => {
                     self.set.cull(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws);
                     self.shadow.draws.iter_mut().flatten().for_each(Vec::clear);
                 }
+            }
+            let slot = |p: u32| self.material_slots.get(self.set.cull[p as usize].material as usize).copied().unwrap_or(0);
+            for (k, list) in draws.iter_mut().enumerate() {
+                let mp = MaterialPass::DRAWN.get(k / CullVariant::COUNT);
+                let use_gsl = !matches!(mp, Some(MaterialPass::Water | MaterialPass::Impostor));
+                let reorder = matches!(mp, Some(MaterialPass::Opaque | MaterialPass::Cutout));
+                split_draws(list, &mut self.mesh_runs[k], &visible, |p| if use_gsl { slot(p) } else { 0 }, reorder);
             }
             self.last_shadow = shadow_key;
             self.visible = visible;
@@ -2802,7 +2709,7 @@ impl SceneRenderer {
 
     /// Shadow-Pässe (alle Kaskaden) in den Encoder schreiben – nach [`Self::prepare`], vor dem Hauptpass.
     pub fn render_shadows(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        self.shadow.render(encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes);
+        self.shadow.render(&self.shaders, encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes);
     }
 
     /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
@@ -2879,25 +2786,31 @@ impl SceneRenderer {
     }
 
     fn render_meshes(&self, pass: &mut wgpu::RenderPass<'_>, material_pass: MaterialPass) {
-        let wire = self.mesh_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
         for v in CullVariant::ALL {
             let k = draw_list_index(material_pass, v);
-            if self.draws[k].is_empty() {
-                continue;
+            for run in &self.mesh_runs[k] {
+                let shaders = self.shaders.get(run.slot);
+                let wire = self.settings.wireframe && self.mesh_wire_pipeline.is_some();
+                let pipeline = match shaders {
+                    Some(s) if wire => s.wire.as_ref().unwrap(),
+                    Some(s) => &s.pipelines[k],
+                    None if wire => self.mesh_wire_pipeline.as_ref().unwrap(),
+                    None => &self.mesh_pipelines[k],
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, &self.material_bind_group, &[]);
+                if shaders.is_some_and(|s| s.terrain) {
+                    pass.set_bind_group(2, &self.terrain.as_ref().unwrap().bind_group, &[]);
+                }
+                self.draw_mesh_list(pass, k, run);
             }
-            pass.set_pipeline(wire.unwrap_or(&self.mesh_pipelines[k]));
-            pass.set_bind_group(1, &self.material_bind_group, &[]);
-            if self.active_terrain && (wire.is_some() || matches!(material_pass, MaterialPass::Opaque | MaterialPass::Cutout | MaterialPass::Blend)) {
-                pass.set_bind_group(2, &self.terrain.as_ref().unwrap().bind_group, &[]);
-            }
-            self.draw_mesh_list(pass, k);
         }
     }
 
-    fn draw_mesh_list(&self, pass: &mut wgpu::RenderPass<'_>, k: usize) {
+    fn draw_mesh_list(&self, pass: &mut wgpu::RenderPass<'_>, k: usize, run: &PipelineRun) {
         pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
         pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-        for d in &self.draws[k] {
+        for d in &self.draws[k][run.range.clone()] {
             pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
         }
     }
@@ -2910,11 +2823,16 @@ impl SceneRenderer {
                 continue;
             }
             pass.set_bind_group(1, &self.material_bind_group, &[]);
-            match (overlay, &self.selection_wire_pipeline) {
-                (SelectionOverlay::Wire, Some(p)) => pass.set_pipeline(p),
-                _ => pass.set_pipeline(&self.hidden_highlight_pipeline),
+            for run in &self.mesh_runs[k] {
+                let shaders = self.shaders.get(run.slot);
+                let wire = shaders.map_or(&self.selection_wire_pipeline, |s| &s.selection_wire);
+                let hidden = shaders.map_or(&self.hidden_highlight_pipeline, |s| &s.hidden_highlight);
+                match (overlay, wire) {
+                    (SelectionOverlay::Wire, Some(p)) => pass.set_pipeline(p),
+                    _ => pass.set_pipeline(hidden),
+                }
+                self.draw_mesh_list(pass, k, run);
             }
-            self.draw_mesh_list(pass, k);
         }
 
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).

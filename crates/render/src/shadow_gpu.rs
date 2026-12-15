@@ -5,7 +5,7 @@
 use crate::geometry::MeshRange;
 use crate::material::MaterialPass;
 use crate::math::{DrawCommand, Vertex};
-use crate::renderer::GrowBuffer;
+use crate::renderer::{GrowBuffer, PipelineRun, ShaderManager, split_draws};
 use crate::shadow::{Cascade, ShadowUniform, CASCADES};
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -38,6 +38,7 @@ pub(crate) struct ShadowGpu {
     pub resolution: u32,
     pipelines: Vec<wgpu::RenderPipeline>,
     /// Draws je Kaskade und Caster-Art (`first_instance` zeigt in den gemeinsamen Visible-Puffer).
+    runs: [[Vec<PipelineRun>; SHADOW_KINDS]; CASCADES],
     pub draws: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES],
     /// Kaskaden des aktuellen Frames (`None` = Schatten aus).
     pub cascades: Option<[Cascade; CASCADES]>,
@@ -77,10 +78,12 @@ fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::Textur
 }
 
 impl ShadowGpu {
-    /// Übernimmt neu erzeugte Pipelines (siehe [`Self::mesh_pipelines`]).
-    pub(crate) fn set_pipelines(&mut self, pipelines: Vec<wgpu::RenderPipeline>) {
-        self.pipelines = pipelines;
-        self.valid = false;
+    pub(crate) fn group_draws(&mut self, visible: &[u32], slot: impl Fn(u32) -> usize) {
+        for (lists, runs) in self.draws.iter_mut().zip(&mut self.runs) {
+            for (kind, (list, run)) in lists.iter_mut().zip(runs).enumerate() {
+                split_draws(list, run, visible, |p| if kind == 2 { 0 } else { slot(p) }, true);
+            }
+        }
     }
 
     pub(crate) fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule) -> Vec<wgpu::RenderPipeline> {
@@ -165,6 +168,7 @@ impl ShadowGpu {
             resolution: 1,
             pipelines,
             draws: Default::default(),
+            runs: Default::default(),
             cascades: None,
             foliage: false,
             indirect,
@@ -231,6 +235,7 @@ impl ShadowGpu {
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
+        shaders: &ShaderManager,
         encoder: &mut wgpu::CommandEncoder,
         material_bg: &wgpu::BindGroup,
         vertices: &wgpu::Buffer,
@@ -260,17 +265,14 @@ impl ShadowGpu {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             for (kind, pipeline) in self.pipelines.iter().enumerate() {
-                let draws = &self.draws[k][kind];
-                if draws.is_empty() {
-                    continue;
-                }
-                pass.set_pipeline(pipeline);
-                match &self.indirect {
-                    Some(buf) => {
-                        let offset = self.indirect_start[k][kind] as u64 * std::mem::size_of::<DrawCommand>() as u64;
+                for run in &self.runs[k][kind] {
+                    pass.set_pipeline(shaders.get(run.slot).map_or(pipeline, |s| &s.shadow[kind]));
+                    let draws = &self.draws[k][kind][run.range.clone()];
+                    if let Some(buf) = &self.indirect {
+                        let start = self.indirect_start[k][kind] as usize + run.range.start;
+                        let offset = (start * std::mem::size_of::<DrawCommand>()) as u64;
                         pass.multi_draw_indexed_indirect(&buf.buffer, offset, draws.len() as u32);
-                    }
-                    None => {
+                    } else {
                         for d in draws {
                             pass.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.first_instance..d.first_instance + d.instance_count);
                         }

@@ -1474,10 +1474,6 @@ impl BetterGeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
         let refs_pending = o.refs.pending();
-        let streaming = refs_pending > 0 || o.foliage.busy;
-        if streaming {
-            res.scene.defer_shader_updates(&rs.device, &rs.queue, true);
-        }
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1567,9 +1563,6 @@ impl BetterGeApp {
                 res.scene.set_materials(&rs.device, &rs.queue, &[]);
             }
             ctx.request_repaint();
-        }
-        if !streaming {
-            res.scene.defer_shader_updates(&rs.device, &rs.queue, false);
         }
         // Auch bei ausgeblendetem Viewport abgeschlossene Shader übernehmen.
         res.scene.pump_mesh_shaders(&rs.device, &rs.queue);

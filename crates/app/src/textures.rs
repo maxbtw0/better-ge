@@ -1301,6 +1301,16 @@ mod tests {
         assert!(renderer.shaders_pending());
         renderer.wait_for_shaders(&device,&queue);
         assert!(!renderer.shaders_pending());
+        assert_eq!(renderer.rejected_gsl_programs(), 0);
+        // Terrain-Programme dürfen nach dem Entfernen der Bindgruppe nur ohne Terrain zeichnen.
+        renderer.set_scene_instances(&instances);
+        renderer.set_terrain(&device, &queue, None);
+        draw(&mut renderer, &mut target);
+        renderer.wait_for_shaders(&device, &queue);
+        assert_eq!(renderer.rejected_gsl_programs(), 0);
+        draw(&mut renderer, &mut target);
+        renderer.set_terrain(&device, &queue, Some(render::terrain::TerrainData::new(33,33,vec![0;1089],1.,1.,Mat4::IDENTITY)));
+        assert!(!renderer.shaders_pending(), "Terrain-Pipelines erneut kompiliert");
         // Jede Variante einzeln zeichnen, damit kein vorheriges Dreieck die Fragmente verdeckt.
         for inst in &instances {
             renderer.set_scene_instances(std::slice::from_ref(inst));
@@ -1580,6 +1590,31 @@ mod tests {
         binding.params[slot] = [4.0, 0.0, 0.0, 0.0];
         renderer.update_materials(&device, &queue, &materials, &[index as u32]);
         assert!(differs(&off, &draw(&mut renderer, &mut target)) > 20, "lightIds[0] schaltet das Licht ein");
+
+        // Gemischte Instanzen desselben Meshes, auch während Placeable noch lädt.
+        let vehicle_count = materials.len();
+        let placeable = map.resolve_path("$data/shaders/placeableShader.xml");
+        material.custom_shader_variation = None;
+        material.custom_maps.clear();
+        let ms = cache.material_shader(&material, &|_| Some(("placeableShader.xml".into(), placeable.clone()))).unwrap();
+        let sr = cache.render(&ms, &|s| map.resolve_path(s));
+        let d = material_desc(&material, Some(&sr), &|_, _| Some((white, false)));
+        assert!(d.gsl_program.is_some());
+        materials.push(d);
+        let mut building = instances[0];
+        building.material = vehicle_count as u32;
+        renderer.set_scene_instances(&[instances[0], building, instances[index]]);
+        renderer.update_materials(&device, &queue, &materials, &[building.material]);
+        assert!(renderer.shaders_pending());
+        draw(&mut renderer, &mut target);
+        renderer.wait_for_shaders(&device, &queue);
+        assert_eq!(renderer.rejected_gsl_programs(), 0);
+        let mixed = draw(&mut renderer, &mut target);
+        renderer.set_materials(&device, &queue, &materials[..vehicle_count]);
+        assert!(!renderer.shaders_pending(), "Fahrzeugprogramme erneut kompiliert");
+        renderer.set_materials(&device, &queue, &materials);
+        assert!(!renderer.shaders_pending(), "Placeable erneut kompiliert");
+        assert_eq!(mixed, draw(&mut renderer, &mut target));
     }
 
     /// Regression: mehr Instanzdaten als das Storage-Binding-Limit des Geräts (mapUS mit Referenzen: 138 MB
