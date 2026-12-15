@@ -85,7 +85,10 @@ fn raster_strokes_keep_scene_caches_and_limit_history() {
         map.edit_heights("x", [0, 0, 1, 1], |g, _| g.data[0] = i).unwrap();
         map.end_stroke();
     }
-    assert!(map.undo() && map.undo() && !map.undo());
+    map.take_changes();
+    assert!(map.undo());
+    assert_eq!(map.take_changes().heights_changed, [[0, 0, 1, 1]]);
+    assert!(map.undo() && !map.undo());
     assert_eq!(map.heightmap().unwrap().data[0], 2);
     map.set_undo_steps(1);
     assert!(map.redo() && !map.redo());

@@ -110,6 +110,21 @@ fn default_values_remove_the_attribute() {
 }
 
 #[test]
+fn trimmed_history_preserves_modified_state_and_caps_steps_at_256() {
+    let mut m = open(SRC);
+    m.set_undo_steps(500);
+    let s0 = node(&m, "s0");
+    let f = attributes::field("clipDistance").unwrap();
+    for i in 1..=257 {
+        m.execute(m.field_command(s0, f, &FieldValue::Num((1000 + i) as _))).unwrap();
+    }
+    for _ in 0..256 { assert!(m.undo()); }
+    assert!(!m.undo());
+    assert_eq!(m.attr(s0, "clipDistance").as_deref(), Some("1001"));
+    assert!(m.is_modified());
+}
+
+#[test]
 fn drag_is_one_undo_step() {
     let mut m = open(SRC);
     let s0 = node(&m, "s0");

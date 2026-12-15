@@ -86,6 +86,29 @@ pub(crate) fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> [usize; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
+/// Nur das kleinste geänderte Rechteck der Kachel im Verlauf behalten.
+fn crop_delta<T: Copy + Eq>([x, y, w, h]: [usize; 4], before: Vec<T>, after: Vec<T>) -> Option<([usize; 4], Vec<T>, Vec<T>)> {
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (j, (a, b)) in before.chunks_exact(w).zip(after.chunks_exact(w)).enumerate() {
+        if a == b { continue; }
+        top = top.min(j);
+        bottom = j + 1;
+        left = left.min(a.iter().zip(b).position(|(a, b)| a != b).unwrap());
+        right = right.max(a.iter().zip(b).rposition(|(a, b)| a != b).unwrap() + 1);
+    }
+    if top == h { return None; }
+    let rect = [x + left, y + top, right - left, bottom - top];
+    let crop = |data: Vec<T>| {
+        if rect[2] == w && rect[3] == h { return data; }
+        let mut out = Vec::with_capacity(rect[2] * rect[3]);
+        for row in top..bottom {
+            out.extend_from_slice(&data[row * w + left..row * w + right]);
+        }
+        out
+    };
+    Some((rect, crop(before), crop(after)))
+}
+
 fn read_grid<T: terrain::grid::Pixel>(g: &Grid<T>, [x0, y0, w, h]: [usize; 4]) -> Vec<T> {
     let mut v = Vec::with_capacity(w * h);
     for y in y0..y0 + h {
@@ -326,7 +349,7 @@ impl MapDocument {
             for ((tx, ty), before) in s.heights {
                 let rect = clip([tx * TILE, ty * TILE, TILE, TILE], w, h).expect("Kachel im Bild");
                 let after = read_grid(&grid, rect);
-                if after != before {
+                if let Some((rect, before, after)) = crop_delta(rect, before, after) {
                     raster.push(RasterDelta::Heights { rect, before, after });
                 }
             }
@@ -336,7 +359,7 @@ impl MapDocument {
             for ((tx, ty), before) in s.weights {
                 let rect = clip([tx * TILE, ty * TILE, TILE, TILE], w, h).expect("Kachel im Bild");
                 let after = read_weights(&store.packed, rect);
-                if after != before {
+                if let Some((rect, before, after)) = crop_delta(rect, before, after) {
                     raster.push(RasterDelta::Weights { rect, before, after });
                 }
             }
@@ -346,7 +369,7 @@ impl MapDocument {
             let Some(img) = self.planes.loaded.get(&file_id).map(|p| &p.image) else { continue };
             let rect = clip([tx * TILE, ty * TILE, TILE, TILE], img.width(), img.height()).expect("Kachel im Bild");
             let after = crate::planes::read_rect(img, rect);
-            if after != before {
+            if let Some((rect, before, after)) = crop_delta(rect, before, after) {
                 planes.push(crate::planes::PlaneDelta { file_id, rect, before, after });
             }
         }
