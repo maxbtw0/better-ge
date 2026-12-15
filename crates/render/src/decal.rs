@@ -90,6 +90,8 @@ pub struct TerrainDecal {
     /// von unten nach oben gezeichnet, damit gestapelte Decals (Straßenmarkierung über Fahrbahn) wie als Mesh
     /// übereinander liegen [H].
     pub height: f32,
+    /// Ursprüngliche lokale Dreiecksecken für die höhenabhängige Stapelreihenfolge.
+    pub samples: Vec<Vec3>,
     /// Dreiecksliste (je 3 Vertices).
     pub vertices: Vec<DecalVertex>,
 }
@@ -100,12 +102,34 @@ impl TerrainDecal {
         if self.vertices.is_empty() {
             return glam::Vec4::ZERO;
         }
+        self.bounds().sphere(t)
+    }
+
+    pub(crate) fn bounds(&self) -> DecalBounds {
         let mut lo = Vec2::splat(f32::MAX);
         let mut hi = Vec2::splat(f32::MIN);
         for v in &self.vertices {
             lo = lo.min(v.texel());
             hi = hi.max(v.texel());
         }
+        DecalBounds { lo, hi }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DecalBounds {
+    lo: Vec2,
+    hi: Vec2,
+}
+
+impl DecalBounds {
+    pub fn intersects(self, [x, z, w, h]: [u32; 4]) -> bool {
+        self.lo.x < (x + w) as f32 && self.lo.y < (z + h) as f32
+            && self.hi.x + 1.0 > x as f32 && self.hi.y + 1.0 > z as f32
+    }
+
+    pub fn sphere(self, t: &TerrainData) -> glam::Vec4 {
+        let Self { lo, hi } = self;
         let (h0, h1) = t.height_range_texels(lo, hi);
         let (ax, az) = t.texel_to_local(lo.x, lo.y);
         let (bx, bz) = t.texel_to_local(hi.x, hi.y);
@@ -138,6 +162,11 @@ pub struct DecalSource<'a> {
 /// Projiziert die Dreiecke eines Meshes (Weltmatrix `world`) aufs Terrain und hängt sie an `out` an.
 /// Rückgabe: mittlere Höhe der verwendeten Mesh-Vertices über dem Terrain (lokal, m; 0 ohne Dreiecke).
 pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<DecalVertex>) -> f32 {
+    drape_sampled(t, world, src, out, &mut Vec::new())
+}
+
+pub fn drape_sampled(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<DecalVertex>, samples: &mut Vec<Vec3>) -> f32 {
+    samples.clear();
     let to_local = t.model.inverse() * world;
     let flip = if to_local.determinant() < 0.0 { -1.0 } else { 1.0 };
     let upp = t.units_per_pixel;
@@ -149,7 +178,6 @@ pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<
     let max_cell = Vec2::new((t.width - 2) as f32, (t.height - 2) as f32);
     let mut poly = Vec::with_capacity(8);
     let mut tmp = Vec::with_capacity(8);
-    let (mut h_sum, mut h_n) = (0f64, 0u32);
     for tri in src.indices.chunks_exact(3) {
         let idx = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
         if idx.iter().any(|&i| i >= src.positions.len()) {
@@ -171,11 +199,7 @@ pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<
         let colors = idx.map(|i| src.colors.and_then(|c| c.get(i)).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]));
         let alpha = colors.map(|c| c[3].clamp(0.0, 1.0));
         for &i in &idx {
-            let l = to_local.transform_point3(Vec3::from(src.positions[i]));
-            if let Some(h) = t.height_at_local(l.x, l.z) {
-                h_sum += (l.y - h) as f64;
-                h_n += 1;
-            }
+            samples.push(to_local.transform_point3(Vec3::from(src.positions[i])));
         }
         let lo = p[0].min(p[1]).min(p[2]).floor().max(Vec2::ZERO);
         let hi = p[0].max(p[1]).max(p[2]).floor().min(max_cell);
@@ -235,6 +259,17 @@ pub fn drape(t: &TerrainData, world: Mat4, src: &DecalSource<'_>, out: &mut Vec<
                     }
                 }
             }
+        }
+    }
+    sample_height(t, samples)
+}
+
+pub(crate) fn sample_height(t: &TerrainData, samples: &[Vec3]) -> f32 {
+    let (mut h_sum, mut h_n) = (0f64, 0u32);
+    for l in samples {
+        if let Some(h) = t.height_at_local(l.x, l.z) {
+            h_sum += (l.y - h) as f64;
+            h_n += 1;
         }
     }
     if h_n > 0 {
@@ -388,6 +423,24 @@ mod tests {
         let h = drape(&t, Mat4::from_translation(Vec3::new(0.0, 10.3, 0.0)), &src, &mut out);
         assert!((h - 0.3).abs() < 1e-3, "{h}");
         assert!(out.iter().all(|v| (vertex_height(&t, v, 1) - 10.0).abs() < 1e-3 && v.alpha() == 1.0 && v.tangent() == [0.0; 4]));
+    }
+
+    #[test]
+    fn height_edit_updates_decal_sort_without_rebuilding_vertices() {
+        let mut t = TerrainData::new(65, 65, vec![0; 65 * 65], 255.0, 1.0, Mat4::IDENTITY);
+        let pos = [[-2.0, 1.0, -2.0], [2.0, 1.0, -2.0], [2.0, 1.0, 2.0]];
+        let src = DecalSource { positions: &pos, uvs: None, tangents: None, colors: None, indices: &[0, 2, 1] };
+        let mut d = TerrainDecal::default();
+        d.height = drape_sampled(&t, Mat4::IDENTITY, &src, &mut d.vertices, &mut d.samples);
+        let bounds = d.bounds();
+        assert!(!bounds.intersects([0, 0, 2, 2]));
+        assert!(bounds.intersects([30, 30, 1, 1]));
+        t.update_rect([30, 30, 1, 1], &[65535]);
+        let mut rebuilt = Vec::new();
+        let height = drape(&t, Mat4::IDENTITY, &src, &mut rebuilt);
+        assert_ne!(height, d.height);
+        assert_eq!(height, sample_height(&t, &d.samples));
+        assert_eq!(rebuilt, d.vertices);
     }
 
     #[test]

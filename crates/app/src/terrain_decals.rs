@@ -8,11 +8,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use render::decal::{drape, DecalSource};
+use render::decal::{drape_sampled, DecalSource};
 #[cfg(test)]
 use render::decal::vertex_height;
 use render::glam::Mat4;
-#[cfg(test)]
 use render::glam::Vec3;
 use render::{TerrainData, TerrainDecal};
 use scene::MapDocument;
@@ -60,7 +59,7 @@ impl DecalMesh {
 
     /// Projiziert Subset `subset` mit Weltmatrix `world` aufs Terrain.
     /// Rückgabe: mittlere Höhe der Mesh-Vertices über dem Terrain (siehe [`render::decal::drape`]).
-    pub fn drape(&self, t: &TerrainData, world: Mat4, subset: u32, out: &mut Vec<render::DecalVertex>) -> f32 {
+    pub fn drape(&self, t: &TerrainData, world: Mat4, subset: u32, out: &mut Vec<render::DecalVertex>, samples: &mut Vec<Vec3>) -> f32 {
         let Some(&(first, count)) = self.parts.get(subset as usize) else { return 0.0 };
         let Some(indices) = self.indices.get(first as usize..(first + count) as usize) else { return 0.0 };
         let src = DecalSource {
@@ -70,7 +69,7 @@ impl DecalMesh {
             colors: self.colors.as_deref(),
             indices,
         };
-        drape(t, world, &src, out)
+        drape_sampled(t, world, &src, out, samples)
     }
 }
 
@@ -109,8 +108,9 @@ pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, te
     jobs.sort_by_key(|(slot, _, _)| map.scene_position(sync.slot_node[*slot]));
     let drape_job = |(s, mesh, d): &(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)| {
         let mut vertices = Vec::new();
-        let height = mesh.drape(t, sync.instances[*s].model, d.subset, &mut vertices);
-        TerrainDecal { slot: *s as u32, layer: d.layer, height, vertices }
+        let mut samples = Vec::new();
+        let height = mesh.drape(t, sync.instances[*s].model, d.subset, &mut vertices, &mut samples);
+        TerrainDecal { slot: *s as u32, layer: d.layer, height, vertices, samples }
     };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     let chunk = jobs.len().div_ceil(threads).max(1);
@@ -130,7 +130,7 @@ pub fn rendered_points(map: &MapDocument, t: &TerrainData, node: scene::NodeId) 
     let dm = DecalMesh::from_mesh(mesh);
     let mut v = Vec::new();
     for subset in 0..dm.parts.len() as u32 {
-        dm.drape(t, inst.world, subset, &mut v);
+        dm.drape(t, inst.world, subset, &mut v, &mut Vec::new());
     }
     for x in &v {
         let (lx, lz) = t.texel_to_local(x.texel().x, x.texel().y);

@@ -2264,7 +2264,7 @@ impl SceneRenderer {
     }
 
     /// Terrain-Pinsel: Höhen im Texel-Rechteck `[x, z, w, h]` ersetzen (GPU-Teilupload, LOD-Pyramide, betroffene
-    /// Foliage-Zellen). Aufs Terrain projizierte Decals bleiben bis zum nächsten [`Self::set_terrain_decals`].
+    /// Foliage-Zellen). Decal-Sichtbarkeit und Reihenfolge aktualisieren.
     pub fn update_terrain_heights(&mut self, queue: &wgpu::Queue, rect: [u32; 4]) {
         let Some(t) = &mut self.terrain else { return };
         let [x, z, w, h] = rect;
@@ -2278,6 +2278,7 @@ impl SceneRenderer {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         std::sync::Arc::make_mut(&mut t.data).refresh_rect(rect);
+        self.decals.refresh_heights(&t.data, rect);
         let (ax, az) = t.data.texel_to_local(x as f32, z as f32);
         let (bx, bz) = t.data.texel_to_local((x + w) as f32, (z + h) as f32);
         self.foliage.invalidate_rect(glam::Vec2::new(ax, az), glam::Vec2::new(bx, bz));

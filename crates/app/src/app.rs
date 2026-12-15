@@ -133,8 +133,6 @@ pub struct BetterGeApp {
     force_instance_upload: bool,
     /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
     decals_dirty: bool,
-    /// Terrain-Pinsel: Höhen bzw. Weights im laufenden Strich geändert (Decals/Farbkarte nach dem Strich).
-    brush_heights_pending: bool,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     active_camera: crate::active_camera::ActiveCamera,
@@ -264,7 +262,6 @@ impl BetterGeApp {
             vertex_check: Default::default(),
             force_instance_upload: false,
             decals_dirty: false,
-            brush_heights_pending: false,
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
@@ -1301,15 +1298,8 @@ impl BetterGeApp {
         let planes_changed = std::mem::take(&mut changes.planes_changed);
         let heights_changed = std::mem::take(&mut changes.heights_changed);
         let weights_changed = std::mem::take(&mut changes.weights_changed);
-        // Nach einem Pinselstrich bzw. bei Undo/Redo: Decals neu projizieren, Fern-Farbkarte neu bauen
         if !heights_changed.is_empty() {
             self.panels.viewport.fields.invalidate();
-            self.brush_heights_pending = true;
-        }
-        if !o.map.in_stroke() {
-            if std::mem::take(&mut self.brush_heights_pending) {
-                self.decals_dirty = true;
-            }
         }
         let spline_changes = scene::ChangeSet {
             structure_changed: changes.structure_changed,

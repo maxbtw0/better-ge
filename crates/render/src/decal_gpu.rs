@@ -13,8 +13,13 @@ use crate::terrain::{TerrainChunk, TerrainData};
 /// Terrain; der Bias verhindert nur Rundungs-Z-Fighting.
 const DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 8, slope_scale: 2.0, clamp: 0.0 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct DecalRange {
+    order: usize,
+    layer: i32,
+    height: f32,
+    bounds: crate::decal::DecalBounds,
+    samples: Vec<Vec3>,
     slot: u32,
     first: u32,
     count: u32,
@@ -166,7 +171,11 @@ impl DecalGpu {
         let mut all: Vec<DecalVertex> = Vec::with_capacity(order.iter().map(|&i| decals[i].vertices.len()).sum());
         for i in order {
             let d = &decals[i];
-            self.ranges.push(DecalRange { slot: d.slot, first: all.len() as u32, count: d.vertices.len() as u32, sphere: d.world_sphere(t) });
+            let bounds = d.bounds();
+            self.ranges.push(DecalRange {
+                slot: d.slot, first: all.len() as u32, count: d.vertices.len() as u32, sphere: bounds.sphere(t),
+                order: i, layer: d.layer, height: d.height, bounds, samples: d.samples.clone(),
+            });
             all.extend_from_slice(&d.vertices);
         }
         if !all.is_empty() {
@@ -176,6 +185,23 @@ impl DecalGpu {
                 contents: bytemuck::cast_slice(&all),
                 usage: wgpu::BufferUsages::VERTEX,
             }));
+        }
+    }
+
+    /// Der Shader liest Höhen direkt. Die unveränderten Dreiecke bleiben im GPU-Puffer.
+    pub fn refresh_heights(&mut self, t: &TerrainData, rect: [u32; 4]) {
+        let mut reorder = false;
+        for r in &mut self.ranges {
+            if !r.bounds.intersects(rect) { continue; }
+            r.sphere = r.bounds.sphere(t);
+            let height = crate::decal::sample_height(t, &r.samples);
+            reorder |= r.height != height;
+            r.height = height;
+        }
+        if reorder {
+            self.ranges.sort_unstable_by(|a, b| {
+                a.layer.cmp(&b.layer).then(a.height.total_cmp(&b.height)).then(a.order.cmp(&b.order))
+            });
         }
     }
 
