@@ -3,6 +3,7 @@
 //! Aufruf: `betterGE [--backend dx12|vulkan|auto] [--no-vsync] [--camera x,y,z,yaw,pitch] [--bench s] [map.i3d]`
 //! (`--camera`: Startkamera nach dem Laden statt `persp`, Winkel in Grad – für Benchmarks/Screenshots;
 //! `--bench s`: nach dem Laden (inkl. Texturen) `s` Sekunden kontinuierlich rendern, FPS loggen, beenden;
+//! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
 //! `--select name`: Node nach dem Laden auswählen)
 //!
 //! Repaint-Strategie: **reaktiv** (egui zeichnet nur bei Eingaben/Ereignissen). Während einer
@@ -37,6 +38,7 @@ mod gizmo;
 mod keybinds;
 mod loader;
 mod logging;
+mod memstat;
 mod panels;
 mod picking;
 mod placement;
@@ -75,6 +77,8 @@ pub struct CliArgs {
     pub camera: Option<[f32; 5]>,
     /// Benchmark-Dauer in Sekunden.
     pub bench: Option<f32>,
+    /// Mit `--bench`: Map nach dem Laden so oft neu laden und jeweils den Speicherverbrauch melden.
+    pub reloads: u32,
     /// Node (Name) nach dem Laden auswählen (Screenshots/Tests).
     pub select: Option<String>,
 }
@@ -92,6 +96,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
             }
             "--select" => out.select = it.next(),
             "--bench" => out.bench = it.next().and_then(|s| s.trim().parse().ok()).filter(|&s: &f32| s > 0.0),
+            "--reloads" => out.reloads = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
             _ if a.starts_with("--") => tracing::warn!("Unbekannte Option {a}"),
             _ => out.map = Some(PathBuf::from(a)),
         }
@@ -173,6 +178,7 @@ mod tests {
         let c = parse_args(["--camera".into(), "1,2,3,90,-45".into()]);
         assert_eq!(c.camera, Some([1.0, 2.0, 3.0, 90.0, -45.0]));
         assert_eq!(parse_args(["--bench".into(), "5".into()]).bench, Some(5.0));
+        assert_eq!(parse_args(["--reloads".into(), "3".into()]).reloads, 3);
         assert_eq!(parse_args(Vec::<String>::new()), CliArgs::default());
     }
 }

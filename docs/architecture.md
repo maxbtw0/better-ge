@@ -35,6 +35,14 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
 - Materialien: zunächst PBR-Näherung; GIANTS-Shader (`$data/shaders/*.xml`) schrittweise nachbilden – größtes Risiko für
   „sieht aus wie im GE“.
 
+### Speicherverbrauch (gemessen 2026-12-15, T13, RTX 3070 8 GB, Texturen max. 4096 px)
+- GPU-Bedarf ca. 7,0 GB: Texturen 5,0, Vertices/Indizes 0,75, Terrain-Decals 0,6, Schatten 0,25, Instanzen 0,2.
+  Mit max. 2048 px sind es ca. 5,4 GB.
+- Reicht der VRAM nicht (z. B. GIANTS Editor parallel offen), lagert Windows GPU-Daten in den RAM aus. Sie zählen
+  dann zum Arbeitssatz des Prozesses: im Versuch 3,4 → 8,4 GB, davon 6,7 GB „geteilter GPU-Speicher“.
+- Kein Leck beim Neuladen: 11 Ladevorgänge ohne VRAM-Druck bleiben bei 3,1–3,6 GB Arbeitssatz, GPU-Belegung konstant.
+- Nachmessen: `betterGE --bench 2 --reloads 10 map.i3d`.
+
 ## UI [E: Dark Mode, Docking wie GE, egui + egui_dock]
 Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - **Alles sind andockbare Fenster** in einem Raster; jedes Fenster kann herausgezogen werden (eigenes OS-Fenster) und an

@@ -80,11 +80,18 @@ pub struct Bench {
     frames: Vec<f64>,
     loading: Vec<f64>,
     ready_frames: u8,
+    /// Noch ausstehende Neuladevorgänge (`--reloads`) und Zeitpunkt der letzten Bereitschaft.
+    reloads: u32,
+    settle: Option<(f64, f64)>,
 }
 
+/// Wartezeit vor der Speichermessung: verzögerte Freigaben (GPU) sind dann durch.
+const MEMORY_SETTLE: f64 = 4.0;
+
 impl Bench {
-    pub fn new(duration: f32) -> Self {
-        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new(), ready_frames: 0 }
+    pub fn new(duration: f32, reloads: u32) -> Self {
+        let settle = (reloads > 0).then_some((MEMORY_SETTLE, 0.0));
+        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new(), ready_frames: 0, reloads, settle }
     }
 
     /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
@@ -166,7 +173,7 @@ pub struct BetterGeApp {
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, select, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, select, reloads, .. } = cli;
         let ctx = &cc.egui_ctx;
         logs.set_repaint_context(ctx.clone());
 
@@ -275,7 +282,7 @@ impl BetterGeApp {
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
-            bench: bench.map(Bench::new),
+            bench: bench.map(|d| Bench::new(d, reloads)),
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
@@ -1610,8 +1617,25 @@ impl BetterGeApp {
             let b = self.bench.as_mut().unwrap();
             b.loading.push(now);
             // Die Renderstatistik (u.a. Foliage) stammt vom vorigen Frame.
-            b.ready_frames = if ready { b.ready_frames + 1 } else { 0 };
-            if b.ready_frames < 2 { return; }
+            b.ready_frames = if ready { b.ready_frames.saturating_add(1) } else { 0 };
+            if b.ready_frames < 2 {
+                if let Some((_, since)) = &mut b.settle { *since = now; }
+                return;
+            }
+            if let Some((wait, since)) = b.settle {
+                if now - since < wait { return; }
+                let report = format!("Speicher: {}", crate::memstat::MemStats::now(self.render_state.as_ref().map(|r| &r.device)));
+                tracing::info!("{report}");
+                eprintln!("{report}");
+                if b.reloads > 0 {
+                    b.reloads -= 1;
+                    b.ready_frames = 0;
+                    let path = self.panels.open.as_ref().and_then(|o| o.map.path().map(Path::to_path_buf));
+                    if let Some(path) = path { self.start_load(ctx, path); }
+                    return;
+                }
+                b.settle = None;
+            }
             let mut times: Vec<_> = b.loading.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
             times.sort_by(f64::total_cmp);
             let pct = |p| times.get(times.len() * p / 100).copied().unwrap_or(0.0);
@@ -2242,7 +2266,7 @@ mod tests {
 
     #[test]
     fn bench_reports_after_duration() {
-        let mut b = Bench::new(1.0);
+        let mut b = Bench::new(1.0, 0);
         let mut out = None;
         for i in 0..=100 {
             out = b.tick(i as f64 * 0.01);
