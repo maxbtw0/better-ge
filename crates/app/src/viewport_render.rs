@@ -11,6 +11,7 @@ use render::{Blitter, CameraParams, RenderSettings, RenderStats, RenderTarget, R
 /// GPU-Ressourcen des Viewports; liegen in `egui_wgpu::Renderer::callback_resources`.
 pub struct ViewportResources {
     pub scene: SceneRenderer,
+    pub first_map_frame: Option<std::time::Instant>,
     target: RenderTarget,
     blitter: Blitter,
     blit_bind_group: wgpu::BindGroup,
@@ -25,7 +26,7 @@ impl ViewportResources {
         // eframe zeichnet egui ohne MSAA und ohne Tiefenpuffer (NativeOptions-Standard).
         let blitter = Blitter::new(&rs.device, rs.target_format, 1);
         let blit_bind_group = blitter.bind_group(&rs.device, &target);
-        Self { scene, bound_generation: target.generation(), target, blitter, blit_bind_group }
+        Self { first_map_frame: None, scene, bound_generation: target.generation(), target, blitter, blit_bind_group }
     }
 }
 
@@ -63,6 +64,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         r.scene.prepare(device, queue, &self.camera, self.time);
         r.scene.render_shadows(egui_encoder);
         r.scene.render(device, egui_encoder, &mut r.target);
+        if let Some(started) = r.first_map_frame.take() {
+            tracing::info!("Erstes Kartenbild für GPU vorbereitet nach {} ms", started.elapsed().as_millis());
+        }
         Vec::new()
     }
 

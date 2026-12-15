@@ -2202,6 +2202,11 @@ impl SceneRenderer {
         (self.vertices.len + self.indices.len, self.instances.len)
     }
 
+    /// Reservierte Bytes einschließlich noch ungenutzter Kapazität.
+    pub fn geometry_capacity(&self) -> (u64, u64) {
+        (self.vertices.capacity + self.indices.capacity, self.instances.capacity)
+    }
+
     /// Ersetzt alle Instanzen (Slot = Index in `instances`).
     pub fn set_scene_instances(&mut self, instances: &[SceneInstance]) {
         self.set.set(instances, &self.mesh_spheres);

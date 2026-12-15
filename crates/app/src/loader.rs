@@ -28,6 +28,7 @@ pub struct LoadedMap {
     pub sync: RenderSync,
     pub terrain: Option<TerrainData>,
     pub timings: LoadReport,
+    pub initial_decals: Vec<render::TerrainDecal>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -90,27 +91,31 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
     let mut rep = LoadReport::default();
     let map = MapDocument::open_with(path, OpenOptions { paths, ..OpenOptions::default() }).map_err(|e| e.to_string())?;
     rep.open_ms = t0.elapsed().as_secs_f64() * 1e3;
-    progress("Bereite Meshes vor…", 0.45);
-    let t = Instant::now();
-    let (geometry, table) = build_geometry(&map);
-    rep.geometry_ms = t.elapsed().as_secs_f64() * 1e3;
-    progress("Extrahiere Instanzen…", 0.65);
-    let t = Instant::now();
-    let sync = RenderSync::extract(&map, &table);
-    rep.extract_ms = t.elapsed().as_secs_f64() * 1e3;
-    progress("Lade Terrain…", 0.8);
-    let t = Instant::now();
-    let terrain = match load_terrain(&map) {
-        Ok(t) => t,
-        Err(e) => {
-            rep.terrain_note = Some(e);
-            None
-        }
-    };
-    rep.terrain_ms = t.elapsed().as_secs_f64() * 1e3;
+    let source = terrain_source(&map);
+    let (geometry, table, sync, terrain) = std::thread::scope(|scope| {
+        let job = scope.spawn(move || {
+            let t = Instant::now();
+            let result = source.and_then(|source| source.map(read_terrain).transpose());
+            (result, t.elapsed().as_secs_f64() * 1e3)
+        });
+        progress("Bereite Meshes vor…", 0.45);
+        let t = Instant::now();
+        let (geometry, table) = build_geometry(&map);
+        rep.geometry_ms = t.elapsed().as_secs_f64() * 1e3;
+        progress("Extrahiere Instanzen…", 0.65);
+        let t = Instant::now();
+        let sync = RenderSync::extract(&map, &table);
+        rep.extract_ms = t.elapsed().as_secs_f64() * 1e3;
+        let (result, ms) = job.join().expect("Terrain-Loader");
+        rep.terrain_ms = ms;
+        let terrain = result.unwrap_or_else(|e| { rep.terrain_note = Some(e); None });
+        (geometry, table, sync, terrain)
+    });
+    progress("Projiziere Terrain-Decals…", 0.85);
+    let initial_decals = crate::terrain_decals::build(&map, &sync, None, terrain.as_ref());
     rep.total_ms = t0.elapsed().as_secs_f64() * 1e3;
     progress("Lade auf die GPU…", 0.95);
-    Ok(LoadedMap { map, geometry, table, sync, terrain, timings: rep })
+    Ok(LoadedMap { map, geometry, table, sync, terrain, initial_decals, timings: rep })
 }
 
 /// Gerüst einer leeren Map im GE-Format (Dateikopf und Abschnittsfolge wie GE 10).
@@ -129,11 +134,23 @@ pub fn new_map(paths: scene::PathConfig) -> LoadedMap {
     let map = MapDocument::from_document(doc, None, paths);
     let (geometry, table) = build_geometry(&map);
     let sync = RenderSync::extract(&map, &table);
-    LoadedMap { map, geometry, table, sync, terrain: None, timings: LoadReport::default() }
+    LoadedMap { map, geometry, table, sync, terrain: None, initial_decals: Vec::new(), timings: LoadReport::default() }
 }
 
 /// Heightmap des ersten TerrainTransformGroup (heightMapId → File → 16-bit-PNG). Basegame wird nur gelesen.
+#[cfg(test)]
 pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
+    terrain_source(map)?.map(read_terrain).transpose()
+}
+
+struct TerrainSource {
+    path: PathBuf,
+    scale: f32,
+    units: f32,
+    model: Mat4,
+}
+
+fn terrain_source(map: &MapDocument) -> Result<Option<TerrainSource>, String> {
     let Some(node) = map.nodes().iter().copied().find(|&n| map.kind(n) == NodeKind::TerrainTransformGroup) else {
         return Ok(None);
     };
@@ -142,10 +159,14 @@ pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
         .and_then(|v| v.trim().parse().ok())
         .ok_or_else(|| "Terrain ohne heightMapId".to_string())?;
     let file = map.file(file_id).ok_or_else(|| format!("heightMapId {file_id}: kein <File>"))?;
-    let grid = terrain::png_io::load_heightmap(&file.path).map_err(|e| format!("{}: {e}", file.path.display()))?;
     let f = |k: &str, d: f32| map.attr(node, k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
     let model = map.world_matrix(node).unwrap_or(Mat4::IDENTITY);
-    Ok(Some(TerrainData::new(grid.width as u32, grid.height as u32, grid.data, f("heightScale", 255.0), f("unitsPerPixel", 1.0), model)))
+    Ok(Some(TerrainSource { path: file.path.clone(), scale: f("heightScale", 255.0), units: f("unitsPerPixel", 1.0), model }))
+}
+
+fn read_terrain(source: TerrainSource) -> Result<TerrainData, String> {
+    let grid = terrain::png_io::load_heightmap(&source.path).map_err(|e| format!("{}: {e}", source.path.display()))?;
+    Ok(TerrainData::new(grid.width as u32, grid.height as u32, grid.data, source.scale, source.units, source.model))
 }
 
 #[cfg(test)]

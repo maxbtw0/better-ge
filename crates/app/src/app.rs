@@ -78,11 +78,12 @@ pub struct Bench {
     pub duration: f64,
     start: Option<f64>,
     frames: Vec<f64>,
+    loading: Vec<f64>,
 }
 
 impl Bench {
     pub fn new(duration: f32) -> Self {
-        Self { duration: duration as f64, start: None, frames: Vec::new() }
+        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new() }
     }
 
     /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
@@ -97,13 +98,17 @@ impl Bench {
         let n = dt.len();
         let avg = (now - start) / n as f64;
         Some(format!(
-            "Benchmark: {:.1} FPS (Ø {:.2} ms, Median {:.2} ms, 95 % {:.2} ms) über {n} Frames",
+            "Benchmark: {:.1} FPS (Ø {:.2} ms, Median {:.2} ms, P95 {:.2} ms, P99 {:.2} ms) über {n} Frames",
             1e3 / (avg * 1e3),
             avg * 1e3,
             dt[n / 2],
-            dt[(n * 95 / 100).min(n - 1)]
+            dt[n * 95 / 100], dt[n * 99 / 100]
         ))
     }
+}
+
+fn references_ready(pending: usize, integrating: bool) -> bool {
+    pending == 0 && !integrating
 }
 
 pub struct BetterGeApp {
@@ -157,8 +162,8 @@ pub struct BetterGeApp {
 }
 
 impl BetterGeApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs) -> Self {
-        let crate::CliArgs { map: open, camera: start_camera, bench, select, .. } = cli;
+    pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
+        let crate::CliArgs { camera: start_camera, bench, select, .. } = cli;
         let ctx = &cc.egui_ctx;
         logs.set_repaint_context(ctx.clone());
 
@@ -240,7 +245,8 @@ impl BetterGeApp {
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
-        let mut app = Self {
+        tracing::info!("Renderer initialisiert nach {} ms", started.elapsed().as_millis());
+        Self {
             config,
             layout,
             panels,
@@ -253,7 +259,8 @@ impl BetterGeApp {
             show_controls_help: false,
             show_about: false,
             scripts: crate::scripts::ScriptList::default(),
-            load_job: None,
+            load_started: load_job.as_ref().map(|_| started),
+            load_job,
             confirm: None,
             allow_close: false,
             error_dialog: None,
@@ -269,16 +276,11 @@ impl BetterGeApp {
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
-            load_started: None,
             refs_reported: false,
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
             blender: Default::default(),
-        };
-        if let Some(p) = open {
-            app.start_load(ctx, p);
         }
-        app
     }
 
     fn layout_by_name(config: &AppConfig, name: &str) -> Option<WorkspaceLayout> {
@@ -974,7 +976,7 @@ impl BetterGeApp {
 
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
-        let LoadedMap { map, geometry, table, mut sync, terrain, timings } = loaded;
+        let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals } = loaded;
         let mut terrain_cpu = None;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
@@ -983,6 +985,7 @@ impl BetterGeApp {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
                 res.scene.set_geometry(&rs.device, &rs.queue, &geometry);
+                res.first_map_frame = self.load_started;
                 sync.apply_decal_visibility(terrain.is_some(), self.config.hide_decal_meshes);
                 res.scene.set_scene_instances(&sync.instances);
                 res.scene.set_terrain(&rs.device, &rs.queue, terrain);
@@ -991,10 +994,10 @@ impl BetterGeApp {
                     res.scene.set_terrain_transform(&rs.queue, m, vis);
                 }
                 let t = std::time::Instant::now();
-                let decals = crate::terrain_decals::build(&map, &sync, None, res.scene.terrain());
+                let decals = initial_decals;
                 res.scene.set_terrain_decals(&rs.device, &decals);
                 tracing::info!(
-                    "terrainDecal-Projektion: {} Decals, {} Dreiecke ({:.0} ms)",
+                    "terrainDecal-Upload: {} Decals, {} Dreiecke ({:.0} ms)",
                     decals.len(),
                     decals.iter().map(|d| d.vertices.len() / 3).sum::<usize>(),
                     t.elapsed().as_secs_f64() * 1e3
@@ -1475,6 +1478,8 @@ impl BetterGeApp {
             self.refs_reported = true;
             let st = o.refs.stats();
             let geo = res.scene.geometry_bytes().0;
+            let reserved = res.scene.geometry_capacity();
+            tracing::info!("GPU-Puffer reserviert: Geometrie {} MiB, Instanzen {} MiB", reserved.0 >> 20, reserved.1 >> 20);
             let inst = (o.sync.instances.len() * std::mem::size_of::<render::Instance>()) as u64;
             tracing::info!(
                 success = st.missing == 0 && st.failed == 0,
@@ -1563,10 +1568,21 @@ impl BetterGeApp {
 
     /// Benchmark-Fortschritt (nur mit `--bench`): startet, sobald die Map vollständig geladen ist.
     fn run_bench(&mut self, ctx: &egui::Context, now: f64) {
-        if self.bench.is_none() || self.panels.open.is_none() || self.load_job.is_some() || !self.bench_ready() {
-            return;
-        }
+        if self.bench.is_none() { return; }
         ctx.request_repaint();
+        if self.bench.as_ref().is_some_and(|b| b.start.is_none()) {
+            let ready = self.panels.open.is_some() && self.load_job.is_none() && self.bench_ready();
+            let b = self.bench.as_mut().unwrap();
+            b.loading.push(now);
+            if !ready { return; }
+            let mut times: Vec<_> = b.loading.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
+            times.sort_by(f64::total_cmp);
+            let pct = |p| times.get(times.len() * p / 100).copied().unwrap_or(0.0);
+            let ms = self.load_started.map_or(0, |t| t.elapsed().as_millis());
+            let report = format!("Start bis Ressourcen bereit: {ms} ms, {} Ladeframes, P95 {:.2} ms, P99 {:.2} ms", times.len(), pct(95usize), pct(99usize));
+            tracing::info!("{report}");
+            eprintln!("{report}");
+        }
         if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
             let s = self.panels.viewport.stats;
             let report = format!(
@@ -1597,7 +1613,7 @@ impl BetterGeApp {
 
     fn bench_ready(&self) -> bool {
         self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
-            && self.panels.open.as_ref().is_none_or(|o| o.refs.pending() == 0 && !o.sync.references_pending() && self.refs_reported && !o.terrain_tex.busy() && !o.foliage.busy)
+            && self.panels.open.as_ref().is_none_or(|o| references_ready(o.refs.pending(), o.sync.references_pending()) && !o.terrain_tex.busy() && !o.foliage.busy)
             && self.panels.viewport.stats.foliage.pending == 0
     }
 
@@ -2171,6 +2187,13 @@ mod tests {
         let r = save_map(&mut map, &target, (scene::glam::Vec3::ZERO, scene::glam::Vec3::ZERO));
         assert!(matches!(r, Err(SceneError::ProtectedPath(_))), "{r:?}");
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn benchmark_without_references_can_start() {
+        assert!(references_ready(0, false));
+        assert!(!references_ready(1, false));
+        assert!(!references_ready(0, true));
     }
 
     #[test]

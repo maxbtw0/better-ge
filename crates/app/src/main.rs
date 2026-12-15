@@ -89,10 +89,19 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
 }
 
 fn main() -> eframe::Result {
+    let started = std::time::Instant::now();
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
     let cli = parse_args(std::env::args().skip(1));
     let cfg = config::AppConfig::load();
+    // Während eframe den Adapter sucht, kann der Loader schon parsen.
+    let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let load_job = cli.map.clone().map(|path| {
+        let signal = wake.clone();
+        loader::LoadJob::spawn(path, cfg.paths(), move || {
+            if let Some(ctx) = signal.get() { ctx.request_repaint(); }
+        })
+    });
     let backend = cli.backend.unwrap_or(cfg.gpu_backend);
     let vsync = cfg.vsync && !cli.no_vsync;
 
@@ -133,7 +142,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::BetterGeApp::new(cc, logs, cfg, cli)))),
+        Box::new(move |cc| {
+            let _ = wake.set(cc.egui_ctx.clone());
+            Ok(Box::new(app::BetterGeApp::new(cc, logs, cfg, cli, load_job, started)))
+        }),
     )
 }
 
