@@ -1410,12 +1410,13 @@ mod tests {
             };
             let cards: Vec<_> = rects(theme.bg_card.c()).collect();
             let groups: Vec<_> = rects(theme.bg_input.c()).collect();
-            assert_eq!(cards.len(), 3);
+            assert_eq!(cards.len(), 4);
+            assert!(cards[1].contains(text_position(&output, "Undo-Schritte")));
             assert_eq!(groups.len(), 3, "Auswahlgruppen bei {width} pt: {groups:?}");
             for card in &cards {
                 assert!(card.right() <= width + 1.0, "Karte ragt bei {width} pt hinaus: {card:?}");
             }
-            for ((group, card), label) in groups.iter().zip([cards[0], cards[2], cards[2]])
+            for ((group, card), label) in groups.iter().zip([cards[0], cards[3], cards[3]])
                 .zip(["Blender", "Skalieren", "Welt"])
             {
                 assert!(
@@ -1529,6 +1530,19 @@ mod tests {
         settings.write_to(&mut config);
         assert_eq!(config.selection_display, SelectionDisplay::Wireframe);
         assert_eq!(config.selection_color, SELECTION_COLORS[2].1);
+    }
+
+    #[test]
+    fn undo_limit_roundtrips_and_clamps() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.undo_steps, 32);
+        for (requested, expected) in [(0, 1), (64, 64), (256, 256), (999, 256)] {
+            let mut draft = Settings::from(&config);
+            draft.undo_steps = requested;
+            draft.write_to(&mut config);
+            let restored: AppConfig = ron::from_str(&ron::to_string(&config).unwrap()).unwrap();
+            assert_eq!(restored.undo_steps, expected);
+        }
     }
 
     #[test]
