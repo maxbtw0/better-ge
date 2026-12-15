@@ -44,7 +44,7 @@ pub enum DdsPixels {
 }
 
 impl DdsPixels {
-    fn level_size(self, w: u32, h: u32) -> usize {
+    pub(crate) fn level_size(self, w: u32, h: u32) -> usize {
         let (w, h) = (w.max(1) as usize, h.max(1) as usize);
         match self {
             DdsPixels::Block(f) => f.level_size(w as u32, h as u32),
@@ -143,6 +143,7 @@ pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
     let height = u32_at(b, 12);
     let width = u32_at(b, 16);
     let mips = if flags & DDSD_MIPMAPCOUNT != 0 || u32_at(b, 28) > 1 { u32_at(b, 28).max(1) } else { 1 };
+    if mips > 32 { return Err(err("Zu viele Mip-Stufen")); }
     if width == 0 || height == 0 || width > 65536 || height > 65536 {
         return Err(err(format!("ungültige Größe {width}x{height}")));
     }
@@ -223,16 +224,24 @@ pub fn chain_size(info: &DdsInfo) -> usize {
 pub fn decode(bytes: &[u8], skip: u32) -> Result<TextureData, TextureError> {
     let info = parse_header(bytes)?;
     let skip = skip.min(info.mip_count - 1);
-    let mut off = info.data_offset;
+    let offset = info.mip_offset(skip);
+    decode_tail(&info, skip, bytes.get(offset..).unwrap_or_default())
+}
+
+impl DdsInfo {
+    pub(crate) fn mip_offset(&self, skip: u32) -> usize {
+        self.data_offset + (0..skip).map(|i| self.pixels.level_size(self.width >> i, self.height >> i)).sum::<usize>()
+    }
+}
+
+pub(crate) fn decode_tail(info: &DdsInfo, skip: u32, bytes: &[u8]) -> Result<TextureData, TextureError> {
+    let mut off = 0;
     let mut mips = Vec::new();
-    for level in 0..info.mip_count {
+    for level in skip..info.mip_count {
         let (w, h) = ((info.width >> level).max(1), (info.height >> level).max(1));
         let size = info.pixels.level_size(w, h);
         let Some(src) = bytes.get(off..off + size) else { break };
         off += size;
-        if level < skip {
-            continue;
-        }
         mips.push(convert_level(info.pixels, src, w, h));
     }
     if mips.is_empty() {

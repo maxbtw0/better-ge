@@ -188,10 +188,7 @@ pub fn load_texture_bytes(bytes: &[u8], opts: &LoadOptions) -> Result<TextureDat
         }
         let info = dds::parse_header(bytes)?;
         let max = opts.max_size.max(1);
-        let mut skip = 0;
-        while skip + 1 < info.mip_count && ((info.width >> skip) > max || (info.height >> skip) > max) {
-            skip += 1;
-        }
+        let skip = mip_skip(&info, max);
         let mut t = dds::decode(bytes, skip)?;
         t.limit_size(max);
         return Ok(t);
@@ -205,9 +202,41 @@ pub fn load_texture_bytes(bytes: &[u8], opts: &LoadOptions) -> Result<TextureDat
     Err(TextureError::Unsupported("weder DDS noch PNG".into()))
 }
 
+fn mip_skip(info: &dds::DdsInfo, max: u32) -> u32 {
+    let mut skip = 0;
+    while skip + 1 < info.mip_count && info.width.max(info.height) >> skip > max {
+        skip += 1;
+    }
+    skip
+}
+
 /// Lädt eine Textur von der Platte (Pfad ist bereits aufgelöst, siehe [`crate::resolve_texture_path`]).
 pub fn load_texture(path: &Path, opts: &LoadOptions) -> Result<TextureData, TextureError> {
-    let bytes = std::fs::read(path).map_err(|e| TextureError::Io { path: path.to_path_buf(), source: e })?;
+    use std::io::{Read, Seek, SeekFrom};
+    let io = |source| TextureError::Io { path: path.to_path_buf(), source };
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut bytes = Vec::with_capacity(148);
+    file.by_ref().take(148).read_to_end(&mut bytes).map_err(io)?;
+    // DX10-Animationsdaten verwenden zwei Ebenen und brauchen den Spezialdecoder.
+    if bytes.starts_with(b"DDS ") && !(bytes.get(84..88) == Some(b"DX10") && bytes.get(128..132) == Some(&10u32.to_le_bytes())) {
+        let info = dds::parse_header(&bytes)?;
+        let max = opts.max_size.max(1);
+        let skip = mip_skip(&info, max);
+        let start = info.mip_offset(skip);
+        let len = info.data_offset + dds::chain_size(&info) - start;
+        if start >= bytes.len() {
+            if start != bytes.len() { file.seek(SeekFrom::Start(start as u64)).map_err(io)?; }
+            bytes.clear();
+        } else {
+            bytes.drain(..start);
+        }
+        let remaining = len.saturating_sub(bytes.len());
+        file.take(remaining as u64).read_to_end(&mut bytes).map_err(io)?;
+        let mut t = dds::decode_tail(&info, skip, &bytes)?;
+        t.limit_size(max);
+        return Ok(t);
+    }
+    file.read_to_end(&mut bytes).map_err(io)?;
     load_texture_bytes(&bytes, opts)
 }
 
@@ -215,6 +244,20 @@ pub fn load_texture(path: &Path, opts: &LoadOptions) -> Result<TextureData, Text
 mod tests {
     use super::*;
     use crate::png_load::encode_png;
+
+    #[test]
+    fn disk_matches_memory_for_skipped_and_truncated_dds() {
+        let path = std::env::temp_dir().join(format!("better-ge-mips-{}.dds", std::process::id()));
+        for len in [56, 55, 39, 20] {
+            let bytes = dds::build(8, 8, 4, b"DXT1", None, &(0..len).collect::<Vec<u8>>());
+            std::fs::write(&path, &bytes).unwrap();
+            for max_size in [1, 4, 8] {
+                let opts = LoadOptions { max_size };
+                assert_eq!(load_texture(&path, &opts).ok(), load_texture_bytes(&bytes, &opts).ok());
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn rgba_mips_and_limit() {

@@ -170,12 +170,25 @@ pub fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Optio
 
 /// Schnittpunkt-Abstand (Welt) eines Strahls mit einem Mesh unter `model`.
 pub fn ray_mesh(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[u32]) -> Option<f32> {
+    ray_triangles(ray, model, positions, indices)
+}
+
+fn ray_indexed(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &shapes::Indices, part: Option<(u32, u32)>) -> Option<f32> {
+    let (a, n) = part.map_or((0, indices.len()), |(a,n)| (a as usize, n as usize));
+    let range = a..a.checked_add(n)?;
+    match indices {
+        shapes::Indices::U16(v) => ray_triangles(ray, model, positions, v.get(range)?),
+        shapes::Indices::U32(v) => ray_triangles(ray, model, positions, v.get(range)?),
+    }
+}
+
+fn ray_triangles<I: Copy + Into<u32>>(ray: &Ray, model: &Mat4, positions: &[[f32; 3]], indices: &[I]) -> Option<f32> {
     let inv = model.inverse();
     let o = inv.transform_point3(ray.origin);
     let d = inv.transform_vector3(ray.dir);
     let mut best: Option<f32> = None;
     for t in indices.chunks_exact(3) {
-        let (Some(a), Some(b), Some(c)) = (positions.get(t[0] as usize), positions.get(t[1] as usize), positions.get(t[2] as usize)) else {
+        let (Some(a), Some(b), Some(c)) = (positions.get(t[0].into() as usize), positions.get(t[1].into() as usize), positions.get(t[2].into() as usize)) else {
             continue;
         };
         if let Some(tt) = ray_triangle(o, d, Vec3::from(*a), Vec3::from(*b), Vec3::from(*c)) {
@@ -249,11 +262,7 @@ pub fn pick_with(
             // Referenz-Inhalte: jede Instanz einzeln (verschiedene Meshes unter einem ReferenceNode)
             Some(file) => {
                 let Some(pm) = refs.and_then(|r| r.pick_mesh(file, sync.slot_shape[i])) else { continue };
-                let indices = match sync.slot_tris[i] {
-                    Some((a, n)) => pm.indices.get(a as usize..(a + n) as usize).unwrap_or(&[]),
-                    None => &pm.indices[..],
-                };
-                ray_mesh(ray, &sync.instances[i].model, &pm.positions, indices)
+                ray_indexed(ray, &sync.instances[i].model, &pm.positions, &pm.indices, sync.slot_tris[i])
             }
             // Merged-Mesh-Teil: eigene Weltmatrix (Bone), nur seine Dreiecke
             None if sync.slot_tris[i].is_some() => {
@@ -269,7 +278,7 @@ pub fn pick_with(
                 let Some(mesh) = map.shape_entity(sync.slot_shape[i]).and_then(|e| e.as_mesh()) else { continue };
                 // verformter Skin (CPU-Skinning) statt Ruhelage
                 let positions = sync.skinned_positions.get(&node).map_or(&mesh.positions[..], |p| &p[..]);
-                ray_mesh(ray, &sync.instances[i].model, positions, &mesh.indices_u32())
+                ray_indexed(ray, &sync.instances[i].model, positions, &mesh.indices, None)
             }
         };
         if let Some(t) = hit {

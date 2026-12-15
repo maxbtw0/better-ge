@@ -67,10 +67,10 @@ pub struct Template {
 }
 
 /// Dreiecke eines Shapes für das Picking.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PickMesh {
     pub positions: Vec<[f32; 3]>,
-    pub indices: Vec<u32>,
+    pub indices: shapes::Indices,
 }
 
 /// Ergebnis des Ladens einer Referenzdatei (Worker-Thread, ohne GPU).
@@ -91,7 +91,7 @@ pub struct RefFileData {
 
 /// Lädt eine Referenzdatei (i3d + shapes) und bereitet sie für den Renderer vor.
 pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, String> {
-    let doc = MapDocument::open_with(path, OpenOptions { paths: paths.clone(), load_shapes: true }).map_err(|e| e.to_string())?;
+    let mut doc = MapDocument::open_with(path, OpenOptions { paths: paths.clone(), load_shapes: true }).map_err(|e| e.to_string())?;
     let (geometry, table) = build_geometry(&doc);
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
@@ -108,19 +108,20 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     // Texturen, Custom-Maps und Shader-XMLs der Materialien
     let used: HashSet<u32> = doc.materials().iter().flat_map(|m| m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file)).collect();
     let files = doc.files().iter().filter(|f| used.contains(&f.file_id)).map(|f| (f.file_id, f.path.clone())).collect();
-    let pick = doc
-        .shapes()
-        .map(|s| {
-            s.meshes()
-                .filter(|m| table.shapes.contains_key(&m.id))
-                .map(|m| {
-                    // Merged Meshes: umsortierte Indizes, damit die Bereiche der Teile passen
-                    let indices = table.shapes[&m.id].merged.as_ref().map_or_else(|| m.indices_u32().into_owned(), |g| g.indices.to_vec());
-                    (m.id, Arc::new(PickMesh { positions: m.positions.clone(), indices }))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Die Referenz wird nach der Extraktion verworfen. Positions- und
+    // Indexpuffer übernehmen, 16-Bit-Indizes für das Picking beibehalten.
+    let mut pick = HashMap::new();
+    if let Some(shapes) = doc.shapes_mut() {
+        for entity in std::mem::take(&mut shapes.entities) {
+            let shapes::Entity::Mesh(m) = entity else { continue };
+            let Some(shape) = table.shapes.get(&m.id) else { continue };
+            let indices = match &shape.merged {
+                Some(g) => shapes::Indices::U32(g.indices.to_vec()),
+                None => m.indices,
+            };
+            pick.insert(m.id, Arc::new(PickMesh { positions: m.positions, indices }));
+        }
+    }
     Ok(RefFileData {
         triangles: geometry.triangle_count(),
         geometry,
@@ -251,7 +252,7 @@ impl Done {
         self.result.as_ref().map_or(0, |d| {
             d.geometry.vertices.len() * std::mem::size_of::<render::Vertex>()
                 + d.geometry.indices.len() * 4
-                + d.pick.values().map(|m| m.positions.len() * 12 + m.indices.len() * 4).sum::<usize>()
+                + d.pick.values().map(|m| m.positions.len() * 12 + match &m.indices { shapes::Indices::U16(v) => v.len() * 2, shapes::Indices::U32(v) => v.len() * 4 }).sum::<usize>()
         })
     }
 }
