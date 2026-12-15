@@ -111,6 +111,8 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
     let mut batch = GeometryBatch::default();
     let mut table = MeshTable::default();
     let Some(shapes) = map.shapes() else { return (batch, table) };
+    batch.vertices.reserve_exact(shapes.meshes().map(|m| m.positions.len()).sum());
+    batch.indices.reserve_exact(shapes.meshes().map(|m| m.indices.len()).sum());
     for mesh in shapes.meshes() {
         push_mesh(&mut batch, &mut table, mesh);
     }

@@ -20,6 +20,48 @@ pub struct Progress {
     pub fraction: f32,
 }
 
+/// Pro Quelldatei genau ein Eintrag im lokalen Benutzer-Cache.
+fn cache_path(path: &Path, suffix: &str) -> Option<PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if cfg!(test) { return None; }
+    let dir = dirs::cache_dir()?.join("betterGE").join("startup-v1");
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut hash = DefaultHasher::new();
+    path.canonicalize().ok()?.hash(&mut hash);
+    Some(dir.join(format!("{:016x}.{suffix}", hash.finish())))
+}
+
+/// Nur Kapazitäten merken. Geometrie und Indizes kommen immer aus der aktuellen Datei.
+pub struct ArenaHint {
+    path: PathBuf,
+    stamp: u128,
+    pub sizes: [u64; 2],
+}
+
+impl ArenaHint {
+    fn read(source: &Path) -> Option<Self> {
+        let stamp = source.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        let path = cache_path(source, "arena")?;
+        let mut sizes = [0; 2];
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() == 32 && bytes[..16] == stamp.to_le_bytes() {
+                sizes = [u64::from_le_bytes(bytes[16..24].try_into().unwrap()), u64::from_le_bytes(bytes[24..32].try_into().unwrap())];
+                if sizes.iter().any(|&v| v > 1 << 30 || v % 4 != 0) { sizes = [0; 2]; }
+            }
+        }
+        Some(Self { path, stamp, sizes })
+    }
+
+    pub fn remember(self, sizes: [u64; 2]) {
+        if sizes == self.sizes { return; }
+        crate::workers().spawn(move || {
+            let mut bytes = self.stamp.to_le_bytes().to_vec();
+            for size in sizes { bytes.extend_from_slice(&size.to_le_bytes()); }
+            let _ = std::fs::write(self.path, bytes);
+        });
+    }
+}
+
 /// Ergebnis eines Ladevorgangs.
 pub struct LoadedMap {
     pub map: MapDocument,
@@ -28,6 +70,7 @@ pub struct LoadedMap {
     pub sync: RenderSync,
     pub terrain: Option<TerrainData>,
     pub timings: LoadReport,
+    pub arena: Option<ArenaHint>,
     pub initial_decals: Vec<render::TerrainDecal>,
 }
 
@@ -115,7 +158,7 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
     let initial_decals = crate::terrain_decals::build(&map, &sync, None, terrain.as_ref());
     rep.total_ms = t0.elapsed().as_secs_f64() * 1e3;
     progress("Lade auf die GPU…", 0.95);
-    Ok(LoadedMap { map, geometry, table, sync, terrain, initial_decals, timings: rep })
+    Ok(LoadedMap { map, geometry, table, sync, terrain, initial_decals, arena: ArenaHint::read(path), timings: rep })
 }
 
 /// Gerüst einer leeren Map im GE-Format (Dateikopf und Abschnittsfolge wie GE 10).
@@ -134,7 +177,7 @@ pub fn new_map(paths: scene::PathConfig) -> LoadedMap {
     let map = MapDocument::from_document(doc, None, paths);
     let (geometry, table) = build_geometry(&map);
     let sync = RenderSync::extract(&map, &table);
-    LoadedMap { map, geometry, table, sync, terrain: None, initial_decals: Vec::new(), timings: LoadReport::default() }
+    LoadedMap { map, geometry, table, sync, terrain: None, arena: None, initial_decals: Vec::new(), timings: LoadReport::default() }
 }
 
 /// Heightmap des ersten TerrainTransformGroup (heightMapId → File → 16-bit-PNG). Basegame wird nur gelesen.
@@ -166,7 +209,8 @@ fn terrain_source(map: &MapDocument) -> Result<Option<TerrainSource>, String> {
 
 fn read_terrain(source: TerrainSource) -> Result<TerrainData, String> {
     let grid = terrain::png_io::load_heightmap(&source.path).map_err(|e| format!("{}: {e}", source.path.display()))?;
-    Ok(TerrainData::new(grid.width as u32, grid.height as u32, grid.data, source.scale, source.units, source.model))
+    let cache = cache_path(&source.path, "lod");
+    Ok(TerrainData::with_lod_cache(grid.width as u32, grid.height as u32, grid.data, source.scale, source.units, source.model, cache.as_deref()))
 }
 
 #[cfg(test)]

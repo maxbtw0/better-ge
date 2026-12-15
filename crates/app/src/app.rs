@@ -155,6 +155,7 @@ pub struct BetterGeApp {
     /// egui-Kontext zum Aufwecken aus Lade-Threads.
     render_ctx: Option<egui::Context>,
     refs_reported: bool,
+    arena_hint: Option<crate::loader::ArenaHint>,
     /// „Neu“ bestätigt: leere Map im nächsten Frame einsetzen (braucht den wgpu-Zustand des Frames).
     new_map_pending: bool,
     /// Sitzung mit Blender (Datei → In Blender öffnen).
@@ -277,6 +278,7 @@ impl BetterGeApp {
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
             refs_reported: false,
+            arena_hint: None,
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
             blender: Default::default(),
@@ -976,7 +978,8 @@ impl BetterGeApp {
 
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
-        let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals } = loaded;
+        let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
+        self.arena_hint = arena;
         let mut terrain_cpu = None;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
@@ -984,7 +987,8 @@ impl BetterGeApp {
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
-                res.scene.set_geometry(&rs.device, &rs.queue, &geometry);
+                let hint = self.arena_hint.as_ref().map_or([0; 2], |h| h.sizes);
+                res.scene.set_geometry_sized(&rs.device, &rs.queue, &geometry, hint);
                 res.first_map_frame = self.load_started;
                 sync.apply_decal_visibility(terrain.is_some(), self.config.hide_decal_meshes);
                 res.scene.set_scene_instances(&sync.instances);
@@ -1476,6 +1480,11 @@ impl BetterGeApp {
             ctx.request_repaint();
         }
         let appended = !rebuild && o.sync.instances.len() > first;
+        if refs_pending == 0 && !o.foliage.busy && !o.sync.references_pending() {
+            if let Some(hint) = self.arena_hint.take() {
+                hint.remember(res.scene.geometry_lengths());
+            }
+        }
         if refs_pending == 0 && !self.refs_reported && !o.refs.files().is_empty() && !o.sync.references_pending() {
             self.refs_reported = true;
             let st = o.refs.stats();

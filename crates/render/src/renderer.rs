@@ -2129,6 +2129,21 @@ impl SceneRenderer {
 
     /// Ersetzt die gesamte Geometrie (und verwirft alle Instanzen).
     pub fn set_geometry(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &GeometryBatch) {
+        self.set_geometry_sized(device, queue, batch, [0, 0]);
+    }
+
+    /// Vor dem ersten Upload passend reservieren. Keine Kopie der vorherigen Map.
+    pub fn set_geometry_sized(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &GeometryBatch, hint: [u64; 2]) {
+        let max = device.limits().max_buffer_size;
+        let fit = |buf: &mut GrowBuffer, needed: usize, suggested: u64| {
+            let needed = needed as u64;
+            let target = if (needed..=max).contains(&suggested) { suggested } else { needed };
+            if target > buf.capacity || buf.capacity > target.saturating_mul(2).max(16 << 20) {
+                *buf = GrowBuffer::new(device, buf.label, buf.usage, target);
+            }
+        };
+        fit(&mut self.vertices, std::mem::size_of_val(batch.vertices.as_slice()), hint[0]);
+        fit(&mut self.indices, std::mem::size_of_val(batch.indices.as_slice()), hint[1]);
         self.vertices.write_all(device, queue, bytemuck::cast_slice(&batch.vertices));
         self.indices.write_all(device, queue, bytemuck::cast_slice(&batch.indices));
         self.meshes = batch.meshes.clone();
@@ -2200,6 +2215,10 @@ impl SceneRenderer {
     /// Instanzdaten.
     pub fn geometry_bytes(&self) -> (u64, u64) {
         (self.vertices.len + self.indices.len, self.instances.len)
+    }
+
+    pub fn geometry_lengths(&self) -> [u64; 2] {
+        [self.vertices.len, self.indices.len]
     }
 
     /// Reservierte Bytes einschließlich noch ungenutzter Kapazität.

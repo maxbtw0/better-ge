@@ -64,6 +64,13 @@ pub struct TerrainChunk {
 
 impl TerrainData {
     pub fn new(width: u32, height: u32, heights: Vec<u16>, height_scale: f32, units_per_pixel: f32, model: Mat4) -> Self {
+        Self::with_lod_cache(width, height, heights, height_scale, units_per_pixel, model, None)
+    }
+
+    /// Cache enthält nur die aus den Originalhöhen abgeleiteten Blockfehler.
+    /// Bei veränderten Daten oder beschädigtem Cache immer neu berechnen.
+    pub fn with_lod_cache(width: u32, height: u32, heights: Vec<u16>, height_scale: f32, units_per_pixel: f32,
+                          model: Mat4, cache: Option<&std::path::Path>) -> Self {
         assert_eq!(heights.len(), width as usize * height as usize, "Heightmap-Größe");
         let quads = width.max(height).saturating_sub(1).max(1);
         let root_size = quads.next_power_of_two().max(PATCH_QUADS);
@@ -79,6 +86,22 @@ impl TerrainData {
             block_err: Vec::new(),
         };
         t.build_pyramid();
+        let cache = cache.map(|path| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            ("lod-v1", PATCH_QUADS, width, height, height_scale.to_bits()).hash(&mut h);
+            h.write(bytemuck::cast_slice(&t.heights.read().unwrap().data));
+            (path, h.finish())
+        });
+        if !cache.is_some_and(|(path, key)| t.restore_errors(path, key)) {
+            t.build_errors();
+            if let Some((path, key)) = cache {
+                let mut bytes = key.to_le_bytes().to_vec();
+                for level in &t.block_err { bytes.extend_from_slice(bytemuck::cast_slice(level)); }
+                bytes.extend_from_slice(&Self::checksum(&bytes).to_le_bytes());
+                let _ = std::fs::write(path, bytes);
+            }
+        }
         t
     }
 
@@ -121,8 +144,31 @@ impl TerrainData {
             }
             self.levels.push(l);
         }
-        drop(grid);
-        self.build_errors();
+    }
+
+    fn checksum(bytes: &[u8]) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        h.write(bytes);
+        h.finish()
+    }
+
+    fn restore_errors(&mut self, path: &std::path::Path, key: u64) -> bool {
+        use std::io::Read;
+        let n = self.levels[0].n;
+        let size = (n * n) as usize * 4;
+        let end = 8 + size * self.levels.len();
+        let Ok(file) = std::fs::File::open(path) else { return false };
+        let mut bytes = Vec::new();
+        if file.take(end as u64 + 9).read_to_end(&mut bytes).is_err() || bytes.len() != end + 8
+            || bytes[..8] != key.to_le_bytes() || bytes[end..] != Self::checksum(&bytes[..end]).to_le_bytes() {
+            return false;
+        }
+        self.block_err = bytes[8..end].chunks_exact(size).map(|data| {
+            data.chunks_exact(4).map(bytemuck::pod_read_unaligned::<f32>).collect()
+        }).collect();
+        self.aggregate_errors(0, 0, n, n);
+        true
     }
 
     /// Höhenfehler je Knoten und Stufe (siehe [`Level::error`]): erst je Block à [`PATCH_QUADS`] Texel und
@@ -515,6 +561,22 @@ pub fn patch_mesh() -> (Vec<[f32; 3]>, Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lod_cache_matches_rebuild_and_rejects_stale_or_truncated_data() {
+        let path = std::env::temp_dir().join(format!("better-ge-lod-{}", std::process::id()));
+        let mut heights = vec![0; 129 * 129];
+        let cached = |v: &[u16]| TerrainData::with_lod_cache(129, 129, v.to_vec(), 1.0, 1.0, Mat4::IDENTITY, Some(&path));
+        let flat = cached(&heights);
+        heights[130] = 65535;
+        let expected = TerrainData::new(129, 129, heights.clone(), 1.0, 1.0, Mat4::IDENTITY);
+        assert_ne!(flat.level_errors(), expected.level_errors());
+        assert_eq!(cached(&heights).level_errors(), expected.level_errors());
+        assert_eq!(cached(&heights).block_err, expected.block_err);
+        std::fs::write(&path, [0; 5]).unwrap();
+        assert_eq!(cached(&heights).level_errors(), expected.level_errors());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn fine_chunks_near_camera_only() {
