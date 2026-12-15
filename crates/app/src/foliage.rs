@@ -47,9 +47,9 @@ fn load_density(path: &Path, type_bits: u32) -> Result<DensityMap, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let gdm = terrain::Gdm::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let size = gdm.size() as u32;
-    let data: Vec<u16> = match &gdm.image {
+    let data: Vec<u16> = match gdm.image {
         terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
-        terrain::GdmImage::U16(g) => g.data.clone(),
+        terrain::GdmImage::U16(g) => g.data,
         terrain::GdmImage::U32(_) => return Err(format!("{}: mehr als 16 Kanäle", path.display())),
     };
     Ok(DensityMap { size, data: Arc::new(data), type_bits })

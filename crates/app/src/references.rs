@@ -605,7 +605,7 @@ fn worker(shared: Shared, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sy
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let result = load_ref_file(&job.path, &paths);
+        let result = crate::workers().install(|| load_ref_file(&job.path, &paths));
         let done = Done { index: job.index, result };
         let bytes = done.bytes();
         {

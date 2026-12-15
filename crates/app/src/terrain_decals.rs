@@ -112,12 +112,9 @@ pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, te
         let height = mesh.drape(t, sync.instances[*s].model, d.subset, &mut vertices, &mut samples);
         TerrainDecal { slot: *s as u32, layer: d.layer, height, vertices, samples }
     };
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
-    let chunk = jobs.len().div_ceil(threads).max(1);
-    std::thread::scope(|sc| {
-        let handles: Vec<_> = jobs.chunks(chunk).map(|c| sc.spawn(|| c.iter().map(drape_job).collect::<Vec<_>>())).collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    })
+    use rayon::prelude::*;
+    if jobs.len() < 8 { return jobs.iter().map(drape_job).collect(); }
+    crate::workers().install(|| jobs.par_iter().map(drape_job).collect())
 }
 
 /// Punkte (lokal im Terrain), an denen ein terrainDecal-Node der Map gezeichnet wird: Vertices der Projektion

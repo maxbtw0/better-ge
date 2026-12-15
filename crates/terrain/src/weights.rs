@@ -80,80 +80,119 @@ pub fn pack_weights(maps: &[Option<Grid<u8>>]) -> Result<PackedWeights> {
         return Err(Error::Invalid(format!("{} Layer, höchstens {MAX_LAYERS}", maps.len())));
     }
     let (width, height) = maps.iter().flatten().map(|g| (g.width, g.height)).max_by_key(|&(w, h)| w * h).ok_or_else(|| Error::Invalid("keine Weight-Map vorhanden".into()))?;
-    let resampled: Vec<usize> = maps.iter().enumerate().filter_map(|(i, m)| m.as_ref().filter(|g| (g.width, g.height) != (width, height)).map(|_| i)).collect();
-    let n = width * height;
-    let mut indices = vec![[0u8; SLOTS]; n];
-    let mut weights = vec![[0u8; SLOTS]; n];
-    let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
-    let rows_per = height.div_ceil(threads).max(1);
-    let mut stats = WeightStats { coverage: vec![0; maps.len()], resampled, ..Default::default() };
-    std::thread::scope(|s| {
-        let handles: Vec<_> = indices
-            .chunks_mut(rows_per * width)
-            .zip(weights.chunks_mut(rows_per * width))
-            .enumerate()
-            .map(|(band, (idx, wts))| s.spawn(move || pack_band(maps, width, height, band * rows_per, idx, wts)))
-            .collect();
-        for h in handles {
-            stats.merge(&h.join().expect("Weight-Packing-Thread"));
-        }
-    });
-    Ok(PackedWeights { width, height, indices, weights, stats })
+    let mut packer = WeightPacker::new(width, height, maps.len())?;
+    packer.push(maps)?;
+    packer.finish()
 }
 
-fn pack_band(maps: &[Option<Grid<u8>>], width: usize, height: usize, y0: usize, idx: &mut [[u8; SLOTS]], wts: &mut [[u8; SLOTS]]) -> WeightStats {
-    let len = idx.len();
-    let rows = len / width;
-    let mut count = vec![0u8; len];
-    let mut sum = vec![0u32; len];
-    let mut st = WeightStats { coverage: vec![0; maps.len()], ..Default::default() };
-    for (layer, m) in maps.iter().enumerate() {
-        let Some(g) = m else { continue };
-        let same = g.width == width && g.height == height;
-        let mut cov = 0u64;
-        for r in 0..rows {
-            let y = y0 + r;
-            let src_row = if same { y } else { (y * g.height / height).min(g.height - 1) };
-            let row = &g.data[src_row * g.width..][..g.width];
-            for x in 0..width {
-                let w = if same { row[x] } else { row[(x * g.width / width).min(g.width - 1)] };
-                if w == 0 {
-                    continue;
-                }
-                cov += 1;
-                let i = r * width + x;
-                sum[i] += w as u32;
-                insert(&mut idx[i], &mut wts[i], count[i] as usize, layer as u8, w);
-                count[i] = count[i].saturating_add(1);
-            }
-        }
-        st.coverage[layer] = cov;
-    }
-    st.texels = len as u64;
-    st.layers_per_texel = vec![0; maps.len().max(SLOTS) + 1];
-    let last = st.layers_per_texel.len() - 1;
-    for i in 0..len {
-        let c = count[i] as usize;
-        st.layers_per_texel[c.min(last)] += 1;
-        if c > SLOTS {
-            st.truncated += 1;
-        }
-        let s = sum[i];
-        match s {
-            0 => {
-                st.zero_sum += 1;
-                idx[i] = [FALLBACK_INDEX, 0, 0, 0];
-                wts[i] = [255, 0, 0, 0];
-            }
-            1..=127 => st.sum_hist[0] += 1,
-            128..=254 => st.sum_hist[1] += 1,
-            255 => st.sum_hist[2] += 1,
-            256..=510 => st.sum_hist[3] += 1,
-            _ => st.sum_hist[4] += 1,
-        }
-    }
-    st
+/// Eine Gruppe dekodierter Layer nach der anderen einarbeiten. Reihenfolge
+/// entscheidet bei Gleichstand. Auch verworfene Gewichte zählen zur Statistik.
+pub struct WeightPacker {
+    packed: PackedWeights,
+    count: Vec<u8>,
+    sum: Vec<u16>, // maximal 255 * 255
+    next: usize,
 }
+
+impl WeightPacker {
+    pub fn new(width: usize, height: usize, layers: usize) -> Result<Self> {
+        if layers > MAX_LAYERS || width == 0 || height == 0 {
+            return Err(Error::Invalid("Ungültige Layerzahl oder Kartengröße".into()));
+        }
+        let n = width.checked_mul(height).ok_or_else(|| Error::Invalid("Weight-Map zu groß".into()))?;
+        Ok(Self {
+            packed: PackedWeights {
+                width, height, indices: vec![[0; SLOTS]; n], weights: vec![[0; SLOTS]; n],
+                stats: WeightStats { coverage: vec![0; layers], ..Default::default() },
+            },
+            count: vec![0; n], sum: vec![0; n], next: 0,
+        })
+    }
+
+    pub fn push(&mut self, maps: &[Option<Grid<u8>>]) -> Result<()> {
+        use rayon::prelude::*;
+        let first = self.next;
+        let p = &mut self.packed;
+        let (width, height, layers) = (p.width, p.height, p.stats.coverage.len());
+        if maps.len() > layers - first { return Err(Error::Invalid("Zu viele Layer".into())); }
+        for (i, g) in maps.iter().enumerate() {
+            if g.as_ref().is_some_and(|g| (g.width, g.height) != (width, height)) {
+                p.stats.resampled.push(first + i);
+            }
+        }
+        self.next += maps.len();
+        let last_batch = self.next == layers;
+        let rows_per = height.div_ceil(rayon::current_num_threads().min(16));
+        let size = rows_per * width;
+        let stats: Vec<_> = p.indices.par_chunks_mut(size).zip(p.weights.par_chunks_mut(size))
+            .zip(self.count.par_chunks_mut(size)).zip(self.sum.par_chunks_mut(size))
+            .enumerate().map(|(band, (((idx, wts), count), sum))| {
+                let y0 = band * rows_per;
+                let len = idx.len();
+                let rows = len / width;
+                let mut st = WeightStats { coverage: vec![0; layers], ..Default::default() };
+                for (layer, m) in maps.iter().enumerate() {
+                    let layer = first + layer;
+                    let Some(g) = m else { continue };
+                    let same = g.width == width && g.height == height;
+                    let mut cov = 0u64;
+                    for r in 0..rows {
+                        let y = y0 + r;
+                        let src_row = if same { y } else { (y * g.height / height).min(g.height - 1) };
+                        let row = &g.data[src_row * g.width..][..g.width];
+                        for x in 0..width {
+                            let w = if same { row[x] } else { row[(x * g.width / width).min(g.width - 1)] };
+                            if w == 0 {
+                                continue;
+                            }
+                            cov += 1;
+                            let i = r * width + x;
+                            sum[i] += w as u16;
+                            insert(&mut idx[i], &mut wts[i], count[i] as usize, layer as u8, w);
+                            count[i] = count[i].saturating_add(1);
+                        }
+                    }
+                    st.coverage[layer] += cov;
+                }
+                if last_batch {
+                    st.texels = len as u64;
+                    st.layers_per_texel = vec![0; layers.max(SLOTS) + 1];
+                    let last = st.layers_per_texel.len() - 1;
+                    for i in 0..len {
+                        let c = count[i] as usize;
+                        st.layers_per_texel[c.min(last)] += 1;
+                        if c > SLOTS {
+                            st.truncated += 1;
+                        }
+                        let s = sum[i];
+                        match s {
+                            0 => {
+                                st.zero_sum += 1;
+                                idx[i] = [FALLBACK_INDEX, 0, 0, 0];
+                                wts[i] = [255, 0, 0, 0];
+                            }
+                            1..=127 => st.sum_hist[0] += 1,
+                            128..=254 => st.sum_hist[1] += 1,
+                            255 => st.sum_hist[2] += 1,
+                            256..=510 => st.sum_hist[3] += 1,
+                            _ => st.sum_hist[4] += 1,
+                        }
+                    }
+                }
+                st
+            }).collect();
+        for st in stats { p.stats.merge(&st); }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<PackedWeights> {
+        if self.next != self.packed.stats.coverage.len() {
+            return Err(Error::Invalid("Unvollständige Weight-Maps".into()));
+        }
+        Ok(self.packed)
+    }
+}
+
 
 /// Fügt (layer, w) in die absteigend sortierte Liste ein (`filled` = bisher gesehene Layer dieses Texels).
 /// Bei gleichem Gewicht bleibt der frühere Layer vorn.
@@ -270,6 +309,20 @@ mod tests {
         assert_eq!(&s.layers_per_texel[..6], &[1, 1, 1, 0, 0, 1]);
         assert_eq!(s.max_layers_per_texel(), 5);
         assert_eq!(s.coverage, vec![3, 2, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn batches_preserve_ties_resampling_and_statistics() {
+        let maps = vec![g(2, 1, &[10, 0]), None, g(1, 1, &[10]), g(2, 1, &[20, 0]),
+                        g(2, 1, &[10, 0]), g(2, 1, &[10, 0]), g(2, 1, &[255, 0])];
+        let expected = pack_weights(&maps).unwrap();
+        assert_eq!(expected.indices[0], [6, 3, 0, 2]);
+        assert_eq!(expected.stats.truncated, 1);
+        for size in 1..maps.len() {
+            let mut p = WeightPacker::new(2, 1, maps.len()).unwrap();
+            for batch in maps.chunks(size) { p.push(batch).unwrap(); }
+            assert_eq!(p.finish().unwrap(), expected);
+        }
     }
 
     #[test]

@@ -797,7 +797,7 @@ fn worker(q: Queue, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, g
         if job.generation != generation.load(Ordering::SeqCst) {
             continue;
         }
-        let result = load_one(&job.key, bc, job.max_size);
+        let result = crate::workers().install(|| load_one(&job.key, bc, job.max_size));
         if tx.send(Done { key: job.key, generation: job.generation, result }).is_err() {
             return;
         }

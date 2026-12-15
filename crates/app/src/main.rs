@@ -12,6 +12,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Gemeinsam begrenzte CPU-Arbeit. Wartende Empfänger und blockierende
+/// Ergebnis-Channels bleiben außerhalb des Pools.
+fn workers() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new().num_threads(n.saturating_sub(2).clamp(1, 16))
+            .thread_name(|i| format!("asset-{i}")).build().expect("Asset-Worker")
+    })
+}
+
 mod actions;
 mod app;
 mod blender_link;

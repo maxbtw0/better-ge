@@ -7,3 +7,4 @@ description = "GIANTS terrain data: GDM density maps, GRLE info layers, heightma
 
 [dependencies]
 png = "0.17"
+rayon = "1.12.0"

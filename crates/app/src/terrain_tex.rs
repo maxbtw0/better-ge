@@ -7,15 +7,16 @@
 //! ankommen, und erzeugt die Farbkarte (Layer-Mittelfarben aus den Vorschaubildern), wenn alle Diffuse Maps da sind.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use rayon::prelude::*;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::Mutex;
+#[cfg(test)]
+use terrain::weights::pack_weights;
 use std::time::Instant;
 
 use render::assets::TextureData;
 use render::{GroundLayerDesc, GroundTables, SceneRenderer, TerrainLayerDesc, TerrainWeightsRef};
 use scene::{MapDocument, PlaneImage, TerrainLayers};
-use terrain::weights::{color_map, pack_weights, srgb_to_linear, PackedWeights};
+use terrain::weights::{color_map, WeightPacker, srgb_to_linear, PackedWeights};
 use terrain::Grid;
 
 use crate::textures::{TexState, TextureManager};
@@ -88,7 +89,7 @@ impl TerrainTexState {
             layers.layers.iter().take(render::MAX_TERRAIN_LAYERS).map(|l| (l.name.clone(), l.weight.clone())).collect();
         let (tx, rx) = channel();
         let _ = std::thread::Builder::new().name("terrain-weights".into()).spawn(move || {
-            let _ = tx.send(load_and_pack(&paths));
+            let _ = tx.send(crate::workers().install(|| load_and_pack(&paths)));
             notify();
         });
         tracing::info!(
@@ -414,33 +415,42 @@ fn log_stats(layers: &TerrainLayers, r: &WeightsResult) {
 /// Lädt die Weight-Maps parallel und packt sie. Fehlende/defekte Dateien → Layer ohne Gewicht + Warnung.
 pub fn load_and_pack(paths: &[(String, Option<PathBuf>)]) -> Result<WeightsResult, String> {
     let t = Instant::now();
-    let maps: Vec<Mutex<Option<Grid<u8>>>> = paths.iter().map(|_| Mutex::new(None)).collect();
-    let missing = Mutex::new(Vec::new());
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some((name, path)) = paths.get(i) else { break };
-                let r = match path {
-                    None => Err("keine Datei angegeben".to_string()),
-                    Some(p) => load_weight_file(p),
-                };
-                match r {
-                    Ok(g) => *maps[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(g),
-                    Err(e) => missing.lock().unwrap_or_else(|e| e.into_inner()).push((name.clone(), e)),
-                }
-            });
-        }
-    });
-    let maps: Vec<Option<Grid<u8>>> = maps.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
-    let load_ms = t.elapsed().as_secs_f64() * 1e3;
-    let t = Instant::now();
-    let packed = pack_weights(&maps).map_err(|e| e.to_string())?;
-    let mut missing = missing.into_inner().unwrap_or_else(|e| e.into_inner());
+    // Erst die größte lesbare Karte bestimmen, damit auch unterschiedlich
+    // große Layer exakt wie beim vollständigen Packen skaliert werden.
+    let mut sizes: Vec<_> = paths.par_iter().enumerate().filter_map(|(i, (_, path))| {
+        let (w, h) = terrain::png_io::image_size(path.as_ref()?).ok()?;
+        Some((u64::from(w) * u64::from(h), i))
+    }).collect();
+    sizes.sort_unstable();
+    let (largest, grid) = sizes.into_iter().rev()
+        .find_map(|(_, i)| Some((i, load_weight_file(paths[i].1.as_ref()?).ok()?)))
+        .ok_or("keine Weight-Map vorhanden")?;
+    let (w, h) = (grid.width, grid.height);
+    let mut seed = Some(grid);
+    let mut packer = WeightPacker::new(w, h, paths.len()).map_err(|e| e.to_string())?;
+    let mut missing = Vec::new();
+    let mut pack_ms = 0.0;
+    // Maximal acht weitere Raster, bei großen Karten ca. 32 MiB pro Gruppe.
+    let batch_size = ((32usize << 20) / (w * h)).clamp(1, 8);
+    for (batch, chunk) in paths.chunks(batch_size).enumerate() {
+        let first = batch * batch_size;
+        let results: Vec<_> = chunk.par_iter().enumerate().map(|(i, (_, path))| {
+            if first + i == largest { return Ok(None); }
+            load_weight_file(path.as_deref().ok_or("keine Datei angegeben")?).map(Some)
+        }).collect();
+        let maps: Vec<_> = results.into_iter().enumerate().map(|(i, result)| match result {
+            Ok(Some(g)) => Some(g),
+            Ok(None) => seed.take(),
+            Err(e) => { missing.push((chunk[i].0.clone(), e)); None }
+        }).collect();
+        let start = Instant::now();
+        packer.push(&maps).map_err(|e| e.to_string())?;
+        pack_ms += start.elapsed().as_secs_f64() * 1e3;
+    }
+    let packed = packer.finish().map_err(|e| e.to_string())?;
+    let load_ms = t.elapsed().as_secs_f64() * 1e3 - pack_ms;
     missing.sort();
-    Ok(WeightsResult { packed, load_ms, pack_ms: t.elapsed().as_secs_f64() * 1e3, missing })
+    Ok(WeightsResult { packed, load_ms, pack_ms, missing })
 }
 
 /// Weight-Map laden (8-bit grau; Pfad wie in `<File>`, ohne `.dds`-Ersatz).
