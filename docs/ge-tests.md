@@ -219,4 +219,5 @@ Prüfen:
 1. Lädt die Map ohne Warnungen? Hügel, Plateau mit Kante, Asphaltstreifen, Weizenkreis an den genannten Stellen?
 2. Sieht der Asphalt-Übergang aus wie selbst im GE gemalter Asphalt (gleiches Dithering/Fleckenmuster)?
 3. Im GE kurz nachmalen (z. B. Asphalt verlängern) und speichern → ich vergleiche dem.png/Weights/GDM pixelweise mit unseren.
-Ergebnis: –
+Ergebnis: (2026-12-15, Nutzertest) ✅ „funktioniert soweit ohne Probleme“. Die Punkte wurden nicht einzeln bestätigt; der
+pixelweise Vergleich nach einem GE-Speichern (Punkt 3) steht noch aus.

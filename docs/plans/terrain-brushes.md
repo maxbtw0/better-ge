@@ -14,7 +14,14 @@ Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es 
   Höhe → „Ersetzen“-Höhe, Textur → Layer (bevorzugt sein CombinedLayer), Foliage → FoliageType **mit Wachstumszustand**,
   Info → Wert, Mesh → Vorlagen aus der Auswahl.
 - **Ein Strich = ein Undo-Schritt** (`MapDocument::begin_stroke`/`end_stroke`), Speichern mit Strg+S.
-- **Voreinstellungen** je Reiter (Abschnitt „Pinsel“), werden mit allen Pinsel-Einstellungen in `config.ron` gespeichert.
+- **Abschnitt „Pinsel“** ist in allen Reitern gleich und teilt sich Größe, Härte und Pinselart (Vorgabe des Nutzers,
+  2026-12-15). Nur die Höhe hat zusätzlich die Deckkraft je Maustaste und eigene Tastenbelegungen; Textur, Foliage, Info
+  und Mesh malen immer mit voller Deckkraft und teilen sich Tasten und Rauschen.
+- **Voreinstellungen** gelten in allen Reitern: Größe/Härte/Art immer, Tasten/Deckkraft/Rauschen nur in derselben Art von
+  Reiter (Höhe bzw. Malen). Gespeichert in `config.ron`.
+- **Info:** Gruppe und Wertnamen kommen wie im GE aus der i3d (farmlands → „Lands“ → „Farmland 1“ …); ohne Auswahl gilt die
+  erste Gruppe. Wert per Auswahlfeld oder Zahl. Der gewählte Layer wird sofort geladen und um den Pinsel bzw. die Bildmitte
+  eingefärbt, aus der Ferne mit gröberen Zellen.
 
 ## Operationen (`scene::brush`)
 | Reiter | Operationen | Daten |
@@ -30,7 +37,7 @@ Oktaven; optional nur auf Hinzufügen/Ersetzen), skaliert mit der Zeit seit dem 
 Anheben = Deckkraft · Radius · 1 m/s, Glätten/Ersetzen/Dichte `1 − (1 − a)^(dt · 10)`, Glätten = Box-Filter (Radius ≈ 10 %
 des Pinsels). Textur „Hinzufügen“ setzt den Texel exklusiv auf einen Layer (die Basegame-Weights sind eine geditherte
 Index-Karte, `docs/format/terrain.md`); bei CombinedLayern wählt ein Rauschmuster (Flecken von einigen Metern) die Variante
-01/02. Foliage/Info: halbe Deckkraft dithert (ein Teil der Texel).
+01/02. Foliage/Info: Stärken unter 1 (weicher Rand) dithern (ein Teil der Texel).
 
 ## Technik
 - Heightmap und gepackte Weights hängen im Dokument (`scene::terrain_edit`): die App übergibt sie nach dem Laden
@@ -45,6 +52,6 @@ Index-Karte, `docs/format/terrain.md`); bei CombinedLayern wählt ein Rauschmust
 - mapUS (Release): Abdruck Höhe r = 20 m 0,02 ms, Glätten 0,04 ms, Textur/Foliage r = 10 m 0,03 ms; LOD-Teilupdate ≈ 1 ms.
 
 ## Offen
-- GE-Test T13 (`docs/ge-tests.md`): übernimmt der GE unsere PNGs, sieht alles gleich aus?
+- GE-Test T13 laut Nutzer ohne Probleme; offen ist der Pixelvergleich nach einem GE-Speichern (`docs/ge-tests.md`).
 - Prozedurale Platzierung (eigener Ansatz), Anzeige „Verarbeitete Höhe“, Foliage-Kanal-Checkboxen wie im GE.
 - Raten und Erosionsparameter gegen das GE-Gefühl abstimmen (Nutzer-Feedback).

@@ -41,6 +41,11 @@ impl BrushTab {
         }
     }
 
+    /// Der Reiter bietet (und beachtet) das Rauschen.
+    pub fn has_noise(self) -> bool {
+        matches!(self, BrushTab::Height | BrushTab::Texture | BrushTab::Foliage)
+    }
+
     /// Bezeichnung des Undo-Schritts.
     fn stroke_label(self) -> &'static str {
         match self {
@@ -147,17 +152,29 @@ impl Default for NoiseSettings {
     }
 }
 
-/// Abschnitt „Pinsel“ eines Reiters.
+/// Pinselspitze: gilt für alle Reiter gemeinsam.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct BrushSettings {
+pub struct PenSettings {
     /// Radius in m.
     pub size: f32,
     pub hardness: f32,
     pub shape: PenShape,
+}
+
+impl Default for PenSettings {
+    fn default() -> Self {
+        Self { size: 8.0, hardness: 0.5, shape: PenShape::Round }
+    }
+}
+
+/// Maustasten, Deckkraft und Rauschen: einmal für die Höhe, einmal für alle anderen Reiter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrushSettings {
     /// LMT, MMT, RMT.
     pub buttons: [ButtonOp; 3],
-    /// Deckkraft je Taste (Höhe: getrennt wie im GE, sonst gilt der erste Wert).
+    /// Deckkraft je Taste – nur die Höhe kennt sie, sonst wird immer voll gemalt ([`Self::opacity_for`]).
     pub opacity: [f32; 3],
     pub noise: NoiseSettings,
 }
@@ -172,35 +189,21 @@ impl BrushSettings {
     pub fn for_tab(tab: BrushTab) -> Self {
         match tab {
             BrushTab::Height => Self {
-                size: 8.0,
-                hardness: 0.5,
-                shape: PenShape::Round,
                 buttons: [ButtonOp::Add, ButtonOp::Smooth, ButtonOp::Remove],
                 opacity: [0.3, 1.0, 0.3],
                 noise: NoiseSettings::default(),
             },
-            BrushTab::Mesh => Self {
-                size: 25.0,
-                hardness: 0.6,
-                shape: PenShape::Round,
-                buttons: [ButtonOp::Add, ButtonOp::Camera, ButtonOp::Remove],
-                opacity: [0.6; 3],
-                noise: NoiseSettings::default(),
-            },
             _ => Self {
-                size: 4.0,
-                hardness: 0.5,
-                shape: PenShape::Round,
                 buttons: [ButtonOp::Add, ButtonOp::Camera, ButtonOp::Remove],
-                opacity: [0.5; 3],
+                opacity: [1.0; 3],
                 noise: NoiseSettings { frequency: 0.1, ..Default::default() },
             },
         }
     }
 
-    /// Deckkraft für Taste `button` (nur die Höhe kennt je Taste eigene Werte).
+    /// Deckkraft für Taste `button` (nur die Höhe hat eine einstellbare).
     pub fn opacity_for(&self, tab: BrushTab, button: usize) -> f32 {
-        if tab == BrushTab::Height { self.opacity[button] } else { self.opacity[0] }
+        if tab == BrushTab::Height { self.opacity[button] } else { 1.0 }
     }
 }
 
@@ -281,7 +284,7 @@ impl Default for FoliageOptions {
 #[serde(default)]
 pub struct InfoOptions {
     pub layer: String,
-    /// Gruppe (leer = alle Kanäle).
+    /// Kanalgruppe; leer oder im Layer unbekannt = erste Gruppe des Layers ([`info_group`]).
     pub group: String,
     pub value: u32,
     /// „Entfernen“ löscht jeden Wert (sonst nur den gewählten).
@@ -318,10 +321,14 @@ impl Default for MeshOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Voreinstellung: die Pinselspitze gilt in jedem Reiter, Tasten/Deckkraft/Rauschen nur in der Art von Reiter
+/// (Höhe bzw. Malen), in der sie gespeichert wurde.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BrushPreset {
     pub name: String,
     pub tab: BrushTab,
+    pub pen: PenSettings,
     pub brush: BrushSettings,
 }
 
@@ -330,11 +337,10 @@ pub struct BrushPreset {
 #[serde(default)]
 pub struct BrushConfig {
     pub tab: BrushTab,
+    pub pen: PenSettings,
     pub height: BrushSettings,
-    pub texture: BrushSettings,
-    pub foliage: BrushSettings,
-    pub info: BrushSettings,
-    pub mesh: BrushSettings,
+    /// Textur, Foliage, Info und Mesh.
+    pub paint: BrushSettings,
     pub height_opts: HeightOptions,
     pub texture_opts: TextureOptions,
     pub foliage_opts: FoliageOptions,
@@ -347,11 +353,9 @@ impl Default for BrushConfig {
     fn default() -> Self {
         Self {
             tab: BrushTab::Height,
+            pen: PenSettings::default(),
             height: BrushSettings::for_tab(BrushTab::Height),
-            texture: BrushSettings::for_tab(BrushTab::Texture),
-            foliage: BrushSettings::for_tab(BrushTab::Foliage),
-            info: BrushSettings::for_tab(BrushTab::Info),
-            mesh: BrushSettings::for_tab(BrushTab::Mesh),
+            paint: BrushSettings::for_tab(BrushTab::Texture),
             height_opts: HeightOptions::default(),
             texture_opts: TextureOptions::default(),
             foliage_opts: FoliageOptions::default(),
@@ -366,20 +370,28 @@ impl BrushConfig {
     pub fn brush(&self, tab: BrushTab) -> &BrushSettings {
         match tab {
             BrushTab::Height => &self.height,
-            BrushTab::Texture => &self.texture,
-            BrushTab::Foliage => &self.foliage,
-            BrushTab::Info => &self.info,
-            BrushTab::Mesh => &self.mesh,
+            _ => &self.paint,
         }
     }
 
     pub fn brush_mut(&mut self, tab: BrushTab) -> &mut BrushSettings {
         match tab {
             BrushTab::Height => &mut self.height,
-            BrushTab::Texture => &mut self.texture,
-            BrushTab::Foliage => &mut self.foliage,
-            BrushTab::Info => &mut self.info,
-            BrushTab::Mesh => &mut self.mesh,
+            _ => &mut self.paint,
+        }
+    }
+
+    /// Aktuelle Einstellungen des Reiters `tab` als Voreinstellung.
+    pub fn preset(&self, name: &str, tab: BrushTab) -> BrushPreset {
+        BrushPreset { name: name.to_string(), tab, pen: self.pen.clone(), brush: self.brush(tab).clone() }
+    }
+
+    /// Voreinstellung `name` im Reiter `tab` anwenden.
+    pub fn load_preset(&mut self, name: &str, tab: BrushTab) {
+        let Some(p) = self.presets.iter().find(|p| p.name == name).cloned() else { return };
+        self.pen = p.pen;
+        if (p.tab == BrushTab::Height) == (tab == BrushTab::Height) {
+            *self.brush_mut(tab) = p.brush;
         }
     }
 }
@@ -419,6 +431,8 @@ pub struct BrushState {
     /// Fenster: gewählte Voreinstellung, Name einer neuen.
     pub preset_sel: String,
     pub preset_new: Option<String>,
+    /// Info-Layer (fileId), der sich nicht laden ließ – nicht in jedem Bild erneut versuchen.
+    info_failed: Option<u32>,
 }
 
 /// Was die Maustasten im Malmodus tun (für die Kameranavigation): `true` = Taste gehört dem Pinsel.
@@ -480,9 +494,8 @@ impl BrushState {
             n
         });
         if notches != 0.0 {
-            let tab = self.cfg.tab;
-            let b = self.cfg.brush_mut(tab);
-            b.size = (b.size * 1.12f32.powf(notches)).clamp(0.25, 500.0);
+            let pen = &mut self.cfg.pen;
+            pen.size = (pen.size * 1.12f32.powf(notches)).clamp(0.25, 500.0);
             self.changed = true;
         }
     }
@@ -562,7 +575,8 @@ impl BrushState {
         let Some(s) = &self.stroke else { return };
         let (tab, button) = (s.tab, s.button);
         let b = self.cfg.brush(tab).clone();
-        let spacing = (b.size * 0.25).max(0.1);
+        let pen = self.cfg.pen.clone();
+        let spacing = (pen.size * 0.25).max(0.1);
         let n = ((to - from).length() / spacing).ceil().max(1.0) as usize;
         let op = b.buttons[button];
         for k in 1..=n {
@@ -571,17 +585,17 @@ impl BrushState {
             let dab = sb::Dab {
                 brush: sb::Brush {
                     center: c,
-                    radius: b.size.max(0.05),
-                    hardness: b.hardness,
+                    radius: pen.size.max(0.05),
+                    hardness: pen.hardness,
                     opacity: b.opacity_for(tab, button),
-                    shape: match b.shape {
+                    shape: match pen.shape {
                         PenShape::Round => sb::BrushShape::Round,
                         PenShape::Square => sb::BrushShape::Square,
                     },
                 },
                 dt: dt / n as f32,
                 seed: self.dabs.wrapping_mul(0x9e37_79b9),
-                noise: b.noise.enabled.then_some(sb::Noise {
+                noise: (b.noise.enabled && tab.has_noise()).then_some(sb::Noise {
                     params: sb::NoiseParams { seed: b.noise.seed, persistence: b.noise.persistence, frequency: b.noise.frequency, octaves: b.noise.octaves },
                     only_add: b.noise.only_add,
                 }),
@@ -769,6 +783,29 @@ impl BrushState {
         self.mesh_templates.clear();
         self.state_names.clear();
         self.message = None;
+        self.info_failed = None;
+    }
+
+    /// Der gewählte Info-Layer wird im Viewport eingefärbt.
+    fn shows_info(&self) -> bool {
+        self.window_open && self.cfg.tab == BrushTab::Info && self.cfg.info_opts.show
+    }
+
+    /// Vor dem Zeichnen: den angezeigten Info-Layer laden, damit er sofort nach dem Auswählen sichtbar ist.
+    pub fn prepare(&mut self, o: &mut OpenMap) {
+        if !self.shows_info() {
+            return;
+        }
+        let i = &self.cfg.info_opts;
+        let Some((file_id, ..)) = info_target(&o.map, &i.layer, &i.group) else { return };
+        if o.map.plane(file_id).is_some() || self.info_failed == Some(file_id) {
+            return;
+        }
+        if let Err(e) = o.map.load_plane(file_id) {
+            tracing::error!("Info-Layer „{}“ laden: {e}", i.layer);
+            self.message = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
+            self.info_failed = Some(file_id);
+        }
     }
 
     // ------------------------------------------------------------------ Mesh
@@ -874,14 +911,14 @@ impl BrushState {
         if !self.window_open {
             return;
         }
-        if self.cfg.tab == BrushTab::Info && self.cfg.info_opts.show {
+        if self.shows_info() {
             paint_info(painter, o, view, &self.cfg.info_opts, self.hover);
         }
         if !self.active {
             return;
         }
         let Some(h) = self.hover else { return };
-        let b = self.cfg.brush(self.cfg.tab);
+        let b = &self.cfg.pen;
         let t = o.terrain.as_deref();
         let proj = |p: Vec2| -> Option<Pos2> {
             let y = t.and_then(|t| t.height_at_world(p.x, p.y)).unwrap_or(h.y) + 0.1;
@@ -965,24 +1002,36 @@ pub fn foliage_target(map: &scene::MapDocument, name: &str) -> Option<FoliageTar
     })
 }
 
-/// (fileId, erster Kanal, Kanäle) eines Info-Layers (+ Gruppe).
+/// Gewählte Kanalgruppe eines Info-Layers: wie im GE immer eine der Gruppen aus der i3d (farmlands → „Lands“),
+/// ohne gültige Auswahl die erste. `None` = der Layer hat keine Gruppen.
+pub fn info_group<'a>(def: &'a scene::PlaneDef, group: &str) -> Option<&'a scene::PlaneGroup> {
+    def.group(group).or_else(|| def.groups.first())
+}
+
+/// (fileId, erster Kanal, Kanäle) eines Info-Layers (+ Gruppe; ohne Gruppen alle Kanäle).
 pub fn info_target(map: &scene::MapDocument, layer: &str, group: &str) -> Option<(u32, u32, u32)> {
     let d = map.plane_defs().into_iter().find(|d| d.kind == PlaneKind::Info && d.name == layer)?;
-    match d.group(group).filter(|_| !group.is_empty()) {
+    match info_group(&d, group) {
         Some(g) => Some((d.file_id, g.first_channel, g.num_channels.max(1))),
         None => Some((d.file_id, 0, d.num_channels.max(1))),
     }
 }
 
-/// Info-Layer-Werte rund um den Pinsel (bzw. die Kamera) einfärben.
+/// Info-Layer-Werte rund um den Pinsel (ohne Pinsel auf dem Terrain: um die Bildmitte) einfärben.
 fn paint_info(painter: &egui::Painter, o: &OpenMap, view: &View, opts: &InfoOptions, hover: Option<Vec3>) {
     let Some((fid, first, num)) = info_target(&o.map, &opts.layer, &opts.group) else { return };
     let (Some(img), Some(geo)) = (o.map.plane(fid), o.map.terrain_geo()) else { return };
     let m = sb::RasterMap::texels(geo, img.width(), img.height());
     let t = o.terrain.as_deref();
-    let center = hover.unwrap_or(view.eye);
+    let center = hover
+        .or_else(|| crate::field_overlay::ray_terrain(t?, &view.ray(view.rect_min + view.size * 0.5)))
+        .unwrap_or(view.eye);
     const R: i32 = 48;
-    let cell = (m.cell * 2.0).max(1.0);
+    // Aus der Ferne gröbere Zellen, damit die Fläche im Bild nicht winzig wird
+    let mut cell = (m.cell * 2.0).max(1.0);
+    while cell * R as f32 * 2.0 < center.distance(view.eye) {
+        cell *= 2.0;
+    }
     let (cx, cz) = ((center.x / cell).floor() as i32, (center.z / cell).floor() as i32);
     let mut mesh = egui::Mesh::default();
     let mut corner_cache = HashMap::new();

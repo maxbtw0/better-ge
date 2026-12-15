@@ -399,7 +399,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             .inner;
     }
 
-    if let Some(o) = open.as_deref() {
+    if let Some(o) = open.as_deref_mut() {
+        st.brush.prepare(o);
         st.fields.paint(&painter, o, &view);
         st.brush.paint(&painter, o, &view, theme.accent.c());
         st.splines.paint(&painter, &o.map, &view);
@@ -921,7 +922,7 @@ mod tests {
         b.window_open = true;
         b.active = true;
         b.cfg.tab = crate::terrain_brush::BrushTab::Height;
-        b.cfg.height.size = 6.0;
+        b.cfg.pen.size = 6.0;
         b.cfg.height.opacity = [1.0; 3];
         h.run(Vec::new());
         h
@@ -996,8 +997,48 @@ mod tests {
         assert!(h.st.brush.changed);
         let cam = h.st.camera.position;
         h.run(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::COMMAND }]);
-        assert!((h.st.brush.cfg.height.size - 6.0 * 1.12).abs() < 1e-3, "{}", h.st.brush.cfg.height.size);
+        assert!((h.st.brush.cfg.pen.size - 6.0 * 1.12).abs() < 1e-3, "{}", h.st.brush.cfg.pen.size);
         assert_eq!(h.st.camera.position, cam, "Strg+Mausrad bewegt die Kamera nicht");
+    }
+
+    /// Nutzer-Bug: Info → farmlands gewählt, aber das Overlay erschien erst nach dem ersten Malen (Plane nicht
+    /// geladen). Es muss sofort da sein, auch wenn der Mauszeiger noch im Pinsel-Fenster steht (kein Hover).
+    #[test]
+    fn info_layer_is_shown_as_soon_as_it_is_selected() {
+        let dir = std::env::temp_dir().join("bettereditor_info_overlay");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut g = terrain::Grle::new(512, 512);
+        for y in 0..512 {
+            for x in 0..512 {
+                g.set(x, y, 3);
+            }
+        }
+        std::fs::write(dir.join("farm.grle"), g.encode().unwrap()).unwrap();
+        let mut h = brush_harness();
+        let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="dem.png"/><File fileId="2" filename="farm.png"/></Files>
+<Scene><TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1"><Layers>
+<InfoLayer name="farmlands" fileId="2" numChannels="8"><Group name="Lands" firstChannel="0" numChannels="8"><Option value="3" name="Farmland 3"/></Group></InfoLayer>
+</Layers></TerrainTransformGroup></Scene></i3D>"#;
+        let mut map = scene::MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), Some(dir.join("t.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        let n = 513u32;
+        map.attach_heightmap(terrain::Grid::new(n as usize, n as usize));
+        h.o.map = map;
+        h.o.terrain = Some(std::sync::Arc::new(render::terrain::TerrainData::new(n, n, vec![0; (n * n) as usize], 255.0, 1.0, render::glam::Mat4::IDENTITY)));
+        // Blick schräg nach vorn: der Boden unter der Kamera liegt weit außerhalb des Bildes
+        h.st.camera.look_at(Vec3::new(0.0, 60.0, 200.0), Vec3::new(0.0, 0.0, 0.0));
+        h.st.brush.cfg.tab = crate::terrain_brush::BrushTab::Info;
+        h.st.brush.cfg.info_opts.layer = "farmlands".into();
+        let rect = h.rect;
+        let visible = |h: &mut Harness| {
+            h.run(Vec::new()).shapes.iter().map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.vertices.iter().filter(|v| rect.contains(v.pos)).count(),
+                _ => 0,
+            }).sum::<usize>()
+        };
+        assert!(visible(&mut h) > 1000, "Info-Layer sichtbar: {}", visible(&mut h));
+        assert!(!h.o.map.can_undo() && h.o.map.dirty_planes().is_empty(), "Anzeigen ändert nichts");
+        h.st.brush.cfg.info_opts.show = false;
+        assert_eq!(visible(&mut h), 0);
     }
 
     /// Feld-Overlay an: Klick auf einen Polygonpunkt wählt den Punkt, Klick auf das Label (Name/ha) das Feld.
