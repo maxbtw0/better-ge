@@ -98,6 +98,28 @@ fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
 
 #[test]
 #[ignore = "benötigt wgpu-Adapter"]
+fn brush_uploads_shared_heights_and_color_mip_edges() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let terrain = render::TerrainData::new(65, 65, vec![0; 65 * 65], 1.0, 1.0, Mat4::IDENTITY);
+    let grid = terrain.heights.clone();
+    r.set_terrain(&g.device, &g.queue, Some(terrain));
+    grid.write().unwrap().data[65 * 65 - 1] = 65535;
+    r.update_terrain_heights(&g.queue, [61, 62, 4, 3]);
+    assert_eq!(r.terrain().unwrap().texel_height(64, 64), 1.0);
+    let color = render::assets::TextureData::from_rgba8(64, 64, vec![0; 64 * 64 * 4]);
+    r.set_terrain_color_map(&g.device, &g.queue, &color);
+    for level in 0..color.mips.len() {
+        let n = 64 >> level;
+        r.patch_terrain_color(&g.queue, level, [n - 1, n - 1, 1, 1], &[255; 4]);
+    }
+    g.queue.submit([]);
+    assert!(pollster::block_on(scope.pop()).is_none());
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
 fn view_settings_render_without_validation_errors() {
     let g = gpu();
     let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
