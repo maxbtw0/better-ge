@@ -1041,6 +1041,53 @@ mod tests {
         assert_eq!(visible(&mut h), 0);
     }
 
+    /// „Entfernen“ im Foliage-Reiter: alles im MultiLayer (Standard), nur der Typ oder nur Typ + Zustand.
+    #[test]
+    fn foliage_remove_clears_the_multi_layer_the_type_or_the_state() {
+        use crate::terrain_brush::{BrushTab, FoliageRemove};
+        let dir = std::env::temp_dir().join("bettereditor_foliage_remove");
+        std::fs::create_dir_all(&dir).unwrap();
+        // links wheat (Typ 1) Zustand 2, Mitte wheat Zustand 3, rechts barley (Typ 2) Zustand 2
+        let (wheat2, wheat3, barley2) = (1 | 2 << 2, 1 | 3 << 2, 2 | 2 << 2);
+        let value = |x: usize| if x < 30 { wheat2 } else if x < 34 { wheat3 } else { barley2 };
+        let mut g = terrain::Gdm::new(terrain::gdm::GdmHeader::new_fs25(64, 6, vec![], 2).unwrap());
+        for y in 0..64 {
+            for x in 0..64 {
+                g.set(x, y, value(x));
+            }
+        }
+        std::fs::write(dir.join("fruits.gdm"), g.encode()).unwrap();
+        let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="dem.png"/><File fileId="2" filename="fruits.png"/></Files>
+<Scene><TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1"><Layers><FoliageSystem cellSize="8">
+<FoliageMultiLayer densityMapId="2" numChannels="6" numTypeIndexChannels="2"><FoliageType name="wheat"/><FoliageType name="barley"/></FoliageMultiLayer>
+</FoliageSystem></Layers></TerrainTransformGroup></Scene></i3D>"#;
+        let mut h = brush_harness();
+        let mut map = scene::MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), Some(dir.join("t.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        map.attach_heightmap(terrain::Grid::new(65, 65));
+        h.o.map = map;
+        let cfg = &mut h.st.brush.cfg;
+        cfg.tab = BrushTab::Foliage;
+        cfg.pen.hardness = 1.0;
+        cfg.foliage_opts.foliage = "wheat".into();
+        cfg.foliage_opts.state = 2;
+        assert_eq!(cfg.foliage_opts.remove, FoliageRemove::MultiLayer, "Standard: alles entfernen");
+        let p = h.screen(Vec3::ZERO);
+        for (mode, left) in [
+            (FoliageRemove::MultiLayer, [0, 0, 0]),
+            (FoliageRemove::Type, [0, 0, barley2]),
+            (FoliageRemove::TypeAndState, [0, wheat3, barley2]),
+        ] {
+            h.st.brush.cfg.foliage_opts.remove = mode;
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, PointerButton::Secondary, true);
+            h.button(p, PointerButton::Secondary, false);
+            let img = h.o.map.plane(2).unwrap();
+            assert_eq!([28, 32, 35].map(|x| img.get(x, 32)), left, "{mode:?}");
+            assert_eq!(img.get(2, 2), wheat2, "außerhalb des Pinsels bleibt alles");
+            assert!(h.o.map.undo());
+        }
+    }
+
     /// Feld-Overlay an: Klick auf einen Polygonpunkt wählt den Punkt, Klick auf das Label (Name/ha) das Feld.
     #[test]
     fn clicking_field_overlay_selects_point_or_field() {

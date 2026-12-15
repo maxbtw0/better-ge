@@ -264,6 +264,36 @@ pub struct TextureOptions {
     pub limit: LimitOptions,
 }
 
+/// Was „Entfernen“ im Foliage-Reiter löscht.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FoliageRemove {
+    /// Alles im FoliageMultiLayer der gewählten Foliage (alle Früchte dieser Density Map).
+    #[default]
+    MultiLayer,
+    /// Nur die gewählte Foliage, in jedem Zustand.
+    Type,
+    /// Nur die gewählte Foliage im gewählten Zustand.
+    TypeAndState,
+}
+
+impl FoliageRemove {
+    pub const ALL: [FoliageRemove; 3] = [FoliageRemove::MultiLayer, FoliageRemove::Type, FoliageRemove::TypeAndState];
+    pub fn label(self) -> &'static str {
+        match self {
+            FoliageRemove::MultiLayer => "Alles im MultiLayer",
+            FoliageRemove::Type => "Nur diese Foliage",
+            FoliageRemove::TypeAndState => "Nur Foliage + Status",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            FoliageRemove::MultiLayer => "Löscht alle Früchte/Pflanzen, die mit der gewählten Ebene im selben MultiLayer liegen",
+            FoliageRemove::Type => "Löscht nur die gewählte Ebene, egal in welchem Wachstumszustand",
+            FoliageRemove::TypeAndState => "Löscht nur die gewählte Ebene im gewählten Status",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FoliageOptions {
@@ -271,12 +301,13 @@ pub struct FoliageOptions {
     pub foliage: String,
     /// Wachstumszustand (1 = erster Zustand der Foliage-XML).
     pub state: u32,
+    pub remove: FoliageRemove,
     pub limit: LimitOptions,
 }
 
 impl Default for FoliageOptions {
     fn default() -> Self {
-        Self { foliage: String::new(), state: 1, limit: LimitOptions::default() }
+        Self { foliage: String::new(), state: 1, remove: FoliageRemove::default(), limit: LimitOptions::default() }
     }
 }
 
@@ -649,13 +680,14 @@ impl BrushState {
             BrushTab::Foliage => {
                 let f = &self.cfg.foliage_opts;
                 let Some(t) = foliage_target(&o.map, &f.foliage) else { return Err("keine Foliage gewählt".into()) };
-                let paint = PlanePaint {
-                    file_id: t.file_id,
-                    first: 0,
-                    num: t.num_channels,
-                    value: t.value(f.state.max(1)),
-                    remove_where: (t.type_bits > 0).then_some(BitsMatch { first: 0, num: t.type_bits, value: t.type_index }),
+                let value = t.value(f.state.max(1));
+                let remove_where = match f.remove {
+                    FoliageRemove::MultiLayer => None,
+                    // ohne Typ-Kanäle enthält die Density Map nur diese Foliage
+                    FoliageRemove::Type => (t.type_bits > 0).then_some(BitsMatch { first: 0, num: t.type_bits, value: t.type_index }),
+                    FoliageRemove::TypeAndState => Some(BitsMatch { first: 0, num: t.num_channels, value }),
                 };
+                let paint = PlanePaint { file_id: t.file_id, first: 0, num: t.num_channels, value, remove_where };
                 let filter = self.filter(o, &self.cfg.foliage_opts.limit.clone());
                 o.map.brush_plane(dab, &paint, paint_op, &filter).map(|_| ()).map_err(err)
             }

@@ -28,7 +28,7 @@ Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es 
 |---|---|---|
 | Höhe | Hinzufügen, Entfernen, Glätten, Ersetzen (Zielhöhe, Limit nur anheben/absenken), Erodieren (Tropfen) | Heightmap (`heightMapId`, 16 bit) |
 | Textur | Hinzufügen, Entfernen; Limit-To: Neigung, nur auf Textur, nur bei Foliage (+ Zustand) | Weight-Maps (je `<Layer>`) |
-| Foliage | Hinzufügen (Typ + Zustand), Entfernen (nur dieser Typ); Limit-To wie Textur | FoliageMultiLayer-GDM |
+| Foliage | Hinzufügen (Typ + Zustand), Entfernen (wählbar: alles im MultiLayer = Standard, nur dieser Typ, nur Typ + Zustand); Limit-To wie Textur | FoliageMultiLayer-GDM |
 | Info | Hinzufügen (Wert in Gruppe/Kanälen), Entfernen (nur dieser Wert oder jeder) | InfoLayer-GRLE |
 | Mesh | Hinzufügen (Kopien der Vorlagen, Abstand min–max, Neigung, Skalierung, Y-Drehung, am Gelände ausrichten), Entfernen (Kinder der Zielgruppe) | Szenengraph |
 

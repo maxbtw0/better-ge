@@ -9,7 +9,7 @@ use scene::PlaneKind;
 
 use super::OpenMap;
 use crate::keybinds::{Command, Keybinds};
-use crate::terrain_brush::{foliage_target, info_group, BrushState, BrushTab, ButtonOp, LimitCfg, LimitOptions, NoiseSettings, PenShape};
+use crate::terrain_brush::{foliage_target, info_group, BrushState, BrushTab, ButtonOp, FoliageRemove, LimitCfg, LimitOptions, NoiseSettings, PenShape};
 use crate::theme::Theme;
 
 const LABEL_WIDTH: f32 = 110.0;
@@ -373,6 +373,14 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
             combo(ui, "fol_state", state_label(&names, (*s).max(1)), 0.0, |ui| {
                 for v in 1..=max.clamp(1, 64) {
                     ui.selectable_value(s, v, state_label(&names, v));
+                }
+            });
+        });
+        row(ui, "Entfernen", "Was die Operation „Entfernen“ löscht", |ui| {
+            let r = &mut st.cfg.foliage_opts.remove;
+            combo(ui, "fol_remove", r.label().to_string(), 0.0, |ui| {
+                for m in FoliageRemove::ALL {
+                    ui.selectable_value(r, m, m.label()).on_hover_text(m.hint());
                 }
             });
         });
