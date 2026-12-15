@@ -77,7 +77,7 @@ pub fn needs_cpu_decode(data: &TextureData, bc_supported: bool) -> bool {
 }
 
 struct Slot {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     bytes: u64,
 }
@@ -145,6 +145,74 @@ impl TexturePool {
             }
             None => return Err(format!("Textur-Pool voll ({} Plätze)", self.caps.slots)),
         };
+        match self.create(device, queue, data, srgb, label) {
+            Ok(s) => {
+                self.put(slot, s);
+                Ok(TextureId(slot))
+            }
+            Err(e) => {
+                self.free.push(slot);
+                Err(e)
+            }
+        }
+    }
+
+    fn put(&mut self, slot: u32, s: Slot) {
+        self.bytes += s.bytes;
+        if let Some(old) = self.slots[slot as usize].replace(s) {
+            self.bytes -= old.bytes;
+        }
+        self.dirty = true;
+    }
+
+    /// Tauscht den Inhalt einer Textur aus (andere Auflösung); Materialien behalten ihren Index.
+    pub fn replace(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: TextureId, data: &TextureData, srgb: bool, label: &str) -> Result<(), String> {
+        if self.slots.get(id.0 as usize).is_none_or(Option::is_none) {
+            return Err("Textur ist nicht mehr geladen".into());
+        }
+        let s = self.create(device, queue, data, srgb, label)?;
+        self.put(id.0, s);
+        Ok(())
+    }
+
+    /// Verwirft die obersten `skip` Mip-Stufen. Die kleineren Stufen kopiert die GPU, ohne Datenträgerzugriff.
+    /// Rückgabe je Eintrag: neue Größe in Bytes (`None` = unverändert).
+    pub fn shrink(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, items: &[(TextureId, u32)]) -> Vec<Option<u64>> {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture streaming") });
+        let out = items.iter().map(|&(id, skip)| {
+            let old = &self.slots.get(id.0 as usize)?.as_ref()?.texture;
+            let mips = old.mip_level_count().checked_sub(skip).filter(|&m| m > 0 && skip > 0)?;
+            let (w, h) = ((old.width() >> skip).max(1), (old.height() >> skip).max(1));
+            let b = old.format().block_dimensions().0;
+            if w % b != 0 || h % b != 0 {
+                return None;
+            }
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("streamed texture"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: old.format(),
+                usage: old.usage(),
+                view_formats: &[],
+            });
+            let mut bytes = 0;
+            for level in 0..mips {
+                let (bw, bh) = ((w >> level).max(1).div_ceil(b), (h >> level).max(1).div_ceil(b));
+                let at = |texture, mip_level| wgpu::TexelCopyTextureInfo { texture, mip_level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+                enc.copy_texture_to_texture(at(old, level + skip), at(&texture, level), wgpu::Extent3d { width: bw * b, height: bh * b, depth_or_array_layers: 1 });
+                bytes += bw as u64 * bh as u64 * old.format().block_copy_size(None).unwrap_or(4) as u64;
+            }
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.put(id.0, Slot { texture, view, bytes });
+            Some(bytes)
+        }).collect();
+        queue.submit([enc.finish()]);
+        out
+    }
+
+    fn create(&self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData, srgb: bool, label: &str) -> Result<Slot, String> {
         let decoded;
         let data = if needs_cpu_decode(data, self.caps.bc) {
             decoded = data.decompressed().map_err(|e| e.to_string())?;
@@ -160,7 +228,8 @@ impl TexturePool {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            // COPY_SRC: Streaming verkleinert Texturen auf der GPU (siehe `shrink`).
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let b = data.format.block_dim();
@@ -176,11 +245,7 @@ impl TexturePool {
             );
         }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bytes = data.byte_size() as u64;
-        self.bytes += bytes;
-        self.slots[slot as usize] = Some(Slot { _texture: texture, view, bytes });
-        self.dirty = true;
-        Ok(TextureId(slot))
+        Ok(Slot { texture, view, bytes: data.byte_size() as u64 })
     }
 
     /// Gibt eine Textur frei (Materialien, die sie noch nutzen, zeigen die Ersatztextur).

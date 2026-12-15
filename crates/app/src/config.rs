@@ -11,6 +11,8 @@ use crate::theme::{Appearance, Rgb, Theme};
 use crate::workspace::{Preset, WorkspaceLayout};
 
 pub const CONFIG_VERSION: u32 = 1;
+/// Wählbarer Bereich des Streaming-Budgets (MiB).
+pub const TEXTURE_BUDGET: std::ops::RangeInclusive<u32> = 512..=16384;
 pub const TEXTURE_SIZES: [u32; 5] = [512, 1024, 2048, 4096, 8192];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,10 +99,10 @@ pub struct AppConfig {
     pub view: crate::view_options::ViewOptions,
     /// Zuletzt gewähltes Qualitätsprofil (Ansicht → Profil).
     pub quality_profile: crate::view_options::QualityProfile,
-    /// Texture Streaming aktiv (aus = alle Mips laden).
+    /// Texturen nach Entfernung nachladen (aus = alle bis `texture_max_size` vollständig laden).
     pub texture_streaming: bool,
-    /// Texture Streaming → Verhalten.
-    pub streaming_mode: crate::view_options::StreamingMode,
+    /// Obergrenze für alle Texturen beim Streaming (MiB).
+    pub texture_budget_mb: u32,
     /// Transform-Gizmo: Modus, Ausrichtung, Raster.
     pub gizmo: crate::gizmo::GizmoSettings,
     /// Werkzeugleiste unter der Menüleiste (Inhalt/Reihenfolge frei wählbar).
@@ -311,7 +313,7 @@ impl Default for AppConfig {
             view: Default::default(),
             quality_profile: Default::default(),
             texture_streaming: true,
-            streaming_mode: Default::default(),
+            texture_budget_mb: 4096,
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),

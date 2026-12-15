@@ -35,7 +35,18 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
 - Materialien: zunächst PBR-Näherung; GIANTS-Shader (`$data/shaders/*.xml`) schrittweise nachbilden – größtes Risiko für
   „sieht aus wie im GE“.
 
-### Speicherverbrauch (gemessen 2026-12-15, T13, RTX 3070 8 GB, Texturen max. 4096 px)
+### Texture Streaming (seit 2026-12-16)
+- Texturen starten mit höchstens 128 px. `render::texture_demand` berechnet je Material die nötigen Texel pro UV-Einheit
+  aus Entfernung, UV-Dichte der Meshes, clipDistance/LOD und Viewporthöhe (Ziel: ein Texel pro Pixel), verteilt über
+  mehrere Frames. Die Blickrichtung zählt nicht, damit Umsehen nichts nachlädt.
+- `app::texture_stream` wählt daraus die Mip-Stufen. Passt die Summe nicht ins Budget (Standard 4 GB), sinkt die Schärfe
+  aller Texturen gemeinsam. Nachladen sofort, Verkleinern (GPU-Kopie) nach 5 s oder sobald der Platz gebraucht wird.
+- Immer voll: Terrain-Layer und kleine Shader-Maps (≤ 512 px). Nicht gestreamt: PNG, DDS ohne Mips, Animationsdaten.
+- Das Budget zählt nur Texturen. Geometrie, Decals, Schatten usw. (ca. 2,2 GB in T13) kommen dazu.
+- T13, Startkamera: Texturen 4,9 → 0,56 GB, GPU gesamt 7,0 → 2,8 GB. Vorbild: Log des GE 10.0.14 (`Texture Streaming
+  Memory Budget: 4294967296`, `Downgrade Delay: 5000`, `Target Texel-to-Pixel Ratio: 1.0`).
+
+### Speicherverbrauch ohne Streaming (gemessen 2026-12-15, T13, RTX 3070 8 GB, Texturen max. 4096 px)
 - GPU-Bedarf ca. 7,0 GB: Texturen 5,0, Vertices/Indizes 0,75, Terrain-Decals 0,6, Schatten 0,25, Instanzen 0,2.
   Mit max. 2048 px sind es ca. 5,4 GB.
 - Reicht der VRAM nicht (z. B. GIANTS Editor parallel offen), lagert Windows GPU-Daten in den RAM aus. Sie zählen

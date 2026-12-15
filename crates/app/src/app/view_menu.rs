@@ -8,7 +8,7 @@ use render::DebugView;
 
 use super::{create_camera, BetterGeApp as App};
 use crate::camera::EditorCamera;
-use crate::view_options::{QualityProfile, StreamingMode};
+use crate::view_options::QualityProfile;
 
 /// Abtrennbare Teile des Ansicht-Menüs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,6 @@ pub enum ViewPart {
     DebugLighting,
     DebugPerformance,
     DebugMisc,
-    Streaming,
-    StreamingBehavior,
 }
 
 impl ViewPart {
@@ -40,8 +38,6 @@ impl ViewPart {
             ViewPart::DebugLighting => "Debug · Beleuchtung",
             ViewPart::DebugPerformance => "Debug · Leistung",
             ViewPart::DebugMisc => "Debug · Misc",
-            ViewPart::Streaming => "Texture Streaming",
-            ViewPart::StreamingBehavior => "Texture Streaming · Verhalten",
         }
     }
 }
@@ -186,24 +182,6 @@ impl App {
             ViewPart::DebugLighting => self.debug_group(ui, DEBUG_LIGHTING, torn),
             ViewPart::DebugPerformance => self.debug_group(ui, DEBUG_PERFORMANCE, torn),
             ViewPart::DebugMisc => self.debug_group(ui, DEBUG_MISC, torn),
-            ViewPart::Streaming => {
-                if ui.checkbox(&mut self.config.texture_streaming, "Aktivieren").on_hover_text("Aus = alle Mip-Stufen in voller Größe laden.").changed() {
-                    self.reload_textures(Some(self.config.effective_texture_size()));
-                    changed = true;
-                }
-                self.submenu(ui, "Verhalten", ViewPart::StreamingBehavior);
-            }
-            ViewPart::StreamingBehavior => {
-                for mode in StreamingMode::ALL {
-                    let r = ui.add_enabled(self.config.texture_streaming, egui::RadioButton::new(self.config.streaming_mode == mode, mode.label()));
-                    if r.clicked() {
-                        self.config.streaming_mode = mode;
-                        self.reload_textures(Some(self.config.effective_texture_size()));
-                        changed = true;
-                        close(ui, torn);
-                    }
-                }
-            }
         }
         if !torn {
             ui.separator();
@@ -290,7 +268,6 @@ impl App {
             changed = true;
             close(ui, torn);
         }
-        self.submenu(ui, "Texture Streaming", ViewPart::Streaming);
         changed
     }
 
@@ -391,12 +368,12 @@ impl App {
     /// Profil anwenden: Werte in Konfiguration und Renderer, Texturen bei geänderter Größe neu laden.
     pub(super) fn apply_profile(&mut self, p: QualityProfile) {
         self.sync_config();
-        let before = self.config.effective_texture_size();
+        let before = self.config.texture_max_size;
         p.apply(&mut self.config);
         let v = &mut self.panels.viewport;
         self.config.apply_to_render(&mut v.render_settings, v.supports_wireframe);
-        if self.config.effective_texture_size() != before {
-            self.reload_textures(Some(self.config.effective_texture_size()));
+        if self.config.texture_max_size != before {
+            self.reload_textures(Some(self.config.texture_max_size));
         }
         tracing::info!("Qualitätsprofil: {}", p.label());
     }

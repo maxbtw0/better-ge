@@ -210,6 +210,19 @@ fn mip_skip(info: &dds::DdsInfo, max: u32) -> u32 {
     skip
 }
 
+/// Breite, Höhe und Mip-Stufen einer DDS nur aus dem Kopf. `None`: keine DDS mit eigenständig ladbaren Mips
+/// (PNG, Animationsdaten) oder nicht lesbar – solche Texturen werden immer ganz geladen.
+pub fn dds_mips(path: &Path) -> Option<(u32, u32, u32)> {
+    use std::io::Read;
+    let mut b = Vec::with_capacity(148);
+    std::fs::File::open(path).ok()?.take(148).read_to_end(&mut b).ok()?;
+    if !b.starts_with(b"DDS ") || (b.get(84..88) == Some(b"DX10") && b.get(128..132) == Some(&10u32.to_le_bytes())) {
+        return None;
+    }
+    let i = dds::parse_header(&b).ok()?;
+    Some((i.width, i.height, i.mip_count.max(1)))
+}
+
 /// Lädt eine Textur von der Platte (Pfad ist bereits aufgelöst, siehe [`crate::resolve_texture_path`]).
 pub fn load_texture(path: &Path, opts: &LoadOptions) -> Result<TextureData, TextureError> {
     use std::io::{Read, Seek, SeekFrom};

@@ -275,6 +275,8 @@ fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Zellen-Verwaltung: welche Zellen erzeugt sind, wo ihre Instanzen im GPU-Puffer liegen.
 pub struct Cell {
     pub instances: Vec<FoliageInstance>,
+    /// Vorkommende Gruppen (sortiert, ohne Wiederholung).
+    pub groups: Vec<u32>,
     /// Erster Slot im Instanzpuffer.
     pub offset: u32,
     pub min_y: f32,
@@ -455,13 +457,45 @@ impl FoliageField {
                 let q = Vec2::new(i.pos[0], i.pos[2]);
                 (a.min(q), b.max(q))
             });
-            self.cells.insert(c, Cell { instances: inst, offset, min_y, max_y, lo, hi });
+            let mut groups: Vec<u32> = inst.iter().map(|i| i.group).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            self.cells.insert(c, Cell { instances: inst, groups, offset, min_y, max_y, lo, hi });
             up.added.push(c);
             n_done += 1;
         }
         up.pending = missing.len() - n_done;
         self.pending = up.pending;
         up
+    }
+
+    /// Texturbedarf der erzeugten Foliage eintragen (siehe [`crate::texture_demand`]).
+    pub fn texture_need(&self, view: &crate::texture_demand::DemandView, factor: f32, meshes: &[crate::geometry::MeshRange], need: &mut [f32]) {
+        let mut nearest = vec![f32::INFINITY; self.desc.groups.len()];
+        for c in self.cells.values().filter(|c| !c.instances.is_empty()) {
+            let (lo, hi) = (Vec3::new(c.lo.x, c.min_y, c.lo.y), Vec3::new(c.hi.x, c.max_y, c.hi.y));
+            let d = view.eye.clamp(lo, hi).distance(view.eye);
+            for &g in &c.groups {
+                if let Some(n) = nearest.get_mut(g as usize) {
+                    *n = n.min(d);
+                }
+            }
+        }
+        for (g, &d) in self.desc.groups.iter().zip(&nearest).filter(|(_, d)| d.is_finite()) {
+            let mut start = 0.0f32;
+            for lod in &g.lods {
+                let end = lod.view_distance * factor;
+                if d < end {
+                    for p in &lod.parts {
+                        let density = meshes.get(p.mesh.0 as usize).map_or(0.0, |m| m.uv_density);
+                        if let Some(n) = need.get_mut(p.material as usize) {
+                            *n = n.max(view.texels(d.max(start), if density > 1e-6 { density } else { 1.0 }));
+                        }
+                    }
+                }
+                start = (lod.view_distance - lod.blend_out) * factor;
+            }
+        }
     }
 
     /// Verwirft alle erzeugten Zellen, die das lokale Rechteck `lo..hi` (m) berühren (werden beim nächsten

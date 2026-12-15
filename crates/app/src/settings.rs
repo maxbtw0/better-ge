@@ -7,12 +7,12 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 
 use crate::camera::{NavScheme, SPEED_STEPS};
-use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_SIZES};
+use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_BUDGET, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ACCENTS, FONT_SIZES};
 use crate::gizmo::{GizmoMode, GizmoSettings, GizmoSpace};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
-use crate::view_options::{ProfileValues, QualityProfile, StreamingMode};
+use crate::view_options::{ProfileValues, QualityProfile};
 
 mod keyboard;
 mod widgets;
@@ -63,7 +63,7 @@ pub struct Settings {
     pub terrain_detail: f32,
     pub quality_profile: QualityProfile,
     pub texture_streaming: bool,
-    pub streaming_mode: StreamingMode,
+    pub texture_budget_mb: u32,
     pub gizmo: GizmoSettings,
 }
 
@@ -112,7 +112,7 @@ impl From<&AppConfig> for Settings {
             terrain_detail: config.terrain_detail,
             quality_profile: config.quality_profile,
             texture_streaming: config.texture_streaming,
-            streaming_mode: config.streaming_mode,
+            texture_budget_mb: config.texture_budget_mb,
             gizmo: config.gizmo,
         }
     }
@@ -162,7 +162,7 @@ impl Settings {
         config.terrain_detail = self.terrain_detail;
         config.quality_profile = self.quality_profile;
         config.texture_streaming = self.texture_streaming;
-        config.streaming_mode = self.streaming_mode;
+        config.texture_budget_mb = self.texture_budget_mb.clamp(*TEXTURE_BUDGET.start(), *TEXTURE_BUDGET.end());
         config.gizmo = self.gizmo;
     }
 
@@ -903,25 +903,25 @@ impl SettingsWindow {
                     .response
             });
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.texture_streaming, "Texture Streaming", "Mip-Stufen nach Verhalten begrenzen; aus = alle Mips in voller Größe.");
-            widgets::row_separator(ui, theme);
-            ui.add_enabled_ui(d.texture_streaming, |ui| {
-                row(ui, theme, "Verhalten", "Wie Ansicht → Texture Streaming → Verhalten.", |ui| {
-                    egui::ComboBox::from_id_salt("streaming-mode")
-                        .width(240.0)
-                        .selected_text(d.streaming_mode.label())
-                        .show_ui(ui, |ui| {
-                            for m in StreamingMode::ALL {
-                                ui.selectable_value(&mut d.streaming_mode, m, m.label());
-                            }
-                        })
-                        .response
-                });
-            });
-            widgets::row_separator(ui, theme);
             if ui.button(format!("{} Texturen und Shader jetzt neu laden", icons::ARROW_CLOCKWISE)).clicked() {
                 self.pending = Some(Action::ReloadTextures);
             }
+        });
+        let d = &mut self.draft;
+        card(ui, theme, "Texture Streaming", |ui| {
+            toggle_row(ui, theme, &mut d.texture_streaming, "Texture Streaming", "Texturen nur so scharf laden, wie die Entfernung es braucht. Aus = alle Texturen vollständig.");
+            widgets::row_separator(ui, theme);
+            ui.add_enabled_ui(d.texture_streaming, |ui| {
+                row(ui, theme, "Streaming-Budget", "So viel Grafikspeicher dürfen Texturen höchstens belegen. Reicht es nicht, werden sie gleichmäßig unschärfer.", |ui| {
+                    let mut gb = d.texture_budget_mb as f32 / 1024.0;
+                    let (min, max) = (*TEXTURE_BUDGET.start() as f32 / 1024.0, *TEXTURE_BUDGET.end() as f32 / 1024.0);
+                    let r = ui.add(egui::Slider::new(&mut gb, min..=max).step_by(0.5).fixed_decimals(1).suffix(" GB"));
+                    if r.changed() {
+                        d.texture_budget_mb = (gb * 1024.0).round() as u32;
+                    }
+                    r
+                });
+            });
         });
         let d = &mut self.draft;
         card(ui, theme, "Leistung", |ui| {
@@ -1784,6 +1784,37 @@ mod tests {
             .expect("Tastenrahmen");
         let ratio = cap.width() / cap.height();
         assert!((0.8..1.25).contains(&ratio), "Taste {cap:?} ist verzerrt ({ratio})");
+    }
+
+    #[test]
+    fn graphics_page_shows_the_streaming_budget() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        let theme = config.theme();
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 3000.0))), ..Default::default() };
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run_ui(input(), |ui| window.graphics(ui, &theme)));
+        }
+        let output = output.unwrap();
+        let has = |t: &str| output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(x) if x.galley.text() == t));
+        assert!(has("Streaming-Budget") && has("Texture Streaming"));
+        assert!(!has("Verhalten"));
+    }
+
+    #[test]
+    fn texture_streaming_settings_are_saved_and_clamped() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.streaming_budget(), Some(4 << 30), "Standard: an, 4 GB wie im GE");
+        let mut draft = Settings::from(&config);
+        draft.texture_budget_mb = 10;
+        draft.write_to(&mut config);
+        assert_eq!(config.streaming_budget(), Some(512 << 20));
+        draft.texture_streaming = false;
+        draft.write_to(&mut config);
+        assert_eq!(config.streaming_budget(), None);
     }
 
     #[test]

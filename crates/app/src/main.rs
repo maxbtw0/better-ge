@@ -52,6 +52,7 @@ mod settings;
 mod terrain_brush;
 mod terrain_decals;
 mod terrain_tex;
+mod texture_stream;
 mod textures;
 mod theme;
 mod toolbar;

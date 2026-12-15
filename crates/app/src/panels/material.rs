@@ -730,7 +730,7 @@ fn shader_ui(
                         }
                     }
                     let size = path.as_ref().and_then(|p| match textures.and_then(|t| t.get(p, cm.srgb)) {
-                        Some(TexState::Loaded { info, .. }) => Some(format!("{}×{} {:?}", info.width, info.height, info.format)),
+                        Some(TexState::Loaded { info, .. }) => Some(format!("{}×{} {:?}", info.native.map_or(info.width, |n| n.0), info.native.map_or(info.height, |n| n.1), info.format)),
                         _ => None,
                     });
                     let r = ui.add(egui::Label::new(text).truncate());
@@ -930,11 +930,12 @@ fn texture_slot(
                         let text = match s {
                             TexState::Pending => "lädt…".to_string(),
                             TexState::Loaded { info, .. } => format!(
-                                "{}×{} {:?}, {} Mips{}{}",
-                                info.width,
-                                info.height,
+                                "{}×{} {:?}, {} Mips{}{}{}",
+                                info.native.map_or(info.width, |n| n.0),
+                                info.native.map_or(info.height, |n| n.1),
                                 info.format,
-                                info.mips,
+                                info.native.map_or(info.mips, |n| n.2),
+                                if info.native.is_some_and(|n| n.0 != info.width) { format!(" (geladen {}×{})", info.width, info.height) } else { String::new() },
                                 if info.alpha_used { ", Alpha" } else { "" },
                                 if info.cpu_decoded { ", CPU" } else { "" }
                             ),

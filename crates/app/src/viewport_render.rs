@@ -58,6 +58,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.bound_generation = r.target.generation();
         }
         r.scene.settings = self.settings;
+        r.scene.viewport_height = self.size_px[1];
         if !std::sync::Arc::ptr_eq(&r.scene.lights, &self.lights) {
             r.scene.lights = self.lights.clone();
         }

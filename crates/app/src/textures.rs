@@ -20,6 +20,7 @@ use render::{AlphaSource, BillboardParams, MaterialDesc, SceneRenderer, TextureC
 use scene::{MapDocument, Material};
 
 use crate::references::RefLibrary;
+use crate::texture_stream::{level_range, plan, steps, Item};
 
 /// Standardfarbe ohne `diffuseColor` bzw. solange die Diffuse Map lädt (linear).
 pub const DEFAULT_COLOR: [f32; 4] = [0.3, 0.3, 0.29, 1.0];
@@ -27,6 +28,10 @@ pub const DEFAULT_COLOR: [f32; 4] = [0.3, 0.3, 0.29, 1.0];
 pub const DEFAULT_SPECULAR: [f32; 3] = [0.25, 1.0, 0.0];
 /// Kantenlänge der Vorschaubilder fürs Material-Fenster.
 pub const THUMB_SIZE: u32 = 64;
+/// Größe, aus der beim Streaming Alpha-Nutzung und Vorschau bestimmt werden (wie `TextureData::alpha_info`).
+const ANALYSIS_SIZE: u32 = 256;
+/// Shader-Maps bis zu dieser Kante bleiben immer vollständig.
+const SHADER_TABLE_SIZE: u32 = 512;
 
 /// Schlüssel: Datei (wie in `<File>` aufgelöst, vor `.png`→`.dds`) + Farbraum.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +53,8 @@ pub struct TexInfo {
     /// Auf der CPU dekomprimiert (keine BC-Unterstützung).
     pub cpu_decoded: bool,
     pub bytes: u64,
+    /// Originalgröße und Mip-Stufen der Datei, wenn die Auflösung gestreamt wird.
+    pub native: Option<(u32, u32, u32)>,
     /// Diffuse-Alpha enthält Werte < 0,5 (→ Alpha-Test) [H].
     pub alpha_used: bool,
     /// RGBA8-Vorschau (Breite, Höhe, Pixel).
@@ -67,11 +74,23 @@ struct Job {
     key: TexKey,
     generation: u64,
     max_size: u32,
+    stream: Stream,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stream {
+    /// Ganze Textur bis zur Maximalgröße.
+    Off,
+    /// Erstes Laden: kleine Version und Analyse.
+    First,
+    /// Größere Version nachladen (Stufe ab Originalgröße).
+    Level(u32),
 }
 
 struct Done {
     key: TexKey,
     generation: u64,
+    stream: Stream,
     result: Result<(TextureData, TexInfo), TexState>,
 }
 
@@ -98,17 +117,29 @@ struct MaterialCache {
     dirty: HashSet<u32>,
     refs: usize,
     reset: bool,
+    /// Kacheln je Achse bei Impostor-Atlanten (Slot → Faktor für den Texturbedarf).
+    grids: HashMap<u32, f32>,
+    /// Texturen eigener Shader-Maps: UV-Skalierung im Shader unbekannt.
+    shader_maps: HashSet<TexKey>,
 }
 
 impl MaterialCache {
     fn add(&mut self, material: &Material, shader: Option<ShaderRender>, file: impl Fn(u32) -> Option<PathBuf>, keys: &mut Vec<TexKey>) {
         let slot = self.descs.len() as u32;
+        if let Some(b) = shader.as_ref().and_then(|s| s.billboard.as_ref()) {
+            self.grids.insert(slot, b.grid);
+        }
+        let own = [material.diffuse_file, material.normal_file, material.gloss_file, material.emissive_file];
         for (src, srgb) in material_texture_sources(material, shader.as_ref()) {
+            let from_shader = !matches!(src, TexSource::File(f) if own.contains(&Some(f)));
             let path = match src {
                 TexSource::File(fid) => match file(fid) { Some(p) => p, None => continue },
                 TexSource::Path(p) => p,
             };
             let key = TexKey { path, srgb };
+            if from_shader {
+                self.shader_maps.insert(key.clone());
+            }
             self.users.entry(key.clone()).or_default().push(slot);
             keys.push(key);
         }
@@ -117,12 +148,39 @@ impl MaterialCache {
         self.descs.push(MaterialDesc::default());
     }
 
+    /// Verknüpfung einer gestreamten Textur mit ihren Materialien.
+    fn link(&self, key: &TexKey, id: TextureId, pinned: bool, size: u32) -> Link {
+        let shader_map = self.shader_maps.contains(key);
+        let scale = if shader_map { 2.0 } else { 1.0 };
+        let users = self.users.get(key).map_or(&[][..], Vec::as_slice);
+        Link {
+            key: key.clone(),
+            id,
+            users: users.iter().map(|m| (*m, scale * self.grids.get(m).copied().unwrap_or(1.0))).collect(),
+            // Kleine Shader-Maps sind oft Nachschlagetabellen und müssen exakt bleiben.
+            full: pinned || (shader_map && size <= SHADER_TABLE_SIZE),
+        }
+    }
+
     fn invalidate(&mut self, key: &TexKey) {
         if let Some(users) = self.users.get(key) {
             self.dirty.extend(users.iter().copied());
         }
     }
 }
+
+/// Was die Streaming-Planung je Textur braucht, ohne jedes Mal Pfade nachzuschlagen.
+struct Link {
+    key: TexKey,
+    id: TextureId,
+    /// (Material, Faktor auf dessen Bedarf)
+    users: Vec<(u32, f32)>,
+    /// Immer so scharf wie möglich.
+    full: bool,
+}
+
+/// Mindestabstand zweier Planungen (s); Nachladen läuft dazwischen weiter.
+const PLAN_INTERVAL: f64 = 0.15;
 
 pub struct TextureManager {
     cache: MaterialCache,
@@ -139,6 +197,25 @@ pub struct TextureManager {
     /// Upload-Budget pro Frame (Bytes).
     pub upload_budget: usize,
     shaders: ShaderCache,
+    /// Streaming-Budget in Bytes (`None` = Streaming aus).
+    budget: Option<u64>,
+    /// Gestreamte Texturen und (gleicher Index) ihre Verknüpfungen.
+    items: Vec<Item>,
+    links: Vec<Link>,
+    item_index: HashMap<TexKey, usize>,
+    links_dirty: bool,
+    /// Bytes nicht gestreamter Texturen (Stand der letzten Planung).
+    fixed: u64,
+    last_plan: f64,
+    /// Nachladen/Verkleinern prüfen, spätestens zum Zeitpunkt `next_step`.
+    step: bool,
+    next_step: Option<f64>,
+    /// Ohne Materialbezug angefordert (Terrain): immer so scharf wie möglich.
+    pinned: HashSet<TexKey>,
+    /// Letzter Bedarf je Material vom Renderer.
+    demand: Option<Vec<f32>>,
+    replan: bool,
+    streaming_busy: bool,
 }
 
 impl TextureManager {
@@ -174,7 +251,26 @@ impl TextureManager {
             shaders: ShaderCache::default(),
             cache: MaterialCache::default(),
             pending: 0,
+            budget: None,
+            items: Vec::new(),
+            links: Vec::new(),
+            item_index: HashMap::new(),
+            links_dirty: false,
+            fixed: 0,
+            last_plan: f64::NEG_INFINITY,
+            step: false,
+            next_step: None,
+            pinned: HashSet::new(),
+            demand: None,
+            replan: false,
+            streaming_busy: false,
         }
+    }
+
+    /// Texture Streaming mit Budget in Bytes (`None` = aus). Ein-/Ausschalten wirkt auf danach angeforderte Texturen.
+    pub fn set_streaming(&mut self, budget: Option<u64>) {
+        self.replan |= self.budget != budget;
+        self.budget = budget;
     }
 
     /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen).
@@ -192,6 +288,8 @@ impl TextureManager {
             let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
             self.cache.add(m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
         }
+        self.links_dirty = true;
+        self.replan = true;
         self.request_keys(keys);
     }
 
@@ -204,12 +302,18 @@ impl TextureManager {
             self.cache.add(&rm.material, sr, |id| rm.files.get(&id).cloned(), &mut keys);
         }
         self.cache.refs = refs.materials.len();
+        self.links_dirty = true;
+        self.replan = true;
         self.request_keys(keys);
     }
 
     /// Einzelne Dateien anfordern (z. B. Terrain-Layertexturen): (Pfad, sRGB).
     pub fn request_paths(&mut self, paths: Vec<(PathBuf, bool)>) {
-        self.request_keys(paths.into_iter().map(|(path, srgb)| TexKey { path, srgb }).collect());
+        let keys: Vec<TexKey> = paths.into_iter().map(|(path, srgb)| TexKey { path, srgb }).collect();
+        self.pinned.extend(keys.iter().cloned());
+        self.links_dirty = true;
+        self.replan = true;
+        self.request_keys(keys);
     }
 
     fn request_keys(&mut self, keys: Vec<TexKey>) {
@@ -235,7 +339,8 @@ impl TextureManager {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         let max_size = self.opts.max_size;
-        q.extend(new.into_iter().map(|key| Job { key, generation, max_size }));
+        let stream = if self.budget.is_some() { Stream::First } else { Stream::Off };
+        q.extend(new.into_iter().map(|key| Job { key, generation, max_size, stream }));
         cv.notify_all();
     }
 
@@ -253,6 +358,13 @@ impl TextureManager {
         self.shaders = ShaderCache::default();
         self.cache = MaterialCache::default();
         self.entries.clear();
+        self.items.clear();
+        self.links.clear();
+        self.item_index.clear();
+        self.next_step = None;
+        self.pinned.clear();
+        self.demand = None;
+        self.streaming_busy = false;
         self.pending = 0;
         self.warned.clear();
         self.started = None;
@@ -279,12 +391,28 @@ impl TextureManager {
             if done.generation != generation || !self.entries.contains_key(&done.key) {
                 continue;
             }
+            if let Stream::Level(level) = done.stream {
+                budget -= self.finish_level(done.key, level, done.result, device, queue, renderer) as i64;
+                self.step = true;
+                continue;
+            }
             let state = match done.result {
                 Ok((data, info)) => {
                     budget -= data.byte_size() as i64;
                     let label = done.key.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                     match renderer.upload_texture(device, queue, &data, done.key.srgb, &label) {
-                        Ok(id) => TexState::Loaded { id, info },
+                        Ok(id) => {
+                            if let Some((w, h, mips)) = info.native {
+                                let mut item = Item::new(w, h, mips, info.format, self.opts.max_size);
+                                item.level = mips - info.mips;
+                                item.target = item.level;
+                                self.item_index.insert(done.key.clone(), self.items.len());
+                                self.items.push(item);
+                                self.links.push(self.cache.link(&done.key, id, self.pinned.contains(&done.key), w.max(h)));
+                            }
+                            self.replan = true;
+                            TexState::Loaded { id, info }
+                        }
                         Err(e) => {
                             tracing::warn!("Textur {}: {e}", done.key.path.display());
                             TexState::Failed(e)
@@ -332,6 +460,106 @@ impl TextureManager {
             );
         }
         changed
+    }
+
+    /// Nachgeladene Version einsetzen; Rückgabe: hochgeladene Bytes. Bei Fehlern bleibt die bisherige.
+    fn finish_level(&mut self, key: TexKey, level: u32, result: Result<(TextureData, TexInfo), TexState>, device: &render::wgpu::Device, queue: &render::wgpu::Queue, renderer: &mut SceneRenderer) -> usize {
+        let item = self.item_index.get(&key).and_then(|&i| self.items.get_mut(i));
+        let (Some(item), Some(TexState::Loaded { id, info })) = (item, self.entries.get_mut(&key)) else { return 0 };
+        item.loading = None;
+        let label = key.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let replaced = result.map_err(|e| format!("{e:?}")).and_then(|(data, new)| {
+            renderer.replace_texture(device, queue, *id, &data, key.srgb, &label)?;
+            Ok((data.byte_size(), new))
+        });
+        match replaced {
+            Ok((bytes, new)) => {
+                item.level = level;
+                (info.width, info.height, info.mips, info.bytes) = (new.width, new.height, new.mips, new.bytes);
+                bytes
+            }
+            Err(e) => {
+                tracing::warn!("Textur {} nicht nachladbar: {e}", key.path.display());
+                item.top = item.level;
+                self.replan = true;
+                0
+            }
+        }
+    }
+
+    /// Texture Streaming: Bedarf übernehmen, planen, nachladen und verkleinern. Rückgabe: Sekunden bis zum nächsten
+    /// nötigen Aufruf (`None` = nichts zu tun, bis Bedarf oder Texturen eintreffen).
+    pub fn stream(&mut self, now: f64, device: &render::wgpu::Device, queue: &render::wgpu::Queue, renderer: &mut SceneRenderer) -> Option<f64> {
+        let budget = self.budget?;
+        if let Some(d) = renderer.take_texture_demand() {
+            self.demand = Some(d);
+            self.replan = true;
+        }
+        let demand = self.demand.as_ref()?;
+        let plan_in = if self.replan { (self.last_plan + PLAN_INTERVAL - now).max(0.0) } else { f64::INFINITY };
+        if plan_in <= 0.0 {
+            self.replan = false;
+            self.last_plan = now;
+            if std::mem::take(&mut self.links_dirty) {
+                for (l, i) in self.links.iter_mut().zip(&self.items) {
+                    *l = self.cache.link(&l.key, l.id, self.pinned.contains(&l.key), i.width.max(i.height));
+                }
+            }
+            for (l, i) in self.links.iter().zip(&mut self.items) {
+                i.need = if l.full { f32::INFINITY } else { l.users.iter().map(|&(m, f)| demand.get(m as usize).copied().unwrap_or(0.0) * f).fold(0.0, f32::max) };
+            }
+            self.fixed = self.fixed_bytes();
+            plan(&mut self.items, self.fixed, budget, now);
+            self.step = true;
+        }
+        if !self.step && self.next_step.is_none_or(|t| now < t) {
+            let wait = self.next_step.map_or(f64::INFINITY, |t| t - now).min(plan_in);
+            return wait.is_finite().then_some(wait);
+        }
+        self.step = false;
+        let s = steps(&self.items, self.fixed, budget, now);
+        if !s.shrink.is_empty() {
+            let list: Vec<(TextureId, u32)> = s.shrink.iter().map(|&(k, l)| (self.links[k].id, l - self.items[k].level)).collect();
+            let done = renderer.shrink_textures(device, queue, &list);
+            for (&(k, l), bytes) in s.shrink.iter().zip(done) {
+                let item = &mut self.items[k];
+                item.idle_since = None;
+                let (Some(bytes), Some(TexState::Loaded { info, .. })) = (bytes, self.entries.get_mut(&self.links[k].key)) else {
+                    item.floor = item.level; // Format lässt es nicht zu: nicht erneut versuchen
+                    item.target = item.level;
+                    continue;
+                };
+                let skip = l - item.level;
+                (info.width, info.height, info.mips, info.bytes) = ((info.width >> skip).max(1), (info.height >> skip).max(1), info.mips - skip, bytes);
+                item.level = l;
+            }
+        }
+        if !s.load.is_empty() {
+            let generation = self.generation.load(Ordering::SeqCst);
+            let (lock, cv) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for &(k, level) in &s.load {
+                let item = &mut self.items[k];
+                item.loading = Some(level);
+                q.push_back(Job { key: self.links[k].key.clone(), generation, max_size: item.width.max(item.height) >> level, stream: Stream::Level(level) });
+            }
+            cv.notify_all();
+        }
+        // Laufende Ladevorgänge wecken die UI selbst.
+        self.streaming_busy = self.items.iter().any(|i| i.loading.is_some());
+        self.next_step = s.wait.map(|w| now + w);
+        let wait = s.wait.unwrap_or(f64::INFINITY).min(plan_in);
+        wait.is_finite().then_some(wait)
+    }
+
+    /// Geladene Texturen, die nicht gestreamt werden (PNG, Animationsdaten).
+    fn fixed_bytes(&self) -> u64 {
+        self.entries.iter().filter(|(k, _)| !self.item_index.contains_key(*k)).map(|(_, e)| if let TexState::Loaded { info, .. } = e { info.bytes } else { 0 }).sum()
+    }
+
+    /// Auch das Nachladen ist abgeschlossen.
+    pub fn is_settled(&self) -> bool {
+        self.is_idle() && !self.streaming_busy && (self.budget.is_none() || (self.demand.is_some() && !self.replan))
     }
 
     pub fn pending(&self) -> usize {
@@ -806,8 +1034,8 @@ fn worker(q: Queue, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, g
         if job.generation != generation.load(Ordering::SeqCst) {
             continue;
         }
-        let result = crate::workers().install(|| load_one(&job.key, bc, job.max_size));
-        if tx.send(Done { key: job.key, generation: job.generation, result }).is_err() {
+        let result = crate::workers().install(|| load_one(&job.key, bc, job.max_size, job.stream));
+        if tx.send(Done { key: job.key, generation: job.generation, stream: job.stream, result }).is_err() {
             return;
         }
         notify();
@@ -815,13 +1043,34 @@ fn worker(q: Queue, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, g
 }
 
 /// Lädt eine Textur (ohne GPU): Pfad auflösen, Mips begrenzen, ggf. dekomprimieren, Alpha/Vorschau.
-pub fn load_one(key: &TexKey, bc: bool, max_size: u32) -> Result<(TextureData, TexInfo), TexState> {
+/// `stream`: nur die kleine Version bzw. eine bestimmte Stufe (Alpha/Vorschau kommen dann vom ersten Laden).
+pub fn load_one(key: &TexKey, bc: bool, max_size: u32, stream: Stream) -> Result<(TextureData, TexInfo), TexState> {
     let Some(resolved) = assets::resolve_texture_path(&key.path) else {
         return Err(TexState::Missing(assets::texture_candidates(&key.path)));
     };
-    let data = assets::load_texture(&resolved, &LoadOptions { max_size }).map_err(|e| TexState::Failed(e.to_string()))?;
-    let alpha_used = key.srgb && data.alpha_info().is_some_and(|a| a.is_used());
-    let thumbnail = thumbnail(&data);
+    let load = |max_size| assets::load_texture(&resolved, &LoadOptions { max_size }).map_err(|e| TexState::Failed(e.to_string()));
+    let mut native = (stream != Stream::Off).then(|| assets::dds_mips(&resolved)).flatten();
+    let mut data = load(if stream == Stream::First && native.is_some() { max_size.min(ANALYSIS_SIZE) } else { max_size })?;
+    // Manche Dateien enthalten weniger Stufen, als der Kopf angibt: tatsächliche Anzahl verwenden.
+    if let Some((w, h, mips)) = &mut native {
+        let level = (0..*mips).find(|&l| (*w.max(h)) >> l == data.width.max(data.height)).unwrap_or(0);
+        *mips = level + data.mips.len() as u32;
+    }
+    let (alpha_used, thumbnail) = if matches!(stream, Stream::Level(_)) {
+        (false, None)
+    } else {
+        (key.srgb && data.alpha_info().is_some_and(|a| a.is_used()), thumbnail(&data))
+    };
+    if let (Stream::First, Some((w, h, mips))) = (stream, native) {
+        let (top, floor) = level_range(w, h, mips, data.format.is_compressed(), max_size);
+        if top == floor {
+            native = None;
+            data = load(max_size)?;
+        } else {
+            data.limit_size(w.max(h) >> floor);
+        }
+    }
+
     let cpu = render::textures::needs_cpu_decode(&data, bc);
     let data = if cpu { data.decompressed().map_err(|e| TexState::Failed(e.to_string()))? } else { data };
     let info = TexInfo {
@@ -832,6 +1081,7 @@ pub fn load_one(key: &TexKey, bc: bool, max_size: u32) -> Result<(TextureData, T
         format: data.format,
         cpu_decoded: cpu,
         bytes: data.byte_size() as u64,
+        native,
         alpha_used,
         thumbnail,
     };
@@ -1540,20 +1790,117 @@ mod tests {
         let data: Vec<u8> = std::iter::repeat_n(block, 4 + 1 + 1 + 1).flatten().collect();
         std::fs::write(dir.join("a_diffuse.dds"), assets::dds::build(8, 8, 4, b"DXT1", None, &data)).unwrap();
         let key = TexKey { path: dir.join("a_diffuse.png"), srgb: true };
-        let (d, info) = load_one(&key, true, 4096).unwrap();
+        let (d, info) = load_one(&key, true, 4096, Stream::Off).unwrap();
         assert_eq!(info.resolved, dir.join("a_diffuse.dds"));
         assert_eq!((d.width, d.mips.len(), d.format), (8, 4, TexFormat::Bc1));
         assert!(info.alpha_used && !info.cpu_decoded);
         assert!(info.thumbnail.is_some());
         // ohne BC-Unterstützung: RGBA8
-        let (d, info) = load_one(&key, false, 4).unwrap();
+        let (d, info) = load_one(&key, false, 4, Stream::Off).unwrap();
         assert_eq!((d.width, d.format), (4, TexFormat::Rgba8));
         assert!(info.cpu_decoded);
         // fehlend
-        match load_one(&TexKey { path: dir.join("x.png"), srgb: false }, true, 64) {
+        match load_one(&TexKey { path: dir.join("x.png"), srgb: false }, true, 64, Stream::Off) {
             Err(TexState::Missing(c)) => assert_eq!(c.len(), 2),
             other => panic!("{other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BC1-DDS mit Mips; jede Stufe hat eine eigene Farbe (RGB565), `levels` Stufen liegen wirklich in der Datei.
+    fn mip_dds(path: &Path, size: u32, levels: u32) {
+        let total = size.ilog2() + 1;
+        let data: Vec<u8> = (0..levels).flat_map(|l| {
+            let c = (0x1000u16 * (l as u16 + 1)).to_le_bytes();
+            std::iter::repeat_n([c[0], c[1], 0, 0, 0, 0, 0, 0], ((size >> l).max(1).div_ceil(4) as usize).pow(2)).flatten()
+        }).collect();
+        std::fs::write(path, assets::dds::build(size, size, total, b"DXT1", None, &data)).unwrap();
+    }
+
+    #[test]
+    fn streaming_starts_small_and_loads_single_levels() {
+        let dir = std::env::temp_dir().join(format!("be-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        mip_dds(&dir.join("a.dds"), 1024, 11);
+        let key = TexKey { path: dir.join("a.dds"), srgb: true };
+        let (d, info) = load_one(&key, true, 4096, Stream::First).unwrap();
+        assert_eq!((d.width, info.native), (128, Some((1024, 1024, 11))));
+        assert!(info.thumbnail.is_some());
+        // Stufe 1 = 512 px, gleich der Stufe der ganzen Datei
+        let (full, _) = load_one(&key, true, 4096, Stream::Off).unwrap();
+        let (d, _) = load_one(&key, true, 1024 >> 1, Stream::Level(1)).unwrap();
+        assert_eq!((d.width, &d.mips[..]), (512, &full.mips[1..]));
+        // weniger Stufen in der Datei, als der Kopf angibt
+        mip_dds(&dir.join("b.dds"), 1024, 6);
+        let key = TexKey { path: dir.join("b.dds"), srgb: true };
+        let (d, info) = load_one(&key, true, 4096, Stream::First).unwrap();
+        assert_eq!((d.width, d.mips.len(), info.native), (128, 3, Some((1024, 1024, 6))));
+        // klein: sofort ganz
+        mip_dds(&dir.join("c.dds"), 64, 7);
+        let (d, info) = load_one(&TexKey { path: dir.join("c.dds"), srgb: true }, true, 4096, Stream::First).unwrap();
+        assert_eq!((d.width, info.native), (64, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ganzer Ablauf: nah scharf, Budget eingehalten, weit weg nach der Wartezeit wieder klein, Index unverändert.
+    #[test]
+    #[ignore = "benötigt wgpu-Adapter"]
+    fn streaming_follows_the_camera_gpu() {
+        use render::{glam::{Mat4, Vec3}, wgpu};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let mut desc = wgpu::DeviceDescriptor::default();
+        render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let dir = std::env::temp_dir().join(format!("be-stream-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tex")).unwrap();
+        mip_dds(&dir.join("tex/a_diffuse.dds"), 2048, 12);
+        let i3d = dir.join("m.i3d");
+        std::fs::write(&i3d, XML).unwrap();
+        let map = MapDocument::open(&i3d).unwrap();
+        let mut renderer = SceneRenderer::new(&device, &queue, Default::default());
+        renderer.viewport_height = 1000;
+        renderer.set_texture_demand(Some(Arc::new(|| {})));
+        let mut batch = render::GeometryBatch::default();
+        batch.push_mesh(&[[-1., 0., 0.], [1., 0., 0.], [0., 2., 0.]], None, Some(&[[0., 0.], [1., 0.], [0.5, 1.]]), None, &[0, 1, 2],
+            &[render::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }]);
+        renderer.set_geometry(&device, &queue, &batch);
+        let mut inst = render::SceneInstance::new(render::MeshId(0), Mat4::IDENTITY);
+        inst.material = 2;
+        renderer.set_scene_instances(&[inst]);
+        let refs = RefLibrary::new(map.path_config().clone(), 0, Arc::new(|| {}));
+        let mut tm = TextureManager::new(renderer.texture_caps(), 4096, Arc::new(|| {}));
+        let mut now = 0.0;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut run = |tm: &mut TextureManager, renderer: &mut SceneRenderer, z: f32, seconds: f64| {
+            let end = now + seconds;
+            while now < end {
+                now += 0.05;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if tm.pump(&device, &queue, renderer, false) {
+                    tm.sync_materials(&map, &refs, renderer, &device, &queue);
+                }
+                tm.stream(now, &device, &queue, renderer);
+                let eye = Vec3::new(0.0, 1.0, z);
+                let cam = render::CameraParams { view: Mat4::look_to_rh(eye, Vec3::NEG_Z, Vec3::Y), proj: render::perspective_reverse_z(1.0, 1.0, 0.1), position: eye };
+                renderer.prepare(&device, &queue, &cam, 0.0);
+                queue.submit([]);
+            }
+            let Some(TexState::Loaded { id, info }) = tm.get(&dir.join("tex/a_diffuse.png"), true) else { panic!("nicht geladen") };
+            (*id, info.width, renderer.stats().texture_bytes)
+        };
+        tm.set_streaming(Some(64 << 20));
+        tm.request_map(&map);
+        let (id, width, _) = run(&mut tm, &mut renderer, 2.0, 3.0);
+        assert_eq!(width, 2048, "nah: volle Auflösung");
+        let (far_id, width, _) = run(&mut tm, &mut renderer, 500.0, 4.0);
+        assert_eq!((far_id, width), (id, 2048), "innerhalb der Wartezeit unverändert");
+        assert_eq!(run(&mut tm, &mut renderer, 500.0, 3.0).1, 128, "weit weg: klein");
+        tm.set_streaming(Some(1 << 20));
+        let (_, width, bytes) = run(&mut tm, &mut renderer, 2.0, 3.0);
+        assert_eq!(width, 1024, "Budget 1 MiB");
+        assert!(bytes <= 1 << 20, "{bytes}");
+        assert!(pollster::block_on(scope.pop()).is_none(), "wgpu-Validierung");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

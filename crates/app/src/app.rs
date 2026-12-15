@@ -189,7 +189,7 @@ impl BetterGeApp {
                 let res = ViewportResources::new(rs);
                 supports_wireframe = res.scene.supports_wireframe();
                 let c = ctx.clone();
-                textures = Some(TextureManager::new(res.scene.texture_caps(), config.effective_texture_size(), std::sync::Arc::new(move || c.request_repaint())));
+                textures = Some(TextureManager::new(res.scene.texture_caps(), config.texture_max_size, std::sync::Arc::new(move || c.request_repaint())));
                 rs.renderer.write().callback_resources.insert(res);
                 let info = rs.adapter.get_info();
                 tracing::info!("GPU: {} ({:?}), Ausgabeformat {:?}", info.name, info.backend, rs.target_format);
@@ -256,7 +256,7 @@ impl BetterGeApp {
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
         tracing::info!("Renderer initialisiert nach {} ms", started.elapsed().as_millis());
-        Self {
+        let mut app = Self {
             config,
             layout,
             panels,
@@ -292,7 +292,9 @@ impl BetterGeApp {
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
             blender: Default::default(),
-        }
+        };
+        app.apply_streaming();
+        app
     }
 
     fn layout_by_name(config: &AppConfig, name: &str) -> Option<WorkspaceLayout> {
@@ -1546,6 +1548,9 @@ impl BetterGeApp {
             if !tm.is_idle() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
             }
+            if let Some(wait) = tm.stream(ctx.input(|i| i.time), &rs.device, &rs.queue, &mut res.scene) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait + 0.01));
+            }
         }
         // Terrain-Layer: Weights hochladen, Layer-Tabelle bei neuen Texturen, Farbkarte
         let fallback = o.terrain_tex.fallback_index(&self.config.terrain_fallback_layer);
@@ -1680,15 +1685,31 @@ impl BetterGeApp {
     }
 
     fn bench_ready(&self) -> bool {
-        !self.shaders_pending && self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
+        !self.shaders_pending && self.panels.textures.as_ref().is_none_or(|t| t.is_settled())
             && self.panels.open.as_ref().is_none_or(|o| references_ready(o.refs.pending(), o.sync.references_pending()) && !o.terrain_tex.busy() && !o.foliage.busy)
             && self.panels.viewport.stats.foliage.pending == 0
+    }
+
+    /// Streaming-Einstellungen an Texturverwaltung und Renderer geben. Ein-/Ausschalten braucht danach ein Neuladen.
+    fn apply_streaming(&mut self) {
+        let budget = self.config.streaming_budget();
+        if let Some(tm) = &mut self.panels.textures {
+            tm.set_streaming(budget);
+        }
+        if let (Some(rs), Some(ctx)) = (&self.render_state, &self.render_ctx) {
+            if let Some(res) = rs.renderer.write().callback_resources.get_mut::<ViewportResources>() {
+                let c = ctx.clone();
+                let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || c.request_repaint());
+                res.scene.set_texture_demand((budget.is_some() && self.panels.textures.is_some()).then_some(wake));
+            }
+        }
     }
 
     /// Alle Texturen verwerfen und neu laden (optional mit neuer Maximalgröße).
     fn reload_textures(&mut self, max_size: Option<u32>) {
         self.vertex_check.dirty = true;
         self.panels.material.reset();
+        self.apply_streaming();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {
             let mut r = rs.renderer.write();
@@ -1723,7 +1744,7 @@ impl BetterGeApp {
         draft.write_to(&mut next);
         next.save()?;
 
-        let reload_textures = next.effective_texture_size() != self.config.effective_texture_size();
+        let reload_textures = next.texture_max_size != self.config.texture_max_size || next.texture_streaming != self.config.texture_streaming;
         if next.hide_decal_meshes != self.config.hide_decal_meshes {
             self.decals_dirty = true;
         }
@@ -1748,7 +1769,9 @@ impl BetterGeApp {
         v.gizmo = draft.gizmo;
         self.config.apply_to_render(&mut v.render_settings, v.supports_wireframe);
         if reload_textures || game_dir_changed {
-            self.reload_textures(Some(self.config.effective_texture_size()));
+            self.reload_textures(Some(self.config.texture_max_size));
+        } else {
+            self.apply_streaming();
         }
         tracing::info!(success = true, "Einstellungen gespeichert");
         Ok(())

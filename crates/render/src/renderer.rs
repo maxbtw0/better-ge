@@ -26,6 +26,7 @@ use crate::shadow::{LightBox, ShadowSettings, ShadowUniform, CASCADES};
 use crate::shadow_gpu::{shadow_kind, ShadowGpu, SHADOW_KINDS};
 use crate::target::RenderTarget;
 use crate::terrain_textures::{TerrainLayerDesc, TerrainTextures, TerrainWeightsRef};
+use crate::texture_demand::{DemandScan, DemandView};
 use crate::textures::{TextureCaps, TextureId, TexturePool};
 
 /// Konfiguration der Render-Ziele, für die die Pipelines gebaut werden.
@@ -771,6 +772,21 @@ impl InstanceSet {
         self.gpu.len()
     }
 
+    /// Texturbedarf der Instanzen `range` (sortierte Positionen) je Material eintragen.
+    fn texture_need(&self, view: &DemandView, range: std::ops::Range<usize>, meshes: &[MeshRange], passes: &[MaterialPass], need: &mut [f32]) {
+        for p in range {
+            let c = &self.cull[p];
+            // Auch ausgeblendete Decal-Meshes: ihre Projektion nutzt dasselbe Material.
+            if !c.visible || passes.get(c.material as usize) == Some(&MaterialPass::Hidden) {
+                continue;
+            }
+            let Some(m) = meshes.get(self.slot_mesh[self.sorted[p] as usize].0 as usize) else { continue };
+            if let Some(n) = need.get_mut(c.material as usize) {
+                *n = n.max(view.instance(c.sphere, c.clip_distance, c.lod.as_ref(), m.sphere.w, m.uv_density));
+            }
+        }
+    }
+
     /// Culling-Daten eines Slots für die Decal-Projektion.
     fn slot_cull(&self, slot: u32, passes: &[MaterialPass]) -> Option<crate::decal_gpu::SlotCull> {
         let p = *self.slot_pos.get(slot as usize)?;
@@ -1068,6 +1084,10 @@ pub struct SceneRenderer {
     /// Blit-Parameter (Debug-Ansicht, Pixel-Lupe) aus den RenderSettings; [`Self::render`] kopiert sie in das
     /// Ziel ([`RenderTarget::blit_params`]), damit der Aufrufer des Blitters nichts übergeben muss.
     blit_params: wgpu::Buffer,
+    /// Höhe des Viewports in Pixeln (Texturbedarf).
+    pub viewport_height: u32,
+    demand: DemandScan,
+    demand_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[repr(C)]
@@ -1796,6 +1816,9 @@ impl SceneRenderer {
             last_shadow: None,
             last_settings: None,
             blit_params,
+            viewport_height: 1,
+            demand: Default::default(),
+            demand_wake: None,
         }
     }
 
@@ -1889,6 +1912,27 @@ impl SceneRenderer {
         label: &str,
     ) -> Result<TextureId, String> {
         self.pool.upload(device, queue, data, srgb, label)
+    }
+
+    /// Textur in anderer Auflösung einsetzen (Streaming), der Index bleibt.
+    pub fn replace_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: TextureId, data: &assets::TextureData, srgb: bool, label: &str) -> Result<(), String> {
+        self.pool.replace(device, queue, id, data, srgb, label)
+    }
+
+    /// Oberste Mip-Stufen verwerfen (Streaming), siehe [`TexturePool::shrink`].
+    pub fn shrink_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, items: &[(TextureId, u32)]) -> Vec<Option<u64>> {
+        self.pool.shrink(device, queue, items)
+    }
+
+    /// Texturbedarf berechnen (nur mit Texture Streaming). `wake` fordert weitere Frames an, solange gerechnet wird.
+    pub fn set_texture_demand(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.demand_wake = wake;
+        self.demand = Default::default();
+    }
+
+    /// Fertiger Texturbedarf: Texel pro UV-Einheit je Material (0 = von hier nicht zu sehen).
+    pub fn take_texture_demand(&mut self) -> Option<Vec<f32>> {
+        self.demand.take()
     }
 
     pub fn release_texture(&mut self, id: TextureId) {
@@ -2539,6 +2583,10 @@ impl SceneRenderer {
         queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&lights));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
+        let demand_view = DemandView::new(&camera.proj, camera.position, self.viewport_height, st.use_view_distance);
+        if self.cull_dirty || self.set.dirty_all {
+            self.demand.invalidate();
+        }
         let mut rebind = false;
         let sh = st.shadows;
         let shadows_on = sh.enabled && st.sun_shadows && st.sun_intensity > 0.0 && !st.wireframe;
@@ -2698,6 +2746,21 @@ impl SceneRenderer {
                 &|m| mf.get(m as usize).copied().unwrap_or((false, false)),
                 &self.meshes,
             );
+        }
+        if let Some(wake) = &self.demand_wake {
+            if std::mem::take(&mut self.foliage.need_changed) {
+                self.demand.invalidate();
+            }
+            let (set, meshes, passes, foliage) = (&self.set, &self.meshes, &self.passes, &self.foliage);
+            let foliage_factor = (self.settings.show_foliage && terrain_chunks > 0).then_some(self.settings.foliage_distance.max(0.05));
+            let more = self.demand.step(demand_view, set.cull.len(), passes.len(), |v, r, need| set.texture_need(v, r, meshes, passes, need), |v, need| {
+                if let (Some(f), Some(factor)) = (foliage.field(), foliage_factor) {
+                    f.texture_need(v, factor, meshes, need);
+                }
+            });
+            if more {
+                wake();
+            }
         }
         self.stats.meshes = self.meshes.len() as u32;
         self.stats.instances = self.set.len() as u32;
@@ -2932,8 +2995,8 @@ mod tests {
     fn meshes() -> (Vec<MeshRange>, Vec<Vec4>) {
         let s = Vec4::new(0.0, 0.0, 0.0, 1.0);
         let m = vec![
-            MeshRange { base_vertex: 0, first_index: 0, index_count: 36, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE] },
-            MeshRange { base_vertex: 24, first_index: 36, index_count: 6, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE] },
+            MeshRange { base_vertex: 0, first_index: 0, index_count: 36, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE], uv_density: 1.0 },
+            MeshRange { base_vertex: 24, first_index: 36, index_count: 6, sphere: s, bounds: [-Vec3::ONE, Vec3::ONE], uv_density: 1.0 },
         ];
         (m, vec![s, s])
     }

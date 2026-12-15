@@ -27,6 +27,7 @@ mod shadow_gpu;
 pub mod target;
 pub mod terrain;
 pub mod terrain_textures;
+pub mod texture_demand;
 pub mod textures;
 
 pub use glam;

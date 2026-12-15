@@ -17,6 +17,8 @@ pub struct MeshRange {
     pub sphere: Vec4,
     /// Lokale AABB für flache Wasserflächen, deren Kugel weit über die Geometrie hinausreicht.
     pub bounds: [Vec3; 2],
+    /// Mittlere UV-Dichte (UV-Einheiten pro Meter, 0 = keine UVs) fürs Texture Streaming.
+    pub uv_density: f32,
 }
 
 /// Teilbereich eines Meshes für [`GeometryBatch::push_mesh`]: Indizes `first_index..first_index+count`,
@@ -88,6 +90,11 @@ impl GeometryBatch {
                 index_count: slice.len() as u32,
                 sphere,
                 bounds,
+                uv_density: crate::texture_demand::uv_density(
+                    positions,
+                    uvs,
+                    slice.chunks_exact(3).map(|t| [t[0], t[1], t[2]].map(|i| (i + p.base_vertex) as usize)),
+                ),
             });
             out.push(Some(MeshId(self.meshes.len() as u32 - 1)));
         }

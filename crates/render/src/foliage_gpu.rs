@@ -46,6 +46,8 @@ pub(crate) struct FoliageGpu {
     draws: Vec<(FoliageDraw, bool)>,
     key: Option<(Mat4, Vec3, f32)>,
     pub dirty: bool,
+    /// Zellen oder Gruppen haben sich geändert (Texturbedarf neu rechnen).
+    pub need_changed: bool,
     pub stats: FoliageStats,
 }
 
@@ -161,6 +163,7 @@ impl FoliageGpu {
             draws: Vec::new(),
             key: None,
             dirty: true,
+            need_changed: true,
             stats: FoliageStats::default(),
         }
     }
@@ -258,6 +261,7 @@ impl FoliageGpu {
             }
         }
         let key = (view_proj, cam, factor);
+        self.need_changed |= changed || self.dirty;
         if changed || self.dirty || self.key != Some(key) {
             let frustum = Frustum::from_view_proj(view_proj);
             let mut draws = Vec::new();

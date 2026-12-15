@@ -1,5 +1,5 @@
 //! Optionen des Ansicht-Menüs (nach dem Vorbild des GIANTS Editors): Anzeigen/Auswählbar-Filter,
-//! Qualitätsprofile, Texture Streaming und Kameramodi. Wird in der Konfiguration gespeichert.
+//! Qualitätsprofile und Kameramodi. Wird in der Konfiguration gespeichert.
 
 use serde::{Deserialize, Serialize};
 
@@ -210,49 +210,6 @@ impl QualityProfile {
     }
 }
 
-/// Ansicht → Texture Streaming → Verhalten.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StreamingMode {
-    /// Maximale Texturgröße aus den Einstellungen.
-    #[default]
-    Standard,
-    /// Nur die kleinste Mip-Stufe (Texturen höchstens 32 px).
-    Worst,
-    /// Kleine Mipchain (höchstens 256 px).
-    Min,
-    /// Alle Mips (ohne Größenbegrenzung).
-    Max,
-}
-
-/// Größte Kante, wenn keine Begrenzung gilt.
-pub const ALL_MIPS: u32 = 16384;
-
-impl StreamingMode {
-    pub const ALL: [StreamingMode; 4] = [StreamingMode::Standard, StreamingMode::Worst, StreamingMode::Min, StreamingMode::Max];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            StreamingMode::Standard => "Standard",
-            StreamingMode::Worst => "Schlechteste Qualität (1 mip)",
-            StreamingMode::Min => "Min. Qualität (Mipchain)",
-            StreamingMode::Max => "Max. Qualität (Alle mips)",
-        }
-    }
-}
-
-/// Tatsächlich geladene maximale Texturkante. Ohne Streaming werden alle Mips geladen.
-pub fn effective_texture_size(streaming: bool, mode: StreamingMode, max_size: u32) -> u32 {
-    if !streaming {
-        return ALL_MIPS;
-    }
-    match mode {
-        StreamingMode::Standard => max_size,
-        StreamingMode::Worst => 32,
-        StreamingMode::Min => 256,
-        StreamingMode::Max => ALL_MIPS,
-    }
-}
-
 /// Werte der Konfiguration, die ein Profil setzt.
 pub fn current_values(c: &AppConfig) -> ProfileValues {
     ProfileValues {
@@ -273,8 +230,9 @@ impl AppConfig {
         if p.values() == Some(current_values(self)) { p } else { QualityProfile::Custom }
     }
 
-    pub fn effective_texture_size(&self) -> u32 {
-        effective_texture_size(self.texture_streaming, self.streaming_mode, self.texture_max_size)
+    /// Budget des Texture Streamings in Bytes (`None` = aus).
+    pub fn streaming_budget(&self) -> Option<u64> {
+        self.texture_streaming.then(|| (self.texture_budget_mb as u64) << 20)
     }
 }
 
@@ -314,14 +272,5 @@ mod tests {
         c.shadow_distance = 123.0;
         assert_eq!(c.active_profile(), QualityProfile::Custom, "manuell geändert");
         assert_eq!(AppConfig::default().active_profile(), QualityProfile::Custom);
-    }
-
-    #[test]
-    fn streaming_limits_the_loaded_texture_size() {
-        assert_eq!(effective_texture_size(true, StreamingMode::Standard, 2048), 2048);
-        assert_eq!(effective_texture_size(true, StreamingMode::Worst, 2048), 32);
-        assert_eq!(effective_texture_size(true, StreamingMode::Min, 2048), 256);
-        assert_eq!(effective_texture_size(true, StreamingMode::Max, 2048), ALL_MIPS);
-        assert_eq!(effective_texture_size(false, StreamingMode::Worst, 2048), ALL_MIPS, "aus = alle Mips");
     }
 }
