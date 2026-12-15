@@ -1298,9 +1298,6 @@ impl BetterGeApp {
         let planes_changed = std::mem::take(&mut changes.planes_changed);
         let heights_changed = std::mem::take(&mut changes.heights_changed);
         let weights_changed = std::mem::take(&mut changes.weights_changed);
-        if !heights_changed.is_empty() {
-            self.panels.viewport.fields.invalidate();
-        }
         let spline_changes = scene::ChangeSet {
             structure_changed: changes.structure_changed,
             attributes_changed: changes.attributes_changed.clone(),
@@ -1381,11 +1378,14 @@ impl BetterGeApp {
             }
             self.materials_dirty = true;
         }
-        // Terrain-Pinsel: geänderte Höhen (GPU, LOD, CPU-Kopie) und Weights hochladen
+        // Terrain-Pinsel: geänderte Höhen und Weights hochladen
         if !heights_changed.is_empty() {
             o.terrain = None; // Renderer kann die LOD-Daten jetzt direkt ändern.
             for rect in coalesce_rects(&heights_changed) {
                 res.scene.update_terrain_heights(&rs.queue, rect.map(|v| v as u32));
+                if let Some(t) = res.scene.terrain() {
+                    self.panels.viewport.fields.refresh_heights(t, rect);
+                }
             }
             o.terrain = res.scene.shared_terrain();
             ctx.request_repaint();
@@ -1407,6 +1407,9 @@ impl BetterGeApp {
         // Field Toolkit: geänderte Density Maps an Feldboden und Foliage geben (betroffene Zellen neu erzeugen)
         if !planes_changed.is_empty() {
             let defs = o.map.plane_defs();
+            if defs.iter().any(|d| d.name == scene::fields::paint::FARMLAND_LAYER && planes_changed.iter().any(|(id, _)| *id == d.file_id)) {
+                self.panels.field_toolkit.invalidate_list();
+            }
             let base = o.map.base_dir();
             for (file_id, rect) in &planes_changed {
                 // Feldboden: geändertes Rechteck in die GPU-Ground-Map (Malen, Undo/Redo)

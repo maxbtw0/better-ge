@@ -132,6 +132,29 @@ impl FieldViewState {
         self.cache = None;
     }
 
+    /// Die Feldpolygone bleiben beim Formen unverändert. Nur betroffene
+    /// Stützpunkte der bereits triangulierten Anzeige neu auflegen.
+    pub fn refresh_heights(&mut self, t: &TerrainData, [x, z, w, h]: [usize; 4]) {
+        let Some(cache) = &mut self.cache else { return };
+        let inv = t.model.inverse();
+        let refresh = |p: &mut Vec3, lift: f32| {
+            let local = inv.transform_point3(Vec3::new(p.x, 0.0, p.z));
+            let u = local.x / t.units_per_pixel + (t.width - 1) as f32 * 0.5;
+            let v = local.z / t.units_per_pixel + (t.height - 1) as f32 * 0.5;
+            if u + 1.0 > x as f32 && u < (x + w) as f32 && v + 1.0 > z as f32 && v < (z + h) as f32 {
+                if let Some(y) = t.height_at_local(local.x, local.z) {
+                    p.y = t.model.transform_point3(Vec3::new(local.x, y, local.z)).y + lift;
+                }
+            }
+        };
+        for f in &mut cache.fields {
+            for p in &mut f.outline { refresh(p, 0.15); }
+            for p in f.label.iter_mut().chain(f.triangles.iter_mut().flatten()).chain(f.frame.iter_mut().flatten()) {
+                refresh(p, 0.1);
+            }
+        }
+    }
+
     fn rebuild(&mut self, o: &OpenMap) {
         let rev = o.map.scene_revision();
         let sel = o.map.selection.nodes().to_vec();

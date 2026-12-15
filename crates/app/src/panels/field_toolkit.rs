@@ -51,6 +51,10 @@ impl Default for FieldToolkitState {
 }
 
 impl FieldToolkitState {
+    pub fn invalidate_list(&mut self) {
+        self.list = None;
+    }
+
     /// Neue Map geöffnet.
     pub fn reset(&mut self) {
         *self = Self { ground_value: self.ground_value, ground_angle: self.ground_angle, simplify_threshold: self.simplify_threshold, ..Default::default() };
@@ -187,7 +191,7 @@ pub fn ui(
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
         return;
     };
-    let rev = o.map.revision();
+    let rev = o.map.scene_revision();
     if st.list.as_ref().is_none_or(|(r, _)| *r != rev) {
         st.list = Some((rev, rows(o)));
     }
