@@ -76,6 +76,24 @@ fn heights(map: &MapDocument) -> Vec<u16> {
 }
 
 #[test]
+fn raster_strokes_keep_scene_caches_and_limit_history() {
+    let mut map = open(&make_map("bettereditor_brush_limits"));
+    let rev = map.scene_revision();
+    map.set_undo_steps(2);
+    for i in 1..=4 {
+        map.begin_stroke("height");
+        map.edit_heights("x", [0, 0, 1, 1], |g, _| g.data[0] = i).unwrap();
+        map.end_stroke();
+    }
+    assert!(map.undo() && map.undo() && !map.undo());
+    assert_eq!(map.heightmap().unwrap().data[0], 2);
+    map.set_undo_steps(1);
+    assert!(map.redo() && !map.redo());
+    assert_eq!(map.heightmap().unwrap().data[0], 3);
+    assert_eq!(map.scene_revision(), rev);
+}
+
+#[test]
 fn a_raise_stroke_is_one_undo_step_and_undo_restores_exactly() {
     let p = make_map("bettereditor_brush_raise");
     let mut map = open(&p);

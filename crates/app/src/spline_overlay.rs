@@ -281,7 +281,7 @@ impl SplineViewState {
         if changes.structure_changed || !changes.attributes_changed.is_empty() {
             self.nodes = None;
         }
-        let key = (map.revision(), map.selection.nodes().to_vec());
+        let key = (map.scene_revision(), map.selection.nodes().to_vec());
         if self.uploaded.as_ref() == Some(&key) {
             return None;
         }

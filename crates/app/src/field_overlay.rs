@@ -133,7 +133,7 @@ impl FieldViewState {
     }
 
     fn rebuild(&mut self, o: &OpenMap) {
-        let rev = o.map.revision();
+        let rev = o.map.scene_revision();
         let sel = o.map.selection.nodes().to_vec();
         if self.cache.as_ref().is_some_and(|c| c.revision == rev && c.selection == sel) {
             return;

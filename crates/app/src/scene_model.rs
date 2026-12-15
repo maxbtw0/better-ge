@@ -61,8 +61,8 @@ pub struct BoneCache {
 
 impl BoneCache {
     pub fn get(&mut self, map: &MapDocument) -> &HashSet<NodeId> {
-        if self.revision != Some(map.revision()) {
-            self.revision = Some(map.revision());
+        if self.revision != Some(map.scene_revision()) {
+            self.revision = Some(map.scene_revision());
             self.bones = skin_bones(map);
         }
         &self.bones

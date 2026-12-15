@@ -36,6 +36,7 @@ pub struct Settings {
     pub gpu_backend: GpuBackend,
     pub vsync: bool,
     pub texture_max_size: u32,
+    pub undo_steps: usize,
     pub continuous_repaint: bool,
     pub keybinds: Keybinds,
     pub toolbar: ToolbarConfig,
@@ -84,6 +85,7 @@ impl From<&AppConfig> for Settings {
             gpu_backend: config.gpu_backend,
             vsync: config.vsync,
             texture_max_size: config.texture_max_size,
+            undo_steps: config.undo_steps.clamp(1, 256),
             continuous_repaint: config.continuous_repaint,
             keybinds: config.keybinds.clone(),
             toolbar: config.toolbar.clone(),
@@ -133,6 +135,7 @@ impl Settings {
         config.gpu_backend = self.gpu_backend;
         config.vsync = self.vsync;
         config.texture_max_size = self.texture_max_size;
+        config.undo_steps = self.undo_steps.clamp(1, 256);
         config.continuous_repaint = self.continuous_repaint;
         config.keybinds.clone_from(&self.keybinds);
         config.toolbar.clone_from(&self.toolbar);
@@ -660,6 +663,11 @@ impl SettingsWindow {
                         }
                     })
                     .response
+            });
+        });
+        card(ui, theme, "Verlauf", |ui| {
+            row(ui, theme, "Undo-Schritte", "1 bis 256 Schritte. Beim Verkleinern werden ältere Schritte verworfen.", |ui| {
+                ui.add(egui::DragValue::new(&mut draft.undo_steps).range(1..=256))
             });
         });
         card(ui, theme, "Objekttransformation", |ui| {

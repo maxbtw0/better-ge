@@ -1034,6 +1034,7 @@ impl BetterGeApp {
             tracing::warn!("Terrain: {n}");
         }
         let mut map = map;
+        map.set_undo_steps(self.config.undo_steps);
         if let Some(t) = &terrain_cpu {
             map.attach_heightmap(terrain::Grid::from_vec(t.width as usize, t.height as usize, t.heights.clone()));
         }
@@ -1663,6 +1664,9 @@ impl BetterGeApp {
         }
         let game_dir_changed = next.game_dir != self.config.game_dir;
         self.config = next;
+        if let Some(o) = &mut self.panels.open {
+            o.map.set_undo_steps(self.config.undo_steps);
+        }
         if game_dir_changed {
             if let Some(o) = &mut self.panels.open {
                 o.map.set_path_config(self.config.paths());

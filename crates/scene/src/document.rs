@@ -90,6 +90,7 @@ pub struct MapDocument {
     pub(crate) stroke: Option<crate::terrain_edit::Stroke>,
     /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
     pub(crate) revision: u64,
+    scene_revision: u64,
     max_node_id: u32,
     pin_persp: bool,
     timings: LoadTimings,
@@ -214,6 +215,7 @@ impl MapDocument {
             rasters: Default::default(),
             stroke: None,
             revision: 0,
+            scene_revision: 0,
             max_node_id,
             pin_persp: false,
             timings: *timings,
@@ -419,6 +421,7 @@ impl MapDocument {
         }
         self.shapes_index = shapes.id_index();
         self.shapes_dirty = true;
+        self.scene_revision += 1;
         self.revision += 1;
         self.changes.meshes_changed.push(d.shape_id);
     }
@@ -721,6 +724,15 @@ impl MapDocument {
         self.revision
     }
 
+    /// Änderungen an Nodes, Meshes und Splines, ohne Rasterbearbeitungen.
+    pub fn scene_revision(&self) -> u64 {
+        self.scene_revision
+    }
+
+    pub fn set_undo_steps(&mut self, steps: usize) {
+        self.history.set_limit(steps);
+    }
+
     fn record_edit(&mut self, label: impl Into<String>, delta: Delta) {
         self.revision += 1;
         self.after_deltas(std::slice::from_ref(&delta));
@@ -804,6 +816,7 @@ impl MapDocument {
         }
         let before = std::mem::replace(&mut s.points, points.clone());
         self.shapes_dirty = true;
+        self.scene_revision += 1;
         self.revision += 1;
         self.changes.splines_changed.push(shape_id);
         let delta = history::SplineDelta { shape_id, before, after: points };
@@ -837,6 +850,7 @@ impl MapDocument {
         if deltas.is_empty() {
             return;
         }
+        self.scene_revision += 1;
         self.revision += 1;
         self.shapes_dirty = true;
         let ordered: Vec<&history::SplineDelta> = if undo { deltas.iter().rev().collect() } else { deltas.iter().collect() };
@@ -1101,7 +1115,7 @@ impl MapDocument {
         self.history.undo.clear();
         self.history.redo.clear();
         self.history.open = None;
-        self.history.saved_id = if modified { u64::MAX } else { 0 };
+        self.history.saved_id = if modified { u64::MAX } else { self.history.top_id() };
     }
 
     /// Unsaved changes (i3d edits since open/save, or modified shapes).
@@ -1572,6 +1586,8 @@ impl MapDocument {
 
     /// Update derived data after deltas were applied/undone/redone and queue change events.
     fn after_deltas(&mut self, deltas: &[Delta]) {
+        if deltas.is_empty() { return; }
+        self.scene_revision += 1;
         self.revision += 1;
         if deltas.iter().any(|d| d.structural) {
             let attr: Vec<NodeId> = deltas.iter().flat_map(|d| d.attr_nodes.iter().copied()).collect();

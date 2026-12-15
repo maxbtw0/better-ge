@@ -178,6 +178,9 @@ pub(crate) struct History {
     pub undo: Vec<Entry>,
     pub redo: Vec<Entry>,
     next_id: u64,
+    limit: Option<usize>,
+    // Zustand unmittelbar vor dem ältesten noch erreichbaren Schritt.
+    base_id: u64,
     /// id of the top undo entry at the last save (0 = empty history)
     pub saved_id: u64,
     /// open transaction
@@ -199,7 +202,7 @@ impl History {
     }
 
     pub fn top_id(&self) -> u64 {
-        self.undo.last().map_or(0, |e| e.id)
+        self.undo.last().map_or(self.base_id, |e| e.id)
     }
 
     pub fn push(&mut self, entry: Entry) {
@@ -208,5 +211,23 @@ impl History {
         }
         self.redo.clear();
         self.undo.push(entry);
+        self.trim();
+    }
+
+    pub fn set_limit(&mut self, steps: usize) {
+        self.limit = Some(steps.clamp(1, 256));
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let limit = self.limit.unwrap_or(32);
+        if self.undo.len() > limit {
+            let count = self.undo.len() - limit;
+            self.base_id = self.undo[count - 1].id;
+            self.undo.drain(..count);
+        }
+        // Redo läuft rückwärts. Die dem aktuellen Zustand nächsten Schritte behalten.
+        let excess = (self.undo.len() + self.redo.len()).saturating_sub(limit);
+        self.redo.drain(..excess);
     }
 }

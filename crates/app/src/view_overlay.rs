@@ -38,8 +38,8 @@ pub struct IconCache {
 
 impl IconCache {
     fn refresh(&mut self, map: &MapDocument) -> &[(NodeId, NodeKind)] {
-        if self.revision != Some(map.revision()) {
-            self.revision = Some(map.revision());
+        if self.revision != Some(map.scene_revision()) {
+            self.revision = Some(map.scene_revision());
             self.nodes = map
                 .nodes()
                 .iter()

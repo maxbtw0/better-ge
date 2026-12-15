@@ -24,6 +24,7 @@ pub struct AppConfig {
     pub transform_guides: bool,
     #[serde(skip_serializing_if = "crate::keybinds::Keybinds::is_default")]
     pub keybinds: crate::keybinds::Keybinds,
+    pub undo_steps: usize,
     /// Immer neu zeichnen (Benchmark/Debug); sonst reaktiv.
     pub continuous_repaint: bool,
     pub show_grid: bool,
@@ -270,6 +271,7 @@ impl Default for AppConfig {
             transform_guides: true,
             nav_speed: 30.0,
             keybinds: Default::default(),
+            undo_steps: 32,
             continuous_repaint: false,
             show_grid: true,
             show_axes: true,
