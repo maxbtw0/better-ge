@@ -126,6 +126,7 @@ impl MaterialCache {
 
 pub struct TextureManager {
     cache: MaterialCache,
+    pending: usize,
     caps: TextureCaps,
     opts: LoadOptions,
     entries: HashMap<TexKey, TexState>,
@@ -172,6 +173,7 @@ impl TextureManager {
             upload_budget: 96 << 20,
             shaders: ShaderCache::default(),
             cache: MaterialCache::default(),
+            pending: 0,
         }
     }
 
@@ -228,6 +230,7 @@ impl TextureManager {
             self.started = Some(Instant::now());
             self.load_seconds = None;
         }
+        self.pending += new.len();
         let generation = self.generation.load(Ordering::SeqCst);
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,6 +253,7 @@ impl TextureManager {
         self.shaders = ShaderCache::default();
         self.cache = MaterialCache::default();
         self.entries.clear();
+        self.pending = 0;
         self.warned.clear();
         self.started = None;
         self.load_seconds = None;
@@ -263,7 +267,8 @@ impl TextureManager {
         let generation = self.generation.load(Ordering::SeqCst);
         let mut budget = self.upload_budget as i64;
         let mut changed = false;
-        while budget > 0 {
+        let start = Instant::now();
+        while budget > 0 && (!changed || start.elapsed() < std::time::Duration::from_millis(6)) {
             let done = match self.results.try_recv() {
                 Ok(d) => d,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
@@ -302,6 +307,7 @@ impl TextureManager {
                     e
                 }
             };
+            self.pending -= 1;
             self.cache.invalidate(&done.key);
             self.entries.insert(done.key, state);
             changed = true;
@@ -326,7 +332,7 @@ impl TextureManager {
     }
 
     pub fn pending(&self) -> usize {
-        self.entries.values().filter(|s| matches!(s, TexState::Pending)).count()
+        self.pending
     }
 
     pub fn is_idle(&self) -> bool {

@@ -79,11 +79,12 @@ pub struct Bench {
     start: Option<f64>,
     frames: Vec<f64>,
     loading: Vec<f64>,
+    ready_frames: u8,
 }
 
 impl Bench {
     pub fn new(duration: f32) -> Self {
-        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new() }
+        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new(), ready_frames: 0 }
     }
 
     /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
@@ -156,6 +157,7 @@ pub struct BetterGeApp {
     render_ctx: Option<egui::Context>,
     refs_reported: bool,
     arena_hint: Option<crate::loader::ArenaHint>,
+    shaders_pending: bool,
     /// „Neu“ bestätigt: leere Map im nächsten Frame einsetzen (braucht den wgpu-Zustand des Frames).
     new_map_pending: bool,
     /// Sitzung mit Blender (Datei → In Blender öffnen).
@@ -260,7 +262,7 @@ impl BetterGeApp {
             show_controls_help: false,
             show_about: false,
             scripts: crate::scripts::ScriptList::default(),
-            load_started: load_job.as_ref().map(|_| started),
+            load_started: Some(started),
             load_job,
             confirm: None,
             allow_close: false,
@@ -279,6 +281,7 @@ impl BetterGeApp {
             start_select: select,
             refs_reported: false,
             arena_hint: None,
+            shaders_pending: false,
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
             blender: Default::default(),
@@ -1051,6 +1054,28 @@ impl BetterGeApp {
         }
         self.panels.scenegraph.reset();
         self.panels.object_clipboard = None;
+        // Referenzdateien im Hintergrund laden (Map ist sofort ohne sie sichtbar)
+        let notify = {
+            let c = self.render_ctx.clone();
+            std::sync::Arc::new(move || {
+                if let Some(c) = &c {
+                    c.request_repaint();
+                }
+            })
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8);
+        let mut refs = RefLibrary::new(map.path_config().clone(), workers, notify);
+        refs.request_near_camera(&map, &self.panels.viewport.camera);
+        tracing::info!("{} Referenzdateien angefordert", refs.files().len());
+        self.refs_reported = false;
+        let foliage = {
+            let c = self.render_ctx.clone();
+            crate::foliage::FoliageState::start(&map, move || {
+                if let Some(c) = &c {
+                    c.request_repaint();
+                }
+            })
+        };
         let terrain_tex = {
             let c = self.render_ctx.clone();
             crate::terrain_tex::TerrainTexState::start(&map, move || {
@@ -1083,28 +1108,6 @@ impl BetterGeApp {
         }
         self.materials_dirty = true;
         self.panels.material.reset();
-        // Referenzdateien im Hintergrund laden (Map ist sofort ohne sie sichtbar)
-        let notify = {
-            let c = self.render_ctx.clone();
-            std::sync::Arc::new(move || {
-                if let Some(c) = &c {
-                    c.request_repaint();
-                }
-            })
-        };
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8);
-        let mut refs = RefLibrary::new(map.path_config().clone(), workers, notify);
-        refs.request_map(&map);
-        tracing::info!("{} Referenzdateien angefordert", refs.files().len());
-        self.refs_reported = false;
-        let foliage = {
-            let c = self.render_ctx.clone();
-            crate::foliage::FoliageState::start(&map, move || {
-                if let Some(c) = &c {
-                    c.request_repaint();
-                }
-            })
-        };
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -1461,10 +1464,11 @@ impl BetterGeApp {
         if o.foliage.busy || res.scene.stats().foliage.pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
-        if res.scene.shaders_pending() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
         let refs_pending = o.refs.pending();
+        let streaming = refs_pending > 0 || o.foliage.busy;
+        if streaming {
+            res.scene.defer_shader_updates(&rs.device, &rs.queue, true);
+        }
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1548,6 +1552,15 @@ impl BetterGeApp {
             }
             ctx.request_repaint();
         }
+        if !streaming {
+            res.scene.defer_shader_updates(&rs.device, &rs.queue, false);
+        }
+        // Auch bei ausgeblendetem Viewport abgeschlossene Shader übernehmen.
+        res.scene.pump_mesh_shaders(&rs.device, &rs.queue);
+        self.shaders_pending = res.scene.shaders_pending();
+        if self.shaders_pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if !rebuild && !appended && slots.is_empty() && terrain.is_none() && !decals_dirty {
             return;
         }
@@ -1592,11 +1605,20 @@ impl BetterGeApp {
             let ready = self.panels.open.is_some() && self.load_job.is_none() && self.bench_ready();
             let b = self.bench.as_mut().unwrap();
             b.loading.push(now);
-            if !ready { return; }
+            // Die Renderstatistik (u.a. Foliage) stammt vom vorigen Frame.
+            b.ready_frames = if ready { b.ready_frames + 1 } else { 0 };
+            if b.ready_frames < 2 { return; }
             let mut times: Vec<_> = b.loading.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
             times.sort_by(f64::total_cmp);
             let pct = |p| times.get(times.len() * p / 100).copied().unwrap_or(0.0);
             let ms = self.load_started.map_or(0, |t| t.elapsed().as_millis());
+            if let Some(rs) = &self.render_state {
+                let r = rs.renderer.read();
+                if let Some(res) = r.callback_resources.get::<ViewportResources>() {
+                    let (geometry, instances) = res.scene.geometry_capacity();
+                    tracing::info!("GPU-Puffer bei Ladende: Geometrie {} MiB, Instanzen {} MiB", geometry >> 20, instances >> 20);
+                }
+            }
             let report = format!("Start bis Ressourcen bereit: {ms} ms, {} Ladeframes, P95 {:.2} ms, P99 {:.2} ms", times.len(), pct(95usize), pct(99usize));
             tracing::info!("{report}");
             eprintln!("{report}");
@@ -1630,7 +1652,7 @@ impl BetterGeApp {
     }
 
     fn bench_ready(&self) -> bool {
-        self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
+        !self.shaders_pending && self.panels.textures.as_ref().is_none_or(|t| t.is_idle())
             && self.panels.open.as_ref().is_none_or(|o| references_ready(o.refs.pending(), o.sync.references_pending()) && !o.terrain_tex.busy() && !o.foliage.busy)
             && self.panels.viewport.stats.foliage.pending == 0
     }

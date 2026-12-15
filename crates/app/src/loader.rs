@@ -43,8 +43,10 @@ impl ArenaHint {
         let stamp = source.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         let path = cache_path(source, "arena")?;
         let mut sizes = [0; 2];
-        if let Ok(bytes) = std::fs::read(&path) {
-            if bytes.len() == 32 && bytes[..16] == stamp.to_le_bytes() {
+        use std::io::Read;
+        let mut bytes = [0; 32];
+        if let Ok(mut file) = std::fs::File::open(&path) {
+            if file.read_exact(&mut bytes).is_ok() && bytes[..16] == stamp.to_le_bytes() {
                 sizes = [u64::from_le_bytes(bytes[16..24].try_into().unwrap()), u64::from_le_bytes(bytes[24..32].try_into().unwrap())];
                 if sizes.iter().any(|&v| v > 1 << 30 || v % 4 != 0) { sizes = [0; 2]; }
             }

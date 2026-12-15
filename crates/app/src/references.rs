@@ -359,6 +359,27 @@ impl RefLibrary {
         i
     }
 
+    /// Pro Datei zählt die nächste Instanz, bei gleicher Distanz bleibt die
+    /// Reihenfolge unabhängig von der HashMap stabil.
+    pub fn request_near_camera(&mut self, map: &MapDocument, camera: &crate::camera::EditorCamera) {
+        let mut nearest = HashMap::new();
+        let forward = camera.forward();
+        for &node in map.nodes() {
+            if map.kind(node) != NodeKind::ReferenceNode { continue; }
+            let Some(file) = map.reference_file(node) else { continue };
+            let distance = map.world_matrix(node).map_or(f32::INFINITY, |world| {
+                let delta = world.w_axis.truncate() - camera.position;
+                let penalty = if delta.dot(forward) < 0.0 { 4.0 } else { 1.0 };
+                delta.length_squared() * penalty
+            });
+            let entry = nearest.entry(file.file_id).or_insert((distance, &file.path));
+            entry.0 = entry.0.min(distance);
+        }
+        let mut paths: Vec<_> = nearest.into_values().collect();
+        paths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+        for (_, path) in paths { self.request(path); }
+    }
+
     /// Alle Referenzdateien der Map anfordern.
     pub fn request_map(&mut self, map: &MapDocument) {
         self.request_nodes(map, map.nodes().iter().copied());

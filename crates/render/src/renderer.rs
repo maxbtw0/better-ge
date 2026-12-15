@@ -1011,6 +1011,7 @@ pub struct SceneRenderer {
     /// GSL-Programm je Material (für die Indizes nach einem Shader-Wechsel).
     material_programs: Vec<Option<std::sync::Arc<crate::gsl::Program>>>,
     shader_job: Option<ShaderJob>,
+    defer_shader_rebuild: bool,
     /// Warnung „zu viele Instanzen“ schon ausgegeben.
     instance_limit_warned: bool,
     mesh_pipelines: Vec<wgpu::RenderPipeline>,
@@ -1754,6 +1755,7 @@ impl SceneRenderer {
             built_for: Vec::new(),
             material_programs: Vec::new(),
             shader_job: None,
+            defer_shader_rebuild: false,
             instance_limit_warned: false,
             mesh_pipelines,
             mesh_wire_pipeline,
@@ -2030,6 +2032,7 @@ impl SceneRenderer {
             self.install_mesh_shaders(device, queue, s);
             return;
         }
+        if self.defer_shader_rebuild { return; }
         let current = self.programs == self.wanted_programs || self.built_for == self.wanted_programs;
         if self.shader_job.is_some() || (current && self.active_terrain == terrain) {
             return;
@@ -2070,7 +2073,7 @@ impl SceneRenderer {
     }
 
     /// Übernimmt einen fertigen Shader-Neubau (nicht blockierend) und stößt ggf. den nächsten an.
-    fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let Some(job) = &mut self.shader_job else { return };
         let received = job.rx.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv();
         match received {
@@ -2084,6 +2087,14 @@ impl SceneRenderer {
                 self.shader_job = None;
                 tracing::error!("Neubau der Mesh-Shader abgebrochen");
             }
+        }
+    }
+
+    /// Während Referenzen eintreffen, nur die endgültige Kombination
+    /// übersetzen. Die vorhandenen Pipelines zeichnen die Vorschau.
+    pub fn defer_shader_updates(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, defer: bool) {
+        if std::mem::replace(&mut self.defer_shader_rebuild, defer) && !defer {
+            self.request_mesh_shaders(device, queue);
         }
     }
 
