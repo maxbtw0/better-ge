@@ -66,7 +66,19 @@ pub struct Deformed {
 struct SkinNode {
     node: NodeId,
     shape_id: u32,
+    /// `skinBindNodeIds`, aus dem `bones` stammt.
+    list: String,
     bones: Vec<Option<NodeId>>,
+}
+
+/// shapeId und `skinBindNodeIds`, falls `n` ein Shape mit Skin ist.
+fn skin_attributes(map: &MapDocument, table: &MeshTable, n: NodeId) -> Option<(u32, String)> {
+    if map.kind(n) != NodeKind::Shape {
+        return None;
+    }
+    let shape_id = map.attr(n, "shapeId")?.trim().parse::<u32>().ok()?;
+    table.shapes.get(&shape_id)?.skin.as_ref()?;
+    Some((shape_id, map.attr(n, "skinBindNodeIds")?.to_string()))
 }
 
 /// Skin-Shapes einer Map, ihre Bind-Pose und die zuletzt angewandte Verformung.
@@ -90,14 +102,7 @@ impl Skinning {
         let mut ids: Option<HashMap<u32, NodeId>> = None;
         self.nodes.clear();
         for &n in map.nodes() {
-            if map.kind(n) != NodeKind::Shape {
-                continue;
-            }
-            let Some(shape_id) = map.attr(n, "shapeId").and_then(|v| v.trim().parse::<u32>().ok()) else { continue };
-            if table.shapes.get(&shape_id).and_then(|s| s.skin.as_ref()).is_none() {
-                continue;
-            }
-            let Some(list) = map.attr(n, "skinBindNodeIds") else { continue };
+            let Some((shape_id, list)) = skin_attributes(map, table, n) else { continue };
             let ids = ids.get_or_insert_with(|| map.nodes().iter().filter_map(|&b| Some((map.node_id_attr(b)?, b))).collect());
             let bones: Vec<Option<NodeId>> = list.split_ascii_whitespace().map(|v| v.parse::<u32>().ok().and_then(|id| ids.get(&id).copied())).collect();
             for b in std::iter::once(n).chain(bones.iter().flatten().copied()) {
@@ -105,7 +110,7 @@ impl Skinning {
                     self.bind.entry(b).or_insert(w);
                 }
             }
-            self.nodes.push(SkinNode { node: n, shape_id, bones });
+            self.nodes.push(SkinNode { node: n, shape_id, list, bones });
         }
         self.palettes.retain(|n, _| map.is_node(*n));
     }
@@ -113,7 +118,18 @@ impl Skinning {
     /// Skin-Shapes, deren Verformung sich durch `changes` geändert haben kann. `rebuilt`: Instanzen wurden neu
     /// extrahiert (Struktur geändert) → Skins neu sammeln.
     pub fn affected(&mut self, map: &MapDocument, table: &MeshTable, changes: &ChangeSet, rebuilt: bool) -> Vec<NodeId> {
-        if rebuilt || changes.structure_changed || !changes.attributes_changed.is_empty() {
+        // Jede Kamerabewegung und jedes Verschieben meldet Attributänderungen: nur neu sammeln (Suche über die ganze
+        // Map), wenn sich Skins wirklich geändert haben.
+        let skins_changed = || {
+            let mut nodes: Vec<NodeId> = changes.attributes_changed.iter().copied().filter(|&n| map.is_node(n)).collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            nodes.into_iter().any(|n| {
+                let known = self.nodes.iter().find(|s| s.node == n);
+                skin_attributes(map, table, n) != known.map(|s| (s.shape_id, s.list.clone()))
+            })
+        };
+        if rebuilt || changes.structure_changed || skins_changed() {
             self.collect(map, table);
             return self.nodes.iter().map(|s| s.node).collect();
         }
@@ -310,6 +326,26 @@ mod tests {
         let d = skin.deform(&map, &table, hose).expect("zurück");
         assert!(close(d.positions[1], [0.0, 1.0, 0.0]));
         assert!(skin.deformed_nodes().is_empty());
+    }
+
+    /// Kamera und unbeteiligte Nodes dürfen keine Suche über die ganze Map auslösen (27 statt 70 FPS auf mapUS).
+    #[test]
+    fn unrelated_changes_do_not_touch_skins() {
+        let mut map = map();
+        let (_, table) = build_geometry(&map);
+        let mut skin = Skinning::new(&map, &table);
+        let hose = map.find_by_name("hose").unwrap();
+        map.set_persp_camera(Vec3::ONE, Vec3::ZERO).unwrap();
+        map.take_changes();
+        map.set_persp_camera(Vec3::splat(2.0), Vec3::ZERO).unwrap();
+        let c = map.take_changes();
+        assert!(!c.attributes_changed.is_empty() && !c.structure_changed);
+        assert_eq!(skin.affected(&map, &table, &c, false), Vec::<NodeId>::new(), "Kamera bewegt");
+        // Andere Bones am Skin: neu sammeln
+        map.execute(Command::SetAttribute { node: hose, name: "skinBindNodeIds".into(), value: Some("4 3".into()) }).unwrap();
+        let c = map.take_changes();
+        assert_eq!(skin.affected(&map, &table, &c, false), vec![hose]);
+        assert_eq!(skin.nodes[0].bones[0], map.find_by_name("joint1"));
     }
 
     /// Basegame-Beispiel des Nutzers: `hoses1` (gewichtet an den Hinterachs-Joints) folgt dem linken Achsschenkel.
