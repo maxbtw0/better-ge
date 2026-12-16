@@ -251,7 +251,7 @@ Himmel) nicht direkt vergleichbar. Abweichungen:
 | Kugel 26 (Spiegel) im GE schwarz, bei uns Himmel | GE zeigt kein Spiegelbild, unsere Ersatzspiegelung entfällt | belegt |
 | Relief bei uns härter (Kugeln 24, 29) | GE filtert stärker (Kantenglättung/Mip-Wahl) | Vermutung |
 
-**Nach der Korrektur (2026-12-16, gleiche GE-Bilder):** Alle deckenden Kugeln außer dem Spiegel liegen bei 0,93–1,05 der
+**Nach der Korrektur (2026-12-16, gleiche GE-Bilder):** Deckende Kugeln ohne Durchblick (Spiegel und Kugel 19 ausgenommen) liegen bei 0,93–1,05 der
 GE-Helligkeit, die fünf Referenzkugeln bei 1,00–1,04.
 
 | Befund | Lösung | Stand |
