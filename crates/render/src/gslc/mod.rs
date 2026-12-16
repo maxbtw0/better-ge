@@ -1469,5 +1469,59 @@ mod tests {
         crate::gsl::validate_programs(&programs).unwrap();
         eprintln!("{} Programme: {} KB WGSL, Validierung {:.1} s", programs.len(), source.len() / 1024, t.elapsed().as_secs_f32());
     }
-}
 
+    /// Abdeckung über alle Shader-XMLs des Basegames (bzw. `SHADER_DIR`): je Shader übersetzte Varianten und die
+    /// Gründe der Fehlschläge. Bericht statt Prüfung; misst den Fortschritt der allgemeinen Übersetzung.
+    #[test]
+    #[ignore = "benötigt das Basegame"]
+    fn coverage_report() {
+        let Some(base) = basegame() else { return };
+        let dir = std::env::var("SHADER_DIR").map_or_else(|_| base.join("data/shaders"), PathBuf::from);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.retain(|p| p.extension().is_some_and(|e| e == "xml"));
+        files.sort();
+        let (mut full, mut ok_all, mut count_all) = (0, 0, 0);
+        let mut reasons: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+        for path in &files {
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let xml = match ShaderXml::load(path) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("{name}: XML {e}");
+                    continue;
+                }
+            };
+            let read = reader(&base, path);
+            // Alle Custom-Maps gelten als belegt, sonst verdeckt „ohne Datei“ die Lücken des Übersetzers.
+            let custom: Vec<(String, u32)> = xml.textures.iter().enumerate().map(|(i, t)| (t.name.clone(), i as u32 + 1)).collect();
+            let mut names: Vec<Option<&str>> = vec![None];
+            names.extend(xml.variations.iter().map(|v| Some(v.name.as_str())));
+            let (mut ok, mut count) = (0, 0);
+            for v in &names {
+                for alpha in [false, true] {
+                    let r = resolve(&xml, &MaterialShaderInput { variation: *v, parameters: &[], custom_maps: &custom, alpha_blending: alpha });
+                    let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false };
+                    count += 1;
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&xml, &r, maps, &read)));
+                    match r.unwrap_or_else(|_| Err("Absturz des Übersetzers".into())) {
+                        Ok(_) => ok += 1,
+                        Err(e) => {
+                            let e: String = e.lines().next().unwrap_or("").chars().take(160).collect();
+                            reasons.entry(e).or_default().insert(name.clone());
+                        }
+                    }
+                }
+            }
+            full += (ok == count) as usize;
+            ok_all += ok;
+            count_all += count;
+            eprintln!("{:5.1} %  {ok:3}/{count:3}  {name}", 100.0 * ok as f32 / count as f32);
+        }
+        let mut reasons: Vec<_> = reasons.into_iter().collect();
+        reasons.sort_by_key(|r| std::cmp::Reverse(r.1.len()));
+        for (reason, shaders) in &reasons {
+            eprintln!("{:3}x {reason}  {:?}", shaders.len(), shaders.iter().take(6).collect::<Vec<_>>());
+        }
+        eprintln!("{full}/{} Shader vollständig, {ok_all}/{count_all} Konfigurationen", files.len());
+    }
+}
