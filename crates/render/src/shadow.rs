@@ -39,6 +39,10 @@ pub const SPLIT_LAMBDA: f32 = 0.9;
 /// 200 m, hier großzügiger wegen Hängen).
 pub const EXTRUSION: f32 = 400.0;
 
+/// Rand je Kaskade (Anteil am Radius). Ferne Kaskaden bleiben gültig, solange der Blick darin bleibt
+/// ([`Cascade::covers`]), und müssen nicht bei jeder Kamerabewegung neu gezeichnet werden.
+pub const MARGIN: [f32; CASCADES] = [0.0, 0.1, 0.15, 0.15];
+
 /// Kaskadengrenzen `[near, s1, …, far]` (Länge `n + 1`), Abstände entlang der Blickrichtung.
 pub fn cascade_splits(near: f32, far: f32, n: usize, lambda: f32) -> Vec<f32> {
     let near = near.max(1e-3);
@@ -89,8 +93,18 @@ pub struct Cascade {
     pub depth_range: f32,
     /// Light-Space-Box für das Caster-Culling (Rotation + min/max inkl. Extrusion).
     pub cull: LightBox,
+    /// Bereich, den der aktuelle Blick braucht: [`Self::cull`] ohne Rand, Extrusion zu drei Vierteln.
+    pub need: LightBox,
     /// Pseudo-Kameraposition auf der Sonnenseite (für Billboard-Ausrichtung im Shadow-Pass).
     pub light_pos: Vec3,
+}
+
+impl Cascade {
+    /// Reicht die mit `self` gezeichnete Shadow Map für den Blick von `wanted`?
+    pub fn covers(&self, wanted: &Cascade) -> bool {
+        let (have, need) = (&self.cull, &wanted.need);
+        self.texel == wanted.texel && have.rot == need.rot && have.min.cmple(need.min).all() && have.max.cmpge(need.max).all()
+    }
 }
 
 /// Achsenparallele Box im Lichtraum.
@@ -121,7 +135,7 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
     let splits = cascade_splits(near, s.distance.max(near + 1.0), CASCADES, SPLIT_LAMBDA);
     let rot = light_rotation(sun_dir);
     let res = s.resolution.max(16) as f32;
-    let mut out = [Cascade { view_proj: Mat4::IDENTITY, split_far: 0.0, texel: 0.0, depth_range: 1.0, cull: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, light_pos: Vec3::ZERO }; CASCADES];
+    let mut out = [Cascade { view_proj: Mat4::IDENTITY, split_far: 0.0, texel: 0.0, depth_range: 1.0, cull: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, need: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, light_pos: Vec3::ZERO }; CASCADES];
     for (i, o) in out.iter_mut().enumerate() {
         let (c, r) = if proj.w_axis.w == 1.0 {
             let half_depth = (splits[i + 1] - splits[i]) * 0.5;
@@ -130,7 +144,8 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
             slice_sphere(splits[i], splits[i + 1], tan_x, tan_y)
         };
         // Radius auf 1/16 m aufrunden: kleinste Rundungsschwankungen ändern die Texelgröße nicht
-        let r = (r * 16.0).ceil() / 16.0;
+        let inner = (r * 16.0).ceil() / 16.0;
+        let r = (inner * (1.0 + MARGIN[i]) * 16.0).ceil() / 16.0;
         let texel = 2.0 * r / res;
         let center = cam_pos + fwd * c;
         let mut lc = rot.transform_point3(center);
@@ -144,6 +159,11 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
         o.texel = texel;
         o.depth_range = near_z - far_z;
         o.cull = LightBox { rot, min: Vec3::new(lc.x - r, lc.y - r, far_z), max: Vec3::new(lc.x + r, lc.y + r, near_z) };
+        o.need = LightBox {
+            rot,
+            min: Vec3::new(lc.x - inner, lc.y - inner, lc.z - inner),
+            max: Vec3::new(lc.x + inner, lc.y + inner, lc.z + inner + 0.75 * EXTRUSION),
+        };
         o.light_pos = rot.inverse().transform_point3(Vec3::new(lc.x, lc.y, near_z));
     }
     out
@@ -251,6 +271,38 @@ mod tests {
             }
             assert_eq!(cs[CASCADES - 1].split_far, st.distance);
         }
+    }
+
+    /// Ferne Kaskaden überstehen kleine Bewegungen; sobald eine nicht mehr als ausreichend gilt, wird neu gezeichnet.
+    /// Solange sie ausreicht, liegt der Frustum-Abschnitt des neuen Blicks vollständig in der alten Shadow Map.
+    #[test]
+    fn cached_cascades_still_cover_the_moved_view() {
+        let st = ShadowSettings::default();
+        let pos = Vec3::new(100.0, 60.0, -40.0);
+        let (view, proj) = cam(pos, 0.3, -0.3);
+        let old = cascades(&view, &proj, 0.1, sun(), &st);
+        assert!(old.iter().all(|c| c.covers(c)));
+        let mut kept = [0; CASCADES];
+        for i in 1..60 {
+            let t = i as f32 * 3.0;
+            let (view, proj) = cam(pos + Vec3::new(0.3, 0.05, -0.2) * t, 0.3 + 0.004 * t, -0.3);
+            let new = cascades(&view, &proj, 0.1, sun(), &st);
+            let inv = view.inverse();
+            let (tx, ty) = (1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y);
+            let mut prev = 0.1;
+            for k in 0..CASCADES {
+                if old[k].covers(&new[k]) {
+                    kept[k] += 1;
+                    for (d, sx, sy) in [(prev, -1.0, -1.0), (new[k].split_far, 1.0, -1.0), (new[k].split_far, -1.0, 1.0), (new[k].split_far, 1.0, 1.0)] {
+                        let p = old[k].view_proj.project_point3(inv.transform_point3(Vec3::new(sx * tx * d, sy * ty * d, -d)));
+                        assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z), "Kaskade {k}, Schritt {i}: {p}");
+                    }
+                }
+                prev = new[k].split_far;
+            }
+        }
+        assert_eq!(kept[0], 0, "nahe Kaskade immer frisch");
+        assert!(kept[3] >= 5 && kept[3] < 59, "ferne Kaskade bleibt eine Weile gültig: {kept:?}");
     }
 
     /// Caster zwischen Sonne und Kaskade (außerhalb des Sichtbereichs) liegen noch in der Box und im Tiefenbereich.

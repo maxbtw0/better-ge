@@ -2591,11 +2591,29 @@ impl SceneRenderer {
         rebind |= self.shadow.ensure_resolution(device, if shadows_on { sh.resolution.clamp(256, 8192) } else { 1 });
         self.shadow.foliage = sh.foliage && st.show_foliage;
         let sun = st.sun_direction.normalize_or(Vec3::Y);
-        self.shadow.cascades = shadows_on.then(|| {
+        let wanted = shadows_on.then(|| {
             let near = (-camera.proj.inverse().project_point3(glam::Vec3::Z).z).max(0.05);
             let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
             crate::shadow::cascades(&camera.view, &camera.proj, near, sun, &s)
         });
+        let shadow_key = shadows_on.then_some((sun, sh));
+        if shadow_key != self.last_shadow {
+            self.cull_dirty = true;
+        }
+        // Shadow Map ungültig bei jeder Änderung von Einstellungen, Instanzen oder Materialien (auch neu geladene Texturen);
+        // Kamerabewegungen prüft `ShadowGpu::select` je Kaskade. Andere Auflösungen aus dem Streaming ändern nichts.
+        // Die Pixel-Lupe folgt der Maus und betrifft nur den Blit – sie darf die Shadow Map nicht ungültig machen.
+        let shadow_settings = RenderSettings { magnifier: None, ..self.settings };
+        let mut invalidate = self.last_settings != Some(shadow_settings) || self.cull_dirty || rebind;
+        invalidate |= self.set.dirty_all || !self.set.dirty.is_empty() || self.material_bind_dirty;
+        invalidate |= self.last_cull.is_none_or(|c| c.2 != self.settings.use_view_distance);
+        // BETTEREDITOR_SHADOW_ALWAYS: jedes Frame neu zeichnen (Benchmark „Kamera in Bewegung“)
+        static ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if invalidate || *ALWAYS.get_or_init(|| std::env::var_os("BETTEREDITOR_SHADOW_ALWAYS").is_some()) {
+            self.shadow.valid = false;
+        }
+        self.last_settings = Some(shadow_settings);
+        self.shadow.select(wanted);
         match &self.shadow.cascades {
             Some(cs) => {
                 let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
@@ -2611,23 +2629,6 @@ impl SceneRenderer {
             }
             None => queue.write_buffer(&self.shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled())),
         }
-        let shadow_key = shadows_on.then_some((sun, sh));
-        if shadow_key != self.last_shadow {
-            self.cull_dirty = true;
-        }
-        // Shadow Map ungültig bei jeder Änderung von Einstellungen, Kamera/Culling, Instanzen, Materialien/Texturen
-        // oder (mit Foliage-Schatten) jedem Frame, da Foliage-Zellen nachwachsen.
-        // Die Pixel-Lupe folgt der Maus und betrifft nur den Blit – sie darf die Shadow Map nicht ungültig machen.
-        let shadow_settings = RenderSettings { magnifier: None, ..self.settings };
-        let mut invalidate = self.last_settings != Some(shadow_settings) || self.cull_dirty || self.shadow.foliage || rebind;
-        invalidate |= self.set.dirty_all || !self.set.dirty.is_empty() || self.pool.dirty || self.material_bind_dirty;
-        invalidate |= self.last_cull != Some((camera.view_proj(), camera.position, self.settings.use_view_distance));
-        // BETTEREDITOR_SHADOW_ALWAYS: jedes Frame neu zeichnen (Benchmark „Kamera in Bewegung“)
-        static ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if invalidate || *ALWAYS.get_or_init(|| std::env::var_os("BETTEREDITOR_SHADOW_ALWAYS").is_some()) {
-            self.shadow.valid = false;
-        }
-        self.last_settings = Some(shadow_settings);
         if self.pool.dirty || self.material_bind_dirty {
             self.material_bind_group = Self::make_material_bind_group(device, &self.material_layout, &self.material_buf.buffer, &self.sampler, &self.pool);
             self.pool.dirty = false;
@@ -2676,14 +2677,18 @@ impl SceneRenderer {
         let key = (vp, camera.position, self.settings.use_view_distance);
         // Feinunterteilung fürs Feldboden-Displacement (Radius = Sichtweite des DisplacementLayer)
         let fine_radius = if self.displacement_factor() > 0.0 { self.ground_displacement.0 } else { 0.0 };
-        if self.cull_dirty || self.last_cull != Some(key) || self.last_fine != fine_radius {
+        // Casterlisten gibt es nur für die beim letzten Culling neu gezeichneten Kaskaden.
+        let lists_missing = (0..CASCADES).any(|k| self.shadow.redraw[k] && !self.shadow.listed[k]);
+        if self.cull_dirty || lists_missing || self.last_cull != Some(key) || self.last_fine != fine_radius {
             let t = Instant::now();
             let frustum = Frustum::from_view_proj(vp);
             let mut visible = std::mem::take(&mut self.visible);
             let mut draws = std::mem::take(&mut self.draws);
             match self.shadow.cascades {
                 Some(cs) => {
-                    let boxes = cs.map(|c| c.cull);
+                    let redraw = self.shadow.redraw;
+                    let boxes = std::array::from_fn(|k| if redraw[k] { cs[k].cull } else { LightBox { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY, ..cs[k].cull } });
+                    self.shadow.listed = redraw;
                     let mut sd = std::mem::take(&mut self.shadow.draws);
                     // Caster unter ~1,5 Texel Radius sind in der Kaskade kaum sichtbar
                     let sc = ShadowCull { boxes: &boxes, min_radius: cs.map(|c| c.texel * 1.5), draws: &mut sd };
@@ -2697,6 +2702,7 @@ impl SceneRenderer {
                 None => {
                     self.set.cull(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws);
                     self.shadow.draws.iter_mut().flatten().for_each(Vec::clear);
+                    self.shadow.listed = [false; CASCADES];
                 }
             }
             let slot = |p: u32| self.material_slots.get(self.set.cull[p as usize].material as usize).copied().unwrap_or(0);
@@ -2843,6 +2849,7 @@ impl SceneRenderer {
 
     fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        self.foliage.draw_depth(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
 
         if let Some(t) = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain && !t.chunk_list.is_empty()) {
             let wire = self.terrain_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);

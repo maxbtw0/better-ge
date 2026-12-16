@@ -50,6 +50,12 @@ pub(crate) struct ShadowGpu {
     indirect_start: [[u32; SHADOW_KINDS]; CASCADES],
     /// Shadow Map entspricht dem aktuellen Stand (Kamera, Caster, Materialien) → Pässe überspringen.
     pub valid: bool,
+    /// Womit jede Kaskade zuletzt gezeichnet wurde (`None` = veraltet).
+    rendered: [Option<Cascade>; CASCADES],
+    /// In diesem Frame neu zeichnen.
+    pub redraw: [bool; CASCADES],
+    /// Casterlisten in [`Self::draws`] vorhanden.
+    pub listed: [bool; CASCADES],
 }
 
 fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
@@ -174,7 +180,27 @@ impl ShadowGpu {
             indirect,
             indirect_start: [[0; SHADOW_KINDS]; CASCADES],
             valid: false,
+            rendered: [None; CASCADES],
+            redraw: [false; CASCADES],
+            listed: [false; CASCADES],
         }
+    }
+
+    /// Wählt die Kaskaden für `wanted`: gezeichnete bleiben, solange sie den Blick abdecken und sich nichts an der
+    /// Szene geändert hat. Setzt [`Self::cascades`] und [`Self::redraw`].
+    pub fn select(&mut self, wanted: Option<[Cascade; CASCADES]>) {
+        let Some(wanted) = wanted else {
+            (self.cascades, self.redraw) = (None, [false; CASCADES]);
+            return;
+        };
+        if !self.valid {
+            self.rendered = [None; CASCADES];
+        }
+        self.cascades = Some(std::array::from_fn(|k| {
+            let kept = self.rendered[k].filter(|r| !(self.foliage && k < 2) && r.covers(&wanted[k]));
+            self.redraw[k] = kept.is_none();
+            kept.map_or(wanted[k], |r| Cascade { split_far: wanted[k].split_far, ..r })
+        }));
     }
 
     /// Draw-Listen in den Indirect-Puffer schreiben (nach dem Culling).
@@ -230,8 +256,7 @@ impl ShadowGpu {
         queue.write_buffer(&self.cams[k], 0, bytes);
     }
 
-    /// Rendert alle Kaskaden (vor dem Hauptpass, im selben Encoder) – nur wenn sich seit dem letzten Mal etwas
-    /// geändert hat ([`Self::valid`]); die Editor-Kamera steht meist still.
+    /// Rendert die Kaskaden, die [`Self::select`] als veraltet markiert hat (vor dem Hauptpass, im selben Encoder).
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -243,11 +268,13 @@ impl ShadowGpu {
         foliage: &crate::foliage_gpu::FoliageGpu,
         meshes: &[MeshRange],
     ) {
-        if self.cascades.is_none() || self.bind_groups.len() != CASCADES || self.valid {
-            return;
-        }
+        let Some(cascades) = self.cascades.filter(|_| self.bind_groups.len() == CASCADES) else { return };
         self.valid = true;
         for k in 0..CASCADES {
+            if !std::mem::take(&mut self.redraw[k]) {
+                continue;
+            }
+            self.rendered[k] = Some(cascades[k]);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow pass"),
                 color_attachments: &[],

@@ -238,6 +238,8 @@ Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow
 - Attribute der mapUS-Sonne (nur gelesen, Richtwerte): `castShadowMap`, `depthMapResolution="2048"`,
   `shadowFarDistance="1000"`, `numShadowMapSplits="5"`, `shadowMapSplitDistancesParameter="0.9"`,
   `shadowExtrusionDistance="200"`, `depthMapBias`/`depthMapSlopeScaleBias`.
+- **Bei Kamerabewegung** wird nur die nächste Kaskade jedes Mal neu gezeichnet. Die übrigen haben 10–15 % Rand und bleiben
+  gültig, bis der Blick ihn verlässt (`Cascade::covers`) oder sich die Szene ändert.
 - **Cascaded Shadow Maps:** 4 Kaskaden (Depth32Float-Array), Grenzen log/linear gemischt (λ 0,9), Schattendistanz
   einstellbar (Standard 400 m). Je Kaskade Ortho-Projektion um die Bounding-Sphere des Frustum-Abschnitts (Größe
   unabhängig von der Blickrichtung), Zentrum im Lichtraum auf Texel gerastet → kein Flimmern beim Bewegen

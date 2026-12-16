@@ -19,7 +19,7 @@ struct FoliagePartGpu {
 @group(2) @binding(2) var<storage, read> f_parts: array<FoliagePartGpu>;
 
 struct FoliageOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -128,6 +128,27 @@ fn foliage_dither_keep(clip: vec4<f32>, fade: vec2<f32>) -> bool {
     return (fade.x >= 1.0 || noise >= 1.0 - fade.x) && noise < 1.0 - fade.y;
 }
 
+// Nur das Alpha aus sample_surface
+fn foliage_alpha(mat: Material, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    if (cam.material_options.y < 0.5) {
+        return mat.color.a;
+    }
+    if (mat.shader.z == ALPHA_MASK_RED || mat.shader.z == ALPHA_SEASONAL) {
+        if (mat.shader.y == 0u) {
+            return select(1.0, 2.0, mat.shader.z == ALPHA_SEASONAL);
+        }
+        let m = sample_tex(mat.shader.y, uv, ddx, ddy);
+        return select(m.r, m.r + m.g, mat.shader.z == ALPHA_SEASONAL);
+    }
+    if (mat.textures.x == 0u) {
+        return mat.color.a;
+    }
+    if (mat.shader.w != 0u) {
+        return sample_tex(mat.textures.x, uv * 0.5 + vec2<f32>(0.5, 0.0), ddx * 0.5, ddy * 0.5).a;
+    }
+    return sample_tex(mat.textures.x, uv, ddx, ddy).a;
+}
+
 @fragment
 fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let keep = foliage_dither_keep(in.clip, in.fade.xy);
@@ -177,6 +198,29 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
         c = debug_shade(debug_view(), dbg_in);
     }
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);
+}
+
+// Tiefen-Durchlauf vor dem Zeichnen: gleicher Ausschnitt wie fs_foliage bzw. fs_foliage_billboard, ohne Beleuchtung.
+// Danach beleuchtet die GPU je Pixel nur noch die vorderste Pflanze.
+@fragment
+fn fs_foliage_depth(in: FoliageOut) {
+    let mat = materials[in.material];
+    let ddx = dpdx(in.uv);
+    let ddy = dpdy(in.uv);
+    if (!foliage_dither_keep(in.clip, in.fade.xy) || foliage_alpha(mat, in.uv, ddx, ddy) < mat.params.x) {
+        discard;
+    }
+}
+
+@fragment
+fn fs_foliage_billboard_depth(in: FoliageOut) {
+    let mat = materials[in.material];
+    let ddx = dpdx(in.uv);
+    let ddy = dpdy(in.uv);
+    let a = mix(foliage_alpha(mat, in.uv + vec2<f32>(in.fade.z, 0.0), ddx, ddy), foliage_alpha(mat, in.uv + vec2<f32>(in.fade.w, 0.0), ddx, ddy), in.tile_w);
+    if (!foliage_dither_keep(in.clip, in.fade.xy) || a < mat.params.x) {
+        discard;
+    }
 }
 
 // Shadow-Pass: Alpha-Test (ohne Distanz-Dithering).
