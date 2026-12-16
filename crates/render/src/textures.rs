@@ -80,6 +80,8 @@ struct Slot {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     bytes: u64,
+    /// Plätze des Arrays ab diesem (0 = Schicht eines Arrays, gehört zum ersten Platz).
+    layers: u32,
 }
 
 /// Plätze des Binding-Arrays mit den hochgeladenen Texturen.
@@ -132,10 +134,50 @@ impl TexturePool {
         self.len() == 0
     }
 
+    /// Schichten der Textur `id` für den Shader: n = Array aus n aufeinanderfolgenden Plätzen, 0 = zwei Ebenen
+    /// übereinander (Animationsdaten) oder keine Textur.
+    pub fn layers(&self, id: TextureId) -> u32 {
+        self.slots.get(id.0 as usize).and_then(Option::as_ref).map_or(0, |s| {
+            if s.texture.format() == wgpu::TextureFormat::Rgba16Float { 0 } else { s.layers }
+        })
+    }
+
+    /// `n` aufeinanderfolgende freie Plätze.
+    fn allocate_run(&mut self, n: u32) -> Option<u32> {
+        self.free.sort_unstable();
+        let run = self.free.windows(n as usize).position(|w| w[w.len() - 1] - w[0] == n - 1);
+        if let Some(i) = run {
+            return self.free.drain(i..i + n as usize).next();
+        }
+        let first = self.slots.len() as u32;
+        (first + n <= self.caps.slots).then(|| {
+            self.slots.resize_with((first + n) as usize, || None);
+            first
+        })
+    }
+
+    /// Textur-Array: jede Schicht belegt einen eigenen Platz, damit Kacheln und Mip-Stufen wie gewohnt arbeiten.
+    fn upload_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData, srgb: bool, label: &str) -> Result<TextureId, String> {
+        let n = data.more_layers.len() as u32 + 1;
+        let mut made = Vec::with_capacity(n as usize);
+        for i in 0..n as usize {
+            made.push(self.create(device, queue, &data.layer(i).ok_or("Schicht fehlt")?, srgb, label)?);
+        }
+        let first = self.allocate_run(n).ok_or_else(|| format!("Textur-Pool: kein Platz für {n} Schichten"))?;
+        for (i, mut s) in made.into_iter().enumerate() {
+            s.layers = if i == 0 { n } else { 0 };
+            self.put(first + i as u32, s);
+        }
+        Ok(TextureId(first))
+    }
+
     /// Lädt eine Textur hoch. `srgb`: Farbtextur (Diffuse/Emissive) statt Daten (Normal/Gloss).
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData, srgb: bool, label: &str) -> Result<TextureId, String> {
         if !self.caps.bindless {
             return Err("Gerät unterstützt keine Textur-Binding-Arrays".into());
+        }
+        if !data.more_layers.is_empty() {
+            return self.upload_layers(device, queue, data, srgb, label);
         }
         let slot = match self.free.pop() {
             Some(s) => s,
@@ -205,7 +247,7 @@ impl TexturePool {
                 bytes += bw as u64 * bh as u64 * old.format().block_copy_size(None).unwrap_or(4) as u64;
             }
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.put(id.0, Slot { texture, view, bytes });
+            self.put(id.0, Slot { texture, view, bytes, layers: 1 });
             Some(bytes)
         }).collect();
         queue.submit([enc.finish()]);
@@ -245,15 +287,18 @@ impl TexturePool {
             );
         }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(Slot { texture, view, bytes: data.byte_size() as u64 })
+        Ok(Slot { texture, view, bytes: data.byte_size() as u64, layers: 1 })
     }
 
     /// Gibt eine Textur frei (Materialien, die sie noch nutzen, zeigen die Ersatztextur).
     pub fn release(&mut self, id: TextureId) {
-        if let Some(s) = self.slots.get_mut(id.0 as usize).and_then(Option::take) {
-            self.bytes -= s.bytes;
-            self.free.push(id.0);
-            self.dirty = true;
+        let n = self.slots.get(id.0 as usize).and_then(Option::as_ref).map_or(0, |s| s.layers.max(1));
+        for slot in id.0..id.0 + n {
+            if let Some(s) = self.slots.get_mut(slot as usize).and_then(Option::take) {
+                self.bytes -= s.bytes;
+                self.free.push(slot);
+                self.dirty = true;
+            }
         }
     }
 
@@ -272,11 +317,39 @@ mod tests {
         assert_eq!(wgpu_format(TexFormat::Bc1, true), wgpu::TextureFormat::Bc1RgbaUnormSrgb);
         assert_eq!(wgpu_format(TexFormat::Bc7, false), wgpu::TextureFormat::Bc7RgbaUnorm);
         assert_eq!(wgpu_format(TexFormat::Bc5, true), wgpu::TextureFormat::Bc5RgUnorm, "Normal Maps nie sRGB");
-        let t = |w, h, f| TextureData { width: w, height: h, format: f, srgb_hint: None, mips: vec![] };
+        let t = |w, h, f| TextureData { width: w, height: h, format: f, srgb_hint: None, mips: vec![], more_layers: vec![] };
         assert!(!needs_cpu_decode(&t(8, 8, TexFormat::Bc1), true));
         assert!(needs_cpu_decode(&t(8, 8, TexFormat::Bc1), false));
         assert!(needs_cpu_decode(&t(2, 2, TexFormat::Bc1), true), "BC braucht Vielfache von 4");
         assert!(!needs_cpu_decode(&t(3, 3, TexFormat::Rgba8), false));
+    }
+
+    /// Textur-Arrays belegen aufeinanderfolgende Plätze, die nach dem Freigeben wiederverwendet werden.
+    #[test]
+    #[ignore = "benötigt eine GPU"]
+    fn array_layers_use_consecutive_slots_gpu() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let mut desc = wgpu::DeviceDescriptor::default();
+        request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let mut pool = TexturePool::new(&device, &queue, TextureCaps::from_device(&device));
+        let single = TextureData::from_rgba8(1, 1, vec![255; 4]);
+        let array = TextureData { more_layers: vec![single.mips.clone(); 3], ..single.clone() };
+        let a = pool.upload(&device, &queue, &single, false, "").unwrap();
+        let b = pool.upload(&device, &queue, &array, false, "").unwrap();
+        let c = pool.upload(&device, &queue, &single, false, "").unwrap();
+        assert_eq!((a.0, b.0, c.0), (1, 2, 6));
+        assert_eq!((pool.layers(a), pool.layers(b), pool.layers(TextureId(0))), (1, 4, 0));
+        assert_eq!((pool.len(), pool.bytes()), (6, 24));
+        pool.release(b);
+        assert_eq!((pool.len(), pool.bytes()), (2, 8));
+        // Ein einzelner Platz zerteilt die Lücke, danach passt das Array nur noch ans Ende.
+        assert_eq!(pool.upload(&device, &queue, &array, false, "").unwrap(), b);
+        pool.release(b);
+        let d = pool.upload(&device, &queue, &single, false, "").unwrap();
+        assert!((2..6).contains(&d.0));
+        assert_eq!(pool.upload(&device, &queue, &array, false, "").unwrap().0, 7);
     }
 
     #[test]

@@ -1021,7 +1021,11 @@ pub fn material_texture_sources(m: &Material, shader: Option<&ShaderRender>) -> 
 pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLookup) -> MaterialDesc {
     let t = |f: Option<u32>, srgb: bool| f.and_then(|f| tex(&TexSource::File(f), srgb));
     let diffuse = t(m.diffuse_file, true);
-    let [smoothness, occlusion, metallic] = m.specular_color.unwrap_or(DEFAULT_SPECULAR);
+    let [smoothness, occlusion, metallic] = match m.specular_color {
+        // `0 0 0` schaltet im GE die Spiegelung ab, nicht das Umgebungslicht (Testszene T14a, Kugel 29).
+        Some([0.0, 0.0, 0.0]) => [0.0, 1.0, 0.0],
+        c => c.unwrap_or(DEFAULT_SPECULAR),
+    };
     let mut d = MaterialDesc {
         color: m.diffuse_color.unwrap_or(DEFAULT_COLOR),
         smoothness,
@@ -1787,6 +1791,10 @@ mod tests {
         assert_eq!(col.color, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!((col.smoothness, col.occlusion, col.metallic), (0.8, 1.0, 0.5), "specularColor = Glätte, AO, Metall [H]");
         assert!(!col.blend && col.diffuse.is_none());
+        let mut dull = map.material(1).unwrap().clone();
+        dull.specular_color = Some([0.0; 3]);
+        let dull = material_desc(&dull, None, &none);
+        assert_eq!((dull.smoothness, dull.occlusion, dull.metallic), (0.0, 1.0, 0.0), "0 0 0 nimmt kein Umgebungslicht weg");
         let m = map.material(2).unwrap();
         assert_eq!(material_texture_sources(m, None), vec![(TexSource::File(1), true), (TexSource::File(2), false), (TexSource::File(3), false)]);
         let t = material_desc(m, None, &none);

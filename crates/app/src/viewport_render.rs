@@ -19,6 +19,19 @@ pub struct ViewportResources {
 }
 
 impl ViewportResources {
+    /// Umgebungsbild des GIANTS Editors (`shared/default_env.dds` im Spielordner); ohne Datei ein Verlauf.
+    pub fn load_environment(&mut self, rs: &egui_wgpu::RenderState, game_dir: &std::path::Path) {
+        let path = game_dir.join("shared").join("default_env.dds");
+        let cube = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| render::assets::dds::cube_map(&b).map_err(|e| e.to_string()));
+        let result = match &cube {
+            Ok(c) => self.scene.set_environment(&rs.device, &rs.queue, Some(c)),
+            Err(e) => self.scene.set_environment(&rs.device, &rs.queue, None).and(Err(e.clone())),
+        };
+        if let Err(e) = result {
+            tracing::warn!("Umgebungsbild {} nicht geladen, Spiegelungen zeigen nur einen Farbverlauf: {e}", path.display());
+        }
+    }
+
     pub fn new(rs: &egui_wgpu::RenderState) -> Self {
         let config = RendererConfig::default();
         let scene = SceneRenderer::new(&rs.device, &rs.queue, config);

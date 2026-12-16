@@ -27,6 +27,7 @@ struct Material {
     gsl: vec4<u32>, // Programm und Flags
     gsl_params: array<vec4f, 48>,
     gsl_maps: array<vec4u, 4>,
+    gsl_layers: array<vec4u, 5>, // Schichten je Texturkennung, 0 = zwei Ebenen übereinander
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -368,13 +369,11 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
     let irr = diffuse_irr(mat, dot(n, l));
     var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 1.0);
-    // Umgebung: Halbkugel diffus + einfache spiegelnde Näherung (Fresnel mit Rauheit)
+    // Umgebungsbild: Streulicht und Spiegelung passend zur Rauheit
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
-    let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
-    let r = reflect(-v, n);
     let amb = cam.material_options.w;
-    c += (albedo * (1.0 - metal) * (vec3<f32>(1.0) - fr) * sky_ambient(n) + fr * sky_ambient(r) * mix(1.6, 0.6, rough)) * ao * amb;
+    c += (albedo * (1.0 - metal) * sky_ambient(n) * ao + env_specular(f0, n, v, rough) * specular_occlusion(ndv, ao, rough)) * amb;
     if (tint) {
         c += selection_glow(ndv);
     }
@@ -391,8 +390,7 @@ fn lit_specular(mat: Material, albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, 
     var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 0.0);
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
-    let fr = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
-    c += fr * sky_ambient(reflect(-v, n)) * mix(1.6, 0.6, rough) * pbr.z * cam.material_options.w;
+    c += env_specular(f0, n, v, rough) * specular_occlusion(ndv, pbr.z, rough) * cam.material_options.w;
     return c;
 }
 

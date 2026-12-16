@@ -38,6 +38,7 @@ pub use math::{perspective_reverse_z, CameraParams, CameraUniform, DrawCommand, 
 pub use mesh::{MeshData, MeshError, OwnedMesh};
 pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
+mod environment;
 pub mod gsl;
 pub mod gslc;
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};
@@ -47,7 +48,7 @@ pub use assets;
 
 /// WGSL-Quelltexte (aus Teilen zusammengesetzt).
 pub(crate) mod shaders {
-    const COMMON: &str = include_str!("shaders/common.wgsl");
+    const COMMON: &str = concat!(include_str!("shaders/tonemap.wgsl"), include_str!("shaders/common.wgsl"));
 
     /// Meshes mit Materialien; `bindless` = Textur-Binding-Array, sonst ohne Texturen.
     pub fn mesh(bindless: bool) -> String {
@@ -204,7 +205,7 @@ fn helper(in: I) -> u32 { return in.i; }
 
     #[test]
     fn blit_shader_is_valid() {
-        validate(include_str!("shaders/blit.wgsl"));
+        validate(concat!(include_str!("shaders/tonemap.wgsl"), include_str!("shaders/blit.wgsl")));
     }
 
     #[test]

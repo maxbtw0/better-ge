@@ -198,6 +198,7 @@ impl BetterGeApp {
         let has_wgpu = match cc.wgpu_render_state.as_ref() {
             Some(rs) => {
                 let mut res = ViewportResources::new(rs);
+                res.load_environment(rs, &config.game_dir);
                 let wake = ctx.clone();
                 res.scene.set_shader_notify(std::sync::Arc::new(move || wake.request_repaint()));
                 supports_wireframe = res.scene.supports_wireframe();
@@ -1783,6 +1784,11 @@ impl BetterGeApp {
             o.map.set_undo_steps(self.config.undo_steps);
         }
         if game_dir_changed {
+            if let Some(rs) = &self.render_state {
+                if let Some(res) = rs.renderer.write().callback_resources.get_mut::<ViewportResources>() {
+                    res.load_environment(rs, &self.config.game_dir);
+                }
+            }
             if let Some(o) = &mut self.panels.open {
                 o.map.set_path_config(self.config.paths());
                 tracing::info!("Basegame-Pfad geändert – `$data` zeigt jetzt auf {} (Referenzen erst nach erneutem Öffnen)", self.config.paths().data_dir.display());

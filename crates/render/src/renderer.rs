@@ -17,6 +17,7 @@ use std::time::Instant;
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
+use crate::environment::Environment;
 use crate::culling::{within_view_distance, world_sphere, Frustum, LodRange};
 use crate::geometry::{GeometryBatch, MeshRange};
 use crate::material::{GpuMaterial, MaterialDesc, MaterialPass};
@@ -204,16 +205,21 @@ fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Umkehrung des ACES-Tonemappings im Blit (`aces` in blit.wgsl): Linearwert, der nach dem Tonemapping `y` ergibt.
-/// Damit erscheint das Auswahl-Drahtgitter genau in der eingestellten Farbe.
-fn inverse_aces(y: f32) -> f32 {
-    let (a, b, c, d, e) = (2.51f32, 0.03f32, 2.43f32, 0.59f32, 0.14f32);
-    let y = y.clamp(0.0, 0.98);
-    // (a − y·c)·x² + (b − y·d)·x − y·e = 0
-    let qa = a - y * c;
-    let qb = b - y * d;
-    let qc = -y * e;
-    (-qb + (qb * qb - 4.0 * qa * qc).max(0.0).sqrt()) / (2.0 * qa)
+/// Umkehrung von `tonemap_aces` (tonemap.wgsl): Linearwert, der nach dem Tonemapping die lineare Farbe `y` ergibt.
+/// Damit erscheinen Auswahl-Drahtgitter und Linien genau in der eingestellten Farbe. Bei kräftigen Farben sind
+/// einzelne Kanäle negativ (das HDR-Ziel speichert sie).
+fn inverse_aces(y: Vec3) -> Vec3 {
+    use glam::Mat3;
+    // Zeilen wie im Shader
+    let input = Mat3::from_cols_array(&[0.59719, 0.35458, 0.04823, 0.07600, 0.90834, 0.01566, 0.02840, 0.13383, 0.83777]).transpose();
+    let output = Mat3::from_cols_array(&[1.60475, -0.53108, -0.07367, -0.10208, 1.10813, -0.00605, -0.00327, -0.07276, 1.07602]).transpose();
+    let t = output.inverse() * y.clamp(Vec3::ZERO, Vec3::splat(0.95));
+    let curve = |t: f32| {
+        // (1 − t·0,983729)·v² + (0,0245786 − t·0,432951)·v − (0,000090537 + t·0,238081) = 0
+        let (a, b, c) = (1.0 - t * 0.983729, 0.0245786 - t * 0.432951, -(0.000090537 + t * 0.238081));
+        (-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a)
+    };
+    input.inverse() * Vec3::new(curve(t.x), curve(t.y), curve(t.z)) / 1.5
 }
 
 /// Blit-Parameter aus den Einstellungen: Debug-Ansicht (ohne Tonemapping) und Pixel-Lupe.
@@ -232,8 +238,7 @@ impl SelectionStyle {
     pub fn uniform(self, srgb: Vec3, wire_available: bool) -> [f32; 4] {
         let lin = Vec3::new(srgb_to_linear(srgb.x), srgb_to_linear(srgb.y), srgb_to_linear(srgb.z));
         if self == SelectionStyle::Wireframe && wire_available {
-            let lin = lin.clamp(Vec3::ZERO, Vec3::ONE);
-            [inverse_aces(lin.x), inverse_aces(lin.y), inverse_aces(lin.z), 0.0]
+            inverse_aces(lin).extend(0.0).to_array()
         } else {
             lin.extend(1.0).to_array()
         }
@@ -994,6 +999,7 @@ pub struct SceneRenderer {
     /// Punkt- und Spotlichter der Szene (pro Bild auf die sichtbaren, nächsten begrenzt).
     pub lights: std::sync::Arc<Vec<crate::lights::LocalLight>>,
     lights_buf: wgpu::Buffer,
+    environment: Environment,
 
     vertices: GrowBuffer,
     indices: GrowBuffer,
@@ -1337,6 +1343,19 @@ impl SceneRenderer {
             count: None,
         });
         frame_entries.push(uniform_entry(6, std::mem::size_of::<crate::lights::LocalLightsUniform>() as u64));
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::Cube, multisampled: false },
+            count: None,
+        });
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        let environment = Environment::gradient(device, queue);
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame layout"), entries: &frame_entries });
         let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("local lights uniform"),
@@ -1466,7 +1485,7 @@ impl SceneRenderer {
         let max_binding = device.limits().max_storage_buffer_binding_size;
         shadow.rebind(device, storage_binding(&instances, max_binding), &visible_buf.buffer);
         queue.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled()));
-        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, storage_binding(&instances, max_binding), &visible_buf.buffer, &shadow, &lights_buf);
+        let frame_bind_group = Self::make_frame_bind_group(device, &frame_layout, &camera_buf, storage_binding(&instances, max_binding), &visible_buf.buffer, &shadow, &lights_buf, &environment);
         let materials = vec![MaterialDesc::default().gpu()];
         let mut material_buf = GrowBuffer::new(device, "materials", wgpu::BufferUsages::STORAGE, 64 * 1024);
         material_buf.write_all(device, queue, bytemuck::cast_slice(&materials));
@@ -1722,6 +1741,7 @@ impl SceneRenderer {
             camera_buf,
             lights: Default::default(),
             lights_buf,
+            environment,
             frame_layout,
             frame_bind_group,
             mesh_layout,
@@ -1784,6 +1804,7 @@ impl SceneRenderer {
         visible: &wgpu::Buffer,
         shadow: &ShadowGpu,
         lights: &wgpu::Buffer,
+        environment: &Environment,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame bind group"),
@@ -1796,6 +1817,8 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&shadow.array_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&shadow.cmp_sampler) },
                 wgpu::BindGroupEntry { binding: 6, resource: lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&environment.view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&environment.sampler) },
             ],
         })
     }
@@ -1828,8 +1851,8 @@ impl SceneRenderer {
             return;
         }
         let tone = |c: [f32; 4]| {
-            let ch = |v: f32| inverse_aces(srgb_to_linear(v.clamp(0.0, 1.0)));
-            [ch(c[0]), ch(c[1]), ch(c[2]), c[3]]
+            let ch = |v: f32| srgb_to_linear(v.clamp(0.0, 1.0));
+            inverse_aces(Vec3::new(ch(c[0]), ch(c[1]), ch(c[2]))).extend(c[3]).to_array()
         };
         let data: Vec<LineVertex> = segments
             .iter()
@@ -1906,7 +1929,7 @@ impl SceneRenderer {
             b.program.clone()
         })).collect();
         self.wanted_programs = wanted;
-        self.materials = src.iter().map(Self::gpu_material).collect();
+        self.materials = src.iter().map(|m| self.gpu_material(m)).collect();
         self.assign_gsl_indices();
         let passes: Vec<MaterialPass> = src.iter().map(MaterialDesc::pass).collect();
         let mf: Vec<(bool, bool)> = src.iter().map(|m| (!m.hidden && !m.waiting_for_alpha(), m.foliage_billboard)).collect();
@@ -1924,12 +1947,16 @@ impl SceneRenderer {
         self.request_mesh_shaders(device, queue);
     }
 
-    fn gpu_material(m: &MaterialDesc) -> GpuMaterial {
+    fn gpu_material(&self, m: &MaterialDesc) -> GpuMaterial {
         let mut gpu = m.gpu();
         if let Some(binding) = &m.gsl_program {
             gpu.gsl_params = binding.params;
             for (slot, (id, _)) in gpu.gsl_maps.iter_mut().flatten().zip(&binding.textures) {
                 *slot = id.0;
+            }
+            let ids = gpu.textures.into_iter().chain(gpu.gsl_maps.into_iter().flatten());
+            for (layers, id) in gpu.gsl_layers.iter_mut().flatten().zip(ids) {
+                *layers = self.pool.layers(TextureId(id));
             }
         }
         gpu
@@ -1950,7 +1977,7 @@ impl SceneRenderer {
         for i in dirty[..split].iter().map(|&i| i as usize).chain(old..src.len()) {
             let m = &src[i];
             let program = m.gsl_program.as_ref().map(|b| b.program.clone());
-            let mut gpu = Self::gpu_material(m);
+            let mut gpu = self.gpu_material(m);
             let slot = self.shaders.slot(program.as_ref(), self.terrain_available());
             gpu.gsl[0] = u32::from(slot != 0);
             let pass = m.pass();
@@ -2085,10 +2112,21 @@ impl SceneRenderer {
         while self.collect_shaders(device, queue, true) {}
     }
 
+    /// Umgebungsbild für Streulicht und Spiegelungen; `None` = eingebauter Verlauf.
+    pub fn set_environment(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cube: Option<&assets::dds::CubeMap>) -> Result<(), String> {
+        let (env, result) = match cube.map(|c| Environment::from_cube(device, queue, c)).transpose() {
+            Ok(e) => (e, Ok(())),
+            Err(e) => (None, Err(e)),
+        };
+        self.environment = env.unwrap_or_else(|| Environment::gradient(device, queue));
+        self.rebind_frame(device);
+        result
+    }
+
     fn rebind_frame(&mut self, device: &wgpu::Device) {
         let max = device.limits().max_storage_buffer_binding_size;
         self.frame_bind_group = Self::make_frame_bind_group(
-            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow, &self.lights_buf,
+            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow, &self.lights_buf, &self.environment,
         );
         self.shadow.rebind(device, storage_binding(&self.instances, max), &self.visible_buf.buffer);
     }
@@ -3214,10 +3252,16 @@ mod tests {
         // Drahtgitter: vor dem Tonemapping so gewählt, dass nach ACES die lineare Farbe herauskommt
         let wire = SelectionStyle::Wireframe.uniform(Vec3::new(0.0, 1.0, 0.5), true);
         assert_eq!(wire[3], 0.0);
-        let aces = |x: f32| ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
-        assert!(aces(wire[0]).abs() < 1e-4);
-        assert!((aces(wire[1]) - 0.98).abs() < 1e-3, "Weiß wird knapp unter 1 begrenzt");
-        assert!((aces(wire[2]) - srgb_to_linear(0.5)).abs() < 1e-3);
+        // `tonemap_aces` aus tonemap.wgsl nachgerechnet
+        let c = Vec3::from_slice(&wire[..3]) * 1.5;
+        let t = [[0.59719, 0.35458, 0.04823], [0.07600, 0.90834, 0.01566], [0.02840, 0.13383, 0.83777]].map(|m| {
+            let v = c.dot(Vec3::from(m)).max(0.0);
+            (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081)
+        });
+        let out = [[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]].map(|m| Vec3::from(t).dot(Vec3::from(m)));
+        assert!(out[0].abs() < 1e-3, "{out:?}");
+        assert!((out[1] - 0.95).abs() < 1e-3, "Weiß wird knapp unter 1 begrenzt: {out:?}");
+        assert!((out[2] - srgb_to_linear(0.5)).abs() < 1e-3, "{out:?}");
         // ohne Line-Rasterung: zurück zum Einfärben
         assert_eq!(SelectionStyle::Wireframe.uniform(DEFAULT_SELECTION_COLOR, false), tint);
     }

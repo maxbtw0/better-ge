@@ -55,7 +55,7 @@ fn sky_cloud(ray: vec3<f32>, uv: vec2<f32>, footprint: f32) -> vec4<f32> {
     let coverage = smoothstep(0.39, 0.75, mass) * fade;
     let sun_facing = dot(ray.xz, cam.sun_dir.xz);
     let light = smoothstep(0.42, 0.79, mass + 0.045 * sun_facing);
-    let day = mix(vec3<f32>(0.39, 0.47, 0.56), vec3<f32>(0.91, 0.96, 1.02), light);
+    let day = mix(vec3<f32>(0.52, 0.627, 0.747), vec3<f32>(1.213, 1.28, 1.36), light);
     let dusk = cam.sky.rgb * mix(0.60, 1.37, light);
     return vec4<f32>(mix(dusk, day, cam.sky.w), coverage);
 }

@@ -303,6 +303,7 @@ impl MaterialDesc {
             gsl: [0; 4],
             gsl_params: [[0.0; 4]; crate::gslc::MAX_PARAMS],
             gsl_maps: [[0; 4]; crate::gslc::MAX_MAPS / 4],
+            gsl_layers: [[0; 4]; crate::gslc::MAX_MAPS / 4 + 1],
             water_options: ocean.map_or([0; 4], |o| {
                 [t(o.flow), o.params.simple as u32, o.ssr as u32, o.params.ssr_roughness.to_bits()]
             }),
@@ -344,6 +345,8 @@ pub(crate) struct GpuMaterial {
     pub gsl: [u32; 4],
     pub gsl_params: [[f32; 4]; crate::gslc::MAX_PARAMS],
     pub gsl_maps: [[u32; 4]; crate::gslc::MAX_MAPS / 4],
+    /// Schichten je Texturkennung (`TexturePool::layers`): Material-Texturen, dann Custom-Maps.
+    pub gsl_layers: [[u32; 4]; crate::gslc::MAX_MAPS / 4 + 1],
 }
 
 #[cfg(test)]
@@ -363,7 +366,7 @@ mod tests {
         m.blend = true;
         assert_eq!(m.pass(), MaterialPass::Blend);
         assert_eq!(m.gpu().params[0], 0.0);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 1120);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 1200);
     }
 
     #[test]

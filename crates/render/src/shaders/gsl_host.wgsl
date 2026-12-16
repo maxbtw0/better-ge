@@ -156,6 +156,11 @@ fn gsl_tex_id(k: u32) -> u32 {
     return m.gsl_maps[j / 4u][j % 4u];
 }
 
+// Schichten der Textur (TexturePool::layers): 0 = zwei Ebenen übereinander (Animationsdaten)
+fn gsl_tex_layers(k: u32) -> u32 {
+    return materials[gsl_mat].gsl_layers[k / 4u][k % 4u];
+}
+
 // Wert ohne Textur: Materialfarbe, flache Normale, specularColor des Materials, kein Leuchten; Custom-Maps weiß.
 fn gsl_neutral(k: u32) -> vec4f {
     let m = materials[gsl_mat];
@@ -253,16 +258,6 @@ fn gsl_coat(l: vec3f) -> vec2f {
     return vec2f(1.0 - fc, gsl_ggx(gsl_s.coat_rough, d.y) * gsl_vis(gsl_s.coat_rough, d.x, d.z) * fc * d.x);
 }
 
-// Umgebungs-BRDF nach Lazarov 2013 (getEnvBRDF der Maya-Vorschau).
-fn gsl_env_brdf(spec: vec3f, rough: f32, ndv: f32) -> vec3f {
-    let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
-    let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
-    let r = rough * c0 + c1;
-    let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
-    let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
-    return spec * ab.x + ab.y;
-}
-
 // Oberfläche nach allen Einfügepunkten: gestreute und spiegelnde Farbe (ohne bzw. mit Metallanteil)
 fn gsl_surface(n: vec3f, v: vec3f, diffuse: vec3f, spec: vec3f, rough: f32, fresnel: f32, diff_scale: f32, spec_scale: f32,
     coat: f32, coat_rough: f32, coat_n: vec3f) {
@@ -348,7 +343,7 @@ fn gsl_coat_ambient() -> f32 {
     return select(0.0, gsl_fresnel_spec(vec3f(0.04), cv, 1.0).x * gsl_s.coat, gsl_s.coat > 0.0);
 }
 
-// Umgebungslicht (Himmel), gestreut und gespiegelt mit Verdeckung (getSpecularOcclusion) und Klarlack.
+// Umgebungsbild, gestreut und gespiegelt mit Verdeckung und Klarlack.
 fn gsl_ambient_diffuse(ao: f32) -> vec3f {
     let s = gsl_s;
     return s.diffuse * sky_ambient(s.n) * (saturate(ao) * s.diff_scale * cam.material_options.w * (1.0 - gsl_coat_ambient()));
@@ -358,17 +353,17 @@ fn gsl_ambient_specular(occlusion: f32) -> vec3f {
     let s = gsl_s;
     let ao = saturate(occlusion);
     let ndv = saturate(abs(dot(s.n, s.v)) + 0.00001);
-    let spec_occ = saturate(pow(ndv + ao + 0.000001, s.rough * s.rough) - 1.0 + ao);
+    let spec_occ = specular_occlusion(ndv, ao, s.rough);
     let fc = gsl_coat_ambient();
-    var c = sky_ambient(reflect(-s.v, s.n)) * gsl_env_brdf(s.spec, s.rough, ndv) * mix(1.6, 0.6, s.rough) * spec_occ * s.spec_scale * (1.0 - fc);
+    var c = env_specular(s.spec, s.n, s.v, s.rough) * spec_occ * s.spec_scale * (1.0 - fc);
     if s.coat > 0.0 {
-        c += sky_ambient(reflect(-s.v, s.coat_n)) * fc * mix(1.6, 0.6, s.coat_rough) * spec_occ;
+        c += env_reflection(reflect(-s.v, s.coat_n), s.coat_rough) * fc * spec_occ;
     }
     return c * cam.material_options.w;
 }
 
 fn gsl_sky_reflection(n: vec3f, v: vec3f) -> vec3f {
-    return sky_ambient(reflect(-v, n));
+    return env_reflection(reflect(-v, n), 0.0);
 }
 
 // Nebel. `inscatter` = Anteil der Nebelfarbe (durchsichtige Flächen nur so viel, wie sie verdecken).

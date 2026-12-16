@@ -89,7 +89,7 @@ impl CameraUniform {
     pub fn set_sky(&mut self, enabled: bool) {
         self.view_pos[3] = if enabled { 1.0 } else { 0.0 };
         if !enabled {
-            self.sky = [0.035, 0.037, 0.042, 1.0];
+            self.sky = [0.047, 0.049, 0.056, 1.0];
             return;
         }
         let elevation = self.sun_dir[1];
@@ -100,9 +100,9 @@ impl CameraUniform {
         let daylight = smooth(-0.15, 0.13);
         let twilight = smooth(-0.15, -0.02) * (1.0 - smooth(0.02, 0.36));
         let tint = Vec3::from_slice(&self.sun_color[..3]).clamp(Vec3::splat(0.05), Vec3::ONE);
-        let horizon = Vec3::new(0.012, 0.019, 0.038)
-            .lerp(Vec3::new(0.37, 0.54, 0.74), daylight)
-            .lerp(Vec3::new(0.48, 0.20, 0.11) * tint, twilight * 0.75);
+        let horizon = Vec3::new(0.016, 0.025, 0.051)
+            .lerp(Vec3::new(0.493, 0.72, 0.987), daylight)
+            .lerp(Vec3::new(0.64, 0.267, 0.147) * tint, twilight * 0.75);
         self.sky = horizon.extend(daylight).to_array();
     }
 }

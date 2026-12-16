@@ -250,3 +250,19 @@ Himmel) nicht direkt vergleichbar. Abweichungen:
 | Kugel 21 (`glowShader` additiv) bei uns weiß überstrahlt, im GE mit hellen Streifen | Ohne Diffuse Map kommt Alpha aus der Emissive Map (steht so in `baseShader.ogsfx`), wir nehmen 1 | Streifen im Alpha der Textur nachgemessen |
 | Kugel 26 (Spiegel) im GE schwarz, bei uns Himmel | GE zeigt kein Spiegelbild, unsere Ersatzspiegelung entfällt | belegt |
 | Relief bei uns härter (Kugeln 24, 29) | GE filtert stärker (Kantenglättung/Mip-Wahl) | Vermutung |
+
+**Nach der Korrektur (2026-12-16, gleiche GE-Bilder):** Alle deckenden Kugeln außer dem Spiegel liegen bei 0,93–1,05 der
+GE-Helligkeit, die fünf Referenzkugeln bei 1,00–1,04.
+
+| Befund | Lösung | Stand |
+|---|---|---|
+| Umgebung | `render::environment`: `default_env.dds` aus dem Spielordner, letzte Mip-Stufe = Streulicht, Stufen 0–4 = Spiegelung nach `getEnvMapMipFromRoughness`. Faltung der Stufe 2 trifft die kleinen Stufen auf 5–7 % | **verifiziert** |
+| Zitroniges Gelb, 10–17 % zu hell | Nicht nur die Detail-Arrays: Der GE nutzt eine ACES-Kurve mit Farbmatrizen. Anpassung über 20 Kugeln: Variante nach Stephen Hill mit Belichtung 1,5 (`tonemap.wgsl`), mittlere Abweichung 6,7 von 255 statt 7,1 mit der einfachen ACES-Näherung; gesättigtes Orange und Gelb treffen deutlich besser. Andere Kurven (Reinhard, Hable, Exponential) liegen bei 10–17 | **verifiziert** an T14a |
+| Detail-Arrays | Alle Schichten geladen, jede auf eigenem Platz im Binding-Array | **verifiziert** an T14b |
+| Kugel 21 | Alpha aus der Emissive Map, wenn keine Diffuse Map da ist | **verifiziert** |
+| Kugel 29, schwarze Schattenseite | `specularColor="0 0 0"` nimmt im GE kein Umgebungslicht weg (sonst ist Y die Verdeckung). Danach 115/105/75 gegen 114/104/76 | **verifiziert** |
+| Härteres Relief | Kein Fehler: Ab 2 Pixeln Strukturgröße sind die Kontraste fast gleich (1,0–1,15), nur das GE-Bild ist feiner weichgezeichnet | geklärt |
+| Spiegel | Zeigen jetzt das Umgebungsbild. Im GE schwarz, Abweichung vom Nutzer gewünscht | Absicht |
+
+Offen: Fenster der Molkerei (T14c) spiegeln im GE stärker und zeigen weniger vom warmen Innenraum; `ghostShader` (Kugel 30)
+ist im GE heller. Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus.

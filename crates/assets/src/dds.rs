@@ -2,7 +2,7 @@
 //!
 //! Unterstützt: FourCC `DXT1`/`DXT2`/`DXT3`/`DXT4`/`DXT5`/`ATI1`/`BC4U`/`ATI2`/`BC5U`, den DX10-Header
 //! (DXGI BC1–BC5/BC7 inkl. `_SRGB`, RGBA8/BGRA8/BGRX8, R8, RG8) und unkomprimierte Masken-Formate
-//! (8/16/24/32 Bit, RGB/Luminanz/Alpha). Cube-Maps und Arrays: nur die erste Fläche/Schicht.
+//! (8/16/24/32 Bit, RGB/Luminanz/Alpha). Arrays: alle Schichten; Cube-Maps nur über [`cube_map`], sonst die erste Fläche.
 //! Volumen-Texturen werden abgelehnt.
 //!
 //! Layout: `"DDS "`, 124 Byte `DDS_HEADER` (Pixelformat ab Offset 76), optional 20 Byte
@@ -94,7 +94,7 @@ pub(crate) fn animation_planes(b: &[u8]) -> Result<Option<TextureData>, TextureE
     let size = format.level_size(w,h);
     if b.len() < start + stride + size { return Err(err("Animationsdaten unvollständig")); }
     let pixels = [&b[start..start+size], &b[start+stride..start+stride+size]].concat();
-    Ok(Some(TextureData { width:w, height:h*2, format, srgb_hint:Some(false), mips:vec![pixels] }))
+    Ok(Some(TextureData { width:w, height:h*2, format, srgb_hint:Some(false), mips:vec![pixels], more_layers:Vec::new() }))
 }
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
@@ -228,6 +228,57 @@ pub fn decode(bytes: &[u8], skip: u32) -> Result<TextureData, TextureError> {
     decode_tail(&info, skip, bytes.get(offset..).unwrap_or_default())
 }
 
+/// Höchste Anzahl geladener Schichten eines Textur-Arrays.
+const MAX_LAYERS: u32 = 256;
+
+/// Weitere Schichten eines Arrays zu `first` (Schicht 0, aus `decode`/`decode_tail` mit demselben `skip`).
+/// `bytes` beginnt am Dateianfang. Unvollständige Schichten am Dateiende entfallen.
+pub(crate) fn add_layers(info: &DdsInfo, skip: u32, bytes: &[u8], first: &mut TextureData) {
+    if info.is_cube || first.mips.len() != (info.mip_count - skip) as usize {
+        return;
+    }
+    let chain = chain_size(info);
+    for layer in 1..info.layers.min(MAX_LAYERS) as usize {
+        let Some(src) = bytes.get(info.mip_offset(skip) + layer * chain..info.data_offset + (layer + 1) * chain) else { break };
+        let Ok(t) = decode_tail(info, skip, src) else { break };
+        first.more_layers.push(t.mips);
+    }
+}
+
+/// HDR-Cube-Map (BC6H ohne Vorzeichen, DXGI 94/95), z. B. `shared/default_env.dds`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CubeMap {
+    pub size: u32,
+    /// Mip-Ketten der Flächen +X, -X, +Y, -Y, +Z, -Z.
+    pub faces: Vec<Vec<Vec<u8>>>,
+}
+
+pub fn cube_map(b: &[u8]) -> Result<CubeMap, TextureError> {
+    let start = HEADER_LEN + DX10_LEN;
+    if b.len() < start || &b[0..4] != MAGIC || &b[84..88] != b"DX10" {
+        return Err(err("Umgebungsbild: keine DX10-DDS"));
+    }
+    if u32_at(b, 136) & DDS_RESOURCE_MISC_TEXTURECUBE == 0 || !matches!(u32_at(b, 128), 94 | 95) {
+        return Err(TextureError::Unsupported("Umgebungsbild: erwartet wird eine Cube-Map in BC6H".into()));
+    }
+    let (size, mips) = (u32_at(b, 12), u32_at(b, 28).max(1));
+    if size != u32_at(b, 16) || !size.is_power_of_two() || !(4..=4096).contains(&size) || mips > size.ilog2() + 1 {
+        return Err(err(format!("Umgebungsbild: ungültige Größe {size}, {mips} Stufen")));
+    }
+    let mut at = start;
+    let mut faces = Vec::with_capacity(6);
+    for _ in 0..6 {
+        let mut chain = Vec::with_capacity(mips as usize);
+        for l in 0..mips {
+            let n = TexFormat::Bc7.level_size((size >> l).max(1), (size >> l).max(1));
+            chain.push(b.get(at..at + n).ok_or_else(|| err("Umgebungsbild abgeschnitten"))?.to_vec());
+            at += n;
+        }
+        faces.push(chain);
+    }
+    Ok(CubeMap { size, faces })
+}
+
 impl DdsInfo {
     pub(crate) fn mip_offset(&self, skip: u32) -> usize {
         self.data_offset + (0..skip).map(|i| self.pixels.level_size(self.width >> i, self.height >> i)).sum::<usize>()
@@ -257,6 +308,7 @@ pub(crate) fn decode_tail(info: &DdsInfo, skip: u32, bytes: &[u8]) -> Result<Tex
         format,
         srgb_hint: info.dxgi_format.map(|_| info.srgb),
         mips,
+        more_layers: Vec::new(),
     })
 }
 
@@ -391,6 +443,36 @@ mod tests {
             let f = build(4, 4, 1, fc, None, &[0u8; 16]);
             assert_eq!(parse_header(&f).unwrap().pixels, DdsPixels::Block(fmt));
         }
+    }
+
+    #[test]
+    fn arrays_keep_every_layer() {
+        // 8x8 BC1 mit zwei Stufen (32 + 8 Byte), drei Schichten
+        let data: Vec<u8> = (0..3u8).flat_map(|l| [vec![10 * l; 32], vec![10 * l + 1; 8]].concat()).collect();
+        let mut f = build(8, 8, 2, b"DX10", Some(71), &data);
+        f[140..144].copy_from_slice(&3u32.to_le_bytes());
+        for (max_size, level) in [(8, 0), (4, 1)] {
+            let t = crate::load_texture_bytes(&f, &crate::LoadOptions { max_size }).unwrap();
+            assert_eq!(t.more_layers.len(), 2);
+            assert_eq!(t.mips[0][0], level);
+            assert_eq!((t.more_layers[0][0][0], t.more_layers[1].last().unwrap()[0]), (10 + level, 21));
+            assert_eq!(t.byte_size(), 3 * t.mips.iter().map(Vec::len).sum::<usize>());
+            let rgba = t.decompressed().unwrap();
+            assert_eq!(rgba.more_layers[1].len(), rgba.mips.len());
+        }
+        // abgeschnittene letzte Schicht entfällt
+        assert_eq!(crate::load_texture_bytes(&f[..f.len() - 1], &Default::default()).unwrap().more_layers.len(), 1);
+    }
+
+    #[test]
+    fn cube_maps_split_into_faces() {
+        let data: Vec<u8> = (0..6u8).flat_map(|f| [vec![f; 64], vec![f + 10; 16]].concat()).collect();
+        let mut f = build(8, 8, 2, b"DX10", Some(95), &data);
+        assert!(cube_map(&f).is_err(), "kein Cube-Flag");
+        f[136..140].copy_from_slice(&4u32.to_le_bytes());
+        let c = cube_map(&f).unwrap();
+        assert_eq!((c.size, c.faces.len(), c.faces[5][0].len(), c.faces[5][1][0]), (8, 6, 64, 15));
+        assert!(cube_map(&f[..f.len() - 1]).is_err());
     }
 
     #[test]

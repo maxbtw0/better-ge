@@ -682,6 +682,14 @@ fn gsl_sample_level(k: u32, uv: vec2f, lod: f32) -> vec4f {
     return gsl_neutral(k);
 }
 
+fn gsl_sample_layer(k: u32, uv: vec2f, layer: f32) -> vec4f {
+    return gsl_neutral(k);
+}
+
+fn gsl_sample_layer_grad(k: u32, uv: vec2f, layer: f32, dx: vec2f, dy: vec2f) -> vec4f {
+    return gsl_neutral(k);
+}
+
 fn gsl_sample_array_level(k: u32, uv: vec2f, layer: f32, lod: f32) -> vec4f {
     return vec4f(0.0);
 }

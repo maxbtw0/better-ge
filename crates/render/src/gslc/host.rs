@@ -131,7 +131,7 @@ impl Engine<'_> {
         }
         let float = |e: &E| coerce(e.clone(), &F1).map(|e| e.s);
         match name {
-            "tex2DSize" => return Ok(Some(E::new(format!("gsl_tex_size({k}, {})", kind == TexKind::Array && vertex), Ty::Num(Sc::U, 2)))),
+            "tex2DSize" => return Ok(Some(E::new(format!("gsl_tex_size({k}, {})", kind == TexKind::Array), Ty::Num(Sc::U, 2)))),
             "tex2DGetNumMipLevels" => return Ok(Some(E::new(format!("gsl_tex_mips({k})"), Ty::Num(Sc::U, 1)))),
             "tex2DFetch" => {
                 let p = coerce(a.get(1).ok_or("Position fehlt")?.clone(), &Ty::Num(Sc::I, 2))?.s;
@@ -174,8 +174,18 @@ impl Engine<'_> {
             return Ok(Some(E::new(format!("gsl_sample_array_level({k}, {uv}, {layer}, {lod})"), F4)));
         }
         if kind == TexKind::Array {
-            // Better GE lädt von Farb-Arrays nur die erste Ebene.
-            self.note(format!("Textur-Array {}: nur die erste Ebene", self.map_name(&k)));
+            let layer = float(layer.first().ok_or("Ebene fehlt")?)?;
+            return Ok(Some(E::new(
+                match extra {
+                    [] => format!("gsl_sample_layer({k}, {uv}, {layer})"),
+                    [lod] => format!("gsl_sample_array_level({k}, {uv}, {layer}, {})", float(lod)?),
+                    [dx, dy, ..] => {
+                        let d = |e: &E| coerce(e.clone(), &F2).map(|e| e.s);
+                        format!("gsl_sample_layer_grad({k}, {uv}, {layer}, {}, {})", d(dx)?, d(dy)?)
+                    }
+                },
+                F4,
+            )));
         }
         let e = match extra {
             [] if vertex => format!("gsl_sample_level({k}, {uv}, 0.0)"),
@@ -187,11 +197,6 @@ impl Engine<'_> {
             }
         };
         Ok(Some(E::new(e, F4)))
-    }
-
-    fn map_name(&self, k: &str) -> String {
-        let i: usize = k.trim_end_matches('u').parse().unwrap_or(0);
-        if i < 4 { ENGINE_MAPS[i].0.into() } else { self.maps[i - 4].clone() }
     }
 }
 

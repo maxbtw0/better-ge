@@ -143,10 +143,44 @@ fn local_diffuse(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// Vorgefiltertes Umgebungsbild (render::environment): letzte Mip-Stufe = Streulicht, davor Spiegelungen.
+@group(0) @binding(7) var env_map: texture_cube<f32>;
+@group(0) @binding(8) var env_smp: sampler;
+
+// Nachts dunkler: Das Bild zeigt immer den Tag.
+fn env_day() -> f32 {
+    return mix(0.22, 1.0, cam.sky.w);
+}
+
+// Streulicht der Umgebung für eine Fläche mit Normale `n`.
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
-    let sky = vec3<f32>(0.20, 0.23, 0.29);
-    let ground = vec3<f32>(0.06, 0.055, 0.05);
-    return mix(ground, sky, n.y * 0.5 + 0.5) * mix(0.22, 1.0, cam.sky.w);
+    return textureSampleLevel(env_map, env_smp, n, f32(textureNumLevels(env_map)) - 1.0).rgb * env_day();
+}
+
+// Gespiegelte Umgebung in Richtung `r` (getEnvMapMipFromRoughness in baseShader.ogsfx).
+fn env_reflection(r: vec3<f32>, rough: f32) -> vec3<f32> {
+    let lod = f32(textureNumLevels(env_map)) - 2.0 + 1.2 * log2(max(rough, 1e-3));
+    return textureSampleLevel(env_map, env_smp, r, max(lod, 0.0)).rgb * env_day();
+}
+
+// Umgebungs-BRDF nach Lazarov 2013 (getEnvBRDF in baseShader.ogsfx).
+fn env_brdf(spec: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = rough * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return spec * ab.x + ab.y;
+}
+
+fn env_specular(spec: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec3<f32> {
+    let ndv = clamp(abs(dot(n, v)) + 0.00001, 0.0, 1.0);
+    return env_reflection(reflect(-v, n), rough) * env_brdf(spec, rough, ndv);
+}
+
+// Verdeckung der Spiegelung aus der Umgebungsverdeckung (getSpecularOcclusion in baseShader.ogsfx).
+fn specular_occlusion(ndv: f32, ao: f32, rough: f32) -> f32 {
+    return clamp(pow(ndv + ao + 0.000001, rough * rough) - 1.0 + ao, 0.0, 1.0);
 }
 
 // Prozeduraler Himmel ohne Sonnenscheibe, auch als Reflexionsfarbe für Wasser.
@@ -156,8 +190,8 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     }
     let altitude = clamp(abs(dir.y), 0.0, 1.0);
     let up = 1.029563 * altitude * inverseSqrt(altitude + 0.06);
-    let zenith = mix(vec3<f32>(0.006, 0.011, 0.027), vec3<f32>(0.095, 0.25, 0.56), cam.sky.w);
-    let nadir = mix(vec3<f32>(0.005, 0.007, 0.012), vec3<f32>(0.095, 0.11, 0.13), cam.sky.w);
+    let zenith = mix(vec3<f32>(0.008, 0.015, 0.036), vec3<f32>(0.127, 0.333, 0.747), cam.sky.w);
+    let nadir = mix(vec3<f32>(0.007, 0.009, 0.016), vec3<f32>(0.127, 0.147, 0.173), cam.sky.w);
     return mix(cam.sky.rgb, select(nadir, zenith, dir.y >= 0.0), up);
 }
 
@@ -199,15 +233,6 @@ const DBG_TERRAIN_SLOPES: u32 = 19u;
 
 fn debug_view() -> u32 {
     return u32(max(cam.debug.x, 0.0) + 0.5);
-}
-
-fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Für alles außer Debug-Oberflächen: bei aktiver Debug-Ansicht das Tonemapping des Blits hier vorwegnehmen.

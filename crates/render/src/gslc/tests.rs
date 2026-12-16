@@ -88,6 +88,21 @@ fn xml_changes_take_effect_and_errors_are_reported() {
     crate::gsl::validate_programs(&[a, b, c]).unwrap();
 }
 
+/// Ohne Diffuse Map liefert die Emissive Map das Alpha (glowShader `additive_colorScale`, Testszene T14a Kugel 21).
+#[test]
+fn alpha_comes_from_the_emissive_map_without_a_diffuse_map() {
+    let alpha = |maps| {
+        let xml = ShaderXml::parse(MINI).unwrap();
+        let r = resolve(&xml, &MaterialShaderInput { variation: None, parameters: &[], custom_maps: &[("detail".into(), 1)], alpha_blending: true });
+        let p = compile(&xml, &r, maps, &|_| Ok("float3 scale(float3 c) { return c; }".to_string())).unwrap();
+        let text: String = p.generic.as_ref().unwrap().items.iter().map(|i| i.1.clone()).collect();
+        // 3 = Emissive Map
+        text.matches("gsl_sample(3u").count()
+    };
+    let emissive = MaterialInput { emissive: true, ..Default::default() };
+    assert_eq!(alpha(MaterialInput { albedo: true, ..emissive }) + 1, alpha(emissive));
+}
+
 /// Alle Varianten des installierten vehicleShader übersetzen und gemeinsam validieren.
 #[test]
 #[ignore = "benötigt das Basegame"]

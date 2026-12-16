@@ -1,5 +1,5 @@
 // Kopiert das HDR-Offscreen-Bild (linear) in das Zielbild (z. B. egui-Framebuffer).
-// Tonemapping (ACES-Näherung) + sRGB-Kodierung, falls das Ziel kein *Srgb-Format ist.
+// Tonemapping (tonemap.wgsl) + sRGB-Kodierung, falls das Ziel kein *Srgb-Format ist.
 // Debug-Ansichten: kein Tonemapping (die Szene-Shader liefern dann Anzeigewerte, siehe common.wgsl).
 // Pixel-Lupe: Kreis um `magnifier.xy` zeigt das Bild um `magnifier.w` vergrößert, ungefiltert, mit hellem Rand.
 
@@ -29,15 +29,6 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
-fn aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let lo = c * 12.92;
     let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
@@ -59,7 +50,7 @@ fn display(uv: vec2<f32>) -> vec3<f32> {
     let lens_on = blit.flags.y > 0.5;
     let inside = lens_on && dist < m.z;
     var c = select(filtered, texel, inside);
-    c = select(aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
+    c = select(tonemap_aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
     // dünner heller Rand (1,5 px) mit dunkler Kontur nach außen
     let ring = 1.0 - smoothstep(0.75, 1.5, abs(dist - m.z));
     let outer = 1.0 - smoothstep(0.75, 1.5, abs(dist - m.z - 2.0));

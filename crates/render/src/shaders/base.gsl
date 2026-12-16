@@ -451,6 +451,10 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
 #endif
     float3 diffuseColor = bgBase.rgb;
     float alpha = bgBase.a;
+#if !defined(ALBEDO_MAP) && defined(EMISSIVE_MAP)
+    // Ohne Diffuse Map kommt Alpha aus der Emissive Map (mainBase in baseShader.ogsfx).
+    alpha = tex2DSample(emissiveMap, EMISSIVE_MAP_SAMPLER, EMISSIVE_MAP_TEXCOORDS).a;
+#endif
 #if defined(ALPHA_MAP_TEXTURE)
     alpha = tex2DSample(ALPHA_MAP_TEXTURE, standardMaterialSampler, ALPHA_MAP_TEXCOORDS).ALPHA_MAP_CHANNEL;
 #endif
@@ -610,6 +614,10 @@ void bgShadow(FS_INPUT In, PerInstanceParameters instance, ObjectParameters obje
 #endif
     float3 diffuseColor = bgBase.rgb;
     float alpha = bgBase.a;
+#if !defined(ALBEDO_MAP) && defined(EMISSIVE_MAP)
+    // Ohne Diffuse Map kommt Alpha aus der Emissive Map (mainBase in baseShader.ogsfx).
+    alpha = tex2DSample(emissiveMap, EMISSIVE_MAP_SAMPLER, EMISSIVE_MAP_TEXCOORDS).a;
+#endif
 #if defined(ALPHA_MAP_TEXTURE)
     alpha = tex2DSample(ALPHA_MAP_TEXTURE, standardMaterialSampler, ALPHA_MAP_TEXCOORDS).ALPHA_MAP_CHANNEL;
 #endif

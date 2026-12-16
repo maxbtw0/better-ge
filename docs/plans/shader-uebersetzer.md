@@ -85,7 +85,7 @@ deshalb bleibt es bei WGSL.
 | **1 Fundament** | ✅ |
 | **2 Terrain** | Terrain-Abfragen für die `TERRAIN_VT`-Varianten von `buildingShader` und `placeableShader`, `slurryShader`, `sprayerShader`. Danach entfällt `gsl.rs` |
 | **3 Szenenbild** | Tiefe und Farbe der Szene: Brechung bei Bächen, Wasserfällen und Abgas, weiche Übergänge, echte Spiegelbilder |
-| **4 Texturtypen** | Arrays mit allen Ebenen, Puffer, Cubemaps: Füllgut-Varianten von `wrapBaleShader`, `grainUnloading*`, `levelerShader`, Ebenen von `waterfallShader` |
+| **4 Texturtypen** | Arrays mit allen Ebenen ✅, Puffer, Cubemaps: Füllgut-Varianten von `wrapBaleShader`, `grainUnloading*`, `levelerShader`, Ebenen von `waterfallShader` |
 
 Nicht über den Übersetzer (9 Shader, 52 Materialien): Terrain, Füllhaufen, Füllflächen, Reifenspuren, Himmel, Regen und
 Partikel. Sie brauchen Daten oder Geometrie, die die Engine zur Laufzeit erzeugt.
@@ -133,3 +133,7 @@ Mod „Tieflader Goldhofer 5 Asser“ für FS25.
 
 Version 3 nutzt eine andere Schnittstelle (`uniform` statt `object.`, `MATERIALINFO`, `START_POS_VS`, `POST_ALBEDO_FS`,
 `glossColor`). Ob FS25 solche Dateien überhaupt lädt, ist offen. Kein GE-Screenshot, daher steht der Bildvergleich aus.
+
+### GE-Vergleich 2026-12-16 (Testszenen T14)
+Farben, Masken, Detail-Ebenen und Beleuchtung von Tieflader, Molkerei, Vario und 25 Shader-Kugeln stimmen mit dem GIANTS
+Editor überein. Zahlen, Korrekturen und offene Punkte: `docs/ge-tests.md`, T14.

@@ -30,6 +30,8 @@ pub struct TextureData {
     /// `None` ohne Angabe (Legacy-DDS, PNG). Der Aufrufer entscheidet nach Verwendung (Diffuse = sRGB).
     pub srgb_hint: Option<bool>,
     pub mips: Vec<Vec<u8>>,
+    /// Weitere Schichten eines Textur-Arrays (je eine Mip-Kette wie `mips`); sonst leer.
+    pub more_layers: Vec<Vec<Vec<u8>>>,
 }
 
 /// Ergebnis von [`TextureData::alpha_info`].
@@ -55,12 +57,18 @@ impl TextureData {
 
     /// Belegter Speicher aller Stufen in Bytes.
     pub fn byte_size(&self) -> usize {
-        self.mips.iter().map(Vec::len).sum()
+        self.mips.iter().chain(self.more_layers.iter().flatten()).map(Vec::len).sum()
+    }
+
+    /// Schicht `i` eines Arrays als eigene Textur (0 = `mips`).
+    pub fn layer(&self, i: usize) -> Option<TextureData> {
+        let mips = if i == 0 { &self.mips } else { self.more_layers.get(i - 1)? };
+        Some(TextureData { width: self.width, height: self.height, format: self.format, srgb_hint: self.srgb_hint, mips: mips.clone(), more_layers: Vec::new() })
     }
 
     /// Erzeugt aus RGBA8-Daten mit Mip-Kette (`width`·`height`·4 Bytes Stufe 0), vollständige Kette.
     pub fn from_rgba8(width: u32, height: u32, pixels: Vec<u8>) -> TextureData {
-        let mut t = TextureData { width, height, format: TexFormat::Rgba8, srgb_hint: None, mips: vec![pixels] };
+        let mut t = TextureData { width, height, format: TexFormat::Rgba8, srgb_hint: None, mips: vec![pixels], more_layers: Vec::new() };
         t.generate_mips();
         t
     }
@@ -87,10 +95,14 @@ impl TextureData {
         let max_size = max_size.max(1);
         while (self.width > max_size || self.height > max_size) && (self.mips.len() > 1 || self.format == TexFormat::Rgba8) {
             if self.mips.len() == 1 {
-                let next = downsample_rgba8(&self.mips[0], self.width, self.height);
-                self.mips.push(next);
+                for mips in std::iter::once(&mut self.mips).chain(&mut self.more_layers) {
+                    let next = downsample_rgba8(&mips[0], self.width, self.height);
+                    mips.push(next);
+                }
             }
-            self.mips.remove(0);
+            for mips in std::iter::once(&mut self.mips).chain(&mut self.more_layers) {
+                mips.remove(0);
+            }
             self.width = (self.width >> 1).max(1);
             self.height = (self.height >> 1).max(1);
         }
@@ -131,7 +143,8 @@ impl TextureData {
             return Ok(self.clone());
         }
         let mips = (0..self.mips.len()).map(|l| self.decode_level(l)).collect::<Result<Vec<_>, _>>()?;
-        Ok(TextureData { width: self.width, height: self.height, format: TexFormat::Rgba8, srgb_hint: self.srgb_hint, mips })
+        let more_layers = (1..=self.more_layers.len()).filter_map(|i| self.layer(i)).map(|l| l.decompressed().map(|d| d.mips)).collect::<Result<_, _>>()?;
+        Ok(TextureData { width: self.width, height: self.height, format: TexFormat::Rgba8, srgb_hint: self.srgb_hint, mips, more_layers })
     }
 
     /// Alpha-Analyse auf einer kleinen Stufe (Kante ≤ 256 px, sonst die kleinste vorhandene).
@@ -190,6 +203,7 @@ pub fn load_texture_bytes(bytes: &[u8], opts: &LoadOptions) -> Result<TextureDat
         let max = opts.max_size.max(1);
         let skip = mip_skip(&info, max);
         let mut t = dds::decode(bytes, skip)?;
+        dds::add_layers(&info, skip, bytes, &mut t);
         t.limit_size(max);
         return Ok(t);
     }
@@ -211,7 +225,7 @@ fn mip_skip(info: &dds::DdsInfo, max: u32) -> u32 {
 }
 
 /// Breite, Höhe und Mip-Stufen einer DDS nur aus dem Kopf. `None`: keine DDS mit eigenständig ladbaren Mips
-/// (PNG, Animationsdaten) oder nicht lesbar – solche Texturen werden immer ganz geladen.
+/// (PNG, Arrays, Animationsdaten) oder nicht lesbar – solche Texturen werden immer ganz geladen.
 pub fn dds_mips(path: &Path) -> Option<(u32, u32, u32)> {
     use std::io::Read;
     let mut b = Vec::with_capacity(148);
@@ -219,7 +233,7 @@ pub fn dds_mips(path: &Path) -> Option<(u32, u32, u32)> {
     if !b.starts_with(b"DDS ") || (b.get(84..88) == Some(b"DX10") && b.get(128..132) == Some(&10u32.to_le_bytes())) {
         return None;
     }
-    let i = dds::parse_header(&b).ok()?;
+    let i = dds::parse_header(&b).ok().filter(|i| i.layers == 1 || i.is_cube)?;
     Some((i.width, i.height, i.mip_count.max(1)))
 }
 
@@ -233,6 +247,10 @@ pub fn load_texture(path: &Path, opts: &LoadOptions) -> Result<TextureData, Text
     // DX10-Animationsdaten verwenden zwei Ebenen und brauchen den Spezialdecoder.
     if bytes.starts_with(b"DDS ") && !(bytes.get(84..88) == Some(b"DX10") && bytes.get(128..132) == Some(&10u32.to_le_bytes())) {
         let info = dds::parse_header(&bytes)?;
+        if info.layers > 1 && !info.is_cube {
+            file.read_to_end(&mut bytes).map_err(io)?;
+            return load_texture_bytes(&bytes, opts);
+        }
         let max = opts.max_size.max(1);
         let skip = mip_skip(&info, max);
         let start = info.mip_offset(skip);
@@ -282,7 +300,7 @@ mod tests {
         t.limit_size(2);
         assert_eq!((t.width, t.height, t.mips.len()), (2, 1, 2));
         // einzelne Stufe > max wird heruntergerechnet
-        let mut s = TextureData { width: 4, height: 4, format: TexFormat::Rgba8, srgb_hint: None, mips: vec![vec![255; 64]] };
+        let mut s = TextureData { width: 4, height: 4, format: TexFormat::Rgba8, srgb_hint: None, mips: vec![vec![255; 64]], more_layers: vec![] };
         s.limit_size(1);
         assert_eq!((s.width, s.height, s.mips.len(), s.mips[0].len()), (1, 1, 1, 4));
     }
@@ -300,7 +318,7 @@ mod tests {
     fn bc1_decode_and_alpha() {
         // opak: alle Texel = c0 (Rot)
         let red = bc1_block(0xf800, 0x0000, 0);
-        let t = TextureData { width: 4, height: 4, format: TexFormat::Bc1, srgb_hint: None, mips: vec![red.to_vec()] };
+        let t = TextureData { width: 4, height: 4, format: TexFormat::Bc1, srgb_hint: None, mips: vec![red.to_vec()], more_layers: vec![] };
         let px = t.decode_level(0).unwrap();
         assert_eq!(&px[0..4], &[255, 0, 0, 255]);
         assert!(!t.alpha_info().unwrap().is_used());
