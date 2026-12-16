@@ -599,6 +599,7 @@ impl TextureManager {
 
     pub fn sync_materials(&mut self, map: &MapDocument, refs: &RefLibrary, renderer: &mut SceneRenderer,
                           device: &render::wgpu::Device, queue: &render::wgpu::Queue) {
+        self.shaders.history.lock().unwrap_or_else(|e|e.into_inner()).save();
         let mut dirty: Vec<_> = self.cache.dirty.drain().collect();
         dirty.sort_unstable();
         for &slot in &dirty {
@@ -630,11 +631,16 @@ impl TextureManager {
 // Custom-Shader
 
 mod shader_disk;
+mod preload;
+pub use preload::Preload;
+#[cfg(test)]
+mod catalog;
 
 /// Shader-XMLs, je Datei einmal geladen (klein, synchron beim ersten Zugriff).
 #[derive(Default)]
 pub struct ShaderCache {
     entries: Mutex<HashMap<PathBuf, Option<Arc<ShaderXml>>>>,
+    history: Mutex<preload::History>,
     xml_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
     include_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
     programs: Mutex<HashMap<ProgramKey, Option<Arc<render::gsl::Program>>>>,
@@ -700,7 +706,13 @@ impl ShaderCache {
         let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
         let program = programs.entry(key.clone()).or_insert_with(|| {
             let disk = shader_disk::BaseShader::open(self, ms, data, &key);
+            let remember = |p:&render::gsl::Program| {
+                if p.disk_key.is_some() {
+                    self.history.lock().unwrap_or_else(|e|e.into_inner()).note(ms);
+                }
+            };
             if let Some(program) = disk.as_ref().and_then(|d| d.load(self, &resolve)) {
+                remember(&program);
                 return Some(Arc::new(program));
             }
             let read = |name: &str| {
@@ -717,6 +729,7 @@ impl ShaderCache {
             };
             result.map(|mut program| {
                 if let Some(d) = disk { d.store(Arc::make_mut(&mut program)); }
+                remember(&program);
                 program
             }).map_err(|e| {
                 tracing::warn!("{} [{}] GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));

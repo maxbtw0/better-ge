@@ -1,5 +1,5 @@
 //! Better GE extension. A scoped archive per compilation worker, never global to a device.
-use super::{shader_compilation::CompilerContainer, CompiledShader, ShaderCacheKey};
+use super::{shader_compilation::CompilerContainer, CompiledShader, ShaderModule};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cell::RefCell;
 use sha2::{Digest, Sha256};
@@ -8,6 +8,7 @@ type Key = [u8; 32];
 
 #[derive(Default)]
 pub struct Archive {
+    source: Key,
     pub stages: BTreeMap<Key, Vec<u8>>,
     pub reused: usize,
     pub added: usize,
@@ -21,8 +22,14 @@ std::thread_local! {
 ///
 /// # Safety
 /// All supplied entries must be unmodified outputs from this implementation on
-/// the same device/compiler configuration. Do not load archives from untrusted input.
-pub unsafe fn scoped<T>(stages: BTreeMap<Key, Vec<u8>>, f: impl FnOnce() -> T) -> (T, Archive) {
+/// the same device/compiler configuration. Every pipeline inside the scope must
+/// use the same single module, with source equal to the supplied WGSL digest.
+/// Do not load archives from untrusted input.
+pub unsafe fn scoped<T>(
+    source: Key,
+    stages: BTreeMap<Key, Vec<u8>>,
+    f: impl FnOnce() -> T,
+) -> (T, Archive) {
     struct Reset(Option<Archive>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -30,6 +37,7 @@ pub unsafe fn scoped<T>(stages: BTreeMap<Key, Vec<u8>>, f: impl FnOnce() -> T) -
         }
     }
     let _reset = Reset(ACTIVE.replace(Some(Archive {
+        source,
         stages,
         ..Default::default()
     })));
@@ -37,12 +45,21 @@ pub unsafe fn scoped<T>(stages: BTreeMap<Key, Vec<u8>>, f: impl FnOnce() -> T) -
     (result, ACTIVE.take().unwrap())
 }
 
+/// Identify the inputs to the HLSL writer before running it. Vertex output
+/// pruning depends on the paired fragment entry point. Overrides and mixed
+/// modules deliberately stay on the ordinary path.
 pub(super) fn key(
-    key: &ShaderCacheKey,
-    profile: &str,
+    stage: &crate::ProgrammableStage<ShaderModule>,
+    fragment: Option<&crate::ProgrammableStage<ShaderModule>>,
+    kind: naga::ShaderStage,
+    options: &naga::back::hlsl::Options,
     compiler: &CompilerContainer,
 ) -> Option<Key> {
-    if !ACTIVE.with_borrow(Option::is_some) {
+    let source = ACTIVE.with_borrow(|a| a.as_ref().map(|a| a.source))?;
+    if !stage.constants.is_empty()
+        || fragment
+            .is_some_and(|fs| !fs.constants.is_empty() || !core::ptr::eq(stage.module, fs.module))
+    {
         return None;
     }
     let compiler = match compiler {
@@ -51,11 +68,14 @@ pub(super) fn key(
         CompilerContainer::StaticDxc(_) => 2,
     };
     let mut hash = Sha256::new();
+    hash.update(source);
     hash.update([compiler]);
-    for part in [profile, &key.entry_point, &key.source] {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part.as_bytes());
-    }
+    // The outer archive is already bound to this exact wgpu/Naga build.
+    hash.update(alloc::format!(
+        "{kind:?}/{:?}/{:?}/{options:?}",
+        stage.entry_point,
+        fragment.map(|fs| fs.entry_point)
+    ));
     Some(hash.finalize().into())
 }
 

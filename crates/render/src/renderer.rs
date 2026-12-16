@@ -2023,7 +2023,7 @@ impl SceneRenderer {
     }
 
     fn request_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.wanted_programs.is_empty() && !self.shaders.pending() && self.material_programs.is_empty() {
+        if self.wanted_programs.is_empty() && !self.shaders.busy() && self.material_programs.is_empty() {
             return;
         }
         let inputs = self.shader_inputs(device);
@@ -2039,15 +2039,39 @@ impl SceneRenderer {
         }
     }
 
-    pub fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.shaders.collect(false) {
-            self.refresh_programs(device, queue);
-            self.request_mesh_shaders(device, queue);
-        }
+    /// Fertige Programme melden sich direkt bei der ereignisgesteuerten UI.
+    pub fn set_shader_notify(&mut self, notify: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.shaders.set_notify(notify);
     }
 
+    /// Basegame-Programme für kommende Dokumente, niedriger priorisiert als aktive Materialien.
+    pub fn preload_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, programs: Vec<Program>) {
+        self.shaders.enqueue(programs, self.texture_caps().bindless);
+        self.request_mesh_shaders(device, queue);
+    }
+
+    pub fn clear_shader_preload(&mut self) {
+        self.shaders.clear_queue();
+    }
+
+    fn collect_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) -> bool {
+        let (finished, active) = self.shaders.collect(wait, &self.wanted_programs, self.terrain_available());
+        if active { self.refresh_programs(device, queue); }
+        if finished { self.request_mesh_shaders(device, queue); }
+        finished
+    }
+
+    pub fn pump_mesh_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.shaders.pending() { self.collect_shaders(device, queue, false); }
+    }
+
+    /// Nur sichtbare Dokumentanforderungen zählen für die Ladeanzeige.
     pub fn shaders_pending(&self) -> bool {
-        self.shaders.pending()
+        self.shaders.busy() && self.shaders.interested(&self.wanted_programs, self.terrain_available())
+    }
+
+    pub fn shader_jobs_running(&self) -> bool {
+        self.shaders.busy()
     }
 
     pub fn rejected_gsl_programs(&self) -> usize {
@@ -2055,10 +2079,7 @@ impl SceneRenderer {
     }
 
     pub fn wait_for_shaders(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        while self.shaders.collect(true) {
-            self.refresh_programs(device, queue);
-            self.request_mesh_shaders(device, queue);
-        }
+        while self.collect_shaders(device, queue, true) {}
     }
 
     fn rebind_frame(&mut self, device: &wgpu::Device) {

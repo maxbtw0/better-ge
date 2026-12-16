@@ -1,6 +1,7 @@
 //! Renderer-lokaler Cache. Layouts, Device und Renderziele bleiben je Renderer gleich.
 //! Materialwerte und Textur-IDs sind reine Pufferdaten und gehören nicht zum Schlüssel.
 use super::{build_mesh_shaders, DrawCommand, MeshShaderInputs, MeshShaders};
+use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex};
 
 pub(super) type Program = Arc<crate::gsl::Program>;
@@ -27,6 +28,8 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct ShaderManager {
     entries: Vec<Entry>,
+    warm: VecDeque<(Program, bool)>,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 mod disk;
@@ -57,6 +60,39 @@ impl ShaderManager {
             .any(|e| matches!(e.state, State::Building(_)))
     }
 
+    pub(super) fn interested(&self, wanted: &[Program], terrain: bool) -> bool {
+        wanted.iter().any(|p| {
+            !self
+                .entries
+                .iter()
+                .any(|e| !matches!(e.state, State::Building(_)) && e.matches(p, terrain))
+        })
+    }
+
+    pub(super) fn set_notify(&mut self, f: Arc<dyn Fn() + Send + Sync>) {
+        self.notify = Some(f);
+    }
+
+    pub(super) fn enqueue(&mut self, programs: Vec<Program>, terrain_support: bool) {
+        for p in programs {
+            if p.disk_key.is_none() {
+                continue;
+            }
+            if terrain_support && p.terrain {
+                self.warm.push_back((p.clone(), true));
+            }
+            self.warm.push_back((p, false));
+        }
+    }
+
+    pub(super) fn clear_queue(&mut self) {
+        self.warm.clear();
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.pending() || !self.warm.is_empty()
+    }
+
     pub(super) fn rejected(&self, wanted: &[Program], terrain: bool) -> usize {
         self.entries
             .iter()
@@ -74,15 +110,26 @@ impl ShaderManager {
         terrain: bool,
     ) -> bool {
         let old = self.entries.len();
-        let mut excess = old.saturating_sub(wanted.len() + 16);
+        // Große Maps bleiben vollständig aktiv. Zusätzlich die Basegame-Profile
+        // über Dokumentwechsel hinweg behalten. Mod-Programme bleiben separat begrenzt.
+        let mut unused = [0usize; 2];
+        for e in &self.entries {
+            if !matches!(e.state, State::Building(_))
+                && !wanted.iter().any(|p| e.matches(p, terrain))
+            {
+                unused[e.program.disk_key.is_some() as usize] += 1;
+            }
+        }
+        let mut excess = [unused[0].saturating_sub(16), unused[1].saturating_sub(192)];
         self.entries.retain(|e| {
-            if excess == 0
+            let count = &mut excess[e.program.disk_key.is_some() as usize];
+            if *count == 0
                 || matches!(e.state, State::Building(_))
                 || wanted.iter().any(|p| e.matches(p, terrain))
             {
                 return true;
             }
-            excess -= 1;
+            *count -= 1;
             false
         });
         let changed = old != self.entries.len();
@@ -92,14 +139,26 @@ impl ShaderManager {
             .filter(|e| matches!(e.state, State::Building(_)))
             .count();
         let limit = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
-        for p in wanted {
-            if running >= limit {
-                break;
-            }
-            if self.entries.iter().any(|e| e.matches(p, terrain)) {
-                continue;
-            }
-            let terrain = terrain && p.terrain;
+        let mut demand = wanted.iter();
+        // One slot stays available for an interactive request on multi-core machines.
+        while running < limit {
+            let (p, terrain) = if let Some(p) =
+                demand.find(|p| !self.entries.iter().any(|e| e.matches(p, terrain)))
+            {
+                (p.clone(), terrain && p.terrain)
+            } else {
+                if running >= limit.saturating_sub(1).clamp(1, 2) {
+                    break;
+                }
+                let Some((p, t)) = self.warm.pop_front() else {
+                    break;
+                };
+                if self.entries.iter().any(|e| e.matches(&p, t)) {
+                    continue;
+                }
+                (p, t)
+            };
+            let notify = self.notify.clone();
             let (tx, rx) = mpsc::channel();
             let input = inputs.clone();
             let program = p.clone();
@@ -107,6 +166,9 @@ impl ShaderManager {
                 .name("mesh-shader".into())
                 .spawn(move || {
                     let _ = tx.send(compile(&input, &program, terrain));
+                    if let Some(wake) = notify {
+                        wake();
+                    }
                 }) {
                 Ok(_) => {
                     running += 1;
@@ -118,7 +180,7 @@ impl ShaderManager {
                 }
             };
             self.entries.push(Entry {
-                program: p.clone(),
+                program: p,
                 terrain,
                 state,
             });
@@ -126,7 +188,13 @@ impl ShaderManager {
         changed
     }
 
-    pub(super) fn collect(&mut self, wait: bool) -> bool {
+    pub(super) fn collect(
+        &mut self,
+        wait: bool,
+        wanted: &[Program],
+        terrain: bool,
+    ) -> (bool, bool) {
+        let mut active = false;
         let mut changed = false;
         for entry in &mut self.entries {
             let State::Building(rx) = &mut entry.state else {
@@ -142,6 +210,7 @@ impl ShaderManager {
                     Err(mpsc::TryRecvError::Disconnected) => None,
                 }
             };
+            active |= wanted.iter().any(|p| entry.matches(p, terrain));
             entry.state = match result {
                 Some(Some(s)) => State::Ready(Box::new(s)),
                 Some(None) => State::Failed,
@@ -152,7 +221,7 @@ impl ShaderManager {
             };
             changed = true;
         }
-        changed
+        (changed, active)
     }
 }
 

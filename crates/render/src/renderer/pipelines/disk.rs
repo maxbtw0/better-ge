@@ -32,12 +32,11 @@ pub(super) fn compile(
     };
     let device = &inputs.device;
     let info = device.adapter_info();
+    let source_key = digest(source.as_bytes());
     let id = digest(
         format!(
             "{key:?}/{info:?}/{:?}/{terrain}/{}/{:?}",
-            inputs.config,
-            inputs.wire,
-            digest(source.as_bytes())
+            inputs.config, inputs.wire, source_key
         )
         .as_bytes(),
     );
@@ -56,12 +55,14 @@ pub(super) fn compile(
             let loaded = !stages.is_empty();
             let lookup = t.elapsed();
             // SAFETY: private per-user archive, checksum-bound to build, adapter, sources
-            // and layout. The HAL also matches exact HLSL, compiler, profile and entry point.
-            let (mut result, mut archive) = unsafe { bytecode_cache::scoped(stages, || run(None)) };
+            // and layout. The scope creates one module from this exact WGSL. HAL matches
+            // compiler, entry points and all options used for HLSL generation.
+            let (mut result, mut archive) =
+                unsafe { bytecode_cache::scoped(source_key, stages, || run(None)) };
             if result.is_none() && loaded {
                 // SAFETY: empty archive, no foreign bytecode.
                 (result, archive) =
-                    unsafe { bytecode_cache::scoped(Default::default(), || run(None)) };
+                    unsafe { bytecode_cache::scoped(source_key, Default::default(), || run(None)) };
             }
             let hit = loaded && archive.added == 0 && archive.reused > 0;
             if result.is_some() && archive.added != 0 {

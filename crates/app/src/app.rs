@@ -165,6 +165,7 @@ pub struct BetterGeApp {
     refs_reported: bool,
     arena_hint: Option<crate::loader::ArenaHint>,
     shaders_pending: bool,
+    preload: Option<crate::textures::Preload>,
     /// „Neu“ bestätigt: leere Map im nächsten Frame einsetzen (braucht den wgpu-Zustand des Frames).
     new_map_pending: bool,
     /// Sitzung mit Blender (Datei → In Blender öffnen).
@@ -186,7 +187,9 @@ impl BetterGeApp {
         let mut textures = None;
         let has_wgpu = match cc.wgpu_render_state.as_ref() {
             Some(rs) => {
-                let res = ViewportResources::new(rs);
+                let mut res = ViewportResources::new(rs);
+                let wake = ctx.clone();
+                res.scene.set_shader_notify(std::sync::Arc::new(move || wake.request_repaint()));
                 supports_wireframe = res.scene.supports_wireframe();
                 let c = ctx.clone();
                 textures = Some(TextureManager::new(res.scene.texture_caps(), config.texture_max_size, std::sync::Arc::new(move || c.request_repaint())));
@@ -256,7 +259,9 @@ impl BetterGeApp {
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
         tracing::info!("Renderer initialisiert nach {} ms", started.elapsed().as_millis());
+        let preload = if has_wgpu { crate::textures::Preload::start(config.paths(),ctx.clone()) } else {None};
         let mut app = Self {
+            preload,
             config,
             layout,
             panels,
@@ -1707,7 +1712,13 @@ impl BetterGeApp {
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {
             let mut r = rs.renderer.write();
-            tm.reset(r.callback_resources.get_mut::<ViewportResources>().map(|res| &mut res.scene), max_size);
+            if let Some(ctx) = &self.render_ctx {
+                self.preload = crate::textures::Preload::start(self.config.paths(),ctx.clone());
+            }
+            tm.reset(r.callback_resources.get_mut::<ViewportResources>().map(|res| {
+                res.scene.clear_shader_preload();
+                &mut res.scene
+            }), max_size);
         }
         if let Some(o) = &self.panels.open {
             tm.request_map(&o.map);
@@ -2107,6 +2118,20 @@ impl eframe::App for BetterGeApp {
             self.focus_selection();
         }
         self.sync_render(&ctx, frame);
+        // Auch ohne geöffnetes Dokument vorbereiten. Aktive Anforderungen wurden zuerst eingereiht.
+        if let (Some(preload), Some(rs)) = (&mut self.preload, &self.render_state) {
+            let mut r = rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                if self.panels.open.is_none() {
+                    res.scene.pump_mesh_shaders(&rs.device, &rs.queue);
+                }
+                if preload.pump(&mut res.scene, &rs.device, &rs.queue) {
+                    self.preload = None;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+        }
         self.update_title(&ctx);
         if self.load_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

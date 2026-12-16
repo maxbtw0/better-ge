@@ -312,6 +312,13 @@ impl super::Device {
             &layout.naga_options
         };
 
+        let disk_key = super::bytecode_cache::key(
+            stage, fragment_stage, naga_stage, naga_options, &self.compiler_container,
+        );
+        if let Some(bytes) = disk_key.and_then(super::bytecode_cache::lookup) {
+            return Ok(super::CompiledShader::Precompiled(bytes));
+        }
+
         let key = match &stage.module.source {
             super::ShaderModuleSource::Naga(naga_shader) => {
                 use naga::back::hlsl;
@@ -395,10 +402,6 @@ impl super::Device {
         };
 
         let full_stage = format!("{}_{}", naga_stage.to_hlsl_str(), key.shader_model.to_str());
-        let disk_key = super::bytecode_cache::key(&key, &full_stage, &self.compiler_container);
-        if let Some(bytes) = disk_key.and_then(super::bytecode_cache::lookup) {
-            return Ok(super::CompiledShader::Precompiled(bytes));
-        }
         let cached = {
             let mut shader_cache = self.shader_cache.lock();
             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;

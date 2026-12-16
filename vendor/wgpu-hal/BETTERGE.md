@@ -8,8 +8,8 @@ after upgrading.
 The DX12 backend in this version keeps compiled stages in device memory. The
 extension in `src/dx12/bytecode_cache.rs` adds a scoped archive for the duration
 of synchronous pipeline creation on a single worker. `Device::load_shader` in
-`src/dx12/device.rs` looks up the exact generated HLSL, compiler kind, profile
-and entry point before compiling. It records both new blobs and those already
+`src/dx12/device.rs` looks up the exact WGSL digest, compiler kind, Naga binding options
+and paired entry points before compiling. It records both new blobs and those already
 available in the device cache. The caller owns persistence and error recovery.
 Outside the scope the normal compiler and device cache remain active.
 
