@@ -221,3 +221,21 @@ Prüfen:
 3. Im GE kurz nachmalen (z. B. Asphalt verlängern) und speichern → ich vergleiche dem.png/Weights/GDM pixelweise mit unseren.
 Ergebnis: (2026-12-15, Nutzertest) ✅ „funktioniert soweit ohne Probleme“. Die Punkte wurden nicht einzeln bestätigt; der
 pixelweise Vergleich nach einem GE-Speichern (Punkt 3) steht noch aus.
+
+## T14_shader (Bildvergleich der übersetzten Shader)
+Erzeugt mit `python research/make_test14.py [Mod-Ordner]` nach `tests/T14_shader`. Jede i3d enthält die Kamera `persp`
+(GE und Better GE öffnen damit dieselbe Ansicht), dieselbe Sonne und fünf Referenzkugeln ohne Custom-Shader: weiß matt,
+grau matt, grau glänzend, rot, Chrom. Über sie lassen sich Helligkeit und Umgebungslicht angleichen, übrig bleiben
+Unterschiede der Shader. Texturen und Shader per `$data` aus dem Basegame → **im GE nicht speichern**, nur ansehen.
+
+| Datei | Inhalt | Worum es geht |
+|---|---|---|
+| `a_kugeln/T14a.i3d` | 30 Kugeln mit Basegame-Materialien, Namen in `beschriftung.txt` (zeilenweise von links oben) | jeder wichtige Shader einzeln, Parallax, Leuchten, Transparenz |
+| `b_tieflader/T14b1.i3d`, `T14b2.i3d` | Mod-Tieflader Goldhofer, hinten und vorn | umgebauter FS22-Shader, Detail-Arrays |
+| `c_molkerei/T14c1.i3d`, `T14c2.i3d` | Molkerei EU, zwei Seiten | Gebäude: Parallax, Moos/Dreck, leuchtende Fenster |
+| `d_vario/T14d1.i3d`, `T14d2.i3d` | Fendt Vario 700, ganz und Kabine nah | Lack mit Klarlack, Glas, Decals |
+
+Ablauf: i3d im GE öffnen, Kamera nicht bewegen, warten bis die Texturen scharf sind, Screenshot des GE-Fensters als
+`tests/T14_shader/ge/<Name>.png` (z. B. `ge/T14b1.png`). Die Bilder aus Better GE liegen in `better_ge/`.
+Auffälligkeiten notieren: Meldungen in der GE-Konsole, fehlende Teile.
+Ergebnis: –
