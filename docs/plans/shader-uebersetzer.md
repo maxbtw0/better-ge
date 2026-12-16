@@ -122,3 +122,14 @@ Als Nächstes dran. Der Shader war während Etappe 1 nicht bekannt.
 **Bestanden**, wenn im ersten Lauf alle in der i3d verwendeten Varianten übersetzen und Farbe, Masken und Verformung zum
 Screenshot passen. Ein klar benannter fehlender Baustein ist ein Teilerfolg. Ein falsches Bild ohne Meldung ist ein
 Fehlschlag.
+
+### Protokoll 2026-12-16 (Commit `f0b09db`, erster Lauf ohne Anpassung)
+Mod „Tieflader Goldhofer 5 Asser“ für FS25.
+
+| Shader | Herkunft | Konfigurationen | Ergebnis |
+|---|---|---:|---|
+| `vehicleShader.xml` | FS22, von Moddern auf `version="5"` umgebaut; 43 Materialien der `Goldhofer.i3d` | 94 / 94 | Übersetzt. Farben, Holz, Leuchten und Warntafeln plausibel, Vulkan und DX12 gleich. Vereinfacht: von den Detail-Arrays (`mArrayDiffuse/Normal/Specular`) nur die erste Ebene |
+| `shaders/vehicleShader50keda.xml` | `version="3"`, keine i3d der Mod verwendet ihn | 0 / 32 | Abgelehnt mit „Einfügepunkt MATERIALINFO nicht unterstützt“, Standardvorschau |
+
+Version 3 nutzt eine andere Schnittstelle (`uniform` statt `object.`, `MATERIALINFO`, `START_POS_VS`, `POST_ALBEDO_FS`,
+`glossColor`). Ob FS25 solche Dateien überhaupt lädt, ist offen. Kein GE-Screenshot, daher steht der Bildvergleich aus.
