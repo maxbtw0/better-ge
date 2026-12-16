@@ -238,4 +238,15 @@ Unterschiede der Shader. Texturen und Shader per `$data` aus dem Basegame → **
 Ablauf: i3d im GE öffnen, Kamera nicht bewegen, warten bis die Texturen scharf sind, Screenshot des GE-Fensters als
 `tests/T14_shader/ge/<Name>.png` (z. B. `ge/T14b1.png`). Die Bilder aus Better GE liegen in `better_ge/`.
 Auffälligkeiten notieren: Meldungen in der GE-Konsole, fehlende Teile.
-Ergebnis: –
+Ergebnis (2026-12-16, Nutzertest, GE-Bilder in `ge/`): ✅ Alle sieben Szenen laden, Kamera deckungsgleich (`persp`-Drehung und
+vertikales Sichtfeld 60° bestätigt). Lichtmodell und Farbmischung stimmen: weiße, graue und rote Referenzkugel 0,96–1,02 der
+GE-Helligkeit, deckende Shader-Kugeln 0,88–1,01. Überblendete Kugeln sind wegen des anderen Hintergrunds (GE grau, wir
+Himmel) nicht direkt vergleichbar. Abweichungen:
+
+| Befund | Ursache | Sicherheit |
+|---|---|---|
+| Chrom, Tanks (T14c), Scheiben und Scheinwerfer spiegeln im GE Himmel und Wiese, bei uns nur einen Farbverlauf. Schattenseiten im GE grünlich, bei uns bläulich | GE beleuchtet mit der Umgebungskarte `shared/default_env.dds` (Cube 256², BC6H, 6 Mips), wir mit `sky_ambient` | Karte vorhanden, Bildinhalt passt |
+| Tieflader: Riffelblech und Schmutzfänger bei uns weiß statt Metall, Gelb zu zitronig | Detail-Arrays mit 50 Ebenen, geladen wird nur die erste | belegt |
+| Kugel 21 (`glowShader` additiv) bei uns weiß überstrahlt, im GE mit hellen Streifen | Ohne Diffuse Map kommt Alpha aus der Emissive Map (steht so in `baseShader.ogsfx`), wir nehmen 1 | Streifen im Alpha der Textur nachgemessen |
+| Kugel 26 (Spiegel) im GE schwarz, bei uns Himmel | GE zeigt kein Spiegelbild, unsere Ersatzspiegelung entfällt | belegt |
+| Relief bei uns härter (Kugeln 24, 29) | GE filtert stärker (Kantenglättung/Mip-Wahl) | Vermutung |
