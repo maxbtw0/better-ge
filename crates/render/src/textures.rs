@@ -37,7 +37,7 @@ const BINDLESS_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
 /// (nur was der Adapter kann). Für `egui_wgpu::WgpuSetupCreateNew::device_descriptor`.
 pub fn request_texture_features(adapter_features: wgpu::Features, adapter_limits: &wgpu::Limits, desc: &mut wgpu::DeviceDescriptor<'_>) {
     // INDIRECT_FIRST_INSTANCE: Shadow-Pässe zeichnen per multi_draw_indexed_indirect (sonst Einzel-Draws)
-    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE | wgpu::Features::PIPELINE_CACHE);
     // Geometrie-Arena (Map + ReferenceNodes) kann das WebGPU-Standardlimit von 256 MB pro Puffer übersteigen.
     desc.required_limits.max_buffer_size = desc.required_limits.max_buffer_size.max(adapter_limits.max_buffer_size);
     // Instanzdaten (192 Byte je Instanz): mapUS mit Referenzen ~720k Instanzen = 138 MB > Standardlimit 128 MB

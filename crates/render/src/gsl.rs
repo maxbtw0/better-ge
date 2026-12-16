@@ -3,9 +3,12 @@
 use assets::shader_xml::{self, ResolvedShader, ShaderXml};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
-    stages: std::collections::BTreeMap<&'static str, String>,
+    /// Nur bei verifizierter Basegame-XML einschließlich aller Includes.
+    #[serde(skip)]
+    pub disk_key: Option<crate::shader_disk::Key>,
+    stages: std::collections::BTreeMap<String, String>,
     pub(crate) terrain: bool,
     pub(crate) cutout: bool,
     helpers: String,
@@ -18,7 +21,7 @@ pub struct Program {
 
 impl Program {
     pub(crate) fn generic(g: crate::gslc::Generic, parameters: Vec<String>, maps: Vec<String>, cutout: bool) -> Program {
-        Program { stages: Default::default(), terrain: false, cutout, helpers: String::new(), parameters, maps, generic: Some(g) }
+        Program { disk_key: None, stages: Default::default(), terrain: false, cutout, helpers: String::new(), parameters, maps, generic: Some(g) }
     }
 
     /// Programm der allgemeinen Übersetzung (statt der Placeable-Übersetzung).
@@ -438,7 +441,7 @@ impl Compiler<'_> {
         if !code.trim().is_empty() {
             self.program
                 .stages
-                .entry(stage)
+                .entry(stage.to_owned())
                 .or_default()
                 .push_str(&code)
         }
@@ -934,6 +937,7 @@ pub fn compile(
         defines,
         expanding: vec![],
         program: Program {
+            disk_key: None,
             stages: Default::default(),
             helpers: String::new(),
             terrain: false,

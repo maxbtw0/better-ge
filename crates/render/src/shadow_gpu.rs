@@ -86,7 +86,7 @@ impl ShadowGpu {
         }
     }
 
-    pub(crate) fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule) -> Vec<wgpu::RenderPipeline> {
+    pub(crate) fn mesh_pipelines(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, mesh_shader: &wgpu::ShaderModule, cache: Option<&wgpu::PipelineCache>) -> Vec<wgpu::RenderPipeline> {
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow pipeline layout"),
             bind_group_layouts: &[Some(layout), Some(material_layout)],
@@ -112,7 +112,7 @@ impl ShadowGpu {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: fs.map(|fs| wgpu::FragmentState { module: mesh_shader, entry_point: Some(fs), targets: &[], compilation_options: Default::default() }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         vec![mk("vs_mesh", None), mk("vs_mesh", Some("fs_shadow_cutout")), mk("vs_billboard", Some("fs_shadow_billboard"))]
@@ -125,7 +125,7 @@ impl ShadowGpu {
         mesh_shader: &wgpu::ShaderModule,
         camera_size: u64,
     ) -> Self {
-        let pipelines = Self::mesh_pipelines(device, &layout, material_layout, mesh_shader);
+        let pipelines = Self::mesh_pipelines(device, &layout, material_layout, mesh_shader, None);
         let cams = (0..CASCADES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {

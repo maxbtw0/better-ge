@@ -1634,6 +1634,7 @@ impl BetterGeApp {
                 }
                 b.settle = None;
             }
+            eprintln!("Shader-Cache {}", render::shader_disk::report());
             let mut times: Vec<_> = b.loading.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
             times.sort_by(f64::total_cmp);
             let pct = |p| times.get(times.len() * p / 100).copied().unwrap_or(0.0);

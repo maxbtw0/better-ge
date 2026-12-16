@@ -22,6 +22,7 @@ pub mod material;
 pub mod math;
 pub mod mesh;
 pub mod renderer;
+pub mod shader_disk;
 pub mod shadow;
 mod shadow_gpu;
 pub mod target;

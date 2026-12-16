@@ -5,6 +5,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 # Muss zur wgpu-Version von egui-wgpu passen (eframe 0.35 -> wgpu 29), damit Device/Queue/RenderPass dieselben Typen sind.
 wgpu = { version = "29", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal", "parking_lot"] }
 glam = { version = "0.30", features = ["bytemuck", "serde"] }

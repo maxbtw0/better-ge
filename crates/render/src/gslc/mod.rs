@@ -25,7 +25,7 @@ pub struct MaterialInput {
 }
 
 /// Übersetztes Programm: WGSL-Bausteine mit programmlokalen Namen (siehe [`assemble`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Generic {
     pub(crate) items: Vec<(String, String)>,
     /// `gsl_shadow_alpha` vorhanden (Ausschnitt im Schattenpass).

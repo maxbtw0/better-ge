@@ -109,6 +109,9 @@ fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
+    if let Some(dir) = dirs::cache_dir() {
+        render::shader_disk::enable(dir.join("bettereditor/shader_cache"));
+    }
     let cli = parse_args(std::env::args().skip(1));
     let cfg = config::AppConfig::load();
     // Während eframe den Adapter sucht, kann der Loader schon parsen.

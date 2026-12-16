@@ -1128,6 +1128,7 @@ fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
 fn mesh_pipeline(
     device: &wgpu::Device, config: RendererConfig, layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule, polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
     let depth = |write: bool| {
@@ -1189,7 +1190,7 @@ fn mesh_pipeline(
             compilation_options: Default::default(),
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -1220,7 +1221,7 @@ pub(crate) struct MeshShaders {
     pub(crate) shadow: Vec<wgpu::RenderPipeline>,
 }
 
-fn build_mesh_shaders(inp: &MeshShaderInputs, program: &Program, terrain: bool) -> MeshShaders {
+fn build_mesh_shaders(inp: &MeshShaderInputs, source: &str, terrain: bool, cache: Option<&wgpu::PipelineCache>) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
     let terrain_layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1229,25 +1230,24 @@ fn build_mesh_shaders(inp: &MeshShaderInputs, program: &Program, terrain: bool) 
         immediate_size: 0,
     }));
     let layout = terrain_layout.as_ref().unwrap_or(&inp.mesh_layout);
-    let source = crate::gsl::mesh_source(inp.bindless, std::slice::from_ref(program), terrain);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+        label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
     });
-    let shadow = ShadowGpu::mesh_pipelines(device, &inp.shadow_layout, &inp.material_layout, &shader);
+    let shadow = ShadowGpu::mesh_pipelines(device, &inp.shadow_layout, &inp.material_layout, &shader, cache);
     let mut pipelines = Vec::new();
     for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
         for variant in CullVariant::ALL {
             debug_assert_eq!(pipelines.len(), draw_list_index(pass, variant));
-            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant));
+            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, cache));
         }
     }
-    let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader);
-    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
+    let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader, cache);
+    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
     tracing::debug!("GSL-Pipelines erzeugt ({:.2} s)", t.elapsed().as_secs_f32());
     MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
-fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule)
+fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule, cache: Option<&wgpu::PipelineCache>)
     -> (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>) {
     let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
     let make = |wire: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1282,7 +1282,7 @@ fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu
             })],
             compilation_options: Default::default(),
         }),
-        multiview_mask: None, cache: None,
+        multiview_mask: None, cache,
     });
     (make(false), wire_ok.then(|| make(true)))
 }
@@ -1547,7 +1547,7 @@ impl SceneRenderer {
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |mode, pass, variant| {
             let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
-            mesh_pipeline(device, config, layout, module, mode, pass, variant)
+            mesh_pipeline(device, config, layout, module, mode, pass, variant, None)
         };
         let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
         for pass in MaterialPass::DRAWN {
@@ -1558,7 +1558,7 @@ impl SceneRenderer {
         }
         // Drahtgitter: alle Kanten, ohne Culling
         let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
-        let (hidden_highlight_pipeline, selection_wire_pipeline) = selection_pipelines(device, config, &mesh_layout, &mesh_shader);
+        let (hidden_highlight_pipeline, selection_wire_pipeline) = selection_pipelines(device, config, &mesh_layout, &mesh_shader, None);
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),

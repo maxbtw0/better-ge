@@ -29,20 +29,8 @@ pub(crate) struct ShaderManager {
     entries: Vec<Entry>,
 }
 
-fn compile(inputs: &MeshShaderInputs, program: &Program, terrain: bool) -> Option<MeshShaders> {
-    // wgpu 29 verwaltet die Fehlerbereiche pro Thread.
-    let validation = inputs
-        .device
-        .push_error_scope(wgpu::ErrorFilter::Validation);
-    let internal = inputs.device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let pipelines = build_mesh_shaders(inputs, program, terrain);
-    let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
-    if let Some(error) = error {
-        tracing::warn!("GSL-Programm abgelehnt, Standardvorschau: {error}");
-        return None;
-    }
-    Some(pipelines)
-}
+mod disk;
+use disk::compile;
 
 impl ShaderManager {
     pub(super) fn slot(&self, program: Option<&Program>, terrain: bool) -> usize {

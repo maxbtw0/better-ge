@@ -394,18 +394,27 @@ impl super::Device {
             }
         };
 
-        {
+        let full_stage = format!("{}_{}", naga_stage.to_hlsl_str(), key.shader_model.to_str());
+        let disk_key = super::bytecode_cache::key(&key, &full_stage, &self.compiler_container);
+        if let Some(bytes) = disk_key.and_then(super::bytecode_cache::lookup) {
+            return Ok(super::CompiledShader::Precompiled(bytes));
+        }
+        let cached = {
             let mut shader_cache = self.shader_cache.lock();
             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
             if let Some(value) = shader_cache.entries.get_mut(&key) {
                 value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
+                Some(value.shader.clone())
+            } else {
+                None
             }
+        };
+        if let Some(shader) = cached {
+            super::bytecode_cache::record(disk_key, &shader);
+            return Ok(shader);
         }
 
         let source_name = stage.module.raw_name.as_deref();
-
-        let full_stage = format!("{}_{}", naga_stage.to_hlsl_str(), key.shader_model.to_str());
 
         let compiled_shader = self.compiler_container.compile(
             self,
@@ -415,6 +424,7 @@ impl super::Device {
             stage_bit,
             &full_stage,
         )?;
+        super::bytecode_cache::record(disk_key, &compiled_shader);
 
         {
             let mut shader_cache = self.shader_cache.lock();

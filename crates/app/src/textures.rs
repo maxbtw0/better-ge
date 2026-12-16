@@ -629,10 +629,14 @@ impl TextureManager {
 // ---------------------------------------------------------------------------------------------------------
 // Custom-Shader
 
+mod shader_disk;
+
 /// Shader-XMLs, je Datei einmal geladen (klein, synchron beim ersten Zugriff).
 #[derive(Default)]
 pub struct ShaderCache {
     entries: Mutex<HashMap<PathBuf, Option<Arc<ShaderXml>>>>,
+    xml_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
+    include_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
     programs: Mutex<HashMap<ProgramKey, Option<Arc<render::gsl::Program>>>>,
 }
 
@@ -694,17 +698,27 @@ impl ShaderCache {
         };
         let key = (ms.path.clone(), r.variation.clone(), r.config_defines.clone(), maps, unbound);
         let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
-        let program = programs.entry(key).or_insert_with(|| {
+        let program = programs.entry(key.clone()).or_insert_with(|| {
+            let disk = shader_disk::BaseShader::open(self, ms, data, &key);
+            if let Some(program) = disk.as_ref().and_then(|d| d.load(self, &resolve)) {
+                return Some(Arc::new(program));
+            }
             let read = |name: &str| {
                 let path = resolve(name);
-                std::fs::read(&path).map(|bytes| shader_xml::decode_text(&bytes))
+                std::fs::read(&path).map(|bytes| {
+                    if let Some(d) = &disk { d.include(name, &path, &bytes); }
+                    shader_xml::decode_text(&bytes)
+                })
                     .map_err(|e| format!("{}: {e}", path.display()))
             };
             let result = match kind {
                 GslKind::Placeable => render::gsl::compile(xml, r, &read),
                 GslKind::Generic => render::gslc::compile(xml, r, maps, &read),
             };
-            result.map_err(|e| {
+            result.map(|mut program| {
+                if let Some(d) = disk { d.store(Arc::make_mut(&mut program)); }
+                program
+            }).map_err(|e| {
                 tracing::warn!("{} [{}] GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
             }).ok()
         });
@@ -728,7 +742,13 @@ impl ShaderCache {
     pub fn get(&self, path: &Path) -> Option<Arc<ShaderXml>> {
         let mut e = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         e.entry(path.to_path_buf())
-            .or_insert_with(|| match ShaderXml::load(path) {
+            .or_insert_with(|| match std::fs::read(path).map_err(|e|e.to_string()).and_then(|bytes| {
+                let xml = ShaderXml::from_bytes(&bytes).map_err(|e|e.to_string())?;
+                if render::shader_disk::enabled() {
+                    self.xml_hashes.lock().unwrap_or_else(|e|e.into_inner()).insert(path.to_owned(),render::shader_disk::digest(&bytes));
+                }
+                Ok(xml)
+            }) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(err) => {
                     tracing::warn!("Shader {}: {err}", path.display());
@@ -1164,6 +1184,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolierter Prozess mit eigenem Shader-Cache"]
+    fn disk_cache_checks_sources_and_excludes_mods() {
+        let dir = std::env::temp_dir().join(format!("betterge-disk-test-{}",std::process::id()));
+        let root = dir.join("data/shaders");
+        std::fs::create_dir_all(&root).unwrap();
+        render::shader_disk::enable(dir.join("cache"));
+        let xml = root.join("placeableShader.xml");
+        let lib = root.join("tint.gsl");
+        let source = r#"<CustomShader version="5"><LodLevel><CodeInjections>
+            <CodeInjection position="LIB_FUNCTION"><![CDATA[#include "tint.gsl"]]></CodeInjection>
+            <CodeInjection position="POST_DIFFUSE_COLOR_FS"><![CDATA[diffuseColor = tint(diffuseColor);]]></CodeInjection>
+            </CodeInjections></LodLevel></CustomShader>"#;
+        std::fs::write(&xml,source).unwrap();
+        std::fs::write(&lib,"float3 tint(float3 c) { return c * 0.4; }").unwrap();
+        let mut m = doc(XML).material(1).unwrap().clone();
+        m.custom_shader_file = Some(4);
+        let load = |path:&Path| {
+            let cache = ShaderCache::default();
+            let ms = cache.material_shader(&m,&|_| Some(("placeableShader.xml".into(),path.into()))).unwrap();
+            cache.render(&ms,&|s| { assert_eq!(s,"$data/shaders"); root.clone() }).gsl_program.unwrap().program
+        };
+        let original = load(&xml);
+        assert!(original.disk_key.is_some());
+        assert_eq!(load(&xml),original);
+        assert!(render::shader_disk::report().contains("GSL neu/geladen 1/1"));
+        std::fs::write(&lib,"float3 tint(float3 c) { return c * 0.9; }").unwrap();
+        let changed = load(&xml);
+        assert_ne!(changed.disk_key,original.disk_key);
+        std::fs::write(&xml,source.replace("version=\"5\"","version=\"6\"")).unwrap();
+        assert_ne!(load(&xml).disk_key,changed.disk_key);
+        let custom = dir.join("placeableShader.xml");
+        std::fs::copy(&xml,&custom).unwrap();
+        std::fs::copy(&lib,dir.join("tint.gsl")).unwrap();
+        assert!(load(&custom).disk_key.is_none());
+        std::fs::write(&xml,source.replace("tint.gsl","../../tint.gsl")).unwrap();
+        assert!(load(&xml).disk_key.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn placeable_gsl_basegame() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
         let Ok(map) = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }) else { return };
@@ -1428,6 +1488,9 @@ mod tests {
     #[ignore = "benötigt FS25 und wgpu-Adapter"]
     fn vehicle_gpu() {
         use render::{glam::Mat4, wgpu};
+        if let Some(dir) = std::env::var_os("BETTERGE_TEST_SHADER_CACHE") {
+            render::shader_disk::enable(dir.into());
+        }
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
         let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
         let path = map.resolve_path("$data/shaders/vehicleShader.xml");
@@ -1541,6 +1604,7 @@ mod tests {
                 eprintln!("{n} Materialien: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
                 assert_eq!(renderer.rejected_gsl_programs(), 0);
             }
+            eprintln!("Shader-Cache {}", render::shader_disk::report());
             renderer.set_scene_instances(&instances[..10]);
             draw(&mut renderer, &mut target);
             let mut target = render::target::RenderTarget::new(&device, [640, 360], renderer.config().sample_count);
@@ -1561,6 +1625,7 @@ mod tests {
         let t = std::time::Instant::now();
         renderer.set_materials(&device,&queue,&materials);
         renderer.wait_for_shaders(&device,&queue);
+        eprintln!("Shader-Cache {}",render::shader_disk::report());
         eprintln!("{} Programme, Shader-Neubau {:.1} s ({:?})", materials.len(), t.elapsed().as_secs_f32(), adapter.get_info().backend);
         // Bug (Nutzer): unter DX12 lehnte FXC den Mesh-Shader ab („no storage type for block output“), Fahrzeuge
         // fielen auf die Standardvorschau zurück und das Log füllte sich mit Fehlern.

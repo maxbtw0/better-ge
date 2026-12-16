@@ -73,6 +73,7 @@ Otherwise, we pass a range corresponding only to the current bind group.
 !*/
 
 mod adapter;
+pub mod bytecode_cache;
 mod command;
 mod conv;
 mod dcomp;
