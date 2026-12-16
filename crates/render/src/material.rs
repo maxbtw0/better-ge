@@ -226,11 +226,17 @@ impl MaterialDesc {
             MaterialPass::Impostor
         } else if self.blend {
             MaterialPass::Blend
-        } else if (self.alpha_test && self.alpha_available()) || self.gsl_program.as_ref().is_some_and(|p| p.program.cutout) {
+        } else if self.tests_alpha() || self.gsl_program.as_ref().is_some_and(|p| p.program.cutout) {
             MaterialPass::Cutout
         } else {
             MaterialPass::Opaque
         }
+    }
+
+    /// Alpha-Test aus Shader bzw. Diffuse-Alpha, sofern das übersetzte Programm ihn nicht abschaltet.
+    fn tests_alpha(&self) -> bool {
+        let off = self.gsl_program.as_ref().is_some_and(|p| p.program.alpha_test == crate::gslc::AlphaTest::Off);
+        !off && self.alpha_test && self.alpha_available()
     }
 
     /// Material verlangt Ausschnitt, die Alpha-Quelle ist aber noch nicht geladen (Foliage wartet damit, statt
@@ -264,6 +270,8 @@ impl MaterialDesc {
             textures: [t(self.diffuse), t(self.normal), t(self.gloss), t(self.emissive)],
             params: [
                 match self.pass() {
+                    // Programme, die nur selbst verwerfen (`clip`), haben keine Alpha-Schwelle.
+                    MaterialPass::Cutout if self.gsl_program.as_ref().is_some_and(|p| p.program.alpha_test == crate::gslc::AlphaTest::Off) => 0.0,
                     MaterialPass::Cutout => self.alpha_threshold,
                     MaterialPass::Impostor if self.alpha_test && self.alpha_available() => self.alpha_threshold,
                     _ => 0.0,
@@ -355,7 +363,7 @@ mod tests {
         m.blend = true;
         assert_eq!(m.pass(), MaterialPass::Blend);
         assert_eq!(m.gpu().params[0], 0.0);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 720);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 1120);
     }
 
     #[test]

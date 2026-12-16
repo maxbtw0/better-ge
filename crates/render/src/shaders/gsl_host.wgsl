@@ -1,22 +1,10 @@
-// Engine-Teil der allgemeinen GSL-Übersetzung (render::gslc): was der GIANTS-Basisshader um die CodeInjections
-// herum bereitstellt. Formeln der Beleuchtung nach data/shaders/baseShader.ogsfx (Maya-Vorschau des Basegames):
-// GGX ohne 1/π, Schlick-Sichtbarkeit, Fresnel mit fresnelStrength, specularColor = 0,04 bzw. Grundfarbe (Metall).
-// Klarlack als zweite GGX-Schicht mit F0 = 0,04 [Hypothese, der Engine-Code ist nicht veröffentlicht].
+// Engine-Teil der allgemeinen GSL-Übersetzung (render::gslc): Werte und Funktionen, die shaders/base.gsl und
+// gslc/host.rs mit dem Präfix `bg` ansprechen. Formeln der Beleuchtung nach data/shaders/baseShader.ogsfx (Maya-Vorschau
+// des Basegames): GGX ohne 1/π, Schlick-Sichtbarkeit, Fresnel mit fresnelStrength, specularColor = 0,04 bzw. Grundfarbe
+// (Metall). Klarlack als zweite GGX-Schicht mit F0 = 0,04 [Hypothese, der Engine-Code ist nicht veröffentlicht].
 //
-// GSL-Texturkoordinaten haben V nach oben (FLIP_TEXCOORD_Y, wie die .i3d.shapes); jeder Texturzugriff spiegelt V.
-
-var<private> gsl_mat: u32;
-
-struct GslAngles {
-    L: vec3f,
-    V: vec3f,
-    R: vec3f,
-    NdotL: f32,
-    NdotH: f32,
-    NdotV: f32,
-    VdotH: f32,
-    VdotL: f32,
-};
+// GSL-Texturkoordinaten haben V nach oben (wie die .i3d.shapes); jeder Texturzugriff spiegelt V. Positionen sind wie in
+// der Engine relativ zur Kamera.
 
 struct GslSurf {
     n: vec3f,
@@ -24,6 +12,7 @@ struct GslSurf {
     // Diffuse-Anteil (Grundfarbe ohne Metallanteil) und spiegelnde Farbe
     diffuse: vec3f,
     spec: vec3f,
+    albedo: vec3f,
     rough: f32,
     fresnel: f32,
     diff_scale: f32,
@@ -33,13 +22,24 @@ struct GslSurf {
     coat_n: vec3f,
 };
 
-struct GslVsResult {
-    pos: vec3f,
-    normal: vec3f,
-    tangent: vec4f,
-    uv: vec2f,
-    color: vec4f,
+// Werte der Debug-Ansichten
+struct GslDebug {
+    n: vec3f,
+    rough: f32,
+    metal: f32,
+    ao: f32,
 };
+
+var<private> gsl_mat: u32;
+var<private> gsl_mode: u32;
+var<private> gsl_kill: bool;
+var<private> gsl_sun: f32;
+var<private> gsl_front: bool;
+var<private> gsl_selected: bool;
+var<private> gsl_s: GslSurf;
+var<private> gsl_dbg: GslDebug;
+
+// ---------------------------------------------------------------- Szene
 
 fn gsl_time() -> f32 {
     return cam.sun_color.w;
@@ -49,9 +49,102 @@ fn gsl_flip(uv: vec2f) -> vec2f {
     return vec2f(uv.x, 1.0 - uv.y);
 }
 
-fn gsl_mat3(m: mat4x4f) -> mat3x3f {
-    return mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz);
+fn gsl_normalize(v: vec3f) -> vec3f {
+    let l = length(v);
+    return select(vec3f(0.0), v / max(l, 1e-20), l > 1e-20);
 }
+
+// float3x4 der Engine: Drehung und Skalierung, Verschiebung relativ zur Kamera
+fn gsl_model(inst: Instance) -> mat4x3f {
+    return mat4x3f(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz, inst.model[3].xyz - cam.position.xyz);
+}
+
+fn gsl_view() -> mat4x3f {
+    return mat4x3f(cam.view[0].xyz, cam.view[1].xyz, cam.view[2].xyz, vec3f(0.0));
+}
+
+fn gsl_inv_view() -> mat4x3f {
+    let r = transpose(mat3x3f(cam.view[0].xyz, cam.view[1].xyz, cam.view[2].xyz));
+    return mat4x3f(r[0], r[1], r[2], cam.position.xyz);
+}
+
+fn gsl_view_proj() -> mat4x4f {
+    let vp = cam.view_proj;
+    return mat4x4f(vp[0], vp[1], vp[2], vp * vec4f(cam.position.xyz, 1.0));
+}
+
+fn gsl_proj() -> mat4x4f {
+    let i = gsl_inv_view();
+    let vp = gsl_view_proj();
+    return mat4x4f(vp * vec4f(i[0], 0.0), vp * vec4f(i[1], 0.0), vp * vec4f(i[2], 0.0), vp[3]);
+}
+
+fn gsl_project(p: vec3f) -> vec4f {
+    return cam.view_proj * vec4f(p + cam.position.xyz, 1.0);
+}
+
+// Tiefenwert (Reverse-Z, unendliche Far-Plane) → Entfernung entlang der Blickrichtung
+fn gsl_eye_z(depth: f32) -> f32 {
+    return cam.position.w / max(depth, 1e-9);
+}
+
+fn gsl_viewport() -> vec2f {
+    return max(cam.debug.zw, vec2f(1.0));
+}
+
+// screenPos der Engine: Bildschirmkoordinate (Y nach oben) mal W
+fn gsl_screen(clip: vec4f) -> vec2f {
+    let p = clip.xy / gsl_viewport();
+    return vec2f(p.x, 1.0 - p.y) / max(clip.w, 1e-9);
+}
+
+fn gsl_inverse(m: mat4x4f) -> mat4x4f {
+    let s0 = m[0][0] * m[1][1] - m[1][0] * m[0][1];
+    let s1 = m[0][0] * m[1][2] - m[1][0] * m[0][2];
+    let s2 = m[0][0] * m[1][3] - m[1][0] * m[0][3];
+    let s3 = m[0][1] * m[1][2] - m[1][1] * m[0][2];
+    let s4 = m[0][1] * m[1][3] - m[1][1] * m[0][3];
+    let s5 = m[0][2] * m[1][3] - m[1][2] * m[0][3];
+    let c5 = m[2][2] * m[3][3] - m[3][2] * m[2][3];
+    let c4 = m[2][1] * m[3][3] - m[3][1] * m[2][3];
+    let c3 = m[2][1] * m[3][2] - m[3][1] * m[2][2];
+    let c2 = m[2][0] * m[3][3] - m[3][0] * m[2][3];
+    let c1 = m[2][0] * m[3][2] - m[3][0] * m[2][2];
+    let c0 = m[2][0] * m[3][1] - m[3][0] * m[2][1];
+    let d = 1.0 / (s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0);
+    return mat4x4f(
+        vec4f(m[1][1] * c5 - m[1][2] * c4 + m[1][3] * c3, -m[0][1] * c5 + m[0][2] * c4 - m[0][3] * c3,
+            m[3][1] * s5 - m[3][2] * s4 + m[3][3] * s3, -m[2][1] * s5 + m[2][2] * s4 - m[2][3] * s3) * d,
+        vec4f(-m[1][0] * c5 + m[1][2] * c2 - m[1][3] * c1, m[0][0] * c5 - m[0][2] * c2 + m[0][3] * c1,
+            -m[3][0] * s5 + m[3][2] * s2 - m[3][3] * s1, m[2][0] * s5 - m[2][2] * s2 + m[2][3] * s1) * d,
+        vec4f(m[1][0] * c4 - m[1][1] * c2 + m[1][3] * c0, -m[0][0] * c4 + m[0][1] * c2 - m[0][3] * c0,
+            m[3][0] * s4 - m[3][1] * s2 + m[3][3] * s0, -m[2][0] * s4 + m[2][1] * s2 - m[2][3] * s0) * d,
+        vec4f(-m[1][0] * c3 + m[1][1] * c1 - m[1][2] * c0, m[0][0] * c3 - m[0][1] * c1 + m[0][2] * c0,
+            -m[3][0] * s3 + m[3][1] * s1 - m[3][2] * s0, m[2][0] * s3 - m[2][1] * s1 + m[2][2] * s0) * d,
+    );
+}
+
+// Tangente mit Vorzeichen in GSL-Koordinaten. Ohne Mesh-Tangenten aus den Bildschirm-Ableitungen.
+fn gsl_tangent(in: MeshOut, n0: vec3f) -> vec4f {
+    let dpx = dpdx(in.world_pos);
+    let dpy = dpdy(in.world_pos);
+    let ux = dpdx(in.uv);
+    let uy = dpdy(in.uv);
+    if dot(in.tangent.xyz, in.tangent.xyz) > 1e-8 {
+        return vec4f(normalize(in.tangent.xyz), -in.tangent.w);
+    }
+    let a = cross(dpy, n0);
+    let b = cross(n0, dpx);
+    let t = a * ux.x + b * uy.x;
+    let down = a * ux.y + b * uy.y;
+    let l = length(t);
+    if l < 1e-12 {
+        return vec4f(normalize(cross(n0, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n0.y) > 0.9))), 1.0);
+    }
+    return vec4f(t / l, select(1.0, -1.0, dot(cross(n0, t), down) > 0.0));
+}
+
+// ---------------------------------------------------------------- Material
 
 // Texturkennung k: 0–3 = Diffuse, Normal, Gloss, Emissive des Materials, ab 4 = Custom-Maps (gsl_maps).
 fn gsl_tex_id(k: u32) -> u32 {
@@ -80,21 +173,42 @@ fn gsl_engine_off(k: u32) -> bool {
     return k < 4u && (cam.material_options.y < 0.5 || (k == 1u && cam.material_options.z < 0.5));
 }
 
-fn gsl_angles(n: vec3f, v: vec3f, l: vec3f) -> GslAngles {
-    var a: GslAngles;
-    a.L = l;
-    a.V = v;
-    a.R = reflect(-v, n);
-    a.NdotL = dot(n, l);
-    a.NdotV = dot(n, v);
-    a.VdotL = dot(v, l);
-    let inv_h = inverseSqrt(max(2.0 * a.VdotL + 2.0, 1e-8));
-    a.NdotH = saturate((a.NdotL + a.NdotV) * inv_h);
-    a.VdotH = saturate(inv_h * a.VdotL + inv_h);
-    a.NdotL = saturate(a.NdotL);
-    a.NdotV = saturate(abs(a.NdotV) + 0.00001);
-    return a;
+// `clamp`- und `point`-Sampler der Engine mit dem einen wiederholenden, linearen Sampler nachgebildet
+fn gsl_clamp_uv(k: u32, uv: vec2f, point: bool) -> vec2f {
+    let size = vec2f(gsl_tex_size(k, false));
+    let half = 0.5 / size;
+    return clamp(select(uv, (floor(uv * size) + 0.5) / size, point), half, 1.0 - half);
 }
+
+fn gsl_material_color() -> vec4f {
+    return materials[gsl_mat].color;
+}
+
+// Glätte, Verdeckung, Metalligkeit (specularColor der i3d)
+fn gsl_material_specular() -> vec3f {
+    return materials[gsl_mat].pbr.xzy;
+}
+
+fn gsl_normal_maps() -> bool {
+    return cam.material_options.z > 0.5;
+}
+
+// Rückseiten doppelseitiger Shapes mit umgedrehter Normale beleuchten
+fn gsl_flip_normal(front: bool) -> bool {
+    return !front && materials[gsl_mat].params.w > 0.5;
+}
+
+fn gsl_alpha_tested() -> bool {
+    return gsl_mode == 1u;
+}
+
+fn gsl_alpha_test(alpha: f32) {
+    if alpha < materials[gsl_mat].params.x {
+        gsl_kill = true;
+    }
+}
+
+// ---------------------------------------------------------------- Beleuchtung
 
 fn gsl_ggx(rough: f32, ndh: f32) -> f32 {
     let a = rough * rough;
@@ -115,18 +229,28 @@ fn gsl_fresnel_spec(spec: vec3f, vdh: f32, strength: f32) -> vec3f {
     return vec3f(fc) + (1.0 - fc) * spec;
 }
 
-fn gsl_specular(s: GslSurf, a: GslAngles) -> vec3f {
-    return gsl_ggx(s.rough, a.NdotH) * gsl_vis(s.rough, a.NdotL, a.NdotV) * gsl_fresnel_spec(s.spec, a.VdotH, s.fresnel);
+fn gsl_specular(spec: vec3f, rough: f32, strength: f32, ndl: f32, ndh: f32, ndv: f32, vdh: f32) -> vec3f {
+    let r = clamp(rough, 0.04, 1.0);
+    return gsl_ggx(r, ndh) * gsl_vis(r, ndl, ndv) * gsl_fresnel_spec(spec, vdh, strength);
+}
+
+// N·L, N·H, N·V, V·H
+fn gsl_dots(n: vec3f, v: vec3f, l: vec3f) -> vec4f {
+    let ndl = dot(n, l);
+    let ndv = dot(n, v);
+    let vdl = dot(v, l);
+    let inv_h = inverseSqrt(max(2.0 * vdl + 2.0, 1e-8));
+    return vec4f(saturate(ndl), saturate((ndl + ndv) * inv_h), saturate(abs(ndv) + 0.00001), saturate(inv_h * vdl + inv_h));
 }
 
 // Klarlack-Schicht für eine Lichtrichtung: (Dämpfung der Basisschicht, spiegelnder Anteil).
-fn gsl_coat(s: GslSurf, l: vec3f) -> vec2f {
-    if s.coat <= 0.0 {
+fn gsl_coat(l: vec3f) -> vec2f {
+    if gsl_s.coat <= 0.0 {
         return vec2f(1.0, 0.0);
     }
-    let a = gsl_angles(s.coat_n, s.v, l);
-    let fc = gsl_fresnel_spec(vec3f(0.04), a.VdotH, 1.0).x * s.coat;
-    return vec2f(1.0 - fc, gsl_ggx(s.coat_rough, a.NdotH) * gsl_vis(s.coat_rough, a.NdotL, a.NdotV) * fc * a.NdotL);
+    let d = gsl_dots(gsl_s.coat_n, gsl_s.v, l);
+    let fc = gsl_fresnel_spec(vec3f(0.04), d.w, 1.0).x * gsl_s.coat;
+    return vec2f(1.0 - fc, gsl_ggx(gsl_s.coat_rough, d.y) * gsl_vis(gsl_s.coat_rough, d.x, d.z) * fc * d.x);
 }
 
 // Umgebungs-BRDF nach Lazarov 2013 (getEnvBRDF der Maya-Vorschau).
@@ -139,129 +263,177 @@ fn gsl_env_brdf(spec: vec3f, rough: f32, ndv: f32) -> vec3f {
     return spec * ab.x + ab.y;
 }
 
-// Umgebungslicht (Himmel) mit spiegelnder Verdeckung (getSpecularOcclusion) und Klarlack.
-fn gsl_ambient(s: GslSurf, ao: f32) -> vec3f {
+// Oberfläche nach allen Einfügepunkten: gestreute und spiegelnde Farbe (ohne bzw. mit Metallanteil)
+fn gsl_surface(n: vec3f, v: vec3f, diffuse: vec3f, spec: vec3f, rough: f32, fresnel: f32, diff_scale: f32, spec_scale: f32,
+    coat: f32, coat_rough: f32, coat_n: vec3f) {
+    gsl_s.n = n;
+    gsl_s.v = v;
+    gsl_s.albedo = diffuse + max(spec - vec3f(0.04), vec3f(0.0));
+    gsl_s.diffuse = diffuse;
+    gsl_s.spec = spec;
+    if tint_selected(gsl_selected) {
+        gsl_s.diffuse = mix(diffuse, cam.selection.rgb, 0.65);
+    }
+    gsl_s.rough = clamp(rough, 0.04, 1.0);
+    gsl_s.fresnel = fresnel;
+    gsl_s.diff_scale = diff_scale;
+    gsl_s.spec_scale = spec_scale;
+    gsl_s.coat = saturate(coat);
+    gsl_s.coat_rough = clamp(coat_rough, 0.04, 1.0);
+    gsl_s.coat_n = normalize(coat_n + vec3f(1e-9));
+}
+
+fn gsl_surface_diffuse() -> vec3f {
+    return gsl_s.diffuse;
+}
+
+fn gsl_surface_specular() -> vec3f {
+    return gsl_s.spec;
+}
+
+// Lichtquellen: 0 = Sonne, danach Punkt- und Spotlichter. xyz = Richtung zum Licht, w = Abschwächung samt Schatten.
+fn gsl_light_count() -> i32 {
+    return 1 + i32(local_light_count());
+}
+
+fn gsl_light_direction(i: i32, p: vec3f) -> vec4f {
+    if i == 0 {
+        return vec4f(normalize(cam.sun_dir.xyz), gsl_sun);
+    }
+    return local_light(u32(i - 1), p + cam.position.xyz);
+}
+
+fn gsl_light_color(i: i32) -> vec3f {
+    if i == 0 {
+        return cam.sun_color.rgb * cam.sun_dir.w;
+    }
+    return local_lights.lights[u32(i - 1)].color_drop.rgb;
+}
+
+// Wirkt auf Diffuse bzw. Spiegelung (emitDiffuse/emitSpecular der Lichter)
+fn gsl_light_flags(i: i32) -> vec2f {
+    if i == 0 {
+        return vec2f(1.0);
+    }
+    return local_lights.lights[u32(i - 1)].flags.xy;
+}
+
+// Eine Lichtquelle ohne Einfügepunkte des Programms (getLighting der Maya-Vorschau, plus Klarlack).
+fn gsl_light(l: vec3f, atten: f32, flags: vec2f) -> vec3f {
+    let s = gsl_s;
+    let d = gsl_dots(s.n, s.v, l);
+    let coat = gsl_coat(l);
+    let base = s.diffuse * (vec3f(1.0) - s.spec) * (atten * d.x * s.diff_scale * flags.x)
+        + gsl_specular(s.spec, s.rough, s.fresnel, d.x, d.y, d.z, d.w) * (atten * d.x * s.spec_scale * flags.y);
+    return base * coat.x + vec3f(coat.y * atten * flags.y);
+}
+
+fn gsl_lighting(p: vec3f) -> vec3f {
+    var c = gsl_light(normalize(cam.sun_dir.xyz), gsl_sun, vec2f(1.0)) * cam.sun_color.rgb * cam.sun_dir.w;
+    let count = local_light_count();
+    for (var i = 0u; i < count; i = i + 1u) {
+        let a = local_light(i, p + cam.position.xyz);
+        if a.w <= 0.0 {
+            continue;
+        }
+        let li = local_lights.lights[i];
+        c += gsl_light(a.xyz, a.w, li.flags.xy) * li.color_drop.rgb;
+    }
+    return c;
+}
+
+// Spiegelnder Anteil, den der Klarlack der Basisschicht wegnimmt
+fn gsl_coat_ambient() -> f32 {
+    let cv = saturate(abs(dot(gsl_s.coat_n, gsl_s.v)) + 0.00001);
+    return select(0.0, gsl_fresnel_spec(vec3f(0.04), cv, 1.0).x * gsl_s.coat, gsl_s.coat > 0.0);
+}
+
+// Umgebungslicht (Himmel), gestreut und gespiegelt mit Verdeckung (getSpecularOcclusion) und Klarlack.
+fn gsl_ambient_diffuse(ao: f32) -> vec3f {
+    let s = gsl_s;
+    return s.diffuse * sky_ambient(s.n) * (saturate(ao) * s.diff_scale * cam.material_options.w * (1.0 - gsl_coat_ambient()));
+}
+
+fn gsl_ambient_specular(occlusion: f32) -> vec3f {
+    let s = gsl_s;
+    let ao = saturate(occlusion);
     let ndv = saturate(abs(dot(s.n, s.v)) + 0.00001);
     let spec_occ = saturate(pow(ndv + ao + 0.000001, s.rough * s.rough) - 1.0 + ao);
-    let r = reflect(-s.v, s.n);
-    var c = s.diffuse * sky_ambient(s.n) * ao * s.diff_scale
-        + sky_ambient(r) * gsl_env_brdf(s.spec, s.rough, ndv) * mix(1.6, 0.6, s.rough) * spec_occ * s.spec_scale;
+    let fc = gsl_coat_ambient();
+    var c = sky_ambient(reflect(-s.v, s.n)) * gsl_env_brdf(s.spec, s.rough, ndv) * mix(1.6, 0.6, s.rough) * spec_occ * s.spec_scale * (1.0 - fc);
     if s.coat > 0.0 {
-        let cv = saturate(abs(dot(s.coat_n, s.v)) + 0.00001);
-        let fc = gsl_fresnel_spec(vec3f(0.04), cv, 1.0).x * s.coat;
-        c = c * (1.0 - fc) + sky_ambient(reflect(-s.v, s.coat_n)) * fc * mix(1.6, 0.6, s.coat_rough) * spec_occ;
+        c += sky_ambient(reflect(-s.v, s.coat_n)) * fc * mix(1.6, 0.6, s.coat_rough) * spec_occ;
     }
     return c * cam.material_options.w;
 }
 
-// Ergebnis des Pixel-Shaders eines Programms: Oberfläche nach allen Einfügepunkten (wie FS_MATERIAL des Basisshaders).
-struct GslResult {
-    diffuse: vec3f,
-    alpha: f32,
-    normal: vec3f,
-    roughness: f32,
-    metalness: f32,
-    ao: f32,
-    fresnel: f32,
-    coat: f32,
-    coat_rough: f32,
-    coat_n: vec3f,
-    emissive: vec3f,
-    diff_scale: f32,
-    spec_scale: f32,
-    // Beleuchtung durch das Programm selbst (Einfügepunkte je Lichtquelle), sonst gsl_finish.
-    lit: vec3f,
-    custom_lit: bool,
-};
+fn gsl_sky_reflection(n: vec3f, v: vec3f) -> vec3f {
+    return sky_ambient(reflect(-v, n));
+}
 
-fn gsl_surface(in: MeshOut, front: bool, r: GslResult) -> GslSurf {
-    var albedo = r.diffuse;
-    if tint_selected(in.color.a > 1.5) {
-        albedo = mix(albedo, cam.selection.rgb, 0.65);
+// Nebel. `inscatter` = Anteil der Nebelfarbe (durchsichtige Flächen nur so viel, wie sie verdecken).
+fn gsl_fog(c: vec3f, p: vec3f, inscatter: f32) -> vec3f {
+    let w = p + cam.position.xyz;
+    let haze = distance_fog(vec3f(0.0), w);
+    return distance_fog(c, w) - haze * (1.0 - inscatter);
+}
+
+// ---------------------------------------------------------------- Stufenanfang und -ende
+
+fn gsl_begin(in: MeshOut, front: bool, mode: u32) {
+    gsl_mat = in.material;
+    gsl_mode = mode;
+    gsl_kill = false;
+    gsl_front = front;
+    gsl_selected = in.color.a > 1.5;
+    gsl_sun = 1.0;
+}
+
+// Nur im Hauptpass: der Schattenpass bindet die Shadow Map nicht.
+fn gsl_begin_light(in: MeshOut, front: bool) {
+    if in.tri_anchor.w != 0.0 {
+        let n0 = normalize(in.normal);
+        gsl_sun = sun_shadow(in.world_pos, select(-n0, n0, front));
     }
-    let metal = saturate(r.metalness);
-    var s: GslSurf;
-    s.n = r.normal;
-    s.v = normalize(cam.position.xyz - in.world_pos);
-    s.diffuse = albedo - albedo * metal;
-    s.spec = vec3f(0.04 - 0.04 * metal) + albedo * metal;
-    s.rough = clamp(r.roughness, 0.04, 1.0);
-    s.fresnel = r.fresnel;
-    s.diff_scale = r.diff_scale;
-    s.spec_scale = r.spec_scale;
-    s.coat = saturate(r.coat);
-    s.coat_rough = clamp(r.coat_rough, 0.04, 1.0);
-    s.coat_n = normalize(r.coat_n + vec3f(1e-9));
-    return s;
 }
 
-fn gsl_sun_shadow(in: MeshOut, front: bool) -> f32 {
-    if in.tri_anchor.w == 0.0 {
-        return 1.0;
-    }
-    let n0 = normalize(in.normal);
-    return sun_shadow(in.world_pos, select(-n0, n0, front));
+fn gsl_debug_values(n: vec3f, rough: f32, metal: f32, ao: f32) {
+    gsl_dbg = GslDebug(n, rough, metal, ao);
 }
 
-// Lichtquelle ohne Einfügepunkte des Programms (getLighting der Maya-Vorschau, plus Klarlack).
-fn gsl_light_default(s: GslSurf, l: vec3f, atten: f32, flags: vec2f) -> vec3f {
-    let a = gsl_angles(s.n, s.v, l);
-    let coat = gsl_coat(s, l);
-    let base = s.diffuse * (vec3f(1.0) - s.spec) * (atten * a.NdotL * s.diff_scale * flags.x)
-        + gsl_specular(s, a) * (atten * a.NdotL * s.spec_scale * flags.y);
-    return base * coat.x + vec3f(coat.y * atten * flags.y);
-}
-
-// Gemeinsamer Abschluss aller Programme: Licht, Umgebung, Leuchten, Auswahl, Debug-Ansichten, Nebel.
-fn gsl_finish(in: MeshOut, front: bool, mode: u32, r: GslResult) -> vec4f {
+// Auswahl und Debug-Ansichten; deckende Pässe schreiben Alpha 1.
+fn gsl_end(in: MeshOut, front: bool, mode: u32, color: vec4f) -> vec4f {
     let mat = materials[in.material];
     let tex_on = cam.material_options.y > 0.5;
-    let n0 = normalize(in.normal);
-    let selected = in.color.a > 1.5;
-    let s = gsl_surface(in, front, r);
-    let sh = gsl_sun_shadow(in, front);
-    var c = r.lit;
-    if !r.custom_lit {
-        c = gsl_light_default(s, normalize(cam.sun_dir.xyz), sh, vec2f(1.0)) * cam.sun_color.rgb * cam.sun_dir.w;
-        let count = local_light_count();
-        for (var i = 0u; i < count; i = i + 1u) {
-            let a = local_light(i, in.world_pos);
-            if a.w <= 0.0 {
-                continue;
-            }
-            let li = local_lights.lights[i];
-            c += gsl_light_default(s, a.xyz, a.w, li.flags.xy) * li.color_drop.rgb;
-        }
+    var c = color.rgb;
+    var alpha = 1.0;
+    if mode >= 2u {
+        alpha = color.a;
     }
-    c += gsl_ambient(s, saturate(r.ao));
-    c += r.emissive * s.diff_scale;
-    if tint_selected(selected) {
-        c += selection_glow(max(dot(s.n, s.v), 0.0));
+    if tint_selected(gsl_selected) {
+        c += selection_glow(max(dot(gsl_s.n, gsl_s.v), 0.0));
     }
     if debug_view() != 0u {
-        let metal = saturate(r.metalness);
+        let n0 = normalize(in.normal);
+        let d = gsl_dbg;
         var lit_mat = mat;
-        lit_mat.pbr = vec4f(1.0 - r.roughness, metal, r.ao, mat.pbr.w);
+        lit_mat.pbr = vec4f(1.0 - d.rough, saturate(d.metal), d.ao, mat.pbr.w);
         lit_mat.textures.z = 0u;
         lit_mat.shader.x = 0u;
-        let gloss = vec4f(1.0 - r.roughness, r.ao, metal, 0.0);
-        var dbg_in = material_debug_in(lit_mat, r.diffuse, gloss, r.normal, select(-n0, n0, front), vec3f(0.5, 0.5, 1.0),
-            in.world_pos, sh, tex_on, dpdx(in.uv), dpdy(in.uv));
+        let gloss = vec4f(1.0 - d.rough, d.ao, saturate(d.metal), 0.0);
+        var dbg_in = material_debug_in(lit_mat, gsl_s.albedo, gloss, d.n, select(-n0, n0, front), vec3f(0.5, 0.5, 1.0),
+            in.world_pos, gsl_sun, tex_on, dpdx(in.uv), dpdy(in.uv));
         dbg_in.vertex_color = in.vertex_color;
         dbg_in.anchor = in.tri_anchor.xyz;
         dbg_in.pixel_world = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));
         dbg_in.alpha_mode = mode;
         dbg_in.id = (in.debug_id & 0x03ffffffu) * 7919u + in.material;
         dbg_in.lod = in.debug_id >> 26u;
-        c = debug_shade(debug_view(), dbg_in);
-        if tint_selected(selected) {
-            c = mix(c, cam.selection.rgb, 0.45);
+        // Der Blend-Pass erwartet vormultipliziertes Alpha.
+        c = debug_shade(debug_view(), dbg_in) * alpha;
+        if tint_selected(gsl_selected) {
+            c = mix(c, cam.selection.rgb * alpha, 0.45);
         }
-    }
-    c = distance_fog(c, in.world_pos);
-    var alpha = 1.0;
-    if mode >= 2u {
-        alpha = r.alpha;
     }
     return vec4f(c, alpha);
 }

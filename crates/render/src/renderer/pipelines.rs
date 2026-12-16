@@ -164,6 +164,8 @@ impl ShaderManager {
             let program = p.clone();
             let state = match std::thread::Builder::new()
                 .name("mesh-shader".into())
+                // Naga und FXC steigen bei großen Shadern tief ab; 2 MB reichten unter DX12 nicht.
+                .stack_size(crate::gslc::STACK)
                 .spawn(move || {
                     let _ = tx.send(compile(&input, &program, terrain));
                     if let Some(wake) = notify {

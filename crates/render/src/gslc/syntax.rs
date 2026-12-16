@@ -1,5 +1,5 @@
 //! Lexer und Parser für die GIANTS Shader Language (HLSL-Teilmenge der CodeInjections).
-//! Präprozessor-Direktiven und Makros sind vorher aufgelöst (siehe `super::source`).
+//! Präprozessor-Direktiven und Makros sind vorher aufgelöst (siehe `super::pre`).
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -34,6 +34,18 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         if c.is_ascii_digit() || (c == '.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+            if c == '0' && matches!(b.get(i + 1), Some(b'x' | b'X')) {
+                let s = i + 2;
+                i = s;
+                while i < b.len() && b[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+                let v = u32::from_str_radix(&src[s..i], 16).map_err(|_| format!("Zahl 0x{}", &src[s..i]))?;
+                let unsigned = matches!(b.get(i), Some(b'u' | b'U'));
+                i += unsigned as usize;
+                out.push(Tok::Num { text: v.to_string(), float: false, unsigned: unsigned || v > i32::MAX as u32 });
+                continue;
+            }
             let s = i;
             let mut float = false;
             while i < b.len() {
@@ -61,6 +73,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     unsigned = true;
                     i += 1;
                 }
+                Some('l' | 'L') => i += 1,
                 _ => {}
             }
             if text.starts_with('.') {
@@ -97,6 +110,12 @@ pub enum Expr {
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Zuweisung (`=`, `+=`, …); `++`/`--` werden zu `+= 1`/`-= 1`.
     Assign(&'static str, Box<Expr>, Box<Expr>),
+    /// Nachgestelltes `++`/`--`: Wert vor der Änderung.
+    PostInc(&'static str, Box<Expr>),
+    /// Initialisierungsliste `{ a, b }`.
+    List(Vec<Expr>),
+    /// `a, b` (in `for`-Schritten).
+    Comma(Vec<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +132,11 @@ pub enum Stmt {
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     While(Expr, Box<Stmt>),
+    DoWhile(Box<Stmt>, Expr),
+    /// `switch`: Zweige mit ihren Werten (leer = `default`).
+    Switch(Expr, Vec<(Vec<Option<Expr>>, Vec<Stmt>)>),
+    /// Einfügepunkt, aus dem die folgenden Anweisungen stammen (`None` = Basisshader), für Meldungen.
+    Mark(Option<String>),
     Return(Option<Expr>),
     Block(Vec<Stmt>),
     Break,
@@ -125,7 +149,12 @@ pub enum Stmt {
 pub struct Param {
     pub ty: String,
     pub name: String,
+    /// `out`/`inout`.
     pub out: bool,
+    /// Referenz (`ObjectParameters& object`): wirkt nur dann nach außen, wenn die Funktion sie ändert.
+    pub reference: bool,
+    pub array: Option<u32>,
+    pub default: Option<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,15 +173,28 @@ pub struct Field {
     pub array: Option<u32>,
 }
 
-/// Bekannte Typnamen (Skalare, Vektoren, Matrizen, Engine-Strukturen und Ressourcen).
+/// Zahlentyp `float3`, `uint`, `float4x3`, … als (Grundtyp, Zeilen, Spalten); Skalare und Vektoren haben Spalten 0.
+pub fn numeric(name: &str) -> Option<(&str, u8, u8)> {
+    let base = ["float", "half", "double", "uint", "int", "bool"].into_iter().find(|b| name.starts_with(b))?;
+    let d = |c: u8| (b'1'..=b'4').contains(&c).then(|| c - b'0');
+    match name.as_bytes()[base.len()..] {
+        [] => Some((base, 1, 0)),
+        [n] => Some((base, d(n)?, 0)),
+        [r, b'x', c] => Some((base, d(r)?, d(c)?)),
+        _ => None,
+    }
+}
+
+/// Eingebaute Typnamen. Strukturen erkennt der Parser an ihrer Stellung (`Name name`).
 pub fn is_type(name: &str) -> bool {
+    name == "void" || numeric(name).is_some() || is_resource(name)
+}
+
+pub fn is_resource(name: &str) -> bool {
     matches!(
         name,
-        "void" | "bool" | "int" | "uint" | "float" | "half" | "float1" | "float2" | "float3" | "float4" | "half2" | "half3"
-            | "half4" | "int2" | "int3" | "int4" | "uint2" | "uint3" | "uint4" | "bool2" | "bool3" | "bool4" | "float2x2"
-            | "float3x3" | "float4x4" | "float3x4" | "float4x3" | "VS_INPUT" | "FS_INPUT" | "VS_OUTPUT" | "FS_GLOBALS"
-            | "ObjectParameters" | "PerInstanceParameters" | "texture2D" | "texture2DArray" | "texture3D" | "textureCube"
-            | "sampler" | "SamplerState"
+        "texture2D" | "texture2DArray" | "texture3D" | "textureCube" | "Texture2D" | "Texture2DArray" | "TextureCube" | "sampler"
+            | "SamplerState" | "textureBuffer" | "structBuffer"
     )
 }
 
@@ -240,19 +282,22 @@ impl<'a> Parser<'a> {
         while matches!(self.peek_at(n), Some(Tok::Ident(s)) if matches!(s.as_str(), "const" | "static" | "inline" | "uniform")) {
             n += 1;
         }
-        matches!(self.peek_at(n), Some(Tok::Ident(s)) if is_type(s))
-            && matches!(self.peek_at(n + 1), Some(Tok::Ident(_)) | Some(Tok::Punct("<")) | Some(Tok::Punct("&")))
+        // Zwei Bezeichner hintereinander sind immer eine Deklaration (`TrunkOffsetStruct outVal;`).
+        let Some(Tok::Ident(s)) = self.peek_at(n) else { return false };
+        match self.peek_at(n + 1) {
+            Some(Tok::Ident(_)) => true,
+            Some(Tok::Punct("<")) => is_resource(s),
+            Some(Tok::Punct("&")) => is_type(s),
+            _ => false,
+        }
     }
 
     fn array_suffix(&mut self) -> Result<Option<u32>, String> {
         if !self.eat("[") {
             return Ok(None);
         }
-        let n = match self.peek() {
-            Some(Tok::Num { text, .. }) => text.parse::<u32>().map_err(|_| format!("Arraygröße {text}"))?,
-            _ => return Err(format!("Arraygröße erwartet, gefunden {}", self.here())),
-        };
-        self.i += 1;
+        let at = self.here();
+        let n = const_int(&self.expr()?).filter(|n| *n > 0).ok_or_else(|| format!("Arraygröße erwartet, gefunden {at}"))? as u32;
         self.expect("]")?;
         Ok(Some(n))
     }
@@ -264,7 +309,8 @@ impl<'a> Parser<'a> {
             if self.eat(";") {
                 continue;
             }
-            while self.is_ident("nointerpolation") || self.is_ident("linear") || self.is_ident("centroid") {
+            // Interpolations-Zusätze (`nointerp`, `linear`, …) stehen vor Typ und Name.
+            while matches!((self.peek(), self.peek_at(1), self.peek_at(2)), (Some(Tok::Ident(_)), Some(Tok::Ident(_)), Some(Tok::Ident(_)))) {
                 self.i += 1;
             }
             let ty = self.type_name()?;
@@ -284,6 +330,7 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
+    #[cfg(test)]
     pub fn statements(&mut self) -> Result<Vec<Stmt>, String> {
         let mut out = Vec::new();
         while !self.done() {
@@ -311,7 +358,22 @@ impl<'a> Parser<'a> {
         if self.eat(";") {
             return Ok(Stmt::Empty);
         }
+        // Attribute wie `[unroll]` oder `[loop]`
+        if self.eat("[") {
+            while !self.eat("]") {
+                if self.done() {
+                    return Err("']' fehlt".into());
+                }
+                self.i += 1;
+            }
+            return self.statement();
+        }
         if let Some(Tok::Ident(k)) = self.peek() {
+            if let Some(name) = k.strip_prefix(MARK) {
+                let m = Stmt::Mark((!name.is_empty()).then(|| name.to_string()));
+                self.i += 1;
+                return Ok(m);
+            }
             match k.as_str() {
                 "if" => {
                     self.i += 1;
@@ -333,7 +395,7 @@ impl<'a> Parser<'a> {
                     let init = if self.eat(";") { None } else { Some(Box::new(self.simple_statement()?)) };
                     let cond = if self.is(";") { None } else { Some(self.expr()?) };
                     self.expect(";")?;
-                    let step = if self.is(")") { None } else { Some(self.expr()?) };
+                    let step = if self.is(")") { None } else { Some(self.comma()?) };
                     self.expect(")")?;
                     return Ok(Stmt::For(init, cond, step, Box::new(self.statement()?)));
                 }
@@ -343,6 +405,26 @@ impl<'a> Parser<'a> {
                     let c = self.expr()?;
                     self.expect(")")?;
                     return Ok(Stmt::While(c, Box::new(self.statement()?)));
+                }
+                "do" => {
+                    self.i += 1;
+                    let body = Box::new(self.statement()?);
+                    if !self.is_ident("while") {
+                        return Err(format!("'while' erwartet, gefunden {}", self.here()));
+                    }
+                    self.i += 1;
+                    self.expect("(")?;
+                    let c = self.expr()?;
+                    self.expect(")")?;
+                    self.expect(";")?;
+                    return Ok(Stmt::DoWhile(body, c));
+                }
+                "switch" => {
+                    self.i += 1;
+                    self.expect("(")?;
+                    let c = self.expr()?;
+                    self.expect(")")?;
+                    return Ok(Stmt::Switch(c, self.cases()?));
                 }
                 "return" => {
                     self.i += 1;
@@ -374,6 +456,8 @@ impl<'a> Parser<'a> {
                 match k.as_str() {
                     "const" => constant = true,
                     "static" | "inline" | "uniform" => {}
+                    // Weitere Zusätze der Engine (`autoclear float2 x;`)
+                    _ if matches!((self.peek_at(1), self.peek_at(2)), (Some(Tok::Ident(_)), Some(Tok::Ident(_)))) => {}
                     _ => break,
                 }
                 self.i += 1;
@@ -383,7 +467,7 @@ impl<'a> Parser<'a> {
             loop {
                 let name = self.ident()?;
                 let array = self.array_suffix()?;
-                let init = if self.eat("=") { Some(self.assignment()?) } else { None };
+                let init = if self.eat("=") { Some(self.initializer()?) } else { None };
                 vars.push(Declarator { name, array, init });
                 if !self.eat(",") {
                     break;
@@ -392,17 +476,83 @@ impl<'a> Parser<'a> {
             self.expect(";")?;
             return Ok(Stmt::Decl { ty, constant, vars });
         }
-        let e = self.expr()?;
+        let e = self.comma()?;
         self.expect(";")?;
         Ok(Stmt::Expr(e))
     }
 
-    pub fn expr(&mut self) -> Result<Expr, String> {
-        let e = self.assignment()?;
-        if self.is(",") {
-            return Err("Komma-Operator nicht unterstützt".into());
+    fn initializer(&mut self) -> Result<Expr, String> {
+        if !self.eat("{") {
+            return self.assignment();
         }
-        Ok(e)
+        let mut v = Vec::new();
+        while !self.eat("}") {
+            v.push(self.initializer()?);
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        Ok(Expr::List(v))
+    }
+
+    /// Zweige eines `switch`. Jeder Zweig muss mit `break` oder `return` enden (kein Durchfallen in GSL-Shadern).
+    fn cases(&mut self) -> Result<Vec<(Vec<Option<Expr>>, Vec<Stmt>)>, String> {
+        self.expect("{")?;
+        let mut out: Vec<(Vec<Option<Expr>>, Vec<Stmt>)> = Vec::new();
+        while !self.eat("}") {
+            let mut labels = Vec::new();
+            loop {
+                if self.is_ident("case") {
+                    self.i += 1;
+                    labels.push(Some(self.ternary()?));
+                } else if self.is_ident("default") {
+                    self.i += 1;
+                    labels.push(None);
+                } else {
+                    break;
+                }
+                self.expect(":")?;
+            }
+            if labels.is_empty() {
+                return Err(format!("'case' erwartet, gefunden {}", self.here()));
+            }
+            let mut body = Vec::new();
+            while !self.is_ident("case") && !self.is_ident("default") && !self.is("}") {
+                if self.done() {
+                    return Err("switch nicht geschlossen".into());
+                }
+                body.push(self.statement()?);
+            }
+            let end = match body.last() {
+                Some(Stmt::Block(b)) => b.last(),
+                s => s,
+            };
+            if !self.is("}") && !matches!(end, Some(Stmt::Break | Stmt::Return(_) | Stmt::Discard | Stmt::Continue)) {
+                return Err("switch-Zweig ohne break nicht unterstützt".into());
+            }
+            if matches!(body.last(), Some(Stmt::Break)) {
+                body.pop();
+            }
+            out.push((labels, body));
+        }
+        Ok(out)
+    }
+
+    fn comma(&mut self) -> Result<Expr, String> {
+        let first = self.assignment()?;
+        if !self.is(",") {
+            return Ok(first);
+        }
+        let mut v = vec![first];
+        while self.eat(",") {
+            v.push(self.assignment()?);
+        }
+        Ok(Expr::Comma(v))
+    }
+
+    pub fn expr(&mut self) -> Result<Expr, String> {
+        self.assignment()
     }
 
     fn assignment(&mut self) -> Result<Expr, String> {
@@ -475,6 +625,11 @@ impl<'a> Parser<'a> {
         if self.is("(")
             && matches!(self.peek_at(1), Some(Tok::Ident(s)) if is_type(s))
             && matches!(self.peek_at(2), Some(Tok::Punct(")")))
+            // `(Struktur)0` bzw. `(Struktur)x`
+            || self.is("(")
+                && matches!(self.peek_at(1), Some(Tok::Ident(_)))
+                && matches!(self.peek_at(2), Some(Tok::Punct(")")))
+                && matches!(self.peek_at(3), Some(Tok::Ident(_) | Tok::Num { .. }))
         {
             self.i += 1;
             let ty = self.ident()?;
@@ -496,9 +651,9 @@ impl<'a> Parser<'a> {
                 self.expect("]")?;
                 e = Expr::Index(Box::new(e), Box::new(i));
             } else if self.eat("++") {
-                e = Expr::Assign("+=", Box::new(e), Box::new(one()));
+                e = Expr::PostInc("+=", Box::new(e));
             } else if self.eat("--") {
-                e = Expr::Assign("-=", Box::new(e), Box::new(one()));
+                e = Expr::PostInc("-=", Box::new(e));
             } else {
                 return Ok(e);
             }
@@ -558,12 +713,16 @@ impl<'a> Parser<'a> {
                     }
                     self.i += 1;
                 }
-                let ty = self.type_name()?;
-                let pname = self.ident()?;
-                if self.array_suffix()?.is_some() {
-                    return Err(format!("Array-Parameter in {name}"));
+                if self.is_ident("void") && matches!(self.peek_at(1), Some(Tok::Punct(")"))) {
+                    self.i += 2;
+                    break;
                 }
-                params.push(Param { ty, name: pname, out });
+                let ty = self.type_name()?;
+                let reference = matches!(self.t.get(self.i - 1), Some(Tok::Punct("&")));
+                let pname = self.ident()?;
+                let array = self.array_suffix()?;
+                let default = if self.eat("=") { Some(self.ternary()?) } else { None };
+                params.push(Param { ty, name: pname, out, reference, array, default });
                 if self.eat(")") {
                     break;
                 }
@@ -586,89 +745,118 @@ fn op_static(op: &str) -> &'static str {
     PUNCTS.iter().find(|p| **p == op).copied().unwrap_or("?")
 }
 
-/// Top-Level-Funktionen einer Bibliothek. Prototypen und andere Konstrukte werden übersprungen. Fehler einer
-/// Funktion werden erst gemeldet, wenn sie tatsächlich gebraucht wird; so bleiben Bibliotheken mit Sprachmitteln
-/// nutzbar, die nur nicht benötigte Funktionen verwenden.
-pub fn library(tokens: &[Tok]) -> Vec<(String, Result<Func, String>)> {
+/// Präfix der Marken, mit denen der Präprozessor Einfügepunkte im Quelltext kennzeichnet.
+pub const MARK: &str = "__gsl_pos_";
+
+/// Ganzzahl-Konstante (Arraygrößen).
+fn const_int(e: &Expr) -> Option<i64> {
+    Some(match e {
+        Expr::Num { text, float: false, .. } => text.parse().ok()?,
+        Expr::Unary("-", a) => -const_int(a)?,
+        Expr::Binary(op, a, b) => {
+            let (a, b) = (const_int(a)?, const_int(b)?);
+            match *op {
+                "+" => a + b,
+                "-" => a - b,
+                "*" => a * b,
+                "/" => a.checked_div(b)?,
+                "<<" => a << b,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Deklaration auf oberster Ebene. Fehler einer Funktion werden erst gemeldet, wenn sie tatsächlich gebraucht wird; so
+/// bleiben Bibliotheken nutzbar, die nur in nicht benötigten Funktionen fremde Sprachmittel verwenden.
+pub enum Item {
+    Func(String, Result<Func, String>),
+    Struct(String, Vec<Field>),
+    /// `static const float2 uvs[6] = { … };`
+    Global(String, Declarator),
+}
+
+/// Funktionen, Strukturen und Konstanten des Quelltexts. Prototypen und anderes werden übersprungen.
+pub fn library(tokens: &[Tok]) -> Result<Vec<Item>, String> {
+    let punct = |k: usize, p: &str| matches!(tokens.get(k), Some(Tok::Punct(q)) if *q == p);
+    let ident = |k: usize| match tokens.get(k) {
+        Some(Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    // Index hinter der schließenden Klammer zu `open` an Stelle k
+    let closing = |mut k: usize, open: &str, close: &str| {
+        let mut depth = 0;
+        while k < tokens.len() {
+            depth += punct(k, open) as i32 - punct(k, close) as i32;
+            k += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        k
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        let start = i;
+        if ident(i).is_some_and(|s| s.starts_with(MARK)) || punct(i, ";") {
+            i += 1;
+            continue;
+        }
+        // `struct X {`, auch mit Zusatz der Engine davor (`assimilated struct X {`)
+        if ident(i + 1) == Some("struct") && punct(i + 3, "{") {
+            i += 1;
+        }
+        if ident(i) == Some("struct") && punct(i + 2, "{") {
+            let name = ident(i + 1).unwrap_or_default().to_string();
+            let end = closing(i + 2, "{", "}");
+            let fields = Parser::new(&tokens[i + 3..end - 1]).fields().map_err(|e| format!("struct {name}: {e}"))?;
+            out.push(Item::Struct(name, fields));
+            i = end;
+            continue;
+        }
         let mut j = i;
-        while matches!(tokens.get(j), Some(Tok::Ident(s)) if s == "inline" || s == "static") {
+        while matches!(ident(j), Some("inline" | "static" | "const")) {
             j += 1;
         }
-        let is_fn = matches!(tokens.get(j), Some(Tok::Ident(s)) if is_type(s))
-            && matches!(tokens.get(j + 1), Some(Tok::Ident(_)))
-            && matches!(tokens.get(j + 2), Some(Tok::Punct("(")));
-        if !is_fn {
-            let mut depth = 0i32;
-            while i < tokens.len() {
-                match &tokens[i] {
-                    Tok::Punct("{") => depth += 1,
-                    Tok::Punct("}") => {
-                        depth -= 1;
-                        if depth <= 0 {
-                            i += 1;
-                            break;
-                        }
-                    }
-                    Tok::Punct(";") if depth == 0 => {
-                        i += 1;
-                        break;
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            if i == start {
-                i += 1;
-            }
-            continue;
+        // Rückgabetyp, optional `<T>` und `&`, dann Name
+        let mut k = j + 1;
+        if punct(k, "<") {
+            k += 3;
         }
-        let Some(Tok::Ident(name)) = tokens.get(j + 1) else { unreachable!() };
-        let name = name.clone();
-        let mut k = j + 2;
-        let mut paren = 0;
-        while k < tokens.len() {
-            match tokens[k] {
-                Tok::Punct("(") => paren += 1,
-                Tok::Punct(")") => {
-                    paren -= 1;
-                    if paren == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        if punct(k, "&") {
             k += 1;
         }
-        k += 1;
-        if !matches!(tokens.get(k), Some(Tok::Punct("{"))) {
-            i = k + 1;
+        if ident(j).is_some() && ident(k).is_some() && punct(k + 1, "(") {
+            let name = ident(k).unwrap().to_string();
+            let body = closing(k + 1, "(", ")");
+            if !punct(body, "{") {
+                i = body + 1;
+                continue;
+            }
+            let end = closing(body, "{", "}");
+            let f = Parser::new(&tokens[j..end]).function().and_then(|f| f.ok_or_else(|| format!("{name}: nur Prototyp")));
+            out.push(Item::Func(name, f));
+            i = end;
             continue;
         }
-        let mut depth = 0;
-        let mut end = k;
-        while end < tokens.len() {
-            match tokens[end] {
-                Tok::Punct("{") => depth += 1,
-                Tok::Punct("}") => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            end += 1;
+        // Alles andere bis zum Semikolon auf oberster Ebene
+        let mut end = i;
+        while end < tokens.len() && !punct(end, ";") {
+            end = if punct(end, "{") { closing(end, "{", "}") } else { end + 1 };
         }
-        let slice = &tokens[start..(end + 1).min(tokens.len())];
-        let f = Parser::new(slice).function().and_then(|f| f.ok_or_else(|| format!("{name}: nur Prototyp")));
-        out.push((name, f));
-        i = end + 1;
+        end = (end + 1).min(tokens.len());
+        if j > i || ident(j).is_some_and(is_type) {
+            if let Ok(Stmt::Decl { ty, vars, .. }) = Parser::new(&tokens[i..end]).statement() {
+                // Texturen deklariert schon die Shader-XML.
+                if !is_resource(ty.split('<').next().unwrap_or_default()) {
+                    out.extend(vars.into_iter().map(|v| Item::Global(ty.clone(), v)));
+                }
+            }
+        }
+        i = end;
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -682,7 +870,7 @@ mod tests {
         assert_eq!(s.len(), 6);
         let Stmt::Decl { vars, .. } = &s[0] else { panic!() };
         assert!(matches!(vars[0].init, Some(Expr::Ternary(..))));
-        assert!(matches!(&s[1], Stmt::Expr(Expr::Assign("-=", ..))));
+        assert!(matches!(&s[1], Stmt::Expr(Expr::Assign("-=", _, rhs)) if matches!(**rhs, Expr::Unary("-", _))));
         assert!(matches!(&s[4], Stmt::Expr(Expr::Assign("=", _, rhs)) if matches!(**rhs, Expr::Cast(..))));
         assert!(matches!(&s[5], Stmt::Expr(Expr::Assign("=", _, rhs)) if matches!(**rhs, Expr::Binary("&", ..))));
     }
@@ -693,9 +881,18 @@ mod tests {
         assert_eq!(t[0], Tok::Num { text: "1e-06".into(), float: true, unsigned: false });
         assert_eq!(t[2], Tok::Num { text: "3".into(), float: false, unsigned: true });
         assert_eq!(t[3], Tok::Num { text: "0.25".into(), float: true, unsigned: false });
-        let lib = lex("float a(float x); float a(float x){ return x; } struct S { float y; }; float3 b(VS_INPUT In, ObjectParameters& object){ return In.position.xyz; }").unwrap();
-        let f = library(&lib);
-        assert_eq!(f.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(f[1].1.as_ref().unwrap().params[1].ty, "ObjectParameters");
+        let lib = lex("float a(float x); float a(float x){ return x; } struct S { float y; }; float3 b(VS_INPUT In, ObjectParameters& object){ return In.position.xyz; } static const float2 uv[2] = { float2(0,1), float2(1,0) };").unwrap();
+        let f = library(&lib).unwrap();
+        let names: Vec<String> = f
+            .iter()
+            .map(|x| match x {
+                Item::Func(n, _) => format!("fn {n}"),
+                Item::Struct(n, f) => format!("struct {n} {}", f[0].name),
+                Item::Global(t, d) => format!("{t} {}", d.name),
+            })
+            .collect();
+        assert_eq!(names, ["fn a", "struct S y", "fn b", "float2 uv"]);
+        let Item::Func(_, Ok(b)) = &f[2] else { panic!() };
+        assert_eq!((b.params[1].ty.as_str(), b.params[1].reference), ("ObjectParameters", true));
     }
 }

@@ -635,6 +635,8 @@ mod preload;
 pub use preload::Preload;
 #[cfg(test)]
 mod catalog;
+#[cfg(test)]
+mod gallery;
 
 /// Shader-XMLs, je Datei einmal geladen (klein, synchron beim ersten Zugriff).
 #[derive(Default)]
@@ -643,7 +645,7 @@ pub struct ShaderCache {
     history: Mutex<preload::History>,
     xml_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
     include_hashes: Mutex<HashMap<PathBuf, render::shader_disk::Key>>,
-    programs: Mutex<HashMap<ProgramKey, Option<Arc<render::gsl::Program>>>>,
+    programs: Mutex<HashMap<ProgramKey, Result<Arc<render::gsl::Program>, String>>>,
 }
 
 /// Shader-Datei, Variante, Defines, Material-Texturen und Custom-Maps ohne Datei (ungebunden).
@@ -663,6 +665,20 @@ pub struct MaterialShader {
     pub maps: render::gslc::MaterialInput,
 }
 
+/// Wie gut der Viewport einen Custom-Shader darstellt (Anzeige im Material-Fenster).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum GslStatus {
+    /// Eigene Darstellung ohne Übersetzung ([`ShaderFamily`]).
+    #[default]
+    Native,
+    /// Vollständig übersetzt.
+    Full,
+    /// Übersetzt, ohne die genannten Teile.
+    Partial(Vec<String>),
+    /// Standardvorschau, weil die Übersetzung nicht möglich ist.
+    Failed(String),
+}
+
 /// Welche GSL-Übersetzung einen Shader darstellt (auch umbenannte Mod-Kopien).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GslKind {
@@ -679,19 +695,20 @@ fn gsl_kind(ms: &MaterialShader, xml: &ShaderXml) -> Option<GslKind> {
     {
         return Some(GslKind::Placeable);
     }
-    if stem == "vehicleshader"
-        || (generic_family && xml.parameter("scratches_dirt_snow_wetness").is_some() && xml.parameter("clearCoatIntensity").is_some())
-    {
-        return Some(GslKind::Generic);
+    // Terrain und Foliage haben eigene Renderer.
+    let kind = xml.attributes.iter().find(|a| a.0 == "shaderType").map(|a| a.1.as_str());
+    if matches!(kind, Some("FOLIAGE" | "TERRAIN" | "TERRAIN_DETAIL")) {
+        return None;
     }
-    None
+    // Alles ohne eigenen Renderpfad übersetzt der allgemeine Compiler, auch unbekannte Mod-Shader.
+    (generic_family || ms.family == ShaderFamily::Puddle).then_some(GslKind::Generic)
 }
 
 impl ShaderCache {
     fn render(&self, ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> ShaderRender {
         let mut out = shader_render(ms, data);
         let (Some(xml), Some(r)) = (&ms.xml, &ms.resolved) else { return out };
-        let Some(kind) = gsl_kind(ms, xml) else { return out };
+        let Some(kind) = gsl_kind(ms, xml).filter(|_| !out.hidden) else { return out };
         let resolve = |name: &str| {
             if name.starts_with('$') { data(name) } else { ms.path.parent().unwrap_or(Path::new("")).join(name) }
         };
@@ -713,7 +730,7 @@ impl ShaderCache {
             };
             if let Some(program) = disk.as_ref().and_then(|d| d.load(self, &resolve)) {
                 remember(&program);
-                return Some(Arc::new(program));
+                return Ok(Arc::new(program));
             }
             let read = |name: &str| {
                 let path = resolve(name);
@@ -733,9 +750,15 @@ impl ShaderCache {
                 program
             }).map_err(|e| {
                 tracing::warn!("{} [{}] GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
-            }).ok()
+                e
+            })
         });
-        if let Some(program) = program {
+        out.status = match &*program {
+            Ok(p) if p.omitted.is_empty() => GslStatus::Full,
+            Ok(p) => GslStatus::Partial(p.omitted.clone()),
+            Err(e) => GslStatus::Failed(e.clone()),
+        };
+        if let Ok(program) = program {
             let mut params = [[0.0; 4]; render::gslc::MAX_PARAMS];
             for (dst, name) in params.iter_mut().zip(&program.parameters) {
                 *dst = r.slot_value(name);
@@ -750,6 +773,11 @@ impl ShaderCache {
             }
         }
         out
+    }
+
+    /// Stand der Darstellung eines Materials (Programme sind zwischengespeichert).
+    pub fn status(&self, ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> GslStatus {
+        self.render(ms, data).status
     }
 
     pub fn get(&self, path: &Path) -> Option<Arc<ShaderXml>> {
@@ -837,6 +865,7 @@ pub struct ShaderRender {
     pub hidden: bool,
     pub ocean: Option<OceanShader>,
     pub gsl_program: Option<render::gsl::Binding<TexSource>>,
+    pub status: GslStatus,
 }
 
 /// Auswertung eines aufgelösten Custom-Shaders für den Renderer. `data(filename)` löst `$data`-Pfade auf.
@@ -858,6 +887,7 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         // VS_END blendet bei cShared4 < 1 aus, bei Schnee und Eiszapfen gleichermaßen.
         hidden: ms.family == ShaderFamily::SnowHeap,
         gsl_program: None,
+        status: GslStatus::Native,
         ocean: (ms.family == ShaderFamily::Ocean).then(OceanShader::default),
     };
     let Some(r) = &ms.resolved else { return out };
@@ -1643,9 +1673,14 @@ mod tests {
         // Bug (Nutzer): unter DX12 lehnte FXC den Mesh-Shader ab („no storage type for block output“), Fahrzeuge
         // fielen auf die Standardvorschau zurück und das Log füllte sich mit Fehlern.
         assert_eq!(renderer.rejected_gsl_programs(), 0, "Treiber lehnt GSL-Programme ab");
+        // Bilder für den Vergleich zweier Stände des Übersetzers (RGBA16F, 64×64 je Konfiguration hintereinander).
+        let mut dump = Vec::new();
         for inst in &instances {
             renderer.set_scene_instances(std::slice::from_ref(inst));
-            draw(&mut renderer,&mut target);
+            dump.extend(draw(&mut renderer,&mut target));
+        }
+        if let Some(file) = std::env::var_os("BETTERGE_DUMP") {
+            std::fs::write(file, &dump).unwrap();
         }
         if only.is_some() {
             return;
@@ -1904,6 +1939,7 @@ mod tests {
             hidden: false,
             ocean: None,
             gsl_program: None,
+            status: GslStatus::Native,
         };
         let map = doc(XML);
         let m = map.material(2).unwrap();

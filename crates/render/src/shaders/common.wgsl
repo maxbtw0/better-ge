@@ -17,7 +17,8 @@ struct Camera {
     sky: vec4<f32>, // Horizontfarbe (linear, rgb), Tageslichtanteil
     selection: vec4<f32>, // Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben
     weather: vec4f, // Wind, Schnee, Nässe, Diagnose
-    // x = Debug-Ansicht (render::DebugView, 0 = Standard), y = weiche Schatten (1 = PCF, 0 = ein Vergleich), zw frei
+    // x = Debug-Ansicht (render::DebugView, 0 = Standard), y = weiche Schatten (1 = PCF, 0 = ein Vergleich),
+    // zw = Größe des Viewports in Pixeln
     debug: vec4f,
 };
 

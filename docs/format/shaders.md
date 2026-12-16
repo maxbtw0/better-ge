@@ -7,6 +7,23 @@ Code: `crates/assets/src/shader_xml.rs` (Parser, Material-Auflösung, Halbkugel-
 Tests: `cargo test -p assets --test shaders` (Baum-Shader, Material-Auflösung, ALPHA_TESTED),
 Sweep `cargo test -p assets --release --test shaders -- --ignored --nocapture`, App: `cargo test -p app --release textures::`.
 
+## Allgemeine GSL-Übersetzung
+
+Aufbau und Prüfung: [docs/plans/shader-uebersetzer.md](../plans/shader-uebersetzer.md). Was die Engine um die
+CodeInjections herum bereitstellt, belegt an den Shader-Dateien:
+
+- **[V]** Alle Einfügepunkte einer Stufe teilen sich einen Funktionsrumpf (`ghostShader`: `mMask` aus `START_FS` in
+  `FINAL_POS_FS`). Funktionen wie `GET_POSITION_VS` haben einen eigenen Rumpf mit Rückgabewert.
+- **[V]** Positionen sind relativ zur Kamera: `worldPosition + invViewMatrix[i][3]` ergibt die Weltposition.
+  `instance.modelMatrix` und `invViewMatrix` sind `float3x4`.
+- **[V]** Überblendete Materialien liefern vormultipliziertes Alpha. `translucentLightingScale` dimmt gestreutes Licht,
+  `reflectingLightingScale` Spiegelungen; `oColor.a = 0` ergibt additives Leuchten.
+- **[V]** `ALPHA_TESTED` setzt die Engine selbst, Shader können es entfernen (`glowShader`, Variante `alphaTestDisable*`).
+  `ALPHA_MAP_TEXTURE`/`ALPHA_MAP_CHANNEL` benennen die Alpha-Quelle.
+- **[V]** `cShared0` Windstärke, `cShared1/2` Windrichtung, `cShared3` Jahreszeit (0–4, Beginn Juni), `cShared4` Schnee,
+  `cShared5` Nässe. `instance.visibility` ist das Ergebnis der Wetter-/Tageszeitbedingung der Node.
+- **[V]** `alphaForceMode="use"` schneidet immer aus. **[H]** Wirkung von `ignore`.
+
 ## Placeable-Shader zur Laufzeit
 
 **[V] Varianten und Materialdaten.** `cargo test -p app placeable_ -- --nocapture` durchläuft die

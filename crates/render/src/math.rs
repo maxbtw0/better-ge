@@ -61,7 +61,7 @@ pub struct CameraUniform {
     /// Auswahlfarbe (linear, rgb), w = 1: ausgewählte Meshes einfärben (0: nur Drahtgitter darüber).
     pub selection: [f32; 4],
     pub weather: [f32; 4],
-    /// x = Debug-Ansicht ([`crate::DebugView`] als Zahl, 0 = Standard), y = weiche Schatten (1/0), zw frei.
+    /// x = Debug-Ansicht ([`crate::DebugView`] als Zahl, 0 = Standard), y = weiche Schatten (1/0), zw = Viewport in Pixeln.
     pub debug: [f32; 4],
 }
 

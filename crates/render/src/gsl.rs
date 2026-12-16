@@ -15,13 +15,35 @@ pub struct Program {
     /// Parameter je vec4-Slot (`name` bzw. `name[i]` für Array-Parameter).
     pub parameters: Vec<String>,
     pub maps: Vec<String>,
-    /// Allgemeine Übersetzung (render::gslc), z. B. vehicleShader.
+    /// Alpha-Test deckender Materialien.
+    pub alpha_test: crate::gslc::AlphaTest,
+    /// Ausgelassene oder vereinfachte Teile des Shaders (lesbar, für das Material-Fenster).
+    pub omitted: Vec<String>,
+    /// Allgemeine Übersetzung (render::gslc).
     pub(crate) generic: Option<crate::gslc::Generic>,
 }
 
 impl Program {
-    pub(crate) fn generic(g: crate::gslc::Generic, parameters: Vec<String>, maps: Vec<String>, cutout: bool) -> Program {
-        Program { disk_key: None, stages: Default::default(), terrain: false, cutout, helpers: String::new(), parameters, maps, generic: Some(g) }
+    pub(crate) fn generic(
+        g: crate::gslc::Generic,
+        parameters: Vec<String>,
+        maps: Vec<String>,
+        cutout: bool,
+        alpha_test: crate::gslc::AlphaTest,
+        omitted: Vec<String>,
+    ) -> Program {
+        Program {
+            disk_key: None,
+            stages: Default::default(),
+            terrain: false,
+            cutout,
+            helpers: String::new(),
+            parameters,
+            maps,
+            alpha_test,
+            omitted,
+            generic: Some(g),
+        }
     }
 
     /// Programm der allgemeinen Übersetzung (statt der Placeable-Übersetzung).
@@ -398,14 +420,26 @@ fn gsl_fresnel(f:f32, bias:f32, power:f32)->f32 {
 }
 "#;
 
-const INSTANCE_NAMES: [&str; 6] = [
-    "yOffset",
-    "hideSectionStates",
-    "shakeScale",
-    "harvestPosition",
-    "harvestSqueezePosition",
-    "harvestSqueezeScale",
+/// Parameter mit `perShapeInstance="true"` und ihr Platz in [`Overrides`]. Namen, die nie im selben Shader vorkommen,
+/// teilen sich einen Platz.
+const INSTANCE_SLOTS: [(&str, usize); 12] = [
+    ("yOffset", 0),
+    ("hideSectionStates", 1),
+    ("shakeScale", 2),
+    ("harvestPosition", 3),
+    ("harvestSqueezePosition", 4),
+    ("harvestSqueezeScale", 5),
+    ("intensitySize", 1),
+    ("emitColor", 2),
+    ("borderColor", 3),
+    ("dashNumLength", 4),
+    ("scrollPos", 1),
+    ("prevScrollPos", 2),
 ];
+
+pub(crate) fn instance_slot(name: &str) -> Option<usize> {
+    INSTANCE_SLOTS.iter().find(|s| s.0 == name).map(|s| s.1)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Overrides {
@@ -415,7 +449,7 @@ pub struct Overrides {
 
 impl Overrides {
     pub fn set(&mut self, name: &str, values: &[f32]) {
-        if let Some(i) = INSTANCE_NAMES.iter().position(|&n| n == name) {
+        if let Some(i) = instance_slot(name) {
             self.mask |= 1 << i;
             for (dst, src) in self.values[i].iter_mut().zip(values) {
                 *dst = *src
@@ -465,10 +499,7 @@ impl Compiler<'_> {
         };
         let mut expr = format!("mat.gsl_params[{i}]");
         if p.per_shape_instance {
-            let j = INSTANCE_NAMES
-                .iter()
-                .position(|&n| n == target)
-                .ok_or_else(|| format!("Instanzparameter {target}"))?;
+            let j = instance_slot(target).ok_or_else(|| format!("Instanzparameter {target}"))?;
             expr = format!(
                 "select({expr},inst.overrides[{j}], (inst.params.w & {}u)!=0u)",
                 1 << j
@@ -904,14 +935,14 @@ pub(crate) fn mesh_source(bindless: bool, programs: &[Arc<Program>], terrain: bo
     let generic: Vec<(usize, &crate::gslc::Generic)> =
         programs.iter().enumerate().filter_map(|(i, p)| p.generic.as_ref().map(|g| (i, g))).collect();
     if !generic.is_empty() {
-        let (code, vertex, fragment, blend, shadow) = crate::gslc::assemble(&generic, bindless);
+        let a = crate::gslc::assemble(&generic, bindless);
         source = source
-            .replace("    // GSL_VERTEX", &vertex)
-            .replace("    // GSL_FRAGMENT_OPAQUE", &fragment)
-            .replace("    // GSL_FRAGMENT_BLEND", &blend)
-            .replace("    // GSL_SHADOW", &shadow)
+            .replace("    // GSL_VERTEX", &a.vertex)
+            .replace("    // GSL_FRAGMENT_OPAQUE", &a.opaque)
+            .replace("    // GSL_FRAGMENT_BLEND", &a.blend)
+            .replace("    // GSL_SHADOW", &a.shadow)
             .replace("    // GSL_VARYINGS", "    @location(6) gsl1: vec4f,");
-        helpers += &code;
+        helpers += &a.code;
         // Texturzugriffe der GSL-Programme berechnen Ableitungen im Verteiler (Material je Dreieck einheitlich).
         source = format!("diagnostic(off, derivative_uniformity);
 {source}");
@@ -944,6 +975,8 @@ pub fn compile(
             cutout: r.has_define("HIDE_ALPHA") || r.has_define("VERTEX_ANIMATION_TEXTURE"),
             parameters: vec![],
             maps: vec![],
+            alpha_test: crate::gslc::AlphaTest::Always,
+            omitted: vec![],
             generic: None,
         },
     };
@@ -978,12 +1011,21 @@ pub fn compile(
 
 fn validate(source: &str) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
-    naga::valid::Validator::new(
+    let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
     .map_err(|e| e.emit_to_string(source))?;
+    // Der Schattenpass bindet aus Gruppe 0 nur Kamera, Instanzen und Sichtbarkeit.
+    for (i, _) in module.entry_points.iter().enumerate().filter(|(_, e)| e.name == "fs_shadow_cutout") {
+        let used = info.get_entry_point(i);
+        for (h, v) in module.global_variables.iter() {
+            if !used[h].is_empty() && v.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding > 2) {
+                return Err(format!("{} im Schattenpass nicht gebunden", v.name.as_deref().unwrap_or("Ressource")));
+            }
+        }
+    }
     Ok(())
 }
 

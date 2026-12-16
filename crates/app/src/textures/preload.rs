@@ -3,9 +3,9 @@
 use super::*;
 use render::shader_disk::{digest, Entry};
 
-const VEHICLE: &str = "$data/shaders/vehicleShader.xml";
+const SHADERS: &str = "$data/shaders/";
 const PLACEABLE: &str = "$data/shaders/placeableShader.xml";
-const RECENT: usize = 48;
+const RECENT: usize = 96;
 type Program = Arc<render::gsl::Program>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -14,14 +14,10 @@ pub(super) struct Profile(String, Option<String>, bool, String, Vec<String>);
 impl Profile {
     pub(super) fn from_material(ms: &MaterialShader) -> Option<Self> {
         let r = ms.resolved.as_ref()?;
-        let file = match ms.path.file_name()?.to_str()? {
-            "vehicleShader.xml" => VEHICLE,
-            "placeableShader.xml" => PLACEABLE,
-            _ => return None,
-        };
+        let file = format!("{SHADERS}{}", ms.path.file_name()?.to_str()?);
         let mut maps = String::new();
         let mut bound = Vec::new();
-        if file == VEHICLE {
+        if file != PLACEABLE {
             for (ch, yes) in [
                 ('A', ms.maps.albedo),
                 ('N', ms.maps.normal),
@@ -40,7 +36,7 @@ impl Profile {
                 .collect();
         }
         Some(Self(
-            file.into(),
+            file,
             r.variation.clone(),
             r.defines.iter().any(|d| d == "ALPHA_BLENDED"),
             maps,
@@ -50,7 +46,7 @@ impl Profile {
 
     fn program(&self, cache: &ShaderCache, paths: &scene::PathConfig) -> Option<Program> {
         let Self(filename, variation, alpha, maps, bound) = self;
-        if !matches!(filename.as_str(), VEHICLE | PLACEABLE) {
+        if !filename.starts_with(SHADERS) {
             return None;
         }
         let data = |s: &str| paths.resolve(Path::new(""), s);
@@ -222,6 +218,7 @@ impl Preload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const VEHICLE: &str = "$data/shaders/vehicleShader.xml";
     #[test]
     fn catalog_has_unique_profiles_for_both_supported_shaders() {
         let rows: Vec<Profile> = include_str!("shader-profiles.jsonl")
@@ -293,7 +290,7 @@ mod tests {
                 blend: p.2,
                 gsl_program: Some(render::gsl::Binding {
                     program,
-                    params: Default::default(),
+                    params: [[0.0; 4]; render::gslc::MAX_PARAMS],
                     textures: vec![],
                 }),
                 ..Default::default()

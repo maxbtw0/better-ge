@@ -25,8 +25,8 @@ struct Material {
     water_surface: vec4<f32>,
     water_options: vec4<u32>,
     gsl: vec4<u32>, // Programm und Flags
-    gsl_params: array<vec4f, 24>,
-    gsl_maps: array<vec4u, 3>,
+    gsl_params: array<vec4f, 48>,
+    gsl_maps: array<vec4u, 4>,
 };
 
 const FAMILY_STANDARD: u32 = 0u;
@@ -155,7 +155,6 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     out.local_normal = norm;
     out.uv1 = in.uv1;
     // GET_POSITION_VS
-    // GSL_VERTEX
     let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
     // VS_END
@@ -168,7 +167,8 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     out.material = inst.params.x;
     out.vertex_color = vertex_color;
     out.debug_id = mesh_debug_id(visible[input.instance], inst.params.y);
-    out.tri_anchor = vec4f(world.xyz, f32(inst.params.z));
+    // GSL_VERTEX
+    out.tri_anchor = vec4f(out.world_pos, f32(inst.params.z));
     return out;
 }
 
@@ -598,17 +598,17 @@ fn vs_selection_wire(input: MeshIn) -> MeshOut {
     var uv = in.uv;
     var vertex_color = in.paint;
     // GET_POSITION_VS
-    // GSL_VERTEX
     let world = inst.model * vec4<f32>(pos, 1.0);
     out.clip = cam.view_proj * world;
     // VS_END
-    out.clip.z = out.clip.z * 1.002;
     out.world_pos = world.xyz;
     out.normal = (inst.model * vec4<f32>(norm, 0.0)).xyz;
     out.uv = in.uv;
     out.tangent = vec4<f32>(0.0);
     out.color = inst.color;
     out.material = inst.params.x;
+    // GSL_VERTEX
+    out.clip.z = out.clip.z * 1.002;
     return out;
 }
 

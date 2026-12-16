@@ -13,7 +13,7 @@ use scene::math::fmt_g;
 use scene::{Command, MapDocument, Material, NodeId};
 
 use crate::panels::attributes::commit_edit;
-use crate::textures::{ShaderCache, TexState, TextureManager, DEFAULT_SPECULAR};
+use crate::textures::{GslStatus, MaterialShader, ShaderCache, TexState, TextureManager, DEFAULT_SPECULAR};
 use render::assets::shader_xml::{parse_floats, ResolvedParameter, ShaderXml};
 use crate::theme::Theme;
 
@@ -335,6 +335,34 @@ fn fmt_shader_values(v: &[f32]) -> String {
     }).collect::<Vec<_>>().join(" ")
 }
 
+/// Wie der Viewport den Shader zeigt: übersetzt, teilweise übersetzt (mit den fehlenden Teilen) oder warum nicht.
+fn shader_status(ui: &mut egui::Ui, theme: &Theme, ms: &MaterialShader, status: &GslStatus) {
+    let weak = theme.text_weak.c();
+    match status {
+        GslStatus::Native => {
+            ui.label(RichText::new(ms.family.label()).color(weak));
+        }
+        GslStatus::Full => {
+            ui.label(RichText::new("Aus der Shader-XML übersetzt").color(weak));
+        }
+        GslStatus::Partial(parts) => {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Aus der Shader-XML übersetzt, vereinfacht:").color(weak));
+                for p in parts {
+                    ui.add(egui::Label::new(RichText::new(format!("• {p}")).small().color(weak)).wrap());
+                }
+            });
+        }
+        GslStatus::Failed(reason) => {
+            ui.vertical(|ui| {
+                ui.label("Standardvorschau, Shader nicht übersetzbar:");
+                let first = reason.lines().next().unwrap_or_default();
+                ui.add(egui::Label::new(RichText::new(first).small().color(theme.error.c())).wrap()).on_hover_text(reason);
+            });
+        }
+    }
+}
+
 /// Zwischenüberschrift eines Shader-Abschnitts.
 fn section_title(ui: &mut egui::Ui, theme: &Theme, title: &str, count: Option<usize>) {
     ui.add_space(8.0);
@@ -619,7 +647,7 @@ fn shader_ui(
             }
             ui.end_row();
             ui.label(RichText::new("Darstellung").color(weak));
-            ui.label(RichText::new(ms.family.label()).color(weak));
+            shader_status(ui, theme, ms, &st.shaders.status(ms, &|s| map.resolve_path(s)));
             ui.end_row();
             if let Some(r) = &ms.resolved {
                 ui.label(RichText::new("Defines").color(weak));

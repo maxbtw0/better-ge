@@ -1128,7 +1128,7 @@ fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
 fn mesh_pipeline(
     device: &wgpu::Device, config: RendererConfig, layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule, polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant,
-    cache: Option<&wgpu::PipelineCache>,
+    blend: wgpu::BlendState, cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
     let depth = |write: bool| {
@@ -1144,7 +1144,7 @@ fn mesh_pipeline(
     let opaque_target = [Some(wgpu::ColorTargetState { format: config.color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
     let alpha_target = [Some(wgpu::ColorTargetState {
         format: config.color_format,
-        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        blend: Some(blend),
         write_mask: wgpu::ColorWrites::ALL,
     })];
 
@@ -1221,7 +1221,9 @@ pub(crate) struct MeshShaders {
     pub(crate) shadow: Vec<wgpu::RenderPipeline>,
 }
 
-fn build_mesh_shaders(inp: &MeshShaderInputs, source: &str, terrain: bool, cache: Option<&wgpu::PipelineCache>) -> MeshShaders {
+fn build_mesh_shaders(
+    inp: &MeshShaderInputs, source: &str, terrain: bool, blend: wgpu::BlendState, cache: Option<&wgpu::PipelineCache>,
+) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
     let terrain_layout = terrain.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1238,11 +1240,11 @@ fn build_mesh_shaders(inp: &MeshShaderInputs, source: &str, terrain: bool, cache
     for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
         for variant in CullVariant::ALL {
             debug_assert_eq!(pipelines.len(), draw_list_index(pass, variant));
-            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, cache));
+            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, blend, cache));
         }
     }
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader, cache);
-    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
+    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], blend, cache));
     tracing::debug!("GSL-Pipelines erzeugt ({:.2} s)", t.elapsed().as_secs_f32());
     MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
@@ -1314,7 +1316,8 @@ impl SceneRenderer {
 
         let base_entries = [
             uniform_entry(0, std::mem::size_of::<CameraUniform>() as u64),
-            storage_entry(1, wgpu::ShaderStages::VERTEX, std::mem::size_of::<Instance>() as u64),
+            // Auch im Pixel-Shader: GSL-Programme lesen dort Instanzwerte (`instance.modelMatrix`, Parameter je Shape).
+            storage_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, std::mem::size_of::<Instance>() as u64),
             storage_entry(2, wgpu::ShaderStages::VERTEX, 4),
         ];
         // Hauptpässe: + Schattendaten (Uniform, Shadow-Map-Array, Vergleichs-Sampler); Shadow-Pässe nur 0–2
@@ -1547,7 +1550,7 @@ impl SceneRenderer {
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |mode, pass, variant| {
             let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
-            mesh_pipeline(device, config, layout, module, mode, pass, variant, None)
+            mesh_pipeline(device, config, layout, module, mode, pass, variant, wgpu::BlendState::ALPHA_BLENDING, None)
         };
         let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
         for pass in MaterialPass::DRAWN {
@@ -2493,7 +2496,9 @@ impl SceneRenderer {
         if !st.show_selection {
             u.selection[3] = 0.0;
         }
-        u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), 0.0, 0.0];
+        let height = self.viewport_height.max(1) as f32;
+        let aspect = if camera.proj.x_axis.x > 0.0 { camera.proj.y_axis.y / camera.proj.x_axis.x } else { 1.0 };
+        u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), (height * aspect).round(), height];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
         let local = if st.wireframe { Vec::new() } else { self.lights.to_vec() };

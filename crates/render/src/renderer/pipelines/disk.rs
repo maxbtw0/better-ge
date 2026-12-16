@@ -6,11 +6,12 @@ fn build(
     input: &MeshShaderInputs,
     source: &str,
     terrain: bool,
+    blend: wgpu::BlendState,
     cache: Option<&wgpu::PipelineCache>,
 ) -> Option<MeshShaders> {
     let validation = input.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let internal = input.device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let pipelines = build_mesh_shaders(input, source, terrain, cache);
+    let pipelines = build_mesh_shaders(input, source, terrain, blend, cache);
     let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
     if let Some(error) = error {
         tracing::warn!("GSL-Programm abgelehnt: {error}");
@@ -26,7 +27,9 @@ pub(super) fn compile(
 ) -> Option<MeshShaders> {
     let start = Instant::now();
     let source = crate::gsl::mesh_source(inputs.bindless, std::slice::from_ref(program), terrain);
-    let run = |cache: Option<&wgpu::PipelineCache>| build(inputs, &source, terrain, cache);
+    // Die allgemeine Übersetzung liefert wie die Engine vormultipliziertes Alpha.
+    let blend = if program.is_generic() { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
+    let run = |cache: Option<&wgpu::PipelineCache>| build(inputs, &source, terrain, blend, cache);
     let Some(key) = program.disk_key else {
         return run(None);
     };

@@ -1,0 +1,625 @@
+// Basisshader der GSL-Übersetzung (render::gslc), selbst in der GIANTS Shader Language geschrieben.
+//
+// Die Engine setzt die CodeInjections einer Shader-XML in ihren eigenen Basisshader ein. Dessen Quelltext ist nicht
+// öffentlich; diese Datei bildet ihn nach. `@inject` fügt Anweisungen ein, `@insert` Felder und Deklarationen, `@stage`
+// trennt die Abschnitte. Für jeden gefüllten Einfügepunkt ist `HAS_<POSITION>` definiert.
+//
+// Belege für die Reihenfolge:
+//  * Datenfluss aller Basegame-Shader (Test `base_shader_order_matches_data_flow`)
+//  * Kommentare in buildingShader.xml: Normale direkt nach PARALLAX_MAPPING_FS, Porosität aus Rauheit und Steigung
+//  * baseShader.ogsfx (Maya-Vorschau): Lichtformeln, vormultipliziertes Alpha
+// [H] markiert Annahmen ohne solchen Beleg. Funktionen mit `bg…` stellt gsl_host.wgsl bereit.
+
+@insert SHARED_START
+@insert CONFIG_DEFINES
+@insert SAMPLERS
+
+#if !defined(ALBEDO_MAP_TEXCOORDS)
+    #define ALBEDO_MAP_TEXCOORDS In.vs.defaultTexCoords
+#endif
+#if !defined(NORMAL_MAP_TEXCOORDS)
+    #define NORMAL_MAP_TEXCOORDS In.vs.defaultTexCoords
+#endif
+#if !defined(GLOSS_MAP_TEXCOORDS)
+    #define GLOSS_MAP_TEXCOORDS In.vs.defaultTexCoords
+#endif
+#if !defined(EMISSIVE_MAP_TEXCOORDS)
+    #define EMISSIVE_MAP_TEXCOORDS In.vs.defaultTexCoords
+#endif
+#if !defined(SPECULAR_MAP_TEXCOORDS)
+    #define SPECULAR_MAP_TEXCOORDS GLOSS_MAP_TEXCOORDS
+#endif
+#if !defined(ALPHA_MAP_TEXCOORDS)
+    #define ALPHA_MAP_TEXCOORDS ALBEDO_MAP_TEXCOORDS
+#endif
+#if !defined(ALBEDO_MAP_SAMPLER)
+    #define ALBEDO_MAP_SAMPLER standardMaterialSampler
+#endif
+#if !defined(NORMAL_MAP_SAMPLER)
+    #define NORMAL_MAP_SAMPLER standardMaterialSampler
+#endif
+#if !defined(GLOSS_MAP_SAMPLER)
+    #define GLOSS_MAP_SAMPLER standardMaterialSampler
+#endif
+#if !defined(EMISSIVE_MAP_SAMPLER)
+    #define EMISSIVE_MAP_SAMPLER standardMaterialSampler
+#endif
+#if !defined(SPECULAR_MAP_SAMPLER)
+    #define SPECULAR_MAP_SAMPLER standardMaterialSampler
+#endif
+#if !defined(ALBEDO_MAP_LAYER)
+    #define ALBEDO_MAP_LAYER 0
+#endif
+#if !defined(NORMAL_MAP_LAYER)
+    #define NORMAL_MAP_LAYER 0
+#endif
+#if !defined(GLOSS_MAP_LAYER)
+    #define GLOSS_MAP_LAYER 0
+#endif
+#if !defined(HEIGHT_MAP_LAYER)
+    #define HEIGHT_MAP_LAYER 0
+#endif
+
+// Lichtquellen einzeln im Shader statt gemeinsam in gsl_host.wgsl
+#if defined(HAS_GET_LIGHTING_POST_SHADING_ANGLES_FS) || defined(HAS_GET_SPECULAR_SHADING_FS) || defined(HAS_POST_GET_SPECULAR_SHADING_FS) || defined(HAS_POST_GET_LIGHTING_FS)
+    #define BG_LIGHT_LOOP
+#endif
+
+// ---------------------------------------------------------------------------------------------------------------
+// Strukturen
+
+struct VS_INPUT
+{
+    float3 position;
+    float3 normal;
+    float4 tangent;
+    float2 texCoords0;
+    float2 texCoords1;
+    float2 texCoords2;
+    float2 texCoords3;
+    float4 color;
+    float generic;
+    @insert VS_INPUT
+};
+
+struct VS_OUTPUT
+{
+    float4 position;
+    float2 defaultTexCoords;
+    float3 worldNormal;
+    float4 worldTangent;    // w = Vorzeichen der Bitangente
+    float3 worldPosition;   // relativ zur Kamera, wie alle Positionen der Engine
+    float4 vertexColor;
+    float2 screenPos;
+    float screenPosZ;
+    float screenPosW;
+    float3 vertToEyeVector;
+    float vertToEyeVectorProjDistance;
+    @insert VS_OUTPUT
+};
+
+struct FS_INPUT
+{
+    VS_OUTPUT vs;
+    bool frontFacing;
+};
+
+struct FS_GLOBALS
+{
+    float bgUnused;
+    @insert FS_GLOBALS
+};
+
+struct SharedMaterialParameters
+{
+    float cParallaxValue;
+};
+
+struct ObjectParameters
+{
+    SharedMaterialParameters smp;
+    @insert OBJECT_PARAMETERS
+};
+
+struct PerInstanceParameters
+{
+    float3x4 modelMatrix;
+    float3x4 prevModelMatrix;
+    int objectID;
+    float visibility;       // Wetter-/Tageszeit-Bedingung der Node erfüllt
+    // Parameter mit perShapeInstance="true" aus der XML
+    @insert PER_SHAPE_INSTANCE_PARAMETERS
+};
+
+struct ShadingAngles
+{
+    float3 L;
+    float3 V;
+    float3 R;
+    float NdotL;
+    float NdotH;
+    float NdotV;
+    float VdotH;
+    float VdotL;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Gemeinsame Funktionen
+
+float3 srgb_to_linear(float3 c)
+{
+    return lerp(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(0.04045, c));
+}
+
+float3 linear_to_srgb(float3 c)
+{
+    return lerp(c * 12.92, 1.055 * pow(max(c, 0.0), float3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+float2 convertDefaultTexCoords(VS_INPUT In, ObjectParameters& object, float2 texCoords)
+{
+    return texCoords;
+}
+
+@insert LIB_FUNCTION
+
+// ---------------------------------------------------------------------------------------------------------------
+@stage vertex
+
+float getBitangentSide(VS_INPUT In, ObjectParameters& object)
+{
+    @inject GET_BITANGENT_SIDE_VS
+    return In.tangent.w;
+}
+
+float2 getDefaultTexCoords(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_DEFAULT_TEXCOORDS_VS
+    return convertDefaultTexCoords(In, object, In.texCoords0.xy);
+}
+
+@insert LIB_FUNCTION_VS
+
+float3 getPosition(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_POSITION_VS
+    return In.position.xyz;
+}
+
+// Kein Bewegungsunschärfe-Pass im Editor: Vorgängerposition = aktuelle Position (GET_PREV_POSITION_VS entfällt).
+float3 getPrevPosition(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    return getPosition(In, instance, object);
+}
+
+float3 getNormal(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_NORMAL_VS
+    return In.normal.xyz;
+}
+
+float3 getTangent(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_TANGENT_VS
+    return In.tangent.xyz;
+}
+
+float3 getBitangent(VS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_BITANGENT_VS
+    return cross(getNormal(In, instance, object), getTangent(In, instance, object)) * getBitangentSide(In, object);
+}
+
+VS_OUTPUT bgVertex(VS_INPUT In, PerInstanceParameters instance, ObjectParameters object)
+{
+    VS_OUTPUT Out;
+    @inject START_VS
+    @inject FILL_VERTEX_INPUT_VS
+    float3 position = getPosition(In, instance, object);
+    float3 prevPosition = position;
+    float3 worldPosition = mul(instance.modelMatrix, float4(position, 1));
+    float3 prevWorldPosition = worldPosition;
+    float3 worldNormal = bgNormalize(mul((float3x3)instance.modelMatrix, getNormal(In, instance, object)));
+    float3 worldTangent = bgNormalize(mul((float3x3)instance.modelMatrix, getTangent(In, instance, object)));
+    float3 worldBitangent = bgNormalize(mul((float3x3)instance.modelMatrix, getBitangent(In, instance, object)));
+    @inject POST_GET_NORMALS_VS
+    @inject POST_GET_WORLD_POSE_VS
+    float4 projPosition = bgProject(worldPosition);
+    float3 viewPosition = mul(float3x3(viewMatrix), worldPosition);
+    @inject POST_GET_POSE_VS
+    float3 viewDir = -worldPosition;
+    Out.position = projPosition;
+    Out.worldPosition = worldPosition;
+    Out.worldNormal = worldNormal;
+    Out.worldTangent = float4(worldTangent, dot(cross(worldNormal, worldTangent), worldBitangent) < 0.0 ? -1.0 : 1.0);
+    Out.defaultTexCoords = getDefaultTexCoords(In, instance, object);
+    Out.vertexColor = In.color;
+    Out.screenPos = 0.5 * (projPosition.xy + projPosition.w);
+    Out.screenPosZ = projPosition.z;
+    Out.screenPosW = projPosition.w;
+    Out.vertToEyeVector = -worldPosition;
+    Out.vertToEyeVectorProjDistance = projPosition.w;
+    @inject POST_SET_TEXCOORDS_VS
+    @inject VS_END
+    return Out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+@stage fragment
+
+float3 getWorldPosition(FS_INPUT In)
+{
+    return In.vs.worldPosition;
+}
+
+float3 getUnnormalizedViewDir(FS_INPUT In)
+{
+    return -In.vs.worldPosition;
+}
+
+float3 getViewDirection(FS_INPUT In)
+{
+    return normalize(-In.vs.worldPosition);
+}
+
+float getBitangentSide(FS_INPUT In, ObjectParameters& object)
+{
+    return In.vs.worldTangent.w;
+}
+
+float2 getDefaultTexCoords(FS_INPUT In, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    return In.vs.defaultTexCoords;
+}
+
+// Überdachung gegen Regen kennt der Editor nicht: alles liegt im Freien. [H]
+float getRainOcclusionFactor(float3 worldPosition)
+{
+    return 1.0;
+}
+
+float getRainOcclusionFactorMinHeight(float3 worldPosition)
+{
+    return 1.0;
+}
+
+// Detailnormale einer entlang einer Achse projizierten Textur auf die Flächennormale setzen. [H]
+float3 getWorldspaceNormalForXZProjection(float3 n, float3 t)
+{
+    return normalize(float3(t.x + n.x, abs(t.z) * n.y, t.y + n.z));
+}
+
+float3 getWorldspaceNormalForXYProjection(float3 n, float3 t)
+{
+    return normalize(float3(t.x + n.x, t.y + n.y, abs(t.z) * n.z));
+}
+
+float3 getWorldspaceNormalForZYProjection(float3 n, float3 t)
+{
+    return normalize(float3(abs(t.z) * n.x, t.y + n.y, t.x + n.z));
+}
+
+// Randaufhellung aus |N·V|, Grundwert und Exponent, nach Schlick. [H]
+float getFresnel(float facing, float bias, float power)
+{
+    return bias + (1.0 - bias) * pow(1.0 - saturate(facing), power);
+}
+
+float getClampedNdotV(float NdotV)
+{
+    return saturate(abs(NdotV) + 0.00001);
+}
+
+float3 getFresnel_Schlick(float3 specularColor, float VdotH, float strength)
+{
+    return bgFresnel(specularColor, VdotH, strength);
+}
+
+float3 getEnvBRDF(float3 specularColor, float roughness, float NdotV)
+{
+    return bgEnvBrdf(specularColor, roughness, NdotV);
+}
+
+void initShadingAngles(out ShadingAngles angles, float3 lightDir, float3 viewDir, float3 normal)
+{
+    angles.L = lightDir;
+    angles.V = viewDir;
+    angles.R = reflect(-viewDir, normal);
+    angles.VdotL = dot(viewDir, lightDir);
+    float NdotL = dot(normal, lightDir);
+    float NdotV = dot(normal, viewDir);
+    float invLenH = 1.0 / sqrt(max(2.0 * angles.VdotL + 2.0, 1e-8));
+    angles.NdotH = saturate((NdotL + NdotV) * invLenH);
+    angles.VdotH = saturate(invLenH * angles.VdotL + invLenH);
+    angles.NdotL = saturate(NdotL);
+    angles.NdotV = saturate(abs(NdotV) + 0.00001);
+}
+
+@insert FS_STRUCTS
+@insert LIB_FUNCTION_FS
+
+float3 getSpecularShading(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    ShadingAngles shadingAngles, float3 diffuseColor, float3 specularColor, float roughness, float fresnelStrength)
+{
+    @inject GET_SPECULAR_SHADING_FS
+    return bgSpecular(specularColor, roughness, fresnelStrength, shadingAngles.NdotL, shadingAngles.NdotH, shadingAngles.NdotV, shadingAngles.VdotH);
+}
+
+#if defined(HAS_GET_REFLECTION_COLOR_FS)
+// Spiegelbild einer eigenen Kamera (Fahrzeugspiegel): Der Editor zeigt stattdessen den Himmel.
+float3 getReflectionColorTex(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float3 normal, float3 tangentSpaceNormal, float3 viewDir, float roughness, float fresnelStrength)
+{
+    return bgSkyReflection(normal, viewDir);
+}
+
+float3 bgGetReflectionColor(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float3 normal, float3 tangentSpaceNormal, float3 viewDir, float roughness, float fresnelStrength, float3 oColor)
+{
+    float reflectionFactor = 1.0;
+    @inject GET_REFLECTION_COLOR_FS
+    return oColor;
+}
+#endif
+
+#if defined(HAS_GET_BUMP_HEIGHT_AT_FS)
+float getBumpHeightAt(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float2 uv, int layer)
+{
+    @inject GET_BUMP_HEIGHT_AT_FS
+    return 0.5;
+}
+#endif
+
+float3 getUnnormalizedTangentSpaceNormal(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_UNNORMALIZED_TANGENT_SPACE_NORMAL_FS
+#if defined(NORMAL_MAP_TYPE)
+    return tex2DSample(normalMap, NORMAL_MAP_SAMPLER, NORMAL_MAP_TEXCOORDS, NORMAL_MAP_LAYER).xyz - 0.5;
+#else
+    return tex2DSample(normalMap, NORMAL_MAP_SAMPLER, NORMAL_MAP_TEXCOORDS).xyz - 0.5;
+#endif
+}
+
+float3 getTangentSpaceNormal(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_TANGENT_SPACE_NORMAL_FS
+    return normalize(getUnnormalizedTangentSpaceNormal(In, globals, instance, object));
+}
+
+float3 bgGetNormal(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float3 tangentSpaceNormal)
+{
+    @inject GET_NORMAL_FS
+#if defined(NORMAL_MAP)
+    float3 bitangent = cross(In.vs.worldNormal, In.vs.worldTangent.xyz) * In.vs.worldTangent.w;
+    float3 n = normalize(In.vs.worldTangent.xyz * tangentSpaceNormal.x + bitangent * tangentSpaceNormal.y + In.vs.worldNormal * tangentSpaceNormal.z);
+#else
+    float3 n = In.vs.worldNormal;
+#endif
+    return bgFlipNormal(In.frontFacing) ? -n : n;
+}
+
+void doAlphaMask(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
+{
+    @inject DO_ALPHA_MASK_FS
+    bgAlphaTest(alphaValue);
+}
+
+void doAlphaTest(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
+{
+    @inject DO_ALPHA_TEST_FS
+    doAlphaMask(In, globals, instance, object, alphaValue);
+}
+
+float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters object)
+{
+    FS_GLOBALS globals;
+    float3 viewDir = normalize(-In.vs.worldPosition);
+    float ssao = 1.0;
+    float distanceBlendAlpha = 1.0;
+    float3x3 worldToTangentSpaceMat = float3x3(
+        In.vs.worldTangent.xyz,
+        cross(In.vs.worldNormal, In.vs.worldTangent.xyz) * In.vs.worldTangent.w,
+        In.vs.worldNormal);
+    @inject START_FS
+
+    // Parallax: Formel aus vertexPaintShader.xml (PARALLAX_MAPPING_FS), ein Schritt statt Occlusion Mapping [H]
+    float3 tangentSpaceViewDir = normalize(mul(worldToTangentSpaceMat, viewDir));
+    float parallaxHeight = 0.5;
+    @inject BEFORE_PARALLAX_MAPPING_FS
+#if defined(PARALLAX_MAP) && defined(HAS_GET_BUMP_HEIGHT_AT_FS)
+    parallaxHeight = getBumpHeightAt(In, globals, instance, object, ALBEDO_MAP_TEXCOORDS, HEIGHT_MAP_LAYER);
+    In.vs.defaultTexCoords += bgNormalMaps() * tangentSpaceViewDir.xy * (parallaxHeight * object.smp.cParallaxValue * 2 - object.smp.cParallaxValue);
+#endif
+    @inject PARALLAX_MAPPING_FS
+    @inject SHARED_VARIABLES_FS
+
+    float3 tangentSpaceNormal = float3(0, 0, 1);
+#if defined(NORMAL_MAP)
+    // Ohne `if`: FXC (DX12) stürzt bei Texturzugriffen mit Ableitungen in dieser Verzweigung ab (Endlosrekursion).
+    tangentSpaceNormal = getTangentSpaceNormal(In, globals, instance, object);
+    tangentSpaceNormal = bgNormalMaps() ? tangentSpaceNormal : float3(0, 0, 1);
+#endif
+    float3 normal = bgGetNormal(In, globals, instance, object, tangentSpaceNormal);
+    float facing = saturate(abs(dot(normal, viewDir)));
+
+#if defined(ALBEDO_MAP_TYPE) && defined(ALBEDO_MAP)
+    float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS, ALBEDO_MAP_LAYER);
+#elif defined(ALBEDO_MAP)
+    float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS);
+#else
+    float4 bgBase = bgMaterialColor();
+#endif
+    float3 diffuseColor = bgBase.rgb;
+    float alpha = bgBase.a;
+#if defined(ALPHA_MAP_TEXTURE)
+    alpha = tex2DSample(ALPHA_MAP_TEXTURE, standardMaterialSampler, ALPHA_MAP_TEXCOORDS).ALPHA_MAP_CHANNEL;
+#endif
+    @inject POST_DIFFUSE_COLOR_FS
+
+    // Gloss Map: Glätte, Umgebungsverdeckung, Metalligkeit
+#if defined(GLOSS_MAP_TYPE) && defined(GLOSS_MAP)
+    float3 pbrMapValues = tex2DSample(glossMap, GLOSS_MAP_SAMPLER, GLOSS_MAP_TEXCOORDS, GLOSS_MAP_LAYER).xyz;
+#elif defined(GLOSS_MAP)
+    float3 pbrMapValues = tex2DSample(glossMap, GLOSS_MAP_SAMPLER, GLOSS_MAP_TEXCOORDS).xyz;
+#else
+    float3 pbrMapValues = bgMaterialSpecular();
+#endif
+    float roughness = 1.0 - pbrMapValues.x;
+    float bakedAO = pbrMapValues.y;
+    float metalness = pbrMapValues.z;
+    @inject POST_GLOSS_COLOR_FS
+
+#if defined(HAS_POST_WETNESS_FS)
+    float wetness = 0.0;
+    float porosity = -1.0;
+    float porosityAtZeroRoughness = 0.25;
+    float porosityRoughnessSlope = 0.15;
+    float wetShininess = 0.2;
+    @inject POST_WETNESS_FS
+    @inject GET_ADJUSTED_WET_ROUGHNESS_FS
+    if (porosity < 0.0)
+    {
+        porosity = porosityAtZeroRoughness + roughness * porosityRoughnessSlope;
+    }
+    // Nasse Oberflächen werden dunkler und glatter. [H]
+    diffuseColor *= 1.0 - wetness * saturate(porosity);
+    roughness = saturate(roughness - wetness * wetShininess);
+#endif
+
+    // Metall spiegelt in der Grundfarbe und streut nicht.
+    float bgMetal = saturate(metalness);
+    float3 specularColor = (0.04 - 0.04 * bgMetal) + diffuseColor * bgMetal;
+    diffuseColor -= diffuseColor * bgMetal;
+    float fresnelStrength = lerp(1.0, 0.3, roughness * roughness * (1.0 - metalness));
+    @inject POST_MATERIAL_PROPERTIES_FS
+    float clearCoat = 0.0;
+    float clearCoatRoughness = 1.0;
+    float3 clearCoatNormal = normal;
+    @inject POST_CLEAR_COAT_FS
+
+    float reflectingLightingScale = 1.0;
+    float translucentLightingScale = 1.0;
+    float refractingLightingScale = 0.0;
+    @inject ALPHA_FS
+    @inject POST_ALPHA_FS
+#if !defined(ALPHA_BLENDED)
+    if (bgAlphaTested())
+    {
+        doAlphaTest(In, globals, instance, object, alpha);
+    }
+#endif
+
+#if defined(EMISSIVE_MAP)
+    float3 emissiveColor = tex2DSample(emissiveMap, EMISSIVE_MAP_SAMPLER, EMISSIVE_MAP_TEXCOORDS).rgb;
+#else
+    float3 emissiveColor = float3(0, 0, 0);
+#endif
+    @inject EMISSIVE_FS
+
+#if defined(ALPHA_BLENDED)
+    // Vormultipliziertes Alpha: Der durchsichtige Anteil streut kein Licht, Spiegelungen bleiben erhalten.
+    translucentLightingScale *= alpha;
+#endif
+#if defined(DISABLE_SPECULAR)
+    reflectingLightingScale = 0.0;
+#endif
+
+    bgSurface(normal, viewDir, diffuseColor, specularColor, roughness, fresnelStrength, translucentLightingScale, reflectingLightingScale,
+        clearCoat, clearCoatRoughness, clearCoatNormal);
+    specularColor = bgSurfaceSpecular();
+    diffuseColor = bgSurfaceDiffuse();
+
+    float3 lighting = float3(0, 0, 0);
+#if defined(BG_LIGHT_LOOP)
+    int bgCount = bgLightCount();
+    for (int bgIndex = 0; bgIndex < bgCount; bgIndex++)
+    {
+        float4 bgLight = bgLightDirection(bgIndex, In.vs.worldPosition);
+        if (bgLight.w > 0.0)
+        {
+            float3 bgTotal = lighting;
+            {
+                float3 lightDir = bgLight.xyz;
+                float3 lightColor = bgLightColor(bgIndex);
+                float2 bgFlags = bgLightFlags(bgIndex);
+                float atten = bgLight.w;
+                float lightAtten = bgLight.w;
+                ShadingAngles shadingAngles;
+                initShadingAngles(shadingAngles, lightDir, viewDir, normal);
+                float diffuseIrradiance = atten * shadingAngles.NdotL;
+                @inject GET_LIGHTING_POST_SHADING_ANGLES_FS
+                float3 diffuseLighting = diffuseColor * (1.0 - specularColor) * (translucentLightingScale * bgFlags.x);
+                float3 specularShading = getSpecularShading(In, globals, instance, object, shadingAngles, diffuseColor, specularColor, roughness, fresnelStrength);
+                @inject POST_GET_SPECULAR_SHADING_FS
+                float3 specularLighting = specularShading * (reflectingLightingScale * bgFlags.y);
+                float2 bgCoat = bgClearCoat(lightDir);
+                float3 lighting = diffuseIrradiance * diffuseLighting + (atten * shadingAngles.NdotL) * specularLighting;
+                lighting = (lighting * bgCoat.x + bgCoat.y * atten * bgFlags.y) * lightColor;
+                @inject POST_GET_LIGHTING_FS
+                bgTotal += lighting;
+            }
+            lighting = bgTotal;
+        }
+    }
+#else
+    lighting = bgLighting(In.vs.worldPosition);
+#endif
+    @inject POST_LIGHTING_FS
+
+    // Umgebungslicht und Spiegelung des Himmels
+    float3 envMapDiffuseColor = bgAmbientDiffuse(bakedAO * ssao);
+    float3 envMapSpecularColor = bgAmbientSpecular(bakedAO * ssao);
+    @inject POST_GET_ENV_MAP_COLOR_FS
+
+    float4 oColor = float4(lighting + envMapDiffuseColor + envMapSpecularColor + emissiveColor * translucentLightingScale, alpha);
+#if defined(HAS_GET_REFLECTION_COLOR_FS)
+    oColor.xyz = bgGetReflectionColor(In, globals, instance, object, normal, tangentSpaceNormal, viewDir, roughness, fresnelStrength, oColor.xyz);
+#endif
+#if defined(FOG_INSCATTERING)
+    oColor.xyz = bgFog(oColor.xyz, In.vs.worldPosition, translucentLightingScale);
+#else
+    oColor.xyz = bgFog(oColor.xyz, In.vs.worldPosition, 0.0);
+#endif
+    bgDebugValues(normal, roughness, metalness, bakedAO);
+    @inject FINAL_POS_FS
+    return oColor;
+}
+
+#if !defined(ALPHA_BLENDED)
+// Schattenpass: gleicher Ausschnitt wie im Bild, ohne Beleuchtung.
+void bgShadow(FS_INPUT In, PerInstanceParameters instance, ObjectParameters object)
+{
+    FS_GLOBALS globals;
+    float3 viewDir = normalize(-In.vs.worldPosition);
+    float ssao = 1.0;
+    float distanceBlendAlpha = 1.0;
+    float3x3 worldToTangentSpaceMat = float3x3(
+        In.vs.worldTangent.xyz,
+        cross(In.vs.worldNormal, In.vs.worldTangent.xyz) * In.vs.worldTangent.w,
+        In.vs.worldNormal);
+    @inject START_FS
+    @inject SHARED_VARIABLES_FS
+    float3 normal = In.vs.worldNormal;
+    float facing = 1.0;
+#if defined(ALBEDO_MAP_TYPE) && defined(ALBEDO_MAP)
+    float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS, ALBEDO_MAP_LAYER);
+#elif defined(ALBEDO_MAP)
+    float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS);
+#else
+    float4 bgBase = bgMaterialColor();
+#endif
+    float3 diffuseColor = bgBase.rgb;
+    float alpha = bgBase.a;
+#if defined(ALPHA_MAP_TEXTURE)
+    alpha = tex2DSample(ALPHA_MAP_TEXTURE, standardMaterialSampler, ALPHA_MAP_TEXCOORDS).ALPHA_MAP_CHANNEL;
+#endif
+    // Manche Shader berechnen ihre Maske erst bei der Grundfarbe.
+    @inject POST_DIFFUSE_COLOR_FS
+    float reflectingLightingScale = 1.0;
+    float translucentLightingScale = 1.0;
+    float refractingLightingScale = 0.0;
+    @inject ALPHA_FS
+    @inject POST_ALPHA_FS
+    doAlphaTest(In, globals, instance, object, alpha);
+}
+#endif

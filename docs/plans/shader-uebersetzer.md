@@ -1,42 +1,32 @@
 # Plan: Allgemeiner Übersetzer für GIANTS-Shader
 
-Stand 2026-12-16. Status: **Konzept, noch nicht umgesetzt.** Baut auf `crates/render/src/gslc` auf (bisher nur für
-`vehicleShader` eingeschaltet). Stand je Shader: `ROADMAP-SHADER.md`, Format: `docs/format/shaders.md`.
+Stand 2026-12-16. Status: **Etappe 1 umgesetzt** (`crates/render/src/gslc`, `shaders/base.gsl`), Etappen 2–4 offen,
+GE-Bildvergleich und Blindtest offen. Stand je Shader: `ROADMAP-SHADER.md`, Format: `docs/format/shaders.md`.
 
 ## Ziel
 Better GE übersetzt jede GIANTS-Shader-XML beim Laden, auch unbekannte aus Mods. Der Übersetzer kennt dabei keine
 Shader-Namen. Er kennt nur die Sprache GSL und die Engine-Umgebung, in die eine Shader-XML ihren Code einfügt.
 Was er nicht kann, meldet er mit Datei, Variante und Grund.
 
-## Ausgangslage (gemessen)
-`cargo test --release -p render coverage_report -- --ignored --nocapture` übersetzt alle Varianten der 77 Shader in
-`data/shaders`, jeweils mit und ohne Alpha-Blending und mit belegten Custom-Maps:
+## Stand (gemessen)
+| | vor Etappe 1 | nach Etappe 1 |
+|---|---:|---:|
+| Shader vollständig übersetzt (von 77) | 14 | 53 |
+| Konfigurationen (Variante × Alpha-Blending, von 712) | 131 | 579 |
+| Basegame-Materialien mit Standardvorschau (von 33.663) | rund 5.300 | 71 |
 
-- **14 von 77 Shadern** vollständig, **131 von 712 Konfigurationen**, davon 68 `vehicleShader`.
-- 13 dieser Shader (u. a. `colorShader`, `windShader`, `alphabetShader`) nutzt der Editor trotzdem nicht, weil
-  `gsl_kind` in `crates/app/src/textures.rs` den Übersetzer nur für `vehicleShader` und ähnliche Kopien wählt.
-- `placeableShader` läuft über einen zweiten Übersetzer (`gsl.rs`), der bekannte Codemuster erkennt. Im allgemeinen
-  Übersetzer gelingt davon bisher keine der 88 Konfigurationen.
+Von den Materialien sind 31.392 übersetzt (2.844 davon mit dem älteren Placeable-Übersetzer), 178 vereinfacht und
+2.022 haben einen eigenen Renderpfad. „Übersetzt“ heißt: Code läuft auf der GPU. Ob das Bild stimmt, zeigt erst der
+Vergleich mit dem GIANTS Editor.
 
-Der Test meldet je Konfiguration nur den ersten Fehler. Den gesamten Bedarf schätzt `python research/shader_gaps.py`:
+Messen:
+- `cargo test --release -p render coverage_report -- --ignored --nocapture`: Shader und Varianten, Gründe der Fehlschläge.
+  `SHADER_DIR=<Ordner>` prüft einen anderen Ordner.
+- `cargo test --release -p app material_coverage -- --ignored --nocapture`: alle Materialien der Basegame-i3ds.
 
-| Bereich | Was fehlt (Zahl der betroffenen Shader) |
-|---|---|
-| Sprache | Texturen als Funktionsparameter (14), eigene Strukturen (12), `out`/`inout` (6), `float4x3` (5), `clip`/`discard` (4) |
-| Einfügepunkte | 36 aktive ohne Unterstützung, am häufigsten `POST_WETNESS_FS` (14), `FINAL_POS_FS` (8), `GET_NORMAL_FS`, `POST_GET_LIGHTING_FS`, `GET_DEFAULT_TEXCOORDS_VS` (je 6), Parallax (5) |
-| Engine-Werte | Kameramatrizen (22), Schneehöhe `cShared4` und `cWetness` (je 15), `viewDir` (10), `facing` (9), Wind `cShared0–2`, Jahreszeit `cShared3` |
-| Engine-Funktionen | `getWorldPosition` (11), Szenentiefe (8), `getFresnel` (7), `tex2DSampleGrad` (7), Puffer (7), Regenabschattung (6), Terrain-Abfragen (3–4) |
-
-Zwei Fehler im vorhandenen Aufbau würden auch fertig übersetzte Shader falsch darstellen:
-
-- **Lokale Variablen gehen verloren.** Jeder Einfügepunkt bekommt einen eigenen Block. `ghostShader` deklariert `mMask`
-  in `START_FS` und liest es in `FINAL_POS_FS`, also teilen sich die Einfügepunkte in der Engine einen Funktionsrumpf.
-- **Unbekannte Makros in `#if` gelten als 0.** Dadurch ist `GEOMETRY_TYPE == GEOMETRY_FOLIAGE` immer wahr und ein
-  normales Mesh bekäme den Foliage-Zweig.
-
-## Kernidee: der Basisshader wird selbst GSL
-Heute steht der Ablauf des Basisshaders als WGSL-Text in `gslc::compile`, und jeder neue Einfügepunkt braucht Rust-Code.
-Stattdessen gibt es eine eigene Vorlage `crates/render/src/shaders/base.gsl` mit markierten Stellen:
+## Kernidee: der Basisshader ist selbst GSL
+Der Ablauf des Basisshaders steht nicht in Rust, sondern in einer eigenen Vorlage `crates/render/src/shaders/base.gsl` mit markierten
+Stellen:
 
 ```hlsl
 float3 normal = getNormalFS(In, globals, instance, object);
@@ -62,7 +52,7 @@ base.gsl (unsere) ─────┘                              │
 |---|---|
 | **Sprache** (`syntax.rs`, `emit.rs`) | GSL vollständig statt nur das bisher Benötigte. Funktionen mit Textur- oder Puffer-Parametern werden je Aufruf mit der konkreten Textur erzeugt. |
 | **Basisshader** (`base.gsl`) | Ablauf von Vertex- und Pixel-Shader, Standardverhalten und Reihenfolge der Einfügepunkte. |
-| **Engine-Tabelle** | Eine Liste aller Werte und Funktionen der Engine mit Typ, erlaubter Stufe, WGSL-Umsetzung und Status **[V]**/**[H]**. Ein neuer Eintrag steht allen Shadern zur Verfügung. |
+| **Engine-Tabelle** (`host.rs`, `gsl_host.wgsl`) | Eine Liste aller Werte und Funktionen der Engine mit Typ, erlaubter Stufe, WGSL-Umsetzung und Status **[V]**/**[H]**. Ein neuer Eintrag steht allen Shadern zur Verfügung. |
 | **Szenenwerte** | Wind, Schnee, Nässe, Jahreszeit und Zeit als ein gemeinsamer Puffer. Die Regler der Placeable-Vorschau gelten dann für alle übersetzten Shader. |
 | **Auswahl** | Jedes Material mit Shader-XML geht durch den Übersetzer. Eigene Renderpfade (Terrain, Foliage, Ozean, Baum-Impostor) behalten Vorrang, bis die Übersetzung im Bildvergleich besser ist. |
 
@@ -70,9 +60,11 @@ base.gsl (unsere) ─────┘                              │
 Der Engine-Code ist nicht offen. Drei Quellen grenzen den Ablauf ein:
 
 1. Datenfluss: Schreibt ein Shader `globals.x` in einem Einfügepunkt und liest es in einem anderen, muss der erste
-   vorher laufen. Über alle 77 Shader ergibt das eine prüfbare Teilordnung, gegen die ein Test `base.gsl` prüft.
-2. `baseShader.ogsfx` und `vehicleShader.ogsfx` (Maya-Vorschau) liefern Lichtformeln.
-3. Bildvergleiche mit dem GIANTS Editor. Was danach offen ist, bleibt **[H]**.
+   vorher laufen. Der Test `base_shader_order_matches_data_flow` prüft `base.gsl` dagegen (23 Abhängigkeiten).
+2. `baseShader.ogsfx` und `vehicleShader.ogsfx` (Maya-Vorschau) liefern Lichtformeln und vormultipliziertes Alpha.
+3. Kommentare in den Shadern: Normale direkt nach `PARALLAX_MAPPING_FS` und Porositätsformel (`buildingShader`),
+   Positionen relativ zur Kamera (`streamShader`), Bedeutung von `instance.visibility` (`glowShader`).
+4. Bildvergleiche mit dem GIANTS Editor. Was danach offen ist, bleibt **[H]**.
 
 ### Wenn etwas fehlt
 Das Material-Fenster zeigt den Stand der Übersetzung:
@@ -88,34 +80,37 @@ müssten Bindungen von Hand abgleichen und verlören die Prüfung durch Naga. Di
 deshalb bleibt es bei WGSL.
 
 ## Etappen
-Zahlen aus `shader_gaps.py` (Textanalyse, also Schätzung). Materialien = Vorkommen in den Basegame-i3ds, gesamt 33.663.
-
-| Etappe | Inhalt | Shader danach | Materialien danach |
-|---|---|---:|---:|
-| heute | `vehicleShader` und `placeableShader` (eigener Übersetzer) im Editor | 2 | 26.358 (78 %) |
-| **1 Fundament** | `base.gsl`, restliche Sprache, Szenenwerte, Parallax, Nässe, Instanzwerte, automatische Auswahl. Bringt u. a. `glowShader`, `decalShader`, `colorShader`, `translucencyShader`, `treeTrunkShader` | 39 + Placeable | 30.452 (90 %) |
-| **2 Terrain** | Terrain-Abfragen und Regenabschattung für `buildingShader`, `vertexPaintShader`, `placeableShader`. Danach entfällt `gsl.rs` | 45 | 31.540 (94 %) |
-| **3 Szenenbild** | Tiefe und Farbe der Szene: `mirrorShader`, `streamShader`, Abgas, Gülle | 54 | 31.741 (94 %) |
-| **4 Texturtypen** | Arrays mit allen Ebenen, Puffer, Cubemaps: `tireMudShader`, `motionPathShader`, `wrapBaleShader`, `waterfallShader` | 68 | 33.611 (99,8 %) |
+| Etappe | Inhalt |
+|---|---|
+| **1 Fundament** | ✅ |
+| **2 Terrain** | Terrain-Abfragen für die `TERRAIN_VT`-Varianten von `buildingShader` und `placeableShader`, `slurryShader`, `sprayerShader`. Danach entfällt `gsl.rs` |
+| **3 Szenenbild** | Tiefe und Farbe der Szene: Brechung bei Bächen, Wasserfällen und Abgas, weiche Übergänge, echte Spiegelbilder |
+| **4 Texturtypen** | Arrays mit allen Ebenen, Puffer, Cubemaps: Füllgut-Varianten von `wrapBaleShader`, `grainUnloading*`, `levelerShader`, Ebenen von `waterfallShader` |
 
 Nicht über den Übersetzer (9 Shader, 52 Materialien): Terrain, Füllhaufen, Füllflächen, Reifenspuren, Himmel, Regen und
 Partikel. Sie brauchen Daten oder Geometrie, die die Engine zur Laufzeit erzeugt.
 
-Grenze bei Mods: höchstens 24 Parameter-Plätze, 12 Custom-Maps und 16 Interpolatoren je Programm. Etappe 1 legt die
-Parameter in einen Puffer variabler Länge. Die anderen beiden Grenzen werden gemeldet.
+Grenzen je Programm: 48 Parameter-Plätze (nur gelesene Parameter zählen), 16 Custom-Maps und 16 Interpolatoren. Für das
+Basegame reicht das; darüber meldet der Übersetzer den Grund. Ein Puffer variabler Länge war dafür nicht nötig.
+
+Annahmen aus Etappe 1, die der GE-Vergleich klären muss **[H]**: Parallax in einem Schritt mit der Bump-Tiefe als Stärke,
+Wirkung der Nässe, `getFresnel`, Projektionen der Detailnormalen. Lampen leuchten immer, weil der Editor die
+Tag/Nacht-Bedingung der Nodes (`instance.visibility`) nicht auswertet.
 
 ## Prüfung
 „Übersetzt“ heißt noch nicht „richtig“. Deshalb vier Stufen:
 
 1. **Abdeckung:** `coverage_report` nach jeder Etappe, die Zahlen kommen in die Roadmap. Kein Shader darf zurückfallen.
-2. **Rechenregeln:** kleine GSL-Ausdrücke mit bekanntem Ergebnis auf der GPU (Matrixzeilen, `fmod`, Ganzzahldivision,
-   Swizzles, Umwandlungen, `out`-Parameter).
-3. **GPU-Bild:** je Shader rendern, keine ungültigen Zahlen, geänderte Parameter müssen das Bild sichtbar ändern.
-   `vehicleShader` und `placeableShader` müssen dem heutigen Ergebnis entsprechen.
+2. **Rechenregeln:** `language_semantics_gpu` rechnet kleine GSL-Funktionen mit bekanntem Ergebnis auf der GPU (Matrizen,
+   Ganzzahlen, Swizzles, `out`-Parameter, Schleifen). Er fand u. a. falsche Reste negativer Zahlen unter Vulkan.
+3. **GPU-Bild:** `shader_gallery` (app) zeigt echte Basegame-Materialien aller Shader auf einer Kugel, unter Vulkan und
+   DX12 ohne ungültige Zahlen. `SHADER_GALLERY=<Datei>` speichert die Bilder, `SHADER_ONLY=<Name,…>` wählt aus.
+   `vehicle_gpu` mit `BETTERGE_DUMP=<Datei>` vergleicht zwei Stände: 58 von 68 Fahrzeugbildern gleich wie vor Etappe 1,
+   zehn mit kleinen Abweichungen an Kanten.
 4. **GIANTS Editor:** Testmap mit einem Objekt je Shader, gleiche Kamera und Sonne, Vergleich durch den Nutzer.
 
 ## Blindtest mit dem umgebauten FS22-Shader
-Der Shader bleibt ungesehen, bis Etappe 1 committet ist. Sonst wäre er nur ein weiterer Entwicklungsfall.
+Als Nächstes dran. Der Shader war während Etappe 1 nicht bekannt.
 
 1. Benötigt: Shader-XML mit eigenen Includes, eine i3d mit Texturen, die ihn verwendet, und ein Screenshot aus dem
    GIANTS Editor.
