@@ -115,6 +115,14 @@ impl Bench {
     }
 }
 
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut png = png::Encoder::new(file, image.size[0] as u32, image.size[1] as u32);
+    png.set_color(png::ColorType::Rgba);
+    png.write_header()?.write_image_data(image.as_raw())?;
+    Ok(())
+}
+
 fn references_ready(pending: usize, integrating: bool) -> bool {
     pending == 0 && !integrating
 }
@@ -153,6 +161,8 @@ pub struct BetterGeApp {
     torn_menus: Vec<view_menu::ViewPart>,
     /// `--bench`: läuft, sobald die Map (inkl. Texturen) geladen ist.
     bench: Option<Bench>,
+    /// `--screenshot`: Ziel des Bilds am Ende des Benchmarks.
+    screenshot: Option<PathBuf>,
     /// Materialtabelle beim nächsten Sync neu an den Renderer geben.
     materials_dirty: bool,
     render_state: Option<eframe::egui_wgpu::RenderState>,
@@ -174,7 +184,7 @@ pub struct BetterGeApp {
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, select, reloads, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, select, reloads, screenshot, .. } = cli;
         let ctx = &cc.egui_ctx;
         logs.set_repaint_context(ctx.clone());
 
@@ -288,6 +298,7 @@ impl BetterGeApp {
             active_camera: Default::default(),
             torn_menus: Vec::new(),
             bench: bench.map(|d| Bench::new(d, reloads)),
+            screenshot,
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
             start_select: select,
@@ -1613,6 +1624,16 @@ impl BetterGeApp {
 
     /// Benchmark-Fortschritt (nur mit `--bench`): startet, sobald die Map vollständig geladen ist.
     fn run_bench(&mut self, ctx: &egui::Context, now: f64) {
+        let image = ctx.input(|i| i.raw.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        }));
+        if let Some((image, path)) = image.and_then(|i| Some((i, self.screenshot.take()?))) {
+            if let Err(e) = save_png(&path, &image) {
+                tracing::error!("{}: {e}", path.display());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.bench.is_none() { return; }
         ctx.request_repaint();
         if self.bench.as_ref().is_some_and(|b| b.start.is_none()) {
@@ -1679,7 +1700,10 @@ impl BetterGeApp {
             eprintln!("{report}");
             self.bench = None;
             self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.send_viewport_cmd(match &self.screenshot {
+                Some(_) => egui::ViewportCommand::Screenshot(Default::default()),
+                None => egui::ViewportCommand::Close,
+            });
         }
     }
 
