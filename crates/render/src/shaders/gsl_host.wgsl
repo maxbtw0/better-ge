@@ -198,9 +198,9 @@ fn gsl_normal_maps() -> bool {
     return cam.material_options.z > 0.5;
 }
 
-// Rückseiten doppelseitiger Shapes mit umgedrehter Normale beleuchten
+// Rückseiten mit umgedrehter Normale beleuchten (nur mit DOUBLE_SIDED_FLIP_NORMALS)
 fn gsl_flip_normal(front: bool) -> bool {
-    return !front && materials[gsl_mat].params.w > 0.5;
+    return !front;
 }
 
 fn gsl_alpha_tested() -> bool {
@@ -388,7 +388,8 @@ fn gsl_begin(in: MeshOut, front: bool, mode: u32) {
 fn gsl_begin_light(in: MeshOut, front: bool) {
     if in.tri_anchor.w != 0.0 {
         let n0 = normalize(in.normal);
-        gsl_sun = sun_shadow(in.world_pos, select(-n0, n0, front));
+        // Rückseiten: Versatz gegen Eigenschatten immer zur Sonne hin
+        gsl_sun = sun_shadow(in.world_pos, select(n0, -n0, !front && dot(n0, cam.sun_dir.xyz) < 0.0));
     }
 }
 

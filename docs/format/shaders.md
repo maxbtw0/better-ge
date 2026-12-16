@@ -230,7 +230,8 @@ Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow
   lokale **+Z**-Achse der Weltmatrix (GIANTS-Lichter strahlen entlang −Z); mapUS `rotation="-47.2604 -28.1861 0"` →
   (−0,321, 0,734, 0,598), 47° hoch. Farbe = `color`; Intensität fest (`DEFAULT_SUN_INTENSITY` 1,0, vorher 1,5 – an
   der Händlerfläche so gewählt, dass besonnter Asphalt etwa der Texturfarbe entspricht). Ohne Sonne: Standardrichtung.
-- **Himmel:** Ein sichtbares Richtungslicht namens `sun` aktiviert den Himmel im schattierten Viewport.
+- **Himmel:** Ein sichtbares Richtungslicht aktiviert den Himmel im schattierten Viewport, wenn die Szene ein Terrain
+  hat. Sonst ist der Hintergrund gleichmäßig grau wie im GE (168/255).
   Ein Hintergrunddreieck mit Reverse-Z-Tiefentest zeichnet nur freie Pixel. Sonnenscheibe, Licht und Schatten
   verwenden dieselbe Weltrichtung. Sonnenhöhe und Lichtfarbe steuern Horizont, Dunst und Wolkenfarbe.
   Die Wolkenschicht ist prozedural und wie der Himmel an der Blickrichtung ausgerichtet.

@@ -478,7 +478,7 @@ pub fn compile(
             instance += &match f.name.as_str() {
                 "modelMatrix" | "prevModelMatrix" => format!("    o.f_{} = gsl_model(inst);\n", f.name),
                 "objectID" => "    o.f_objectID = i32(index);\n".into(),
-                "visibility" => "    o.f_visibility = 1.0;\n".into(),
+                "visibility" => format!("    o.f_visibility = select(1.0, 0.0, (inst.params.w & {}u) != 0u);\n", crate::gsl::CONDITION_FAILED),
                 n => {
                     if crate::gsl::instance_slot(n).is_none() {
                         notes.push(format!("Wert je Shape für {n} (zeigt den Materialwert)"));

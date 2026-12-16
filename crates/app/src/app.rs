@@ -2197,6 +2197,11 @@ fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::Ma
     }
     vp.light_nodes = nodes;
     vp.scene_lights = std::sync::Arc::new(apply_lighting(&mut vp.render_settings, &lights));
+    // Himmel nur über einer Landschaft; einzelne Modelle stehen wie im GIANTS Editor vor Grau.
+    let terrain = map.nodes().iter().any(|&n| map.kind(n) == scene::NodeKind::TerrainTransformGroup);
+    if !terrain {
+        vp.render_settings.background = render::Background::Grey;
+    }
 }
 
 /// Beleuchtung aus den Szenenlichtern (Roadmap „Viewport-Beleuchtung“):
@@ -2206,7 +2211,7 @@ fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::Ma
 /// - Gar keine sichtbaren Lichter: neutrale Standardbeleuchtung ohne Schatten (wie Blenders Solid-Ansicht).
 fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) -> Vec<render::LocalLight> {
     let d = render::RenderSettings::default();
-    st.show_sky = lights.sun.is_some();
+    st.background = if lights.sun.is_some() { render::Background::Sky } else { render::Background::Grey };
     st.sun_direction = lights.sun.map_or(d.sun_direction, |s| s.direction);
     st.sun_color = lights.sun.map_or(d.sun_color, |s| s.color);
     st.sun_intensity = if lights.sun.is_none() && !lights.local.is_empty() { 0.0 } else { d.sun_intensity };
@@ -2264,7 +2269,7 @@ mod tests {
             </TransformGroup>"#, false),
         ] {
             apply_lighting(&mut settings, &light_map(lights).scene_lights());
-            assert_eq!(settings.show_sky, expected, "{lights}");
+            assert_eq!(settings.background == render::Background::Sky, expected, "{lights}");
         }
     }
 
@@ -2281,7 +2286,7 @@ mod tests {
         let mut st = d;
         // keine Lichter: neutrale Standardsonne, keine Schatten
         assert!(apply_lighting(&mut st, &light_map("").scene_lights()).is_empty());
-        assert_eq!((st.sun_intensity, st.sun_shadows, st.show_sky), (d.sun_intensity, false, false));
+        assert_eq!((st.sun_intensity, st.sun_shadows, st.background), (d.sun_intensity, false, render::Background::Grey));
         // nur ein Punktlicht: keine Sonne, das Licht wird übergeben
         let local = apply_lighting(&mut st, &light_map(r#"<Light name="l" type="point" translation="1 2 3" color="1 0.5 0" range="6" nodeId="1"/>"#).scene_lights());
         assert_eq!(st.sun_intensity, 0.0);

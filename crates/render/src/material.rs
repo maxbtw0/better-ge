@@ -156,8 +156,8 @@ pub struct MaterialDesc {
     /// `backfaceDiffuseScale` der Baum-Shader: Licht von hinten (x = Faktor für |N·L|, y = Grundwert bzw. bei
     /// Impostoren Gesamtfaktor).
     pub backface_diffuse: [f32; 2],
-    /// Rückseiten mit umgedrehter Normale beleuchten (Standard für doppelseitige Shapes; Baum-Laub nur mit
-    /// `isBackFaceNormalFlipped` > 0).
+    /// Rückseiten mit umgedrehter Normale beleuchten. Im GE nur auf Verlangen des Shaders (Baum-Laub mit
+    /// `isBackFaceNormalFlipped` > 0); sonst behalten sie die Normale der Vorderseite (Testszene T14a).
     pub flip_backface_normal: bool,
     pub billboard: Option<BillboardParams>,
     /// Foliage-Billboard (`fruitGrowthFoliageShader`, Variante `BILLBOARD*`): Quad zur Kamera, 8 Ansichten im Atlas.
@@ -190,7 +190,7 @@ impl Default for MaterialDesc {
             family: ShaderFamily::Standard,
             season_atlas: false,
             backface_diffuse: [0.0, 0.0],
-            flip_backface_normal: true,
+            flip_backface_normal: false,
             billboard: None,
             foliage_billboard: false,
             plant_rotation: None,

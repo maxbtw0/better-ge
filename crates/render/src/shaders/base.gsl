@@ -395,7 +395,12 @@ float3 bgGetNormal(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& inst
 #else
     float3 n = In.vs.worldNormal;
 #endif
+    // Rückseiten doppelseitiger Shapes behalten die Normale der Vorderseite, außer der Shader verlangt es anders.
+#if defined(DOUBLE_SIDED_FLIP_NORMALS)
     return bgFlipNormal(In.frontFacing) ? -n : n;
+#else
+    return n;
+#endif
 }
 
 void doAlphaMask(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
@@ -440,7 +445,7 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     tangentSpaceNormal = bgNormalMaps() ? tangentSpaceNormal : float3(0, 0, 1);
 #endif
     float3 normal = bgGetNormal(In, globals, instance, object, tangentSpaceNormal);
-    float facing = saturate(abs(dot(normal, viewDir)));
+    float facing = saturate(dot(normal, viewDir));
 
 #if defined(ALBEDO_MAP_TYPE) && defined(ALBEDO_MAP)
     float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS, ALBEDO_MAP_LAYER);

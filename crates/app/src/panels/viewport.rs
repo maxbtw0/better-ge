@@ -337,7 +337,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 size_px,
                 camera: st.camera.params(aspect),
                 settings: RenderSettings {
-                    show_sky: has_map && st.render_settings.show_sky,
+                    background: if has_map { st.render_settings.background } else { render::Background::Dark },
                     show_selection: st.view.show.selected,
                     show_decals: st.view.show.terrain_decals,
                     terrain_wireframe: st.view.show.terrain_wireframe && st.supports_wireframe,

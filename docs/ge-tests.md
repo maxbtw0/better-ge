@@ -264,5 +264,15 @@ GE-Helligkeit, die fünf Referenzkugeln bei 1,00–1,04.
 | Härteres Relief | Kein Fehler: Ab 2 Pixeln Strukturgröße sind die Kontraste fast gleich (1,0–1,15), nur das GE-Bild ist feiner weichgezeichnet | geklärt |
 | Spiegel | Zeigen jetzt das Umgebungsbild. Im GE schwarz, Abweichung vom Nutzer gewünscht | Absicht |
 
-Offen: Fenster der Molkerei (T14c) spiegeln im GE stärker und zeigen weniger vom warmen Innenraum; `ghostShader` (Kugel 30)
-ist im GE heller. Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus.
+**Zweite Runde (gleiche GE-Bilder, jetzt mit grauem Hintergrund wie im GE, 168/255):** Auch die durchsichtigen Kugeln sind
+vergleichbar. Alle Kugeln außer dem Spiegel liegen bei 0,97–1,11 der GE-Helligkeit.
+
+| Befund | Lösung | Stand |
+|---|---|---|
+| Molkereifenster: warmer Innenraum statt Spiegelung | `weatherRequiredMask="0x40"` (Nacht) ist am Tag nicht erfüllt: `instance.visibility` = 0, `glowShader` zeigt die Tagtextur. Gilt auch über Gruppen und Referenzen | **verifiziert** an T14c |
+| Glas spiegelt zu schwach | Alpha ist überall vormultipliziert: Deckkraft schwächt nur das Streulicht. Decals und Placeables blenden die Spiegelung mit aus (`reflectingLightingScale = alpha`) | **verifiziert** an T14c, T14d |
+| Ghost-Shader nur am Rand hell | Rückseiten doppelseitiger Shapes behalten die Normale der Vorderseite, `facing` ist dort 0. Die Gesamthelligkeit pulsiert mit der Zeit | **verifiziert**, Helligkeitsprofil von Kugel 30 |
+| Innenseiten zu hell (Kugeln 10, 11, 19, 25) | Gleiche Ursache: umgedreht wird nur mit `DOUBLE_SIDED_FLIP_NORMALS` | **verifiziert** |
+
+Offen: Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus. Nodes, deren Wetter- oder
+Tagesbedingung nicht erfüllt ist, blendet Better GE nicht aus, sie leuchten nur nicht.

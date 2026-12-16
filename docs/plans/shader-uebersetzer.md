@@ -94,8 +94,7 @@ Grenzen je Programm: 48 Parameter-Plätze (nur gelesene Parameter zählen), 16 C
 Basegame reicht das; darüber meldet der Übersetzer den Grund. Ein Puffer variabler Länge war dafür nicht nötig.
 
 Annahmen aus Etappe 1, die der GE-Vergleich klären muss **[H]**: Parallax in einem Schritt mit der Bump-Tiefe als Stärke,
-Wirkung der Nässe, `getFresnel`, Projektionen der Detailnormalen. Lampen leuchten immer, weil der Editor die
-Tag/Nacht-Bedingung der Nodes (`instance.visibility`) nicht auswertet.
+Wirkung der Nässe, Projektionen der Detailnormalen.
 
 ## Prüfung
 „Übersetzt“ heißt noch nicht „richtig“. Deshalb vier Stufen:

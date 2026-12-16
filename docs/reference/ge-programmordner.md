@@ -34,8 +34,8 @@ Nur lesen, nichts ins Repo kopieren (GIANTS-Copyright). Basegame-Gegenstück: `�
   0x400 (Winter) 903×, 0x608 (Herbst|Winter|Schnee) 764×.
 - **Empfehlung:** Sichtbarkeitsfilter im Renderer mit einer „aktuellen Maske“ (Standard Sommertag:
   `DAY|SUN|SUMMER`): Node unsichtbar, wenn `required & ~aktuell ≠ 0` oder `prevent & aktuell ≠ 0` [H: Engine-Regel,
-  naheliegend aus den Namen]. `render_sync.rs` liest die Masken bisher nicht → Nachtfenster/Leuchtkörper erscheinen
-  vermutlich auch am Tag [H, im Viewport prüfen]. Umschalter Tag/Nacht/Jahreszeit im Ansicht-Menü wäre billig.
+  naheliegend aus den Namen]. `render_sync.rs` wertet die Masken für `instance.visibility` aus (Nachtbeleuchtung bleibt
+  am Tag aus, verifiziert an T14c), blendet Nodes aber nicht aus. Umschalter Tag/Nacht/Jahreszeit im Ansicht-Menü wäre billig.
 
 ### Objekt-Masken (`shared/objectMaskFlags.xml`) [V]
 `7 SHAPE_VIS_MIRROR · 8 SHAPE_VIS_WATER_REFL_VERYHIGH · 9 SHAPE_VIS_WATER_REFL · 15 SHAPE_VIS_MIRROR_ONLY ·

@@ -125,7 +125,9 @@ fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
     var a = grid_line(xz, 1.0) * 0.18 * fine_fade;
     a = max(a, grid_line(xz, 10.0) * 0.35 * mid_fade);
     a = max(a, grid_line(xz, 100.0) * 0.5 * far_fade);
-    var color = vec3<f32>(0.35, 0.36, 0.38);
+    // Vor grauem Hintergrund (kein Himmel, helle Dunstfarbe) dunkle Linien.
+    let grey = cam.view_pos.w == 0.0 && cam.sky.g > 0.2;
+    var color = select(vec3<f32>(0.35, 0.36, 0.38), vec3<f32>(0.06, 0.06, 0.065), grey);
 
     // Weltachsen: X rot (z = 0), Z blau (x = 0).
     let w = fwidth(xz) * 1.5;

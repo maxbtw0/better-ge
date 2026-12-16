@@ -52,6 +52,37 @@ impl Default for RendererConfig {
 /// besonnter Asphalt ≈ Mittelfarbe der Textur (vorher 1,5 → deutlich zu hell gegenüber dem GE).
 pub const DEFAULT_SUN_INTENSITY: f32 = 1.0;
 
+/// Hintergrund des schattierten Viewports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    /// Himmel mit Wolken und Sonne.
+    #[default]
+    Sky,
+    /// Gleichmäßiges Grau wie im GIANTS Editor (Szenen ohne Terrain).
+    Grey,
+    /// Dunkel ([`RenderSettings::clear_color`]), solange nichts geöffnet ist.
+    Dark,
+}
+
+/// Anzeigefarbe von [`Background::Grey`] (sRGB), gemessen an GE-Screenshots: 168/255.
+const GREY_BACKGROUND: f32 = 168.0 / 255.0;
+
+impl RenderSettings {
+    fn sky_visible(&self) -> bool {
+        self.background == Background::Sky && !self.wireframe
+    }
+
+    /// Farbe freier Pixel vor dem Blit. Debug-Ansichten überspringen dort die Farbkurve.
+    fn background_color(&self) -> [f64; 4] {
+        if self.background != Background::Grey || self.wireframe {
+            return self.clear_color;
+        }
+        let display = Vec3::splat(srgb_to_linear(GREY_BACKGROUND));
+        let c = if self.debug_view == DebugView::Standard { inverse_aces(display) } else { display };
+        [c.x as f64, c.y as f64, c.z as f64, 1.0]
+    }
+}
+
 /// Darstellungsoptionen (später: Viewport-Menü).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSettings {
@@ -59,8 +90,8 @@ pub struct RenderSettings {
     pub show_grid: bool,
     pub show_axes: bool,
     pub show_terrain: bool,
-    /// Hintergrundhimmel des schattierten Viewports.
-    pub show_sky: bool,
+    /// Hintergrund des schattierten Viewports (Drahtgitter: immer dunkel).
+    pub background: Background,
     /// Drahtgitter statt schattiert (nur wenn das Gerät `POLYGON_MODE_LINE` hat).
     pub wireframe: bool,
     /// Darstellung ausgewählter Objekte.
@@ -274,7 +305,7 @@ impl Default for RenderSettings {
             show_grid: true,
             show_axes: true,
             show_terrain: true,
-            show_sky: true,
+            background: Background::Sky,
             wireframe: false,
             selection_style: SelectionStyle::Tint,
             selection_color: DEFAULT_SELECTION_COLOR,
@@ -1134,7 +1165,7 @@ fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
 fn mesh_pipeline(
     device: &wgpu::Device, config: RendererConfig, layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule, polygon_mode: wgpu::PolygonMode, pass: MaterialPass, variant: CullVariant,
-    blend: wgpu::BlendState, cache: Option<&wgpu::PipelineCache>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
     let depth = |write: bool| {
@@ -1150,7 +1181,8 @@ fn mesh_pipeline(
     let opaque_target = [Some(wgpu::ColorTargetState { format: config.color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
     let alpha_target = [Some(wgpu::ColorTargetState {
         format: config.color_format,
-        blend: Some(blend),
+        // Wie die Engine: Farbe mit Alpha vormultipliziert.
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
 
@@ -1228,7 +1260,7 @@ pub(crate) struct MeshShaders {
 }
 
 fn build_mesh_shaders(
-    inp: &MeshShaderInputs, source: &str, terrain: bool, blend: wgpu::BlendState, cache: Option<&wgpu::PipelineCache>,
+    inp: &MeshShaderInputs, source: &str, terrain: bool, cache: Option<&wgpu::PipelineCache>,
 ) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
@@ -1246,11 +1278,11 @@ fn build_mesh_shaders(
     for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
         for variant in CullVariant::ALL {
             debug_assert_eq!(pipelines.len(), draw_list_index(pass, variant));
-            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, blend, cache));
+            pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, cache));
         }
     }
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader, cache);
-    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], blend, cache));
+    let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
     tracing::debug!("GSL-Pipelines erzeugt ({:.2} s)", t.elapsed().as_secs_f32());
     MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
@@ -1569,7 +1601,7 @@ impl SceneRenderer {
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let mk_mesh = |mode, pass, variant| {
             let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
-            mesh_pipeline(device, config, layout, module, mode, pass, variant, wgpu::BlendState::ALPHA_BLENDING, None)
+            mesh_pipeline(device, config, layout, module, mode, pass, variant, None)
         };
         let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
         for pass in MaterialPass::DRAWN {
@@ -2529,7 +2561,12 @@ impl SceneRenderer {
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
         u.weather = st.weather;
         u.sun_color = st.sun_color.extend(time).to_array();
-        u.set_sky(st.show_sky && !st.wireframe);
+        u.set_sky(st.sky_visible());
+        if st.background == Background::Grey && !st.wireframe {
+            // Dunst läuft in die Hintergrundfarbe.
+            let c = inverse_aces(Vec3::splat(srgb_to_linear(GREY_BACKGROUND)));
+            u.sky = c.extend(1.0).to_array();
+        }
         u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());
         if !st.show_selection {
             u.selection[3] = 0.0;
@@ -2740,7 +2777,7 @@ impl SceneRenderer {
         self.stats.shadow_draws = shadow_cmds().count() as u32;
         self.stats.shadow_triangles = shadow_cmds().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum();
         self.stats.visible_instances = self.visible.len() as u32 - self.stats.shadow_instances;
-        let sky = (self.settings.show_sky && !self.settings.wireframe) as u32;
+        let sky = self.settings.sky_visible() as u32;
         self.stats.draw_calls = self.draws.iter().map(|d| d.len() as u32).sum::<u32>() + (terrain_chunks > 0) as u32 + sky;
         self.stats.terrain_chunks = terrain_chunks;
         let decals_on = terrain_chunks > 0 && !self.settings.wireframe && self.settings.show_decals;
@@ -2785,7 +2822,7 @@ impl SceneRenderer {
             target.prepare_water_inputs(device, &self.water_input_layout);
         }
         {
-            let mut pass = target.begin_opaque_pass(encoder, self.settings.clear_color, water);
+            let mut pass = target.begin_opaque_pass(encoder, self.settings.background_color(), water);
             self.render_opaque(&mut pass);
             if !water {
                 if self.settings.wireframe {
@@ -2832,7 +2869,7 @@ impl SceneRenderer {
 
         self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
 
-        if self.settings.show_sky && !self.settings.wireframe {
+        if self.settings.sky_visible() {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
         }

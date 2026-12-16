@@ -353,7 +353,10 @@ fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, al
     return c;
 }
 
-fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32) -> vec3<f32> {
+// `alpha`: Deckkraft. Wie in der Engine (vormultipliziertes Alpha) schwächt sie nur das gestreute Licht, Spiegelungen auf
+// Glas bleiben voll erhalten.
+fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32,
+    alpha: f32) -> vec3<f32> {
     let pbr = pbr_values(mat, gloss, tex_on);
     let smoothness = pbr.x;
     let metal = pbr.y;
@@ -367,13 +370,13 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let l = normalize(cam.sun_dir.xyz);
     let rough = clamp(1.0 - smoothness, 0.04, 1.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
-    let irr = diffuse_irr(mat, dot(n, l));
-    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 1.0);
+    let irr = diffuse_irr(mat, dot(n, l)) * alpha;
+    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, alpha);
     // Umgebungsbild: Streulicht und Spiegelung passend zur Rauheit
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
     let amb = cam.material_options.w;
-    c += (albedo * (1.0 - metal) * sky_ambient(n) * ao + env_specular(f0, n, v, rough) * specular_occlusion(ndv, ao, rough)) * amb;
+    c += (albedo * (1.0 - metal) * sky_ambient(n) * ao * alpha + env_specular(f0, n, v, rough) * specular_occlusion(ndv, ao, rough)) * amb;
     if (tint) {
         c += selection_glow(ndv);
     }
@@ -510,23 +513,31 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
         let pert = vec2<f32>(surface_normal.x, surface_normal.y * cam.material_options.x) * mat.pbr.w;
         n = normalize(t * pert.x + b * pert.y + n0 * surface_normal.z);
     }
-    // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten mit umgedrehter Normale beleuchten
-    // (Baum-Laub nur mit isBackFaceNormalFlipped). Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
+    // doppelseitig (doubleSided, Pipeline ohne Culling): Rückseiten nur auf Verlangen des Shaders mit umgedrehter Normale
+    // beleuchten (Baum-Laub mit isBackFaceNormalFlipped). Einseitige Pipelines cullen Rückseiten, dort ist `front` immer wahr.
     if (!front && mat.params.w > 0.5) {
         n = -n;
     }
 
     var sh = 1.0;
     if (in.tri_anchor.w != 0.0) {
-        sh = sun_shadow(in.world_pos, select(-n0, n0, front));
+        // Rückseiten mit der Normale der Vorderseite (Laub hat eigene Regeln).
+        let keep = front || (mat.shader.x == FAMILY_STANDARD && mat.params.w < 0.5);
+        sh = sun_shadow(in.world_pos, select(-n0, n0, keep));
     }
     var diffuseColor = base.rgb;
     // POST_DIFFUSE_COLOR_FS
     var lit_mat = mat;
     // POST_GLOSS_COLOR_FS
-    var c = shade_lit(lit_mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh);
+    var alpha = 1.0;
+    if (mode >= 2u) {
+        alpha = base.a;
+    }
+    // Decals blenden auch die Spiegelung aus (reflectingLightingScale = alpha), ebenso placeableShader (mat.gsl).
+    let fade_all = mode == 3u || mat.gsl.x != 0u;
+    var c = shade_lit(lit_mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh, select(alpha, 1.0, fade_all)) * select(1.0, alpha, fade_all);
     if (tex_on && mat.textures.w != 0u) {
-        c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb;
+        c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb * alpha;
     }
     if (debug_view() != 0u) {
         var dbg_in = material_debug_in(lit_mat, diffuseColor, surf.gloss, n, select(-n0, n0, front), surf.normal.xyz, in.world_pos, sh, tex_on, ddx, ddy);
@@ -540,13 +551,11 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
         if (tint_selected(in.color.a > 1.5)) {
             c = mix(c, cam.selection.rgb, 0.45);
         }
+        c *= alpha;
     }
     // FINAL_POS_FS
-    c = distance_fog(c, in.world_pos);
-    var alpha = 1.0;
-    if (mode >= 2u) {
-        alpha = base.a;
-    }
+    // Durchsichtige Flächen nehmen nur so viel Nebel an, wie sie verdecken.
+    c = distance_fog(c, in.world_pos) - distance_fog(vec3<f32>(0.0), in.world_pos) * (1.0 - alpha);
     return vec4<f32>(c, alpha);
 }
 
@@ -645,7 +654,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     let gloss = s1.gloss * w1 + s2.gloss * w2 + s3.gloss * w3;
     // Impostoren empfangen keine Schatten: ihre Ebene zeigt zur Kamera, im Shadow-Pass zur Sonne → Selbstschatten-
     // Artefakte. Den Schatten am Boden werfen sie trotzdem.
-    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0);
+    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0, 1.0);
     if (debug_view() != 0u) {
         let nm = (s1.normal.xyz * w1 + s2.normal.xyz * w2 + s3.normal.xyz * w3);
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, n, select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),

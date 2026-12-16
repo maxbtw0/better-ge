@@ -447,7 +447,19 @@ pub struct Overrides {
     pub(crate) values: [[f32; 4]; 6],
 }
 
+/// Bit in [`Overrides::mask`]: Wetter-/Tagesbedingung der Node nicht erfüllt (`instance.visibility` = 0).
+pub(crate) const CONDITION_FAILED: u32 = 1 << 31;
+
 impl Overrides {
+    /// `instance.visibility` der Engine auf 0 setzen: Nachtbeleuchtung bleibt am Tag aus (`glowShader`).
+    pub fn fail_condition(&mut self) {
+        self.mask |= CONDITION_FAILED;
+    }
+
+    pub fn condition_failed(&self) -> bool {
+        self.mask & CONDITION_FAILED != 0
+    }
+
     pub fn set(&mut self, name: &str, values: &[f32]) {
         if let Some(i) = instance_slot(name) {
             self.mask |= 1 << i;
@@ -843,7 +855,7 @@ const FRAGMENT_INPUTS: &str = r#"
     let py = select(select(local_dy.xy,local_dy.zx,yMajor),local_dy.zy,xMajor);
 "#;
 const PBR_INPUTS: &str = r#"
-    let facing = abs(dot(n,normalize(cam.position.xyz - in.world_pos)));
+    let facing = max(dot(n,normalize(cam.position.xyz - in.world_pos)), 0.0);
     let glossOn = tex_on && mat.textures.z != 0u;
     var roughness = 1.0-select(mat.pbr.x,surf.gloss.r,glossOn);
     var bakedAO = select(mat.pbr.z,surf.gloss.g,glossOn);

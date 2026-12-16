@@ -276,6 +276,7 @@ struct NodeSig {
     reference: Option<String>,
     skin: Option<String>,
     water_mirror_group: bool,
+    condition_failed: bool,
 }
 
 impl NodeSig {
@@ -297,12 +298,28 @@ impl NodeSig {
             reference: g("referenceId"),
             skin: g("skinBindNodeIds"),
             water_mirror_group: is_water_mirror_group(map, n),
+            condition_failed: own_condition_failed(map, n),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none() && !self.water_mirror_group
+        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none() && !self.water_mirror_group && !self.condition_failed
     }
+}
+
+/// Wetter und Tageszeit der Ansicht: `SUN | DAY | SUMMER` (`shared/visibilityConditionFlags.xml`), wie die Tag-Vorschau
+/// des GIANTS Editors.
+const CURRENT_CONDITIONS: u32 = 1 | 1 << 5 | 1 << 8;
+
+/// `weatherRequiredMask`/`weatherPreventMask` der Node selbst passen nicht zu [`CURRENT_CONDITIONS`].
+fn own_condition_failed(map: &MapDocument, n: NodeId) -> bool {
+    let mask = |k: &str| map.document().get_raw(n, k).and_then(scene::attributes::parse_hex).unwrap_or(0);
+    mask("weatherRequiredMask") & !CURRENT_CONDITIONS != 0 || mask("weatherPreventMask") & CURRENT_CONDITIONS != 0
+}
+
+/// Bedingung der Node oder einer übergeordneten Gruppe nicht erfüllt.
+fn condition_failed(map: &MapDocument, n: NodeId) -> bool {
+    std::iter::successors(Some(n), |&n| map.parent(n)).any(|n| own_condition_failed(map, n))
 }
 
 fn is_water_mirror_group(map: &MapDocument, n: NodeId) -> bool {
@@ -391,6 +408,9 @@ fn shader_overrides(map: &MapDocument, n: NodeId, subset: u32) -> render::gsl::O
     for p in map.instance_parameters(n).into_iter().filter(|p| p.material_index == subset) {
         out.set(&p.name, &render::assets::shader_xml::parse_floats(&p.value));
     }
+    if condition_failed(map, n) {
+        out.fail_condition();
+    }
     out
 }
 
@@ -420,12 +440,14 @@ impl RenderSync {
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
         let mut lod: Vec<LodSlot> = vec![None; size];
+        let mut failed = vec![false; size];
         // nodeId → Node, erst beim ersten Merged Mesh aufgebaut
         let mut node_ids: Option<HashMap<u32, NodeId>> = None;
         for &n in nodes {
             let parent = map.parent(n);
             let pl = parent.and_then(|p| lod[p.index()]);
             let sig = NodeSig::read(map, n);
+            failed[n.index()] = sig.condition_failed || parent.is_some_and(|p| failed[p.index()]);
             if lod[n.index()].is_none() {
                 lod[n.index()] = pl;
             }
@@ -498,6 +520,9 @@ impl RenderSync {
                 let mut si = SceneInstance::new(mesh, model);
                 si.color = color;
                 si.overrides = map.node_id_attr(n).and_then(|id| overrides.get(&(id,i as u32))).copied().unwrap_or_default();
+                if failed[n.index()] {
+                    si.overrides.fail_condition();
+                }
                 // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
                 si.material = mat.and_then(|m| map.material_position(m)).map_or(0, |p| p as u32 + 1);
                 // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
@@ -604,6 +629,7 @@ impl RenderSync {
         }
         let Some(world) = map.world_matrix(n) else { return };
         let visible = map.is_visible(n);
+        let failed = condition_failed(map, n);
         // Referenz-Materialien liegen in der Renderer-Tabelle hinter Standard (0) und den Map-Materialien.
         let mat_base = 1 + map.materials().len() as u32;
         let start = self.instances.len() as u32;
@@ -612,6 +638,9 @@ impl RenderSync {
             let mut si = SceneInstance::new(f.mesh, c.model);
             si.color = f.color;
             si.overrides = f.overrides;
+            if failed {
+                si.overrides.fail_condition();
+            }
             si.material = f.material.map_or(0, |m| mat_base + m);
             si.clip_distance = f.clip_distance;
             si.visible = visible;
@@ -982,6 +1011,28 @@ pub(crate) mod tests {
         let rs = RenderSync::extract(&map, &t);
         let slot = rs.slot_node.iter().position(|&s| s == n).expect("Instanz des Würfels");
         assert_eq!(rs.instances[slot].mesh, MeshId(3));
+    }
+
+    /// Nachtbeleuchtung (`weatherRequiredMask="0x40"`) ist am Tag aus, auch über eine Gruppe und nach Undo.
+    #[test]
+    fn night_condition_turns_off_glow_by_day() {
+        let failed = |rs: &RenderSync| rs.instances[0].overrides.condition_failed();
+        for (mask, expected) in [("0x40", true), ("64", true), ("0x20", false), ("0x21", false)] {
+            let xml = XML.replacen("name=\"a\"", &format!("name=\"a\" weatherRequiredMask=\"{mask}\""), 1);
+            assert_eq!(failed(&RenderSync::extract(&doc(&xml), &table())), expected, "{mask}");
+        }
+        let xml = XML.replacen("name=\"a\"", "name=\"a\" weatherPreventMask=\"0x408\"", 1);
+        assert!(!failed(&RenderSync::extract(&doc(&xml), &table())), "Winter/Schnee ausgeschlossen");
+        let xml = XML.replacen("<Scene>", "<Scene><TransformGroup name=\"night\" weatherRequiredMask=\"0x40\" nodeId=\"900\">", 1).replacen("</Scene>", "</TransformGroup></Scene>", 1);
+        let mut map = doc(&xml);
+        let mut rs = RenderSync::extract(&map, &table());
+        assert!(failed(&rs), "Bedingung der Gruppe");
+        map.take_changes();
+        let group = map.find_by_name("night").unwrap();
+        map.execute(Command::SetAttribute { node: group, name: "weatherRequiredMask".into(), value: None }).unwrap();
+        let changes = map_changes(&mut map);
+        assert!(rs.apply_changes(&map, &changes).rebuild);
+        assert!(!failed(&RenderSync::extract(&map, &table())));
     }
 
     #[test]
