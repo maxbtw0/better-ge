@@ -600,6 +600,9 @@ impl MapDocument {
     /// node's `<UserAttribute>` (sorted by nodeId) if needed; new attributes are inserted alphabetically [H: order
     /// as in mapUS].
     pub fn set_user_attribute(&mut self, node: NodeId, name: &str, kind: &str, value: &str) -> Result<(), SceneError> {
+        if self.kind(node) == NodeKind::ReferenceNode {
+            return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
+        }
         if name.trim().is_empty() {
             return Err(SceneError::Invalid("empty user attribute name".into()));
         }
@@ -667,6 +670,9 @@ impl MapDocument {
 
     /// Remove a user attribute (and the then empty `<UserAttribute>`), one undo step.
     pub fn remove_user_attribute(&mut self, node: NodeId, name: &str) -> Result<(), SceneError> {
+        if self.kind(node) == NodeKind::ReferenceNode {
+            return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
+        }
         let attrs = self.user_attributes(node);
         let Some(a) = attrs.iter().find(|a| a.name == name) else {
             return Err(SceneError::Invalid(format!("no user attribute {name:?}")));

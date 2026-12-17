@@ -1,5 +1,7 @@
 //! [`MapDocument`]: an opened map (i3d + shapes), derived scenegraph, commands, undo/redo, save.
 
+mod transfer;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -1146,6 +1148,9 @@ impl MapDocument {
         match parent {
             Some(p) => {
                 self.check_el(p)?;
+                if self.kind(p) == NodeKind::ReferenceNode {
+                    return Err(SceneError::Invalid("Eine Referenz kann keine eigenen Kinder aufnehmen".into()));
+                }
                 Ok(p)
             }
             None => self.graph.scene.ok_or_else(|| SceneError::Invalid("document has no <Scene>".into())),
@@ -1187,6 +1192,9 @@ impl MapDocument {
         match cmd {
             Command::SetAttribute { node, name, value } => {
                 self.check_el(*node)?;
+                if self.kind(*node) == NodeKind::ReferenceNode && !matches!(name.as_str(), "translation" | "rotation" | "scale") {
+                    return Err(SceneError::Invalid("Nur die Transformation einer Referenz ist editierbar".into()));
+                }
                 let (n, name, value) = (*node, name.clone(), value.clone());
                 let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
                     match &value {
@@ -1703,15 +1711,20 @@ impl MapDocument {
             return Err(SceneError::ProtectedPath(target));
         }
         let new_base = target.parent().map(Path::to_path_buf).unwrap_or_default();
-        // Neu angelegte Shapes (Menü „Einfügen“ in einer Map ohne Shapes-Datei): GE-Name `<i3d>.shapes`
-        if self.shapes_file_ref().is_none() && self.shapes.as_ref().is_some_and(|s| !s.entities.is_empty()) {
+        // A renamed scene must not overwrite the original scene's geometry on the next save.
+        let renamed = self.path().is_some_and(|p| p.file_name() != target.file_name() && !same_file(p, &target));
+        let current = self.shapes_file_ref();
+        let new_shapes = current.is_none() && self.shapes.as_ref().is_some_and(|s| !s.entities.is_empty());
+        let separate_copy = renamed && current.is_some() && self.shapes.is_some();
+        let mut shape_link = None;
+        if new_shapes || separate_copy {
             let el = self.doc.find(self.doc.root(), "Shapes").ok_or_else(|| SceneError::Invalid("i3d ohne <Shapes>".into()))?;
-            let name = format!("{}.shapes", target.file_name().map(|f| f.to_string_lossy()).unwrap_or_default());
-            self.execute(Command::SetAttribute { node: el, name: "externalShapesFile".into(), value: Some(name) })?;
+            let name = format!("{}.shapes", target.file_name().unwrap_or_default().to_string_lossy());
+            shape_link = Some((el, name));
         }
         // shapes target
         let mut shapes_plan: Option<(PathBuf, bool)> = None; // (target, encode)
-        if let Some(r) = self.shapes_file_ref() {
+        if let Some(r) = shape_link.as_ref().map(|(_, name)| name.clone()).or(current) {
             let shapes_target = self.paths.resolve(&new_base, &r);
             let same = self.shapes_source.as_deref().is_some_and(|s| same_file(s, &shapes_target));
             if self.shapes_dirty && self.shapes.is_some() {
@@ -1733,7 +1746,17 @@ impl MapDocument {
             self.set_persp_camera(t, r)?;
         }
         // encode first, then write
-        let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("encoding: {e}")))?;
+        // Storage paths are not user edits. Keep the original link until both writes succeed.
+        let bytes = if let Some((el, name)) = &shape_link {
+            let old = self.doc.raw_node(*el);
+            self.doc.set(*el, "externalShapesFile", name);
+            let result = self.doc.to_bytes();
+            self.doc.restore_raw_node(*el, old);
+            result
+        } else {
+            self.doc.to_bytes()
+        }
+        .map_err(|e| SceneError::Invalid(format!("encoding: {e}")))?;
         let shapes_bytes = match &shapes_plan {
             Some((_, true)) => Some(
                 self.shapes
@@ -1764,6 +1787,9 @@ impl MapDocument {
             }
         } else if let Some(r) = self.shapes_file_ref() {
             self.shapes_source = Some(self.paths.resolve(&new_base, &r));
+        }
+        if let Some((el, name)) = shape_link {
+            self.doc.set(el, "externalShapesFile", &name);
         }
         for f in &self.tables.files {
             let rel = !f.filename.starts_with("$data") && !Path::new(&f.filename).is_absolute();

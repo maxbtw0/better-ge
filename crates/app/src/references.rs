@@ -75,6 +75,7 @@ pub struct PickMesh {
 
 /// Ergebnis des Ladens einer Referenzdatei (Worker-Thread, ohne GPU).
 pub struct RefFileData {
+    pub tree: Vec<(u32, NodeKind, String)>,
     pub geometry: GeometryBatch,
     pub templates: Vec<Template>,
     /// Verschachtelte ReferenceNodes: Matrix relativ zur Datei-Wurzel und aufgelöster Pfad (nur sichtbare).
@@ -122,7 +123,13 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
             pick.insert(m.id, Arc::new(PickMesh { positions: m.positions, indices }));
         }
     }
+    let mut tree: Vec<(u32, NodeKind, String)> = Vec::with_capacity(doc.node_count());
+    for &n in doc.nodes() {
+        let depth = doc.parent(n).and_then(|p| doc.scene_position(p)).map_or(0, |i| tree[i].0 + 1);
+        tree.push((depth, doc.kind(n), doc.name(n)));
+    }
     Ok(RefFileData {
+        tree,
         triangles: geometry.triangle_count(),
         geometry,
         templates,
@@ -196,6 +203,7 @@ pub enum RefState {
 }
 
 pub struct LoadedRef {
+    pub tree: Vec<(u32, NodeKind, String)>,
     pub templates: Vec<Template>,
     /// (Matrix, Index der verschachtelten Datei)
     pub nested: Vec<(Mat4, usize)>,
@@ -280,6 +288,7 @@ pub struct RefLibrary {
     notify: Arc<dyn Fn() + Send + Sync>,
     workers: usize,
     warned_cycles: HashSet<(usize, usize)>,
+    pub tree_revision: u64,
     started: Option<Instant>,
     load_seconds: Option<f32>,
     /// Sekunden für das Flattening (Statistik).
@@ -302,6 +311,7 @@ impl RefLibrary {
             notify,
             workers,
             warned_cycles: HashSet::new(),
+            tree_revision: 0,
             started: None,
             load_seconds: None,
             flatten_ms: 0.0,
@@ -446,6 +456,7 @@ impl RefLibrary {
     }
 
     fn integrate(&mut self, done: Done, upload: &mut dyn FnMut(&GeometryBatch) -> Result<u32, String>) {
+        self.tree_revision += 1;
         let i = done.index;
         let path = self.files[i].path.clone();
         self.files[i].state = match done.result {
@@ -469,6 +480,7 @@ impl RefLibrary {
                     let files = Arc::new(data.files);
                     self.materials.extend(data.materials.into_iter().map(|material| RefMaterial { material, files: files.clone() }));
                     RefState::Loaded(Box::new(LoadedRef {
+                        tree: data.tree,
                         templates: data.templates,
                         nested,
                         mesh_base,
@@ -908,22 +920,22 @@ pub(crate) mod tests {
         let up = rs.apply_changes(&map, &c);
         assert_eq!(up.slots, vec![0, 1, 2, 3]);
         assert_eq!(rs.instances[2].model.w_axis.y, 7.0);
-        // Sichtbarkeit
-        map.execute(Command::SetVisibility { node: r1, visible: false }).unwrap();
+        // Die Referenz selbst ist gesperrt. Die Sichtbarkeit der übergeordneten Gruppe wirkt weiterhin.
+        assert!(map.execute(Command::SetVisibility { node: r1, visible: false }).is_err());
+        assert!(map.execute(Command::SetAttribute { node: r1, name: "referenceId".into(), value: Some("99".into()) }).is_err());
+        map.execute(Command::SetVisibility { node: g, visible: false }).unwrap();
         let c = map.take_changes();
         let up = rs.apply_changes(&map, &c);
-        assert!(!up.rebuild && !rs.instances[0].visible && !rs.instances[1].visible && rs.instances[2].visible);
-        // Undo stellt wieder her
+        assert!(!up.rebuild && rs.instances.iter().all(|i| !i.visible));
         map.undo();
         let c = map.take_changes();
         rs.apply_changes(&map, &c);
-        assert!(rs.instances[0].visible);
-        // referenceId ändern → Neuaufbau
-        map.execute(Command::SetAttribute { node: r1, name: "referenceId".into(), value: Some("99".into()) }).unwrap();
+        assert!(rs.instances.iter().all(|i| i.visible));
+        map.execute(Command::DeleteNode { node: r1 }).unwrap();
         let c = map.take_changes();
         assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract_with(&map, &t, Some(&l));
-        assert_eq!(rs.instances.len(), 2, "r1 zeigt ins Leere");
+        assert_eq!(rs.instances.len(), 2);
         // Löschen → Neuaufbau, Instanzen weg
         let r2 = map.find_by_name("r2").unwrap();
         map.execute(Command::DeleteNode { node: r2 }).unwrap();

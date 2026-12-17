@@ -18,6 +18,7 @@ pub struct Row {
     pub node: NodeId,
     pub depth: u32,
     pub has_children: bool,
+    preview: Option<(usize, usize)>,
 }
 
 /// Flacht den Baum ab: Wurzeln + Kinder aufgeklappter Nodes (Pre-Order). Aufwand ∝ sichtbare Zeilen.
@@ -25,8 +26,8 @@ pub fn flatten(map: &MapDocument, expanded: &HashSet<NodeId>) -> Vec<Row> {
     let mut out = Vec::new();
     let mut stack: Vec<(NodeId, u32)> = map.roots().into_iter().rev().map(|n| (n, 0)).collect();
     while let Some((n, depth)) = stack.pop() {
-        let has_children = map.subtree(n).len() > 1;
-        out.push(Row { node: n, depth, has_children });
+        let has_children = map.subtree(n).len() > 1 || map.kind(n) == NodeKind::ReferenceNode;
+        out.push(Row { node: n, depth, has_children, preview: None });
         if has_children && expanded.contains(&n) {
             for c in map.children(n).into_iter().rev() {
                 stack.push((c, depth + 1));
@@ -73,6 +74,9 @@ pub struct ScenegraphState {
     rows: Arc<[Row]>,
     order: Arc<[NodeId]>,
     rows_valid: bool,
+    tree_revision: u64,
+    preview_dirty: bool,
+    collapsed: HashSet<(NodeId, usize, usize)>,
     hits: Arc<[NodeId]>,
     hits_for: Option<String>,
     anchor: Option<NodeId>,
@@ -90,9 +94,10 @@ pub struct ScenegraphState {
 impl ScenegraphState {
     /// Nach Dokumentänderungen aufrufen.
     pub fn on_changes(&mut self, map: &MapDocument, c: &ChangeSet) {
-        if c.structure_changed {
+        if c.structure_changed || c.files_changed {
             self.rows_valid = false;
             self.expanded.retain(|&n| map.is_node(n));
+            self.collapsed.retain(|(n, _, _)| map.is_node(*n));
         }
         if c.structure_changed || !c.attributes_changed.is_empty() {
             self.hits_for = None;
@@ -109,8 +114,46 @@ impl ScenegraphState {
             self.rows = flatten(map, &self.expanded).into();
             self.order = self.rows.iter().map(|r| r.node).collect();
             self.rows_valid = true;
+            self.preview_dirty = true;
         }
         &self.rows
+    }
+
+    // Preview rows have no independent document IDs. Every click goes to the owning
+    // ReferenceNode, and range selection continues to use the editable row order.
+    fn update_previews(&mut self, map: &MapDocument, refs: &crate::references::RefLibrary) {
+        if self.tree_revision != refs.tree_revision {
+            self.tree_revision = refs.tree_revision;
+            if self.expanded.iter().any(|&n| map.kind(n) == NodeKind::ReferenceNode) {
+                self.rows_valid = false;
+            }
+        }
+        self.rows(map);
+        if !std::mem::take(&mut self.preview_dirty) {
+            return;
+        }
+        let mut rows = Vec::new();
+        for row in self.rows.iter().copied() {
+            rows.push(row);
+            if !self.expanded.contains(&row.node) || map.kind(row.node) != NodeKind::ReferenceNode {
+                continue;
+            }
+            let Some(i) = refs.node_file(map, row.node) else { continue };
+            let Some(file) = refs.loaded(i) else { continue };
+            let mut hidden_below = None;
+            for (j, &(depth, _, _)) in file.tree.iter().enumerate() {
+                if hidden_below.is_some_and(|parent| depth > parent) {
+                    continue;
+                }
+                let has_children = file.tree.get(j + 1).is_some_and(|next| next.0 > depth);
+                hidden_below = self.collapsed.contains(&(row.node, i, j)).then_some(depth);
+                rows.push(Row { node: row.node, depth: row.depth + 1 + depth, has_children, preview: Some((i, j)) });
+            }
+        }
+        self.rows = rows.into();
+        if let Some(n) = map.selection.primary().filter(|_| self.scroll_to.is_some()) {
+            self.scroll_to = self.rows.iter().position(|r| r.node == n);
+        }
     }
 
     pub fn set_expanded(&mut self, node: NodeId, open: bool) {
@@ -133,8 +176,8 @@ impl ScenegraphState {
     }
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocument>, theme: &Theme, keys: &Keybinds) {
-    let Some(map) = map else {
+pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocument, &crate::references::RefLibrary)>, theme: &Theme, keys: &Keybinds) {
+    let Some((map, refs)) = map else {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine I3D geladen").weak());
         return;
@@ -148,7 +191,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
         st.last_primary = primary;
     }
     if std::mem::take(&mut st.request_rename) {
-        if let Some(p) = primary {
+        if let Some(p) = primary.filter(|&n| map.kind(n) != NodeKind::ReferenceNode) {
             st.renaming = Some((p, map.name(p), false));
             st.search_open = false;
             st.reveal(map, p);
@@ -171,7 +214,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     ui.label(RichText::new(format!("{} Knoten · {} ausgewählt", map.node_count(), map.selection.len())).small().color(theme.text_weak.c()));
     ui.separator();
 
-    st.rows(map);
+    st.update_previews(map, refs);
     let list = st.rows.clone();
     let order = st.order.clone();
     let mut area = egui::ScrollArea::vertical().id_salt("scenegraph").auto_shrink([false, false]);
@@ -182,7 +225,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<&mut MapDocum
     }
     area.show_rows(ui, row_h, list.len(), |ui, range| {
         for i in range {
-            row_ui(ui, st, map, &list[i], list.get(i + 1), &order, false, row_h, theme, &mut pending, keys);
+            if let Some((file, index)) = list[i].preview {
+                let root = list[i].node;
+                if let Some((_, kind, name)) = refs.loaded(file).and_then(|f| f.tree.get(index)) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(list[i].depth as f32 * 14.0);
+                        if list[i].has_children {
+                            let key = (root, file, index);
+                            let closed = st.collapsed.contains(&key);
+                            if ui.small_button(if closed { icons::CARET_RIGHT } else { icons::CARET_DOWN }).clicked() {
+                                if closed {
+                                    st.collapsed.remove(&key);
+                                } else {
+                                    st.collapsed.insert(key);
+                                }
+                                st.rows_valid = false;
+                            }
+                        } else {
+                            ui.add_space(16.);
+                        }
+                        let label = format!("{} {} {}", kind_icon(*kind), name, icons::LOCK_SIMPLE);
+                        if ui
+                            .add_sized([ui.available_width(), row_h], egui::Label::new(RichText::new(label).weak()).truncate().sense(Sense::click()))
+                            .on_hover_text("Schreibgeschützt · Referenz auswählen")
+                            .clicked()
+                        {
+                            pending.push(Box::new(move |m, _| m.selection.set([root])));
+                        }
+                    });
+                }
+                continue;
+            }
+            row_ui(ui, st, map, &list[i], list.get(i + 1).filter(|r| r.preview.is_none()), &order, false, row_h, theme, &mut pending, keys);
         }
         if egui::DragAndDrop::has_payload_of_type::<DragNodes>(ui.ctx()) {
             scroll_during_drag(ui);
@@ -239,7 +313,7 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
     let height = (ui.available_height() * 0.4).clamp(row_h, 240.0);
     egui::ScrollArea::vertical().id_salt("scenegraph-search").auto_shrink([false, true]).max_height(height).show_rows(ui, row_h, order.len(), |ui, range| {
         for &node in &order[range] {
-            let row = Row { node, depth: 0, has_children: false };
+            let row = Row { node, depth: 0, has_children: false, preview: None };
             row_ui(ui, st, map, &row, None, &order, true, row_h, theme, pending, keys);
         }
     });
@@ -377,7 +451,13 @@ fn row_ui(
     let icon = crate::scene_model::node_icon(kind, bone);
     painter.text(egui::pos2(icon_x, rect.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(icon_size), text_color);
     let name_x = icon_x + theme.font_size + 9.0;
-    let eye_icon = if map.own_visibility(n) { icons::EYE } else { icons::EYE_SLASH };
+    let eye_icon = if kind == NodeKind::ReferenceNode {
+        icons::LOCK_SIMPLE
+    } else if map.own_visibility(n) {
+        icons::EYE
+    } else {
+        icons::EYE_SLASH
+    };
     let eye_color = if eye.hovered() { ui.visuals().strong_text_color() } else { theme.text_weak.c() };
     painter.text(eye_rect.center(), Align2::CENTER_CENTER, eye_icon, font.clone(), eye_color);
 
@@ -418,7 +498,7 @@ fn row_ui(
             let open = !st.expanded.contains(&n);
             if ui.input(|i| keys.held(Gesture::ToggleSubtree, i.modifiers)) {
                 for &s in map.subtree(n) {
-                    if map.subtree(s).len() > 1 {
+                    if map.subtree(s).len() > 1 || map.kind(s) == NodeKind::ReferenceNode {
                         st.set_expanded(s, open);
                     }
                 }
@@ -428,11 +508,11 @@ fn row_ui(
             return;
         }
     }
-    if eye.clicked() {
+    if eye.clicked() && kind != NodeKind::ReferenceNode {
         pending.push(Box::new(move |m, _| run(actions::toggle_visibility(m, n))));
         return;
     }
-    if resp.double_clicked() && !searching {
+    if resp.double_clicked() && !searching && kind != NodeKind::ReferenceNode {
         st.renaming = Some((n, map.name(n), false));
     } else if resp.clicked() {
         let (toggle, range) = ui.input(|i| (
@@ -486,12 +566,12 @@ fn row_ui(
         if !map.selection.contains(n) {
             pending.push(Box::new(move |m, _| m.selection.set([n])));
         }
-        if ui.button(format!("{} Umbenennen\tF2", icons::PENCIL_SIMPLE)).clicked() {
+        if kind != NodeKind::ReferenceNode && ui.button(format!("{} Umbenennen\tF2", icons::PENCIL_SIMPLE)).clicked() {
             st.renaming = Some((n, map.name(n), false));
             ui.close();
         }
         let vis = if map.own_visibility(n) { "Ausblenden" } else { "Einblenden" };
-        if ui.button(format!("{} {vis}", icons::EYE)).clicked() {
+        if kind != NodeKind::ReferenceNode && ui.button(format!("{} {vis}", icons::EYE)).clicked() {
             pending.push(Box::new(move |m, _| run(actions::toggle_visibility(m, n))));
             ui.close();
         }
@@ -501,7 +581,7 @@ fn row_ui(
         }
         if row.has_children && ui.button(format!("{} Alles aufklappen", icons::CARET_DOUBLE_DOWN)).clicked() {
             for &s in map.subtree(n) {
-                if map.subtree(s).len() > 1 {
+                if map.subtree(s).len() > 1 || map.kind(s) == NodeKind::ReferenceNode {
                     st.set_expanded(s, true);
                 }
             }
@@ -531,6 +611,31 @@ fn row_ui(
 mod tests {
     use super::*;
     use crate::render_sync::tests::{doc, XML};
+
+    #[test]
+    fn reference_preview_has_only_one_selection_target() {
+        let dir = crate::references::tests::temp_dir("preview");
+        let p = crate::references::tests::write_i3d(
+            &dir,
+            "preview",
+            "",
+            "",
+            r#"<TransformGroup name="parent" nodeId="1"><TransformGroup name="child" nodeId="2"/></TransformGroup>"#,
+            vec![],
+        );
+        let mut map = crate::loader::new_map(Default::default()).map;
+        let root = map.import_i3d(&p, true).unwrap()[0];
+        let mut refs = crate::references::tests::lib();
+        refs.request_map(&map);
+        let mut state = ScenegraphState::default();
+        state.set_expanded(root, true);
+        state.update_previews(&map, &refs);
+        refs.load_blocking(&mut crate::references::tests::fake_upload(&mut 0));
+        state.update_previews(&map, &refs);
+        assert_eq!(state.rows.iter().map(|r| (r.node, r.depth)).collect::<Vec<_>>(), [(root, 0), (root, 1), (root, 2)]);
+        assert_eq!(&*state.order, &[root]);
+        assert_eq!(map.children(root).len(), 0);
+    }
 
     #[test]
     fn persp_is_pinned_but_deletable_and_custom_camera_can_move() {
@@ -586,7 +691,8 @@ mod tests {
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
+                egui::CentralPanel::default()
+                    .show(outer, |panel| ui(panel, &mut state, Some((&mut map, &crate::references::tests::lib())), &theme, &Keybinds::default()));
             })
         };
         let layout = draw(vec![]);
@@ -633,7 +739,8 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
+                egui::CentralPanel::default()
+                    .show(outer, |panel| ui(panel, &mut state, Some((&mut map, &crate::references::tests::lib())), &theme, &Keybinds::default()));
             })
         };
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
@@ -667,7 +774,8 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
         let mut draw = |events| {
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |outer| {
-                egui::CentralPanel::default().show(outer, |panel| ui(panel, &mut state, Some(&mut map), &theme, &Keybinds::default()));
+                egui::CentralPanel::default()
+                    .show(outer, |panel| ui(panel, &mut state, Some((&mut map, &crate::references::tests::lib())), &theme, &Keybinds::default()));
             })
         };
         let text_position = |layout: &egui::FullOutput, suffix: &str| {

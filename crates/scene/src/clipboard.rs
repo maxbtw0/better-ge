@@ -8,8 +8,8 @@ use crate::SceneError;
 /// Independent snapshot of selected subtrees and their user attributes.
 /// File, material and shape IDs refer to resources in the source map.
 pub struct SceneClipboard {
-    xml: Document,
-    roots: Vec<NodeId>,
+    pub(crate) xml: Document,
+    pub(crate) roots: Vec<NodeId>,
     nodes: Vec<NodeId>,
     user_attributes: Vec<(NodeId, u32)>,
 }

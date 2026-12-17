@@ -133,7 +133,9 @@ pub fn can_drop(map: &MapDocument, nodes: &[NodeId], target: DropTarget) -> bool
         DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => map.parent(s),
         _ => return false,
     };
-    parent.is_none_or(|p| map.is_node(p)) && !nodes.is_empty() && nodes.iter().all(|&n| map.is_node(n) && parent.is_none_or(|p| !in_subtree(map, n, p)))
+    parent.is_none_or(|p| map.is_node(p) && map.kind(p) != scene::NodeKind::ReferenceNode)
+        && !nodes.is_empty()
+        && nodes.iter().all(|&n| map.is_node(n) && parent.is_none_or(|p| !in_subtree(map, n, p)))
 }
 
 /// Auswahl per Klick: ohne Modifier ersetzen, Strg = umschalten, Shift = Bereich ab `anchor` in `rows`.

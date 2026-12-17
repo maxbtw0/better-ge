@@ -168,7 +168,7 @@ impl TabViewer for EditorTabViewer<'_> {
                     self.requests.push(PanelRequest::OpenMap);
                 }
             }
-            Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| &mut o.map), &st.theme, self.keys),
+            Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| (&mut o.map, &o.refs)), &st.theme, self.keys),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
                 Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),

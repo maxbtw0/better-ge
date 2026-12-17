@@ -9,6 +9,8 @@ name = "betterGE"
 path = "src/main.rs"
 
 [dependencies]
+assets = { path = "../assets" }
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 serde_json = "1"
 render = { path = "../render" }
 png = "0.17"

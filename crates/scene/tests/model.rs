@@ -514,7 +514,8 @@ fn create_node_ids_and_index() {
 
 #[test]
 fn move_keep_world() {
-    let mut m = open(MAP);
+    // A reference cannot be a drop target. Use an ordinary group with the same pose.
+    let mut m = open(&MAP.replace("<ReferenceNode", "<TransformGroup"));
     let s1 = by_name(&m, "s1");
     let tree = by_name(&m, "tree");
     let w = m.world_matrix(s1).unwrap();

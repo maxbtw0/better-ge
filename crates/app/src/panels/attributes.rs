@@ -198,6 +198,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
     if is_node && map.kind(node) == NodeKind::ReferenceNode {
         reference_info(ui, map, node, refs, theme);
     }
+    if is_node && map.selection.nodes().iter().any(|&n| map.kind(n) == NodeKind::ReferenceNode) {
+        ui.weak("Referenz gesperrt · nur Transformation");
+        transform_grid(ui, map, node);
+        return;
+    }
     if is_node {
         let all = |k| edit_nodes(map, &node).iter().all(|&n| map.kind(n) == k);
         let (cameras, lights) = (all(NodeKind::Camera), all(NodeKind::Light));
@@ -542,21 +547,7 @@ fn section(ui: &mut egui::Ui, title: &str, theme: &Theme) {
 
 // ------------------------------------------------------------------ Tabs
 
-fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: &Theme) {
-    let kind = map.kind(node);
-    grid(ui, "attr-t-head", |ui| {
-        ui.label("Name");
-        let name = map.name(node);
-        let different = mixed(map, node, &name, |n| map.name(n));
-        if let Some(v) = edit_text(ui, ui.id().with(("name", node)), &name, 200.0, "Unterschiedlich", different) {
-            set_attr(map, node, "name", Some(v));
-        }
-        ui.end_row();
-        readonly(ui, "ID", map.node_id_attr(node).map_or("–".into(), |v| v.to_string()), theme);
-        readonly(ui, "Index Pfad", map.index_path(node).unwrap_or_default(), theme);
-        field_row(ui, map, node, "lockedgroup");
-    });
-    ui.add_space(4.0);
+fn transform_grid(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
     egui::Grid::new("attr-transform").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
         let t = map.local_transform(node);
         let mut different = [[false; 3]; 3];
@@ -578,6 +569,24 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         axes[6..].copy_from_slice(&vec3_row(ui, "Skalierung", t.scale, different[2], 0.01, &mut ev));
         apply_transform_edit(map, node, axes, ev);
     });
+}
+
+fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: &Theme) {
+    let kind = map.kind(node);
+    grid(ui, "attr-t-head", |ui| {
+        ui.label("Name");
+        let name = map.name(node);
+        let different = mixed(map, node, &name, |n| map.name(n));
+        if let Some(v) = edit_text(ui, ui.id().with(("name", node)), &name, 200.0, "Unterschiedlich", different) {
+            set_attr(map, node, "name", Some(v));
+        }
+        ui.end_row();
+        readonly(ui, "ID", map.node_id_attr(node).map_or("–".into(), |v| v.to_string()), theme);
+        readonly(ui, "Index Pfad", map.index_path(node).unwrap_or_default(), theme);
+        field_row(ui, map, node, "lockedgroup");
+    });
+    ui.add_space(4.0);
+    transform_grid(ui, map, node);
     ui.add_space(4.0);
     grid(ui, "attr-t-body", |ui| {
         ui.label("Sichtbarkeit");

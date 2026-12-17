@@ -24,6 +24,8 @@ use crate::workspace::{Preset, Tab, WorkspaceLayout};
 use crate::APP_NAME;
 
 mod view_menu;
+mod export;
+mod mod_project;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +149,7 @@ pub struct BetterGeApp {
     /// Schließen wurde bestätigt (kein erneutes Nachfragen).
     allow_close: bool,
     error_dialog: Option<String>,
+    mod_desc: Option<PathBuf>,
     title: String,
     wgpu_ok: bool,
     vertex_check: crate::vertex_check::Validation,
@@ -290,6 +293,7 @@ impl BetterGeApp {
             confirm: None,
             allow_close: false,
             error_dialog: None,
+            mod_desc: None,
             title: String::new(),
             wgpu_ok: has_wgpu,
             vertex_check: Default::default(),
@@ -442,25 +446,11 @@ impl BetterGeApp {
             ui.close();
             self.request(ui.ctx(), PendingAction::Open(None));
         }
-        ui.add_enabled_ui(!loading && !self.config.recent_files.is_empty(), |ui| {
-            ui.menu_button(format!("{} Zuletzt geöffnet", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
-                for p in self.config.recent_files.clone() {
-                    let exists = p.exists();
-                    let r = ui.add_enabled(exists, egui::Button::new(p.display().to_string()));
-                    if r.clicked() {
-                        ui.close();
-                        self.request(ui.ctx(), PendingAction::Open(Some(p.clone())));
-                    }
-                }
-                ui.separator();
-                if ui.button("Liste leeren").clicked() {
-                    self.config.recent_files.clear();
-                    self.persist();
-                    ui.close();
-                }
-            });
-        });
-        ui.separator();
+        let current = self.panels.open.as_ref().and_then(|o| o.map.path()).map(Path::to_owned);
+        if ui.add_enabled(!loading && current.is_some(), egui::Button::new(format!("{} Erneut laden", icons::CLOCK_COUNTER_CLOCKWISE))).clicked() {
+            ui.close();
+            self.request(ui.ctx(), PendingAction::Open(current));
+        }
         if ui.add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern", icons::FLOPPY_DISK)).shortcut_text(self.config.keybinds.text(Command::Save))).clicked() {
             ui.close();
             self.save(false);
@@ -474,6 +464,49 @@ impl BetterGeApp {
         }
         ui.separator();
         let has_selection = self.panels.open.as_ref().is_some_and(|o| !o.map.selection.nodes().is_empty());
+        if ui
+            .add_enabled(!loading, egui::Button::new(format!("{} Mod öffnen…", icons::FOLDER_OPEN)))
+            .on_hover_text("modDesc.xml öffnen oder ZIP in einen neuen Arbeitsordner neben dem Archiv entpacken")
+            .clicked()
+        {
+            ui.close();
+            if let Some(p) = self.file_picker().add_filter("Mod", &["zip", "xml"]).set_title("ZIP oder modDesc.xml öffnen").pick_file() {
+                match mod_project::choose(&p, &self.config.paths()) {
+                    Ok(Some(scene)) => self.request(ui.ctx(), PendingAction::Open(Some(scene))),
+                    Ok(None) => {}
+                    Err(e) => self.error_dialog = Some(e.to_string()),
+                }
+            }
+        }
+        ui.add_enabled(false, egui::Button::new("Neuer Mod aus Spielinhalt…")).on_disabled_hover_text("Für später vorgesehen");
+        ui.separator();
+        for (reference, label) in [(false, "Importieren…"), (true, "Importieren als Referenz…")] {
+            if ui.add_enabled(has_map && !loading, egui::Button::new(label)).clicked() {
+                ui.close();
+                if let Some(p) = self.file_picker().add_filter("I3D", &["i3d"]).set_title(label).pick_file() {
+                    let map = &mut self.panels.open.as_mut().unwrap().map;
+                    match map.import_i3d(&p, reference) {
+                        Ok(nodes) => tracing::info!(success = true, "{} Wurzeln importiert: {}", nodes.len(), p.display()),
+                        Err(e) => self.error_dialog = Some(e.to_string()),
+                    }
+                }
+            }
+        }
+        ui.add_enabled_ui(has_selection && !loading, |ui| {
+            ui.menu_button("Auswahl exportieren", |ui| {
+                for ext in ["i3d", "obj", "fbx"] {
+                    if ui.button(format!("{}…", ext.to_uppercase())).clicked() {
+                        ui.close();
+                        self.export_selection(ext, false);
+                    }
+                }
+            });
+            if ui.button("Auswahl mit Dateien exportieren…").clicked() {
+                ui.close();
+                self.export_selection("i3d", true);
+            }
+        });
+        ui.separator();
         if ui
             .add_enabled(has_map && !loading, egui::Button::new(format!("{} In Blender öffnen", icons::CUBE)))
             .on_hover_text("Ganze Szene in der neuesten Blender-Version öffnen; Änderungen kommen über „An Better GE senden“ zurück")
@@ -491,12 +524,53 @@ impl BetterGeApp {
             self.open_in_blender(ui.ctx(), true);
         }
         ui.separator();
-        if ui.button(format!("{} Beenden", icons::SIGN_OUT)).clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        ui.add_enabled_ui(!loading && !self.config.recent_files.is_empty(), |ui| {
+            ui.menu_button(format!("{} Zuletzt verwendete Dateien", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
+                for p in self.config.recent_files.clone() {
+                    let exists = p.exists();
+                    let r = ui.add_enabled(exists, egui::Button::new(p.display().to_string()));
+                    if r.clicked() {
+                        ui.close();
+                        self.request(ui.ctx(), PendingAction::Open(Some(p.clone())));
+                    }
+                }
+                ui.separator();
+                if ui.button("Liste leeren").clicked() {
+                    self.config.recent_files.clear();
+                    self.persist();
+                    ui.close();
+                }
+            });
+        });
+    }
+
+    fn file_picker(&self) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        if let Some(dir) = self.last_dir() {
+            crate::file_dialog::with_dir(d, &dir)
+        } else {
+            d
         }
     }
 
-/// Datei → In Blender öffnen (`selection`: nur die ausgewählten Teilbäume).
+    fn export_selection(&mut self, ext: &str, bundle: bool) {
+        let picker = self.file_picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("Auswahl.{ext}"));
+        let Some(mut path) = picker.save_file() else { return };
+        if path.extension().is_none() {
+            path.set_extension(ext);
+        }
+        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+            self.error_dialog = Some(format!("Bitte die Endung .{ext} verwenden"));
+            return;
+        }
+        if let Some(o) = &self.panels.open {
+            if let Err(e) = export::selection(&o.map, &path, bundle) {
+                self.error_dialog = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Datei → In Blender öffnen (`selection`: nur die ausgewählten Teilbäume).
     fn open_in_blender(&mut self, ctx: &egui::Context, selection: bool) {
         let Some(o) = self.panels.open.as_ref() else { return };
         let roots = if selection { actions::top_level(&o.map, o.map.selection.nodes()) } else { Vec::new() };
@@ -949,7 +1023,7 @@ impl BetterGeApp {
             PendingAction::New => self.new_map_pending = true,
             PendingAction::Open(Some(p)) => self.start_load(ctx, p),
             PendingAction::Open(None) => {
-                let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map öffnen");
+                let mut d = rfd::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D öffnen");
                 if let Some(dir) = self.last_dir() {
                     d = crate::file_dialog::with_dir(d, &dir);
                 }
@@ -1150,7 +1224,9 @@ impl BetterGeApp {
         self.vertex_check = Default::default();
         let skin = crate::skinning::Skinning::new(&map, &table);
         self.blender.reset();
-        self.panels.open = Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
+        self.panels.open =
+            Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
+        self.mod_desc = path.and_then(mod_project::descriptor);
         if let Some(path) = path {
             self.config.push_recent(path);
         }
@@ -1166,7 +1242,7 @@ impl BetterGeApp {
         let target = match (ask, open.map.path()) {
             (false, Some(p)) => p.to_path_buf(),
             (_, cur) => {
-                let mut d = rfd::FileDialog::new().add_filter("i3d-Map", &["i3d"]).set_title("Map speichern unter");
+                let mut d = rfd::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D speichern unter");
                 if let Some(c) = cur {
                     if let Some(dir) = c.parent() {
                         d = crate::file_dialog::with_dir(d, dir);
@@ -1189,6 +1265,7 @@ impl BetterGeApp {
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");
+                self.mod_desc = mod_project::descriptor(&target);
                 self.config.push_recent(&target);
                 self.persist();
                 true
@@ -1759,6 +1836,11 @@ impl BetterGeApp {
         let t = match &self.panels.open {
             Some(o) if o.map.path().is_none() => format!("{APP_NAME} – Unbenannt{}", if self.is_modified() { "*" } else { "" }),
             o => window_title(o.as_ref().and_then(|o| o.map.path()), self.is_modified()),
+        };
+        let t = if let Some(name) = self.mod_desc.as_deref().and_then(Path::parent).and_then(Path::file_name) {
+            format!("{t}  [Mod · {}]", name.to_string_lossy())
+        } else {
+            t
         };
         if t != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
@@ -2374,3 +2456,6 @@ fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, t
         }
     }
 }
+
+#[cfg(test)]
+mod file_tests;
