@@ -64,6 +64,7 @@ mod viewport_render;
 mod view_options;
 mod ui_script;
 mod view_overlay;
+mod window_drag;
 mod workspace;
 
 use std::path::PathBuf;

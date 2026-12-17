@@ -387,6 +387,7 @@ impl SettingsWindow {
         let max_size = (screen.size() - egui::vec2(36.0, 36.0)).max(egui::Vec2::splat(1.0));
         let min_size = MIN_SIZE.min(max_size);
         let size = self.dialog_size.unwrap_or(DEFAULT_SIZE).max(min_size).min(max_size);
+        crate::window_drag::drag_window(ctx, id.with("title-bar"), id, size, &mut self.position);
         let mut area = egui::Area::new(id)
             .kind(egui::UiKind::Modal)
             .order(egui::Order::Foreground)
@@ -406,7 +407,7 @@ impl SettingsWindow {
             let top = ui.next_widget_position().y;
 
             // Titelleiste (zum Verschieben ziehen)
-            let (movement, close) = self.title_bar(ui, id, &theme);
+            let close = self.title_bar(ui, id, &theme);
             let line_y = ui.next_widget_position().y;
             ui.painter().hline(ui.max_rect().x_range(), line_y, egui::Stroke::new(1.0, theme.border.c()));
             ui.add_space(1.0);
@@ -451,25 +452,26 @@ impl SettingsWindow {
             let (action, resize) = self.footer(ui, id, &theme, footer_row);
             ui.add_space(FOOTER_PADDING);
             let action = action.or(close.then_some(Action::Cancel));
-            (action, movement, resize)
+            (action, resize)
         });
 
         if modal.should_close() {
             return Some(Action::Cancel);
         }
-        let (action, movement, resize) = modal.inner;
+        let (action, resize) = modal.inner;
         if resize != egui::Vec2::ZERO {
             let previous = self.dialog_size.unwrap_or(size).max(min_size).min(max_size);
             self.dialog_size = Some((previous + resize).max(min_size).min(max_size));
         }
-        if movement != egui::Vec2::ZERO || resize != egui::Vec2::ZERO {
-            self.position = Some(modal.response.rect.min + movement);
+        if resize != egui::Vec2::ZERO {
+            // linke obere Ecke festhalten, auch wenn das Fenster bisher zentriert war
+            self.position = Some(modal.response.rect.min);
             ctx.request_repaint();
         }
         action.or_else(|| self.pending.take())
     }
 
-    fn title_bar(&mut self, ui: &mut egui::Ui, id: egui::Id, theme: &Theme) -> (egui::Vec2, bool) {
+    fn title_bar(&mut self, ui: &mut egui::Ui, id: egui::Id, theme: &Theme) -> bool {
         let fs = theme.font_size;
         let header = egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -489,7 +491,8 @@ impl SettingsWindow {
         drag_rect.max.x = close.rect.left() - 4.0;
         let title = ui.interact(drag_rect, id.with("title-bar"), egui::Sense::drag());
         let cursor = if title.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
-        (title.on_hover_and_drag_cursor(cursor).drag_delta(), close.clicked())
+        title.on_hover_and_drag_cursor(cursor);
+        close.clicked()
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, theme: &Theme, first_frame: bool) {
@@ -1428,6 +1431,35 @@ mod tests {
                 assert!(group.contains_rect(button));
                 assert!(group.right() - button.right() <= 5.0, "Leerraum hinter {label}");
             }
+        }
+    }
+
+    #[test]
+    fn window_follows_the_mouse_without_drift() {
+        let ctx = egui::Context::default();
+        let config = AppConfig::default();
+        config.theme().apply(&ctx);
+        let mut window = SettingsWindow::new(&config);
+        let id = egui::Id::new("editor-settings");
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1800.0, 1200.0))), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.25);
+            let _ = ctx.run_ui(input, |ui| {
+                window.show(ui.ctx());
+            });
+            ctx.memory(|m| m.area_rect(id)).unwrap().min
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let origin = frame(vec![]);
+        let grab = origin + egui::vec2(300.0, 24.0);
+        frame(vec![egui::Event::PointerMoved(grab)]);
+        frame(vec![egui::Event::PointerButton { pos: grab, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+        for i in 1..=300 {
+            let mouse = egui::vec2(-0.31, 0.23) * i as f32;
+            let moved = frame(vec![egui::Event::PointerMoved(grab + mouse)]) - origin;
+            assert!(i < 30 || (moved - mouse).length() < 1.2, "Frame {i}: Maus {mouse:?}, Fenster {moved:?}");
         }
     }
 

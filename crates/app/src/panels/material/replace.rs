@@ -12,6 +12,7 @@ use super::{elided, material_matches, objects, row_background, MaterialState, Ro
 use crate::material_preview::Look;
 use crate::textures::TextureManager;
 use crate::theme::Theme;
+use crate::window_drag::drag_window;
 
 /// Welche Materialien ersetzt werden sollen.
 #[derive(Clone, Debug, PartialEq)]
@@ -347,9 +348,12 @@ pub fn dialog<R>(
     let id = egui::Id::new(id);
     let screen = ctx.content_rect();
     let size = size.min(screen.size() - egui::vec2(24.0, 24.0)).max(egui::vec2(320.0, 240.0));
+    let title_bar = id.with("title-bar");
+    drag_window(ctx, title_bar, id, size, pos);
     let mut area = egui::Modal::default_area(id);
     if let Some(p) = pos {
-        area = egui::Area::new(id).kind(egui::UiKind::Modal).order(egui::Order::Foreground).sense(egui::Sense::hover()).current_pos(*p);
+        // die Position begrenzt `drag_window`
+        area = egui::Area::new(id).kind(egui::UiKind::Modal).order(egui::Order::Foreground).sense(egui::Sense::hover()).constrain(false).current_pos(*p);
     }
     let frame = egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::ZERO).fill(theme.bg_panel.c());
     let backdrop = if dim { egui::Color32::from_black_alpha(100) } else { egui::Color32::TRANSPARENT };
@@ -358,7 +362,8 @@ pub fn dialog<R>(
         ui.set_max_size(size);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.style_mut().interaction.selectable_labels = false;
-        let (bar, drag) = ui.allocate_exact_size(egui::vec2(size.x, 38.0), egui::Sense::drag());
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(size.x, 38.0), egui::Sense::hover());
+        ui.interact(bar, title_bar, egui::Sense::drag());
         ui.painter().text(egui::pos2(bar.left() + 14.0, bar.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(theme.font_size + 2.0), theme.text_strong.c());
         let x = egui::Rect::from_center_size(egui::pos2(bar.right() - 22.0, bar.center().y), egui::vec2(26.0, 24.0));
         let close = ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text("Schließen").clicked();
@@ -368,16 +373,10 @@ pub fn dialog<R>(
         inner.set_clip_rect(body.intersect(ui.clip_rect()));
         let r = content(&mut inner);
         ui.allocate_rect(body, egui::Sense::hover());
-        (r, close, drag.drag_delta(), bar.min)
+        (r, close)
     });
     let esc = modal.is_top_modal && !modal.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let (r, close, delta, min) = modal.inner;
-    if delta != egui::Vec2::ZERO {
-        let keep = screen.shrink(40.0);
-        let p = min + delta;
-        *pos = Some(egui::pos2(p.x.clamp(keep.left() - size.x + 80.0, keep.right()), p.y.clamp(screen.top(), keep.bottom())));
-        ctx.request_repaint();
-    }
+    let (r, close) = modal.inner;
     (r, close || esc)
 }
 
@@ -385,6 +384,50 @@ pub fn dialog<R>(
 mod tests {
     use super::*;
     use crate::render_sync::tests::doc;
+
+    /// Fensterposition je Frame, während die Maus die Titelleiste entlang `path` zieht.
+    fn drag_dialog(start: Option<egui::Pos2>, path: &[egui::Vec2]) -> Vec<egui::Vec2> {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut pos = start;
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 950.0))), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.25);
+            let _ = ctx.run_ui(input, |ui| {
+                dialog(ui.ctx(), "drag-test", "Titel", egui::vec2(600.0, 400.0), &mut pos, true, &theme, |_| ());
+            });
+            ctx.memory(|m| m.area_rect(egui::Id::new("drag-test"))).unwrap().min
+        };
+        let event = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let origin = frame(vec![]);
+        let grab = origin + egui::vec2(120.0, 15.0);
+        frame(vec![egui::Event::PointerMoved(grab)]);
+        frame(vec![event(grab, true)]);
+        let out = path.iter().map(|&d| frame(vec![egui::Event::PointerMoved(grab + d)]) - origin).collect();
+        frame(vec![event(grab + *path.last().unwrap(), false)]);
+        out
+    }
+
+    #[test]
+    fn dialog_follows_the_mouse_exactly_in_every_direction() {
+        // langsame Bewegung bei hoher Bildrate: Bruchteile von Punkten pro Frame, hin und zurück
+        let there = |dir: egui::Vec2| (1..=200).map(move |i| dir * i as f32 * 0.37).collect::<Vec<_>>();
+        for start in [None, Some(egui::pos2(400.0, 260.0))] {
+            for dir in [egui::vec2(1.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0), egui::vec2(0.0, -1.0), egui::vec2(-0.7, 0.4)] {
+                let mut path = there(dir);
+                path.extend(there(dir).into_iter().rev());
+                path.push(egui::Vec2::ZERO);
+                // ab dem Überschreiten der Klickschwelle klebt das Fenster ohne Verzug an der Maus
+                for (i, (mouse, window)) in path.iter().zip(drag_dialog(start, &path)).enumerate().skip(25) {
+                    assert!((*mouse - window).length() < 1.2, "{start:?} {dir:?} Frame {i}: Maus {mouse:?}, Fenster {window:?}");
+                }
+            }
+        }
+    }
 
     const XML: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
 <i3D name="t" version="1.6">
