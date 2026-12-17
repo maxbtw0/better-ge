@@ -13,6 +13,7 @@ enum State {
 }
 
 struct Entry {
+    animated: bool,
     program: Program,
     terrain: bool,
     state: State,
@@ -36,6 +37,10 @@ mod disk;
 use disk::compile;
 
 impl ShaderManager {
+    pub(super) fn animated(&self, slot: usize) -> bool {
+        slot != 0 && self.entries[slot - 1].animated
+    }
+
     pub(super) fn slot(&self, program: Option<&Program>, terrain: bool) -> usize {
         let Some(p) = program else { return 0 };
         self.entries
@@ -182,6 +187,7 @@ impl ShaderManager {
                 }
             };
             self.entries.push(Entry {
+                animated: p.uses_time(),
                 program: p,
                 terrain,
                 state,

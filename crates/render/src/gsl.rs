@@ -24,6 +24,12 @@ pub struct Program {
 }
 
 impl Program {
+    /// Nur die erzeugten Programmteile prüfen. Der gemeinsame Host definiert
+    /// gsl_time auch für statische Materialien.
+    pub(crate) fn uses_time(&self) -> bool {
+        self.generic.as_ref().is_some_and(|g| g.items.iter().any(|(_, code)| code.contains("gsl_time()")))
+    }
+
     pub(crate) fn generic(
         g: crate::gslc::Generic,
         parameters: Vec<String>,

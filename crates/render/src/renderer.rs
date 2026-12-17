@@ -489,6 +489,8 @@ pub struct RenderStats {
     pub terrain_decals: u32,
     /// Sichtbare Draws im Wasserpass.
     pub water_draws: u32,
+    /// Sichtbarer zeitabhängiger Materialshader, etwa Schaum oder Wasserfall.
+    pub animated_shader: bool,
     /// Dauer des letzten CPU-Cullings in ms.
     pub cull_ms: f32,
     /// Geladene Materialtexturen und ihr Grafikspeicher.
@@ -2712,6 +2714,7 @@ impl SceneRenderer {
                 let reorder = matches!(mp, Some(MaterialPass::Opaque | MaterialPass::Cutout));
                 split_draws(list, &mut self.mesh_runs[k], &visible, |p| if use_gsl { slot(p) } else { 0 }, reorder);
             }
+            self.stats.animated_shader = self.mesh_runs.iter().flatten().any(|run| self.shaders.animated(run.slot));
             self.last_shadow = shadow_key;
             self.visible = visible;
             self.draws = draws;

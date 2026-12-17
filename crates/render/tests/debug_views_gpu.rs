@@ -26,6 +26,10 @@ fn gpu() -> Gpu {
 
 /// Zeichnet ein Bild und blittet es in ein Rgba8Unorm-Ziel (wie die App: Blitter ohne MSAA); liefert RGBA8-Pixel.
 fn frame(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Blitter, settings: RenderSettings) -> Vec<u8> {
+    frame_at(g, r, target, blitter, settings, 1.0)
+}
+
+fn frame_at(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Blitter, settings: RenderSettings, time: f32) -> Vec<u8> {
     let (device, queue) = (&g.device, &g.queue);
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     r.settings = settings;
@@ -34,7 +38,7 @@ fn frame(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Bl
         proj: render::perspective_reverse_z(60f32.to_radians(), 1.0, 0.1),
         position: Vec3::new(0.0, 3.0, 10.0),
     };
-    r.prepare(device, queue, &camera, 1.0);
+    r.prepare(device, queue, &camera, time);
     let mut encoder = device.create_command_encoder(&Default::default());
     r.render_shadows(&mut encoder);
     r.render(device, &mut encoder, target);
@@ -94,6 +98,44 @@ fn pixel(img: &[u8], x: u32, y: u32) -> [u8; 3] {
 
 fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
     a.iter().zip(b).all(|(&x, y)| (x as i32 - y as i32).abs() <= tol)
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn still_camera_animates_water_with_and_without_flow_map() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    let mut batch = render::GeometryBatch::default();
+    batch.push_mesh(
+        &[[-8., 0., 6.], [8., 0., 6.], [0., 0., -10.]],
+        Some(&[[0., 1., 0.]; 3]),
+        Some(&[[0., 0.], [1., 0.], [0.5, 1.]]),
+        None, &[0, 1, 2],
+        &[render::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }],
+    );
+    r.set_geometry(&g.device, &g.queue, &batch);
+    r.set_scene_instances(&[render::SceneInstance::new(render::MeshId(0), Mat4::IDENTITY)]);
+    let pixels = (0..256).flat_map(|i| [(i % 16 * 16) as u8, (i / 16 * 16) as u8, 255, 255]).collect();
+    let texture = render::assets::TextureData::from_rgba8(16, 16, pixels);
+    let id = r.upload_texture(&g.device, &g.queue, &texture, false, "water test").unwrap();
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let settings = RenderSettings { show_grid: false, show_axes: false, ..Default::default() };
+    for flow in [None, Some(id)] {
+        let ocean = render::material::OceanMaterial {
+            params: render::material::OceanParams { flow_scale_speed_distort: [0.1, 0.1, 0.75, 1.0], ..Default::default() },
+            flow, refraction_scale: 1.0, refraction_bump: 0.01, ssr: false,
+        };
+        let material = render::MaterialDesc { normal: Some(id), ocean: Some(ocean), ..Default::default() };
+        r.set_materials(&g.device, &g.queue, &[material]);
+        let mut last = frame_at(&g, &mut r, &mut target, &blitter, settings, 0.0);
+        assert_eq!(r.stats().water_draws, 1);
+        for i in 1..=90 {
+            let next = frame_at(&g, &mut r, &mut target, &blitter, settings, i as f32 / 60.0);
+            assert!(next != last, "unchanged water frame {i}, flow={flow:?}");
+            last = next;
+        }
+    }
 }
 
 #[test]

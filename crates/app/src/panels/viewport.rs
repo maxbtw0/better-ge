@@ -179,7 +179,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         view = make_view(&st.camera);
     }
     if outcome.moved || outcome.continuous {
-        // Nur während Bewegung kontinuierlich zeichnen; sonst reaktiv.
         ui.ctx().request_repaint();
     }
     if st.navigating {
@@ -331,6 +330,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let size_px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
         let aspect = rect.width() / rect.height();
         let time = ui.input(|i| i.time) as f32;
+        // Auch bei ruhender Kamera braucht sichtbares Wasser laufend neue Shader-Zeit.
+        if st.stats.water_draws > 0 || st.stats.animated_shader {
+            ui.ctx().request_repaint();
+        }
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewportCallback {
@@ -791,6 +794,30 @@ mod tests {
 
     fn node(o: &OpenMap, name: &str) -> scene::NodeId {
         o.map.nodes().iter().copied().find(|&n| o.map.name(n) == name).unwrap()
+    }
+
+    #[test]
+    fn visible_water_keeps_idle_viewport_animating() {
+        let mut h = Harness::new();
+        let repaint = |h: &mut Harness| {
+            h.run(Vec::new()).viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero()
+        };
+        for _ in 0..5 {
+            repaint(&mut h);
+        }
+        assert!(!repaint(&mut h));
+        h.st.stats.water_draws = 1;
+        for _ in 0..60 {
+            assert!(repaint(&mut h), "visible water needs another frame without input");
+        }
+        h.st.stats.water_draws = 0;
+        h.st.stats.animated_shader = true;
+        assert!(repaint(&mut h));
+        h.st.stats.animated_shader = false;
+        for _ in 0..5 {
+            repaint(&mut h);
+        }
+        assert!(!repaint(&mut h));
     }
 
     struct Harness {

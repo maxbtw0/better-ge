@@ -60,6 +60,12 @@ fn mini(xml: &str, lib: &'static str) -> Result<Arc<crate::gsl::Program>, String
     compile(&xml, &r, MaterialInput::default(), &read)
 }
 
+#[test]
+fn only_time_dependent_shaders_need_animation() {
+    assert!(!mini(MINI, "float3 scale(float3 c) { return c * 0.5; }").unwrap().uses_time());
+    assert!(mini(MINI, "float3 scale(float3 c) { return c * cTime_s; }").unwrap().uses_time());
+}
+
 /// Änderungen an XML und Include ergeben ein neues Programm; nicht unterstützte Syntax wird gemeldet.
 #[test]
 fn xml_changes_take_effect_and_errors_are_reported() {
