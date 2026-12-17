@@ -192,7 +192,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: 
                         .code_editor()
                         .desired_rows(1)
                         .desired_width(f32::INFINITY)
-                        .hint_text("ge.getSelected()")
+                        .hint_text("Python-Code eingeben …")
                         .show(ui);
                     if edit.response.changed() {
                         st.browsing = None;
