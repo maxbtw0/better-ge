@@ -393,6 +393,8 @@ pub struct SyncUpdate {
     pub rebuild: bool,
     /// Geänderte Slots (Instanzdaten in `instances`).
     pub slots: Vec<u32>,
+    /// Der erste Terrain-Knoten hat gewechselt (z. B. Import, Löschen, Undo).
+    pub terrain_replaced: bool,
     /// Terrain-Weltmatrix/Sichtbarkeit geändert.
     pub terrain: Option<(Mat4, bool)>,
     /// Die Weltmatrix mindestens eines aufs Terrain projizierten Decals hat sich geändert.
@@ -712,6 +714,13 @@ impl RenderSync {
         let mut up = SyncUpdate::default();
         if changes.structure_changed {
             self.selection_snapshot = None;
+            let current = map.terrain_node();
+            if current != self.terrain {
+                up.rebuild = true;
+                up.terrain_replaced = true;
+                up.terrain = current.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
+                return up;
+            }
         }
         // Material-Attribute ändern nur die Materialtabelle; neue/entfernte/umsortierte Materialien
         // verschieben die Indizes der Instanzen → Neuaufbau.

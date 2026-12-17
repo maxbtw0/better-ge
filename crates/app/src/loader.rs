@@ -183,9 +183,17 @@ pub fn new_map(paths: scene::PathConfig) -> LoadedMap {
 }
 
 /// Heightmap des ersten TerrainTransformGroup (heightMapId → File → 16-bit-PNG). Basegame wird nur gelesen.
-#[cfg(test)]
 pub fn load_terrain(map: &MapDocument) -> Result<Option<TerrainData>, String> {
-    terrain_source(map)?.map(read_terrain).transpose()
+    let Some(source) = terrain_source(map)? else { return Ok(None) };
+    // Undo kann eine noch ungespeicherte Höhenkarte wiederherstellen.
+    if let Some(heights) = map.shared_heightmap() {
+        let grid = heights.read().unwrap();
+        let mut data = TerrainData::new(grid.width as u32, grid.height as u32, grid.data.clone(), source.scale, source.units, source.model);
+        drop(grid);
+        data.heights = heights;
+        return Ok(Some(data));
+    }
+    read_terrain(source).map(Some)
 }
 
 struct TerrainSource {

@@ -1444,16 +1444,18 @@ impl BetterGeApp {
         }
         let mut slots = Vec::new();
         let mut terrain = None;
+        let mut terrain_replaced = false;
         let mut changed_decals = Vec::new();
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
             let up = o.sync.apply_changes(&o.map, &changes);
+            terrain_replaced = up.terrain_replaced;
             if up.rebuild || meshes_replaced {
                 let t = std::time::Instant::now();
                 o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
                 tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
                 rebuild = true;
-                terrain = o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n))));
+                terrain = up.terrain.or_else(|| o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n)))));
             } else {
                 slots = up.slots;
                 terrain = up.terrain;
@@ -1462,9 +1464,41 @@ impl BetterGeApp {
                 }
             }
         }
+        // Eine neue Instanzliste allein lädt weder die Höhenkarte noch die Terrain-Layer.
+        // Dateizugriffe vor dem Renderer-Lock erledigen.
+        let replacement = if terrain_replaced {
+            let data = crate::loader::load_terrain(&o.map).unwrap_or_else(|e| {
+                tracing::error!("Terrain konnte nicht geladen werden: {e}");
+                self.error_dialog = Some(format!("Terrain konnte nicht geladen werden.\n{e}"));
+                None
+            });
+            let c = ctx.clone();
+            o.terrain_tex = crate::terrain_tex::TerrainTexState::start(&o.map, move || c.request_repaint());
+            let c = ctx.clone();
+            o.foliage = crate::foliage::FoliageState::start(&o.map, move || c.request_repaint());
+            if let (Some(tm), Some(layers)) = (&mut self.panels.textures, &o.terrain_tex.layers) {
+                tm.request_paths(crate::terrain_tex::layer_texture_keys(layers));
+            }
+            self.panels.viewport.brush.reset();
+            self.panels.viewport.fields.invalidate();
+            self.materials_dirty = true;
+            Some(data)
+        } else {
+            None
+        };
         let Some(rs) = frame.wgpu_render_state() else { return };
         let mut r = rs.renderer.write();
         let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        if let Some(data) = replacement {
+            res.scene.set_foliage(None);
+            res.scene.clear_terrain_textures(&rs.device, &rs.queue);
+            res.scene.set_terrain(&rs.device, &rs.queue, data);
+            o.terrain = res.scene.shared_terrain();
+            if let Some(t) = o.terrain.as_ref().filter(|_| o.map.heightmap().is_none()) {
+                o.map.attach_shared_heightmap(t.heights.clone());
+            }
+            ctx.request_repaint();
+        }
         // CPU-Skinning: Skins, deren Bones sich relativ zum Shape bewegt haben, verformen und hochladen
         if !changes.is_empty() || rebuild {
             for n in o.skin.affected(&o.map, &o.table, &changes, rebuild) {

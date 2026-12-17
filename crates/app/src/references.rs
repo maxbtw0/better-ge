@@ -73,9 +73,19 @@ pub struct PickMesh {
     pub indices: shapes::Indices,
 }
 
+/// Darstellungsdaten in Szenenreihenfolge, ohne editierbare Dokument-IDs.
+pub struct RefTreeNode {
+    pub depth: u32,
+    pub kind: NodeKind,
+    pub name: String,
+    pub bone: bool,
+    pub nested: Option<PathBuf>,
+    pub visible: bool,
+}
+
 /// Ergebnis des Ladens einer Referenzdatei (Worker-Thread, ohne GPU).
 pub struct RefFileData {
-    pub tree: Vec<(u32, NodeKind, String)>,
+    pub tree: Vec<RefTreeNode>,
     pub geometry: GeometryBatch,
     pub templates: Vec<Template>,
     /// Verschachtelte ReferenceNodes: Matrix relativ zur Datei-Wurzel und aufgelöster Pfad (nur sichtbare).
@@ -111,6 +121,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
     let files = doc.files().iter().filter(|f| used.contains(&f.file_id)).map(|f| (f.file_id, f.path.clone())).collect();
     // Die Referenz wird nach der Extraktion verworfen. Positions- und
     // Indexpuffer übernehmen, 16-Bit-Indizes für das Picking beibehalten.
+    let bones = crate::scene_model::skin_bones(&doc);
     let mut pick = HashMap::new();
     if let Some(shapes) = doc.shapes_mut() {
         for entity in std::mem::take(&mut shapes.entities) {
@@ -123,10 +134,18 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
             pick.insert(m.id, Arc::new(PickMesh { positions: m.positions, indices }));
         }
     }
-    let mut tree: Vec<(u32, NodeKind, String)> = Vec::with_capacity(doc.node_count());
+    let mut tree: Vec<RefTreeNode> = Vec::with_capacity(doc.node_count());
     for &n in doc.nodes() {
-        let depth = doc.parent(n).and_then(|p| doc.scene_position(p)).map_or(0, |i| tree[i].0 + 1);
-        tree.push((depth, doc.kind(n), doc.name(n)));
+        let depth = doc.parent(n).and_then(|p| doc.scene_position(p)).map_or(0, |i| tree[i].depth + 1);
+        let name = doc.name(n);
+        tree.push(RefTreeNode {
+            depth,
+            kind: doc.kind(n),
+            name: if name.is_empty() { format!("<{}>", doc.tag(n)) } else { name },
+            bone: bones.contains(&n),
+            nested: doc.reference_file(n).map(|f| f.path.clone()),
+            visible: doc.is_visible(n),
+        });
     }
     Ok(RefFileData {
         tree,
@@ -203,7 +222,7 @@ pub enum RefState {
 }
 
 pub struct LoadedRef {
-    pub tree: Vec<(u32, NodeKind, String)>,
+    pub tree: Vec<RefTreeNode>,
     pub templates: Vec<Template>,
     /// (Matrix, Index der verschachtelten Datei)
     pub nested: Vec<(Mat4, usize)>,

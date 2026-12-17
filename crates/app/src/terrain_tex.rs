@@ -215,7 +215,7 @@ impl TerrainTexState {
         if let Some(rx) = &self.weights_rx {
             match rx.try_recv() {
                 Ok(Ok(r)) => {
-                    let p = &r.packed;
+                    let p = map.terrain_weights().unwrap_or(&r.packed);
                     let slots = p.stats.max_layers_per_texel().clamp(1, terrain::weights::SLOTS) as u32;
                     renderer.set_terrain_weights(
                         device,
@@ -227,7 +227,9 @@ impl TerrainTexState {
                     }
                     log_stats(layers, &r);
                     // Terrain-Pinsel bearbeitet die Weights im Dokument (Undo, Speichern)
-                    map.attach_terrain_weights(r.packed);
+                    if map.terrain_weights().is_none() {
+                        map.attach_terrain_weights(r.packed);
+                    }
                     self.weights_rx = None;
                     changed = true;
                 }

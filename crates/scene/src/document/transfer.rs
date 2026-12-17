@@ -125,7 +125,7 @@ impl MapDocument {
         let root = clip.xml.root();
         let (mut files, mut materials, mut shapes) = (Ids::new(), Ids::new(), Ids::new());
         collect(&clip.xml, root, FILE_KEYS, &mut files)?;
-        collect(&clip.xml, root, &["materialIds"], &mut materials)?;
+        collect(&clip.xml, root, &["materialIds", "materialId"], &mut materials)?;
         collect(&clip.xml, root, &["shapeId"], &mut shapes)?;
         for &id in materials.keys() {
             let mat = src.material(id).ok_or_else(|| SceneError::Invalid(format!("Material {id} fehlt")))?;
@@ -135,7 +135,7 @@ impl MapDocument {
         number(&mut files, self.files().iter().map(|f| f.file_id).max().unwrap_or(0))?;
         number(&mut shapes, self.next_shape_id() - 1)?;
         rewrite(&mut clip.xml, root, FILE_KEYS, &files);
-        rewrite(&mut clip.xml, root, &["materialIds"], &materials);
+        rewrite(&mut clip.xml, root, &["materialIds", "materialId"], &materials);
         rewrite(&mut clip.xml, root, &["shapeId"], &shapes);
         if world {
             for (&n, &copy) in roots.iter().zip(&clip.roots) {

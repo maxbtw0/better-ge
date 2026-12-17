@@ -63,7 +63,7 @@ fn selection_files_and_reference_roundtrip() {
     assert_eq!(dst.subtree(r), &[r]);
     assert_eq!(dst.reference_file(r).unwrap().path, source);
     let data = crate::references::load_ref_file(&source, dst.path_config()).unwrap();
-    assert_eq!(data.tree[1].0, 1);
+    assert_eq!(data.tree[1].depth, 1);
     assert!(dst.execute(Edit::Rename { node: r, name: "no".into() }).is_err());
     assert!(dst.set_user_attribute(r, "no", "string", "test").is_err());
     assert!(dst
@@ -116,4 +116,67 @@ fn mod_archive_and_descriptor() {
     zip.finish().unwrap();
     assert!(mod_project::choose(&path, &Default::default()).is_err());
     assert!(!dir.join("escape").exists());
+}
+
+#[test]
+fn imported_terrain_survives_resource_remapping() {
+    let dir = temp_dir("import-terrain");
+    let source = dir.join("terrain.i3d");
+    terrain::png_io::save_heightmap(dir.join("dem.png"), &terrain::grid::Grid::filled(65, 65, 1234u16)).unwrap();
+    fs::write(
+        &source,
+        r#"<i3D>
+      <Files><File fileId="7" filename="dem.png"/></Files>
+      <Materials><Material name="ground" materialId="42"/></Materials>
+      <Scene><TerrainTransformGroup name="terrain" nodeId="3" heightMapId="7" materialId="42" unitsPerPixel="2">
+        <Layers><DetailLayer name="fill" materialId="42"/></Layers>
+      </TerrainTransformGroup></Scene></i3D>"#,
+    )
+    .unwrap();
+    let mut dst = crate::loader::new_map(Default::default());
+    dst.map.insert_object(InsertKind::Primitive(Primitive::Cube)).unwrap();
+    dst.map.import_i3d(&source, false).unwrap();
+    let changes = dst.map.take_changes();
+    let update = dst.sync.apply_changes(&dst.map, &changes);
+    assert!(update.rebuild && update.terrain_replaced);
+    assert!(update.terrain.is_some(), "Terrain-Upload beim Import fehlt");
+    let node = dst.map.terrain_node().unwrap();
+    assert_eq!(dst.map.attr(node, "materialId").as_deref(), Some("2"));
+    assert_eq!(dst.map.material(2).unwrap().name, "ground");
+    let terrain = crate::loader::load_terrain(&dst.map).unwrap().unwrap();
+    assert_eq!(terrain.heights.read().unwrap().data[0], 1234);
+    assert_eq!(terrain.units_per_pixel, 2.);
+    dst.map.attach_shared_heightmap(terrain.heights.clone());
+    dst.map.edit_heights("Anheben", [0, 0, 1, 1], |grid, _| grid.data[0] = 4321).unwrap();
+    dst.map.execute(Edit::DeleteNode { node }).unwrap();
+    assert!(dst.map.heightmap().is_none());
+    assert!(dst.map.undo());
+    assert_eq!(
+        crate::loader::load_terrain(&dst.map).unwrap().unwrap().heights.read().unwrap().data[0],
+        4321
+    );
+    assert!(dst.map.undo());
+    let mut sync = RenderSync::extract(&dst.map, &dst.table);
+    assert!(dst.map.undo());
+    let changes = dst.map.take_changes();
+    let update = sync.apply_changes(&dst.map, &changes);
+    assert!(update.terrain_replaced && update.terrain.is_none());
+    assert!(dst.map.redo());
+    assert!(crate::loader::load_terrain(&dst.map).unwrap().is_some());
+}
+
+#[test]
+#[ignore = "Lokale FS25-Installation und vollständige Referenzmap erforderlich"]
+fn map_us_import_terrain() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
+    let mut dst = crate::loader::new_map(Default::default());
+    dst.map.import_i3d(&source, false).unwrap();
+    let node = dst.map.terrain_node().unwrap();
+    let id = dst.map.attr(node, "materialId").unwrap().parse().unwrap();
+    assert_eq!(dst.map.material(id).unwrap().name, "terrainMaterial_mat");
+    let layers = dst.map.terrain_layers().unwrap();
+    assert!(!layers.layers.is_empty());
+    assert!(layers.layers.iter().all(|l| l.unresolved.is_empty()));
+    let data = crate::loader::load_terrain(&dst.map).unwrap().unwrap();
+    assert_eq!((data.width, data.height), (2049, 2049));
 }

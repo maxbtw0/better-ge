@@ -88,6 +88,8 @@ pub struct MapDocument {
     pub(crate) planes: crate::planes::Planes,
     /// Heightmap und Textur-Weights (Terrain-Pinsel).
     pub(crate) rasters: crate::terrain_edit::Rasters,
+    // Noch nicht gespeicherte Pinseländerungen bei Löschen und Undo am Terrain-Knoten halten.
+    inactive_rasters: HashMap<NodeId, crate::terrain_edit::Rasters>,
     /// Offener Pinselstrich (Kachel-Undo, siehe `terrain_edit`).
     pub(crate) stroke: Option<crate::terrain_edit::Stroke>,
     /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
@@ -215,6 +217,7 @@ impl MapDocument {
             changes: ChangeSet::default(),
             planes: Default::default(),
             rasters: Default::default(),
+            inactive_rasters: HashMap::new(),
             stroke: None,
             revision: 0,
             scene_revision: 0,
@@ -1117,6 +1120,7 @@ impl MapDocument {
     /// Drop the undo/redo history.
     pub fn clear_history(&mut self) {
         let modified = self.is_modified();
+        self.inactive_rasters.clear();
         self.history.undo.clear();
         self.history.redo.clear();
         self.history.open = None;
@@ -1640,6 +1644,16 @@ impl MapDocument {
         let old = std::mem::take(&mut self.graph);
         let changed: std::collections::HashSet<NodeId> = attr_changed.iter().copied().collect();
         self.graph = SceneGraph::build_reusing(&self.doc, Some(&old), &changed);
+        let previous = old.kind.iter().position(|k| *k == NodeKind::TerrainTransformGroup).map(|p| old.order[p]);
+        let current = self.terrain_node();
+        if previous != current {
+            if let Some(node) = previous.filter(|_| self.dirty_rasters()) {
+                self.inactive_rasters.insert(node, std::mem::take(&mut self.rasters));
+            }
+            self.rasters = current.and_then(|node| self.inactive_rasters.remove(&node)).unwrap_or_default();
+            self.changes.heights_changed.clear();
+            self.changes.weights_changed.clear();
+        }
         let moves_only = move_parents.is_some();
         self.changes.move_parents = match (self.changes.structure_changed, self.changes.move_parents.take(), move_parents) {
             (false, _, parents) => parents,

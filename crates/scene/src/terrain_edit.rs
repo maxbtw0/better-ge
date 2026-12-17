@@ -212,6 +212,10 @@ impl MapDocument {
         Ok(())
     }
 
+    pub fn shared_heightmap(&self) -> Option<Arc<RwLock<Grid<u16>>>> {
+        self.rasters.heights.as_ref().map(|h| h.grid.clone())
+    }
+
     pub fn heightmap(&self) -> Option<RwLockReadGuard<'_, Grid<u16>>> {
         self.rasters.heights.as_ref().map(|h| h.grid.read().unwrap())
     }
