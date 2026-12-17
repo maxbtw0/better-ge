@@ -3,16 +3,16 @@
 bl_info = {
     "name": "Better GE Bridge",
     "author": "Better GE",
-    "version": (1, 0, 0),
+    "version": (2, 0, 0),
     "blender": (4, 2, 0),
     "location": "3D-Ansicht > Seitenleiste > Better GE",
-    "description": "Austausch mit Better GE (GIANTS-Attribute, Materialien, Skin/Merged Meshes)",
+    "description": "Austausch mit Better GE (Meshes, Lichter, Kameras, Splines, GIANTS-Attribute, Materialien, Skin)",
     "category": "Import-Export",
 }
 
 import bpy
 
-from . import build, collect, package_io, ui
+from . import build, collect, curves, native, package_io, ui
 
 
 def register():

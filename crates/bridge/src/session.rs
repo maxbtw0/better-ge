@@ -4,7 +4,7 @@
 //! Rückpakete werden immer gegen die Baseline verglichen; wiederholtes Senden ist idempotent (Attribute auf den
 //! Endwert, Meshes vollständig ersetzt, neu angelegte Objekte über ihre uid wiedergefunden).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use scene::{NodeId, Transform};
@@ -24,7 +24,11 @@ pub struct NodeBase {
     /// Rohattribute beim Export (ohne Struktur-Attribute).
     pub attrs: Vec<(String, String)>,
     pub mesh: Option<String>,
+    pub curve: Option<String>,
+    pub shape_id: Option<u32>,
     pub materials: Vec<u32>,
+    /// Benutzerattribute (Name, Typ, Wert).
+    pub user_attrs: Vec<(String, String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,11 +53,17 @@ pub struct Session {
     /// Proxy-uid → Node.
     pub proxies: HashMap<String, NodeId>,
     pub meshes: HashMap<String, MeshBase>,
+    /// Spline-uid → Entity beim Export.
+    pub curves: HashMap<String, shapes::Spline>,
     /// Material-uid → Zustand beim Export (alle Materialien der Map).
     pub materials: HashMap<String, MaterialOut>,
     pub created_nodes: HashMap<String, NodeId>,
+    /// Mesh- und Spline-uid → shapeId.
     pub created_meshes: HashMap<String, u32>,
     pub created_materials: HashMap<String, u32>,
+    /// Schon einmal aus Blender übernommene Werte (uid, Feld). Sie werden auch dann verglichen, wenn Blender wieder
+    /// den Exportstand schickt (in Blender rückgängig gemacht).
+    pub applied: HashSet<(String, String)>,
     /// Zuletzt verarbeitetes Rückpaket.
     pub last_seq: u64,
 }

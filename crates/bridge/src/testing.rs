@@ -28,6 +28,9 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
         let attrs: BTreeMap<String, serde_json::Value> = n.attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
         objects.push(ObjectIn {
             uid: n.uid.clone(),
+            sources: Vec::new(),
+            curve: n.curve.clone(),
+            user_attrs: Some(n.user_attrs.iter().map(|(k, t, v)| (k.clone(), t.clone(), v.clone().into())).collect()),
             tag: n.tag.clone(),
             name: n.name.clone(),
             parent: n.parent.clone(),
@@ -70,6 +73,7 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
         }
         let info = MeshIn {
             uid: mo.uid.clone(),
+            sources: Vec::new(),
             name: mo.name.clone(),
             file: mo.file.clone(),
             num_verts: verts.len() as u32,
@@ -86,6 +90,7 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
             corner_vert: cv,
             corner_claim: vid.into_iter().map(|v| (v > 0).then(|| v as u32 - 1)).collect(),
             corner_normal: r.f32s::<3>("corner_normal").unwrap(),
+            normal_same: Vec::new(),
             corner_uv: uvs,
             corner_color: r.f32s::<4>("corner_color").unwrap(),
             corner_generic: r.f32_1("corner_generic").unwrap(),
@@ -95,6 +100,18 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
         mesh_ins.push(info.clone());
         meshes.insert(mo.uid.clone(), RawMesh { info, ret, groups });
     }
+    let curves = man
+        .curves
+        .iter()
+        .map(|c| CurveIn {
+            uid: c.uid.clone(),
+            name: c.name.clone(),
+            kind: c.kind.clone(),
+            closed: c.closed,
+            points: c.points.clone(),
+            ..Default::default()
+        })
+        .collect();
     let used: std::collections::HashSet<&str> = objects.iter().flat_map(|o| o.materials.iter().flatten().map(|s| s.as_str())).collect();
     let materials = man
         .materials
@@ -103,7 +120,17 @@ pub fn unchanged_return(dir: &Path, man: &Manifest) -> ReturnPackage {
         .map(material_in)
         .collect();
     ReturnPackage {
-        man: ReturnManifest { format: FORMAT, session: man.session.clone(), seq: 1, objects, meshes: mesh_ins, materials, merge_materials: false },
+        man: ReturnManifest {
+            format: FORMAT,
+            session: man.session.clone(),
+            seq: 1,
+            objects,
+            meshes: mesh_ins,
+            curves,
+            materials,
+            warnings: Vec::new(),
+            merge_materials: false,
+        },
         meshes,
     }
 }

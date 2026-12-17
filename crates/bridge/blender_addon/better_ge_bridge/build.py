@@ -8,6 +8,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
+from . import curves, native
 from . import package_io as pio
 
 ROOT_NAME = "BetterGE"
@@ -22,8 +23,10 @@ def cols_to_matrix(c):
     return Matrix(((c[0], c[4], c[8], c[12]), (c[1], c[5], c[9], c[13]), (c[2], c[6], c[10], c[14]), (c[3], c[7], c[11], c[15])))
 
 
-def set_attr_props(idb, attrs):
+def set_attr_props(idb, attrs, skip=()):
     for a in attrs:
+        if a["name"] in skip:
+            continue
         key = "ge_" + a["name"]
         v = a["value"]
         kind = a["kind"]
@@ -42,6 +45,31 @@ def set_attr_props(idb, attrs):
         except Exception as e:  # unlesbare Werte roh behalten
             print("Better GE: Attribut %s: %s" % (a["name"], e))
             idb[key] = str(v)
+
+
+def set_user_props(ob, user_attrs):
+    """Benutzerattribute als geu_<name>; Typen in bge_user_types, nicht speicherbare (Name zu lang) in bge_user_extra."""
+    types, extra = {}, []
+    for name, kind, value in user_attrs:
+        v = value
+        try:
+            if kind == "boolean":
+                v = value.strip() == "true"
+            elif kind == "integer" and -2**31 <= int(value) < 2**31:
+                v = int(value)
+            elif kind == "float":
+                v = float(value)
+        except ValueError:
+            v = value
+        try:
+            ob["geu_" + name] = v
+            types[name] = kind
+        except Exception:
+            extra.append([name, kind, value])
+    if types:
+        ob["bge_user_types"] = json.dumps(types)
+    if extra:
+        ob["bge_user_extra"] = json.dumps(extra)
 
 
 def find_material(uid):
@@ -127,6 +155,19 @@ def setup_viewport(mat, mo):
         nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
 
 
+def remember_normals(me, want):
+    """Manche GIANTS-Normalen kann Blender nicht genau darstellen (entartete Dreiecke, Normale gegen die Fläche). Dann
+    merkt sich bge_nrm, was Blender daraus macht: unverändert zurückgelesen gilt die Normale als Original."""
+    got = np.empty(len(want) * 3, np.float32)
+    me.corner_normals.foreach_get("vector", got)
+    got = got.reshape(-1, 3)
+    length = np.linalg.norm(want, axis=1)
+    cos = np.einsum("ij,ij->i", got, want) / np.maximum(length, 1e-12)
+    if np.any(cos < 0.99995):
+        a = me.attributes.new("bge_nrm", "FLOAT_VECTOR", "CORNER")
+        a.data.foreach_set("vector", got.ravel())
+
+
 def make_mesh(pkg_dir, mo):
     a = pio.read_arrays(pkg_dir, mo)
     verts, cv, vid, ts = a["verts"], a["corner_vert"], a["corner_vid"], a["tri_subset"]
@@ -160,6 +201,8 @@ def make_mesh(pkg_dir, mo):
     if nrm is not None and C:
         me.normals_split_custom_set(nrm)
     me.update()
+    if nrm is not None and C:
+        remember_normals(me, nrm)
     me["bge_uid"] = mo["uid"]
     me["bge_name"] = mo["name"]
     me["bge_bl_name"] = me.name
@@ -245,7 +288,7 @@ def clear_default_scene():
         return
     for ob in list(bpy.data.objects):
         bpy.data.objects.remove(ob)
-    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.cameras, bpy.data.lights):
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.cameras, bpy.data.lights, bpy.data.curves):
         for x in list(coll):
             if x.users == 0:
                 coll.remove(x)
@@ -283,10 +326,23 @@ def open_package(pkg_dir, frame=True):
     for mo in man["meshes"]:
         meshes[mo["uid"]] = (mo,) + make_mesh(pkg_dir, mo)
 
+    splines = {c["uid"]: c for c in man["curves"]}
+    curve_data = {}
+
     objs = {}
     for n in man["nodes"]:
-        data = meshes[n["mesh"]][1] if n.get("mesh") in meshes else None
+        mesh = data = meshes[n["mesh"]][1] if n.get("mesh") in meshes else None
         name = short(n["name"] + (" (Proxy)" if n["proxy"] else ""))
+        values = {a["name"]: a["value"] for a in n["attrs"]}
+        if not n["proxy"]:
+            if n.get("curve") in splines:
+                if n["curve"] not in curve_data:
+                    curve_data[n["curve"]] = curves.make_curve(short(splines[n["curve"]]["name"]), splines[n["curve"]])
+                data = curve_data[n["curve"]]
+            elif n["tag"] == "Light":
+                data = native.make_light(name, values)
+            elif n["tag"] == "Camera":
+                data = native.make_camera(name, values)
         ob = bpy.data.objects.new(name, data)
         coll.objects.link(ob)
         ob.parent = objs.get(n["parent"], root) if n["parent"] else root
@@ -306,17 +362,23 @@ def open_package(pkg_dir, frame=True):
             ob.lock_rotation = (True, True, True)
             ob.lock_scale = (True, True, True)
         else:
-            set_attr_props(ob, n["attrs"])
+            names = native.native_names(n["tag"])
+            set_attr_props(ob, n["attrs"], names)
+            set_user_props(ob, n["user_attrs"])
+            if names:
+                native.remember(ob, values)
+            if n.get("curve") in splines and splines[n["curve"]]["kind"] == "cubic":
+                curves.add_preview(ob)
             if data is None:
-                ob.empty_display_type = {"Light": "SINGLE_ARROW", "Camera": "CONE"}.get(n["tag"], "PLAIN_AXES")
+                ob.empty_display_type = {"AudioSource": "SPHERE", "ReferenceNode": "CUBE"}.get(n["tag"], "PLAIN_AXES")
                 ob.empty_display_size = 0.1
-        if data is not None:
+        if mesh is not None:
             mo = meshes[n["mesh"]][0]
             want = [get_mat(u) for u in n["materials"]] or [None]
             want = (want + [want[-1]] * mo["num_subsets"])[: max(mo["num_subsets"], 1)]
-            if len(data.materials) == 0:
+            if len(mesh.materials) == 0:
                 for m in want:
-                    data.materials.append(m)
+                    mesh.materials.append(m)
             elif [s.material for s in ob.material_slots] != want:
                 for i, m in enumerate(want):
                     if i < len(ob.material_slots):

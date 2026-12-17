@@ -12,6 +12,8 @@ pub const MODULE: &str = "better_ge_bridge";
 pub const FILES: &[(&str, &str)] = &[
     ("__init__.py", include_str!("../blender_addon/better_ge_bridge/__init__.py")),
     ("package_io.py", include_str!("../blender_addon/better_ge_bridge/package_io.py")),
+    ("native.py", include_str!("../blender_addon/better_ge_bridge/native.py")),
+    ("curves.py", include_str!("../blender_addon/better_ge_bridge/curves.py")),
     ("build.py", include_str!("../blender_addon/better_ge_bridge/build.py")),
     ("collect.py", include_str!("../blender_addon/better_ge_bridge/collect.py")),
     ("ui.py", include_str!("../blender_addon/better_ge_bridge/ui.py")),

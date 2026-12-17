@@ -1,12 +1,13 @@
 """Panels (3D-Ansicht → Seitenleiste → Better GE) und Operatoren."""
 
+import json
 import os
 import shutil
 
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
-from . import build, collect
+from . import build, collect, curves, native
 from . import package_io as pio
 
 STD_SLOTS = ["Texture", "Normalmap", "Glossmap", "Emissivemap"]
@@ -31,7 +32,7 @@ def active_material(context):
 
 
 def node_tag(ob):
-    return ob.get("bge_tag") or ("Shape" if ob.type == "MESH" else "TransformGroup")
+    return collect.object_tag(ob)
 
 
 def applies(field, tag):
@@ -286,7 +287,7 @@ def _missing_attr_items(self, context):
     if man and ob:
         tag = node_tag(ob)
         for f in man["schema"]:
-            if applies(f, tag) and ("ge_" + f["name"]) not in ob:
+            if applies(f, tag) and ("ge_" + f["name"]) not in ob and f["name"] not in native.native_names(tag):
                 items.append((f["name"], "%s (%s)" % (f["label"], f["name"]), f["tab"]))
     _enum_cache["attrs"] = items or [("", "alle vorhanden", "")]
     return _enum_cache["attrs"]
@@ -307,6 +308,44 @@ class BGE_OT_add_attr(bpy.types.Operator):
         f = next((f for f in man["schema"] if f["name"] == self.attr), None)
         if f:
             context.object["ge_" + f["name"]] = default_value(f)
+        return {"FINISHED"}
+
+
+class BGE_OT_spline_preview(bpy.types.Operator):
+    bl_idname = "bge.spline_preview"
+    bl_label = "Verlauf wie im GIANTS Editor"
+    bl_description = "Zeigt die kubische Spline so, wie der GIANTS Editor sie aus den Punkten berechnet"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == "CURVE"
+
+    def execute(self, context):
+        curves.add_preview(context.object)
+        return {"FINISHED"}
+
+
+class BGE_OT_add_user_attr(bpy.types.Operator):
+    bl_idname = "bge.add_user_attr"
+    bl_label = "Benutzerattribut hinzufügen"
+    name: StringProperty(name="Name")
+    kind: EnumProperty(
+        name="Typ",
+        items=[(k, k, "") for k in ("boolean", "integer", "float", "string", "scriptCallback")],
+        default="string",
+    )
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        ob = context.object
+        if not self.name.strip():
+            return {"CANCELLED"}
+        ob["geu_" + self.name] = {"boolean": False, "integer": 0, "float": 0.0}.get(self.kind, "")
+        types = json.loads(ob.get("bge_user_types", "{}"))
+        types[self.name] = self.kind
+        ob["bge_user_types"] = json.dumps(types)
         return {"FINISHED"}
 
 
@@ -362,7 +401,7 @@ class BGE_PT_object(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and context.object.type in {"MESH", "EMPTY"}
+        return context.object is not None and collect.data_kind(context.object) is not None
 
     def draw(self, context):
         lay = self.layout
@@ -378,6 +417,13 @@ class BGE_PT_object(bpy.types.Panel):
         man = manifest(context)
         schema = man["schema"] if man else []
         known = set()
+        if ob.type in {"LIGHT", "CAMERA"}:
+            native.draw(lay, ob)
+        elif ob.type == "CURVE" and tag == "Shape" and ob.data.splines:
+            sp = ob.data.splines[0]
+            lay.label(text="Spline: %s%s" % ({"NURBS": "kubisch", "POLY": "linear"}.get(sp.type, "Bézier (wird umgerechnet)"), ", geschlossen" if sp.use_cyclic_u else ""))
+            if sp.type == "NURBS" and not curves.has_preview(ob):
+                lay.operator("bge.spline_preview", icon="CURVE_DATA")
         for tab, label in TABS:
             fields = [f for f in schema if f["tab"] == tab and applies(f, tag) and ("ge_" + f["name"]) in ob]
             if not fields:
@@ -396,8 +442,16 @@ class BGE_PT_object(bpy.types.Panel):
             col = box.column(align=True)
             for k in other:
                 col.prop(ob, '["%s"]' % k, text=k[3:])
+        user = sorted(k for k in ob.keys() if k.startswith("geu_"))
+        if user:
+            box = lay.box()
+            box.label(text="Benutzerattribute")
+            col = box.column(align=True)
+            for k in user:
+                col.prop(ob, '["%s"]' % bpy.utils.escape_identifier(k), text=k[4:])
         if man:
             lay.operator("bge.add_attr", icon="ADD")
+            lay.operator("bge.add_user_attr", icon="ADD")
 
 
 class BGE_PT_material(bpy.types.Panel):
@@ -494,6 +548,8 @@ CLASSES = (
     BGE_OT_remove_prop,
     BGE_OT_add_texture,
     BGE_OT_add_attr,
+    BGE_OT_spline_preview,
+    BGE_OT_add_user_attr,
     BGE_OT_install,
     BGE_PT_main,
     BGE_PT_object,

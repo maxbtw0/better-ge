@@ -204,6 +204,23 @@ fn mat_cols(m: &Mat4) -> [f32; 16] {
     m.to_cols_array()
 }
 
+/// Benutzerattribute eines Nodes (Name, Typ, Wert).
+pub fn user_attrs(map: &MapDocument, n: NodeId) -> Vec<(String, String, String)> {
+    map.user_attributes(n).into_iter().map(|a| (a.name, a.kind, a.value)).collect()
+}
+
+pub fn shape_id_of(map: &MapDocument, n: NodeId) -> Option<u32> {
+    map.attr(n, "shapeId").and_then(|s| s.trim().parse().ok())
+}
+
+/// `cubic`/`linear`.
+pub fn spline_kind_name(k: shapes::SplineKind) -> &'static str {
+    match k {
+        shapes::SplineKind::Cubic => "cubic",
+        shapes::SplineKind::Linear => "linear",
+    }
+}
+
 /// `skinBindNodeIds` eines Nodes, aufgelöst.
 pub fn skin_bones(map: &MapDocument, n: NodeId) -> Vec<Option<NodeId>> {
     map.attr(n, "skinBindNodeIds")
@@ -297,8 +314,25 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             .unwrap_or_default();
         used_materials.extend(&materials);
         let mut mesh = None;
+        let mut curve = None;
+        let shape_id = shape_id_of(map, n);
+        if let Some(s) = map.spline(n).filter(|s| !s.points.is_empty() && s.points.iter().flatten().all(|v| v.is_finite())) {
+            let uid = mesh_uid(s.id);
+            if !session.curves.contains_key(&uid) {
+                man.curves.push(CurveOut {
+                    uid: uid.clone(),
+                    shape_id: s.id,
+                    name: s.name.clone(),
+                    kind: spline_kind_name(s.kind).into(),
+                    closed: s.is_closed(),
+                    points: s.points.clone(),
+                });
+                session.curves.insert(uid.clone(), s.clone());
+            }
+            curve = Some(uid);
+        }
         if map.kind(n) == NodeKind::Shape {
-            if let Some(id) = map.attr(n, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) {
+            if let Some(id) = shape_id {
                 if let Some(m) = map.shape_entity(id).and_then(|e| e.as_mesh()) {
                     let uid = mesh_uid(id);
                     if !session.meshes.contains_key(&uid) {
@@ -340,6 +374,7 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             }
         }
         let uid = node_uid(n);
+        let user = user_attrs(map, n);
         man.nodes.push(NodeOut {
             uid: uid.clone(),
             tag: map.tag(n).into(),
@@ -351,7 +386,9 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             scale: t.scale.to_array(),
             attrs,
             mesh: mesh.clone(),
+            curve: curve.clone(),
             materials: materials.iter().map(|&m| material_uid(m)).collect(),
+            user_attrs: user.clone(),
         });
         session.node_index.insert(uid.clone(), session.nodes.len());
         session.nodes.push(NodeBase {
@@ -363,7 +400,10 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             transform: t,
             attrs: raw,
             mesh,
+            curve,
+            shape_id,
             materials,
+            user_attrs: user,
         });
     }
 

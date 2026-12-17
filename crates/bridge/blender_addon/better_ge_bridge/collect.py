@@ -8,7 +8,12 @@ import uuid
 import bpy
 import numpy as np
 
+from . import curves, native
 from . import package_io as pio
+
+# Objekttypen ohne Entsprechung, die als Mesh übertragen werden
+TO_MESH = {"FONT", "SURFACE", "META"}
+OWN_MODIFIERS = {"Better GE Bones"}
 
 
 def _new_uid():
@@ -17,11 +22,14 @@ def _new_uid():
 
 def ensure_uids(items):
     """Eindeutige uids: Duplikate (Strg+D kopiert die Properties) bekommen eine neue uid; das Original erkennt man
-    am unveränderten Blender-Namen. Umbenennen übernimmt den neuen Namen."""
+    am unveränderten Blender-Namen. `bge_src` merkt sich die Vorlagen einer Kopie (nächste zuerst). Umbenennen übernimmt
+    den neuen Namen."""
     seen = set()
     for it in sorted(items, key=lambda x: (x.get("bge_bl_name") != x.name, x.name)):
         u = it.get("bge_uid")
         if not u or u in seen:
+            if u:
+                it["bge_src"] = ";".join([u] + [x for x in sources(it) if x != u])
             u = _new_uid()
             it["bge_uid"] = u
             it["bge_name"] = it.name
@@ -29,6 +37,10 @@ def ensure_uids(items):
         if it.get("bge_bl_name") != it.name:
             it["bge_name"] = it.name
             it["bge_bl_name"] = it.name
+
+
+def sources(idb):
+    return [x for x in str(idb.get("bge_src", "")).split(";") if x]
 
 
 def giants_name(idb):
@@ -58,7 +70,24 @@ def _all_objects(coll):
     return out
 
 
-def scene_objects(scene, root):
+def data_kind(ob):
+    """mesh, curve (GIANTS-Spline), solid (wird zu einem Mesh umgerechnet), light, camera, empty oder None."""
+    if ob.type == "CURVE":
+        own = str(ob.data.get("bge_uid", "")).startswith("s")
+        return "curve" if own or not curves.is_solid(ob.data) else "solid"
+    if ob.type in TO_MESH:
+        return "solid"
+    return {"MESH": "mesh", "LIGHT": "light", "CAMERA": "camera", "EMPTY": "empty"}.get(ob.type)
+
+
+def object_tag(ob):
+    k = data_kind(ob)
+    if k == "empty":
+        return ob.get("bge_tag") or "TransformGroup"
+    return {"light": "Light", "camera": "Camera"}.get(k, "Shape")
+
+
+def scene_objects(scene, root, warn):
     """Objekte, die zu Better GE gehören: Nachfahren der Wurzel und alles in der Paket-Sammlung."""
     objs = set(root.children_recursive) if root else set()
     coll = package_collection(scene)
@@ -66,9 +95,10 @@ def scene_objects(scene, root):
         objs |= _all_objects(coll)
     out = []
     for ob in objs:
-        if ob.type not in {"MESH", "EMPTY"} or ob.name not in scene.objects:
+        if ob.name not in scene.objects or ob.get("bge_uid") == "root" or ob.get("bge_proxy") or ob.get("bge_role") == "armature":
             continue
-        if ob.get("bge_uid") == "root" or ob.get("bge_proxy") or ob.get("bge_role") == "armature":
+        if data_kind(ob) is None:
+            warn("%s: Blender-Objekte vom Typ %s kennt die GIANTS Engine nicht, nicht übertragen" % (ob.name, ob.type))
             continue
         out.append(ob)
     return out
@@ -99,7 +129,18 @@ def _bge_parent(ob, members, root):
     return p or root
 
 
-def collect_object(ob, members, root):
+def collect_user_attrs(ob):
+    types = json.loads(ob.get("bge_user_types", "{}"))
+    out = []
+    for k in ob.keys():
+        if k.startswith("geu_"):
+            v = _value(ob[k])
+            guess = "boolean" if isinstance(v, bool) else "integer" if isinstance(v, int) else "float" if isinstance(v, float) else "string"
+            out.append([k[4:], types.get(k[4:], guess), v])
+    return out + json.loads(ob.get("bge_user_extra", "[]"))
+
+
+def collect_object(ob, members, root, scene):
     p = _bge_parent(ob, members, root)
     puid = None if p is root else p.get("bge_uid")
     m = p.matrix_world.inverted_safe() @ ob.matrix_world
@@ -110,9 +151,14 @@ def collect_object(ob, members, root):
         e = q.to_euler("XYZ", ob.matrix_basis.to_euler("XYZ"))
         loc, rot, sca = list(l), [math.degrees(x) for x in e], list(s)
     attrs = {k[3:]: _value(ob[k]) for k in ob.keys() if k.startswith("ge_")}
+    kind = data_kind(ob)
+    if kind in {"light", "camera"}:
+        attrs = native.collect(ob, scene, attrs)
+    geo = kind in {"mesh", "solid"}
     o = {
         "uid": ob["bge_uid"],
-        "tag": "Shape" if ob.type == "MESH" else "TransformGroup",
+        "sources": sources(ob),
+        "tag": object_tag(ob),
         "name": giants_name(ob),
         "parent": puid,
         "matrix": [m[r][c] for c in range(4) for r in range(4)],
@@ -120,8 +166,10 @@ def collect_object(ob, members, root):
         "rotation": rot,
         "scale": sca,
         "attrs": attrs,
-        "mesh": ob.data.get("bge_uid") if ob.type == "MESH" else None,
-        "materials": [s.material.get("bge_uid") if s.material else None for s in ob.material_slots] if ob.type == "MESH" else [],
+        "user_attrs": collect_user_attrs(ob),
+        "mesh": ob.data.get("bge_uid") if geo else None,
+        "curve": ob.data.get("bge_uid") if kind == "curve" else None,
+        "materials": [s.material.get("bge_uid") if s.material else None for s in ob.material_slots] if geo else [],
     }
     return o
 
@@ -183,7 +231,14 @@ def collect_mesh(me, ob, bw):
         bw.i32("corner_vid", np.zeros(T * 3, np.int32))
     cn = np.empty(L * 3, np.float32)
     me.corner_normals.foreach_get("vector", cn)
-    bw.f32("corner_normal", cn.reshape(-1, 3)[tl])
+    cn = cn.reshape(-1, 3)
+    bw.f32("corner_normal", cn[tl])
+    na = me.attributes.get("bge_nrm")
+    if na is not None and na.domain == "CORNER" and na.data_type == "FLOAT_VECTOR":
+        d = np.empty(L * 3, np.float32)
+        na.data.foreach_get("vector", d)
+        same = np.abs(d.reshape(-1, 3) - cn).max(axis=1) < 1e-4
+        bw.i32("corner_normal_same", same[tl].astype(np.int32))
     uv_names = []
     for i, layer in enumerate(me.uv_layers):
         if i >= 4:
@@ -226,6 +281,18 @@ def collect_mesh(me, ob, bw):
     return T, V, uv_names, has_color, has_generic, groups
 
 
+def check_losses(ob, kind, warn):
+    """Was Blender zeigt, aber nicht übertragen wird."""
+    for w in native.warnings(ob):
+        warn(w)
+    if kind == "mesh":
+        mods = [m.name for m in ob.modifiers if m.show_viewport and m.name not in OWN_MODIFIERS]
+        if mods:
+            warn("%s: Modifier nicht angewendet, gesendet wird das Basis-Mesh (%s)" % (ob.name, ", ".join(mods)))
+        if ob.data.shape_keys is not None:
+            warn("%s: Shape Keys gibt es in der i3d nicht, gesendet wird die Basis" % ob.name)
+
+
 def send(context):
     scene = context.scene
     pkg = scene.get("bge_package")
@@ -237,17 +304,29 @@ def send(context):
             ob.update_from_editmode()
     context.view_layer.update()
     root = find_root(scene)
-    objs = scene_objects(scene, root)
+    warnings = []
+
+    def warn(text):
+        if text not in warnings:
+            warnings.append(text)
+
+    objs = scene_objects(scene, root, warn)
     members = set(objs)
     ensure_uids(objs)
-    meshes = {}
+    meshes, curve_data = {}, {}
     for ob in objs:
-        if ob.type == "MESH":
+        kind = data_kind(ob)
+        check_losses(ob, kind, warn)
+        if kind == "curve":
+            curves.sync_preview(ob)
+            curve_data.setdefault(ob.data, ob)
+        if kind in {"mesh", "solid"}:
             cur = meshes.get(ob.data)
             if cur is None or (not cur.get("bge_uid", "").startswith("n") and ob.get("bge_uid", "").startswith("n")):
                 meshes[ob.data] = ob
     ensure_uids(list(meshes.keys()))
-    mats = {s.material for ob in objs if ob.type == "MESH" for s in ob.material_slots if s.material}
+    ensure_uids(list(curve_data.keys()))
+    mats = {s.material for ob in objs if data_kind(ob) in {"mesh", "solid"} for s in ob.material_slots if s.material}
     ensure_uids(list(mats))
     out = {
         "format": pio.FORMAT,
@@ -255,20 +334,28 @@ def send(context):
         "seq": pio.next_seq(man["return_dir"]),
         "objects": [],
         "meshes": [],
+        "curves": [],
+        "warnings": warnings,
         "materials": [],
         "merge_materials": bool(getattr(scene, "bge_merge_materials", False)),
     }
     for ob in sorted(objs, key=lambda o: (_depth(o), o.name)):
-        out["objects"].append(collect_object(ob, members, root))
+        out["objects"].append(collect_object(ob, members, root, scene))
     bins = {}
     for i, (me, ob) in enumerate(meshes.items()):
         bw = pio.BinWriter()
-        T, V, uv_names, has_color, has_generic, groups = collect_mesh(me, ob, bw)
+        if data_kind(ob) == "solid":
+            tmp = bpy.data.meshes.new_from_object(ob.evaluated_get(context.evaluated_depsgraph_get()))
+            T, V, uv_names, has_color, has_generic, groups = collect_mesh(tmp, None, bw)
+            bpy.data.meshes.remove(tmp)
+        else:
+            T, V, uv_names, has_color, has_generic, groups = collect_mesh(me, ob, bw)
         fname = "mesh_%d.bin" % i
         bins[fname] = bw
         out["meshes"].append(
             {
                 "uid": me["bge_uid"],
+                "sources": sources(me),
                 "name": giants_name(me),
                 "file": fname,
                 "num_verts": V,
@@ -280,6 +367,8 @@ def send(context):
                 "sections": bw.sections,
             }
         )
+    for cu in sorted(curve_data, key=lambda c: c.name):
+        out["curves"].append({"uid": cu["bge_uid"], "sources": sources(cu), "name": giants_name(cu), **curves.collect(cu, warn)})
     for mat in sorted(mats, key=lambda m: m.name):
         out["materials"].append(collect_material(mat))
     d = pio.write_return(man["return_dir"], out, bins)

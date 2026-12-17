@@ -205,6 +205,110 @@ pub fn edit_points(kind: SplineKind, closed: bool, cvs: &[Vec3]) -> Vec<Vec3> {
     Curve::new(kind, closed, cvs).edit_points()
 }
 
+/// CVs der kubischen Spline, deren Edit Points `eps` sind (Umkehrung von [`edit_points`]). Das System ist
+/// diagonaldominant: der Gauss-Seidel-Fehler sinkt je Durchgang mindestens auf die Hälfte.
+pub fn cvs_from_edit_points(closed: bool, eps: &[Vec3]) -> Vec<Vec3> {
+    let n = eps.len();
+    let periodic = closed && n >= 3;
+    if n < 3 {
+        return eps.to_vec();
+    }
+    let e: Vec<glam::DVec3> = eps.iter().map(|p| p.as_dvec3()).collect();
+    let mut p = e.clone();
+    for _ in 0..60 {
+        for i in 0..n {
+            if !periodic && (i == 0 || i == n - 1) {
+                continue;
+            }
+            p[i] = (6.0 * e[i] - p[(i + n - 1) % n] - p[(i + 1) % n]) / 4.0;
+        }
+    }
+    p.into_iter().map(|v| v.as_vec3()).collect()
+}
+
+/// Ergebnis von [`fit_bezier`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BezierFit {
+    pub kind: SplineKind,
+    pub cvs: Vec<Vec3>,
+    /// Größte gemessene Abweichung von der Bézierkurve (m).
+    pub error: f32,
+}
+
+/// Zielabweichung von [`fit_bezier`] (m).
+pub const BEZIER_TOLERANCE: f32 = 0.005;
+
+/// GIANTS-Spline zu einer Bézierkurve (je Punkt `[linker Griff, Punkt, rechter Griff]`). Nur gerade Abschnitte →
+/// linear. Sonst kubisch durch die Bézierpunkte; jeder Abschnitt wird so oft unterteilt (höchstens 32×), bis die
+/// Abweichung unter [`BEZIER_TOLERANCE`] liegt. Kurven, die schon GIANTS-Splines sind, kommen unverändert zurück.
+pub fn fit_bezier(closed: bool, pts: &[[Vec3; 3]]) -> BezierFit {
+    let n = pts.len();
+    let closed = closed && n >= 3;
+    let segs = if closed { n } else { n.saturating_sub(1) };
+    let anchors: Vec<Vec3> = pts.iter().map(|p| p[1]).collect();
+    let controls = |s: usize| {
+        let (a, b) = (&pts[s], &pts[(s + 1) % n]);
+        [a[1], a[2], b[0], b[1]]
+    };
+    let eval = |s: usize, t: f32| {
+        let [a, b, c, d] = controls(s);
+        let u = 1.0 - t;
+        a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t)
+    };
+    // gerade: beide Griffe liegen auf der Strecke
+    let straight = (0..segs).all(|s| {
+        let [a, b, c, d] = controls(s);
+        let len = a.distance(d);
+        let dir = (d - a).normalize_or_zero();
+        let tol = 1e-4 * len.max(1e-3);
+        [b, c].iter().all(|&h| {
+            let k = (h - a).dot(dir);
+            (h - a - dir * k).length() <= tol && k >= -tol && k <= len + tol
+        })
+    });
+    if straight {
+        return BezierFit { kind: SplineKind::Linear, cvs: anchors, error: 0.0 };
+    }
+    // Abstand eines Punkts von der Bézierkurve in der Umgebung von (s, t): Parameter dürfen abweichen, die Form zählt
+    let distance_to = |s: usize, t: f32, p: Vec3| {
+        const STEP: f32 = 1.0 / 64.0;
+        let at = |k: i32| {
+            let x = (t + k as f32 * STEP) as f64 + s as f64;
+            let x = if closed { x.rem_euclid(segs as f64) } else { x.clamp(0.0, segs as f64) };
+            let i = (x as usize).min(segs - 1);
+            eval(i, (x - i as f64) as f32)
+        };
+        (-8..8).map(|k| (at(k), at(k + 1))).fold(f32::MAX, |m, (a, b)| {
+            let d = b - a;
+            let k = if d.length_squared() > 0.0 { ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            m.min(p.distance(a + d * k))
+        })
+    };
+    let mut best: Option<BezierFit> = None;
+    for per in [1usize, 2, 3, 4, 6, 8, 12, 16, 24, 32] {
+        let mut eps: Vec<Vec3> = (0..segs).flat_map(|s| (0..per).map(move |k| (s, k))).map(|(s, k)| eval(s, k as f32 / per as f32)).collect();
+        if !closed {
+            eps.push(anchors[n - 1]);
+        }
+        let cvs = cvs_from_edit_points(closed, &eps);
+        let curve = Curve::new(SplineKind::Cubic, closed, &cvs);
+        let mut error = 0.0f32;
+        for seg in 0..curve.segments() {
+            for k in 1..8 {
+                let t = k as f32 / 8.0;
+                error = error.max(distance_to(seg / per, ((seg % per) as f32 + t) / per as f32, curve.eval(seg, t)));
+            }
+        }
+        if best.as_ref().is_none_or(|b| error < b.error) {
+            best = Some(BezierFit { kind: SplineKind::Cubic, cvs, error });
+        }
+        if error <= BEZIER_TOLERANCE {
+            break;
+        }
+    }
+    best.unwrap_or(BezierFit { kind: SplineKind::Cubic, cvs: anchors, error: 0.0 })
+}
+
 #[allow(clippy::needless_range_loop)]
 /// Verschiebt EP `i` nach `target` und gibt die neuen CVs zurück. Alle anderen EPs bleiben (bis auf
 /// < 1e-9 relativ) liegen; geändert werden nur CVs in einem Fenster von ±16 um `i` (der Einfluss klingt mit
@@ -364,6 +468,47 @@ mod tests {
         assert_eq!(c.polyline(8), cvs.to_vec());
         assert!((c.length() - 11.0).abs() < 1e-5);
         assert!((Curve::new(SplineKind::Linear, true, &cvs).length() - (11.0 + 109f32.sqrt())).abs() < 1e-4);
+    }
+
+    /// Bézierdarstellung einer GIANTS-Spline: Punkt = EP, Griffe bei (2·P + Nachbar) / 3.
+    fn as_bezier(closed: bool, cvs: &[Vec3]) -> Vec<[Vec3; 3]> {
+        let n = cvs.len();
+        let ep = edit_points(SplineKind::Cubic, closed, cvs);
+        (0..n)
+            .map(|i| {
+                let left = if i == 0 && !closed { ep[0] } else { (2.0 * cvs[i] + cvs[(i + n - 1) % n]) / 3.0 };
+                let right = if i == n - 1 && !closed { ep[i] } else { (2.0 * cvs[i] + cvs[(i + 1) % n]) / 3.0 };
+                [left, ep[i], right]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bezier_form_of_a_spline_gives_back_its_cvs() {
+        let cvs = [v(0.0, 0.0, 0.0), v(10.0, 1.0, 30.0), v(30.0, 5.0, -20.0), v(50.0, 0.0, 40.0), v(80.0, 2.0, 0.0)];
+        for closed in [false, true] {
+            let fit = fit_bezier(closed, &as_bezier(closed, &cvs));
+            assert_eq!((fit.kind, fit.cvs.len()), (SplineKind::Cubic, cvs.len()), "closed={closed} {}", fit.error);
+            assert!(fit.cvs.iter().zip(&cvs).all(|(a, b)| close(*a, *b, 1e-4)), "{:?}", fit.cvs);
+        }
+    }
+
+    #[test]
+    fn free_bezier_is_subdivided_until_it_fits_and_straight_segments_become_linear() {
+        // Viertelkreis-artige Griffe: keine gleichmäßige B-Spline
+        let pts = [
+            [v(-1.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(8.0, 0.0, 0.0)],
+            [v(10.0, 0.0, 9.0), v(10.0, 0.0, 10.0), v(10.0, 0.0, 12.0)],
+            [v(12.0, 0.0, 30.0), v(30.0, 0.0, 30.0), v(31.0, 0.0, 30.0)],
+        ];
+        let fit = fit_bezier(false, &pts);
+        assert_eq!(fit.kind, SplineKind::Cubic);
+        assert!(fit.error < 0.01 && fit.cvs.len() > 3, "{} {}", fit.error, fit.cvs.len());
+        assert!(close(fit.cvs[0], pts[0][1], 1e-6) && close(*fit.cvs.last().unwrap(), pts[2][1], 1e-6));
+        let line = |a: Vec3, b: Vec3, c: Vec3| [b.lerp(a, 1.0 / 3.0), b, b.lerp(c, 1.0 / 3.0)];
+        let (a, b, c) = (v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0), v(3.0, 0.0, 6.0));
+        let fit = fit_bezier(false, &[line(a, a, b), line(a, b, c), line(b, c, c)]);
+        assert_eq!((fit.kind, fit.cvs), (SplineKind::Linear, vec![a, b, c]));
     }
 
     #[test]

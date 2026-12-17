@@ -32,6 +32,8 @@ pub struct Returned {
     /// GIANTS-Vertex der Ecke laut Export (`None` = neue Geometrie).
     pub corner_claim: Vec<Option<u32>>,
     pub corner_normal: Option<Vec<[f32; 3]>>,
+    /// Ecken, deren Normale Blender nicht genau darstellen kann und die seit dem Export gleich blieb: Original-Normale.
+    pub normal_same: Vec<bool>,
     pub corner_uv: [Option<Vec<[f32; 2]>>; 4],
     pub corner_color: Option<Vec<[f32; 4]>>,
     pub corner_generic: Option<Vec<f32>>,
@@ -44,6 +46,16 @@ pub struct Returned {
 impl Returned {
     pub fn num_tris(&self) -> usize {
         self.tri_slot.len()
+    }
+
+    /// Setzt an den Ecken mit [`Self::normal_same`] die Normale ihres GIANTS-Vertex ein.
+    pub fn restore_normals(&mut self, d: &Display) {
+        let Some(n) = &mut self.corner_normal else { return };
+        for (c, _) in self.normal_same.iter().enumerate().filter(|(_, s)| **s) {
+            if let Some(orig) = self.corner_claim[c].and_then(|g| d.verts.get(g as usize)).and_then(|v| v.nrm) {
+                n[c] = orig;
+            }
+        }
     }
 
     /// Daten einer Ecke im Shape-Raum (fehlende Kanäle = `None`).
@@ -111,7 +123,14 @@ fn max_abs(v: &[f32]) -> f32 {
 
 fn near(a: &[f32], b: &[f32], tol: f32) -> bool {
     let s = max_abs(b);
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol * s)
+    // NaN-UVs kommen im Basegame vor
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol * s || x == y || (x.is_nan() && y.is_nan()))
+}
+
+/// Gleichheit zweier Meshes; NaN-Werte (kommen im Basegame vor) zählen als gleich, wenn die gespeicherten Bytes es sind.
+pub fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
+    let bytes = |m: &Mesh| m.write(if m.vtx_compression.is_some() { 9 } else { 7 }).ok();
+    a == b || (a.positions.len() == b.positions.len() && a.indices == b.indices && bytes(a).is_some_and(|x| Some(x) == bytes(b)))
 }
 
 fn skin_near(a: &SkinVal, b: &SkinVal) -> bool {
@@ -374,6 +393,54 @@ pub fn bounding_sphere(pos: impl Iterator<Item = Vec3> + Clone) -> [f32; 4] {
 // ---------------------------------------------------------------------------------------------
 // Merge
 // ---------------------------------------------------------------------------------------------
+
+/// Vertex-Kanäle, die das Original nicht hat, aber in Blender ergänzt wurden (nächster UV-Satz, Vertexfarben,
+/// Generic): Original mit diesen Kanälen, jeder Vertex mit dem Wert seiner ersten Ecke. `None` = nichts ergänzt.
+/// [`merge`] spaltet danach nur noch Ecken ab, die am selben Vertex andere Werte haben (UV-Nähte).
+pub fn add_channels(mesh: &Mesh, d: &Display, ret: &Returned) -> Option<(Mesh, Display)> {
+    let nv = mesh.positions.len();
+    let mut first: Vec<Option<usize>> = vec![None; nv];
+    for (c, g) in ret.corner_claim.iter().enumerate() {
+        if let Some(g) = g.map(|g| g as usize).filter(|&g| g < nv) {
+            first[g].get_or_insert(c);
+        }
+    }
+    if first.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut m = mesh.clone();
+    let mut d = d.clone();
+    let mut added = false;
+    for k in 0..4 {
+        let Some(src) = ret.corner_uv[k].as_ref().filter(|_| m.uvs[k].is_none()) else { continue };
+        if k > 0 && m.uvs[k - 1].is_none() {
+            break; // UV-Sätze müssen lückenlos ab UV0 belegt sein
+        }
+        let uv: Vec<[f32; 2]> = first.iter().map(|c| c.map_or([0.0; 2], |c| src[c])).collect();
+        for (s, sub) in m.subsets.iter_mut().enumerate() {
+            let tris: Vec<[u32; 3]> = d.tris.iter().filter(|t| t.subset as usize == s && d.exportable(t)).map(|t| t.v).collect();
+            let pos: Vec<[f32; 3]> = d.verts.iter().map(|v| v.pos).collect();
+            sub.uv_densities.push(uv_density(&pos, &uv, &tris));
+        }
+        d.verts.iter_mut().zip(&uv).for_each(|(v, u)| v.uv[k] = Some(*u));
+        m.uvs[k] = Some(uv);
+        added = true;
+    }
+    if let Some(src) = ret.corner_color.as_ref().filter(|_| m.colors.is_none()) {
+        let col: Vec<[f32; 4]> = first.iter().map(|c| c.map_or([1.0; 4], |c| src[c])).collect();
+        d.verts.iter_mut().zip(&col).for_each(|(v, c)| v.col = Some(*c));
+        m.colors = Some(col);
+        added = true;
+    }
+    if let Some(src) = ret.corner_generic.as_ref().filter(|_| m.generic.is_none()) {
+        let gen: Vec<f32> = first.iter().map(|c| c.map_or(0.0, |c| src[c])).collect();
+        d.verts.iter_mut().zip(&gen).for_each(|(v, g)| v.gen = Some(*g));
+        m.generic = Some(gen);
+        added = true;
+    }
+    m.sync_options();
+    added.then_some((m, d))
+}
 
 pub fn merge(inp: &MergeInput, ret: &Returned) -> MergeResult {
     let mesh = inp.mesh;
@@ -678,7 +745,7 @@ pub fn merge(inp: &MergeInput, ret: &Returned) -> MergeResult {
     if let Err(e) = out.validate() {
         warnings.push(format!("{}: {e}", mesh.name));
     }
-    let changed = out != *mesh;
+    let changed = !same_mesh(&out, mesh);
     MergeResult { mesh: out, changed, subset_origin, materials, stats, warnings }
 }
 

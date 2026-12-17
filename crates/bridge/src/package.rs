@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::BridgeError;
 
 /// Formatversion von Paket und Rückpaket.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// Uid der Wurzel in Blender (Empty `BetterGE`, dreht GIANTS-Y-oben nach Blender-Z-oben).
 pub const ROOT_UID: &str = "root";
@@ -38,6 +38,9 @@ pub struct Manifest {
     /// Nodes in Vorordnung (Eltern vor Kindern); Proxies zuerst.
     pub nodes: Vec<NodeOut>,
     pub meshes: Vec<MeshOut>,
+    /// Splines (`.i3d.shapes` Typ 2/6) exportierter Shapes.
+    #[serde(default)]
+    pub curves: Vec<CurveOut>,
     /// Alle Materialien der Map (`used` = von exportierten Shapes benutzt).
     pub materials: Vec<MaterialOut>,
     pub shaders: Vec<ShaderOut>,
@@ -62,8 +65,26 @@ pub struct NodeOut {
     pub attrs: Vec<AttrOut>,
     /// uid des Meshes (`s<shapeId>`) für Shapes mit Mesh-Entity.
     pub mesh: Option<String>,
+    /// uid der Spline (`s<shapeId>`) für Shapes mit Spline-Entity.
+    #[serde(default)]
+    pub curve: Option<String>,
     /// Material-uids je Subset (`materialIds`).
     pub materials: Vec<String>,
+    /// Benutzerattribute (Name, Typ, Wert wie gespeichert).
+    #[serde(default)]
+    pub user_attrs: Vec<(String, String, String)>,
+}
+
+/// Spline: `cubic` (uniforme B-Spline, siehe [`scene::spline`]) oder `linear`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CurveOut {
+    pub uid: String,
+    pub shape_id: u32,
+    pub name: String,
+    pub kind: String,
+    pub closed: bool,
+    /// Control Vertices, lokal zum Node.
+    pub points: Vec<[f32; 3]>,
 }
 
 /// Typisiertes Attribut. `kind`: `bool`, `float`, `int`, `hex`, `text`, `choice`, `color`.
@@ -203,7 +224,12 @@ pub struct ReturnManifest {
     pub seq: u64,
     pub objects: Vec<ObjectIn>,
     pub meshes: Vec<MeshIn>,
+    #[serde(default)]
+    pub curves: Vec<CurveIn>,
     pub materials: Vec<MaterialIn>,
+    /// Was das Add-on nicht übertragen konnte (Modifier, Shape Keys, fremde Objekttypen, …).
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Add-on-Option „Identische Materialien zusammenfassen“: neue Materialien, die einem vorhandenen gleichen
     /// (Name egal), werden nach dem Anwenden mit diesem zusammengefasst. Aus: jedes Blender-Material bleibt eigenes.
     #[serde(default)]
@@ -213,8 +239,14 @@ pub struct ReturnManifest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ObjectIn {
     pub uid: String,
-    /// `Shape` (Mesh) oder `TransformGroup` (Empty) für neue Objekte; bei bestehenden ignoriert.
+    /// Elementname für neue Objekte (Mesh/Kurve = `Shape`, Licht = `Light`, Kamera = `Camera`, Empty = Typ seiner
+    /// Vorlage, sonst `TransformGroup`); bei bestehenden ignoriert.
     pub tag: String,
+    /// uids der Objekte, aus denen dieses in Blender dupliziert wurde (nächste zuerst; Kopien von Kopien haben mehrere):
+    /// nicht sichtbare Daten (Bones, Instanz-Parameter, shapeId von Navigationsmeshes, …) und unveränderte Attribute
+    /// kommen von der ersten, die es in der Map gibt.
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub name: String,
     /// uid des Eltern-Objekts (`None`/`root` = Szene, `p…` = Proxy).
     pub parent: Option<String>,
@@ -226,6 +258,11 @@ pub struct ObjectIn {
     /// `ge_`-Attribute (ohne Präfix).
     pub attrs: BTreeMap<String, serde_json::Value>,
     pub mesh: Option<String>,
+    #[serde(default)]
+    pub curve: Option<String>,
+    /// Benutzerattribute (Name, Typ, Wert); `None` = nicht übertragen.
+    #[serde(default)]
+    pub user_attrs: Option<Vec<(String, String, serde_json::Value)>>,
     /// Material-uid je Slot (`None` = leerer Slot).
     pub materials: Vec<Option<String>>,
 }
@@ -233,6 +270,9 @@ pub struct ObjectIn {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeshIn {
     pub uid: String,
+    /// uids der Meshes, aus denen dieses in Blender kopiert wurde (Umschalt+D): `corner_vid` bezieht sich darauf.
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub name: String,
     pub file: String,
     pub num_verts: u32,
@@ -244,6 +284,23 @@ pub struct MeshIn {
     /// Vertex-Gruppen: (Name, Bone-uid laut Export oder `None`).
     pub groups: Vec<(String, Option<String>)>,
     pub sections: Vec<Section>,
+}
+
+/// Kurve aus Blender. `kind`: `cubic` (NURBS: CVs), `linear` (Poly) oder `bezier` (`points` = Bézierpunkte mit
+/// `left`/`right` = Griffen, wird in eine GIANTS-Spline umgerechnet).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CurveIn {
+    pub uid: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub name: String,
+    pub kind: String,
+    pub closed: bool,
+    pub points: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub left: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub right: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

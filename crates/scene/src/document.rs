@@ -408,6 +408,9 @@ impl MapDocument {
             .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
         let target = if undo { &d.before } else { &d.after };
         let pos = shapes.entities.iter().position(|e| e.id() == Some(d.shape_id));
+        if [&d.before, &d.after].into_iter().flatten().any(|e| e.as_spline().is_some()) {
+            self.changes.splines_changed.push(d.shape_id);
+        }
         match (pos, target) {
             (Some(i), Some(e)) => shapes.entities[i] = (**e).clone(),
             (Some(i), None) => {

@@ -1,5 +1,6 @@
 //! Rückweg: Rückpaket lesen, mit der Baseline vergleichen ([`Plan`]) und als **ein** Undo-Schritt anwenden.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -10,10 +11,10 @@ use scene::{Command, MapDocument, NodeId, NodeKind, Transform};
 use serde_json::Value;
 
 use crate::display::{normalize_skin, NO_SKIN};
-use crate::export::{bone_matrices, material_out, material_slot_names, mesh_uid, STRUCTURAL};
-use crate::merge::{self, MergeInput, Returned};
+use crate::export::{bone_matrices, material_out, material_slot_names, mesh_uid, shape_id_of, skin_bones, user_attrs, STRUCTURAL};
+use crate::merge::{self, MergeInput, MergeResult, Returned};
 use crate::package::*;
-use crate::session::{NodeBase, Session};
+use crate::session::{MeshBase, NodeBase, Session};
 use crate::BridgeError;
 
 /// Ein gelesenes Rückpaket.
@@ -30,8 +31,42 @@ pub struct RawMesh {
     pub groups: Vec<Vec<(u32, f32)>>,
 }
 
+/// i3d und Shapes-Datei sind Latin-1: andere Zeichen würden das Speichern der Map verhindern und werden zu `_`.
+fn keep_latin1(man: &mut ReturnManifest) {
+    let mut changed: Vec<String> = Vec::new();
+    let mut fix = |s: &mut String| {
+        if s.chars().any(|c| c as u32 > 0xff) {
+            let new: String = s.chars().map(|c| if c as u32 > 0xff { '_' } else { c }).collect();
+            changed.push(format!("„{s}“ enthält Zeichen, die es in der i3d nicht gibt, gespeichert als „{new}“"));
+            *s = new;
+        }
+    };
+    let text = |v: &mut Value, fix: &mut dyn FnMut(&mut String)| {
+        if let Value::String(s) = v {
+            fix(s);
+        }
+    };
+    for o in &mut man.objects {
+        fix(&mut o.name);
+        o.attrs.values_mut().for_each(|v| text(v, &mut fix));
+        for (name, _, v) in o.user_attrs.iter_mut().flatten() {
+            fix(name);
+            text(v, &mut fix);
+        }
+    }
+    man.meshes.iter_mut().for_each(|m| fix(&mut m.name));
+    man.curves.iter_mut().for_each(|c| fix(&mut c.name));
+    for m in &mut man.materials {
+        fix(&mut m.name);
+        m.slot_name.iter_mut().for_each(&mut fix);
+    }
+    changed.dedup();
+    man.warnings.extend(changed);
+}
+
 pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
-    let man: ReturnManifest = read_json(&dir.join("manifest.json"))?;
+    let mut man: ReturnManifest = read_json(&dir.join("manifest.json"))?;
+    keep_latin1(&mut man);
     if man.format != FORMAT {
         return Err(BridgeError::Package(format!("Rückpaket-Format {} (erwartet {FORMAT})", man.format)));
     }
@@ -58,6 +93,10 @@ pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
         let corner_normal = r.f32s::<3>("corner_normal")?;
         if let Some(n) = &corner_normal {
             check(n.len(), "corner_normal")?;
+        }
+        let normal_same: Vec<bool> = r.i32_1("corner_normal_same")?.unwrap_or_default().into_iter().map(|v| v != 0).collect();
+        if !normal_same.is_empty() {
+            check(normal_same.len(), "corner_normal_same")?;
         }
         let mut corner_uv: [Option<Vec<[f32; 2]>>; 4] = Default::default();
         let mut free = 0;
@@ -106,6 +145,7 @@ pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
             corner_vert,
             corner_claim: vid.into_iter().map(|v| (v > 0).then(|| v as u32 - 1)).collect(),
             corner_normal,
+            normal_same,
             corner_uv,
             corner_color,
             corner_generic,
@@ -135,9 +175,16 @@ enum Op {
     NewMaterial { uid: String, id: u32, name: String, attrs: Vec<(String, String)>, cmds: Vec<MatCmd> },
     Material { id: u32, cmd: MatCmd },
     Mesh { shape_id: u32, mesh: Box<shapes::Mesh> },
+    Spline { shape_id: u32, spline: shapes::Spline },
     Create { uid: String, parent: ParentRef, tag: String, attrs: Vec<(String, String)> },
     Move { node: NodeId, parent: ParentRef },
     Node(Command),
+    /// Benutzerattribut setzen (`Some((Typ, Wert))`) oder entfernen.
+    UserAttr { node: ParentRef, name: String, value: Option<(String, String)> },
+    /// `skinBindNodeIds` (nach dem Anlegen aller Nodes; neue Bones haben vorher keine nodeId).
+    Bones { node: ParentRef, bones: Vec<ParentRef> },
+    /// Instanz-Parameter (`<PerInstanceMaterialParameters>`) einer Vorlage auf ihre Kopie übertragen.
+    InstanceParams { uid: String, source: NodeId },
     Delete { index: usize },
 }
 
@@ -177,6 +224,8 @@ pub struct Plan {
     pub warnings: Vec<String>,
     pub deletions: Vec<Deletion>,
     ops: Vec<Op>,
+    /// Felder, die dieser Plan setzt ([`Session::applied`]).
+    touched: Vec<(String, String)>,
     new_materials: Vec<(String, u32)>,
     new_meshes: Vec<(String, u32)>,
     /// Neue Materialien nach dem Anwenden mit gleichen zusammenfassen ([`ReturnManifest::merge_materials`]).
@@ -388,15 +437,203 @@ fn material_cmds(map: &MapDocument, base: &MaterialOut, m: &MaterialIn) -> Vec<(
     out
 }
 
+/// Vergleich eines Attributs aus Blender mit seinem Text in der i3d.
+enum AttrDiff {
+    Same,
+    Unreadable,
+    /// Neuer Text (`None` = Attribut entfernen, Standardwert).
+    Set(Option<String>),
+}
+
+fn attr_diff(kind: NodeKind, name: &str, raw: Option<&str>, v: &Value) -> AttrDiff {
+    if let Some(spec) = attributes::field(name).filter(|s| s.applies.matches(kind)) {
+        let Some(new) = field_from_json(spec, v) else { return AttrDiff::Unreadable };
+        return if field_eq(&new, &spec.parse(raw)) { AttrDiff::Same } else { AttrDiff::Set(spec.format(&new)) };
+    }
+    let Some(text) = raw_from_json(v) else { return AttrDiff::Unreadable };
+    let same = match (raw, v) {
+        (Some(r), Value::Bool(b)) => (r.trim() == "true") == *b,
+        (Some(r), Value::Number(x)) => r.trim().parse::<f64>().ok().is_some_and(|y| fmt_g(y as f32) == fmt_g(x.as_f64().unwrap_or(0.0) as f32)),
+        (Some(r), _) => r == text,
+        (None, _) => false,
+    };
+    if same {
+        AttrDiff::Same
+    } else {
+        AttrDiff::Set(Some(text))
+    }
+}
+
+/// Text eines Benutzerattributs (`boolean`, `integer`, `float`, sonst Text).
+fn user_text(kind: &str, v: &Value) -> Option<String> {
+    Some(match (kind, v) {
+        (_, Value::String(s)) => s.clone(),
+        ("boolean", Value::Number(n)) => (n.as_f64()? != 0.0).to_string(),
+        ("integer", Value::Number(n)) => format!("{}", n.as_f64()?.round() as i64),
+        _ => return raw_from_json(v),
+    })
+}
+
+fn user_same(kind: &str, raw: &str, v: &Value) -> bool {
+    match (kind, v) {
+        ("boolean", Value::Bool(b)) => (raw.trim() == "true") == *b,
+        ("integer" | "float", Value::Number(n)) => match (raw.trim().parse::<f64>(), n.as_f64()) {
+            (Ok(r), Some(x)) => r == x || (kind == "float" && fmt_g(r as f32) == fmt_g(x as f32)),
+            _ => false,
+        },
+        _ => user_text(kind, v).as_deref() == Some(raw),
+    }
+}
+
+/// Shape-Entity zu einer Mesh-/Spline-uid aus Blender.
+#[derive(Clone, Debug)]
+struct ShapeInfo {
+    id: u32,
+    /// Je Subset: Blender-Slot (`None` = fest vorgegebenes Material aus `materials`). Splines: leer.
+    origin: Vec<Option<usize>>,
+    materials: Vec<u32>,
+    /// `skinBindNodeIds` (leer = kein Skin).
+    bones: Vec<Option<NodeId>>,
+}
+
+impl ShapeInfo {
+    fn spline(id: u32) -> ShapeInfo {
+        ShapeInfo { id, origin: Vec::new(), materials: Vec::new(), bones: Vec::new() }
+    }
+
+    /// `materialIds` eines Nodes mit den Slot-Materialien `slots`.
+    fn node_materials(&self, slots: &[u32]) -> Vec<u32> {
+        self.origin.iter().zip(&self.materials).map(|(o, &m)| o.and_then(|s| slots.get(s).copied()).unwrap_or(m)).collect()
+    }
+}
+
+fn same_entity(current: Option<&shapes::Mesh>, mesh: &shapes::Mesh) -> bool {
+    current.is_some_and(|c| merge::same_mesh(c, mesh))
+}
+
+/// Ergebnis von [`Ctx::merge_mesh`].
+struct Merged {
+    res: MergeResult,
+    mesh: shapes::Mesh,
+    bones: Vec<Option<NodeId>>,
+    slots_changed: bool,
+    channels_added: bool,
+}
+
+/// Spline aus Blender-Daten auf Grundlage von `base` (Name, unbekannte Bits) und die Abweichung bei Bézierkurven.
+fn curve_spline(c: &CurveIn, mut base: shapes::Spline) -> Result<(shapes::Spline, f32), String> {
+    let vec = |v: &[[f32; 3]]| v.iter().map(|&p| Vec3::from(p)).collect::<Vec<_>>();
+    if c.points.len() < 2 || c.points.iter().chain(&c.left).chain(&c.right).flatten().any(|v| !v.is_finite()) {
+        return Err("braucht mindestens 2 gültige Punkte".into());
+    }
+    let mut error = 0.0;
+    match c.kind.as_str() {
+        "cubic" => (base.kind, base.points) = (shapes::SplineKind::Cubic, c.points.clone()),
+        "linear" => (base.kind, base.points) = (shapes::SplineKind::Linear, c.points.clone()),
+        "bezier" if c.left.len() == c.points.len() && c.right.len() == c.points.len() => {
+            let pts: Vec<[Vec3; 3]> = vec(&c.left).into_iter().zip(vec(&c.points)).zip(vec(&c.right)).map(|((l, p), r)| [l, p, r]).collect();
+            let fit = scene::spline::fit_bezier(c.closed, &pts);
+            error = fit.error;
+            base.kind = fit.kind;
+            base.points = fit.cvs.iter().map(|p| p.to_array()).collect();
+        }
+        k => return Err(format!("unbekannte Kurvenart {k}")),
+    }
+    base.flags1 = (base.flags1 & !1) | c.closed as u32;
+    Ok((base, error))
+}
+
 struct Ctx<'a> {
     map: &'a MapDocument,
     session: &'a Session,
     /// Material-uid → Id (bestehend, früher angelegt oder neu vergeben).
     mat_ids: HashMap<String, u32>,
     default_material: Option<u32>,
+    touched: RefCell<Vec<(String, String)>>,
 }
 
 impl Ctx<'_> {
+    /// Feld wurde früher schon aus Blender übernommen.
+    fn applied(&self, uid: &str, key: &str) -> bool {
+        self.session.applied.contains(&(uid.to_string(), key.to_string()))
+    }
+
+    fn touch(&self, uid: &str, key: &str) {
+        self.touched.borrow_mut().push((uid.into(), key.into()));
+    }
+
+    /// uid eines Nodes in dieser Sitzung.
+    fn uid_of(&self, n: NodeId) -> Option<&str> {
+        let s = self.session;
+        s.nodes
+            .iter()
+            .find(|b| b.node == n)
+            .map(|b| b.uid.as_str())
+            .or_else(|| s.proxies.iter().chain(&s.created_nodes).find(|(_, &v)| v == n).map(|(k, _)| k.as_str()))
+    }
+
+    /// Vertex-Gruppen → Bones (neue werden angehängt) und Abgleich mit dem Exportstand `base`.
+    fn merge_mesh(
+        &self,
+        base: &MeshBase,
+        raw: &RawMesh,
+        slots: &[u32],
+        slot_changes: &HashMap<u32, String>,
+        slot_of: &HashMap<u32, String>,
+    ) -> Merged {
+        let (map, session) = (self.map, self.session);
+        let orig_materials: Vec<u32> = session.nodes.iter().find(|b| b.node == base.owner).map(|b| b.materials.clone()).unwrap_or_default();
+        let mut bones = base.bones.clone();
+        let mut group_bone: Vec<Option<u16>> = Vec::new();
+        for (name, buid) in &raw.info.groups {
+            let node = buid.as_deref().and_then(|u| self.node_of(u)).or_else(|| {
+                session
+                    .nodes
+                    .iter()
+                    .find(|b| &b.name == name)
+                    .map(|b| b.node)
+                    .or_else(|| session.proxies.values().copied().find(|&p| &map.name(p) == name))
+            });
+            group_bone.push(node.and_then(|n| {
+                let i = bones.iter().position(|b| *b == Some(n)).unwrap_or_else(|| {
+                    bones.push(Some(n));
+                    bones.len() - 1
+                });
+                (i < 256).then_some(i as u16)
+            }));
+        }
+        let skinned = base.display.mode != crate::display::SkinMode::None;
+        let mut ret = raw.ret.clone();
+        ret.restore_normals(&base.display);
+        ret.vert_skin = raw
+            .groups
+            .iter()
+            .map(|g| {
+                let pairs: Vec<(u16, f32)> =
+                    g.iter().filter_map(|&(gi, w)| group_bone.get(gi as usize).copied().flatten().map(|b| (b, w))).collect();
+                normalize_skin(&pairs)
+            })
+            .collect();
+        ret.skin_known = skinned && ret.vert_skin.iter().any(|s| *s != NO_SKIN);
+        if !ret.skin_known {
+            bones.truncate(base.bones.len());
+        }
+        let mut bone_mats = base.display.bone_mats.clone();
+        if bones.len() > bone_mats.len() {
+            let extra = bone_matrices(map, base.owner, &bones[bone_mats.len()..]);
+            bone_mats.extend(extra);
+        }
+        let extended = merge::add_channels(&base.mesh, &base.display, &ret);
+        let (mesh, display) = extended.as_ref().map_or((&base.mesh, &base.display), |(m, d)| (m, d));
+        let res = merge::merge(
+            &MergeInput { mesh, display, orig_materials: &orig_materials, slot_materials: slots, bone_mats: &bone_mats },
+            &ret,
+        );
+        let mut mesh = res.mesh.clone();
+        let slots_changed = apply_slot_names(&mut mesh, &res.subset_origin, &res.materials, slot_changes, slot_of);
+        Merged { res, mesh, bones, slots_changed, channels_added: extended.is_some() }
+    }
+
     /// Node einer uid (bestehend, Proxy, früher angelegt).
     fn node_of(&self, uid: &str) -> Option<NodeId> {
         self.session
@@ -416,7 +653,8 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut lines = Vec::new();
     let mut warnings = Vec::new();
     let mut ops = Vec::new();
-    let mut ctx = Ctx { map, session, mat_ids: HashMap::new(), default_material: None };
+    let mut ctx = Ctx { map, session, mat_ids: HashMap::new(), default_material: None, touched: RefCell::default() };
+    warnings.extend(pkg.man.warnings.iter().cloned());
 
     // ---- Materialien
     let mut next_mat = map.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
@@ -534,71 +772,41 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         v
     };
 
-    // ---- Meshes
+    // ---- Meshes (erst bestehende, dann neue; feste Reihenfolge, damit neue shapeIds reproduzierbar sind)
     let mut next_shape = map.next_shape_id();
-    let mut shape_of_mesh: HashMap<String, u32> = HashMap::new();
+    let mut shape_infos: HashMap<String, ShapeInfo> = HashMap::new();
     let mut new_meshes = Vec::new();
     let mut node_cmds: Vec<Op> = Vec::new();
-    for (uid, raw) in &pkg.meshes {
+    // shapeIds, die dieser Plan ändert (unveränderte Kopien dürfen sie dann nicht mitbenutzen)
+    let mut changed_shapes: HashSet<u32> = HashSet::new();
+    let mut mesh_uids: Vec<&String> = pkg.meshes.keys().collect();
+    mesh_uids.sort_by_key(|u| (!session.meshes.contains_key(*u), *u));
+    for uid in mesh_uids {
+        let raw = &pkg.meshes[uid];
         // Objekte mit diesem Mesh (bestehende zuerst)
         let mut users: Vec<&ObjectIn> = pkg.man.objects.iter().filter(|o| o.mesh.as_deref() == Some(uid)).collect();
         users.sort_by_key(|o| session.node(&o.uid).is_none());
         let Some(first) = users.first().copied() else { continue };
         if let Some(base) = session.meshes.get(uid) {
-            shape_of_mesh.insert(uid.clone(), base.shape_id);
             let owner_obj = users.iter().find(|o| session.node(&o.uid).is_some_and(|b| b.node == base.owner)).copied().unwrap_or(first);
             let orig_materials: Vec<u32> = session.nodes.iter().find(|b| b.node == base.owner).map(|b| b.materials.clone()).unwrap_or_default();
             let slots = slot_ids(&ctx, owner_obj, &orig_materials);
-            // Bones: Vertex-Gruppen → Index in skinBindNodeIds (neue Bones werden angehängt)
-            let mut bones = base.bones.clone();
-            let mut group_bone: Vec<Option<u16>> = Vec::new();
-            for (name, buid) in &raw.info.groups {
-                let node = buid.as_deref().and_then(|u| ctx.node_of(u)).or_else(|| {
-                    session.nodes.iter().find(|b| &b.name == name).map(|b| b.node).or_else(|| {
-                        session.proxies.values().copied().find(|&p| &map.name(p) == name)
-                    })
-                });
-                group_bone.push(node.and_then(|n| {
-                    let i = bones.iter().position(|b| *b == Some(n)).unwrap_or_else(|| {
-                        bones.push(Some(n));
-                        bones.len() - 1
-                    });
-                    (i < 256).then_some(i as u16)
-                }));
-            }
-            let skinned = base.display.mode != crate::display::SkinMode::None;
-            let mut ret = raw.ret.clone();
-            ret.vert_skin = raw
-                .groups
-                .iter()
-                .map(|g| {
-                    let pairs: Vec<(u16, f32)> =
-                        g.iter().filter_map(|&(gi, w)| group_bone.get(gi as usize).copied().flatten().map(|b| (b, w))).collect();
-                    normalize_skin(&pairs)
-                })
-                .collect();
-            ret.skin_known = skinned && ret.vert_skin.iter().any(|s| *s != NO_SKIN);
-            if !ret.skin_known {
-                bones.truncate(base.bones.len());
-            }
-            let mut bone_mats = base.display.bone_mats.clone();
-            if bones.len() > bone_mats.len() {
-                let extra = bone_matrices(map, base.owner, &bones[bone_mats.len()..]);
-                bone_mats.extend(extra);
-            }
-            let res = merge::merge(
-                &MergeInput { mesh: &base.mesh, display: &base.display, orig_materials: &orig_materials, slot_materials: &slots, bone_mats: &bone_mats },
-                &ret,
-            );
+            let Merged { res, mesh, bones, slots_changed, channels_added } = ctx.merge_mesh(base, raw, &slots, &slot_changes, &slot_of);
             warnings.extend(res.warnings.iter().cloned());
-            let mut mesh = res.mesh.clone();
-            let slots_changed = apply_slot_names(&mut mesh, &res.subset_origin, &res.materials, &slot_changes, &slot_of);
+            shape_infos.insert(
+                uid.clone(),
+                ShapeInfo { id: base.shape_id, origin: res.subset_origin.clone(), materials: res.materials.clone(), bones: bones.clone() },
+            );
             let current = map.shape_entity(base.shape_id).and_then(|e| e.as_mesh());
-            if (res.changed || slots_changed) && mesh != base.mesh && current != Some(&mesh) {
+            let changed = (res.changed || slots_changed || channels_added) && !merge::same_mesh(&mesh, &base.mesh);
+            if (changed || ctx.applied(uid, "@mesh")) && !same_entity(current, &mesh) {
                 let s = &res.stats;
                 let mut parts = Vec::new();
                 if slots_changed {
                     parts.push("Slot-Namen".to_string());
+                }
+                if channels_added {
+                    parts.push("neue UV-Sätze/Vertexfarben".to_string());
                 }
                 if s.moved_tris > 0 {
                     parts.push(format!("{} Dreiecke in neue Subsets (Material)", s.moved_tris));
@@ -622,18 +830,24 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                     parts.push("Vertex-Daten geändert".into());
                 }
                 lines.push(PlanLine { text: format!("Mesh {} (shapeId {}): {}", base.mesh.name, base.shape_id, parts.join(", ")), conflict: false });
+                ctx.touch(uid, "@mesh");
+                changed_shapes.insert(base.shape_id);
                 ops.push(Op::Mesh { shape_id: base.shape_id, mesh: Box::new(mesh) });
             }
             // materialIds aller Nodes mit diesem Shape
             let new_count = res.subset_origin.iter().filter(|o| o.is_none()).count();
             for &n in map.nodes() {
-                if map.kind(n) != NodeKind::Shape || map.attr(n, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) != Some(base.shape_id) {
+                if map.kind(n) != NodeKind::Shape || shape_id_of(map, n) != Some(base.shape_id) {
                     continue;
                 }
                 let cur = map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default();
-                let obj = users.iter().find(|o| session.node(&o.uid).is_some_and(|b| b.node == n));
+                let obj = users.iter().find(|o| ctx.node_of(&o.uid) == Some(n));
+                // Kopie mit eigenem (bisher unverändertem) Mesh: ihre Einträge setzt der Objektabgleich
+                if obj.is_none() && session.created_nodes.values().any(|&c| c == n) {
+                    continue;
+                }
                 let own_slots = obj.map(|o| slot_ids(&ctx, o, &cur));
-                let new: Vec<u32> = res
+                let mut new: Vec<u32> = res
                     .subset_origin
                     .iter()
                     .enumerate()
@@ -643,73 +857,172 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         (None, _) => res.materials[i],
                     })
                     .collect();
-                if new != cur {
+                // überzählige Einträge bleiben stehen
+                new.extend(cur.iter().skip(current.unwrap_or(&base.mesh).subsets.len()));
+                // weniger Einträge als Subsets (kommt im Basegame vor): der letzte gilt für den Rest
+                let short = cur.len() < new.len() && !cur.is_empty() && new.iter().enumerate().all(|(i, m)| m == cur.get(i).or(cur.last()).unwrap());
+                if new != cur && !(short && new_count == 0) {
                     let others = if obj.is_none() && new_count > 0 { " (weitere Instanz des Shapes)" } else { "" };
                     lines.push(PlanLine { text: format!("{}: materialIds {} → {}{others}", map.name(n), fmt_list(&cur), fmt_list(&new)), conflict: false });
                     node_cmds.push(Op::Node(Command::SetAttribute { node: n, name: "materialIds".into(), value: Some(fmt_list(&new)) }));
                 }
                 if bones.len() > base.bones.len() && map.attr(n, "skinBindNodeIds").is_some() {
                     let ids: Option<Vec<String>> = bones.iter().map(|b| b.and_then(|b| map.node_id_attr(b)).map(|v| v.to_string())).collect();
-                    match ids {
+                    match ids.map(|i| i.join(" ")) {
+                        Some(ids) if map.attr(n, "skinBindNodeIds").as_deref() == Some(&ids) => {}
                         Some(ids) => {
                             lines.push(PlanLine { text: format!("{}: {} neue Bones", map.name(n), bones.len() - base.bones.len()), conflict: false });
-                            node_cmds.push(Op::Node(Command::SetAttribute { node: n, name: "skinBindNodeIds".into(), value: Some(ids.join(" ")) }));
+                            node_cmds.push(Op::Node(Command::SetAttribute { node: n, name: "skinBindNodeIds".into(), value: Some(ids) }));
                         }
                         None => warnings.push(format!("{}: Bones ohne nodeId, Gewichte nicht übernommen", map.name(n))),
                     }
                 }
             }
-        } else {
-            let (id, existed) = match session.created_meshes.get(uid).filter(|id| map.shape_entity(**id).is_some()) {
-                Some(&id) => (id, true),
-                None => {
-                    let id = next_shape;
+            continue;
+        }
+        let created = session.created_meshes.get(uid).copied().filter(|&id| map.shape_entity(id).is_some());
+        let slots = slot_ids(&ctx, first, &[]);
+        // In Blender kopiertes Mesh (Umschalt+D): gegen die Vorlage abgleichen, damit Skin-Art, Baumdaten, Kollision,
+        // Tangenten, Slot-Namen usw. erhalten bleiben. Unverändert = dieselbe shapeId.
+        if let Some(base) = raw.info.sources.iter().find_map(|s| session.meshes.get(s)) {
+            let Merged { res, mut mesh, bones, .. } = ctx.merge_mesh(base, raw, &slots, &slot_changes, &slot_of);
+            let untouched = merge::same_mesh(&mesh, &base.mesh)
+                && bones.len() == base.bones.len()
+                && !changed_shapes.contains(&base.shape_id)
+                && same_entity(map.shape_entity(base.shape_id).and_then(|e| e.as_mesh()), &base.mesh);
+            let mut info = ShapeInfo { id: base.shape_id, origin: res.subset_origin, materials: res.materials, bones };
+            if created.is_some() || !untouched {
+                warnings.extend(res.warnings);
+                info.id = created.unwrap_or_else(|| {
                     next_shape += 1;
-                    new_meshes.push((uid.clone(), id));
-                    (id, false)
-                }
-            };
-            shape_of_mesh.insert(uid.clone(), id);
-            let slots = slot_ids(&ctx, first, &[]);
-            let mut ret = raw.ret.clone();
-            // Gewichte nur, wenn Gruppen auf Bones zeigen (neue Meshes: weighted)
-            let group_node: Vec<Option<NodeId>> = raw.info.groups.iter().map(|(_, u)| u.as_deref().and_then(|u| ctx.node_of(u))).collect();
-            let mut bones: Vec<NodeId> = Vec::new();
-            ret.vert_skin = raw
-                .groups
-                .iter()
-                .map(|g| {
-                    let pairs: Vec<(u16, f32)> = g
-                        .iter()
-                        .filter_map(|&(gi, w)| {
-                            let n = group_node.get(gi as usize).copied().flatten()?;
-                            let i = bones.iter().position(|b| *b == n).unwrap_or_else(|| {
-                                bones.push(n);
-                                bones.len() - 1
-                            });
-                            (i < 256).then_some((i as u16, w))
-                        })
-                        .collect();
-                    normalize_skin(&pairs)
-                })
-                .collect();
-            ret.skin_known = ret.vert_skin.iter().any(|s| *s != NO_SKIN);
-            let name = format!("{}Shape", raw.info.name);
-            let (mut mesh, mats) = merge::build_new(&ret, &slots, &name, id, map.shapes_version(), ret.skin_known);
-            let origin = vec![None; mats.len()];
-            apply_slot_names(&mut mesh, &origin, &mats, &slot_changes, &slot_of);
-            let unchanged = existed && map.shape_entity(id).and_then(|e| e.as_mesh()) == Some(&mesh);
-            if !unchanged {
-                lines.push(PlanLine {
-                    text: format!("{} Mesh {name} (shapeId {id}, {} Dreiecke)", if existed { "Geändertes" } else { "Neues" }, mesh.num_triangles()),
-                    conflict: false,
+                    new_meshes.push((uid.clone(), next_shape - 1));
+                    next_shape - 1
                 });
-                ops.push(Op::Mesh { shape_id: id, mesh: Box::new(mesh) });
+                mesh.id = info.id;
+                if !same_entity(map.shape_entity(info.id).and_then(|e| e.as_mesh()), &mesh) {
+                    let verb = if created.is_some() { "Geändertes" } else { "Neues" };
+                    lines.push(PlanLine {
+                        text: format!("{verb} Mesh {} (shapeId {}, Kopie von {}, {} Dreiecke)", mesh.name, info.id, base.shape_id, mesh.num_triangles()),
+                        conflict: false,
+                    });
+                    ops.push(Op::Mesh { shape_id: info.id, mesh: Box::new(mesh) });
+                }
             }
+            shape_infos.insert(uid.clone(), info);
+            continue;
+        }
+        let id = created.unwrap_or_else(|| {
+            next_shape += 1;
+            new_meshes.push((uid.clone(), next_shape - 1));
+            next_shape - 1
+        });
+        let mut ret = raw.ret.clone();
+        // Gewichte nur, wenn Gruppen auf Bones zeigen (neue Meshes: weighted)
+        let group_node: Vec<Option<NodeId>> = raw.info.groups.iter().map(|(_, u)| u.as_deref().and_then(|u| ctx.node_of(u))).collect();
+        let mut bones: Vec<NodeId> = Vec::new();
+        ret.vert_skin = raw
+            .groups
+            .iter()
+            .map(|g| {
+                let pairs: Vec<(u16, f32)> = g
+                    .iter()
+                    .filter_map(|&(gi, w)| {
+                        let n = group_node.get(gi as usize).copied().flatten()?;
+                        let i = bones.iter().position(|b| *b == n).unwrap_or_else(|| {
+                            bones.push(n);
+                            bones.len() - 1
+                        });
+                        (i < 256).then_some((i as u16, w))
+                    })
+                    .collect();
+                normalize_skin(&pairs)
+            })
+            .collect();
+        ret.skin_known = ret.vert_skin.iter().any(|s| *s != NO_SKIN);
+        let name = format!("{}Shape", raw.info.name);
+        let (mut mesh, mats) = merge::build_new(&ret, &slots, &name, id, map.shapes_version(), ret.skin_known);
+        let origin = vec![None; mats.len()];
+        apply_slot_names(&mut mesh, &origin, &mats, &slot_changes, &slot_of);
+        let used: BTreeSet<u32> = raw.ret.tri_slot.iter().copied().collect();
+        shape_infos.insert(
+            uid.clone(),
+            ShapeInfo {
+                id,
+                origin: used.iter().map(|&s| Some(s as usize)).collect(),
+                materials: mats,
+                bones: if ret.skin_known { bones.iter().copied().map(Some).collect() } else { Vec::new() },
+            },
+        );
+        if !same_entity(map.shape_entity(id).and_then(|e| e.as_mesh()), &mesh) {
+            let verb = if created.is_some() { "Geändertes" } else { "Neues" };
+            lines.push(PlanLine { text: format!("{verb} Mesh {name} (shapeId {id}, {} Dreiecke)", mesh.num_triangles()), conflict: false });
+            ops.push(Op::Mesh { shape_id: id, mesh: Box::new(mesh) });
             if ret.skin_known {
                 warnings.push(format!("{}: neues gewichtetes Mesh – Bind-Pose = aktuelle Lage der Bones", raw.info.name));
             }
         }
+    }
+
+    // ---- Splines
+    for c in &pkg.man.curves {
+        if !pkg.man.objects.iter().any(|o| o.curve.as_deref() == Some(&c.uid)) {
+            continue;
+        }
+        let known = session.curves.get(&c.uid);
+        let created = session.created_meshes.get(&c.uid).copied().filter(|&id| map.shape_entity(id).is_some());
+        let id = known.map(|s| s.id).or(created).unwrap_or(next_shape);
+        let template = known.or_else(|| c.sources.iter().find_map(|s| session.curves.get(s))).cloned().unwrap_or_else(|| shapes::Spline {
+            kind: shapes::SplineKind::Cubic,
+            name: format!("{}Shape", c.name),
+            id,
+            flags1: 0,
+            points: Vec::new(),
+            flags2: (map.shapes_version() >= 10).then_some(0),
+            tail: Vec::new(),
+        });
+        // Unverändertes bleibt, wie es ist – auch Splines mit nur einem Punkt
+        let same = |b: &&shapes::Spline| {
+            c.kind == crate::export::spline_kind_name(b.kind) && c.closed == b.is_closed() && c.points == b.points
+        };
+        let result = match Some(&template).filter(same) {
+            Some(t) => Ok((t.clone(), 0.0)),
+            None => curve_spline(c, template),
+        };
+        let (mut spline, error) = match result {
+            Ok(v) => v,
+            Err(e) => {
+                warnings.push(format!("Kurve {}: {e}, nicht übernommen", c.name));
+                if let Some(s) = known {
+                    shape_infos.insert(c.uid.clone(), ShapeInfo::spline(s.id));
+                }
+                continue;
+            }
+        };
+        spline.id = id;
+        if known.is_none() && created.is_none() {
+            next_shape += 1;
+            new_meshes.push((c.uid.clone(), id));
+        }
+        if error > scene::spline::BEZIER_TOLERANCE {
+            warnings.push(format!("Kurve {}: Bézierkurve nur auf {:.1} cm genau angenähert", c.name, error * 100.0));
+        }
+        shape_infos.insert(c.uid.clone(), ShapeInfo::spline(id));
+        let current = map.shape_entity(id).and_then(|e| e.as_spline());
+        let dirty = known.is_none_or(|b| *b != spline) || ctx.applied(&c.uid, "@spline");
+        if !dirty || current == Some(&spline) {
+            continue;
+        }
+        let what = format!(
+            "{}{}, {} Punkte",
+            if spline.kind == shapes::SplineKind::Linear { "linear" } else { "kubisch" },
+            if spline.is_closed() { ", geschlossen" } else { "" },
+            spline.points.len()
+        );
+        let verb = if known.is_some() || created.is_some() { "geändert" } else { "neu" };
+        let conflict = known.is_some_and(|b| current != Some(b)) && !ctx.applied(&c.uid, "@spline");
+        lines.push(PlanLine { text: format!("Spline {} (shapeId {id}) {verb}: {what}", c.name), conflict });
+        ctx.touch(&c.uid, "@spline");
+        ops.push(Op::Spline { shape_id: id, spline });
     }
     ops.extend(node_cmds);
 
@@ -717,6 +1030,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut creates = Vec::new();
     let mut moves = Vec::new();
     let mut cmds = Vec::new();
+    let mut late = Vec::new();
     let present: HashSet<&str> = pkg.man.objects.iter().map(|o| o.uid.as_str()).collect();
     let parent_ref = |ctx: &Ctx, p: &Option<String>| -> Result<ParentRef, String> {
         match p.as_deref() {
@@ -761,7 +1075,8 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                     warnings.push(format!("{} wurde in Better GE gelöscht – Änderungen übersprungen", base.name));
                     continue;
                 }
-                diff_node(&ctx, &base, o, &shape_of_mesh, &mut lines, &mut moves, &mut cmds, &mut warnings, &parent_ref);
+                let mut out = NodeOps { lines: &mut lines, moves: &mut moves, cmds: &mut cmds, warnings: &mut warnings };
+                diff_node(&ctx, &base, o, &shape_infos, &slot_ids, &mut out, &parent_ref);
             }
             None => {
                 let parent = match parent_ref(&ctx, &o.parent) {
@@ -771,57 +1086,113 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         ParentRef::Scene
                     }
                 };
-                let tag = if o.mesh.is_some() { "Shape" } else { "TransformGroup" };
+                let data = o.mesh.as_ref().or(o.curve.as_ref());
+                let info = data.and_then(|d| shape_infos.get(d));
+                if data.is_some() && info.is_none() {
+                    warnings.push(format!("{}: Mesh bzw. Kurve fehlt im Rückpaket", o.name));
+                }
+                let mut tag = if data.is_some() { "Shape" } else { o.tag.as_str() };
+                let mut src = o
+                    .sources
+                    .iter()
+                    .find_map(|u| {
+                        session.node(u).cloned().or_else(|| {
+                            let n = *session.created_nodes.get(u)?;
+                            map.is_node(n).then(|| current_base(map, session, n, u))
+                        })
+                    })
+                    .filter(|s| s.tag == tag);
+                // Shapes ohne Geometrie aus Blender und Navigationsmeshes brauchen die shapeId ihrer Vorlage; ein zweites
+                // Terrain gibt es nicht
+                let copyable = match NodeKind::from_tag(tag) {
+                    NodeKind::Shape => info.is_some() || src.as_ref().is_some_and(|s| data.is_none() && s.shape_id.is_some()),
+                    NodeKind::NavigationMesh | NodeKind::Other => src.is_some(),
+                    NodeKind::TerrainTransformGroup => false,
+                    _ => true,
+                };
+                if !copyable {
+                    warnings.push(format!("{}: {tag} lässt sich so nicht neu anlegen, wird zu TransformGroup", o.name));
+                    tag = "TransformGroup";
+                    src = None;
+                }
+                let kind = NodeKind::from_tag(tag);
                 let mut attrs = vec![("name".to_string(), o.name.clone())];
                 let t = Transform { translation: Vec3::from(o.translation), rotation_deg: Vec3::from(o.rotation), scale: Vec3::from(o.scale) };
                 for (k, v, d) in [("translation", t.translation, 0.0), ("rotation", t.rotation_deg, 0.0), ("scale", t.scale, 1.0)] {
-                    if v != Vec3::splat(d) {
+                    if !v.abs_diff_eq(Vec3::splat(d), 1e-6) && !(k == "scale" && kind == NodeKind::Camera) {
                         attrs.push((k.into(), v.to_array().map(fmt_g).join(" ")));
                     }
                 }
-                let kind = NodeKind::from_tag(tag);
-                for (k, v) in &o.attrs {
-                    let text = match attributes::field(k).filter(|s| s.applies.matches(kind)) {
-                        Some(spec) => field_from_json(spec, v).and_then(|fv| spec.format(&fv)),
-                        None => raw_from_json(v),
+                for (k, v) in o.attrs.iter().filter(|(k, _)| copyable && !STRUCTURAL.contains(&k.as_str())) {
+                    // unverändert gegenüber der Vorlage: ihr Text (auch: fehlt dort)
+                    let raw = src.as_ref().and_then(|s| s.attrs.iter().find(|a| &a.0 == k).map(|a| a.1.as_str()));
+                    let text = match attr_diff(kind, k, raw, v) {
+                        AttrDiff::Same if src.is_some() => raw.map(str::to_string),
+                        AttrDiff::Same => match attributes::field(k).filter(|s| s.applies.matches(kind)) {
+                            Some(spec) => field_from_json(spec, v).and_then(|fv| spec.format(&fv)),
+                            None => raw_from_json(v),
+                        },
+                        AttrDiff::Set(t) => t,
+                        AttrDiff::Unreadable => {
+                            warnings.push(format!("{}: Wert von {k} unlesbar", o.name));
+                            None
+                        }
                     };
-                    if let Some(text) = text {
-                        if !STRUCTURAL.contains(&k.as_str()) {
-                            attrs.push((k.clone(), text));
+                    attrs.extend(text.map(|t| (k.clone(), t)));
+                    ctx.touch(&o.uid, k);
+                }
+                if kind == NodeKind::Light && src.is_none() {
+                    add_light_defaults(&mut attrs);
+                }
+                if let Some(info) = info {
+                    attrs.push(("shapeId".into(), info.id.to_string()));
+                    if o.mesh.is_some() {
+                        let fallback: Vec<u32> = ctx.default_material.into_iter().collect();
+                        attrs.push(("materialIds".into(), fmt_list(&info.node_materials(&slot_ids(&ctx, o, &fallback)))));
+                    }
+                    if src.is_none() {
+                        let defaults: &[(&str, &str)] = if o.curve.is_some() {
+                            &[("castsShadows", "false"), ("receiveShadows", "false"), ("distanceBlending", "false")]
+                        } else {
+                            &[("castsShadows", "true"), ("receiveShadows", "true")]
+                        };
+                        for (k, v) in defaults {
+                            if !attrs.iter().any(|a| a.0 == *k) {
+                                attrs.push((k.to_string(), v.to_string()));
+                            }
                         }
                     }
                 }
-                if let Some(m) = &o.mesh {
-                    match shape_of_mesh.get(m) {
-                        Some(id) => {
-                            attrs.push(("shapeId".into(), id.to_string()));
-                            for k in ["castsShadows", "receiveShadows"] {
-                                if !attrs.iter().any(|a| a.0 == k) {
-                                    attrs.push((k.into(), "true".into()));
-                                }
-                            }
-                            let fallback: Vec<u32> = ctx.default_material.into_iter().collect();
-                            let n_sub = ops
-                                .iter()
-                                .find_map(|op| match op {
-                                    Op::Mesh { shape_id, mesh } if shape_id == id => Some(mesh.subsets.len()),
-                                    _ => None,
-                                })
-                                .or_else(|| map.shape_entity(*id).and_then(|e| e.as_mesh()).map(|m| m.subsets.len()));
-                            let mut mats = slot_ids(&ctx, o, &fallback);
-                            // Materialien der genutzten Slots in Subset-Reihenfolge
-                            if let Some(raw) = pkg.meshes.get(m) {
-                                let used: BTreeSet<u32> = raw.ret.tri_slot.iter().copied().collect();
-                                if !session.meshes.contains_key(m) {
-                                    mats = used.iter().map(|&s| mats.get(s as usize).or(mats.last()).copied().unwrap_or(0)).collect();
-                                }
-                            }
-                            if let Some(n) = n_sub {
-                                mats.resize(n, *mats.last().unwrap_or(&0));
-                            }
-                            attrs.push(("materialIds".into(), fmt_list(&mats)));
+                let me = ParentRef::Created(o.uid.clone());
+                // Vorlage noch in der Map: nicht in Blender sichtbare Daten von dort
+                let src_node = src.as_ref().map(|s| s.node).filter(|&n| map.is_node(n));
+                if let Some(s) = src_node {
+                    if info.is_none() {
+                        for k in ["shapeId", "materialIds"] {
+                            attrs.extend(map.attr(s, k).map(|v| (k.to_string(), v)));
                         }
-                        None => warnings.push(format!("{}: Mesh fehlt im Rückpaket", o.name)),
+                    }
+                    if kind == NodeKind::Shape && !map.instance_parameters(s).is_empty() {
+                        late.push(Op::InstanceParams { uid: o.uid.clone(), source: s });
+                    }
+                }
+                // Bones: mitkopierte Bones ersetzen die der Vorlage
+                let src_bones = src_node.map(|s| skin_bones(map, s)).unwrap_or_default();
+                let bones = match info {
+                    Some(i) if !i.bones.is_empty() && i.bones.len() != src_bones.len() => i.bones.clone(),
+                    _ => src_bones,
+                };
+                if !bones.is_empty() {
+                    match bones.iter().copied().collect::<Option<Vec<NodeId>>>() {
+                        Some(b) => late.push(Op::Bones { node: me.clone(), bones: b.into_iter().map(|b| remap_bone(&ctx, &objects, o, b)).collect() }),
+                        None => attrs.extend(src_node.and_then(|s| map.attr(s, "skinBindNodeIds")).map(|v| ("skinBindNodeIds".to_string(), v))),
+                    }
+                }
+                for (name, kind, v) in o.user_attrs.iter().flatten() {
+                    let raw = src.as_ref().and_then(|s| s.user_attrs.iter().find(|a| &a.0 == name)).map(|a| a.2.as_str());
+                    let text = raw.filter(|r| user_same(kind, r, v)).map(str::to_string).or_else(|| user_text(kind, v));
+                    if let Some(text) = text {
+                        late.push(Op::UserAttr { node: me.clone(), name: name.clone(), value: Some((kind.clone(), text)) });
                     }
                 }
                 lines.push(PlanLine { text: format!("Neu: {tag} {}", o.name), conflict: false });
@@ -832,6 +1203,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     ops.extend(creates);
     ops.extend(moves);
     ops.extend(cmds);
+    ops.extend(late);
 
     // ---- Löschungen (nur oberste)
     let mut deletions = Vec::new();
@@ -872,7 +1244,67 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     if pkg.man.merge_materials && !new_materials.is_empty() {
         lines.push(PlanLine { text: "Neue Materialien werden mit gleichen zusammengefasst (Name egal)".into(), conflict: false });
     }
-    Ok(Plan { seq: pkg.man.seq, revision: map.revision(), lines, warnings, deletions, ops, new_materials, new_meshes, merge_materials: pkg.man.merge_materials })
+    Ok(Plan {
+        seq: pkg.man.seq,
+        revision: map.revision(),
+        lines,
+        warnings,
+        deletions,
+        ops,
+        touched: ctx.touched.into_inner(),
+        new_materials,
+        new_meshes,
+        merge_materials: pkg.man.merge_materials,
+    })
+}
+
+/// Ergänzt bei neuen Lichtern, was GE für diesen Typ immer schreibt (wie „Einfügen → Licht“).
+fn add_light_defaults(attrs: &mut Vec<(String, String)>) {
+    let get = |attrs: &[(String, String)], k: &str| attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
+    let kind = match get(attrs, "type").as_deref() {
+        Some("spot") => "spot",
+        Some("directional") => "directional",
+        _ => "point",
+    };
+    let shadow = get(attrs, "castShadowMap").as_deref() == Some("true");
+    for (k, v) in scene::insert::light_attrs(kind) {
+        let shadow_only = k.contains("hadow") || k.starts_with("depthMap");
+        if k != "rotation" && k != "castShadowMap" && (shadow || !shadow_only) && get(attrs, k).is_none() {
+            attrs.push((k.into(), v.into()));
+        }
+    }
+}
+
+/// Bone `b` einer Vorlage für die Kopie `o`: der in Blender mitkopierte Bone aus demselben kopierten Teilbaum, sonst
+/// die einzige Kopie neben ihm, sonst `b` selbst.
+fn remap_bone(ctx: &Ctx, objects: &HashMap<&str, &ObjectIn>, o: &ObjectIn, b: NodeId) -> ParentRef {
+    let is_new = |u: &str| objects.contains_key(u) && ctx.node_of(u).is_none();
+    let Some(buid) = ctx.uid_of(b) else { return ParentRef::Node(b) };
+    let copies: Vec<&ObjectIn> = objects.values().copied().filter(|x| x.sources.iter().any(|s| s == buid) && is_new(&x.uid)).collect();
+    if copies.is_empty() {
+        return ParentRef::Node(b);
+    }
+    let parent_of = |u: &str| objects.get(u).and_then(|x| x.parent.clone());
+    // oberster neuer Vorfahr
+    let top = |o: &ObjectIn| {
+        let mut uid = o.uid.clone();
+        for _ in 0..objects.len() {
+            match parent_of(&uid).filter(|p| is_new(p)) {
+                Some(p) => uid = p,
+                None => break,
+            }
+        }
+        uid
+    };
+    let own = top(o);
+    if let Some(c) = copies.iter().filter(|c| top(c) == own).min_by_key(|c| &c.uid) {
+        return ParentRef::Created(c.uid.clone());
+    }
+    let beside: Vec<&&ObjectIn> = copies.iter().filter(|c| parent_of(&top(c)) == parent_of(&own)).collect();
+    match beside[..] {
+        [c] => ParentRef::Created(c.uid.clone()),
+        _ => ParentRef::Node(b),
+    }
 }
 
 /// Zustand eines früher angelegten Nodes als Baseline.
@@ -895,102 +1327,204 @@ fn current_base(map: &MapDocument, session: &Session, n: NodeId, uid: &str) -> N
         parent,
         transform: map.local_transform(n),
         attrs: map.attrs(n).into_iter().filter(|(k, _)| !STRUCTURAL.contains(&k.as_str())).collect(),
-        mesh: map.attr(n, "shapeId").and_then(|s| s.trim().parse().ok()).map(mesh_uid),
+        mesh: shape_id_of(map, n).filter(|_| map.spline(n).is_none()).map(mesh_uid),
+        curve: map.spline(n).map(|s| mesh_uid(s.id)),
+        shape_id: shape_id_of(map, n),
+        user_attrs: user_attrs(map, n),
         materials: map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default(),
     }
 }
 
 type ParentFn<'a> = dyn Fn(&Ctx, &Option<String>) -> Result<ParentRef, String> + 'a;
 
-#[allow(clippy::too_many_arguments)]
+type SlotFn<'a> = dyn Fn(&Ctx, &ObjectIn, &[u32]) -> Vec<u32> + 'a;
+
+struct NodeOps<'a> {
+    lines: &'a mut Vec<PlanLine>,
+    moves: &'a mut Vec<Op>,
+    cmds: &'a mut Vec<Op>,
+    warnings: &'a mut Vec<String>,
+}
+
+/// Unterschiede eines bestehenden Nodes. Ein Feld wird übernommen, wenn es vom Exportstand abweicht oder schon einmal aus
+/// Blender kam ([`Session::applied`]) – und in der Map noch nicht so steht.
 fn diff_node(
     ctx: &Ctx,
     base: &NodeBase,
     o: &ObjectIn,
-    shape_of_mesh: &HashMap<String, u32>,
-    lines: &mut Vec<PlanLine>,
-    moves: &mut Vec<Op>,
-    cmds: &mut Vec<Op>,
-    warnings: &mut Vec<String>,
+    shapes: &HashMap<String, ShapeInfo>,
+    slot_ids: &SlotFn,
+    out: &mut NodeOps,
     parent_ref: &ParentFn,
 ) {
     let map = ctx.map;
     let n = base.node;
+    let uid = &base.uid;
     let name = &base.name;
-    if o.name != base.name && !o.name.is_empty() {
-        lines.push(PlanLine { text: format!("{name}: umbenannt in {}", o.name), conflict: map.name(n) != base.name });
-        cmds.push(Op::Node(Command::Rename { node: n, name: o.name.clone() }));
+    let kind = map.kind(n);
+    let cur_name = map.name(n);
+    if !o.name.is_empty() && (o.name != base.name || ctx.applied(uid, "@name")) && o.name != cur_name {
+        let conflict = cur_name != base.name && !ctx.applied(uid, "@name");
+        out.lines.push(PlanLine { text: format!("{name}: umbenannt in {}", o.name), conflict });
+        out.cmds.push(Op::Node(Command::Rename { node: n, name: o.name.clone() }));
+        ctx.touch(uid, "@name");
     }
     let new_parent = match o.parent.as_deref() {
         Some(ROOT_UID) => None,
         p => p.map(str::to_string),
     };
-    let moved = new_parent != base.parent;
-    if moved {
+    let mut moved = false;
+    if new_parent != base.parent || ctx.applied(uid, "@parent") {
         match parent_ref(ctx, &new_parent) {
             Ok(p) => {
-                let pname = match &p {
-                    ParentRef::Scene => "Szene".to_string(),
-                    ParentRef::Node(x) => map.name(*x),
-                    ParentRef::Created(u) => u.clone(),
-                };
-                lines.push(PlanLine { text: format!("{name}: verschoben unter {pname}"), conflict: false });
-                moves.push(Op::Move { node: n, parent: p });
+                let cur = map.parent(n).map_or(ParentRef::Scene, ParentRef::Node);
+                if p != cur && map.persp_camera() == Some(n) {
+                    out.warnings.push(format!("{name}: die Editor-Kamera bleibt direkt unter der Szene"));
+                } else if p != cur {
+                    let pname = match &p {
+                        ParentRef::Scene => "Szene".to_string(),
+                        ParentRef::Node(x) => map.name(*x),
+                        ParentRef::Created(u) => u.clone(),
+                    };
+                    moved = true;
+                    out.lines.push(PlanLine { text: format!("{name}: verschoben unter {pname}"), conflict: false });
+                    out.moves.push(Op::Move { node: n, parent: p });
+                    ctx.touch(uid, "@parent");
+                }
             }
-            Err(u) => warnings.push(format!("{name}: neuer Eltern-Node {u} unbekannt, nicht verschoben")),
+            Err(u) => out.warnings.push(format!("{name}: neuer Eltern-Node {u} unbekannt, nicht verschoben")),
         }
     }
-    let new_m = Mat4::from_cols_array(&o.matrix);
-    if moved || !mat_close(&new_m, &base.transform.matrix()) {
-        let t = merged_transform(&base.transform, o);
-        if t != base.transform || moved {
-            lines.push(PlanLine { text: format!("{name}: Transformation"), conflict: map.local_transform(n) != base.transform });
-            cmds.push(Op::Node(Command::SetTransform { node: n, transform: t }));
+    let mut local = o.clone();
+    let mut new_m = Mat4::from_cols_array(&o.matrix);
+    if kind == NodeKind::Camera {
+        // Kameras haben in der i3d keine Skalierung
+        local.scale = base.transform.scale.to_array();
+        new_m = merged_transform(&base.transform, &local).matrix();
+    }
+    let cur_t = map.local_transform(n);
+    let again = ctx.applied(uid, "@transform");
+    if moved || again || !mat_close(&new_m, &base.transform.matrix()) {
+        let t = merged_transform(&base.transform, &local);
+        if moved || ((again || t != base.transform) && !mat_close(&t.matrix(), &cur_t.matrix())) {
+            let conflict = cur_t != base.transform && !again;
+            out.lines.push(PlanLine { text: format!("{name}: Transformation"), conflict });
+            out.cmds.push(Op::Node(Command::SetTransform { node: n, transform: t }));
+            ctx.touch(uid, "@transform");
         }
     }
-    let kind = map.kind(n);
-    for (k, v) in &o.attrs {
-        if STRUCTURAL.contains(&k.as_str()) {
+    let mut set_attr = |k: &str, text: Option<String>, shown: &str| {
+        let cur = map.attr(n, k);
+        if cur == text {
+            return;
+        }
+        let raw = base.attrs.iter().find(|a| a.0 == k).map(|a| a.1.as_str());
+        let conflict = cur.as_deref() != raw && !ctx.applied(uid, k);
+        out.lines.push(PlanLine { text: format!("{name}: {k} {} → {shown}", cur.as_deref().unwrap_or("–")), conflict });
+        out.cmds.push(Op::Node(Command::SetAttribute { node: n, name: k.into(), value: text }));
+        ctx.touch(uid, k);
+    };
+    for (k, v) in o.attrs.iter().filter(|(k, _)| !STRUCTURAL.contains(&k.as_str())) {
+        let raw = base.attrs.iter().find(|a| &a.0 == k).map(|a| a.1.as_str());
+        // steht in der Map schon so (auch: Standardwert ausgeschrieben)
+        if ctx.applied(uid, k) && matches!(attr_diff(kind, k, map.attr(n, k).as_deref(), v), AttrDiff::Same) {
             continue;
         }
-        let raw = base.attrs.iter().find(|a| &a.0 == k).map(|a| a.1.as_str());
-        let cur = map.attr(n, k);
-        let conflict = cur.as_deref() != raw;
-        match attributes::field(k).filter(|s| s.applies.matches(kind)) {
-            Some(spec) => {
-                let Some(new) = field_from_json(spec, v) else {
-                    warnings.push(format!("{name}: Wert von {k} unlesbar"));
-                    continue;
-                };
-                let old = spec.parse(raw);
-                if field_eq(&new, &old) {
-                    continue;
-                }
-                let text = spec.format(&new);
-                lines.push(PlanLine { text: format!("{name}: {k} {} → {}", raw.unwrap_or("–"), text.as_deref().unwrap_or("Standard")), conflict });
-                cmds.push(Op::Node(Command::SetAttribute { node: n, name: k.clone(), value: text }));
-            }
-            None => {
-                let Some(text) = raw_from_json(v) else { continue };
-                let same = match (raw, v) {
-                    (Some(r), Value::Bool(b)) => (r.trim() == "true") == *b,
-                    (Some(r), Value::Number(x)) => r.trim().parse::<f64>().ok().is_some_and(|y| fmt_g(y as f32) == fmt_g(x.as_f64().unwrap_or(0.0) as f32)),
-                    (Some(r), _) => r == text,
-                    (None, _) => false,
-                };
-                if same {
-                    continue;
-                }
-                lines.push(PlanLine { text: format!("{name}: {k} {} → {text}", raw.unwrap_or("–")), conflict });
-                cmds.push(Op::Node(Command::SetAttribute { node: n, name: k.clone(), value: Some(text) }));
+        match attr_diff(kind, k, raw, v) {
+            AttrDiff::Same if ctx.applied(uid, k) => set_attr(k, raw.map(str::to_string), raw.unwrap_or("Standard")),
+            AttrDiff::Same => {}
+            AttrDiff::Unreadable => out.warnings.push(format!("{name}: Wert von {k} unlesbar")),
+            AttrDiff::Set(text) => {
+                let shown = text.clone().unwrap_or_else(|| "Standard".into());
+                set_attr(k, text, &shown);
             }
         }
     }
-    if o.mesh != base.mesh {
-        if let Some(id) = o.mesh.as_ref().and_then(|m| shape_of_mesh.get(m)) {
-            lines.push(PlanLine { text: format!("{name}: anderes Mesh (shapeId {id})"), conflict: false });
-            cmds.push(Op::Node(Command::SetAttribute { node: n, name: "shapeId".into(), value: Some(id.to_string()) }));
+    // in Blender gelöschte Properties (bei neuen Nodes nur, was Blender schon einmal geschickt hat)
+    let exported = ctx.session.node(uid).is_some();
+    for (k, _) in base.attrs.iter().filter(|(k, _)| !o.attrs.contains_key(k) && (exported || ctx.applied(uid, k))) {
+        set_attr(k, None, "entfernt");
+    }
+    // neuer Lichttyp: was GE nur für diesen Typ schreibt
+    if kind == NodeKind::Light {
+        let light = o.attrs.get("type").and_then(Value::as_str).unwrap_or("point");
+        let old = base.attrs.iter().find(|a| a.0 == "type").map_or("point", |a| a.1.as_str());
+        if light != old {
+            for k in attributes::light_type_attrs(light) {
+                // fehlt bisher und steht in Blender auf dem Standardwert
+                let spec = attributes::field(k).expect("Lichtfeld");
+                let standard = o.attrs.get(*k).is_none_or(|v| matches!(attr_diff(kind, k, None, v), AttrDiff::Same));
+                if map.attr(n, k).is_none() && standard {
+                    let text = spec.format(&spec.parse(None));
+                    let shown = text.clone().unwrap_or_default();
+                    set_attr(k, text, &shown);
+                }
+            }
         }
+    }
+    diff_user_attrs(ctx, base, o, out);
+
+    // andere Geometrie
+    let Some(data) = o.mesh.as_ref().or(o.curve.as_ref()) else { return };
+    let Some(info) = shapes.get(data) else { return };
+    if kind != NodeKind::Shape {
+        out.warnings.push(format!("{name}: {} kann keine Geometrie tragen, Mesh bzw. Kurve nicht übernommen", base.tag));
+        return;
+    }
+    let swapped = (Some(info.id) != base.shape_id || ctx.applied(uid, "@shape")) && shape_id_of(map, n) != Some(info.id);
+    if swapped {
+        out.lines.push(PlanLine { text: format!("{name}: andere Geometrie (shapeId {})", info.id), conflict: false });
+        out.cmds.push(Op::Node(Command::SetAttribute { node: n, name: "shapeId".into(), value: Some(info.id.to_string()) }));
+        ctx.touch(uid, "@shape");
+        if !info.bones.is_empty() && skin_bones(map, n).len() != info.bones.len() {
+            if let Some(b) = info.bones.iter().copied().collect::<Option<Vec<_>>>() {
+                out.cmds.push(Op::Bones { node: ParentRef::Node(n), bones: b.into_iter().map(ParentRef::Node).collect() });
+            }
+        }
+    }
+    // materialIds: bei den exportierten Meshes erledigt das der Mesh-Abgleich (alle Nodes mit diesem Shape)
+    if o.mesh.is_some() && (swapped || !ctx.session.meshes.contains_key(data)) {
+        let cur = map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default();
+        let new = info.node_materials(&slot_ids(ctx, o, &cur));
+        if new != cur {
+            out.lines.push(PlanLine { text: format!("{name}: materialIds {} → {}", fmt_list(&cur), fmt_list(&new)), conflict: false });
+            out.cmds.push(Op::Node(Command::SetAttribute { node: n, name: "materialIds".into(), value: Some(fmt_list(&new)) }));
+        }
+    }
+}
+
+fn diff_user_attrs(ctx: &Ctx, base: &NodeBase, o: &ObjectIn, out: &mut NodeOps) {
+    let Some(user) = &o.user_attrs else { return };
+    let (map, uid, name) = (ctx.map, &base.uid, &base.name);
+    let cur = user_attrs(map, base.node);
+    let find = |l: &[(String, String, String)], k: &str| l.iter().find(|a| a.0 == k).map(|a| (a.1.clone(), a.2.clone()));
+    let applied = |k: &str| ctx.applied(uid, &format!("@user:{k}"));
+    let mut want: Vec<(String, Option<(String, String)>)> = Vec::new();
+    for (k, kind, v) in user {
+        let b = find(&base.user_attrs, k);
+        let same = b.clone().filter(|(bk, bv)| bk == kind && user_same(kind, bv, v));
+        let Some(v) = same.or_else(|| user_text(kind, v).map(|t| (kind.clone(), t))) else {
+            out.warnings.push(format!("{name}: Wert von Benutzerattribut {k} unlesbar"));
+            continue;
+        };
+        if b.as_ref() != Some(&v) || applied(k) {
+            want.push((k.clone(), Some(v)));
+        }
+    }
+    // in Blender gelöscht (auch: dort ergänzt, übernommen und wieder gelöscht)
+    let gone = |k: &str| !user.iter().any(|u| u.0 == k);
+    want.extend(base.user_attrs.iter().filter(|b| gone(&b.0)).map(|b| (b.0.clone(), None)));
+    want.extend(cur.iter().filter(|c| applied(&c.0) && gone(&c.0) && find(&base.user_attrs, &c.0).is_none()).map(|c| (c.0.clone(), None)));
+    for (k, v) in want {
+        let c = find(&cur, &k);
+        if c == v {
+            continue;
+        }
+        let conflict = c != find(&base.user_attrs, &k) && !applied(&k);
+        let show = |v: &Option<(String, String)>| v.as_ref().map_or("–".to_string(), |v| v.1.clone());
+        out.lines.push(PlanLine { text: format!("{name}: Benutzerattribut {k} {} → {}", show(&c), show(&v)), conflict });
+        ctx.touch(uid, &format!("@user:{k}"));
+        out.cmds.push(Op::UserAttr { node: ParentRef::Node(base.node), name: k, value: v });
     }
 }
 
@@ -1021,6 +1555,7 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
         Ok(a) => {
             map.commit_transaction();
             session.last_seq = session.last_seq.max(plan.seq);
+            session.applied.extend(plan.touched.iter().cloned());
             Ok(a)
         }
         Err(e) => {
@@ -1082,6 +1617,31 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
             }
             Op::Mesh { shape_id, mesh } => {
                 map.set_shape_entity(*shape_id, Some(shapes::Entity::Mesh((**mesh).clone())))?;
+            }
+            Op::Spline { shape_id, spline } => {
+                map.set_shape_entity(*shape_id, Some(shapes::Entity::Spline(spline.clone())))?;
+            }
+            Op::UserAttr { node, name, value } => {
+                let node = resolve(node, &created)?.ok_or(BridgeError::Stale)?;
+                match value {
+                    Some((kind, v)) => map.set_user_attribute(node, name, kind, v)?,
+                    None => map.remove_user_attribute(node, name)?,
+                }
+            }
+            Op::Bones { node, bones } => {
+                let node = resolve(node, &created)?.ok_or(BridgeError::Stale)?;
+                let mut ids = Vec::with_capacity(bones.len());
+                for b in bones {
+                    let b = resolve(b, &created)?.ok_or(BridgeError::Stale)?;
+                    ids.push(map.node_id_attr(b).ok_or_else(|| BridgeError::Package(format!("Bone {} ohne nodeId", map.name(b))))?.to_string());
+                }
+                map.execute(Command::SetAttribute { node, name: "skinBindNodeIds".into(), value: Some(ids.join(" ")) })?;
+            }
+            Op::InstanceParams { uid, source } => {
+                let shape = *created.get(uid).ok_or(BridgeError::Stale)?;
+                for p in map.instance_parameters(*source) {
+                    map.execute(Command::SetInstanceParameter { shape, material_index: p.material_index, name: p.name, value: Some(p.value) })?;
+                }
             }
             Op::Create { uid, parent, tag, attrs } => {
                 let parent = resolve(parent, &created)?;

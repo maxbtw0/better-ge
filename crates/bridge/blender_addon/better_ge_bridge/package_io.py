@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-FORMAT = 1
+FORMAT = 2
 _cache = {}
 
 
