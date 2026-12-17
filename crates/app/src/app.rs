@@ -233,6 +233,7 @@ impl BetterGeApp {
             material: Default::default(),
             textures,
             console: ConsoleState::new(logs),
+            python: Default::default(),
             viewport: ViewportState {
                 camera: EditorCamera::default(),
                 nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },

@@ -124,7 +124,7 @@ fn system_exit_ends_normally_and_api_outside_run_fails() {
     // Aus einem anderen Thread gibt es keinen Zugriff auf die Map.
     let src = "import threading, betterGE as ge\nr = []\ndef f():\n    try: ge.getRootNodes()\n    except RuntimeError as e: r.append(str(e))\nt = threading.Thread(target=f)\nt.start(); t.join()\nprint(r[0])";
     let out = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
-    assert_eq!(out.lines, ["Better GE: kein Skriptlauf aktiv"]);
+    assert_eq!(out.lines, ["Better GE: keine Map im aktuellen Python-Kontext geöffnet"]);
 }
 
 #[test]
@@ -189,4 +189,33 @@ except ValueError:
     assert!(map.undo());
     assert!(!map.can_undo(), "ein Undo-Schritt für den ganzen Skriptlauf");
     assert_eq!(map.material_slot_name(1, 1), Some("paint_mat"));
+}
+
+#[test]
+fn console_keeps_variables_and_displays_expressions_without_a_map() {
+    let mut shell = scripting::Console::default();
+    assert!(shell.completions("ge.getSel").iter().any(|s| s.starts_with("ge.getSelected")));
+    assert!(shell.submit("for i in range(2):", None).is_none());
+    let run = shell.submit("for i in range(2):\n    print(i)", None).unwrap().unwrap();
+    assert_eq!(run.lines, ["0", "1"]);
+    assert_eq!(shell.submit("x = i + 2\nx * 4", None).unwrap().unwrap().lines, ["12"]);
+    assert!(shell.submit("ge.getSelected()", None).unwrap().unwrap_err().message.contains("keine Map"));
+    assert_eq!(shell.submit("x", None).unwrap().unwrap().lines, ["3"]);
+}
+
+#[test]
+fn console_edits_are_atomic_and_undoable() {
+    let mut shell = scripting::Console::default();
+    let mut map = doc();
+    let mut submit = |source| shell.submit(source, Some(Context { map: &mut map, terrain_height: Some(&height) })).unwrap();
+    submit("n = ge.findByName('root')").unwrap();
+    let failure = submit("ge.setName(n, 'bad')\nprint(42)\n1/0").unwrap_err();
+    assert!(failure.message.contains("ZeroDivisionError"));
+    assert_eq!(failure.lines, ["42"]);
+    assert_eq!(submit("ge.getName(n)").unwrap().lines, ["'root'"]);
+    submit("ge.setName(n, 'first')\nge.setName(n, 'last')").unwrap();
+    assert!(map.find_by_name("last").is_some());
+    assert!(map.undo());
+    assert!(map.find_by_name("root").is_some());
+    assert!(!map.can_undo());
 }

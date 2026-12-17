@@ -1,4 +1,4 @@
-//! Konsole: reine Log-Ausgabe aller Crates (wie im GE). Scripting kommt später als eigenes Fenster.
+//! Log-Ausgabe aller Crates.
 
 use eframe::egui::{self, Color32, RichText, TextStyle};
 use egui_phosphor::regular as icons;

@@ -4,6 +4,7 @@ pub mod attributes;
 pub mod console;
 pub mod field_toolkit;
 pub mod material;
+pub mod python;
 pub mod scenegraph;
 pub mod terrain_brush;
 pub mod viewport;
@@ -48,6 +49,7 @@ pub struct PanelState {
     pub object_clipboard: Option<scene::SceneClipboard>,
     pub attributes: attributes::AttributesState,
     pub material: material::MaterialState,
+    pub python: python::State,
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
     pub field_toolkit: field_toolkit::FieldToolkitState,
@@ -169,6 +171,7 @@ impl TabViewer for EditorTabViewer<'_> {
                 }
             }
             Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| (&mut o.map, &o.refs)), &st.theme, self.keys),
+            Tab::PythonConsole => python::ui(ui, &mut st.python, st.open.as_mut(), &st.theme),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
                 Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),

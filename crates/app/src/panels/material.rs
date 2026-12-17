@@ -613,7 +613,7 @@ fn shader_ui(
             let Some(ms) = &ms else { return };
             let Some(xml) = &ms.xml else {
                 ui.label("");
-                ui.label(RichText::new("Shader-XML nicht lesbar (siehe Konsole)").color(theme.error.c()));
+                ui.label(RichText::new("Shader-XML nicht lesbar (siehe Log)").color(theme.error.c()));
                 ui.end_row();
                 return;
             };

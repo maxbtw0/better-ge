@@ -60,7 +60,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   anderer Stelle wieder angedockt werden. Eigene Workspaces speicherbar.
 - **Workspace-Presets** je Tätigkeit (z. B. „Map“, „Fahrzeug“, …), umschaltbar.
 - **Dark Mode** (schwarz), Icon-Library **Phosphor Icons**, später **Theme-Editor** in den Einstellungen.
-- Erste Fenster (MVP): **Viewport, Scenegraph, Konsole, Attribute**.
+- Erste Fenster (MVP): **Viewport, Scenegraph, Log, Attribute**.
   Danach u. a. Material Editing, Terrain-/Foliage-Pinsel (Höhe, Textur, Mesh, Foliage, Info, Prozedurale Platzierung).
 - Später: eigene Fenster, die heute nur per XML-Bearbeitung mögliche Abläufe vereinfachen.
 - Technik-Risiko: Herausziehen in echte OS-Fenster mit egui_dock + egui-Multi-Viewport → in Phase 1 als Spike prüfen.
@@ -80,7 +80,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   und undo-fähig. Bindings werden generiert (PyO3, eingebettetes CPython).
 - Performance: rechenintensive Operationen (Malen auf 4096²-Karten, Massen-Node-Operationen) sind Batch-Befehle im
   Rust-Kern; Skripte orchestrieren nur (Blender-Prinzip). Bulk-Daten als Buffer (numpy-kompatibel).
-- Konsole: Log-Ausgabe + Python-Eingabezeile (wie GE mit Lua).
+- Das Log zeigt Editor-Meldungen. Unter **Fenster → Python-Konsole** öffnet sich eine eigene Sitzung mit `import betterGE as ge`. Enter führt die Eingabe aus, Umschalt+Enter fügt eine Zeile ein, Tab vervollständigt Namen und ↑/↓ durchsuchen den Verlauf. Jede erfolgreiche Eingabe mit Änderungen am Dokument bildet einen Undo-Schritt. Variablen bleiben auch beim Mapwechsel erhalten, Node-IDs müssen dann neu abgefragt werden.
 - Alte GE-Lua-Skripte: nicht vorgesehen (evtl. später).
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.
 

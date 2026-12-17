@@ -19,6 +19,7 @@ pub enum Tab {
     FieldToolkit,
     /// Terrain-Pinsel (Höhe, Textur, Foliage, Info, Mesh).
     TerrainBrushes,
+    PythonConsole,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -59,8 +60,8 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 7] =
-        [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::FieldToolkit, Tab::TerrainBrushes];
+    pub const MENU: [Tab; 8] =
+        [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit, Tab::TerrainBrushes];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
@@ -74,7 +75,8 @@ impl Tab {
         match self {
             Tab::Viewport => "Viewport",
             Tab::Scenegraph => "Scenegraph",
-            Tab::Console => "Console",
+            Tab::Console => "Log",
+            Tab::PythonConsole => "Python-Konsole",
             Tab::Attributes => "Attributes",
             Tab::Material => "Material",
             Tab::FieldToolkit => "Field Toolkit",
@@ -86,7 +88,8 @@ impl Tab {
         match self {
             Tab::Viewport => icons::CUBE,
             Tab::Scenegraph => icons::TREE_STRUCTURE,
-            Tab::Console => icons::TERMINAL_WINDOW,
+            Tab::Console => icons::LIST_BULLETS,
+            Tab::PythonConsole => icons::TERMINAL_WINDOW,
             Tab::Attributes => icons::SLIDERS,
             Tab::Material => icons::PALETTE,
             Tab::FieldToolkit => icons::PLANT,
@@ -150,7 +153,7 @@ impl Preset {
 
     pub fn layout(self) -> WorkspaceLayout {
         let dock = match self {
-            // Wie der GIANTS Editor: Scenegraph links, Viewport mittig, Attribute rechts, Konsole unten.
+            // Wie der GIANTS Editor: Scenegraph links, Viewport mittig, Attribute rechts, Log unten.
             Preset::Map => {
                 let mut d = DockState::new(vec![Tab::Viewport]);
                 let s = d.main_surface_mut();
@@ -159,7 +162,7 @@ impl Preset {
                 let [_view, _right] = s.split_right(center, 0.76, vec![Tab::Attributes, Tab::Material]);
                 d
             }
-            // Fahrzeug: großer Viewport, rechts Scenegraph über Attributen, Konsole klein unter dem Viewport.
+            // Fahrzeug: großer Viewport, rechts Scenegraph über Attributen, Log klein unter dem Viewport.
             Preset::Vehicle => {
                 let mut d = DockState::new(vec![Tab::Viewport]);
                 let s = d.main_surface_mut();
@@ -404,7 +407,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, Tab::ALL.to_vec().into_iter().filter(|t| standard.contains(t)).collect::<Vec<_>>());
+        assert_eq!(standard, [Tab::ALL.as_slice(), &[Tab::PythonConsole]].concat());
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes]);
         assert!(WindowCategory::Vehicle.tabs().is_empty() && WindowCategory::Building.tabs().is_empty());
