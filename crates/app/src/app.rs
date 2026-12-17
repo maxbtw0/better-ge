@@ -868,9 +868,15 @@ impl BetterGeApp {
             if let (Some(open), Some(node)) = (&mut self.panels.open, self.active_camera.node()) {
                 if open.map.is_node(node) {
                     ui.separator();
+                    if self.active_camera.detached() {
+                        ui.label(format!("Freie Ansicht · {} zurück", self.config.keybinds.text(Command::ViewCamera)));
+                    }
                     if ui.button(format!("{} {}", icons::VIDEO_CAMERA, open.map.name(node)))
                         .on_hover_text("Aktive Kamera im Szenengrafen auswählen").clicked()
                     {
+                        if self.active_camera.detached() {
+                            self.active_camera.switch_view(&mut self.panels.viewport.camera, Command::ViewCamera);
+                        }
                         open.map.selection.set([node]);
                     }
                 }
@@ -1358,6 +1364,21 @@ impl BetterGeApp {
         let del = keys.take(ctx, Command::Delete);
         let rename = keys.take(ctx, Command::Rename);
         let view_shortcuts = !ctx.input(|i| i.pointer.secondary_down());
+        if view_shortcuts && !self.panels.viewport.navigating {
+            for &command in crate::keybinds::VIEWS {
+                if keys.take(ctx, command) {
+                    self.active_camera.switch_view(&mut self.panels.viewport.camera, command);
+                    ctx.request_repaint();
+                }
+            }
+            if keys.take(ctx, Command::Hide) {
+                if let Some(o) = self.panels.open.as_mut().filter(|o| !o.map.in_transaction()) {
+                    if let Err(e) = crate::actions::hide_selection(&mut o.map) {
+                        tracing::error!("Ausblenden: {e}");
+                    }
+                }
+            }
+        }
         let focus = view_shortcuts && keys.take(ctx, Command::Focus);
         let faster = keys.take(ctx, Command::Faster);
         let slower = keys.take(ctx, Command::Slower);
@@ -2143,12 +2164,14 @@ impl BetterGeApp {
                         } else {
                             "Weltachse, erneut Objektachse, danach frei"
                         };
+                        let axis_keys = [Command::AxisX, Command::AxisY, Command::AxisZ].map(|c| keys.text(c)).join(" / ");
                         for (key, action) in [
-                            ("G / R / S", "Verschieben / Drehen / Skalieren"),
-                            ("X / Y / Z", axes),
-                            ("Umschalt + X / Y / Z", "Ebene beim Verschieben oder Skalieren"),
-                            ("Enter / Linksklick", "Übernehmen"),
-                            ("Esc / Rechtsklick", "Abbrechen"),
+                            ([Command::StartMove, Command::StartRotate, Command::StartScale].map(|c| keys.text(c)).join(" / "), "Verschieben / Drehen / Skalieren"),
+                            ("Zahl".into(), "Meter, Grad oder Faktor · Rücktaste korrigiert"),
+                            (axis_keys.clone(), axes),
+                            (format!("Umschalt + {axis_keys}"), "Ebene beim Verschieben oder Skalieren"),
+                            (format!("{} / Linksklick", keys.text(Command::ApplyTransform)), "Übernehmen"),
+                            (format!("{} / Rechtsklick", keys.text(Command::GizmoCancel)), "Abbrechen"),
                         ] {
                             ui.label(key);
                             ui.label(action);

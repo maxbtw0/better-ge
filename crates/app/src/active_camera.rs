@@ -7,6 +7,8 @@ pub struct ActiveCamera {
     node: Option<NodeId>,
     world: Option<Mat4>,
     last_view: Option<EditorCamera>,
+    detached: bool,
+    free_view: Option<EditorCamera>,
     last_move: Option<std::time::Instant>,
 }
 
@@ -18,8 +20,74 @@ fn parent_rotation(map: &MapDocument, node: NodeId) -> Mat3 {
 }
 
 impl ActiveCamera {
+    pub fn detached(&self) -> bool {
+        self.detached
+    }
+
     pub fn node(&self) -> Option<NodeId> {
         self.node
+    }
+
+    /// Nummernblock-Ansichten bleiben lokal, auch bei einer aktiven Map-Kamera.
+    pub fn switch_view(&mut self, view: &mut EditorCamera, command: crate::keybinds::Command) {
+        use crate::keybinds::Command::*;
+        use std::f32::consts::{FRAC_PI_2, PI};
+        if command == ViewCamera {
+            if self.detached {
+                self.free_view = Some(*view);
+                *view = self.last_view.unwrap_or(*view);
+            } else if let Some(saved) = self.free_view {
+                *view = saved;
+            }
+            self.detached = !self.detached;
+            return;
+        }
+        self.detached = true;
+        let pivot = view.pivot();
+        let step = 15_f32.to_radians();
+        let mut align = |yaw, pitch| {
+            view.yaw = yaw;
+            view.pitch = pitch;
+            view.roll = 0.0;
+            if !view.orthographic {
+                view.ortho_height = 2.0 * view.orbit_distance * (view.fov_y * 0.5).tan();
+                view.orthographic = true;
+            }
+        };
+        match command {
+            ViewFront => align(0.0, 0.0),
+            ViewBack => align(PI, 0.0),
+            ViewLeft => align(-FRAC_PI_2, 0.0),
+            ViewRight => align(FRAC_PI_2, 0.0),
+            ViewTop => align(0.0, -FRAC_PI_2),
+            ViewBottom => align(0.0, FRAC_PI_2),
+            ViewReverse => {
+                if view.pitch.abs() < FRAC_PI_2 {
+                    view.yaw += PI;
+                }
+                view.pitch = -view.pitch;
+            }
+            ViewOrbitLeft => view.yaw -= step,
+            ViewOrbitRight => view.yaw += step,
+            ViewOrbitUp | ViewOrbitDown => {
+                view.pitch += if command == ViewOrbitUp { -step } else { step };
+                if view.pitch.abs() > FRAC_PI_2 {
+                    view.pitch = PI.copysign(view.pitch) - view.pitch;
+                    view.yaw += PI;
+                }
+            }
+            ViewProjection => {
+                let ratio = 2.0 * (view.fov_y * 0.5).tan();
+                if view.orthographic {
+                    view.orbit_distance = (view.ortho_height / ratio).clamp(0.05, 20000.0);
+                } else {
+                    view.ortho_height = view.orbit_distance * ratio;
+                }
+                view.orthographic = !view.orthographic;
+            }
+            _ => unreachable!(),
+        }
+        view.position = pivot - view.forward() * view.orbit_distance;
     }
 
     pub fn sync(&mut self, map: &mut MapDocument, view: &mut EditorCamera) -> bool {
@@ -48,6 +116,12 @@ impl ActiveCamera {
         let Some(world) = map.world_matrix(node) else {
             return false;
         };
+        if self.node != Some(node) || self.world != Some(world) {
+            self.detached = false;
+            self.free_view = None;
+        } else if self.detached {
+            return false;
+        }
         let projection_changed = view.read_projection(map, node);
         if self.node != Some(node) || self.world != Some(world) {
             // Selection, attribute edits, parent transforms and undo take priority.
@@ -55,7 +129,8 @@ impl ActiveCamera {
             if map.parent(node).is_none() {
                 view.set_from_persp(local.translation, local.rotation_deg);
             } else {
-                let rotation = parent_rotation(map, node) * scene::math::rotation_matrix(local.rotation_deg);
+                let rotation =
+                    parent_rotation(map, node) * scene::math::rotation_matrix(local.rotation_deg);
                 view.position = world.w_axis.truncate();
                 (view.yaw, view.pitch, view.roll) = rotation.to_euler(scene::glam::EulerRot::YXZ);
             }
@@ -114,6 +189,37 @@ mod tests {
     use super::*;
     use crate::render_sync::tests::doc;
     use scene::glam::Vec3;
+
+    #[test]
+    fn views_preserve_pivot_and_leave_camera_unchanged() {
+        use crate::keybinds::Command::*;
+        let mut map = crate::loader::new_map(scene::PathConfig::default()).map;
+        let mut view = EditorCamera::default();
+        let mut active = crate::app::install_camera(&mut map, &mut view);
+        let original = view;
+        let xml = map.document().write();
+        for (command, dir) in [
+            (ViewTop, -Vec3::Y),
+            (ViewBottom, Vec3::Y),
+            (ViewFront, -Vec3::Z),
+            (ViewBack, Vec3::Z),
+            (ViewRight, -Vec3::X),
+            (ViewLeft, Vec3::X),
+        ] {
+            active.switch_view(&mut view, command);
+            active.sync(&mut map, &mut view);
+            assert!(view.orthographic && view.forward().abs_diff_eq(dir, 1e-5));
+            assert!(view.pivot().abs_diff_eq(original.pivot(), 1e-4));
+        }
+        active.switch_view(&mut view, ViewProjection);
+        assert!(!view.orthographic);
+        let free = view;
+        active.switch_view(&mut view, ViewCamera);
+        assert_eq!(view, original);
+        active.switch_view(&mut view, ViewCamera);
+        assert_eq!(view, free);
+        assert_eq!(xml, map.document().write());
+    }
 
     #[test]
     fn missing_camera_starts_at_twenty_and_looks_at_origin_even_after_deletion() {
@@ -189,10 +295,11 @@ mod tests {
             view.position.x = x;
             active.sync(&mut map, &mut view);
         }
-        assert!(map
-            .local_transform(cam)
-            .translation
-            .abs_diff_eq(Vec3::Z * 4.0, 0.001));
+        assert!(
+            map.local_transform(cam)
+                .translation
+                .abs_diff_eq(Vec3::Z * 4.0, 0.001)
+        );
         assert_eq!(
             map.local_transform(map.persp_camera().unwrap()).translation,
             Vec3::ZERO
@@ -213,12 +320,13 @@ mod tests {
                 .translation,
             Vec3::ZERO
         );
-        assert!(back
-            .world_matrix(back.find_by_name("custom").unwrap())
-            .unwrap()
-            .w_axis
-            .truncate()
-            .abs_diff_eq(Vec3::X * 14.0, 0.001));
+        assert!(
+            back.world_matrix(back.find_by_name("custom").unwrap())
+                .unwrap()
+                .w_axis
+                .truncate()
+                .abs_diff_eq(Vec3::X * 14.0, 0.001)
+        );
         map.selection.set([map.persp_camera().unwrap()]);
         active.sync(&mut map, &mut view);
         assert_eq!(view.position, Vec3::ZERO);

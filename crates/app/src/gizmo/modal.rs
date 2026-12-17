@@ -38,15 +38,7 @@ pub struct ModalTransform {
     last_op: Option<Op>,
     angle: f32,
     previous_angle: f32,
-}
-
-pub fn modal_mode(key: Key) -> Option<GizmoMode> {
-    match key {
-        Key::G => Some(GizmoMode::Translate),
-        Key::R => Some(GizmoMode::Rotate),
-        Key::S => Some(GizmoMode::Scale),
-        _ => None,
-    }
+    number: String,
 }
 
 impl ModalTransform {
@@ -65,6 +57,71 @@ impl ModalTransform {
             last_op: None,
             angle: 0.0,
             previous_angle: 0.0,
+            number: String::new(),
+        }
+    }
+
+    pub fn type_number(&mut self, key: Key) -> bool {
+        use Key::*;
+        match key {
+            Backspace => {
+                self.number.pop();
+            }
+            Minus if self.number.starts_with('-') => {
+                self.number.remove(0);
+            }
+            Minus => self.number.insert(0, '-'),
+            Period | Comma => {
+                if !self.number.contains('.') {
+                    if matches!(self.number.as_str(), "" | "-") {
+                        self.number.push('0');
+                    }
+                    self.number.push('.');
+                }
+            }
+            Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 => {
+                if self.number.len() < 16 {
+                    self.number.push_str(key.name());
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn numeric_op(&self, frame: &GizmoFrame, view: &View) -> Op {
+        let value = self
+            .number
+            .parse::<f32>()
+            .unwrap_or(if self.mode == GizmoMode::Scale {
+                1.0
+            } else {
+                0.0
+            });
+        let components = |other| {
+            Vec3::from_array(std::array::from_fn(|i| {
+                if self.constraint.allows(i) {
+                    value
+                } else {
+                    other
+                }
+            }))
+        };
+        match self.mode {
+            GizmoMode::Translate => Op::Translate(if self.constraint == Constraint::Free {
+                Vec3::X * value
+            } else {
+                frame.axes * components(0.0)
+            }),
+            GizmoMode::Rotate => Op::Rotate {
+                axis: match self.constraint {
+                    Constraint::Axis(i, _) => frame.axis(i),
+                    _ => view.forward,
+                },
+                angle_deg: value,
+            },
+            GizmoMode::Scale => Op::Scale(components(1.0)),
+            GizmoMode::All => unreachable!(),
         }
     }
 
@@ -112,6 +169,40 @@ impl ModalTransform {
         snap_on: bool,
     ) -> Option<Vec<(NodeId, Transform)>> {
         let frame = self.frame();
+        let op = if self.number.is_empty() {
+            self.mouse_op(view, mouse, settings, snap_on, &frame)?
+        } else {
+            self.numeric_op(&frame, view)
+        };
+        if self.last_op == Some(op) {
+            return None;
+        }
+        self.last_op = Some(op);
+        let mut nodes = match op {
+            Op::Translate(delta) if delta == Vec3::ZERO => Vec::new(),
+            Op::Rotate { angle_deg: 0.0, .. } => Vec::new(),
+            Op::Scale(factors) if factors == Vec3::ONE => Vec::new(),
+            Op::Scale(factors) => self.scale(&frame, factors),
+            _ => apply_op(op, &frame, &self.targets),
+        };
+        if nodes
+            .iter()
+            .zip(&self.targets)
+            .all(|((_, transform), target)| *transform == target.start)
+        {
+            nodes.clear();
+        }
+        Some(nodes)
+    }
+
+    fn mouse_op(
+        &mut self,
+        view: &View,
+        mouse: Vec2,
+        settings: &SnapSettings,
+        snap_on: bool,
+        frame: &GizmoFrame,
+    ) -> Option<Op> {
         let origin = frame.origin;
         let center = view.project(origin)?;
         let from = self.start_mouse - center;
@@ -209,25 +300,7 @@ impl ModalTransform {
             }
             GizmoMode::All => unreachable!("Kein Tastenkürzel für diesen Transformationsmodus"),
         };
-        if self.last_op == Some(op) {
-            return None;
-        }
-        self.last_op = Some(op);
-        let mut nodes = match op {
-            Op::Translate(delta) if delta == Vec3::ZERO => Vec::new(),
-            Op::Rotate { angle_deg: 0.0, .. } => Vec::new(),
-            Op::Scale(factors) if factors == Vec3::ONE => Vec::new(),
-            Op::Scale(factors) => self.scale(&frame, factors),
-            _ => apply_op(op, &frame, &self.targets),
-        };
-        if nodes
-            .iter()
-            .zip(&self.targets)
-            .all(|((_, transform), target)| *transform == target.start)
-        {
-            nodes.clear();
-        }
-        Some(nodes)
+        Some(op)
     }
 
     fn scale(&self, frame: &GizmoFrame, factors: Vec3) -> Vec<(NodeId, Transform)> {
@@ -279,19 +352,33 @@ impl ModalTransform {
                 format!(" · {}{} ({})", AXIS_NAMES[a], AXIS_NAMES[b], space.label())
             }
         };
-        format!(
-            "{}{axes} · Enter übernehmen · Esc abbrechen",
-            self.mode.label()
-        )
+        let unit = match self.mode {
+            GizmoMode::Rotate => "°",
+            GizmoMode::Translate => " m",
+            _ => "×",
+        };
+        let value = if self.number.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}{unit}", self.number)
+        };
+        format!("{}{axes}{value}", self.mode.label())
     }
 
     /// Kleines Achsenkreuz an jeder verschobenen TransformGroup (sie hat sonst keine sichtbare Geometrie).
-    pub fn draw_group_crosses(&self, painter: &egui::Painter, view: &View, map: &scene::MapDocument) {
+    pub fn draw_group_crosses(
+        &self,
+        painter: &egui::Painter,
+        view: &View,
+        map: &scene::MapDocument,
+    ) {
         for t in &self.targets {
             if map.kind(t.node) != scene::NodeKind::TransformGroup {
                 continue;
             }
-            let Some(world) = map.world_matrix(t.node) else { continue };
+            let Some(world) = map.world_matrix(t.node) else {
+                continue;
+            };
             let p = world.w_axis.truncate();
             let Some(c) = view.project(p) else { continue };
             // ~14 px Armlänge unabhängig vom Abstand

@@ -197,6 +197,10 @@ impl EditorCamera {
     /// Zoom zum Drehpunkt (Blender-Mausrad). Positive `notches` = näher heran.
     pub fn zoom(&mut self, notches: f32) {
         let pivot = self.pivot();
+        if self.orthographic {
+            self.ortho_height = (self.ortho_height * 0.85f32.powf(notches)).clamp(0.01, 100000.0);
+            return;
+        }
         self.orbit_distance = (self.orbit_distance * 0.85f32.powf(notches)).clamp(MIN_ORBIT, MAX_ORBIT);
         self.position = pivot - self.forward() * self.orbit_distance;
     }
@@ -233,6 +237,7 @@ impl EditorCamera {
         let dist = (r / (self.fov_y * 0.5).sin() * 1.1).clamp(MIN_ORBIT, MAX_ORBIT);
         self.position = center - self.forward() * dist;
         self.orbit_distance = dist;
+        if self.orthographic { self.ortho_height = 2.2 * r; }
     }
 }
 
@@ -304,7 +309,11 @@ pub fn apply_navigation(cam: &mut EditorCamera, nav: &NavSettings, input: &NavIn
             }
             if input.wheel_notches != 0.0 {
                 // Eine Raste bewegt um 1/10 der Navigationsgeschwindigkeit (in m).
-                cam.dolly(input.wheel_notches * nav.speed * 0.1);
+                if cam.orthographic {
+                    cam.zoom(input.wheel_notches);
+                } else {
+                    cam.dolly(input.wheel_notches * nav.speed * 0.1);
+                }
             }
         }
         NavScheme::Blender => {

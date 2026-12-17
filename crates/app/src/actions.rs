@@ -64,6 +64,17 @@ pub fn paste_nodes(map: &mut MapDocument, clipboard: &SceneClipboard) -> Result<
     Ok(())
 }
 
+pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
+    let nodes = top_level(map, map.selection.nodes());
+    let visible: Vec<_> = nodes.into_iter().filter(|&node| map.is_visible(node)).collect();
+    if !visible.is_empty() {
+        map.execute_all("Ausblenden", visible.into_iter().map(|node| Command::SetVisibility { node, visible: false }))?;
+    }
+    // Ausgewählte unsichtbare Objekte würden weiterhin hervorgehoben.
+    map.selection.clear();
+    Ok(())
+}
+
 /// Sichtbarkeit eines Nodes umschalten.
 pub fn toggle_visibility(map: &mut MapDocument, node: NodeId) -> Result<(), SceneError> {
     let visible = !map.own_visibility(node);
@@ -167,6 +178,19 @@ mod tests {
 
     fn names(map: &MapDocument, ids: &[NodeId]) -> Vec<String> {
         ids.iter().map(|&n| map.name(n)).collect()
+    }
+
+    #[test]
+    fn hide_selection_is_one_undo_step() {
+        let mut map = doc(XML);
+        let nodes = ["lod", "LOD0", "a"].map(|name| map.find_by_name(name).unwrap());
+        map.selection.set(nodes);
+        hide_selection(&mut map).unwrap();
+        assert!(map.selection.is_empty());
+        assert!(nodes.iter().all(|&n| !map.is_visible(n)));
+        assert!(map.own_visibility(nodes[1]));
+        assert!(map.undo());
+        assert!(nodes.iter().all(|&n| map.is_visible(n)));
     }
 
     #[test]

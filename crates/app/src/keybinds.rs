@@ -22,6 +22,27 @@ pub enum Command {
     Delete,
     Rename,
     Focus,
+    Hide,
+    ViewFront,
+    ViewBack,
+    ViewRight,
+    ViewLeft,
+    ViewTop,
+    ViewBottom,
+    ViewProjection,
+    ViewReverse,
+    ViewOrbitLeft,
+    ViewOrbitRight,
+    ViewOrbitUp,
+    ViewOrbitDown,
+    ViewCamera,
+    StartMove,
+    StartRotate,
+    StartScale,
+    AxisX,
+    AxisY,
+    AxisZ,
+    ApplyTransform,
     PlaceAtClick,
     FlyForward,
     FlyBackward,
@@ -50,8 +71,25 @@ enum Scope {
     Fly,
     View,
     Drag,
+    Modal,
     Field,
 }
+
+pub const VIEWS: &[Command] = &[
+    ViewFront,
+    ViewBack,
+    ViewRight,
+    ViewLeft,
+    ViewTop,
+    ViewBottom,
+    ViewProjection,
+    ViewReverse,
+    ViewOrbitLeft,
+    ViewOrbitRight,
+    ViewOrbitUp,
+    ViewOrbitDown,
+    ViewCamera,
+];
 
 pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
     ("Datei", &[New, Open, Save, SaveAs], &[]),
@@ -71,12 +109,26 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
     ),
     (
         "Auswahl und Scenegraph",
-        &[Focus],
+        &[Focus, Hide],
         &[
             Gesture::ToggleSelection,
             Gesture::RangeSelection,
             Gesture::ToggleSubtree,
         ],
+    ),
+    ("Ansichten (Nummernblock oder Zahlenreihe)", VIEWS, &[]),
+    (
+        "Blender-Transformationen",
+        &[
+            StartMove,
+            StartRotate,
+            StartScale,
+            AxisX,
+            AxisY,
+            AxisZ,
+            ApplyTransform,
+        ],
+        &[],
     ),
     ("Kamera", &[Faster, Slower], &[Gesture::Pan]),
     (
@@ -86,7 +138,14 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
     ),
     (
         "Transformieren",
-        &[GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoCancel, PlaceAtClick],
+        &[
+            GizmoAll,
+            GizmoMove,
+            GizmoRotate,
+            GizmoScale,
+            GizmoCancel,
+            PlaceAtClick,
+        ],
         &[Gesture::InvertSnap],
     ),
     (
@@ -117,6 +176,27 @@ impl Command {
             Command::Paste => ("Objekte einfügen", CTRL, V, Editor),
             Command::Delete => ("Auswahl löschen", NONE, Key::Delete, Editor),
             Rename => ("Auswahl umbenennen", NONE, F2, Editor),
+            Hide => ("Auswahl ausblenden", NONE, H, Editor),
+            ViewFront => ("Vorne", NONE, Num1, View),
+            ViewBack => ("Hinten", CTRL, Num1, View),
+            ViewRight => ("Rechts", NONE, Num3, View),
+            ViewLeft => ("Links", CTRL, Num3, View),
+            ViewTop => ("Oben", NONE, Num7, View),
+            ViewBottom => ("Unten", CTRL, Num7, View),
+            ViewProjection => ("Perspektive/Orthografisch", NONE, Num5, View),
+            ViewReverse => ("Gegenansicht", NONE, Num9, View),
+            ViewOrbitLeft => ("Nach links drehen", NONE, Num4, View),
+            ViewOrbitRight => ("Nach rechts drehen", NONE, Num6, View),
+            ViewOrbitUp => ("Nach oben drehen", NONE, Num8, View),
+            ViewOrbitDown => ("Nach unten drehen", NONE, Num2, View),
+            ViewCamera => ("Szenenkamera umschalten", NONE, Num0, View),
+            StartMove => ("Verschieben", NONE, G, Modal),
+            StartRotate => ("Drehen", NONE, R, Modal),
+            StartScale => ("Skalieren", NONE, S, Modal),
+            AxisX => ("X-Achse", NONE, X, Drag),
+            AxisY => ("Y-Achse", NONE, Y, Drag),
+            AxisZ => ("Z-Achse", NONE, Z, Drag),
+            ApplyTransform => ("Übernehmen", NONE, Enter, Drag),
             Focus => ("Auswahl fokussieren", NONE, F, View),
             PlaceAtClick => ("Auswahl an Klickposition setzen", CTRL, B, View),
             FlyForward => ("Vorwärts", NONE, W, Fly),
@@ -258,10 +338,20 @@ impl Keybinds {
             if other == command || self.key(other) != shortcut {
                 continue;
             }
+            // Im Viewport startet R die modale Drehung, sonst wählt es das Skaliergizmo.
+            if matches!(
+                (command, other),
+                (StartRotate, GizmoScale) | (GizmoScale, StartRotate)
+            ) && shortcut == StartRotate.default_key()
+            {
+                continue;
+            }
             let other_scope = other.definition().3;
             if !matches!(
                 (scope, other_scope),
-                (Scope::Fly, Scope::View)
+                (Scope::Fly, Scope::Modal)
+                    | (Scope::Modal, Scope::Fly)
+                    | (Scope::Fly, Scope::View)
                     | (Scope::View, Scope::Fly)
                     | (Scope::Field, Scope::Drag)
                     | (Scope::Drag, Scope::Field)
@@ -329,6 +419,22 @@ impl Keybinds {
             if normalize(KeyboardShortcut::new(*modifiers, *key)) == self.key(command))
     }
 
+    pub fn transform_axis(&self, key: Key, modifiers: Modifiers) -> Option<(Key, bool)> {
+        let shortcut = normalize(KeyboardShortcut::new(modifiers, key));
+        for (command, axis) in [(AxisX, Key::X), (AxisY, Key::Y), (AxisZ, Key::Z)] {
+            let binding = self.key(command);
+            if shortcut == binding {
+                return Some((axis, false));
+            }
+            if shortcut
+                == KeyboardShortcut::new(binding.modifiers | Modifiers::SHIFT, binding.logical_key)
+            {
+                return Some((axis, true));
+            }
+        }
+        None
+    }
+
     pub fn take(&self, ctx: &egui::Context, command: Command) -> bool {
         ctx.input_mut(|input| {
             let mut found = false;
@@ -361,12 +467,14 @@ mod tests {
         assert!(keys.is_default());
         assert!(keys.set_key(FlyForward, FlyBackward.default_key()).is_err());
         assert!(keys.set_key(GizmoMove, FlyRight.default_key()).is_ok());
-        assert!(keys
-            .set_key(FieldFinish, GizmoCancel.default_key())
-            .is_err());
-        assert!(keys
-            .set_key(FieldFinish, KeyboardShortcut::new(Modifiers::NONE, Key::F8))
-            .is_ok());
+        assert!(
+            keys.set_key(FieldFinish, GizmoCancel.default_key())
+                .is_err()
+        );
+        assert!(
+            keys.set_key(FieldFinish, KeyboardShortcut::new(Modifiers::NONE, Key::F8))
+                .is_ok()
+        );
         assert!(keys.set_key(FieldCancel, GizmoCancel.default_key()).is_ok());
     }
 

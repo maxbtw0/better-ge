@@ -17,7 +17,7 @@ use crate::camera::EditorCamera;
 use crate::picking::Ray;
 
 mod modal;
-pub use modal::{ModalTransform, modal_mode};
+pub use modal::ModalTransform;
 
 /// Gizmo-Radius auf dem Bildschirm (Punkte).
 pub const RADIUS_PX: f32 = 90.0;

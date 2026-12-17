@@ -671,7 +671,7 @@ impl SettingsWindow {
             });
         });
         card(ui, theme, "Objekttransformation", |ui| {
-            toggle_row(ui, theme, &mut draft.blender_transforms, "Blender-Transformationen", "G verschiebt, R dreht, S skaliert im Viewport.");
+            toggle_row(ui, theme, &mut draft.blender_transforms, "Blender-Transformationen", "Im Viewport starten, optional Achse und Wert eingeben. Belegung unter Tastenkürzel.");
             widgets::row_separator(ui, theme);
             ui.add_enabled_ui(draft.blender_transforms, |ui| {
                 toggle_row(ui, theme, &mut draft.blender_z_up_keys, "Z als Höhenkürzel", "Vertauscht Y und Z bei G, R und S. Damit steuert die Taste Z die Höhenachse Y.");

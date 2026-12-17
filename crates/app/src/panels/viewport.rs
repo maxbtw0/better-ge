@@ -418,13 +418,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             if st.transform_guides {
                 transform.draw_guides(&painter, &view);
             }
-            badge(inset.left_bottom(), Align2::LEFT_BOTTOM, transform.label());
+            badge(inset.left_bottom(), Align2::LEFT_BOTTOM, format!("{} · {} übernehmen · {} abbrechen", transform.label(), keys.text(Command::ApplyTransform), keys.text(Command::GizmoCancel)));
         } else if st.fields.draw.is_none() {
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
     if st.modal_transform.is_none() {
-        badge(inset.left_bottom(), Align2::LEFT_BOTTOM, "Perspektive".into());
+        let projection = if st.camera.orthographic { "Orthografisch" } else { "Perspektive" };
+        badge(inset.left_bottom(), Align2::LEFT_BOTTOM, projection.into());
     }
     if st.show_polycount {
         let p = st.camera.position;
@@ -477,8 +478,11 @@ fn modal_input(
             return false;
         }
         let start_mode = |event: &egui::Event| match event {
-            egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
-                gizmo::modal_mode(*key).map(|mode| (mode, *repeat))
+            egui::Event::Key { pressed: true, repeat, .. } => {
+                [(Command::StartMove, gizmo::GizmoMode::Translate),
+                 (Command::StartRotate, gizmo::GizmoMode::Rotate),
+                 (Command::StartScale, gizmo::GizmoMode::Scale)].into_iter()
+                    .find(|(cmd, _)| keys.matches(event, *cmd)).map(|(_, mode)| (mode, *repeat))
             }
             _ => None,
         };
@@ -513,19 +517,16 @@ fn modal_input(
     let mut cancel = right || left && !confirm || !o.map.in_transaction();
     ui.input_mut(|i| i.events.retain(|event| {
         let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
-        let allowed = *modifiers == egui::Modifiers::NONE || *modifiers == egui::Modifiers::SHIFT;
-        if !allowed {
-            return true;
-        }
-        match key {
-            egui::Key::Escape => cancel = true,
-            egui::Key::Enter => confirm = true,
-            egui::Key::X | egui::Key::Y | egui::Key::Z => {
-                if !repeat {
-                    transform.constrain(*key, modifiers.shift, st.blender_z_up_keys);
-                }
+        if keys.matches(event, Command::GizmoCancel) {
+            cancel = true;
+        } else if keys.matches(event, Command::ApplyTransform) {
+            confirm = true;
+        } else if let Some((axis, plane)) = keys.transform_axis(*key, *modifiers) {
+            if !repeat {
+                transform.constrain(axis, plane, st.blender_z_up_keys);
             }
-            _ => return true,
+        } else if !modifiers.is_none() || !transform.type_number(*key) {
+            return true;
         }
         false
     }));
@@ -1212,6 +1213,41 @@ mod tests {
         let scale = h.o.map.local_transform(a).scale;
         assert!((scale - Vec3::new(2.0, 1.0, 2.0)).abs().max_element() < 1e-4);
         assert!(h.o.map.can_undo());
+    }
+
+    #[test]
+    fn remapped_transform_and_axis_accept_numbers() {
+        use egui::Key::*;
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        for (cmd, key) in [(Command::StartMove, M), (Command::AxisX, J), (Command::ApplyTransform, K)] {
+            h.keys.set_key(cmd, egui::KeyboardShortcut::new(egui::Modifiers::NONE, key)).unwrap();
+        }
+        h.run(vec![egui::Event::PointerMoved(h.screen(Vec3::ZERO))]);
+        for key in [M, J, Num3, K] { h.key(key); }
+        assert!(h.st.modal_transform.is_none());
+        assert_eq!(h.o.map.local_transform(a).translation, Vec3::X * 3.0);
+    }
+
+    #[test]
+    fn numeric_transforms_use_initial_values_and_ignore_mouse() {
+        use egui::Key::*;
+        let mut h = Harness::new();
+        let a = node(&h.o, "a");
+        h.o.map.selection.set([a]);
+        h.run(vec![egui::Event::PointerMoved(h.screen(Vec3::ZERO))]);
+        for key in [R, X, Num9, Num0, Enter] { h.key(key); }
+        assert!((h.o.map.local_transform(a).rotation_deg.x - 90.0).abs() < 0.001);
+        for key in [S, Num2, Enter] { h.key(key); }
+        assert_eq!(h.o.map.local_transform(a).scale, Vec3::splat(2.0));
+        for key in [G, X, Minus, Num2, Comma, Num4, Backspace, Num5] { h.key(key); }
+        h.run(vec![egui::Event::PointerMoved(h.screen(Vec3::Y))]);
+        assert_eq!(h.o.map.local_transform(a).translation, Vec3::X * -2.5);
+        h.key(Escape);
+        assert_eq!(h.o.map.local_transform(a).translation, Vec3::ZERO);
+        assert!(h.o.map.undo());
+        assert_eq!(h.o.map.local_transform(a).scale, Vec3::ONE);
     }
 
     #[test]
