@@ -20,6 +20,8 @@ pub enum Tab {
     /// Terrain-Pinsel (Höhe, Textur, Foliage, Info, Mesh).
     TerrainBrushes,
     PythonConsole,
+    /// Alle Materialien der I3D (Übersicht zum Material-Fenster).
+    MaterialList,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -60,8 +62,10 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 8] =
-        [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit, Tab::TerrainBrushes];
+    pub const MENU: [Tab; 9] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+        Tab::TerrainBrushes,
+    ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
@@ -79,6 +83,7 @@ impl Tab {
             Tab::PythonConsole => "Python-Konsole",
             Tab::Attributes => "Attributes",
             Tab::Material => "Material",
+            Tab::MaterialList => "Materialliste",
             Tab::FieldToolkit => "Field Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
         }
@@ -92,6 +97,7 @@ impl Tab {
             Tab::PythonConsole => icons::TERMINAL_WINDOW,
             Tab::Attributes => icons::SLIDERS,
             Tab::Material => icons::PALETTE,
+            Tab::MaterialList => icons::SWATCHES,
             Tab::FieldToolkit => icons::PLANT,
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
         }
@@ -237,6 +243,28 @@ impl WorkspaceLayout {
         }
     }
 
+    /// Holt das Material-Fenster nach vorne, ohne dabei die Materialliste zu verdecken. `open`: notfalls öffnen.
+    pub fn reveal_material(&mut self, open: bool) {
+        let list = self.dock.find_tab(&Tab::MaterialList).map(|p| p.node_path());
+        match self.dock.find_tab(&Tab::Material) {
+            Some(path) if open || list != Some(path.node_path()) => {
+                let _ = self.dock.set_active_tab(path);
+            }
+            None if open => self.open_or_focus(Tab::Material),
+            _ => {}
+        }
+    }
+
+    /// Öffnet die Materialliste beim Log (breiter Bereich unten), sonst wie jedes Fenster.
+    pub fn open_material_list(&mut self) {
+        if !self.is_open(Tab::MaterialList) {
+            if let Some(path) = self.dock.find_tab(&Tab::Console) {
+                self.dock.set_focused_node_and_surface(path.node_path());
+            }
+        }
+        self.open_or_focus(Tab::MaterialList);
+    }
+
     /// Schließt einen Tab, egal wo er liegt.
     pub fn close(&mut self, tab: Tab) {
         if let Some(path) = self.dock.find_tab(&tab) {
@@ -253,6 +281,8 @@ impl WorkspaceLayout {
     pub fn toggle(&mut self, tab: Tab) {
         if self.is_open(tab) {
             self.close(tab);
+        } else if tab == Tab::MaterialList {
+            self.open_material_list();
         } else {
             self.open_or_focus(tab);
         }
@@ -407,7 +437,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::ALL.as_slice(), &[Tab::PythonConsole]].concat());
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes]);
         assert!(WindowCategory::Vehicle.tabs().is_empty() && WindowCategory::Building.tabs().is_empty());
@@ -415,6 +445,29 @@ mod tests {
         l.toggle(Tab::TerrainBrushes);
         assert_eq!(l.locate(Tab::TerrainBrushes), Some(TabLocation::Main));
         assert!(l.pop_out(Tab::TerrainBrushes, [400.0, 600.0]).is_some(), "lässt sich herausziehen");
+    }
+
+    #[test]
+    fn material_list_opens_next_to_the_log_and_stays_visible() {
+        let mut l = Preset::Map.layout();
+        l.toggle(Tab::MaterialList);
+        let node = |l: &WorkspaceLayout, t: Tab| l.dock.find_tab(&t).unwrap().node_path();
+        assert_eq!(node(&l, Tab::MaterialList), node(&l, Tab::Console));
+        let active = |l: &WorkspaceLayout, t: Tab| l.dock.leaf(node(l, t)).unwrap().tabs()[l.dock.leaf(node(l, t)).unwrap().active.0];
+        l.reveal_material(false);
+        assert_eq!((active(&l, Tab::Material), active(&l, Tab::MaterialList)), (Tab::Material, Tab::MaterialList));
+        // beide im selben Bereich: ein einfacher Klick lässt die Liste vorne, „öffnen“ wechselt
+        l.close(Tab::Material);
+        l.reveal_material(false);
+        assert!(!l.is_open(Tab::Material));
+        let list = node(&l, Tab::MaterialList);
+        l.dock.set_focused_node_and_surface(list);
+        l.reveal_material(true);
+        l.open_or_focus(Tab::MaterialList);
+        l.reveal_material(false);
+        assert_eq!(active(&l, Tab::Material), Tab::MaterialList);
+        l.reveal_material(true);
+        assert_eq!(active(&l, Tab::Material), Tab::Material);
     }
 
     #[test]

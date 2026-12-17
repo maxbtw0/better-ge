@@ -3,16 +3,25 @@
 //! Alpha Blending, Shading Rate) und Abschnitt „Shader“ (Shader-Datei aus `$data/shaders`, Variation,
 //! Shape Instance Material Parameters, Material Parameters, Textures). Alle Änderungen laufen über Commands.
 //! Attribut-Zuordnung: `docs/format/i3d-scene.md` (Abschnitt „Materialien“).
+//! Dazu: Materialliste ([`list`]), „Mehrere Materialien ersetzen“ ([`replace`]) und Preseter ([`preseter`]).
 
-use std::collections::HashMap;
+pub mod list;
+pub mod preseter;
+pub mod replace;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::math::fmt_g;
+use scene::material_replace::{NameMatch, Suggestion};
 use scene::{Command, MapDocument, Material, NodeId};
 
+use crate::material_preview::Previews;
 use crate::panels::attributes::commit_edit;
+use crate::panels::PanelRequest;
+use crate::presets::{self, Library, OwnPreset, OwnPresets};
 use crate::textures::{GslStatus, MaterialShader, ShaderCache, TexState, TextureManager, DEFAULT_SPECULAR};
 use render::assets::shader_xml::{parse_floats, ResolvedParameter, ShaderXml};
 use crate::theme::Theme;
@@ -22,11 +31,46 @@ pub const DEFAULT_DIFFUSE_COLOR: &str = "0.5 0.5 0.5 1";
 /// Shading Rates (GE-Auswahl; `1x1` = Attribut fehlt).
 pub const SHADING_RATES: [&str; 7] = ["1x1", "1x2", "2x1", "2x2", "2x4", "4x2", "4x4"];
 
+/// Benutzung, gleiche Materialien und Namensvorschläge; nach Änderungen neu berechnet.
 #[derive(Default)]
+pub struct MaterialIndex {
+    revision: Option<u64>,
+    usage: HashMap<u32, Vec<NodeId>>,
+    duplicates: HashMap<u32, u32>,
+    suggestions: HashMap<u32, Option<Suggestion>>,
+}
+
+impl MaterialIndex {
+    fn refresh(&mut self, map: &MapDocument) {
+        // während eines Drags (offene Transaktion) ändern sich Werte, aber keine Verweise
+        if self.revision == Some(map.revision()) || (self.revision.is_some() && map.in_transaction()) {
+            return;
+        }
+        self.revision = Some(map.revision());
+        self.usage = map.material_usage();
+        // leere Materialien (frisch aus Blender) sind alle gleich grau, aber nicht dasselbe Material
+        self.duplicates = map.duplicate_materials();
+        self.duplicates.retain(|&id, _| map.material(id).is_some_and(|m| !scene::material_replace::is_bare(m)));
+        self.suggestions.clear();
+    }
+
+    pub fn users(&self, id: u32) -> &[NodeId] {
+        self.usage.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    fn suggestion(&mut self, map: &MapDocument, id: u32) -> Option<&Suggestion> {
+        self.suggestions.entry(id).or_insert_with(|| map.suggest_replacement(id, &HashSet::new())).as_ref()
+    }
+}
+
 pub struct MaterialState {
     /// Gewähltes Subset (Index in `materialIds`).
     subset: usize,
     last_node: Option<NodeId>,
+    /// Aus der Materialliste geöffnetes Material, das nicht zum ausgewählten Objekt gehört.
+    pinned: Option<u32>,
+    /// Beim nächsten Auswahlwechsel dieses Material zeigen (statt Subset 0).
+    want: Option<u32>,
     thumbs: HashMap<(PathBuf, bool), egui::TextureHandle>,
     /// Shader-XMLs (eigener Cache, unabhängig von der GPU).
     shaders: ShaderCache,
@@ -38,13 +82,218 @@ pub struct MaterialState {
     merge_pending: bool,
     /// Abfrage „zusammenfassen?“: (geändertes Material, gleiches Material).
     merge_prompt: Option<(u32, u32)>,
+    index: MaterialIndex,
+    previews: Previews,
+    list: list::ListState,
+    replace: Option<replace::ReplaceDialog>,
+    preseter: Option<preseter::Preseter>,
+    /// Suche im Dropdown „Ersetzen durch…“.
+    replace_search: String,
+    /// Beim Ersetzen den Slot-Namen des neuen Materials übernehmen.
+    take_slots: bool,
+    /// Meldung nach dem Ersetzen mit „Rückgängig“ (Revision, Text).
+    note: Option<(u64, String)>,
+    /// Ordner der zuletzt gewählten Textur: Startpunkt für leere Texturplätze.
+    texture_dir: Option<PathBuf>,
+    /// GIANTS-Vorlagen und Brand Colors (beim ersten Bedarf geladen).
+    library: Option<(PathBuf, Library)>,
+    own: Option<OwnPresets>,
+    /// Erkanntes Preset des gezeigten Materials: (materialId, Revision) → (Vorlage, Brand Color).
+    recognized: Option<((u32, u64), (Option<String>, Option<String>))>,
+}
+
+impl Default for MaterialState {
+    fn default() -> Self {
+        Self {
+            subset: 0,
+            last_node: None,
+            pinned: None,
+            want: None,
+            thumbs: HashMap::new(),
+            shaders: ShaderCache::default(),
+            shared: false,
+            target: None,
+            merge_pending: false,
+            merge_prompt: None,
+            index: MaterialIndex::default(),
+            previews: Previews::default(),
+            list: list::ListState::default(),
+            replace: None,
+            preseter: None,
+            replace_search: String::new(),
+            take_slots: true,
+            note: None,
+            texture_dir: None,
+            library: None,
+            own: None,
+            recognized: None,
+        }
+    }
 }
 
 impl MaterialState {
     /// Nach dem Laden einer anderen Map.
     pub fn reset(&mut self) {
-        let shared = self.shared;
-        *self = Self { shared, ..Self::default() };
+        let old = std::mem::take(self);
+        *self = Self {
+            shared: old.shared,
+            take_slots: old.take_slots,
+            texture_dir: old.texture_dir,
+            library: old.library,
+            own: old.own,
+            list: old.list.keep_view(),
+            ..Self::default()
+        };
+    }
+
+    /// Ein Dialog (Ersetzen, Preseter) ist offen: keine Tastenkürzel und Werkzeuge dahinter.
+    pub fn dialog_open(&self) -> bool {
+        self.replace.is_some() || self.preseter.is_some()
+    }
+
+    /// Der Preseter zeigt seine Auswahl im Viewport; die Transaktion dafür bleibt offen, bis er schließt.
+    pub fn holds_transaction(&self) -> bool {
+        self.preseter.as_ref().is_some_and(|p| p.previewing())
+    }
+
+    fn library(&mut self, map: &MapDocument) -> &Library {
+        let dir = &map.path_config().data_dir;
+        if self.library.as_ref().is_none_or(|(d, _)| d != dir) {
+            self.library = Some((dir.clone(), Library::load(dir)));
+            self.recognized = None;
+        }
+        &self.library.as_ref().expect("geladen").1
+    }
+
+    fn own(&mut self) -> &mut OwnPresets {
+        self.own.get_or_insert_with(|| OwnPresets::load(OwnPresets::default_path()))
+    }
+
+    /// Material aus der Liste zeigen: gehört es zum ausgewählten Objekt, dessen Subset, sonst für sich.
+    fn open(&mut self, map: &MapDocument, id: u32) {
+        let ids = selected_shape(map).map(|(_, ids)| ids).unwrap_or_default();
+        match ids.iter().position(|&i| i == id) {
+            Some(i) => (self.subset, self.pinned) = (i, None),
+            None => self.pinned = Some(id),
+        }
+    }
+
+    /// Alle Objekte mit diesem Material auswählen; das Material bleibt im Fenster.
+    fn select_users(&mut self, map: &mut MapDocument, id: u32) {
+        let nodes: Vec<NodeId> = self.index.users(id).iter().copied().filter(|&n| map.is_node(n)).collect();
+        if nodes.is_empty() {
+            tracing::warn!("Kein Objekt im Scenegraph benutzt materialId {id}");
+            return;
+        }
+        self.want = Some(id);
+        self.last_node = None;
+        map.selection.set(nodes);
+    }
+
+    fn save_own(&mut self, map: &MapDocument, m: &Material) {
+        match self.own().add(OwnPreset::capture(map, m, m.name.clone())) {
+            Ok(name) => tracing::info!(success = true, "Eigenes Material-Preset „{name}“ gespeichert"),
+            Err(e) => tracing::error!("Preset nicht gespeichert: {e}"),
+        }
+    }
+
+    /// Dialoge, unabhängig davon, welche Fenster offen sind.
+    pub fn dialogs(&mut self, ctx: &egui::Context, map: &mut MapDocument, textures: Option<&TextureManager>, theme: &Theme) {
+        if self.dialog_open() {
+            self.index.refresh(map);
+        }
+        if let Some(mut d) = self.replace.take() {
+            if d.show(ctx, self, map, textures, theme) {
+                self.replace = Some(d);
+            }
+        }
+        if let Some(mut p) = self.preseter.take() {
+            if p.show(ctx, self, map, textures, theme) {
+                self.preseter = Some(p);
+            }
+        }
+    }
+}
+
+/// Ausgewählte Shape mit ihren Materialien.
+fn selected_shape(map: &MapDocument) -> Option<(NodeId, Vec<u32>)> {
+    map.selection.primary().filter(|&n| map.is_node(n)).and_then(|n| map.render_instance(n).map(|r| (n, r.material_ids))).filter(|(_, ids)| !ids.is_empty())
+}
+
+fn objects(n: usize) -> String {
+    if n == 1 { "1 Objekt".into() } else { format!("{n} Objekte") }
+}
+
+/// Zeile mit Vorschaukugel, Name und Id über die ganze Breite.
+struct Row<'a> {
+    m: &'a Material,
+    selected: bool,
+    /// Vor der Kugel (Subset-Nummer).
+    lead: Option<String>,
+    /// Hinter dem Namen.
+    note: Option<(String, egui::Color32)>,
+}
+
+impl Row<'_> {
+    fn show(self, ui: &mut egui::Ui, previews: &mut Previews, map: &MapDocument, textures: Option<&TextureManager>, theme: &Theme, height: f32) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !ui.is_rect_visible(rect) {
+            return resp;
+        }
+        row_background(ui, rect, &resp, self.selected, theme);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let mut x = rect.left() + 6.0;
+        if let Some(lead) = self.lead {
+            painter.text(egui::pos2(x + 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, lead, font.clone(), theme.text_weak.c());
+            x += 22.0;
+        }
+        let size = (height - 4.0).min(24.0);
+        let id = previews.ball(ui.ctx(), &crate::material_preview::Look::of(map, self.m, textures));
+        let ball = egui::Rect::from_center_size(egui::pos2(x + size / 2.0, rect.center().y), egui::vec2(size, size));
+        painter.image(id, ball, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        x += size + 7.0;
+        let right = painter.text(egui::pos2(rect.right() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, self.m.material_id, font.clone(), theme.text_weak.c()).left();
+        let name = elided(ui, &self.m.name, &font, theme.text.c(), (right - 8.0 - x).max(10.0));
+        let w = name.size().x;
+        painter.galley(egui::pos2(x, rect.center().y - name.size().y / 2.0), name, theme.text.c());
+        x += w + 8.0;
+        if let Some((note, color)) = self.note.filter(|_| right - 8.0 - x > 30.0) {
+            let g = elided(ui, &note, &font, color, right - 8.0 - x);
+            painter.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+        }
+        let label = format!("{} (ID {})", self.m.name, self.m.material_id);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.selected, &label));
+        resp
+    }
+}
+
+fn row_background(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, selected: bool, theme: &Theme) {
+    let fill = if selected {
+        theme.selection_fill(theme.bg_panel)
+    } else if resp.hovered() {
+        theme.widget_hover.c().gamma_multiply(0.6)
+    } else {
+        return;
+    };
+    ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+}
+
+/// Einzeiliger Text, am Ende gekürzt.
+fn elided(ui: &egui::Ui, text: &str, font: &egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font.clone(), color);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, ..Default::default() };
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Hinweis zu einem Namensvorschlag.
+fn suggestion_text(map: &MapDocument, s: &Suggestion) -> String {
+    let name = s.materials.first().and_then(|&id| map.material(id)).map_or_else(String::new, |m| m.name.clone());
+    match (s.kind, s.materials.len()) {
+        (NameMatch::Similar, _) => format!("Ähnlich wie {name}"),
+        (_, 1) => format!("Passt zu {name}"),
+        (_, n) => format!("Passt zu {name}, {n}-mal vorhanden"),
     }
 }
 
@@ -86,68 +335,354 @@ pub fn fmt_floats(v: &[f32]) -> String {
     v.iter().map(|&f| fmt_g(f)).collect::<Vec<_>>().join(" ")
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocument>, textures: Option<&TextureManager>, theme: &Theme) {
+pub fn ui(
+    ui: &mut egui::Ui,
+    st: &mut MaterialState,
+    map: Option<&mut MapDocument>,
+    textures: Option<&TextureManager>,
+    theme: &Theme,
+    requests: &mut Vec<PanelRequest>,
+) {
     let weak = theme.text_weak.c();
     let Some(map) = map else {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine I3D geladen").color(weak));
         return;
     };
-    let shape = map.selection.primary().filter(|&n| map.is_node(n)).and_then(|n| map.render_instance(n).map(|r| (n, r.material_ids)));
-    let Some((node, ids)) = shape.filter(|(_, ids)| !ids.is_empty()) else {
+    st.index.refresh(map);
+    let shape = selected_shape(map);
+    let node = shape.as_ref().map(|s| s.0);
+    if st.last_node != node {
+        st.last_node = node;
+        let want = st.want.take();
+        let ids = shape.as_ref().map_or(&[][..], |s| &s.1);
+        st.subset = want.and_then(|w| ids.iter().position(|&i| i == w)).unwrap_or(0);
+        st.pinned = None;
+    }
+    st.pinned = st.pinned.filter(|&id| map.material(id).is_some());
+    if st.pinned.is_none() && shape.is_none() {
         ui.add_space(8.0);
         ui.label(RichText::new("Keine Shape mit Material ausgewählt").color(weak));
+        if ui.button(format!("{} Materialliste öffnen", icons::SWATCHES)).clicked() {
+            requests.push(PanelRequest::ShowTab(crate::workspace::Tab::MaterialList));
+        }
         return;
-    };
-    if st.last_node != Some(node) {
-        st.last_node = Some(node);
-        st.subset = 0;
     }
-    st.subset = st.subset.min(ids.len() - 1);
-    st.target = Some(node);
+    let (owner, ids) = match (&shape, st.pinned) {
+        (Some((n, ids)), None) => (Some(*n), ids.clone()),
+        (_, pinned) => (None, pinned.into_iter().collect()),
+    };
+    let subset = if owner.is_some() {
+        st.subset = st.subset.min(ids.len() - 1);
+        st.subset
+    } else {
+        0
+    };
+    st.target = owner;
+    let cur = ids[subset];
     if st.merge_pending && map.transaction_len().is_none() {
         st.merge_pending = false;
-        let cur = ids[st.subset];
         st.merge_prompt = map.identical_material(cur).map(|other| (cur, other));
     }
     merge_dialog(ui.ctx(), st, map);
 
     egui::ScrollArea::vertical().id_salt("material").auto_shrink([false, false]).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(icons::PALETTE).size(theme.font_size + 4.0));
-            ui.label(RichText::new(map.name(node)).strong().size(theme.font_size + 2.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.toggle_value(&mut st.shared, format!("{} Geteilter Editor", icons::LINK)).on_hover_text(
-                    "An: Änderungen gelten für das ganze Material (alle Objekte, die es benutzen), Slot-Name für alle Subsets mit diesem Material.\n\
-                     Aus: nur für das ausgewählte Objekt – benutzen andere Objekte dasselbe Material, bekommt es eine eigene Kopie.",
-                );
-            });
-        });
-        if ids.len() > 1 {
-            let shape_id = map.attr(node, "shapeId").and_then(|s| s.trim().parse::<u32>().ok());
-            let label = |i: usize| {
-                let mat = map.material(ids[i]).map_or("?".into(), |m| m.name.clone());
-                match shape_id.and_then(|id| map.material_slot_name(id, i)).filter(|s| !s.is_empty()) {
-                    Some(slot) => format!("Subset {i}: {mat} [{slot}]"),
-                    None => format!("Subset {i}: {mat}"),
-                }
-            };
-            egui::ComboBox::from_id_salt("material-subset").selected_text(label(st.subset)).width(260.0).show_ui(ui, |ui| {
-                for i in 0..ids.len() {
-                    ui.selectable_value(&mut st.subset, i, label(i));
-                }
-            });
+        let shape_id = owner.and_then(|n| map.attr(n, "shapeId")).and_then(|s| s.trim().parse::<u32>().ok());
+        let found = map.material(cur).cloned();
+        if let Some(m) = &found {
+            header(ui, st, map, m, owner, textures, theme);
         }
-        let Some(m) = map.material(ids[st.subset]).cloned() else {
-            ui.label(RichText::new(format!("materialId {} nicht gefunden", ids[st.subset])).color(theme.error.c()));
+        match owner {
+            Some(node) if ids.len() > 1 || found.is_none() => subset_list(ui, st, map, node, &ids, shape_id, textures, theme),
+            None => {
+                if let Some((node, _)) = &shape {
+                    let back = egui::Button::new(format!("{} Zurück zu {}", icons::ARROW_LEFT, map.name(*node))).truncate();
+                    if ui.add(back).on_hover_text("Dieses Material ist aus der Materialliste geöffnet und gehört nicht zum ausgewählten Objekt").clicked() {
+                        st.pinned = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let Some(m) = found else {
+            ui.label(RichText::new(format!("materialId {cur} nicht gefunden")).color(theme.error.c()));
             return;
         };
+        // kann sich durch Ersetzen gerade geändert haben
+        if map.material(cur).is_none_or(|x| x.node != m.node) {
+            ui.ctx().request_repaint();
+            return;
+        }
+        scope_ui(ui, st, map, &m, owner, theme);
+        preset_line(ui, st, map, &m, theme);
         ui.add_space(4.0);
-        let shape_id = map.attr(node, "shapeId").and_then(|s| s.trim().parse::<u32>().ok());
-        material_grid(ui, st, map, &m, shape_id.map(|id| (id, st.subset)), textures, theme);
+        ui.separator();
+        material_grid(ui, st, map, &m, shape_id.map(|id| (id, subset)), textures, theme);
         ui.add_space(8.0);
-        shader_ui(ui, st, map, node, st.subset as u32, &m, textures, theme);
+        shader_ui(ui, st, map, owner, subset as u32, &m, textures, theme);
     });
+}
+
+/// Kugel, Name, Id, Benutzung und die Aktionen für das ganze Material.
+fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &Material, owner: Option<NodeId>, textures: Option<&TextureManager>, theme: &Theme) {
+    let weak = theme.text_weak.c();
+    let users = st.index.users(m.material_id).len();
+    ui.horizontal(|ui| {
+        st.previews.show(ui, map, m, textures, 54.0);
+        ui.vertical(|ui| {
+            let width = ui.available_width() - 12.0;
+            if let Some(v) = commit_edit(ui, ui.id().with(("mat-name", m.node)), &m.name, width) {
+                run(map.execute(Command::SetAttribute { node: m.node, name: "name".into(), value: Some(v) }));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ID").color(weak)).on_hover_text("materialId in dieser I3D");
+                ui.label(RichText::new(m.material_id.to_string()).monospace());
+                ui.label(RichText::new(if users == 0 { "· nicht benutzt".into() } else { format!("· {}", objects(users)) }).color(weak));
+                if users > 0 && ui.small_button(format!("{} Auswählen", icons::CURSOR_CLICK)).on_hover_text("Alle Objekte mit diesem Material auswählen").clicked() {
+                    st.select_users(map, m.material_id);
+                }
+            });
+        });
+    });
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let replace = ui
+            .button(format!("Ersetzen durch… {}", icons::CARET_DOWN))
+            .on_hover_text("Dieses Material durch ein vorhandenes ersetzen. Die Objekte benutzen danach dessen materialId.");
+        if replace.clicked() {
+            st.replace_search.clear();
+        }
+        egui::Popup::menu(&replace).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).layout(egui::Layout::top_down(egui::Align::Min)).width(340.0).show(|ui| {
+            replace_popup(ui, st, map, m, owner, textures, theme);
+        });
+        if ui.button(format!("{} Preset…", icons::LIGHTNING)).on_hover_text("GIANTS-Vorlagen, Brand Colors und eigene Presets").clicked() {
+            let only = if st.shared { None } else { owner };
+            st.preseter = Some(preseter::Preseter::new(vec![m.material_id], only));
+        }
+        if ui.button(icons::BOOKMARK_SIMPLE).on_hover_text("Als eigenes Preset speichern").clicked() {
+            st.save_own(map, m);
+        }
+        let shared_by_others = owner.is_some() && users > 1;
+        let copy = ui
+            .add_enabled(shared_by_others, egui::Button::new(icons::COPY))
+            .on_hover_text("Eigene Kopie mit neuer materialId für dieses Objekt")
+            .on_disabled_hover_text(if owner.is_some() { "Nur dieses Objekt benutzt das Material" } else { "Erst ein Objekt auswählen" });
+        if let (true, Some(owner)) = (copy.clicked(), owner) {
+            match map.isolate_material(owner, m.material_id) {
+                Ok(id) => tracing::info!(success = true, "„{}“ für {} kopiert (materialId {id})", m.name, map.name(owner)),
+                Err(e) => tracing::error!("{e}"),
+            }
+        }
+    });
+    if let Some((revision, text)) = &st.note {
+        if *revision != map.revision() {
+            st.note = None;
+        } else {
+            let mut undo = false;
+            egui::Frame::new().fill(theme.bg_panel.c().lerp_to_gamma(theme.success.c(), 0.14)).corner_radius(theme.control_radius()).inner_margin(6).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        undo = ui.button(format!("{} Rückgängig", icons::ARROW_U_UP_LEFT)).clicked();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(text).color(theme.success.c())).wrap());
+                        });
+                    });
+                });
+            });
+            if undo {
+                map.undo();
+                st.note = None;
+            }
+        }
+    }
+}
+
+/// Dropdown „Ersetzen durch…“: vorhandenes Material wählen; ein Klick ersetzt.
+fn replace_popup(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &Material, owner: Option<NodeId>, textures: Option<&TextureManager>, theme: &Theme) {
+    let edit = ui.add(egui::TextEdit::singleline(&mut st.replace_search).hint_text("Vorhandenes Material, ID oder Shader").desired_width(f32::INFINITY));
+    if !ui.memory(|mem| mem.focused().is_some()) {
+        edit.request_focus();
+    }
+    let hits = st.index.suggestion(map, m.material_id).cloned();
+    let hit = |id: u32| hits.as_ref().filter(|s| s.materials.contains(&id)).map(|s| s.kind);
+    let mut choices: Vec<&Material> =
+        map.materials().iter().filter(|x| x.material_id != m.material_id && material_matches(map, x, &st.replace_search)).collect();
+    choices.sort_by_key(|x| (hit(x.material_id).is_none(), scene::material_replace::is_bare(x)));
+    let mut picked = None;
+    let row_h = 27.0;
+    egui::ScrollArea::vertical().id_salt("replace-choices").max_height(8.0 * row_h).auto_shrink([false, true]).show_rows(ui, row_h, choices.len(), |ui, range| {
+        for x in &choices[range] {
+            let note = hit(x.material_id).map(|k| (if k == NameMatch::Similar { "ähnlicher Name" } else { "gleicher Name" }.to_string(), theme.success.c()));
+            let row = Row { m: x, selected: false, lead: None, note };
+            if row.show(ui, &mut st.previews, map, textures, theme, row_h).clicked() {
+                picked = Some(x.material_id);
+            }
+        }
+    });
+    if choices.is_empty() {
+        ui.label(RichText::new("Kein Material gefunden").color(theme.text_weak.c()));
+    }
+    ui.separator();
+    let users = st.index.users(m.material_id).len();
+    let all = scope_buttons(ui, st, map, owner, users);
+    ui.checkbox(&mut st.take_slots, "Slot-Namen übernehmen")
+        .on_hover_text("Die ersetzten Subsets bekommen den Material-Slot-Namen des neuen Materials, wenn es einen hat.
+Fahrzeug-XMLs sprechen Materialien darüber an.");
+    let hint = match owner.filter(|_| !all) {
+        Some(o) => format!("Nur {} wechselt, „{}“ bleibt erhalten.", map.name(o), m.name),
+        None => format!("{} danach das gewählte Material mit dessen ID. „{}“ wird gelöscht.", if users == 1 { "1 Objekt benutzt".into() } else { format!("{users} Objekte benutzen") }, m.name),
+    };
+    ui.add(egui::Label::new(RichText::new(hint).small().color(theme.text_weak.c())).wrap());
+    if let Some(into) = picked {
+        let name = map.material(into).map_or_else(String::new, |x| x.name.clone());
+        let result = match owner.filter(|_| !all) {
+            Some(o) => map.replace_subset_material(o, st.subset, into, st.take_slots),
+            None => map.replace_materials(&[(m.material_id, into)], st.take_slots).map(|_| ()),
+        };
+        match result {
+            Ok(()) => {
+                if st.pinned.is_some() {
+                    st.pinned = Some(into);
+                }
+                let text = format!("„{}“ (ID {}) durch „{name}“ (ID {into}) ersetzt", m.name, m.material_id);
+                tracing::info!(success = true, "{text}");
+                st.note = Some((map.revision(), text));
+            }
+            Err(e) => tracing::error!("Ersetzen fehlgeschlagen: {e}"),
+        }
+        ui.close();
+    }
+}
+
+/// Suche über Name, Id und Shader-Datei.
+fn material_matches(map: &MapDocument, m: &Material, search: &str) -> bool {
+    let q = search.trim();
+    q.is_empty() || q.parse() == Ok(m.material_id) || presets::matches(&format!("{} {}", m.name, shader_name(map, m)), q)
+}
+
+/// Shader-Datei ohne Ordner und Endung (leer: Standard).
+fn shader_name(map: &MapDocument, m: &Material) -> String {
+    m.custom_shader_file
+        .and_then(|f| map.file(f))
+        .and_then(|f| Path::new(&f.filename).file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// Materialien des ausgewählten Objekts (Subsets).
+#[allow(clippy::too_many_arguments)]
+fn subset_list(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, node: NodeId, ids: &[u32], shape_id: Option<u32>, textures: Option<&TextureManager>, theme: &Theme) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Materialien von {}", map.name(node))).strong());
+        ui.label(RichText::new(ids.len().to_string()).color(theme.text_weak.c()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Alle ersetzen…").on_hover_text("Alle Materialien dieses Objekts auf einmal durch vorhandene ersetzen").clicked() {
+                st.replace = Some(replace::ReplaceDialog::new(replace::Source::Selection));
+            }
+        });
+    });
+    let row_h = 25.0;
+    egui::Frame::new().fill(theme.bg_input.c()).corner_radius(theme.control_radius()).inner_margin(3).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        egui::ScrollArea::vertical().id_salt(("material-subsets", node)).max_height(6.5 * row_h).auto_shrink([false, true]).show_rows(ui, row_h, ids.len(), |ui, range| {
+            for i in range {
+                let slot = shape_id.and_then(|id| map.material_slot_name(id, i)).filter(|s| !s.is_empty());
+                let clicked = match map.material(ids[i]) {
+                    Some(m) => {
+                        let row = Row { m, selected: i == st.subset, lead: Some(i.to_string()), note: slot.map(|s| (format!("[{s}]"), theme.text_weak.c())) };
+                        row.show(ui, &mut st.previews, map, textures, theme, row_h).on_hover_text(format!("Subset {i}: {}", m.name)).clicked()
+                    }
+                    None => ui.selectable_label(i == st.subset, RichText::new(format!("Subset {i}: materialId {} fehlt", ids[i])).color(theme.error.c())).clicked(),
+                };
+                if clicked {
+                    st.subset = i;
+                }
+            }
+        });
+    });
+}
+
+/// Umschalter „Alle n Objekte / Nur <Objekt>“; liefert, ob alle gemeint sind.
+fn scope_buttons(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, owner: Option<NodeId>, users: usize) -> bool {
+    let all = st.shared || owner.is_none();
+    ui.columns(2, |cols| {
+        let size = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let s = size(&cols[0]);
+        let text = if users == 1 { "1 Objekt".to_string() } else { format!("Alle {users} Objekte") };
+        let r = cols[0].add_sized(s, egui::Button::selectable(all, format!("{} {text}", icons::LINK)).truncate()).on_hover_text(
+            "Änderungen gelten für das ganze Material (alle Objekte, die es benutzen), Slot-Name für alle Subsets mit diesem Material.\nIm GIANTS Editor: „Geteilter Editier-Modus“.",
+        );
+        if r.clicked() {
+            st.shared = true;
+        }
+        let s = size(&cols[1]);
+        let name = owner.map_or_else(|| "Nur das Objekt".to_string(), |o| format!("Nur {}", map.name(o)));
+        let r = cols[1]
+            .add_enabled_ui(owner.is_some(), |ui| ui.add_sized(s, egui::Button::selectable(!all, format!("{} {name}", icons::CUBE)).truncate()))
+            .inner
+            .on_hover_text("Nur für das ausgewählte Objekt. Benutzen andere Objekte dasselbe Material, bekommt es eine eigene Kopie.")
+            .on_disabled_hover_text("Erst ein Objekt mit diesem Material auswählen");
+        if r.clicked() {
+            st.shared = false;
+        }
+    });
+    st.shared || owner.is_none()
+}
+
+fn scope_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, m: &Material, owner: Option<NodeId>, theme: &Theme) {
+    let users = st.index.users(m.material_id).len();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Änderungen gelten für").strong());
+    let all = scope_buttons(ui, st, map, owner, users);
+    let hint = match owner.filter(|_| !all) {
+        Some(o) if users > 1 => format!("Beim ersten Ändern bekommt {} eine Kopie mit eigener ID.", map.name(o)),
+        Some(o) => format!("Nur {} benutzt dieses Material, es entsteht keine Kopie.", map.name(o)),
+        None => "Das Material ändert sich überall, wo es benutzt wird.".to_string(),
+    };
+    ui.add(egui::Label::new(RichText::new(hint).small().color(theme.text_weak.c())).wrap());
+}
+
+/// vehicleShader: erkannte Vorlage und Brand Color.
+fn preset_line(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, m: &Material, theme: &Theme) {
+    if !presets::has_vehicle_shader(map, m) {
+        return;
+    }
+    let key = (m.material_id, map.revision());
+    if st.recognized.as_ref().is_none_or(|(k, _)| *k != key) {
+        let (t, b) = st.library(map).recognize(map, m);
+        st.recognized = Some((key, (t.map(|t| t.name.clone()), b.map(|b| b.name.clone()))));
+    }
+    let (template, brand) = st.recognized.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+    ui.add_space(4.0);
+    egui::Frame::new().fill(theme.bg_card.c()).corner_radius(theme.control_radius()).inner_margin(7).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(c) = presets::param_color(&m.custom_parameters) {
+                swatch(ui, c, 24.0, theme);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(RichText::new(template.as_deref().unwrap_or("Eigene Detail-Texturen")).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(brand.as_deref().unwrap_or("keine Brand Color")).small().color(theme.text_weak.c())).truncate());
+            })
+            .response
+            .on_hover_text("Erkannt an Detail-Texturen und Werten des Materials");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Ändern…").clicked() {
+                    let only = if st.shared { None } else { st.target };
+                    st.preseter = Some(preseter::Preseter::new(vec![m.material_id], only));
+                }
+            });
+        });
+    });
+}
+
+/// Farbfeld (linear RGB).
+fn swatch(ui: &mut egui::Ui, c: [f32; 3], size: f32, theme: &Theme) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let fill = egui::Rgba::from_rgb(c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0));
+    ui.painter().rect(rect, theme.compact_radius(), fill, egui::Stroke::new(1.0, theme.border.c()), egui::StrokeKind::Inside);
+    resp
 }
 
 /// `slot`: (shapeId, Subset) der ausgewählten Shape für den Material-Slot-Namen.
@@ -165,14 +700,6 @@ fn material_grid(
     let node = m.node;
     let row_w = (ui.available_width() - 130.0).max(120.0);
     egui::Grid::new(("material-grid", node)).num_columns(2).spacing([12.0, 6.0]).striped(false).show(ui, |ui| {
-        ui.label("Name");
-        if let Some(v) = commit_edit(ui, ui.id().with(("mat-name", node)), &m.name, row_w) {
-            run(map.execute(Command::SetAttribute { node, name: "name".into(), value: Some(v) }));
-        }
-        ui.end_row();
-        ui.label("materialId");
-        ui.label(RichText::new(m.material_id.to_string()).monospace());
-        ui.end_row();
         ui.label("Slot-Name").on_hover_text(
             "Material-Slot-Name des Subsets (steht in der .i3d.shapes).\nFahrzeug-XMLs sprechen das Material darüber an, z. B. in Konfigurationen:\n<material materialSlotName=\"…\">",
         );
@@ -186,6 +713,15 @@ fn material_grid(
                         }
                     } else {
                         run(map.set_material_slot_name(id, s, v.trim()));
+                    }
+                }
+            }
+            None if st.target.is_none() && map.shapes_version() >= 9 => {
+                let cur = map.slot_name_of_material(m.material_id).unwrap_or_default();
+                if let Some(v) = commit_edit(ui, ui.id().with(("mat-slot-all", m.material_id)), &cur, row_w) {
+                    match map.set_material_slot_name_for_material(m.material_id, v.trim()) {
+                        Ok(n) => tracing::info!("Slot-Name „{}“ für {n} Subsets mit Material „{}“ gesetzt", v.trim(), m.name),
+                        Err(e) => tracing::error!("{e}"),
                     }
                 }
             }
@@ -567,7 +1103,7 @@ fn shader_ui(
     ui: &mut egui::Ui,
     st: &mut MaterialState,
     map: &mut MapDocument,
-    shape: NodeId,
+    shape: Option<NodeId>,
     material_index: u32,
     m: &Material,
     textures: Option<&TextureManager>,
@@ -665,7 +1201,9 @@ fn shader_ui(
         section_title(ui, theme, "Shape Instance Material Parameters", Some(inst.len()));
         if inst.is_empty() {
             ui.label(RichText::new("Der Shader hat in dieser Variation keine Parameter pro Shape-Instanz.").color(weak).small());
-        } else {
+        } else if shape.is_none() {
+            ui.label(RichText::new("Diese Werte gehören zu einem Objekt. Wähle eines mit diesem Material aus.").color(weak).small());
+        } else if let Some(shape) = shape {
             let overrides = map.instance_parameters(shape);
             egui::Grid::new(("shader-instance-params", node, shape)).num_columns(3).spacing([14.0, 7.0]).min_col_width(130.0).striped(true).show(ui, |ui| {
                 for p in inst {
@@ -752,7 +1290,8 @@ fn shader_ui(
                 };
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0)).on_hover_text("Textur wählen").clicked() {
-                        if let Some(p) = pick_texture(map, path.as_deref()) {
+                        let own = path.as_deref().filter(|_| cm.file_id.is_some());
+                        if let Some(p) = pick_texture(st, map, own, path.as_deref()) {
                             let filename = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                             edit_now(st, map, m, "Textur zuweisen", [Command::SetCustomMap { material: node, name: cm.name.clone(), filename: Some(filename) }]);
                         }
@@ -944,7 +1483,7 @@ fn texture_slot(
                 }
                 ui.horizontal(|ui| {
                     if ui.small_button(format!("{} Datei…", icons::FOLDER_OPEN)).clicked() {
-                        if let Some(p) = pick_texture(map, file.as_ref().map(|f| f.path.as_path())) {
+                        if let Some(p) = pick_texture(st, map, file.as_ref().map(|f| f.path.as_path()), None) {
                             let name = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                             let label = format!("{} zuweisen", SLOTS.iter().find(|s| s.0 == slot).map_or(slot, |s| s.1));
                             edit_now(st, map, m, &label, texture_commands(m, slot, Some(name)));
@@ -982,13 +1521,22 @@ fn texture_slot(
     });
 }
 
-fn pick_texture(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
+/// Startordner des Texturdialogs: Ordner der zugewiesenen Datei, sonst der zuletzt gewählte (Gloss Map landet bei der
+/// eben gewählten Diffuse Map), sonst die Standarddatei des Shaders, sonst die I3D.
+fn texture_start_dir(current: Option<&Path>, last: Option<&Path>, fallback: Option<&Path>, i3d: Option<&Path>) -> Option<PathBuf> {
+    let parent = |p: Option<&Path>| p.and_then(Path::parent).filter(|d| d.is_dir()).map(Path::to_path_buf);
+    parent(current).or_else(|| last.filter(|d| d.is_dir()).map(Path::to_path_buf)).or_else(|| parent(fallback)).or_else(|| parent(i3d))
+}
+
+/// `current`: zugewiesene Datei, `fallback`: Standarddatei des Shaders.
+fn pick_texture(st: &mut MaterialState, map: &MapDocument, current: Option<&Path>, fallback: Option<&Path>) -> Option<PathBuf> {
     let mut d = rfd::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
-    let dir = current.and_then(Path::parent).filter(|p| p.is_dir()).map(Path::to_path_buf).or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf));
-    if let Some(dir) = dir {
+    if let Some(dir) = texture_start_dir(current, st.texture_dir.as_deref(), fallback, map.path()) {
         d = crate::file_dialog::with_dir(d, &dir);
     }
-    d.pick_file()
+    let picked = d.pick_file()?;
+    st.texture_dir = picked.parent().map(Path::to_path_buf);
+    Some(picked)
 }
 
 /// Abfrage wie im GE, wenn ein Material nach einer Änderung dieselben Eigenschaften wie ein anderes hat (Name egal).
@@ -1094,6 +1642,44 @@ mod tests {
         assert_eq!(map.undo_label(), Some("Diffuse Map entfernen"));
         while map.undo() {}
         assert_eq!(map.document().write(), original, "Undo byte-identisch");
+    }
+
+    #[test]
+    fn empty_texture_slots_start_in_the_last_chosen_folder() {
+        let base = std::env::temp_dir().join(format!("betterge-texdir-{}", std::process::id()));
+        let dir = |n: &str| {
+            let d = base.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (own, last, shader, map) = (dir("own"), dir("last"), dir("shader"), dir("map"));
+        let (own_file, shader_file, i3d) = (own.join("a.png"), shader.join("d.png"), map.join("m.i3d"));
+        let start = |c: Option<&Path>, l: Option<&Path>| texture_start_dir(c, l, Some(&shader_file), Some(&i3d));
+        assert_eq!(start(Some(&own_file), Some(&last)), Some(own.clone()), "zugewiesene Datei geht vor");
+        assert_eq!(start(None, Some(&last)), Some(last.clone()), "leerer Platz: zuletzt gewählter Ordner");
+        assert_eq!(start(None, None), Some(shader));
+        assert_eq!(texture_start_dir(None, None, None, Some(&i3d)), Some(map));
+        assert_eq!(start(Some(&base.join("weg/a.png")), Some(&last)), Some(last), "Ordner der Datei fehlt");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opening_from_the_list_prefers_the_selected_object() {
+        let mut map = doc(SHARED);
+        let a = map.find_by_name("a").unwrap();
+        let mut st = MaterialState::default();
+        st.open(&map, 2);
+        assert_eq!(st.pinned, Some(2));
+        map.selection.set([a]);
+        st.open(&map, 2);
+        assert_eq!(st.pinned, Some(2), "gehört nicht zum Objekt");
+        st.index.refresh(&map);
+        st.select_users(&mut map, 1);
+        assert_eq!((map.selection.len(), st.want), (2, Some(1)));
+        // Einstellungen überleben das Laden einer anderen Map, das geöffnete Material nicht
+        st.texture_dir = Some("D:/tex".into());
+        st.reset();
+        assert_eq!((st.pinned, st.texture_dir.as_deref()), (None, Some(Path::new("D:/tex"))));
     }
 
     #[test]

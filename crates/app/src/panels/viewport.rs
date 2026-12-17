@@ -17,6 +17,8 @@ pub struct ViewportState {
     pub camera: EditorCamera,
     pub nav: NavSettings,
     pub render_settings: RenderSettings,
+    /// Auswahl ohne Markierung zeigen (Vorschau des Preseters).
+    pub hide_selection: bool,
     /// Punkt-/Spotlichter der Szene (aus `apply_lights`).
     pub scene_lights: std::sync::Arc<Vec<render::LocalLight>>,
     /// Lichter und ihre Vorfahren: Änderungen an diesen Knoten berechnen die Beleuchtung neu.
@@ -341,7 +343,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 camera: st.camera.params(aspect),
                 settings: RenderSettings {
                     background: if has_map { st.render_settings.background } else { render::Background::Dark },
-                    show_selection: st.view.show.selected,
+                    show_selection: st.view.show.selected && !st.hide_selection,
                     show_decals: st.view.show.terrain_decals,
                     terrain_wireframe: st.view.show.terrain_wireframe && st.supports_wireframe,
                     magnifier: magnifier.map(|c| render::Magnifier {
@@ -673,6 +675,7 @@ mod tests {
             camera: EditorCamera::default(),
             nav: NavSettings::default(),
             render_settings: RenderSettings::default(),
+            hide_selection: false,
             scene_lights: Default::default(),
             light_nodes: Default::default(),
             has_wgpu: true,
@@ -752,6 +755,7 @@ mod tests {
             camera,
             nav: NavSettings::default(),
             render_settings: RenderSettings::default(),
+            hide_selection: false,
             scene_lights: Default::default(),
             light_nodes: Default::default(),
             has_wgpu: true,

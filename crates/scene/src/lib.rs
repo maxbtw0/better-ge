@@ -34,6 +34,7 @@ mod render;
 mod selection;
 mod tables;
 mod material_edit;
+pub mod material_replace;
 mod terrain_layers;
 mod foliage_layers;
 pub mod fields;

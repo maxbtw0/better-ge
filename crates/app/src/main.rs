@@ -5,7 +5,8 @@
 //! `--bench s`: nach dem Laden (inkl. Texturen) `s` Sekunden kontinuierlich rendern, FPS loggen, beenden;
 //! `--screenshot datei.png`: mit `--bench`, Bild des Fensters am Ende speichern;
 //! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
-//! `--select name`: Node nach dem Laden auswählen)
+//! `--select name`: Node nach dem Laden auswählen;
+//! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`)
 //!
 //! Repaint-Strategie: **reaktiv** (egui zeichnet nur bei Eingaben/Ereignissen). Während einer
 //! Kamerabewegung (Taste gehalten, Maus gezogen, Mausrad) fordert der Viewport pro Frame einen
@@ -39,10 +40,12 @@ mod gizmo;
 mod keybinds;
 mod loader;
 mod logging;
+mod material_preview;
 mod memstat;
 mod panels;
 mod picking;
 mod placement;
+mod presets;
 mod references;
 mod render_sync;
 mod vertex_check;
@@ -59,6 +62,7 @@ mod theme;
 mod toolbar;
 mod viewport_render;
 mod view_options;
+mod ui_script;
 mod view_overlay;
 mod workspace;
 
@@ -85,6 +89,8 @@ pub struct CliArgs {
     pub screenshot: Option<PathBuf>,
     /// Node (Name) nach dem Laden auswählen (Screenshots/Tests).
     pub select: Option<String>,
+    /// Eingaben nach dem Laden abspielen (Prüfung der Oberfläche).
+    pub ui_script: Option<PathBuf>,
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
@@ -99,6 +105,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
                 out.camera = (v.len() == 5).then(|| [v[0], v[1], v[2], v[3], v[4]]);
             }
             "--select" => out.select = it.next(),
+            "--ui-script" => out.ui_script = it.next().map(PathBuf::from),
             "--bench" => out.bench = it.next().and_then(|s| s.trim().parse().ok()).filter(|&s: &f32| s > 0.0),
             "--screenshot" => out.screenshot = it.next().map(PathBuf::from),
             "--reloads" => out.reloads = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),

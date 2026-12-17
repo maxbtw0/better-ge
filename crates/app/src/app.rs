@@ -150,6 +150,7 @@ pub struct BetterGeApp {
     allow_close: bool,
     error_dialog: Option<String>,
     mod_desc: Option<PathBuf>,
+    ui_script: Option<crate::ui_script::UiScript>,
     title: String,
     wgpu_ok: bool,
     vertex_check: crate::vertex_check::Validation,
@@ -187,7 +188,14 @@ pub struct BetterGeApp {
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, select, reloads, screenshot, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, select, reloads, screenshot, ui_script, .. } = cli;
+        let ui_script = ui_script.and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| crate::ui_script::UiScript::parse(&t)) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::error!("--ui-script {}: {e}", p.display());
+                None
+            }
+        });
         let ctx = &cc.egui_ctx;
         logs.set_repaint_context(ctx.clone());
 
@@ -237,6 +245,7 @@ impl BetterGeApp {
             viewport: ViewportState {
                 camera: EditorCamera::default(),
                 nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },
+                hide_selection: false,
                 render_settings: {
                     let mut rs = render::RenderSettings::default();
                     config.apply_to_render(&mut rs, supports_wireframe);
@@ -295,6 +304,7 @@ impl BetterGeApp {
             allow_close: false,
             error_dialog: None,
             mod_desc: None,
+            ui_script,
             title: String::new(),
             wgpu_ok: has_wgpu,
             vertex_check: Default::default(),
@@ -917,7 +927,7 @@ impl BetterGeApp {
             let requests = &mut self.requests;
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
-            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending();
+            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
@@ -996,6 +1006,9 @@ impl BetterGeApp {
                         tracing::info!("\"{}\" in OS-Fenster {id} gelöst", tab.title());
                     }
                 }
+                PanelRequest::ShowTab(Tab::MaterialList) => self.layout.open_material_list(),
+                PanelRequest::ShowTab(tab) => self.layout.open_or_focus(tab),
+                PanelRequest::ShowMaterial { open } => self.layout.reveal_material(open),
                 PanelRequest::Redock(id) => {
                     self.layout.redock(id);
                     self.os_spawn.remove(&id);
@@ -1383,7 +1396,7 @@ impl BetterGeApp {
             o.map.cancel_transaction();
         }
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
-        if viewport.modal_transform.is_none() && o.map.in_transaction() && !ctx.input(|i| i.pointer.any_down()) {
+        if viewport.modal_transform.is_none() && o.map.in_transaction() && !self.panels.material.holds_transaction() && !ctx.input(|i| i.pointer.any_down()) {
             o.map.commit_transaction();
         }
         if self.active_camera.sync(&mut o.map, &mut viewport.camera) {
@@ -1735,6 +1748,38 @@ impl BetterGeApp {
         ctx.request_repaint();
     }
 
+    /// Eingabeskript (nur mit `--ui-script`): Bilder speichern, am Ende beenden.
+    fn run_ui_script(&mut self, ctx: &egui::Context) {
+        if self.ui_script.is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        let ready = self.ui_script_ready();
+        let Some(s) = &mut self.ui_script else { return };
+        let image = ctx.input(|i| i.raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some((image, path)) = image.and_then(|i| Some((i, s.waiting.take()?))) {
+            if let Err(e) = save_png(&path, &image) {
+                tracing::error!("{}: {e}", path.display());
+            }
+            return;
+        }
+        if !ready {
+            return;
+        }
+        match s.next() {
+            crate::ui_script::Request::None => {}
+            crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
+            crate::ui_script::Request::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn ui_script_ready(&self) -> bool {
+        self.panels.open.is_some() && self.load_job.is_none() && self.bench_ready()
+    }
+
     /// Benchmark-Fortschritt (nur mit `--bench`): startet, sobald die Map vollständig geladen ist.
     fn run_bench(&mut self, ctx: &egui::Context, now: f64) {
         let image = ctx.input(|i| i.raw.events.iter().find_map(|e| match e {
@@ -1953,6 +1998,9 @@ impl BetterGeApp {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.torn_view_menus(ctx);
+        if let Some(o) = self.panels.open.as_mut() {
+            self.panels.material.dialogs(ctx, &mut o.map, self.panels.textures.as_ref(), &self.panels.theme);
+        }
         if let Some(action) = self.confirm.clone() {
             let name = self.panels.open.as_ref().and_then(|o| o.map.path()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
             let mut choice = None;
@@ -2181,6 +2229,12 @@ fn fmt_speed(s: f32) -> String {
 }
 
 impl eframe::App for BetterGeApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.ui_script.is_some() && self.ui_script_ready() {
+            self.ui_script.iter_mut().for_each(|s| s.feed(raw));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -2226,11 +2280,12 @@ impl eframe::App for BetterGeApp {
 
         let style = self.dock_area_style(&ctx);
         let dock_frame = egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::same(4));
+        let material_dialog = self.panels.material.dialog_open();
         egui::CentralPanel::no_frame().frame(dock_frame).show(ui, |ui| {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
-                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending(),
+                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
@@ -2244,7 +2299,7 @@ impl eframe::App for BetterGeApp {
 
         self.show_os_windows(&ctx);
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
-        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() {
+        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
             self.shortcuts(&ctx);
         }
         self.process_requests(&ctx);
@@ -2289,6 +2344,7 @@ impl eframe::App for BetterGeApp {
             ctx.request_repaint();
         }
         self.run_bench(&ctx, now);
+        self.run_ui_script(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

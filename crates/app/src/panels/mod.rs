@@ -138,6 +138,10 @@ pub enum PanelRequest {
     FocusSelection,
     PopOut(Tab),
     Redock(u64),
+    /// Fenster öffnen bzw. nach vorne holen.
+    ShowTab(Tab),
+    /// Material-Fenster nach einem Klick in der Materialliste zeigen (`open`: auch, wenn es geschlossen ist).
+    ShowMaterial { open: bool },
 }
 
 pub struct EditorTabViewer<'a> {
@@ -166,6 +170,7 @@ impl TabViewer for EditorTabViewer<'_> {
         let st = &mut *self.state;
         match tab {
             Tab::Viewport => {
+                st.viewport.hide_selection = st.material.holds_transaction();
                 if viewport::ui(ui, &mut st.viewport, &st.theme, st.open.as_mut(), self.keys, self.shortcuts_enabled) {
                     self.requests.push(PanelRequest::OpenMap);
                 }
@@ -177,7 +182,8 @@ impl TabViewer for EditorTabViewer<'_> {
                 Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),
                 None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
             },
-            Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme),
+            Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
+            Tab::MaterialList => material::list::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
         }
