@@ -16,6 +16,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
   `$data/...`-Pfade zeigen ins Basegame-Installationsverzeichnis.
+- `packaging/` – `py -3.12 packaging/build.py` baut nach `dist/`: `betterGE.exe`, `betterGE-Setup.exe` (NSIS, pro Benutzer,
+  mit eingebettetem Python und DXC), `better_ge_bridge.zip` (in Blender installierbar) und `blender_addon/`. Nur Add-on: `--addon`.
 - `research/i3dshapes/` – Python-Referenzimplementierung (numpy) für .i3d.shapes:
   `cipher.py` (Stream-Cipher), `container.py` (Header/Entities, load/save), `parse.py` / `write.py` (Entity-Payloads),
   `roundtrip.py`, `scan.py`, `rebuild_test.py` (Verifikation).
