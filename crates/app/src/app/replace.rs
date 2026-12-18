@@ -28,7 +28,7 @@ impl Object {
             .unwrap_or_default()
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, label: &str, map: &mut MapDocument, mode: Option<Mode>) -> bool {
+    fn row(&mut self, ui: &mut egui::Ui, label: &str, map: &mut MapDocument, mode: Option<Mode>, name_width: f32) -> bool {
         ui.label(label);
         let picked = ui
             .add_enabled(!map.selection.is_empty(), egui::Button::new(icons::ARROW_FAT_LINE_RIGHT))
@@ -40,7 +40,7 @@ impl Object {
         if ui
             .add_enabled(
                 mode != Some(Mode::Id),
-                egui::TextEdit::singleline(&mut self.name).hint_text("Name").desired_width(160.0),
+                egui::TextEdit::singleline(&mut self.name).hint_text("Name").desired_width(name_width),
             )
             .changed()
         {
@@ -49,7 +49,7 @@ impl Object {
         if ui
             .add_enabled(
                 mode != Some(Mode::Name),
-                egui::TextEdit::singleline(&mut self.id).hint_text("Node-ID").desired_width(74.0),
+                egui::TextEdit::singleline(&mut self.id).hint_text("Node-ID").desired_width(62.0),
             )
             .changed()
         {
@@ -158,7 +158,7 @@ impl Dialog {
         let d = self;
         let mut pos = d.pos;
         let scale = (theme.font_size / 13.0).max(1.0);
-        let size = egui::vec2(520.0, 390.0) * scale;
+        let size = egui::vec2(410.0, 378.0 * scale);
         let (_, close) = dialog(ctx, "object-replace", "Ersetzen", size, &mut pos, Kind::Floating, theme, |ui| {
             let mut replace_count = 0;
             egui::Panel::bottom("object-replace-footer").frame(bar(theme)).show(ui, |ui| {
@@ -178,7 +178,7 @@ impl Dialog {
                 });
             });
             egui::ScrollArea::both().show(ui, |ui| {
-                egui::Frame::new().inner_margin(14).show(ui, |ui| {
+                egui::Frame::new().inner_margin(10).show(ui, |ui| {
                     d.content(ui, map, focus, scale, replace_count);
                 });
             });
@@ -188,8 +188,12 @@ impl Dialog {
     }
     fn content(&mut self, ui: &mut egui::Ui, map: &mut MapDocument, focus: &mut bool, scale: f32, replace_count: usize) {
         let q = &mut self.query;
+        let width = ui.available_width();
+        let name_width = (width - 272.0 * scale).max(46.0);
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().button_padding.x = 5.0;
         ui.horizontal(|ui| {
-            egui::Grid::new("replace_objects").spacing([8.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("replace_objects").spacing([5.0, 6.0]).show(ui, |ui| {
                 if q.mode == Mode::Selection {
                     ui.label("Suchen");
                     if ui.button(icons::ARROW_FAT_LINE_RIGHT).on_hover_text("Auswahl übernehmen").clicked() {
@@ -197,10 +201,10 @@ impl Dialog {
                     }
                     ui.label(format!("{} markierte Objekte", q.selection.len()));
                     ui.end_row();
-                } else if q.search.row(ui, "Suchen", map, Some(q.mode)) {
+                } else if q.search.row(ui, "Suchen", map, Some(q.mode), name_width) {
                     *focus = true;
                 }
-                if q.template.row(ui, "Ersetzen", map, None) {
+                if q.template.row(ui, "Ersetzen", map, None, name_width) {
                     *focus = true;
                 }
             });
@@ -215,7 +219,7 @@ impl Dialog {
         ui.add_space(8.0);
         ui.horizontal_top(|ui| {
             ui.group(|ui| {
-                ui.set_min_width(210.0 * scale);
+                ui.set_width((width * 0.56 - 16.0).max(143.0));
                 ui.strong("Behalten");
                 ui.checkbox(&mut self.keep.user, "Benutzerattribute");
                 ui.checkbox(&mut self.keep.physics, "Physische Attribute");
@@ -224,7 +228,7 @@ impl Dialog {
                 ui.checkbox(&mut self.keep.locked, "Gesperrte Gruppen");
             });
             ui.group(|ui| {
-                ui.set_min_width(160.0 * scale);
+                ui.set_width((width * 0.44 - 20.0).max(112.0));
                 ui.strong("Austauschmodus");
                 ui.radio_value(&mut q.mode, Mode::Id, "Node-ID");
                 ui.radio_value(&mut q.mode, Mode::Name, "Name");
@@ -288,6 +292,49 @@ mod tests {
         assert!(
             ctx.read_response(title).is_some_and(|r| r.sense.senses_drag()),
             "Verschiebbare Editor-Titelleiste fehlt"
+        );
+    }
+
+    #[test]
+    fn compact_window_resizes_at_its_edge() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx);
+        let mut map = MapDocument::from_document(i3dxml::Document::parse("<i3D><Scene/></i3D>").unwrap(), None, Default::default());
+        let mut dialog = Dialog::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                dialog.show(ui.ctx(), &mut map, &theme, &mut false);
+            });
+            ctx.memory(|m| m.area_rect(egui::Id::new("object-replace"))).unwrap()
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let start = frame(vec![]);
+        assert!(start.width() <= 440.0, "Startbreite {}", start.width());
+        let grab = start.right_bottom() - egui::vec2(2.0, 2.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(grab)]);
+        frame(vec![button(grab, true)]);
+        let end = grab + egui::vec2(90.0, 60.0);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![]);
+        frame(vec![button(end, false)]);
+        let resized = frame(vec![]);
+        assert!(
+            resized.width() > start.width() + 70.0 && resized.height() > start.height() + 40.0,
+            "{start:?} -> {resized:?}"
         );
     }
 

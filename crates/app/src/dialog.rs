@@ -17,7 +17,7 @@ pub enum Kind {
 /// Verschiebbarer Dialog mit Titelleiste. Liefert den Inhalt und ob er über X
 /// oder Escape geschlossen werden soll (ein Klick daneben schließt nicht).
 #[allow(clippy::too_many_arguments)]
-pub fn dialog<R>(
+pub fn dialog<R: Default>(
     ctx: &egui::Context,
     id: &str,
     title: &str,
@@ -31,11 +31,18 @@ pub fn dialog<R>(
     let screen = ctx.content_rect();
     let size = size.min(screen.size() - egui::vec2(24.0, 24.0)).max(egui::vec2(320.0, 240.0));
     let title_bar = id.with("title-bar");
-    drag_window(ctx, title_bar, id, size, pos);
+    let floating = matches!(kind, Kind::Floating);
+    let actual_size = if floating {
+        ctx.memory(|m| m.area_rect(id)).map_or(size, |rect| rect.size())
+    } else {
+        size
+    };
+    drag_window(ctx, title_bar, id, actual_size, pos);
     let frame = egui::Frame::window(&ctx.global_style())
         .inner_margin(egui::Margin::ZERO)
         .fill(theme.bg_panel.c());
     let draw = |ui: &mut egui::Ui| {
+        let size = if floating { ui.available_size() } else { size };
         ui.set_min_size(size);
         ui.set_max_size(size);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -80,10 +87,21 @@ pub fn dialog<R>(
         }
         Kind::Floating => {
             // Der Szenenbaum bleibt für die Auswahl von Suchobjekt und Vorlage erreichbar.
-            let origin = pos.unwrap_or_else(|| screen.center() - size * 0.5);
-            let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(origin).constrain(false);
-            let result = area.show(ctx, |ui| frame.show(ui, draw).inner);
-            (result.inner, !egui::Popup::is_any_open(ctx) && !ctx.egui_wants_keyboard_input())
+            let mut window = egui::Window::new(title)
+                .id(id)
+                .title_bar(false)
+                .collapsible(false)
+                .frame(frame)
+                .default_pos(screen.center() - size * 0.5)
+                .default_size(size)
+                .min_size(egui::vec2(340.0, 220.0))
+                .resizable(true);
+            // Nur beim Ziehen vorgeben, sonst bestimmt egui die Position beim Skalieren am linken/oberen Rand.
+            if let Some(origin) = pos.take() {
+                window = window.current_pos(origin);
+            }
+            let result = window.show(ctx, draw).and_then(|response| response.inner).unwrap_or_default();
+            (result, !egui::Popup::is_any_open(ctx) && !ctx.egui_wants_keyboard_input())
         }
     };
     let esc = can_escape && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
