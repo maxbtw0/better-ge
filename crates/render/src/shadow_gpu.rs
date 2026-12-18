@@ -31,6 +31,11 @@ pub(crate) struct TerrainShadow<'a> {
 }
 
 pub(crate) struct ShadowGpu {
+    pub local_view: wgpu::TextureView,
+    local_layers: Vec<wgpu::TextureView>,
+    pub faces: Vec<crate::lights::Face>,
+    pub local_draws: Vec<Vec<(usize, usize, DrawCommand)>>,
+    pub local_dirty: bool,
     /// Gruppe 0 der Shadow-Pipelines: Kamera, Instanzen, sichtbare Indizes (= Binding 0–2 des Frame-Layouts).
     pub layout: wgpu::BindGroupLayout,
     cams: Vec<wgpu::Buffer>,
@@ -66,10 +71,10 @@ pub(crate) struct ShadowGpu {
     pub listed: [bool; CASCADES],
 }
 
-fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
+fn make_texture(device: &wgpu::Device, res: u32, count: usize) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow map"),
-        size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: CASCADES as u32 },
+        size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: count as u32 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -78,7 +83,7 @@ fn make_texture(device: &wgpu::Device, res: u32) -> (wgpu::Texture, wgpu::Textur
         view_formats: &[],
     });
     let array = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-    let layers = (0..CASCADES as u32)
+    let layers = (0..count as u32)
         .map(|i| {
             tex.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -140,7 +145,7 @@ impl ShadowGpu {
         camera_size: u64,
     ) -> Self {
         let pipelines = Self::mesh_pipelines(device, &layout, material_layout, mesh_shader, None);
-        let cams = (0..CASCADES)
+        let cams = (0..CASCADES + crate::lights::LOCAL_FACES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("shadow camera"),
@@ -165,12 +170,14 @@ impl ShadowGpu {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let (texture, array_view, layer_views) = make_texture(device, 1);
+        let (texture, array_view, layer_views) = make_texture(device, 1, CASCADES);
+        let (_, local_view, local_layers) = make_texture(device, 512, crate::lights::LOCAL_FACES);
         let indirect = device
             .features()
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             .then(|| GrowBuffer::new(device, "shadow indirect", wgpu::BufferUsages::INDIRECT, 64 * 1024));
         Self {
+            local_view, local_layers, faces: Vec::new(), local_draws: Vec::new(), local_dirty: false,
             layout,
             cams,
             bind_groups: Vec::new(),
@@ -232,7 +239,7 @@ impl ShadowGpu {
         if res == self.resolution {
             return false;
         }
-        let (t, a, l) = make_texture(device, res);
+        let (t, a, l) = make_texture(device, res, CASCADES);
         self._texture = t;
         self.array_view = a;
         self.layer_views = l;
@@ -277,7 +284,33 @@ impl ShadowGpu {
         meshes: &[MeshRange],
         terrain: Option<TerrainShadow<'_>>,
     ) {
-        let Some(cascades) = self.cascades.filter(|_| self.bind_groups.len() == CASCADES) else { return };
+        if std::mem::take(&mut self.local_dirty) {
+            for (k, draws) in self.local_draws.iter().enumerate() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("local shadow"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.local_layers[k],
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &self.bind_groups[CASCADES+k], &[]);
+                pass.set_bind_group(1, material_bg, &[]);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                let mut last = None;
+                for &(kind, slot, ref d) in draws {
+                    if last != Some((kind,slot)) {
+                        pass.set_pipeline(shaders.get(slot).map_or(&self.pipelines[kind], |s| &s.shadow[kind]));
+                        last = Some((kind,slot));
+                    }
+                    pass.draw_indexed(d.first_index..d.first_index+d.index_count, d.base_vertex, d.first_instance..d.first_instance+d.instance_count);
+                }
+            }
+        }
+        let Some(cascades) = self.cascades else { return };
         self.valid = true;
         for k in 0..CASCADES {
             if !std::mem::take(&mut self.redraw[k]) {

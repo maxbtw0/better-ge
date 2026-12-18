@@ -188,7 +188,7 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     let n = normalize(mix(normalize(in.normal), vec3<f32>(0.0, 1.0, 0.0), 0.6));
     let gloss = mix(s1.gloss, s2.gloss, in.tile_w);
     let sh = sun_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0));
-    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sh, 1.0);
+    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sh, 1.0, true);
     if (debug_view() != 0u) {
         let nm = mix(s1.normal.xyz, s2.normal.xyz, in.tile_w);
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, normalize(in.normal), select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),

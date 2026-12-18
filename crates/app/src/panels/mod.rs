@@ -179,7 +179,10 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::PythonConsole => python::ui(ui, &mut st.python, st.open.as_mut(), &st.theme),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
-                Some(o) => attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme),
+                Some(o) => {
+                    st.attributes.shadow_view = (st.viewport.camera.near, st.viewport.render_settings.shadows.distance);
+                    attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme)
+                }
                 None => attributes::ui(ui, &mut st.attributes, None, None, &st.theme),
             },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),

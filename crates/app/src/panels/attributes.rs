@@ -47,6 +47,7 @@ impl AttrTab {
 
 #[derive(Default)]
 pub struct AttributesState {
+    pub shadow_view: (f32, f32),
     pub tab: AttrTab,
     new_name: String,
     new_value: String,
@@ -226,7 +227,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Transform => transform_tab(ui, map, node, theme),
                     AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
-                    AttrTab::Light => light_tab(ui, map, node),
+                    AttrTab::Light => light_tab(ui, map, node, st.shadow_view),
                     AttrTab::RigidBody => {
                         RIGID_ONLY.with(|r| r.set(true));
                         rigid_body_tab(ui, st, map, node, theme);
@@ -953,11 +954,27 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     });
 }
 
-fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
+fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, (near, distance): (f32, f32)) {
     grid(ui, "attr-light", |ui| {
         ui.spacing_mut().interact_size.x = 90.0;
         for f in attributes::fields_for(attributes::Tab::Light, NodeKind::Light) {
             field_row(ui, map, node, f.name);
+            if f.name == "shadowMapSplitDistancesParameter" && map.attr(node, "type").as_deref() == Some("directional") {
+                let number = |name| map.attr(node, name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+                let requested = number("numShadowMapSplits").unwrap_or(1.) as usize;
+                let count = requested.clamp(1, render::shadow::CASCADES);
+                let far = distance.min(number("shadowFarDistance").unwrap_or(1000.)).max(near + 1.);
+                let lambda = number(f.name).unwrap_or(0.9).clamp(0., 1.);
+                let splits = render::shadow::cascade_splits(near.max(0.05), far, count, lambda);
+                ui.label("Kaskaden im Viewport");
+                ui.vertical(|ui| {
+                    for (i,d) in splits[1..].iter().enumerate() {
+                        ui.label(format!("{} · bis {:.1} m", i+1, d));
+                    }
+                    if requested > count { ui.weak("Maximal vier Kaskaden in der Vorschau"); }
+                });
+                ui.end_row();
+            }
         }
     });
 }

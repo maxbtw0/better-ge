@@ -18,6 +18,10 @@ pub const CASCADES: usize = 4;
 /// Darstellungsoptionen der Schatten.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowSettings {
+    pub split_lambda: f32,
+    pub split_count: usize,
+    pub extrusion: f32,
+    pub light_far: f32,
     pub enabled: bool,
     /// Kantenlänge einer Kaskade in Texeln.
     pub resolution: u32,
@@ -29,7 +33,8 @@ pub struct ShadowSettings {
 
 impl Default for ShadowSettings {
     fn default() -> Self {
-        Self { enabled: true, resolution: 2048, distance: 400.0, foliage: false }
+        Self { enabled: true, resolution: 2048, distance: 400.0, foliage: false,
+            split_lambda: SPLIT_LAMBDA, split_count: CASCADES, extrusion: EXTRUSION, light_far: f32::INFINITY }
     }
 }
 
@@ -132,7 +137,8 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
     let inv_view = view.inverse();
     let cam_pos = inv_view.w_axis.xyz();
     let fwd = -inv_view.z_axis.xyz().normalize_or(Vec3::NEG_Z);
-    let splits = cascade_splits(near, s.distance.max(near + 1.0), CASCADES, SPLIT_LAMBDA);
+    let mut splits = cascade_splits(near, s.distance.min(s.light_far).max(near + 1.0), s.split_count.clamp(1, CASCADES), s.split_lambda);
+    splits.resize(CASCADES + 1, *splits.last().unwrap());
     let rot = light_rotation(sun_dir);
     let res = s.resolution.max(16) as f32;
     let mut out = [Cascade { view_proj: Mat4::IDENTITY, split_far: 0.0, texel: 0.0, depth_range: 1.0, cull: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, need: LightBox { rot, min: Vec3::ZERO, max: Vec3::ZERO }, light_pos: Vec3::ZERO }; CASCADES];
@@ -151,7 +157,7 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
         let mut lc = rot.transform_point3(center);
         lc.x = (lc.x / texel).floor() * texel;
         lc.y = (lc.y / texel).floor() * texel;
-        let near_z = lc.z + r + EXTRUSION; // zur Sonne hin (Lichtraum: +z = zur Sonne)
+        let near_z = lc.z + r + s.extrusion; // zur Sonne hin (Lichtraum: +z = zur Sonne)
         let far_z = lc.z - r;
         let ortho = Mat4::orthographic_rh(lc.x - r, lc.x + r, lc.y - r, lc.y + r, -near_z, -far_z);
         o.view_proj = ortho * rot;
@@ -162,7 +168,7 @@ pub fn cascades(view: &Mat4, proj: &Mat4, near: f32, sun_dir: Vec3, s: &ShadowSe
         o.need = LightBox {
             rot,
             min: Vec3::new(lc.x - inner, lc.y - inner, lc.z - inner),
-            max: Vec3::new(lc.x + inner, lc.y + inner, lc.z + inner + 0.75 * EXTRUSION),
+            max: Vec3::new(lc.x + inner, lc.y + inner, lc.z + inner + 0.75 * s.extrusion),
         };
         o.light_pos = rot.inverse().transform_point3(Vec3::new(lc.x, lc.y, near_z));
     }

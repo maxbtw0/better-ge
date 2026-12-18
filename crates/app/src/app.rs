@@ -2441,10 +2441,28 @@ fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) 
     st.sun_color = lights.sun.map_or(d.sun_color, |s| s.color);
     st.sun_intensity = if lights.sun.is_none() && !lights.local.is_empty() { 0.0 } else { d.sun_intensity };
     st.sun_shadows = lights.sun.is_some_and(|s| s.cast_shadow);
+    st.shadows.split_lambda = lights.sun.map_or(d.shadows.split_lambda, |s| s.split_lambda);
+    st.shadows.split_count = lights.sun.map_or(d.shadows.split_count, |s| s.split_count);
+    st.shadows.extrusion = lights.sun.map_or(d.shadows.extrusion, |s| s.extrusion);
+    st.shadows.light_far = lights.sun.map_or(d.shadows.light_far, |s| s.shadow_far);
+    let mut profiles = std::collections::HashMap::new();
     lights
         .local
         .iter()
         .map(|l| render::LocalLight {
+            right: l.right,
+            profile: l.profile.as_ref().and_then(|path| profiles.entry(path).or_insert_with(|| {
+                let result = render::lights::read_ies(path);
+                if result.is_none() {
+                    tracing::warn!("IES-Profil nicht lesbar oder nicht unterstützt: {}", path.display());
+                }
+                result
+            }).clone()),
+            scattering: l.scattering,
+            scatter_angle: l.scatter_angle,
+            cast_shadow: l.cast_shadow,
+            shadow_bias: l.shadow_bias,
+            shadow_far: l.shadow_far,
             position: l.position,
             direction: l.direction,
             color: l.color,

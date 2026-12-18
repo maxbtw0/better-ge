@@ -1254,6 +1254,7 @@ struct MeshShaderInputs {
 }
 
 mod pipelines;
+mod local_shadows;
 pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
 use pipelines::Program;
 
@@ -1382,6 +1383,12 @@ impl SceneRenderer {
             count: None,
         });
         frame_entries.push(uniform_entry(6, std::mem::size_of::<crate::lights::LocalLightsUniform>() as u64));
+        frame_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+            count: None,
+        });
         frame_entries.push(wgpu::BindGroupLayoutEntry {
             binding: 7,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1886,6 +1893,7 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 6, resource: lights.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&environment.view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&environment.sampler) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&shadow.local_view) },
             ],
         })
     }
@@ -2612,8 +2620,13 @@ impl SceneRenderer {
         u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), (height * aspect).round(), height];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
-        let local = if st.wireframe { Vec::new() } else { self.lights.to_vec() };
-        let lights = crate::lights::select(&local, &crate::culling::Frustum::from_view_proj(camera.view_proj()), camera.position);
+        let local = if st.wireframe { &[][..] } else { self.lights.as_slice() };
+        let mut lights = crate::lights::select(local, &Frustum::from_view_proj(camera.view_proj()), camera.position);
+        let faces = lights.shadow_faces(st.shadows.enabled);
+        let changed_faces = self.shadow.faces != faces;
+        if changed_faces {
+            self.shadow.faces = faces;
+        }
         queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&lights));
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
@@ -2650,6 +2663,9 @@ impl SceneRenderer {
         }
         self.last_settings = Some(shadow_settings);
         self.shadow.select(wanted);
+        for k in sh.split_count.clamp(1, CASCADES)..CASCADES {
+            self.shadow.redraw[k] = false;
+        }
         match &self.shadow.cascades {
             Some(cs) => {
                 let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
@@ -2715,7 +2731,8 @@ impl SceneRenderer {
         let fine_radius = if self.displacement_factor() > 0.0 { self.ground_displacement.0 } else { 0.0 };
         // Casterlisten gibt es nur für die beim letzten Culling neu gezeichneten Kaskaden.
         let lists_missing = (0..CASCADES).any(|k| self.shadow.redraw[k] && !self.shadow.listed[k]);
-        if self.cull_dirty || lists_missing || self.last_cull != Some(key) || self.last_fine != fine_radius {
+        if self.cull_dirty || changed_faces || lists_missing || self.last_cull != Some(key) || self.last_fine != fine_radius
+            || (invalidate && !self.shadow.faces.is_empty()) {
             let t = Instant::now();
             let frustum = Frustum::from_view_proj(vp);
             let mut visible = std::mem::take(&mut self.visible);
@@ -2749,6 +2766,21 @@ impl SceneRenderer {
                 split_draws(list, &mut self.mesh_runs[k], &visible, |p| if use_gsl { slot(p) } else { 0 }, reorder);
             }
             self.stats.animated_shader = self.mesh_runs.iter().flatten().any(|run| self.shaders.animated(run.slot));
+            self.shadow.local_draws.clear();
+            if !self.shadow.faces.is_empty() {
+                for (i, face) in self.shadow.faces.iter().enumerate() {
+                    let mut cu = u;
+                    let vp = face.camera.view_proj();
+                    cu.view_proj = vp.to_cols_array_2d();
+                    cu.inv_view_proj = vp.inverse().to_cols_array_2d();
+                    cu.view = face.camera.view.to_cols_array_2d();
+                    cu.position = face.camera.position.extend(1.).to_array();
+                    self.shadow.write_camera(queue, CASCADES+i, bytemuck::bytes_of(&cu));
+                }
+                self.set.local_casters(&self.meshes, &self.passes, &self.shadow.faces, camera.position,
+                    st.use_view_distance, &self.material_slots, &mut visible, &mut self.shadow.local_draws);
+            }
+            self.shadow.local_dirty = !self.shadow.faces.is_empty();
             self.last_shadow = shadow_key;
             self.visible = visible;
             self.draws = draws;
@@ -2831,7 +2863,8 @@ impl SceneRenderer {
         }
         self.stats.meshes = self.meshes.len() as u32;
         self.stats.instances = self.set.len() as u32;
-        let shadow_cmds = || self.shadow.draws.iter().flatten().flatten();
+        let shadow_cmds = || self.shadow.draws.iter().flatten().flatten()
+            .chain(self.shadow.local_draws.iter().flatten().map(|(_,_,d)| d));
         self.stats.shadow_instances = shadow_cmds().map(|d| d.instance_count).sum();
         self.stats.shadow_draws = shadow_cmds().count() as u32;
         self.stats.shadow_triangles = shadow_cmds().map(|d| d.index_count as u64 / 3 * d.instance_count as u64).sum();

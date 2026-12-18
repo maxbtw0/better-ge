@@ -101,15 +101,58 @@ struct LocalLight {
     pos_range: vec4<f32>,  // xyz Position, w Reichweite
     dir_cos: vec4<f32>,    // xyz Abstrahlrichtung, w cos(halber Kegelwinkel), -2 = Punktlicht
     color_drop: vec4<f32>, // rgb Farbe (linear), w dropOff
-    flags: vec4<f32>,      // x diffus, y spiegelnd
+    flags: vec4<f32>,      // x diffus, y spiegelnd, z erste Schattenseite + 1
+    right_profile: vec4f,  // lokale X-Achse, Profil + 1
+    optics: vec4f,         // Streuintensität, Kegelcosinus, Bias, Schattenweite
 };
 
 struct LocalLights {
     count: vec4<u32>,
     lights: array<LocalLight, 64>,
+    matrices: array<mat4x4f, 12>,
+    profiles: array<array<vec4u, 32>, 8>,
 };
 
 @group(0) @binding(6) var<uniform> local_lights: LocalLights;
+@group(0) @binding(9) var local_depth: texture_depth_2d_array;
+
+fn lamp_visibility(li: LocalLight, p: vec3f, delta: vec3f) -> f32 {
+    if (li.flags.z < 1.0 || length(delta) >= li.optics.w) { return 1.0; }
+    var face = u32(li.flags.z) - 1u;
+    if (li.dir_cos.w < -1.5) {
+        let a = abs(delta);
+        let axis = select(select(2u, 1u, a.y >= a.z), 0u, a.x >= max(a.y,a.z));
+        face += axis*2u + u32(delta[axis] < 0.0);
+    }
+    let q = local_lights.matrices[face] * vec4f(p,1.0);
+    if (q.w <= 0.0 || q.z < 0.0 || q.z > q.w || any(abs(q.xy) > vec2f(q.w))) { return 1.0; }
+    let uv = q.xy/q.w * vec2f(0.5,-0.5) + 0.5;
+    let z = q.z/q.w - li.optics.z / max(q.w,1.0);
+    if (cam.debug.y < 0.5) { return textureSampleCompareLevel(local_depth,shadow_cmp,uv,face,z); }
+    let o = vec2f(0.65,-0.65)/vec2f(textureDimensions(local_depth));
+    return 0.25 * (textureSampleCompareLevel(local_depth,shadow_cmp,uv+o.xx,face,z)
+                 + textureSampleCompareLevel(local_depth,shadow_cmp,uv+o.xy,face,z)
+                 + textureSampleCompareLevel(local_depth,shadow_cmp,uv+o.yx,face,z)
+                 + textureSampleCompareLevel(local_depth,shadow_cmp,uv+o.yy,face,z));
+}
+
+fn ies_sample(profile:u32, az:u32, v:u32) -> f32 {
+    let k = (az%16u)*32u + min(v,31u);
+    let packed = local_lights.profiles[profile][k/16u][(k/4u)%4u];
+    return f32((packed >> ((k%4u)*8u)) & 255u)/255.0;
+}
+
+fn ies_intensity(li: LocalLight, ray: vec3f) -> f32 {
+    if (li.right_profile.w < 1.0) { return 1.0; }
+    let id = u32(li.right_profile.w)-1u;
+    let up = cross(li.right_profile.xyz, li.dir_cos.xyz);
+    let az = 16.0 + atan2(dot(ray,up), dot(ray,li.right_profile.xyz)+1e-8)*(8.0/3.14159265);
+    let polar = acos(clamp(dot(ray,li.dir_cos.xyz),-1.0,1.0))*(31.0/3.14159265);
+    let a = u32(az);
+    let v = u32(polar);
+    return mix(mix(ies_sample(id,a,v),ies_sample(id,a,v+1u),fract(polar)),
+               mix(ies_sample(id,a+1u,v),ies_sample(id,a+1u,v+1u),fract(polar)),fract(az));
+}
 
 fn local_light_count() -> u32 {
     return min(local_lights.count.x, MAX_LOCAL_LIGHTS);
@@ -117,7 +160,7 @@ fn local_light_count() -> u32 {
 
 // Richtung zum Licht (xyz) und Abschwächung (w) an `world_pos` [H]: weich auf 0 bei der Reichweite,
 // Spots zusätzlich (cosθ − cos(Kegel/2)) / (1 − cos(Kegel/2)) hoch dropOff/4.
-fn local_light(i: u32, world_pos: vec3<f32>) -> vec4<f32> {
+fn lamp(i: u32, world_pos: vec3<f32>, receive: bool) -> vec4<f32> {
     let li = local_lights.lights[i];
     let d = li.pos_range.xyz - world_pos;
     let dist = length(d);
@@ -128,7 +171,41 @@ fn local_light(i: u32, world_pos: vec3<f32>) -> vec4<f32> {
         let t = clamp((dot(-l, li.dir_cos.xyz) - li.dir_cos.w) / max(1.0 - li.dir_cos.w, 1e-4), 0.0, 1.0);
         att = att * pow(t, max(li.color_drop.w * 0.25, 0.01));
     }
+    if (att > 0.0) {
+        att *= ies_intensity(li,-l);
+        if (receive) { att *= lamp_visibility(li,world_pos,-d); }
+    }
     return vec4<f32>(l, att);
+}
+
+fn local_light(i: u32, world_pos: vec3f) -> vec4f {
+    return lamp(i,world_pos,true);
+}
+
+// Näherung: Streuung nur auf dem Abschnitt des Sichtstrahls innerhalb der Lichtreichweite.
+fn scattered_light(ray: vec3f, depth: f32) -> vec3f {
+    var result = vec3f(0.0);
+    if (local_lights.count.z == 0u) { return result; }
+    for (var i = 0u; i < local_light_count(); i++) {
+        let li = local_lights.lights[i];
+        if (li.optics.x <= 0.0) { continue; }
+        let delta = li.pos_range.xyz - cam.position.xyz;
+        let t = dot(delta,ray);
+        let rad = li.pos_range.w;
+        let h = sqrt(max(0.0,rad*rad-dot(delta,delta)+t*t));
+        let begin = max(t-h,0.0);
+        let step_len = (min(depth,t+h)-begin)/12.0;
+        if (step_len <= 0.0) { continue; }
+        var sum = 0.0;
+        for (var j=0u; j<12u; j++) {
+            let p = cam.position.xyz + ray*(begin+(f32(j)+0.5)*step_len);
+            let a = local_light(i,p);
+            let cone = dot(-a.xyz,li.dir_cos.xyz);
+            sum += a.w * smoothstep(li.optics.y,li.optics.y+0.08,cone);
+        }
+        result += li.color_drop.rgb * (0.023*sum*step_len*li.optics.x);
+    }
+    return result;
 }
 
 // Diffuse Bestrahlung aller Punkt-/Spotlichter (Lambert, für Terrain).
@@ -202,7 +279,7 @@ fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     }
     let d = distance(world_pos, cam.position.xyz);
     let f = 1.0 - exp(-d * 0.00035);
-    return mix(color, cam.sky.rgb, clamp(f, 0.0, 1.0));
+    return mix(color, cam.sky.rgb, clamp(f, 0.0, 1.0)) + scattered_light((world_pos-cam.position.xyz)/max(d,0.001),d);
 }
 
 

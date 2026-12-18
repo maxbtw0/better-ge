@@ -102,6 +102,44 @@ fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
 
 #[test]
 #[ignore = "benötigt wgpu-Adapter"]
+fn local_shadows_obey_light_and_receiver_flags_without_sun() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    let mut batch = render::GeometryBatch::default();
+    batch.push_mesh(
+        &[[-4., -3., 0.], [4., -3., 0.], [0., 4., 0.]],
+        Some(&[[0., 0., 1.]; 3]), None, None, &[0, 1, 2],
+        &[render::MeshPart { first_index: 0, index_count: 3, base_vertex: 0 }],
+    );
+    r.set_geometry(&g.device, &g.queue, &batch);
+    let mut wall = render::SceneInstance::new(render::MeshId(0), Mat4::from_translation(Vec3::Y * 3.));
+    let mut blocker = render::SceneInstance::new(render::MeshId(0), Mat4::from_translation(Vec3::new(0.,3.,2.)));
+    blocker.casts_shadows = true;
+    blocker.shadow_only = true;
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let settings = RenderSettings { sun_intensity: 0., show_grid: false, show_axes: false, ..Default::default() };
+    for cone_angle in [None, Some(75.)] {
+        let mut sample = |cast_shadow, receive| {
+            wall.receive_shadows = receive;
+            r.set_scene_instances(&[wall, blocker]);
+            r.lights = std::sync::Arc::new(vec![render::LocalLight {
+                position: Vec3::new(0.,3.,4.), direction: Vec3::NEG_Z, right: Vec3::X, color: Vec3::ONE,
+                range: 12., cone_angle, drop_off: 4., diffuse: true, specular: true, cast_shadow,
+                shadow_bias: 0.0012, shadow_far: 12., profile: None, scattering: 0., scatter_angle: 0.,
+            }]);
+            let image = frame(&g, &mut r, &mut target, &blitter, settings);
+            pixel(&image, SIZE/2, SIZE/2)[0]
+        };
+        let lit = sample(false, true);
+        let shaded = sample(true, true);
+        assert!(lit > shaded.saturating_add(10), "{cone_angle:?}: lit={lit}, shaded={shaded}");
+        assert_eq!(sample(true, false), lit);
+    }
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
 fn offscreen_ridge_shades_the_valley_until_flattened() {
     let g = gpu();
     let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());

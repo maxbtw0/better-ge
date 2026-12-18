@@ -18,6 +18,7 @@ pub mod foliage_gpu;
 mod decal_gpu;
 pub mod geometry;
 pub mod lights;
+mod ies;
 pub mod material;
 pub mod math;
 pub mod mesh;

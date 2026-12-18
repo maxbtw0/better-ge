@@ -76,7 +76,7 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let uv = ray.xz * (2.05 / (max(ray.y, 0.0) + 0.27)) + vec2<f32>(17.4, -11.2);
     let cloud = sky_cloud(ray, uv, length(fwidth(uv)));
     let atmosphere = mix(sky_radiance(ray), cloud.rgb, cloud.a);
-    return vec4<f32>(post_tonemap(atmosphere + sun * (1.0 - 0.78 * cloud.a)), 1.0);
+    return vec4<f32>(post_tonemap(atmosphere + sun * (1.0 - 0.78 * cloud.a) + scattered_light(ray, 10000.0)), 1.0);
 }
 
 // ---------------------------------------------------------------- Bodengitter (prozedural, y = 0)

@@ -223,6 +223,7 @@ impl AppConfig {
             resolution: self.shadow_resolution.clamp(512, 8192),
             distance: self.shadow_distance.clamp(50.0, 2000.0),
             foliage: self.shadow_foliage,
+            ..rs.shadows
         };
         rs.show_selection = self.view.show.selected;
         rs.show_decals = self.view.show.terrain_decals;

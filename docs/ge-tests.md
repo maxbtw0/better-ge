@@ -276,3 +276,24 @@ vergleichbar. Alle Kugeln außer dem Spiegel liegen bei 0,97–1,11 der GE-Helli
 
 Offen: Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus. Nodes, deren Wetter- oder
 Tagesbedingung nicht erfüllt ist, blendet Better GE nicht aus, sie leuchten nur nicht.
+
+## T15 – Beleuchtung und lokale Schatten (GE-Vergleich offen)
+
+`cargo run --release -p scene --example make_t15` erzeugt fünf eigenständige Szenen in
+`tests/T15_licht/`. Alle verwenden die Kamera `persp` bei (0, 6, 12), Rotation (−22°, 0°, 0°),
+FOV 48°. Die Prüfkörper sind in allen Szenen gleich. Nur die Lichtquelle ändert sich.
+
+| Szene | Prüfpunkte |
+|---|---|
+| 01_Sonne | Länge und Richtung des Pfeilerschattens, Kontakt der Kugel mit dem Boden |
+| 02_Spot | Rand des Lichtkegels an Boden und Wand, Schatten unter der Kugel |
+| 03_Punkt | Reichweite und Helligkeitsverlauf, Schatten auf Boden und Wand |
+| 04_Streuung | Sichtbarkeit und Begrenzung des Lichtkegels vor der Wand |
+| 05_IES | Ausrichtung und Form des synthetischen Profils `oval.ies` |
+
+GE mit aktivierten weichen Schatten, ausgeblendetem Raster und leerer Auswahl verwenden.
+Je Datei direkt nach dem Öffnen einen Screenshot mit komplettem Viewport aufnehmen und
+unter `tests/T15_licht/ge/` als `01_Sonne.png` usw. ablegen. Kamera unverändert lassen.
+Better-GE-Referenzen stehen neben den Szenen als `*-BetterGE.png`. Für unterschiedliche
+Seitenverhältnisse zuerst die Höhe des Viewports angleichen, dann die Mitte ausrichten.
+Die Messung der Licht- und Kegelkurven folgt mit den GE-Bildern.

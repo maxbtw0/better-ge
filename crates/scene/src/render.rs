@@ -100,6 +100,10 @@ pub fn group_by_shape(instances: &[RenderInstance]) -> BTreeMap<u32, Vec<usize>>
 /// mehreren gewinnt das mit Namen `sun`, sonst das erste). Unsichtbare Lichter zählen nicht.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SunLight {
+    pub split_lambda: f32,
+    pub split_count: usize,
+    pub shadow_far: f32,
+    pub extrusion: f32,
     pub node: NodeId,
     /// Richtung **zur** Sonne (Welt, normiert): GIANTS-Lichter strahlen entlang ihrer lokalen −Z-Achse.
     pub direction: glam::Vec3,
@@ -110,8 +114,14 @@ pub struct SunLight {
 }
 
 /// Punkt- oder Spotlicht der Szene (Weltkoordinaten).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LocalLight {
+    pub right: glam::Vec3,
+    pub profile: Option<std::path::PathBuf>,
+    pub scattering: f32,
+    pub scatter_angle: f32,
+    pub shadow_bias: f32,
+    pub shadow_far: f32,
     pub node: NodeId,
     pub position: glam::Vec3,
     /// Abstrahlrichtung (lokale −Z-Achse, normiert).
@@ -156,6 +166,13 @@ impl crate::document::MapDocument {
             let z = glam::Mat3::from_mat4(w).z_axis;
             let flag = |name: &str, default: bool| self.attr(n, name).map_or(default, |v| v.trim() == "true");
             out.local.push(LocalLight {
+                right: w.x_axis.truncate().normalize_or(glam::Vec3::X),
+                profile: self.attr(n, "iesProfileFileId").and_then(|v| v.parse().ok())
+                    .and_then(|id| self.file(id)).map(|f| f.path.clone()),
+                scattering: if flag("scattering", false) { num(n, "scatteringIntensity", 1.0).max(0.0) } else { 0.0 },
+                scatter_angle: num(n, "scatteringConeAngle", 0.0),
+                shadow_bias: num(n, "depthMapBias", 0.0012),
+                shadow_far: num(n, "shadowFarDistance", 1000.0),
                 node: n,
                 position: w.w_axis.truncate(),
                 direction: -z.normalize_or(glam::Vec3::Z),
@@ -192,7 +209,14 @@ impl crate::document::MapDocument {
             let color = self.light_color(n);
             let named = self.name(n).eq_ignore_ascii_case("sun");
             let cast_shadow = self.attr(n, "castShadowMap").is_some_and(|v| v.trim() == "true");
-            let l = SunLight { node: n, direction: z.normalize(), color, cast_shadow };
+            let num = |key| self.attr(n, key).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+            let l = SunLight {
+                node: n, direction: z.normalize(), color, cast_shadow,
+                split_lambda: num("shadowMapSplitDistancesParameter").unwrap_or(0.9).clamp(0.0, 1.0),
+                split_count: num("numShadowMapSplits").unwrap_or(1.).max(1.) as usize,
+                shadow_far: num("shadowFarDistance").unwrap_or(1000.).max(1.0),
+                extrusion: num("shadowExtrusionDistance").unwrap_or(400.).max(0.0),
+            };
             if best.as_ref().is_none_or(|(b, _)| named && !*b) {
                 best = Some((named, l));
             }
@@ -247,9 +271,9 @@ mod sun_tests {
         assert_eq!(l.nodes.len(), 4);
         assert!(l.sun.is_some_and(|s| !s.cast_shadow));
         assert_eq!(l.local.len(), 2, "unsichtbares Licht fehlt");
-        let p = l.local[0];
+        let p = &l.local[0];
         assert_eq!((p.position, p.color, p.range, p.cone_angle), (glam::Vec3::new(10.0, 5.0, 0.0), glam::Vec3::new(0.25, 0.5, 1.0), 6.0, None));
-        let s = l.local[1];
+        let s = &l.local[1];
         assert!(s.direction.abs_diff_eq(glam::Vec3::NEG_Y, 1e-5), "Spot zeigt nach unten: {}", s.direction);
         assert_eq!((s.cone_angle, s.drop_off, s.diffuse, s.specular, s.cast_shadow), (Some(115.0), 4.0, true, false, true));
     }

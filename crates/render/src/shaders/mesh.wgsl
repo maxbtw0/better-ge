@@ -338,11 +338,11 @@ fn diffuse_irr(mat: Material, ndl: f32) -> f32 {
 }
 
 // Beitrag der Punkt-/Spotlichter (render::lights); `diffuse_scale` 0 = nur spiegelnd (Debug-Ansicht).
-fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, diffuse_scale: f32) -> vec3<f32> {
+fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, diffuse_scale: f32, receive: bool) -> vec3<f32> {
     var c = vec3<f32>(0.0);
     let count = local_light_count();
     for (var i = 0u; i < count; i = i + 1u) {
-        let a = local_light(i, world_pos);
+        let a = lamp(i, world_pos, receive);
         if (a.w <= 0.0) {
             continue;
         }
@@ -356,7 +356,7 @@ fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, al
 // `alpha`: Deckkraft. Wie in der Engine (vormultipliziertes Alpha) schwächt sie nur das gestreute Licht, Spiegelungen auf
 // Glas bleiben voll erhalten.
 fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, world_pos: vec3<f32>, selected: bool, tex_on: bool, shadow: f32,
-    alpha: f32) -> vec3<f32> {
+    alpha: f32, receive: bool) -> vec3<f32> {
     let pbr = pbr_values(mat, gloss, tex_on);
     let smoothness = pbr.x;
     let metal = pbr.y;
@@ -371,7 +371,7 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     let rough = clamp(1.0 - smoothness, 0.04, 1.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
     let irr = diffuse_irr(mat, dot(n, l)) * alpha;
-    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, alpha);
+    var c = brdf(n, v, l, albedo, rough, metal, irr) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, alpha, receive);
     // Umgebungsbild: Streulicht und Spiegelung passend zur Rauheit
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
@@ -390,7 +390,7 @@ fn lit_specular(mat: Material, albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, 
     let rough = clamp(1.0 - pbr.x, 0.04, 1.0);
     let metal = pbr.y;
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
-    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 0.0);
+    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 0.0, true);
     let ndv = max(dot(n, v), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
     c += env_specular(f0, n, v, rough) * specular_occlusion(ndv, pbr.z, rough) * cam.material_options.w;
@@ -535,7 +535,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     }
     // Decals blenden auch die Spiegelung aus (reflectingLightingScale = alpha), ebenso placeableShader (mat.gsl).
     let fade_all = mode == 3u || mat.gsl.x != 0u;
-    var c = shade_lit(lit_mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh, select(alpha, 1.0, fade_all)) * select(1.0, alpha, fade_all);
+    var c = shade_lit(lit_mat, diffuseColor, surf.gloss, n, in.world_pos, in.color.a > 1.5, tex_on, sh, select(alpha, 1.0, fade_all), in.tri_anchor.w != 0.0) * select(1.0, alpha, fade_all);
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb * alpha;
     }
@@ -654,7 +654,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     let gloss = s1.gloss * w1 + s2.gloss * w2 + s3.gloss * w3;
     // Impostoren empfangen keine Schatten: ihre Ebene zeigt zur Kamera, im Shadow-Pass zur Sonne → Selbstschatten-
     // Artefakte. Den Schatten am Boden werfen sie trotzdem.
-    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0, 1.0);
+    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, in.color.a > 1.5, tex_on, 1.0, 1.0, true);
     if (debug_view() != 0u) {
         let nm = (s1.normal.xyz * w1 + s2.normal.xyz * w2 + s3.normal.xyz * w3);
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, n, select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
