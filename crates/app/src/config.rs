@@ -89,6 +89,7 @@ pub struct AppConfig {
     pub shadow_foliage: bool,
     /// Weiche Schatten (PCF); aus = harte Kanten.
     pub soft_shadows: bool,
+    pub ge_lighting: bool,
     /// Terrain anzeigen.
     pub show_terrain: bool,
     /// Terrain-Detail (Chunk-Unterteilung, siehe `RenderSettings::terrain_detail`).
@@ -218,6 +219,7 @@ impl AppConfig {
         rs.terrain_detail = self.terrain_detail.clamp(0.5, 4.0);
         rs.weather = self.weather;
         rs.soft_shadows = self.soft_shadows;
+        rs.ge_lighting = self.ge_lighting;
         rs.shadows = render::ShadowSettings {
             enabled: self.shadows,
             resolution: self.shadow_resolution.clamp(512, 8192),
@@ -249,6 +251,7 @@ impl AppConfig {
         self.terrain_detail = rs.terrain_detail;
         self.weather = rs.weather;
         self.soft_shadows = rs.soft_shadows;
+        self.ge_lighting = rs.ge_lighting;
         self.shadows = rs.shadows.enabled;
         self.shadow_resolution = rs.shadows.resolution;
         self.shadow_distance = rs.shadows.distance;
@@ -308,6 +311,7 @@ impl Default for AppConfig {
             shadow_distance: 400.0,
             shadow_foliage: false,
             soft_shadows: true,
+            ge_lighting: true,
             show_terrain: true,
             terrain_detail: 2.0,
             weather: [0.3, 0.0, 0.0, 0.0],

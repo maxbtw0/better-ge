@@ -60,6 +60,7 @@ pub struct Settings {
     pub shadow_distance: f32,
     pub shadow_foliage: bool,
     pub soft_shadows: bool,
+    pub ge_lighting: bool,
     pub terrain_detail: f32,
     pub quality_profile: QualityProfile,
     pub texture_streaming: bool,
@@ -109,6 +110,7 @@ impl From<&AppConfig> for Settings {
             shadow_distance: config.shadow_distance,
             shadow_foliage: config.shadow_foliage,
             soft_shadows: config.soft_shadows,
+            ge_lighting: config.ge_lighting,
             terrain_detail: config.terrain_detail,
             quality_profile: config.quality_profile,
             texture_streaming: config.texture_streaming,
@@ -159,6 +161,7 @@ impl Settings {
         config.shadow_distance = self.shadow_distance;
         config.shadow_foliage = self.shadow_foliage;
         config.soft_shadows = self.soft_shadows;
+        config.ge_lighting = self.ge_lighting;
         config.terrain_detail = self.terrain_detail;
         config.quality_profile = self.quality_profile;
         config.texture_streaming = self.texture_streaming;
@@ -869,7 +872,9 @@ impl SettingsWindow {
             });
         });
         card(ui, theme, "Schatten", |ui| {
-            toggle_row(ui, theme, &mut d.shadows, "Sonnenschatten", "Cascaded Shadow Maps (4 Kaskaden) der Sonne der Szene.");
+            toggle_row(ui, theme, &mut d.ge_lighting, "GE-Lichtvorschau", "Heller grauer Hintergrund ohne Himmel, GE-Lichtkegel und IES-Näherung. Aus für Punktlichtschatten, Lichtstreuung und volle IES-Richtungsdaten.");
+            widgets::row_separator(ui, theme);
+            toggle_row(ui, theme, &mut d.shadows, "Schatten aktivieren", "Schatten von Sonne und lokalen Lichtern.");
             ui.add_enabled_ui(d.shadows, |ui| {
                 widgets::row_separator(ui, theme);
                 row(ui, theme, "Auflösung", "Kantenlänge einer Kaskade.", |ui| {

@@ -21,6 +21,22 @@ pub(crate) struct Face {
 }
 
 impl LocalLightsUniform {
+    /// T15: In der GE-Vorschau bleiben bei Punktlichtern nur Kontaktschatten.
+    /// Keine Änderungen an der Szene oder an den gespeicherten Lichtattributen.
+    pub(crate) fn ge_preview(&mut self) {
+        self.count[2] = 0;
+        self.count[3] = 1;
+        for l in &mut self.lights[..self.count[0] as usize] {
+            if l.dir_cos[3] < -1.5 {
+                l.flags[2] = 0.;
+            } else {
+                let half = l.dir_cos[3].acos();
+                let inner = half * (1. - l.color_drop[3] * 0.2).clamp(0., 0.99);
+                l.flags[3] = inner.cos();
+            }
+        }
+    }
+
     pub(crate) fn shadow_faces(&mut self, enabled: bool) -> Vec<Face> {
         let mut faces = Vec::new();
         for l in &mut self.lights[..self.count[0] as usize] {
@@ -231,6 +247,21 @@ mod tests {
             shadow_bias: 0.0012,
             shadow_far: range,
         }
+    }
+
+    #[test]
+    fn preview_preserves_spot_shadows_and_skips_point_faces() {
+        let mut p = point(-3., 12.);
+        p.cast_shadow = true;
+        p.scattering = 1.;
+        let spot = LocalLight { cone_angle: Some(98.), drop_off: 3., ..p.clone() };
+        let mut u = select(&[p, spot], &frustum(), Vec3::ZERO);
+        let mut full = u;
+        assert_eq!(full.shadow_faces(true).len(), 7);
+        u.ge_preview();
+        assert_eq!(u.shadow_faces(true).len(), 1);
+        assert_eq!(u.count[2], 0);
+        assert!((u.lights[1].flags[3] - 19.6f32.to_radians().cos()).abs() < 1e-5);
     }
 
     #[test]

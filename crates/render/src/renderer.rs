@@ -143,6 +143,7 @@ pub struct RenderSettings {
     pub debug_view: DebugView,
     /// Weiche Schatten (PCF-Filter); aus = harte Kanten (ein Vergleich je Pixel).
     pub soft_shadows: bool,
+    pub ge_lighting: bool,
     /// Auswahl hervorheben (Ansicht → Anzeigen → Ausgewählt).
     pub show_selection: bool,
     /// Terrain-Decals projizieren (Ansicht → Anzeigen → Terrain-Decals).
@@ -333,6 +334,7 @@ impl Default for RenderSettings {
             plow_share: false,
             debug_view: DebugView::Standard,
             soft_shadows: true,
+            ge_lighting: false,
             show_selection: true,
             show_decals: true,
             terrain_wireframe: false,
@@ -2622,6 +2624,9 @@ impl SceneRenderer {
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
         let local = if st.wireframe { &[][..] } else { self.lights.as_slice() };
         let mut lights = crate::lights::select(local, &Frustum::from_view_proj(camera.view_proj()), camera.position);
+        if st.ge_lighting {
+            lights.ge_preview();
+        }
         let faces = lights.shadow_faces(st.shadows.enabled);
         let changed_faces = self.shadow.faces != faces;
         if changed_faces {

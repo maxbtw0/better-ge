@@ -277,7 +277,7 @@ vergleichbar. Alle Kugeln außer dem Spiegel liegen bei 0,97–1,11 der GE-Helli
 Offen: Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus. Nodes, deren Wetter- oder
 Tagesbedingung nicht erfüllt ist, blendet Better GE nicht aus, sie leuchten nur nicht.
 
-## T15 – Beleuchtung und lokale Schatten (GE-Vergleich offen)
+## T15 – Beleuchtung und lokale Schatten (fünf GE-Aufnahmen abgeglichen)
 
 `cargo run --release -p scene --example make_t15` erzeugt fünf eigenständige Szenen in
 `tests/T15_licht/`. Alle verwenden die Kamera `persp` bei (0, 6, 12), Rotation (−22°, 0°, 0°),
@@ -296,4 +296,29 @@ Je Datei direkt nach dem Öffnen einen Screenshot mit komplettem Viewport aufneh
 unter `tests/T15_licht/ge/` als `01_Sonne.png` usw. ablegen. Kamera unverändert lassen.
 Better-GE-Referenzen stehen neben den Szenen als `*-BetterGE.png`. Für unterschiedliche
 Seitenverhältnisse zuerst die Höhe des Viewports angleichen, dann die Mitte ausrichten.
-Die Messung der Licht- und Kegelkurven folgt mit den GE-Bildern.
+### Messung
+
+`python research/compare_t15.py --check --html` prüft die neuen Bilder und erstellt
+`tests/T15_licht/Vergleich.html`. Mit `--before` die alten Bilder aus `vorher/` messen.
+Mittlere absolute Abweichung pro RGB-Kanal in 8-Bit-sRGB, gemeinsamer Bildausschnitt.
+Die Bereiche enthalten auch Objektkanten. Die Messung belegt den Abgleich dieser Ansichten,
+keine allgemeine Übereinstimmung mit der Engine.
+
+| Szene | Gesamt vorher → jetzt | Bodenbereich vorher → jetzt |
+|---|---:|---:|
+| Sonne | 28,84 → 1,93 | 10,52 → 2,59 |
+| Spot | 35,22 → 2,37 | 20,23 → 2,74 |
+| Punkt | 31,74 → 2,64 | 14,69 → 3,00 |
+| Streuung | 38,46 → 2,04 | 25,02 → 2,29 |
+| IES | 71,29 → 4,88 | 80,21 → 6,07 |
+
+**Beobachtet** wurden ein grauer Hintergrund (168 statt 57), hellere Bodenflächen,
+weichere Spot-Schatten, keine langen Schlagschatten in 03 und kein deutlich sichtbarer
+Streukegel in 04. Kontaktabdunklung an der Wand und unter den Objekten fehlt bei uns noch.
+Die radiale Abschwächung in 03 passt bereits gut.
+
+**Näherungen [H]** für die GE-Lichtvorschau sind ein weicher Übergang im Kosinus des
+Spotwinkels, Himmelslichtkorrektur für Objektszenen und bei IES eine rotationssymmetrische
+Auswertung der ersten Ebene mit relativer Intensität. Nur ein IES-Profil wurde verglichen.
+Über Einstellungen → Grafik → Schatten → GE-Lichtvorschau lassen sich diese Anpassungen
+abschalten. Lichtattribute in der I3D bleiben unverändert.

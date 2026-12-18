@@ -342,7 +342,7 @@ fn local_lit(mat: Material, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, al
     var c = vec3<f32>(0.0);
     let count = local_light_count();
     for (var i = 0u; i < count; i = i + 1u) {
-        let a = lamp(i, world_pos, receive);
+        let a = lamp(i, world_pos, receive, n);
         if (a.w <= 0.0) {
             continue;
         }
