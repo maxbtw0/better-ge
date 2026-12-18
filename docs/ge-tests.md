@@ -382,7 +382,7 @@ Wegen der Basegame-Verweise die Map **nicht speichern**.
 3. Optional: Physiksimulation starten (falls im GE verfügbar) und prüfen, ob dynamische Objekte (Fußball,
    Verkehrskegel) normal liegen bleiben.
 
-## T18 – Minimod mit neuer Kollision (In-Game-Test offen)
+## T18 – Minimod mit neuer Kollision (verifiziert in-game)
 
 `cargo run --release -p scene --example make_t18` erzeugt `tests/T18_mod_collision/FS25_betterGE_gardenShed/`
 (+ `.zip`, auch in den FS25-Mods-Ordner kopiert): Basegame-Gartenhütte `gardenShed01` als Placeable (Deko,
@@ -391,3 +391,6 @@ Wegen der Basegame-Verweise die Map **nicht speichern**.
 gekocht. In Better GE geprüft: lädt ohne Warnungen, Kollision Static mit Preset PLACEABLE_BUILDING.
 1. Mod aktivieren, Hütte im Shop (Dekoration) kaufen und platzieren. Fehler/Warnungen im `log.txt`?
 2. Zu Fuß gegen die Wände laufen, auf das Dach springen: blockiert die Kollision? Ein Fahrzeug dagegen fahren.
+
+**Ergebnis (Nutzer, in-game):** Mod lädt, keine Fehler und keine Warnungen im `log.txt`, die Hütte hat Kollision.
+Damit ist **verifiziert**: Ein von Better GE gekochtes `tm` wird vom Spiel ohne Beanstandung verwendet.
