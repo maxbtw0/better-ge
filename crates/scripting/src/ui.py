@@ -6,7 +6,11 @@
 #   row.button("OK", lambda: print("geklickt"))
 #   text.setValue("neu")
 #
-# Container (Window, row(), column(), group()) haben die Methoden label, button, textArea, textField, checkbox,
+# Aussehen wie die Editor-Dialoge: Titelleiste, Esc schließt, Größe änderbar. win.footer() ist die Fußleiste
+# (Buttons rechts, button(..., primary=True) = Hauptaktion in Akzentfarbe). Eine textArea ohne height füllt den
+# restlichen Platz.
+#
+# Container (Window, row(), column(), group(), footer()) haben die Methoden label, button, textArea, textField, checkbox,
 # number, choice, separator, row, column, group. Alle Widgets: getValue(), setValue(v), setEnabled(b),
 # setTooltip(t). onChange-Callbacks bekommen den neuen Wert, onClick und onClose nichts.
 # Ein neues Fenster mit gleichem Titel ersetzt das alte (erneuter Skriptlauf).
@@ -51,8 +55,9 @@ class Container(Widget):
     def label(self, text, width=None, tooltip=""):
         return self._add("label", text=str(text), width=width, tooltip=tooltip)
 
-    def button(self, text, onClick=None, width=None, height=None, tooltip=""):
-        return self._add("button", callback=onClick, text=str(text), width=width, height=height, tooltip=tooltip)
+    def button(self, text, onClick=None, width=None, height=None, tooltip="", primary=False):
+        return self._add("button", callback=onClick, text=str(text), width=width, height=height, tooltip=tooltip,
+                         primary=primary)
 
     def textArea(self, value="", readOnly=False, onChange=None, width=None, height=None, tooltip=""):
         return self._add("textArea", callback=onChange, changed=True, value=value, read_only=readOnly,
@@ -96,6 +101,10 @@ class Window(Container):
         super().__init__(self, 0)
         if onClose is not None:
             _uiSetCallback(self._id, None, onClose)
+
+    def footer(self):
+        """Fußleiste wie bei den Editor-Dialogen: Buttons rechtsbündig, andere Widgets links."""
+        return self._add("footer", cls=Container)
 
     def close(self):
         _uiClose(self._id)

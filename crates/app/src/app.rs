@@ -131,6 +131,8 @@ fn references_ready(pending: usize, integrating: bool) -> bool {
 }
 
 pub struct BetterGeApp {
+    /// Gezogene Positionen der Skriptfenster (pro Titel).
+    script_window_pos: crate::script_windows::Positions,
     config: AppConfig,
     layout: WorkspaceLayout,
     panels: PanelState,
@@ -300,6 +302,7 @@ impl BetterGeApp {
             multi_viewport,
             os_spawn: HashMap::new(),
             save_dialog: None,
+            script_window_pos: Default::default(),
             replace: None,
             settings_window: None,
             show_controls_help: false,
@@ -793,7 +796,8 @@ impl BetterGeApp {
 
     /// Fenster der Python-Skripte zeichnen und ihre Callbacks ausführen.
     fn script_windows(&mut self, ctx: &egui::Context) {
-        for event in crate::script_windows::show(ctx) {
+        let theme = self.panels.theme.clone();
+        for event in crate::script_windows::show(ctx, &theme, &mut self.script_window_pos) {
             let Some(d) = with_script_context(self.panels.open.as_mut(), |c| scripting::ui::dispatch(event, c)) else { continue };
             match d.result {
                 Ok(out) => {

@@ -44,8 +44,11 @@ pub enum WidgetKind {
     Row,
     /// Umrandete Spalte mit Überschrift.
     Group { title: String },
+    /// Fußleiste des Fensters (nur direkt im Fenster): Buttons rechts, alles andere links.
+    Footer,
     Label { text: String },
-    Button { text: String },
+    /// `primary` = Hauptaktion in der Akzentfarbe.
+    Button { text: String, primary: bool },
     /// Mehrzeilig, scrollbar; `read_only` = auswählbar/kopierbar, aber nicht editierbar.
     TextArea { value: String, read_only: bool },
     TextField { text: String, value: String },
@@ -57,7 +60,7 @@ pub enum WidgetKind {
 
 impl WidgetKind {
     fn is_container(&self) -> bool {
-        matches!(self, WidgetKind::Column | WidgetKind::Row | WidgetKind::Group { .. })
+        matches!(self, WidgetKind::Column | WidgetKind::Row | WidgetKind::Group { .. } | WidgetKind::Footer)
     }
 }
 
@@ -211,7 +214,7 @@ fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction(name = "_uiAdd")]
-#[pyo3(signature = (window, parent, kind, text="", value=None, options=None, min=None, max=None, decimals=2, read_only=false, width=None, height=None, tooltip=""))]
+#[pyo3(signature = (window, parent, kind, text="", value=None, options=None, min=None, max=None, decimals=2, read_only=false, width=None, height=None, tooltip="", primary=false))]
 fn ui_add(
     window: u64,
     parent: usize,
@@ -226,6 +229,7 @@ fn ui_add(
     width: Option<f32>,
     height: Option<f32>,
     tooltip: &str,
+    primary: bool,
 ) -> PyResult<usize> {
     let text = text.to_string();
     let str_value = || -> PyResult<String> { Ok(value.as_ref().map(|v| v.str()?.extract()).transpose()?.unwrap_or_default()) };
@@ -234,7 +238,9 @@ fn ui_add(
         "row" => WidgetKind::Row,
         "group" => WidgetKind::Group { title: text },
         "label" => WidgetKind::Label { text },
-        "button" => WidgetKind::Button { text },
+        "button" => WidgetKind::Button { text, primary },
+        "footer" if parent != 0 => return Err(PyValueError::new_err("footer() gibt es nur direkt im Fenster")),
+        "footer" => WidgetKind::Footer,
         "separator" => WidgetKind::Separator,
         "textArea" => WidgetKind::TextArea { value: str_value()?, read_only },
         "textField" => WidgetKind::TextField { text, value: str_value()? },
@@ -292,14 +298,14 @@ fn ui_set_callback(window: u64, widget: Option<usize>, callback: Option<Py<PyAny
 fn ui_get(py: Python<'_>, window: u64, widget: usize) -> PyResult<Py<PyAny>> {
     with_widget(window, widget, |w| {
         Ok(match &w.kind {
-            WidgetKind::Label { text } | WidgetKind::Button { text } | WidgetKind::Group { title: text } => {
+            WidgetKind::Label { text } | WidgetKind::Button { text, .. } | WidgetKind::Group { title: text } => {
                 text.into_pyobject(py)?.into_any().unbind()
             }
             WidgetKind::TextArea { value, .. } | WidgetKind::TextField { value, .. } => value.into_pyobject(py)?.into_any().unbind(),
             WidgetKind::Checkbox { value, .. } => value.into_pyobject(py)?.to_owned().into_any().unbind(),
             WidgetKind::Number { value, .. } => value.into_pyobject(py)?.into_any().unbind(),
             WidgetKind::Choice { selected, .. } => selected.into_pyobject(py)?.into_any().unbind(),
-            WidgetKind::Column | WidgetKind::Row | WidgetKind::Separator => py.None(),
+            WidgetKind::Column | WidgetKind::Row | WidgetKind::Footer | WidgetKind::Separator => py.None(),
         })
     })
 }
@@ -358,7 +364,7 @@ fn ui_set(window: u64, widget: usize, prop: &str, value: Bound<'_, PyAny>) -> Py
             with_widget(window, widget, |w| {
                 match (&mut w.kind, v) {
                     (
-                        WidgetKind::Label { text } | WidgetKind::Button { text } | WidgetKind::Group { title: text },
+                        WidgetKind::Label { text } | WidgetKind::Button { text, .. } | WidgetKind::Group { title: text },
                         V::S(v),
                     ) => *text = v,
                     (WidgetKind::TextArea { value, .. } | WidgetKind::TextField { value, .. }, V::S(v)) => *value = v,

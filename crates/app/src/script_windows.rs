@@ -1,33 +1,46 @@
 //! Zeichnet die Fenster der Python-Skripte (`ge.Window`, Modell in `scripting::ui`) und meldet Klicks und
 //! Änderungen zurück.
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, vec2, ComboBox, DragValue, RichText, ScrollArea, TextEdit};
 use scripting::ui::{UiEvent, Widget, WidgetKind};
 
-/// Alle Skriptfenster für diesen Frame; liefert die Ereignisse (Callbacks laufen danach, ohne Lock).
-pub fn show(ctx: &egui::Context) -> Vec<UiEvent> {
+use crate::dialog::{bar, dialog, Kind};
+use crate::theme::Theme;
+
+/// Positionen beim Ziehen (pro Fenstertitel, damit ein neu gebautes Fenster an seinem Platz bleibt).
+pub type Positions = HashMap<String, Option<egui::Pos2>>;
+
+/// Alle Skriptfenster für diesen Frame im Stil der Editor-Dialoge; liefert die Ereignisse
+/// (Callbacks laufen danach, ohne Lock).
+pub fn show(ctx: &egui::Context, theme: &Theme, positions: &mut Positions) -> Vec<UiEvent> {
     let mut events = Vec::new();
     if !scripting::ui::has_windows() {
         return events;
     }
     scripting::ui::with_windows(|windows| {
         for w in windows.iter_mut() {
-            let mut open = true;
-            let mut window = egui::Window::new(w.title.as_str())
-                // Über den Titel, damit ein neu gebautes Fenster (erneuter Skriptlauf) seine Position behält.
-                .id(egui::Id::new(("script-window", w.title.as_str())))
-                .open(&mut open)
-                .collapsible(true)
-                .resizable(false);
-            if let Some(width) = w.width {
-                window = window.default_width(width);
-            }
-            if let Some(height) = w.height {
-                window = window.default_height(height);
-            }
             let id = w.id;
-            window.show(ctx, |ui| draw(ui, id, &mut w.widgets, 0, &mut events));
-            if !open {
+            let size = vec2(w.width.unwrap_or(520.0), w.height.unwrap_or(400.0));
+            let pos = positions.entry(w.title.clone()).or_default();
+            let widgets = &mut w.widgets;
+            let root = widgets[0].children.clone();
+            let footer = root.iter().copied().find(|&c| widgets[c].kind == WidgetKind::Footer);
+            let ((), close) = dialog(ctx, &format!("script-window:{}", w.title), &w.title, size, pos, Kind::Floating, theme, |ui| {
+                if let Some(f) = footer {
+                    egui::Panel::bottom(egui::Id::new(("script-footer", id))).frame(bar(theme)).show(ui, |ui| {
+                        draw_footer(ui, id, theme, widgets, f, &mut events);
+                    });
+                }
+                egui::Frame::new().inner_margin(10).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for &c in root.iter().filter(|&&c| Some(c) != footer) {
+                        draw(ui, id, theme, widgets, c, &mut events);
+                    }
+                });
+            });
+            if close {
                 events.push(UiEvent::Closed { window: id });
             }
         }
@@ -35,7 +48,25 @@ pub fn show(ctx: &egui::Context) -> Vec<UiEvent> {
     events
 }
 
-fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events: &mut Vec<UiEvent>) {
+/// Fußleiste: Nicht-Buttons links, Buttons rechtsbündig in der angelegten Reihenfolge.
+fn draw_footer(ui: &mut egui::Ui, window: u64, theme: &Theme, widgets: &mut [Widget], i: usize, events: &mut Vec<UiEvent>) {
+    let (buttons, others): (Vec<usize>, Vec<usize>) =
+        widgets[i].children.iter().partition(|&&c| matches!(widgets[c].kind, WidgetKind::Button { .. }));
+    ui.add_enabled_ui(widgets[i].enabled, |ui| {
+        ui.horizontal(|ui| {
+            for &c in &others {
+                draw(ui, window, theme, widgets, c, events);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for &c in buttons.iter().rev() {
+                    draw(ui, window, theme, widgets, c, events);
+                }
+            });
+        });
+    });
+}
+
+fn draw(ui: &mut egui::Ui, window: u64, theme: &Theme, widgets: &mut [Widget], i: usize, events: &mut Vec<UiEvent>) {
     let enabled = widgets[i].enabled;
     let width = widgets[i].width;
     let children = widgets[i].children.clone();
@@ -44,7 +75,7 @@ fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events
             ui.set_min_width(w);
         }
         for c in &children {
-            draw(ui, window, widgets, *c, events);
+            draw(ui, window, theme, widgets, *c, events);
         }
     };
     match &widgets[i].kind {
@@ -70,6 +101,10 @@ fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events
             });
             return;
         }
+        WidgetKind::Footer => {
+            draw_footer(ui, window, theme, widgets, i, events);
+            return;
+        }
         _ => {}
     }
     let w = &mut widgets[i];
@@ -86,8 +121,9 @@ fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events
                 }
                 Some(r)
             }
-            WidgetKind::Button { text } => {
-                let r = ui.add(egui::Button::new(text.as_str()).min_size(size));
+            WidgetKind::Button { text, primary } => {
+                let button = if *primary { theme.primary_button(text.as_str()) } else { egui::Button::new(text.as_str()) };
+                let r = ui.add(button.min_size(size));
                 clicked = r.clicked();
                 Some(r)
             }
@@ -97,23 +133,41 @@ fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events
             }
             WidgetKind::TextArea { value, read_only } => {
                 let row = ui.text_style_height(&egui::TextStyle::Monospace);
-                let height = w.height.unwrap_or(row * 8.0);
+                // Ohne Höhe den restlichen Platz füllen.
+                let rest = ui.available_height();
+                let height = w.height.unwrap_or(if rest.is_finite() { rest.max(row * 3.0) } else { row * 8.0 });
                 let width = w.width.unwrap_or_else(|| ui.available_width());
-                let r = ScrollArea::both()
-                    .id_salt(("script-text", window, i))
-                    .max_height(height)
-                    .min_scrolled_height(height)
-                    .max_width(width)
+                // Wie die übrigen Eingabefelder: Eingabehintergrund mit Rahmen.
+                const PAD: f32 = 6.0;
+                let (inner_w, inner_h) = (width - 2.0 * PAD - 2.0, height - 2.0 * PAD - 2.0);
+                let r = egui::Frame::new()
+                    .fill(theme.bg_input.c())
+                    .stroke(egui::Stroke::new(1.0, theme.border.c()))
+                    .corner_radius(theme.control_radius())
+                    .inner_margin(PAD)
                     .show(ui, |ui| {
-                        let rows = (height / row).floor().max(1.0) as usize;
-                        let edit = |t| {
-                            TextEdit::multiline(t).font(egui::TextStyle::Monospace).desired_width(width).desired_rows(rows)
-                        };
-                        if *read_only {
-                            ui.add(edit(&mut value.as_str()))
-                        } else {
-                            ui.add(edit(value))
-                        }
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        ScrollArea::both()
+                            .id_salt(("script-text", window, i))
+                            .auto_shrink(false)
+                            .max_height(inner_h)
+                            .max_width(inner_w)
+                            .show(ui, |ui| {
+                                let rows = (inner_h / row).floor().max(1.0) as usize;
+                                let edit = |t| {
+                                    TextEdit::multiline(t)
+                                        .font(egui::TextStyle::Monospace)
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(inner_w)
+                                        .desired_rows(rows)
+                                };
+                                if *read_only {
+                                    ui.add(edit(&mut value.as_str()))
+                                } else {
+                                    ui.add(edit(value))
+                                }
+                            })
+                            .inner
                     })
                     .inner;
                 changed = r.changed();
@@ -181,7 +235,7 @@ fn draw(ui: &mut egui::Ui, window: u64, widgets: &mut [Widget], i: usize, events
                 changed = *selected != before;
                 Some(r)
             }
-            WidgetKind::Column | WidgetKind::Row | WidgetKind::Group { .. } => None,
+            WidgetKind::Column | WidgetKind::Row | WidgetKind::Group { .. } | WidgetKind::Footer => None,
         })
         .inner;
     if let (Some(r), false) = (response, tooltip.is_empty()) {

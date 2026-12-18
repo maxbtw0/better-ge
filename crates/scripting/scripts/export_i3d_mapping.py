@@ -1,8 +1,8 @@
 # Name: Export i3d Mapping
 # Description: Erzeugt <i3dMapping id=… node=…/>-Einträge (Fahrzeug-/Placeable-XML) für Objekt, Auswahl oder Szene
 #
-# Nachbau des GIANTS-Editor-Skripts exportI3dMappingUI.lua (nilBrain) mit derselben Oberfläche: Textfeld,
-# darunter „Aktives Objekt“ / „Auswahl“ und „Alle exportieren“.
+# Nachbau des GIANTS-Editor-Skripts exportI3dMappingUI.lua (nilBrain) mit denselben Funktionen: Textfeld und
+# „Aktives Objekt“ / „Auswahl“ / „Alle exportieren“, im Stil der Better-GE-Dialoge (Buttons in der Fußleiste).
 #
 # Indexpfade wie im Spiel: "<Index auf oberster Ebene>>" gefolgt von den Kindindizes, getrennt durch "|",
 # z. B. "0>2|1". Abweichungen vom GE-Skript (dort Fehler):
@@ -16,7 +16,6 @@
 import betterGE as ge
 
 TITLE = "i3d-Mapping exportieren"
-WIDTH = 800
 
 
 def xml_attr(s):
@@ -113,10 +112,10 @@ def export_all():
 
 
 def main():
-    win = ge.Window(TITLE, width=WIDTH)
-    text = win.textArea("", readOnly=True, width=WIDTH, height=600)
-    row = win.row()
-    wrap = None
+    win = ge.Window(TITLE, width=800, height=600)
+    text = win.textArea("", readOnly=True)  # füllt das Fenster
+    bar = win.footer()
+    wrap = bar.checkbox("Mit <i3dMappings>-Klammer", False)
 
     def handle(collect):
         m = collect()
@@ -127,15 +126,9 @@ def main():
             print(f"… und {m.skipped - MAX_WARNINGS} weitere übersprungene Node(s)")
         print(f"{len(m.entries)} Mapping(s) erzeugt")
 
-    row.button("Aktives Objekt", lambda: handle(active_object), width=WIDTH * 0.5,
-               tooltip="Erstes ausgewähltes Objekt und alle seine Kinder")
-    row.button("Auswahl", lambda: handle(selected), width=WIDTH * 0.5, tooltip="Nur die ausgewählten Objekte")
-    bottom = win.row()
-    bottom.button("Alle exportieren", lambda: handle(export_all), width=250, height=30,
-                  tooltip="Alle Nodes der Szene")
-    bottom.button("Kopieren", lambda: ge.setClipboard(text.getValue()), height=30,
-                  tooltip="Inhalt des Textfelds in die Zwischenablage")
-    wrap = bottom.checkbox("Mit <i3dMappings>-Klammer", False)
-
+    bar.button("Kopieren", lambda: ge.setClipboard(text.getValue()), tooltip="Inhalt des Textfelds in die Zwischenablage")
+    bar.button("Aktives Objekt", lambda: handle(active_object), tooltip="Erstes ausgewähltes Objekt und alle seine Kinder")
+    bar.button("Auswahl", lambda: handle(selected), tooltip="Nur die ausgewählten Objekte")
+    bar.button("Alle exportieren", lambda: handle(export_all), primary=True, tooltip="Alle Nodes der Szene")
 
 main()

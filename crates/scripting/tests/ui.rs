@@ -25,7 +25,7 @@ fn find(title: &str, text: &str) -> (u64, usize) {
             .widgets
             .iter()
             .position(|x| match &x.kind {
-                WidgetKind::Button { text: t } | WidgetKind::Label { text: t } | WidgetKind::Checkbox { text: t, .. } => t == text,
+                WidgetKind::Button { text: t, .. } | WidgetKind::Label { text: t } | WidgetKind::Checkbox { text: t, .. } => t == text,
                 _ => false,
             })
             .unwrap_or_else(|| panic!("Widget {text:?} fehlt"));
