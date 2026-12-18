@@ -10,7 +10,7 @@ struct Material {
     color: vec4<f32>,
     pbr: vec4<f32>,       // Glätte, Metalligkeit, Verdeckung, Bump-Tiefe
     textures: vec4<u32>,  // Diffuse, Normal, Gloss, Emissive (0 = keine)
-    params: vec4<f32>,    // x = Alpha-Test-Schwelle (0 = aus), yz = backfaceDiffuseScale, w = Rückseiten-Normale umdrehen
+    params: vec4<f32>,    // x = Alpha-Test-Schwelle (0 = aus), yz = backfaceDiffuseScale bzw. Transluzenz/AO-Exponent, w = Rückseiten-Normale umdrehen
     shader: vec4<u32>,    // x = Familie, y = Masken-Textur, z = Alpha-Quelle, w = Jahreszeiten-Atlas
     bb_center: vec4<f32>, // Impostor: aabbCenter, w = Rastergröße
     bb_extent: vec4<f32>, // Impostor: aabbHalfExtent
@@ -314,6 +314,10 @@ fn pbr_values(mat: Material, gloss: vec4<f32>, tex_on: bool) -> vec3<f32> {
         // _specular: R = Glätte, G = Verdeckung, B = Metalligkeit [H]
         smoothness = gloss.r;
         ao = gloss.g;
+        if (mat.shader.x == FAMILY_FOLIAGE) {
+            // fruitGrowthFoliageShader: aoIntensity.x, 0 deaktiviert die gebackene Verdeckung.
+            ao = select(1.0, pow(max(ao, 1e-6), mat.params.z), mat.params.z > 0.0);
+        }
         metal = gloss.b;
     }
     if (mat.shader.x != FAMILY_STANDARD) {

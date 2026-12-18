@@ -154,7 +154,7 @@ pub struct MaterialDesc {
     /// unten rechts Äste/Winter); gezeigt wird Sommer.
     pub season_atlas: bool,
     /// `backfaceDiffuseScale` der Baum-Shader: Licht von hinten (x = Faktor für |N·L|, y = Grundwert bzw. bei
-    /// Impostoren Gesamtfaktor).
+    /// Impostoren Gesamtfaktor). Foliage nutzt x für Transluzenz und y für den Exponenten der gebackenen AO.
     pub backface_diffuse: [f32; 2],
     /// Rückseiten mit umgedrehter Normale beleuchten. Im GE nur auf Verlangen des Shaders (Baum-Laub mit
     /// `isBackFaceNormalFlipped` > 0); sonst behalten sie die Normale der Vorderseite (Testszene T14a).

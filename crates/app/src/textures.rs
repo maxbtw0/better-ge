@@ -937,7 +937,10 @@ pub fn shader_render(ms: &MaterialShader, data: &dyn Fn(&str) -> PathBuf) -> Sha
         ShaderFamily::FruitGrowthFoliage => {
             // Foliage-Geometrie wird immer ausgeschnitten (alphaForceMode="use", ALPHA_FS: alpha = gAlpha) [H]
             out.alpha_test = true;
-            out.backface_diffuse = [r.value("translucencyAmount", [0.0; 4])[0], 0.0];
+            out.backface_diffuse = [
+                r.value("translucencyAmount", [0.0; 4])[0],
+                r.value("aoIntensity", [2.0, 0.5, 0.0, 0.0])[0],
+            ];
             out.foliage_billboard = r.has_define("BILLBOARD_180");
             if r.has_define("PLANT_ROTATION") {
                 let p = r.value("plantRotate", [0.4363, 1.57, 0.0, 0.0]);

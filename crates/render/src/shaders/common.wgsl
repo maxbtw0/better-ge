@@ -330,8 +330,12 @@ fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
         return color;
     }
     let d = distance(world_pos, cam.position.xyz);
-    let f = 1.0 - exp(-d * 0.00035);
-    return mix(color, cam.sky.rgb, clamp(f, 0.0, 1.0)) + scattered_light((world_pos-cam.position.xyz)/max(d,0.001),d);
+    // T13: bodennaher Dunst ist tagsüber schwächer und wärmer als der Himmel.
+    // Objektszenen ohne Himmel und Nacht behalten ihre Hintergrundfarbe.
+    let day = select(0.0, cam.sky.w, cam.view_pos.w > 0.5);
+    let haze = mix(cam.sky.rgb, vec3f(0.58, 0.50, 0.35), day);
+    let f = 1.0 - exp(-d * mix(0.00035, 0.00010, day));
+    return mix(color, haze, clamp(f, 0.0, 1.0)) + scattered_light((world_pos-cam.position.xyz)/max(d,0.001),d);
 }
 
 
