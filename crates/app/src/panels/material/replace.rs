@@ -12,7 +12,7 @@ use super::{elided, material_matches, objects, row_background, MaterialState, Ro
 use crate::material_preview::Look;
 use crate::textures::TextureManager;
 use crate::theme::Theme;
-use crate::window_drag::drag_window;
+use crate::dialog::{bar, dialog, Kind};
 
 /// Welche Materialien ersetzt werden sollen.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +110,7 @@ impl ReplaceDialog {
         let mut cancel = false;
         let size = egui::vec2(1080.0, 620.0);
         let mut pos = self.pos;
-        let (_, close) = dialog(ctx, "material-replace", "Mehrere Materialien ersetzen", size, &mut pos, true, theme, |ui| {
+        let (_, close) = dialog(ctx, "material-replace", "Mehrere Materialien ersetzen", size, &mut pos, Kind::Modal { dim: true }, theme, |ui| {
             egui::Panel::bottom("replace-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut st.take_slots, "Slot-Namen übernehmen")
@@ -327,59 +327,6 @@ fn describe(map: &MapDocument, s: &Suggestion, theme: &Theme) -> (String, egui::
     }
 }
 
-/// Fußleiste eines Dialogs.
-pub fn bar(theme: &Theme) -> egui::Frame {
-    egui::Frame::new().fill(theme.bg_tabbar.c()).inner_margin(egui::Margin::symmetric(14, 10))
-}
-
-/// Verschiebbarer modaler Dialog mit Titelleiste. `dim`: Hintergrund abdunkeln. Liefert den Inhalt und ob er über X
-/// oder Escape geschlossen werden soll (ein Klick daneben schließt nicht).
-#[allow(clippy::too_many_arguments)]
-pub fn dialog<R>(
-    ctx: &egui::Context,
-    id: &str,
-    title: &str,
-    size: egui::Vec2,
-    pos: &mut Option<egui::Pos2>,
-    dim: bool,
-    theme: &Theme,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> (R, bool) {
-    let id = egui::Id::new(id);
-    let screen = ctx.content_rect();
-    let size = size.min(screen.size() - egui::vec2(24.0, 24.0)).max(egui::vec2(320.0, 240.0));
-    let title_bar = id.with("title-bar");
-    drag_window(ctx, title_bar, id, size, pos);
-    let mut area = egui::Modal::default_area(id);
-    if let Some(p) = pos {
-        // die Position begrenzt `drag_window`
-        area = egui::Area::new(id).kind(egui::UiKind::Modal).order(egui::Order::Foreground).sense(egui::Sense::hover()).constrain(false).current_pos(*p);
-    }
-    let frame = egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::ZERO).fill(theme.bg_panel.c());
-    let backdrop = if dim { egui::Color32::from_black_alpha(100) } else { egui::Color32::TRANSPARENT };
-    let modal = egui::Modal::new(id).area(area).frame(frame).backdrop_color(backdrop).show(ctx, |ui| {
-        ui.set_min_size(size);
-        ui.set_max_size(size);
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.style_mut().interaction.selectable_labels = false;
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(size.x, 38.0), egui::Sense::hover());
-        ui.interact(bar, title_bar, egui::Sense::drag());
-        ui.painter().text(egui::pos2(bar.left() + 14.0, bar.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(theme.font_size + 2.0), theme.text_strong.c());
-        let x = egui::Rect::from_center_size(egui::pos2(bar.right() - 22.0, bar.center().y), egui::vec2(26.0, 24.0));
-        let close = ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text("Schließen").clicked();
-        ui.painter().hline(bar.x_range(), bar.bottom(), egui::Stroke::new(1.0, theme.border.c()));
-        let body = egui::Rect::from_min_max(egui::pos2(bar.left(), bar.bottom() + 1.0), bar.min + size);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
-        inner.set_clip_rect(body.intersect(ui.clip_rect()));
-        let r = content(&mut inner);
-        ui.allocate_rect(body, egui::Sense::hover());
-        (r, close)
-    });
-    let esc = modal.is_top_modal && !modal.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let (r, close) = modal.inner;
-    (r, close || esc)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,7 +342,7 @@ mod tests {
             let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 950.0))), events, ..Default::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.25);
             let _ = ctx.run_ui(input, |ui| {
-                dialog(ui.ctx(), "drag-test", "Titel", egui::vec2(600.0, 400.0), &mut pos, true, &theme, |_| ());
+                dialog(ui.ctx(), "drag-test", "Titel", egui::vec2(600.0, 400.0), &mut pos, Kind::Modal { dim: true }, &theme, |_| ());
             });
             ctx.memory(|m| m.area_rect(egui::Id::new("drag-test"))).unwrap().min
         };

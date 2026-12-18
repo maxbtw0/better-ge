@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::{MapDocument, Material, NodeId};
 
-use super::replace::{bar, dialog};
+use crate::dialog::{bar, dialog, Kind};
 use super::{elided, objects, row_background, MaterialState};
 use crate::material_preview::Look;
 use crate::presets::{self, Change, Parts, Patch, Source};
@@ -190,7 +190,7 @@ impl Preseter {
         let screen = ctx.content_rect();
         let mut pos = self.pos.or_else(|| Some(egui::pos2((screen.center().x - size.x / 2.0).max(12.0), (screen.bottom() - size.y - 40.0).max(12.0))));
         let dim = !self.request.live;
-        let (_, close) = dialog(ctx, "material-preseter", &title, size, &mut pos, dim, theme, |ui| {
+        let (_, close) = dialog(ctx, "material-preseter", &title, size, &mut pos, Kind::Modal { dim }, theme, |ui| {
             egui::Panel::bottom("preseter-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let save = ui
