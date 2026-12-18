@@ -79,6 +79,18 @@ impl LogBuffer {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).total
     }
 
+    /// Letzte `n` Einträge als Textzeilen, ohne zu blockieren (für den Absturzbericht: der Panic kann
+    /// mitten in einem Log-Aufruf entstehen).
+    pub fn try_tail(&self, n: usize) -> Option<Vec<String>> {
+        let inner = match self.0.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let skip = inner.entries.len().saturating_sub(n);
+        Some(inner.entries.iter().skip(skip).map(|e| format!("{:9.2} {:5} {}: {}", e.time, e.level, e.target, e.message)).collect())
+    }
+
     /// Zugriff auf die Einträge (Lock wird nur für die Dauer von `f` gehalten).
     pub fn with_entries<R>(&self, f: impl FnOnce(&VecDeque<LogEntry>) -> R) -> R {
         f(&self.0.lock().unwrap_or_else(|e| e.into_inner()).entries)

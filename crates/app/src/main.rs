@@ -32,11 +32,13 @@ mod blender_link;
 mod camera;
 mod active_camera;
 mod config;
+mod crash;
 mod field_overlay;
 mod spline_overlay;
 mod file_dialog;
 mod foliage;
 mod gizmo;
+mod gpu_guard;
 mod keybinds;
 mod loader;
 mod logging;
@@ -122,6 +124,10 @@ fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
+    crash::install(logs.clone());
+    if let Some(last) = crash::take_last(&crash::dir()) {
+        tracing::warn!("Better GE ist beim letzten Mal abgestürzt – Bericht: {}", last.display());
+    }
     if let Some(dir) = dirs::cache_dir() {
         render::shader_disk::enable(dir.join("bettereditor/shader_cache"));
     }

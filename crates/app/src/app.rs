@@ -186,6 +186,9 @@ pub struct BetterGeApp {
     new_map_pending: bool,
     /// Sitzung mit Blender (Datei → In Blender öffnen).
     blender: crate::blender_link::BlenderLink,
+    /// GPU-Fehler/Geräteverlust (siehe `gpu_guard`); `gpu_lost_shown`: Hinweis schon angezeigt.
+    gpu_health: Option<std::sync::Arc<crate::gpu_guard::GpuHealth>>,
+    gpu_lost_shown: bool,
 }
 
 impl BetterGeApp {
@@ -208,6 +211,7 @@ impl BetterGeApp {
 
         let mut supports_wireframe = false;
         let mut textures = None;
+        let gpu_health = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu_guard::install(&rs.device));
         let has_wgpu = match cc.wgpu_render_state.as_ref() {
             Some(rs) => {
                 let mut res = ViewportResources::new(rs);
@@ -327,6 +331,8 @@ impl BetterGeApp {
             render_ctx: Some(ctx.clone()),
             new_map_pending: false,
             blender: Default::default(),
+            gpu_health,
+            gpu_lost_shown: false,
         };
         app.apply_streaming();
         app
@@ -2084,6 +2090,16 @@ impl BetterGeApp {
                 }
                 Some(_) => self.confirm = None,
                 None => {}
+            }
+        }
+        if !self.gpu_lost_shown {
+            if let Some(reason) = self.gpu_health.as_ref().and_then(|h| h.lost()) {
+                self.gpu_lost_shown = true;
+                self.error_dialog = Some(format!(
+                    "Die Grafikkarte wurde vom Treiber zurückgesetzt – der Viewport kann nicht mehr zeichnen.\n\
+                     Häufige Ursache: Grafikspeicher voll, z. B. wenn Blender gleichzeitig läuft.\n\n\
+                     Speichern funktioniert weiterhin. Bitte jetzt speichern und Better GE neu starten.\n\n{reason}"
+                ));
             }
         }
         if let Some(msg) = self.error_dialog.clone() {
