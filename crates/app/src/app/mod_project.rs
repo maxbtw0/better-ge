@@ -1,11 +1,16 @@
 use super::*;
 use std::fs;
 use std::io::{self, Read};
+mod fs22;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn descriptor(scene: &Path) -> Option<PathBuf> {
-    scene.ancestors().skip(1).map(|p| p.join("modDesc.xml")).find(|p| p.is_file())
+    scene
+        .ancestors()
+        .skip(1)
+        .map(|p| p.join("modDesc.xml"))
+        .find(|p| p.is_file())
 }
 
 fn files(root: &Path, extension: &str) -> Result<Vec<PathBuf>> {
@@ -18,7 +23,11 @@ fn files(root: &Path, extension: &str) -> Result<Vec<PathBuf>> {
             let path = entry.path();
             if ty.is_dir() {
                 dirs.push(path)
-            } else if ty.is_file() && path.extension().is_some_and(|s| s.eq_ignore_ascii_case(extension)) {
+            } else if ty.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(extension))
+            {
                 out.push(path);
             }
         }
@@ -50,7 +59,9 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
         {
             return Err(format!("Unzulässiger ZIP-Pfad: {}", f.name()).into());
         }
-        remaining = remaining.checked_sub(f.size()).ok_or("ZIP entpackt größer als 16 GiB")?;
+        remaining = remaining
+            .checked_sub(f.size())
+            .ok_or("ZIP entpackt größer als 16 GiB")?;
     }
     fs::create_dir(&dest)?;
     for i in 0..zip.len() {
@@ -75,9 +86,15 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
 }
 
 pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>> {
-    let desc = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
+    let desc = if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+    {
         extract(path, paths)?
-    } else if path.file_name().is_some_and(|x| x.eq_ignore_ascii_case("modDesc.xml")) {
+    } else if path
+        .file_name()
+        .is_some_and(|x| x.eq_ignore_ascii_case("modDesc.xml"))
+    {
         path.to_owned()
     } else {
         return Err("Bitte modDesc.xml oder eine Mod-ZIP wählen".into());
@@ -87,13 +104,31 @@ pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>>
         return Err("Ungültige modDesc.xml".into());
     }
     let root = desc.parent().unwrap();
+    if let Some(version) = xml
+        .get_raw(xml.root(), "descVersion")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v < 91)
+    {
+        let answer = rfd::MessageDialog::new()
+            .set_title("FS22-Mod erkannt")
+            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nNur einzelne einfache Gebäude. Das Original bleibt erhalten.\nJa – neuen Mod-Ordner wählen\nNein – ohne Konvertierung öffnen"))
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Yes => return fs22::prompt(path, &desc, paths),
+            rfd::MessageDialogResult::No => {}
+            _ => return Ok(None),
+        }
+    }
     let mut scenes = files(root, "i3d")?;
     match scenes.len() {
         0 => Err("Keine I3D im Mod gefunden".into()),
         1 => Ok(scenes.pop()),
         _ => {
             let selected = crate::file_dialog::with_dir(
-                rfd::FileDialog::new().set_title("Szene im Mod auswählen").add_filter("I3D", &["i3d"]),
+                rfd::FileDialog::new()
+                    .set_title("Szene im Mod auswählen")
+                    .add_filter("I3D", &["i3d"]),
                 root,
             )
             .pick_file();
