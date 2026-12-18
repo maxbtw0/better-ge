@@ -24,6 +24,7 @@ use crate::workspace::{Preset, Tab, WorkspaceLayout};
 use crate::APP_NAME;
 
 mod view_menu;
+mod replace;
 mod export;
 mod mod_project;
 
@@ -139,6 +140,7 @@ pub struct BetterGeApp {
     /// Startgeometrie der OS-Fenster (Builder bleibt stabil, damit egui nicht gegen den Nutzer ankämpft).
     os_spawn: HashMap<u64, egui::ViewportBuilder>,
     save_dialog: Option<String>,
+    replace: Option<replace::Dialog>,
     settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
@@ -294,6 +296,7 @@ impl BetterGeApp {
             multi_viewport,
             os_spawn: HashMap::new(),
             save_dialog: None,
+            replace: None,
             settings_window: None,
             show_controls_help: false,
             show_about: false,
@@ -685,6 +688,10 @@ impl BetterGeApp {
                 }
                 ui.close();
             }
+        }
+        if ui.add_enabled(self.panels.open.is_some(), egui::Button::new("Ersetzen…")).clicked() {
+            self.open_replace();
+            ui.close();
         }
         if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text(self.config.keybinds.text(Command::Delete))).clicked() {
             self.delete_selection();
@@ -1263,6 +1270,7 @@ impl BetterGeApp {
         self.vertex_check = Default::default();
         let skin = crate::skinning::Skinning::new(&map, &table);
         self.blender.reset();
+        self.replace = None;
         self.panels.open =
             Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
@@ -2354,6 +2362,7 @@ impl eframe::App for BetterGeApp {
             }
         }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
+            self.show_replace(&ctx);
             self.vertex_check.dialog(&ctx);
         }
         if self.confirm.is_none() && self.error_dialog.is_none() {

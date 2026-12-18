@@ -47,7 +47,7 @@ pub mod brush;
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use clipboard::SceneClipboard;
 pub use command::{ChangeSet, Command, CommandOutput};
-pub use document::{LoadTimings, MapDocument, OpenOptions, SaveOptions, SaveReport};
+pub use document::{ReplaceKeep, LoadTimings, MapDocument, OpenOptions, SaveOptions, SaveReport};
 pub use graph::{NodeKind, NODE_TAGS};
 pub use i3dxml::NodeId;
 pub use math::Transform;

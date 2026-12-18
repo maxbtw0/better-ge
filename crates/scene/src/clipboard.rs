@@ -48,19 +48,38 @@ impl SceneClipboard {
         self.roots.is_empty()
     }
 
+    pub(crate) fn omit_root_attributes(&mut self) {
+        if let Some(root) = id_attr(&self.xml, self.roots[0]) {
+            self.user_attributes.retain(|&(_, id)| id != root);
+        }
+    }
+
     pub(crate) fn has_user_attributes(&self) -> bool {
         !self.user_attributes.is_empty()
     }
 
     pub(crate) fn insert(&self, doc: &mut Document, destinations: &[(NodeId, Option<NodeId>)], max_id: u32) -> Result<(Vec<NodeId>, u32), SceneError> {
+        self.insert_with_id(doc, destinations, max_id, None).map(|(nodes, next, _)| (nodes, next))
+    }
+
+    /// Replacement keeps the destination ID so external references to the root survive.
+    pub(crate) fn insert_with_id(
+        &self, doc: &mut Document, destinations: &[(NodeId, Option<NodeId>)],
+        max_id: u32, root_id: Option<u32>,
+    ) -> Result<(Vec<NodeId>, u32, HashMap<u32, u32>), SceneError> {
         let mut next = max_id;
         let mut new_ids = HashMap::with_capacity(self.nodes.len());
         let mut remapped = HashMap::new();
         for &node in &self.nodes {
-            next = next.checked_add(1).ok_or_else(|| SceneError::Invalid("Keine freie nodeId verfügbar".into()))?;
-            new_ids.insert(node, next);
+            let id = if let Some(id) = root_id.filter(|_| node == self.roots[0]) {
+                id
+            } else {
+                next = next.checked_add(1).ok_or_else(|| SceneError::Invalid("Keine freie nodeId verfügbar".into()))?;
+                next
+            };
+            new_ids.insert(node, id);
             if let Some(old) = id_attr(&self.xml, node) {
-                remapped.insert(old, next);
+                remapped.insert(old, id);
             }
         }
 
@@ -115,7 +134,7 @@ impl SceneClipboard {
                 doc.append_child(container, copy)?;
             }
         }
-        Ok((created, next))
+        Ok((created, next, remapped))
     }
 }
 

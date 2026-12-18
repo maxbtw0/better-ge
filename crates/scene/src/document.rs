@@ -1,6 +1,8 @@
 //! [`MapDocument`]: an opened map (i3d + shapes), derived scenegraph, commands, undo/redo, save.
 
 mod transfer;
+mod replace;
+pub use replace::ReplaceKeep;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
