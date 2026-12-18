@@ -369,7 +369,7 @@ Für die Varianten `customParallax_terrainSampleVT` und `terrainSampleVT` des
 `buildingShader.xml` meldet das Ladeprotokoll die Standardvorschau wegen fehlendem
 `getTerrainWorldspaceNormal`. Welchen Anteil das an der Bildabweichung hat, ist offen.
 
-## T17 – Selbst gekochte Kollisionsdaten (GE-Abgleich offen)
+## T17 – Selbst gekochte Kollisionsdaten (Nutzer: Editor ohne Fehler/Warnungen)
 
 `cargo run --release -p scene --example make_t17` erzeugt `tests/T17_collision_cooking/`: mapUS, bei der alle
 849 Kollisions-Attachments entfernt und von Better GE neu gekocht wurden (701 `tm`, 148 `cm`). Die `tm` sind
@@ -381,3 +381,13 @@ Wegen der Basegame-Verweise die Map **nicht speichern**.
    vergleichen: Tore (`gate*`), Zäune, Verkehrskegel, Fußball, Gebäude. Unterschiede?
 3. Optional: Physiksimulation starten (falls im GE verfügbar) und prüfen, ob dynamische Objekte (Fußball,
    Verkehrskegel) normal liegen bleiben.
+
+## T18 – Minimod mit neuer Kollision (In-Game-Test offen)
+
+`cargo run --release -p scene --example make_t18` erzeugt `tests/T18_mod_collision/FS25_betterGE_gardenShed/`
+(+ `.zip`, auch in den FS25-Mods-Ordner kopiert): Basegame-Gartenhütte `gardenShed01` als Placeable (Deko,
+250 €), eigene Texturen lokal. Die Original-Kollision ist durch einen neuen Satteldach-Körper ersetzt
+(16 Dreiecke, ohne Dachüberstand), Preset PLACEABLE_BUILDING (`0x1034` / `0xfffffbff`), `tm` von Better GE
+gekocht. In Better GE geprüft: lädt ohne Warnungen, Kollision Static mit Preset PLACEABLE_BUILDING.
+1. Mod aktivieren, Hütte im Shop (Dekoration) kaufen und platzieren. Fehler/Warnungen im `log.txt`?
+2. Zu Fuß gegen die Wände laufen, auf das Dach springen: blockiert die Kollision? Ein Fahrzeug dagegen fahren.
