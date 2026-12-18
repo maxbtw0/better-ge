@@ -757,6 +757,7 @@ impl BetterGeApp {
             self.scripts = Default::default();
             let count = self.scripts.get().len();
             self.panels.python.reset_session();
+            scripting::ui::close_all();
             tracing::info!(success = true, "Skriptumgebung neu geladen ({count} Skripte)");
             ui.close();
         }
@@ -770,12 +771,11 @@ impl BetterGeApp {
     }
 
     fn run_script(&mut self, script: &scripting::Script) {
-        let Some(o) = self.panels.open.as_mut() else { return };
-        let terrain = o.terrain.clone();
-        let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
-        let has_terrain = o.terrain.is_some();
-        let ctx = scripting::Context { map: &mut o.map, terrain_height: has_terrain.then_some(&height as &dyn Fn(f32, f32) -> Option<f32>) };
-        match scripting::run(script, ctx) {
+        if self.panels.open.is_none() {
+            return;
+        }
+        let result = with_script_context(self.panels.open.as_mut(), |ctx| scripting::run(script, ctx.expect("Map offen")));
+        match result {
             Ok(out) => {
                 for l in &out.lines {
                     tracing::info!("[{}] {l}", script.name);
@@ -788,6 +788,29 @@ impl BetterGeApp {
                 }
                 tracing::error!("Skript „{}“ fehlgeschlagen (rückgängig gemacht): {}", script.name, e.message);
             }
+        }
+    }
+
+    /// Fenster der Python-Skripte zeichnen und ihre Callbacks ausführen.
+    fn script_windows(&mut self, ctx: &egui::Context) {
+        for event in crate::script_windows::show(ctx) {
+            let Some(d) = with_script_context(self.panels.open.as_mut(), |c| scripting::ui::dispatch(event, c)) else { continue };
+            match d.result {
+                Ok(out) => {
+                    for l in &out.lines {
+                        tracing::info!("[{}] {l}", d.title);
+                    }
+                }
+                Err(e) => {
+                    for l in &e.lines {
+                        tracing::info!("[{}] {l}", d.title);
+                    }
+                    tracing::error!("Skriptfenster „{}“: Fehler (rückgängig gemacht): {}", d.title, e.message);
+                }
+            }
+        }
+        if let Some(text) = scripting::ui::take_clipboard() {
+            ctx.copy_text(text);
         }
     }
 
@@ -2372,6 +2395,7 @@ impl eframe::App for BetterGeApp {
         }
         self.process_requests(&ctx);
         self.dialogs(&ctx);
+        self.script_windows(&ctx);
         if let Some(o) = self.panels.open.as_mut() {
             self.blender.poll(&o.map, now, &ctx);
             if self.confirm.is_none() && self.error_dialog.is_none() {
@@ -2637,3 +2661,12 @@ fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, t
 
 #[cfg(test)]
 mod file_tests;
+
+/// Skript-Kontext (Map + Terrainhöhe) für die Dauer von `f`; `None` ohne geöffnete Map.
+fn with_script_context<R>(open: Option<&mut OpenMap>, f: impl FnOnce(Option<scripting::Context<'_>>) -> R) -> R {
+    let Some(o) = open else { return f(None) };
+    let terrain = o.terrain.clone();
+    let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
+    let has_terrain = o.terrain.is_some();
+    f(Some(scripting::Context { map: &mut o.map, terrain_height: has_terrain.then_some(&height as &dyn Fn(f32, f32) -> Option<f32>) }))
+}

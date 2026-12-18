@@ -12,6 +12,7 @@
 //! Die EXE linkt gegen `python3.dll` (stabile ABI, jedes Python >= 3.8): Python muss installiert und im PATH sein.
 
 mod api;
+pub mod ui;
 
 use std::path::{Path, PathBuf};
 
@@ -65,7 +66,10 @@ fn strip_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     k.trim().eq_ignore_ascii_case(key).then(|| v.trim())
 }
 
-const BUILTIN: &[(&str, &str)] = &[("place_objects_on_terrain", include_str!("../scripts/place_objects_on_terrain.py"))];
+const BUILTIN: &[(&str, &str)] = &[
+    ("export_i3d_mapping", include_str!("../scripts/export_i3d_mapping.py")),
+    ("place_objects_on_terrain", include_str!("../scripts/place_objects_on_terrain.py")),
+];
 
 /// Die mitgelieferten Skripte (in die EXE eingebettet).
 pub fn builtin_scripts() -> Vec<Script> {

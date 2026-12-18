@@ -81,7 +81,13 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - Performance: rechenintensive Operationen (Malen auf 4096²-Karten, Massen-Node-Operationen) sind Batch-Befehle im
   Rust-Kern; Skripte orchestrieren nur (Blender-Prinzip). Bulk-Daten als Buffer (numpy-kompatibel).
 - Das Log zeigt Editor-Meldungen. Unter **Fenster → Python-Konsole** öffnet sich eine eigene Sitzung mit `import betterGE as ge`. Enter führt die Eingabe aus, Umschalt+Enter fügt eine Zeile ein, Tab vervollständigt Namen und ↑/↓ durchsuchen den Verlauf. Jede erfolgreiche Eingabe mit Änderungen am Dokument bildet einen Undo-Schritt. Variablen bleiben auch beim Mapwechsel erhalten, Node-IDs müssen dann neu abgefragt werden.
-- Alte GE-Lua-Skripte: nicht vorgesehen (evtl. später).
+- Skriptfenster (Gegenstück zu `UIWindow`/`UIButton` im GE): `win = ge.Window("Titel", width=…, onClose=…)`, darin
+  `label`, `button(text, onClick)`, `textArea`, `textField`, `checkbox`, `number`, `choice`, `separator` sowie die
+  Container `row()`, `column()`, `group(titel)`. Widgets: `getValue/setValue/setEnabled/setTooltip`. Das Fenster bleibt
+  nach dem Skriptende offen; jeder Callback ist ein eigener Undo-Schritt (Name = Fenstertitel) und wird bei einer
+  Exception zurückgerollt. Gleicher Titel ersetzt das alte Fenster. Modell: `crates/scripting/src/ui.rs` + `ui.py`,
+  Darstellung: `crates/app/src/script_windows.rs`. `ge.setClipboard(text)` legt Text in die Zwischenablage.
+- Alte GE-Lua-Skripte: nicht vorgesehen (evtl. später); einzelne werden in Python nachgebaut (z. B. „Export i3d Mapping“).
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.
 
 ## Entscheidungen 2026-12-08

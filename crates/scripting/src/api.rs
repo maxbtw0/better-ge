@@ -16,6 +16,8 @@
 //! | `worldToLocal(n, x, y, z)`, `localToWorld(n, x, y, z)` | Punkte |
 //! | `worldDirectionToLocal(n, x, y, z)`, `localDirectionToWorld(n, x, y, z)` | Richtungen |
 //! | `hasTerrain()`, `getTerrainHeight(x, z)` | Terrainhöhe an Welt-x/z (`None` außerhalb) |
+//! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
+//! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
 use std::cell::Cell;
 
@@ -313,6 +315,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         has_terrain,
         get_terrain_height,
     );
+    crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;
     Ok(())

@@ -52,6 +52,7 @@ mod references;
 mod render_sync;
 mod vertex_check;
 mod scene_model;
+mod script_windows;
 mod scripts;
 mod skinning;
 mod settings;
