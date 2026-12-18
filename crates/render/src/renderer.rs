@@ -77,7 +77,7 @@ impl RenderSettings {
         if self.background != Background::Grey || self.wireframe {
             return self.clear_color;
         }
-        let display = Vec3::splat(srgb_to_linear(GREY_BACKGROUND));
+        let display = Vec3::splat(srgb_to_linear(self.viewport_grey));
         let c = if self.debug_view == DebugView::Standard { inverse_aces(display) } else { display };
         [c.x as f64, c.y as f64, c.z as f64, 1.0]
     }
@@ -92,6 +92,8 @@ pub struct RenderSettings {
     pub show_terrain: bool,
     /// Hintergrund des schattierten Viewports (Drahtgitter: immer dunkel).
     pub background: Background,
+    /// Neutraler Hintergrund in sRGB (0–1).
+    pub viewport_grey: f32,
     /// Drahtgitter statt schattiert (nur wenn das Gerät `POLYGON_MODE_LINE` hat).
     pub wireframe: bool,
     /// Darstellung ausgewählter Objekte.
@@ -306,6 +308,7 @@ impl Default for RenderSettings {
             show_axes: true,
             show_terrain: true,
             background: Background::Sky,
+            viewport_grey: GREY_BACKGROUND,
             wireframe: false,
             selection_style: SelectionStyle::Tint,
             selection_color: DEFAULT_SELECTION_COLOR,
@@ -2566,7 +2569,7 @@ impl SceneRenderer {
         u.set_sky(st.sky_visible());
         if st.background == Background::Grey && !st.wireframe {
             // Dunst läuft in die Hintergrundfarbe.
-            let c = inverse_aces(Vec3::splat(srgb_to_linear(GREY_BACKGROUND)));
+            let c = inverse_aces(Vec3::splat(srgb_to_linear(st.viewport_grey)));
             u.sky = c.extend(1.0).to_array();
         }
         u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());

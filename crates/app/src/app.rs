@@ -599,11 +599,20 @@ impl BetterGeApp {
         let unsupported = |ui: &mut egui::Ui, label: &str| {
             ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text("Noch nicht unterstützt");
         };
-        for kind in [InsertKind::TransformGroup, InsertKind::Light, InsertKind::SpotLight, InsertKind::DirectionalLight, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
+        for kind in [InsertKind::TransformGroup, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
             if ui.add_enabled(has_map, egui::Button::new(kind.label())).clicked() {
                 pick = Some(kind);
             }
         }
+        ui.add_enabled_ui(has_map, |ui| {
+            ui.menu_button("Licht", |ui| {
+                for kind in [InsertKind::Light, InsertKind::SpotLight, InsertKind::DirectionalLight] {
+                    if ui.button(kind.label()).clicked() {
+                        pick = Some(kind);
+                    }
+                }
+            });
+        });
         unsupported(ui, "Spline Oberfläche");
         unsupported(ui, "Navigations Mesh…");
         if ui.add_enabled(has_map, egui::Button::new(InsertKind::Note.label())).clicked() {
@@ -728,6 +737,16 @@ impl BetterGeApp {
             }
         }
         ui.separator();
+        if ui.button("Skriptumgebung neu laden")
+            .on_hover_text("Liest alle Skripte neu ein und setzt die Variablen der Python-Konsole zurück.")
+            .clicked()
+        {
+            self.scripts = Default::default();
+            let count = self.scripts.get().len();
+            self.panels.python.reset_session();
+            tracing::info!(success = true, "Skriptumgebung neu geladen ({count} Skripte)");
+            ui.close();
+        }
         if ui.button(format!("{} Skriptordner öffnen", icons::FOLDER_OPEN)).clicked() {
             match crate::scripts::open_user_dir() {
                 Ok(dir) => tracing::info!("Skriptordner: {}", dir.display()),
@@ -2283,6 +2302,7 @@ impl eframe::App for BetterGeApp {
         }
         // Darstellung: bei offenem Einstellungsdialog dessen Entwurf als Live-Vorschau, sonst die gespeicherte.
         let wanted_theme = self.settings_window.as_ref().map_or_else(|| self.config.theme(), SettingsWindow::preview_theme);
+        self.panels.viewport.render_settings.viewport_grey = if wanted_theme.is_dark() { 57.0 } else { 168.0 } / 255.0;
         if wanted_theme != self.panels.theme {
             wanted_theme.apply(&ctx);
             self.panels.theme = wanted_theme;

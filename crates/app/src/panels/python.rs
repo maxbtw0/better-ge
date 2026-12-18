@@ -24,6 +24,11 @@ enum Kind {
 }
 
 impl State {
+    pub fn reset_session(&mut self) {
+        self.session = Default::default();
+        self.push(Kind::Output, "Skriptumgebung neu geladen.".into());
+    }
+
     fn push(&mut self, kind: Kind, line: String) {
         self.output.push_back((kind, line));
         if self.output.len() > 2000 {
