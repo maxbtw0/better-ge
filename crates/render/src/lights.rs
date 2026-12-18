@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(point(0.0, 1.0).gpu().dir_cos[3], -2.0);
         assert_eq!(
             std::mem::size_of::<LocalLightsUniform>(),
-            16 + 96 * MAX_LOCAL_LIGHTS + LOCAL_FACES * 64 + 8 * 512
+            16 + 96 * MAX_LOCAL_LIGHTS + LOCAL_FACES * 64 + 8 * 1024
         );
     }
 }

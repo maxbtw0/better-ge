@@ -1,5 +1,6 @@
 //! Relative Type-C photometry for the viewport. 16 azimuths x 32 polar angles, packed as UNORM8.
-pub type Profile = [[u32; 4]; 32];
+/// Followed by 256 UNORM16 samples of the filtered axial preview.
+pub type Profile = [[u32; 4]; 64];
 
 pub fn read_ies(path: &std::path::Path) -> Option<std::sync::Arc<Profile>> {
     if path.metadata().ok()?.len() > 4_000_000 {
@@ -51,7 +52,7 @@ fn parse(text: &str) -> Option<Profile> {
             },
         )
     };
-    let mut bytes = [0u8; 512];
+    let mut bytes = [0u8; 1024];
     for az in 0..16 {
         let mut h = az as f32 * 22.5;
         if horizontal[nh - 1] <= 180. {
@@ -71,7 +72,39 @@ fn parse(text: &str) -> Option<Profile> {
             bytes[az * 32 + el] = ((row(a) * (1. - f) + row(b) * f) / peak * 255.).round() as u8;
         }
     }
+    // The GE preview revolves only the first plane. A brighter side lobe
+    // in another plane must not dim this curve (T16 backLight, turnLight).
+    let axial_peak = values[..nv].iter().copied().fold(0.0f32, f32::max);
+    if axial_peak > 0. {
+        for (i, dst) in bytes[512..].chunks_exact_mut(2).enumerate() {
+            let angle = i as f32 * 180. / 255.;
+            // Gaussian in degrees, independent of the source measurement grid.
+            // Mirror at the poles so a forward beam keeps its central intensity.
+            let (mut sum, mut weight) = (0., 0.);
+            for k in -12..=12 {
+                let offset = k as f32 * 0.5;
+                let w = (-0.5 * (offset / 2.).powi(2)).exp();
+                weight += w;
+                let v = 180. - (180. - (angle + offset).abs()).abs();
+                if v >= vertical[0] && v <= vertical[nv - 1] {
+                    let (a, b, t) = interpolate(vertical, v);
+                    sum += w * ((1. - t) * values[a] + t * values[b]) / axial_peak;
+                }
+            }
+            dst.copy_from_slice(&((sum / weight * 65535.).round() as u16).to_le_bytes());
+        }
+    }
     Some(bytemuck::cast(bytes))
+}
+
+#[test]
+fn preview_filters_rings_and_uses_its_own_peak() {
+    let p = parse("TILT=NONE\n1 1 1 5 2 1 2 0 0 0 1 1 1 0 29 30 31 90 0 90 50 50 0 50 50 50 100 100 100 100").unwrap();
+    let curve: &[u16] = bytemuck::cast_slice(&p[32..]);
+    assert_eq!(curve[0], 65535);
+    assert!((45000..60000).contains(&curve[43]));
+    assert_eq!(curve[200], 0);
+    assert_eq!(bytemuck::bytes_of(&p)[0], 128);
 }
 
 #[test]

@@ -307,10 +307,10 @@ keine allgemeine Übereinstimmung mit der Engine.
 | Szene | Gesamt vorher → jetzt | Bodenbereich vorher → jetzt |
 |---|---:|---:|
 | Sonne | 28,84 → 1,73 | 10,52 → 2,38 |
-| Spot | 35,22 → 1,99 | 20,23 → 2,36 |
+| Spot | 35,22 → 1,99 | 20,23 → 2,37 |
 | Punkt | 31,74 → 2,27 | 14,69 → 2,65 |
-| Streuung | 38,46 → 1,64 | 25,02 → 1,89 |
-| IES | 71,29 → 4,56 | 80,21 → 5,73 |
+| Streuung | 38,46 → 1,65 | 25,02 → 1,90 |
+| IES | 71,29 → 3,42 | 80,21 → 4,10 |
 
 **Beobachtet** wurden ein grauer Hintergrund (168 statt 57), hellere Bodenflächen,
 weichere Spot-Schatten, keine langen Schlagschatten in 03 und kein deutlich sichtbarer
@@ -319,7 +319,7 @@ Die radiale Abschwächung in 03 passt bereits gut.
 
 **Näherungen [H]** für die GE-Lichtvorschau sind ein weicher Übergang im Kosinus des
 Spotwinkels, Himmelslichtkorrektur für Objektszenen und bei IES eine rotationssymmetrische
-Auswertung der ersten Ebene mit relativer Intensität. Nur ein IES-Profil wurde verglichen.
+Auswertung der ersten Ebene mit relativer Intensität. Weitere Profile siehe T16.
 Über Einstellungen → Grafik → Schatten → GE-Lichtvorschau lassen sich diese Anpassungen
 abschalten. Lichtattribute in der I3D bleiben unverändert.
 
@@ -331,7 +331,7 @@ am Pfeiler bei 12,0 / 11,5 und an der Kugel bei 14,7 / 7,2. Verdeckte Flächen
 fehlen im Tiefenbild. Für den direkten Vergleich vor dem neuen Renderdurchlauf
 die bisherigen Better-GE-Bilder unter `ohne_kontakt/` sichern.
 
-## T16 – Fünf FS25-Lichtprofile und Tageslicht auf mapUS (GE-Abgleich offen)
+## T16 – Fünf FS25-Lichtprofile und Tageslicht auf mapUS
 
 `python research/make_test16.py` erzeugt aus T3 und T15 einen neuen Ordner
 `tests/T16_licht/`. Der Generator überschreibt keine vorhandenen Tests.
@@ -340,6 +340,34 @@ und mapUS im GE mit unveränderter Kamera `persp` öffnen. Nur den Viewport als
 `ge/<Szenenname>.png` aufnehmen. Wegen der Basegame-Verweise die Map nicht speichern.
 Bei den Lampen Lichtverteilung und Helligkeit prüfen, auf der Map Bodenkontakt und
 Sonnenrichtung.
+
+Die sechs GE-Aufnahmen vom 18.12.2026 sind nach Zeitstempel den Szenen 01 bis 05
+und mapUS zugeordnet (23:35:01, :17, :23, :29, :35, :50). Die ursprünglichen
+Better-GE-Aufnahmen liegen in `vorher/`. Mit `python research/compare_t16.py --check --html`
+die Lampen prüfen und `Vergleich.html` erstellen. Die Map wird separat ausgewiesen.
+
+| Szene | Mittlere RGB-Abweichung vorher → jetzt | Bodenbereich vorher → jetzt |
+|---|---:|---:|
+| workLight | 2,66 → 2,29 | 3,68 → 3,04 |
+| frontLight | 3,11 → 2,48 | 4,20 → 3,19 |
+| backLight | 9,52 → 3,20 | 15,39 → 4,07 |
+| highBeam | 1,61 → 1,64 | 1,87 → 1,91 |
+| turnLight | 9,71 → 3,21 | 15,60 → 4,08 |
+
+Die GE-Vorschau normiert die erste Messebene separat und glättet sie mit einem
+Gaußfilter (σ = 2°) auf 256 Winkelwerte. Die vollständige Richtungsverteilung
+im erweiterten Modus bleibt unverändert. Weiche lokale Schatten verwenden in der
+GE-Vorschau 32 zum Rand hin schwächer gewichtete Abtastungen.
+
+Der Test misst zusätzlich die mittlere absolute zweite Differenz der Helligkeit
+auf einem freien Bodenstreifen vor der Kugel (fünf Zeilen gemittelt, Schritt vier
+Pixel). Alle fünf Verläufe sind dort ruhiger als im GE. Für highBeam steigt die
+RGB-Abweichung dabei leicht. Der Test bewertet weder die ganze Szene noch Bewegung.
+
+Auf mapUS bleiben dunklere Gebäudeschatten und abweichende Vegetation sichtbar.
+Für die Varianten `customParallax_terrainSampleVT` und `terrainSampleVT` des
+`buildingShader.xml` meldet das Ladeprotokoll die Standardvorschau wegen fehlendem
+`getTerrainWorldspaceNormal`. Welchen Anteil das an der Bildabweichung hat, ist offen.
 
 ## T17 – Selbst gekochte Kollisionsdaten (GE-Abgleich offen)
 

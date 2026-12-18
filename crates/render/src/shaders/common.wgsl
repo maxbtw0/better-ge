@@ -110,7 +110,7 @@ struct LocalLights {
     count: vec4<u32>,
     lights: array<LocalLight, 64>,
     matrices: array<mat4x4f, 12>,
-    profiles: array<array<vec4u, 32>, 8>,
+    profiles: array<array<vec4u, 64>, 8>,
 };
 
 @group(0) @binding(6) var<uniform> local_lights: LocalLights;
@@ -124,16 +124,20 @@ fn spot_filter(face: u32, p: vec3f, n: vec3f, bias: f32, radius: f32) -> f32 {
     let bitangent = cross(n,tangent);
     var sum = 0.0;
     var offset = vec2f(1,0);
-    for (var k = 0u; k < 16u; k++) {
-        let r = radius * sqrt((f32(k)+0.5)/16.0);
+    var weight = 0.0;
+    for (var k = 0u; k < 32u; k++) {
+        let t = (f32(k)+0.5)/32.0;
+        let r = radius * sqrt(t);
+        let w = 1.0 - t*t;
+        weight += w;
         let sample_pos = p + (tangent*offset.x + bitangent*offset.y)*r;
         let q = local_lights.matrices[face] * vec4f(sample_pos,1.0);
         let uv = q.xy/max(q.w,0.001) * vec2f(0.5,-0.5) + 0.5;
         let depth = q.z/max(q.w,0.001) - bias/max(q.w,1.0);
-        sum += textureSampleCompareLevel(local_depth,shadow_cmp,uv,face,depth);
+        sum += w * textureSampleCompareLevel(local_depth,shadow_cmp,uv,face,depth);
         offset = mat2x2f(-0.73737,0.67549,-0.67549,-0.73737) * offset;
     }
-    return sum / 16.0;
+    return sum / weight;
 }
 
 fn lamp_visibility(li: LocalLight, p: vec3f, delta: vec3f, n: vec3f) -> f32 {
@@ -166,18 +170,29 @@ fn ies_sample(profile:u32, az:u32, v:u32) -> f32 {
     return f32((packed >> ((k%4u)*8u)) & 255u)/255.0;
 }
 
+fn axial_sample(id: u32, i: u32) -> f32 {
+    let k = min(i,255u);
+    let pair = local_lights.profiles[id][32u+k/8u][(k/2u)%4u];
+    return f32((pair >> ((k%2u)*16u)) & 65535u)/65535.0;
+}
+
 fn ies_intensity(li: LocalLight, ray: vec3f) -> f32 {
     if (li.right_profile.w < 1.0) { return 1.0; }
     let id = u32(li.right_profile.w)-1u;
     let up = cross(li.right_profile.xyz, li.dir_cos.xyz);
     // Das Vergleichsprofil wirkt in T15e annähernd rotationssymmetrisch.
     // Im erweiterten Modus bleiben alle horizontalen Winkel erhalten.
-    let ge = local_lights.count.w != 0u;
-    let az = select(16.0 + atan2(dot(ray,up), dot(ray,li.right_profile.xyz)+1e-8)*(8.0/3.14159265),0.0,ge);
-    let polar = acos(clamp(dot(ray,li.dir_cos.xyz),-1.0,1.0))*(31.0/3.14159265);
+    let angle = acos(clamp(dot(ray,li.dir_cos.xyz),-1.0,1.0))/3.14159265;
+    if (local_lights.count.w != 0u) {
+        let x = angle * 255.0;
+        let i = u32(x);
+        return 2.0 * mix(axial_sample(id,i), axial_sample(id,i+1u),fract(x));
+    }
+    let az = 16.0 + atan2(dot(ray,up), dot(ray,li.right_profile.xyz)+1e-8)*(8.0/3.14159265);
+    let polar = angle * 31.0;
     let a = u32(az);
     let v = u32(polar);
-    return select(1.0,2.14,ge) * mix(mix(ies_sample(id,a,v),ies_sample(id,a,v+1u),fract(polar)),
+    return mix(mix(ies_sample(id,a,v),ies_sample(id,a,v+1u),fract(polar)),
                mix(ies_sample(id,a+1u,v),ies_sample(id,a+1u,v+1u),fract(polar)),fract(az));
 }
 
