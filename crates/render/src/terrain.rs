@@ -423,6 +423,10 @@ impl TerrainData {
     /// das bis zum Rand des Radius auf 0 ausgeblendet wird.
     pub fn select_chunks_fine(&self, cam_world: Vec3, frustum: &Frustum, detail: f32, fine_radius: f32, out: &mut Vec<TerrainChunk>) {
         out.clear();
+        self.append_chunks(cam_world, frustum, detail, fine_radius, out);
+    }
+
+    pub(crate) fn append_chunks(&self, cam_world: Vec3, frustum: &Frustum, detail: f32, fine_radius: f32, out: &mut Vec<TerrainChunk>) {
         let inv = self.model.inverse();
         let cam = inv.transform_point3(cam_world);
         let top = self.levels.len() - 1;

@@ -175,8 +175,12 @@ Code: `crates/scene/src/terrain_layers.rs` (`OverlayLayer`, `CombinedOverlayLaye
   Strahl → Schatten, kombiniert per min() mit den Sonnenschatten. Kostet bei mapUS/RTX 3070 kaum etwas (128 FPS am
   Damm-Feld). Ein Terrain-Shadow-Pass (feine Chunks in Kaskade 0/1) wurde verworfen: im Wald (x 424, z −31) verdunkelte er
   die Lichtflecken unter dem Blätterdach, bis der Caster ~2 m abgesenkt wurde; Akne, veraltete Shadow Map, Schürzen,
-  Grund-Layer-Displacement und Kaskade 1 als Ursache ausgeschlossen, echte Ursache offen. Großflächige Geländeschatten
-  (Hügel) gibt es damit weiterhin nicht.
+  Grund-Layer-Displacement und Kaskade 1 als Ursache ausgeschlossen, echte Ursache offen.
+- **Geländeschatten [V GPU-Test Better GE]**. Für jede neu gezeichnete Sonnenkaskade werden die
+  Patches aus Sicht der Sonne gewählt. Nur sonnenabgewandte Dreiecke des Höhenfelds schreiben Tiefe,
+  ohne Schürzen und ohne feines Displacement. Der Test `offscreen_ridge_shades_the_valley_until_flattened`
+  prüft Schattenwurf eines Grats außerhalb des Bildes, Wiederverwendung des Schattenbilds,
+  Aus- und Einblenden sowie Einebnen. Der Vergleich im Wald auf mapUS und mit GE steht aus.
 - Ferne [V Shader-Code]: `DistanceTexture` je (Typ, Winkel, Spray) wird in die LOD-Farbe eingebacken und mit
   Terrain-UV · 16 gekachelt, Winkel auf 0°/90° quantisiert (`quantizeRotation`). Auswahl bei mehreren Treffern [H]: Eintrag
   mit den meisten festen Feldern (1;*;1 → stubbleTillageFertilized vor *;*;1 → fertilizer). Wir blenden zwischen

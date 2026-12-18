@@ -22,6 +22,14 @@ pub fn shadow_kind(pass: MaterialPass) -> Option<usize> {
     }
 }
 
+pub(crate) struct TerrainShadow<'a> {
+    pub pipeline: &'a wgpu::RenderPipeline,
+    pub group: &'a wgpu::BindGroup,
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub ranges: &'a [std::ops::Range<u32>; CASCADES],
+}
+
 pub(crate) struct ShadowGpu {
     /// Gruppe 0 der Shadow-Pipelines: Kamera, Instanzen, sichtbare Indizes (= Binding 0–2 des Frame-Layouts).
     pub layout: wgpu::BindGroupLayout,
@@ -267,6 +275,7 @@ impl ShadowGpu {
         indices: &wgpu::Buffer,
         foliage: &crate::foliage_gpu::FoliageGpu,
         meshes: &[MeshRange],
+        terrain: Option<TerrainShadow<'_>>,
     ) {
         let Some(cascades) = self.cascades.filter(|_| self.bind_groups.len() == CASCADES) else { return };
         self.valid = true;
@@ -288,6 +297,14 @@ impl ShadowGpu {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_groups[k], &[]);
+            if let Some(t) = terrain.as_ref().filter(|t| !t.ranges[k].is_empty()) {
+                pass.set_pipeline(t.pipeline);
+                pass.set_bind_group(1, t.group, &[]);
+                pass.set_vertex_buffer(0, t.vertices.slice(..));
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                // Keine Schürzen an den Patch-Rändern.
+                pass.draw_indexed(0..6 * crate::terrain::PATCH_QUADS.pow(2), 0, t.ranges[k].clone());
+            }
             pass.set_bind_group(1, material_bg, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);

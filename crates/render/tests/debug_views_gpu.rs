@@ -102,6 +102,41 @@ fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
 
 #[test]
 #[ignore = "benötigt wgpu-Adapter"]
+fn offscreen_ridge_shades_the_valley_until_flattened() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    let mut heights = vec![0; 257 * 257];
+    // Blick nach -Z. Der Grat bei X=76 liegt außerhalb des Bilds und des zentralen Patches.
+    for row in heights.chunks_mut(257) {
+        row[203..206].fill(65535);
+    }
+    let terrain = render::TerrainData::new(257, 257, heights, 26.0, 1.0, Mat4::IDENTITY);
+    let grid = terrain.heights.clone();
+    r.set_terrain(&g.device, &g.queue, Some(terrain));
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let settings = RenderSettings {
+        sun_direction: Vec3::new(1.0, 0.25, 0.0).normalize(),
+        show_grid: false, show_axes: false, ..Default::default()
+    };
+    let mut sample = |r: &mut SceneRenderer, settings| {
+        let image = frame(&g, r, &mut target, &blitter, settings);
+        pixel(&image, SIZE / 2, SIZE * 3 / 4)[0]
+    };
+    let lit = sample(&mut r, RenderSettings { sun_shadows: false, ..settings });
+    let valley = sample(&mut r, settings);
+    assert!(lit > valley.saturating_add(5), "lit={lit}, valley={valley}");
+    assert_eq!(sample(&mut r, settings), valley);
+    sample(&mut r, RenderSettings { show_terrain: false, ..settings });
+    assert_eq!(r.stats().terrain_chunks, 0);
+    assert_eq!(sample(&mut r, settings), valley);
+    grid.write().unwrap().data.fill(0);
+    r.update_terrain_heights(&g.queue, [203, 0, 3, 257]);
+    assert_eq!(sample(&mut r, settings), lit);
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
 fn still_camera_animates_water_with_and_without_flow_map() {
     let g = gpu();
     let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());

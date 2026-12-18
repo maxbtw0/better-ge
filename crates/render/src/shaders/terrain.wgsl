@@ -105,6 +105,15 @@ fn terrain_bilinear(t: vec2<f32>) -> f32 {
     return mix(a, b, f.y);
 }
 
+// Nur das Höhenfeld. Kleine Furchen und Dämme behandelt displacement_shadow.
+@vertex
+fn vs_terrain_shadow(@location(0) grid: vec3<f32>, @builtin(instance_index) ii: u32) -> @builtin(position) vec4<f32> {
+    let ch = chunks[ii];
+    let t = terrain_texel(vec2<i32>(ch.xy + grid.xy * ch.z));
+    let xz = (vec2<f32>(t) - (terr.dims.xy - 1.0) * 0.5) * terr.dims.w;
+    return cam.view_proj * (terr.model * vec4<f32>(xz.x, terrain_height(t), xz.y, 1.0));
+}
+
 @vertex
 fn vs_terrain(@location(0) grid: vec3<f32>, @builtin(instance_index) ii: u32) -> TerrainOut {
     let ch = chunks[ii];
@@ -705,8 +714,7 @@ fn displaced_height(lp: vec2<f32>, fade: f32) -> f32 {
 }
 
 // Selbstschatten des Displacements (Dämme, Furchen, Schollen): Strahl vom Pixel zur Sonne über das Höhenfeld
-// verfolgen; ragt die Oberfläche darüber, liegt der Pixel im Schatten. Ersetzt einen Terrain-Shadow-Pass (der
-// verdunkelte unter Bäumen fälschlich die Lichtflecken, Ursache nicht gefunden – siehe docs/format/terrain.md).
+// verfolgen; ragt die Oberfläche darüber, liegt der Pixel im Schatten.
 fn displacement_shadow(lp: vec2<f32>, fade: f32) -> f32 {
     // Sonnenrichtung lokal (Terrain ohne Drehung/Skalierung angenommen: Transponierte der Rotation)
     let m = mat3x3<f32>(terr.model[0].xyz, terr.model[1].xyz, terr.model[2].xyz);

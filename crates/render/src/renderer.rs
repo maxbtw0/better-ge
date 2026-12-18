@@ -1002,6 +1002,7 @@ struct TerrainGpu {
     texture_view: wgpu::TextureView,
     chunks: GrowBuffer,
     chunk_list: Vec<TerrainChunk>,
+    shadow_ranges: [std::ops::Range<u32>; CASCADES],
     bind_group: wgpu::BindGroup,
     visible: bool,
 }
@@ -1090,6 +1091,7 @@ pub struct SceneRenderer {
 
     terrain_layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
+    terrain_shadow_pipeline: wgpu::RenderPipeline,
     terrain_wire_pipeline: Option<wgpu::RenderPipeline>,
     /// Terrain-Drahtgitter über dem schattierten Terrain ([`RenderSettings::terrain_wireframe`]).
     terrain_wire_overlay_pipeline: Option<wgpu::RenderPipeline>,
@@ -1723,6 +1725,33 @@ impl SceneRenderer {
             cache: None,
         });
         let terrain_pipeline = mk_terrain(wgpu::PolygonMode::Fill, false);
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain shadow layout"),
+            bind_group_layouts: &[Some(&shadow.layout), Some(&terrain_layout)],
+            immediate_size: 0,
+        });
+        let terrain_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain shadow"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &terrain_shader,
+                entry_point: Some("vs_terrain_shadow"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }],
+                compilation_options: Default::default(),
+            },
+            // Nur sonnenabgewandte Hänge werfen Schatten. So verdunkelt ein
+            // beleuchteter Boden sich nicht selbst, auch bei abweichendem Detailgrad.
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+            depth_stencil: Some(crate::shadow_gpu::depth_state()),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
         let terrain_wire_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, false));
         let terrain_wire_overlay_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, true));
         let blit_params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1809,6 +1838,7 @@ impl SceneRenderer {
             scene_lines: None,
             terrain_layout,
             terrain_pipeline,
+            terrain_shadow_pipeline,
             terrain_wire_pipeline,
             terrain_wire_overlay_pipeline,
             patch_vertices,
@@ -2327,7 +2357,8 @@ impl SceneRenderer {
             });
             let chunks = GrowBuffer::new(device, "terrain chunks", wgpu::BufferUsages::STORAGE, 16 * 1024);
             let bind_group = Self::terrain_bind_group(device, &self.terrain_layout, &uniform, &texture_view, &chunks.buffer, &self.terrain_tex);
-            let t = TerrainGpu { data: std::sync::Arc::new(data), uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(), bind_group, visible: true };
+            let t = TerrainGpu { data: std::sync::Arc::new(data), uniform, _texture: texture, texture_view, chunks, chunk_list: Vec::new(),
+                shadow_ranges: Default::default(), bind_group, visible: true };
             self.write_terrain_uniform(queue, &t);
             t
         });
@@ -2602,7 +2633,7 @@ impl SceneRenderer {
             crate::shadow::cascades(&camera.view, &camera.proj, near, sun, &s)
         });
         let shadow_key = shadows_on.then_some((sun, sh));
-        if shadow_key != self.last_shadow {
+        if shadow_key != self.last_shadow || self.last_settings.is_some_and(|prev| prev.show_terrain != st.show_terrain) {
             self.cull_dirty = true;
         }
         // Shadow Map ungültig bei jeder Änderung von Einstellungen, Instanzen oder Materialien (auch neu geladene Texturen);
@@ -2731,9 +2762,25 @@ impl SceneRenderer {
                 self.decals.update_lod(queue, &tg.data, &tg.chunk_list);
                 let set = &self.set;
                 self.decals.cull(&frustum, camera.position, self.settings.use_view_distance, |slot| set.slot_cull(slot, &self.passes));
+                // Hinter die Hauptansicht kommen die Patches der Lichtkameras.
+                // Auch Hügel außerhalb des Bildes können das sichtbare Tal abschatten.
+                let main_count = tg.chunk_list.len();
+                tg.shadow_ranges = Default::default();
+                if let Some(cs) = self.shadow.cascades.filter(|_| tg.visible && st.show_terrain) {
+                    for (k, cascade) in cs.iter().enumerate() {
+                        if !self.shadow.redraw[k] {
+                            continue;
+                        }
+                        let start = tg.chunk_list.len() as u32;
+                        let light = Frustum::from_view_proj(cascade.view_proj);
+                        tg.data.append_chunks(camera.position, &light, st.terrain_detail.max(0.5), 0.0, &mut tg.chunk_list);
+                        tg.shadow_ranges[k] = start..tg.chunk_list.len() as u32;
+                    }
+                }
                 if !tg.chunk_list.is_empty() && tg.chunks.write_all(device, queue, bytemuck::cast_slice(&tg.chunk_list)) {
                     self.terrain_tex.dirty = true;
                 }
+                tg.chunk_list.truncate(main_count);
             }
             self.cull_dirty = false;
             self.last_cull = Some(key);
@@ -2822,7 +2869,14 @@ impl SceneRenderer {
 
     /// Shadow-Pässe (alle Kaskaden) in den Encoder schreiben – nach [`Self::prepare`], vor dem Hauptpass.
     pub fn render_shadows(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        self.shadow.render(&self.shaders, encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes);
+        let terrain = self.terrain.as_ref().map(|t| crate::shadow_gpu::TerrainShadow {
+            pipeline: &self.terrain_shadow_pipeline,
+            group: &t.bind_group,
+            vertices: &self.patch_vertices,
+            indices: &self.patch_indices,
+            ranges: &t.shadow_ranges,
+        });
+        self.shadow.render(&self.shaders, encoder, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.foliage, &self.meshes, terrain);
     }
 
     /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
