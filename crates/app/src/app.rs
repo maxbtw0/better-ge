@@ -2310,6 +2310,10 @@ pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3,
             rep.planes.iter().map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>().join(", ")
         );
     }
+    if rep.cooked.total() > 0 {
+        msg += &format!(" (Kollisionen gekocht: {} Triangle Mesh, {} Convex Hull)", rep.cooked.triangle_meshes, rep.cooked.convex_hulls);
+        tracing::info!("Kollisionen gekocht: {} tm, {} cm", rep.cooked.triangle_meshes, rep.cooked.convex_hulls);
+    }
     if !rep.missing_relative_files.is_empty() {
         tracing::warn!(
             "{} relative Dateien fehlen am Ziel (z. B. {})",

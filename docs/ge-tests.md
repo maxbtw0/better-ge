@@ -340,3 +340,16 @@ und mapUS im GE mit unveränderter Kamera `persp` öffnen. Nur den Viewport als
 `ge/<Szenenname>.png` aufnehmen. Wegen der Basegame-Verweise die Map nicht speichern.
 Bei den Lampen Lichtverteilung und Helligkeit prüfen, auf der Map Bodenkontakt und
 Sonnenrichtung.
+
+## T17 – Selbst gekochte Kollisionsdaten (GE-Abgleich offen)
+
+`cargo run --release -p scene --example make_t17` erzeugt `tests/T17_collision_cooking/`: mapUS, bei der alle
+849 Kollisions-Attachments entfernt und von Better GE neu gekocht wurden (701 `tm`, 148 `cm`). Die `tm` sind
+byte-identisch zu GE, die `cm` sind eigene Convex Hulls (teils mit einigen Punkten mehr als bei GE).
+Wegen der Basegame-Verweise die Map **nicht speichern**.
+1. Lädt die Map? Erscheinen Warnungen „Mesh Cooking“ oder andere Fehler in der Konsole (bitte kopieren)?
+   Erwartung: keine „Mesh Cooking“-Warnung.
+2. Kollisionen sichtbar machen (Debug-Ansicht für Kollisionen/Physik) und an einigen Stellen mit mapUS
+   vergleichen: Tore (`gate*`), Zäune, Verkehrskegel, Fußball, Gebäude. Unterschiede?
+3. Optional: Physiksimulation starten (falls im GE verfügbar) und prüfen, ob dynamische Objekte (Fußball,
+   Verkehrskegel) normal liegen bleiben.

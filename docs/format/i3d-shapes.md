@@ -135,12 +135,11 @@ Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …
   „überwiegend ungespiegelt“ beruhte auf der Alpha-Deckung, die volle Rechtecke bevorzugt.
 
 ### Attachments (Physik-Daten, vorgekocht)
-- **flags=1 → `tm` v3** (Magic `74 6D 03 00`): Triangle-Mesh-Collision. Header `magic, totalSize, numVerts, numIndices`,
-  dann f32[3] Vertices (dedupliziert), u16 Indizes, AABB, danach quantisierter BVH (Knotenformat offen). 701× [H]
-- **flags=2 → `cm` v4** (Magic `63 6D 04 00`): Convex Hull für dynamische Körper. `magic, numVerts`, Masse/Volumen-
-  und Trägheitswerte, dann Hull-Vertices **nach innen versetzt um die Margin** (z. B. 0.0525 → 0.042). 148× [H]
+- **flags=1 → `tm` v3** (Magic `74 6D 03 00`): Triangle-Mesh-Collision (Bullet-BVH + Internal Edge Info). 701× [V]
+- **flags=2 → `cm` v4** (Magic `63 6D 04 00`): Convex Hull für dynamische Körper (Margin, Masse, Hull-Punkte). 148× [H]
+- Layout, Erzeugung und Verifikation: [`collision.md`](collision.md). Better GE kocht fehlende beim Speichern selbst.
 - [GE] Fehlen sie, kocht GE beim Laden nach (Warnung „Mesh Cooking“) und schreibt sie beim Speichern neu – Ergebnis
-  bis auf vermutlich uninitialisierte Padding-Bytes im `tm`-BVH identisch zum Original.
+  bis auf uninitialisierte Füllbytes im `tm` identisch zum Original (Test T2).
 
 ## 5. Spline (Typ 2/6) [V]
 ```

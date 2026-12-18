@@ -23,6 +23,7 @@
 
 pub mod attributes;
 pub mod collision;
+pub mod cooking;
 mod clipboard;
 mod command;
 mod document;

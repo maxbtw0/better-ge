@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }
+collision = { path = "../collision" }
 terrain = { path = "../terrain" }
 glam = "0.30"
 thiserror = "2"

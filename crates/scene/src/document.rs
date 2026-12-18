@@ -71,6 +71,8 @@ pub struct SaveReport {
     pub planes: Vec<PathBuf>,
     /// Geschriebene Heightmap/Weight-Maps (PNG).
     pub rasters: Vec<PathBuf>,
+    /// Beim Speichern selbst gekochte Kollisionsdaten (fehlende `tm`/`cm`-Attachments).
+    pub cooked: crate::cooking::CookStats,
 }
 
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
@@ -1729,6 +1731,14 @@ impl MapDocument {
         let new_base = target.parent().map(Path::to_path_buf).unwrap_or_default();
         // A renamed scene must not overwrite the original scene's geometry on the next save.
         let renamed = self.path().is_some_and(|p| p.file_name() != target.file_name() && !same_file(p, &target));
+        // Fehlende Kollisionsdaten selbst kochen (sonst kocht GE beim Laden nach, Warnung "Mesh Cooking").
+        let mut cooked = crate::cooking::CookStats::default();
+        if let Some(shapes) = self.shapes.as_mut() {
+            cooked = crate::cooking::cook_missing(&self.doc, self.graph.scene, shapes);
+            if cooked.total() > 0 {
+                self.shapes_dirty = true;
+            }
+        }
         let current = self.shapes_file_ref();
         let new_shapes = current.is_none() && self.shapes.as_ref().is_some_and(|s| !s.entities.is_empty());
         let separate_copy = renamed && current.is_some() && self.shapes.is_some();
@@ -1784,7 +1794,7 @@ impl MapDocument {
             _ => None,
         };
         write_atomic(&target, &bytes)?;
-        let mut report = SaveReport { i3d: target.clone(), planes: planes_written, rasters: rasters_written, ..Default::default() };
+        let mut report = SaveReport { i3d: target.clone(), planes: planes_written, rasters: rasters_written, cooked, ..Default::default() };
         if let Some((p, encode)) = shapes_plan {
             if encode {
                 write_atomic(&p, shapes_bytes.as_deref().expect("encoded"))?;

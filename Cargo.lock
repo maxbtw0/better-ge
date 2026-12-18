@@ -727,6 +727,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "collision"
+version = "0.1.0"
+dependencies = [
+ "shapes",
+]
+
+[[package]]
 name = "color"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3210,6 +3217,7 @@ dependencies = [
 name = "scene"
 version = "0.1.0"
 dependencies = [
+ "collision",
  "glam",
  "i3dxml",
  "shapes",

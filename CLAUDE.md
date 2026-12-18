@@ -10,7 +10,8 @@ Phase 0 (Formate) abgeschlossen, **Phase 1/2 (Rust-Backend + Editor-App)** in Ar
 Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python-API).
 
 ## Struktur
-- `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain` (Formate), `scene` (Dokumentmodell, Undo), `assets`
+- `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain` (Formate), `collision` (tm/cm-Cooking, Bullet-Port),
+  `scene` (Dokumentmodell, Undo, Cooking beim Speichern), `assets`
   (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `bridge` (Blender-Brücke + Add-on unter
   `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).

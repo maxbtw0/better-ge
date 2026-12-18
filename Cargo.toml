@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["vendor/wgpu-hal"]
 resolver = "2"
-members = ["crates/shapes", "crates/i3dxml", "crates/terrain", "crates/scene", "crates/assets", "crates/render", "crates/app", "crates/scripting", "crates/bridge"]
+members = ["crates/shapes", "crates/collision", "crates/i3dxml", "crates/terrain", "crates/scene", "crates/assets", "crates/render", "crates/app", "crates/scripting", "crates/bridge"]
 
 [workspace.package]
 edition = "2021"

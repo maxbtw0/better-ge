@@ -11,7 +11,8 @@
 //!   Subsets am Ende** mit eigenen Vertices (GIANTS-Subsets haben zusammenhängende Vertex-Bereiche). Ecken, die zum
 //!   Original passen, kopieren dessen Vertex bitgenau (inkl. Tangente).
 //! - Leer gewordene Subsets entfallen. Bounding Sphere und Tangenten werden nur für geänderte Geometrie neu
-//!   berechnet; Kollisions-Attachments entfallen bei geänderter Geometrie (GE kocht sie nach, Test T2).
+//!   berechnet; Kollisions-Attachments entfallen bei geänderter Geometrie und werden beim Speichern neu gekocht
+//!   (`scene::cooking`).
 
 #![allow(clippy::needless_range_loop, clippy::type_complexity)]
 
