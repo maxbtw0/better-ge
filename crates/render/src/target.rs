@@ -36,9 +36,10 @@ pub struct RenderTarget {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BlitUniform {
+    pub inv_proj: [[f32; 4]; 4],
     /// xy = Mittelpunkt der Pixel-Lupe (Pixel im Zielbild), z = Radius (Pixel), w = Vergrößerung.
     pub magnifier: [f32; 4],
-    /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv.
+    /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv, z = Kontaktverschattung.
     pub flags: [f32; 4],
 }
 
@@ -157,7 +158,8 @@ impl RenderTarget {
                 view: &self.depth_view,
                 depth_ops: (!read_only_depth).then_some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(DEPTH_CLEAR),
-                    store: if keep { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                    // Auch ohne Wasser liest der Blit die Tiefe für Kontaktverschattung.
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -216,14 +218,28 @@ pub struct Blitter {
 
 impl Blitter {
     /// `target_format`: Format des Ziel-Passes; `sample_count`: dessen MSAA-Stufe.
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, sample_count: u32) -> Self {
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, sample_count: u32, source: &RenderTarget) -> Self {
+        let msaa = source.sample_count > 1;
+        let code = concat!(include_str!("shaders/tonemap.wgsl"), include_str!("shaders/blit.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("shaders/tonemap.wgsl"), include_str!("shaders/blit.wgsl")))),
+            source: wgpu::ShaderSource::Wgsl(if msaa { Cow::Borrowed(code) } else {
+                Cow::Owned(code.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
+            }),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit layout"),
             entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: msaa,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -299,6 +315,7 @@ impl Blitter {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(target.color_view()) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: target.blit_params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&target.depth_view) },
             ],
         })
     }

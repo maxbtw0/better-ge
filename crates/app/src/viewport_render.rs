@@ -37,7 +37,7 @@ impl ViewportResources {
         let scene = SceneRenderer::new(&rs.device, &rs.queue, config);
         let target = RenderTarget::new(&rs.device, [64, 64], config.sample_count);
         // eframe zeichnet egui ohne MSAA und ohne Tiefenpuffer (NativeOptions-Standard).
-        let blitter = Blitter::new(&rs.device, rs.target_format, 1);
+        let blitter = Blitter::new(&rs.device, rs.target_format, 1, &target);
         let blit_bind_group = blitter.bind_group(&rs.device, &target);
         Self { first_map_frame: None, scene, bound_generation: target.generation(), target, blitter, blit_bind_group }
     }

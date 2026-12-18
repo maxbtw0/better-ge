@@ -16,6 +16,17 @@ def pixels(path):
         return np.asarray(im.convert("RGB"), dtype=np.int16)
 
 
+def check_contacts(image):
+    # Sonnenbild, jeweils vor der beleuchteten Seite. Keine Schlagschatten.
+    for label, x, y in [("Wand", 240, 394), ("Stufe", 450, 603),
+                        ("Pfeiler", 400, 522), ("Kugel", 586, 516)]:
+        def average(row):
+            return image[row:row+4, x-6:x+6].mean()
+        contrast = average(y+24) - average(y)
+        print(f"{label}: {contrast:.1f}")
+        assert 4 < contrast < 32, f"{label}: Kontakt zu schwach oder zu dunkel"
+
+
 def measure(folder):
     # Gleiche vertikale FOV. Nur die gemeinsamen Bildstrahlen vergleichen.
     y, x = np.indices((849, 1190))
@@ -30,6 +41,9 @@ def measure(folder):
         regions = [delta[12:-12, 12:-12], delta[190:375, 12:-12], delta[410:835, 12:-12]]
         row = [r.mean() for r in regions]
         print(name, *(f"{v:.2f}" for v in row))
+        if name == "01_Sonne" and "--check" in sys.argv:
+            check_contacts(ge[y+cy-424, x+cx-595])
+            check_contacts(be[by, bx])
         errors.append(row)
     return np.array(errors)
 
@@ -52,10 +66,13 @@ input{flex:1;accent-color:#64e6c6}small{color:#bac6d3}
     page += "".join(f'<option value="{name}" data-x="{x}" data-y="{y}">{name.replace("_"," ")}</option>'
                     for name, (x, y) in CENTERS.items())
     page += """</select><select id="version" aria-label="Better-GE-Version">
-<option value="">Nach Abgleich</option><option value="vorher/">Vor Abgleich</option></select></header>
+<option value="">Mit Kontaktverschattung</option>
+<option value="ohne_kontakt/">Ohne Kontaktverschattung</option>
+<option value="vorher/">Vor Lichtabgleich</option></select></header>
 <main style="--cut:50%"><div><img id="ge" alt="GIANTS Editor"></div>
 <div id="be"><img id="better" alt="Better GE"></div><i></i></main>
-<footer>GIANTS Editor<input type="range" min="0" max="100" value="50" aria-label="Trennlinie">Better GE</footer>
+<footer><span id="left">GIANTS Editor</span><input type="range" min="0" max="100" value="50" aria-label="Trennlinie">Better GE</footer>
+<label><input id="toggle" type="checkbox"> Links Better GE ohne Kontaktverschattung zeigen</label>
 <p><small>Verschiebe die Trennlinie mit dem Regler oder den Pfeiltasten. Die Bilder sind an der Rückwand ausgerichtet.</small></p>
 <script>
 const $ = id => document.getElementById(id);
@@ -70,11 +87,14 @@ function show(){
     };
     img.src = path;
   };
-  set('ge','ge/'+scene.value+'.png',scene.dataset.x,scene.dataset.y,1);
+  const old = $('toggle').checked;
+  $('left').textContent = $('ge').alt = old ? 'Better GE ohne Kontakt' : 'GIANTS Editor';
+  if (old) set('ge','ohne_kontakt/'+scene.value+'-BetterGE.png',971,503,849/769);
+  else set('ge','ge/'+scene.value+'.png',scene.dataset.x,scene.dataset.y,1);
   set('better',$('version').value+scene.value+'-BetterGE.png',971,503,849/769);
 }
 document.querySelector('input').oninput = e => document.querySelector('main').style.setProperty('--cut',e.target.value+'%');
-$('scene').onchange = $('version').onchange = show;
+$('toggle').onchange = $('scene').onchange = $('version').onchange = show;
 show();
 </script></html>"""
     (ROOT / "Vergleich.html").write_text(page, encoding="utf-8")

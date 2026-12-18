@@ -2621,7 +2621,12 @@ impl SceneRenderer {
         let aspect = if camera.proj.x_axis.x > 0.0 { camera.proj.y_axis.y / camera.proj.x_axis.x } else { 1.0 };
         u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), (height * aspect).round(), height];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
-        queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit_uniform(st)));
+        let mut blit = blit_uniform(st);
+        if st.debug_view == DebugView::Standard && !st.wireframe && st.shadows.enabled {
+            blit.inv_proj = camera.proj.inverse().to_cols_array_2d();
+            blit.flags[2] = 1.0;
+        }
+        queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit));
         let local = if st.wireframe { &[][..] } else { self.lights.as_slice() };
         let mut lights = crate::lights::select(local, &Frustum::from_view_proj(camera.view_proj()), camera.position);
         if st.ge_lighting {
@@ -3076,7 +3081,7 @@ mod tests {
         assert_eq!(u.flags, [1.0, 1.0, 0.0, 0.0]);
         // Vergrößerung mindestens 1
         assert_eq!(u.magnifier, [10.0, 20.0, 50.0, 1.0]);
-        assert_eq!(std::mem::size_of::<crate::target::BlitUniform>(), 32);
+        assert_eq!(std::mem::size_of::<crate::target::BlitUniform>(), 96);
     }
 
     #[test]

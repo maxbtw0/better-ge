@@ -102,6 +102,36 @@ fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
 
 #[test]
 #[ignore = "benötigt wgpu-Adapter"]
+fn contact_shading_darkens_inside_corner_but_not_flat_floor() {
+    let g = gpu();
+    for sample_count in [1, 4] {
+        let mut r = SceneRenderer::new(&g.device, &g.queue, render::RendererConfig { sample_count, ..Default::default() });
+        let mut batch = render::GeometryBatch::default();
+        // Die Kamera blickt horizontal von (0,3,10) auf die Ecke.
+        for (points, normal) in [
+            ([[-4.,2.,6.], [4.,2.,6.], [4.,2.,9.], [-4.,2.,9.]], [0.,1.,0.]),
+            ([[-4.,2.,6.], [4.,2.,6.], [4.,5.,6.], [-4.,5.,6.]], [0.,0.,1.]),
+        ] {
+            let indices = if normal[1] > 0. { [0,2,1,0,3,2] } else { [0,1,2,0,2,3] };
+            batch.push_mesh(&points, Some(&[normal; 4]), None, None, &indices,
+                &[render::MeshPart { first_index: 0, index_count: 6, base_vertex: 0 }]);
+        }
+        r.set_geometry(&g.device,&g.queue,&batch);
+        r.set_scene_instances(&[0,1].map(|i| render::SceneInstance::new(render::MeshId(i), Mat4::IDENTITY)));
+        let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], sample_count);
+        let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
+        let mut s = RenderSettings { sun_shadows:false, show_grid:false, show_axes:false, ..Default::default() };
+        let shaded = frame(&g,&mut r,&mut target,&blitter,s);
+        s.shadows.enabled = false;
+        let flat = frame(&g,&mut r,&mut target,&blitter,s);
+        let difference = |y| pixel(&flat,32,y)[0] as i32 - pixel(&shaded,32,y)[0] as i32;
+        assert!(difference(46) > 3, "MSAA {sample_count}: corner {}", difference(46));
+        assert_eq!(difference(59),0);
+    }
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
 fn local_shadows_obey_light_and_receiver_flags_without_sun() {
     let g = gpu();
     let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
@@ -117,7 +147,7 @@ fn local_shadows_obey_light_and_receiver_flags_without_sun() {
     blocker.casts_shadows = true;
     blocker.shadow_only = true;
     let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
-    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
     let settings = RenderSettings { sun_intensity: 0., show_grid: false, show_axes: false, ..Default::default() };
     for cone_angle in [None, Some(75.)] {
         let mut sample = |cast_shadow, receive| {
@@ -152,7 +182,7 @@ fn offscreen_ridge_shades_the_valley_until_flattened() {
     let grid = terrain.heights.clone();
     r.set_terrain(&g.device, &g.queue, Some(terrain));
     let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
-    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
     let settings = RenderSettings {
         sun_direction: Vec3::new(1.0, 0.25, 0.0).normalize(),
         show_grid: false, show_axes: false, ..Default::default()
@@ -192,7 +222,7 @@ fn still_camera_animates_water_with_and_without_flow_map() {
     let texture = render::assets::TextureData::from_rgba8(16, 16, pixels);
     let id = r.upload_texture(&g.device, &g.queue, &texture, false, "water test").unwrap();
     let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
-    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
     let settings = RenderSettings { show_grid: false, show_axes: false, ..Default::default() };
     for flow in [None, Some(id)] {
         let ocean = render::material::OceanMaterial {
@@ -261,7 +291,7 @@ fn view_settings_render_without_validation_errors() {
     r.set_terrain(&g.device, &g.queue, Some(render::terrain::TerrainData::new(33, 33, heights, 1.0, 1.0, Mat4::IDENTITY)));
     r.wait_for_shaders(&g.device, &g.queue);
     let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
-    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
 
     let base = RenderSettings { show_selection: false, show_grid: false, show_axes: false, ..Default::default() };
     let mut images = Vec::new();

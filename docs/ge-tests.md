@@ -306,15 +306,15 @@ keine allgemeine Übereinstimmung mit der Engine.
 
 | Szene | Gesamt vorher → jetzt | Bodenbereich vorher → jetzt |
 |---|---:|---:|
-| Sonne | 28,84 → 1,93 | 10,52 → 2,59 |
-| Spot | 35,22 → 2,37 | 20,23 → 2,74 |
-| Punkt | 31,74 → 2,64 | 14,69 → 3,00 |
-| Streuung | 38,46 → 2,04 | 25,02 → 2,29 |
-| IES | 71,29 → 4,88 | 80,21 → 6,07 |
+| Sonne | 28,84 → 1,73 | 10,52 → 2,38 |
+| Spot | 35,22 → 1,99 | 20,23 → 2,36 |
+| Punkt | 31,74 → 2,27 | 14,69 → 2,65 |
+| Streuung | 38,46 → 1,64 | 25,02 → 1,89 |
+| IES | 71,29 → 4,56 | 80,21 → 5,73 |
 
 **Beobachtet** wurden ein grauer Hintergrund (168 statt 57), hellere Bodenflächen,
 weichere Spot-Schatten, keine langen Schlagschatten in 03 und kein deutlich sichtbarer
-Streukegel in 04. Kontaktabdunklung an der Wand und unter den Objekten fehlt bei uns noch.
+Streukegel in 04.
 Die radiale Abschwächung in 03 passt bereits gut.
 
 **Näherungen [H]** für die GE-Lichtvorschau sind ein weicher Übergang im Kosinus des
@@ -322,3 +322,21 @@ Spotwinkels, Himmelslichtkorrektur für Objektszenen und bei IES eine rotationss
 Auswertung der ersten Ebene mit relativer Intensität. Nur ein IES-Profil wurde verglichen.
 Über Einstellungen → Grafik → Schatten → GE-Lichtvorschau lassen sich diese Anpassungen
 abschalten. Lichtattribute in der I3D bleiben unverändert.
+
+**Kontaktverschattung** verwendet die sichtbaren Tiefenwerte bei eingeschalteten Schatten.
+Das Sonnenbild zeigt auch auf der Lichtseite einen Saum. Gemessen wird der mittlere
+RGB-Unterschied zweier 12 × 4 Pixel großer Bodenflächen im Abstand von 24 Pixeln.
+GE / Better GE liegen an der Wand bei 9,6 / 11,6, an der Stufe bei 14,5 / 13,6,
+am Pfeiler bei 12,0 / 11,5 und an der Kugel bei 14,7 / 7,2. Verdeckte Flächen
+fehlen im Tiefenbild. Für den direkten Vergleich vor dem neuen Renderdurchlauf
+die bisherigen Better-GE-Bilder unter `ohne_kontakt/` sichern.
+
+## T16 – Fünf FS25-Lichtprofile und Tageslicht auf mapUS (GE-Abgleich offen)
+
+`python research/make_test16.py` erzeugt aus T3 und T15 einen neuen Ordner
+`tests/T16_licht/`. Der Generator überschreibt keine vorhandenen Tests.
+Die Szenen 01_workLight, 02_frontLight, 03_backLight, 04_highBeam, 05_turnLight
+und mapUS im GE mit unveränderter Kamera `persp` öffnen. Nur den Viewport als
+`ge/<Szenenname>.png` aufnehmen. Wegen der Basegame-Verweise die Map nicht speichern.
+Bei den Lampen Lichtverteilung und Helligkeit prüfen, auf der Map Bodenkontakt und
+Sonnenrichtung.
