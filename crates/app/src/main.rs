@@ -33,6 +33,7 @@ mod camera;
 mod active_camera;
 mod config;
 mod crash;
+mod file_log;
 mod field_overlay;
 mod spline_overlay;
 mod file_dialog;
@@ -126,6 +127,9 @@ fn main() -> eframe::Result {
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
     crash::install(logs.clone());
+    if let Some(p) = file_log::current() {
+        tracing::info!("Log-Datei: {}", p.display());
+    }
     if let Some(last) = crash::take_last(&crash::dir()) {
         tracing::warn!("Better GE ist beim letzten Mal abgestürzt – Bericht: {}", last.display());
     }

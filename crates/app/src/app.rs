@@ -409,6 +409,13 @@ impl BetterGeApp {
                     }
                     ui.close();
                 }
+                if ui.button(format!("{} Log-Datei anzeigen", icons::FOLDER_OPEN)).clicked() {
+                    match crate::file_log::reveal() {
+                        Ok(p) => tracing::info!("Log-Datei: {}", p.display()),
+                        Err(e) => tracing::error!("Log-Ordner öffnen: {e}"),
+                    }
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button(format!("{} Über {APP_NAME}", icons::INFO)).clicked() {
                     self.show_about = true;

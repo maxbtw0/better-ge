@@ -1,6 +1,7 @@
 //! Absturzberichte: Der Release-Build hat keine Konsole, ein Panic verschwand bisher spurlos. Der Panic-Hook schreibt
 //! Meldung, Ort, Thread, Backtrace und die letzten Konsolenzeilen nach `%LOCALAPPDATA%/betterGE/crash/` und merkt
-//! sich die Datei; beim nächsten Start weist die Konsole darauf hin.
+//! sich die Datei; beim nächsten Start weist die Konsole darauf hin. Meldung und Ort landen außerdem in der Log-Datei
+//! der Sitzung, der Bericht nennt deren Pfad.
 
 use std::path::{Path, PathBuf};
 
@@ -15,9 +16,10 @@ pub fn dir() -> PathBuf {
 /// Text des Berichts.
 pub fn report(message: &str, location: &str, thread: &str, backtrace: &str, logs: Option<Vec<String>>) -> String {
     let mut s = format!(
-        "Better GE {} – Absturz\nZeit (Unix): {}\nThread: {thread}\nOrt: {location}\n\nMeldung:\n{message}\n\nBacktrace:\n{backtrace}\n",
+        "Better GE {} – Absturz\nZeit (Unix): {}\nThread: {thread}\nOrt: {location}\nLog-Datei: {}\n\nMeldung:\n{message}\n\nBacktrace:\n{backtrace}\n",
         env!("CARGO_PKG_VERSION"),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        crate::file_log::current().map(|p| p.display().to_string()).unwrap_or_else(|| "(keine)".into()),
     );
     s.push_str("\nLetzte Konsolenzeilen:\n");
     match logs {
@@ -62,7 +64,11 @@ pub fn install(logs: LogBuffer) {
         let thread = std::thread::current().name().unwrap_or("?").to_string();
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let text = report(&message, &location, &thread, &backtrace, logs.try_tail(LOG_LINES));
-        let _ = write(&dir(), &text);
+        let written = write(&dir(), &text);
+        crate::file_log::append_raw(&format!(
+            "\n*** ABSTURZ (Panic) in Thread {thread} bei {location}: {message}\n*** Bericht: {}\n",
+            written.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("nicht geschrieben ({e})")),
+        ));
         previous(info);
     }));
 }

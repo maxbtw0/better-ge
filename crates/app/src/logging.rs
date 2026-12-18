@@ -1,6 +1,6 @@
 //! Log-Integration: Alle `tracing`-Events (und über die `log`-Brücke auch `log`-Makros aus
 //! Abhängigkeiten wie wgpu/eframe) landen in einem Ringpuffer, den die Konsole anzeigt,
-//! und zusätzlich auf stderr.
+//! zusätzlich auf stderr und in die Log-Datei der Sitzung (siehe [`crate::file_log`]).
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -167,12 +167,16 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
 /// Standard-Filter: eigene Crates ausführlich, laute Grafik-Crates nur Warnungen.
 pub const DEFAULT_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,eframe=warn,egui_wgpu=warn,egui::context=error";
 
-/// Initialisiert das globale Logging (stderr + Konsole). `RUST_LOG` überschreibt den Filter.
+/// Initialisiert das globale Logging (stderr + Konsole + Log-Datei). `RUST_LOG` überschreibt den Filter.
 pub fn init(buffer: LogBuffer) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    let file = crate::file_log::open().map(|w| {
+        tracing_subscriber::fmt::layer().with_ansi(false).with_timer(crate::file_log::LocalTime).with_target(true).with_writer(w)
+    });
     let result = tracing_subscriber::registry()
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_target(true))
+        .with(file)
         .with(ConsoleLayer::new(buffer))
         .try_init();
     if let Err(e) = result {
