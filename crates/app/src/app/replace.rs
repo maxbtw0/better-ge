@@ -217,22 +217,36 @@ impl Dialog {
             }
         });
         ui.add_space(8.0);
-        ui.horizontal_top(|ui| {
-            ui.group(|ui| {
-                ui.set_width((width * 0.56 - 16.0).max(143.0));
-                ui.strong("Behalten");
-                ui.checkbox(&mut self.keep.user, "Benutzerattribute");
-                ui.checkbox(&mut self.keep.physics, "Physische Attribute");
-                ui.checkbox(&mut self.keep.clip, "Clipdistanzen");
-                ui.checkbox(&mut self.keep.name, "Namen");
-                ui.checkbox(&mut self.keep.locked, "Gesperrte Gruppen");
+        // Gruppen übernehmen das Layout ihrer Umgebung. Die einzelnen Optionen immer untereinander setzen.
+        let stacked = width < 310.0 * scale;
+        let layout = if stacked {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Min)
+        };
+        let available = width - if stacked { 0.0 } else { ui.spacing().item_spacing.x };
+        ui.scope_builder(egui::UiBuilder::new().layout(layout), |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(if stacked { available } else { available * 0.56 });
+                ui.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong("Behalten");
+                    ui.checkbox(&mut self.keep.user, "Benutzerattribute");
+                    ui.checkbox(&mut self.keep.physics, "Physische Attribute");
+                    ui.checkbox(&mut self.keep.clip, "Clipdistanzen");
+                    ui.checkbox(&mut self.keep.name, "Namen");
+                    ui.checkbox(&mut self.keep.locked, "Gesperrte Gruppen");
+                });
             });
-            ui.group(|ui| {
-                ui.set_width((width * 0.44 - 20.0).max(112.0));
-                ui.strong("Austauschmodus");
-                ui.radio_value(&mut q.mode, Mode::Id, "Node-ID");
-                ui.radio_value(&mut q.mode, Mode::Name, "Name");
-                ui.radio_value(&mut q.mode, Mode::Selection, "Auswahl");
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong("Austauschmodus");
+                    ui.radio_value(&mut q.mode, Mode::Id, "Node-ID");
+                    ui.radio_value(&mut q.mode, Mode::Name, "Name");
+                    ui.radio_value(&mut q.mode, Mode::Selection, "Auswahl");
+                });
             });
         });
         let revision = map.scene_revision();
@@ -293,6 +307,69 @@ mod tests {
             ctx.read_response(title).is_some_and(|r| r.sense.senses_drag()),
             "Verschiebbare Editor-Titelleiste fehlt"
         );
+    }
+
+    #[test]
+    fn options_are_readable_in_separate_rows() {
+        for (width, font) in [(410.0, 13.0), (340.0, 13.0), (600.0, 17.0), (340.0, 17.0)] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Appearance {
+                font_size: font,
+                ..Default::default()
+            }
+            .theme();
+            theme.apply(&ctx);
+            let mut map = MapDocument::from_document(i3dxml::Document::parse("<i3D><Scene/></i3D>").unwrap(), None, Default::default());
+            let mut dialog = Dialog::default();
+            let mut frame = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Frame::new().inner_margin(10).show(ui, |ui| {
+                            dialog.content(ui, &mut map, &mut false, font / 13.0, 0);
+                        });
+                    },
+                )
+            };
+            frame();
+            let output = frame();
+            let mut used = Vec::new();
+            for label in [
+                "Behalten",
+                "Benutzerattribute",
+                "Physische Attribute",
+                "Clipdistanzen",
+                "Namen",
+                "Gesperrte Gruppen",
+                "Austauschmodus",
+                "Auswahl",
+            ] {
+                let rect = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{width}/{font}: {label} fehlt"));
+                assert!(
+                    rect.right() <= width && rect.left() >= 0.0,
+                    "{width}/{font}: {label} abgeschnitten {rect:?}"
+                );
+                for (other, bounds) in &used {
+                    assert!(!rect.intersects(*bounds), "{width}/{font}: {label} überlappt {other}");
+                }
+                if let Some((_, prev)) = used.last() {
+                    if label != "Austauschmodus" {
+                        assert!(rect.top() >= prev.bottom(), "{width}/{font}: {label} steht nicht in eigener Zeile");
+                    }
+                }
+                used.push((label, rect));
+            }
+        }
     }
 
     #[test]
