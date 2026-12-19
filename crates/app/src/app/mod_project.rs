@@ -111,7 +111,7 @@ pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>>
     {
         let answer = rfd::MessageDialog::new()
             .set_title("FS22-Mod erkannt")
-            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nNur einzelne einfache Gebäude. Das Original bleibt erhalten.\nJa – neuen Mod-Ordner wählen\nNein – ohne Konvertierung öffnen"))
+            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nEinzelgebäude mit Triggern, Werkstätten und einfache Ställe. Bei Holzverarbeitung werden nur Gebäude und Trigger angepasst. Das Original bleibt erhalten.\nJa – neuen Mod-Ordner wählen\nNein – ohne Konvertierung öffnen"))
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
         match answer {

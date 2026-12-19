@@ -1,0 +1,417 @@
+use super::{Document, PathConfig, Result};
+use i3dxml::NodeId;
+use scene::MapDocument;
+use std::collections::HashMap;
+
+pub(super) type Roles = HashMap<NodeId, &'static str>;
+
+fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Result<NodeId> {
+    let path = xml
+        .iter_tag("i3dMapping")
+        .find(|&n| xml.get_raw(n, "id") == Some(reference))
+        .and_then(|n| xml.get_raw(n, "node"))
+        .unwrap_or(reference);
+    let path = if path.contains('>') {
+        path.to_owned()
+    } else {
+        format!("0>{path}")
+    };
+    map.node_by_index_path(&path)
+        .ok_or_else(|| format!("I3D-Verweis nicht auflösbar: {reference} ({path})").into())
+}
+
+pub(super) fn prepare(xml: &mut Document, scene: &Document, paths: &PathConfig) -> Result<Roles> {
+    let map = MapDocument::from_document(scene.clone(), None, paths.clone());
+    // In-world trigger markers. Store images are independent.
+    for marker in xml.iter_tag("triggerMarker").collect::<Vec<_>>() {
+        if xml.get_raw(marker, "filename") != Some("$data/shared/assets/marker/markerIcons.xml") {
+            continue;
+        }
+        let icon = match (xml.get_raw(marker, "node"), xml.get_raw(marker, "id")) {
+            (Some("markerFood"), Some("UNLOAD")) => "Food",
+            (Some("markerLiquidManure"), Some("LOAD")) => "Slurry",
+            (Some("markerMilk"), Some("LOAD")) => "Milk",
+            (_, Some("LOAD")) => "Load",
+            (_, Some("UNLOAD")) => "Unload",
+            (_, Some("ANIMALS")) => "Animals",
+            (_, Some("WRENCH")) => "Wrench",
+            (_, Some("WATER")) => "Water",
+            (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
+            (_, id) => return Err(format!("Unbekanntes Trigger-Symbol: {id:?}").into()),
+        };
+        let path = format!("shared/assets/marker/markerIcon{icon}.i3d");
+        if !paths.data_dir.join(&path).is_file() {
+            return Err(format!("FS25-Trigger-Symbol fehlt: {path}").into());
+        }
+        xml.set(marker, "filename", &format!("$data/{path}"));
+        xml.remove_attr(marker, "id");
+    }
+    if let Some(h) = xml.find(xml.root(), "husbandry") {
+        xml.set_indent_unit(&xml.detect_indent_unit().unwrap_or_else(|| "    ".into()));
+        husbandry(xml, &map, h, paths)?;
+    }
+    let mut roles = Roles::new();
+    for n in xml.iter() {
+        let tag = xml.tag(n);
+        for (attr, reference) in xml.attrs(n) {
+            let role = match (tag, attr) {
+                ("controls" | "group" | "light" | "lightGroup", "triggerNode")
+                | ("playerInteractionTrigger", "node")
+                | ("woodTrigger", "activationTriggerNode") => "PLAYER_TRIGGER",
+                ("trigger", "node")
+                    if std::iter::successors(xml.parent(n), |&id| xml.parent(id))
+                        .any(|id| matches!(xml.tag(id), "lights" | "animatedObjects")) =>
+                {
+                    "PLAYER_TRIGGER"
+                }
+                ("woodTrigger", "triggerNode")
+                    if xml.get_raw(n, "class") == Some("PalletUnloadTrigger") =>
+                {
+                    "VEHICLE_TRIGGER"
+                }
+                ("woodTrigger", "triggerNode") => "WOOD_TRIGGER",
+                ("loadTrigger" | "fillTrigger", "triggerNode" | "node") => "FILL_TRIGGER",
+                ("workshop", "triggerNode") => "PLAYER_VEHICLE_TRIGGER",
+                ("unloadTrigger" | "feedingTrough", "exactFillRootNode") => "EXACT_FILL_ROOT_NODE",
+                ("baleTrigger", "triggerNode") => "DYN_OBJECT_TRIGGER",
+                ("palletTrigger", "node" | "triggerNode") | ("sellingPoint", "sellTriggerNode") => {
+                    "VEHICLE_TRIGGER"
+                }
+                ("loadingTrigger" | "interactionTrigger", "node") => "PLAYER_VEHICLE_TRIGGER",
+                ("sellingPoint", "playerTriggerNode")
+                | ("playerTrigger", "node")
+                | ("infoTrigger", "triggerNode") => {
+                    let id = resolve(xml, &map, reference)?;
+                    if matches!(
+                        scene.get_raw(id, "collisionMask"),
+                        Some("3145728" | "0x300000")
+                    ) || (tag == "sellingPoint" && scene.get_raw(id, "collisionMask").is_none())
+                    {
+                        "PLAYER_VEHICLE_TRIGGER"
+                    } else {
+                        "PLAYER_TRIGGER"
+                    }
+                }
+                _ => continue,
+            };
+            let id = resolve(xml, &map, reference)?;
+            if map.tag(id) != "Shape" {
+                return Err(format!(
+                    "{}.{attr} ({reference}) verweist nicht auf eine Shape.",
+                    tag
+                )
+                .into());
+            }
+            if let Some(old) = roles.insert(id, role) {
+                if old != role {
+                    if [old, role].iter().all(|r| {
+                        matches!(
+                            *r,
+                            "PLAYER_TRIGGER" | "VEHICLE_TRIGGER" | "PLAYER_VEHICLE_TRIGGER"
+                        )
+                    }) {
+                        roles.insert(id, "PLAYER_VEHICLE_TRIGGER");
+                    } else {
+                        return Err(format!(
+                            "Mehrdeutige Trigger-Belegung: {reference} ({old}, {role})"
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(roles)
+}
+
+fn add(xml: &mut Document, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> Result<NodeId> {
+    let child = xml.create_element_with(tag, attrs);
+    xml.append_child(parent, child)?;
+    Ok(child)
+}
+
+fn husbandry(xml: &mut Document, map: &MapDocument, h: NodeId, paths: &PathConfig) -> Result<()> {
+    let animals = xml.find(h, "animals").ok_or("Stall ohne animals")?;
+    let nav = xml
+        .find(animals, "navigation")
+        .ok_or("Stall ohne navigation")?;
+    if let Some(reference) = xml.get_raw(nav, "shape") {
+        if map.tag(resolve(xml, map, reference)?) != "Shape" {
+            return Err("Ungültige NavMesh-Shape.".into());
+        }
+    } else {
+        let root = resolve(
+            xml,
+            map,
+            xml.get_raw(nav, "rootNode")
+                .ok_or("navigation.rootNode fehlt")?,
+        )?;
+        let shapes = map
+            .children(root)
+            .into_iter()
+            .filter(|&n| {
+                let name = map.attr(n, "name").unwrap_or_default().to_ascii_lowercase();
+                map.tag(n) == "Shape"
+                    && (name.contains("navmesh")
+                        || name.contains("navigationmesh")
+                        || map.attr(n, "buildNavMeshMask").is_some())
+            })
+            .collect::<Vec<_>>();
+        let [shape] = shapes.as_slice() else {
+            return Err("Keine eindeutige NavMesh-Shape unter navigation.rootNode. Externe Navigation bitte manuell prüfen.".into());
+        };
+        let path = map.index_path(*shape).ok_or("NavMesh-Pfad fehlt")?;
+        let reference = if let Some(mappings) = xml.find(xml.root(), "i3dMappings") {
+            let id = "navigationMeshShape";
+            let existing = xml
+                .iter_tag("i3dMapping")
+                .find(|&n| xml.get_raw(n, "id") == Some(id));
+            if let Some(n) = existing {
+                if xml.get_raw(n, "node") != Some(&path) {
+                    return Err("navigationMeshShape ist bereits anders belegt.".into());
+                }
+            } else {
+                add(xml, mappings, "i3dMapping", &[("id", id), ("node", &path)])?;
+            }
+            id.to_owned()
+        } else {
+            path
+        };
+        xml.set(nav, "shape", &reference);
+        xml.remove_attr(nav, "rootNode");
+        xml.remove_attr(nav, "filename");
+    }
+    if xml.get_raw(animals, "baseMaxNumAnimals").is_none() {
+        if let Some(max) = xml.get_raw(animals, "maxNumAnimals").map(str::to_owned) {
+            xml.set(animals, "baseMaxNumAnimals", &max);
+        }
+    }
+    let root = xml.root();
+    match xml.get_raw(root, "type") {
+        Some("cowHusbandry") => xml.set(root, "type", "cowHusbandryBarnMilk"),
+        Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
+            xml.set(root, "type", "chickenHusbandryPasture")
+        }
+        _ => {}
+    }
+    if let Some(food) = xml.find(h, "food") {
+        for trough in xml
+            .children(food)
+            .filter(|&n| xml.tag(n) == "feedingTrough")
+            .collect::<Vec<_>>()
+        {
+            let trigger = add(xml, food, "unloadTrigger", &[])?;
+            for (k, v) in xml
+                .attrs(trough)
+                .map(|(k, v)| (k.to_owned(), i3dxml::unescape(v).into_owned()))
+                .collect::<Vec<_>>()
+            {
+                xml.set(trigger, &k, &v);
+            }
+            for child in xml.children(trough).collect::<Vec<_>>() {
+                xml.detach(child)?;
+                xml.append_child(food, child)?;
+            }
+            xml.remove(trough)?;
+        }
+    }
+    if let Some(pallets) = xml.find(h, "pallets") {
+        if let Some(fill) = xml.get_raw(pallets, "fillType").map(str::to_owned) {
+            let children = xml.children(pallets).collect::<Vec<_>>();
+            let spawner = add(xml, pallets, "palletSpawner", &[("fillTypes", &fill)])?;
+            xml.remove_attr(pallets, "fillType");
+            if let Some(max) = xml.get_raw(pallets, "maxNumPallets").map(str::to_owned) {
+                xml.set(spawner, "maxNumPallets", &max);
+                xml.remove_attr(pallets, "maxNumPallets");
+            }
+            for child in children {
+                xml.detach(child)?;
+                xml.append_child(spawner, child)?;
+            }
+        }
+    }
+    if let Some(fences) = xml.find(h, "fences") {
+        let mut sections = None;
+        let mut previous = None;
+        for old in xml.children(fences).collect::<Vec<_>>() {
+            if xml.tag(old) != "fence" {
+                return Err("Separates Zauntor im Stall. FS25 benötigt Start- und Endknoten für den Torabschnitt. Bitte manuell zuordnen.".into());
+            }
+            let name = xml.get_raw(old, "filename").unwrap_or("");
+            let target = match name.rsplit('/').next().unwrap_or("") {
+                "cowFenceSingleton.xml" => "cowFence/cowFence.xml",
+                "chickenNetFenceSingleton.xml" => "chickenNetFence/chickenNetFence.xml",
+                "sheepNetFenceSingleton.xml" => "sheepNetFence/sheepNetFence.xml",
+                "fencesFarmLevel03Singleton.xml" => "level03/fencesFarmLevel03.xml",
+                _ => return Err(format!("Unbekannter Stallzaun: {name}").into()),
+            };
+            let rel = format!("placeables/brandless/fences/husbandries/{target}");
+            if !paths.data_dir.join(&rel).is_file() || previous.is_some_and(|p| p != target) {
+                return Err("Fehlender oder gemischter Stallzaun. Bitte manuell prüfen.".into());
+            }
+            previous = Some(target);
+            let parent = match sections {
+                Some(id) => id,
+                None => {
+                    let fence = add(xml, h, "fence", &[("xmlFilename", &format!("$data/{rel}"))])?;
+                    let id = add(xml, fence, "sections", &[])?;
+                    sections = Some(id);
+                    id
+                }
+            };
+            let section = add(xml, parent, "section", &[("segmentId", "SEGMENT")])?;
+            for node in xml.children(old).collect::<Vec<_>>() {
+                xml.detach(node)?;
+                xml.append_child(section, node)?;
+            }
+        }
+        xml.remove(fences)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::collisions;
+    use super::*;
+
+    #[test]
+    fn roles_from_xml_disambiguate_masks() -> Result<()> {
+        let mut scene = Document::parse(
+            r#"<i3D><Scene><TransformGroup nodeId="1">
+          <Shape nodeId="2" static="true" trigger="true" collisionMask="1073741824"/>
+          <Shape nodeId="3" static="true" trigger="true" collisionMask="1073741824"/>
+          <Shape nodeId="4" static="true" trigger="true" collisionMask="1090521088"/>
+          <Shape nodeId="5" static="true" trigger="true" collisionMask="3145728"/>
+          <Shape nodeId="6" static="true" trigger="true" collisionMask="3145728"/>
+          <Shape nodeId="7" static="true" trigger="true" collisionMask="2097152"/>
+        </TransformGroup></Scene></i3D>"#,
+        )?;
+        let mut x = Document::parse(
+            r#"<placeable>
+          <loadTrigger triggerNode="0>0"/><unloadTrigger exactFillRootNode="0>1"/>
+          <woodTrigger triggerNode="0>2"/><lights><group triggerNode="0>3"/></lights>
+          <workshop><sellingPoint playerTriggerNode="0>4" sellTriggerNode="0>5"/></workshop></placeable>"#,
+        )?;
+        let roles = prepare(&mut x, &scene, &Default::default())?;
+        collisions(&mut scene, &roles)?;
+        let pairs = scene
+            .iter_tag("Shape")
+            .map(|n| {
+                (
+                    scene.get_raw(n, "collisionFilterGroup").unwrap(),
+                    scene.get_raw(n, "collisionFilterMask").unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pairs,
+            [
+                ("0x20000000", "0x40000000"),
+                ("0x40000000", "0x20000000"),
+                ("0x20000000", "0x800"),
+                ("0x20000000", "0x100000"),
+                ("0x20000000", "0x110000"),
+                ("0x20000000", "0x10000")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn barn_uses_existing_navigation_shape_and_food_nodes() -> Result<()> {
+        let scene = Document::parse(
+            r#"<i3D><Scene><TransformGroup nodeId="1">
+            <Shape nodeId="2" name="navMesh"/><Shape nodeId="3"/><Shape nodeId="4"/>
+        </TransformGroup></Scene></i3D>"#,
+        )?;
+        let mut x = Document::parse(
+            r#"<placeable type="cowHusbandry"><husbandry>
+        <animals maxNumAnimals="20"><navigation rootNode="root" filename="navigationMesh.i3d"/></animals>
+        <food><feedingTrough exactFillRootNode="0>1"><baleTrigger triggerNode="0>2"/></feedingTrough></food>
+        </husbandry><i3dMappings><i3dMapping id="root" node="0>"/></i3dMappings></placeable>"#,
+        )?;
+        let roles = prepare(&mut x, &scene, &Default::default())?;
+        assert_eq!(roles.len(), 2);
+        let x = Document::parse(x.write())?;
+        let food = x.iter_tag("food").next().unwrap();
+        assert_eq!(
+            x.children(food).map(|id| x.tag(id)).collect::<Vec<_>>(),
+            ["unloadTrigger", "baleTrigger"]
+        );
+        assert_eq!(
+            x.get_raw(x.iter_tag("navigation").next().unwrap(), "shape"),
+            Some("navigationMeshShape")
+        );
+        assert!(!x.write().contains("navigationMesh.i3d"));
+        assert_eq!(
+            x.get_raw(x.iter_tag("i3dMapping").last().unwrap(), "node"),
+            Some("0>0")
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Installierte FS22- und FS25-Basisspiele"]
+    fn installed_buildings() -> Result<()> {
+        let data =
+            std::path::Path::new("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
+        for name in [
+            "groha/variko",
+            "lizard/workshop",
+            "lizard/productionPoints/carpenterEU",
+            "lizard/productionPoints/carpenterUS",
+            "rudolfHormann/garageBigService",
+            "rudolfHormann/garageBigStorageService",
+            "rudolfHormann/cowBarnMedium",
+            "rudolfHormann/cowBarnBig",
+            "rudolfHormann/sheepBarnMedium",
+            "rudolfHormann/sheepBarnBig",
+            "rudolfHormann/pigBarnMedium",
+            "rudolfHormann/pigBarnBig",
+            "rudolfHormann/horseBarnMedium",
+            "rudolfHormann/horseBarnBig",
+            "rudolfHormann/chickenBarnBig",
+        ] {
+            let folder = data.join("placeables").join(name);
+            let mut x = Document::parse(std::fs::read_to_string(
+                folder
+                    .join(folder.file_name().unwrap())
+                    .with_extension("xml"),
+            )?)?;
+            let base = x.find(x.root(), "base").unwrap();
+            let file = x.find(base, "filename").unwrap();
+            let path = x
+                .text(x.child_nodes(file)[0])
+                .unwrap()
+                .trim()
+                .strip_prefix("$data/")
+                .unwrap();
+            let mut scene = Document::load(data.join(path))?;
+            if name.contains("horseBarn") {
+                let error = prepare(&mut x, &scene, &Default::default()).unwrap_err();
+                assert!(error.to_string().contains("Zauntor"));
+                continue;
+            }
+            let roles =
+                prepare(&mut x, &scene, &Default::default()).map_err(|e| format!("{name}: {e}"))?;
+            collisions(&mut scene, &roles).map_err(|e| format!("{name}: {e}"))?;
+            assert!(!scene.write().contains("collisionMask="), "{name}");
+            let output = Document::parse(x.write())?;
+            assert!(!output.write().contains("markerIcons.xml"));
+            assert!(output.iter_tag("feedingTrough").next().is_none());
+            if let Some(nav) = output.iter_tag("navigation").next() {
+                let map = MapDocument::from_document(scene, None, Default::default());
+                assert_eq!(
+                    map.tag(resolve(
+                        &output,
+                        &map,
+                        output.get_raw(nav, "shape").unwrap()
+                    )?),
+                    "Shape"
+                );
+            };
+        }
+        Ok(())
+    }
+}

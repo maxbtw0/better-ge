@@ -1,4 +1,5 @@
-//! FS22 → FS25 für einzelne einfache Gebäude. Erst prüfen, dann eine neue Kopie anlegen.
+//! FS22 → FS25 für einzelne Gebäude. Erst prüfen, dann eine neue Kopie anlegen.
+mod placeable;
 use super::{fs, Path, PathBuf, Result};
 use i3dxml::Document;
 use scene::{collision::CollisionFlags, PathConfig};
@@ -50,7 +51,7 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-fn building(root: &Path, desc: &Document) -> Result<PathBuf> {
+fn building(root: &Path, desc: &Document) -> Result<(PathBuf, PathBuf, Document)> {
     let items = desc.iter_tag("storeItem").collect::<Vec<_>>();
     let [item] = items.as_slice() else {
         return Err("Nur Mods mit genau einem Shop-Eintrag werden unterstützt.".into());
@@ -59,25 +60,24 @@ fn building(root: &Path, desc: &Document) -> Result<PathBuf> {
         root,
         desc.get_raw(*item, "xmlFilename").ok_or("Shop-XML fehlt")?,
     )?;
-    let xml = Document::parse(fs::read_to_string(file)?)?;
+    let xml = Document::parse(fs::read_to_string(&file)?)?;
     let r = xml.root();
+    let supported = match xml.get_raw(r, "type").unwrap_or("") {
+        "simplePlaceable" | "workshop" | "garageWorkshop" | "garageSolarPanels" => true,
+        "sellingStation" | "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
+        "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
+        | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
+        _ => false,
+    };
     if xml.tag(r) != "placeable"
-        || xml.get_raw(r, "type") != Some("simplePlaceable")
-        || [
-            "husbandry",
-            "silo",
-            "storages",
-            "productionPoint",
-            "parentFile",
-        ]
-        .iter()
-        .any(|tag| xml.find(r, tag).is_some())
+        || !supported
+        || ["silo", "storages", "parentFile"]
+            .iter()
+            .any(|tag| xml.find(r, tag).is_some())
         || desc.iter_tag("maps").next().is_some()
         || desc.iter_tag("extraSourceFiles").next().is_some()
     {
-        return Err(
-            "Nur einfache Gebäude (simplePlaceable) ohne Skripte werden unterstützt.".into(),
-        );
+        return Err("Dieser Gebäudetyp oder Mod mit Skripten wird noch nicht unterstützt.".into());
     }
     let filename = xml
         .find(r, "base")
@@ -92,19 +92,26 @@ fn building(root: &Path, desc: &Document) -> Result<PathBuf> {
     {
         return Err("I3D erwartet".into());
     }
-    Ok(scene)
+    Ok((scene, file, xml))
 }
 
-fn collisions(xml: &mut Document) -> Result<()> {
+fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
     let flags = CollisionFlags::builtin();
     let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
     for id in xml.descendants(scene).collect::<Vec<_>>() {
+        if let Some(value) = xml
+            .get_raw(id, "buildNavMeshMask")
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            xml.set(id, "buildNavMeshMask", &format!("{value:#x}"));
+        }
         let yes = |key| matches!(xml.get_raw(id, key), Some("true" | "1"));
         let legacy = xml.get_raw(id, "collisionMask");
         let filtered = xml.get_raw(id, "collisionFilterGroup").is_some()
             || xml.get_raw(id, "collisionFilterMask").is_some();
-        if legacy.is_none() && filtered {
-            if !yes("static")
+        let role = roles.get(&id).copied();
+        if role.is_none() && legacy.is_none() && filtered {
+            if !(yes("static") || yes("kinematic"))
                 || yes("trigger")
                 || !["collisionFilterGroup", "collisionFilterMask"]
                     .iter()
@@ -117,7 +124,13 @@ fn collisions(xml: &mut Document) -> Result<()> {
             {
                 continue;
             }
-        } else if legacy.is_none() && !yes("static") && !yes("kinematic") && !yes("dynamic") {
+        } else if role.is_none()
+            && legacy.is_none()
+            && !yes("static")
+            && !yes("kinematic")
+            && !yes("dynamic")
+            && !yes("trigger")
+        {
             continue;
         }
         let raw = legacy.unwrap_or("255");
@@ -125,16 +138,35 @@ fn collisions(xml: &mut Document) -> Result<()> {
             Some(hex) => u32::from_str_radix(hex, 16)?,
             None => raw.parse()?,
         };
-        let preset = match (yes("trigger"), mask) {
-            (false, 255 | 8194 | 0xffffffff) if yes("static") => "PLACEABLE_BUILDING",
-            (false, 524288) => "TIP_BLOCKING_COL",
-            (true, 3145728) => "PLAYER_VEHICLE_TRIGGER",
-            _ => {
-                return Err(format!(
-                    "Unbekannte FS22-Kollision bei {} (Maske {raw})",
-                    xml.get_raw(id, "name").unwrap_or("?")
-                )
-                .into())
+        let preset = if let Some(role) = role {
+            if role != "EXACT_FILL_ROOT_NODE" {
+                if !yes("static") && !yes("kinematic") && !yes("dynamic") {
+                    xml.set(id, "static", "true");
+                }
+                xml.set(id, "trigger", "true");
+            }
+            role
+        } else {
+            match (yes("trigger"), mask) {
+                (false, 255 | 8194 | 0xffffffff) if yes("static") || yes("kinematic") => {
+                    "PLACEABLE_BUILDING"
+                }
+                (false, 524288) => "TIP_BLOCKING_COL",
+                (false, 131072) => "ANIMAL_POSITIONING_COL",
+                (true, 1048576) => "PLAYER_TRIGGER",
+                (true, 2097152) => "VEHICLE_TRIGGER",
+                (true, 3145728) => "PLAYER_VEHICLE_TRIGGER",
+                (true, 16779264) => "WOOD_TRIGGER",
+                (true, 16777216) => "DYN_OBJECT_TRIGGER",
+                (false, 1073741824) => "EXACT_FILL_ROOT_NODE",
+                (true, 1073741824 | 1075838976) => "FILL_TRIGGER",
+                _ => {
+                    return Err(format!(
+                        "Unbekannte FS22-Kollision bei {} (Maske {raw})",
+                        xml.get_raw(id, "name").unwrap_or("?")
+                    )
+                    .into())
+                }
             }
         };
         let p = flags
@@ -295,9 +327,16 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
         );
     }
     let mut meta = Document::parse(fs::read_to_string(&desc)?)?;
-    let scene = building(root, &meta)?;
+    let (scene, file, mut building_xml) = building(root, &meta)?;
+    let old_nav = building_xml
+        .iter_tag("navigation")
+        .next()
+        .and_then(|n| building_xml.get_raw(n, "filename"))
+        .filter(|s| !s.starts_with('$'))
+        .and_then(|s| local(root, s).ok());
     let mut xml = Document::load(&scene)?;
-    collisions(&mut xml)?;
+    let roles = placeable::prepare(&mut building_xml, &xml, paths)?;
+    collisions(&mut xml, &roles)?;
     let extras = resources(
         &mut xml,
         scene.parent().unwrap(),
@@ -325,13 +364,18 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
     let bytes = xml.to_bytes()?;
     let mut files = Vec::new();
     collect(root, &mut files)?;
-    if files
-        .iter()
-        .filter(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("i3d")))
-        .count()
-        != 1
-    {
-        return Err("Nur Gebäude mit genau einer I3D werden unterstützt.".into());
+    let navigation = building_xml
+        .iter_tag("navigation")
+        .any(|n| building_xml.get_raw(n, "shape").is_some());
+    if files.iter().any(|p| {
+        p != &scene
+            && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("i3d"))
+            && !(navigation
+                && (old_nav.as_ref() == Some(p)
+                    || p.file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("navigationMesh.i3d"))))
+    }) {
+        return Err("Zusätzliche I3D im Mod. Nur ein Gebäude mit optionalem navigationMesh.i3d wird unterstützt.".into());
     }
     fs::create_dir(dest)?;
     for src in files {
@@ -343,6 +387,8 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
         let mut out = fs::File::create_new(target)?;
         if src == desc {
             out.write_all(meta.write().as_bytes())?
+        } else if src == file {
+            out.write_all(building_xml.write().as_bytes())?
         } else if src == scene {
             out.write_all(&bytes)?
         } else {
@@ -364,6 +410,36 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
 mod tests {
     use super::*;
     use crate::references::tests::temp_dir;
+
+    #[test]
+    fn door_controls_override_combined_mask() -> Result<()> {
+        let dir = temp_dir("fs22_door");
+        let root = dir.join("FS22_Door");
+        fs::create_dir(&root)?;
+        let desc = root.join("modDesc.xml");
+        fs::write(
+            &desc,
+            r#"<modDesc descVersion="79"><storeItems><storeItem xmlFilename="shed.xml"/></storeItems></modDesc>"#,
+        )?;
+        fs::write(
+            root.join("shed.xml"),
+            r#"<placeable type="simplePlaceable"><base><filename>shed.i3d</filename></base>
+            <animatedObjects><animatedObject><controls triggerNode="door"/></animatedObject></animatedObjects>
+            <i3dMappings><i3dMapping id="door" node="0>0"/></i3dMappings></placeable>"#,
+        )?;
+        fs::write(
+            root.join("shed.i3d"),
+            r#"<i3D><Scene><TransformGroup nodeId="1"><Shape nodeId="2" static="true" trigger="true" collisionMask="3145728"/></TransformGroup></Scene></i3D>"#,
+        )?;
+        let output = convert(
+            &desc,
+            &dir.join("FS25_Door"),
+            &PathConfig::default(),
+            &dir.join("old/data"),
+        )?;
+        assert!(fs::read_to_string(output)?.contains(r#"collisionFilterMask="0x100000""#));
+        Ok(())
+    }
 
     #[test]
     fn converts_copy_and_rejects_other_types() -> Result<()> {
@@ -421,7 +497,7 @@ mod tests {
         </Scene></i3D>"#,
         )
         .unwrap();
-        collisions(&mut xml).unwrap();
+        collisions(&mut xml, &Default::default()).unwrap();
         let pairs = xml
             .iter_tag("Shape")
             .map(|n| {
