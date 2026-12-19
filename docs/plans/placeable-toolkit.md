@@ -28,13 +28,17 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
 - **Abspielen**: Öffnen/Schließen/Scrubben auf der Zeitleiste. Die Vorschau überschreibt nur die abgeleiteten
   Matrizen im Scenegraph (`MapDocument::set_preview_pose`), nie die i3d. Speichern, Undo, Kopieren und das
   Attribut-Fenster sehen den gespeicherten Zustand. Gizmo-Ziehen beendet die Vorschau.
+- **Trigger** (2026-12-19, Wunsch des Nutzers): alle Trigger der XML nach Art (Tür/Tor, Befüllen, Abladen,
+  Spieler, Licht, Tiere, Sonstige), Trigger-Shapes ohne XML-Eintrag und FS25-Trigger-Marker als Boxen bzw.
+  Symbole im Viewport, je Art ein-/ausblendbar.
 - **Füllstände**: Schieberegler 0–100 % pro `fillPlane`/`foodPlane`/`strawPlane`/`waterPlane` (Y zwischen minY und
   maxY, `changeVisibility`), `simpleFillplane` nur an/aus. Haufen (`dynamicFillPlane`, `fillVolume`) werden nur gelistet.
 
 ## Offen
 
 - **GE-/Spieltest**: Tor mit dem Toolkit animieren und im Spiel öffnen (Testmod analog T18). Prüfen:
-  Interpolation, Zeit > 1 (pigBarn `time="1.2"`), Sichtbarkeits-Keyframes, Füllebenen-Höhe.
+  Interpolation, Sichtbarkeits-Keyframes, Füllebenen-Höhe. Keyframe-Zeiten > 1 werden auf den größten
+  Keyframe skaliert (Bavarian Cowshed Door05/06, Bugmeldung 2026-12-19).
 - Lichter: Lichtergruppen (`<lights><group>`), `sharedLight`, `realLights` an/aus schalten.
 - `<clip>` (externe i3d-Animationen) in der Vorschau abspielen.
 - Sounds im Editor anhören (Templates liegen im verschlüsselten `dataS.gar`, Liste der Namen aus dem Basegame).

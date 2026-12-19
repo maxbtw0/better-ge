@@ -1,11 +1,13 @@
-//! Placeable Toolkit im Viewport: Areas der Gebäude-XML als farbige Flächen/Quader (ohne Tiefentest, wie das
-//! GE-Debug-Rendering). Nur bei offenem Toolkit.
+//! Placeable Toolkit im Viewport: Areas der Gebäude-XML als farbige Flächen/Quader und Trigger als Boxen
+//! bzw. Marker-Symbole (ohne Tiefentest, wie das GE-Debug-Rendering). Nur bei offenem Toolkit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke};
 use render::glam::Vec3;
 use scene::placeable::areas::{self, AreaKind, AreaShape};
+use scene::placeable::triggers::{self, Trigger, TriggerKind};
+use scene::NodeId;
 
 use crate::gizmo::View;
 use crate::panels::OpenMap;
@@ -16,11 +18,25 @@ pub struct PlaceableViewState {
     pub show_areas: bool,
     /// Ausgeblendete Flächentypen.
     pub hidden: HashSet<AreaKind>,
+    pub show_triggers: bool,
+    /// Ausgeblendete Trigger-Arten.
+    pub hidden_triggers: HashSet<TriggerKind>,
+    /// Trigger der XML (Revision der Map, Liste) und lokale Mesh-Boxen je Node.
+    cache: Option<(u64, Vec<Trigger>)>,
+    boxes: HashMap<NodeId, Option<(Vec3, Vec3)>>,
 }
 
 impl Default for PlaceableViewState {
     fn default() -> Self {
-        Self { toolkit_open: false, show_areas: true, hidden: HashSet::new() }
+        Self {
+            toolkit_open: false,
+            show_areas: true,
+            hidden: HashSet::new(),
+            show_triggers: true,
+            hidden_triggers: HashSet::new(),
+            cache: None,
+            boxes: HashMap::new(),
+        }
     }
 }
 
@@ -30,10 +46,81 @@ fn color(kind: AreaKind, alpha: u8) -> Color32 {
 }
 
 impl PlaceableViewState {
-    pub fn paint(&self, painter: &egui::Painter, o: &OpenMap, view: &View) {
-        if !self.toolkit_open || !self.show_areas {
+    /// Trigger der zugeordneten XML (zwischengespeichert bis zur nächsten Änderung).
+    pub fn triggers(&mut self, o: &OpenMap) -> &[Trigger] {
+        let rev = o.map.revision();
+        if self.cache.as_ref().is_none_or(|(r, _)| *r != rev) {
+            let list = o.map.placeable().map(|x| triggers::triggers(&o.map, x)).unwrap_or_default();
+            self.cache = Some((rev, list));
+            self.boxes.clear();
+        }
+        &self.cache.as_ref().expect("gesetzt").1
+    }
+
+    pub fn paint(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
+        if !self.toolkit_open {
             return;
         }
+        if self.show_triggers {
+            self.paint_triggers(painter, o, view);
+        }
+        if self.show_areas {
+            self.paint_areas(painter, o, view);
+        }
+    }
+
+    fn paint_triggers(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
+        let hidden = self.hidden_triggers.clone();
+        let list: Vec<Trigger> = self.triggers(o).iter().filter(|t| !hidden.contains(&t.kind)).cloned().collect();
+        let proj = |p: Vec3| view.project(p).map(|v| Pos2::new(v.x, v.y));
+        let font = FontId::proportional(11.0);
+        for t in &list {
+            let Some(m) = o.map.world_matrix(t.node) else { continue };
+            let [r, g, b] = t.kind.color();
+            let selected = o.map.selection.contains(t.node);
+            let col = Color32::from_rgba_unmultiplied(r, g, b, if selected { 255 } else { 210 });
+            let stroke = Stroke::new(if selected { 2.5 } else { 1.2 }, col);
+            let name = o.map.name(t.node);
+            if t.kind == TriggerKind::Marker {
+                if let Some(p) = proj(m.w_axis.truncate()) {
+                    painter.circle(p, 8.0, Color32::from_black_alpha(140), Stroke::new(1.5, col));
+                    painter.text(p, Align2::CENTER_CENTER, "!", FontId::proportional(11.0), col);
+                    painter.text(p + egui::vec2(11.0, 0.0), Align2::LEFT_CENTER, &t.label, font.clone(), col);
+                }
+                continue;
+            }
+            let bbox = *self.boxes.entry(t.node).or_insert_with(|| triggers::local_box(&o.map, t.node));
+            match bbox {
+                Some((lo, hi)) => {
+                    let c: Vec<Vec3> = (0..8)
+                        .map(|i| m.transform_point3(Vec3::new(if i & 1 != 0 { hi.x } else { lo.x }, if i & 2 != 0 { hi.y } else { lo.y }, if i & 4 != 0 { hi.z } else { lo.z })))
+                        .collect();
+                    for i in 0..8usize {
+                        for bit in [1usize, 2, 4] {
+                            if i & bit == 0 {
+                                if let (Some(p), Some(q)) = (proj(c[i]), proj(c[i | bit])) {
+                                    painter.line_segment([p, q], stroke);
+                                }
+                            }
+                        }
+                    }
+                    let top = m.transform_point3(Vec3::new((lo.x + hi.x) * 0.5, hi.y, (lo.z + hi.z) * 0.5));
+                    if let Some(p) = proj(top) {
+                        painter.text(p, Align2::CENTER_BOTTOM, &name, font.clone(), col);
+                    }
+                }
+                None => {
+                    if let Some(p) = proj(m.w_axis.truncate()) {
+                        painter.line_segment([p - egui::vec2(5.0, 5.0), p + egui::vec2(5.0, 5.0)], stroke);
+                        painter.line_segment([p - egui::vec2(5.0, -5.0), p + egui::vec2(5.0, -5.0)], stroke);
+                        painter.text(p + egui::vec2(7.0, -7.0), Align2::LEFT_BOTTOM, &name, font.clone(), col);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_areas(&self, painter: &egui::Painter, o: &OpenMap, view: &View) {
         let Some(x) = o.map.placeable() else { return };
         let proj = |p: Vec3| view.project(p).map(|v| Pos2::new(v.x, v.y));
         for kind in AreaKind::ALL {

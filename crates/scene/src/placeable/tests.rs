@@ -438,3 +438,101 @@ fn basegame_placeables_parse() {
     eprintln!("{files} Placeables, {objects} Animated Objects, {keys} Keyframes, {area_count} Areas, {planes} Füllebenen");
     assert!(files > 400 && objects > 300 && area_count > 2000, "{files} {objects} {area_count}");
 }
+
+/// Regressionstest (Bavarian Cowshed Door05): Keyframe-Zeiten 0–3 statt 0–1. Das Spiel skaliert die
+/// Animationszeit auf den größten Keyframe; die Tür (Keyframes 1 → 2) muss sich in der Mitte bewegen.
+#[test]
+fn key_times_beyond_one_scale_to_the_last_keyframe() {
+    let xml = r#"<placeable>
+    <animatedObjects>
+        <animatedObject saveId="Door05">
+            <animation duration="3">
+                <part node="0>1|0">
+                <keyFrame time="0" rotation="-90 90 0" />
+                <keyFrame time="1" rotation="-90 50 0" />
+                </part>
+                <part node="0>1">
+                <keyFrame time="1" rotation="90 0 -90" />
+                <keyFrame time="2" rotation="0 0 -90" />
+                </part>
+            </animation>
+        </animatedObject>
+    </animatedObjects>
+</placeable>"#;
+    let dir = scratch("scale");
+    std::fs::write(dir.join("b.xml"), xml).unwrap();
+    let mut m = map_at(&dir.join("shed.i3d"));
+    m.open_placeable(&dir.join("b.xml"), XmlSource::User).unwrap();
+    let x = m.placeable().unwrap();
+    let o = &animated::animated_objects(x.doc())[0];
+    assert_eq!(o.time_scale(), 2.0);
+    let doors = node(&m, "doors");
+    let at = |t: f32| animated::poses(&m, x, o, t).into_iter().find(|p| p.0 == doors).unwrap().1.rotation_deg;
+    assert_eq!(at(0.0), Vec3::new(90.0, 0.0, -90.0));
+    assert_eq!(at(0.75), Vec3::new(45.0, 0.0, -90.0), "Tür bewegt sich zwischen 50 % und 100 %");
+    assert_eq!(at(1.0), Vec3::new(0.0, 0.0, -90.0));
+    assert_eq!(o.key_times(), [0.0, 0.5, 1.0]);
+}
+
+#[test]
+fn triggers_by_kind() {
+    let i3d = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="barn" version="1.6">
+  <Files/>
+  <Scene>
+    <TransformGroup name="barn" nodeId="1">
+      <Shape name="trigger5" shapeId="9" trigger="true" nonRenderable="true" nodeId="2"/>
+      <Shape name="milkTrigger" shapeId="9" trigger="true" nonRenderable="true" nodeId="3"/>
+      <Shape name="exactFillRootNodeFood" shapeId="9" nodeId="4"/>
+      <Shape name="light01Trigger" shapeId="9" trigger="true" nodeId="5"/>
+      <Shape name="baleTrigger" shapeId="9" trigger="true" nodeId="6"/>
+      <TransformGroup name="markerMilk" nodeId="7"/>
+      <Shape name="infoTrigger" shapeId="9" trigger="true" nodeId="8"/>
+    </TransformGroup>
+  </Scene>
+</i3D>
+"#;
+    let xml = r#"<placeable>
+    <triggerMarkers>
+        <triggerMarker node="markerMilk" filename="$data/shared/assets/marker/markerIconMilk.i3d" />
+    </triggerMarkers>
+    <animatedObjects>
+        <animatedObject saveId="Door05"><controls triggerNode="trigger5"/></animatedObject>
+    </animatedObjects>
+    <lights><group name="x" triggerNode="light01Trigger"/></lights>
+    <husbandry>
+        <loadingStation><loadTrigger triggerNode="milkTrigger" fillTypes="MILK BUFFALOMILK"/></loadingStation>
+        <food><unloadTrigger exactFillRootNode="exactFillRootNodeFood"/></food>
+    </husbandry>
+    <i3dMappings>
+        <i3dMapping id="trigger5" node="0>0" />
+        <i3dMapping id="milkTrigger" node="0>1" />
+        <i3dMapping id="exactFillRootNodeFood" node="0>2" />
+        <i3dMapping id="light01Trigger" node="0>3" />
+        <i3dMapping id="markerMilk" node="0>5" />
+    </i3dMappings>
+</placeable>"#;
+    let dir = scratch("triggers");
+    std::fs::write(dir.join("b.xml"), xml).unwrap();
+    let doc = Document::parse(i3d).unwrap();
+    let mut m = MapDocument::from_document(doc, Some(dir.join("barn.i3d")), PathConfig::with_game_dir("G:/game"));
+    m.open_placeable(&dir.join("b.xml"), XmlSource::User).unwrap();
+    let t = triggers::triggers(&m, m.placeable().unwrap());
+    let got: Vec<(triggers::TriggerKind, String)> = t.iter().map(|t| (t.kind, m.name(t.node))).collect();
+    use triggers::TriggerKind::*;
+    assert_eq!(
+        got,
+        [
+            (Door, "trigger5".to_string()),
+            (Load, "milkTrigger".into()),
+            (Unload, "exactFillRootNodeFood".into()),
+            (Light, "light01Trigger".into()),
+            (Unreferenced, "baleTrigger".into()),
+            (Unreferenced, "infoTrigger".into()),
+            (Marker, "markerMilk".into()),
+        ]
+    );
+    assert_eq!(t.iter().find(|t| t.kind == Marker).unwrap().label, "Milk");
+    assert_eq!(t.iter().find(|t| t.kind == Load).unwrap().label, "loadTrigger · MILK BUFFALOMILK");
+    assert_eq!(t[0].label, "Door05 · controls");
+}

@@ -39,9 +39,11 @@ Quelle: Basegame FS25 `data/placeables/**` (488 Placeable-XMLs) und `shared/xml/
 
 - Keyframe-Werte sind **absolute lokale** Werte (rotation in Grad). Fehlt ein Kanal, gilt laut XSD der i3d-Wert
   („values read from i3d node“). Im Basegame tragen Keyframes meist nur den animierten Kanal.
-- **Hypothese**: Die Animationszeit läuft von 0 bis 1 und wird dort begrenzt, ein Keyframe bei `time="1.2"`
-  (pigBarn, Tür 0 → 150°) wird also nie erreicht (Tür öffnet ≈ 120°). Linear zwischen Keyframes
-  (Euler komponentenweise), vor dem ersten bzw. nach dem letzten Keyframe gilt dessen Wert. Sichtbarkeit springt.
+- Keyframe-Zeiten sind **relative Einheiten**: Die Animation wird auf den größten Keyframe des Objekts
+  skaliert. Mod Bavarian Cowshed (FS25, funktioniert im Spiel) nutzt 0–3 bei Door05/06 (Griff 0–1, Tür 1–2,
+  zweiter Griff 2–3), pigBarn 0–1.2, das Basegame meist 0–1. Die frühere Annahme „Begrenzung bei 1“ war falsch.
+- **Hypothese**: linear zwischen Keyframes (Euler komponentenweise), vor dem ersten bzw. nach dem letzten
+  Keyframe gilt dessen Wert, Sichtbarkeit springt.
 - Basegame-Standards: `posAction="ACTIVATE_HANDTOOL"` (alle), Texte `action_openDoor/closeDoor` (329×) oder
   `action_openGate/closeGate` (118×). Sound-Ereignisse `moving`, `posEnd`, `negEnd`.
 
@@ -67,3 +69,13 @@ Quelle: Basegame FS25 `data/placeables/**` (488 Placeable-XMLs) und `shared/xml/
   optional `changeVisibility`. **Hypothese**: lokale Y-Translation = minY + (maxY − minY) · Füllgrad.
 - `simpleFillplane` (Verkaufsstellen, nur `node` + `fillTypes`): **Hypothese**: nur ein-/ausgeblendet.
 - `dynamicFillPlane`, `dynamicFoodPlane`, `fillVolume`: Haufen, nicht nachgebildet.
+
+## Trigger
+
+- Verweise auf Trigger stehen in `triggerNode` (controls, loadTrigger, unloadTrigger, palletTrigger, baleTrigger,
+  woodTrigger, infoTrigger, lights/group, wardrobe, sleeping, …), `exactFillRootNode` (Ablade-Fläche),
+  `playerTrigger`, `playerTriggerNode`, `playerActionTrigger`, `activationTriggerNode`, `sellTriggerNode`
+  sowie `animals/loadingTrigger node`.
+- Die Trigger-Shapes in der i3d tragen `trigger="true"` (meist `nonRenderable="true"`).
+- FS25: `<triggerMarkers><triggerMarker node="markerMilk" filename="$data/shared/assets/marker/markerIconMilk.i3d"/>`
+  setzt das schwebende Symbol über einem Trigger.

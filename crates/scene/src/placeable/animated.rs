@@ -5,7 +5,7 @@
 //! <animatedObject saveId="door01">
 //!     <animation duration="1.5">                      <!-- Sekunden -->
 //!         <part node="door01">                        <!-- i3dMapping-ID -->
-//!             <keyFrame time="0" rotation="0 0 0"/>   <!-- time 0..1 (× duration) -->
+//!             <keyFrame time="0" rotation="0 0 0"/>   <!-- time relativ, größter = Ende -->
 //!             <keyFrame time="1" rotation="0 150 0"/> <!-- absolute lokale Werte, Grad -->
 //!         </part>
 //!     </animation>
@@ -18,9 +18,10 @@
 //! </animatedObject>
 //! ```
 //! Fehlt einem Keyframe ein Kanal (rotation/translation/scale), gilt der Wert des Nodes in der i3d.
-//! Hypothesen (GE/Spiel-Test offen): Die Animationszeit läuft von 0 bis 1 und wird dort begrenzt – ein
-//! Keyframe bei `time="1.2"` (pigBarn) wird nie ganz erreicht. Zwischen Keyframes linear (Euler-Winkel
-//! komponentenweise), vor dem ersten/nach dem letzten Keyframe dessen Wert. Sichtbarkeit springt am Keyframe.
+//! Keyframe-Zeiten sind relative Einheiten: Die Animation (0..1, × duration Sekunden) wird auf den größten
+//! Keyframe des Objekts skaliert. Bavarian Cowshed Door05 nutzt 0–3 (Griff 0–1, Tür 1–2, Griff 2–3),
+//! pigBarn 0–1.2, das Basegame meist 0–1. Hypothese (Spieltest offen): zwischen Keyframes linear
+//! (Euler-Winkel komponentenweise), vor dem ersten/nach dem letzten Keyframe dessen Wert, Sichtbarkeit springt.
 
 use glam::Vec3;
 use i3dxml::{Document, NodeId};
@@ -204,9 +205,16 @@ fn parse_keys(doc: &Document, part: NodeId) -> Vec<Key> {
 }
 
 impl AnimatedObject {
-    /// Zeitpunkte (0..1) aller Keyframes, sortiert und ohne Dubletten.
+    /// Größte Keyframe-Zeit (entspricht 100 % der Animation); 1 ohne Keyframes.
+    pub fn time_scale(&self) -> f32 {
+        let max = self.parts.iter().flat_map(|p| p.keys.iter().map(|k| k.time)).fold(0.0f32, f32::max);
+        if max > 1e-6 { max } else { 1.0 }
+    }
+
+    /// Zeitpunkte aller Keyframes als Anteil (0..1) der Animation, sortiert und ohne Dubletten.
     pub fn key_times(&self) -> Vec<f32> {
-        let mut t: Vec<f32> = self.parts.iter().flat_map(|p| p.keys.iter().map(|k| k.time)).collect();
+        let scale = self.time_scale();
+        let mut t: Vec<f32> = self.parts.iter().flat_map(|p| p.keys.iter().map(|k| k.time / scale)).collect();
         t.sort_by(f32::total_cmp);
         t.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
         t
@@ -230,9 +238,9 @@ fn channel(keys: &[Key], t: f32, get: impl Fn(&Key) -> Option<Vec3>) -> Option<V
     Some(a.1.lerp(b.1, f))
 }
 
-/// Pose eines Parts zur Animationszeit `t` (0..1). `base`/`base_visible`: Zustand in der i3d.
+/// Pose eines Parts zur Keyframe-Zeit `t` (Einheit der XML, siehe [`AnimatedObject::time_scale`]).
+/// `base`/`base_visible`: Zustand in der i3d.
 pub fn sample(part: &Part, t: f32, base: Transform, base_visible: bool) -> (Transform, bool) {
-    let t = t.clamp(0.0, 1.0);
     let tr = Transform {
         translation: channel(&part.keys, t, |k| k.translation).unwrap_or(base.translation),
         rotation_deg: channel(&part.keys, t, |k| k.rotation).unwrap_or(base.rotation_deg),
@@ -246,8 +254,10 @@ pub fn sample(part: &Part, t: f32, base: Transform, base_visible: bool) -> (Tran
     (tr, visible)
 }
 
-/// Posen aller auflösbaren Parts eines Animated Objects zur Zeit `t` (für [`MapDocument::set_preview_pose`]).
+/// Posen aller auflösbaren Parts eines Animated Objects bei `t` (0..1 der Animation, für
+/// [`MapDocument::set_preview_pose`]).
 pub fn poses(map: &MapDocument, x: &PlaceableXml, obj: &AnimatedObject, t: f32) -> Vec<(NodeId, Transform, bool)> {
+    let t = t.clamp(0.0, 1.0) * obj.time_scale();
     obj.parts
         .iter()
         .filter_map(|p| {
@@ -335,12 +345,12 @@ impl PlaceableXml {
         Ok(p)
     }
 
-    /// Keyframe bei `time` (0..1) setzen oder ersetzen: übernimmt rotation und translation (und scale ≠ 1)
+    /// Keyframe bei `time` (Keyframe-Zeit der XML, siehe [`AnimatedObject::time_scale`]) setzen oder ersetzen: übernimmt rotation und translation (und scale ≠ 1)
     /// von `capture`; `visibility` nur, wenn `with_visibility`. Danach werden Kanäle, die in allen
     /// Keyframes des Parts gleich sind, entfernt (dann gilt der i3d-Wert, wie im Basegame üblich).
     pub fn set_key(&mut self, map: &MapDocument, obj: NodeId, node: NodeId, time: f32, capture: Capture, with_visibility: bool) -> Result<NodeId> {
         let part = self.ensure_part(map, obj, node)?;
-        let time = time.clamp(0.0, 1.0);
+        let time = time.max(0.0);
         let keys = parse_keys(&self.doc, part);
         let key = match keys.iter().find(|k| (k.time - time).abs() < SAME_TIME) {
             Some(k) => k.el,
@@ -389,10 +399,10 @@ impl PlaceableXml {
         }
     }
 
-    /// Zeit eines Keyframes ändern (0..1); Reihenfolge im Part bleibt nach Zeit sortiert.
+    /// Zeit eines Keyframes ändern (Keyframe-Zeit der XML); Reihenfolge im Part bleibt nach Zeit sortiert.
     pub fn set_key_time(&mut self, key: NodeId, time: f32) -> Result<()> {
         self.check(key)?;
-        self.doc.set(key, "time", &fmt_num(time.clamp(0.0, 1.0)));
+        self.doc.set(key, "time", &fmt_num(time.max(0.0)));
         let part = self.doc.parent(key).ok_or_else(|| SceneError::Invalid("Keyframe ohne Part".into()))?;
         let mut keys: Vec<(f32, NodeId)> = self.doc.children(part).filter(|&c| self.doc.tag(c) == "keyFrame").map(|c| (get_f32(&self.doc, c, "time").unwrap_or(0.0), c)).collect();
         let order: Vec<NodeId> = keys.iter().map(|k| k.1).collect();

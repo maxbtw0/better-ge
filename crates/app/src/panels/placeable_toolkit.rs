@@ -11,6 +11,7 @@ use render::glam::{Vec3, Vec4Swizzles};
 use scene::placeable::animated::{self, AnimatedObject, Capture, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
 use scene::placeable::areas::{self, AreaKind};
 use scene::placeable::fill::{self, FillKind};
+use scene::placeable::triggers::{Trigger, TriggerKind};
 use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
 use scene::{Command, MapDocument, NodeId, SceneError, Transform};
 
@@ -155,6 +156,7 @@ pub fn ui(
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         section(ui, "animated", format!("{} Animated Objects", icons::DOOR_OPEN), true, |ui| animated_section(ui, st, o, theme, requests));
         section(ui, "areas", format!("{} Areas", icons::BOUNDING_BOX), true, |ui| areas_section(ui, st, view, o, theme, requests));
+        section(ui, "triggers", format!("{} Trigger", icons::CURSOR_CLICK), false, |ui| triggers_section(ui, view, o, requests));
         section(ui, "fill", format!("{} Füllstände", icons::DROP_HALF), false, |ui| fill_section(ui, st, o, requests));
         section(ui, "lights", format!("{} Lichter", icons::LIGHTBULB), false, |ui| {
             ui.label(RichText::new("Folgt: Lichtergruppen an/aus schalten und Lichter zuordnen.").weak());
@@ -394,21 +396,19 @@ fn timeline(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, 
     }
     let selected_nodes: Vec<NodeId> = o.map.selection.nodes().to_vec();
     let x = o.map.placeable();
+    let scale = obj.time_scale();
     for (row, part) in obj.parts.iter().enumerate() {
         let y = rect.top() + 18.0 + ROW_H * (row as f32 + 0.5);
         let node = x.and_then(|x| x.node(&o.map, &part.node));
         let sel = node.is_some_and(|n| selected_nodes.contains(&n));
         let color = if sel { theme.accent.c() } else { vis.text_color() };
         if let (Some(a), Some(b)) = (part.keys.first(), part.keys.last()) {
-            p.line_segment([Pos2::new(x_of(a.time), y), Pos2::new(x_of(b.time), y)], Stroke::new(2.0, color.gamma_multiply(0.4)));
+            p.line_segment([Pos2::new(x_of(a.time / scale), y), Pos2::new(x_of(b.time / scale), y)], Stroke::new(2.0, color.gamma_multiply(0.4)));
         }
         for k in &part.keys {
-            let c = Pos2::new(x_of(k.time), y);
+            let c = Pos2::new(x_of(k.time / scale), y);
             let d = 4.5;
             p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)], color, Stroke::NONE));
-            if k.time > 1.0 {
-                p.text(c + Vec2::new(-10.0, -4.0), egui::Align2::RIGHT_CENTER, format!("{:.0} %", k.time * 100.0), egui::FontId::proportional(9.0), theme.warn.c());
-            }
         }
     }
     let cursor = st.cursor.get(&obj.el).copied().unwrap_or(0.0);
@@ -481,7 +481,7 @@ fn keyframe_row(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenM
             .on_disabled_hover_text("Einen Teil (z. B. eine Torseite) auswählen");
         if r.clicked() {
             if let Some(n) = sel {
-                set_keyframe(st, o, obj.el, n, cursor);
+                set_keyframe(st, o, obj.el, n, cursor, obj.time_scale());
             }
         }
         if let Some(n) = sel {
@@ -491,14 +491,15 @@ fn keyframe_row(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenM
 }
 
 /// Keyframe aufnehmen und den Node auf die Pose bei 0 % zurücksetzen (ein Undo-Schritt).
-fn set_keyframe(st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: NodeId, node: NodeId, time: f32) {
+/// `time`: Anteil 0..1 der Animation, `scale`: größte Keyframe-Zeit des Objekts (XML-Zeit = time · scale).
+fn set_keyframe(st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: NodeId, node: NodeId, time: f32, scale: f32) {
     o.map.clear_preview();
     st.play = None;
     let capture = Capture { transform: o.map.local_transform(node), visible: o.map.own_visibility(node) };
     let with_vis = st.record_visibility;
     o.map.begin_transaction("Keyframe setzen");
     let r = (|| {
-        o.map.edit_placeable("Keyframe setzen", |x, map| x.set_key(map, obj, node, time, capture, with_vis))?;
+        o.map.edit_placeable("Keyframe setzen", |x, map| x.set_key(map, obj, node, time * scale, capture, with_vis))?;
         // auf 0 % zurück
         let x = o.map.placeable().expect("XML");
         let objs = animated::animated_objects(x.doc());
@@ -573,16 +574,15 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                     ui.label(RichText::new(h).weak().small());
                 }
                 ui.end_row();
+                let scale = obj.time_scale();
                 for k in &part.keys {
-                    let mut pct = k.time * 100.0;
+                    let mut pct = k.time / scale * 100.0;
                     let r = ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %").max_decimals(1));
                     let el = k.el;
-                    if let Some(e) = tx_edit(o, &r, "Keyframe-Zeit", |m| m.edit_placeable("Keyframe-Zeit", |x, _| x.set_key_time(el, pct / 100.0))) {
+                    if let Some(e) = tx_edit(o, &r, "Keyframe-Zeit", |m| m.edit_placeable("Keyframe-Zeit", |x, _| x.set_key_time(el, pct / 100.0 * scale))) {
                         st.message = Some((false, e.to_string()));
                     }
-                    if k.time > 1.0 {
-                        r.on_hover_text("Zeit > 100 %: wird im Spiel vermutlich nie ganz erreicht");
-                    }
+                    r.on_hover_text(format!("time = {} in der XML (größter Keyframe = 100 %)", scene::math::fmt_g(k.time)));
                     ui.label(k.rotation.map_or_else(|| RichText::new("–").weak(), |v| RichText::new(fmt_v(v)).monospace()));
                     ui.label(k.translation.map_or_else(|| RichText::new("–").weak(), |v| RichText::new(fmt_v(v)).monospace()));
                     let vis_text = match k.visibility {
@@ -599,7 +599,7 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                         }
                     });
                     if ui.small_button(icons::CROSSHAIR).on_hover_text("Zeit-Cursor auf diesen Keyframe").clicked() {
-                        st.cursor.insert(obj.el, k.time.min(1.0));
+                        st.cursor.insert(obj.el, (k.time / scale).min(1.0));
                         st.preview = Some(obj.el);
                         st.play = None;
                     }
@@ -810,6 +810,63 @@ fn areas_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut P
                 });
             }
         });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- Trigger
+
+fn triggers_section(ui: &mut egui::Ui, view: &mut PlaceableViewState, o: &mut OpenMap, requests: &mut Vec<PanelRequest>) {
+    let list = view.triggers(o).to_vec();
+    ui.checkbox(&mut view.show_triggers, "Im Viewport anzeigen");
+    if list.is_empty() {
+        ui.label(RichText::new("Keine Trigger gefunden.").weak());
+        return;
+    }
+    for kind in TriggerKind::ALL {
+        let of_kind: Vec<&Trigger> = list.iter().filter(|t| t.kind == kind).collect();
+        if of_kind.is_empty() {
+            continue;
+        }
+        let [r, g, b] = kind.color();
+        let id = ui.make_persistent_id(("trigger_kind", kind as u8));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                let mut shown = !view.hidden_triggers.contains(&kind);
+                if ui.checkbox(&mut shown, "").on_hover_text("Im Viewport anzeigen").changed() {
+                    if shown {
+                        view.hidden_triggers.remove(&kind);
+                    } else {
+                        view.hidden_triggers.insert(kind);
+                    }
+                }
+                ui.label(RichText::new("■").color(Color32::from_rgb(r, g, b)));
+                ui.add(egui::Label::new(format!("{} ({})", kind.label(), of_kind.len())).truncate());
+            })
+            .body(|ui| {
+                for t in of_kind {
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width() * 0.5;
+                        match &t.reference {
+                            Some(r) => node_link_w(ui, o, r, requests, w),
+                            None => {
+                                let n = t.node;
+                                let sel = o.map.selection.contains(n);
+                                let resp = ui.scope(|ui| {
+                                    ui.set_max_width(w);
+                                    ui.add(egui::Label::new(RichText::new(o.map.name(n)).strong().color(if sel { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() })).truncate().sense(Sense::click()))
+                                });
+                                if resp.inner.clicked() {
+                                    o.map.selection.set([n]);
+                                }
+                                if resp.inner.double_clicked() {
+                                    requests.push(PanelRequest::FocusSelection);
+                                }
+                            }
+                        }
+                        ui.add(egui::Label::new(RichText::new(&t.label).weak().small()).truncate()).on_hover_text(&t.label);
+                    });
+                }
+            });
     }
 }
 
