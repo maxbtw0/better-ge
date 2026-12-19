@@ -1,0 +1,630 @@
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Building,
+    Vehicle,
+    Map,
+}
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Building => "Gebäude",
+            Self::Vehicle => "Fahrzeug",
+            Self::Map => "Karte",
+        }
+    }
+}
+
+struct Entry {
+    path: PathBuf,
+    kind: Kind,
+    class: String,
+}
+pub(super) struct Plan {
+    desc: PathBuf,
+    jobs: BTreeMap<PathBuf, Vec<Entry>>,
+    notes: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn read(path: &Path) -> Result<Document> {
+    let bytes = fs::read(path)?;
+    Ok(match std::str::from_utf8(&bytes) {
+        Ok(s) => Document::parse(s)?,
+        Err(_) => Document::from_bytes(&bytes)?,
+    })
+}
+
+fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
+    local(root, name).or_else(|_| {
+        let rel = file.parent().unwrap().strip_prefix(root)?.join(name);
+        local(root, rel.to_str().ok_or("Ungültiger Pfad")?)
+    })
+}
+
+impl Plan {
+    pub(super) fn scan(desc: &Path) -> Result<Self> {
+        let desc = desc.canonicalize()?;
+        let root = desc.parent().unwrap();
+        let meta = read(&desc)?;
+        let mut plan = Self {
+            desc: desc.clone(),
+            jobs: BTreeMap::new(),
+            notes: vec![],
+            errors: vec![],
+        };
+        if meta.iter_tag("extraSourceFiles").next().is_some() {
+            plan.notes
+                .push("Lua-Skripte werden unverändert kopiert. Spiel-API prüfen.".into());
+        }
+        let mut wanted = BTreeSet::new();
+        for n in meta.iter() {
+            let key = match meta.tag(n) {
+                "storeItem" => "xmlFilename",
+                "map" => "configFilename",
+                _ => continue,
+            };
+            let Some(name) = meta.get(n, key) else {
+                plan.errors.push(format!("{} ohne {key}", meta.tag(n)));
+                continue;
+            };
+            if name.starts_with('$') {
+                plan.notes.push(format!("Externe Referenz – {name}"));
+                continue;
+            }
+            match local(root, &name) {
+                Ok(file) => {
+                    wanted.insert(file);
+                }
+                Err(e) => plan.errors.push(e.to_string()),
+            }
+        }
+        let mut candidates = wanted.clone();
+        for path in super::super::files(root, "xml")? {
+            if path != desc {
+                candidates.insert(path.canonicalize()?);
+            }
+        }
+        for file in candidates {
+            let rel = file.strip_prefix(root)?.to_owned();
+            let explicit = wanted.contains(&file);
+            let result = (|| -> Result<()> {
+                let xml = read(&file)?;
+                let r = xml.root();
+                let kind = match xml.tag(r) {
+                    "placeable" => Kind::Building,
+                    "vehicle" => Kind::Vehicle,
+                    "map" if explicit => Kind::Map,
+                    _ if explicit => {
+                        return Err(format!("Unbekannter XML-Typ {}", xml.tag(r)).into())
+                    }
+                    _ => return Ok(()),
+                };
+                if kind == Kind::Building {
+                    if let Err(e) = validate_building(&xml) {
+                        plan.notes.push(format!(
+                            "Unverändert – {} ({}) · {e}",
+                            rel.display(),
+                            xml.get_raw(r, "type").unwrap_or("?")
+                        ));
+                        return Ok(());
+                    }
+                }
+                let mut source = xml.clone();
+                let mut parent = file.clone();
+                let mut visited = BTreeSet::new();
+                let scene = loop {
+                    let r = source.root();
+                    let base = source.find(r, "base").unwrap_or(r);
+                    if let Some(name) = source
+                        .find(base, "filename")
+                        .and_then(|n| source.child_nodes(n).first())
+                        .and_then(|&n| source.text(n))
+                    {
+                        let name = i3dxml::unescape(name.trim());
+                        if name.starts_with('$') {
+                            plan.notes
+                                .push(format!("{} – externe Szene {name}", rel.display()));
+                            return Ok(());
+                        }
+                        break reference(root, &parent, &name)?;
+                    }
+                    let name = source
+                        .find(r, "parentFile")
+                        .and_then(|n| source.get(n, "xmlFilename"))
+                        .ok_or("Keine I3D in base/filename")?;
+                    if name.starts_with('$') {
+                        plan.notes
+                            .push(format!("{} – externe Vorlage {name}", rel.display()));
+                        return Ok(());
+                    }
+                    parent = reference(root, &parent, &name)?;
+                    if !visited.insert(parent.clone()) {
+                        return Err("Zyklische parentFile-Verweise".into());
+                    }
+                    source = read(&parent)?;
+                };
+                if !scene
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("i3d"))
+                {
+                    return Err("Keine I3D".into());
+                }
+                let class = xml.get_raw(r, "type").unwrap_or(kind.label()).to_owned();
+                let entries = plan
+                    .jobs
+                    .entry(scene.strip_prefix(root)?.to_owned())
+                    .or_default();
+                if entries.first().is_some_and(|e| e.kind != kind) {
+                    return Err("Widersprüchliche Szenentypen".into());
+                }
+                entries.push(Entry {
+                    path: rel.clone(),
+                    kind,
+                    class,
+                });
+                Ok(())
+            })();
+            if let Err(e) = result {
+                let message = format!("{} – {e}", rel.display());
+                if explicit {
+                    plan.errors.push(message)
+                } else {
+                    plan.notes.push(message)
+                }
+            }
+        }
+        if plan.jobs.is_empty() {
+            plan.errors
+                .push("Keine konvertierbare lokale Szene gefunden.".into())
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn first(&self) -> Result<PathBuf> {
+        self.jobs
+            .iter()
+            .find(|(_, entries)| entries[0].kind == Kind::Map)
+            .map(|(path, _)| path)
+            .or_else(|| self.jobs.keys().next())
+            .cloned()
+            .ok_or_else(|| self.errors.join("\n").into())
+    }
+
+    fn summary(&self) -> String {
+        let count: usize = self.jobs.values().map(Vec::len).sum();
+        format!(
+            "{} XML-Einträge · {} I3D-Szenen · {} Hinweise · {} Fehler",
+            count,
+            self.jobs.len(),
+            self.notes.len(),
+            self.errors.len()
+        )
+    }
+
+    fn preview(&self) -> String {
+        let mut lines = vec![self.summary()];
+        for (scene, entries) in &self.jobs {
+            lines.push(format!(
+                "\n{}  {}",
+                entries[0].kind.label(),
+                scene.display()
+            ));
+            for e in entries {
+                lines.push(format!("    {}  ({})", e.path.display(), e.class));
+            }
+        }
+        for n in &self.notes {
+            lines.push(format!("Hinweis – {n}"))
+        }
+        for e in &self.errors {
+            lines.push(format!("Fehler – {e}"))
+        }
+        lines.join("\n")
+    }
+
+    pub(super) fn write(
+        &self,
+        dest: &Path,
+        paths: &PathConfig,
+        old: &Path,
+        materials: bool,
+    ) -> Result<String> {
+        if !self.errors.is_empty() {
+            return Err(self.errors.join("\n").into());
+        }
+        let root = self.desc.parent().unwrap();
+        let parent = dest.parent().ok_or("Zielordner fehlt")?.canonicalize()?;
+        let name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Mod-Name fehlt")?;
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err("Mod-Ordner ohne Endung angeben. Mit einem Buchstaben beginnen und nur A–Z, a–z, Ziffern und _ verwenden.".into());
+        }
+        if dest.exists()
+            || parent.starts_with(root)
+            || paths.is_protected(dest)
+            || PathConfig::with_data_dir(old).is_protected(dest)
+        {
+            return Err(
+                "Bitte neuen Ordner außerhalb von Quellmod und Spielverzeichnissen wählen.".into(),
+            );
+        }
+        let mut log = vec![format!(
+            "Better GE · FS22 → FS25\nQuelle {}\nZiel {}\n{}",
+            root.display(),
+            dest.display(),
+            self.preview()
+        )];
+        let mut meta = read(&self.desc)?;
+        log.push(format!(
+            "\nmodDesc.xml – descVersion {} → 100",
+            meta.get_raw(meta.root(), "descVersion").unwrap_or("?")
+        ));
+        meta.set(meta.root(), "descVersion", "100");
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            self.desc.strip_prefix(root)?.to_owned(),
+            meta.write().into_bytes(),
+        );
+        let mut extras = BTreeMap::new();
+        let mut skip = BTreeSet::new();
+        let mut remaining = super::super::files(root, "i3d")?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let mut generated = vehicle::Details::default();
+        for (scene, entries) in &self.jobs {
+            let path = root.join(scene);
+            remaining.remove(&path);
+            let mut xml = Document::load(&path)?;
+            let mut roles = placeable::Roles::new();
+            let kind = entries[0].kind;
+            log.push(format!("\n{} · {}", kind.label(), scene.display()));
+            let outcome = (|| -> Result<()> {
+                for entry in entries {
+                    let mut config = read(&root.join(&entry.path))?;
+                    let before = config.write();
+                    match kind {
+                        Kind::Building => {
+                            let nav = external_navigation(&config, root, paths)?;
+                            if let Some(n) = &nav {
+                                remaining.remove(n);
+                                log.push(format!("NavMesh extern – {}", n.file_name().unwrap().to_string_lossy()));
+                            }
+                            for (id, role) in placeable::prepare(&mut config, &xml, paths, nav.is_some())? {
+                                if roles.insert(id, role).is_some_and(|old| old != role) {
+                                    return Err("Konflikt bei gemeinsamer Trigger-Belegung".into());
+                                }
+                            }
+                            if config.write().contains("BUFFALOMILK") && !before.contains("BUFFALOMILK") {
+                                log.push("Büffelmilch in Milchlagern und Triggern ergänzt".into());
+                            }
+                        }
+                        Kind::Vehicle => log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into()),
+                        Kind::Map => log.push("Prüfen – Kartenkonfiguration, Terrain und Skripte bleiben unverändert.".into()),
+                    }
+                    if config.write() != before {
+                        log.push(format!("XML angepasst – {}", entry.path.display()));
+                        let data =
+                            if std::str::from_utf8(&fs::read(root.join(&entry.path))?).is_ok() {
+                                config.write().into_bytes()
+                            } else {
+                                config.to_bytes()?
+                            };
+                        changes.insert(entry.path.clone(), data);
+                    }
+                }
+                let count = xml
+                    .iter()
+                    .filter(|&n| xml.get_raw(n, "collisionMask").is_some())
+                    .count();
+                if kind == Kind::Building {
+                    collisions(&mut xml, &roles)?;
+                } else {
+                    vehicle::filters(&mut xml, kind == Kind::Vehicle, &mut log)?;
+                }
+                log.push(format!(
+                    "{count} alte Kollisionsmasken · {} XML-Trigger",
+                    roles.len()
+                ));
+                let plan = resources(&mut xml, path.parent().unwrap(), root, &paths.data_dir, old)?;
+                for (src, rel) in plan.textures {
+                    extras.insert(rel, src);
+                }
+                skip.extend(plan.replaced_shaders);
+                let binary = xml
+                    .iter_tag("Shapes")
+                    .next()
+                    .and_then(|n| xml.get(n, "externalShapesFile").map(|s| s.into_owned()));
+                if let Some(name) = binary {
+                    let binary = local(
+                        root,
+                        scene
+                            .parent()
+                            .unwrap()
+                            .join(name)
+                            .to_str()
+                            .ok_or("Shapes-Pfad ungültig")?,
+                    )?;
+                    if materials && kind != Kind::Map {
+                        let mut slots = vehicle::Slots::default();
+                        if let Some(bytes) = vehicle::materials(
+                            &mut xml,
+                            &binary,
+                            &paths.data_dir,
+                            &mut generated,
+                            &mut slots,
+                            &mut log,
+                        )? {
+                            let rel = binary.strip_prefix(root)?.to_owned();
+                            if changes.insert(rel, bytes).is_some() {
+                                return Err(
+                                    "Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen"
+                                        .into(),
+                                );
+                            }
+                            if kind == Kind::Vehicle {
+                                for e in entries {
+                                    let mut config = read(&root.join(&e.path))?;
+                                    let before = config.write();
+                                    slots.colors(&mut config, &xml, &mut log)?;
+                                    if config.write() != before {
+                                        let data =
+                                            if std::str::from_utf8(&fs::read(root.join(&e.path))?)
+                                                .is_ok()
+                                            {
+                                                config.write().into_bytes()
+                                            } else {
+                                                config.to_bytes()?
+                                            };
+                                        changes.insert(e.path.clone(), data);
+                                    }
+                                }
+                            }
+                        }
+                    } else if xml.iter_tag("Material").any(|n| {
+                        xml.get_raw(n, "customShaderVariation")
+                            .is_some_and(|s| s.contains("colorMask"))
+                    }) {
+                        log.push("Prüfen – ColorMat-Materialien unverändert.".into());
+                    }
+                }
+                changes.insert(scene.clone(), xml.to_bytes()?);
+                Ok(())
+            })();
+            if let Err(e) = outcome {
+                return Err(
+                    format!("{}\nFehler bei {} – {e}", log.join("\n"), scene.display()).into(),
+                );
+            }
+        }
+        for path in remaining {
+            log.push(format!(
+                "Zusätzliche I3D unverändert – {}",
+                path.strip_prefix(root)?.display()
+            ))
+        }
+        for rel in extras.keys() {
+            log.push(format!("FS22-Textur übernommen – {}", rel.display()))
+        }
+        let mut files = Vec::new();
+        collect(root, &mut files)?;
+        fs::create_dir(dest)?;
+        for src in files {
+            let rel = src.strip_prefix(root)?;
+            if changes.contains_key(rel) || skip.contains(&src) {
+                continue;
+            }
+            copy(&src, &dest.join(rel))?;
+        }
+        for (rel, src) in extras {
+            copy(&src, &dest.join(rel))?;
+        }
+        for (rel, bytes) in changes {
+            let target = dest.join(rel);
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::File::create_new(target)?.write_all(&bytes)?;
+        }
+        log.push(format!(
+            "\n{} Szenen geschrieben. Ingame-Test offen.",
+            self.jobs.len()
+        ));
+        let mut report = log.join("\n");
+        let sidecar = dest.with_extension("conversion.log");
+        match fs::File::create_new(&sidecar).and_then(|mut f| f.write_all(report.as_bytes())) {
+            Ok(()) => report.push_str(&format!("\nProtokoll – {}", sidecar.display())),
+            Err(e) => report.push_str(&format!(
+                "\nProtokoll konnte nicht gespeichert werden – {e}"
+            )),
+        }
+        Ok(report)
+    }
+}
+
+fn copy(src: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(target.parent().unwrap())?;
+    std::io::copy(
+        &mut fs::File::open(src)?,
+        &mut fs::File::create_new(target)?,
+    )?;
+    Ok(())
+}
+
+pub(crate) struct Dialog {
+    source: PathBuf,
+    plan: std::sync::Arc<Plan>,
+    materials: bool,
+    log: Option<String>,
+    dest: Option<PathBuf>,
+    selected: PathBuf,
+    worker: Option<std::thread::JoinHandle<std::result::Result<String, String>>>,
+}
+
+impl Dialog {
+    pub(crate) fn new(input: &Path, desc: &Path) -> Result<Self> {
+        let source = if input == desc {
+            desc.parent().unwrap()
+        } else {
+            input
+        };
+        let plan = Plan::scan(desc)?;
+        let selected = plan.first().unwrap_or_default();
+        Ok(Self {
+            source: source.into(),
+            plan: plan.into(),
+            materials: true,
+            log: None,
+            dest: None,
+            selected,
+            worker: None,
+        })
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &PathConfig,
+    ) -> (bool, Option<PathBuf>) {
+        let mut close = false;
+        let mut open = None;
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let result = self
+                .worker
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err("Konvertierung abgebrochen.".into()));
+            self.log = Some(match result {
+                Ok(report) => report,
+                Err(e) => {
+                    self.dest = None;
+                    format!("Fehler – {e}")
+                }
+            });
+        }
+        let busy = self.worker.is_some();
+        let done = self.dest.is_some() && !busy;
+        let modal = egui::Modal::new(egui::Id::new("fs22-pack")).show(ctx, |ui| {
+            self.body(ui, paths, busy, done, &mut close, &mut open)
+        });
+        (
+            close || (!busy && self.worker.is_none() && modal.should_close()),
+            open,
+        )
+    }
+
+    fn body(
+        &mut self,
+        ui: &mut egui::Ui,
+        paths: &PathConfig,
+        busy: bool,
+        done: bool,
+        close: &mut bool,
+        open: &mut Option<PathBuf>,
+    ) {
+        ui.set_width(690.0f32.min(ui.ctx().content_rect().width() * 0.9));
+        ui.heading(if self.log.is_some() {
+            "Konvertierungsprotokoll"
+        } else {
+            "FS22 → FS25 · Mod konvertieren"
+        });
+        ui.label(self.source.display().to_string());
+        ui.separator();
+        if self.log.is_none() {
+            ui.label(self.plan.summary());
+        }
+        egui::ScrollArea::vertical()
+            .max_height(ui.ctx().content_rect().height() * 0.48)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if let Some(log) = &self.log {
+                    ui.monospace(log);
+                } else {
+                    for error in &self.plan.errors {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    for note in &self.plan.notes {
+                        ui.colored_label(ui.visuals().warn_fg_color, note);
+                    }
+                    for (scene, entries) in &self.plan.jobs {
+                        ui.separator();
+                        ui.strong(format!("{} · {}", entries[0].kind.label(), scene.display()));
+                        for item in entries {
+                            ui.label(format!("{}   ({})", item.path.display(), item.class));
+                        }
+                    }
+                }
+            });
+        ui.separator();
+        if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Konvertierung läuft …");
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(150));
+            return;
+        }
+        if self.log.is_none() {
+            ui.checkbox(
+                &mut self.materials,
+                "Vehicle-Shader und ColorMat-Bereiche umwandeln (experimentell)",
+            );
+            ui.label("Alle Szenen werden in eine neue Kopie übernommen. Karten und Fahrzeuge benötigen weitere Prüfung. Terrain und Lua bleiben unverändert.");
+        }
+        if done {
+            egui::ComboBox::from_label("Danach öffnen")
+                .selected_text(self.selected.display().to_string())
+                .show_ui(ui, |ui| {
+                    for path in self.plan.jobs.keys() {
+                        ui.selectable_value(
+                            &mut self.selected,
+                            path.clone(),
+                            path.display().to_string(),
+                        );
+                    }
+                });
+        }
+        ui.horizontal_wrapped(|ui|{
+                if done {
+                    if ui.button("Szene öffnen").clicked(){*open=Some(self.dest.as_ref().unwrap().join(&self.selected));*close=true;}
+                }else if self.log.is_some(){
+                    if ui.button("Zurück").clicked(){self.log=None;}
+                }else if ui.add_enabled(self.plan.errors.is_empty(),egui::Button::new("Alle konvertieren …")).clicked(){
+                    let name=suggested_name(&self.source.file_stem().unwrap_or_default().to_string_lossy());
+                    let dialog=rfd::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name);
+                    if let Some(dest)=crate::file_dialog::with_dir(dialog,self.source.parent().unwrap()).save_file(){
+                        self.dest=Some(dest.clone());
+                        let plan=self.plan.clone();
+                        let paths=paths.clone();
+                        let materials=self.materials;
+                        ui.ctx().request_repaint();
+                        self.worker=Some(std::thread::spawn(move||{
+                            let old=old_data(&paths);
+                            plan.write(&dest,&paths,&old,materials).map_err(|e|e.to_string())
+                        }));
+                    }
+                }
+                if ui.button("Kopieren").clicked(){ui.ctx().copy_text(self.log.clone().unwrap_or_else(||self.plan.preview()));}
+                if ui.button("Protokoll speichern …").clicked(){
+                    if let Some(p)=rfd::FileDialog::new().set_file_name("Konvertierung.log").save_file(){
+                        let report=self.log.clone().unwrap_or_else(||self.plan.preview());
+                        let protected=paths.is_protected(&p)||PathConfig::with_data_dir(old_data(paths)).is_protected(&p);
+                        if protected || fs::File::create_new(&p).and_then(|mut f|f.write_all(report.as_bytes())).is_err(){
+                            self.log=Some(format!("{report}\nBitte einen neuen Dateinamen außerhalb der Spielordner wählen."));
+                        }
+                    }
+                }
+                if ui.button(if done{"Schließen"}else{"Abbrechen"}).clicked(){*close=true;}
+            });
+    }
+}

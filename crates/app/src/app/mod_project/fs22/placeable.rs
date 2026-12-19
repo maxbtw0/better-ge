@@ -27,6 +27,33 @@ pub(super) fn prepare(
     external_nav: bool,
 ) -> Result<Roles> {
     let map = MapDocument::from_document(scene.clone(), None, paths.clone());
+    // Building shaders still target nodes, whereas vehicle paints use material slots.
+    let root = xml.root();
+    if let Some(old) = xml.find(root, "colorable") {
+        if let (Some(nodes), Some(colors), None) = (
+            xml.find(old, "nodes"),
+            xml.find(old, "colors"),
+            xml.find(root, "colorConfigurations"),
+        ) {
+            let values = xml
+                .children(colors)
+                .filter_map(|n| xml.get(n, "value").map(|v| v.into_owned()))
+                .collect::<Vec<_>>();
+            if !values.is_empty() && values.len() == xml.children(colors).count() {
+                let position = xml.children(root).position(|n| n == old).unwrap();
+                let new = xml.create_element("colorConfigurations");
+                xml.insert_child(root, position, new)?;
+                for value in values {
+                    add(xml, new, "colorConfiguration", &[("color", &value)])?;
+                }
+                for node in xml.children(nodes).collect::<Vec<_>>() {
+                    xml.detach(node)?;
+                    xml.append_child(new, node)?;
+                }
+                xml.remove(old)?;
+            }
+        }
+    }
     // In-world trigger markers. Store images are independent.
     for marker in xml.iter_tag("triggerMarker").collect::<Vec<_>>() {
         if xml.get_raw(marker, "filename") != Some("$data/shared/assets/marker/markerIcons.xml") {

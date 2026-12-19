@@ -2,6 +2,7 @@ use super::*;
 use std::fs;
 use std::io::{self, Read};
 mod fs22;
+pub(super) use fs22::Dialog;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -85,7 +86,16 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
     Ok(desc.remove(0))
 }
 
+#[cfg(test)]
 pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>> {
+    begin(path, paths, &mut None)
+}
+
+pub(super) fn begin(
+    path: &Path,
+    paths: &scene::PathConfig,
+    dialog: &mut Option<Dialog>,
+) -> Result<Option<PathBuf>> {
     let desc = if path
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
@@ -111,11 +121,14 @@ pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>>
     {
         let answer = rfd::MessageDialog::new()
             .set_title("FS22-Mod erkannt")
-            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nEinzelgebäude mit Triggern, Werkstätten und einfache Ställe. Bei Holzverarbeitung werden nur Gebäude und Trigger angepasst. Das Original bleibt erhalten.\nJa – neuen Mod-Ordner wählen\nNein – ohne Konvertierung öffnen"))
+            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nJa – Inhalt und Konvertierungsvorschau anzeigen\nNein – ohne Konvertierung öffnen"))
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
         match answer {
-            rfd::MessageDialogResult::Yes => return fs22::prompt(path, &desc, paths),
+            rfd::MessageDialogResult::Yes => {
+                *dialog = Some(Dialog::new(path, &desc)?);
+                return Ok(None);
+            }
             rfd::MessageDialogResult::No => {}
             _ => return Ok(None),
         }

@@ -1,6 +1,9 @@
-//! FS22 → FS25 für einzelne Gebäude. Erst prüfen, dann eine neue Kopie anlegen.
+//! FS22 → FS25 für Mods und Packs. Erst prüfen, dann eine neue Kopie anlegen.
+mod batch;
 mod placeable;
+mod vehicle;
 use super::{fs, Path, PathBuf, Result};
+pub(crate) use batch::Dialog;
 use i3dxml::Document;
 use scene::{collision::CollisionFlags, PathConfig};
 use std::io::Write;
@@ -13,20 +16,7 @@ fn suggested_name(stem: &str) -> String {
     format!("FS25_{name}")
 }
 
-pub(super) fn prompt(input: &Path, desc: &Path, paths: &PathConfig) -> Result<Option<PathBuf>> {
-    let source = if input == desc {
-        desc.parent().unwrap()
-    } else {
-        input
-    };
-    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    let dialog = rfd::FileDialog::new()
-        .set_title("FS25 – Ort und Namen des neuen Mod-Ordners wählen")
-        .set_file_name(suggested_name(&stem));
-    let Some(dest) = crate::file_dialog::with_dir(dialog, source.parent().unwrap()).save_file()
-    else {
-        return Ok(None);
-    };
+fn old_data(paths: &PathConfig) -> PathBuf {
     let mut old = PathBuf::from("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
     if !old.is_dir() {
         old = paths
@@ -36,7 +26,8 @@ pub(super) fn prompt(input: &Path, desc: &Path, paths: &PathConfig) -> Result<Op
             .unwrap_or(Path::new(""))
             .join("Farming Simulator 22/data");
     }
-    convert(desc, &dest, paths, &old).map(Some)
+
+    old
 }
 
 fn local(root: &Path, name: &str) -> Result<PathBuf> {
@@ -51,16 +42,7 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-fn building(root: &Path, desc: &Document) -> Result<(PathBuf, PathBuf, Document)> {
-    let items = desc.iter_tag("storeItem").collect::<Vec<_>>();
-    let [item] = items.as_slice() else {
-        return Err("Nur Mods mit genau einem Shop-Eintrag werden unterstützt.".into());
-    };
-    let file = local(
-        root,
-        desc.get_raw(*item, "xmlFilename").ok_or("Shop-XML fehlt")?,
-    )?;
-    let xml = Document::parse(fs::read_to_string(&file)?)?;
+fn validate_building(xml: &Document) -> Result<()> {
     let r = xml.root();
     let supported = match xml.get_raw(r, "type").unwrap_or("") {
         "simplePlaceable" | "workshop" | "garageWorkshop" | "garageSolarPanels" => true,
@@ -74,25 +56,10 @@ fn building(root: &Path, desc: &Document) -> Result<(PathBuf, PathBuf, Document)
         || ["silo", "storages", "parentFile"]
             .iter()
             .any(|tag| xml.find(r, tag).is_some())
-        || desc.iter_tag("maps").next().is_some()
-        || desc.iter_tag("extraSourceFiles").next().is_some()
     {
         return Err("Dieser Gebäudetyp oder Mod mit Skripten wird noch nicht unterstützt.".into());
     }
-    let filename = xml
-        .find(r, "base")
-        .and_then(|b| xml.find(b, "filename"))
-        .and_then(|n| xml.child_nodes(n).first())
-        .and_then(|&n| xml.text(n))
-        .ok_or("base/filename fehlt")?;
-    let scene = local(root, filename.trim())?;
-    if !scene
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("i3d"))
-    {
-        return Err("I3D erwartet".into());
-    }
-    Ok((scene, file, xml))
+    Ok(())
 }
 
 fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
@@ -355,105 +322,12 @@ fn external_navigation(xml: &Document, root: &Path, paths: &PathConfig) -> Resul
     Ok(Some(file))
 }
 
+#[cfg(test)]
 fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<PathBuf> {
-    let desc = desc.canonicalize()?;
-    let root = desc.parent().unwrap();
-    let parent = dest.parent().ok_or("Zielordner fehlt")?.canonicalize()?;
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("Mod-Name fehlt")?;
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return Err("Mod-Ordner ohne Endung angeben. Mit einem Buchstaben beginnen und nur A–Z, a–z, Ziffern und _ verwenden.".into());
-    }
-    if dest.exists()
-        || parent.starts_with(root)
-        || paths.is_protected(dest)
-        || PathConfig::with_data_dir(old).is_protected(dest)
-    {
-        return Err(
-            "Bitte einen neuen Ordner außerhalb von Quellmod und Spielverzeichnissen wählen."
-                .into(),
-        );
-    }
-    let mut meta = Document::parse(fs::read_to_string(&desc)?)?;
-    let (scene, file, mut building_xml) = building(root, &meta)?;
-    let external = external_navigation(&building_xml, root, paths)?;
-    let mut xml = Document::load(&scene)?;
-    let roles = placeable::prepare(&mut building_xml, &xml, paths, external.is_some())?;
-    collisions(&mut xml, &roles)?;
-    let extras = resources(
-        &mut xml,
-        scene.parent().unwrap(),
-        root,
-        &paths.data_dir,
-        old,
-    )?;
-    if let Some(name) = xml
-        .iter_tag("Shapes")
-        .next()
-        .and_then(|n| xml.get_raw(n, "externalShapesFile"))
-    {
-        local(
-            root,
-            scene
-                .parent()
-                .unwrap()
-                .strip_prefix(root)?
-                .join(name)
-                .to_str()
-                .ok_or("Shapes-Pfad ungültig")?,
-        )?;
-    }
-    meta.set(meta.root(), "descVersion", "100");
-    let bytes = xml.to_bytes()?;
-    let mut files = Vec::new();
-    collect(root, &mut files)?;
-    let navigation = building_xml
-        .iter_tag("navigation")
-        .any(|n| building_xml.get_raw(n, "shape").is_some());
-    if files.iter().any(|p| {
-        p != &scene
-            && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("i3d"))
-            && external.as_ref() != Some(p)
-            && !(navigation
-                && p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("navigationMesh.i3d")))
-    }) {
-        return Err(
-            "Zusätzliche I3D im Mod. Nur ein Gebäude mit optionaler NavMesh-I3D wird unterstützt."
-                .into(),
-        );
-    }
-    fs::create_dir(dest)?;
-    for src in files {
-        if extras.replaced_shaders.contains(&src) && src != desc {
-            continue;
-        }
-        let target = dest.join(src.strip_prefix(root)?);
-        fs::create_dir_all(target.parent().unwrap())?;
-        let mut out = fs::File::create_new(target)?;
-        if src == desc {
-            out.write_all(meta.write().as_bytes())?
-        } else if src == file {
-            out.write_all(building_xml.write().as_bytes())?
-        } else if src == scene {
-            out.write_all(&bytes)?
-        } else {
-            std::io::copy(&mut fs::File::open(src)?, &mut out)?;
-        }
-    }
-    for (src, rel) in extras.textures {
-        let target = dest.join(rel);
-        fs::create_dir_all(target.parent().unwrap())?;
-        std::io::copy(
-            &mut fs::File::open(src)?,
-            &mut fs::File::create_new(target)?,
-        )?;
-    }
-    Ok(dest.join(scene.strip_prefix(root)?))
+    let plan = batch::Plan::scan(desc)?;
+    let scene = plan.first()?;
+    plan.write(dest, paths, old, false)?;
+    Ok(dest.join(scene))
 }
 
 #[cfg(test)]

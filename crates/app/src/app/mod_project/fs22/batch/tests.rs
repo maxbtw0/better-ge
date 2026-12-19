@@ -1,0 +1,178 @@
+use super::*;
+use crate::references::tests::temp_dir;
+
+#[test]
+fn mixed_pack_shares_scenes_and_logs() -> Result<()> {
+    let dir = temp_dir("mixed_pack");
+    let root = dir.join("FS22_Mixed");
+    fs::create_dir(&root)?;
+    fs::write(
+        root.join("modDesc.xml"),
+        r#"<modDesc descVersion="75"><maps><map configFilename="map.xml"/></maps><storeItems><storeItem xmlFilename="one.xml"/><storeItem xmlFilename="two.xml"/></storeItems></modDesc>"#,
+    )?;
+    fs::write(
+        root.join("map.xml"),
+        "<map><filename>map.i3d</filename></map>",
+    )?;
+    for file in ["map", "trailer", "shed"] {
+        fs::write(root.join(format!("{file}.i3d")), "<i3D><Scene/></i3D>")?;
+    }
+    fs::write(
+        root.join("one.xml"),
+        r#"<vehicle type="trailer"><base><filename>trailer.i3d</filename></base></vehicle>"#,
+    )?;
+    fs::write(
+        root.join("two.xml"),
+        r#"<vehicle type="trailer"><parentFile xmlFilename="one.xml"/></vehicle>"#,
+    )?;
+    fs::write(
+        root.join("shed.xml"),
+        r#"<placeable type="simplePlaceable"><base><filename>shed.i3d</filename></base></placeable>"#,
+    )?;
+    let plan = Plan::scan(&root.join("modDesc.xml"))?;
+    assert_eq!(plan.jobs.len(), 3);
+    assert_eq!(plan.jobs[Path::new("trailer.i3d")].len(), 2);
+    let dest = dir.join("FS25_Mixed");
+    let log = plan.write(&dest, &Default::default(), &dir.join("old/data"), true)?;
+    assert!(log.contains("3 Szenen geschrieben"));
+    assert!(dest.with_extension("conversion.log").is_file());
+    assert!(!dest.join("conversion.log").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale Mods und FS22-/FS25-Installation"]
+fn material_packs() -> Result<()> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = temp_dir("materials_pack");
+    let paths = PathConfig::default();
+    for (pack, count) in [("largeCowshed3_3", 1), ("PoettingerJumboPack", 4)] {
+        let archive = dir.join(format!("FS22_{pack}.zip"));
+        fs::copy(
+            repo.join("samples").join(archive.file_name().unwrap()),
+            &archive,
+        )?;
+        let desc = super::super::super::extract(&archive, &paths)?;
+        let plan = Plan::scan(&desc)?;
+        assert_eq!(plan.jobs.len(), count);
+        let dest = std::env::var_os("BETTERGE_PACK_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.clone())
+            .join(format!("FS25_{pack}_Test"));
+        let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
+        assert!(report.contains("Vehicle-Shader"));
+        for (scene, entries) in &plan.jobs {
+            let file = dest.join(scene);
+            let out = Document::load(&file)?;
+            let binary = file.with_extension("i3d.shapes");
+            let shapes = shapes::ShapesFile::load(&binary)?;
+            assert_eq!(shapes.version, 10);
+            let original = shapes::ShapesFile::load(
+                desc.parent()
+                    .unwrap()
+                    .join(scene)
+                    .with_extension("i3d.shapes"),
+            )?;
+            let mut slots = BTreeSet::new();
+            for mesh in shapes.meshes() {
+                let old = original.mesh(mesh.id).unwrap();
+                assert_eq!(mesh.indices.len(), old.indices.len());
+                let names = mesh.material_slots.as_ref().unwrap();
+                if names.iter().all(|n| n.is_empty()) {
+                    continue;
+                }
+                assert_eq!(names.len(), mesh.subsets.len());
+                slots.extend(names.iter().cloned());
+                if let Some(uv) = &mesh.uvs[0] {
+                    assert!(uv.iter().all(|p| p[1] <= 0.));
+                }
+                // Reindexing must keep every triangle with all vertex attributes.
+                let shift = old.uvs[0]
+                    .iter()
+                    .flatten()
+                    .map(|p| p[1])
+                    .fold(0.0f32, f32::max)
+                    .ceil();
+                assert!(
+                    triangles(old, shift) == triangles(mesh, 0.),
+                    "Attribute in Shape {} verändert",
+                    mesh.id
+                );
+                assert_eq!(old.attachments(), mesh.attachments());
+            }
+            for n in out.iter_tag("Shape") {
+                if let Some(id) = out.get_raw(n, "shapeId").and_then(|v| v.parse().ok()) {
+                    if let Some(mesh) = shapes.mesh(id) {
+                        if let Some(ids) = out.get_raw(n, "materialIds") {
+                            assert_eq!(
+                                mesh.subsets.len(),
+                                ids.split_whitespace().count(),
+                                "shape {id}"
+                            );
+                        }
+                    }
+                }
+            }
+            if entries[0].kind == Kind::Vehicle {
+                let config = read(&dest.join(&entries[0].path))?;
+                let names = config
+                    .iter_tag("material")
+                    .filter_map(|m| config.get_raw(m, "materialSlotName"))
+                    .collect::<Vec<_>>();
+                assert!(!names.is_empty());
+                assert!(names.iter().all(|s| slots.contains(*s)));
+                assert!(!config.write().contains("colorMat"));
+            }
+            scene::MapDocument::open(file)?;
+        }
+    }
+    Ok(())
+}
+fn triangles(mesh: &shapes::Mesh, shift: f32) -> Vec<[u64; 3]> {
+    use std::hash::{Hash, Hasher};
+    let vertices = (0..mesh.positions.len())
+        .map(|i| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            mesh.positions[i].map(f32::to_bits).hash(&mut h);
+            if let Some(v) = &mesh.normals {
+                v[i].map(f32::to_bits).hash(&mut h);
+            }
+            if let Some(v) = &mesh.tangents {
+                v[i].map(f32::to_bits).hash(&mut h);
+            }
+            if let Some(v) = &mesh.colors {
+                v[i].map(f32::to_bits).hash(&mut h);
+            }
+            if let Some(v) = &mesh.generic {
+                v[i].to_bits().hash(&mut h);
+            }
+            for (set, v) in mesh.uvs.iter().enumerate() {
+                if let Some(v) = v {
+                    let [u, y] = v[i];
+                    [u, if set == 0 { y - shift } else { y }]
+                        .map(f32::to_bits)
+                        .hash(&mut h);
+                }
+            }
+            match &mesh.skin {
+                Some(shapes::Skin::Weighted {
+                    weights,
+                    bone_indices,
+                }) => {
+                    weights[i].map(f32::to_bits).hash(&mut h);
+                    bone_indices[i].hash(&mut h);
+                }
+                Some(shapes::Skin::SingleBlend(bones)) => bones[i].hash(&mut h),
+                None => {}
+            }
+            h.finish()
+        })
+        .collect::<Vec<_>>();
+    let mut tris = mesh
+        .indices_u32()
+        .chunks_exact(3)
+        .map(|t| [t[0], t[1], t[2]].map(|i| vertices[i as usize]))
+        .collect::<Vec<_>>();
+    tris.sort_unstable();
+    tris
+}

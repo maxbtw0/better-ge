@@ -153,6 +153,7 @@ pub struct BetterGeApp {
     /// Schließen wurde bestätigt (kein erneutes Nachfragen).
     allow_close: bool,
     error_dialog: Option<String>,
+    conversion: Option<mod_project::Dialog>,
     mod_desc: Option<PathBuf>,
     ui_script: Option<crate::ui_script::UiScript>,
     title: String,
@@ -315,6 +316,7 @@ impl BetterGeApp {
             confirm: None,
             allow_close: false,
             error_dialog: None,
+            conversion: None,
             mod_desc: None,
             ui_script,
             title: String::new(),
@@ -503,7 +505,7 @@ impl BetterGeApp {
         {
             ui.close();
             if let Some(p) = self.file_picker().add_filter("Mod", &["zip", "xml"]).set_title("ZIP oder modDesc.xml öffnen").pick_file() {
-                match mod_project::choose(&p, &self.config.paths()) {
+                match mod_project::begin(&p, &self.config.paths(), &mut self.conversion) {
                     Ok(Some(scene)) => self.request(ui.ctx(), PendingAction::Open(Some(scene))),
                     Ok(None) => {}
                     Err(e) => self.error_dialog = Some(e.to_string()),
@@ -1001,7 +1003,7 @@ impl BetterGeApp {
             let requests = &mut self.requests;
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
-            let allow_edits = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
+            let allow_edits = self.conversion.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
@@ -2111,6 +2113,12 @@ impl BetterGeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(dialog) = &mut self.conversion {
+            let (close, scene) = dialog.show(ctx, &self.config.paths());
+            if close { self.conversion = None; }
+            if let Some(p) = scene { self.request(ctx, PendingAction::Open(Some(p))); }
+            return;
+        }
         self.torn_view_menus(ctx);
         if let Some(o) = self.panels.open.as_mut() {
             self.panels.material.dialogs(ctx, &mut o.map, self.panels.textures.as_ref(), &self.panels.theme);
@@ -2417,7 +2425,7 @@ impl eframe::App for BetterGeApp {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
-                shortcuts_enabled: self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
+                shortcuts_enabled: self.conversion.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
@@ -2431,7 +2439,7 @@ impl eframe::App for BetterGeApp {
 
         self.show_os_windows(&ctx);
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
-        if self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
+        if self.conversion.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
             self.shortcuts(&ctx);
         }
         self.process_requests(&ctx);

@@ -1,0 +1,766 @@
+//! Experimental translation of FS22 vehicleShader UV tiles to FS25 detail presets.
+use super::{fs, CollisionFlags, Document, Path, Result};
+use crate::presets::Library;
+use i3dxml::NodeId;
+use shapes::{Entity, Indices, Mesh, ShapesFile, Skin};
+use std::collections::{BTreeMap, HashMap};
+
+pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) -> Result<()> {
+    let flags = CollisionFlags::builtin();
+    for n in xml.iter().collect::<Vec<_>>() {
+        let Some(mask) = xml.get_raw(n, "collisionMask") else {
+            continue;
+        };
+        let preset = match mask {
+            "2109442" if vehicle => "VEHICLE",
+            "1073741824" if vehicle => "EXACT_FILL_ROOT_NODE",
+            "1048576" => "PLAYER_TRIGGER",
+            "3145728" => "PLAYER_VEHICLE_TRIGGER",
+            "2097152" => "VEHICLE_TRIGGER",
+            "524288" => "TIP_BLOCKING_COL",
+            _ => {
+                log.push(format!(
+                    "Prüfen – {} mit alter Maske {mask}",
+                    xml.get_raw(n, "name").unwrap_or("?")
+                ));
+                continue;
+            }
+        };
+        let p = flags
+            .presets
+            .iter()
+            .find(|p| p.name == preset)
+            .ok_or("Preset fehlt")?;
+        xml.remove_attr(n, "collisionMask");
+        xml.set(n, "collisionFilterGroup", &format!("{:#x}", p.group));
+        xml.set(n, "collisionFilterMask", &format!("{:#x}", p.mask));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Details {
+    pub library: Option<Library>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tile {
+    Color(u8),
+    Detail(u32),
+    Base,
+}
+
+fn tile([u, v]: [f32; 2]) -> Tile {
+    if v < 0. {
+        Tile::Color((u as i32).clamp(0, 7) as u8)
+    } else {
+        Tile::Detail((u.floor() + 8. * v.floor()) as u32)
+    }
+}
+
+// Closest library templates, not a one-to-one material catalogue.
+fn preset(layer: u32, colored: bool) -> Option<&'static str> {
+    Some(match layer {
+        0 => "metalPainted",
+        1 if colored => "plasticPainted",
+        1 => "plasticPaintedBlack",
+        2 => "chrome",
+        3 => "copperScratched",
+        4 => "metalGalvanized",
+        5 if colored => "rubber",
+        5 => "rubberBlack",
+        6 => "metalPaintedOld",
+        7 => "fabric1",
+        8 => "silverScratched",
+        9 => "silverCircularBrushed",
+        10 | 11 => "fabric2",
+        12 => "leather1Brown",
+        13 => "leather2Brown",
+        14 => "wood2Oak",
+        15 => "dirt",
+        16 if colored => "metalPainted",
+        16 => "metalPaintedBlack",
+        17 => "plasticPainted",
+        18 => "silverRough",
+        19 => "brassScratched",
+        20 => "reflectorWhite",
+        21 => "reflectorRed",
+        22 => "reflectorOrange",
+        23 => "reflectorOrangeDaylight",
+        24 => "plasticGearShift",
+        25 => "plasticLeatherGrainMedium",
+        26 => "plasticGraniteGrainSmall",
+        30 => "goldScratched",
+        31 => "bronzeScratched",
+        32 => "plasticPaintedShinyBlack",
+        33 => "pianoBlack",
+        34 => "metalPaintedRough",
+        35 => "brassScratched",
+        36 => "plasticPaintedGray",
+        37 => "rubberBlack",
+        38 => "fabric3",
+        39 => "silverScratchedShiny",
+        _ => return None,
+    })
+}
+
+fn reorder<T: Copy>(values: &mut Vec<T>, order: &[usize]) {
+    *values = order.iter().map(|&i| values[i]).collect();
+}
+
+/// A material boundary may require two copies of a vertex. Apply the same
+/// permutation to every attribute, including the skin and secondary UV sets.
+fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
+    mesh.validate()?;
+    let Some(uv) = mesh.uvs[0].as_ref() else {
+        return Ok(vec![Tile::Base]);
+    };
+    let index = mesh.indices_u32();
+    if mesh.subsets.len() != 1
+        || mesh.subsets[0].num_indices as usize != index.len()
+        || index.len() % 3 != 0
+        || index.is_empty()
+    {
+        return Err(format!("{} – unerwartete Subsets", mesh.name).into());
+    }
+    let mut groups = BTreeMap::<Tile, Vec<u32>>::new();
+    let mut mixed = 0;
+    for face in index.chunks_exact(3) {
+        let [a, b, c] = [face[0], face[1], face[2]].map(|i| uv[i as usize]);
+        let key = if tile(a) == tile(b) && tile(a) == tile(c) {
+            tile(a)
+        } else {
+            mixed += 1;
+            tile([(a[0] + b[0] + c[0]) / 3., (a[1] + b[1] + c[1]) / 3.])
+        };
+        groups.entry(key).or_default().extend(face);
+    }
+    if mixed > 0 {
+        log.push(format!(
+            "Prüfen – {}: {mixed} Dreiecke an Kachelgrenzen nach Schwerpunkt zugeordnet.",
+            mesh.name
+        ));
+    }
+    let tiles = groups.keys().copied().collect::<Vec<_>>();
+    if tiles.len() == 1 {
+        return Ok(tiles);
+    }
+    if mesh.kind != shapes::MeshKind::Shape || !mesh.tail.is_empty() {
+        return Err(format!("Sondergeometrie {}", mesh.name).into());
+    }
+    let mut order = vec![];
+    let mut indices = vec![];
+    let mut subsets = vec![];
+    for group in groups.values() {
+        let mut subset = mesh.subsets[0].clone();
+        subset.first_vertex = order.len() as u32;
+        subset.first_index = indices.len() as u32;
+        let mut lookup = HashMap::new();
+        for &idx in group {
+            let new = lookup.entry(idx).or_insert_with(|| {
+                order.push(idx as usize);
+                (order.len() - 1) as u32
+            });
+            indices.push(*new);
+        }
+        subset.num_vertices = lookup.len() as u32;
+        subset.num_indices = group.len() as u32;
+        subsets.push(subset);
+    }
+    mesh.indices = Indices::for_vertex_count(indices, order.len())?;
+    mesh.subsets = subsets;
+    if let Some(slots) = &mut mesh.material_slots {
+        slots.resize(tiles.len(), slots.first().cloned().unwrap_or_default());
+    }
+    reorder(&mut mesh.positions, &order);
+    if let Some(a) = &mut mesh.normals {
+        reorder(a, &order)
+    }
+    if let Some(a) = &mut mesh.tangents {
+        reorder(a, &order)
+    }
+    if let Some(a) = &mut mesh.colors {
+        reorder(a, &order)
+    }
+    if let Some(a) = &mut mesh.generic {
+        reorder(a, &order)
+    }
+    for set in mesh.uvs.iter_mut().flatten() {
+        reorder(set, &order)
+    }
+    match &mut mesh.skin {
+        Some(Skin::Weighted {
+            weights,
+            bone_indices,
+        }) => {
+            reorder(weights, &order);
+            reorder(bone_indices, &order);
+        }
+        Some(Skin::SingleBlend(a)) => reorder(a, &order),
+        None => {}
+    }
+    mesh.validate()?;
+    Ok(tiles)
+}
+
+fn variation(old: &str) -> Option<&'static str> {
+    Some(match old {
+        "colorMask" => "",
+        "Decal" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
+        "Decal_normalThirdUV" => "vmaskUV2_normalUV3",
+        "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
+        "uvScroll_colorMask" => "uvTransform",
+        _ => return None,
+    })
+}
+
+fn apply(
+    xml: &mut Document,
+    m: NodeId,
+    tile: Tile,
+    lib: &Library,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let old = xml.get_raw(m, "customShaderVariation").unwrap_or("");
+    let Some(new) = variation(old) else {
+        return Ok(());
+    };
+    let mut rgb = None;
+    let layer = match tile {
+        Tile::Color(slot) => {
+            let param = format!("colorMat{slot}");
+            let value = xml
+                .children(m)
+                .find(|&n| xml.get_raw(n, "name") == Some(param.as_str()))
+                .and_then(|n| xml.get_raw(n, "value"))
+                .unwrap_or("0.5 0.5 0.5 1");
+            let numbers = value
+                .split_whitespace()
+                .map(str::parse::<f32>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if numbers.len() != 4 {
+                return Err(format!("Ungültiger Wert für {param}").into());
+            }
+            rgb = Some(format!("{} {} {}", numbers[0], numbers[1], numbers[2]));
+            numbers[3] as u32
+        }
+        Tile::Detail(id) => id,
+        Tile::Base => 0,
+    };
+    if new.is_empty() {
+        xml.remove_attr(m, "customShaderVariation");
+    } else {
+        xml.set(m, "customShaderVariation", new);
+    }
+    for n in xml.children(m).collect::<Vec<_>>() {
+        match xml.get_raw(n, "name").unwrap_or("") {
+            "mTrackArray" => xml.set(n, "name", "trackArray"),
+            "dirtColor" | "offsetUV" => {
+                let value = xml
+                    .get_raw(n, "value")
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                xml.set(n, "value", &value);
+            }
+            name if name.starts_with("colorMat")
+                || matches!(
+                    name,
+                    "RDT" | "colorScale" | "detailDiffuse" | "detailNormal" | "detailSpecular"
+                ) =>
+            {
+                xml.remove(n)?
+            }
+            _ => {}
+        }
+    }
+    if tile == Tile::Base {
+        return Ok(());
+    }
+    let template = preset(layer, rgb.is_some()).unwrap_or_else(|| {
+        log.push(format!(
+            "Prüfen – Detail {layer} unbekannt, metalPainted eingesetzt."
+        ));
+        "metalPainted"
+    });
+    let template = lib
+        .template(template)
+        .ok_or_else(|| format!("FS25-Vorlage fehlt: {template}"))?;
+    xml.remove_attr(m, "diffuseColor");
+    let files = xml.find(xml.root(), "Files").ok_or("Files fehlt")?;
+    for (name, path) in ["detailDiffuse", "detailNormal", "detailSpecular"]
+        .into_iter()
+        .zip(&template.detail)
+    {
+        let existing = xml
+            .iter_tag("File")
+            .find(|&n| xml.get_raw(n, "filename") == Some(path.as_str()));
+        let id = if let Some(n) = existing {
+            xml.get_raw(n, "fileId").ok_or("fileId fehlt")?.to_owned()
+        } else {
+            let id = next_id(xml, "File", "fileId")?.to_string();
+            let f = xml.create_element_with("File", &[("fileId", &id), ("filename", path)]);
+            xml.append_child(files, f)?;
+            id
+        };
+        let n = xml.create_element_with("Custommap", &[("name", name), ("fileId", &id)]);
+        xml.append_child(m, n)?;
+    }
+    let mut params = template.params.clone();
+    if let Some(value) = rgb {
+        params.retain(|(n, _)| n != "colorScale");
+        params.push(("colorScale".into(), value));
+    }
+    for (name, value) in params {
+        let n = xml.create_element_with("CustomParameter", &[("name", &name), ("value", &value)]);
+        xml.append_child(m, n)?;
+    }
+    log.push(format!(
+        "{} · {tile:?} → {}",
+        xml.get_raw(m, "name").unwrap_or("?"),
+        template.name
+    ));
+    Ok(())
+}
+
+fn next_id(xml: &Document, tag: &str, key: &str) -> Result<u32> {
+    xml.iter_tag(tag)
+        .filter_map(|n| xml.get_raw(n, key)?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| "Keine freie ID".into())
+}
+
+// Move the entire UV set by one integer offset. Never use fract() per vertex:
+// normal maps and vmasks must retain their interpolation across tile edges.
+fn dry(uv: &mut [[f32; 2]]) {
+    let v = uv.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+    if v > 0. {
+        let shift = v.ceil();
+        for p in uv {
+            p[1] -= shift;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Slots {
+    by_name: BTreeMap<(String, u8), Vec<String>>,
+    by_shape: BTreeMap<(u32, u8), String>,
+}
+
+pub(super) fn materials(
+    xml: &mut Document,
+    binary: &Path,
+    data: &Path,
+    details: &mut Details,
+    slots: &mut Slots,
+    log: &mut Vec<String>,
+) -> Result<Option<Vec<u8>>> {
+    let source = xml.clone();
+    let shader_ids = source
+        .iter_tag("File")
+        .filter(|&n| {
+            source
+                .get_raw(n, "filename")
+                .is_some_and(|s| s.to_ascii_lowercase().ends_with("/vehicleshader.xml"))
+        })
+        .filter_map(|n| source.get_raw(n, "fileId"))
+        .collect::<Vec<_>>();
+    if shader_ids.is_empty() {
+        return Ok(None);
+    }
+    let library = details.library.get_or_insert_with(|| Library::load(data));
+    let mats = source
+        .iter_tag("Material")
+        .filter(|&m| {
+            source
+                .get_raw(m, "customShaderId")
+                .is_some_and(|s| shader_ids.contains(&s))
+        })
+        .filter_map(|m| Some((source.get_raw(m, "materialId")?.parse::<u32>().ok()?, m)))
+        .collect::<BTreeMap<_, _>>();
+    let raw = fs::read(binary)?;
+    let mut shapes = ShapesFile::from_bytes(&raw)?;
+    if shapes.to_bytes()? != raw {
+        return Err("Shapes-Roundtrip nicht bytegleich".into());
+    }
+    let mut next = next_id(xml, "Material", "materialId")?;
+    let parent = xml.find(xml.root(), "Materials").ok_or("Materials fehlt")?;
+    let mut created = BTreeMap::new();
+    let mut split_count = 0;
+    let mut uses = BTreeMap::<u32, Vec<NodeId>>::new();
+    for n in source.iter_tag("Shape") {
+        if let Some(id) = source.get_raw(n, "shapeId").and_then(|s| s.parse().ok()) {
+            uses.entry(id).or_default().push(n);
+        }
+    }
+    let mut touched = 0;
+    for (id, nodes) in uses {
+        let material = |n| source.get_raw(n, "materialIds").unwrap_or("");
+        let ids = material(nodes[0])
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect::<Vec<_>>();
+        if !ids.iter().any(|k| mats.contains_key(k)) {
+            continue;
+        }
+        if ids.len() != 1 || nodes.iter().any(|&n| material(n) != material(nodes[0])) {
+            log.push(format!(
+                "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
+            ));
+            continue;
+        }
+        let orig = ids[0];
+        let m = mats[&orig];
+        let old = source.get_raw(m, "customShaderVariation").unwrap_or("");
+        let name = source.get_raw(m, "name").unwrap_or("material");
+        if !old.is_empty() && variation(old).is_none() {
+            log.push(format!(
+                "Prüfen – Shader-Variante {old} unverändert ({name})."
+            ));
+            continue;
+        }
+        let Some(Entity::Mesh(mesh)) = shapes.get_mut(id) else {
+            continue;
+        };
+        if mesh.subsets.len() != 1 {
+            log.push(format!("Prüfen – Shape {id} hat mehrere Subsets."));
+            continue;
+        }
+        let tiles = if old.contains("colorMask") {
+            split(mesh, log)?
+        } else {
+            vec![Tile::Base]
+        };
+        if let Some(uv) = mesh.uvs[0].as_mut() {
+            dry(uv);
+        }
+        if tiles.len() > 1 {
+            split_count += 1;
+        }
+        touched += 1;
+        let mut names = vec![];
+        let mut new_ids = vec![];
+        for tile in tiles {
+            let suffix = match tile {
+                Tile::Color(i) => format!("color{i}"),
+                Tile::Detail(i) => format!("detail{i}"),
+                Tile::Base => "base".into(),
+            };
+            let slot = format!("{name}_{orig}_{suffix}");
+            let key = (orig, tile);
+            let newid = if let Some(&v) = created.get(&key) {
+                v
+            } else {
+                let (node, newid) = if !created.keys().any(|&(k, _)| k == orig) {
+                    (m, orig)
+                } else {
+                    let n = xml.copy_subtree(&source, m)?;
+                    xml.append_child(parent, n)?;
+                    let newid = next;
+                    next = next.checked_add(1).ok_or("Keine Material-ID frei")?;
+                    xml.set(n, "materialId", &newid.to_string());
+                    (n, newid)
+                };
+                if tile != Tile::Base {
+                    xml.set(node, "name", &slot);
+                }
+                apply(xml, node, tile, library, log)?;
+                created.insert(key, newid);
+                newid
+            };
+            if let Tile::Color(i) = tile {
+                slots.by_shape.insert((id, i), slot.clone());
+                let v = slots.by_name.entry((name.into(), i)).or_default();
+                if !v.contains(&slot) {
+                    v.push(slot.clone());
+                }
+            }
+            names.push(slot);
+            new_ids.push(newid.to_string());
+        }
+        mesh.material_slots = Some(names);
+        for n in nodes {
+            xml.set(n, "materialIds", &new_ids.join(" "));
+        }
+    }
+    if touched == 0 {
+        return Ok(None);
+    }
+    for (&id, &n) in &mats {
+        if !created.keys().any(|&(k, _)| k == id)
+            && !xml.iter_tag("Shape").any(|s| {
+                xml.get_raw(s, "materialIds")
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .any(|v| v.parse() == Ok(id))
+            })
+        {
+            xml.remove(n)?;
+        }
+    }
+    shapes.version = 10;
+    let bytes = shapes.to_bytes()?;
+    let check = ShapesFile::from_bytes(&bytes)?;
+    for m in check.meshes() {
+        m.validate()?;
+    }
+    if check.to_bytes()? != bytes {
+        return Err("FS25-Shapes nicht bytegleich lesbar".into());
+    }
+    log.push(format!("Vehicle-Shader · {touched} Meshes, {split_count} aufgeteilt, {} Materialbelegungen. UV-V ganzzahlig verschoben, Nässe aus. Vorlagen angenähert.",created.len()));
+    Ok(Some(bytes))
+}
+
+fn rename(xml: &mut Document, n: NodeId, tag: &str) -> Result<NodeId> {
+    let parent = xml.parent(n).ok_or("Fehlender XML-Elternknoten")?;
+    let pos = xml
+        .children(parent)
+        .position(|k| k == n)
+        .ok_or("XML-Knoten fehlt")?;
+    let replacement = xml.create_element(tag);
+    let attrs = xml
+        .attrs(n)
+        .map(|(k, v)| (k.to_owned(), i3dxml::unescape(v).into_owned()))
+        .collect::<Vec<_>>();
+    for (k, v) in attrs {
+        xml.set(replacement, &k, &v);
+    }
+    for child in xml.children(n).collect::<Vec<_>>() {
+        xml.detach(child)?;
+        xml.append_child(replacement, child)?;
+    }
+    xml.remove(n)?;
+    xml.insert_child(parent, pos, replacement)?;
+    Ok(replacement)
+}
+
+fn color_index(name: &str) -> Option<u8> {
+    name.strip_prefix("colorMat")?.parse().ok()
+}
+
+impl Slots {
+    fn targets(
+        &self,
+        x: &Document,
+        map: &scene::MapDocument,
+        m: NodeId,
+        index: u8,
+        log: &mut Vec<String>,
+    ) -> Vec<String> {
+        let name = x.get_raw(m, "name").unwrap_or("");
+        let named = self.by_name.get(&(name.into(), index));
+        if let Some(base) = x.get_raw(m, "baseNode") {
+            let path = x
+                .iter_tag("i3dMapping")
+                .find(|&n| x.get_raw(n, "id") == Some(base))
+                .and_then(|n| x.get_raw(n, "node"))
+                .unwrap_or(base);
+            if let Some(node) = map.node_by_index_path(path) {
+                if let Some(shape) = map.attr(node, "shapeId").and_then(|v| v.parse().ok()) {
+                    if let Some(actual) = self.by_shape.get(&(shape, index)) {
+                        if !named.is_some_and(|v| v.contains(actual)) {
+                            log.push(format!(
+                                "Prüfen – {base}: Slot {actual} laut Shape statt {name}."
+                            ));
+                        }
+                        return vec![actual.clone()];
+                    }
+                }
+            }
+        }
+        named.cloned().unwrap_or_default()
+    }
+
+    pub(super) fn colors(
+        &self,
+        x: &mut Document,
+        scene: &Document,
+        log: &mut Vec<String>,
+    ) -> Result<()> {
+        if self.by_shape.is_empty() {
+            return Ok(());
+        }
+        let map = scene::MapDocument::from_document(scene.clone(), None, Default::default());
+        let root = x.root();
+        let mut count = 0;
+        for n in x.iter().collect::<Vec<_>>() {
+            let tag = x.tag(n);
+            if ((tag.starts_with("baseMaterial") || tag.starts_with("designMaterial"))
+                && tag.contains("Configuration"))
+                || (tag.starts_with("rimColorConfiguration") && x.get_raw(n, "color").is_some())
+            {
+                let tag = tag.replace("Material", "Color");
+                let n = rename(x, n, &tag)?;
+                if let Some(color) = x.get_raw(n, "color").map(str::to_owned) {
+                    if !color.contains(' ') {
+                        x.set(n, "materialTemplateName", &color);
+                        x.remove_attr(n, "color");
+                    }
+                }
+            }
+        }
+        let fixed = x.find(root, "baseMaterial");
+        let mut defaults = vec![];
+        let mut configured = std::collections::BTreeSet::new();
+        for m in x.iter_tag("material").collect::<Vec<_>>() {
+            let parent = x.parent(m).unwrap();
+            if let Some(index) = x.get_raw(m, "shaderParameter").and_then(color_index) {
+                let targets = self.targets(x, &map, m, index, log);
+                if targets.is_empty() {
+                    log.push(format!(
+                        "Prüfen – kein Slot für {:?} colorMat{index}",
+                        x.get_raw(m, "name")
+                    ));
+                    continue;
+                }
+                for slot in targets {
+                    configured.insert(slot.clone());
+                    let node = x.create_element_with(
+                        "material",
+                        &[
+                            ("materialSlotName", &slot),
+                            ("materialTemplateUseColorOnly", "true"),
+                        ],
+                    );
+                    x.append_child(parent, node)?;
+                    count += 1;
+                }
+                x.remove(m)?;
+                continue;
+            }
+            for param in x.children(m).collect::<Vec<_>>() {
+                if x.tag(param) != "shaderParameter" {
+                    continue;
+                }
+                let Some(index) = x.get_raw(param, "name").and_then(color_index) else {
+                    continue;
+                };
+                let value = x.get_raw(param, "value").unwrap_or("").to_owned();
+                let targets = self.targets(x, &map, m, index, log);
+                if targets.is_empty() || value.is_empty() || value.contains(' ') {
+                    log.push(format!(
+                        "Prüfen – ohne Vorlagenzuordnung: {:?} colorMat{index} {value}",
+                        x.get_raw(m, "name")
+                    ));
+                    continue;
+                }
+                for slot in targets {
+                    if Some(parent) == fixed {
+                        defaults.push((slot, value.clone()));
+                    } else {
+                        set_color(x, parent, &slot, &value)?;
+                    }
+                    count += 1;
+                }
+                x.remove(param)?;
+            }
+            if x.children(m).next().is_none()
+                && x.get_raw(m, "name").is_some()
+                && x.get_raw(m, "materialSlotName").is_none()
+                && Some(parent) == fixed
+            {
+                x.remove(m)?;
+            }
+        }
+        if let Some(fixed) = fixed {
+            if x.children(fixed).next().is_none() {
+                x.remove(fixed)?;
+            }
+        }
+        defaults.retain(|(slot, _)| !configured.contains(slot));
+        if !defaults.is_empty() {
+            // Fixed FS22 overrides belong to every design, not to the purchasable color menu.
+            let mut options = x
+                .find(root, "designConfigurations")
+                .map(|group| {
+                    x.children(group)
+                        .filter(|&n| x.tag(n) == "designConfiguration")
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if options.is_empty() {
+                let group = x.create_element("designConfigurations");
+                x.append_child(root, group)?;
+                let option = x.create_element_with(
+                    "designConfiguration",
+                    &[("name", "$l10n_configuration_valueDefault")],
+                );
+                x.append_child(group, option)?;
+                options.push(option);
+            }
+            for option in options {
+                for (slot, value) in &defaults {
+                    if !x
+                        .children(option)
+                        .any(|n| x.get_raw(n, "materialSlotName") == Some(slot))
+                    {
+                        set_color(x, option, slot, value)?;
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            log.push(format!("{count} Farbzuordnungen über materialSlotName"));
+        }
+        Ok(())
+    }
+}
+
+fn set_color(x: &mut Document, parent: NodeId, slot: &str, value: &str) -> Result<()> {
+    let n = x.create_element_with(
+        "material",
+        &[
+            ("materialSlotName", slot),
+            ("materialTemplateName", value),
+            ("materialTemplateUseColorOnly", "true"),
+        ],
+    );
+    x.append_child(parent, n)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dry_translation_preserves_islands() {
+        let src = [[1.25, 2.25], [0.125, -1.25], [2.5, 0.0], [3.75, 3.0]];
+        let mut uv = src;
+        dry(&mut uv);
+        for ([u, v], [x, y]) in src.into_iter().zip(uv) {
+            assert_eq!(u, x);
+            assert_eq!(v - y, 3.);
+            assert!(y <= 0.);
+            assert_eq!(v.rem_euclid(1.), y.rem_euclid(1.));
+        }
+    }
+    #[test]
+    fn material_options_use_slots() -> Result<()> {
+        let mut slots = Slots::default();
+        slots.by_shape.insert((1, 2), "body_red".into());
+        slots
+            .by_name
+            .insert(("body".into(), 2), vec!["body_red".into()]);
+        let mut x = Document::parse(
+            r#"<vehicle><baseMaterialConfigurations price="50"><baseMaterialConfiguration color="POETTINGER_RED1"/><material name="body" shaderParameter="colorMat2"/></baseMaterialConfigurations></vehicle>"#,
+        )?;
+        slots.colors(
+            &mut x,
+            &Document::parse("<i3D><Scene/></i3D>")?,
+            &mut vec![],
+        )?;
+        let text = x.write();
+        assert!(
+            text.contains("baseColorConfigurations")
+                && text.contains("materialSlotName=\"body_red\"")
+                && text.contains("materialTemplateName=\"POETTINGER_RED1\"")
+        );
+        assert!(!text.contains("colorMat"));
+        Ok(())
+    }
+}
