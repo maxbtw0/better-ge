@@ -2,6 +2,93 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+#[ignore = "Lokales Lomma-Pack"]
+fn lomma_configuration_matrix() -> Result<()> {
+    let paths = PathConfig::default();
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/FS22_lommaZDK1802Pack_betterGE");
+    let dir = std::env::var_os("BETTERGE_LOMMA_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("lomma_options"));
+    let dest = dir.join("FS25_lommaZDK1802Pack");
+    Plan::scan(&root.join("modDesc.xml"))?.write(&dest, &paths, &old_data(&paths), true)?;
+    let xml = read(&dest.join("vehicles/zdk1802/lommaZDK1802.xml"))?;
+    let options = |tag: &str| xml.iter_tag(tag).collect::<Vec<_>>();
+    let designs = options("designConfiguration");
+    let covers = options("coverConfiguration");
+    let sets = options("configurationSet");
+    assert_eq!((sets.len(), designs.len(), covers.len()), (5, 5, 3));
+    let mut cases = 0;
+    for (i, set) in sets.into_iter().enumerate() {
+        let index = |name: &str| {
+            xml.children(set)
+                .find(|&n| xml.get_raw(n, "name") == Some(name))
+                .map(|n| xml.get_raw(n, "index").unwrap().parse::<usize>().unwrap() - 1)
+        };
+        assert_eq!(index("design"), Some(i));
+        let bale = i == 4;
+        assert_eq!(index("cover"), bale.then_some(0));
+        for (j, &cover) in covers.iter().enumerate().take(if bale { 1 } else { 3 }) {
+            let mut state = BTreeMap::new();
+            for opt in [
+                designs[i],
+                cover,
+                options("vehicleTypeConfiguration")[index("vehicleType").unwrap()],
+                options("trailerConfiguration")[index("trailer").unwrap()],
+                options("fillVolumeConfiguration")[index("fillVolume").unwrap()],
+            ] {
+                for n in xml.children(opt).filter(|&n| xml.tag(n) == "objectChange") {
+                    for (key, value) in xml.attrs(n) {
+                        if key.ends_with("Active") {
+                            let k = (xml.get_raw(n, "node").unwrap(), key);
+                            assert!(state.insert(k, value).is_none(), "Doppelte Steuerung {k:?}");
+                        }
+                    }
+                }
+            }
+            for (node, on) in [
+                ("coverConfig", j == 2),
+                ("coverConfigBackDoor", j == 2),
+                ("platformConfig", j > 0),
+                ("augerWagon", i == 2 || i == 3),
+                ("body800CoverConfig", i % 2 == 1),
+                ("body600CoverConfig", i % 2 == 0),
+                ("doorLeft", !bale),
+            ] {
+                assert_eq!(
+                    state[&(node, "visibilityActive")],
+                    if on { "true" } else { "false" },
+                    "{i}/{j}: {node}"
+                );
+            }
+            assert_eq!(
+                state[&("coverRack", "translationActive")],
+                if i % 2 == 0 {
+                    "0 1.601 2.311"
+                } else {
+                    "0 1.806 2.311"
+                }
+            );
+            assert_eq!(
+                state[&("colCoverRackFront", "compoundChildActive")],
+                if j == 2 { "true" } else { "false" }
+            );
+            cases += 1;
+            assert_eq!(
+                state[&("trailerAttacherJoint", "rotationActive")],
+                if matches!(i, 2 | 3) {
+                    "0 -90 0"
+                } else {
+                    "0 90 0"
+                }
+            );
+        }
+    }
+    assert_eq!(cases, 13);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Lokale FS22-Mods und Spielinstallationen"]
 fn lomma_and_deutz() -> Result<()> {
     let paths = PathConfig::default();

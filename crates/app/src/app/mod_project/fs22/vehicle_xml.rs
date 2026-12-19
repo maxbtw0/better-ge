@@ -1,6 +1,7 @@
 use super::{data_file, placeable, Document, Path, PathBuf, PathConfig, Result};
 use scene::MapDocument;
 use std::collections::BTreeMap;
+mod configurations;
 
 pub(super) fn prepare(
     xml: &mut Document,
@@ -10,6 +11,7 @@ pub(super) fn prepare(
     extras: &mut BTreeMap<PathBuf, PathBuf>,
     log: &mut Vec<String>,
 ) -> Result<()> {
+    configurations::convert(xml, scene, log)?;
     // XML paths start at the mod root, including for vehicles in subdirectories.
     let mut fallback = |name: &str| -> Result<Option<String>> {
         let name = name.trim().replace('\\', "/");
