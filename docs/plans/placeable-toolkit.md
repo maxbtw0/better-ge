@@ -31,6 +31,10 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
 - **Trigger** (2026-12-19, Wunsch des Nutzers): alle Trigger der XML nach Art (Tür/Tor, Befüllen, Abladen,
   Spieler, Licht, Tiere, Sonstige), Trigger-Shapes ohne XML-Eintrag und FS25-Trigger-Marker als Boxen bzw.
   Symbole im Viewport, je Art ein-/ausblendbar.
+- **Trigger-Symbole (Marker)** (2026-12-19): eigener Abschnitt. Node auswählen, Symbol aus den 16 Basegame-Markern
+  wählen (Liste mit Icon-Vorschau) → `<triggerMarkers><triggerMarker node filename>`; vorhandene umstellen oder
+  entfernen. Im Viewport als Billboard aus dem echten Icon-Atlas (Größe/Höhe/UV aus der Marker-i3d, additiv wie der
+  glowShader, ohne Pulsieren), per Schalter an/aus (`crates/app/src/marker_icons.rs`).
 - **Füllstände**: Schieberegler 0–100 % pro `fillPlane`/`foodPlane`/`strawPlane`/`waterPlane` (Y zwischen minY und
   maxY, `changeVisibility`), `simpleFillplane` nur an/aus. Haufen (`dynamicFillPlane`, `fillVolume`) werden nur gelistet.
 
@@ -42,7 +46,8 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
 - Lichter: Lichtergruppen (`<lights><group>`), `sharedLight`, `realLights` an/aus schalten.
 - `<clip>` (externe i3d-Animationen) in der Vorschau abspielen.
 - Sounds im Editor anhören (Templates liegen im verschlüsselten `dataS.gar`, Liste der Namen aus dem Basegame).
-- AI-Obstacles (`<ai><obstacles>` mit `animatedObject index`), Hotspots, Trigger-Marker.
+- AI-Obstacles (`<ai><obstacles>` mit `animatedObject index`), Hotspots.
+- Marker: Pulsieren und Punktlicht der Marker-i3d, Klick auf das Symbol im Viewport wählt den Node.
 - Haufen-Vorschau für `dynamicFillPlane`/`fillVolume`.
 - Nicht-ASCII-Zeichen: Placeable-XMLs sind UTF-8, `i3dxml` arbeitet in Latin-1. Bestehende Bytes bleiben exakt
   erhalten, neu geschriebene Werte mit Umlauten würden aber als Latin-1 kodiert. IDs sind bisher ASCII.

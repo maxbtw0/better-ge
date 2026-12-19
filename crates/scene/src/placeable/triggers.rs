@@ -144,13 +144,7 @@ pub fn triggers(map: &MapDocument, x: &PlaceableXml) -> Vec<Trigger> {
         if tag == "triggerMarker" {
             if let Some(r) = doc.get(el, "node") {
                 if let Some(n) = x.node(map, &r) {
-                    let icon = doc
-                        .get(el, "filename")
-                        .map(|f| {
-                            let stem = f.rsplit(['/', '\\']).next().unwrap_or(&f).trim_end_matches(".i3d").to_string();
-                            stem.strip_prefix("markerIcon").unwrap_or(&stem).to_string()
-                        })
-                        .unwrap_or_default();
+                    let icon = doc.get(el, "filename").map(|f| super::markers::icon_name(&f)).unwrap_or_default();
                     push(Trigger { kind: TriggerKind::Marker, node: n, reference: Some(r.into_owned()), label: icon }, &mut out);
                 }
             }

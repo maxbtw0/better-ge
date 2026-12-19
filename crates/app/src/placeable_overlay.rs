@@ -21,6 +21,10 @@ pub struct PlaceableViewState {
     pub show_triggers: bool,
     /// Ausgeblendete Trigger-Arten.
     pub hidden_triggers: HashSet<TriggerKind>,
+    /// FS25-Trigger-Marker als Symbol rendern.
+    pub show_marker_icons: bool,
+    /// Geladene Marker-Symbole.
+    pub icons: crate::marker_icons::MarkerIcons,
     /// Trigger der XML (Revision der Map, Liste) und lokale Mesh-Boxen je Node.
     cache: Option<(u64, Vec<Trigger>)>,
     boxes: HashMap<NodeId, Option<(Vec3, Vec3)>>,
@@ -34,6 +38,8 @@ impl Default for PlaceableViewState {
             hidden: HashSet::new(),
             show_triggers: true,
             hidden_triggers: HashSet::new(),
+            show_marker_icons: true,
+            icons: Default::default(),
             cache: None,
             boxes: HashMap::new(),
         }
@@ -61,6 +67,9 @@ impl PlaceableViewState {
         if !self.toolkit_open {
             return;
         }
+        if self.show_marker_icons {
+            self.paint_marker_icons(painter, o, view);
+        }
         if self.show_triggers {
             self.paint_triggers(painter, o, view);
         }
@@ -82,10 +91,10 @@ impl PlaceableViewState {
             let stroke = Stroke::new(if selected { 2.5 } else { 1.2 }, col);
             let name = o.map.name(t.node);
             if t.kind == TriggerKind::Marker {
+                // Position des Marker-Nodes (das Symbol selbst zeichnet paint_marker_icons)
                 if let Some(p) = proj(m.w_axis.truncate()) {
-                    painter.circle(p, 8.0, Color32::from_black_alpha(140), Stroke::new(1.5, col));
-                    painter.text(p, Align2::CENTER_CENTER, "!", FontId::proportional(11.0), col);
-                    painter.text(p + egui::vec2(11.0, 0.0), Align2::LEFT_CENTER, &t.label, font.clone(), col);
+                    painter.circle_stroke(p, 4.0, Stroke::new(1.5, col));
+                    painter.text(p + egui::vec2(7.0, 0.0), Align2::LEFT_CENTER, &t.label, font.clone(), col);
                 }
                 continue;
             }
@@ -116,6 +125,25 @@ impl PlaceableViewState {
                         painter.text(p + egui::vec2(7.0, -7.0), Align2::LEFT_BOTTOM, &name, font.clone(), col);
                     }
                 }
+            }
+        }
+    }
+
+    /// Marker-Symbole als Billboard über ihrem Node (Größe und Höhe aus der Marker-i3d).
+    fn paint_marker_icons(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
+        let Some(x) = o.map.placeable() else { return };
+        let ctx = painter.ctx().clone();
+        for mk in scene::placeable::markers::markers(x.doc()) {
+            let Some(n) = x.node(&o.map, &mk.node) else { continue };
+            let Some(m) = o.map.world_matrix(n) else { continue };
+            let Some(icon) = self.icons.get(&ctx, &o.map, &mk.filename) else { continue };
+            let center = m.transform_point3(icon.offset);
+            let (Some(c), Some(e)) = (view.project(center), view.project(center + view.right * icon.size * 0.5)) else { continue };
+            let half = (e - c).length().max(4.0);
+            let rect = egui::Rect::from_center_size(Pos2::new(c.x, c.y), egui::vec2(half * 2.0, half * 2.0));
+            painter.image(icon.texture.id(), rect, icon.uv, Color32::WHITE);
+            if o.map.selection.contains(n) {
+                painter.rect_stroke(rect.expand(2.0), 3.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
             }
         }
     }

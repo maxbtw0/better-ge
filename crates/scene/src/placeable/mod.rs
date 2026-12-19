@@ -15,6 +15,7 @@ pub mod animated;
 pub mod areas;
 pub mod fill;
 mod find;
+pub mod markers;
 pub mod triggers;
 
 use std::collections::HashMap;

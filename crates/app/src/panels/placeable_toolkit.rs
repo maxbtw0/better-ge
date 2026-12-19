@@ -11,6 +11,7 @@ use render::glam::{Vec3, Vec4Swizzles};
 use scene::placeable::animated::{self, AnimatedObject, Capture, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
 use scene::placeable::areas::{self, AreaKind};
 use scene::placeable::fill::{self, FillKind};
+use scene::placeable::markers::{marker_file, MARKER_ICONS};
 use scene::placeable::triggers::{Trigger, TriggerKind};
 use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
 use scene::{Command, MapDocument, NodeId, SceneError, Transform};
@@ -157,6 +158,7 @@ pub fn ui(
         section(ui, "animated", format!("{} Animated Objects", icons::DOOR_OPEN), true, |ui| animated_section(ui, st, o, theme, requests));
         section(ui, "areas", format!("{} Areas", icons::BOUNDING_BOX), true, |ui| areas_section(ui, st, view, o, theme, requests));
         section(ui, "triggers", format!("{} Trigger", icons::CURSOR_CLICK), false, |ui| triggers_section(ui, view, o, requests));
+        section(ui, "markers", format!("{} Trigger-Symbole (Marker)", icons::MAP_PIN), true, |ui| markers_section(ui, st, view, o, requests));
         section(ui, "fill", format!("{} Füllstände", icons::DROP_HALF), false, |ui| fill_section(ui, st, o, requests));
         section(ui, "lights", format!("{} Lichter", icons::LIGHTBULB), false, |ui| {
             ui.label(RichText::new("Folgt: Lichtergruppen an/aus schalten und Lichter zuordnen.").weak());
@@ -867,6 +869,81 @@ fn triggers_section(ui: &mut egui::Ui, view: &mut PlaceableViewState, o: &mut Op
                     });
                 }
             });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- Marker
+
+/// Vorschaubild eines Marker-Symbols (oder ein Platzhalter).
+fn marker_thumb(ui: &mut egui::Ui, view: &mut PlaceableViewState, map: &MapDocument, filename: &str, size: f32) {
+    match view.icons.get(ui.ctx(), map, filename) {
+        Some(icon) => {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            ui.painter().rect_filled(rect, 3.0, Color32::from_gray(25));
+            ui.painter().image(icon.texture.id(), rect, icon.uv, Color32::WHITE);
+        }
+        None => {
+            ui.add_sized([size, size], egui::Label::new(icons::QUESTION));
+        }
+    }
+}
+
+/// Auswahlliste der Basegame-Symbole; gibt den gewählten Dateinamen zurück.
+fn marker_combo(ui: &mut egui::Ui, view: &mut PlaceableViewState, map: &MapDocument, id: impl std::hash::Hash + std::fmt::Debug, current: Option<&str>) -> Option<String> {
+    let mut chosen = None;
+    let text = current.map(scene::placeable::markers::icon_name).unwrap_or_else(|| "Symbol wählen…".into());
+    egui::ComboBox::from_id_salt(id).width(130.0).selected_text(text).height(420.0).show_ui(ui, |ui| {
+        for name in MARKER_ICONS {
+            let file = marker_file(name);
+            ui.horizontal(|ui| {
+                marker_thumb(ui, view, map, &file, 22.0);
+                if ui.selectable_label(current == Some(file.as_str()), *name).clicked() {
+                    chosen = Some(file.clone());
+                }
+            });
+        }
+    });
+    chosen
+}
+
+fn markers_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut PlaceableViewState, o: &mut OpenMap, requests: &mut Vec<PanelRequest>) {
+    let list = o.map.placeable().map(|x| scene::placeable::markers::markers(x.doc())).unwrap_or_default();
+    ui.checkbox(&mut view.show_marker_icons, "Symbole im Viewport rendern")
+        .on_hover_text("Zeigt die FS25-Marker (z. B. Milch, Futter) wie im Spiel über ihrem Node");
+    let sel = selected_one(&o.map);
+    ui.horizontal(|ui| {
+        let label = match sel {
+            Some(n) => format!("Für „{}“:", o.map.name(n)),
+            None => "Node auswählen, dann Symbol:".into(),
+        };
+        ui.add(egui::Label::new(RichText::new(label).weak()).truncate());
+    });
+    ui.add_enabled_ui(sel.is_some(), |ui| {
+        if let (Some(file), Some(n)) = (marker_combo(ui, view, &o.map, "marker_new", None), sel) {
+            let r = o.map.edit_placeable("Trigger-Symbol", |x, map| x.set_marker(map, n, &file));
+            report(st, "Trigger-Symbol", r, |_| format!("{} an „{}“", scene::placeable::markers::icon_name(&file), o.map.name(n)));
+        }
+    });
+    if list.is_empty() {
+        ui.label(RichText::new("Noch keine Trigger-Symbole.").weak());
+        return;
+    }
+    ui.add_space(4.0);
+    for mk in &list {
+        ui.horizontal(|ui| {
+            marker_thumb(ui, view, &o.map, &mk.filename, 22.0);
+            if let Some(file) = marker_combo(ui, view, &o.map, ("marker", mk.el), Some(&mk.filename)) {
+                let el = mk.el;
+                let r = o.map.edit_placeable("Trigger-Symbol", |x, _| x.set_marker_file(el, &file));
+                report(st, "Trigger-Symbol", r, |_| format!("Symbol {}", scene::placeable::markers::icon_name(&file)));
+            }
+            if ui.small_button(icons::X).on_hover_text("Symbol entfernen (der Node bleibt)").clicked() {
+                let el = mk.el;
+                let r = o.map.edit_placeable("Trigger-Symbol entfernen", |x, _| x.remove_marker(el));
+                report(st, "Trigger-Symbol", r, |_| "entfernt".into());
+            }
+            node_link(ui, o, &mk.node, requests);
+        });
     }
 }
 

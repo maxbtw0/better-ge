@@ -536,3 +536,29 @@ fn triggers_by_kind() {
     assert_eq!(t.iter().find(|t| t.kind == Load).unwrap().label, "loadTrigger · MILK BUFFALOMILK");
     assert_eq!(t[0].label, "Door05 · controls");
 }
+
+#[test]
+fn trigger_markers_set_change_remove() {
+    use super::markers::{self, marker_file};
+    let dir = scratch("markers");
+    let mut m = with_xml(&dir);
+    let trig = node(&m, "doorTrigger01");
+    assert_eq!(markers::icon_name("$data/shared/assets/marker/markerIconMilk.i3d"), "Milk");
+    assert_eq!(markers::icon_name("my/own/icon.i3d"), "icon");
+    let el = m.edit_placeable("Marker", |x, map| x.set_marker(map, trig, &marker_file("Milk"))).unwrap();
+    let text = m.placeable().unwrap().doc().write();
+    assert!(text.contains("<triggerMarkers>\n        <triggerMarker node=\"doorTrigger01\" filename=\"$data/shared/assets/marker/markerIconMilk.i3d\"/>\n    </triggerMarkers>"), "{text}");
+    assert!(text.contains("<i3dMapping id=\"doorTrigger01\""), "{text}");
+    // derselbe Node: Eintrag wird umgestellt, nicht verdoppelt
+    let el2 = m.edit_placeable("Marker", |x, map| x.set_marker(map, trig, &marker_file("Food"))).unwrap();
+    assert_eq!(el, el2);
+    let list = markers::markers(m.placeable().unwrap().doc());
+    assert_eq!(list.len(), 1);
+    assert_eq!(markers::icon_name(&list[0].filename), "Food");
+    m.edit_placeable("Marker", |x, _| x.set_marker_file(el, &marker_file("Water"))).unwrap();
+    assert_eq!(markers::icon_name(&markers::markers(m.placeable().unwrap().doc())[0].filename), "Water");
+    m.edit_placeable("Marker entfernen", |x, _| x.remove_marker(el)).unwrap();
+    assert!(!m.placeable().unwrap().doc().write().contains("triggerMarkers"));
+    m.undo();
+    assert_eq!(markers::markers(m.placeable().unwrap().doc()).len(), 1);
+}
