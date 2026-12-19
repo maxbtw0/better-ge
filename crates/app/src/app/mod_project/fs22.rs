@@ -620,6 +620,25 @@ mod tests {
         let old = Path::new("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
         let main = convert(&desc, &dest, &paths, old)?;
         let xml = Document::load(dest.join("husbandryCowLarge4.xml"))?;
+        for tag in ["storage", "loadTrigger", "unloadTrigger"] {
+            let types = xml
+                .iter_tag(tag)
+                .filter_map(|n| xml.get_raw(n, "fillTypes"))
+                .find(|s| s.split_whitespace().any(|t| t == "MILK"))
+                .unwrap();
+            assert_eq!(
+                types
+                    .split_whitespace()
+                    .filter(|&t| t == "BUFFALOMILK")
+                    .count(),
+                1,
+                "{tag}"
+            );
+        }
+        assert!(xml
+            .iter_tag("capacity")
+            .any(|n| xml.get_raw(n, "fillType") == Some("BUFFALOMILK")
+                && xml.get_raw(n, "capacity") == Some("33750")));
         let nav = xml.iter_tag("navigation").next().unwrap();
         assert_eq!(xml.get_raw(nav, "filename"), Some("navmehs.i3d"));
         assert_eq!(xml.get_raw(nav, "rootNode"), Some("doorsfront"));

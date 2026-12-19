@@ -135,6 +135,42 @@ fn add(xml: &mut Document, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) ->
     Ok(child)
 }
 
+fn buffalo_milk(xml: &mut Document, husbandry: NodeId) -> Result<()> {
+    for node in xml.descendants(husbandry).collect::<Vec<_>>() {
+        if !matches!(
+            xml.tag(node),
+            "storage" | "loadingStation" | "unloadingStation" | "loadTrigger" | "unloadTrigger"
+        ) {
+            continue;
+        }
+        let types = xml.get_raw(node, "fillTypes").unwrap_or("");
+        let has = |name| types.split_whitespace().any(|t| t == name);
+        if has("MILK") && !has("BUFFALOMILK") {
+            xml.set(node, "fillTypes", &format!("{types} BUFFALOMILK"));
+        }
+        if xml.tag(node) == "storage" {
+            let capacity = |kind| {
+                xml.children(node)
+                    .find(|&n| xml.tag(n) == "capacity" && xml.get_raw(n, "fillType") == Some(kind))
+            };
+            if capacity("BUFFALOMILK").is_none() {
+                if let Some(value) = capacity("MILK")
+                    .and_then(|n| xml.get_raw(n, "capacity"))
+                    .map(str::to_owned)
+                {
+                    add(
+                        xml,
+                        node,
+                        "capacity",
+                        &[("fillType", "BUFFALOMILK"), ("capacity", &value)],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn husbandry(
     xml: &mut Document,
     map: &MapDocument,
@@ -206,7 +242,10 @@ fn husbandry(
     }
     let root = xml.root();
     match xml.get_raw(root, "type") {
-        Some("cowHusbandry") => xml.set(root, "type", "cowHusbandryBarnMilk"),
+        Some("cowHusbandry") => {
+            xml.set(root, "type", "cowHusbandryBarnMilk");
+            buffalo_milk(xml, h)?;
+        }
         Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
             xml.set(root, "type", "chickenHusbandryPasture")
         }
@@ -333,6 +372,28 @@ mod tests {
                 ("0x20000000", "0x10000")
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn buffalo_capacity_and_unrelated_triggers_are_preserved() -> Result<()> {
+        let mut xml = Document::parse(
+            r#"<husbandry>
+            <storage fillTypes="MILK BUFFALOMILK"><capacity fillType="MILK" capacity="50"/><capacity fillType="BUFFALOMILK" capacity="20"/></storage>
+            <loadingStation fillTypes="MILK"><loadTrigger fillTypes="LIQUIDMANURE"/></loadingStation>
+            <unloadingStation><unloadTrigger fillTypes="MILK STRAW"/></unloadingStation>
+        </husbandry>"#,
+        )?;
+        let h = xml.root();
+        buffalo_milk(&mut xml, h)?;
+        let once = xml.write();
+        buffalo_milk(&mut xml, h)?;
+        assert_eq!(xml.write(), once);
+        assert_eq!(xml.iter_tag("capacity").count(), 2);
+        assert!(once.contains(r#"fillType="BUFFALOMILK" capacity="20""#));
+        assert!(once.contains(r#"loadTrigger fillTypes="LIQUIDMANURE""#));
+        assert!(once.contains(r#"loadingStation fillTypes="MILK BUFFALOMILK""#));
+        assert!(once.contains(r#"unloadTrigger fillTypes="MILK STRAW BUFFALOMILK""#));
         Ok(())
     }
 
