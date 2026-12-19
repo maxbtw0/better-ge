@@ -1,5 +1,6 @@
 use super::*;
 
+mod dependencies;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ impl Kind {
     }
 }
 
+#[derive(Clone)]
 struct Entry {
     path: PathBuf,
     kind: Kind,
@@ -282,12 +284,60 @@ impl Plan {
             .into_iter()
             .collect::<BTreeSet<_>>();
         let mut generated = vehicle::Details::default();
-        for (scene, entries) in &self.jobs {
+        let mut jobs = self.jobs.clone();
+        let mut dependencies = BTreeSet::new();
+        for entry in self
+            .jobs
+            .values()
+            .flatten()
+            .filter(|e| e.kind == Kind::Vehicle)
+        {
+            let config = read(&root.join(&entry.path))?;
+            for n in config
+                .iter()
+                .filter(|&n| matches!(config.tag(n), "wheel" | "sharedLight" | "sounds"))
+            {
+                if let Some(name) = config.get(n, "filename") {
+                    if !name.starts_with('$') && name.to_ascii_lowercase().ends_with(".xml") {
+                        if let Ok(path) = local(root, &name) {
+                            dependencies.insert(path);
+                        }
+                    }
+                }
+            }
+        }
+        for path in dependencies {
+            let mut aux = read(&path)?;
+            let before = aux.write();
+            match aux.tag(aux.root()) {
+                "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut log)?,
+                "sounds" => {
+                    vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
+                }
+                _ => {}
+            }
+            for file in dependencies::scenes(&aux, root)? {
+                jobs.entry(file).or_default();
+            }
+            if aux.write() != before {
+                let bytes = if std::str::from_utf8(&fs::read(&path)?).is_ok() {
+                    aux.write().into_bytes()
+                } else {
+                    aux.to_bytes()?
+                };
+                changes.insert(path.strip_prefix(root)?.to_owned(), bytes);
+                log.push(format!(
+                    "XML angepasst – {}",
+                    path.strip_prefix(root)?.display()
+                ));
+            }
+        }
+        for (scene, entries) in &jobs {
             let path = root.join(scene);
             remaining.remove(&path);
             let mut xml = Document::load(&path)?;
             let mut roles = placeable::Roles::new();
-            let kind = entries[0].kind;
+            let kind = entries.first().map_or(Kind::Vehicle, |entry| entry.kind);
             log.push(format!("\n{} · {}", kind.label(), scene.display()));
             let outcome = (|| -> Result<()> {
                 let mut configs = Vec::new();
@@ -311,6 +361,9 @@ impl Plan {
                             }
                         }
                         Kind::Vehicle => {
+                            if materials {
+                                vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
+                            }
                             vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
@@ -352,6 +405,15 @@ impl Plan {
                     )?;
                     if materials && kind != Kind::Map {
                         let mut slots = vehicle::Slots::default();
+                        if let Some(group) = meta.find(meta.root(), "brandColors") {
+                            for c in meta.children(group) {
+                                if let (Some(name), Some(value)) =
+                                    (meta.get_raw(c, "name"), meta.get_raw(c, "value"))
+                                {
+                                    slots.brand_colors.insert(name.into(), value.into());
+                                }
+                            }
+                        }
                         if let Some(bytes) = vehicle::materials(
                             &mut xml,
                             &binary,
@@ -369,7 +431,7 @@ impl Plan {
                             }
                             if kind == Kind::Vehicle {
                                 for (_, config, _) in &mut configs {
-                                    slots.colors(config, &xml, &mut log)?;
+                                    slots.colors(config, &mut xml, &mut log)?;
                                 }
                             }
                         }
@@ -430,7 +492,7 @@ impl Plan {
         }
         log.push(format!(
             "\n{} Szenen geschrieben. Ingame-Test offen.",
-            self.jobs.len()
+            jobs.len()
         ));
         let mut report = log.join("\n");
         let sidecar = dest.with_extension("conversion.log");
@@ -487,6 +549,7 @@ impl Dialog {
         &mut self,
         ctx: &egui::Context,
         paths: &PathConfig,
+        fs22_dir: &Path,
     ) -> (bool, Option<PathBuf>) {
         let mut close = false;
         let mut open = None;
@@ -508,7 +571,13 @@ impl Dialog {
         let busy = self.worker.is_some();
         let done = self.dest.is_some() && !busy;
         let modal = egui::Modal::new(egui::Id::new("fs22-pack")).show(ctx, |ui| {
-            self.body(ui, paths, busy, done, &mut close, &mut open)
+            let old = if fs22_dir.as_os_str().is_empty() {
+                crate::config::detect_fs22(paths.data_dir.parent().unwrap_or(&paths.data_dir))
+            } else {
+                fs22_dir.to_owned()
+            }
+            .join("data");
+            self.body(ui, paths, &old, busy, done, &mut close, &mut open)
         });
         (
             close || (!busy && self.worker.is_none() && modal.should_close()),
@@ -520,6 +589,7 @@ impl Dialog {
         &mut self,
         ui: &mut egui::Ui,
         paths: &PathConfig,
+        old: &Path,
         busy: bool,
         done: bool,
         close: &mut bool,
@@ -602,8 +672,8 @@ impl Dialog {
                         let paths=paths.clone();
                         let materials=self.materials;
                         ui.ctx().request_repaint();
+                        let old=old.to_owned();
                         self.worker=Some(std::thread::spawn(move||{
-                            let old=old_data(&paths);
                             plan.write(&dest,&paths,&old,materials).map_err(|e|e.to_string())
                         }));
                     }
@@ -612,7 +682,7 @@ impl Dialog {
                 if ui.button("Protokoll speichern …").clicked(){
                     if let Some(p)=rfd::FileDialog::new().set_file_name("Konvertierung.log").save_file(){
                         let report=self.log.clone().unwrap_or_else(||self.plan.preview());
-                        let protected=paths.is_protected(&p)||PathConfig::with_data_dir(old_data(paths)).is_protected(&p);
+                        let protected=paths.is_protected(&p)||PathConfig::with_data_dir(old).is_protected(&p);
                         if protected || fs::File::create_new(&p).and_then(|mut f|f.write_all(report.as_bytes())).is_err(){
                             self.log=Some(format!("{report}\nBitte einen neuen Dateinamen außerhalb der Spielordner wählen."));
                         }

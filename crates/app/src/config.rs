@@ -110,6 +110,7 @@ pub struct AppConfig {
     pub toolbar: crate::toolbar::ToolbarConfig,
     /// Installationsordner des Basisspiels (`$data` = `<game_dir>/data`, Shader unter `data/shaders`).
     pub game_dir: PathBuf,
+    pub fs22_dir: PathBuf,
     /// Fester Pfad zu `blender.exe` (`None` = neueste gefundene Installation).
     pub blender_path: Option<PathBuf>,
     /// Terrain-Pinsel: Einstellungen je Reiter und Voreinstellungen.
@@ -195,7 +196,11 @@ impl AppConfig {
 
     /// `$data`-Auflösung und Schreibschutz aus dem Basegame-Pfad.
     pub fn paths(&self) -> scene::PathConfig {
-        scene::PathConfig::with_game_dir(&self.game_dir)
+        let mut paths = scene::PathConfig::with_game_dir(&self.game_dir);
+        if !self.fs22_dir.as_os_str().is_empty() {
+            paths.protected_dirs.push(self.fs22_dir.clone());
+        }
+        paths
     }
 
     /// Überträgt die gespeicherten Darstellungsoptionen in die Renderer-Einstellungen.
@@ -322,10 +327,35 @@ impl Default for AppConfig {
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
+            fs22_dir: detect_fs22(Path::new(scene::paths::DEFAULT_GAME_DIR)),
             blender_path: None,
             brushes: Default::default(),
         }
     }
+}
+
+/// Check the FS25 library first, then the libraries registered in Steam.
+pub fn detect_fs22(game: &Path) -> PathBuf {
+    let folder = "Farming Simulator 22";
+    let sibling = game.parent().unwrap_or(game).join(folder);
+    if sibling.join("data/shaders").is_dir() {
+        return sibling;
+    }
+    let steam = Path::new(scene::paths::DEFAULT_GAME_DIR).ancestors().nth(2).unwrap();
+    if let Ok(vdf) = std::fs::read_to_string(steam.join("libraryfolders.vdf")) {
+        for line in vdf.lines() {
+            let mut fields = line.split('"');
+            if fields.nth(1) == Some("path") {
+                if let Some(path) = fields.nth(1) {
+                    let candidate = PathBuf::from(path.replace("\\\\", "\\")).join("steamapps/common").join(folder);
+                    if candidate.join("data/shaders").is_dir() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    sibling
 }
 
 /// Pfad der Konfigurationsdatei. `BETTEREDITOR_CONFIG` überschreibt ihn (Tests/Benchmarks, ohne die

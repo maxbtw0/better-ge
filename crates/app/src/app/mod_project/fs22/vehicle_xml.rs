@@ -60,15 +60,75 @@ pub(super) fn prepare(
             }
         }
         match xml.tag(n) {
-            "sound" | "actionSound" | "work" => {
+            "sound"
+            | "actionSound"
+            | "work"
+            | "attachSound"
+            | "attach"
+            | "hydraulic"
+            | "dischargeStateSound"
+            | "waterSplash"
+            | "toggleLights"
+            | "turnLight" => {
                 let new = match xml.get_raw(n, "template") {
                     Some("defaultHydraulicSound") => "hydraulicOpen02",
                     Some("hydraulicLayerTone") => "hydraulicClose01",
                     Some("FORAGE_WAGON_01") => "tractorPTO",
+                    Some("ATTACH_01") => "attach01",
+                    Some("WATER_SPLASH_01") => "waterSplash01",
+                    Some("SWITCH_01") => "switch01",
+                    Some("SWITCH_TURNLIGHT_JD") => "switchTurnlightJD",
                     _ => continue,
                 };
                 xml.set(n, "template", new);
                 sounds += 1;
+            }
+            "joint" if xml.get_raw(n, "rotDriveRotation") == Some("- - 0") => {
+                xml.set(n, "rotDriveRotation", "0 0 0");
+            }
+            "topArm" => {
+                let new = match xml.get_raw(n, "filename") {
+                    Some("$data/shared/assets/upperLinks/walterscheid02.i3d") => {
+                        Some("walterscheidSO_65_660")
+                    }
+                    Some("$data/shared/assets/upperLinks/walterscheid01.i3d") => {
+                        Some("walterscheidSO_65_460")
+                    }
+                    _ => None,
+                };
+                if let Some(model) = new {
+                    let path = format!("shared/assets/upperLinks/{model}.xml");
+                    if paths.data_dir.join(&path).is_file() {
+                        xml.set(n, "filename", &format!("$data/{path}"));
+                        if let Some(parent) = xml.parent(n) {
+                            if let Some(bottom) = xml.find(parent, "bottomArm") {
+                                if xml.get_raw(bottom, "categoryRange").is_none()
+                                    && xml.get_raw(bottom, "widthRange").is_none()
+                                {
+                                    xml.set(bottom, "categoryRange", "2");
+                                    log.push(
+                                        "Prüfen – Unterlenker auf Kategorie II voreingestellt"
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(color) = xml.get_raw(n, "color").map(str::to_owned) {
+                    if !color.contains(' ') && xml.get_raw(n, "materialTemplateName").is_none() {
+                        xml.set(n, "materialTemplateName", &color);
+                        xml.remove_attr(n, "color");
+                    }
+                }
+            }
+            "fillUnit"
+                if xml
+                    .get_raw(n, "fillTypes")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("diesel"))
+                    && xml.find(n, "exactFillRootNode").is_none() =>
+            {
+                log.push("Prüfen – Tankstutzen für Diesel fehlt (exactFillRootNode). Position am Modell festlegen.".into());
             }
             "animationNode"
                 if xml.get_raw(n, "class") == Some("ScrollingAnimation")

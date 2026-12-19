@@ -41,6 +41,7 @@ pub struct Settings {
     pub keybinds: Keybinds,
     pub toolbar: ToolbarConfig,
     pub game_dir: PathBuf,
+    pub fs22_dir: PathBuf,
     pub blender_path: Option<PathBuf>,
     pub show_terrain: bool,
     pub hide_decal_meshes: bool,
@@ -91,6 +92,7 @@ impl From<&AppConfig> for Settings {
             keybinds: config.keybinds.clone(),
             toolbar: config.toolbar.clone(),
             game_dir: config.game_dir.clone(),
+            fs22_dir: config.fs22_dir.clone(),
             blender_path: config.blender_path.clone(),
             show_terrain: config.show_terrain,
             hide_decal_meshes: config.hide_decal_meshes,
@@ -142,6 +144,7 @@ impl Settings {
         config.keybinds.clone_from(&self.keybinds);
         config.toolbar.clone_from(&self.toolbar);
         config.game_dir.clone_from(&self.game_dir);
+        config.fs22_dir = normalize_game_dir(&self.fs22_dir);
         config.blender_path.clone_from(&self.blender_path);
         config.show_terrain = self.show_terrain;
         config.hide_decal_meshes = self.hide_decal_meshes;
@@ -981,6 +984,30 @@ impl SettingsWindow {
         });
         widgets::callout(ui, theme, icons::INFO, "Das Basisspiel wird nur gelesen; Speichern in diesen Ordner ist gesperrt. Referenzierte i3ds einer offenen Map folgen erst nach erneutem Öffnen.");
         let d = &mut self.draft;
+        card(ui, theme, "Farming Simulator 22", |ui| {
+            ui.label("Spielordner für die Konvertierung von LS22-Mods (optional)");
+            ui.horizontal(|ui| {
+                let mut text = d.fs22_dir.display().to_string();
+                if ui.add(egui::TextEdit::singleline(&mut text).desired_width((ui.available_width()-230.0).max(160.0))).changed() {
+                    d.fs22_dir = PathBuf::from(text.trim());
+                }
+                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
+                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("LS22-Spielordner oder data wählen"), &d.fs22_dir);
+                    if let Some(p) = dialog.pick_folder() {
+                        d.fs22_dir = normalize_game_dir(&p);
+                    }
+                }
+                if ui.button("Erkennen").clicked() {
+                    d.fs22_dir = crate::config::detect_fs22(&d.game_dir);
+                }
+            });
+            let dir = normalize_game_dir(&d.fs22_dir);
+            if dir == d.game_dir || game_dir_status(&dir).is_err() {
+                widgets::callout(ui, theme, icons::WARNING, "LS22-Datenordner fehlt oder entspricht LS25. Fehlende Texturen können dann nicht übernommen werden.");
+            } else {
+                hint(ui, theme, icons::CHECK_CIRCLE, &format!("LS22-Datenordner gefunden · {}", dir.join("data").display()));
+            }
+        });
         card(ui, theme, "Blender", |ui| {
             ui.label(RichText::new("blender.exe").color(theme.text_strong.c()));
             ui.label(
@@ -1643,11 +1670,20 @@ mod tests {
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Pfade").is_none());
         window.draft.game_dir = dir.clone();
+        let fs22 = dir.with_extension("ls22");
+        std::fs::create_dir_all(fs22.join("data/shaders")).unwrap();
+        window.draft.fs22_dir = fs22.join("data");
         let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
             panic!("Entwurf wird gespeichert");
         };
         settings.write_to(&mut config);
         assert_eq!(config.game_dir, dir);
+        assert_eq!(config.fs22_dir, fs22);
+        assert!(config.paths().is_protected(&fs22.join("data/test.i3d")));
+        let saved = dir.join("paths.ron");
+        config.save_to(&saved).unwrap();
+        assert_eq!(AppConfig::load_from(&saved).unwrap().unwrap().fs22_dir, fs22);
+        let _ = std::fs::remove_dir_all(&fs22);
         assert_eq!(config.paths().data_dir, dir.join("data"));
         assert!(config.paths().is_protected(&shaders.join("a.xml")));
         let _ = std::fs::remove_dir_all(&dir);

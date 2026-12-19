@@ -2,6 +2,79 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+#[ignore = "Lokale FS22-Mods und Spielinstallationen"]
+fn lomma_and_deutz() -> Result<()> {
+    let paths = PathConfig::default();
+    let dir = std::env::var_os("BETTERGE_VEHICLE_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("vehicle_mods"));
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    for model in ["lommaZDK1802Pack", "deutzAgroStar661"] {
+        let name = format!("FS22_{model}_betterGE");
+        let root = if repo.join(&name).is_dir() {
+            repo.join(&name)
+        } else {
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+                .join("Desktop")
+                .join(&name)
+        };
+        let dest = dir.join(format!("FS25_{model}"));
+        let plan = Plan::scan(&root.join("modDesc.xml"))?;
+        plan.write(&dest, &paths, &old_data(&paths), true)?;
+        if model.starts_with("lomma") {
+            for file in super::super::super::files(&dest.join("shared/wheels"), "xml")? {
+                let wheel = read(&file)?;
+                let tire = wheel.iter_tag("tire").next().unwrap();
+                let path = wheel.get_raw(tire, "filename").unwrap();
+                assert!(paths.resolve(&dest, path).is_file(), "{path}");
+                assert!(wheel.write().contains("shared/wheels/lommaRims.i3d"));
+            }
+            for f in super::super::super::files(&dest.join("shared"), "i3d")? {
+                let scene = Document::load(f)?;
+                assert!(!scene
+                    .write()
+                    .contains("customShaderVariation=\"staticLight\""));
+                assert!(!scene
+                    .write()
+                    .contains("customShaderVariation=\"colorMask\""));
+            }
+        } else {
+            let sounds = read(&dest.join("sounds/deutz_agrostar_661_sounds.xml"))?;
+            assert!(sounds.write().contains("waterSplash01"));
+            let scene = Document::load(dest.join("deutzAgroStar661.i3d"))?;
+            assert!(!scene.write().contains("collisionMask=\"2105410\""));
+            assert!(scene.write().contains("staticLight_vertex"));
+            let dash = scene
+                .iter_tag("Shape")
+                .find(|&n| scene.get_raw(n, "name") == Some("dashboard"))
+                .unwrap();
+            let mat = scene
+                .iter_tag("Material")
+                .find(|&m| scene.get_raw(m, "materialId") == scene.get_raw(dash, "materialIds"))
+                .unwrap();
+            assert!(scene
+                .children(mat)
+                .any(|n| scene.get_raw(n, "name") == Some("lightControl")));
+        }
+        for e in plan.jobs.values().flatten() {
+            let xml = read(&dest.join(&e.path))?.write();
+            for key in [
+                "LOMMA_RED",
+                "LOMMA_GREEN",
+                "<baseMaterial>",
+                "ATTACH_01",
+                "hydraulicLayerTone",
+                "- - 0",
+                "walterscheid02.i3d",
+            ] {
+                assert!(!xml.contains(key), "{model}: {key}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn vehicle_xml_without_material_conversion() -> Result<()> {
     let dir = temp_dir("vehicle_config");
     let old = dir.join("old");

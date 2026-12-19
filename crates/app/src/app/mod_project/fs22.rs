@@ -17,18 +17,9 @@ fn suggested_name(stem: &str) -> String {
     format!("FS25_{name}")
 }
 
+#[cfg(test)]
 fn old_data(paths: &PathConfig) -> PathBuf {
-    let mut old = PathBuf::from("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
-    if !old.is_dir() {
-        old = paths
-            .data_dir
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new(""))
-            .join("Farming Simulator 22/data");
-    }
-
-    old
+    crate::config::detect_fs22(paths.data_dir.parent().unwrap()).join("data")
 }
 
 fn local(root: &Path, name: &str) -> Result<PathBuf> {
@@ -504,7 +495,7 @@ mod tests {
         let dest = std::env::var_os("BETTERGE_COWSHED_OUTPUT")
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.join("FS25_largeCowshed3_3"));
-        let old = Path::new("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
+        let old = &old_data(&paths);
         let main = convert(&desc, &dest, &paths, old)?;
         let xml = Document::load(dest.join("husbandryCowLarge4.xml"))?;
         for tag in ["storage", "loadTrigger", "unloadTrigger"] {

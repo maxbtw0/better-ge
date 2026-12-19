@@ -2113,7 +2113,7 @@ impl BetterGeApp {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(dialog) = &mut self.conversion {
-            let (close, scene) = dialog.show(ctx, &self.config.paths());
+            let (close, scene) = dialog.show(ctx, &self.config.paths(), &self.config.fs22_dir);
             if close { self.conversion = None; }
             if let Some(p) = scene { self.request(ctx, PendingAction::Open(Some(p))); }
             return;

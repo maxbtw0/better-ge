@@ -460,8 +460,7 @@ mod tests {
     #[test]
     #[ignore = "Installierte FS22- und FS25-Basisspiele"]
     fn installed_buildings() -> Result<()> {
-        let data =
-            std::path::Path::new("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
+        let data = super::super::old_data(&PathConfig::default());
         for name in [
             "groha/variko",
             "lizard/workshop",

@@ -12,7 +12,7 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
             continue;
         };
         let preset = match mask {
-            "2109442" if vehicle => "VEHICLE",
+            "2109442" | "2105410" if vehicle => "VEHICLE",
             "1073741824" if vehicle => "EXACT_FILL_ROOT_NODE",
             "1048576" => "PLAYER_TRIGGER",
             "3145728" => "PLAYER_VEHICLE_TRIGGER",
@@ -206,8 +206,11 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
 fn variation(old: &str) -> Option<&'static str> {
     Some(match old {
         "" | "colorMask" => "",
-        "Decal" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
-        "Decal_normalThirdUV" => "vmaskUV2_normalUV3",
+        "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
+        "Decal_normalThirdUV" | "Decal_normalThirdUV_colorMask" => "vmaskUV2_normalUV3",
+        "staticLight" => "staticLight_vertex",
+        "reflector_colorMask" => "reflector",
+        "tirePressureDeformation" => "tirePressureDeformation",
         "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
         "uvScroll_colorMask" => "uvTransform",
         _ => return None,
@@ -255,6 +258,7 @@ fn apply(
     for n in xml.children(m).collect::<Vec<_>>() {
         match xml.get_raw(n, "name").unwrap_or("") {
             "mTrackArray" => xml.set(n, "name", "trackArray"),
+            "lightControl" if new == "staticLight_vertex" => xml.set(n, "name", "lightIds0"),
             "dirtColor" | "offsetUV" => {
                 let value = xml
                     .get_raw(n, "value")
@@ -286,6 +290,10 @@ fn apply(
             ));
             "metalPainted"
         })
+    } else if new == "tirePressureDeformation" {
+        "rubberBlack"
+    } else if new == "staticLight_vertex" {
+        "plasticPainted"
     } else {
         // A diffuse texture (including an alpha decal) still needs FS25 detail maps.
         "calibratedPaint"
@@ -349,6 +357,82 @@ fn next_id(xml: &Document, tag: &str, key: &str) -> Result<u32> {
         .ok_or_else(|| "Keine freie ID".into())
 }
 
+// An EMITTER needs a controllable shader. A shared plain material may also
+// be used by unrelated decals, so assign a separate copy to the dashboard.
+pub(super) fn dashboards(
+    config: &Document,
+    scene: &mut Document,
+    paths: &scene::PathConfig,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let emitters = config
+        .iter_tag("dashboard")
+        .filter(|&n| config.get_raw(n, "displayType") == Some("EMITTER"))
+        .filter_map(|n| config.get_raw(n, "node"))
+        .collect::<Vec<_>>();
+    if emitters.is_empty() {
+        return Ok(());
+    }
+    let map = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
+    for link in emitters {
+        let Ok(node) = super::placeable::resolve(config, &map, link) else {
+            continue;
+        };
+        let Some(id) = scene.get_raw(node, "materialIds") else {
+            continue;
+        };
+        let Some(mat) = scene
+            .iter_tag("Material")
+            .find(|&m| scene.get_raw(m, "materialId") == Some(id))
+        else {
+            continue;
+        };
+        if scene.get_raw(mat, "customShaderId").is_some() || scene.find(mat, "Texture").is_none() {
+            continue;
+        }
+        let existing = scene
+            .iter_tag("File")
+            .find(|&f| scene.get_raw(f, "filename") == Some("$data/shaders/glowShader.xml"));
+        let shader = if let Some(f) = existing {
+            scene.get_raw(f, "fileId").ok_or("fileId fehlt")?.to_owned()
+        } else {
+            let id = next_id(scene, "File", "fileId")?.to_string();
+            let file = scene.create_element_with(
+                "File",
+                &[
+                    ("fileId", &id),
+                    ("filename", "$data/shaders/glowShader.xml"),
+                ],
+            );
+            scene.append_child(
+                scene.find(scene.root(), "Files").ok_or("Files fehlt")?,
+                file,
+            )?;
+            id
+        };
+        let copy = scene.copy_subtree(map.document(), mat)?;
+        let id = next_id(scene, "Material", "materialId")?.to_string();
+        scene.set(copy, "name", &format!("{link}_emitter"));
+        scene.set(copy, "materialId", &id);
+        scene.set(copy, "customShaderId", &shader);
+        scene.set(copy, "customShaderVariation", "staticLight");
+        let control = scene.create_element_with(
+            "CustomParameter",
+            &[("name", "lightControl"), ("value", "0")],
+        );
+        scene.append_child(copy, control)?;
+        scene.append_child(
+            scene
+                .find(scene.root(), "Materials")
+                .ok_or("Materials fehlt")?,
+            copy,
+        )?;
+        scene.set(node, "materialIds", &id);
+        log.push(format!("Instrumentenbeleuchtung {link} → glowShader"));
+    }
+    Ok(())
+}
+
 // Move the entire UV set by one integer offset. Never use fract() per vertex:
 // normal maps and vmasks must retain their interpolation across tile edges.
 fn dry(uv: &mut [[f32; 2]]) {
@@ -365,6 +449,7 @@ fn dry(uv: &mut [[f32; 2]]) {
 pub(super) struct Slots {
     by_name: BTreeMap<(String, u8), Vec<String>>,
     by_shape: BTreeMap<(u32, u8), String>,
+    pub(super) brand_colors: BTreeMap<String, String>,
 }
 
 pub(super) fn materials(
@@ -594,7 +679,7 @@ impl Slots {
     pub(super) fn colors(
         &self,
         x: &mut Document,
-        scene: &Document,
+        scene: &mut Document,
         log: &mut Vec<String>,
     ) -> Result<()> {
         if self.by_shape.is_empty() {
@@ -657,6 +742,42 @@ impl Slots {
                 };
                 let value = x.get_raw(param, "value").unwrap_or("").to_owned();
                 let targets = self.targets(x, &map, m, index, log);
+                if Some(parent) == fixed {
+                    // Mod-specific brand colors are not FS25 template names. Apply the
+                    // default directly to the converted material, keeping shop overrides.
+                    let raw = self.brand_colors.get(&value).unwrap_or(&value);
+                    let rgb = raw.split_whitespace().take(3).collect::<Vec<_>>();
+                    if rgb.len() == 3
+                        && rgb
+                            .iter()
+                            .all(|v| v.parse::<f32>().is_ok_and(f32::is_finite))
+                    {
+                        for slot in &targets {
+                            let Some(mat) = scene
+                                .iter_tag("Material")
+                                .find(|&n| scene.get_raw(n, "name") == Some(slot))
+                            else {
+                                continue;
+                            };
+                            let color = scene
+                                .children(mat)
+                                .find(|&n| scene.get_raw(n, "name") == Some("colorScale"));
+                            if let Some(color) = color {
+                                scene.set(color, "value", &rgb.join(" "));
+                                log.push(format!("Grundfarbe {slot} – {value}"));
+                                count += 1;
+                            }
+                        }
+                        if targets.is_empty() {
+                            log.push(format!(
+                                "Prüfen – ungenutzte Grundfarbe {:?} colorMat{index} ({value})",
+                                x.get_raw(m, "name")
+                            ));
+                        }
+                        x.remove(param)?;
+                        continue;
+                    }
+                }
                 if targets.is_empty() || value.is_empty() || value.contains(' ') {
                     log.push(format!(
                         "Prüfen – ohne Vorlagenzuordnung: {:?} colorMat{index} {value}",
@@ -766,7 +887,7 @@ mod tests {
         )?;
         slots.colors(
             &mut x,
-            &Document::parse("<i3D><Scene/></i3D>")?,
+            &mut Document::parse("<i3D><Scene/></i3D>")?,
             &mut vec![],
         )?;
         let text = x.write();
