@@ -135,7 +135,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Entry {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty()
+        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty()
     }
 }
 
@@ -153,6 +153,21 @@ pub(crate) struct Entry {
     pub meshes: Vec<MeshDelta>,
     /// Heightmap-/Weight-Änderungen (Terrain-Pinsel).
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
+    /// Änderungen an der Placeable-XML (höchstens ein Eintrag: erster Vorher-, letzter Nachher-Stand).
+    pub xml: Vec<XmlDelta>,
+}
+
+/// Placeable-XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
+#[derive(Clone)]
+pub(crate) struct XmlDelta {
+    pub before: Box<Document>,
+    pub after: Box<Document>,
+}
+
+impl std::fmt::Debug for XmlDelta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("XmlDelta")
+    }
 }
 
 /// Eine Entity der `.i3d.shapes` vor und nach einer Bearbeitung (`None` = nicht vorhanden).
@@ -198,6 +213,7 @@ impl History {
             splines: Vec::new(),
             meshes: Vec::new(),
             raster: Vec::new(),
+            xml: Vec::new(),
         }
     }
 

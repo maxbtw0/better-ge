@@ -44,6 +44,7 @@ mod planes;
 pub mod spline;
 pub mod terrain_edit;
 pub mod brush;
+pub mod placeable;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr};
 pub use clipboard::SceneClipboard;
@@ -60,6 +61,7 @@ pub use terrain_layers::{CombinedLayer, CombinedOverlayLayer, DisplacementLayerD
 pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 pub use fields::{Field, FieldPoint, FieldSet};
 pub use insert::{InsertKind, Primitive};
+pub use placeable::{PlaceableXml, XmlSource};
 pub use planes::{PlaneDef, PlaneGroup, PlaneImage, PlaneKind};
 
 /// Re-exports for consumers (math types in the API).

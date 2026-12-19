@@ -130,6 +130,8 @@ pub struct Document {
     epilog: Vec<Span>,
     root: NodeId,
     elements: usize,
+    /// Einrückung pro Ebene für neu eingefügte Elemente (GE-i3d: zwei Leerzeichen).
+    indent_unit: String,
 }
 
 fn is_ws(b: u8) -> bool {
@@ -168,6 +170,7 @@ impl Document {
             epilog: Vec::new(),
             root: NodeId(NONE),
             elements: 0,
+            indent_unit: "  ".into(),
         };
         doc.parse_tokens()?;
         Ok(doc)
@@ -181,6 +184,30 @@ impl Document {
     pub fn load(path: impl AsRef<Path>) -> std::io::Result<Document> {
         let bytes = std::fs::read(path)?;
         Document::from_bytes(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    /// Einrückung pro Ebene für neu eingefügte Elemente (Standard: zwei Leerzeichen wie GE-i3ds).
+    pub fn set_indent_unit(&mut self, unit: &str) {
+        self.indent_unit = unit.to_string();
+    }
+
+    /// Einrückung einer Ebene, wie sie die Kinder des Wurzelelements verwenden (z. B. vier Leerzeichen oder Tab).
+    pub fn detect_indent_unit(&self) -> Option<String> {
+        let root = self.root;
+        if root.0 == NONE {
+            return None;
+        }
+        let kids = &self.el(root).children;
+        kids.iter().enumerate().find_map(|(i, &c)| {
+            let t = self.text(c)?;
+            kids.get(i + 1).filter(|&&n| self.is_element(n))?;
+            let line = t.rsplit('\n').next()?;
+            (!line.is_empty() && line.chars().all(|ch| ch == ' ' || ch == '\t')).then(|| line.to_string())
+        })
+    }
+
+    fn indent(&self, depth: usize) -> String {
+        self.indent_unit.repeat(depth)
     }
 
     /// Lossless serialisation (decoded text).
@@ -697,7 +724,7 @@ impl Document {
         let eol = self.eol_of(parent);
         if elem_pos.is_empty() && self.el(parent).children.iter().all(|&c| self.is_blank_text(c)) {
             // (re)open the parent: drop stale whitespace, add closing whitespace
-            let close = if top { format!("{eol}{eol}") } else { format!("{eol}{}", indent(pd)) };
+            let close = if top { format!("{eol}{eol}") } else { format!("{eol}{}", self.indent(pd)) };
             let close = self.intern(&close);
             let tail = self.open_tail(parent);
             let old = std::mem::take(&mut self.el_mut(parent).children);
@@ -719,7 +746,7 @@ impl Document {
         let mut inserted = Vec::with_capacity(children.len() * 2);
         for &child in children {
             let nl = if top { TOP_NEWLINES.iter().find(|(t, _)| *t == self.tag(child)).map_or(2, |x| x.1) } else { 1 };
-            let ws = self.intern(&format!("{}{}", eol.repeat(nl), indent(pd + 1)));
+            let ws = self.intern(&format!("{}{}", eol.repeat(nl), self.indent(pd + 1)));
             let wsid = self.push(Some(parent), Kind::Text(ws));
             inserted.extend([wsid, child]);
             self.nodes[child.index()].parent = parent.0;
@@ -808,7 +835,7 @@ impl Document {
                 if kids.is_empty() {
                     let pd = self.depth(parent);
                     let eol = self.eol_of(parent);
-                    let s = self.intern(&format!("{eol}{}", indent(pd)));
+                    let s = self.intern(&format!("{eol}{}", self.indent(pd)));
                     let t = self.push(Some(parent), Kind::Text(s));
                     self.el_mut(parent).children.push(t);
                 }
@@ -910,7 +937,7 @@ impl Document {
             let kids = self.el(e).children.clone();
             if kids.is_empty() {
                 if tag_never {
-                    let s = self.intern(&format!("{eol}{}", indent(d)));
+                    let s = self.intern(&format!("{eol}{}", self.indent(d)));
                     let t = self.push(Some(e), Kind::Text(s));
                     let el = self.el_mut(e);
                     el.children.push(t);
@@ -929,7 +956,7 @@ impl Document {
                         if nl == 0 || !t.bytes().all(is_ws) {
                             continue;
                         }
-                        let want = format!("{}{}", eol.repeat(nl), indent(if k == last { d } else { d + 1 }));
+                        let want = format!("{}{}", eol.repeat(nl), self.indent(if k == last { d } else { d + 1 }));
                         if want != t {
                             let sp = self.intern(&want);
                             self.nodes[c.index()].kind = Kind::Text(sp);
@@ -942,9 +969,6 @@ impl Document {
     }
 }
 
-fn indent(depth: usize) -> String {
-    "  ".repeat(depth)
-}
 
 /// Pre-order element iterator.
 pub struct Descendants<'a> {

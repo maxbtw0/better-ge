@@ -35,6 +35,7 @@ mod config;
 mod crash;
 mod file_log;
 mod field_overlay;
+mod placeable_overlay;
 mod spline_overlay;
 mod file_dialog;
 mod foliage;

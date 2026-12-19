@@ -22,6 +22,8 @@ pub enum Tab {
     PythonConsole,
     /// Alle Materialien der I3D (Übersicht zum Material-Fenster).
     MaterialList,
+    /// Gebäude-XML: Animated Objects, Areas, Füllstände.
+    PlaceableToolkit,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -62,15 +64,16 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 9] = [
+    pub const MENU: [Tab; 10] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::TerrainBrushes,
+        Tab::TerrainBrushes, Tab::PlaceableToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
             Tab::FieldToolkit | Tab::TerrainBrushes => Some(WindowCategory::Map),
+            Tab::PlaceableToolkit => Some(WindowCategory::Building),
             _ => None,
         }
     }
@@ -85,6 +88,7 @@ impl Tab {
             Tab::Material => "Material",
             Tab::MaterialList => "Materialliste",
             Tab::FieldToolkit => "Field Toolkit",
+            Tab::PlaceableToolkit => "Placeable Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
         }
     }
@@ -99,6 +103,7 @@ impl Tab {
             Tab::Material => icons::PALETTE,
             Tab::MaterialList => icons::SWATCHES,
             Tab::FieldToolkit => icons::PLANT,
+            Tab::PlaceableToolkit => icons::BARN,
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
         }
     }
@@ -440,7 +445,8 @@ mod tests {
         assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes]);
-        assert!(WindowCategory::Vehicle.tabs().is_empty() && WindowCategory::Building.tabs().is_empty());
+        assert!(WindowCategory::Vehicle.tabs().is_empty());
+        assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();
         l.toggle(Tab::TerrainBrushes);
         assert_eq!(l.locate(Tab::TerrainBrushes), Some(TabLocation::Main));

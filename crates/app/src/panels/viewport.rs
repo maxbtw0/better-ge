@@ -54,6 +54,8 @@ pub struct ViewportState {
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
+    /// Placeable Toolkit: Areas im Viewport.
+    pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
     pub brush: crate::terrain_brush::BrushState,
     /// Splines: GPU-Linien, Overlay und Punkt-Ziehen.
@@ -407,6 +409,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if let Some(o) = open.as_deref_mut() {
         st.brush.prepare(o);
         st.fields.paint(&painter, o, &view);
+        st.placeables.paint(&painter, o, &view);
         st.brush.paint(&painter, o, &view, theme.accent.c());
         st.splines.paint(&painter, &o.map, &view);
         crate::view_overlay::paint(&painter, &mut st.icons, &o.map, &view, st.view.show, theme.accent_text());
@@ -698,6 +701,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
             placing: false,
@@ -778,6 +782,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
             placing: false,
@@ -794,7 +799,7 @@ mod tests {
         let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
         let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
         let foliage = crate::foliage::FoliageState::start(&map, || {});
-        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), last_view_ray: None, skin: Default::default() }
+        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin: Default::default() }
     }
 
     fn node(o: &OpenMap, name: &str) -> scene::NodeId {

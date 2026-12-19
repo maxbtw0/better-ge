@@ -284,9 +284,11 @@ impl BetterGeApp {
                 gizmo_hover: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
+                placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
             field_toolkit: Default::default(),
+            placeable_toolkit: Default::default(),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -1045,6 +1047,18 @@ impl BetterGeApp {
             }
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
+        let placeable_open = self.layout.is_open(Tab::PlaceableToolkit);
+        let pv = &mut self.panels.viewport.placeables;
+        if pv.toolkit_open != placeable_open {
+            pv.toolkit_open = placeable_open;
+            if !placeable_open {
+                self.panels.placeable_toolkit.stop();
+                if let Some(o) = self.panels.open.as_mut() {
+                    o.map.clear_preview();
+                }
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
@@ -1301,6 +1315,7 @@ impl BetterGeApp {
             }
         }
         self.panels.field_toolkit.reset();
+        self.panels.placeable_toolkit = Default::default();
         self.panels.viewport.fields.draw = None;
         self.panels.viewport.fields.invalidate();
         self.panels.viewport.brush.reset();
@@ -1312,7 +1327,7 @@ impl BetterGeApp {
         self.blender.reset();
         self.replace = None;
         self.panels.open =
-            Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), last_view_ray: None, skin });
+            Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
         if let Some(path) = path {
             self.config.push_recent(path);
@@ -1344,11 +1359,22 @@ impl BetterGeApp {
                 }
             }
         };
-        let saved = save_map(&mut open.map, &target, persp).and_then(|msg| match open.fields_config.save(open.map.path_config()) {
-            Ok(Some(p)) => Ok(format!("{msg} (+ {})", p.display())),
-            Ok(None) => Ok(msg),
-            Err(e) => Err(e),
-        });
+        let saved = save_map(&mut open.map, &target, persp)
+            .and_then(|msg| match open.fields_config.save(open.map.path_config()) {
+                Ok(Some(p)) => Ok(format!("{msg} (+ {})", p.display())),
+                Ok(None) => Ok(msg),
+                Err(e) => Err(e),
+            })
+            .and_then(|msg| {
+                let (path, warnings) = open.map.save_placeable()?;
+                for w in warnings {
+                    tracing::warn!("{w}");
+                }
+                Ok(match path {
+                    Some(p) => format!("{msg} (+ {})", p.display()),
+                    None => msg,
+                })
+            });
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");

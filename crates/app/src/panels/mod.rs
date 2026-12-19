@@ -4,6 +4,7 @@ pub mod attributes;
 pub mod console;
 pub mod field_toolkit;
 pub mod material;
+pub mod placeable_toolkit;
 pub mod python;
 pub mod scenegraph;
 pub mod terrain_brush;
@@ -35,6 +36,8 @@ pub struct OpenMap {
     pub terrain: Option<std::sync::Arc<render::terrain::TerrainData>>,
     /// Startzustände der Felder (`fields.xml`).
     pub fields_config: field_toolkit::FieldConfigState,
+    /// Placeable-XML wurde schon gesucht (Placeable Toolkit).
+    pub placeable_searched: bool,
     /// Strahl durch die Viewport-Mitte (letzter Frame) – „an der Blickposition“.
     pub last_view_ray: Option<crate::picking::Ray>,
     /// CPU-Skinning (Bind-Pose beim Öffnen, aktuelle Verformung).
@@ -53,6 +56,7 @@ pub struct PanelState {
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
     pub field_toolkit: field_toolkit::FieldToolkitState,
+    pub placeable_toolkit: placeable_toolkit::PlaceableToolkitState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -189,6 +193,10 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::MaterialList => material::list::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::PlaceableToolkit => {
+                let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();
+                placeable_toolkit::ui(ui, &mut st.placeable_toolkit, &mut st.viewport.placeables, st.open.as_mut(), &st.theme, self.requests, dragging)
+            }
         }
     }
 

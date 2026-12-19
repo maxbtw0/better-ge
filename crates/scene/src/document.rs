@@ -2,6 +2,7 @@
 
 mod transfer;
 mod replace;
+mod preview;
 pub use replace::ReplaceKeep;
 
 use std::collections::{HashMap, HashSet};
@@ -104,6 +105,10 @@ pub struct MapDocument {
     timings: LoadTimings,
     /// Current selection (not part of undo).
     pub selection: Selection,
+    /// Zugeordnete Placeable-XML (Gebäude-XML), Änderungen im gemeinsamen Undo-Verlauf.
+    pub(crate) placeable: Option<crate::placeable::PlaceableXml>,
+    /// Nodes mit Vorschau-Pose (nur im abgeleiteten Scenegraph, nie in der i3d).
+    pub(crate) previewed: HashSet<NodeId>,
 }
 
 impl std::fmt::Debug for MapDocument {
@@ -229,6 +234,8 @@ impl MapDocument {
             pin_persp: false,
             timings: *timings,
             selection: Selection::new(),
+            placeable: None,
+            previewed: HashSet::new(),
         }
     }
 
@@ -787,6 +794,37 @@ impl MapDocument {
         }
     }
 
+    pub(crate) fn record_xml_edit(&mut self, label: &str, delta: history::XmlDelta) {
+        self.revision += 1;
+        match &mut self.history.open {
+            Some(tx) => match tx.xml.last_mut() {
+                Some(last) => last.after = delta.after,
+                None => tx.xml.push(delta),
+            },
+            None => {
+                let mut e = self.history.new_entry(label);
+                e.xml.push(delta);
+                self.history.push(e);
+            }
+        }
+    }
+
+    fn apply_xml(&mut self, deltas: &[history::XmlDelta], undo: bool) {
+        let Some(d) = (if undo { deltas.first() } else { deltas.last() }) else { return };
+        if let Some(x) = &mut self.placeable {
+            x.doc = if undo { (*d.before).clone() } else { (*d.after).clone() };
+            x.dirty = true;
+            self.revision += 1;
+        }
+    }
+
+    /// XML-Schritte aus dem Verlauf entfernen (andere XML zugeordnet).
+    pub(crate) fn drop_xml_history(&mut self) {
+        for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()).chain(self.history.open.iter_mut()) {
+            e.xml.clear();
+        }
+    }
+
     fn apply_planes(&mut self, deltas: &[crate::planes::PlaneDelta], undo: bool) {
         self.revision += 1;
         let iter: Box<dyn Iterator<Item = &crate::planes::PlaneDelta>> = if undo { Box::new(deltas.iter().rev()) } else { Box::new(deltas.iter()) };
@@ -1062,6 +1100,7 @@ impl MapDocument {
             self.apply_planes(&e.planes, true);
             self.apply_splines(&e.splines, true);
             self.apply_meshes(&e.meshes, true);
+            self.apply_xml(&e.xml, true);
         }
     }
 
@@ -1102,6 +1141,7 @@ impl MapDocument {
         self.apply_splines(&e.splines, true);
         self.apply_meshes(&e.meshes, true);
         self.apply_rasters(&e.raster, true);
+        self.apply_xml(&e.xml, true);
         self.history.redo.push(e);
         true
     }
@@ -1117,6 +1157,7 @@ impl MapDocument {
         self.apply_splines(&e.splines, false);
         self.apply_meshes(&e.meshes, false);
         self.apply_rasters(&e.raster, false);
+        self.apply_xml(&e.xml, false);
         self.history.undo.push(e);
         true
     }
@@ -1138,6 +1179,7 @@ impl MapDocument {
             || self.history.open.as_ref().is_some_and(|e| !e.is_empty())
             || !self.dirty_planes().is_empty()
             || self.dirty_rasters()
+            || self.placeable.as_ref().is_some_and(|p| p.dirty)
     }
 
     /// Pending change events since the last call.

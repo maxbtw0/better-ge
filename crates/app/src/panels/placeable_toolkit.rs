@@ -1,0 +1,1182 @@
+//! Placeable Toolkit (Fenster → Gebäude): Gebäude-XML zur offenen i3d, Animated Objects (Keyframes aufnehmen,
+//! Trigger, Sounds, im Editor abspielen), Areas (Clear/Level/Indoor/… aus der Auswahl) und Füllstände
+//! (Vorschau). Logik in `scene::placeable`, hier nur UI. Plan: `docs/plans/placeable-toolkit.md`.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui_phosphor::regular as icons;
+use render::glam::{Vec3, Vec4Swizzles};
+use scene::placeable::animated::{self, AnimatedObject, Capture, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
+use scene::placeable::areas::{self, AreaKind};
+use scene::placeable::fill::{self, FillKind};
+use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
+use scene::{Command, MapDocument, NodeId, SceneError, Transform};
+
+use super::{OpenMap, PanelRequest};
+use crate::placeable_overlay::PlaceableViewState;
+use crate::theme::Theme;
+
+/// UI-Zustand des Fensters.
+#[derive(Default)]
+pub struct PlaceableToolkitState {
+    message: Option<(bool, String)>,
+    /// Zeit-Cursor (0..1) je Animated Object (XML-Element).
+    cursor: HashMap<NodeId, f32>,
+    /// Animated Object, dessen Pose im Viewport gezeigt wird.
+    preview: Option<NodeId>,
+    play: Option<Playback>,
+    /// Sichtbarkeit beim Keyframe-Setzen mit aufnehmen.
+    record_visibility: bool,
+    /// Füllgrad-Vorschau je Füllebene (XML-Element).
+    fill: HashMap<NodeId, f32>,
+    /// Bearbeitungsfelder (saveId, Sound-Templates), solange sie den Fokus haben.
+    edits: HashMap<(NodeId, &'static str), String>,
+}
+
+#[derive(Clone, Copy)]
+struct Playback {
+    obj: NodeId,
+    to: f32,
+}
+
+impl PlaceableToolkitState {
+    /// Abspielen und Vorschau beenden (Fenster geschlossen).
+    pub fn stop(&mut self) {
+        self.play = None;
+        self.preview = None;
+        self.fill.clear();
+    }
+}
+
+fn report<T>(st: &mut PlaceableToolkitState, what: &str, r: Result<T, SceneError>, ok: impl FnOnce(T) -> String) {
+    match r {
+        Ok(v) => {
+            let msg = ok(v);
+            tracing::info!("Placeable Toolkit – {what}: {msg}");
+            st.message = Some((true, msg));
+        }
+        Err(e) => {
+            tracing::error!("Placeable Toolkit – {what}: {e}");
+            st.message = Some((false, format!("{what}: {e}")));
+        }
+    }
+}
+
+fn section(ui: &mut egui::Ui, id: &str, title: String, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("placeable_toolkit", id)).default_open(open).show(ui, |ui| {
+        ui.add_space(2.0);
+        add(ui);
+        ui.add_space(4.0);
+    });
+}
+
+/// Genau ein ausgewählter Node.
+fn selected_one(map: &MapDocument) -> Option<NodeId> {
+    match map.selection.nodes() {
+        [n] => Some(*n),
+        _ => None,
+    }
+}
+
+/// Anzeigename eines XML-Verweises (Mapping-ID → Node-Name, sonst Verweis mit Warnzeichen).
+fn ref_label(map: &MapDocument, x: &PlaceableXml, r: &str) -> (String, Option<NodeId>) {
+    match x.node(map, r) {
+        Some(n) => {
+            let name = map.name(n);
+            (if name == r { name } else { format!("{r} ({name})") }, Some(n))
+        }
+        None => (format!("{} {r}", icons::WARNING), None),
+    }
+}
+
+/// Klickbarer Node-Verweis (wählt den Node aus, Doppelklick fokussiert).
+fn node_link(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<PanelRequest>) {
+    node_link_w(ui, o, r, requests, f32::INFINITY);
+}
+
+/// Wie [`node_link`], höchstens `max_w` breit.
+fn node_link_w(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<PanelRequest>, max_w: f32) {
+    let w = ui.available_width().min(max_w).max(0.0);
+    ui.scope(|ui| {
+        ui.set_max_width(w);
+        node_link_inner(ui, o, r, requests);
+    });
+}
+
+fn node_link_inner(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<PanelRequest>) {
+    let Some(x) = o.map.placeable() else { return };
+    let (label, node) = ref_label(&o.map, x, r);
+    let sel = node.is_some_and(|n| o.map.selection.contains(n));
+    // gekürzt statt breiter (lange Node-Namen würden sonst die ganze Spalte verbreitern)
+    let text = if sel { RichText::new(label).strong().color(ui.visuals().selection.stroke.color) } else { RichText::new(label) };
+    let resp = ui.add(egui::Label::new(text).truncate().sense(Sense::click()));
+    let resp = match node {
+        Some(_) => resp.on_hover_text("Klick: auswählen · Doppelklick: hinfliegen"),
+        None => resp.on_hover_text("Verweis lässt sich keinem Node der i3d zuordnen"),
+    };
+    if let Some(n) = node {
+        if resp.clicked() {
+            o.map.selection.set([n]);
+        }
+        if resp.double_clicked() {
+            o.map.selection.set([n]);
+            requests.push(PanelRequest::FocusSelection);
+        }
+    }
+}
+
+pub fn ui(
+    ui: &mut egui::Ui,
+    st: &mut PlaceableToolkitState,
+    view: &mut PlaceableViewState,
+    open: Option<&mut OpenMap>,
+    theme: &Theme,
+    requests: &mut Vec<PanelRequest>,
+    gizmo_active: bool,
+) {
+    let Some(o) = open else {
+        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        return;
+    };
+    if !o.placeable_searched {
+        o.placeable_searched = true;
+        auto_find(st, o);
+    }
+    header(ui, st, o, theme);
+    ui.separator();
+    if o.map.placeable().is_none() {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Ohne Gebäude-XML sind Animated Objects, Areas und Füllstände nicht verfügbar.").weak());
+        update_preview(ui, st, o, gizmo_active);
+        return;
+    }
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        section(ui, "animated", format!("{} Animated Objects", icons::DOOR_OPEN), true, |ui| animated_section(ui, st, o, theme, requests));
+        section(ui, "areas", format!("{} Areas", icons::BOUNDING_BOX), true, |ui| areas_section(ui, st, view, o, theme, requests));
+        section(ui, "fill", format!("{} Füllstände", icons::DROP_HALF), false, |ui| fill_section(ui, st, o, requests));
+        section(ui, "lights", format!("{} Lichter", icons::LIGHTBULB), false, |ui| {
+            ui.label(RichText::new("Folgt: Lichtergruppen an/aus schalten und Lichter zuordnen.").weak());
+        });
+    });
+    update_preview(ui, st, o, gizmo_active);
+}
+
+// ------------------------------------------------------------------------------------------------ XML-Kopf
+
+fn auto_find(st: &mut PlaceableToolkitState, o: &mut OpenMap) {
+    let Some(i3d) = o.map.path().map(Path::to_path_buf) else { return };
+    if let Some((xml, source)) = find_placeable_xml(&i3d) {
+        let r = o.map.open_placeable(&xml, source);
+        report(st, "Gebäude-XML", r, |_| format!("{} zugeordnet ({})", file_name(&xml), source.label()));
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, theme: &Theme) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} Gebäude-XML", icons::FILE_CODE)).strong());
+        match o.map.placeable() {
+            Some(x) => {
+                let name = file_name(&x.path);
+                ui.label(RichText::new(name).monospace()).on_hover_text(x.path.display().to_string());
+                if x.is_dirty() {
+                    ui.label(RichText::new("●").color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – wird mit Strg+S gespeichert");
+                }
+            }
+            None => {
+                ui.label(RichText::new("keine gefunden").color(theme.warn.c()));
+            }
+        }
+    });
+    if let Some(x) = o.map.placeable() {
+        let mut info = x.source.label().to_string();
+        if let Some(t) = x.placeable_type() {
+            info.push_str(&format!(" · type = {t}"));
+        }
+        if let Some(f) = x.i3d_filename() {
+            info.push_str(&format!(" · i3d = {f}"));
+        }
+        ui.add(egui::Label::new(RichText::new(info).weak().small()).truncate());
+    }
+    ui.horizontal_wrapped(|ui| {
+        let dir = o.map.path().and_then(Path::parent).map(Path::to_path_buf);
+        if ui.button(format!("{} Wählen…", icons::FOLDER_OPEN)).on_hover_text("Placeable-XML (Gebäude-XML) manuell zuordnen").clicked() {
+            let mut d = rfd::FileDialog::new().add_filter("XML", &["xml"]).set_title("Gebäude-XML wählen");
+            if let Some(dir) = &dir {
+                d = crate::file_dialog::with_dir(d, dir);
+            }
+            if let Some(p) = d.pick_file() {
+                let r = o.map.open_placeable(&p, XmlSource::User);
+                report(st, "Gebäude-XML", r, |_| format!("{} zugeordnet", file_name(&p)));
+                st.stop();
+            }
+        }
+        if ui.button(format!("{} Neu…", icons::FILE_PLUS)).on_hover_text("Neue, leere Placeable-XML anlegen (wird mit Strg+S geschrieben)").clicked() {
+            if let Some(i3d) = o.map.path().map(Path::to_path_buf) {
+                let mut d = rfd::FileDialog::new().add_filter("XML", &["xml"]).set_title("Neue Gebäude-XML");
+                if let Some(dir) = &dir {
+                    d = crate::file_dialog::with_dir(d, dir);
+                }
+                d = d.set_file_name(format!("{}.xml", i3d.file_stem().unwrap_or_default().to_string_lossy()));
+                if let Some(p) = d.save_file() {
+                    o.map.set_placeable(Some(PlaceableXml::new_empty(&p, &i3d_reference(&i3d))));
+                    st.message = Some((true, format!("{} angelegt – Strg+S schreibt die Datei", file_name(&p))));
+                    st.stop();
+                }
+            } else {
+                st.message = Some((false, "Die i3d muss erst gespeichert werden".into()));
+            }
+        }
+        if ui.button(format!("{} Suchen", icons::MAGNIFYING_GLASS)).on_hover_text("Automatisch suchen: XML im Ordner der i3d (Verweis oder ähnlicher Name), sonst modDesc.xml").clicked() {
+            let before = o.map.placeable().map(|x| x.path.clone());
+            auto_find(st, o);
+            if o.map.placeable().map(|x| x.path.clone()) == before && st.message.as_ref().is_none_or(|m| m.0) {
+                st.message = Some((before.is_some(), match before {
+                    Some(_) => "Keine andere Gebäude-XML gefunden".into(),
+                    None => "Keine passende Gebäude-XML gefunden – bitte wählen oder neu anlegen".into(),
+                }));
+            }
+            st.stop();
+        }
+    });
+    if let Some((ok, msg)) = &st.message {
+        let (icon, c) = if *ok { (icons::CHECK, theme.text.c().gamma_multiply(0.75)) } else { (icons::X_CIRCLE, theme.error.c()) };
+        ui.add(egui::Label::new(RichText::new(format!("{icon} {msg}")).color(c).small()).truncate()).on_hover_text(msg);
+    }
+}
+
+// ---------------------------------------------------------------------------------------- Animated Objects
+
+/// Ein Wert-Widget als ein Undo-Schritt pro Zieh-Vorgang.
+fn tx_edit(o: &mut OpenMap, resp: &egui::Response, label: &str, apply: impl FnOnce(&mut MapDocument) -> Result<(), SceneError>) -> Option<SceneError> {
+    if resp.drag_started() {
+        o.map.begin_transaction(label);
+    }
+    let mut err = None;
+    if resp.changed() {
+        err = apply(&mut o.map).err();
+    }
+    if resp.drag_stopped() {
+        o.map.commit_transaction();
+    }
+    err
+}
+
+fn animated_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>) {
+    let objs = o.map.placeable().map(|x| animated::animated_objects(x.doc())).unwrap_or_default();
+    let sel = selected_one(&o.map);
+    ui.horizontal_wrapped(|ui| {
+        let r = ui
+            .add_enabled(sel.is_some(), egui::Button::new(format!("{} Neues Animated Object", icons::PLUS_CIRCLE)))
+            .on_hover_text("Aus dem ausgewählten Node (z. B. dem Tor): saveId = Name, Dauer 2 s, Steuerung „Tür öffnen/schließen“")
+            .on_disabled_hover_text("Erst das Objekt (z. B. das Tor) im Scenegraph auswählen");
+        if r.clicked() {
+            if let Some(n) = sel {
+                let name = o.map.name(n);
+                let r = o.map.edit_placeable("Neues Animated Object", |x, _| {
+                    let id = x.unique_save_id(&name);
+                    x.add_animated_object(&id, 2.0).map(|el| (el, id))
+                });
+                if let Ok((el, _)) = &r {
+                    st.cursor.insert(*el, 0.0);
+                    st.preview = Some(*el);
+                }
+                report(st, "Animated Object", r, |(_, id)| format!("„{id}“ angelegt – jetzt Teil auswählen und Keyframe bei 0 % setzen"));
+            }
+        }
+        ui.checkbox(&mut st.record_visibility, "Sichtbarkeit aufnehmen").on_hover_text("Keyframes speichern auch visibility (z. B. Occluder, die beim Öffnen verschwinden)");
+    });
+    if objs.is_empty() {
+        ui.label(RichText::new("Noch keine Animated Objects.").weak());
+        return;
+    }
+    for obj in &objs {
+        animated_object(ui, st, o, obj, theme, requests);
+    }
+}
+
+fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject, theme: &Theme, requests: &mut Vec<PanelRequest>) {
+    let title = format!("{} {}  ·  {} Teile  ·  {} s", icons::DOOR_OPEN, obj.save_id, obj.parts.len(), scene::math::fmt_g(obj.duration));
+    let active = st.preview == Some(obj.el);
+    egui::Frame::group(ui.style()).inner_margin(6.0).stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { theme.accent.c() } else { ui.visuals().widgets.noninteractive.bg_stroke.color })).show(ui, |ui| {
+        let id = ui.make_persistent_id(("ao", obj.el));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+            .show_header(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&title).strong()).truncate()).on_hover_text(&title);
+            })
+            .body(|ui| {
+            // saveId + Dauer
+            egui::Grid::new(("ao_head", obj.el)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("saveId").weak());
+                ui.horizontal(|ui| {
+                    let key = (obj.el, "saveId");
+                    let mut text = st.edits.get(&key).cloned().unwrap_or_else(|| obj.save_id.clone());
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0));
+                    if r.has_focus() {
+                        st.edits.insert(key, text.clone());
+                    }
+                    if r.lost_focus() {
+                        st.edits.remove(&key);
+                        if text.trim() != obj.save_id && !text.trim().is_empty() {
+                            let el = obj.el;
+                            let r = o.map.edit_placeable("saveId", |x, _| x.set_attr(el, "saveId", Some(text.trim())));
+                            report(st, "saveId", r, |_| format!("saveId = {}", text.trim()));
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Dauer").weak());
+                ui.horizontal(|ui| {
+                    let mut d = obj.duration;
+                    let r = ui
+                        .add(egui::DragValue::new(&mut d).range(0.05..=120.0).speed(0.05).suffix(" s").max_decimals(2))
+                        .on_hover_text("Gesamtdauer; Keyframe-Zeiten sind Anteile (0–100 %) davon");
+                    let el = obj.el;
+                    if let Some(e) = tx_edit(o, &r, "Dauer", |m| m.edit_placeable("Dauer", |x, _| x.set_duration(el, d))) {
+                        st.message = Some((false, e.to_string()));
+                    }
+                });
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            timeline(ui, st, o, obj, theme);
+            transport(ui, st, o, obj);
+            ui.add_space(2.0);
+            keyframe_row(ui, st, o, obj);
+            ui.add_space(4.0);
+            parts(ui, st, o, obj, theme, requests);
+            if !obj.clips.is_empty() {
+                for c in &obj.clips {
+                    ui.label(RichText::new(format!("{} Clip „{}“ an {} ({}) – wird in der Vorschau nicht abgespielt", icons::FILM_STRIP, c.name, c.root_node, c.filename)).weak().small());
+                }
+            }
+            ui.add_space(4.0);
+            controls(ui, st, o, obj, requests);
+            sounds(ui, st, o, obj, requests);
+            ui.add_space(4.0);
+            if ui.button(format!("{} Animated Object löschen", icons::TRASH)).on_hover_text("Entfernt den Eintrag aus der XML (Nodes und i3dMappings bleiben)").clicked() {
+                let el = obj.el;
+                let r = o.map.edit_placeable("Animated Object löschen", |x, _| x.remove(el));
+                if st.preview == Some(el) {
+                    st.preview = None;
+                    st.play = None;
+                }
+                report(st, "Animated Object", r, |_| format!("„{}“ gelöscht", obj.save_id));
+            }
+        });
+    });
+    ui.add_space(4.0);
+}
+
+const ROW_H: f32 = 14.0;
+/// Breite der Beschriftungsspalte (Trigger, Sounds).
+const LABEL_W: f32 = 96.0;
+
+fn timeline(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject, theme: &Theme) {
+    let rows = obj.parts.len().max(1);
+    let width = ui.available_width().max(120.0);
+    let height = 18.0 + ROW_H * rows as f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+    let p = ui.painter_at(rect);
+    let inner = Rect::from_min_max(rect.min + Vec2::new(8.0, 0.0), rect.max - Vec2::new(8.0, 0.0));
+    let x_of = |t: f32| inner.left() + t.clamp(0.0, 1.0) * inner.width();
+    let vis = ui.visuals();
+    p.rect_filled(rect, 3.0, vis.extreme_bg_color);
+    for i in 0..=4 {
+        let x = x_of(i as f32 / 4.0);
+        p.line_segment([Pos2::new(x, rect.top() + 12.0), Pos2::new(x, rect.bottom())], Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color));
+        p.text(Pos2::new(x, rect.top() + 1.0), egui::Align2::CENTER_TOP, format!("{}", i * 25), egui::FontId::proportional(9.0), vis.weak_text_color());
+    }
+    let selected_nodes: Vec<NodeId> = o.map.selection.nodes().to_vec();
+    let x = o.map.placeable();
+    for (row, part) in obj.parts.iter().enumerate() {
+        let y = rect.top() + 18.0 + ROW_H * (row as f32 + 0.5);
+        let node = x.and_then(|x| x.node(&o.map, &part.node));
+        let sel = node.is_some_and(|n| selected_nodes.contains(&n));
+        let color = if sel { theme.accent.c() } else { vis.text_color() };
+        if let (Some(a), Some(b)) = (part.keys.first(), part.keys.last()) {
+            p.line_segment([Pos2::new(x_of(a.time), y), Pos2::new(x_of(b.time), y)], Stroke::new(2.0, color.gamma_multiply(0.4)));
+        }
+        for k in &part.keys {
+            let c = Pos2::new(x_of(k.time), y);
+            let d = 4.5;
+            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)], color, Stroke::NONE));
+            if k.time > 1.0 {
+                p.text(c + Vec2::new(-10.0, -4.0), egui::Align2::RIGHT_CENTER, format!("{:.0} %", k.time * 100.0), egui::FontId::proportional(9.0), theme.warn.c());
+            }
+        }
+    }
+    let cursor = st.cursor.get(&obj.el).copied().unwrap_or(0.0);
+    let cx = x_of(cursor);
+    p.line_segment([Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())], Stroke::new(2.0, theme.accent.c()));
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() {
+            let t = ((pos.x - inner.left()) / inner.width()).clamp(0.0, 1.0);
+            // nahe an einem Keyframe einrasten
+            let snap = obj.key_times().into_iter().find(|&k| (x_of(k) - pos.x).abs() < 5.0);
+            st.cursor.insert(obj.el, snap.unwrap_or(t));
+            st.preview = Some(obj.el);
+            st.play = None;
+        }
+    }
+    resp.on_hover_text("Klicken/Ziehen: Zeitpunkt wählen (zeigt die Pose im Viewport) · rastet an Keyframes ein");
+}
+
+fn transport(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject) {
+    let cursor = st.cursor.get(&obj.el).copied().unwrap_or(0.0);
+    let playing = st.play.is_some_and(|p| p.obj == obj.el);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(icons::SKIP_BACK).on_hover_text("Auf 0 % (geschlossen)").clicked() {
+            st.cursor.insert(obj.el, 0.0);
+            st.preview = Some(obj.el);
+            st.play = None;
+        }
+        if ui.button(format!("{} Schließen", icons::REWIND)).on_hover_text("Rückwärts bis 0 % abspielen").clicked() {
+            st.play = Some(Playback { obj: obj.el, to: 0.0 });
+            st.preview = Some(obj.el);
+        }
+        if playing {
+            if ui.button(format!("{} Pause", icons::PAUSE)).clicked() {
+                st.play = None;
+            }
+        } else if ui.button(format!("{} Öffnen", icons::PLAY)).on_hover_text("Vom Zeit-Cursor bis 100 % abspielen, wie im Spiel").clicked() {
+            if cursor >= 0.999 {
+                st.cursor.insert(obj.el, 0.0);
+            }
+            st.play = Some(Playback { obj: obj.el, to: 1.0 });
+            st.preview = Some(obj.el);
+        }
+        if ui.button(icons::SKIP_FORWARD).on_hover_text("Auf 100 % (offen)").clicked() {
+            st.cursor.insert(obj.el, 1.0);
+            st.preview = Some(obj.el);
+            st.play = None;
+        }
+        let mut pct = cursor * 100.0;
+        if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %").max_decimals(1)).changed() {
+            st.cursor.insert(obj.el, pct / 100.0);
+            st.preview = Some(obj.el);
+            st.play = None;
+        }
+        ui.label(RichText::new(format!("= {:.2} s", cursor * obj.duration)).weak());
+        if st.preview == Some(obj.el) && ui.button(format!("{} Vorschau beenden", icons::STOP)).on_hover_text("Nodes wieder so zeigen, wie sie in der i3d stehen").clicked() {
+            st.preview = None;
+            st.play = None;
+            o.map.clear_preview();
+        }
+    });
+}
+
+fn keyframe_row(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject) {
+    let cursor = st.cursor.get(&obj.el).copied().unwrap_or(0.0);
+    let sel = selected_one(&o.map);
+    ui.horizontal_wrapped(|ui| {
+        let r = ui
+            .add_enabled(sel.is_some(), egui::Button::new(RichText::new(format!("{} Keyframe bei {:.0} % setzen", icons::DIAMOND, cursor * 100.0)).strong()))
+            .on_hover_text("Nimmt Rotation und Translation des ausgewählten Nodes auf (neuer Teil, falls nötig). Danach steht der Node wieder auf 0 % – die i3d bleibt im Ausgangszustand.")
+            .on_disabled_hover_text("Einen Teil (z. B. eine Torseite) auswählen");
+        if r.clicked() {
+            if let Some(n) = sel {
+                set_keyframe(st, o, obj.el, n, cursor);
+            }
+        }
+        if let Some(n) = sel {
+            ui.label(RichText::new(format!("an „{}“", o.map.name(n))).weak());
+        }
+    });
+}
+
+/// Keyframe aufnehmen und den Node auf die Pose bei 0 % zurücksetzen (ein Undo-Schritt).
+fn set_keyframe(st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: NodeId, node: NodeId, time: f32) {
+    o.map.clear_preview();
+    st.play = None;
+    let capture = Capture { transform: o.map.local_transform(node), visible: o.map.own_visibility(node) };
+    let with_vis = st.record_visibility;
+    o.map.begin_transaction("Keyframe setzen");
+    let r = (|| {
+        o.map.edit_placeable("Keyframe setzen", |x, map| x.set_key(map, obj, node, time, capture, with_vis))?;
+        // auf 0 % zurück
+        let x = o.map.placeable().expect("XML");
+        let objs = animated::animated_objects(x.doc());
+        let Some(ao) = objs.iter().find(|a| a.el == obj) else { return Ok(()) };
+        let pose = animated::poses(&o.map, x, ao, 0.0).into_iter().find(|p| p.0 == node);
+        if let Some((n, t, vis)) = pose {
+            if !same_transform(&t, &o.map.local_transform(n)) {
+                o.map.execute(Command::SetTransform { node: n, transform: t })?;
+            }
+            if vis != o.map.own_visibility(n) {
+                o.map.execute(Command::SetVisibility { node: n, visible: vis })?;
+            }
+        }
+        Ok::<_, SceneError>(())
+    })();
+    match r {
+        Ok(()) => {
+            o.map.commit_transaction();
+            let name = o.map.name(node);
+            st.message = Some((true, format!("Keyframe {:.0} % an „{name}“ gesetzt", time * 100.0)));
+            // nächster sinnvoller Zeitpunkt: nach dem Start das Ende
+            if time < 0.001 {
+                st.cursor.insert(obj, 1.0);
+            }
+            st.preview = None;
+        }
+        Err(e) => {
+            o.map.cancel_transaction();
+            st.message = Some((false, format!("Keyframe: {e}")));
+        }
+    }
+}
+
+fn same_transform(a: &Transform, b: &Transform) -> bool {
+    (a.translation - b.translation).abs().max_element() < 1e-4
+        && (a.rotation_deg - b.rotation_deg).abs().max_element() < 1e-3
+        && (a.scale - b.scale).abs().max_element() < 1e-5
+}
+
+fn fmt_v(v: Vec3) -> String {
+    format!("{} {} {}", scene::math::fmt_g(round(v.x)), scene::math::fmt_g(round(v.y)), scene::math::fmt_g(round(v.z)))
+}
+
+fn round(v: f32) -> f32 {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject, theme: &Theme, requests: &mut Vec<PanelRequest>) {
+    if obj.parts.is_empty() {
+        ui.label(RichText::new("Noch keine Teile – Teil auswählen und „Keyframe setzen“.").weak());
+        return;
+    }
+    for part in &obj.parts {
+        let id = ui.make_persistent_id(("part", part.el));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                ui.add(egui::Label::new(format!("{} {}  ({} Keyframes)", icons::CUBE, part.node, part.keys.len())).truncate());
+            })
+            .body(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Node").weak());
+                node_link(ui, o, &part.node, requests);
+                if ui.small_button(icons::TRASH).on_hover_text("Teil mit allen Keyframes entfernen").clicked() {
+                    let el = part.el;
+                    let r = o.map.edit_placeable("Teil entfernen", |x, _| x.remove(el));
+                    report(st, "Teil", r, |_| format!("„{}“ entfernt", part.node));
+                }
+            });
+            egui::Grid::new(("keys", part.el)).striped(true).num_columns(6).spacing([8.0, 2.0]).show(ui, |ui| {
+                for h in ["Zeit", "Rotation", "Translation", "Sichtbar", "", ""] {
+                    ui.label(RichText::new(h).weak().small());
+                }
+                ui.end_row();
+                for k in &part.keys {
+                    let mut pct = k.time * 100.0;
+                    let r = ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %").max_decimals(1));
+                    let el = k.el;
+                    if let Some(e) = tx_edit(o, &r, "Keyframe-Zeit", |m| m.edit_placeable("Keyframe-Zeit", |x, _| x.set_key_time(el, pct / 100.0))) {
+                        st.message = Some((false, e.to_string()));
+                    }
+                    if k.time > 1.0 {
+                        r.on_hover_text("Zeit > 100 %: wird im Spiel vermutlich nie ganz erreicht");
+                    }
+                    ui.label(k.rotation.map_or_else(|| RichText::new("–").weak(), |v| RichText::new(fmt_v(v)).monospace()));
+                    ui.label(k.translation.map_or_else(|| RichText::new("–").weak(), |v| RichText::new(fmt_v(v)).monospace()));
+                    let vis_text = match k.visibility {
+                        None => "–",
+                        Some(true) => "an",
+                        Some(false) => "aus",
+                    };
+                    egui::ComboBox::from_id_salt(("vis", k.el)).width(48.0).selected_text(vis_text).show_ui(ui, |ui| {
+                        for (label, v) in [("–", None), ("an", Some(true)), ("aus", Some(false))] {
+                            if ui.selectable_label(k.visibility == v, label).clicked() && k.visibility != v {
+                                let r = o.map.edit_placeable("Sichtbarkeit", |x, _| x.set_key_visibility(el, v));
+                                report(st, "Sichtbarkeit", r, |_| "Keyframe-Sichtbarkeit geändert".into());
+                            }
+                        }
+                    });
+                    if ui.small_button(icons::CROSSHAIR).on_hover_text("Zeit-Cursor auf diesen Keyframe").clicked() {
+                        st.cursor.insert(obj.el, k.time.min(1.0));
+                        st.preview = Some(obj.el);
+                        st.play = None;
+                    }
+                    if ui.small_button(RichText::new(icons::X).color(theme.error.c())).on_hover_text("Keyframe löschen").clicked() {
+                        let r = o.map.edit_placeable("Keyframe löschen", |x, _| x.remove(el));
+                        report(st, "Keyframe", r, |_| "Keyframe gelöscht".into());
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    }
+}
+
+fn controls(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject, requests: &mut Vec<PanelRequest>) {
+    let sel = selected_one(&o.map);
+    ui.horizontal(|ui| {
+        ui.add_sized([LABEL_W, ui.spacing().interact_size.y], egui::Label::new(RichText::new(format!("{} Trigger", icons::CURSOR_CLICK)).weak()))
+            .on_hover_text("triggerNode: Spieler-Trigger, in dem die Aktion angeboten wird");
+        match &obj.controls.trigger {
+            Some(t) => node_link(ui, o, t, requests),
+            None => {
+                ui.label(RichText::new("–").weak());
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        if ui.add_enabled(sel.is_some(), egui::Button::new("Aus Auswahl").small()).on_disabled_hover_text("Trigger-Node auswählen").clicked() {
+            let el = obj.el;
+            let r = o.map.edit_placeable("Trigger", |x, map| x.set_trigger(map, el, sel));
+            report(st, "Trigger", r, |_| format!("Trigger = {}", sel.map(|n| o.map.name(n)).unwrap_or_default()));
+        }
+        if obj.controls.trigger.is_some() && ui.small_button(icons::X).on_hover_text("Trigger entfernen").clicked() {
+            let el = obj.el;
+            let r = o.map.edit_placeable("Trigger", |x, map| x.set_trigger(map, el, None));
+            report(st, "Trigger", r, |_| "Trigger entfernt".into());
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_sized([LABEL_W, ui.spacing().interact_size.y], egui::Label::new(RichText::new("Aktionstext").weak())).on_hover_text("posText/negText (l10n-Schlüssel)");
+        let current = (obj.controls.pos_text.clone().unwrap_or_default(), obj.controls.neg_text.clone().unwrap_or_default());
+        let short = |s: &str| s.strip_prefix("action_").unwrap_or(s).to_string();
+        let w = (ui.available_width() - 30.0).clamp(60.0, 200.0);
+        egui::ComboBox::from_id_salt(("texts", obj.el)).width(w).truncate().selected_text(format!("{} / {}", short(&current.0), short(&current.1))).show_ui(ui, |ui| {
+            for (pos, neg) in CONTROL_TEXTS {
+                if ui.selectable_label(current.0 == *pos && current.1 == *neg, format!("{pos} / {neg}")).clicked() {
+                    let el = obj.el;
+                    let r = o.map.edit_placeable("Aktionstext", |x, _| x.set_control_texts(el, pos, neg));
+                    report(st, "Aktionstext", r, |_| format!("{pos} / {neg}"));
+                }
+            }
+        });
+    });
+}
+
+fn sounds(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject, requests: &mut Vec<PanelRequest>) {
+    let sel = selected_one(&o.map);
+    ui.label(RichText::new(format!("{} Sounds", icons::SPEAKER_HIGH)).weak());
+    for (kind, label) in SOUND_KINDS {
+        let s = obj.sounds.iter().find(|s| s.kind == *kind);
+        let link = s.and_then(|s| s.link_node.as_deref()).and_then(|l| o.map.placeable()?.node(&o.map, l));
+        let template = s.and_then(|s| s.template.clone());
+        ui.horizontal(|ui| {
+            ui.add_sized([LABEL_W, ui.spacing().interact_size.y], egui::Label::new(*label).truncate());
+            if ui.add_enabled(sel.is_some(), egui::Button::new("Quelle").small()).on_hover_text("linkNode aus der Auswahl: Node, an dem der Sound abgespielt wird").clicked() {
+                let el = obj.el;
+                let t = template.clone().or_else(|| default_template(kind).map(str::to_string));
+                let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, sel, t.as_deref()));
+                report(st, "Sound", r, |_| format!("{label}: Quelle gesetzt"));
+            }
+            match s.and_then(|s| s.link_node.as_deref()) {
+                Some(l) => node_link(ui, o, l, requests),
+                None => {
+                    ui.label(RichText::new("–").weak());
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            let key = (obj.el, *kind);
+            let mut text = st.edits.get(&key).cloned().unwrap_or_else(|| template.clone().unwrap_or_default());
+            // Platz für ▾ und × lassen
+            let w = (ui.available_width() - 76.0).clamp(40.0, 180.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(w).hint_text("Template"));
+            if r.has_focus() {
+                st.edits.insert(key, text.clone());
+            }
+            let mut chosen = None;
+            if r.lost_focus() {
+                st.edits.remove(&key);
+                if Some(text.trim()) != template.as_deref() {
+                    chosen = Some(text.trim().to_string());
+                }
+            }
+            ui.menu_button(icons::CARET_DOWN, |ui| {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for t in SOUND_TEMPLATES {
+                        if ui.selectable_label(template.as_deref() == Some(*t), *t).clicked() {
+                            chosen = Some(t.to_string());
+                            ui.close();
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Templates aus dem Basegame");
+            if let Some(t) = chosen {
+                let el = obj.el;
+                let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, link, Some(&t)));
+                report(st, "Sound", r, |_| format!("{label}: {t}"));
+            }
+            if s.is_some() && ui.small_button(icons::X).on_hover_text("Sound entfernen").clicked() {
+                let el = obj.el;
+                let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, None, None));
+                report(st, "Sound", r, |_| format!("{label} entfernt"));
+            }
+        });
+    }
+}
+
+fn default_template(kind: &str) -> Option<&'static str> {
+    match kind {
+        "moving" => Some("woodDoorSqueaksSmall"),
+        "posEnd" => Some("woodDoorOpen"),
+        "negEnd" => Some("woodDoorCloseRandom"),
+        _ => None,
+    }
+}
+
+// ----------------------------------------------------------------------------------------------- Areas
+
+/// Mittelpunkt (lokal zum gewählten Node) und Kantenlängen neuer Areas aus der Bounding-Sphere des Gebäudes.
+fn area_size(o: &OpenMap, parent: NodeId) -> (Vec3, Vec3) {
+    let mut root = parent;
+    while let Some(p) = o.map.parent(root) {
+        root = p;
+    }
+    let fallback = (Vec3::ZERO, Vec3::new(10.0, 4.0, 10.0));
+    let (Some(s), Some(m)) = (o.sync.bounds_of(&o.map, &[root]), o.map.world_matrix(parent)) else { return fallback };
+    if s.w <= 0.01 {
+        return fallback;
+    }
+    let center = m.inverse().transform_point3(s.xyz());
+    let side = (s.w * 1.2).max(1.0);
+    (Vec3::new(center.x, 0.0, center.z), Vec3::new(side, (s.w).max(1.0), side))
+}
+
+fn areas_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut PlaceableViewState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>) {
+    let sel = selected_one(&o.map);
+    ui.checkbox(&mut view.show_areas, "Im Viewport anzeigen");
+    ui.label(RichText::new("Übergeordnete Gruppe auswählen, dann „+“: Vorhandene Start/Width/Height-TGs werden übernommen, sonst neu angelegt.").weak().small());
+    for kind in AreaKind::ALL {
+        let list = o.map.placeable().map(|x| areas::areas(x.doc(), kind)).unwrap_or_default();
+        let [r, g, b] = kind.color();
+        ui.horizontal_wrapped(|ui| {
+            let mut shown = !view.hidden.contains(&kind);
+            if ui.checkbox(&mut shown, "").on_hover_text("Im Viewport anzeigen").changed() {
+                if shown {
+                    view.hidden.remove(&kind);
+                } else {
+                    view.hidden.insert(kind);
+                }
+            }
+            ui.label(RichText::new("■").color(Color32::from_rgb(r, g, b)));
+            ui.label(RichText::new(format!("{} ({})", kind.label(), list.len())).strong()).on_hover_text(kind.help());
+            let b = ui
+                .add_enabled(sel.is_some(), egui::Button::new(icons::PLUS).small())
+                .on_hover_text(format!("{} aus der Auswahl hinzufügen", kind.label()))
+                .on_disabled_hover_text("Erst die übergeordnete Gruppe (oder den Start-Node) auswählen");
+            if b.clicked() {
+                if let Some(n) = sel {
+                    let size = area_size(o, n);
+                    let r = o.map.add_area(kind, n, size);
+                    if let Ok(a) = &r {
+                        o.map.selection.set([a.start]);
+                    }
+                    report(st, kind.label(), r, |a| {
+                        if a.created {
+                            format!("{} angelegt – Größe per Gizmo an Width/Height anpassen", o.map.name(a.start))
+                        } else {
+                            format!("vorhandene Nodes ab „{}“ eingetragen", o.map.name(a.start))
+                        }
+                    });
+                }
+            }
+        });
+        if list.is_empty() {
+            continue;
+        }
+        ui.indent(("areas", kind.tag()), |ui| {
+            for a in &list {
+                ui.horizontal(|ui| {
+                    if ui.small_button(icons::X).on_hover_text("Eintrag aus der XML entfernen (TGs bleiben in der i3d)").clicked() {
+                        let el = a.el;
+                        let r = o.map.edit_placeable("Area entfernen", |x, _| x.remove(el));
+                        report(st, kind.label(), r, |_| "Eintrag entfernt".into());
+                    }
+                    let complete = a.start.is_some() && a.a.is_some() && (a.b.is_some() || !kind.three_points());
+                    if !complete {
+                        ui.label(RichText::new(icons::WARNING).color(theme.warn.c())).on_hover_text("Eintrag unvollständig");
+                    }
+                    let refs: Vec<&String> = [&a.start, &a.a, &a.b].into_iter().flatten().collect();
+                    let each = (ui.available_width() - 8.0 * refs.len() as f32) / refs.len().max(1) as f32;
+                    for r in refs {
+                        node_link_w(ui, o, r, requests, each);
+                    }
+                });
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------------------------------- Füllstände
+
+fn fill_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, requests: &mut Vec<PanelRequest>) {
+    let planes = o.map.placeable().map(|x| fill::fill_planes(x.doc())).unwrap_or_default();
+    if planes.is_empty() {
+        ui.label(RichText::new("Keine Füllebenen (fillPlane, foodPlane, strawPlane, …) in der XML.").weak());
+        return;
+    }
+    ui.label(RichText::new("Nur Vorschau – zeigt, wie sich die Ebenen im Spiel heben (von minY bis maxY). Die i3d bleibt unverändert.").weak().small());
+    egui::Grid::new("fill_grid").num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+        for p in &planes {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&p.tag).strong());
+                    node_link(ui, o, &p.node, requests);
+                });
+                let mut info = p.context.clone();
+                if let Some(f) = &p.fill_types {
+                    info.push_str(&format!(" · {f}"));
+                }
+                if p.kind == FillKind::Moving {
+                    info.push_str(&format!(" · Y {} … {}", scene::math::fmt_g(p.min_y), scene::math::fmt_g(p.max_y)));
+                }
+                ui.label(RichText::new(info).weak().small());
+            });
+            match p.kind {
+                FillKind::Heap => {
+                    ui.label(RichText::new("Haufen – keine Vorschau").weak());
+                }
+                FillKind::Moving | FillKind::Toggle => {
+                    let mut level = st.fill.get(&p.el).copied().unwrap_or(1.0) * 100.0;
+                    let r = ui.add(egui::Slider::new(&mut level, 0.0..=100.0).suffix(" %").max_decimals(0));
+                    if r.changed() {
+                        st.fill.insert(p.el, level / 100.0);
+                    }
+                }
+            }
+            if st.fill.contains_key(&p.el) {
+                if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Vorschau zurücksetzen").clicked() {
+                    st.fill.remove(&p.el);
+                }
+            } else {
+                ui.label("");
+            }
+            ui.end_row();
+        }
+    });
+    if !st.fill.is_empty() && ui.button(format!("{} Alle zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
+        st.fill.clear();
+    }
+}
+
+// -------------------------------------------------------------------------------------------- Vorschau
+
+/// Abspielen weiterzählen und die Vorschau-Posen (Animation + Füllstände) setzen.
+fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, gizmo_active: bool) {
+    if gizmo_active {
+        // Während der Nutzer einen Node bewegt, gilt der Zustand der i3d.
+        st.preview = None;
+        st.play = None;
+    }
+    let Some(x) = o.map.placeable() else {
+        if o.map.has_preview() {
+            o.map.clear_preview();
+        }
+        return;
+    };
+    let objs = animated::animated_objects(x.doc());
+    let mut poses = Vec::new();
+    if let Some(el) = st.preview {
+        match objs.iter().find(|a| a.el == el) {
+            Some(obj) => {
+                let mut t = st.cursor.get(&el).copied().unwrap_or(0.0);
+                if let Some(p) = st.play.filter(|p| p.obj == el) {
+                    let dt = ui.input(|i| i.stable_dt).min(0.1);
+                    let step = dt / obj.duration.max(0.01);
+                    t = if p.to > t { (t + step).min(p.to) } else { (t - step).max(p.to) };
+                    if (t - p.to).abs() < 1e-6 {
+                        st.play = None;
+                    }
+                    st.cursor.insert(el, t);
+                    ui.ctx().request_repaint();
+                }
+                poses.extend(animated::poses(&o.map, x, obj, t));
+            }
+            None => {
+                st.preview = None;
+                st.play = None;
+            }
+        }
+    }
+    if !st.fill.is_empty() {
+        let planes = fill::fill_planes(x.doc());
+        st.fill.retain(|el, _| planes.iter().any(|p| p.el == *el));
+        for p in &planes {
+            if let Some(&level) = st.fill.get(&p.el) {
+                poses.extend(fill::pose(&o.map, x, p, level));
+            }
+        }
+    }
+    if poses.is_empty() {
+        if o.map.has_preview() {
+            o.map.clear_preview();
+        }
+        return;
+    }
+    let stale: Vec<NodeId> = o.map.preview_nodes().into_iter().filter(|n| !poses.iter().any(|p| p.0 == *n)).collect();
+    o.map.clear_preview_of(&stale);
+    o.map.set_preview_pose(&poses);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keybinds::Keybinds;
+
+    const I3D: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
+<i3D name="shed" version="1.6">
+  <Files/>
+  <Scene>
+    <TransformGroup name="shed" nodeId="1">
+      <TransformGroup name="door01" nodeId="2"/>
+      <TransformGroup name="doorTrigger01" nodeId="3"/>
+    </TransformGroup>
+  </Scene>
+</i3D>
+"#;
+
+    const XML: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\" ?>\n<placeable type=\"simplePlaceable\">\n    <base>\n        <filename>shed.i3d</filename>\n    </base>\n\n    <i3dMappings>\n    </i3dMappings>\n</placeable>\n";
+
+    fn open_map(dir: &Path) -> OpenMap {
+        std::fs::write(dir.join("shed.i3d"), I3D).unwrap();
+        std::fs::write(dir.join("shed.xml"), XML).unwrap();
+        let doc = i3dxml::Document::parse(I3D).unwrap();
+        let map = scene::MapDocument::from_document(doc, Some(dir.join("shed.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        let table = crate::render_sync::MeshTable::default();
+        let sync = crate::render_sync::RenderSync::extract(&map, &table);
+        let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
+        let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
+        let foliage = crate::foliage::FoliageState::start(&map, || {});
+        let _ = Keybinds::default();
+        OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin: Default::default() }
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        theme: Theme,
+        st: PlaceableToolkitState,
+        view: PlaceableViewState,
+        o: OpenMap,
+        time: f64,
+        out: Option<egui::FullOutput>,
+    }
+
+    impl Harness {
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.1;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(620.0, 2400.0))),
+                events,
+                time: Some(self.time),
+                predicted_dt: 0.1,
+                ..Default::default()
+            };
+            let (st, view, o, theme) = (&mut self.st, &mut self.view, &mut self.o, &self.theme);
+            let mut requests = Vec::new();
+            self.out = Some(self.ctx.run_ui(raw, |root| ui(root, st, view, Some(o), theme, &mut requests, false)));
+        }
+
+        fn find(&self, text: &str) -> Option<Pos2> {
+            self.out.as_ref()?.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == text || (text.ends_with('*') && t.galley.text().starts_with(text.trim_end_matches('*'))) => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        }
+
+        fn click(&mut self, text: &str) {
+            let pos = self.find(text).unwrap_or_else(|| panic!("„{text}“ nicht gefunden ({:?})", self.st.message));
+            let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![egui::Event::PointerMoved(pos), b(true)]);
+            self.frame(vec![b(false)]);
+            self.frame(Vec::new());
+        }
+
+        fn select(&mut self, name: &str) {
+            let n = self.o.map.find_by_name(name).unwrap();
+            self.o.map.selection.set([n]);
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Ablauf wie beschrieben: Tor wählen → neues Animated Object → Torseite wählen → Keyframe 1 → drehen →
+    /// Keyframe 2 → Trigger → abspielen. Die i3d bleibt dabei im geschlossenen Zustand.
+    #[test]
+    fn door_workflow_records_keys_and_plays() {
+        let dir = std::env::temp_dir().join(format!("be-ptk-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut h = Harness { ctx, theme, st: Default::default(), view: Default::default(), o: open_map(&dir), time: 0.0, out: None };
+        h.view.toolkit_open = true;
+        h.frame(Vec::new());
+        assert!(h.o.map.placeable().is_some(), "XML automatisch gefunden: {:?}", h.st.message);
+        assert_eq!(h.o.map.placeable().unwrap().source, XmlSource::Base);
+
+        h.select("shed");
+        h.click(&format!("{} Neues Animated Object", icons::PLUS_CIRCLE));
+        let objs = animated::animated_objects(h.o.map.placeable().unwrap().doc());
+        assert_eq!(objs.len(), 1, "{:?}", h.st.message);
+        assert_eq!(objs[0].save_id, "shed");
+
+        h.select("door01");
+        h.click(&format!("{} Keyframe bei 0 % setzen", icons::DIAMOND));
+        assert_eq!(h.st.cursor.get(&objs[0].el), Some(&1.0), "Cursor springt auf 100 %");
+        let door = h.o.map.find_by_name("door01").unwrap();
+        let open = Transform { rotation_deg: Vec3::new(0.0, 90.0, 0.0), ..Transform::IDENTITY };
+        h.o.map.execute(Command::SetTransform { node: door, transform: open }).unwrap();
+        h.frame(Vec::new());
+        h.click(&format!("{} Keyframe bei 100 % setzen", icons::DIAMOND));
+        assert_eq!(h.o.map.local_transform(door).rotation_deg, Vec3::ZERO, "zurück auf 0 %: {:?}", h.st.message);
+        let o = &animated::animated_objects(h.o.map.placeable().unwrap().doc())[0];
+        assert_eq!(o.parts.len(), 1);
+        let times: Vec<f32> = o.parts[0].keys.iter().map(|k| k.time).collect();
+        assert_eq!(times, [0.0, 1.0]);
+        assert_eq!(o.parts[0].keys[1].rotation, Some(Vec3::new(0.0, 90.0, 0.0)));
+        // Keyframe 2 + Zurücksetzen ist ein Undo-Schritt
+        assert_eq!(h.o.map.undo_label(), Some("Keyframe setzen"));
+
+        h.select("doorTrigger01");
+        h.click("Aus Auswahl");
+        let o = &animated::animated_objects(h.o.map.placeable().unwrap().doc())[0];
+        assert_eq!(o.controls.trigger.as_deref(), Some("doorTrigger01"));
+
+        // Abspielen: Pose nur in der Vorschau, die i3d bleibt geschlossen
+        let i3d_before = h.o.map.document().write();
+        h.click(&format!("{} Öffnen", icons::PLAY));
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        let world = h.o.map.world_matrix(door).unwrap();
+        assert!(world.abs_diff_eq(open.matrix(), 1e-4), "offen im Viewport: {world:?}");
+        assert_eq!(h.o.map.document().write(), i3d_before);
+        assert!(h.st.play.is_none(), "am Ende angehalten");
+        h.click(&format!("{} Schließen", icons::REWIND));
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        assert!(h.o.map.world_matrix(door).unwrap().abs_diff_eq(Transform::IDENTITY.matrix(), 1e-4));
+        h.click(&format!("{} Vorschau beenden", icons::STOP));
+        assert!(!h.o.map.has_preview());
+
+        // Speichern schreibt Keyframes, Trigger und Mappings
+        let (saved, _) = h.o.map.save_placeable().unwrap();
+        assert!(saved.is_some());
+        let text = std::fs::read_to_string(dir.join("shed.xml")).unwrap();
+        assert!(text.contains("<keyFrame time=\"1\" rotation=\"0 90 0\"/>"), "{text}");
+        assert!(text.contains("triggerNode=\"doorTrigger01\""), "{text}");
+        assert!(text.contains("<i3dMapping id=\"door01\" node=\"0>0\"/>"), "{text}");
+    }
+
+    /// Clear Area aus einer leeren Gruppe: neue TGs, XML-Eintrag, Auswahl auf dem Start.
+    #[test]
+    fn area_button_creates_nodes() {
+        let dir = std::env::temp_dir().join(format!("be-ptk-area-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut h = Harness { ctx, theme, st: Default::default(), view: Default::default(), o: open_map(&dir), time: 0.0, out: None };
+        h.frame(Vec::new());
+        h.select("shed");
+        // erste „+“-Schaltfläche = Clear Areas
+        h.click(icons::PLUS);
+        let x = h.o.map.placeable().unwrap();
+        assert_eq!(areas::areas(x.doc(), AreaKind::Clear).len(), 1, "{:?}", h.st.message);
+        let start = h.o.map.selection.nodes()[0];
+        assert_eq!(h.o.map.name(start), "clearAreaStart01");
+        assert_eq!(h.o.map.children(start).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod basegame_garage {
+    use super::*;
+
+    /// Basegame-Garage (lange Node-Namen, Clips, fünf Animated Objects) in einem 300 pt schmalen Tab: nichts
+    /// ragt über den Rand (Regressionstest: lange Namen verbreiterten die ganze Spalte).
+    #[test]
+    #[ignore]
+    fn sentinel_garage_fits_narrow_panel() {
+        let src = Path::new("C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25/data/placeables/agi/sentinelGarage");
+        let dir = std::env::temp_dir().join(format!("be-ptk-width-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["sentinelGarage.i3d", "sentinelGarage.xml"] {
+            std::fs::copy(src.join(f), dir.join(f)).unwrap();
+        }
+        let doc = i3dxml::Document::load(dir.join("sentinelGarage.i3d")).unwrap();
+        let map = scene::MapDocument::from_document(doc, Some(dir.join("sentinelGarage.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        let table = crate::render_sync::MeshTable::default();
+        let sync = crate::render_sync::RenderSync::extract(&map, &table);
+        let refs = crate::references::RefLibrary::new(map.path_config().clone(), 1, std::sync::Arc::new(|| {}));
+        let terrain_tex = crate::terrain_tex::TerrainTexState::start(&map, || {});
+        let foliage = crate::foliage::FoliageState::start(&map, || {});
+        let mut o = OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: None, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin: Default::default() };
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut st = PlaceableToolkitState::default();
+        let mut view = PlaceableViewState::default();
+        for _ in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 6000.0))), ..Default::default() };
+            let out = ctx.run_ui(raw, |root| ui(root, &mut st, &mut view, Some(&mut o), &theme, &mut Vec::new(), false));
+            assert_eq!(o.map.placeable().map(|x| x.source), Some(XmlSource::SimilarName));
+            let over: Vec<String> = out
+                .shapes
+                .iter()
+                .filter(|c| c.shape.visual_bounding_rect().right() > 302.0)
+                .map(|c| match &c.shape {
+                    egui::Shape::Text(t) => t.galley.text().chars().take(50).collect(),
+                    s => format!("{:?}", s.visual_bounding_rect()),
+                })
+                .collect();
+            assert!(over.is_empty(), "über den Rand: {over:?}");
+        }
+    }
+
+    /// Vorschau-Pose erreicht die Render-Instanzen (großes Tor der Basegame-Garage bei 0 %: die i3d speichert
+    /// das Tor offen, rotation 0 = Keyframe bei 100 %).
+    #[test]
+    #[ignore]
+    fn preview_moves_render_instances() {
+        let src = Path::new("C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25/data/placeables/agi/sentinelGarage");
+        let dir = std::env::temp_dir().join(format!("be-ptk-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["sentinelGarage.i3d", "sentinelGarage.i3d.shapes", "sentinelGarage.xml"] {
+            std::fs::copy(src.join(f), dir.join(f)).unwrap();
+        }
+        let mut map = scene::MapDocument::open_with(dir.join("sentinelGarage.i3d"), scene::OpenOptions { paths: scene::PathConfig::with_game_dir("G:/game"), load_shapes: true }).unwrap();
+        map.open_placeable(&dir.join("sentinelGarage.xml"), XmlSource::User).unwrap();
+        let (_, table) = crate::render_sync::build_geometry(&map);
+        let mut sync = crate::render_sync::RenderSync::extract(&map, &table);
+        map.take_changes();
+        let x = map.placeable().unwrap();
+        let objs = animated::animated_objects(x.doc());
+        let gate = objs.iter().find(|o| o.save_id == "sentinelGarageGateBig").unwrap();
+        let frame = x.node(&map, "sentinelGarageGateBigFrame").unwrap();
+        assert!(animated::poses(&map, x, gate, 1.0).iter().any(|p| p.0 == frame && p.1.rotation_deg == map.local_transform(frame).rotation_deg));
+        let poses = animated::poses(&map, x, gate, 0.0);
+        let slot_of = |sync: &crate::render_sync::RenderSync, n: NodeId| map.subtree(n).iter().find_map(|m| sync.node_slots.get(m).map(|s| s.0 as usize));
+        let slot = slot_of(&sync, frame).expect("Tor hat Meshes");
+        let before = sync.instances[slot].model;
+        map.set_preview_pose(&poses);
+        let changes = map.take_changes();
+        assert!(!changes.transforms_changed.is_empty());
+        let up = sync.apply_changes(&map, &changes);
+        assert!(!up.rebuild);
+        let after = sync.instances[slot].model;
+        assert!(!after.abs_diff_eq(before, 1e-3), "Instanz bewegt sich mit der Vorschau");
+        eprintln!("Tor-Slot {slot}: {:?} -> {:?}, Welt {:?}", before.w_axis, after.w_axis, map.world_matrix(frame).map(|m| m.w_axis));
+    }
+}
+
