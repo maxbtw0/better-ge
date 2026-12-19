@@ -86,10 +86,16 @@ pub(super) fn prepare(
     for trigger in xml.iter_tag("unloadTrigger").collect::<Vec<_>>() {
         let Some(station) = xml
             .parent(trigger)
-            .filter(|&p| xml.tag(p) == "unloadingStation")
+            .filter(|&p| matches!(xml.tag(p), "unloadingStation" | "sellingStation"))
         else {
             continue;
         };
+        // Some LS22 stations use an unloadTrigger solely to group bale triggers.
+        let wrapper = xml.children(trigger).any(|n| xml.tag(n) == "baleTrigger")
+            && xml.children(trigger).all(|n| xml.tag(n) == "baleTrigger")
+            && xml
+                .attrs(trigger)
+                .all(|(key, _)| matches!(key, "fillTypes" | "fillTypeCategories"));
         for bale in xml
             .children(trigger)
             .filter(|&n| xml.tag(n) == "baleTrigger")
@@ -104,6 +110,9 @@ pub(super) fn prepare(
             }
             xml.detach(bale)?;
             xml.append_child(station, bale)?;
+        }
+        if wrapper {
+            xml.remove(trigger)?;
         }
     }
     if let Some(old) = xml.find(root, "colorable") {

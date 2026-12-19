@@ -34,23 +34,43 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-fn validate_building(xml: &Document) -> Result<()> {
+fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
     let r = xml.root();
     let kind = xml.get_raw(r, "type").unwrap_or("");
     let inherited = xml.find(r, "parentFile").is_some();
+    // Custom placeables compose built-in specializations in modDesc.
+    let custom = meta.find(meta.root(), "placeableTypes").and_then(|types| {
+        meta.children(types).find(|&n| {
+            meta.get_raw(n, "name") == Some(kind)
+                && meta.get_raw(n, "className") == Some("Placeable")
+                && meta.get_raw(n, "parent") == Some("simplePlaceable")
+        })
+    });
+    let has = |name: &str| {
+        xml.find(r, name).is_some()
+            && custom.is_some_and(|ty| {
+                meta.children(ty).any(|n| {
+                    meta.tag(n) == "specialization" && meta.get_raw(n, "name") == Some(name)
+                })
+            })
+    };
+    let production = xml
+        .find(r, "productionPoint")
+        .is_some_and(|p| xml.find(p, "productions").is_some() && xml.find(p, "storage").is_some());
     let supported = match kind {
         "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation" => {
             inherited || xml.find(r, kind).is_some()
         }
         "simplePlaceable" | "workshop" | "garageWorkshop" | "garageSolarPanels" => true,
+        "productionPoint" if production => true,
         "sellingStation" | "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
         | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
-        _ => false,
+        _ => (production && has("productionPoint")) || (has("silo") && has("husbandry")),
     };
     if xml.tag(r) != "placeable"
         || !supported
-        || (kind != "silo" && xml.find(r, "silo").is_some())
+        || (kind != "silo" && !has("silo") && xml.find(r, "silo").is_some())
         || xml.find(r, "storages").is_some()
         || (inherited
             && !matches!(
@@ -124,14 +144,17 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
             role
         } else {
             match (yes("trigger"), mask) {
-                (false, 255 | 8194 | 262399 | 0xffffffff) if yes("static") || yes("kinematic") => {
+                (false, 255) if yes("dynamic") => "DYNAMIC_OBJECT",
+                (false, 255 | 8194 | 524543 | 262399 | 0xffffffff)
+                    if yes("static") || yes("kinematic") =>
+                {
                     "PLACEABLE_BUILDING"
                 }
                 (false, 524288) => "TIP_BLOCKING_COL",
                 (false, 131072) => "ANIMAL_POSITIONING_COL",
                 (true, 1048576) => "PLAYER_TRIGGER",
                 (true, 2097152) => "VEHICLE_TRIGGER",
-                (true, 3145728) => "PLAYER_VEHICLE_TRIGGER",
+                (true, 3145728 | 15736832) => "PLAYER_VEHICLE_TRIGGER",
                 (true, 16779264) => "WOOD_TRIGGER",
                 (true, 16777216) => "DYN_OBJECT_TRIGGER",
                 (false, 1073741824) => "EXACT_FILL_ROOT_NODE",
@@ -252,7 +275,19 @@ fn resources(
         );
         let Some(rel) = name.strip_prefix("$data/") else {
             let src = base.join(path);
-            let found = if is_texture { texture(&src) } else { Some(src) };
+            let found = if is_texture {
+                texture(&src)
+            } else if !src.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            {
+                let ogg = path.with_extension("ogg");
+                xml.set(id, "filename", &ogg.to_string_lossy().replace('\\', "/"));
+                Some(base.join(ogg))
+            } else {
+                Some(src)
+            };
             if !found
                 .is_some_and(|p| p.is_file() && p.canonicalize().is_ok_and(|p| p.starts_with(root)))
             {
@@ -260,6 +295,26 @@ fn resources(
             }
             continue;
         };
+        // Some LS25 shared lights combine multiple lens colors in one I3D.
+        if rel.starts_with("shared/assets/lights/")
+            && rel.ends_with(".i3d")
+            && !data.join(rel).is_file()
+        {
+            let config = Path::new(rel).with_extension("xml");
+            if let Ok(file) = local(data, config.to_str().ok_or("Lichtpfad ungültig")?) {
+                let light = Document::load(&file)?;
+                if let Some(target) = light
+                    .find(light.root(), "filename")
+                    .and_then(|n| light.child_nodes(n).iter().find_map(|&id| light.text(id)))
+                    .map(str::trim)
+                    .and_then(|v| v.strip_prefix("$data/"))
+                {
+                    local(data, target)?;
+                    xml.set(id, "filename", &format!("$data/{target}"));
+                    continue;
+                }
+            }
+        }
         let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {
             continue;
         };

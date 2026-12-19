@@ -11,7 +11,24 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
         let Some(mask) = xml.get_raw(n, "collisionMask") else {
             continue;
         };
+        let trigger = xml.get_raw(n, "trigger") == Some("true");
+        if vehicle && trigger && matches!(mask, "134217728" | "18874368") {
+            let filter = if mask == "134217728" {
+                "0x20000"
+            } else {
+                "0x50000"
+            };
+            xml.remove_attr(n, "collisionMask");
+            xml.set(n, "collisionFilterGroup", "0x20000000");
+            xml.set(n, "collisionFilterMask", filter);
+            continue;
+        }
         let preset = match mask {
+            "16781314" | "16777216" if vehicle && trigger => "DYN_OBJECT_TRIGGER",
+            "1082130432" | "1075838976" if vehicle && trigger => "FILL_TRIGGER",
+            "134225922" | "134225920" if vehicle && !trigger => "FORK",
+            "25178120" | "16789512" if vehicle && !trigger => "PALLET_FLOOR",
+            "10494210" | "8397058" | "16781314" if vehicle && !trigger => "VEHICLE",
             "2109442" | "2105410" | "2105346" | "6303874" | "69218306" if vehicle => "VEHICLE",
             "4202626" | "8194" if vehicle && xml.get_raw(n, "compoundChild") == Some("true") => {
                 "VEHICLE"
@@ -89,11 +106,7 @@ pub(super) fn fuel_node(
             *axis *= 0.2;
         }
     }
-    shapes.entities.push(Entity::Mesh(cube.to_mesh(
-        "fuelFillShape",
-        id,
-        shapes.version,
-    )));
+    let fuel_mesh = Entity::Mesh(cube.to_mesh("fuelFillShape", id, shapes.version));
     let node_id = xml
         .iter()
         .filter_map(|n| xml.get_raw(n, "nodeId")?.parse::<u32>().ok())
@@ -122,6 +135,16 @@ pub(super) fn fuel_node(
         ],
     );
     xml.append_child(root, node)?;
+    // Cook only the newly added shape. Preserve original collision data verbatim.
+    let mut added = ShapesFile {
+        version: shapes.version,
+        seed: shapes.seed,
+        entities: vec![fuel_mesh],
+    };
+    if scene::cooking::cook_missing(xml, Some(root), &mut added).convex_hulls != 1 {
+        return Err("Diesel-Füllpunkt ohne Kollisionshülle".into());
+    }
+    shapes.entities.extend(added.entities);
     log.push(format!(
         "Diesel-Füllpunkt {path} ergänzt. Position (0 1 0) am Modell prüfen."
     ));
@@ -334,7 +357,7 @@ fn apply(
                 .split_whitespace()
                 .map(str::parse::<f32>)
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            if numbers.len() != 4 {
+            if numbers.len() != 4 && !(numbers.len() == 5 && numbers[4] == 1.0) {
                 return Err(format!("Ungültiger Wert für {param}").into());
             }
             rgb = Some(format!("{} {} {}", numbers[0], numbers[1], numbers[2]));

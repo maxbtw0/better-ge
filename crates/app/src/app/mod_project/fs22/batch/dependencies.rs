@@ -252,7 +252,12 @@ pub(super) fn scenes(xml: &Document, root: &Path, bindings: &mut Bindings) -> Re
     };
     for n in xml.iter() {
         match xml.tag(n) {
-            "tire" | "innerRim" | "outerRim" | "topArm" => {
+            "tire"
+            | "innerRim"
+            | "outerRim"
+            | "topArm"
+            | "dynamicallyLoadedPart"
+            | "additional" => {
                 if let Some(name) = xml.get(n, "filename") {
                     if let Some(file) = add(&name)? {
                         let nodes = bindings.entry(file).or_default();
@@ -337,10 +342,15 @@ pub(super) fn wheel(
         if paths.data_dir.join(&folder).is_file() {
             continue;
         }
-        let Some(size) = stem.split('_').enumerate().find_map(|(i, part)| {
+        // Imperial sizes (16_9R24, 18_4__38, 18x8_50R8) also use the size as XML basename.
+        let Some(size) = stem.split('_').enumerate().find_map(|(i, _)| {
             let size = stem.split('_').skip(i).collect::<Vec<_>>().join("_");
-            (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()) && size.contains('R'))
-                .then_some(size)
+            (size.starts_with(|c: char| c.is_ascii_digit())
+                && paths
+                    .data_dir
+                    .join(folder.with_file_name(format!("{size}.xml")))
+                    .is_file())
+            .then_some(size)
         }) else {
             log.push(format!("Prüfen – Reifengröße fehlt für {name}"));
             continue;
@@ -378,6 +388,7 @@ pub(super) fn wheel(
         ));
         for key in [
             "filename",
+            "node",
             "nodeLeft",
             "nodeRight",
             "maxDeformation",

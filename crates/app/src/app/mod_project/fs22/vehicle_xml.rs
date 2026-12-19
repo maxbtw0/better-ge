@@ -1,6 +1,7 @@
 use super::{data_file, placeable, Document, Path, PathBuf, PathConfig, Result};
 use scene::MapDocument;
 use std::collections::BTreeMap;
+mod assets;
 mod configurations;
 
 pub(super) fn missing_fuel_nodes(xml: &Document) -> Vec<i3dxml::NodeId> {
@@ -102,8 +103,18 @@ pub(super) fn prepare(
                 xml.set(n, "textureFilename", &path);
             }
         }
+        assets::remap(xml, n, &paths.data_dir, log);
         match xml.tag(n) {
-            "start"
+            "airBlower"
+            | "alarmSound"
+            | "compacting"
+            | "fill"
+            | "grab"
+            | "knotCleaning"
+            | "reverseDrive"
+            | "unload"
+            | "wrap"
+            | "start"
             | "stop"
             | "gearbox"
             | "sound"
@@ -115,11 +126,13 @@ pub(super) fn prepare(
             | "dischargeStateSound"
             | "waterSplash"
             | "toggleLights"
+            | "switchLight"
             | "turnLight" => {
                 let new = match xml.get_raw(n, "template") {
                     Some("transmissionHarvester") => "transmissionHarvester01",
                     Some("SWITCH_TURNLIGHT") => "switchTurnlight",
                     Some("HEADER_ATTACH_01") => "headerAttach01",
+                    Some("HONK_IDEAL9T") => "honkIdeal9T",
                     Some("HONK_TRUCK") => "honkTruck",
                     Some("FORAGE_HARVESTER_NH_TOOL_START") => "forageHarvesterNewHollandToolStart",
                     Some("FORAGE_HARVESTER_NH_TOOL_STOP") => "forageHarvesterNewHollandToolStop",
@@ -131,6 +144,10 @@ pub(super) fn prepare(
                     Some("WATER_SPLASH_01") => "waterSplash01",
                     Some("SWITCH_01") => "switch01",
                     Some("SWITCH_TURNLIGHT_JD") => "switchTurnlightJD",
+                    Some(name) => match assets::sound(name) {
+                        Some(alias) => alias,
+                        None => continue,
+                    },
                     _ => continue,
                 };
                 xml.set(n, "template", new);
@@ -175,6 +192,22 @@ pub(super) fn prepare(
                     }
                 }
             }
+            "cutter"
+                if xml
+                    .get_raw(n, "fruitTypeCategories")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("pickup"))
+                    && xml.get_raw(n, "useWindrowed") == Some("true")
+                    && xml.get_raw(n, "fillTypeConverter").is_none()
+                    && xml.iter_tag("workArea").any(|a| {
+                        xml.get_raw(a, "functionName") == Some("processPickupCutterArea")
+                    }) =>
+            {
+                for key in ["fruitTypeCategories", "fruitTypeConverter", "useWindrowed"] {
+                    xml.remove_attr(n, key);
+                }
+                xml.set(n, "fillTypeConverter", "PICKUPHEADER_GRASS");
+                log.push("Schwadaufnahme auf PICKUPHEADER_GRASS umgestellt".into());
+            }
             "pipeNode" => {
                 for key in ["minRotationLimits", "maxRotationLimits"] {
                     if let Some(value) = xml.get_raw(n, key) {
@@ -200,6 +233,21 @@ pub(super) fn prepare(
                 else {
                     continue;
                 };
+                if matches!(
+                    old,
+                    "vehicles/johnDeere/header625X/header625X.xml"
+                        | "vehicles/johnDeere/header608C/header608C.xml"
+                        | "vehicles/capello/helianthus5700/helianthus5700.xml"
+                        | "vehicles/claas/corio1275C/corio1275C.xml"
+                ) && !paths.data_dir.join(old).is_file()
+                    && paths.data_dir.join("vehicles").is_dir()
+                {
+                    log.push(format!(
+                        "Shop-Empfehlung ausgelassen, in LS25 nicht vorhanden: {old}"
+                    ));
+                    xml.remove(n)?;
+                    continue;
+                }
                 let new=match old {
                     "objects/pallets/bonsilage/bonsilagePallet.xml"=>"objects/pallets/silageAdditive/multiPurchasePallet_silageAdditivePallet.xml",
                     "vehicles/claas/orbis750/orbis750.xml"=>"vehicles/kemper/plus375/plus375.xml",

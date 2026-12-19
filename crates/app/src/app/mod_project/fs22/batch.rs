@@ -32,6 +32,7 @@ struct Entry {
 pub(super) struct Plan {
     desc: PathBuf,
     jobs: BTreeMap<PathBuf, Vec<Entry>>,
+    external: BTreeMap<PathBuf, PathBuf>,
     notes: Vec<String>,
     errors: Vec<String>,
 }
@@ -52,17 +53,25 @@ fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
 }
 
 impl Plan {
+    #[cfg(test)]
     pub(super) fn scan(desc: &Path) -> Result<Self> {
+        Self::scan_with_data(desc, &PathConfig::default().data_dir)
+    }
+
+    fn scan_with_data(desc: &Path, data: &Path) -> Result<Self> {
         let desc = desc.canonicalize()?;
         let root = desc.parent().unwrap();
         let meta = read(&desc)?;
         let mut plan = Self {
             desc: desc.clone(),
             jobs: BTreeMap::new(),
+            external: BTreeMap::new(),
             notes: vec![],
             errors: vec![],
         };
-        if meta.iter_tag("extraSourceFiles").next().is_some() {
+        if meta.iter_tag("extraSourceFiles").next().is_some()
+            || !super::super::files(root, "lua")?.is_empty()
+        {
             plan.notes
                 .push("Lua-Skripte werden unverändert kopiert. Spiel-API prüfen.".into());
         }
@@ -110,7 +119,7 @@ impl Plan {
                     _ => return Ok(()),
                 };
                 if kind == Kind::Building {
-                    if let Err(e) = validate_building(&xml) {
+                    if let Err(e) = validate_building(&xml, &meta) {
                         plan.notes.push(format!(
                             "Unverändert – {} ({}) · {e}",
                             rel.display(),
@@ -131,6 +140,29 @@ impl Plan {
                         .and_then(|&n| source.text(n))
                     {
                         let name = i3dxml::unescape(name.trim());
+                        // Local store XML with a discontinued FS22 base-game vehicle scene.
+                        // Both the scene and its binary are read from LS22, never written there.
+                        if kind == Kind::Vehicle && parent == file {
+                            if let Some(rel) = name.strip_prefix("$data/vehicles/") {
+                                let src = Path::new("vehicles").join(rel);
+                                if rel.contains(':')
+                                    || rel.contains('\\')
+                                    || !Path::new(rel)
+                                        .components()
+                                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                                {
+                                    return Err("Ungültiger externer Fahrzeugpfad".into());
+                                }
+                                if !data.join(&src).is_file() {
+                                    let target = Path::new("extraVehicles").join(rel);
+                                    if root.join(&target).exists() {
+                                        return Err("Ziel der externen Szene bereits belegt".into());
+                                    }
+                                    plan.external.insert(target.clone(), src);
+                                    break root.join(target);
+                                }
+                            }
+                        }
                         if name.starts_with('$') {
                             plan.notes
                                 .push(format!("{} – externe Szene {name}", rel.display()));
@@ -153,7 +185,7 @@ impl Plan {
                     }
                     source = read(&parent)?;
                     if kind == Kind::Building {
-                        validate_building(&source)?;
+                        validate_building(&source, &meta)?;
                         if source.get_raw(source.root(), "type") != xml.get_raw(xml.root(), "type")
                         {
                             return Err("Abweichender Gebäudetyp in parentFile".into());
@@ -300,6 +332,27 @@ impl Plan {
             .collect::<BTreeSet<_>>();
         let mut generated = vehicle::Details::default();
         let mut jobs = self.jobs.clone();
+        let mut building_parts = BTreeSet::new();
+        for entry in self
+            .jobs
+            .values()
+            .flatten()
+            .filter(|e| e.kind == Kind::Building)
+        {
+            let config = read(&root.join(&entry.path))?;
+            for n in config.iter_tag("dynamicallyLoadedPart") {
+                if let Some(name) = config
+                    .get(n, "filename")
+                    .filter(|v| !v.starts_with('$') && v.to_ascii_lowercase().ends_with(".i3d"))
+                {
+                    let file = local(root, &name)?.strip_prefix(root)?.to_owned();
+                    if !self.jobs.contains_key(&file) {
+                        building_parts.insert(file.clone());
+                        jobs.entry(file).or_default();
+                    }
+                }
+            }
+        }
         let mut dependencies = BTreeSet::new();
         let mut bindings = dependencies::Bindings::new();
         let mut hub_colors = BTreeMap::new();
@@ -316,7 +369,12 @@ impl Plan {
             for n in config.iter().filter(|&n| {
                 matches!(
                     config.tag(n),
-                    "wheel" | "sharedLight" | "sounds" | "beaconLight" | "hub"
+                    "wheel"
+                        | "dynamicallyLoadedWheel"
+                        | "sharedLight"
+                        | "sounds"
+                        | "beaconLight"
+                        | "hub"
                 )
             }) {
                 if let Some(name) = config.get(n, "filename") {
@@ -390,17 +448,42 @@ impl Plan {
             }
         }
         for (scene, entries) in &jobs {
-            let path = root.join(scene);
+            let external = self.external.get(scene);
+            let path = if let Some(relative) = external {
+                log.push(format!(
+                    "Externe LS22-Szene lokal übernommen – {}",
+                    relative.display()
+                ));
+                local(old, relative.to_str().ok_or("Ungültige LS22-Szene")?)
+                    .map_err(|_| format!("Externe Szene fehlt in LS22: {}", relative.display()))?
+            } else {
+                root.join(scene)
+            };
             remaining.remove(&path);
             let mut xml = Document::load(&path)?;
             let mut roles = placeable::Roles::new();
-            let kind = entries.first().map_or(Kind::Vehicle, |entry| entry.kind);
+            let kind = entries.first().map_or_else(
+                || {
+                    if building_parts.contains(scene) {
+                        Kind::Building
+                    } else {
+                        Kind::Vehicle
+                    }
+                },
+                |entry| entry.kind,
+            );
             log.push(format!("\n{} · {}", kind.label(), scene.display()));
             let outcome = (|| -> Result<()> {
                 let mut configs = Vec::new();
                 for entry in entries {
                     let mut config = read(&root.join(&entry.path))?;
                     let before = config.write();
+                    if external.is_some() {
+                        let base = config.find(config.root(), "base").unwrap_or(config.root());
+                        let name = config.find(base, "filename").ok_or("Fahrzeugdatei fehlt")?;
+                        let text = config.child_nodes(name)[0];
+                        config.set_text(text, &scene.to_string_lossy().replace('\\', "/"));
+                    }
                     match kind {
                         Kind::Building => {
                             dependencies::building(&mut config,&mut meta,&paths.data_dir,old,&mut log)?;
@@ -456,7 +539,26 @@ impl Plan {
                     "{count} alte Kollisionsmasken · {} Kollisionsrollen aus XML",
                     roles.len()
                 ));
-                let plan = resources(&mut xml, path.parent().unwrap(), root, &paths.data_dir, old)?;
+                let source_root = if external.is_some() {
+                    old.canonicalize()?
+                } else {
+                    root.to_owned()
+                };
+                if external.is_some()
+                    && xml.iter_tag("File").any(|n| {
+                        xml.get_raw(n, "filename")
+                            .is_some_and(|v| !v.starts_with("$data/"))
+                    })
+                {
+                    return Err("Externe LS22-Szene mit relativen Dateien".into());
+                }
+                let plan = resources(
+                    &mut xml,
+                    path.parent().unwrap(),
+                    &source_root,
+                    &paths.data_dir,
+                    old,
+                )?;
                 for (src, rel) in plan.textures {
                     extras.insert(rel, src);
                 }
@@ -467,15 +569,25 @@ impl Plan {
                     .and_then(|n| xml.get(n, "externalShapesFile").map(|s| s.into_owned()));
                 if let Some(name) = binary {
                     let binary = local(
-                        root,
-                        scene
-                            .parent()
+                        &source_root,
+                        path.parent()
                             .unwrap()
-                            .join(name)
+                            .strip_prefix(&source_root)?
+                            .join(&name)
                             .to_str()
                             .ok_or("Shapes-Pfad ungültig")?,
                     )?;
-                    let shared_binary = changes.contains_key(binary.strip_prefix(root)?);
+                    let target = if external.is_some() {
+                        if Path::new(&name).components().count() != 1
+                            || root.join(scene.parent().unwrap().join(&name)).exists()
+                        {
+                            return Err("Ungültiger externer Shapes-Pfad".into());
+                        }
+                        scene.parent().unwrap().join(name)
+                    } else {
+                        binary.strip_prefix(root)?.to_owned()
+                    };
+                    let shared_binary = changes.contains_key(&target);
                     if materials && kind != Kind::Map {
                         let mut slots = vehicle::Slots::default();
                         if let Some(nodes) = bindings.get(scene) {
@@ -498,7 +610,7 @@ impl Plan {
                             &mut slots,
                             &mut log,
                         )? {
-                            let rel = binary.strip_prefix(root)?.to_owned();
+                            let rel = target.clone();
                             if changes.insert(rel, bytes).is_some() {
                                 return Err(
                                     "Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen"
@@ -518,7 +630,7 @@ impl Plan {
                         log.push("Prüfen – ColorMat-Materialien unverändert.".into());
                     }
                     if kind == Kind::Vehicle {
-                        let rel = binary.strip_prefix(root)?;
+                        let rel = target.as_path();
                         let mut fuel_path = None;
                         for (_, config, _) in &mut configs {
                             let units = vehicle_xml::missing_fuel_nodes(config);
@@ -527,10 +639,17 @@ impl Plan {
                             }
                             if fuel_path.is_none() {
                                 if shared_binary {
-                                    return Err("Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen".into());
+                                    return Err(
+                                        "Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen"
+                                            .into(),
+                                    );
                                 }
                                 let (path, updated) = vehicle::fuel_node(
-                                    &mut xml, paths, &binary, changes.get(rel).map(Vec::as_slice), &mut log,
+                                    &mut xml,
+                                    paths,
+                                    &binary,
+                                    changes.get(rel).map(Vec::as_slice),
+                                    &mut log,
                                 )?;
                                 if let Some(bytes) = updated {
                                     changes.insert(rel.to_owned(), bytes);
@@ -539,11 +658,15 @@ impl Plan {
                             }
                             for unit in units {
                                 let node = config.create_element_with(
-                                    "exactFillRootNode", &[("node", fuel_path.as_deref().unwrap())],
+                                    "exactFillRootNode",
+                                    &[("node", fuel_path.as_deref().unwrap())],
                                 );
                                 config.append_child(unit, node)?;
                             }
                         }
+                    }
+                    if external.is_some() && !changes.contains_key(&target) {
+                        changes.insert(target, fs::read(&binary)?);
                     }
                 }
                 for (entry, config, before) in configs {
@@ -634,13 +757,13 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    pub(crate) fn new(input: &Path, desc: &Path) -> Result<Self> {
+    pub(crate) fn new(input: &Path, desc: &Path, paths: &PathConfig) -> Result<Self> {
         let source = if input == desc {
             desc.parent().unwrap()
         } else {
             input
         };
-        let plan = Plan::scan(desc)?;
+        let plan = Plan::scan_with_data(desc, &paths.data_dir)?;
         let selected = plan.first().unwrap_or_default();
         Ok(Self {
             source: source.into(),

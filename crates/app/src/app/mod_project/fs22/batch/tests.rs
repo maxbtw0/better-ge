@@ -653,7 +653,10 @@ fn jaguar_and_favorit_conversion() -> Result<()> {
     for model in ["ClaasJaguar810", "FendtFavoritSeries"] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../samples/FS22_{model}_betterGE"));
-        let dest = temp_dir(model).join("converted");
+        let dest = std::env::var_os("BETTERGE_CORPUS_OUTPUT").map_or_else(
+            || temp_dir(model).join("converted"),
+            |dir| PathBuf::from(dir).join(format!("FS25_{model}")),
+        );
         let plan = Plan::scan(&root.join("modDesc.xml"))?;
         plan.write(&dest, &paths, &old_data(&paths), true)?;
         let claas = model.starts_with("Claas");
@@ -667,7 +670,12 @@ fn jaguar_and_favorit_conversion() -> Result<()> {
         assert_eq!(nodes.len(), 1);
         let id = scene.get_raw(nodes[0], "shapeId").unwrap().parse()?;
         let shapes = shapes::ShapesFile::load(dest.join(format!("{base}.i3d.shapes")))?;
-        assert!(shapes.mesh(id).is_some());
+        assert!(shapes
+            .mesh(id)
+            .unwrap()
+            .attachments()
+            .iter()
+            .any(|a| a.flags == scene::cooking::ATTACHMENT_CM));
         let config = read(&dest.join(if claas {
             "jaguar810.xml"
         } else {
@@ -684,6 +692,13 @@ fn jaguar_and_favorit_conversion() -> Result<()> {
             );
         }
         if claas {
+            let pickup = read(&dest.join("pu300hd.xml"))?;
+            let cutter = pickup.iter_tag("cutter").next().unwrap();
+            assert_eq!(
+                pickup.get_raw(cutter, "fillTypeConverter"),
+                Some("PICKUPHEADER_GRASS")
+            );
+            assert!(pickup.get_raw(cutter, "useWindrowed").is_none());
             let trailer = scene
                 .iter_tag("Shape")
                 .find(|&n| scene.get_raw(n, "name") == Some("trailerTrigger"))
@@ -730,6 +745,132 @@ fn jaguar_and_favorit_conversion() -> Result<()> {
                 assert!(xml.contains("<exactFillRootNode "));
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale LS22-ZIPs aus samples/to_convert"]
+fn conversion_corpus() -> Result<()> {
+    let paths = PathConfig::default();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/to_convert");
+    let output = std::env::var_os("BETTERGE_CORPUS_OUTPUT").map(PathBuf::from);
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for file in fs::read_dir(repo)? {
+        let zip = file?.path();
+        if zip.extension().and_then(|v| v.to_str()) != Some("zip") {
+            continue;
+        }
+        count += 1;
+        let dir = temp_dir("corpus");
+        let archive = dir.join(zip.file_name().unwrap());
+        fs::copy(&zip, &archive)?;
+        let result = (|| -> Result<()> {
+            let desc = super::super::super::extract(&archive, &paths)?;
+            let plan = Plan::scan(&desc)?;
+            let dest = output.as_ref().map_or_else(
+                || dir.join("converted"),
+                |out| out.join(suggested_name(zip.file_stem().unwrap().to_str().unwrap())),
+            );
+            let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
+            println!("{}: {} scenes", zip.display(), plan.jobs.len());
+            for line in report.lines().filter(|l| {
+                l.contains("Unver")
+                    || l.contains("Maske")
+                    || l.contains("Lua-")
+                    || l.contains("externe Vorlage")
+            }) {
+                println!("{line}");
+            }
+            if plan.jobs.is_empty() || plan.notes.iter().any(|n| n.starts_with("Unver")) {
+                return Err("Keine Szene konvertiert".into());
+            }
+            for (scene, entries) in &plan.jobs {
+                let doc = read(&dest.join(scene))?;
+                if doc
+                    .iter()
+                    .any(|n| doc.get_raw(n, "collisionMask").is_some())
+                {
+                    return Err(format!("Alte Kollision in {}", scene.display()).into());
+                }
+                for entry in entries {
+                    read(&dest.join(&entry.path))?;
+                }
+            }
+            for file in super::super::super::files(&dest, "xml")? {
+                let doc = read(&file)?;
+                for n in doc.iter_tag("tire") {
+                    if let Some(path) = doc
+                        .get_raw(n, "filename")
+                        .and_then(|v| v.strip_prefix("$data/"))
+                    {
+                        if !paths.data_dir.join(path).is_file() {
+                            return Err(format!(
+                                "Fehlendes Reifenmodell {path} in {}",
+                                file.display()
+                            )
+                            .into());
+                        }
+                    }
+                }
+            }
+            for lua in super::super::super::files(desc.parent().unwrap(), "lua")? {
+                assert_eq!(
+                    fs::read(&lua)?,
+                    fs::read(dest.join(lua.strip_prefix(desc.parent().unwrap())?))?
+                );
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            failures.push(format!(
+                "{}: {}",
+                zip.display(),
+                e.to_string().lines().last().unwrap_or("")
+            ));
+        }
+        fs::remove_dir_all(dir)?;
+    }
+    assert!(
+        count > 0 && failures.is_empty(),
+        "{count} ZIPs: {failures:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn production_bales_and_shared_sound_aliases() -> Result<()> {
+    let paths = PathConfig::default();
+    let scene = Document::parse(
+        r#"<i3D><Scene><TransformGroup nodeId="1"><Shape name="bale" nodeId="2"/></TransformGroup></Scene></i3D>"#,
+    )?;
+    let mut xml = Document::parse(
+        r#"<placeable type="productionPoint"><productionPoint><sellingStation>
+        <unloadTrigger fillTypes="SILAGE"><baleTrigger triggerNode="0>0"/></unloadTrigger>
+        <unloadTrigger fillTypes="MANURE"/>
+    </sellingStation></productionPoint></placeable>"#,
+    )?;
+    let roles = placeable::prepare(&mut xml, &scene, &paths, false)?;
+    assert!(roles.values().any(|&v| v == "DYN_OBJECT_TRIGGER"));
+    let bale = xml.iter_tag("baleTrigger").next().unwrap();
+    assert_eq!(xml.tag(xml.parent(bale).unwrap()), "sellingStation");
+    assert_eq!(xml.get_raw(bale, "fillTypes"), Some("SILAGE"));
+    assert_eq!(xml.iter_tag("unloadTrigger").count(), 1);
+    let mut config = Document::parse(
+        r#"<vehicle><airBlower template="DEFAULT_SOWING_AIR_BLOWER"/><work template="HARVESTER_TOOL_WORK"/><sound template="custom"/></vehicle>"#,
+    )?;
+    vehicle_xml::prepare(
+        &mut config,
+        &scene,
+        &paths,
+        Path::new(""),
+        &mut BTreeMap::new(),
+        &mut vec![],
+    )?;
+    let text = config.write();
+    for value in ["defaultSowingAirBlower", "harvesterToolWork", "custom"] {
+        assert!(text.contains(value));
     }
     Ok(())
 }
