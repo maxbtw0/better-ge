@@ -303,6 +303,58 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Only preserve an external reference if its scene and navigation data are
+/// actually available to FS25. Never follow paths outside the mod or game data.
+fn external_navigation(xml: &Document, root: &Path, paths: &PathConfig) -> Result<Option<PathBuf>> {
+    let Some(name) = xml
+        .find(xml.root(), "husbandry")
+        .and_then(|h| xml.find(h, "animals"))
+        .and_then(|a| xml.find(a, "navigation"))
+        .and_then(|n| xml.get(n, "filename"))
+    else {
+        return Ok(None);
+    };
+    let (base, relative) = match name.strip_prefix("$data/") {
+        Some(path) => (paths.data_dir.as_path(), path),
+        None => (root, name.as_ref()),
+    };
+    // FS22 base-game references may have disappeared in FS25. In that case
+    // the existing shape-based conversion can still provide navigation.
+    if !base.join(relative).exists() {
+        return Ok(None);
+    }
+    let file = local(base, relative)?;
+    let nav = Document::load(&file)?;
+    let scene = nav
+        .find(nav.root(), "Scene")
+        .ok_or("Externe NavMesh-I3D ohne Scene")?;
+    let node = nav
+        .descendants(scene)
+        .find(|&n| nav.tag(n) == "NavigationMesh")
+        .ok_or("Externe NavMesh-I3D ohne NavigationMesh")?;
+    let id = nav
+        .get_raw(node, "shapeId")
+        .ok_or("NavMesh ohne shapeId")?
+        .parse::<u32>()?;
+    let shapes = nav
+        .find(nav.root(), "Shapes")
+        .and_then(|n| nav.get(n, "externalShapesFile"))
+        .ok_or("Externe NavMesh-I3D ohne Shapes-Datei")?;
+    let rel = file
+        .parent()
+        .unwrap()
+        .strip_prefix(base.canonicalize()?)?
+        .join(shapes.as_ref());
+    let binary = local(base, rel.to_str().ok_or("Ungültiger NavMesh-Pfad")?)?;
+    if !matches!(
+        shapes::ShapesFile::load(binary)?.get(id),
+        Some(shapes::Entity::NavMesh(_))
+    ) {
+        return Err(format!("Kein NavMesh für shapeId {id} in {name}").into());
+    }
+    Ok(Some(file))
+}
+
 fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<PathBuf> {
     let desc = desc.canonicalize()?;
     let root = desc.parent().unwrap();
@@ -328,14 +380,9 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
     }
     let mut meta = Document::parse(fs::read_to_string(&desc)?)?;
     let (scene, file, mut building_xml) = building(root, &meta)?;
-    let old_nav = building_xml
-        .iter_tag("navigation")
-        .next()
-        .and_then(|n| building_xml.get_raw(n, "filename"))
-        .filter(|s| !s.starts_with('$'))
-        .and_then(|s| local(root, s).ok());
+    let external = external_navigation(&building_xml, root, paths)?;
     let mut xml = Document::load(&scene)?;
-    let roles = placeable::prepare(&mut building_xml, &xml, paths)?;
+    let roles = placeable::prepare(&mut building_xml, &xml, paths, external.is_some())?;
     collisions(&mut xml, &roles)?;
     let extras = resources(
         &mut xml,
@@ -370,12 +417,15 @@ fn convert(desc: &Path, dest: &Path, paths: &PathConfig, old: &Path) -> Result<P
     if files.iter().any(|p| {
         p != &scene
             && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("i3d"))
+            && external.as_ref() != Some(p)
             && !(navigation
-                && (old_nav.as_ref() == Some(p)
-                    || p.file_name()
-                        .is_some_and(|n| n.eq_ignore_ascii_case("navigationMesh.i3d"))))
+                && p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("navigationMesh.i3d")))
     }) {
-        return Err("Zusätzliche I3D im Mod. Nur ein Gebäude mit optionalem navigationMesh.i3d wird unterstützt.".into());
+        return Err(
+            "Zusätzliche I3D im Mod. Nur ein Gebäude mit optionaler NavMesh-I3D wird unterstützt."
+                .into(),
+        );
     }
     fs::create_dir(dest)?;
     for src in files {
@@ -553,6 +603,51 @@ mod tests {
         assert!(xml.write().contains("../extraTextures/logo.dds"));
         assert!(xml.write().contains("$data/shaders/buildingShader.xml"));
         assert!(resources(&mut xml, &base, &dir, &old, &old).is_err());
+    }
+
+    #[test]
+    #[ignore = "Lokaler Kuhstall und FS22-/FS25-Installation"]
+    fn external_cowshed() -> Result<()> {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = temp_dir("external_cowshed");
+        let archive = dir.join("FS22_largeCowshed3_3.zip");
+        fs::copy(repo.join("samples/FS22_largeCowshed3_3.zip"), &archive)?;
+        let paths = PathConfig::default();
+        let desc = super::super::extract(&archive, &paths)?;
+        let dest = std::env::var_os("BETTERGE_COWSHED_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.join("FS25_largeCowshed3_3"));
+        let old = Path::new("S:/SteamLibrary/steamapps/common/Farming Simulator 22/data");
+        let main = convert(&desc, &dest, &paths, old)?;
+        let xml = Document::load(dest.join("husbandryCowLarge4.xml"))?;
+        let nav = xml.iter_tag("navigation").next().unwrap();
+        assert_eq!(xml.get_raw(nav, "filename"), Some("navmehs.i3d"));
+        assert_eq!(xml.get_raw(nav, "rootNode"), Some("doorsfront"));
+        assert_eq!(xml.get_raw(nav, "shape"), None);
+        for name in ["navmehs.i3d", "navmehs.i3d.shapes", "main.i3d.shapes"] {
+            assert_eq!(
+                fs::read(dest.join(name))?,
+                fs::read(desc.with_file_name(name))?
+            );
+        }
+        scene::MapDocument::open(main)?;
+        scene::MapDocument::open(dest.join("navmehs.i3d"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn missing_external_shapes() -> Result<()> {
+        let dir = temp_dir("missing_nav_shapes");
+        let xml = Document::parse(
+            r#"<placeable><husbandry><animals><navigation filename="nav.i3d" rootNode="0>"/></animals></husbandry></placeable>"#,
+        )?;
+        fs::write(
+            dir.join("nav.i3d"),
+            r#"<i3D><Shapes externalShapesFile="missing.shapes"/><Scene><NavigationMesh shapeId="1"/></Scene></i3D>"#,
+        )?;
+        let err = external_navigation(&xml, &dir, &Default::default()).unwrap_err();
+        assert!(err.to_string().contains("missing.shapes"));
+        Ok(())
     }
 
     #[test]

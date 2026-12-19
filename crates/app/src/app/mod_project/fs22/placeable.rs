@@ -20,7 +20,12 @@ fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Result<NodeId>
         .ok_or_else(|| format!("I3D-Verweis nicht auflösbar: {reference} ({path})").into())
 }
 
-pub(super) fn prepare(xml: &mut Document, scene: &Document, paths: &PathConfig) -> Result<Roles> {
+pub(super) fn prepare(
+    xml: &mut Document,
+    scene: &Document,
+    paths: &PathConfig,
+    external_nav: bool,
+) -> Result<Roles> {
     let map = MapDocument::from_document(scene.clone(), None, paths.clone());
     // In-world trigger markers. Store images are independent.
     for marker in xml.iter_tag("triggerMarker").collect::<Vec<_>>() {
@@ -48,7 +53,7 @@ pub(super) fn prepare(xml: &mut Document, scene: &Document, paths: &PathConfig) 
     }
     if let Some(h) = xml.find(xml.root(), "husbandry") {
         xml.set_indent_unit(&xml.detect_indent_unit().unwrap_or_else(|| "    ".into()));
-        husbandry(xml, &map, h, paths)?;
+        husbandry(xml, &map, h, paths, external_nav)?;
     }
     let mut roles = Roles::new();
     for n in xml.iter() {
@@ -130,12 +135,25 @@ fn add(xml: &mut Document, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) ->
     Ok(child)
 }
 
-fn husbandry(xml: &mut Document, map: &MapDocument, h: NodeId, paths: &PathConfig) -> Result<()> {
+fn husbandry(
+    xml: &mut Document,
+    map: &MapDocument,
+    h: NodeId,
+    paths: &PathConfig,
+    external_nav: bool,
+) -> Result<()> {
     let animals = xml.find(h, "animals").ok_or("Stall ohne animals")?;
     let nav = xml
         .find(animals, "navigation")
         .ok_or("Stall ohne navigation")?;
-    if let Some(reference) = xml.get_raw(nav, "shape") {
+    if external_nav {
+        resolve(
+            xml,
+            map,
+            xml.get_raw(nav, "rootNode")
+                .ok_or("navigation.rootNode fehlt")?,
+        )?;
+    } else if let Some(reference) = xml.get_raw(nav, "shape") {
         if map.tag(resolve(xml, map, reference)?) != "Shape" {
             return Err("Ungültige NavMesh-Shape.".into());
         }
@@ -293,7 +311,7 @@ mod tests {
           <woodTrigger triggerNode="0>2"/><lights><group triggerNode="0>3"/></lights>
           <workshop><sellingPoint playerTriggerNode="0>4" sellTriggerNode="0>5"/></workshop></placeable>"#,
         )?;
-        let roles = prepare(&mut x, &scene, &Default::default())?;
+        let roles = prepare(&mut x, &scene, &Default::default(), false)?;
         collisions(&mut scene, &roles)?;
         let pairs = scene
             .iter_tag("Shape")
@@ -331,7 +349,7 @@ mod tests {
         <food><feedingTrough exactFillRootNode="0>1"><baleTrigger triggerNode="0>2"/></feedingTrough></food>
         </husbandry><i3dMappings><i3dMapping id="root" node="0>"/></i3dMappings></placeable>"#,
         )?;
-        let roles = prepare(&mut x, &scene, &Default::default())?;
+        let roles = prepare(&mut x, &scene, &Default::default(), false)?;
         assert_eq!(roles.len(), 2);
         let x = Document::parse(x.write())?;
         let food = x.iter_tag("food").next().unwrap();
@@ -389,12 +407,12 @@ mod tests {
                 .unwrap();
             let mut scene = Document::load(data.join(path))?;
             if name.contains("horseBarn") {
-                let error = prepare(&mut x, &scene, &Default::default()).unwrap_err();
+                let error = prepare(&mut x, &scene, &Default::default(), false).unwrap_err();
                 assert!(error.to_string().contains("Zauntor"));
                 continue;
             }
-            let roles =
-                prepare(&mut x, &scene, &Default::default()).map_err(|e| format!("{name}: {e}"))?;
+            let roles = prepare(&mut x, &scene, &Default::default(), false)
+                .map_err(|e| format!("{name}: {e}"))?;
             collisions(&mut scene, &roles).map_err(|e| format!("{name}: {e}"))?;
             assert!(!scene.write().contains("collisionMask="), "{name}");
             let output = Document::parse(x.write())?;
