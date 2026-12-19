@@ -151,6 +151,13 @@ impl Plan {
                         return Err("Zyklische parentFile-Verweise".into());
                     }
                     source = read(&parent)?;
+                    if kind == Kind::Building {
+                        validate_building(&source)?;
+                        if source.get_raw(source.root(), "type") != xml.get_raw(xml.root(), "type")
+                        {
+                            return Err("Abweichender Gebäudetyp in parentFile".into());
+                        }
+                    }
                 };
                 if !scene
                     .extension()
@@ -381,7 +388,7 @@ impl Plan {
                     vehicle::filters(&mut xml, kind == Kind::Vehicle, &mut log)?;
                 }
                 log.push(format!(
-                    "{count} alte Kollisionsmasken · {} XML-Trigger",
+                    "{count} alte Kollisionsmasken · {} Kollisionsrollen aus XML",
                     roles.len()
                 ));
                 let plan = resources(&mut xml, path.parent().unwrap(), root, &paths.data_dir, old)?;

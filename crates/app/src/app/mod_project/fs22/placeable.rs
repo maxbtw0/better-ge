@@ -29,6 +29,83 @@ pub(super) fn prepare(
     let map = MapDocument::from_document(scene.clone(), None, paths.clone());
     // Building shaders still target nodes, whereas vehicle paints use material slots.
     let root = xml.root();
+    if xml
+        .get_raw(root, "xsi:noNamespaceSchemaLocation")
+        .is_some_and(|p| p.ends_with("/placeable.xsd"))
+    {
+        xml.set(
+            root,
+            "xsi:noNamespaceSchemaLocation",
+            "https://validation.gdn.giants-software.com/xml/fs25/placeable.xsd",
+        );
+    }
+    if let Some(species) = xml
+        .find(root, "storeData")
+        .and_then(|store| xml.find(store, "species"))
+    {
+        for id in xml.child_nodes(species).to_vec() {
+            if xml
+                .text(id)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("placeable"))
+            {
+                xml.set_text(id, "PLACEABLE");
+            }
+        }
+    }
+    for frame in xml.iter_tag("keyFrame").collect::<Vec<_>>() {
+        if let Some(rot) = xml.get_raw(frame, "trotation").map(str::to_owned) {
+            if xml.get_raw(frame, "rotation").is_none() {
+                if rot.split_whitespace().count() == 2 {
+                    xml.set(frame, "rotation", &format!("{} 0", rot.trim()));
+                } else {
+                    xml.set(frame, "rotation", &rot);
+                }
+            }
+            xml.remove_attr(frame, "trotation");
+        }
+    }
+    // Both FS25 heap variants are extensions. Only the barn requirement differs.
+    if xml.get_raw(root, "type") == Some("manureHeap") {
+        if let Some(heap) = xml.find(root, "manureHeap") {
+            if xml.get_raw(heap, "needsBarn").is_none() {
+                let needs = xml
+                    .get_raw(heap, "isExtension")
+                    .unwrap_or("false")
+                    .to_owned();
+                xml.set(heap, "needsBarn", &needs);
+                xml.set(heap, "isExtension", "true");
+            }
+        }
+        for n in xml.iter_tag("set").collect::<Vec<_>>() {
+            if xml.get_raw(n, "path") == Some("placeable.manureHeap#isExtension") {
+                xml.set(n, "path", "placeable.manureHeap#needsBarn");
+            }
+        }
+    }
+    // FS25 registers bale triggers on the station, alongside unloadTrigger.
+    for trigger in xml.iter_tag("unloadTrigger").collect::<Vec<_>>() {
+        let Some(station) = xml
+            .parent(trigger)
+            .filter(|&p| xml.tag(p) == "unloadingStation")
+        else {
+            continue;
+        };
+        for bale in xml
+            .children(trigger)
+            .filter(|&n| xml.tag(n) == "baleTrigger")
+            .collect::<Vec<_>>()
+        {
+            for key in ["fillTypes", "fillTypeCategories"] {
+                if xml.get_raw(bale, key).is_none() {
+                    if let Some(v) = xml.get_raw(trigger, key).map(str::to_owned) {
+                        xml.set(bale, key, &v);
+                    }
+                }
+            }
+            xml.detach(bale)?;
+            xml.append_child(station, bale)?;
+        }
+    }
     if let Some(old) = xml.find(root, "colorable") {
         if let (Some(nodes), Some(colors), None) = (
             xml.find(old, "nodes"),
@@ -87,7 +164,14 @@ pub(super) fn prepare(
         let tag = xml.tag(n);
         for (attr, reference) in xml.attrs(n) {
             let role = match (tag, attr) {
+                ("wallLeft" | "wallRight", "collision")
+                    if xml.parent(n).is_some_and(|p| xml.tag(p) == "bunkerSilo") =>
+                {
+                    "BUNKER_WALL"
+                }
                 ("controls" | "group" | "light" | "lightGroup", "triggerNode")
+                | ("sleeping" | "wardrobe", "triggerNode")
+                | ("silo", "playerActionTrigger")
                 | ("playerInteractionTrigger", "node")
                 | ("woodTrigger", "activationTriggerNode") => "PLAYER_TRIGGER",
                 ("trigger", "node")
@@ -104,6 +188,11 @@ pub(super) fn prepare(
                 ("woodTrigger", "triggerNode") => "WOOD_TRIGGER",
                 ("loadTrigger" | "fillTrigger", "triggerNode" | "node") => "FILL_TRIGGER",
                 ("workshop", "triggerNode") => "PLAYER_VEHICLE_TRIGGER",
+                ("area", "activationTriggerNode")
+                    if xml.parent(n).is_some_and(|p| xml.tag(p) == "manureHeap") =>
+                {
+                    "PLAYER_VEHICLE_TRIGGER"
+                }
                 ("unloadTrigger" | "feedingTrough", "exactFillRootNode") => "EXACT_FILL_ROOT_NODE",
                 ("baleTrigger", "triggerNode") => "DYN_OBJECT_TRIGGER",
                 ("palletTrigger", "node" | "triggerNode") | ("sellingPoint", "sellTriggerNode") => {
@@ -304,6 +393,7 @@ fn husbandry(
             let children = xml.children(pallets).collect::<Vec<_>>();
             let spawner = add(xml, pallets, "palletSpawner", &[("fillTypes", &fill)])?;
             xml.remove_attr(pallets, "fillType");
+            xml.remove_attr(pallets, "unitText");
             if let Some(max) = xml.get_raw(pallets, "maxNumPallets").map(str::to_owned) {
                 xml.set(spawner, "maxNumPallets", &max);
                 xml.remove_attr(pallets, "maxNumPallets");

@@ -36,7 +36,12 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
 
 fn validate_building(xml: &Document) -> Result<()> {
     let r = xml.root();
-    let supported = match xml.get_raw(r, "type").unwrap_or("") {
+    let kind = xml.get_raw(r, "type").unwrap_or("");
+    let inherited = xml.find(r, "parentFile").is_some();
+    let supported = match kind {
+        "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation" => {
+            inherited || xml.find(r, kind).is_some()
+        }
         "simplePlaceable" | "workshop" | "garageWorkshop" | "garageSolarPanels" => true,
         "sellingStation" | "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
@@ -45,11 +50,15 @@ fn validate_building(xml: &Document) -> Result<()> {
     };
     if xml.tag(r) != "placeable"
         || !supported
-        || ["silo", "storages", "parentFile"]
-            .iter()
-            .any(|tag| xml.find(r, tag).is_some())
+        || (kind != "silo" && xml.find(r, "silo").is_some())
+        || xml.find(r, "storages").is_some()
+        || (inherited
+            && !matches!(
+                kind,
+                "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation"
+            ))
     {
-        return Err("Dieser Gebäudetyp oder Mod mit Skripten wird noch nicht unterstützt.".into());
+        return Err("Gebäudetyp oder XML-Aufbau wird noch nicht unterstützt.".into());
     }
     Ok(())
 }
@@ -98,6 +107,14 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
             None => raw.parse()?,
         };
         let preset = if let Some(role) = role {
+            if role == "BUNKER_WALL" {
+                // All three FS25 bunker sizes allow adjacent walls during placement.
+                xml.remove_attr(id, "collisionMask");
+                xml.remove_attr(id, "trigger");
+                xml.set(id, "collisionFilterGroup", "0x1024");
+                xml.set(id, "collisionFilterMask", "0xfffffbff");
+                continue;
+            }
             if role != "EXACT_FILL_ROOT_NODE" {
                 if !yes("static") && !yes("kinematic") && !yes("dynamic") {
                     xml.set(id, "static", "true");
@@ -107,7 +124,7 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
             role
         } else {
             match (yes("trigger"), mask) {
-                (false, 255 | 8194 | 0xffffffff) if yes("static") || yes("kinematic") => {
+                (false, 255 | 8194 | 262399 | 0xffffffff) if yes("static") || yes("kinematic") => {
                     "PLACEABLE_BUILDING"
                 }
                 (false, 524288) => "TIP_BLOCKING_COL",

@@ -2,6 +2,60 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+#[ignore = "Lokales Bavarian Farm Pack und beide Spielinstallationen"]
+fn bavarian_farm_pack() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/FS22_Bavarian_Farm_Pack_betterGE");
+    let plan = Plan::scan(&root.join("modDesc.xml"))?;
+    assert!(
+        plan.errors.is_empty() && plan.notes.is_empty(),
+        "{}",
+        plan.preview()
+    );
+    assert_eq!(plan.jobs.len(), 16);
+    assert_eq!(plan.jobs.values().map(Vec::len).sum::<usize>(), 17);
+    let dir = std::env::var_os("BETTERGE_FARM_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("farm_pack"));
+    let dest = dir.join("FS25_Bavarian_Farm_Pack");
+    let paths = PathConfig::default();
+    plan.write(&dest, &paths, &old_data(&paths), true)?;
+    for (scene, entries) in &plan.jobs {
+        let out = Document::load(dest.join(scene))?;
+        assert!(
+            !out.iter()
+                .any(|n| out.get_raw(n, "collisionMask").is_some()),
+            "{scene:?}"
+        );
+        for entry in entries {
+            let xml = read(&dest.join(&entry.path))?.write();
+            assert!(
+                !xml.contains("trotation=")
+                    && !xml.contains("<species>placeable</species>")
+                    && !xml.contains("rotation=\"0 90\""),
+                "{:?}",
+                entry.path
+            );
+            if entry.class == "bunkerSilo" {
+                assert_eq!(
+                    out.iter()
+                        .filter(
+                            |&n| out.get_raw(n, "collisionFilterGroup") == Some("0x1024")
+                                && out.get_raw(n, "trigger").is_none()
+                        )
+                        .count(),
+                    2
+                );
+            }
+        }
+    }
+    assert!(read(&dest.join("SCS_MISTHAUFEN_EXTENTION.xml"))?
+        .write()
+        .contains("placeable.manureHeap#needsBarn"));
+    Ok(())
+}
+
+#[test]
 #[ignore = "Lokales Lomma-Pack"]
 fn lomma_configuration_matrix() -> Result<()> {
     let paths = PathConfig::default();
