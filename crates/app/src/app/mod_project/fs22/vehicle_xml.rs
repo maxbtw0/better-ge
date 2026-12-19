@@ -3,6 +3,47 @@ use scene::MapDocument;
 use std::collections::BTreeMap;
 mod configurations;
 
+pub(super) fn missing_fuel_nodes(xml: &Document) -> Vec<i3dxml::NodeId> {
+    xml.iter_tag("fillUnit")
+        .filter(|&n| {
+            xml.get_raw(n, "fillTypes")
+                .is_some_and(|s| s.eq_ignore_ascii_case("diesel"))
+                && xml.find(n, "exactFillRootNode").is_none()
+        })
+        .collect()
+}
+
+// Keep parameters for unknown base-game strings and for any translation with placeholders.
+pub(super) fn configuration_params(xml: &mut Document, meta: &Document) {
+    for n in xml
+        .iter()
+        .filter(|&n| xml.tag(n).ends_with("Configuration") && xml.get_raw(n, "params").is_some())
+        .collect::<Vec<_>>()
+    {
+        let Some(name) = xml.get_raw(n, "name") else {
+            continue;
+        };
+        let fixed = match name.strip_prefix("$l10n_") {
+            Some("configuration_valueDefault") => true,
+            Some(key) => meta
+                .iter_tag("text")
+                .find(|&t| meta.get_raw(t, "name") == Some(key))
+                .is_some_and(|text| {
+                    let mut values = meta
+                        .children(text)
+                        .flat_map(|lang| meta.child_nodes(lang))
+                        .filter_map(|&id| meta.text(id))
+                        .peekable();
+                    values.peek().is_some() && values.all(|v| !v.contains('%'))
+                }),
+            None => !name.contains('%') && !name.starts_with('$'),
+        };
+        if fixed {
+            xml.remove_attr(n, "params");
+        }
+    }
+}
+
 pub(super) fn prepare(
     xml: &mut Document,
     scene: &Document,
@@ -62,7 +103,10 @@ pub(super) fn prepare(
             }
         }
         match xml.tag(n) {
-            "sound"
+            "start"
+            | "stop"
+            | "gearbox"
+            | "sound"
             | "actionSound"
             | "work"
             | "attachSound"
@@ -73,6 +117,13 @@ pub(super) fn prepare(
             | "toggleLights"
             | "turnLight" => {
                 let new = match xml.get_raw(n, "template") {
+                    Some("transmissionHarvester") => "transmissionHarvester01",
+                    Some("SWITCH_TURNLIGHT") => "switchTurnlight",
+                    Some("HEADER_ATTACH_01") => "headerAttach01",
+                    Some("HONK_TRUCK") => "honkTruck",
+                    Some("FORAGE_HARVESTER_NH_TOOL_START") => "forageHarvesterNewHollandToolStart",
+                    Some("FORAGE_HARVESTER_NH_TOOL_STOP") => "forageHarvesterNewHollandToolStop",
+                    Some("FORAGE_HARVESTER_NH_TOOL_WORK") => "forageHarvesterNewHollandToolWork",
                     Some("defaultHydraulicSound") => "hydraulicOpen02",
                     Some("hydraulicLayerTone") => "hydraulicClose01",
                     Some("FORAGE_WAGON_01") => "tractorPTO",
@@ -124,13 +175,40 @@ pub(super) fn prepare(
                     }
                 }
             }
-            "fillUnit"
-                if xml
-                    .get_raw(n, "fillTypes")
-                    .is_some_and(|s| s.eq_ignore_ascii_case("diesel"))
-                    && xml.find(n, "exactFillRootNode").is_none() =>
-            {
-                log.push("Prüfen – Tankstutzen für Diesel fehlt (exactFillRootNode). Position am Modell festlegen.".into());
+            "pipeNode" => {
+                for key in ["minRotationLimits", "maxRotationLimits"] {
+                    if let Some(value) = xml.get_raw(n, key) {
+                        let parts: Vec<_> = value.split_whitespace().collect();
+                        if parts.len() == 3 && parts.contains(&"-") {
+                            let fixed = parts
+                                .into_iter()
+                                .map(|p| if p == "-" { "0" } else { p })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            xml.set(n, key, &fixed);
+                        }
+                    }
+                }
+            }
+            "hose" | "target" if xml.get_raw(n, "type") == Some("CABLE_BOUNDLE") => {
+                xml.set(n, "type", "CABLE_BUNDLE");
+            }
+            "combination" => {
+                let Some(old) = xml
+                    .get_raw(n, "xmlFilename")
+                    .and_then(|v| v.strip_prefix("$data/"))
+                else {
+                    continue;
+                };
+                let new=match old {
+                    "objects/pallets/bonsilage/bonsilagePallet.xml"=>"objects/pallets/silageAdditive/multiPurchasePallet_silageAdditivePallet.xml",
+                    "vehicles/claas/orbis750/orbis750.xml"=>"vehicles/kemper/plus375/plus375.xml",
+                    _=>continue
+                };
+                if !paths.data_dir.join(old).is_file() && paths.data_dir.join(new).is_file() {
+                    log.push(format!("Shop-Kombination {old} durch {new} ersetzt"));
+                    xml.set(n, "xmlFilename", &format!("$data/{new}"));
+                }
             }
             "animationNode"
                 if xml.get_raw(n, "class") == Some("ScrollingAnimation")
@@ -154,6 +232,22 @@ pub(super) fn prepare(
                 }
             }
             "sharedLight" => {
+                let folder = "shared/assets/lights/hella/";
+                let replacement = match xml
+                    .get_raw(n, "filename")
+                    .and_then(|v| v.strip_prefix("$data/"))
+                    .and_then(|v| v.strip_prefix(folder))
+                {
+                    Some("hellaWorkingLightOval_01_front.xml") => Some("hellaWorkingLight01.xml"),
+                    Some("hellaWorkingLightRound_01_front.xml") => Some("hellaWorkingLight02.xml"),
+                    Some("hellaWorkingLightSquare_02_back.xml") => Some("hellaWorkingLight06.xml"),
+                    _ => None,
+                };
+                if let Some(file) = replacement {
+                    if paths.data_dir.join(folder).join(file).is_file() {
+                        xml.set(n, "filename", &format!("$data/{folder}{file}"));
+                    }
+                }
                 let Some(link) = xml.get_raw(n, "linkNode") else {
                     continue;
                 };

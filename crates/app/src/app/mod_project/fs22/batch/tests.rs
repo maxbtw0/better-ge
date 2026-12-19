@@ -645,3 +645,91 @@ fn triangles(mesh: &shapes::Mesh, shift: f32) -> Vec<[u64; 3]> {
     tris.sort_unstable();
     tris
 }
+
+#[test]
+#[ignore = "Lokale LS22-Fahrzeuge und LS25-Daten"]
+fn jaguar_and_favorit_conversion() -> Result<()> {
+    let paths = PathConfig::default();
+    for model in ["ClaasJaguar810", "FendtFavoritSeries"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../samples/FS22_{model}_betterGE"));
+        let dest = temp_dir(model).join("converted");
+        let plan = Plan::scan(&root.join("modDesc.xml"))?;
+        plan.write(&dest, &paths, &old_data(&paths), true)?;
+        let claas = model.starts_with("Claas");
+        let base = if claas { "jaguar810" } else { "favorit" };
+        let scene = read(&dest.join(format!("{base}.i3d")))?;
+        let map = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
+        let nodes = scene
+            .iter_tag("Shape")
+            .filter(|&n| scene.get_raw(n, "name") == Some("exactFillRootNodeFuel"))
+            .collect::<Vec<_>>();
+        assert_eq!(nodes.len(), 1);
+        let id = scene.get_raw(nodes[0], "shapeId").unwrap().parse()?;
+        let shapes = shapes::ShapesFile::load(dest.join(format!("{base}.i3d.shapes")))?;
+        assert!(shapes.mesh(id).is_some());
+        let config = read(&dest.join(if claas {
+            "jaguar810.xml"
+        } else {
+            "favorit900.xml"
+        }))?;
+        for unit in config
+            .iter_tag("fillUnit")
+            .filter(|&n| config.get_raw(n, "fillTypes") == Some("diesel"))
+        {
+            let point = config.find(unit, "exactFillRootNode").unwrap();
+            assert_eq!(
+                placeable::resolve(&config, &map, &config.get(point, "node").unwrap())?,
+                nodes[0]
+            );
+        }
+        if claas {
+            let trailer = scene
+                .iter_tag("Shape")
+                .find(|&n| scene.get_raw(n, "name") == Some("trailerTrigger"))
+                .unwrap();
+            assert_eq!(
+                scene.get_raw(trailer, "collisionFilterMask"),
+                Some("0x40000000")
+            );
+            assert!(!config.write().contains("CABLE_BOUNDLE"));
+            assert!(!config.write().contains("params=\"300\""));
+            for file in ["RU600.i3d", "pu300hd.i3d", "jaguar810.i3d"] {
+                let scene = read(&dest.join(file))?;
+                for n in scene
+                    .iter()
+                    .filter(|&n| scene.get_raw(n, "dynamic") == Some("true"))
+                {
+                    for key in ["collisionFilterGroup", "collisionFilterMask"] {
+                        assert_ne!(
+                            u32::from_str_radix(
+                                scene
+                                    .get_raw(n, key)
+                                    .unwrap_or("0")
+                                    .trim_start_matches("0x"),
+                                16
+                            )? & 0x10000,
+                            0,
+                            "{file} {key}"
+                        );
+                    }
+                }
+                assert!(!scene.write().contains(" collisionMask="));
+            }
+            let xml = read(&dest.join("jaguar810.xml"))?.write();
+            assert!(xml.contains("forageHarvesterNewHollandToolStart"));
+            assert!(!xml.contains("-50 - -"));
+            assert!(xml.contains("<exactFillRootNode "));
+            assert!(!read(&dest.join("sounds/800_sounds.xml"))?
+                .write()
+                .contains("\"transmissionHarvester\""));
+        } else {
+            for file in ["favorit800.xml", "favorit800old.xml", "favorit900.xml"] {
+                let xml = read(&dest.join(file))?.write();
+                assert!(!xml.contains("<armLeft "));
+                assert!(xml.contains("<exactFillRootNode "));
+            }
+        }
+    }
+    Ok(())
+}

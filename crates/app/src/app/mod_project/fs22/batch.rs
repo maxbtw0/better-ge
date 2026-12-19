@@ -285,7 +285,7 @@ impl Plan {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
                 if let Some(key) = meta.get_raw(n, "name").map(str::to_ascii_lowercase) {
-                    if !keys.insert(key.clone()) {
+                    if key == "configuration_mirrors" || !keys.insert(key.clone()) {
                         log.push(format!("Doppelter Spracheintrag ausgelassen – {key}"));
                         meta.remove(n)?;
                     }
@@ -431,6 +431,7 @@ impl Plan {
                                     log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
                                 }
                             }
+                            vehicle_xml::configuration_params(&mut config, &meta);
                             dependencies::arms(&mut config,root,&mut changes,&mut log)?;
                             if materials {
                                 vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
@@ -474,6 +475,7 @@ impl Plan {
                             .to_str()
                             .ok_or("Shapes-Pfad ungültig")?,
                     )?;
+                    let shared_binary = changes.contains_key(binary.strip_prefix(root)?);
                     if materials && kind != Kind::Map {
                         let mut slots = vehicle::Slots::default();
                         if let Some(nodes) = bindings.get(scene) {
@@ -514,6 +516,34 @@ impl Plan {
                             .is_some_and(|s| s.contains("colorMask"))
                     }) {
                         log.push("Prüfen – ColorMat-Materialien unverändert.".into());
+                    }
+                    if kind == Kind::Vehicle {
+                        let rel = binary.strip_prefix(root)?;
+                        let mut fuel_path = None;
+                        for (_, config, _) in &mut configs {
+                            let units = vehicle_xml::missing_fuel_nodes(config);
+                            if units.is_empty() {
+                                continue;
+                            }
+                            if fuel_path.is_none() {
+                                if shared_binary {
+                                    return Err("Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen".into());
+                                }
+                                let (path, updated) = vehicle::fuel_node(
+                                    &mut xml, paths, &binary, changes.get(rel).map(Vec::as_slice), &mut log,
+                                )?;
+                                if let Some(bytes) = updated {
+                                    changes.insert(rel.to_owned(), bytes);
+                                }
+                                fuel_path = Some(path);
+                            }
+                            for unit in units {
+                                let node = config.create_element_with(
+                                    "exactFillRootNode", &[("node", fuel_path.as_deref().unwrap())],
+                                );
+                                config.append_child(unit, node)?;
+                            }
+                        }
                     }
                 }
                 for (entry, config, before) in configs {

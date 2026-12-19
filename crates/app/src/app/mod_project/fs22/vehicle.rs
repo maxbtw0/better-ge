@@ -12,7 +12,11 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
             continue;
         };
         let preset = match mask {
-            "2109442" | "2105410" if vehicle => "VEHICLE",
+            "2109442" | "2105410" | "2105346" | "6303874" | "69218306" if vehicle => "VEHICLE",
+            "4202626" | "8194" if vehicle && xml.get_raw(n, "compoundChild") == Some("true") => {
+                "VEHICLE"
+            }
+            "1073741824" if vehicle && xml.get_raw(n, "trigger") == Some("true") => "FILL_TRIGGER",
             "1073741824" if vehicle => "EXACT_FILL_ROOT_NODE",
             "1048576" => "PLAYER_TRIGGER",
             "3145728" => "PLAYER_VEHICLE_TRIGGER",
@@ -36,6 +40,92 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
         xml.set(n, "collisionFilterMask", &format!("{:#x}", p.mask));
     }
     Ok(())
+}
+
+pub(super) fn fuel_node(
+    xml: &mut Document,
+    paths: &super::PathConfig,
+    binary: &Path,
+    current: Option<&[u8]>,
+    log: &mut Vec<String>,
+) -> Result<(String, Option<Vec<u8>>)> {
+    let map = scene::MapDocument::from_document(xml.clone(), None, paths.clone());
+    for n in xml.iter_tag("Shape") {
+        if matches!(
+            xml.get_raw(n, "name"),
+            Some("exactFillRootNodeFuel" | "exactFillRootNodeDiesel")
+        ) && xml.get_raw(n, "collisionFilterGroup") == Some("0x40000000")
+        {
+            if let Some(path) = map.index_path(n) {
+                return Ok((path, None));
+            }
+        }
+    }
+    let root = *map.roots().first().ok_or("Fahrzeug ohne Hauptkomponente")?;
+    // Append so that all existing component and child indices remain stable.
+    let path = format!("0>{}", map.children(root).len());
+    let original;
+    let bytes = if let Some(raw) = current {
+        raw
+    } else {
+        original = fs::read(binary)?;
+        &original
+    };
+    let mut shapes = ShapesFile::from_bytes(bytes)?;
+    if shapes.to_bytes()? != bytes {
+        return Err("Shapes-Roundtrip nicht bytegleich".into());
+    }
+    let id = shapes
+        .entities
+        .iter()
+        .filter_map(Entity::id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("Keine freie Shape-ID")?;
+    let mut cube = scene::Primitive::Cube.geometry();
+    for p in &mut cube.positions {
+        for axis in p {
+            *axis *= 0.2;
+        }
+    }
+    shapes.entities.push(Entity::Mesh(cube.to_mesh(
+        "fuelFillShape",
+        id,
+        shapes.version,
+    )));
+    let node_id = xml
+        .iter()
+        .filter_map(|n| xml.get_raw(n, "nodeId")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("Keine freie Node-ID")?;
+    let mat = xml
+        .iter_tag("Material")
+        .find_map(|n| xml.get_raw(n, "materialId"))
+        .ok_or("Kein Material")?
+        .to_owned();
+    let node = xml.create_element_with(
+        "Shape",
+        &[
+            ("name", "exactFillRootNodeFuel"),
+            ("translation", "0 1 0"),
+            ("shapeId", &id.to_string()),
+            ("kinematic", "true"),
+            ("compound", "true"),
+            ("collisionFilterGroup", "0x40000000"),
+            ("collisionFilterMask", "0x20000000"),
+            ("nonRenderable", "true"),
+            ("materialIds", &mat),
+            ("nodeId", &node_id.to_string()),
+        ],
+    );
+    xml.append_child(root, node)?;
+    log.push(format!(
+        "Diesel-Füllpunkt {path} ergänzt. Position (0 1 0) am Modell prüfen."
+    ));
+    Ok((path, Some(shapes.to_bytes()?)))
 }
 
 #[derive(Default)]
