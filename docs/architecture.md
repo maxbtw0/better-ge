@@ -88,8 +88,9 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   nach dem Skriptende offen; jeder Callback ist ein eigener Undo-Schritt (Name = Fenstertitel) und wird bei einer
   Exception zurückgerollt. Gleicher Titel ersetzt das alte Fenster. Modell: `crates/scripting/src/ui.rs` + `ui.py`,
   Darstellung: `crates/app/src/script_windows.rs`. `ge.setClipboard(text)` legt Text in die Zwischenablage.
-- `number(..., live=False)` meldet Änderungen erst nach dem Ziehen bzw. beim Verlassen des Felds (für teure
-  Callbacks wie die Live-Vorschau des Array Tools).
+- Zahlenfelder melden beim Ziehen jeden Zwischenwert (`UiEvent::Dragging`, Live-Vorschau); das ganze Ziehen ist ein
+  Undo-Schritt, abgeschlossen durch `Changed` beim Loslassen bzw. `DragEnd`. `number(..., live=False)` meldet erst
+  nach dem Ziehen. Layout-Norm der Fenster (Formular-Raster, feste Fußleiste): „Fenster-Stil“ in `CLAUDE.md`.
 - Menü „Skripte“ wie im GE in zwei Bereichen: **Standardskripte** (mitgeliefert, `crates/scripting/scripts/`, in die
   EXE eingebettet) und **Nutzerskripte** (`scripts/` neben der EXE). Unterordner werden zu Untermenüs (Ordner zuerst,
   dann Skripte, alphabetisch); versteckte Ordner und `__pycache__` werden übersprungen.

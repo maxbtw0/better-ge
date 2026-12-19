@@ -45,3 +45,26 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   Achtung: GE-Speichern einer i3d mit `$data`-Pfaden schreibt ins Basegame! Vor Speichertests Pfade lokal umbiegen.
 - Ausführen: `cd research && python -m i3dshapes.roundtrip ../mapUS.i3d.shapes`
 - Externe Community-Quellen (nur Referenz, nicht ins Repo kopieren außer Key-Tabelle): siehe `docs/format/sources.md`.
+
+## Fenster-Stil (Skriptfenster und Editor-Dialoge)
+Ziel: ruhige, einheitliche Fenster wie in Blender. Nichts „hingeklatscht“, jede Breite folgt einer Norm.
+- **Aufbau von oben nach unten:** optional eine Quellen-/Kopfzeile, dann thematische **Gruppen** (`win.group("Titel")`),
+  dann eine **Statuszeile** (`label`), unten die **Fußleiste** (`win.footer()`). Keine losen Widgets zwischen Gruppen.
+- **Fußleiste:** fest und deckend, Inhalt scrollt darüber. Links nur Optionen, die die Fußleisten-Aktionen betreffen
+  (z. B. „Live-Vorschau“). Rechts die Buttons in der Reihenfolge Schließen/Abbrechen → Nebenaktion → **Hauptaktion**
+  (`primary=True`, genau eine, ganz rechts). Buttons haben eine einheitliche Mindestbreite.
+- **Formular-Raster:** Zahl-, Auswahl- und Textfelder mit Beschriftung stehen in einer gemeinsamen, linksbündigen
+  Beschriftungsspalte für das ganze Fenster. Die Eingaben füllen die restliche Breite, damit alle Eingaben fluchten.
+  Checkboxen stehen linksbündig ohne Beschriftungsspalte.
+- **Gruppen** nehmen immer die volle Breite ein. **Zeilen** (`row()`) teilen ihre Breite gleichmäßig auf, z. B. X/Y/Z
+  mit kurzen Beschriftungen. Feste Breiten (`width=`) nur, wenn ein Element bewusst schmaler sein soll.
+- **Abhängige Felder** werden ausgegraut (`setEnabled(False)`), nicht ausgeblendet. Beispiel: „Länge“ nur bei
+  „Länge einpassen“.
+- **Live-Vorschau:** Werkzeuge mit sichtbarem Ergebnis aktualisieren sofort, auch beim Ziehen an Zahlenfeldern
+  (Standard `live=True`). Ein ganzes Ziehen ist ein Undo-Schritt. Bei reinen Lageänderungen verschieben statt neu
+  anlegen. „Anwenden“ behält das Ergebnis und lässt das Fenster für den nächsten Durchgang offen. „Schließen“/X
+  verwirft eine nicht angewendete Vorschau.
+- **Texte:** Deutsch, Einheiten in Klammern („Länge (m)“, „X °“). Tooltips erklären das Warum, nicht das Offensichtliche.
+  Meldungen ins Log mit Anzahl („3 Objekt(e) …“).
+- **Fenstergröße** (`width`/`height`) so wählen, dass alles ohne Scrollen sichtbar ist. Richtwert: Breite 420–480.
+- Umsetzung des Rasters: `crates/app/src/script_windows.rs`. Neue Widgets müssen diese Regeln einhalten.

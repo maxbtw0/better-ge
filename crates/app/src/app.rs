@@ -768,6 +768,8 @@ impl BetterGeApp {
             self.scripts = Default::default();
             let count = self.scripts.len();
             self.panels.python.reset_session();
+            // Ein laufendes Ziehen in einem Skriptfenster vorher abschließen (offener Undo-Schritt).
+            with_script_context(self.panels.open.as_mut(), |c| scripting::ui::dispatch(scripting::ui::UiEvent::DragEnd, c));
             scripting::ui::close_all();
             tracing::info!(success = true, "Skriptumgebung neu geladen ({count} Skripte)");
             ui.close();

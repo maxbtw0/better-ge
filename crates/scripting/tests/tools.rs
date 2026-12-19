@@ -501,19 +501,43 @@ fn array_tool_works_like_blenders_array_modifier() {
     set(&mut map, T, "Anzahl (mit Original)", 2.0, terrain);
     assert_eq!(copies(&map, "pole").len(), 2);
 
-    // Anwenden behält die Kopien und schließt das Fenster.
-    assert_eq!(click(&mut map, T, "Anwenden"), ["Array angewendet (1 neue Node(s))"]);
+    // Live-Ziehen: die vorhandenen Kopien wandern mit (keine neuen Nodes), das ganze Ziehen ist ein Undo-Schritt.
+    let before: Vec<NodeId> = copies(&map, "pole");
+    let at_rest = world_pos(&map, before[1]);
+    let (window, x) = by_text(T, "X");
+    for v in [3.0, 4.0, 5.0] {
+        with_windows(|ws| {
+            let w = ws.iter_mut().find(|w| w.id == window).unwrap();
+            if let WidgetKind::Number { value, .. } = &mut w.widgets[x].kind {
+                *value = v;
+            }
+        });
+        fire(&mut map, UiEvent::Dragging { window, widget: x }, terrain);
+        assert_eq!(copies(&map, "pole"), before, "beim Ziehen nur verschieben");
+        assert!((world_pos(&map, before[1]).x - v as f32).abs() < 1e-4, "Vorschau folgt dem Ziehen");
+    }
+    assert!(dispatch(UiEvent::DragEnd, Some(Context { map: &mut map, terrain_height: terrain })).is_none());
+    assert_eq!(map.undo_label(), Some(T));
+    assert!(map.undo());
+    assert!((world_pos(&map, before[1]) - at_rest).length() < 1e-4, "ein Undo nimmt das ganze Ziehen zurück");
+    assert!(map.redo());
+
+    // Anwenden behält die Kopien; das Fenster bleibt offen und wartet auf eine neue Quelle.
+    assert_eq!(click(&mut map, T, "Anwenden"), ["Array angewendet: 1 Kopie(n)"]);
+    assert!(is_open(T));
+    assert_eq!(label_text(T, "Quelle"), "Quelle: –");
+    set(&mut map, T, "Anzahl (mit Original)", 3.0, terrain);
+    assert_eq!(copies(&map, "pole").len(), 2, "ohne Quelle entsteht nichts");
+    map.selection.set(vec![src]);
+    click(&mut map, T, "Auswahl übernehmen");
+    assert_eq!(copies(&map, "pole").len(), 4, "neues Array neben dem angewendeten");
+
+    // Schließen und das X entfernen eine nicht angewendete Vorschau (gleicher Test: Fensterzustand ist prozessweit).
+    click(&mut map, T, "Schließen");
     assert!(!is_open(T));
     assert_eq!(copies(&map, "pole").len(), 2);
-
-    // Abbrechen und Schließen über das X entfernen die Vorschau (gleicher Test: Fensterzustand ist prozessweit).
-    map.selection.set(vec![src]);
     run_ok(&mut map, &builtin("Array Tool"), terrain);
     assert_eq!(copies(&map, "pole").len(), 6);
-    click(&mut map, T, "Abbrechen");
-    assert!(!is_open(T));
-    assert_eq!(copies(&map, "pole").len(), 2);
-    run_ok(&mut map, &builtin("Array Tool"), terrain);
     let (window, _) = by_text(T, "Anwenden");
     fire(&mut map, UiEvent::Closed { window }, terrain);
     assert_eq!(copies(&map, "pole").len(), 2);

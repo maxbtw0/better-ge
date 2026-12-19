@@ -3,7 +3,9 @@
 //! Ein Skript baut Fenster aus Widgets auf und hinterlegt Callbacks; das Skript selbst endet danach, das Fenster
 //! bleibt offen. Die App zeichnet die Fenster jeden Frame ([`with_windows`]) und meldet Klicks und Änderungen
 //! als [`UiEvent`] zurück ([`dispatch`]); jeder Callback-Aufruf ist ein eigener Undo-Schritt (Bezeichnung = Fenstertitel)
-//! und wird bei einer Exception zurückgerollt.
+//! und wird bei einer Exception zurückgerollt. Ausnahme Ziehen: [`UiEvent::Dragging`] ruft den Callback mit jedem
+//! Zwischenwert auf (Live-Vorschau), das ganze Ziehen bis zum abschließenden `Changed`/[`UiEvent::DragEnd`] ist ein
+//! Undo-Schritt.
 //!
 //! Python-Seite: `ge.Window`, siehe `ui.py`.
 
@@ -69,8 +71,13 @@ impl WidgetKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiEvent {
     Clicked { window: u64, widget: usize },
-    /// Wert eines Eingabe-Widgets wurde geändert (der neue Wert steht schon im Widget).
+    /// Wert eines Eingabe-Widgets wurde geändert (der neue Wert steht schon im Widget). Schließt ein laufendes
+    /// Ziehen ab.
     Changed { window: u64, widget: usize },
+    /// Zwischenwert beim Ziehen eines Zahlenfelds: Callback läuft sofort, der Undo-Schritt bleibt offen.
+    Dragging { window: u64, widget: usize },
+    /// Ziehen ohne abschließende Änderung beendet (schließt den offenen Undo-Schritt).
+    DragEnd,
     /// Der Nutzer hat das Fenster geschlossen.
     Closed { window: u64 },
 }
@@ -82,6 +89,8 @@ struct State {
     on_close: HashMap<u64, Py<PyAny>>,
     next_id: u64,
     clipboard: Option<String>,
+    /// Fenster, dessen Ziehen gerade einen Undo-Schritt offen hält, und die Map (Adresse) dieses Schritts.
+    drag: Option<(u64, usize)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -98,6 +107,11 @@ pub fn with_windows<R>(f: impl FnOnce(&mut [ScriptWindow]) -> R) -> R {
 
 pub fn has_windows() -> bool {
     state(|s| !s.windows.is_empty())
+}
+
+/// Fenster mit laufendem Ziehen (offener Undo-Schritt), siehe [`UiEvent::Dragging`].
+pub fn drag_window() -> Option<u64> {
+    state(|s| s.drag.map(|(w, _)| w))
 }
 
 /// Text, den ein Skript per `ge.setClipboard` in die Zwischenablage legen möchte.
@@ -127,12 +141,69 @@ pub struct Dispatched {
 /// Verarbeitet ein Ereignis der Oberfläche. `None`, wenn kein Callback hinterlegt ist.
 /// Ohne `ctx` (keine Map offen) schlagen API-Aufrufe mit Map-Zugriff fehl, alles andere funktioniert.
 pub fn dispatch(event: UiEvent, ctx: Option<Context<'_>>) -> Option<Dispatched> {
+    let Some(ctx) = ctx else {
+        return call_callback(event).map(|(title, call)| Dispatched { title, result: call() });
+    };
+    let map_ptr: *mut scene::MapDocument = ctx.map;
+    // SAFETY: `ctx` leiht die Map exklusiv; der Zeiger wird nur benutzt, wenn `ctx` gerade nicht in Gebrauch ist.
+    let map = || unsafe { &mut *map_ptr };
+    let key = map_ptr as usize;
+    // Ein Ziehen gehört zu genau einer Map (andere Maps, z. B. parallele Tests, bleiben unberührt).
+    let drag = state(|s| s.drag.filter(|&(_, m)| m == key).map(|(w, _)| w));
+    let continues = matches!(event, UiEvent::Dragging { window, .. } if Some(window) == drag);
+    let ends = matches!(event, UiEvent::Changed { window, .. } if Some(window) == drag);
+    // Jedes andere Ereignis schließt ein laufendes Ziehen vorher ab.
+    if drag.is_some() && !continues && !ends {
+        state(|s| s.drag = None);
+        if map().in_transaction() {
+            map().commit_transaction();
+        }
+    }
+    if event == UiEvent::DragEnd {
+        return None;
+    }
+    let (title, call) = call_callback(event)?;
+    if !continues && !ends && map().in_transaction() {
+        return Some(Dispatched {
+            title,
+            result: Err(RunError { message: "Bitte zuerst die laufende Bearbeitung abschließen.".into(), lines: vec![] }),
+        });
+    }
+    if let UiEvent::Dragging { window, .. } = event {
+        if !continues {
+            map().begin_transaction(&title);
+            state(|s| s.drag = Some((window, key)));
+        }
+    }
+    // Innerhalb eines Ziehens ist `transaction` verschachtelt und lässt den Schritt offen.
+    let result = crate::transaction(ctx, &title, call);
+    if state(|s| s.drag.is_some_and(|(_, m)| m == key)) {
+        let failed = result.is_err();
+        if failed || ends {
+            state(|s| s.drag = None);
+            if failed {
+                map().cancel_transaction();
+            } else {
+                map().commit_transaction();
+            }
+        }
+    }
+    Some(Dispatched { title, result })
+}
+
+/// Sucht den Callback (bei `Closed` wird das Fenster entfernt) und liefert Titel und Aufruf.
+type Call = Box<dyn FnOnce() -> Result<RunOutput, RunError>>;
+
+fn call_callback(event: UiEvent) -> Option<(String, Call)> {
     let mut released = Vec::new();
     let (title, callback) = Python::attach(|py| {
         state(|s| {
             let (window, key) = match event {
-                UiEvent::Clicked { window, widget } | UiEvent::Changed { window, widget } => (window, Some(widget)),
+                UiEvent::Clicked { window, widget } | UiEvent::Changed { window, widget } | UiEvent::Dragging { window, widget } => {
+                    (window, Some(widget))
+                }
                 UiEvent::Closed { window } => (window, None),
+                UiEvent::DragEnd => return None,
             };
             let title = s.windows.iter().find(|w| w.id == window)?.title.clone();
             let cb = match key {
@@ -149,23 +220,15 @@ pub fn dispatch(event: UiEvent, ctx: Option<Context<'_>>) -> Option<Dispatched> 
     .unzip();
     Python::attach(|_| drop(released));
     let (title, callback) = (title?, callback?);
-    let call = || {
-        crate::exec(|py, _| {
+    let call = move || {
+        let result = crate::exec(|py, _| {
             callback.bind(py).call0()?;
             Ok(())
-        })
+        });
+        Python::attach(|_| drop(callback));
+        result
     };
-    let result = match ctx {
-        Some(ctx) if ctx.map.in_transaction() => Err(RunError {
-            message: "Bitte zuerst die laufende Bearbeitung abschließen.".into(),
-            lines: vec![],
-        }),
-        Some(ctx) => crate::transaction(ctx, &title, call),
-        None => call(),
-    };
-    let dropped = callback;
-    Python::attach(|_| drop(dropped));
-    Some(Dispatched { title, result })
+    Some((title, Box::new(call)))
 }
 
 /// Entfernt ein Fenster; die Callbacks werden zurückgegeben, damit sie erst nach dem Lock freigegeben werden

@@ -246,3 +246,61 @@ fn export_i3d_mapping_window() {
     click(&mut map, MAP_TITLE, "Kopieren");
     assert_eq!(scripting::ui::take_clipboard().as_deref(), Some(text.as_str()));
 }
+
+/// Live-Ziehen: jeder Zwischenwert ruft den Callback auf, das ganze Ziehen ist ein Undo-Schritt.
+#[test]
+fn dragging_a_number_is_one_undo_step() {
+    let mut map = doc(SIMPLE);
+    let src = r#"import betterGE as ge
+win = ge.Window("Drag-Test")
+def moved(v):
+    ge.setTranslation(ge.findByName("a"), v, 0, 0)
+n = win.number("x", 0, onChange=moved)
+win.button("Klick", lambda: ge.setName(ge.findByName("a"), "b"))
+"#;
+    run(&script(src), ctx(&mut map)).unwrap();
+    let (window, widget) = with_windows(|ws| {
+        let w = ws.iter().find(|w| w.title == "Drag-Test").unwrap();
+        (w.id, w.widgets.iter().position(|x| matches!(x.kind, WidgetKind::Number { .. })).unwrap())
+    });
+    let set = |v: f64| {
+        with_windows(|ws| {
+            let w = ws.iter_mut().find(|w| w.id == window).unwrap();
+            if let WidgetKind::Number { value, .. } = &mut w.widgets[widget].kind {
+                *value = v;
+            }
+        })
+    };
+    let a = map.find_by_name("a").unwrap();
+    for v in [1.0, 2.0, 3.0] {
+        set(v);
+        let d = dispatch(UiEvent::Dragging { window, widget }, Some(ctx(&mut map))).expect("Callback");
+        d.result.unwrap();
+        assert_eq!(map.local_transform(a).translation.x, v as f32, "Vorschau schon während des Ziehens");
+    }
+    assert!(map.in_transaction(), "Ziehen läuft noch");
+    set(4.0);
+    dispatch(UiEvent::Changed { window, widget }, Some(ctx(&mut map))).unwrap().result.unwrap();
+    assert!(!map.in_transaction());
+    assert_eq!(map.local_transform(a).translation.x, 4.0);
+    assert_eq!(map.undo_label(), Some("Drag-Test"));
+    assert!(map.undo());
+    assert!(!map.can_undo(), "ein Undo-Schritt für das ganze Ziehen");
+    assert_eq!(map.local_transform(a).translation.x, 0.0);
+
+    // Ziehen ohne abschließende Änderung: DragEnd schließt den Schritt ab, ein Klick ebenfalls.
+    set(5.0);
+    dispatch(UiEvent::Dragging { window, widget }, Some(ctx(&mut map))).unwrap().result.unwrap();
+    assert!(dispatch(UiEvent::DragEnd, Some(ctx(&mut map))).is_none());
+    assert!(!map.in_transaction());
+    set(6.0);
+    dispatch(UiEvent::Dragging { window, widget }, Some(ctx(&mut map))).unwrap().result.unwrap();
+    let (_, button) = find("Drag-Test", "Klick");
+    dispatch(UiEvent::Clicked { window, widget: button }, Some(ctx(&mut map))).unwrap().result.unwrap();
+    assert!(!map.in_transaction());
+    assert_eq!(map.undo_label(), Some("Drag-Test"));
+    assert!(map.undo());
+    assert_eq!(map.name(a), "a", "Klick ist ein eigener Schritt");
+    assert_eq!(map.local_transform(a).translation.x, 6.0);
+    assert!(scripting::ui::drag_window().is_none());
+}
