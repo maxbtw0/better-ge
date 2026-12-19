@@ -205,7 +205,7 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
 
 fn variation(old: &str) -> Option<&'static str> {
     Some(match old {
-        "colorMask" => "",
+        "" | "colorMask" => "",
         "Decal" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
         "Decal_normalThirdUV" => "vmaskUV2_normalUV3",
         "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
@@ -242,10 +242,10 @@ fn apply(
                 return Err(format!("Ungültiger Wert für {param}").into());
             }
             rgb = Some(format!("{} {} {}", numbers[0], numbers[1], numbers[2]));
-            numbers[3] as u32
+            Some(numbers[3] as u32)
         }
-        Tile::Detail(id) => id,
-        Tile::Base => 0,
+        Tile::Detail(id) => Some(id),
+        Tile::Base => None,
     };
     if new.is_empty() {
         xml.remove_attr(m, "customShaderVariation");
@@ -266,34 +266,44 @@ fn apply(
                 xml.set(n, "value", &value);
             }
             name if name.starts_with("colorMat")
-                || matches!(
-                    name,
-                    "RDT" | "colorScale" | "detailDiffuse" | "detailNormal" | "detailSpecular"
-                ) =>
+                || name == "RDT"
+                || layer.is_some()
+                    && matches!(
+                        name,
+                        "colorScale" | "detailDiffuse" | "detailNormal" | "detailSpecular"
+                    ) =>
             {
                 xml.remove(n)?
             }
             _ => {}
         }
     }
-    if tile == Tile::Base {
-        return Ok(());
-    }
-    let template = preset(layer, rgb.is_some()).unwrap_or_else(|| {
-        log.push(format!(
-            "Prüfen – Detail {layer} unbekannt, metalPainted eingesetzt."
-        ));
-        "metalPainted"
-    });
+    let template = if let Some(layer) = layer {
+        xml.remove_attr(m, "diffuseColor");
+        preset(layer, rgb.is_some()).unwrap_or_else(|| {
+            log.push(format!(
+                "Prüfen – Detail {layer} unbekannt, metalPainted eingesetzt."
+            ));
+            "metalPainted"
+        })
+    } else {
+        // A diffuse texture (including an alpha decal) still needs FS25 detail maps.
+        "calibratedPaint"
+    };
     let template = lib
         .template(template)
         .ok_or_else(|| format!("FS25-Vorlage fehlt: {template}"))?;
-    xml.remove_attr(m, "diffuseColor");
     let files = xml.find(xml.root(), "Files").ok_or("Files fehlt")?;
     for (name, path) in ["detailDiffuse", "detailNormal", "detailSpecular"]
         .into_iter()
         .zip(&template.detail)
     {
+        if xml
+            .children(m)
+            .any(|n| xml.tag(n) == "Custommap" && xml.get_raw(n, "name") == Some(name))
+        {
+            continue;
+        }
         let existing = xml
             .iter_tag("File")
             .find(|&n| xml.get_raw(n, "filename") == Some(path.as_str()));
@@ -314,6 +324,11 @@ fn apply(
         params.push(("colorScale".into(), value));
     }
     for (name, value) in params {
+        if xml.children(m).any(|n| {
+            xml.tag(n) == "CustomParameter" && xml.get_raw(n, "name") == Some(name.as_str())
+        }) {
+            continue;
+        }
         let n = xml.create_element_with("CustomParameter", &[("name", &name), ("value", &value)]);
         xml.append_child(m, n)?;
     }

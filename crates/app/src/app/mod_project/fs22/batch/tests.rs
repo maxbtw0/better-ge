@@ -77,6 +77,65 @@ fn mixed_pack_shares_scenes_and_logs() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Lokale FS22-/FS25-Installation"]
+fn basegame_vehicle_decals() -> Result<()> {
+    let paths = PathConfig::default();
+    let mut details = vehicle::Details::default();
+    for (brand, model) in [
+        ("fendt", "vario700"),
+        ("farmtech", "variofex750"),
+        ("duevelsdorf", "meadowRollerVario"),
+    ] {
+        let file = old_data(&paths).join(format!("vehicles/{brand}/{model}/{model}.i3d"));
+        let mut scene = Document::load(&file)?;
+        let decals = scene
+            .iter_tag("Material")
+            .filter(|&m| {
+                matches!(
+                    scene.get_raw(m, "customShaderVariation"),
+                    Some("Decal" | "Decal_normalThirdUV")
+                )
+            })
+            .map(|m| {
+                (
+                    m,
+                    scene
+                        .get_raw(scene.find(m, "Texture").unwrap(), "fileId")
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(!decals.is_empty());
+        let mut log = vec![];
+        vehicle::materials(
+            &mut scene,
+            &file.with_extension("i3d.shapes"),
+            &paths.data_dir,
+            &mut details,
+            &mut vehicle::Slots::default(),
+            &mut log,
+        )?;
+        for (m, base) in decals {
+            assert_eq!(
+                scene.get_raw(scene.find(m, "Texture").unwrap(), "fileId"),
+                Some(base.as_str())
+            );
+            for key in ["detailDiffuse", "detailNormal", "detailSpecular"] {
+                assert!(
+                    scene
+                        .children(m)
+                        .any(|n| scene.tag(n) == "Custommap"
+                            && scene.get_raw(n, "name") == Some(key)),
+                    "{model} {key}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Lokale Mods und FS22-/FS25-Installation"]
 fn material_packs() -> Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -100,6 +159,45 @@ fn material_packs() -> Result<()> {
         for (scene, entries) in &plan.jobs {
             let file = dest.join(scene);
             let out = Document::load(&file)?;
+            let files = out
+                .iter_tag("File")
+                .map(|n| {
+                    (
+                        out.get_raw(n, "fileId").unwrap(),
+                        out.get_raw(n, "filename").unwrap(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            for m in out.iter_tag("Material") {
+                let Some(shader) = out.get_raw(m, "customShaderId") else {
+                    continue;
+                };
+                if !files[shader].ends_with("/vehicleShader.xml") {
+                    continue;
+                }
+                for key in ["detailDiffuse", "detailNormal", "detailSpecular"] {
+                    let maps = out
+                        .children(m)
+                        .filter(|&n| {
+                            out.tag(n) == "Custommap" && out.get_raw(n, "name") == Some(key)
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        maps.len(),
+                        1,
+                        "{scene:?} {:?} {key}",
+                        out.get_raw(m, "name")
+                    );
+                    let path = files[out.get_raw(maps[0], "fileId").unwrap()];
+                    assert!(path.starts_with("$data/shared/detailLibrary/"), "{path}");
+                    if out.get_raw(m, "name") == Some("JumboDecal_mat") {
+                        assert!(path.contains("/calibratedPaint_"));
+                        let base = out.find(m, "Texture").unwrap();
+                        assert!(files[out.get_raw(base, "fileId").unwrap()]
+                            .ends_with("JumboDecals.dds"));
+                    }
+                }
+            }
             let binary = file.with_extension("i3d.shapes");
             let shapes = shapes::ShapesFile::load(&binary)?;
             assert_eq!(shapes.version, 10);
