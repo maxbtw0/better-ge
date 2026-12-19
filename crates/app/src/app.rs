@@ -2397,9 +2397,9 @@ impl eframe::App for BetterGeApp {
             window.capture_key(&ctx);
         }
         // Darstellung: bei offenem Einstellungsdialog dessen Entwurf als Live-Vorschau, sonst die gespeicherte.
-        let wanted_theme = self.settings_window.as_ref().map_or_else(|| self.config.theme(), SettingsWindow::preview_theme);
-        let render = &mut self.panels.viewport.render_settings;
-        render.viewport_grey = if wanted_theme.is_dark() && !render.ge_lighting { 57.0 } else { 168.0 } / 255.0;
+        let appearance = self.settings_window.as_ref().map_or(&self.config.appearance, SettingsWindow::preview_appearance);
+        let wanted_theme = appearance.theme();
+        self.panels.viewport.render_settings.viewport_grey = appearance.viewport_grey();
         if wanted_theme != self.panels.theme {
             wanted_theme.apply(&ctx);
             self.panels.theme = wanted_theme;

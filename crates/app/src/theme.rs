@@ -81,19 +81,50 @@ pub struct Appearance {
     pub theme: ThemeKind,
     pub accent: Rgb,
     pub font_size: f32,
+    /// Neutraler Hintergrund des Viewports (Szenen ohne Himmel).
+    pub viewport_background: ViewportBackground,
+}
+
+/// Neutraler Viewport-Hintergrund (gilt, wo kein Himmel gezeichnet wird).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewportBackground {
+    /// Dunkel bei dunklen Designs, hell beim hellen Design.
+    #[default]
+    Auto,
+    /// Dunkelgrau wie in Blender.
+    Dark,
+    /// Hellgrau wie im GIANTS Editor.
+    Light,
+}
+
+impl ViewportBackground {
+    /// Dunkelgrau (sRGB), passend zu den dunklen Designs.
+    pub const DARK_GREY: f32 = 57.0 / 255.0;
+    /// Hellgrau des GIANTS Editors (sRGB), gemessen an GE-Screenshots.
+    pub const LIGHT_GREY: f32 = 168.0 / 255.0;
 }
 
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=17.0;
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { theme: ThemeKind::Graphite, accent: ACCENTS[0].1, font_size: 13.0 }
+        Self { theme: ThemeKind::Graphite, accent: ACCENTS[0].1, font_size: 13.0, viewport_background: ViewportBackground::Auto }
     }
 }
 
 impl Appearance {
     pub fn theme(&self) -> Theme {
         Theme::new(self.theme, self.accent, self.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()))
+    }
+
+    /// Grauwert (sRGB, 0–1) des neutralen Viewport-Hintergrunds.
+    pub fn viewport_grey(&self) -> f32 {
+        let dark = match self.viewport_background {
+            ViewportBackground::Auto => self.theme.is_dark(),
+            ViewportBackground::Dark => true,
+            ViewportBackground::Light => false,
+        };
+        if dark { ViewportBackground::DARK_GREY } else { ViewportBackground::LIGHT_GREY }
     }
 }
 
@@ -349,7 +380,7 @@ mod tests {
 
     #[test]
     fn appearance_roundtrips_through_ron() {
-        let a = Appearance { theme: ThemeKind::NightBlue, accent: Rgb(1, 2, 3), font_size: 14.0 };
+        let a = Appearance { theme: ThemeKind::NightBlue, accent: Rgb(1, 2, 3), font_size: 14.0, viewport_background: ViewportBackground::Dark };
         let s = ron::to_string(&a).unwrap();
         let back: Appearance = ron::from_str(&s).unwrap();
         assert_eq!(a, back);
@@ -360,6 +391,20 @@ mod tests {
         let a: Appearance = ron::from_str("(theme: Midnight)").unwrap();
         assert_eq!(a.theme, ThemeKind::NightBlue);
         assert!(ron::to_string(&a).unwrap().contains("NightBlue"));
+    }
+
+    #[test]
+    fn viewport_background_is_selectable_independent_of_theme() {
+        const DARK: f32 = ViewportBackground::DARK_GREY;
+        const LIGHT: f32 = ViewportBackground::LIGHT_GREY;
+        let with = |theme, viewport_background| Appearance { theme, viewport_background, ..Appearance::default() };
+        assert_eq!(with(ThemeKind::Graphite, ViewportBackground::Auto).viewport_grey(), DARK);
+        assert_eq!(with(ThemeKind::Light, ViewportBackground::Auto).viewport_grey(), LIGHT);
+        assert_eq!(with(ThemeKind::Light, ViewportBackground::Dark).viewport_grey(), DARK);
+        assert_eq!(with(ThemeKind::Black, ViewportBackground::Light).viewport_grey(), LIGHT);
+        // Ältere Konfigurationen ohne das Feld: nach Design.
+        let old: Appearance = ron::from_str("(theme: Graphite)").unwrap();
+        assert_eq!(old.viewport_background, ViewportBackground::Auto);
     }
 
     #[test]

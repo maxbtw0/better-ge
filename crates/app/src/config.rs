@@ -485,7 +485,7 @@ mod tests {
         assert_eq!(old.appearance, Appearance::default());
 
         let mut c = AppConfig::default();
-        c.appearance = Appearance { theme: ThemeKind::Light, accent: Rgb(120, 132, 145), font_size: 15.0 };
+        c.appearance = Appearance { theme: ThemeKind::Light, accent: Rgb(120, 132, 145), font_size: 15.0, viewport_background: crate::theme::ViewportBackground::Dark };
         c.save_to(&path).unwrap();
         let saved = AppConfig::load_from(&path).unwrap().unwrap();
         assert_eq!(saved.appearance, c.appearance);

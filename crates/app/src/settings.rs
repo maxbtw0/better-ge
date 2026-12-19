@@ -9,7 +9,7 @@ use egui_phosphor::regular as icons;
 use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_BUDGET, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
-use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ACCENTS, FONT_SIZES};
+use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ViewportBackground, ACCENTS, FONT_SIZES};
 use crate::gizmo::{GizmoMode, GizmoSettings, GizmoSpace};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
 use crate::view_options::{ProfileValues, QualityProfile};
@@ -321,6 +321,11 @@ impl SettingsWindow {
     /// Theme des Entwurfs; die App zeigt es als Vorschau, solange der Dialog offen ist.
     pub fn preview_theme(&self) -> Theme {
         self.draft.appearance.theme()
+    }
+
+    /// Entwurf der Darstellung (Live-Vorschau, solange der Dialog offen ist).
+    pub fn preview_appearance(&self) -> &Appearance {
+        &self.draft.appearance
     }
 
     pub fn capture_key(&mut self, ctx: &egui::Context) {
@@ -638,6 +643,13 @@ impl SettingsWindow {
                 ui.add(egui::Slider::new(&mut a.font_size, FONT_SIZES).step_by(0.5).suffix(" pt"))
             });
         });
+        card(ui, theme, "3D-Fenster", |ui| {
+            widgets::segmented_row(ui, theme, "Hintergrund", "Grau hinter Szenen ohne Himmel. „Nach Design“ ist dunkel bei dunklen Designs und hell beim hellen Design.", &mut a.viewport_background, &[
+                (ViewportBackground::Auto, "Nach Design"),
+                (ViewportBackground::Dark, "Dunkel (Blender)"),
+                (ViewportBackground::Light, "Hell (GIANTS)"),
+            ]);
+        });
         if *a != Appearance::default() {
             if ui.button(format!("{} Darstellung zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
                 *a = Appearance::default();
@@ -872,7 +884,7 @@ impl SettingsWindow {
             });
         });
         card(ui, theme, "Schatten", |ui| {
-            toggle_row(ui, theme, &mut d.ge_lighting, "GE-Lichtvorschau", "Heller grauer Hintergrund ohne Himmel, GE-Lichtkegel und IES-Näherung. Aus für Punktlichtschatten, Lichtstreuung und volle IES-Richtungsdaten.");
+            toggle_row(ui, theme, &mut d.ge_lighting, "GE-Lichtvorschau", "Grauer Hintergrund ohne Himmel (Helligkeit unter Darstellung → 3D-Fenster), GE-Lichtkegel und IES-Näherung. Aus für Punktlichtschatten, Lichtstreuung und volle IES-Richtungsdaten.");
             widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut d.shadows, "Schatten aktivieren", "Schatten von Sonne und lokalen Lichtern.");
             ui.add_enabled_ui(d.shadows, |ui| {
