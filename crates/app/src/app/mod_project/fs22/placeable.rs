@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 pub(super) type Roles = HashMap<NodeId, &'static str>;
 
-fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Result<NodeId> {
+pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Result<NodeId> {
     let path = xml
         .iter_tag("i3dMapping")
         .find(|&n| xml.get_raw(n, "id") == Some(reference))

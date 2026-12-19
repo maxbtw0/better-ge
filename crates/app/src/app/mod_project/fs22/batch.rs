@@ -290,6 +290,7 @@ impl Plan {
             let kind = entries[0].kind;
             log.push(format!("\n{} · {}", kind.label(), scene.display()));
             let outcome = (|| -> Result<()> {
+                let mut configs = Vec::new();
                 for entry in entries {
                     let mut config = read(&root.join(&entry.path))?;
                     let before = config.write();
@@ -309,19 +310,13 @@ impl Plan {
                                 log.push("Büffelmilch in Milchlagern und Triggern ergänzt".into());
                             }
                         }
-                        Kind::Vehicle => log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into()),
+                        Kind::Vehicle => {
+                            vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
+                            log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
+                        }
                         Kind::Map => log.push("Prüfen – Kartenkonfiguration, Terrain und Skripte bleiben unverändert.".into()),
                     }
-                    if config.write() != before {
-                        log.push(format!("XML angepasst – {}", entry.path.display()));
-                        let data =
-                            if std::str::from_utf8(&fs::read(root.join(&entry.path))?).is_ok() {
-                                config.write().into_bytes()
-                            } else {
-                                config.to_bytes()?
-                            };
-                        changes.insert(entry.path.clone(), data);
-                    }
+                    configs.push((entry, config, before));
                 }
                 let count = xml
                     .iter()
@@ -373,21 +368,8 @@ impl Plan {
                                 );
                             }
                             if kind == Kind::Vehicle {
-                                for e in entries {
-                                    let mut config = read(&root.join(&e.path))?;
-                                    let before = config.write();
-                                    slots.colors(&mut config, &xml, &mut log)?;
-                                    if config.write() != before {
-                                        let data =
-                                            if std::str::from_utf8(&fs::read(root.join(&e.path))?)
-                                                .is_ok()
-                                            {
-                                                config.write().into_bytes()
-                                            } else {
-                                                config.to_bytes()?
-                                            };
-                                        changes.insert(e.path.clone(), data);
-                                    }
+                                for (_, config, _) in &mut configs {
+                                    slots.colors(config, &xml, &mut log)?;
                                 }
                             }
                         }
@@ -396,6 +378,18 @@ impl Plan {
                             .is_some_and(|s| s.contains("colorMask"))
                     }) {
                         log.push("Prüfen – ColorMat-Materialien unverändert.".into());
+                    }
+                }
+                for (entry, config, before) in configs {
+                    if config.write() != before {
+                        log.push(format!("XML angepasst – {}", entry.path.display()));
+                        let data =
+                            if std::str::from_utf8(&fs::read(root.join(&entry.path))?).is_ok() {
+                                config.write().into_bytes()
+                            } else {
+                                config.to_bytes()?
+                            };
+                        changes.insert(entry.path.clone(), data);
                     }
                 }
                 changes.insert(scene.clone(), xml.to_bytes()?);

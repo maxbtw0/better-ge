@@ -506,6 +506,13 @@ impl Document {
         }
     }
 
+    /// Replace the contents of a text node with escaped character data.
+    pub fn set_text(&mut self, id: NodeId, value: &str) {
+        assert!(self.text(id).is_some(), "expected text node");
+        let span = self.intern(&crate::escape(value));
+        self.nodes[id.index()].kind = Kind::Text(span);
+    }
+
     pub fn tag(&self, id: NodeId) -> &str {
         self.s(self.el(id).tag)
     }

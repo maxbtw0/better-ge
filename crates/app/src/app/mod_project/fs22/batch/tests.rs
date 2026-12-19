@@ -2,6 +2,42 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+fn vehicle_xml_without_material_conversion() -> Result<()> {
+    let dir = temp_dir("vehicle_config");
+    let old = dir.join("old");
+    let mut paths = PathConfig::default();
+    paths.data_dir = dir.join("new");
+    fs::create_dir_all(&old)?;
+    fs::create_dir_all(&paths.data_dir)?;
+    fs::write(old.join("a&b.dds"), b"icon")?;
+    fs::write(paths.data_dir.join("effect.dds"), b"new")?;
+    let scene = Document::parse("<i3D><Scene/></i3D>")?;
+    let mut xml = Document::parse(
+        r#"<vehicle><storeData><image>$data/a&amp;b.png</image></storeData>
+        <motionPathEffect textureFilename="$data/effect.dds"/>
+        <powerTakeOffs><input color="BLACK" materialTemplateName="RED"/></powerTakeOffs>
+        <sound template="defaultHydraulicSound"/><work template="FORAGE_WAGON_01"/>
+        <actionSound template="hydraulicLayerTone"/><sound template="keep"/>
+        </vehicle>"#,
+    )?;
+    let mut extras = BTreeMap::new();
+    vehicle_xml::prepare(&mut xml, &scene, &paths, &old, &mut extras, &mut vec![])?;
+    assert_eq!(extras.len(), 1);
+    assert_eq!(
+        extras[Path::new("extraTextures/a&b.dds")],
+        old.join("a&b.dds")
+    );
+    let result = xml.write();
+    assert!(result.contains("<image>extraTextures/a&amp;b.dds</image>"));
+    assert!(result.contains("$data/effect.dds"));
+    assert!(result.contains(r#"<input materialTemplateName="RED"/>"#));
+    for template in ["hydraulicOpen02", "hydraulicClose01", "tractorPTO", "keep"] {
+        assert!(result.contains(&format!("template=\"{template}\"")));
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_pack_shares_scenes_and_logs() -> Result<()> {
     let dir = temp_dir("mixed_pack");
     let root = dir.join("FS22_Mixed");
@@ -122,6 +158,34 @@ fn material_packs() -> Result<()> {
                 assert!(!names.is_empty());
                 assert!(names.iter().all(|s| slots.contains(*s)));
                 assert!(!config.write().contains("colorMat"));
+                let xml = config.write();
+                for file in [
+                    "pickupEffectArray.dds",
+                    "liftupEffectArray.dds",
+                    "store_jumbo10020Tridem.dds",
+                ] {
+                    if file.starts_with("store_") && !scene.to_string_lossy().contains("10020") {
+                        continue;
+                    }
+                    let path = format!("extraTextures/vehicles/poettinger/jumbo10020Tridem/{file}");
+                    assert!(xml.contains(&path) && dest.join(&path).is_file(), "{path}");
+                }
+                for obsolete in [
+                    "defaultHydraulicSound",
+                    "hydraulicLayerTone",
+                    "FORAGE_WAGON_01",
+                    "scrollPosition",
+                    "decalColor=",
+                ] {
+                    assert!(!xml.contains(obsolete), "{obsolete}");
+                }
+                assert!(xml.contains("decalMaterialTemplateName=\"WALTERSCHEID_YELLOW1\""));
+                assert_eq!(xml.matches("shaderParameterName=\"scrollPos\"").count(), 2);
+                for light in config.iter_tag("sharedLight") {
+                    let link = config.get_raw(light, "linkNode").unwrap();
+                    assert!(!out.iter().any(|n| out.get_raw(n, "name") == Some(link)
+                        && out.get_raw(n, "visibility") == Some("false")));
+                }
             }
             scene::MapDocument::open(file)?;
         }

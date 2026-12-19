@@ -2,6 +2,7 @@
 mod batch;
 mod placeable;
 mod vehicle;
+mod vehicle_xml;
 use super::{fs, Path, PathBuf, Result};
 pub(crate) use batch::Dialog;
 use i3dxml::Document;
@@ -160,6 +161,35 @@ struct Resources {
     replaced_shaders: Vec<PathBuf>,
 }
 
+fn data_file(
+    rel: &str,
+    data: &Path,
+    old: &Path,
+    is_texture: bool,
+) -> Result<Option<(PathBuf, PathBuf)>> {
+    if rel.contains(':')
+        || Path::new(rel)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("Ungültiger $data-Pfad".into());
+    }
+    let target = data.join(rel);
+    if target.is_file() || (is_texture && texture(&target).is_some()) {
+        return Ok(None);
+    }
+    if !is_texture {
+        return Err(format!("In FS25 fehlt $data/{rel}").into());
+    }
+    let src = texture(&old.join(rel))
+        .ok_or_else(|| format!("Textur $data/{rel} fehlt auch in {}", old.display()))?;
+    if !src.canonicalize()?.starts_with(old.canonicalize()?) {
+        return Err("Ungültige Texturquelle".into());
+    }
+    let extra = Path::new("extraTextures").join(src.strip_prefix(old)?);
+    Ok(Some((src, extra)))
+}
+
 fn resources(
     xml: &mut Document,
     base: &Path,
@@ -222,26 +252,9 @@ fn resources(
             }
             continue;
         };
-        if rel.contains(':')
-            || Path::new(rel)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err("Ungültiger $data-Pfad".into());
-        }
-        let target = data.join(rel);
-        if target.is_file() || (is_texture && texture(&target).is_some()) {
+        let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {
             continue;
-        }
-        if !is_texture {
-            return Err(format!("In FS25 fehlt {name}").into());
-        }
-        let src = texture(&old.join(rel))
-            .ok_or_else(|| format!("Textur {name} fehlt auch in {}", old.display()))?;
-        if !src.canonicalize()?.starts_with(old.canonicalize()?) {
-            return Err("Ungültige Texturquelle".into());
-        }
-        let extra = Path::new("extraTextures").join(src.strip_prefix(old)?);
+        };
         if !plan.textures.iter().any(|(s, _)| s == &src) {
             plan.textures.push((src, extra.clone()));
         }
