@@ -1,6 +1,7 @@
 use super::*;
 
 mod dependencies;
+mod loops;
 #[cfg(test)]
 mod tests;
 
@@ -280,11 +281,18 @@ impl Plan {
             meta.get_raw(meta.root(), "descVersion").unwrap_or("?")
         ));
         meta.set(meta.root(), "descVersion", "100");
+        if let Some(group) = meta.find(meta.root(), "l10n") {
+            let mut keys = BTreeSet::new();
+            for n in meta.children(group).collect::<Vec<_>>() {
+                if let Some(key) = meta.get_raw(n, "name").map(str::to_ascii_lowercase) {
+                    if !keys.insert(key.clone()) {
+                        log.push(format!("Doppelter Spracheintrag ausgelassen – {key}"));
+                        meta.remove(n)?;
+                    }
+                }
+            }
+        }
         let mut changes = BTreeMap::new();
-        changes.insert(
-            self.desc.strip_prefix(root)?.to_owned(),
-            meta.write().into_bytes(),
-        );
         let mut extras = BTreeMap::new();
         let mut skip = BTreeSet::new();
         let mut remaining = super::super::files(root, "i3d")?
@@ -293,6 +301,8 @@ impl Plan {
         let mut generated = vehicle::Details::default();
         let mut jobs = self.jobs.clone();
         let mut dependencies = BTreeSet::new();
+        let mut bindings = dependencies::Bindings::new();
+        let mut hub_colors = BTreeMap::new();
         for entry in self
             .jobs
             .values()
@@ -300,10 +310,15 @@ impl Plan {
             .filter(|e| e.kind == Kind::Vehicle)
         {
             let config = read(&root.join(&entry.path))?;
-            for n in config
-                .iter()
-                .filter(|&n| matches!(config.tag(n), "wheel" | "sharedLight" | "sounds"))
-            {
+            for file in dependencies::scenes(&config, root, &mut bindings)? {
+                jobs.entry(file).or_default();
+            }
+            for n in config.iter().filter(|&n| {
+                matches!(
+                    config.tag(n),
+                    "wheel" | "sharedLight" | "sounds" | "beaconLight" | "hub"
+                )
+            }) {
                 if let Some(name) = config.get(n, "filename") {
                     if !name.starts_with('$') && name.to_ascii_lowercase().ends_with(".xml") {
                         if let Ok(path) = local(root, &name) {
@@ -313,17 +328,52 @@ impl Plan {
                 }
             }
         }
+        // Include spare wheel definitions shipped alongside the selected sets.
+        let wheels = root.join("shared/wheels");
+        if wheels.is_dir()
+            && wheels.canonicalize()?.starts_with(root)
+            && self
+                .jobs
+                .values()
+                .flatten()
+                .any(|e| e.kind == Kind::Vehicle)
+        {
+            for path in super::super::files(&wheels, "xml")? {
+                if path.canonicalize()?.starts_with(root)
+                    && read(&path).is_ok_and(|doc| doc.tag(doc.root()) == "wheel")
+                {
+                    dependencies.insert(path.canonicalize()?);
+                }
+            }
+        }
         for path in dependencies {
             let mut aux = read(&path)?;
             let before = aux.write();
             match aux.tag(aux.root()) {
                 "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut log)?,
                 "sounds" => {
+                    loops::convert(&aux, root, &mut changes, &mut log)?;
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
+                }
+                "beaconLight" => dependencies::beacon(&mut aux, &mut log)?,
+                "hub" => {
+                    if let Some(color) = aux.find(aux.root(), "color1") {
+                        if let Some(value) =
+                            aux.child_nodes(color).iter().find_map(|&id| aux.text(id))
+                        {
+                            let rgb = value
+                                .split_whitespace()
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            hub_colors.insert(path.clone(), rgb);
+                        }
+                        aux.remove(color)?;
+                    }
                 }
                 _ => {}
             }
-            for file in dependencies::scenes(&aux, root)? {
+            for file in dependencies::scenes(&aux, root, &mut bindings)? {
                 jobs.entry(file).or_default();
             }
             if aux.write() != before {
@@ -353,6 +403,7 @@ impl Plan {
                     let before = config.write();
                     match kind {
                         Kind::Building => {
+                            dependencies::building(&mut config,&mut meta,&paths.data_dir,old,&mut log)?;
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -368,6 +419,19 @@ impl Plan {
                             }
                         }
                         Kind::Vehicle => {
+                            if let Some(wheels)=config.find(config.root(),"wheels"){
+                                let colors=config.iter_tag("hub").filter_map(|n|config.get_raw(n,"filename"))
+                                    .filter_map(|name|local(root,name).ok()).filter_map(|p|hub_colors.get(&p)).collect::<BTreeSet<_>>();
+                                if colors.len()==1 && config.find(wheels,"hubMaterial").is_none(){
+                                    let hub=config.create_element_with("hubMaterial",&[("materialTemplateName","metalPainted")]);
+                                    let scale=config.create_element_with("colorScale",&[("value",colors.first().unwrap())]);
+                                    config.append_child(hub,scale)?;
+                                    config.append_child(wheels,hub)?;
+                                }else if colors.len()>1{
+                                    log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
+                                }
+                            }
+                            dependencies::arms(&mut config,root,&mut changes,&mut log)?;
                             if materials {
                                 vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
                             }
@@ -412,6 +476,9 @@ impl Plan {
                     )?;
                     if materials && kind != Kind::Map {
                         let mut slots = vehicle::Slots::default();
+                        if let Some(nodes) = bindings.get(scene) {
+                            slots.bind_parts(&xml, nodes)?;
+                        }
                         if let Some(group) = meta.find(meta.root(), "brandColors") {
                             for c in meta.children(group) {
                                 if let (Some(name), Some(value)) =
@@ -479,6 +546,10 @@ impl Plan {
         for rel in extras.keys() {
             log.push(format!("FS22-Textur übernommen – {}", rel.display()))
         }
+        changes.insert(
+            self.desc.strip_prefix(root)?.to_owned(),
+            meta.write().into_bytes(),
+        );
         let mut files = Vec::new();
         collect(root, &mut files)?;
         fs::create_dir(dest)?;

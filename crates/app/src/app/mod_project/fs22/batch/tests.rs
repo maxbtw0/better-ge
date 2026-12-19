@@ -2,6 +2,99 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+#[ignore = "Lokale Favorit- und Dutch-Shed-Packs"]
+fn favorit_and_dutch() -> Result<()> {
+    let paths = PathConfig::default();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let dir = std::env::var_os("BETTERGE_FAVORIT_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("favorit_dutch"));
+    for model in ["DutchShedPack", "FendtFavoritSeries"] {
+        let root = repo.join(format!("FS22_{model}_betterGE"));
+        let plan = Plan::scan(&root.join("modDesc.xml"))?;
+        assert!(
+            plan.errors.is_empty() && plan.notes.is_empty(),
+            "{}",
+            plan.preview()
+        );
+        let dest = dir.join(format!("FS25_{model}"));
+        plan.write(&dest, &paths, &old_data(&paths), true)?;
+        if model == "DutchShedPack" {
+            let xml = read(&dest.join("contractorshed/machineshed.xml"))?.write();
+            assert!(xml.contains("attCottonLoadLoop_01.ogg"));
+            assert!(xml.contains(r#"volumeScale="0.8""#));
+            assert!(xml.contains(r#"outerRadius="25""#));
+            assert!(!xml.contains("SHED_GREEN"));
+            for scene in plan.jobs.keys() {
+                let file = scene.with_extension("i3d.shapes");
+                let old = shapes::ShapesFile::load(root.join(&file))?;
+                let new = shapes::ShapesFile::load(dest.join(file))?;
+                let doc = Document::load(root.join(scene))?;
+                for n in doc
+                    .iter_tag("Shape")
+                    .filter(|&n| doc.get_raw(n, "occluder") == Some("true"))
+                {
+                    let id = doc.get_raw(n, "shapeId").unwrap().parse()?;
+                    let (a, b) = (old.mesh(id).unwrap(), new.mesh(id).unwrap());
+                    assert_eq!(a.positions, b.positions);
+                    assert_eq!(a.indices_u32(), b.indices_u32());
+                }
+            }
+        } else {
+            let xml = read(&dest.join("favorit900.xml"))?.write();
+            assert!(!xml.contains("0.086 0.01 0.016 1") && !xml.contains("walterscheid07.i3d"));
+            for name in ["walterscheid06", "walterscheid07"] {
+                assert!(dest.join(format!("shared/upperLinks/{name}.xml")).is_file());
+            }
+            let beacon = read(&dest.join("shared/beaconLights/beaconLightGyroA.xml"))?.write();
+            assert!(beacon.contains("<variations>"));
+            assert!(beacon.contains("0>0|0") || beacon.contains("0&gt;0|0"));
+            let parts = shapes::ShapesFile::load(dest.join("shared/rims/rimsFavo.i3d.shapes"))?;
+            for slot in [
+                "rim_outer_mat",
+                "rim_inner_mat",
+                "hub_main_mat",
+                "hub_bolt_mat",
+            ] {
+                assert!(
+                    parts
+                        .meshes()
+                        .any(|m| m.material_slots.iter().flatten().any(|s| s == slot)),
+                    "{slot}"
+                );
+            }
+            assert!(xml.contains("<rimMaterial materialTemplateName=\"FENDT_RED1\""));
+            for scene in [
+                "favorit.i3d",
+                "shared/beaconLights/beaconLightGyroA.i3d",
+                "shared/rims/rimsFavo.i3d",
+            ] {
+                let doc = Document::load(dest.join(scene))?;
+                let shader = doc
+                    .iter_tag("File")
+                    .find(|&n| {
+                        doc.get_raw(n, "filename") == Some("$data/shaders/vehicleShader.xml")
+                    })
+                    .unwrap();
+                for m in doc
+                    .iter_tag("Material")
+                    .filter(|&m| doc.get_raw(m, "customShaderId") == doc.get_raw(shader, "fileId"))
+                {
+                    let variation = doc.get_raw(m, "customShaderVariation").unwrap_or("");
+                    assert!(
+                        variation != "staticLight" && !variation.contains("colorMask"),
+                        "{scene}: {variation}"
+                    );
+                }
+            }
+            let data = fs::read(dest.join("sounds/800900favorit_engine_outdoor_loop.gls"))?;
+            assert!(u32::from_le_bytes(data[72..76].try_into().unwrap()) <= 524287);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Lokales Bavarian Farm Pack und beide Spielinstallationen"]
 fn bavarian_farm_pack() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

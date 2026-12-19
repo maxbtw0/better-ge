@@ -209,6 +209,9 @@ fn variation(old: &str) -> Option<&'static str> {
         "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
         "Decal_normalThirdUV" | "Decal_normalThirdUV_colorMask" => "vmaskUV2_normalUV3",
         "staticLight" => "staticLight_vertex",
+        "rim_colorMask" => "rim",
+        "rim_numberOfStatics_colorMask" => "rim_numberOfStatics",
+        "rimDual_colorMask" => "rimDual_numberOfStatics",
         "reflector_colorMask" => "reflector",
         "tirePressureDeformation" => "tirePressureDeformation",
         "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
@@ -280,6 +283,22 @@ fn apply(
                 xml.remove(n)?
             }
             _ => {}
+        }
+    }
+    let parameter = match new {
+        "staticLight_vertex" => Some(("lightIds0", "0 0 0 0")),
+        "rim" | "rim_numberOfStatics" | "rimDual_numberOfStatics" => {
+            Some(("widthAndDiam", "40 40 1"))
+        }
+        _ => None,
+    };
+    if let Some((name, value)) = parameter {
+        if !xml
+            .children(m)
+            .any(|n| xml.get_raw(n, "name") == Some(name))
+        {
+            let n = xml.create_element_with("CustomParameter", &[("name", name), ("value", value)]);
+            xml.append_child(m, n)?;
         }
     }
     let template = if let Some(layer) = layer {
@@ -450,6 +469,7 @@ pub(super) struct Slots {
     by_name: BTreeMap<(String, u8), Vec<String>>,
     by_shape: BTreeMap<(u32, u8), String>,
     pub(super) brand_colors: BTreeMap<String, String>,
+    parts: BTreeMap<u32, &'static str>,
 }
 
 pub(super) fn materials(
@@ -508,7 +528,16 @@ pub(super) fn materials(
         if !ids.iter().any(|k| mats.contains_key(k)) {
             continue;
         }
-        if ids.len() != 1 || nodes.iter().any(|&n| material(n) != material(nodes[0])) {
+        // The on/off versions of a light can share a mesh but use different
+        // materials. Split the geometry once and bind each instance separately.
+        let lights = nodes.iter().all(|&n| {
+            material(n)
+                .parse::<u32>()
+                .ok()
+                .and_then(|id| mats.get(&id))
+                .is_some_and(|&m| source.get_raw(m, "customShaderVariation") == Some("staticLight"))
+        });
+        if ids.len() != 1 || (!lights && nodes.iter().any(|&n| material(n) != material(nodes[0]))) {
             log.push(format!(
                 "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
             ));
@@ -531,7 +560,7 @@ pub(super) fn materials(
             log.push(format!("Prüfen – Shape {id} hat mehrere Subsets."));
             continue;
         }
-        let tiles = if old.contains("colorMask") {
+        let tiles = if old.contains("colorMask") || lights {
             split(mesh, log)?
         } else {
             vec![Tile::Base]
@@ -543,49 +572,75 @@ pub(super) fn materials(
             split_count += 1;
         }
         touched += 1;
-        let mut names = vec![];
-        let mut new_ids = vec![];
-        for tile in tiles {
-            let suffix = match tile {
-                Tile::Color(i) => format!("color{i}"),
-                Tile::Detail(i) => format!("detail{i}"),
-                Tile::Base => "base".into(),
-            };
-            let slot = format!("{name}_{orig}_{suffix}");
-            let key = (orig, tile);
-            let newid = if let Some(&v) = created.get(&key) {
-                v
-            } else {
-                let (node, newid) = if !created.keys().any(|&(k, _)| k == orig) {
-                    (m, orig)
-                } else {
-                    let n = xml.copy_subtree(&source, m)?;
-                    xml.append_child(parent, n)?;
-                    let newid = next;
-                    next = next.checked_add(1).ok_or("Keine Material-ID frei")?;
-                    xml.set(n, "materialId", &newid.to_string());
-                    (n, newid)
-                };
-                if tile != Tile::Base {
-                    xml.set(node, "name", &slot);
-                }
-                apply(xml, node, tile, library, log)?;
-                created.insert(key, newid);
-                newid
-            };
-            if let Tile::Color(i) = tile {
-                slots.by_shape.insert((id, i), slot.clone());
-                let v = slots.by_name.entry((name.into(), i)).or_default();
-                if !v.contains(&slot) {
-                    v.push(slot.clone());
-                }
-            }
-            names.push(slot);
-            new_ids.push(newid.to_string());
-        }
-        mesh.material_slots = Some(names);
+        let mut instances = BTreeMap::<u32, Vec<NodeId>>::new();
         for n in nodes {
-            xml.set(n, "materialIds", &new_ids.join(" "));
+            instances
+                .entry(material(n).trim().parse()?)
+                .or_default()
+                .push(n);
+        }
+        for (orig, nodes) in instances {
+            let m = mats[&orig];
+            let name = source.get_raw(m, "name").unwrap_or("material");
+            let mut names = vec![];
+            let mut new_ids = vec![];
+            for &tile in &tiles {
+                let suffix = match tile {
+                    Tile::Color(i) => format!("color{i}"),
+                    Tile::Detail(i) => format!("detail{i}"),
+                    Tile::Base => "base".into(),
+                };
+                let slot = format!("{name}_{orig}_{suffix}");
+                let key = (orig, tile);
+                let newid = if let Some(&v) = created.get(&key) {
+                    v
+                } else {
+                    let (node, newid) = if !created.keys().any(|&(k, _)| k == orig) {
+                        (m, orig)
+                    } else {
+                        let n = xml.copy_subtree(&source, m)?;
+                        xml.append_child(parent, n)?;
+                        let newid = next;
+                        next = next.checked_add(1).ok_or("Keine Material-ID frei")?;
+                        xml.set(n, "materialId", &newid.to_string());
+                        (n, newid)
+                    };
+                    if tile != Tile::Base {
+                        xml.set(node, "name", &slot);
+                    }
+                    apply(xml, node, tile, library, log)?;
+                    created.insert(key, newid);
+                    newid
+                };
+                if let Tile::Color(i) = tile {
+                    if !lights {
+                        slots.by_shape.insert((id, i), slot.clone());
+                        let v = slots.by_name.entry((name.into(), i)).or_default();
+                        if !v.contains(&slot) {
+                            v.push(slot.clone());
+                        }
+                    }
+                }
+                let part = match (slots.parts.get(&id).copied(), tile) {
+                    (Some("hub_main_mat"), Tile::Detail(8)) => Some("hub_bolt_mat"),
+                    (Some("hub_main_mat"), Tile::Color(1)) => Some("hub_main_mat"),
+                    (Some("upperLink_main_mat"), Tile::Color(0)) => Some("upperLink_main_mat"),
+                    (Some(key @ ("rim_inner_mat" | "rim_outer_mat")), Tile::Color(0)) => Some(key),
+                    _ => None,
+                };
+                names.push(part.map(str::to_owned).unwrap_or(slot));
+                new_ids.push(newid.to_string());
+            }
+            if lights {
+                names = tiles
+                    .iter()
+                    .map(|t| format!("light_{id}_{t:?}").replace(['(', ')'], ""))
+                    .collect();
+            }
+            mesh.material_slots = Some(names);
+            for n in nodes {
+                xml.set(n, "materialIds", &new_ids.join(" "));
+            }
         }
     }
     if touched == 0 {
@@ -644,6 +699,26 @@ fn color_index(name: &str) -> Option<u8> {
 }
 
 impl Slots {
+    pub(super) fn bind_parts(
+        &mut self,
+        xml: &Document,
+        nodes: &BTreeMap<String, &'static str>,
+    ) -> Result<()> {
+        let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
+        for (path, &slot) in nodes {
+            let mut n = scene;
+            for i in path.split(['|', '>']).filter(|p| !p.is_empty()) {
+                n = xml
+                    .children(n)
+                    .nth(i.parse()?)
+                    .ok_or_else(|| format!("Rad-/Anbauknoten fehlt: {path}"))?;
+            }
+            if let Some(id) = xml.get_raw(n, "shapeId") {
+                self.parts.insert(id.parse()?, slot);
+            }
+        }
+        Ok(())
+    }
     fn targets(
         &self,
         x: &Document,
@@ -687,6 +762,28 @@ impl Slots {
         }
         let map = scene::MapDocument::from_document(scene.clone(), None, Default::default());
         let root = x.root();
+        if let Some(wheels) = x.find(root, "wheels") {
+            if let Some(rim) = x.find(wheels, "rimColor") {
+                if let Some(value) = x
+                    .child_nodes(rim)
+                    .iter()
+                    .find_map(|&id| x.text(id))
+                    .map(|s| s.trim().to_owned())
+                {
+                    if !value.contains(' ')
+                        && !value.is_empty()
+                        && x.find(wheels, "rimMaterial").is_none()
+                    {
+                        let n = rename(x, rim, "rimMaterial")?;
+                        x.set(n, "materialTemplateName", &value);
+                    }
+                }
+            }
+            for w in x.iter_tag("additionalWheel").collect::<Vec<_>>() {
+                x.remove_attr(w, "hasTireTracks");
+                x.remove_attr(w, "hasParticles");
+            }
+        }
         let mut count = 0;
         for n in x.iter().collect::<Vec<_>>() {
             let tag = x.tag(n);
@@ -696,8 +793,26 @@ impl Slots {
             {
                 let tag = tag.replace("Material", "Color");
                 let n = rename(x, n, &tag)?;
+                if let Some(layer) = x.get_raw(n, "material").and_then(|v| v.parse().ok()) {
+                    if let Some(template) =
+                        preset(layer, true).or((layer == 27).then_some("calibratedPaint"))
+                    {
+                        x.set(n, "materialTemplateName", template);
+                        x.remove_attr(n, "material");
+                    }
+                }
                 if let Some(color) = x.get_raw(n, "color").map(str::to_owned) {
-                    if !color.contains(' ') {
+                    if color.split_whitespace().count() == 4 {
+                        x.set(
+                            n,
+                            "color",
+                            &color
+                                .split_whitespace()
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                    } else if !color.contains(' ') {
                         x.set(n, "materialTemplateName", &color);
                         x.remove_attr(n, "color");
                     }
