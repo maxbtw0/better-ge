@@ -5,6 +5,9 @@
 //! # Name: Place Objects on Terrain
 //! # Description: Setzt die ausgewählten Objekte auf das Terrain
 //! ```
+//! Skripte liegen in zwei Bereichen wie im GE: **Standardskripte** (mitgeliefert, in die EXE eingebettet, Quelle
+//! `crates/scripting/scripts/`) und **Nutzerskripte** (Ordner `scripts/` neben der EXE). Beide dürfen Unterordner
+//! haben; jeder Ordner wird im Menü ein Untermenü ([`Script::folder`], [`ScriptFolder`]).
 //! Mit `import betterGE as ge` greifen Skripte auf die API zu (siehe [`api`]), etwa mit `ge.getSelected()`.
 //! Alle Änderungen laufen über Commands des [`MapDocument`]. Ein Skriptlauf ist genau ein Undo-Schritt und
 //! wird bei einer Exception komplett zurückgerollt.
@@ -28,6 +31,8 @@ pub struct Script {
     pub source: String,
     /// Datei (`None` = eingebaut).
     pub path: Option<PathBuf>,
+    /// Unterordner relativ zum Skriptbereich (leer = oberste Ebene), z. B. `["Map", "Felder"]`.
+    pub folder: Vec<String>,
 }
 
 impl Script {
@@ -53,7 +58,13 @@ impl Script {
             description,
             source,
             path,
+            folder: Vec::new(),
         }
+    }
+
+    fn in_folder(mut self, folder: Vec<String>) -> Script {
+        self.folder = folder;
+        self
     }
 
     pub fn is_builtin(&self) -> bool {
@@ -66,38 +77,110 @@ fn strip_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     k.trim().eq_ignore_ascii_case(key).then(|| v.trim())
 }
 
+/// Standardskripte: Pfad relativ zu `scripts/` (Unterordner mit `/`) und Quelltext.
 const BUILTIN: &[(&str, &str)] = &[
-    ("export_i3d_mapping", include_str!("../scripts/export_i3d_mapping.py")),
-    ("place_objects_on_terrain", include_str!("../scripts/place_objects_on_terrain.py")),
+    ("array_tool.py", include_str!("../scripts/array_tool.py")),
+    ("check_clip_distances.py", include_str!("../scripts/check_clip_distances.py")),
+    ("export_i3d_mapping.py", include_str!("../scripts/export_i3d_mapping.py")),
+    ("make_visible.py", include_str!("../scripts/make_visible.py")),
+    ("place_objects_on_terrain.py", include_str!("../scripts/place_objects_on_terrain.py")),
+    ("random_rotation.py", include_str!("../scripts/random_rotation.py")),
+    ("set_clip_distance.py", include_str!("../scripts/set_clip_distance.py")),
 ];
 
-/// Die mitgelieferten Skripte (in die EXE eingebettet).
+/// Die Standardskripte (in die EXE eingebettet).
 pub fn builtin_scripts() -> Vec<Script> {
     BUILTIN
         .iter()
-        .map(|(file, src)| Script::from_source(src.to_string(), file, None))
+        .map(|(rel, src)| {
+            let mut parts: Vec<String> = rel.split('/').map(str::to_string).collect();
+            let file = parts.pop().unwrap_or_default();
+            let stem = file.strip_suffix(".py").unwrap_or(&file);
+            Script::from_source(src.to_string(), stem, None).in_folder(parts)
+        })
         .collect()
 }
 
-/// Alle `*.py` eines Ordners (nach Dateiname sortiert). Fehlender Ordner = leer; unlesbare Dateien werden
-/// übersprungen.
+/// Alle `*.py` eines Ordners samt Unterordnern ([`Script::folder`] = Pfad relativ zu `dir`). Fehlender Ordner =
+/// leer; unlesbare Dateien sowie versteckte Ordner und `__pycache__` werden übersprungen.
 pub fn scripts_in_dir(dir: &Path) -> Vec<Script> {
+    let mut out = Vec::new();
+    collect_scripts(dir, &mut Vec::new(), &mut out, 0);
+    out
+}
+
+fn collect_scripts(dir: &Path, folder: &mut Vec<String>, out: &mut Vec<Script>, depth: usize) {
+    // Schutz gegen Verknüpfungsschleifen.
+    if depth > 16 {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-    let mut files: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("py")))
-        .collect();
-    files.sort();
-    files
-        .into_iter()
-        .filter_map(|p| {
-            let src = std::fs::read_to_string(&p).ok()?;
-            let stem = p.file_stem()?.to_string_lossy().into_owned();
-            Some(Script::from_source(src, &stem, Some(p)))
-        })
-        .collect()
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if p.is_dir() {
+            if name.starts_with('.') || name == "__pycache__" {
+                continue;
+            }
+            folder.push(name);
+            collect_scripts(&p, folder, out, depth + 1);
+            folder.pop();
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("py")) {
+            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push(Script::from_source(src, &stem, Some(p.clone())).in_folder(folder.clone()));
+        }
+    }
+}
+
+/// Ordnerbaum für das Menü: erst die Unterordner, dann die Skripte, beides alphabetisch (ohne Groß/Klein).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptFolder {
+    pub name: String,
+    pub folders: Vec<ScriptFolder>,
+    pub scripts: Vec<Script>,
+}
+
+impl ScriptFolder {
+    pub fn build(name: &str, scripts: impl IntoIterator<Item = Script>) -> ScriptFolder {
+        let mut root = ScriptFolder { name: name.to_string(), ..Default::default() };
+        for s in scripts {
+            let mut f = &mut root;
+            for part in s.folder.clone() {
+                let i = match f.folders.iter().position(|c| c.name == part) {
+                    Some(i) => i,
+                    None => {
+                        f.folders.push(ScriptFolder { name: part, ..Default::default() });
+                        f.folders.len() - 1
+                    }
+                };
+                f = &mut f.folders[i];
+            }
+            f.scripts.push(s);
+        }
+        root.sort();
+        root
+    }
+
+    fn sort(&mut self) {
+        self.folders.sort_by_key(|f| f.name.to_lowercase());
+        self.scripts.sort_by_key(|s| s.name.to_lowercase());
+        for f in &mut self.folders {
+            f.sort();
+        }
+    }
+
+    /// Anzahl der Skripte in diesem Ordner und allen Unterordnern.
+    pub fn len(&self) -> usize {
+        self.scripts.len() + self.folders.iter().map(ScriptFolder::len).sum::<usize>()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Was ein Skript zur Laufzeit vom Editor braucht.

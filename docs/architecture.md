@@ -88,7 +88,15 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   nach dem Skriptende offen; jeder Callback ist ein eigener Undo-Schritt (Name = Fenstertitel) und wird bei einer
   Exception zurückgerollt. Gleicher Titel ersetzt das alte Fenster. Modell: `crates/scripting/src/ui.rs` + `ui.py`,
   Darstellung: `crates/app/src/script_windows.rs`. `ge.setClipboard(text)` legt Text in die Zwischenablage.
-- Alte GE-Lua-Skripte: nicht vorgesehen (evtl. später); einzelne werden in Python nachgebaut (z. B. „Export i3d Mapping“).
+- `number(..., live=False)` meldet Änderungen erst nach dem Ziehen bzw. beim Verlassen des Felds (für teure
+  Callbacks wie die Live-Vorschau des Array Tools).
+- Menü „Skripte“ wie im GE in zwei Bereichen: **Standardskripte** (mitgeliefert, `crates/scripting/scripts/`, in die
+  EXE eingebettet) und **Nutzerskripte** (`scripts/` neben der EXE). Unterordner werden zu Untermenüs (Ordner zuerst,
+  dann Skripte, alphabetisch); versteckte Ordner und `__pycache__` werden übersprungen.
+- Alte GE-Lua-Skripte: kein Lua-Interpreter; einzelne werden in Python nachgebaut: „Export i3d Mapping“, „Place Objects
+  on Terrain“, „Check Clip Distances“ (GE `checkClipDistances.lua`, mit Fenster statt Konfigurationsvariablen) und aus
+  den Skripten des Nutzers „Random Rotation“, „Make Visible (incl. Children)“ (`Visibility.lua`), „Set Clip Distance“
+  (`Clip.lua`) und „Array Tool“ (`Array.lua`, erweitert nach Blenders Array-Modifier).
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.
 
 ## Entscheidungen 2026-12-08

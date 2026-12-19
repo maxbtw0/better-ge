@@ -194,7 +194,7 @@ fn draw(ui: &mut egui::Ui, window: u64, theme: &Theme, widgets: &mut [Widget], i
                 changed = r.changed();
                 Some(r)
             }
-            WidgetKind::Number { text, value, min, max, decimals } => {
+            WidgetKind::Number { text, value, min, max, decimals, live } => {
                 let r = ui
                     .horizontal(|ui| {
                         if !text.is_empty() {
@@ -208,7 +208,16 @@ fn draw(ui: &mut egui::Ui, window: u64, theme: &Theme, widgets: &mut [Widget], i
                         )
                     })
                     .inner;
-                changed = r.changed();
+                if *live {
+                    changed = r.changed();
+                } else {
+                    // Erst melden, wenn Ziehen bzw. Tippen vorbei ist.
+                    let id = egui::Id::new(("script-number-pending", window, i));
+                    let pending = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) || r.changed();
+                    let busy = r.dragged() || r.has_focus();
+                    changed = pending && !busy;
+                    ui.data_mut(|d| d.insert_temp(id, pending && busy));
+                }
                 Some(r)
             }
             WidgetKind::Choice { text, options, selected } => {

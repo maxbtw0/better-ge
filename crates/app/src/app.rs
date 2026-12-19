@@ -742,26 +742,23 @@ impl BetterGeApp {
         }
     }
 
-    /// Menü „Skripte“: eingebaute Skripte + Skriptordner; ein Lauf = ein Undo-Schritt.
+    /// Menü „Skripte“: Standard- und Nutzerskripte (Ordner = Untermenüs); ein Lauf = ein Undo-Schritt.
     fn scripts_menu(&mut self, ui: &mut egui::Ui) {
         let has_map = self.panels.open.is_some();
-        let scripts = self.scripts.get().to_vec();
-        if scripts.is_empty() {
-            ui.label(RichText::new("Keine Skripte gefunden").weak());
-        }
-        for script in scripts {
-            let mut b = egui::Button::new(&script.name);
-            if !script.is_builtin() {
-                b = b.right_text(RichText::new(icons::FILE).weak());
+        let (standard, user) = self.scripts.get();
+        let (standard, user) = (standard.clone(), user.clone());
+        let mut run = None;
+        ui.menu_button(format!("{} {}", icons::FOLDER, standard.name), |ui| script_folder_menu(ui, &standard, has_map, &mut run));
+        ui.menu_button(format!("{} {}", icons::FOLDER, user.name), |ui| {
+            if user.is_empty() {
+                ui.label(RichText::new("Noch keine eigenen Skripte").weak());
+                ui.label(RichText::new("*.py in den Nutzerskript-Ordner legen, Unterordner werden zu Untermenüs").weak().small());
             }
-            let mut r = ui.add_enabled(has_map, b);
-            if !script.description.is_empty() {
-                r = r.on_hover_text(&script.description);
-            }
-            if r.clicked() {
-                ui.close();
-                self.run_script(&script);
-            }
+            script_folder_menu(ui, &user, has_map, &mut run);
+        });
+        if let Some(script) = run {
+            ui.close();
+            self.run_script(&script);
         }
         ui.separator();
         if ui.button("Skriptumgebung neu laden")
@@ -769,13 +766,13 @@ impl BetterGeApp {
             .clicked()
         {
             self.scripts = Default::default();
-            let count = self.scripts.get().len();
+            let count = self.scripts.len();
             self.panels.python.reset_session();
             scripting::ui::close_all();
             tracing::info!(success = true, "Skriptumgebung neu geladen ({count} Skripte)");
             ui.close();
         }
-        if ui.button(format!("{} Skriptordner öffnen", icons::FOLDER_OPEN)).clicked() {
+        if ui.button(format!("{} Nutzerskript-Ordner öffnen", icons::FOLDER_OPEN)).clicked() {
             match crate::scripts::open_user_dir() {
                 Ok(dir) => tracing::info!("Skriptordner: {}", dir.display()),
                 Err(e) => tracing::error!("Skriptordner: {e}"),
@@ -2718,4 +2715,20 @@ fn with_script_context<R>(open: Option<&mut OpenMap>, f: impl FnOnce(Option<scri
     let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
     let has_terrain = o.terrain.is_some();
     f(Some(scripting::Context { map: &mut o.map, terrain_height: has_terrain.then_some(&height as &dyn Fn(f32, f32) -> Option<f32>) }))
+}
+
+/// Einträge eines Skriptordners: erst Unterordner als Untermenüs, dann die Skripte.
+fn script_folder_menu(ui: &mut egui::Ui, folder: &scripting::ScriptFolder, has_map: bool, run: &mut Option<scripting::Script>) {
+    for sub in &folder.folders {
+        ui.menu_button(format!("{} {}", icons::FOLDER, sub.name), |ui| script_folder_menu(ui, sub, has_map, run));
+    }
+    for script in &folder.scripts {
+        let mut r = ui.add_enabled(has_map, egui::Button::new(&script.name));
+        if !script.description.is_empty() {
+            r = r.on_hover_text(&script.description);
+        }
+        if r.clicked() {
+            *run = Some(script.clone());
+        }
+    }
 }

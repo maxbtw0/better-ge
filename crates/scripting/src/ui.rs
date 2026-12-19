@@ -53,7 +53,8 @@ pub enum WidgetKind {
     TextArea { value: String, read_only: bool },
     TextField { text: String, value: String },
     Checkbox { text: String, value: bool },
-    Number { text: String, value: f64, min: Option<f64>, max: Option<f64>, decimals: usize },
+    /// `live = false`: Änderung erst nach dem Ziehen bzw. beim Verlassen des Felds melden (nicht jeden Frame).
+    Number { text: String, value: f64, min: Option<f64>, max: Option<f64>, decimals: usize, live: bool },
     Choice { text: String, options: Vec<String>, selected: usize },
     Separator,
 }
@@ -214,7 +215,7 @@ fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction(name = "_uiAdd")]
-#[pyo3(signature = (window, parent, kind, text="", value=None, options=None, min=None, max=None, decimals=2, read_only=false, width=None, height=None, tooltip="", primary=false))]
+#[pyo3(signature = (window, parent, kind, text="", value=None, options=None, min=None, max=None, decimals=2, read_only=false, width=None, height=None, tooltip="", primary=false, live=true))]
 fn ui_add(
     window: u64,
     parent: usize,
@@ -230,6 +231,7 @@ fn ui_add(
     height: Option<f32>,
     tooltip: &str,
     primary: bool,
+    live: bool,
 ) -> PyResult<usize> {
     let text = text.to_string();
     let str_value = || -> PyResult<String> { Ok(value.as_ref().map(|v| v.str()?.extract()).transpose()?.unwrap_or_default()) };
@@ -251,6 +253,7 @@ fn ui_add(
             min,
             max,
             decimals,
+            live,
         },
         "choice" => {
             let options = options.unwrap_or_default();

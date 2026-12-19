@@ -1,9 +1,10 @@
-//! Menü „Skripte“: Liste der Python-Skripte (eingebaut + Skriptordner). Ausführung: `scripting`-Crate.
+//! Menü „Skripte“: Standardskripte (eingebaut) und Nutzerskripte (Ordner `scripts/` neben der EXE, Unterordner =
+//! Untermenüs). Ausführung: `scripting`-Crate.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use scripting::Script;
+use scripting::ScriptFolder;
 
 /// Ordner für eigene Skripte: `scripts/` neben der EXE.
 pub fn user_dir() -> Option<PathBuf> {
@@ -19,23 +20,28 @@ pub fn open_user_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Skriptliste, höchstens einmal pro Sekunde neu eingelesen (das Menü fragt jeden Frame).
+/// Skriptlisten, höchstens einmal pro Sekunde neu eingelesen (das Menü fragt jeden Frame).
 #[derive(Default)]
 pub struct ScriptList {
-    scripts: Vec<Script>,
+    standard: ScriptFolder,
+    user: ScriptFolder,
     scanned: Option<Instant>,
 }
 
 impl ScriptList {
-    pub fn get(&mut self) -> &[Script] {
+    /// (Standardskripte, Nutzerskripte).
+    pub fn get(&mut self) -> (&ScriptFolder, &ScriptFolder) {
         if self.scanned.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-            let mut list = scripting::builtin_scripts();
-            if let Some(dir) = user_dir() {
-                list.extend(scripting::scripts_in_dir(&dir));
-            }
-            self.scripts = list;
+            self.standard = ScriptFolder::build("Standardskripte", scripting::builtin_scripts());
+            let user = user_dir().map(|d| scripting::scripts_in_dir(&d)).unwrap_or_default();
+            self.user = ScriptFolder::build("Nutzerskripte", user);
             self.scanned = Some(Instant::now());
         }
-        &self.scripts
+        (&self.standard, &self.user)
+    }
+
+    pub fn len(&mut self) -> usize {
+        let (a, b) = self.get();
+        a.len() + b.len()
     }
 }

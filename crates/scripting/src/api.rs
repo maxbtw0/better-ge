@@ -8,6 +8,15 @@
 //! | `sortByHierarchy(nodes)` | Baumreihenfolge (Eltern vor Kindern) |
 //! | `getRootNodes()`, `getChildren(n)`, `getParent(n)` | Hierarchie (`getParent` → `None` an der Wurzel) |
 //! | `findByName(name)` | erster Node mit dem Namen oder `None` |
+//! | `isNode(n)`, `getIndexPath(n)` | Node existiert noch (z. B. nach Undo), GE-Indexpfad `0>2\|1` |
+//! | `duplicate(n)`, `delete(n)` | Kopie samt Kindern direkt hinter `n` (gibt die Kopie zurück), Löschen samt Kindern |
+//! | `createTransformGroup(name, parent=None)`, `setParent(n, parent, keepWorld=True)` | Gruppe anlegen, umhängen |
+//! | `getVisibility(n)`, `setVisibility(n, visible)` | eigene Sichtbarkeit (`visibility`-Attribut) |
+//! | `getClipDistance(n)`, `setClipDistance(n, d)`, `getCombinedClipDistance(n)` | eigene bzw. kombinierte Sichtweite (`(clip, minClip)`, Minimum/Maximum über die Eltern) |
+//! | `getShapeType(n)` | `"mesh"`, `"spline"`, `"navMesh"` oder `None` |
+//! | `getBoundingSphere(n)` | `(x, y, z, r)` des Meshes in Weltkoordinaten oder `None` |
+//! | `getBoundingBox(n)` | `((minX, minY, minZ), (maxX, maxY, maxZ))` aller Meshes des Teilbaums im lokalen Raum von `n` |
+//! | `getLocalMatrix(n)`, `getWorldMatrix(n)`, `setLocalMatrix(n, m)`, `setWorldMatrix(n, m)` | 4×4-Matrix als 4 Zeilen (Translation in der letzten Spalte) |
 //! | `getName(n)`, `setName(n, name)`, `getType(n)` | Name, XML-Tag (`Shape`, `TransformGroup`, …) |
 //! | `getAttribute(n, name)`, `setAttribute(n, name, value)` | XML-Attribut (`value=None` entfernt) |
 //! | `getMaterialSlotName(n, subset=0)`, `setMaterialSlotName(n, name, subset=0)` | Material-Slot-Name eines Shape-Subsets (`.i3d.shapes`) |
@@ -25,7 +34,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::wrap_pyfunction;
 use scene::glam::{Mat4, Vec3};
-use scene::{Command, NodeId, SceneError};
+use scene::{Command, NodeId, SceneError, Transform};
 
 use crate::Context;
 
@@ -257,6 +266,241 @@ fn local_direction_to_world(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResul
     ctx(|c| Ok(v3(frame(c, n)?.transform_vector3(Vec3::new(x, y, z)))))
 }
 
+// ------------------------------------------------------------------ Struktur
+
+#[pyfunction(name = "isNode")]
+fn is_node(n: usize) -> PyResult<bool> {
+    ctx(|c| Ok(u32::try_from(n).is_ok() && c.map.is_node(NodeId::from_index(n))))
+}
+
+#[pyfunction(name = "getIndexPath")]
+fn get_index_path(n: usize) -> PyResult<String> {
+    ctx(|c| Ok(c.map.index_path(node(c, n)?).unwrap_or_default()))
+}
+
+#[pyfunction(name = "duplicate")]
+fn duplicate(n: usize) -> PyResult<usize> {
+    ctx(|c| {
+        let node = node(c, n)?;
+        let clipboard = c.map.copy_subtrees(&[node]).map_err(err)?;
+        let parent = c.map.parent(node);
+        let created = c.map.insert_copies("Duplizieren", &clipboard, &[(parent, Some(node))]).map_err(err)?;
+        created.first().map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Kopie fehlgeschlagen"))
+    })
+}
+
+#[pyfunction(name = "delete")]
+fn delete(n: usize) -> PyResult<()> {
+    ctx(|c| {
+        let node = node(c, n)?;
+        c.map.execute(Command::DeleteNode { node }).map(|_| ()).map_err(err)
+    })
+}
+
+#[pyfunction(name = "createTransformGroup")]
+#[pyo3(signature = (name, parent=None))]
+fn create_transform_group(name: String, parent: Option<usize>) -> PyResult<usize> {
+    ctx(|c| {
+        let parent = parent.map(|p| node(c, p)).transpose()?;
+        let cmd = Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs: vec![("name".into(), name)] };
+        let out = c.map.execute(cmd).map_err(err)?;
+        out.created.map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Gruppe nicht erstellt"))
+    })
+}
+
+#[pyfunction(name = "setParent")]
+#[pyo3(signature = (n, parent, keepWorld=true))]
+#[allow(non_snake_case)]
+fn set_parent(n: usize, parent: Option<usize>, keepWorld: bool) -> PyResult<()> {
+    ctx(|c| {
+        let new_parent = parent.map(|p| node(c, p)).transpose()?;
+        let node = node(c, n)?;
+        c.map.execute(Command::MoveNode { node, new_parent, index: None, keep_world: keepWorld }).map(|_| ()).map_err(err)
+    })
+}
+
+// ------------------------------------------------------------------ Sichtbarkeit / Sichtweite
+
+#[pyfunction(name = "getVisibility")]
+fn get_visibility(n: usize) -> PyResult<bool> {
+    ctx(|c| Ok(c.map.own_visibility(node(c, n)?)))
+}
+
+#[pyfunction(name = "setVisibility")]
+fn set_visibility(n: usize, visible: bool) -> PyResult<()> {
+    ctx(|c| {
+        let node = node(c, n)?;
+        if c.map.own_visibility(node) == visible {
+            return Ok(());
+        }
+        c.map.execute(Command::SetVisibility { node, visible }).map(|_| ()).map_err(err)
+    })
+}
+
+#[pyfunction(name = "getClipDistance")]
+fn get_clip_distance(n: usize) -> PyResult<f64> {
+    ctx(|c| {
+        let v = c.map.attr(node(c, n)?, "clipDistance").and_then(|v| v.trim().parse().ok());
+        Ok(v.unwrap_or(scene::attributes::DEFAULT_CLIP_DISTANCE))
+    })
+}
+
+/// Wie das Attributfeld: der Standardwert 1000000 entfernt das Attribut.
+#[pyfunction(name = "setClipDistance")]
+fn set_clip_distance(n: usize, distance: f64) -> PyResult<()> {
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(PyValueError::new_err(format!("ungültige Clipdistanz {distance}")));
+    }
+    ctx(|c| {
+        let node = node(c, n)?;
+        let spec = scene::attributes::field("clipDistance").expect("clipDistance-Feld");
+        let cmd = c.map.field_command(node, spec, &scene::attributes::FieldValue::Num(distance));
+        if let Command::SetAttribute { value, .. } = &cmd {
+            if *value == c.map.attr(node, "clipDistance") {
+                return Ok(());
+            }
+        }
+        c.map.execute(cmd).map(|_| ()).map_err(err)
+    })
+}
+
+#[pyfunction(name = "getCombinedClipDistance")]
+fn get_combined_clip_distance(n: usize) -> PyResult<(f64, f64)> {
+    ctx(|c| {
+        let v = c.map.combined_values(node(c, n)?);
+        Ok((v.clip_distance, v.min_clip_distance))
+    })
+}
+
+// ------------------------------------------------------------------ Geometrie
+
+fn mesh_of<'a>(c: &'a Context<'_>, id: NodeId) -> Option<&'a shapes::Mesh> {
+    if c.map.tag(id) != "Shape" {
+        return None;
+    }
+    let sid: u32 = c.map.attr(id, "shapeId")?.trim().parse().ok()?;
+    match c.map.shape_entity(sid)? {
+        shapes::Entity::Mesh(m) => Some(m),
+        _ => None,
+    }
+}
+
+#[pyfunction(name = "getShapeType")]
+fn get_shape_type(n: usize) -> PyResult<Option<&'static str>> {
+    ctx(|c| {
+        let id = node(c, n)?;
+        if c.map.tag(id) != "Shape" {
+            return Ok(None);
+        }
+        let Some(sid) = c.map.attr(id, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) else { return Ok(None) };
+        Ok(match c.map.shape_entity(sid) {
+            Some(shapes::Entity::Mesh(_)) => Some("mesh"),
+            Some(shapes::Entity::Spline(_)) => Some("spline"),
+            Some(shapes::Entity::NavMesh(_)) => Some("navMesh"),
+            _ => None,
+        })
+    })
+}
+
+#[pyfunction(name = "getBoundingSphere")]
+fn get_bounding_sphere(n: usize) -> PyResult<Option<(f32, f32, f32, f32)>> {
+    ctx(|c| {
+        let id = node(c, n)?;
+        let Some(mesh) = mesh_of(c, id) else { return Ok(None) };
+        let [x, y, z, r] = match mesh.bounding_sphere {
+            Some(s) => s,
+            None => {
+                let Some((min, max)) = aabb(&mesh.positions) else { return Ok(None) };
+                let center = (min + max) * 0.5;
+                let r = mesh.positions.iter().map(|p| Vec3::from(*p).distance(center)).fold(0.0, f32::max);
+                [center.x, center.y, center.z, r]
+            }
+        };
+        let m = frame(c, Some(n))?;
+        let center = m.transform_point3(Vec3::new(x, y, z));
+        let s = m.x_axis.truncate().length().max(m.y_axis.truncate().length()).max(m.z_axis.truncate().length());
+        Ok(Some((center.x, center.y, center.z, r * s)))
+    })
+}
+
+fn aabb(points: &[[f32; 3]]) -> Option<(Vec3, Vec3)> {
+    let mut it = points.iter().map(|p| Vec3::from(*p));
+    let first = it.next()?;
+    Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+}
+
+#[pyfunction(name = "getBoundingBox")]
+fn get_bounding_box(n: usize) -> PyResult<Option<(V3, V3)>> {
+    ctx(|c| {
+        let root = node(c, n)?;
+        let to_local = frame(c, Some(n))?.inverse();
+        let mut bounds: Option<(Vec3, Vec3)> = None;
+        for &id in c.map.subtree(root) {
+            let Some(mesh) = mesh_of(c, id) else { continue };
+            let Some((lo, hi)) = aabb(&mesh.positions) else { continue };
+            let m = to_local * c.map.world_matrix(id).unwrap_or(Mat4::IDENTITY);
+            for i in 0..8 {
+                let corner = Vec3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                );
+                let p = m.transform_point3(corner);
+                bounds = Some(match bounds {
+                    None => (p, p),
+                    Some((a, b)) => (a.min(p), b.max(p)),
+                });
+            }
+        }
+        Ok(bounds.map(|(a, b)| (v3(a), v3(b))))
+    })
+}
+
+type Rows = [[f32; 4]; 4];
+
+fn rows(m: Mat4) -> Rows {
+    m.transpose().to_cols_array_2d()
+}
+
+fn from_rows(r: Rows) -> Mat4 {
+    Mat4::from_cols_array_2d(&r).transpose()
+}
+
+fn set_local(c: &mut Context<'_>, node: NodeId, m: Mat4) -> PyResult<()> {
+    if !m.is_finite() || m.determinant().abs() < 1e-12 {
+        return Err(PyValueError::new_err("Matrix ist nicht invertierbar"));
+    }
+    let transform = Transform::from_matrix(&m);
+    c.map.execute(Command::SetTransform { node, transform }).map(|_| ()).map_err(err)
+}
+
+#[pyfunction(name = "getLocalMatrix")]
+fn get_local_matrix(n: usize) -> PyResult<Rows> {
+    ctx(|c| Ok(rows(c.map.local_transform(node(c, n)?).matrix())))
+}
+
+#[pyfunction(name = "getWorldMatrix")]
+fn get_world_matrix(n: usize) -> PyResult<Rows> {
+    ctx(|c| Ok(rows(frame(c, Some(n))?)))
+}
+
+#[pyfunction(name = "setLocalMatrix")]
+fn set_local_matrix(n: usize, m: Rows) -> PyResult<()> {
+    ctx(|c| {
+        let node = node(c, n)?;
+        set_local(c, node, from_rows(m))
+    })
+}
+
+#[pyfunction(name = "setWorldMatrix")]
+fn set_world_matrix(n: usize, m: Rows) -> PyResult<()> {
+    ctx(|c| {
+        let node = node(c, n)?;
+        let parent = c.map.parent(node).filter(|&p| c.map.is_node(p)).and_then(|p| c.map.world_matrix(p)).unwrap_or(Mat4::IDENTITY);
+        set_local(c, node, parent.inverse() * from_rows(m))
+    })
+}
+
 // ------------------------------------------------------------------ Terrain
 
 #[pyfunction(name = "hasTerrain")]
@@ -314,6 +558,24 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         local_direction_to_world,
         has_terrain,
         get_terrain_height,
+        is_node,
+        get_index_path,
+        duplicate,
+        delete,
+        create_transform_group,
+        set_parent,
+        get_visibility,
+        set_visibility,
+        get_clip_distance,
+        set_clip_distance,
+        get_combined_clip_distance,
+        get_shape_type,
+        get_bounding_sphere,
+        get_bounding_box,
+        get_local_matrix,
+        get_world_matrix,
+        set_local_matrix,
+        set_world_matrix,
     );
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;

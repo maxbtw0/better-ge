@@ -12,7 +12,7 @@
 #
 # Container (Window, row(), column(), group(), footer()) haben die Methoden label, button, textArea, textField, checkbox,
 # number, choice, separator, row, column, group. Alle Widgets: getValue(), setValue(v), setEnabled(b),
-# setTooltip(t). onChange-Callbacks bekommen den neuen Wert, onClick und onClose nichts.
+# setTooltip(t). number(..., live=False) meldet Änderungen erst nach dem Ziehen. onChange-Callbacks bekommen den neuen Wert, onClick und onClose nichts.
 # Ein neues Fenster mit gleichem Titel ersetzt das alte (erneuter Skriptlauf).
 
 
@@ -71,9 +71,11 @@ class Container(Widget):
         return self._add("checkbox", callback=onChange, changed=True, text=str(text), value=bool(value),
                          tooltip=tooltip)
 
-    def number(self, text="", value=0.0, min=None, max=None, decimals=2, onChange=None, width=None, tooltip=""):
+    def number(self, text="", value=0.0, min=None, max=None, decimals=2, onChange=None, width=None, tooltip="",
+               live=True):
+        """live=False: onChange erst nach dem Ziehen bzw. beim Verlassen des Felds (für teure Callbacks)."""
         return self._add("number", callback=onChange, changed=True, text=str(text), value=float(value), min=min,
-                         max=max, decimals=decimals, width=width, tooltip=tooltip)
+                         max=max, decimals=decimals, width=width, tooltip=tooltip, live=bool(live))
 
     def choice(self, text, options, selected=0, onChange=None, width=None, tooltip=""):
         return self._add("choice", callback=onChange, changed=True, text=str(text), value=int(selected),
