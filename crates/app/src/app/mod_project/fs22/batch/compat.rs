@@ -556,13 +556,7 @@ pub(super) fn links(
             continue;
         }
         let tag = config.tag(n);
-        if !matches!(
-            tag,
-            "material" | "sharedLight" | "dynamicallyLoadedPart" | "dashboard"
-        ) {
-            continue;
-        }
-        if tag == "material" && config.get_raw(n, "refNode").is_none() {
+        if !matches!(tag, "sharedLight" | "dynamicallyLoadedPart" | "dashboard") {
             continue;
         }
         let view = map.get_or_insert_with(|| {
@@ -632,28 +626,6 @@ pub(super) fn links(
             }
             continue;
         }
-        if tag == "material" {
-            let slot = |key| {
-                let id = scene.get_raw(target(key)?, "materialIds")?;
-                let mut candidates = scene
-                    .iter_tag("Material")
-                    .filter(|&m| scene.get_raw(m, "materialId") == Some(id));
-                let name = scene.get_raw(candidates.next()?, "name")?;
-                (scene
-                    .iter_tag("Material")
-                    .filter(|&m| scene.get_raw(m, "name") == Some(name))
-                    .count()
-                    == 1)
-                    .then(|| name.to_owned())
-            };
-            if let (Some(a), Some(b)) = (slot("node"), slot("refNode")) {
-                config.set(n, "materialSlotName", &a);
-                config.set(n, "sourceMaterialSlotName", &b);
-                config.remove_attr(n, "node");
-                config.remove_attr(n, "refNode");
-            }
-            continue;
-        }
         let Some(id) = target("linkNode") else {
             continue;
         };
@@ -682,7 +654,6 @@ pub(super) fn links(
                         || config.get_raw(k, "visibilityInactive").is_some())
             })
             && scene.tag(id) == "TransformGroup"
-            && scene.children(id).next().is_none()
             && config.attrs(n).count() == 2
         {
             let light = read(&file)?;
@@ -708,6 +679,21 @@ pub(super) fn links(
                 .find(|&k| scene.get_raw(k, "filename") == Some(name))
                 .and_then(|k| scene.get_raw(k, "fileId"))
                 .map(str::to_owned);
+            // Other vehicle configurations may already have migrated this
+            // reflector in the shared scene. Reuse an exact match only.
+            if scene.children(id).next().is_some() {
+                if let Some(fid) = existing.as_deref() {
+                    if scene.children(id).any(|k| {
+                        scene.tag(k) == "ReferenceNode"
+                            && scene.get_raw(k, "referenceId") == Some(fid)
+                            && scene.get_raw(k, "name") == Some("reflector")
+                            && scene.get_raw(k, "referenceRuntimeLoaded") != Some("false")
+                    }) {
+                        config.remove(n)?;
+                    }
+                }
+                continue;
+            }
             let fresh = |key| {
                 scene
                     .iter()
@@ -812,4 +798,111 @@ pub(super) fn fixed_colors(
         }
     }
     Ok(())
+}
+
+// A material name in the I3D alone does not register a slot. Resolve the
+// final meshes after shader splitting, before adding any fuel trigger.
+pub(super) fn material_refs(
+    config: &mut Document,
+    scene: &Document,
+    paths: &PathConfig,
+    binary: &Path,
+    current: Option<&[u8]>,
+    log: &mut Vec<String>,
+) -> Result<Option<Vec<u8>>> {
+    let refs = config
+        .iter_tag("material")
+        .filter(|&n| config.get_raw(n, "refNode").is_some())
+        .collect::<Vec<_>>();
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    let original;
+    let bytes = if let Some(b) = current {
+        b
+    } else {
+        original = fs::read(binary)?;
+        &original
+    };
+    let mut shapes = shapes::ShapesFile::from_bytes(bytes)?;
+    if shapes.to_bytes()? != bytes {
+        return Err("Shapes-Roundtrip nicht bytegleich".into());
+    }
+    let map = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
+    let mut changed = false;
+    for n in refs {
+        let slot = |key| -> Option<(u32, String)> {
+            let node = placeable::resolve(config, &map, config.get_raw(n, key)?).ok()?;
+            let shape = scene.get_raw(node, "shapeId")?;
+            let id = shape.parse().ok()?;
+            let mesh = shapes.mesh(id)?;
+            if mesh.subsets.len() != 1 {
+                return None;
+            }
+            if let Some(name) = mesh
+                .material_slots
+                .as_ref()
+                .and_then(|v| v.first())
+                .filter(|v| !v.is_empty())
+            {
+                return Some((id, name.clone()));
+            }
+            let material = scene.get_raw(node, "materialIds")?;
+            if scene.iter_tag("Shape").any(|s| {
+                scene.get_raw(s, "shapeId") == Some(shape)
+                    && scene.get_raw(s, "materialIds") != Some(material)
+            }) {
+                return None;
+            }
+            let m = scene
+                .iter_tag("Material")
+                .find(|&m| scene.get_raw(m, "materialId") == Some(material))?;
+            let name = scene.get_raw(m, "name")?;
+            if name.is_empty()
+                || shapes
+                    .meshes()
+                    .any(|m| m.material_slots.iter().flatten().any(|s| s == name))
+            {
+                return Some((id, format!("material_{material}_shape_{id}")));
+            }
+            Some((id, name.to_owned()))
+        };
+        let (Some(a), Some(b)) = (slot("node"), slot("refNode")) else {
+            log.push("Materialtausch mit uneindeutigen Mesh-Teilmengen prüfen".into());
+            continue;
+        };
+        if a.0 == b.0 || a.1 == b.1 {
+            continue;
+        }
+        for (id, name) in [&a, &b] {
+            let Some(shapes::Entity::Mesh(mesh)) = shapes.get_mut(*id) else {
+                return Err("Mesh fehlt".into());
+            };
+            if mesh.material_slots.as_ref().and_then(|v| v.first()) != Some(name) {
+                mesh.material_slots = Some(vec![name.clone()]);
+                changed = true;
+            }
+        }
+        config.set(n, "materialSlotName", &a.1);
+        config.set(n, "sourceMaterialSlotName", &b.1);
+        config.remove_attr(n, "node");
+        config.remove_attr(n, "refNode");
+        log.push(format!(
+            "Materialtausch über Mesh-Slots {} und {}",
+            a.1, b.1
+        ));
+    }
+    if !changed {
+        return Ok(None);
+    }
+    shapes.version = 10;
+    let bytes = shapes.to_bytes()?;
+    let check = shapes::ShapesFile::from_bytes(&bytes)?;
+    for m in check.meshes() {
+        m.validate()?;
+    }
+    if check.to_bytes()? != bytes {
+        return Err("Materialslots nicht bytegleich lesbar".into());
+    }
+    Ok(Some(bytes))
 }

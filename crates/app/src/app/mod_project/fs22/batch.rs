@@ -660,6 +660,21 @@ impl Plan {
                         let rel = target.as_path();
                         let mut fuel_path = None;
                         for (_, config, _) in &mut configs {
+                            if materials {
+                                if let Some(bytes) = compat::material_refs(
+                                    config,
+                                    &xml,
+                                    paths,
+                                    &binary,
+                                    changes.get(rel).map(Vec::as_slice),
+                                    &mut log,
+                                )? {
+                                    if shared_binary {
+                                        return Err("Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen".into());
+                                    }
+                                    changes.insert(rel.to_owned(), bytes);
+                                }
+                            }
                             let units = vehicle_xml::missing_fuel_nodes(config);
                             if units.is_empty() {
                                 continue;

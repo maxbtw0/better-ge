@@ -810,6 +810,10 @@ fn conversion_corpus() -> Result<()> {
                         {
                             if doc.get_raw(node, "referenceId").is_some()
                                 && doc.get_raw(node, "referenceRuntimeLoaded") != Some("false")
+                                || doc.children(node).any(|k| {
+                                    doc.tag(k) == "ReferenceNode"
+                                        && doc.get_raw(k, "name") == Some("reflector")
+                                })
                             {
                                 return Err(format!(
                                     "Doppelte Referenz in {}",
@@ -820,6 +824,21 @@ fn conversion_corpus() -> Result<()> {
                         }
                     }
                     for n in config.iter_tag("material") {
+                        if let Some(source) = config.get_raw(n, "sourceMaterialSlotName") {
+                            let shapes = shapes::ShapesFile::load(
+                                dest.join(scene.with_extension("i3d.shapes")),
+                            )?;
+                            for slot in [source, config.get_raw(n, "materialSlotName").unwrap()] {
+                                if !shapes
+                                    .meshes()
+                                    .any(|m| m.material_slots.iter().flatten().any(|v| v == slot))
+                                {
+                                    return Err(
+                                        format!("Fehlender binärer Materialslot {slot}").into()
+                                    );
+                                }
+                            }
+                        }
                         if config.get_raw(n, "materialTemplateName") == Some("HOLARAS_RED")
                             || config.get_raw(n, "refNode").is_some()
                         {
