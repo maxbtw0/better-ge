@@ -20,11 +20,13 @@ pub struct Icon {
     pub rgba: Vec<u8>,
 }
 
-/// Zustand, den das Icon zeigt: `harvestReady`, sonst der erste mit Shapes (außer `invisible`).
+/// Zustand, den das Icon zeigt: `harvestReady` bzw. der erste mit `isHarvestReady="true"` (Mais: `harvestReady3`),
+/// sonst der erste mit Shapes (außer `invisible`).
 pub fn icon_state(states: &[FoliageState]) -> Option<&FoliageState> {
     states
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case("harvestReady") && !s.shapes.is_empty())
+        .or_else(|| states.iter().find(|s| s.harvest_ready && !s.shapes.is_empty()))
         .or_else(|| states.iter().find(|s| !s.shapes.is_empty() && !s.name.eq_ignore_ascii_case("invisible")))
 }
 
@@ -58,10 +60,10 @@ impl Img {
         Ok(Img { w, h, px })
     }
 
-    /// Nächster Texel an Textur-UV (0,0 = oben links).
+    /// Nächster Texel an Textur-UV (0,0 = oben links), wiederholt wie beim Rendern.
     fn at(&self, u: f32, v: f32) -> [u8; 4] {
-        let x = ((u * self.w as f32) as usize).min(self.w - 1);
-        let y = ((v * self.h as f32) as usize).min(self.h - 1);
+        let x = ((u.rem_euclid(1.0) * self.w as f32) as usize).min(self.w - 1);
+        let y = ((v.rem_euclid(1.0) * self.h as f32) as usize).min(self.h - 1);
         let i = (y * self.w + x) * 4;
         [self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]
     }
@@ -91,7 +93,8 @@ pub fn plant_icon(xml: &Path, paths: &PathConfig, size: usize) -> Result<Icon, S
                         let (u, v) = (p[0], 1.0 - p[1]);
                         r = [r[0].min(u), r[1].min(v), r[2].max(u), r[3].max(v)];
                     }
-                    r.map(|c| c.clamp(0.0, 1.0))
+                    // UVs dürfen außerhalb 0…1 liegen (Textur wiederholt, z. B. Rüben u 1…2): Bereich höchstens 1 breit
+                    [r[0], r[1], r[2].min(r[0] + 1.0), r[3].min(r[1] + 1.0)]
                 }),
                 _ => None,
             }
@@ -139,6 +142,7 @@ pub fn plant_icon(xml: &Path, paths: &PathConfig, size: usize) -> Result<Icon, S
             let u = u0 + (x as f32 + 0.5) / w as f32 * (u1 - u0);
             let v = v0 + (y as f32 + 0.5) / h as f32 * (v1 - v0);
             let (rgb, a) = if seasonal_atlas {
+                let (u, v) = (u.rem_euclid(1.0), v.rem_euclid(1.0));
                 // 2×2-Jahreszeiten-Atlas: oben rechts Sommer, unten rechts Äste; Alpha = Maske R + G (wie der Renderer)
                 let m = mask.as_ref().map_or([255, 0, 0, 255], |m| m.at(u, v));
                 let summer = color.at(u * 0.5 + 0.5, v * 0.5);
@@ -264,5 +268,41 @@ mod tests {
         }
         let x = FoliageXml::load(&paths.data_dir.join("foliage/wheat/wheat.xml")).unwrap();
         assert_eq!(icon_state(&x.layers[0].states).unwrap().name, "harvestReady");
+    }
+}
+
+#[cfg(test)]
+mod sweep {
+    use super::*;
+
+    /// Nutzer-Bug: manche Foliages (z. B. Mais) zeigen kein Icon. Jede Basegame-Foliage-XML muss ein sichtbares Icon
+    /// liefern (mindestens 2 % deckend). `FOLIAGE_ICON_DIR` speichert alle Icons als PNG.
+    #[test]
+    #[ignore = "benötigt FS25"]
+    fn every_basegame_foliage_has_an_icon() {
+        let paths = PathConfig::default();
+        let dir = std::env::var("FOLIAGE_ICON_DIR").ok();
+        let mut bad = Vec::new();
+        let all = scene::foliage_edit::basegame_foliage(&paths.data_dir);
+        for t in &all {
+            match plant_icon(&t.path, &paths, 96) {
+                Ok(icon) => {
+                    let opaque = icon.rgba.chunks(4).filter(|p| p[3] >= 128).count() as f32 / (96.0 * 96.0);
+                    if opaque < 0.02 {
+                        bad.push(format!("{}: nur {:.1} % deckend", t.filename, opaque * 100.0));
+                    }
+                    if let Some(d) = &dir {
+                        let f = std::fs::File::create(Path::new(d).join(format!("{}.png", t.filename.trim_start_matches("$data/foliage/").replace('/', "_")))).unwrap();
+                        let mut e = png::Encoder::new(f, 96, 96);
+                        e.set_color(png::ColorType::Rgba);
+                        e.write_header().unwrap().write_image_data(&icon.rgba).unwrap();
+                    }
+                }
+                // Basegame-Fehler: shapeSource fehlt (mediumGroundPlants, meadowUSHigh, siehe docs/format/foliage.md)
+                Err(e) if e.contains("os error 2") => eprintln!("{}: i3d fehlt im Basegame", t.filename),
+                Err(e) => bad.push(format!("{}: {e}", t.filename)),
+            }
+        }
+        assert!(bad.is_empty(), "{} von {} ohne Icon:\n{}", bad.len(), all.len(), bad.join("\n"));
     }
 }

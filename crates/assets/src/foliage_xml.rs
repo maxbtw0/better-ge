@@ -77,6 +77,8 @@ pub struct FoliageState {
     pub width_variance: Option<f32>,
     pub height_variance: Option<f32>,
     pub distance_map: Option<String>,
+    /// `isHarvestReady="true"` (Erntezustand, auch wenn der Name anders lautet, z. B. Mais `harvestReady3`).
+    pub harvest_ready: bool,
     pub shapes: Vec<FoliageShape>,
 }
 
@@ -199,6 +201,7 @@ fn layer(doc: &Document, l: NodeId) -> FoliageLayer {
             width_variance: f(doc, st, "widthVariance"),
             height_variance: f(doc, st, "heightVariance"),
             distance_map: s(doc, st, "distanceMap"),
+            harvest_ready: s(doc, st, "isHarvestReady").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             shapes: doc
                 .children(st)
                 .filter(|&sh| doc.tag(sh) == "foliageShape")
