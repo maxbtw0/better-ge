@@ -3,6 +3,8 @@ use super::*;
 mod compat;
 mod dependencies;
 mod loops;
+mod replacements;
+use replacements::{Choice, Question, Resolver};
 #[cfg(test)]
 mod tests;
 
@@ -276,12 +278,25 @@ impl Plan {
         lines.join("\n")
     }
 
+    #[cfg(test)]
     pub(super) fn write(
         &self,
         dest: &Path,
         paths: &PathConfig,
         old: &Path,
         materials: bool,
+    ) -> Result<String> {
+        self.convert_to(dest, paths, old, materials, None, Choice::Substitute)
+    }
+
+    fn convert_to(
+        &self,
+        dest: &Path,
+        paths: &PathConfig,
+        old: &Path,
+        materials: bool,
+        ask: Option<&std::sync::mpsc::Sender<Question>>,
+        default: Choice,
     ) -> Result<String> {
         if !self.errors.is_empty() {
             return Err(self.errors.join("\n").into());
@@ -341,6 +356,7 @@ impl Plan {
             .into_iter()
             .collect::<BTreeSet<_>>();
         let mut generated = vehicle::Details::default();
+        let mut resolver = Resolver::new(paths, old, root, ask, default);
         let mut shared = compat::Shared::default();
         let legacy_colors = compat::colors(old, &paths.data_dir, &meta)?;
         let mut jobs = self.jobs.clone();
@@ -421,9 +437,24 @@ impl Plan {
                 }
             }
         }
+        for (name, target) in shared.replacements.clone() {
+            if let Some(rel) = name.strip_prefix("$data/") {
+                if !paths.data_dir.join(rel).is_file()
+                    && resolver.choose(&name, Some(target.clone()), None, None, &mut log)?
+                        == Choice::Keep
+                {
+                    shared.replacements.remove(&name);
+                    shared.scenes.remove(Path::new(&target));
+                }
+            }
+        }
         for path in dependencies {
             let mut aux = read(&path)?;
             let before = aux.write();
+            if aux.tag(aux.root()) == "sounds" {
+                loops::convert(&aux, root, &mut changes, &mut log)?;
+            }
+            resolver.apply(&mut aux, &mut log)?;
             match aux.tag(aux.root()) {
                 "crawler" => {
                     for n in aux.iter_tag("scrollerNode").collect::<Vec<_>>() {
@@ -436,10 +467,8 @@ impl Plan {
                 "powerTakeOff" => {
                     dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?
                 }
-                "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut log)?,
+                "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut resolver, &mut log)?,
                 "sounds" => {
-                    compat::sound_templates(&mut aux, &paths.data_dir, &mut log)?;
-                    loops::convert(&aux, root, &mut changes, &mut log)?;
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
                 }
                 "beaconLight" => dependencies::beacon(&mut aux, &mut log)?,
@@ -516,7 +545,8 @@ impl Plan {
                     }
                     match kind {
                         Kind::Building => {
-                            dependencies::building(&mut config,&meta,&mut l10n,&paths.data_dir,old,&mut log)?;
+                            resolver.apply(&mut config,&mut log)?;
+                            dependencies::building(&mut config,&meta,&mut l10n,old)?;
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -534,6 +564,7 @@ impl Plan {
                         Kind::Vehicle => {
                             dependencies::hub_material(&mut config, root, &hub_colors, &legacy_colors, &mut log)?;
                             shared.apply(&mut config);
+                            resolver.apply(&mut config,&mut log)?;
                             vehicle_xml::configuration_params(&mut config, &meta);
                             dependencies::arms(&mut config,root,&mut changes,&mut log)?;
                             if materials {
@@ -741,7 +772,23 @@ impl Plan {
             ))
         }
         for rel in extras.keys() {
-            log.push(format!("FS22-Textur übernommen – {}", rel.display()))
+            if let Ok(path) = rel.strip_prefix("extraTextures") {
+                log.push(format!(
+                    "Fehler – Textur $data/{} fehlt in FS25, FS22-Original übernommen → {}",
+                    path.display(),
+                    rel.display()
+                ));
+            } else {
+                log.push(format!("FS22-Datei übernommen – {}", rel.display()));
+            }
+        }
+        for (path, bytes) in resolver.copies {
+            if extras.contains_key(&path) && path.starts_with("extraTextures") {
+                continue;
+            }
+            if changes.insert(path.clone(), bytes).is_some() || extras.contains_key(&path) {
+                return Err(format!("Doppeltes Ausgabeziel – {}", path.display()).into());
+            }
         }
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
@@ -825,6 +872,8 @@ pub(crate) struct Dialog {
     log: Option<String>,
     dest: Option<PathBuf>,
     selected: PathBuf,
+    questions: Option<std::sync::mpsc::Receiver<Question>>,
+    question: Option<Question>,
     worker: Option<std::thread::JoinHandle<std::result::Result<String, String>>>,
 }
 
@@ -844,6 +893,8 @@ impl Dialog {
             log: None,
             dest: None,
             selected,
+            questions: None,
+            question: None,
             worker: None,
         })
     }
@@ -870,6 +921,9 @@ impl Dialog {
                     format!("Fehler – {e}")
                 }
             });
+        }
+        if self.question.is_none() {
+            self.question = self.questions.as_ref().and_then(|rx| rx.try_recv().ok());
         }
         let busy = self.worker.is_some();
         let done = self.dest.is_some() && !busy;
@@ -899,6 +953,65 @@ impl Dialog {
         open: &mut Option<PathBuf>,
     ) {
         ui.set_width(690.0f32.min(ui.ctx().content_rect().width() * 0.9));
+        if let Some(q) = &self.question {
+            ui.heading("Datei fehlt in FS25");
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                ui.strong("Originalpfad");
+                ui.monospace(&q.path);
+                if let Some(reason) = &q.reason {
+                    ui.label(reason);
+                }
+            });
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                if let Some(original) = &q.original {
+                    ui.strong("FS22-Original in den Mod kopieren");
+                    ui.monospace(original);
+                }
+                if let Some(alt) = &q.alternative {
+                    ui.strong("FS25-Ersatz");
+                    ui.monospace(alt);
+                }
+            });
+            ui.label("Die Entscheidung gilt für alle gleichen Verweise in diesem Mod. Beim Beibehalten kann FS25 einen Ladefehler melden.");
+            ui.separator();
+            let mut answer = None;
+            ui.horizontal(|ui| {
+                if ui.button("Originalpfad behalten").clicked() {
+                    answer = Some(Choice::Keep);
+                }
+                if q.alternative.is_some()
+                    && ui
+                        .add(egui::Button::new("FS25-Ersatz verwenden").fill(
+                            if q.original.is_none() {
+                                ui.visuals().selection.bg_fill
+                            } else {
+                                ui.visuals().widgets.inactive.bg_fill
+                            },
+                        ))
+                        .clicked()
+                {
+                    answer = Some(Choice::Substitute);
+                }
+                if q.original.is_some()
+                    && ui
+                        .add(
+                            egui::Button::new("FS22-Original kopieren")
+                                .fill(ui.visuals().selection.bg_fill),
+                        )
+                        .clicked()
+                {
+                    answer = Some(Choice::Copy);
+                }
+            });
+            if let Some(value) = answer {
+                let _ = q.answer.send(value);
+                self.question = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         ui.heading(if self.log.is_some() {
             "Konvertierungsprotokoll"
         } else {
@@ -976,8 +1089,10 @@ impl Dialog {
                         let materials=self.materials;
                         ui.ctx().request_repaint();
                         let old=old.to_owned();
+                        let (tx,rx)=std::sync::mpsc::channel();
+                        self.questions=Some(rx);
                         self.worker=Some(std::thread::spawn(move||{
-                            plan.write(&dest,&paths,&old,materials).map_err(|e|e.to_string())
+                            plan.convert_to(&dest,&paths,&old,materials,Some(&tx),Choice::Keep).map_err(|e|e.to_string())
                         }));
                     }
                 }

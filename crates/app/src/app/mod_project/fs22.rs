@@ -9,14 +9,6 @@ use i3dxml::Document;
 use scene::{collision::CollisionFlags, PathConfig};
 use std::io::Write;
 
-fn missing_sound(log: &mut Vec<String>, path: &str, replacement: Option<&str>) {
-    let action = match replacement {
-        Some(value) => format!("verwendet wird {value}"),
-        None => "kein Ersatz gefunden, Originalpfad bleibt erhalten".into(),
-    };
-    log.push(format!("Fehler – Sound {path} fehlt in FS25, {action}."));
-}
-
 fn suggested_name(stem: &str) -> String {
     let name = stem
         .get(..5)

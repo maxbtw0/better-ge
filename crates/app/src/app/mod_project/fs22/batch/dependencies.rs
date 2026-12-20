@@ -158,9 +158,7 @@ pub(super) fn building(
     xml: &mut Document,
     meta: &Document,
     l10n: &mut L10n,
-    data: &Path,
     old: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     if let Some(old) = xml.find(xml.root(), "placeableType") {
         xml.remove(old)?;
@@ -228,17 +226,6 @@ pub(super) fn building(
                     }
                     xml.remove_attr(n, legacy);
                 }
-            }
-        }
-        let original = "sounds/tools/cotton_transporter/cotton_load_loop.ogg";
-        if xml.get_raw(n, "file").and_then(|v| v.strip_prefix("$data/")) == Some(original)
-            && !data.join(original).is_file() {
-            let file = "sounds/tools/cotton_transporter/attCottonLoadLoop_01.ogg";
-            if data.join(file).is_file() {
-                xml.set(n, "file", &format!("$data/{file}"));
-                missing_sound(log, &format!("$data/{original}"), Some(&format!("$data/{file}")));
-            } else {
-                missing_sound(log, &format!("$data/{original}"), None);
             }
         }
     }
@@ -539,6 +526,7 @@ pub(super) fn wheel(
     xml: &mut Document,
     path: &Path,
     paths: &PathConfig,
+    resolver: &mut Resolver,
     log: &mut Vec<String>,
 ) -> Result<()> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -574,7 +562,13 @@ pub(super) fn wheel(
                     .is_file())
             .then_some(size)
         }) else {
-            log.push(format!("Prüfen – Reifengröße fehlt für {name}"));
+            resolver.choose(
+                &format!("$data/shared/wheels/tires/{name}"),
+                None,
+                None,
+                Some("Reifengröße fehlt".into()),
+                log,
+            )?;
             continue;
         };
         let reference = folder.with_file_name(format!("{size}.xml"));
@@ -583,17 +577,6 @@ pub(super) fn wheel(
             reference.to_str().ok_or("Ungültiger Reifenpfad")?,
         )?;
         let spec = read(&source)?;
-        if xml.find(xml.root(), "metadata").is_none() {
-            if let Some(meta) = spec.find(spec.root(), "metadata") {
-                let copy = xml.copy_subtree(&spec, meta)?;
-                for tag in ["brand", "name"] {
-                    if let Some(n) = xml.find(xml.root(), tag) {
-                        xml.remove(n)?;
-                    }
-                }
-                xml.insert_child(xml.root(), 0, copy)?;
-            }
-        }
         let base = spec
             .find(spec.root(), "default")
             .ok_or("Radstandard fehlt")?;
@@ -605,6 +588,27 @@ pub(super) fn wheel(
                 .strip_prefix("$data/")
                 .ok_or("Externer Reifenpfad")?,
         )?;
+        if resolver.choose(
+            &format!("$data/shared/wheels/tires/{name}"),
+            None,
+            Some(filename.to_owned()),
+            None,
+            log,
+        )? == Choice::Keep
+        {
+            continue;
+        }
+        if xml.find(xml.root(), "metadata").is_none() {
+            if let Some(meta) = spec.find(spec.root(), "metadata") {
+                let copy = xml.copy_subtree(&spec, meta)?;
+                for tag in ["brand", "name"] {
+                    if let Some(n) = xml.find(xml.root(), tag) {
+                        xml.remove(n)?;
+                    }
+                }
+                xml.insert_child(xml.root(), 0, copy)?;
+            }
+        }
         log.push(format!(
             "Reifen {stem} → {filename} · Mod-Felgen beibehalten"
         ));

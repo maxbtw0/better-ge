@@ -1060,7 +1060,9 @@ fn missing_sound_uses_matching_event_only() -> Result<()> {
         r#"<sounds><compressedAir file="$data/sounds/missing.wav"/><compressedAir file="$data/sounds/valid.wav"/><other file="$data/sounds/missing.wav"/></sounds>"#,
     )?;
     let mut log = vec![];
-    compat::sound_templates(&mut xml, &root, &mut log)?;
+    let paths = PathConfig::with_data_dir(&root);
+    Resolver::new(&paths, &root.join("old"), &root, None, Choice::Substitute)
+        .apply(&mut xml, &mut log)?;
     assert_eq!(log.len(), 2);
     assert!(log[0].starts_with("Fehler") && log[0].contains("compressedAir"));
     assert!(log[1].contains("kein Ersatz"));
@@ -1447,7 +1449,7 @@ fn vehicle_shop_and_animation_migration() -> Result<()> {
     let out = xml.write();
     assert!(out.contains("<category>sprayers</category>"));
     assert!(out.contains("keep.xml") && out.contains("local.xml"));
-    assert!(!out.contains("missing.xml"));
+    assert!(out.contains("missing.xml"));
     assert!(out.contains("defaultSprayer"));
     assert!(out.contains(r#"shaderParameterName="scrollPos""#));
     assert!(out.contains(r#"class="Custom" shaderParameterName="scrollPosition""#));
@@ -1468,6 +1470,7 @@ fn tractor_sound_and_upper_links() -> Result<()> {
         sound,
         "shared/assets/upperLinks/walterscheidHO_90_600.xml",
         "shared/assets/upperLinks/johnDeereUpperlink.xml",
+        "shared/assets/upperLinks/johnDeereUpperlink.i3d",
     ] {
         let file = paths.data_dir.join(asset);
         fs::create_dir_all(file.parent().unwrap())?;
@@ -1486,12 +1489,21 @@ fn tractor_sound_and_upper_links() -> Result<()> {
     )?;
     let scene = Document::parse("<i3D><Scene/></i3D>")?;
     let mut log = vec![];
-    vehicle_xml::prepare(&mut xml, &scene, &paths, &dir, &mut BTreeMap::new(), &mut log)?;
+    Resolver::new(&paths, &dir.join("old"), &dir, None, Choice::Substitute)
+        .apply(&mut xml, &mut log)?;
+    vehicle_xml::prepare(
+        &mut xml,
+        &scene,
+        &paths,
+        &dir,
+        &mut BTreeMap::new(),
+        &mut log,
+    )?;
     let out = xml.write();
     assert!(!out.contains("7810") && out.contains(sound), "{out}");
     assert!(out.contains("missing.xml"));
     let errors: Vec<_> = log.iter().filter(|s| s.starts_with("Fehler")).collect();
-    assert_eq!(errors.len(), 2);
+    assert_eq!(errors.len(), 4);
     assert!(errors[0].contains("7810") && errors[0].contains(sound));
     assert!(errors[1].contains("missing.xml") && errors[1].contains("kein Ersatz"));
     assert!(out.contains("walterscheidHO_90_600.xml"));
@@ -1539,7 +1551,9 @@ fn tractor_and_cowshed_samples() -> Result<()> {
         }
         let xml = read(&dest.join(file))?.write();
         if model == "JohnDeere7030premium" {
-            assert!(report.contains("1 Fehler"));
+            let count = report.lines().filter(|s| s.starts_with("Fehler – ")).count();
+            assert!(count >= 3);
+            assert!(report.contains(&format!(" · {count} Fehler")), "{report}");
             assert!(report.lines().any(|line| line.starts_with("Fehler")
                 && line.contains("series7810.xml") && line.contains("series7R.xml")));
         }
@@ -1548,5 +1562,105 @@ fn tractor_and_cowshed_samples() -> Result<()> {
         }
         assert!(!xml.contains(r#"color="SHED_"#));
     }
+    Ok(())
+}
+
+#[test]
+fn replacement_choices_and_similarity() -> Result<()> {
+    let dir = temp_dir("replacement_policy");
+    let data = dir.join("data");
+    let old = dir.join("old");
+    fs::create_dir_all(data.join("lights"))?;
+    fs::create_dir_all(old.join("sounds"))?;
+    fs::write(data.join("lights/rearLightLeft02.xml"), "<light/>")?;
+    fs::write(data.join("lights/rearLightRight01.xml"), "<light/>")?;
+    let paths = PathConfig::with_data_dir(&data);
+    let source = r#"<vehicle><sharedLight filename="$data/lights/rearLightLeft01.xml"/>
+        <sharedLight filename="$data/lights/rearLightLeft01.xml"/>
+        <sounds filename="$data/sounds/motor.xml"/></vehicle>"#;
+    fs::write(
+        old.join("sounds/motor.xml"),
+        r#"<sounds><start file="start.wav"/></sounds>"#,
+    )?;
+    fs::write(old.join("sounds/start.ogg"), b"audio")?;
+    let mut xml = Document::parse(source)?;
+    let mut resolver = Resolver::new(&paths, &old, &dir, None, Choice::Keep);
+    let mut log = vec![];
+    resolver.apply(&mut xml, &mut log)?;
+    assert_eq!(xml.write(), source);
+    assert_eq!(log.len(), 2);
+    assert!(resolver.copies.is_empty());
+    let mut resolver = Resolver::new(&paths, &old, &dir, None, Choice::Substitute);
+    resolver.apply(&mut xml, &mut vec![])?;
+    assert_eq!(xml.write().matches("rearLightLeft02.xml").count(), 2);
+    assert!(resolver
+        .copies
+        .contains_key(Path::new("extraSounds/sounds/start.ogg")));
+    fs::write(data.join("lights/rearLightLeft03.xml"), "<light/>")?;
+    fs::write(
+        old.join("sounds/motor.xml"),
+        r#"<sounds><start file="start.wav"/><stop file="absent.wav"/></sounds>"#,
+    )?;
+    let mut xml = Document::parse(source)?;
+    let mut resolver = Resolver::new(&paths, &old, &dir, None, Choice::Substitute);
+    resolver.apply(&mut xml, &mut vec![])?;
+    assert!(resolver.copies.is_empty());
+    assert_eq!(xml.write(), source);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale FS22- und FS25-Installation und John-Deere-Mod"]
+fn tractor_original_sound_copy() -> Result<()> {
+    let paths = PathConfig::default();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/FS22_JohnDeere7030premium_betterGE");
+    let out = std::env::var_os("BETTERGE_SOUND_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("tractor_sound_copy"));
+    let dest = out.join("FS25_JohnDeere7030premium");
+    let plan = Plan::scan(&src.join("modDesc.xml"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Question>();
+    let replies = std::thread::spawn(move || {
+        for q in rx {
+            println!(
+                "{} {:?} {:?} {:?}",
+                q.path, q.original, q.alternative, q.reason
+            );
+            let choice = if q.original.is_some() {
+                Choice::Copy
+            } else {
+                Choice::Substitute
+            };
+            q.answer.send(choice).unwrap();
+        }
+    });
+    let report = plan.convert_to(
+        &dest,
+        &paths,
+        &old_data(&paths),
+        true,
+        Some(&tx),
+        Choice::Keep,
+    )?;
+    drop(tx);
+    replies.join().unwrap();
+    let prefix = "extraSounds/vehicles/johnDeere/series7810/sounds/";
+    let config = read(&dest.join("johndeere7030premium.xml"))?.write();
+    assert!(
+        config.contains(&format!("{prefix}series7810.xml")),
+        "{report}"
+    );
+    let sounds = read(&dest.join(format!("{prefix}series7810.xml")))?.write();
+    assert!(sounds.contains(&format!("{prefix}series7810_loop.gls")));
+    assert!(sounds.contains("honkJohnDeere6250R"));
+    assert!(dest.join(format!("{prefix}series7810_loop.gls")).is_file());
+    let kept = temp_dir("tractor_keep").join("FS25_JohnDeere7030premium");
+    plan.convert_to(&kept, &paths, &old_data(&paths), true, None, Choice::Keep)?;
+    let original = read(&kept.join("johndeere7030premium.xml"))?.write();
+    assert!(original.contains("$data/vehicles/johnDeere/series7810/sounds/series7810.xml"));
+    assert!(original.contains("$data/shared/assets/starfire.i3d"));
+    assert!(original.contains("$data/shared/assets/upperLinks/walterscheid03.i3d"));
+    assert!(!kept.join("extraSounds").exists() && !kept.join("extraShared").exists());
     Ok(())
 }

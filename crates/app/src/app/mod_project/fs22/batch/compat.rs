@@ -166,52 +166,6 @@ pub(super) fn alpha_masks(
     Ok(())
 }
 
-// Only substitute missing base-game samples for an exact sound event match.
-pub(super) fn sound_templates(
-    xml: &mut Document,
-    data: &Path,
-    log: &mut Vec<String>,
-) -> Result<()> {
-    let library = data.join("sounds/soundTemplates.xml");
-    let mut templates = None;
-    for n in xml.iter().collect::<Vec<_>>() {
-        let Some(rel) = xml
-            .get_raw(n, "file")
-            .and_then(|v| v.strip_prefix("$data/sounds/"))
-        else {
-            continue;
-        };
-        if xml.get_raw(n, "template").is_some() || !(rel.ends_with(".wav") || rel.ends_with(".ogg")) {
-            continue;
-        }
-        let file = data.join("sounds").join(rel);
-        if file.is_file() || file.with_extension("ogg").is_file() {
-            continue;
-        }
-        let path = format!("$data/sounds/{rel}");
-        if !library.is_file() {
-            missing_sound(log, &path, None);
-            continue;
-        }
-        if templates.is_none() {
-            templates = Some(read(&library)?);
-        }
-        let doc = templates.as_ref().unwrap();
-        let event = xml.tag(n).to_owned();
-        if doc
-            .iter_tag("template")
-            .any(|id| doc.get_raw(id, "name") == Some(&event))
-        {
-            missing_sound(log, &path, Some(&format!("Vorlage {event}")));
-            xml.remove_attr(n, "file");
-            xml.set(n, "template", &event);
-        } else {
-            missing_sound(log, &path, None);
-        }
-    }
-    Ok(())
-}
-
 // Replace invalid link targets in a substitute sound set locally. Keep all
 // existing bindings that actually resolve on this vehicle.
 pub(super) fn sounds(

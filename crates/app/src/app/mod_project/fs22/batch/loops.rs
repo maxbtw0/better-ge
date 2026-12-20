@@ -120,3 +120,15 @@ pub(super) fn convert(
     }
     Ok(())
 }
+
+pub(super) fn import(raw: &[u8]) -> Result<Vec<u8>> {
+    let (roundtrip, _) = rewrite(raw, false).ok_or("Unbekanntes GLS-Format")?;
+    if roundtrip != raw {
+        return Err("GLS-Roundtrip nicht bytegleich".into());
+    }
+    let (out, _) = rewrite(raw, true).ok_or("GLS nicht sicher kürzbar")?;
+    if rewrite(&out, true) != Some((out.clone(), 0)) {
+        return Err("GLS-Ausgabe ungültig".into());
+    }
+    Ok(out)
+}

@@ -127,24 +127,6 @@ pub(super) fn prepare(
                 xml.set(n, "textureFilename", &path);
             }
         }
-        if xml.tag(n) == "actionSound" {
-            if let Some(raw) = xml.get_raw(n, "file") {
-                let path = raw.replace('\\', "/");
-                if path == "$data/sounds/vehicles/hydraulic/hydraulic_loop_01.ogg"
-                    && !paths.data_dir.join(&path[6..]).is_file()
-                {
-                    if xml.get_raw(n, "template").is_none() {
-                        xml.set(n, "template", "hydraulicOpen01");
-                    }
-                    let template = xml.get_raw(n, "template").unwrap();
-                    super::missing_sound(log, &path, Some(&format!("Vorlage {template}")));
-                    xml.remove_attr(n, "file");
-                } else if raw != path && path.starts_with("$data/") {
-                    xml.set(n, "file", &path);
-                }
-            }
-        }
-        assets::remap(xml, n, &paths.data_dir, log);
         match xml.tag(n) {
             "airBlower"
             | "alarmSound"
@@ -174,6 +156,7 @@ pub(super) fn prepare(
                     Some("transmissionHarvester") => "transmissionHarvester01",
                     Some("SWITCH_TURNLIGHT") => "switchTurnlight",
                     Some("HEADER_ATTACH_01") => "headerAttach01",
+                    Some("HONK_JD6250R") => "honkJohnDeere6250R",
                     Some("HONK_JD8400R") => "honkJohnDeere8400R",
                     Some("HONK_IDEAL9T") => "honkIdeal9T",
                     Some("HONK_TRUCK") => "honkTruck",
@@ -315,29 +298,14 @@ pub(super) fn prepare(
                     .and_then(|v| v.strip_suffix(".i3d"))
                     .filter(|v| !v.contains(['/', '\\']))
                 {
-                    let model = match old {
-                        "walterscheid01" => "walterscheidSO_65_460",
-                        "walterscheid02" => "walterscheidSO_65_660",
-                        "walterscheid03" => "walterscheidHO_90_600",
-                        other => other,
-                    };
-                    let default_category = matches!(old, "walterscheid01" | "walterscheid02");
-                    let path = format!("shared/assets/upperLinks/{model}.xml");
-                    if paths.data_dir.join(&path).is_file() {
+                    let path = format!("shared/assets/upperLinks/{old}.xml");
+                    if paths.data_dir.join(&path).is_file()
+                        && paths
+                            .data_dir
+                            .join(format!("shared/assets/upperLinks/{old}.i3d"))
+                            .is_file()
+                    {
                         xml.set(n, "filename", &format!("$data/{path}"));
-                        if let Some(parent) = xml.parent(n).filter(|_| default_category) {
-                            if let Some(bottom) = xml.find(parent, "bottomArm") {
-                                if xml.get_raw(bottom, "categoryRange").is_none()
-                                    && xml.get_raw(bottom, "widthRange").is_none()
-                                {
-                                    xml.set(bottom, "categoryRange", "2");
-                                    log.push(
-                                        "Prüfen – Unterlenker auf Kategorie II voreingestellt"
-                                            .into(),
-                                    );
-                                }
-                            }
-                        }
                     }
                 }
                 for (key, target) in [
@@ -387,33 +355,6 @@ pub(super) fn prepare(
             }
             "hose" | "target" if xml.get_raw(n, "type") == Some("CABLE_BOUNDLE") => {
                 xml.set(n, "type", "CABLE_BUNDLE");
-            }
-            "combination" => {
-                let Some(old) = xml
-                    .get_raw(n, "xmlFilename")
-                    .and_then(|v| v.strip_prefix("$data/"))
-                else {
-                    continue;
-                };
-                if old.starts_with("vehicles/")
-                    && old.ends_with(".xml")
-                    && !paths.data_dir.join(old).is_file()
-                    && paths.data_dir.join("vehicles").is_dir()
-                {
-                    log.push(format!(
-                        "Shop-Empfehlung ausgelassen, in LS25 nicht vorhanden: {old}"
-                    ));
-                    xml.remove(n)?;
-                    continue;
-                }
-                let new=match old {
-                    "objects/pallets/bonsilage/bonsilagePallet.xml"=>"objects/pallets/silageAdditive/multiPurchasePallet_silageAdditivePallet.xml",
-                    _=>continue
-                };
-                if !paths.data_dir.join(old).is_file() && paths.data_dir.join(new).is_file() {
-                    log.push(format!("Shop-Kombination {old} durch {new} ersetzt"));
-                    xml.set(n, "xmlFilename", &format!("$data/{new}"));
-                }
             }
             "animationNode"
                 if xml.get_raw(n, "shaderParameterName") == Some("scrollPosition")
@@ -512,23 +453,6 @@ pub(super) fn prepare(
                 }
             }
             "sharedLight" => {
-                let folder = "shared/assets/lights/hella/";
-                let replacement = match xml
-                    .get_raw(n, "filename")
-                    .and_then(|v| v.strip_prefix("$data/"))
-                    .and_then(|v| v.strip_prefix(folder))
-                {
-                    Some("hellaWorkingLightOval_01_front.xml") => Some("hellaWorkingLight01.xml"),
-                    Some("hellaWorkingLightRound_01_front.xml") => Some("hellaWorkingLight02.xml"),
-                    Some("hellaWorkingLightSquare_01_back.xml") => Some("hellaWorkingLight05.xml"),
-                    Some("hellaWorkingLightSquare_02_back.xml") => Some("hellaWorkingLight06.xml"),
-                    _ => None,
-                };
-                if let Some(file) = replacement {
-                    if paths.data_dir.join(folder).join(file).is_file() {
-                        xml.set(n, "filename", &format!("$data/{folder}{file}"));
-                    }
-                }
                 let Some(link) = xml.get_raw(n, "linkNode") else {
                     continue;
                 };
