@@ -2,7 +2,9 @@
 //! Steine …) anzeigen, hinzufügen (Basegame oder eigene Foliage-XML, in eine vorhandene oder neue Density Map),
 //! löschen und das Typ-Limit erhöhen. Aufbau wie „Ground Textures“; Logik in `scene::foliage_edit`.
 
-use std::sync::mpsc::{channel, Receiver};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
@@ -16,6 +18,75 @@ use crate::theme::Theme;
 const LIST_WIDTH: f32 = 270.0;
 const LABEL_WIDTH: f32 = 170.0;
 const FOOTER_BUTTON: f32 = 96.0;
+
+/// Kantenlänge der Pflanzen-Icons (Pixel).
+const ICON: usize = 96;
+
+type IconResult = (PathBuf, Option<crate::foliage_icons::Icon>);
+
+/// Pflanzen-Icons je Foliage-XML (im Hintergrund erzeugt, `None` = keins möglich).
+struct Icons {
+    map: HashMap<PathBuf, Option<Option<egui::TextureHandle>>>,
+    tx: Sender<IconResult>,
+    rx: Receiver<IconResult>,
+}
+
+impl Default for Icons {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        Self { map: HashMap::new(), tx, rx }
+    }
+}
+
+impl Icons {
+    fn pump(&mut self, ctx: &egui::Context) {
+        while let Ok((path, icon)) = self.rx.try_recv() {
+            let tex = icon.map(|i| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([i.size, i.size], &i.rgba);
+                ctx.load_texture(format!("foliage-icon-{}", path.display()), img, egui::TextureOptions::LINEAR)
+            });
+            self.map.insert(path, Some(tex));
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.map.values().any(Option::is_none)
+    }
+
+    fn get(&mut self, ctx: &egui::Context, xml: &Path, paths: &scene::PathConfig) -> Option<egui::TextureId> {
+        match self.map.get(xml) {
+            Some(Some(t)) => t.as_ref().map(|t| t.id()),
+            Some(None) => None,
+            None => {
+                self.map.insert(xml.to_path_buf(), None);
+                let (tx, ctx, p, paths) = (self.tx.clone(), ctx.clone(), xml.to_path_buf(), paths.clone());
+                crate::workers().spawn(move || {
+                    let icon = crate::foliage_icons::plant_icon(&p, &paths, ICON).map_err(|e| tracing::debug!("Foliage-Icon {}: {e}", p.display())).ok();
+                    let _ = tx.send((p, icon));
+                    ctx.request_repaint();
+                });
+                None
+            }
+        }
+    }
+}
+
+/// Icon der Pflanze (harvestReady) in einem Feld `size`; Platzhalter, solange es lädt oder fehlt.
+fn plant_icon(ui: &mut egui::Ui, st: &mut FoliageLayersState, xml: Option<&Path>, paths: &scene::PathConfig, size: f32, theme: &Theme) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    ui.painter().rect_filled(rect, theme.compact_radius(), theme.bg_input.c());
+    match xml.and_then(|x| st.icons.get(ui.ctx(), x, paths)) {
+        Some(id) => {
+            egui::Image::new((id, rect.size())).paint_at(ui, rect);
+        }
+        None => {
+            let loading = xml.is_some_and(|x| matches!(st.icons.map.get(x), Some(None)));
+            let icon = if loading { icons::HOURGLASS } else { icons::PLANT };
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(size * 0.45), theme.text_weak.c());
+        }
+    }
+    resp
+}
 
 /// Auswahl rechts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,12 +123,13 @@ pub struct FoliageLayersState {
     channels: Option<(usize, u32, u32)>,
     rename: Option<((usize, u32), String)>,
     status: Option<(String, bool)>,
+    icons: Icons,
 }
 
 impl FoliageLayersState {
     pub fn reset(&mut self) {
-        let catalog = self.catalog.take();
-        *self = Self { catalog, ..Default::default() };
+        let (catalog, icons) = (self.catalog.take(), std::mem::take(&mut self.icons));
+        *self = Self { catalog, icons, ..Default::default() };
     }
 
     fn ok(&mut self, msg: String) {
@@ -86,6 +158,7 @@ fn channels_text(ml: &FoliageMultiLayer) -> String {
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut OpenMap>, theme: &Theme) {
+    st.icons.pump(ui.ctx());
     let Some(o) = open else {
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
         return;
@@ -129,7 +202,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
             }
         }
     });
-    if st.catalog_rx.is_some() {
+    if st.catalog_rx.is_some() || st.icons.pending() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
@@ -254,11 +327,14 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
             }
             for (t, name) in rows {
                 let selected = st.sel == Some(Sel::Type(i, t));
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
                 let fill = if selected { theme.selection_fill(theme.bg_panel) } else if resp.hovered() { theme.widget_hover.c().gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect, theme.compact_radius(), fill);
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                ui.painter().text(rect.left_center() + vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, format!("{t:>2}  {name}"), font, theme.text.c());
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                let xml = ml.types[t as usize - 1].xml.clone();
+                plant_icon(&mut c, st, xml.as_deref(), map.path_config(), 30.0, theme);
+                c.add_space(4.0);
+                c.add(egui::Label::new(format!("{t:>2}  {name}")).truncate().selectable(false));
                 let (sub, color) = match type_usage(st, i, t) {
                     Some(0) => ("unbenutzt".to_string(), theme.warn.c()),
                     Some(n) => (format!("{n} px"), theme.text_weak.c()),
@@ -397,8 +473,20 @@ fn type_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocume
         if st.rename.as_ref().is_none_or(|r| r.0 != (i, t)) {
             st.rename = Some(((i, t), ty.name.clone()));
         }
+        let xml = ty.xml.clone();
+        let (r, text_now) = ui
+            .horizontal(|ui| {
+                plant_icon(ui, st, xml.as_deref(), map.path_config(), ICON as f32, theme).on_hover_text("Aussehen im Zustand harvestReady (Billboard der Foliage-XML)");
+                ui.vertical(|ui| {
+                    let text = &mut st.rename.as_mut().expect("gesetzt").1;
+                    let r = ui.add(egui::TextEdit::singleline(text).font(egui::TextStyle::Heading).desired_width(f32::INFINITY));
+                    (r, text.clone())
+                })
+                .inner
+            })
+            .inner;
         let text = &mut st.rename.as_mut().expect("gesetzt").1;
-        let r = ui.add(egui::TextEdit::singleline(text).font(egui::TextStyle::Heading).desired_width(f32::INFINITY));
+        *text = text_now;
         if r.lost_focus() {
             let new: String = text.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             if !new.is_empty() && new != ty.name {
@@ -518,9 +606,18 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
                     continue;
                 }
                 let on = st.add.template.as_ref().is_some_and(|x| x.filename == t.filename);
-                let rel = t.filename.trim_start_matches("$data/foliage/");
-                let text = format!("{}{}", rel, if used { "  · vorhanden" } else { "" });
-                let r = ui.add(egui::Button::selectable(on, text)).on_hover_text(format!("{} Zustandskanäle · {}", t.state_channels, t.states.join(", ")));
+                let rel = t.filename.trim_start_matches("$data/foliage/").to_string();
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
+                let fill = if on { theme.selection_fill(theme.bg_panel) } else if r.hovered() { theme.widget_hover.c().gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT };
+                ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                plant_icon(&mut c, st, Some(&t.path), map.path_config(), 30.0, theme);
+                c.add_space(4.0);
+                c.add(egui::Label::new(rel).truncate().selectable(false));
+                if used {
+                    c.label(RichText::new("vorhanden").small().color(theme.text_weak.c()));
+                }
+                let r = r.on_hover_text(format!("{} Zustandskanäle · {}", t.state_channels, t.states.join(", ")));
                 if r.clicked() {
                     select_template(st, fs, t);
                 }
@@ -546,6 +643,14 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
         ui.label(RichText::new("Links eine Foliage wählen.").color(theme.text_weak.c()));
         return;
     };
+    let path = t.path.clone();
+    ui.horizontal(|ui| {
+        plant_icon(ui, st, Some(&path), map.path_config(), ICON as f32, theme);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(&t.name).heading());
+            ui.label(RichText::new("Aussehen im Zustand harvestReady").small().color(theme.text_weak.c()));
+        });
+    });
     group(ui, theme, "Neuer Foliage-Typ", |ui| {
         form_row(ui, "Name", "name des FoliageType (wie im Basegame meist der Fruchtname)", |ui| {
             ui.add(egui::TextEdit::singleline(&mut st.add.name).desired_width(f32::INFINITY));

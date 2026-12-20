@@ -57,6 +57,11 @@ Code: `crates/scene/src/foliage_edit.rs`, UI `crates/app/src/panels/foliage_laye
 - **Typ löschen:** Pixel des Typs → 0, spätere Indizes −1; letzter Typ löscht den ganzen Layer, die GDM-Datei beim
   Speichern an derselben Stelle.
 
+- **Icons** (`crates/app/src/foliage_icons.rs`): Zustand `harvestReady` (sonst erster sichtbarer), LOD mit Variante
+  `BILLBOARD*` (sonst letzte), genau der UV-Bereich ihres Meshes; Alpha aus `alphaMap` R bzw. `mMaskMap` R+G. Foliage-
+  Billboards mit `SEASONAL` haben *keinen* 2×2-Jahreszeiten-Atlas (Diffuse so groß wie die Maske oder nur ein Farbfleck,
+  decoBushEU: Diffuse 32², Maske 1024×128) [V]. Zwiebel harvestReady ist ein flaches Quad (umgeknicktes Laub, Draufsicht).
+
 ## FoliageSystem [V mapUS]
 `<FoliageSystem cellSize="8" graphicsCellScale="2" …>` unter `<Layers>` des Terrains; Code `scene::FoliageSystem`
 (`MapDocument::foliage_system`). mapUS: 4 Multi-Layer – groundFoliage (2048², 4 Bit, decoBush), fruits (4096², 11 Bit,

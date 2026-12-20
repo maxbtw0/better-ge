@@ -40,6 +40,7 @@ mod marker_icons;
 mod spline_overlay;
 mod file_dialog;
 mod foliage;
+mod foliage_icons;
 mod gizmo;
 mod gpu_guard;
 mod keybinds;
