@@ -394,3 +394,28 @@ gekocht. In Better GE geprüft: lädt ohne Warnungen, Kollision Static mit Prese
 
 **Ergebnis (Nutzer, in-game):** Mod lädt, keine Fehler und keine Warnungen im `log.txt`, die Hütte hat Kollision.
 Damit ist **verifiziert**: Ein von Better GE gekochtes `tm` wird vom Spiel ohne Beanstandung verwendet.
+
+## T19 – Foliage-Layer: neuer Typ, neue Density Map, Typ-Limit erhöht
+
+`cargo run --release -p scene --example make_t19` erzeugt zwei Kopien von T3 (alle Terrain-Dateien lokal, Speichern im
+Testordner ist erlaubt). Testfläche wie T13 beim gegrubberten Quadrat (Welt x −700, z −650), die Kreise liegen 40 m
+südlich davon (z ≈ −690).
+
+**T19a_foliage_add** – mit den Funktionen des Fensters „Foliage Layers“:
+- `onion` als **31. FoliageType** in `densityMap_fruits` (6 Typ-Kanäle, jetzt 31 von 63). Kreis r = 8 m bei x −700:
+  Zwiebel im Zustand 6 (`harvestReady`).
+- **Neue Density Map** `data/densityMap_decoBushEU.gdm` (2048², 4 Kanäle, Einzeltyp) mit neuem `<FoliageMultiLayer>`
+  und FoliageType `decoBushEU`. Kreis r = 10 m bei x −660: Wert 3 = `boxWoodLarge` (große Buchsbäume).
+1. Lädt die Map ohne Fehler/Warnungen (Konsole kopieren)?
+2. Stehen reife Zwiebeln bzw. große Buchsbäume in den beiden Kreisen?
+3. Im Foliage-Malmodus: erscheinen `onion` und `decoBushEU` als auswählbare Typen? Ein paar Striche malen, speichern,
+   erneut öffnen – bleibt alles da?
+
+**T19b_foliage_limit** – `densityMap_fruits` von 6 auf **7 Typ-Kanäle** umgebaut (`numChannels="12"`,
+`numTypeIndexChannels="7"`, `compressionChannels="7"`, max. 127 Typen), alle Pixel umgerechnet:
+- Kreis r = 8 m bei x −720: Weizen (Typ 7) Zustand 8 = `harvestReady` (wie T4).
+- Kreis r = 8 m bei x −680: Zwiebel (neu, Typ 31) `harvestReady`.
+1. Lädt die Map ohne Fehler? Akzeptiert GE 12 Kanäle bei den Früchten?
+2. Reifer Weizen und reife Zwiebeln in den Kreisen? Sieht die vorhandene Wiese/Deko-Foliage der Map aus wie in mapUS
+   (Typindizes und Zustände blieben erhalten)?
+3. Speichern im GE, dann prüfe ich, ob `densityMap_fruits.gdm` unverändert bleibt.
