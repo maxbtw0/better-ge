@@ -1059,7 +1059,11 @@ fn missing_sound_uses_matching_event_only() -> Result<()> {
     let mut xml = Document::parse(
         r#"<sounds><compressedAir file="$data/sounds/missing.wav"/><compressedAir file="$data/sounds/valid.wav"/><other file="$data/sounds/missing.wav"/></sounds>"#,
     )?;
-    compat::sound_templates(&mut xml, &root, &mut vec![])?;
+    let mut log = vec![];
+    compat::sound_templates(&mut xml, &root, &mut log)?;
+    assert_eq!(log.len(), 2);
+    assert!(log[0].starts_with("Fehler") && log[0].contains("compressedAir"));
+    assert!(log[1].contains("kein Ersatz"));
     let mut air = xml.iter_tag("compressedAir");
     let first = air.next().unwrap();
     assert_eq!(xml.get_raw(first, "template"), Some("compressedAir"));
@@ -1472,6 +1476,8 @@ fn tractor_sound_and_upper_links() -> Result<()> {
     let mut xml = Document::parse(
         r#"<vehicle>
         <sounds filename="$data/vehicles/johnDeere/series7810/sounds/series7810.xml"/>
+        <sounds filename="$data/vehicles/unknown/sounds/missing.xml"/>
+        <sounds filename="$data/vehicles/johnDeere/series7R/sounds/series7R.xml"/>
         <topArm filename="$data/shared/assets/upperLinks/walterscheid03.i3d" color2="GREEN"/>
         <topArm filename="$data/shared/assets/upperLinks/johnDeereUpperlink.i3d" color2="A" materialTemplateName2="B"/>
         <topArm filename="$data/shared/assets/upperLinks/missing.i3d"/>
@@ -1479,16 +1485,15 @@ fn tractor_sound_and_upper_links() -> Result<()> {
     </vehicle>"#,
     )?;
     let scene = Document::parse("<i3D><Scene/></i3D>")?;
-    vehicle_xml::prepare(
-        &mut xml,
-        &scene,
-        &paths,
-        &dir,
-        &mut BTreeMap::new(),
-        &mut vec![],
-    )?;
+    let mut log = vec![];
+    vehicle_xml::prepare(&mut xml, &scene, &paths, &dir, &mut BTreeMap::new(), &mut log)?;
     let out = xml.write();
-    assert!(out.contains(sound), "{out}");
+    assert!(!out.contains("7810") && out.contains(sound), "{out}");
+    assert!(out.contains("missing.xml"));
+    let errors: Vec<_> = log.iter().filter(|s| s.starts_with("Fehler")).collect();
+    assert_eq!(errors.len(), 2);
+    assert!(errors[0].contains("7810") && errors[0].contains(sound));
+    assert!(errors[1].contains("missing.xml") && errors[1].contains("kein Ersatz"));
     assert!(out.contains("walterscheidHO_90_600.xml"));
     assert!(out.contains("johnDeereUpperlink.xml"));
     assert!(out.contains("missing.i3d") && out.contains("local.i3d"));
@@ -1533,6 +1538,11 @@ fn tractor_and_cowshed_samples() -> Result<()> {
             println!("{line}");
         }
         let xml = read(&dest.join(file))?.write();
+        if model == "JohnDeere7030premium" {
+            assert!(report.contains("1 Fehler"));
+            assert!(report.lines().any(|line| line.starts_with("Fehler")
+                && line.contains("series7810.xml") && line.contains("series7R.xml")));
+        }
         for token in expected {
             assert!(xml.contains(token), "{file}: {token}");
         }

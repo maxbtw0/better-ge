@@ -240,19 +240,23 @@ impl Plan {
             .ok_or_else(|| self.errors.join("\n").into())
     }
 
-    fn summary(&self) -> String {
+    fn summary(&self, conversion_errors: usize) -> String {
         let count: usize = self.jobs.values().map(Vec::len).sum();
         format!(
             "{} XML-Einträge · {} I3D-Szenen · {} Hinweise · {} Fehler",
             count,
             self.jobs.len(),
             self.notes.len(),
-            self.errors.len()
+            self.errors.len() + conversion_errors
         )
     }
 
     fn preview(&self) -> String {
-        let mut lines = vec![self.summary()];
+        self.overview(0)
+    }
+
+    fn overview(&self, conversion_errors: usize) -> String {
+        let mut lines = vec![self.summary(conversion_errors)];
         for (scene, entries) in &self.jobs {
             lines.push(format!(
                 "\n{}  {}",
@@ -302,12 +306,13 @@ impl Plan {
                 "Bitte neuen Ordner außerhalb von Quellmod und Spielverzeichnissen wählen.".into(),
             );
         }
-        let mut log = vec![format!(
+        let header = |errors| format!(
             "Better GE · FS22 → FS25\nQuelle {}\nZiel {}\n{}",
             root.display(),
             dest.display(),
-            self.preview()
-        )];
+            self.overview(errors)
+        );
+        let mut log = vec![header(0)];
         let mut meta = read(&self.desc)?;
         log.push(format!(
             "\nmodDesc.xml – descVersion {} → 100",
@@ -788,6 +793,10 @@ impl Plan {
             "\n{} Szenen geschrieben. Ingame-Test offen.",
             jobs.len()
         ));
+        let errors = log.iter().filter(|line| line.starts_with("Fehler – ")).count();
+        if errors > 0 {
+            log[0] = header(errors);
+        }
         let mut report = log.join("\n");
         let sidecar = dest.with_extension("conversion.log");
         match fs::File::create_new(&sidecar).and_then(|mut f| f.write_all(report.as_bytes())) {
@@ -898,7 +907,7 @@ impl Dialog {
         ui.label(self.source.display().to_string());
         ui.separator();
         if self.log.is_none() {
-            ui.label(self.plan.summary());
+            ui.label(self.plan.summary(0));
         }
         egui::ScrollArea::vertical()
             .max_height(ui.ctx().content_rect().height() * 0.48)

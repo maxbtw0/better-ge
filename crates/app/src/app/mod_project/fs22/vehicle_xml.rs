@@ -136,6 +136,8 @@ pub(super) fn prepare(
                     if xml.get_raw(n, "template").is_none() {
                         xml.set(n, "template", "hydraulicOpen01");
                     }
+                    let template = xml.get_raw(n, "template").unwrap();
+                    super::missing_sound(log, &path, Some(&format!("Vorlage {template}")));
                     xml.remove_attr(n, "file");
                 } else if raw != path && path.starts_with("$data/") {
                     xml.set(n, "file", &path);

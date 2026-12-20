@@ -173,9 +173,6 @@ pub(super) fn sound_templates(
     log: &mut Vec<String>,
 ) -> Result<()> {
     let library = data.join("sounds/soundTemplates.xml");
-    if !library.is_file() {
-        return Ok(());
-    }
     let mut templates = None;
     for n in xml.iter().collect::<Vec<_>>() {
         let Some(rel) = xml
@@ -184,11 +181,16 @@ pub(super) fn sound_templates(
         else {
             continue;
         };
-        if xml.get_raw(n, "template").is_some() || !rel.ends_with(".wav") {
+        if xml.get_raw(n, "template").is_some() || !(rel.ends_with(".wav") || rel.ends_with(".ogg")) {
             continue;
         }
         let file = data.join("sounds").join(rel);
         if file.is_file() || file.with_extension("ogg").is_file() {
+            continue;
+        }
+        let path = format!("$data/sounds/{rel}");
+        if !library.is_file() {
+            missing_sound(log, &path, None);
             continue;
         }
         if templates.is_none() {
@@ -200,11 +202,11 @@ pub(super) fn sound_templates(
             .iter_tag("template")
             .any(|id| doc.get_raw(id, "name") == Some(&event))
         {
-            log.push(format!(
-                "Fehlenden Sound {rel} durch Vorlage {event} ersetzt"
-            ));
+            missing_sound(log, &path, Some(&format!("Vorlage {event}")));
             xml.remove_attr(n, "file");
             xml.set(n, "template", &event);
+        } else {
+            missing_sound(log, &path, None);
         }
     }
     Ok(())

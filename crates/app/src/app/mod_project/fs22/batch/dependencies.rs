@@ -230,13 +230,15 @@ pub(super) fn building(
                 }
             }
         }
-        if xml.get_raw(n, "file")
-            == Some("$data/sounds/tools/cotton_transporter/cotton_load_loop.ogg")
-        {
+        let original = "sounds/tools/cotton_transporter/cotton_load_loop.ogg";
+        if xml.get_raw(n, "file").and_then(|v| v.strip_prefix("$data/")) == Some(original)
+            && !data.join(original).is_file() {
             let file = "sounds/tools/cotton_transporter/attCottonLoadLoop_01.ogg";
             if data.join(file).is_file() {
                 xml.set(n, "file", &format!("$data/{file}"));
-                log.push("Torantrieb auf LS25-Sound attCottonLoadLoop_01 umgestellt".into());
+                missing_sound(log, &format!("$data/{original}"), Some(&format!("$data/{file}")));
+            } else {
+                missing_sound(log, &format!("$data/{original}"), None);
             }
         }
     }

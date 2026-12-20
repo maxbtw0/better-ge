@@ -8,11 +8,18 @@ pub(super) fn remap(xml: &mut Document, n: NodeId, data: &Path, log: &mut Vec<St
         "gearbox" | "motor" | "alarmSound" => "file",
         "sharedLight" | "sounds" | "dynamicallyLoadedPart" | "crawler" => "filename",
         "combination" | "lockPosition" => "xmlFilename",
+        _ if xml
+            .get_raw(n, "file")
+            .is_some_and(|p| p.ends_with(".ogg") || p.ends_with(".wav") || p.ends_with(".gls")) =>
+        {
+            "file"
+        }
         _ => return,
     };
     let Some(old) = xml.get_raw(n, key).and_then(|v| v.strip_prefix("$data/")) else {
         return;
     };
+    let sound = key == "file" || xml.tag(n) == "sounds";
     let new = match old {
         "vehicles/johnDeere/series7810/sounds/series7810.xml" => {
             "vehicles/johnDeere/series7R/sounds/series7R.xml"
@@ -69,10 +76,21 @@ pub(super) fn remap(xml: &mut Document, n: NodeId, data: &Path, log: &mut Vec<St
         "vehicles/claas/orbis750/orbis750.xml" => "vehicles/kemper/plus375/plus375.xml",
         "vehicles/claas/lexion8000/lexion8000.xml" => "vehicles/claas/lexion8900/lexion8900.xml",
         "vehicles/claas/trion750/trion750.xml" => "vehicles/claas/lexion6900/lexion6900.xml",
+        _ if sound => "",
         _ => return,
     };
-    if !data.join(old).is_file() && data.join(new).is_file() {
+    let file = data.join(old);
+    if file.is_file() || (sound && old.ends_with(".wav") && file.with_extension("ogg").is_file()) {
+        return;
+    }
+    let available = !new.is_empty() && data.join(new).is_file();
+    if sound {
+        let replacement = available.then(|| format!("$data/{new}"));
+        super::super::missing_sound(log, &format!("$data/{old}"), replacement.as_deref());
+    } else if available {
         log.push(format!("LS25-Ersatz für {old} → {new}"));
+    }
+    if available {
         xml.set(n, key, &format!("$data/{new}"));
     }
 }
