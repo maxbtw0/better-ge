@@ -413,13 +413,6 @@ impl MapDocument {
     fn rasters_pending(&self) -> bool {
         self.terrain_layers().is_some_and(|l| !l.layers.is_empty())
     }
-
-    /// `<File fileId=id>`-Element.
-    fn file_element(&self, id: u32) -> Option<NodeId> {
-        let doc = self.document();
-        let files = doc.find(doc.root(), "Files")?;
-        doc.children(files).find(|&f| doc.tag(f) == "File" && doc.get(f, "fileId").and_then(|v| v.trim().parse::<u32>().ok()) == Some(id))
-    }
 }
 
 /// Leere Weights (alle Texel → Standard-Layer).

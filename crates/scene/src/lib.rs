@@ -39,6 +39,7 @@ pub mod material_replace;
 mod terrain_layers;
 pub mod ground_textures;
 mod foliage_layers;
+pub mod foliage_edit;
 pub mod fields;
 pub mod insert;
 mod planes;
@@ -59,7 +60,7 @@ pub use render::{group_by_shape, ExtractOptions, LocalLight, RenderInstance, Sce
 pub use selection::Selection;
 pub use tables::{CustomMap, FileEntry, InstanceParameter, Material, MaterialTexture};
 pub use terrain_layers::{join_layer_attributes, split_layer_attributes, LayerAttributeDef, LayerAttributeKind, CombinedLayer, CombinedOverlayLayer, DisplacementLayerDef, DistanceTexture, GroundDetailDef, OverlayLayer, TerrainLayer, TerrainLayers, DEFAULT_GROUND_CHANNELS};
-pub use foliage_layers::{FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
+pub use foliage_layers::{max_types, FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 pub use fields::{Field, FieldPoint, FieldSet};
 pub use insert::{InsertKind, Primitive};
 pub use placeable::{PlaceableXml, XmlSource};

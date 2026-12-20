@@ -105,7 +105,7 @@ impl PlaneImage {
 pub(crate) struct LoadedPlane {
     pub def: PlaneDef,
     pub image: PlaneImage,
-    cache: Option<GdmChunkCache>,
+    pub(crate) cache: Option<GdmChunkCache>,
     /// Seit Laden/Speichern geändert.
     pub dirty: bool,
 }
@@ -114,6 +114,9 @@ pub(crate) struct LoadedPlane {
 #[derive(Default)]
 pub(crate) struct Planes {
     pub loaded: HashMap<u32, LoadedPlane>,
+    /// Foliage-Density-Maps (Pfade) beim ersten Strukturumbau bzw. letzten Speichern; fehlt eine davon später im
+    /// FoliageSystem, löscht Speichern an derselben Stelle die Datei.
+    pub saved_foliage_files: Option<Vec<PathBuf>>,
 }
 
 /// Eine Änderung (Rechteck vorher/nachher), Teil eines Undo-Eintrags.

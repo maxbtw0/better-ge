@@ -74,7 +74,7 @@ pub struct SaveReport {
     pub rasters: Vec<PathBuf>,
     /// Beim Speichern selbst gekochte Kollisionsdaten (fehlende `tm`/`cm`-Attachments).
     pub cooked: crate::cooking::CookStats,
-    /// Gelöschte Weight-Maps entfernter Terrain-Layer.
+    /// Gelöschte Weight-Maps entfernter Terrain-Layer und Density Maps entfernter Foliage-Layer.
     pub deleted_weights: Vec<PathBuf>,
 }
 
@@ -1198,6 +1198,15 @@ impl MapDocument {
                     || self.doc.parent(n).is_some_and(|p| self.doc.tag(p) == "Layers")
             });
         }
+        if !c.foliage_changed {
+            c.foliage_changed = c.attributes_changed.iter().any(|&n| {
+                matches!(self.doc.tag(n), "FoliageSystem" | "FoliageMultiLayer" | "FoliageType")
+                    || self.doc.parent(n).is_some_and(|p| matches!(self.doc.tag(p), "FoliageSystem" | "FoliageMultiLayer"))
+            });
+        }
+        if c.foliage_changed {
+            self.refresh_plane_defs();
+        }
         c.normalize();
         c
     }
@@ -1915,12 +1924,14 @@ impl MapDocument {
         let moved = self.i3d_path.as_deref().is_none_or(|p| !same_file(p, &target));
         if !moved {
             report.deleted_weights = self.delete_removed_weight_files();
+            report.deleted_weights.extend(self.delete_removed_foliage_files());
         }
         self.i3d_path = Some(target);
         if moved {
             self.rebuild_tables();
         }
         self.rasters.saved_weight_files = Some(self.weight_paths());
+        self.mark_foliage_files_saved();
         self.mark_rasters_saved();
         self.history.saved_id = self.history.top_id();
         Ok(report)

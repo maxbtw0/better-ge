@@ -105,6 +105,9 @@ pub struct ChangeSet {
     /// Terrain-Textur-Layer (`<Layers>`-Kinder, deren Dateien oder Einstellungen) haben sich geändert: Layer-Tabelle,
     /// Texturen und die (ggf. umnummerierten) Weights neu übernehmen.
     pub terrain_layers_changed: bool,
+    /// `<FoliageSystem>` (MultiLayer, FoliageTypes) oder eine Foliage-Density-Map wurde strukturell geändert
+    /// (Typ hinzugefügt/gelöscht, Kanäle umgebaut): Foliage neu laden.
+    pub foliage_changed: bool,
     /// shapeIds, deren Spline-CVs sich geändert haben.
     pub splines_changed: Vec<u32>,
     /// shapeIds, deren Shapes-Entity ersetzt, angelegt oder entfernt wurde (Mesh neu hochladen).

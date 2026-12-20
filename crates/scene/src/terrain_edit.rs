@@ -70,6 +70,8 @@ pub(crate) enum RasterDelta {
     Weights { rect: [usize; 4], before: Vec<WeightTexel>, after: Vec<WeightTexel> },
     /// Layer eingefügt/gelöscht (`None` = noch keine Weights).
     WeightLayout { before: Option<Arc<WeightLayout>>, after: Option<Arc<WeightLayout>> },
+    /// Data Plane strukturell umgebaut oder angelegt/entfernt (`None` = nicht geladen bzw. nicht vorhanden).
+    Plane { file_id: u32, before: Option<Arc<crate::foliage_edit::PlaneSnapshot>>, after: Option<Arc<crate::foliage_edit::PlaneSnapshot>> },
 }
 
 /// Offener Pinselstrich: Vorher-Zustand je berührter Kachel.
@@ -466,6 +468,9 @@ impl MapDocument {
                 }
                 RasterDelta::WeightLayout { before, after } => {
                     self.set_weight_layout(if undo { before.as_deref() } else { after.as_deref() });
+                }
+                RasterDelta::Plane { file_id, before, after } => {
+                    self.set_plane_snapshot(*file_id, if undo { before.as_deref() } else { after.as_deref() });
                 }
                 RasterDelta::Weights { rect, before, after } => {
                     let Some(s) = &mut self.rasters.weights else { continue };
