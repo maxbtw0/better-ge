@@ -105,6 +105,7 @@ pub(super) struct Question {
 }
 
 pub(super) struct Resolver<'a> {
+    pub catalog: Option<&'a catalog::Catalog>,
     pub paths: &'a PathConfig,
     pub old: &'a Path,
     pub root: &'a Path,
@@ -124,6 +125,7 @@ impl<'a> Resolver<'a> {
         default: Choice,
     ) -> Self {
         Self {
+            catalog: None,
             paths,
             old,
             root,
@@ -189,6 +191,9 @@ impl<'a> Resolver<'a> {
     }
 
     fn templates(&mut self) -> &BTreeSet<String> {
+        if let Some(index) = self.catalog.filter(|c| !c.sounds.is_empty()) {
+            return &index.sounds;
+        }
         self.templates.get_or_insert_with(|| {
             let mut names = BTreeSet::new();
             if let Ok(doc) = read(&self.paths.data_dir.join("sounds/soundTemplates.xml")) {
@@ -279,7 +284,7 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 if target.is_none() && template.is_none() && xml.tag(n) != "topArm" {
-                    target = similar(data, &rel);
+                    target = similar(data, &rel, self.catalog);
                     if target.is_some() {
                         reason = Some(format!(
                             "{}Ähnlicher Dateiname, Funktion prüfen",
@@ -434,7 +439,7 @@ fn safe(rel: &str) -> bool {
 
 // Limit fuzzy matches to the same asset family, extension and side.
 // Never choose arbitrarily between equally close files.
-fn similar(data: &Path, rel: &str) -> Option<String> {
+fn similar(data: &Path, rel: &str, catalog: Option<&catalog::Catalog>) -> Option<String> {
     let path = Path::new(rel);
     let folder = path.parent()?;
     if folder.as_os_str().is_empty() || rel.starts_with("shared/wheels/") {
@@ -445,8 +450,16 @@ fn similar(data: &Path, rel: &str) -> Option<String> {
         return None;
     }
     let mut scores = Vec::new();
-    for entry in fs::read_dir(data.join(folder)).ok()?.flatten() {
-        let file = entry.path();
+    let candidates: Box<dyn Iterator<Item = PathBuf> + '_> = match catalog {
+        Some(index) => Box::new(index.siblings(folder).map(|p| data.join(p))),
+        None => Box::new(
+            fs::read_dir(data.join(folder))
+                .ok()?
+                .flatten()
+                .map(|e| e.path()),
+        ),
+    };
+    for file in candidates {
         if file.extension() != path.extension() || !file.is_file() {
             continue;
         }
@@ -483,7 +496,7 @@ fn similar(data: &Path, rel: &str) -> Option<String> {
             scores.push((
                 distance,
                 folder
-                    .join(entry.file_name())
+                    .join(file.file_name()?)
                     .to_string_lossy()
                     .replace('\\', "/"),
             ));

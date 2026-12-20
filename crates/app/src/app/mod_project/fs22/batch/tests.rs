@@ -1642,6 +1642,7 @@ fn tractor_original_sound_copy() -> Result<()> {
         true,
         Some(&tx),
         Choice::Keep,
+        None,
     )?;
     drop(tx);
     replies.join().unwrap();
@@ -1656,7 +1657,15 @@ fn tractor_original_sound_copy() -> Result<()> {
     assert!(sounds.contains("honkJohnDeere6250R"));
     assert!(dest.join(format!("{prefix}series7810_loop.gls")).is_file());
     let kept = temp_dir("tractor_keep").join("FS25_JohnDeere7030premium");
-    plan.convert_to(&kept, &paths, &old_data(&paths), true, None, Choice::Keep)?;
+    plan.convert_to(
+        &kept,
+        &paths,
+        &old_data(&paths),
+        true,
+        None,
+        Choice::Keep,
+        None,
+    )?;
     let original = read(&kept.join("johndeere7030premium.xml"))?.write();
     assert!(original.contains("$data/vehicles/johnDeere/series7810/sounds/series7810.xml"));
     assert!(original.contains("$data/shared/assets/starfire.i3d"));

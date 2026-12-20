@@ -381,18 +381,29 @@ impl Shared {
     }
 }
 
-pub(super) fn colors(old: &Path, data: &Path, meta: &Document) -> Result<BTreeMap<String, String>> {
+pub(super) fn colors(
+    old: &Path,
+    data: &Path,
+    meta: &Document,
+    catalog: Option<&catalog::Catalog>,
+) -> Result<BTreeMap<String, String>> {
     let mut colors = BTreeMap::new();
     let brands = old.join("shared/brandColors.xml");
     let templates = data.join("shared/brandMaterialTemplates.xml");
     if !templates.is_file() {
         return Ok(colors);
     }
-    let library = read(&templates)?;
-    let names = library
-        .iter_tag("template")
-        .filter_map(|n| library.get_raw(n, "name"))
-        .collect::<BTreeSet<_>>();
+    let fallback;
+    let names = if let Some(index) = catalog.filter(|c| !c.brands.is_empty()) {
+        &index.brands
+    } else {
+        let library = read(&templates)?;
+        fallback = library
+            .iter_tag("template")
+            .filter_map(|n| library.get_raw(n, "name").map(str::to_owned))
+            .collect::<BTreeSet<_>>();
+        &fallback
+    };
     let old_doc = if brands.is_file() {
         Some(read(&brands)?)
     } else {

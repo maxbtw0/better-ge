@@ -1,5 +1,6 @@
 use super::*;
 
+mod catalog;
 mod compat;
 mod dependencies;
 mod loops;
@@ -286,7 +287,7 @@ impl Plan {
         old: &Path,
         materials: bool,
     ) -> Result<String> {
-        self.convert_to(dest, paths, old, materials, None, Choice::Substitute)
+        self.convert_to(dest, paths, old, materials, None, Choice::Substitute, None)
     }
 
     fn convert_to(
@@ -297,6 +298,7 @@ impl Plan {
         materials: bool,
         ask: Option<&std::sync::mpsc::Sender<Question>>,
         default: Choice,
+        catalog: Option<&catalog::Catalog>,
     ) -> Result<String> {
         if !self.errors.is_empty() {
             return Err(self.errors.join("\n").into());
@@ -357,8 +359,9 @@ impl Plan {
             .collect::<BTreeSet<_>>();
         let mut generated = vehicle::Details::default();
         let mut resolver = Resolver::new(paths, old, root, ask, default);
+        resolver.catalog = catalog;
         let mut shared = compat::Shared::default();
-        let legacy_colors = compat::colors(old, &paths.data_dir, &meta)?;
+        let legacy_colors = compat::colors(old, &paths.data_dir, &meta, catalog)?;
         let mut jobs = self.jobs.clone();
         let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
@@ -866,6 +869,8 @@ fn copy(src: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) struct Dialog {
+    catalog: catalog::Panel,
+    old_data: Option<PathBuf>,
     source: PathBuf,
     plan: std::sync::Arc<Plan>,
     materials: bool,
@@ -887,6 +892,8 @@ impl Dialog {
         let plan = Plan::scan_with_data(desc, &paths.data_dir)?;
         let selected = plan.first().unwrap_or_default();
         Ok(Self {
+            catalog: Default::default(),
+            old_data: None,
             source: source.into(),
             plan: plan.into(),
             materials: true,
@@ -928,12 +935,19 @@ impl Dialog {
         let busy = self.worker.is_some();
         let done = self.dest.is_some() && !busy;
         let modal = egui::Modal::new(egui::Id::new("fs22-pack")).show(ctx, |ui| {
-            let old = if fs22_dir.as_os_str().is_empty() {
-                crate::config::detect_fs22(paths.data_dir.parent().unwrap_or(&paths.data_dir))
-            } else {
-                fs22_dir.to_owned()
-            }
-            .join("data");
+            let old = self
+                .old_data
+                .get_or_insert_with(|| {
+                    if fs22_dir.as_os_str().is_empty() {
+                        crate::config::detect_fs22(
+                            paths.data_dir.parent().unwrap_or(&paths.data_dir),
+                        )
+                    } else {
+                        fs22_dir.to_owned()
+                    }
+                    .join("data")
+                })
+                .clone();
             self.body(ui, paths, &old, busy, done, &mut close, &mut open)
         });
         (
@@ -1021,6 +1035,9 @@ impl Dialog {
         ui.separator();
         if self.log.is_none() {
             ui.label(self.plan.summary(0));
+            if !busy {
+                self.catalog.ui(ui, &paths.data_dir);
+            }
         }
         egui::ScrollArea::vertical()
             .max_height(ui.ctx().content_rect().height() * 0.48)
@@ -1079,7 +1096,7 @@ impl Dialog {
                     if ui.button("Szene öffnen").clicked(){*open=Some(self.dest.as_ref().unwrap().join(&self.selected));*close=true;}
                 }else if self.log.is_some(){
                     if ui.button("Zurück").clicked(){self.log=None;}
-                }else if ui.add_enabled(self.plan.errors.is_empty(),egui::Button::new("Alle konvertieren …")).clicked(){
+                }else if ui.add_enabled(!self.catalog.busy() && self.plan.errors.is_empty(),egui::Button::new("Alle konvertieren …")).clicked(){
                     let name=suggested_name(&self.source.file_stem().unwrap_or_default().to_string_lossy());
                     let dialog=rfd::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name);
                     if let Some(dest)=crate::file_dialog::with_dir(dialog,self.source.parent().unwrap()).save_file(){
@@ -1087,12 +1104,13 @@ impl Dialog {
                         let plan=self.plan.clone();
                         let paths=paths.clone();
                         let materials=self.materials;
+                        let catalog=self.catalog.index();
                         ui.ctx().request_repaint();
                         let old=old.to_owned();
                         let (tx,rx)=std::sync::mpsc::channel();
                         self.questions=Some(rx);
                         self.worker=Some(std::thread::spawn(move||{
-                            plan.convert_to(&dest,&paths,&old,materials,Some(&tx),Choice::Keep).map_err(|e|e.to_string())
+                            plan.convert_to(&dest,&paths,&old,materials,Some(&tx),Choice::Keep,catalog.as_deref()).map_err(|e|e.to_string())
                         }));
                     }
                 }
