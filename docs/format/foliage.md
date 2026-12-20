@@ -51,9 +51,9 @@ Code: `crates/scene/src/foliage_edit.rs`, UI `crates/app/src/panels/foliage_laye
   (`0`) genau 1. Zustandskanäle = `numChannels − numTypeIndexChannels`, ein Typ braucht max(`densityMapChannelOffset +
   numDensityMapChannels`) seiner Foliage-XML (Basegame: 4, Früchte mit Kraut 5, Steine 3). Zusammen ≤ 16 [H GE].
 - **Hinzufügen** hängt den Typ an (Index = Anzahl + 1), die GDM bleibt unverändert. **Neue Density Map:** eigener
-  `<FoliageMultiLayer>`, leere GDM (Header wie Basegame: Einzeltyp 1 Bereich, sonst Grenze bei den Typ-Kanälen).
+  `<FoliageMultiLayer>`, leere GDM (Header wie Basegame: Einzeltyp 1 Bereich, sonst Grenze bei den Typ-Kanälen) [GE, T19a: decoBushEU malbar].
 - **Limit erhöhen / Kanäle umbauen:** GDM wird Pixel für Pixel umgerechnet (`typ | zustand << neueTypKanäle`),
-  `numChannels`, `numTypeIndexChannels`, `compressionChannels` angepasst [H: GE-Test T19b].
+  `numChannels`, `numTypeIndexChannels`, `compressionChannels` angepasst [GE, T19b: 6 → 7 Typ-Kanäle, Weizen/Zwiebel ok].
 - **Typ löschen:** Pixel des Typs → 0, spätere Indizes −1; letzter Typ löscht den ganzen Layer, die GDM-Datei beim
   Speichern an derselben Stelle.
 

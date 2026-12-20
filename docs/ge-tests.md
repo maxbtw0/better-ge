@@ -419,3 +419,8 @@ südlich davon (z ≈ −690).
 2. Reifer Weizen und reife Zwiebeln in den Kreisen? Sieht die vorhandene Wiese/Deko-Foliage der Map aus wie in mapUS
    (Typindizes und Zustände blieben erhalten)?
 3. Speichern im GE, dann prüfe ich, ob `densityMap_fruits.gdm` unverändert bleibt.
+
+**Ergebnis (Nutzer, GE):** ✅ Beide Maps laden fehlerfrei. T19a: `decoBushEU` aus der neuen Density Map lässt sich im GE
+malen. T19b: Kreise mit reifem Weizen und reifen Zwiebeln sind zu sehen, die Map mit 12 Kanälen / 7 Typ-Kanälen
+funktioniert. Damit ist **verifiziert**: neuer FoliageType hinten angehängt, neue Einzeltyp-Density-Map und das
+Umschreiben auf mehr Typ-Kanäle („Limit erhöhen“) nimmt der GE an.
