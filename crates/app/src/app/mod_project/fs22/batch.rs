@@ -318,7 +318,11 @@ impl Plan {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
                 if let Some(key) = meta.get_raw(n, "name").map(str::to_ascii_lowercase) {
-                    if key == "configuration_mirrors" || !keys.insert(key.clone()) {
+                    if matches!(
+                        key.as_str(),
+                        "configuration_mirrors" | "configuration_tines"
+                    ) || !keys.insert(key.clone())
+                    {
                         log.push(format!("Doppelter Spracheintrag ausgelassen – {key}"));
                         meta.remove(n)?;
                     }

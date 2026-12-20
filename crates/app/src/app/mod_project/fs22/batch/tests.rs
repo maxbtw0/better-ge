@@ -2,6 +2,144 @@ use super::*;
 use crate::references::tests::temp_dir;
 
 #[test]
+#[ignore = "Lokale Radlader- und Werkzeugpakete"]
+fn loader_lights_sounds_and_components() -> Result<()> {
+    let paths = PathConfig::default();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let out = std::env::var_os("BETTERGE_IMPLEMENT_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("loader"));
+    let mut failures = vec![];
+    for model in ["schaeffer2033", "schaefferSWH_tools"] {
+        let folder = format!("FS22_{model}_betterGE");
+        let mut src = samples.join(&folder);
+        if !src.exists() {
+            src = PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+                .join("Desktop")
+                .join(folder);
+        }
+        let dest = out.join(format!("FS25_{model}"));
+        let plan = Plan::scan(&src.join("modDesc.xml"))?;
+        plan.write(&dest, &paths, &old_data(&paths), true)?;
+        for (scene, entries) in &plan.jobs {
+            let doc = read(&dest.join(scene))?;
+            let map = scene::MapDocument::from_document(doc.clone(), None, paths.clone());
+            for n in doc
+                .iter_tag("Shape")
+                .filter(|&n| doc.get_raw(n, "name") == Some("zGreiferCol"))
+            {
+                if doc.get_raw(n, "collisionMask").is_some()
+                    || doc.get_raw(n, "collisionFilterGroup").is_none()
+                {
+                    failures.push("Kollision");
+                }
+            }
+            for entry in entries {
+                let x = read(&dest.join(&entry.path))?;
+                if x.write().contains("HONK_JD8400R") || x.write().contains("hydraulic_loop_01.ogg")
+                {
+                    failures.push("Sound");
+                }
+                for n in x.iter_tag("defaultLight") {
+                    if let Some(link) = x.get_raw(n, "shaderNode") {
+                        if doc.tag(placeable::resolve(&x, &map, link)?) != "Shape" {
+                            failures.push("Licht");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale LS22-Testmods und Spielinstallationen"]
+fn shared_decals_and_rotating_discs() -> Result<()> {
+    let paths = PathConfig::default();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let out = std::env::var_os("BETTERGE_IMPLEMENT_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("implements"));
+    let mut failures = Vec::new();
+    for model in ["Stego_Pack", "meyerSauzahn5000"] {
+        let desc = samples.join(format!("FS22_{model}_betterGE/modDesc.xml"));
+        let dest = out.join(format!("FS25_{model}"));
+        let plan = Plan::scan(&desc)?;
+        plan.write(&dest, &paths, &old_data(&paths), true)?;
+        for (scene, entries) in &plan.jobs {
+            let doc = read(&dest.join(scene))?;
+            for entry in entries {
+                let xml = read(&dest.join(&entry.path))?;
+                if model == "Stego_Pack" {
+                    for n in doc.iter_tag("Shape").filter(|&n| {
+                        doc.get_raw(n, "name")
+                            .is_some_and(|v| v.ends_with("_saphir"))
+                    }) {
+                        let mat = doc
+                            .iter_tag("Material")
+                            .find(|&m| {
+                                doc.get_raw(m, "materialId") == doc.get_raw(n, "materialIds")
+                            })
+                            .unwrap();
+                        if doc.get_raw(mat, "customShaderVariation") != Some("vmaskUV2_normalUV3")
+                            || doc
+                                .children(mat)
+                                .filter(|&c| doc.tag(c) == "Custommap")
+                                .count()
+                                < 3
+                        {
+                            failures.push("Saphir-Details");
+                        }
+                    }
+                    if xml.write().contains("MEADOW_ROLLER_WORK") {
+                        failures.push("Rollgeräusch");
+                    }
+                    if xml.iter_tag("configuration").any(|n| {
+                        matches!(
+                            xml.get_raw(n, "name"),
+                            Some("baseMaterial" | "designMaterial")
+                        )
+                    }) {
+                        failures.push("Konfigurationssatz");
+                    }
+                } else {
+                    let discs = doc
+                        .iter_tag("Material")
+                        .filter(|&m| doc.get_raw(m, "customShaderVariation") == Some("uvTransform"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(discs.len(), 2);
+                    for mat in discs {
+                        if !doc.children(mat).any(|n| {
+                            doc.get_raw(n, "name") == Some("uvCenterSize")
+                                && doc.get_raw(n, "value") == Some("0.5 -0.5 1 1")
+                        }) {
+                            failures.push("UV-Drehpunkt");
+                        }
+                    }
+                    if xml.iter_tag("randomlyMovingPart").any(|n| {
+                        xml.get_raw(n, "preset") != Some("CULTIVATOR")
+                            || xml.get_raw(n, "speedScale") != Some("0.4")
+                            || xml.get_raw(n, "rotMax") != Some("5")
+                    }) {
+                        failures.push("Federzinken");
+                    }
+                    if read(&dest.join("modDesc.xml"))?
+                        .write()
+                        .contains("configuration_tines")
+                    {
+                        failures.push("Sprachschlüssel");
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    Ok(())
+}
+
+#[test]
 #[ignore = "Lokale Favorit- und Dutch-Shed-Packs"]
 fn favorit_and_dutch() -> Result<()> {
     let paths = PathConfig::default();

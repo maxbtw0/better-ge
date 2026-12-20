@@ -39,6 +39,14 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
             "3145728" => "PLAYER_VEHICLE_TRIGGER",
             "2097152" => "VEHICLE_TRIGGER",
             "524288" => "TIP_BLOCKING_COL",
+            _ if vehicle
+                && !trigger
+                && xml.get_raw(n, "dynamic") == Some("true")
+                && xml.get_raw(n, "compound") == Some("true")
+                && xml.parent(n).is_some_and(|p| xml.tag(p) == "Scene") =>
+            {
+                "VEHICLE"
+            }
             _ => {
                 log.push(format!(
                     "Prüfen – {} mit alter Maske {mask}",
@@ -573,7 +581,7 @@ pub(super) fn dashboards(
 
 // Move the entire UV set by one integer offset. Never use fract() per vertex:
 // normal maps and vmasks must retain their interpolation across tile edges.
-fn dry(uv: &mut [[f32; 2]]) {
+fn dry(uv: &mut [[f32; 2]]) -> f32 {
     let v = uv.iter().map(|p| p[1]).fold(0.0f32, f32::max);
     if v > 0. {
         let shift = v.ceil();
@@ -581,6 +589,35 @@ fn dry(uv: &mut [[f32; 2]]) {
             p[1] -= shift;
         }
     }
+    v.ceil()
+}
+
+// Rotation uses absolute UV coordinates. A whole-tile translation preserves
+// the sampled texture only if its pivot moves by exactly the same amount.
+fn shift_pivot(xml: &mut Document, mat: NodeId, shift: f32) -> Result<()> {
+    let existing = xml
+        .children(mat)
+        .find(|&n| xml.get_raw(n, "name") == Some("uvCenterSize"));
+    let raw = existing
+        .and_then(|n| xml.get_raw(n, "value"))
+        .unwrap_or("0.5 0.5 1 1");
+    let mut values = raw
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if values.len() != 4 {
+        return Err("Ungültiges UV-Drehzentrum".into());
+    }
+    values[1] = (values[1].parse::<f32>()? - shift).to_string();
+    let param = if let Some(n) = existing {
+        n
+    } else {
+        let n = xml.create_element_with("CustomParameter", &[("name", "uvCenterSize")]);
+        xml.append_child(mat, n)?;
+        n
+    };
+    xml.set(param, "value", &values.join(" "));
+    Ok(())
 }
 
 #[derive(Default)]
@@ -656,7 +693,22 @@ pub(super) fn materials(
                 .and_then(|id| mats.get(&id))
                 .is_some_and(|&m| source.get_raw(m, "customShaderVariation") == Some("staticLight"))
         });
-        if ids.len() != 1 || (!lights && nodes.iter().any(|&n| material(n) != material(nodes[0]))) {
+        // Plain decals can share geometry while selecting different logo textures.
+        let decals = nodes.iter().all(|&n| {
+            material(n)
+                .parse::<u32>()
+                .ok()
+                .and_then(|id| mats.get(&id))
+                .is_some_and(|&m| {
+                    matches!(
+                        source.get_raw(m, "customShaderVariation"),
+                        Some("Decal" | "Decal_normalThirdUV")
+                    )
+                })
+        });
+        if ids.len() != 1
+            || (!lights && !decals && nodes.iter().any(|&n| material(n) != material(nodes[0])))
+        {
             log.push(format!(
                 "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
             ));
@@ -684,9 +736,12 @@ pub(super) fn materials(
         } else {
             vec![Tile::Base]
         };
-        if let Some(uv) = mesh.uvs[0].as_mut() {
-            dry(uv);
-        }
+        let shift = mesh.uvs[0].as_deref_mut().map(dry).unwrap_or_default();
+        let pivot_shift = if matches!(old, "uvRotate" | "uvRotate_colorMask") {
+            shift
+        } else {
+            0.0
+        };
         if tiles.len() > 1 {
             split_count += 1;
         }
@@ -710,11 +765,11 @@ pub(super) fn materials(
                     Tile::Base => "base".into(),
                 };
                 let slot = format!("{name}_{orig}_{suffix}");
-                let key = (orig, tile);
+                let key = (orig, tile, pivot_shift.to_bits());
                 let newid = if let Some(&v) = created.get(&key) {
                     v
                 } else {
-                    let (node, newid) = if !created.keys().any(|&(k, _)| k == orig) {
+                    let (node, newid) = if !created.keys().any(|&(k, _, _)| k == orig) {
                         (m, orig)
                     } else {
                         let n = xml.copy_subtree(&source, m)?;
@@ -728,6 +783,9 @@ pub(super) fn materials(
                         xml.set(node, "name", &slot);
                     }
                     apply(xml, node, tile, library, log)?;
+                    if pivot_shift != 0.0 {
+                        shift_pivot(xml, node, pivot_shift)?;
+                    }
                     created.insert(key, newid);
                     newid
                 };
@@ -772,7 +830,7 @@ pub(super) fn materials(
         return Ok(None);
     }
     for (&id, &n) in &mats {
-        if !created.keys().any(|&(k, _)| k == id)
+        if !created.keys().any(|&(k, _, _)| k == id)
             && !xml.iter_tag("Shape").any(|s| {
                 xml.get_raw(s, "materialIds")
                     .unwrap_or("")
@@ -1117,6 +1175,18 @@ impl Slots {
                         set_color(x, option, slot, value)?;
                     }
                 }
+            }
+        }
+        for n in x.iter_tag("configuration").collect::<Vec<_>>() {
+            let Some(name) = x.get_raw(n, "name") else {
+                continue;
+            };
+            if !name.starts_with("baseMaterial") && !name.starts_with("designMaterial") {
+                continue;
+            }
+            let new = name.replace("Material", "Color");
+            if x.find(root, &format!("{new}Configurations")).is_some() {
+                x.set(n, "name", &new);
             }
         }
         if count > 0 {

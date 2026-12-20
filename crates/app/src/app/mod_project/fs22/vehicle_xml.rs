@@ -126,11 +126,27 @@ pub(super) fn prepare(
                 xml.set(n, "textureFilename", &path);
             }
         }
+        if xml.tag(n) == "actionSound" {
+            if let Some(raw) = xml.get_raw(n, "file") {
+                let path = raw.replace('\\', "/");
+                if path == "$data/sounds/vehicles/hydraulic/hydraulic_loop_01.ogg"
+                    && !paths.data_dir.join(&path[6..]).is_file()
+                {
+                    if xml.get_raw(n, "template").is_none() {
+                        xml.set(n, "template", "hydraulicOpen01");
+                    }
+                    xml.remove_attr(n, "file");
+                } else if raw != path && path.starts_with("$data/") {
+                    xml.set(n, "file", &path);
+                }
+            }
+        }
         assets::remap(xml, n, &paths.data_dir, log);
         match xml.tag(n) {
             "airBlower"
             | "alarmSound"
             | "compacting"
+            | "rolling"
             | "fill"
             | "grab"
             | "knotCleaning"
@@ -155,6 +171,7 @@ pub(super) fn prepare(
                     Some("transmissionHarvester") => "transmissionHarvester01",
                     Some("SWITCH_TURNLIGHT") => "switchTurnlight",
                     Some("HEADER_ATTACH_01") => "headerAttach01",
+                    Some("HONK_JD8400R") => "honkJohnDeere8400R",
                     Some("HONK_IDEAL9T") => "honkIdeal9T",
                     Some("HONK_TRUCK") => "honkTruck",
                     Some("FORAGE_HARVESTER_NH_TOOL_START") => "forageHarvesterNewHollandToolStart",
@@ -185,8 +202,26 @@ pub(super) fn prepare(
                     .collect::<std::result::Result<Vec<_>, _>>();
                 if let Ok(v) = angles {
                     if let [a, b] = v.as_slice() {
+                        let long_pause = xml.get_raw(n, "pauseMean").is_some_and(|s| {
+                            s.split_whitespace()
+                                .filter_map(|v| v.parse::<f32>().ok())
+                                .any(|t| t >= 1.0)
+                        });
+                        let sprung = long_pause
+                            && xml.find(xml.root(), "cultivator").is_some()
+                            && xml.get_raw(n, "isSpeedDependent") == Some("true")
+                            && xml.get_raw(n, "preset").is_none();
+                        let mut angle = (b - a).abs();
+                        if sprung {
+                            // Use the slower LS25 cultivator profile for isolated deflections.
+                            angle = angle.min(5.0);
+                            xml.set(n, "preset", "CULTIVATOR");
+                            if xml.get_raw(n, "speedScale").is_none() {
+                                xml.set(n, "speedScale", "0.4");
+                            }
+                        }
                         if xml.get_raw(n, "rotMax").is_none() {
-                            xml.set(n, "rotMax", &(b - a).abs().to_string());
+                            xml.set(n, "rotMax", &angle.to_string());
                         }
                         for key in [
                             "rotMean",
@@ -198,7 +233,7 @@ pub(super) fn prepare(
                         ] {
                             xml.remove_attr(n, key);
                         }
-                        log.push("Zufallsbewegung auf Winkelbereich umgestellt, LS25-Standardzeiten prüfen".into());
+                        log.push(if sprung {"Federbewegung an LS25-Grubber angenähert, Ausschlag und Tempo prüfen"}else{"Zufallsbewegung auf Winkelbereich umgestellt, LS25-Standardzeiten prüfen"}.into());
                     }
                 }
             }
@@ -391,6 +426,57 @@ pub(super) fn prepare(
                         xml.remove_attr(n, key);
                         log.push(format!("Zapfwelle – {key} auf {target} umgestellt"));
                     }
+                }
+            }
+            "defaultLight" if xml.get_raw(n, "shaderNode").is_some() => {
+                let view = map.get_or_insert_with(|| {
+                    MapDocument::from_document(scene.clone(), None, paths.clone())
+                });
+                let Ok(group) =
+                    placeable::resolve(xml, view, xml.get_raw(n, "shaderNode").unwrap())
+                else {
+                    continue;
+                };
+                if scene.tag(group) != "TransformGroup" || xml.children(n).next().is_some() {
+                    continue;
+                }
+                let targets = scene
+                    .descendants(group)
+                    .filter(|&id| scene.tag(id) == "Shape")
+                    .filter(|&id| {
+                        scene.get_raw(id, "materialIds").is_some_and(|ids| {
+                            ids.split_whitespace().any(|mid| {
+                                scene.iter_tag("Material").any(|mat| {
+                                    scene.get_raw(mat, "materialId") == Some(mid)
+                                        && matches!(
+                                            scene.get_raw(mat, "customShaderVariation"),
+                                            Some("staticLight" | "staticLight_vertex")
+                                        )
+                                })
+                            })
+                        })
+                    })
+                    .filter_map(|id| view.index_path(id))
+                    .collect::<Vec<_>>();
+                if let Some(first) = targets.first() {
+                    let parent = xml.parent(n).unwrap();
+                    xml.set(n, "shaderNode", first);
+                    for path in targets.iter().skip(1) {
+                        let child = xml.create_element("defaultLight");
+                        let attrs = xml
+                            .attrs(n)
+                            .map(|(k, v)| (k.to_owned(), i3dxml::unescape(v).into_owned()))
+                            .collect::<Vec<_>>();
+                        for (k, v) in attrs {
+                            xml.set(child, &k, &v);
+                        }
+                        xml.set(child, "shaderNode", path);
+                        xml.append_child(parent, child)?;
+                    }
+                    log.push(format!(
+                        "Lichtgruppe auf {} statische Licht-Shapes aufgeteilt",
+                        targets.len()
+                    ));
                 }
             }
             "sharedLight" => {
