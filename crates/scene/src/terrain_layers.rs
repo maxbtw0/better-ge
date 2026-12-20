@@ -19,6 +19,8 @@ use crate::NodeId;
 /// Ein `<Layer>` (Bodentextur mit eigener Weight-Map).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainLayer {
+    /// Das `<Layer>`-Element.
+    pub node: Option<NodeId>,
     pub name: String,
     /// `detailMapId` → Diffuse (sRGB).
     pub detail: Option<PathBuf>,
@@ -43,6 +45,8 @@ pub struct TerrainLayer {
 /// Ein `<CombinedLayer name layers="a;b" noiseFrequency>`: Malwerkzeug-Gruppe aus Varianten.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombinedLayer {
+    /// Das `<CombinedLayer>`-Element.
+    pub node: Option<NodeId>,
     pub name: String,
     /// Namen der `<Layer>` (Reihenfolge wie in der Datei).
     pub layers: Vec<String>,
@@ -141,6 +145,50 @@ impl GroundDetailDef {
     }
 }
 
+/// Typ eines `<LayerAttribute>` (Werte im `attributes`-Attribut der `<Layer>`, durch Leerzeichen getrennt).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayerAttributeKind {
+    /// `float_linearRGB`: drei Zahlen (linear).
+    Color,
+    Float { min: Option<f32>, max: Option<f32> },
+    /// `enum`: (Name, Wert) aus `enumValues="field:0;dirt:1;…"`.
+    Enum(Vec<(String, i32)>),
+}
+
+/// Ein `<LayerAttribute name type …>` aus `<LayerAttributes>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerAttributeDef {
+    pub name: String,
+    pub kind: LayerAttributeKind,
+}
+
+impl LayerAttributeDef {
+    /// Anzahl Zahlen im `attributes`-Wert.
+    pub fn width(&self) -> usize {
+        match self.kind {
+            LayerAttributeKind::Color => 3,
+            _ => 1,
+        }
+    }
+}
+
+/// Zerlegt `attributes` nach den Definitionen: je Definition ihre Zahlen (fehlende = 0).
+pub fn split_layer_attributes(defs: &[LayerAttributeDef], value: &str) -> Vec<Vec<f32>> {
+    let mut it = value.split_ascii_whitespace().map(|v| v.parse::<f32>().unwrap_or(0.0));
+    defs.iter().map(|d| (0..d.width()).map(|_| it.next().unwrap_or(0.0)).collect()).collect()
+}
+
+/// Gegenstück zu [`split_layer_attributes`] (Zahlen wie GE: kürzeste Darstellung, höchstens 3 Nachkommastellen).
+pub fn join_layer_attributes(values: &[Vec<f32>]) -> String {
+    values.iter().flatten().map(|v| fmt_attr(*v)).collect::<Vec<_>>().join(" ")
+}
+
+fn fmt_attr(v: f32) -> String {
+    let s = format!("{:.3}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
 /// Alle Textur-Layer eines Terrains.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerrainLayers {
@@ -149,6 +197,8 @@ pub struct TerrainLayers {
     /// `<Layer>` in Dokumentreihenfolge (Index = Layer-Index im Renderer).
     pub layers: Vec<TerrainLayer>,
     pub combined: Vec<CombinedLayer>,
+    /// `<LayerAttributes>`: Bedeutung der Zahlen im `attributes`-Wert der `<Layer>`.
+    pub attribute_defs: Vec<LayerAttributeDef>,
     /// `<OverlayLayer>` in Dokumentreihenfolge (Index = Overlay-Index im Renderer).
     pub overlays: Vec<OverlayLayer>,
     pub combined_overlays: Vec<CombinedOverlayLayer>,
@@ -253,6 +303,7 @@ impl MapDocument {
                     let (detail, normal, height, weight) = (file("detailMapId"), file("normalMapId"), file("heightMapId"), file("weightMapId"));
                     let displacement = file("displacementMapId");
                     out.layers.push(TerrainLayer {
+                        node: Some(c),
                         name: doc.get(c, "name").map(|s| s.into_owned()).unwrap_or_default(),
                         detail,
                         normal,
@@ -265,7 +316,26 @@ impl MapDocument {
                         unresolved,
                     });
                 }
+                "LayerAttributes" => {
+                    for a in doc.children(c).filter(|&a| doc.tag(a) == "LayerAttribute") {
+                        let kind = match doc.get(a, "type").as_deref() {
+                            Some("float_linearRGB") => LayerAttributeKind::Color,
+                            Some("enum") => LayerAttributeKind::Enum(
+                                text(a, "enumValues")
+                                    .split(';')
+                                    .filter_map(|e| {
+                                        let (n, v) = e.split_once(':')?;
+                                        Some((n.trim().to_string(), v.trim().parse().ok()?))
+                                    })
+                                    .collect(),
+                            ),
+                            _ => LayerAttributeKind::Float { min: num(a, "minValue"), max: num(a, "maxValue") },
+                        };
+                        out.attribute_defs.push(LayerAttributeDef { name: text(a, "name"), kind });
+                    }
+                }
                 "CombinedLayer" => out.combined.push(CombinedLayer {
+                    node: Some(c),
                     name: doc.get(c, "name").map(|s| s.into_owned()).unwrap_or_default(),
                     layers: doc
                         .get(c, "layers")
@@ -395,7 +465,7 @@ mod tests {
         let g = &l.layers[1];
         assert_eq!((g.unit_size, g.blend_contrast), (1.0, 0.2), "Standardwerte");
         assert_eq!(g.weight.as_deref(), Some(Path::new("C:/game/data/maps/t/grass01_weight.png")), "$data aufgelöst");
-        assert_eq!(l.combined, vec![CombinedLayer { name: "GRASS".into(), layers: vec!["grass01".into(), "grass02".into()], noise_frequency: 2.0 }]);
+        assert_eq!(l.combined, vec![CombinedLayer { node: l.combined[0].node, name: "GRASS".into(), layers: vec!["grass01".into(), "grass02".into()], noise_frequency: 2.0 }]);
         assert_eq!(l.default_fallback(), Some(1), "erster grass*-Layer");
         assert_eq!(l.fallback_by_name("stone01"), Some(0));
         assert_eq!(l.fallback_by_name("gibtsnicht"), Some(1));

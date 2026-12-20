@@ -48,6 +48,9 @@ pub enum Command {
     /// Section and entry are created (section after `<Materials>`, entries sorted by `nodeId`) and removed
     /// again when they become empty. `value` is written as is (GE: every component followed by a space).
     SetInstanceParameter { shape: NodeId, material_index: u32, name: String, value: Option<String> },
+    /// Point the attribute `attr` of any element (e.g. `detailMapId` of a terrain `<Layer>`) at the `<File>` with
+    /// `filename` (reused or created as in [`Command::SetMaterialTexture`]); `None` removes the attribute.
+    SetFileRef { node: NodeId, attr: String, filename: Option<String> },
 }
 
 impl Command {
@@ -71,6 +74,8 @@ impl Command {
             Command::SetCustomShader { filename: None, .. } => "Shader entfernen".into(),
             Command::SetInstanceParameter { name, value: Some(_), .. } => format!("Instanz-Parameter {name}"),
             Command::SetInstanceParameter { name, value: None, .. } => format!("Instanz-Parameter {name} zurücksetzen"),
+            Command::SetFileRef { attr, filename: Some(_), .. } => format!("{attr} zuweisen"),
+            Command::SetFileRef { attr, filename: None, .. } => format!("{attr} entfernen"),
         }
     }
 }
@@ -97,6 +102,9 @@ pub struct ChangeSet {
     pub heights_changed: Vec<[usize; 4]>,
     /// Rechtecke der gepackten Textur-Weights, die sich geändert haben.
     pub weights_changed: Vec<[usize; 4]>,
+    /// Terrain-Textur-Layer (`<Layers>`-Kinder, deren Dateien oder Einstellungen) haben sich geändert: Layer-Tabelle,
+    /// Texturen und die (ggf. umnummerierten) Weights neu übernehmen.
+    pub terrain_layers_changed: bool,
     /// shapeIds, deren Spline-CVs sich geändert haben.
     pub splines_changed: Vec<u32>,
     /// shapeIds, deren Shapes-Entity ersetzt, angelegt oder entfernt wurde (Mesh neu hochladen).

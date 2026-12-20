@@ -43,6 +43,24 @@ pub(crate) struct WeightStore {
 pub(crate) struct Rasters {
     pub heights: Option<HeightStore>,
     pub weights: Option<WeightStore>,
+    /// Weight-Map-Dateien beim Laden bzw. letzten Speichern. Fehlt eine davon später in den `<Layer>`, wurde ihr
+    /// Layer gelöscht: Speichern an derselben Stelle entfernt die Datei.
+    pub saved_weight_files: Option<Vec<PathBuf>>,
+}
+
+/// Vollständiger Weight-Zustand für Layer-Strukturänderungen (Bodentextur anlegen/löschen): Indizes verschieben sich,
+/// deshalb wird alles auf einmal getauscht. `packed` wird mit dem Dokument geteilt, solange nichts gemalt wird.
+#[derive(Clone)]
+pub(crate) struct WeightLayout {
+    pub packed: Arc<PackedWeights>,
+    pub dirty: Vec<Option<[usize; 4]>>,
+    pub touched: Vec<u64>,
+}
+
+impl std::fmt::Debug for WeightLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WeightLayout({}×{}, {} Layer)", self.packed.width, self.packed.height, self.dirty.len())
+    }
 }
 
 /// Änderung an einem Raster-Rechteck (Teil eines Undo-Eintrags).
@@ -50,6 +68,8 @@ pub(crate) struct Rasters {
 pub(crate) enum RasterDelta {
     Heights { rect: [usize; 4], before: Vec<u16>, after: Vec<u16> },
     Weights { rect: [usize; 4], before: Vec<WeightTexel>, after: Vec<WeightTexel> },
+    /// Layer eingefügt/gelöscht (`None` = noch keine Weights).
+    WeightLayout { before: Option<Arc<WeightLayout>>, after: Option<Arc<WeightLayout>> },
 }
 
 /// Offener Pinselstrich: Vorher-Zustand je berührter Kachel.
@@ -263,6 +283,46 @@ impl MapDocument {
         let n = self.weight_files().len();
         let touched = vec![0u64; (packed.width * packed.height).div_ceil(64)];
         self.rasters.weights = Some(WeightStore { packed: Arc::new(packed), dirty: vec![None; n], touched });
+        if self.rasters.saved_weight_files.is_none() {
+            self.rasters.saved_weight_files = Some(self.weight_paths());
+        }
+    }
+
+    /// Aufgelöste Pfade der Weight-Maps aller `<Layer>`.
+    pub(crate) fn weight_paths(&self) -> Vec<PathBuf> {
+        self.weight_files().into_iter().flatten().filter_map(|id| self.file(id).map(|f| f.path.clone())).collect()
+    }
+
+    pub(crate) fn weight_layout(&self) -> Option<Arc<WeightLayout>> {
+        self.rasters.weights.as_ref().map(|w| Arc::new(WeightLayout { packed: w.packed.clone(), dirty: w.dirty.clone(), touched: w.touched.clone() }))
+    }
+
+    /// Setzt den ganzen Weight-Zustand (Undo/Redo von Layer-Strukturänderungen).
+    pub(crate) fn set_weight_layout(&mut self, layout: Option<&WeightLayout>) {
+        self.rasters.weights = layout.map(|l| WeightStore { packed: l.packed.clone(), dirty: l.dirty.clone(), touched: l.touched.clone() });
+        if let Some(w) = &self.rasters.weights {
+            self.changes.weights_changed.push([0, 0, w.packed.width, w.packed.height]);
+        }
+        self.changes.terrain_layers_changed = true;
+        self.revision += 1;
+    }
+
+    /// Weight-Dateien gelöschter Layer entfernen (nur beim Speichern an dieselbe Stelle, nie geschützte Pfade).
+    pub(crate) fn delete_removed_weight_files(&mut self) -> Vec<PathBuf> {
+        let current = self.weight_paths();
+        let mut deleted = Vec::new();
+        {
+            for p in self.rasters.saved_weight_files.iter().flatten() {
+                if current.contains(p) || self.path_config().is_protected(p) || !p.is_file() {
+                    continue;
+                }
+                // Schlägt das fehl, bleibt nur eine unbenutzte Datei liegen.
+                if std::fs::remove_file(p).is_ok() {
+                    deleted.push(p.clone());
+                }
+            }
+        }
+        deleted
     }
 
     pub fn terrain_weights(&self) -> Option<&PackedWeights> {
@@ -403,6 +463,9 @@ impl MapDocument {
                     write_grid(&mut s.grid.write().unwrap(), *rect, if undo { before } else { after });
                     s.dirty = true;
                     self.changes.heights_changed.push(*rect);
+                }
+                RasterDelta::WeightLayout { before, after } => {
+                    self.set_weight_layout(if undo { before.as_deref() } else { after.as_deref() });
                 }
                 RasterDelta::Weights { rect, before, after } => {
                     let Some(s) = &mut self.rasters.weights else { continue };

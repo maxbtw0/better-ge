@@ -74,6 +74,8 @@ pub struct SaveReport {
     pub rasters: Vec<PathBuf>,
     /// Beim Speichern selbst gekochte Kollisionsdaten (fehlende `tm`/`cm`-Attachments).
     pub cooked: crate::cooking::CookStats,
+    /// Gelöschte Weight-Maps entfernter Terrain-Layer.
+    pub deleted_weights: Vec<PathBuf>,
 }
 
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
@@ -1190,6 +1192,12 @@ impl MapDocument {
         c.removed.retain(|&n| self.graph.pos(n).is_none());
         c.transforms_changed.retain(|&n| self.graph.pos(n).is_some());
         c.attributes_changed.retain(|&n| !self.doc.is_removed(n) && self.doc.is_element(n));
+        if !c.terrain_layers_changed {
+            c.terrain_layers_changed = c.attributes_changed.iter().any(|&n| {
+                matches!(self.doc.tag(n), "Layers" | "Layer" | "CombinedLayer" | "LayerAttributes")
+                    || self.doc.parent(n).is_some_and(|p| self.doc.tag(p) == "Layers")
+            });
+        }
         c.normalize();
         c
     }
@@ -1361,7 +1369,46 @@ impl MapDocument {
             Command::SetInstanceParameter { shape, material_index, name, value } => {
                 self.apply_instance_parameter(*shape, *material_index, name, value.as_deref())
             }
+            Command::SetFileRef { node, attr, filename } => self.apply_file_ref(*node, attr, filename.as_deref()),
         }
+    }
+
+    fn apply_file_ref(&mut self, el: NodeId, attr: &str, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
+        self.check_el(el)?;
+        if attr.is_empty() || !attr.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(SceneError::Invalid(format!("invalid attribute {attr:?}")));
+        }
+        let Some(name) = filename else {
+            let (_, delta) = history::record(&mut self.doc, [el], false, vec![el], |d| {
+                d.remove_attr(el, attr);
+                Ok::<_, SceneError>(())
+            })?;
+            return Ok((CommandOutput::default(), delta));
+        };
+        if name.is_empty() {
+            return Err(SceneError::Invalid("empty filename".into()));
+        }
+        let files = self.doc.find(self.doc.root(), "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
+        let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
+        let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
+        let mut slots = vec![el];
+        if reuse.is_none() {
+            history::parent_slots(&self.doc, files, &mut slots);
+        }
+        let (name, attr) = (name.to_string(), attr.to_string());
+        let (_, delta) = history::record(&mut self.doc, slots, reuse.is_none(), vec![el], |d| {
+            let fid = match reuse {
+                Some(f) => f,
+                None => {
+                    let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
+                    d.append_child(files, f)?;
+                    new_id
+                }
+            };
+            d.set(el, &attr, &fid.to_string());
+            Ok::<_, SceneError>(())
+        })?;
+        Ok((CommandOutput::default(), delta))
     }
 
     fn apply_custom_shader(&mut self, mat: NodeId, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
@@ -1866,10 +1913,14 @@ impl MapDocument {
             }
         }
         let moved = self.i3d_path.as_deref().is_none_or(|p| !same_file(p, &target));
+        if !moved {
+            report.deleted_weights = self.delete_removed_weight_files();
+        }
         self.i3d_path = Some(target);
         if moved {
             self.rebuild_tables();
         }
+        self.rasters.saved_weight_files = Some(self.weight_paths());
         self.mark_rasters_saved();
         self.history.saved_id = self.history.top_id();
         Ok(report)
