@@ -20,13 +20,14 @@ use crate::render_sync::RenderSync;
 use crate::settings::{self, Settings, SettingsWindow};
 use crate::textures::TextureManager;
 use crate::viewport_render::{self, ViewportResources};
-use crate::workspace::{Preset, Tab, WorkspaceLayout};
+use crate::workspace::{ClosedPlace, Preset, Tab, TabLocation, WorkspaceLayout};
 use crate::APP_NAME;
 
 mod view_menu;
 mod replace;
 mod export;
 mod mod_project;
+mod window_drag;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +142,10 @@ pub struct BetterGeApp {
     multi_viewport: bool,
     /// Startgeometrie der OS-Fenster (Builder bleibt stabil, damit egui nicht gegen den Nutzer ankämpft).
     os_spawn: HashMap<u64, egui::ViewportBuilder>,
+    /// Innenfläche jedes Fensters in Bildschirmkoordinaten (Ziel beim Ziehen von Tabs über Fenstergrenzen).
+    window_rects: HashMap<TabLocation, egui::Rect>,
+    /// Tab, der gerade über einem anderen Fenster gezogen wird.
+    cross_drag: Option<window_drag::CrossDrag>,
     save_dialog: Option<String>,
     replace: Option<replace::Dialog>,
     settings_window: Option<SettingsWindow>,
@@ -306,6 +311,8 @@ impl BetterGeApp {
             fps: FpsCounter::default(),
             multi_viewport,
             os_spawn: HashMap::new(),
+            window_rects: HashMap::new(),
+            cross_drag: None,
             save_dialog: None,
             script_window_pos: Default::default(),
             replace: None,
@@ -830,16 +837,27 @@ impl BetterGeApp {
         }
     }
 
-    /// Fenster ein-/ausblenden. Große Werkzeugfenster (z. B. Ground Textures) erscheinen als freies Fenster mittig über
-    /// dem Editor, nicht angedockt (der Nutzer kann sie danach selbst andocken).
+    /// Fenster ein-/ausblenden. Ein geschlossenes Fenster erscheint dort wieder, wo es zuletzt war (angedockt oder als
+    /// eigenes OS-Fenster). Beim ersten Öffnen erscheinen große Werkzeugfenster (z. B. Ground Textures) als freies
+    /// Fenster mittig über dem Editor, alle anderen angedockt.
     fn toggle_tab(&mut self, ctx: &egui::Context, tab: Tab) {
-        match tab.floating_size() {
-            Some(size) if self.multi_viewport && !self.layout.is_open(tab) => {
-                let main = ctx.input(|i| i.viewport().outer_rect);
-                let pos = main.map(|r| [r.center().x - size[0] / 2.0, r.center().y - size[1] / 2.0]);
+        if !self.multi_viewport || self.layout.is_open(tab) {
+            self.layout.toggle(tab);
+            return;
+        }
+        match self.layout.closed_place(tab) {
+            Some(ClosedPlace::Floating { pos, size }) => {
                 self.layout.open_floating(tab, size, pos);
             }
-            _ => self.layout.toggle(tab),
+            Some(ClosedPlace::Docked) => self.layout.toggle(tab),
+            None => match tab.floating_size() {
+                Some(size) => {
+                    let main = ctx.input(|i| i.viewport().outer_rect);
+                    let pos = main.map(|r| [r.center().x - size[0] / 2.0, r.center().y - size[1] / 2.0]);
+                    self.layout.open_floating(tab, size, pos);
+                }
+                None => self.layout.toggle(tab),
+            },
         }
     }
 
@@ -847,7 +865,7 @@ impl BetterGeApp {
         for tab in Tab::MENU.into_iter().filter(|t| t.category().is_none()) {
             let mut open = self.layout.is_open(tab);
             if ui.checkbox(&mut open, tab.label()).changed() {
-                self.layout.toggle(tab);
+                self.toggle_tab(ui.ctx(), tab);
             }
         }
         ui.separator();
@@ -997,9 +1015,11 @@ impl BetterGeApp {
         self.panels.theme.dock_style(&ctx.global_style())
     }
 
-    fn show_os_windows(&mut self, ctx: &egui::Context) {
+    fn show_os_windows(&mut self, ctx: &egui::Context, drags: &mut Vec<window_drag::TabDragEvent>) {
         let style = self.dock_area_style(ctx);
         let mut closed = Vec::new();
+        let cross_drag = self.cross_drag;
+        let window_rects = &mut self.window_rects;
         for win in &mut self.layout.os_windows {
             let builder = self
                 .os_spawn
@@ -1018,15 +1038,20 @@ impl BetterGeApp {
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
             let allow_edits = self.conversion.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
+            let close_place = ClosedPlace::Floating { pos: win.pos, size: win.size };
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
+                let here = TabLocation::OsWindow(win.id);
+                let dock_id = egui::Id::new(("os-dock", win.id));
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport };
+                    let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport, close_place };
                     DockArea::new(&mut win.dock)
-                        .id(egui::Id::new(("os-dock", win.id)))
+                        .id(dock_id)
                         .style(style.clone())
                         .show_leaf_collapse_buttons(false)
                         .show_inside(ui, &mut viewer);
                 });
+                drags.extend(window_drag::track(ui.ctx(), dock_id, &win.dock, here));
+                window_drag::paint_drop_hint(ui.ctx(), cross_drag, &win.dock, here);
                 if allow_edits && panels.viewport.modal_transform.is_none() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
                     panels.object_shortcuts(ui.ctx(), keys);
                 }
@@ -1034,6 +1059,7 @@ impl BetterGeApp {
                     ui.input(|i| (i.viewport().close_requested(), i.viewport().inner_rect, i.viewport().outer_rect));
                 if let Some(r) = inner {
                     win.size = [r.width(), r.height()];
+                    window_rects.insert(here, r);
                 }
                 if let Some(r) = outer {
                     win.pos = Some([r.min.x, r.min.y]);
@@ -1047,9 +1073,10 @@ impl BetterGeApp {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         for id in closed {
-            // Schließen eines OS-Fensters dockt seine Tabs wieder an (nichts geht verloren).
-            self.layout.redock(id);
+            // Das X eines OS-Fensters schließt es samt Inhalt; über das Menü „Fenster“ kommt es an derselben Stelle wieder.
+            self.layout.close_window(id);
             self.os_spawn.remove(&id);
+            self.window_rects.remove(&TabLocation::OsWindow(id));
         }
     }
 
@@ -1115,6 +1142,7 @@ impl BetterGeApp {
                     self.layout.redock(id);
                     self.os_spawn.remove(&id);
                 }
+                PanelRequest::TabClosed { tab, place } => self.layout.remember_closed(tab, place),
             }
         }
     }
@@ -2467,6 +2495,7 @@ impl eframe::App for BetterGeApp {
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
+                close_place: ClosedPlace::Docked,
             };
             DockArea::new(&mut self.layout.dock)
                 .id(egui::Id::new("main-dock"))
@@ -2474,8 +2503,19 @@ impl eframe::App for BetterGeApp {
                 .show_leaf_collapse_buttons(false)
                 .show_inside(ui, &mut viewer);
         });
+        let mut drags: Vec<window_drag::TabDragEvent> = Vec::new();
+        if self.multi_viewport {
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                self.window_rects.insert(TabLocation::Main, r);
+            }
+            drags.extend(window_drag::track(&ctx, egui::Id::new("main-dock"), &self.layout.dock, TabLocation::Main));
+            window_drag::paint_drop_hint(&ctx, self.cross_drag, &self.layout.dock, TabLocation::Main);
+        }
 
-        self.show_os_windows(&ctx);
+        self.show_os_windows(&ctx, &mut drags);
+        if self.multi_viewport {
+            self.handle_tab_drags(&ctx, drags);
+        }
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
         if self.conversion.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
             self.shortcuts(&ctx);

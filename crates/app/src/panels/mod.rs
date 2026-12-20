@@ -150,6 +150,8 @@ pub enum PanelRequest {
     ShowTab(Tab),
     /// Material-Fenster nach einem Klick in der Materialliste zeigen (`open`: auch, wenn es geschlossen ist).
     ShowMaterial { open: bool },
+    /// Tab über sein X geschlossen: Platz fürs Wiedereinblenden merken.
+    TabClosed { tab: Tab, place: crate::workspace::ClosedPlace },
 }
 
 pub struct EditorTabViewer<'a> {
@@ -161,6 +163,8 @@ pub struct EditorTabViewer<'a> {
     pub os_window: Option<u64>,
     /// Echte OS-Fenster möglich (Backend unterstützt Multi-Viewports).
     pub multi_viewport: bool,
+    /// Wo ein hier geschlossener Tab beim Wiedereinblenden erscheint.
+    pub close_place: crate::workspace::ClosedPlace,
 }
 
 impl TabViewer for EditorTabViewer<'_> {
@@ -226,6 +230,17 @@ impl TabViewer for EditorTabViewer<'_> {
                 }
             }
         }
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
+        self.requests.push(PanelRequest::TabClosed { tab: *tab, place: self.close_place });
+        egui_dock::tab_viewer::OnCloseResponse::Close
+    }
+
+    fn allowed_in_windows(&self, _tab: &mut Tab) -> bool {
+        // Mit echten OS-Fenstern keine schwebenden egui-Fenster im Hauptfenster: herausgezogene Tabs werden
+        // eigene Windows-Fenster (siehe `app::window_drag`).
+        !self.multi_viewport
     }
 
     fn tab_style_override(&self, tab: &Tab, global: &egui_dock::TabStyle) -> Option<egui_dock::TabStyle> {

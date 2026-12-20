@@ -58,6 +58,9 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
 Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - **Alles sind andockbare Fenster** in einem Raster; jedes Fenster kann herausgezogen werden (eigenes OS-Fenster) und an
   anderer Stelle wieder angedockt werden. Eigene Workspaces speicherbar.
+  Umsetzung: Tab aus einem Fenster heraus ins Leere ziehen → neues OS-Fenster; auf ein anderes Fenster ziehen → dort
+  angedockt (`crates/app/src/app/window_drag.rs`; egui_dock sieht nur sein eigenes Fenster). Das X eines OS-Fensters
+  schließt es samt Inhalt; „Fenster“-Menü öffnet es an der zuletzt genutzten Stelle (angedockt oder frei) wieder.
 - **Workspace-Presets** je Tätigkeit (z. B. „Map“, „Fahrzeug“, …), umschaltbar.
 - **Dark Mode** (schwarz), Icon-Library **Phosphor Icons**, später **Theme-Editor** in den Einstellungen.
 - Erste Fenster (MVP): **Viewport, Scenegraph, Log, Attribute**.

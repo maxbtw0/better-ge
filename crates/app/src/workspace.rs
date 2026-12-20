@@ -1,7 +1,7 @@
 //! Fenster (Tabs), Dock-Layouts und Workspace-Presets.
 
 use eframe::egui;
-use egui_dock::{DockState, NodeIndex};
+use egui_dock::{DockState, NodeIndex, NodePath};
 use egui_phosphor::regular as icons;
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +159,43 @@ pub struct WorkspaceLayout {
     pub dock: DockState<Tab>,
     #[serde(default)]
     pub os_windows: Vec<OsWindowLayout>,
+    /// Wo geschlossene Fenster zuletzt lagen, damit sie beim Wiedereinblenden dort erscheinen.
+    #[serde(default)]
+    pub closed: Vec<(Tab, ClosedPlace)>,
+}
+
+/// Letzter Platz eines geschlossenen Fensters.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ClosedPlace {
+    /// Im Hauptfenster angedockt.
+    Docked,
+    /// Eigenes OS-Fenster mit dieser Lage.
+    Floating { pos: Option<[f32; 2]>, size: [f32; 2] },
+}
+
+/// Ziel eines über Fenstergrenzen gezogenen Tabs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DropTarget {
+    /// In den Dock-Bereich eines Fensters, möglichst in den Bereich `leaf` (sonst den fokussierten).
+    Dock { window: TabLocation, leaf: Option<NodePath> },
+    /// In ein neues OS-Fenster (`pos` = linke obere Ecke in Bildschirmkoordinaten).
+    NewWindow { pos: [f32; 2], size: [f32; 2] },
+}
+
+/// Legt einen Tab in einen Dock-Bereich: in `leaf`, sonst den fokussierten oder ersten Bereich.
+fn insert_into(dock: &mut DockState<Tab>, tab: Tab, leaf: Option<NodePath>) {
+    if dock.main_surface().is_empty() {
+        *dock = with_german_translations(DockState::new(vec![tab]));
+        return;
+    }
+    match leaf.filter(|p| dock.leaf(*p).is_ok()) {
+        Some(path) => {
+            dock.set_focused_node_and_surface(path);
+            dock.push_to_focused_leaf(tab);
+        }
+        None if dock.focused_leaf().is_some() => dock.push_to_focused_leaf(tab),
+        None => dock.push_to_first_leaf(tab),
+    }
 }
 
 /// Mitgelieferte Presets.
@@ -200,7 +237,7 @@ impl Preset {
                 d
             }
         };
-        WorkspaceLayout { dock: with_german_translations(dock), os_windows: Vec::new() }
+        WorkspaceLayout { dock: with_german_translations(dock), os_windows: Vec::new(), closed: Vec::new() }
     }
 }
 
@@ -216,7 +253,7 @@ pub fn with_german_translations(mut dock: DockState<Tab>) -> DockState<Tab> {
 }
 
 /// Wo ein Tab gerade liegt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TabLocation {
     Main,
     OsWindow(u64),
@@ -257,11 +294,7 @@ impl WorkspaceLayout {
                 return;
             }
         }
-        if self.dock.main_surface().is_empty() {
-            self.dock = with_german_translations(DockState::new(vec![tab]));
-        } else {
-            self.dock.push_to_focused_leaf(tab);
-        }
+        insert_into(&mut self.dock, tab, None);
     }
 
     /// Holt das Material-Fenster nach vorne, ohne dabei die Materialliste zu verdecken. `open`: notfalls öffnen.
@@ -286,17 +319,91 @@ impl WorkspaceLayout {
         self.open_or_focus(Tab::MaterialList);
     }
 
-    /// Schließt einen Tab, egal wo er liegt.
+    /// Schließt einen Tab, egal wo er liegt, und merkt sich seinen Platz fürs Wiedereinblenden.
     pub fn close(&mut self, tab: Tab) {
         if let Some(path) = self.dock.find_tab(&tab) {
             self.dock.remove_tab(path);
+            self.remember_closed(tab, ClosedPlace::Docked);
         }
+        let mut place = None;
         for w in &mut self.os_windows {
             if let Some(path) = w.dock.find_tab(&tab) {
                 w.dock.remove_tab(path);
+                place = Some(ClosedPlace::Floating { pos: w.pos, size: w.size });
             }
         }
+        if let Some(p) = place {
+            self.remember_closed(tab, p);
+        }
         self.os_windows.retain(|w| w.dock.iter_all_tabs().next().is_some());
+    }
+
+    /// Schließt ein OS-Fenster samt seiner Tabs (X des Windows-Fensters). Nichts wird ins Hauptfenster verschoben.
+    pub fn close_window(&mut self, window_id: u64) {
+        let Some(idx) = self.os_windows.iter().position(|w| w.id == window_id) else {
+            return;
+        };
+        let w = self.os_windows.remove(idx);
+        for (_, tab) in w.dock.iter_all_tabs() {
+            self.remember_closed(*tab, ClosedPlace::Floating { pos: w.pos, size: w.size });
+        }
+    }
+
+    pub fn remember_closed(&mut self, tab: Tab, place: ClosedPlace) {
+        self.closed.retain(|(t, _)| *t != tab);
+        self.closed.push((tab, place));
+    }
+
+    /// Letzter Platz eines geschlossenen Tabs (`None` = noch nie geschlossen).
+    pub fn closed_place(&self, tab: Tab) -> Option<ClosedPlace> {
+        self.closed.iter().find(|(t, _)| *t == tab).map(|(_, p)| *p)
+    }
+
+    pub fn dock_of(&self, window: TabLocation) -> Option<&DockState<Tab>> {
+        match window {
+            TabLocation::Main => Some(&self.dock),
+            TabLocation::OsWindow(id) => self.os_windows.iter().find(|w| w.id == id).map(|w| &w.dock),
+        }
+    }
+
+    fn dock_of_mut(&mut self, window: TabLocation) -> Option<&mut DockState<Tab>> {
+        match window {
+            TabLocation::Main => Some(&mut self.dock),
+            TabLocation::OsWindow(id) => self.os_windows.iter_mut().find(|w| w.id == id).map(|w| &mut w.dock),
+        }
+    }
+
+    /// Verschiebt einen offenen Tab in ein anderes Fenster (Ziehen über Fenstergrenzen). Leere OS-Fenster
+    /// verschwinden. Gibt bei [`DropTarget::NewWindow`] die neue Fenster-ID zurück.
+    pub fn move_tab(&mut self, tab: Tab, target: DropTarget) -> Option<u64> {
+        let src = self.locate(tab)?;
+        if let DropTarget::Dock { window, .. } = target {
+            if window == src || self.dock_of(window).is_none() {
+                return None;
+            }
+        }
+        let dock = self.dock_of_mut(src)?;
+        let path = dock.find_tab(&tab)?;
+        dock.remove_tab(path);
+        let new_id = match target {
+            DropTarget::Dock { window, leaf } => {
+                insert_into(self.dock_of_mut(window)?, tab, leaf);
+                None
+            }
+            DropTarget::NewWindow { pos, size } => {
+                let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
+                self.os_windows.push(OsWindowLayout {
+                    id,
+                    dock: with_german_translations(DockState::new(vec![tab])),
+                    pos: Some(pos),
+                    size,
+                    origin_node: None,
+                });
+                Some(id)
+            }
+        };
+        self.os_windows.retain(|w| w.dock.iter_all_tabs().next().is_some());
+        new_id
     }
 
     pub fn toggle(&mut self, tab: Tab) {
@@ -346,22 +453,11 @@ impl WorkspaceLayout {
             return;
         };
         let w = self.os_windows.remove(idx);
+        // Möglichst an die Ursprungsstelle zurück, sonst in den fokussierten bzw. ersten Bereich.
+        let origin = w.origin_node.map(|n| NodePath::new(egui_dock::SurfaceIndex::main(), NodeIndex(n)));
         for (_, tab) in w.dock.iter_all_tabs() {
             if self.dock.find_tab(tab).is_none() {
-                if self.dock.main_surface().is_empty() {
-                    self.dock = with_german_translations(DockState::new(vec![*tab]));
-                    continue;
-                }
-                // Möglichst an die Ursprungsstelle zurück, sonst in den ersten Bereich.
-                let surface = self.dock.main_surface_mut();
-                match w.origin_node.map(NodeIndex).filter(|n| surface.leaf(*n).is_ok()) {
-                    Some(node) => {
-                        surface.set_focused_node(node);
-                        surface.push_to_focused_leaf(*tab);
-                    }
-                    None if surface.focused_leaf().is_some() => surface.push_to_focused_leaf(*tab),
-                    None => self.dock.push_to_first_leaf(*tab),
-                }
+                insert_into(&mut self.dock, *tab, origin);
             }
         }
     }
@@ -452,6 +548,52 @@ mod tests {
         let sg = l.dock.find_tab(&Tab::Scenegraph).unwrap();
         assert_eq!(l.dock.find_tab(&Tab::Attributes).unwrap().node, sg.node);
         assert!(l.os_windows.is_empty());
+    }
+
+    #[test]
+    fn tabs_move_between_main_and_os_windows_by_dragging() {
+        let mut l = Preset::Map.layout();
+        // Hauptfenster → nirgendwohin gezogen: neues OS-Fenster an der Mausposition
+        let id = l.move_tab(Tab::Attributes, DropTarget::NewWindow { pos: [300.0, 200.0], size: [400.0, 500.0] }).unwrap();
+        assert_eq!(l.locate(Tab::Attributes), Some(TabLocation::OsWindow(id)));
+        assert_eq!(l.os_windows[0].pos, Some([300.0, 200.0]));
+        // Hauptfenster → in das OS-Fenster
+        assert_eq!(l.move_tab(Tab::Console, DropTarget::Dock { window: TabLocation::OsWindow(id), leaf: None }), None);
+        assert_eq!(l.locate(Tab::Console), Some(TabLocation::OsWindow(id)));
+        // OS-Fenster → in einen bestimmten Bereich des Hauptfensters
+        let sg = l.dock.find_tab(&Tab::Scenegraph).unwrap().node_path();
+        l.move_tab(Tab::Attributes, DropTarget::Dock { window: TabLocation::Main, leaf: Some(sg) });
+        assert_eq!(l.dock.find_tab(&Tab::Attributes).unwrap().node_path(), l.dock.find_tab(&Tab::Scenegraph).unwrap().node_path());
+        let leaf = l.dock.leaf(l.dock.find_tab(&Tab::Attributes).unwrap().node_path()).unwrap();
+        assert_eq!(leaf.tabs()[leaf.active.0], Tab::Attributes, "abgelegter Tab ist vorne");
+        // letzter Tab raus → leeres OS-Fenster verschwindet
+        l.move_tab(Tab::Console, DropTarget::Dock { window: TabLocation::Main, leaf: None });
+        assert!(l.os_windows.is_empty());
+        assert_eq!(sorted(l.open_tabs()), sorted(Tab::ALL.to_vec()), "nichts geht verloren");
+        // ins eigene Fenster bzw. in ein unbekanntes: nichts passiert
+        assert_eq!(l.move_tab(Tab::Console, DropTarget::Dock { window: TabLocation::Main, leaf: None }), None);
+        assert_eq!(l.move_tab(Tab::Console, DropTarget::Dock { window: TabLocation::OsWindow(99), leaf: None }), None);
+        assert_eq!(l.locate(Tab::Console), Some(TabLocation::Main));
+    }
+
+    #[test]
+    fn closing_an_os_window_closes_its_tabs_and_remembers_the_place() {
+        let mut l = Preset::Map.layout();
+        let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([10.0, 20.0])).unwrap();
+        l.move_tab(Tab::Console, DropTarget::Dock { window: TabLocation::OsWindow(id), leaf: None });
+        l.close_window(id);
+        assert!(l.os_windows.is_empty());
+        assert!(!l.is_open(Tab::GroundTextures) && !l.is_open(Tab::Console), "nicht ins Hauptfenster geschoben");
+        let float = ClosedPlace::Floating { pos: Some([10.0, 20.0]), size: [800.0, 600.0] };
+        assert_eq!(l.closed_place(Tab::GroundTextures), Some(float));
+        assert_eq!(l.closed_place(Tab::Console), Some(float));
+        // angedockt geschlossen → merkt sich „angedockt“
+        l.open_or_focus(Tab::GroundTextures);
+        l.close(Tab::GroundTextures);
+        assert_eq!(l.closed_place(Tab::GroundTextures), Some(ClosedPlace::Docked));
+        let s = ron::ser::to_string(&l).unwrap();
+        let back: WorkspaceLayout = ron::from_str(&s).unwrap();
+        assert_eq!(back.closed_place(Tab::Console), Some(float));
     }
 
     #[test]
