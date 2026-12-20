@@ -1,8 +1,11 @@
-//! Evidence only. No proposal from this module is applied to a mod.
+//! Generate candidates. The catalog checks support and target validity before use.
 use super::*;
 
 #[derive(Default)]
 pub(super) struct Report {
+    pub rules: rules::Database,
+    pub moved: Vec<String>,
+    pub scenes: usize,
     pub pairs: usize,
     pub sounds: usize,
     pub rows: Vec<String>,
@@ -12,15 +15,15 @@ pub(super) struct Report {
 impl Report {
     pub fn summary(&self) -> String {
         format!(
-            "{} Modellpaare · {} Soundpaare · {} wiederkehrende Änderungen · {} übersprungen",
-            self.pairs,
+            "{} Modelle ({} verschoben) · {} I3D · {} Soundsets · {} wiederkehrende Änderungen · {} übersprungen",
+            self.pairs,self.moved.len(),self.scenes,
             self.sounds,
             self.rows.len(),
             self.skipped.len()
         )
     }
     pub fn text(&self) -> String {
-        format!("FS22 → FS25 · Beobachtungen aus dem Basegame\n{}\nGleicher relativer XML-Pfad und Dokumenttyp. Bei Modellen müssen vorhandene Marken übereinstimmen.\nZähler = gleiche Änderung / vergleichbare Paare, einschließlich unveränderter Werte. Nur Änderungen mit mindestens zwei Belegen. Keine automatischen Regeln.\n\n{}\n\nÜbersprungen\n{}",self.summary(),self.rows.join("\n"),self.skipped.join("\n"))
+        format!("FS22 → FS25 · Beobachtungen aus dem Basegame\n{}\nGleicher XML-Pfad oder eindeutiger Modelltreffer. Verschobene Modelle und I3D-Merkmale dienen als Hinweise.\nZähler = gleiche Änderung / vergleichbare Paare, einschließlich unveränderter Werte. Wiederkehrende Änderungen ab zwei Belegen. Shaderzuordnungen aus übereinstimmenden Deklarationen sind separat ausgewiesen. Automatisch nur einstimmige, im Katalog geprüfte Vorlagen und Kategorien ab fünf Belegen.\n\n{}\n\nVerschobene Modelle\n{}\n\nÜbersprungen\n{}",self.summary(),self.rows.join("\n"),self.moved.join("\n"),self.skipped.join("\n"))
     }
 }
 
@@ -82,8 +85,14 @@ impl Evidence {
             let (path, attr) = key.split_once('#').unwrap_or((key, ""));
             if let Some(current) = new.get(key) {
                 let Some(to) = unique(current) else { continue };
-                if attr == "template"
-                    || attr == "materialTemplateName"
+                if matches!(
+                    attr,
+                    "template"
+                        | "shaderParameterName"
+                        | "animationName"
+                        | "animationClip"
+                        | "class"
+                ) || attr == "materialTemplateName"
                     || key.ends_with(".storeData.category")
                     || (attr == "type" && !path.contains('.'))
                     || (from.starts_with("$data/") && to.starts_with("$data/"))
@@ -172,6 +181,10 @@ pub(super) fn run(
     }
     let mut report = Report::default();
     let mut evidence = Evidence::default();
+    let moved = models::moved(catalog, old, data, progress)?;
+    let mut hints = Evidence::default();
+    let mut scoped = Evidence::default();
+    let mut seen = BTreeSet::new();
     let sounds = catalog
         .groups
         .get("Soundsets")
@@ -180,11 +193,12 @@ pub(super) fn run(
         .map(|entry| entry.trim());
     for path in catalog.models.iter().map(String::as_str).chain(sounds) {
         progress.step()?;
-        if !old.join(path).is_file() {
+        let source = moved.get(path).map(String::as_str).unwrap_or(path);
+        if !old.join(source).is_file() {
             continue;
         }
         let mut pair = || -> Result<()> {
-            let before = read_model(&local(old, path)?)?;
+            let before = read_model(&local(old, source)?)?;
             let after = read_model(&local(data, path)?)?;
             let root = before.tag(before.root());
             if root != after.tag(after.root())
@@ -197,7 +211,55 @@ pub(super) fn run(
                     return Err("unterschiedliche Marken".into());
                 }
             }
-            evidence.observe(path, &fields(&before), &fields(&after));
+            let (a, b) = (fields(&before), fields(&after));
+            if path != source {
+                report.moved.push(format!("{source} → {path}"));
+                hints.observe(path, &a, &b);
+            } else {
+                evidence.observe(path, &a, &b);
+                if let Some(t) = before.get_raw(before.root(), "type") {
+                    let mut local = Evidence::default();
+                    local.observe(path, &a, &b);
+                    for (source, targets) in local.0 {
+                        if source.starts_with("Attribut ") {
+                            continue;
+                        }
+                        for target in targets.keys() {
+                            scoped.record(format!("[{t}] {source}"), target, path);
+                        }
+                    }
+                }
+            }
+            if root != "sounds" {
+                if let (Some(left), Some(right)) = (
+                    models::scene(old, source, &before),
+                    models::scene(data, path, &after),
+                ) {
+                    if seen.insert((left, right)) {
+                        if let (Some(x), Some(y)) = (
+                            models::features(old, source, &before),
+                            models::features(data, path, &after),
+                        ) {
+                            report.scenes += 1;
+                            for (name, values) in x {
+                                if let Some(other) = y.get(&name).filter(|v| !v.is_empty()) {
+                                    for (key, from) in values {
+                                        if let Some(to) = other.get(&key) {
+                                            hints.record(format!("{key} · {from}"), to, path);
+                                        } else if key.starts_with("Materialparameter ") {
+                                            hints.record(
+                                                format!("{key} · {from}"),
+                                                "entfallen",
+                                                path,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if root == "sounds" {
                 report.sounds += 1;
             } else {
@@ -209,7 +271,41 @@ pub(super) fn run(
             report.skipped.push(format!("{path} – {e}"));
         }
     }
+    for (key, targets) in &evidence.0 {
+        report.rules.derive(key, targets);
+    }
+    // Keep type-specific counterexamples as well, even when only one target changed.
+    for (key, targets) in &scoped.0 {
+        if let Some((_, global)) = key.split_once("] ") {
+            if evidence.0.get(global).is_some_and(|t| t.len() > 1) {
+                report.rules.derive(key, targets);
+            }
+        }
+    }
     report.rows = evidence.rows();
+    for file in catalog
+        .files
+        .iter()
+        .filter(|s| s.starts_with("shaders/") && s.ends_with(".xml"))
+    {
+        progress.step()?;
+        if let (Ok(before), Ok(after)) = (read_model(&old.join(file)), read_model(&data.join(file)))
+        {
+            report.rules.shader(file, &before, &after);
+        }
+    }
+    for (shader, params) in &report.rules.parameters {
+        for (old, new) in params {
+            report
+                .rows
+                .push(format!("Shaderdeklaration · {shader} · {old} → {new}"));
+        }
+    }
+    scoped.0.retain(|k, _| report.rules.entries.contains_key(k));
+    report.rows.extend(scoped.rows());
+    report
+        .rows
+        .extend(hints.rows().into_iter().map(|s| format!("Hinweis · {s}")));
     Ok(report)
 }
 

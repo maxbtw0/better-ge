@@ -1,99 +1,22 @@
 use super::*;
 
-fn known(old: &str) -> Option<&'static str> {
-    Some(match old {
-        "vehicles/johnDeere/series7810/sounds/series7810.xml" => {
-            "vehicles/johnDeere/series7R/sounds/series7R.xml"
-        }
-        "vehicles/claas/lexion8000/sounds/lexion8000.xml" => {
-            "vehicles/claas/lexion8900/sounds/lexion8000.xml"
-        }
-        "shared/assets/lights/lizard/rearLight54_left1.xml" => {
-            "shared/assets/lights/lizard/rearLight54_left01.xml"
-        }
-        "shared/assets/lights/lizard/rearLight54_right1.xml" => {
-            "shared/assets/lights/lizard/rearLight54_right01.xml"
-        }
-        "shared/assets/lights/lizard/workingLight12_reverse.xml" => {
-            "shared/assets/lights/lizard/workingLight12.xml"
-        }
-        "shared/assets/lights/hella/hellaWorkingLightRound_01_back.xml" => {
-            "shared/assets/lights/hella/hellaWorkingLight02.xml"
-        }
-        "shared/crawlers/johnDeere/t560Crawler/t560Crawler.xml" => {
-            "shared/crawlers/johnDeere/seriesS7Crawler/seriesS7Crawler.xml"
-        }
-        "shared/crawlers/johnDeere/x9_1100Crawler/x9_1100Crawler_eu.xml" => {
-            "shared/crawlers/johnDeere/seriesX9Crawler/seriesX9Crawler_eu.xml"
-        }
-        "shared/assets/starfire.i3d" => "vehicles/johnDeere/shared/starFire6000/starFire6000.i3d",
-        "vehicles/johnDeere/t560/sounds/t560.xml" => {
-            "vehicles/johnDeere/seriesS7/sounds/seriesS7.xml"
-        }
-        "vehicles/valtra/aSeries/sounds/aSeries_loop.gls" => {
-            "vehicles/valtra/tSeries/sounds/tSeries_loop.gls"
-        }
-        "vehicles/valtra/aSeries/sounds/Cabin_loop.gls" => {
-            "vehicles/valtra/tSeries/sounds/Cabin_loop.gls"
-        }
-        "vehicles/fendt/favorit500/sounds/favorit500_loop.gls" => {
-            "vehicles/fendt/vario300/sounds/vario300_loop.gls"
-        }
-        "vehicles/manitou/mlt737/sounds/mlt737_loop.gls" => {
-            "vehicles/manitou/mlt841/sounds/mlt841_loop.gls"
-        }
-        "sounds/vehicles/switch/blinker_holmerTerraVariant435.ogg" => {
-            "sounds/vehicles/switch/vehBlinkerHolmerTerraVariant435TurnOn_01.ogg"
-        }
-        "sounds/vehicles/transmission/transmissionLoop.wav" => {
-            "sounds/vehicles/transmission/vehTransmissionLoop_01.ogg"
-        }
-        "sounds/vehicles/transmission/hydrostaticTransmission.wav" => {
-            "sounds/vehicles/transmission/vehHydrostaticTransmission_01.ogg"
-        }
-        "vehicles/nardi/n60_30/n60_30.xml" => "vehicles/nardi/n70_30/n70_30.xml",
-        "vehicles/nardi/n60_40/n60_40.xml" => "vehicles/nardi/n70_40/n70_40.xml",
-        "vehicles/nardi/n40b/n40b.xml" => "vehicles/nardi/n40bx/n40bx.xml",
-        "vehicles/claas/orbis750/orbis750.xml" => "vehicles/kemper/plus375/plus375.xml",
-        "vehicles/claas/lexion8000/lexion8000.xml" => "vehicles/claas/lexion8900/lexion8900.xml",
-        "vehicles/claas/trion750/trion750.xml" => "vehicles/claas/lexion6900/lexion6900.xml",
-
-        "shared/assets/upperLinks/walterscheid01.i3d" => {
-            "shared/assets/upperLinks/walterscheidSO_65_460.xml"
-        }
-        "shared/assets/upperLinks/walterscheid02.i3d" => {
-            "shared/assets/upperLinks/walterscheidSO_65_660.xml"
-        }
-        "shared/assets/upperLinks/walterscheid03.i3d" => {
-            "shared/assets/upperLinks/walterscheidHO_90_600.xml"
-        }
-        "shared/assets/lights/hella/hellaWorkingLightOval_01_front.xml" => {
-            "shared/assets/lights/hella/hellaWorkingLight01.xml"
-        }
-        "shared/assets/lights/hella/hellaWorkingLightRound_01_front.xml" => {
-            "shared/assets/lights/hella/hellaWorkingLight02.xml"
-        }
-        "shared/assets/lights/hella/hellaWorkingLightSquare_01_back.xml" => {
-            "shared/assets/lights/hella/hellaWorkingLight05.xml"
-        }
-        "shared/assets/lights/hella/hellaWorkingLightSquare_02_back.xml" => {
-            "shared/assets/lights/hella/hellaWorkingLight06.xml"
-        }
-        "objects/pallets/bonsilage/bonsilagePallet.xml" => {
-            "objects/pallets/silageAdditive/multiPurchasePallet_silageAdditivePallet.xml"
-        }
-        "sounds/tools/cotton_transporter/cotton_load_loop.ogg" => {
-            "sounds/tools/cotton_transporter/attCottonLoadLoop_01.ogg"
-        }
-        _ => return None,
-    })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Choice {
     Keep,
     Copy,
     Substitute,
+}
+
+type DecisionKey = (String, Option<String>, Option<String>);
+pub(super) fn preferences() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("bettereditor/converter/decisions.json"))
+}
+
+pub(super) fn reset_choices() -> Result<()> {
+    if let Some(path) = preferences().filter(|p| p.exists()) {
+        catalog::save_json(&path, &Vec::<(DecisionKey, Choice)>::new())?;
+    }
+    Ok(())
 }
 
 pub(super) struct Question {
@@ -101,7 +24,7 @@ pub(super) struct Question {
     pub original: Option<String>,
     pub alternative: Option<String>,
     pub reason: Option<String>,
-    pub answer: std::sync::mpsc::Sender<Choice>,
+    pub answer: std::sync::mpsc::Sender<(Choice, bool)>,
 }
 
 pub(super) struct Resolver<'a> {
@@ -111,7 +34,9 @@ pub(super) struct Resolver<'a> {
     pub root: &'a Path,
     ask: Option<&'a std::sync::mpsc::Sender<Question>>,
     default: Choice,
-    decided: BTreeMap<(String, Option<String>, Option<String>), Choice>,
+    decided: BTreeMap<DecisionKey, Choice>,
+    saved: BTreeMap<DecisionKey, Choice>,
+    preferences: Option<PathBuf>,
     pub copies: BTreeMap<PathBuf, Vec<u8>>,
     templates: Option<BTreeSet<String>>,
 }
@@ -132,9 +57,22 @@ impl<'a> Resolver<'a> {
             ask,
             default,
             decided: Default::default(),
+            saved: Default::default(),
+            preferences: None,
             copies: Default::default(),
             templates: None,
         }
+    }
+
+    pub fn load_preferences(&mut self, file: Option<PathBuf>) {
+        self.saved = file
+            .as_ref()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<Vec<(DecisionKey, Choice)>>(&b).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        self.preferences = file;
     }
 
     pub fn choose(
@@ -151,6 +89,9 @@ impl<'a> Resolver<'a> {
         }
         let choice = if original.is_none() && alternative.is_none() {
             Choice::Keep
+        } else if let Some(&answer) = self.saved.get(&key) {
+            log.push(format!("Gespeicherte Auswahl für {path} verwendet"));
+            answer
         } else if let Some(tx) = self.ask {
             let (answer, rx) = std::sync::mpsc::channel();
             tx.send(Question {
@@ -161,7 +102,22 @@ impl<'a> Resolver<'a> {
                 answer,
             })
             .map_err(|_| "Dialog geschlossen")?;
-            rx.recv().map_err(|_| "Konvertierung abgebrochen")?
+            let (answer, remember) = rx.recv().map_err(|_| "Konvertierung abgebrochen")?;
+            if remember {
+                self.saved.insert(key.clone(), answer);
+                let save = || -> Result<()> {
+                    catalog::save_json(
+                        self.preferences
+                            .as_deref()
+                            .ok_or("Konfigurationsordner fehlt")?,
+                        &self.saved.iter().collect::<Vec<_>>(),
+                    )
+                };
+                if let Err(e) = save() {
+                    log.push(format!("Auswahl nicht gespeichert – {e}"));
+                }
+            }
+            answer
         } else {
             self.default
         };
@@ -264,9 +220,18 @@ impl<'a> Resolver<'a> {
                 } else {
                     None
                 };
-                let mut target = known(&rel)
+                let mut target = verified::asset(&rel)
                     .filter(|p| data.join(p).is_file())
                     .map(str::to_owned);
+                if target.is_none() {
+                    if let Some(rel) = self
+                        .catalog
+                        .and_then(|c| c.proposed_file(xml, n, &key, &name))
+                        .filter(|p| data.join(p).is_file())
+                    {
+                        target = Some(rel.to_owned());
+                    }
+                }
                 let mut template = None;
                 if target.is_none() && key == "file" && sound {
                     if rel == "sounds/vehicles/hydraulic/hydraulic_loop_01.ogg"
@@ -508,4 +473,56 @@ fn similar(data: &Path, rel: &str, catalog: Option<&catalog::Catalog>) -> Option
         return None;
     }
     Some(path.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_decisions_require_identical_options() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("choice_roundtrip");
+        let file = dir.join("choices.json");
+        let paths = PathConfig::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Question>();
+        let response = std::thread::spawn(move || {
+            rx.recv()
+                .unwrap()
+                .answer
+                .send((Choice::Substitute, true))
+                .unwrap()
+        });
+        let mut r = Resolver::new(&paths, &dir, &dir, Some(&tx), Choice::Keep);
+        r.load_preferences(Some(file.clone()));
+        r.choose(
+            "$data/example.xml",
+            None,
+            Some("a.xml".into()),
+            None,
+            &mut vec![],
+        )?;
+        response.join().unwrap();
+        let mut restored = Resolver::new(&paths, &dir, &dir, None, Choice::Keep);
+        restored.load_preferences(Some(file));
+        assert_eq!(
+            restored.choose(
+                "$data/example.xml",
+                None,
+                Some("a.xml".into()),
+                None,
+                &mut vec![]
+            )?,
+            Choice::Substitute
+        );
+        assert_eq!(
+            restored.choose(
+                "$data/example.xml",
+                None,
+                Some("b.xml".into()),
+                None,
+                &mut vec![]
+            )?,
+            Choice::Keep
+        );
+        Ok(())
+    }
 }

@@ -3,6 +3,7 @@ mod batch;
 mod placeable;
 mod vehicle;
 mod vehicle_xml;
+mod verified;
 use super::{fs, Path, PathBuf, Result};
 pub(crate) use batch::Dialog;
 use i3dxml::Document;

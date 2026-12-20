@@ -1,0 +1,371 @@
+//! Validate the files that will actually ship, independently of migration logs.
+use super::*;
+
+#[derive(Default)]
+pub(in super::super) struct Findings {
+    errors: BTreeSet<String>,
+    warnings: BTreeSet<String>,
+    files: usize,
+}
+impl Findings {
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "\nFS25-Prüfung · {} XML- und I3D-Dateien · {} Fehler · {} Hinweise",
+            self.files,
+            self.errors.len(),
+            self.warnings.len()
+        )];
+        lines.extend(self.errors.iter().map(|s| format!("Fehler – {s}")));
+        lines.extend(self.warnings.iter().map(|s| format!("Prüfen – {s}")));
+        lines
+    }
+}
+
+fn file_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+}
+fn relative(parent: &Path, name: &str) -> Option<PathBuf> {
+    let mut path = parent.to_owned();
+    for part in Path::new(name).components() {
+        match part {
+            std::path::Component::Normal(p) => path.push(p),
+            std::path::Component::CurDir => (),
+            std::path::Component::ParentDir if path.pop() => (),
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+fn aliases(path: &Path) -> Vec<PathBuf> {
+    let mut names = vec![path.to_owned()];
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" | "tga" | "jpg" => names.push(path.with_extension("dds")),
+        "wav" => names.push(path.with_extension("ogg")),
+        _ => (),
+    }
+    names
+}
+
+struct Check<'a> {
+    root: &'a Path,
+    data: &'a Path,
+    local: BTreeSet<String>,
+    index: Option<&'a Catalog>,
+    materials: BTreeSet<String>,
+    out: Findings,
+}
+impl Check<'_> {
+    fn reference(&mut self, source: &Path, raw: &str) {
+        let name = raw.trim().replace('\\', "/");
+        if name.starts_with('$') && !name.starts_with("$data/") {
+            return;
+        }
+        if !matches!(
+            name.rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "i3d"
+                | "shapes"
+                | "xml"
+                | "dds"
+                | "png"
+                | "tga"
+                | "jpg"
+                | "ogg"
+                | "wav"
+                | "gls"
+                | "lua"
+                | "grle"
+                | "gdm"
+                | "i3dshapes"
+                | "cache"
+        ) {
+            return;
+        }
+        let found = if let Some(rel) = name.strip_prefix("$data/") {
+            relative(Path::new(""), rel)
+                .is_some_and(|p| aliases(&p).iter().any(|a| self.data.join(a).is_file()))
+        } else {
+            let parent = source.parent().unwrap_or(Path::new(""));
+            [parent, Path::new("")].into_iter().any(|p| {
+                relative(p, &name).is_some_and(|v| {
+                    aliases(&v)
+                        .iter()
+                        .any(|f| self.local.contains(&file_key(f)))
+                })
+            })
+        };
+        if !found {
+            self.out
+                .errors
+                .insert(format!("{} · Datei fehlt · {name}", source.display()));
+        }
+    }
+
+    fn document(&mut self, path: &Path, doc: &Document) {
+        let root = doc.tag(doc.root());
+        let file = path.display();
+        let is_scene = root == "i3D";
+        let shaders = doc
+            .iter_tag("File")
+            .filter_map(|n| Some((doc.get_raw(n, "fileId")?, doc.get_raw(n, "filename")?)))
+            .collect::<BTreeMap<_, _>>();
+        let ids = doc
+            .iter_tag("Material")
+            .filter_map(|n| doc.get_raw(n, "materialId"))
+            .collect::<BTreeSet<_>>();
+        let mut slots = BTreeSet::new();
+        let mut links = BTreeMap::new();
+        let mut scene = None;
+        if matches!(root, "vehicle" | "placeable") {
+            scene = models::scene(self.root, path.to_str().unwrap_or(""), doc)
+                .filter(|p| p.starts_with(self.root))
+                .and_then(|p| Document::load(p).ok());
+            if let Some(map) = &scene {
+                for n in map.iter_tag("Material") {
+                    if let Some(name) = map.get_raw(n, "name") {
+                        slots.insert(name.to_owned());
+                    }
+                }
+            }
+            for n in doc.iter_tag("i3dMapping") {
+                if let (Some(key), Some(node)) = (doc.get_raw(n, "id"), doc.get_raw(n, "node")) {
+                    if links.insert(key, node).is_some_and(|v| v != node) {
+                        self.out
+                            .errors
+                            .insert(format!("{file} · widersprüchliches Mapping · {key}"));
+                    }
+                }
+            }
+        }
+        let map = scene.map(|s| {
+            scene::MapDocument::from_document(s, None, PathConfig::with_data_dir(self.data))
+        });
+        for n in doc.iter() {
+            let tag = doc.tag(n);
+            if matches!(tag, "filename" | "image" | "iconFilename" | "category") {
+                if let Some(v) = value(doc, n) {
+                    if tag == "category" {
+                        if doc.parent(n).is_some_and(|p| doc.tag(p) == "storeData")
+                            && self.index.is_some_and(|c| {
+                                c.groups
+                                    .get("Shop-Kategorien")
+                                    .is_some_and(|g| !g.contains(v))
+                            })
+                        {
+                            self.out
+                                .warnings
+                                .insert(format!("{file} · Shop-Kategorie nicht im Katalog · {v}"));
+                        }
+                    } else {
+                        self.reference(path, &i3dxml::unescape(v));
+                    }
+                }
+            }
+            for (key, v) in doc.attrs(n) {
+                if key.to_ascii_lowercase().ends_with("filename")
+                    || matches!(key, "file" | "image" | "filename" | "externalShapesFile")
+                    || v.starts_with("$data/")
+                {
+                    self.reference(path, &i3dxml::unescape(v));
+                }
+                if key == "template"
+                    && (root == "sounds" || doc.parent(n).is_some_and(|p| doc.tag(p) == "sounds"))
+                {
+                    if self
+                        .index
+                        .is_some_and(|c| !c.sounds.is_empty() && !c.sounds.contains(v))
+                    {
+                        self.out.warnings.insert(format!(
+                            "{file} · Soundvorlage nicht im Katalog · {tag} · {v}"
+                        ));
+                    }
+                }
+                if matches!(key, "materialTemplateName" | "materialTemplateName2")
+                    && !self.materials.is_empty()
+                    && !self.materials.contains(v)
+                    && !v.contains(' ')
+                    && !v.starts_with('$')
+                {
+                    self.out
+                        .warnings
+                        .insert(format!("{file} · Materialvorlage nicht im Katalog · {v}"));
+                }
+                if key == "materialSlotName" && !slots.is_empty() && !slots.contains(v) {
+                    self.out
+                        .warnings
+                        .insert(format!("{file} · Materialslot nicht in Hauptszene · {v}"));
+                }
+                if let Some(map) = &map {
+                    if matches!(
+                        key,
+                        "node"
+                            | "linkNode"
+                            | "baseNode"
+                            | "rotationNode"
+                            | "translationNode"
+                            | "referenceNode"
+                            | "shaderNode"
+                    ) && (v.contains('>') || links.contains_key(v) || tag == "i3dMapping")
+                    {
+                        let node = links.get(v).copied().unwrap_or(v);
+                        if node.contains('>')
+                            && node
+                                .chars()
+                                .all(|c| c.is_ascii_digit() || matches!(c, '>' | '|'))
+                            && map.node_by_index_path(node).is_none()
+                        {
+                            self.out
+                                .warnings
+                                .insert(format!("{file} · Node-Pfad nicht in Hauptszene · {node}"));
+                        }
+                    }
+                }
+                if is_scene && key == "materialIds" {
+                    for id in v.split_whitespace() {
+                        if !ids.contains(id) {
+                            self.out
+                                .errors
+                                .insert(format!("{file} · Material-ID fehlt · {id}"));
+                        }
+                    }
+                }
+                if (tag == "topArm" && matches!(key, "color" | "color2"))
+                    || (tag == "configuration"
+                        && key == "name"
+                        && matches!(v, "baseMaterial" | "designMaterial"))
+                    || (is_scene && key == "collisionMask")
+                {
+                    self.out
+                        .warnings
+                        .insert(format!("{file} · älterer XML-Eintrag · {tag}#{key}={v}"));
+                }
+            }
+            if is_scene && tag == "Material" {
+                let Some(id) = doc.get_raw(n, "customShaderId") else {
+                    continue;
+                };
+                let Some(shader) = shaders.get(id) else {
+                    self.out
+                        .errors
+                        .insert(format!("{file} · Shader-Datei-ID fehlt · {id}"));
+                    continue;
+                };
+                if let (Some(index), Some(p)) = (self.index, shader.strip_prefix("$data/shaders/"))
+                {
+                    let shader = format!("shaders/{p}");
+                    let mut check = |group: &str, key: &str, v: &str| {
+                        if index
+                            .groups
+                            .get(group)
+                            .is_some_and(|g| !g.contains(&format!("{v}  {shader}")))
+                        {
+                            self.out
+                                .warnings
+                                .insert(format!("{file} · {key} nicht im Katalog · {p} · {v}"));
+                        }
+                    };
+                    if let Some(v) = doc
+                        .get_raw(n, "customShaderVariation")
+                        .filter(|v| *v != "default")
+                    {
+                        check("Shader-Varianten", "Shader-Variante", v);
+                    }
+                    for child in doc.children(n).filter(|&c| doc.tag(c) == "CustomParameter") {
+                        if let Some(v) = doc.get_raw(child, "name") {
+                            check("Shader-Parameter", "Shader-Parameter", v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -> Result<Findings> {
+    let root = root.canonicalize()?;
+    let mut files = vec![];
+    collect(&root, &mut files)?;
+    let relative = files
+        .iter()
+        .map(|f| f.strip_prefix(&root))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut check = Check {
+        root: &root,
+        data,
+        index,
+        local: relative.iter().map(|p| file_key(p)).collect(),
+        materials: index
+            .and_then(|c| c.groups.get("Materialvorlagen"))
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
+            .collect(),
+        out: Default::default(),
+    };
+    for path in relative {
+        if !path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("xml") || v.eq_ignore_ascii_case("i3d"))
+        {
+            continue;
+        }
+        check.out.files += 1;
+        match read_model(&root.join(path)) {
+            Ok(doc) => check.document(path, &doc),
+            Err(e) => {
+                check
+                    .out
+                    .errors
+                    .insert(format!("{} · nicht lesbar · {e}", path.display()));
+            }
+        }
+    }
+    Ok(check.out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_staged_scene_references_and_templates() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("staged_validator");
+        let data = dir.join("data");
+        let root = dir.join("mod");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&data)?;
+        fs::write(root.join("logo.dds"), "image")?;
+        fs::write(
+            root.join("test.xml"),
+            r#"<vehicle><base><filename>test.i3d</filename></base><storeData><image>logo.png</image></storeData><sounds><work template="UNKNOWN"/></sounds><i3dMappings><i3dMapping id="bad" node="0>5"/></i3dMappings><material materialSlotName="missing"/></vehicle>"#,
+        )?;
+        fs::write(
+            root.join("test.i3d"),
+            r#"<i3D><Files><File filename="$data/absent.dds" fileId="1"/></Files><Materials><Material name="body" materialId="4"/></Materials><Scene><Shape name="foo" nodeId="1" materialIds="5"/></Scene></i3D>"#,
+        )?;
+        let mut index = Catalog::default();
+        index.sounds.insert("valid".into());
+        let report = run(&root, &data, Some(&index))?.lines().join("\n");
+        for msg in [
+            "Material-ID fehlt",
+            "absent.dds",
+            "0>5",
+            "Materialslot",
+            "UNKNOWN",
+        ] {
+            assert!(report.contains(msg), "{report}");
+        }
+        assert!(!report.contains("logo.png"));
+        Ok(())
+    }
+}

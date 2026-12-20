@@ -1,7 +1,6 @@
 use super::{data_file, placeable, Document, Path, PathBuf, PathConfig, Result};
 use scene::MapDocument;
 use std::collections::BTreeMap;
-mod assets;
 mod configurations;
 
 pub(super) fn missing_fuel_nodes(xml: &Document) -> Vec<i3dxml::NodeId> {
@@ -152,29 +151,8 @@ pub(super) fn prepare(
             | "toggleLights"
             | "switchLight"
             | "turnLight" => {
-                let new = match xml.get_raw(n, "template") {
-                    Some("transmissionHarvester") => "transmissionHarvester01",
-                    Some("SWITCH_TURNLIGHT") => "switchTurnlight",
-                    Some("HEADER_ATTACH_01") => "headerAttach01",
-                    Some("HONK_JD6250R") => "honkJohnDeere6250R",
-                    Some("HONK_JD8400R") => "honkJohnDeere8400R",
-                    Some("HONK_IDEAL9T") => "honkIdeal9T",
-                    Some("HONK_TRUCK") => "honkTruck",
-                    Some("FORAGE_HARVESTER_NH_TOOL_START") => "forageHarvesterNewHollandToolStart",
-                    Some("FORAGE_HARVESTER_NH_TOOL_STOP") => "forageHarvesterNewHollandToolStop",
-                    Some("FORAGE_HARVESTER_NH_TOOL_WORK") => "forageHarvesterNewHollandToolWork",
-                    Some("defaultHydraulicSound") => "hydraulicOpen02",
-                    Some("hydraulicLayerTone") => "hydraulicClose01",
-                    Some("FORAGE_WAGON_01") => "tractorPTO",
-                    Some("ATTACH_01") => "attach01",
-                    Some("WATER_SPLASH_01") => "waterSplash01",
-                    Some("SWITCH_01") => "switch01",
-                    Some("SWITCH_TURNLIGHT_JD") => "switchTurnlightJD",
-                    Some(name) => match assets::sound(name) {
-                        Some(alias) => alias,
-                        None => continue,
-                    },
-                    _ => continue,
+                let Some(new) = xml.get_raw(n, "template").and_then(super::verified::sound) else {
+                    continue;
                 };
                 xml.set(n, "template", new);
                 sounds += 1;

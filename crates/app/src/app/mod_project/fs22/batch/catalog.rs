@@ -1,6 +1,9 @@
 //! Only owned by the conversion dialog. No editor-global index or file watcher.
 use super::*;
 mod compare;
+mod models;
+mod rules;
+pub(super) mod validate;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::sync::{
@@ -8,7 +11,7 @@ use std::sync::{
     Arc,
 };
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 struct Stamp {
     format: u32,
@@ -58,8 +61,10 @@ fn stamp(data: &Path) -> Result<Stamp> {
     })
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, Clone)]
 pub(super) struct Catalog {
+    #[serde(skip)]
+    pub rules: rules::Database,
     files: BTreeSet<String>,
     groups: BTreeMap<String, BTreeSet<String>>,
     pub sounds: BTreeSet<String>,
@@ -185,7 +190,16 @@ impl Catalog {
                         self.add("Shader-Varianten", &format!("{name}  {path}"))
                     }
                     ("CustomShader", "Parameter") => {
-                        self.add("Shader-Parameter", &format!("{name}  {path}"))
+                        self.add("Shader-Parameter", &format!("{name}  {path}"));
+                        if let Some(size) = doc
+                            .get_raw(n, "arraySize")
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .filter(|&v| v <= 4096)
+                        {
+                            for i in 0..size {
+                                self.add("Shader-Parameter", &format!("{name}{i}  {path}"));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -305,6 +319,21 @@ impl Catalog {
     }
 }
 
+pub(super) fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    fs::create_dir_all(path.parent().ok_or("Cache-Pfad fehlt")?)?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| -> Result<()> {
+        file.write_all(&serde_json::to_vec(value)?)?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
 fn load(
     data: &Path,
     cache: Option<&Path>,
@@ -327,22 +356,7 @@ fn load(
     progress.step()?;
     let mut status = format!("{title} · neu erfasst");
     if let Some(path) = cache {
-        let save = || -> Result<()> {
-            fs::create_dir_all(path.parent().ok_or("Cache-Pfad fehlt")?)?;
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            let mut file = fs::File::create_new(&tmp)?;
-            let result = (|| -> Result<()> {
-                file.write_all(&serde_json::to_vec(&(&id, &index))?)?;
-                drop(file);
-                fs::rename(&tmp, path)?;
-                Ok(())
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(tmp);
-            }
-            result
-        };
-        if let Err(e) = save() {
+        if let Err(e) = save_json(path, &(&id, &index)) {
             status.push_str(&format!(" · Cache nicht gespeichert – {e}"));
         }
     }
@@ -375,21 +389,28 @@ impl Panel {
     pub fn busy(&self) -> bool {
         self.work.is_some() || self.comparing.is_some()
     }
-    fn start(&mut self, data: PathBuf, force: bool) {
+    fn start(&mut self, data: PathBuf, old: PathBuf, force: bool) {
         self.comparison = None;
         self.progress = Arc::new(Progress::default());
         let progress = self.progress.clone();
         self.work = Some(std::thread::spawn(move || {
             let cache = dirs::cache_dir().map(|d| d.join("bettereditor/converter/fs25.json"));
             load(&data, cache.as_deref(), force, &progress)
-                .map(|(i, s)| (Arc::new(i), s))
+                .map(|(mut i, s)| {
+                    if !force {
+                        i.rules = rules::restore(&data, &old);
+                    } else if let Some(file) = rules::cache_path() {
+                        let _ = fs::remove_file(file);
+                    }
+                    (Arc::new(i), s)
+                })
                 .map_err(|e| e.to_string())
         }));
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, data: &Path, old: &Path) {
         if self.work.is_none() && self.status.is_empty() {
-            self.start(data.to_owned(), false);
+            self.start(data.to_owned(), old.to_owned(), false);
         }
         if self
             .work
@@ -423,6 +444,9 @@ impl Panel {
                     .join()
                     .unwrap_or_else(|_| Err("Vergleich abgebrochen".into())),
             );
+            if let (Some(Ok(report)), Some(index)) = (&self.comparison, &mut self.index) {
+                Arc::make_mut(index).rules = report.rules.clone();
+            }
         }
         if self.busy() {
             ui.horizontal(|ui| {
@@ -458,23 +482,29 @@ impl Panel {
             }
             if ui
                 .button("Neu erfassen")
-                .on_hover_text(
-                    "Nach manuellen Änderungen im Spielordner den gespeicherten Katalog ersetzen.",
-                )
+                .on_hover_text("Katalog aktualisieren und abgeleitete Regeln zurücksetzen.")
                 .clicked()
             {
-                self.start(data.to_owned(), true);
+                self.start(data.to_owned(), old.to_owned(), true);
             }
         });
         let Some(index) = &self.index else {
             return;
         };
-        if !self.busy() && ui.button("Mit FS22 vergleichen").on_hover_text("Vergleicht gleichnamige Modelle und Soundsets. Vorschläge ändern den Mod nicht.").clicked(){
+        if !index.rules.entries.is_empty() {
+            ui.label(index.rule_summary());
+        }
+        if !self.busy() && ui.button("Mit FS22 vergleichen").on_hover_text("Vergleicht Modelle, I3D-Szenen und Soundsets, auch bei geänderten Modellpfaden. Geprüfte Regeln werden für künftige Konvertierungen gespeichert.").clicked(){
             self.progress=Arc::new(Progress::default());
             let progress=self.progress.clone();
             let index=index.clone();
             let (old,data)=(old.to_owned(),data.to_owned());
-            self.comparing=Some(std::thread::spawn(move||compare::run(&index,&old,&data,&progress).map_err(|e|e.to_string())));
+            self.comparing=Some(std::thread::spawn(move||compare::run(&index,&old,&data,&progress).map(|mut report|{
+                if !progress.cancel.load(Ordering::Relaxed) {
+                    if let Err(e)=rules::persist(&data,&old,&report.rules){report.skipped.push(format!("Regelspeicher – {e}"));}
+                }
+                report
+            }).map_err(|e|e.to_string())));
             ui.ctx().request_repaint();
         }
         if let Some(result) = &self.comparison {
@@ -484,7 +514,7 @@ impl Panel {
                 }
                 Ok(report) => {
                     ui.collapsing(report.summary(), |ui|{
-                        ui.label("Gleiche Änderung / vergleichbare Paare. Die Vorschläge werden nicht automatisch angewendet.");
+                        ui.label("Gleiche Änderung / vergleichbare Paare. Ab fünf einstimmigen Belegen sind geprüfte Sound- und Materialvorlagen sowie Shop-Kategorien automatisch nutzbar.");
                         if ui.button("Vergleich kopieren").clicked(){ui.ctx().copy_text(report.text());}
                         egui::ScrollArea::vertical().id_salt("comparison-results").max_height(140.0).show(ui,|ui|{
                             for line in report.rows.iter().chain(&report.skipped){ui.monospace(line);}
@@ -636,4 +666,14 @@ mod tests {
         assert!(status.contains("aus Cache"));
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn analyzed(data: &Path, old: &Path) -> Result<Catalog> {
+    let p = Progress::default();
+    let (mut index, _) = load(data, None, false, &p)?;
+    let report = compare::run(&index, old, data, &p)?;
+    index.rules = report.rules;
+    println!("{}", index.rule_summary());
+    Ok(index)
 }

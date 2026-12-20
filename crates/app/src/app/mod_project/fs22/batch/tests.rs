@@ -1632,7 +1632,7 @@ fn tractor_original_sound_copy() -> Result<()> {
             } else {
                 Choice::Substitute
             };
-            q.answer.send(choice).unwrap();
+            q.answer.send((choice, false)).unwrap();
         }
     });
     let report = plan.convert_to(
@@ -1671,5 +1671,94 @@ fn tractor_original_sound_copy() -> Result<()> {
     assert!(original.contains("$data/shared/assets/starfire.i3d"));
     assert!(original.contains("$data/shared/assets/upperLinks/walterscheid03.i3d"));
     assert!(!kept.join("extraSounds").exists() && !kept.join("extraShared").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Alle lokalen Originalmods aus samples und samples/to_convert"]
+fn full_sample_sweep() -> Result<()> {
+    let paths = PathConfig::default();
+    let old = old_data(&paths);
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let out = std::env::var_os("BETTERGE_SWEEP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("sweep"));
+    fs::create_dir_all(&out)?;
+    let mut sources = BTreeMap::new();
+    for dir in [samples.clone(), samples.join("to_convert")] {
+        for entry in fs::read_dir(dir)? {
+            let file = entry?.path();
+            let name = file.file_stem().unwrap().to_string_lossy();
+            let key = name.trim_end_matches("_betterGE");
+            if !key.starts_with("FS22_") || key.ends_with("_converted") {
+                continue;
+            }
+            if file.join("modDesc.xml").is_file() {
+                sources.insert(key.to_string(), file);
+            } else if file.extension().is_some_and(|s| s == "zip") {
+                sources.entry(key.to_string()).or_insert(file);
+            }
+        }
+    }
+    let mut failed = vec![];
+    let work = temp_dir("sweep_sources");
+    let index = catalog::analyzed(&paths.data_dir, &old)?;
+    let baseline = std::env::var_os("BETTERGE_BASELINE").map(PathBuf::from);
+    let mut comparison=vec!["FS22 → FS25 · Vergleich der konvertierten Testmods".to_owned(),index.rule_summary(),
+        "Beide Ausgaben wurden mit demselben Validator geprüft. − behoben, + neu. Unveränderte Befunde stehen in den einzelnen Konvertierungsprotokollen.".into()];
+    let (mut before_count, mut after_count, mut added) = (0, 0, 0);
+    for (name, file) in sources {
+        let mut run = || -> Result<()> {
+            let desc = if file.is_dir() {
+                file.join("modDesc.xml")
+            } else {
+                let archive = work.join(file.file_name().unwrap());
+                fs::copy(&file, &archive)?;
+                super::super::super::extract(&archive, &paths)?
+            };
+            let plan = Plan::scan_with_data(&desc, &paths.data_dir)?;
+            let dest = out.join(suggested_name(&name));
+            plan.convert_to(
+                &dest,
+                &paths,
+                &old,
+                true,
+                None,
+                Choice::Substitute,
+                Some(&index),
+            )?;
+            if let Some(base) = &baseline {
+                let previous = base.join(suggested_name(&name));
+                let check = |p: &Path| {
+                    catalog::validate::run(p, &paths.data_dir, Some(&index))
+                        .map(|v| v.lines().into_iter().skip(1).collect::<BTreeSet<_>>())
+                };
+                let (a, b) = (check(&previous)?, check(&dest)?);
+                before_count += a.len();
+                after_count += b.len();
+                added += b.difference(&a).count();
+                comparison.push(format!("{name} · {} → {} Befunde", a.len(), b.len()));
+                for msg in a.difference(&b) {
+                    comparison.push(format!("  − {msg}"));
+                }
+                for msg in b.difference(&a) {
+                    comparison.push(format!("  + {msg}"));
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            failed.push(format!("{name} – {e}"));
+        }
+    }
+    if baseline.is_some() {
+        comparison.insert(
+            1,
+            format!("{before_count} → {after_count} Befunde · {added} neu"),
+        );
+        fs::File::create_new(out.join("Vergleich.txt"))?
+            .write_all(comparison.join("\n").as_bytes())?;
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
     Ok(())
 }

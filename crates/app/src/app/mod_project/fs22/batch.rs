@@ -360,6 +360,9 @@ impl Plan {
         let mut generated = vehicle::Details::default();
         let mut resolver = Resolver::new(paths, old, root, ask, default);
         resolver.catalog = catalog;
+        if ask.is_some() && !cfg!(test) {
+            resolver.load_preferences(replacements::preferences());
+        }
         let mut shared = compat::Shared::default();
         let legacy_colors = compat::colors(old, &paths.data_dir, &meta, catalog)?;
         let mut jobs = self.jobs.clone();
@@ -487,6 +490,9 @@ impl Plan {
                 }
                 _ => {}
             }
+            if let Some(c) = catalog {
+                c.apply_rules(&mut aux, &mut log);
+            }
             for file in dependencies::scenes(&aux, root, &mut bindings)? {
                 jobs.entry(file).or_default();
             }
@@ -579,6 +585,11 @@ impl Plan {
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
                         Kind::Map => log.push("Prüfen – Kartenkonfiguration, Terrain und Skripte bleiben unverändert.".into()),
+                    }
+                    if kind != Kind::Map {
+                        if let Some(c) = catalog {
+                            c.apply_rules(&mut config, &mut log);
+                        }
                     }
                     configs.push((entry, config, before));
                 }
@@ -759,6 +770,11 @@ impl Plan {
                         changes.insert(entry.path.clone(), data);
                     }
                 }
+                if materials && kind != Kind::Map {
+                    if let Some(c) = catalog {
+                        c.rules.scene(&mut xml, &mut log);
+                    }
+                }
                 changes.insert(scene.clone(), xml.to_bytes()?);
                 Ok(())
             })();
@@ -832,6 +848,8 @@ impl Plan {
                         .and_then(|_| fs::File::create_new(&target)?.write_all(bytes)),
                 )?;
             }
+            let findings = catalog::validate::run(&staging, &paths.data_dir, catalog)?;
+            log.extend(findings.lines());
             fs::rename(&staging, dest)?;
             Ok(())
         })();
@@ -879,6 +897,8 @@ pub(crate) struct Dialog {
     selected: PathBuf,
     questions: Option<std::sync::mpsc::Receiver<Question>>,
     question: Option<Question>,
+    remember: bool,
+    preference_status: String,
     worker: Option<std::thread::JoinHandle<std::result::Result<String, String>>>,
 }
 
@@ -902,6 +922,8 @@ impl Dialog {
             selected,
             questions: None,
             question: None,
+            remember: false,
+            preference_status: String::new(),
             worker: None,
         })
     }
@@ -990,6 +1012,10 @@ impl Dialog {
             });
             ui.label("Die Entscheidung gilt für alle gleichen Verweise in diesem Mod. Beim Beibehalten kann FS25 einen Ladefehler melden.");
             ui.separator();
+            ui.checkbox(
+                &mut self.remember,
+                "Auch in künftigen Mods bei denselben Auswahlmöglichkeiten verwenden",
+            );
             let mut answer = None;
             ui.horizontal(|ui| {
                 if ui.button("Originalpfad behalten").clicked() {
@@ -1020,7 +1046,8 @@ impl Dialog {
                 }
             });
             if let Some(value) = answer {
-                let _ = q.answer.send(value);
+                let _ = q.answer.send((value, self.remember));
+                self.remember = false;
                 self.question = None;
                 ui.ctx().request_repaint();
             }
@@ -1037,6 +1064,18 @@ impl Dialog {
             ui.label(self.plan.summary(0));
             if !busy {
                 self.catalog.ui(ui, &paths.data_dir, old);
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Gespeicherte Dateiauswahl zurücksetzen")
+                        .clicked()
+                    {
+                        self.preference_status = match replacements::reset_choices() {
+                            Ok(()) => "Auswahl zurückgesetzt".into(),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                    ui.small(&self.preference_status);
+                });
             }
         }
         egui::ScrollArea::vertical()
