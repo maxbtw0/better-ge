@@ -14,6 +14,9 @@ pub(super) fn remap(xml: &mut Document, n: NodeId, data: &Path, log: &mut Vec<St
         return;
     };
     let new = match old {
+        "vehicles/johnDeere/series7810/sounds/series7810.xml" => {
+            "vehicles/johnDeere/series7R/sounds/series7R.xml"
+        }
         "vehicles/claas/lexion8000/sounds/lexion8000.xml" => {
             "vehicles/claas/lexion8900/sounds/lexion8000.xml"
         }

@@ -307,20 +307,23 @@ pub(super) fn prepare(
                 xml.set(n, "rotDriveRotation", "0 0 0");
             }
             "topArm" => {
-                let new = match xml.get_raw(n, "filename") {
-                    Some("$data/shared/assets/upperLinks/walterscheid02.i3d") => {
-                        Some("walterscheidSO_65_660")
-                    }
-                    Some("$data/shared/assets/upperLinks/walterscheid01.i3d") => {
-                        Some("walterscheidSO_65_460")
-                    }
-                    _ => None,
-                };
-                if let Some(model) = new {
+                if let Some(old) = xml
+                    .get_raw(n, "filename")
+                    .and_then(|v| v.strip_prefix("$data/shared/assets/upperLinks/"))
+                    .and_then(|v| v.strip_suffix(".i3d"))
+                    .filter(|v| !v.contains(['/', '\\']))
+                {
+                    let model = match old {
+                        "walterscheid01" => "walterscheidSO_65_460",
+                        "walterscheid02" => "walterscheidSO_65_660",
+                        "walterscheid03" => "walterscheidHO_90_600",
+                        other => other,
+                    };
+                    let default_category = matches!(old, "walterscheid01" | "walterscheid02");
                     let path = format!("shared/assets/upperLinks/{model}.xml");
                     if paths.data_dir.join(&path).is_file() {
                         xml.set(n, "filename", &format!("$data/{path}"));
-                        if let Some(parent) = xml.parent(n) {
+                        if let Some(parent) = xml.parent(n).filter(|_| default_category) {
                             if let Some(bottom) = xml.find(parent, "bottomArm") {
                                 if xml.get_raw(bottom, "categoryRange").is_none()
                                     && xml.get_raw(bottom, "widthRange").is_none()
@@ -335,10 +338,17 @@ pub(super) fn prepare(
                         }
                     }
                 }
-                if let Some(color) = xml.get_raw(n, "color").map(str::to_owned) {
-                    if !color.contains(' ') && xml.get_raw(n, "materialTemplateName").is_none() {
-                        xml.set(n, "materialTemplateName", &color);
-                        xml.remove_attr(n, "color");
+                for (key, target) in [
+                    ("color", "materialTemplateName"),
+                    ("color2", "materialTemplateName2"),
+                ] {
+                    if let Some(color) = xml.get_raw(n, key).map(str::to_owned) {
+                        if !color.contains(' ') {
+                            if xml.get_raw(n, target).is_none() {
+                                xml.set(n, target, &color);
+                            }
+                            xml.remove_attr(n, key);
+                        }
                     }
                 }
             }

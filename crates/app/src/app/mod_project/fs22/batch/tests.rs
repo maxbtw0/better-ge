@@ -1453,3 +1453,90 @@ fn vehicle_shop_and_animation_migration() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn tractor_sound_and_upper_links() -> Result<()> {
+    let dir = temp_dir("tractor_links");
+    let mut paths = PathConfig::default();
+    paths.data_dir = dir.join("data");
+    let sound = "vehicles/johnDeere/series7R/sounds/series7R.xml";
+    for asset in [
+        sound,
+        "shared/assets/upperLinks/walterscheidHO_90_600.xml",
+        "shared/assets/upperLinks/johnDeereUpperlink.xml",
+    ] {
+        let file = paths.data_dir.join(asset);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, "<asset/>")?;
+    }
+    let mut xml = Document::parse(
+        r#"<vehicle>
+        <sounds filename="$data/vehicles/johnDeere/series7810/sounds/series7810.xml"/>
+        <topArm filename="$data/shared/assets/upperLinks/walterscheid03.i3d" color2="GREEN"/>
+        <topArm filename="$data/shared/assets/upperLinks/johnDeereUpperlink.i3d" color2="A" materialTemplateName2="B"/>
+        <topArm filename="$data/shared/assets/upperLinks/missing.i3d"/>
+        <topArm filename="local.i3d"/>
+    </vehicle>"#,
+    )?;
+    let scene = Document::parse("<i3D><Scene/></i3D>")?;
+    vehicle_xml::prepare(
+        &mut xml,
+        &scene,
+        &paths,
+        &dir,
+        &mut BTreeMap::new(),
+        &mut vec![],
+    )?;
+    let out = xml.write();
+    assert!(out.contains(sound), "{out}");
+    assert!(out.contains("walterscheidHO_90_600.xml"));
+    assert!(out.contains("johnDeereUpperlink.xml"));
+    assert!(out.contains("missing.i3d") && out.contains("local.i3d"));
+    assert!(out.contains(r#"materialTemplateName2="GREEN""#));
+    assert!(out.contains(r#"materialTemplateName2="B""#) && !out.contains("color2="));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale LS22-Originale aus samples"]
+fn tractor_and_cowshed_samples() -> Result<()> {
+    let paths = PathConfig::default();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let out = std::env::var_os("BETTERGE_TRACTOR_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir("tractor_cowshed"));
+    for (model, file, expected) in [
+        (
+            "largeCowshed3_3",
+            "husbandryCowLarge4.xml",
+            vec![r#"color="0.005 0.005 0.012""#],
+        ),
+        (
+            "JohnDeere7030premium",
+            "johndeere7030premium.xml",
+            vec![
+                "series7R/sounds/series7R.xml",
+                "walterscheidHO_90_600.xml",
+                "johnDeereUpperlink.xml",
+                r#"materialTemplateName2="JOHNDEERE_GREEN1""#,
+            ],
+        ),
+    ] {
+        let src = samples.join(format!("FS22_{model}_betterGE"));
+        let dest = out.join(format!("FS25_{model}"));
+        let plan = Plan::scan(&src.join("modDesc.xml"))?;
+        let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
+        for line in report
+            .lines()
+            .filter(|l| l.contains("Prüfen") || l.contains("Fehlt"))
+        {
+            println!("{line}");
+        }
+        let xml = read(&dest.join(file))?.write();
+        for token in expected {
+            assert!(xml.contains(token), "{file}: {token}");
+        }
+        assert!(!xml.contains(r#"color="SHED_"#));
+    }
+    Ok(())
+}
