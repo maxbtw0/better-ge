@@ -237,12 +237,6 @@ impl TabViewer for EditorTabViewer<'_> {
         egui_dock::tab_viewer::OnCloseResponse::Close
     }
 
-    fn allowed_in_windows(&self, _tab: &mut Tab) -> bool {
-        // Mit echten OS-Fenstern keine schwebenden egui-Fenster im Hauptfenster: herausgezogene Tabs werden
-        // eigene Windows-Fenster (siehe `app::window_drag`).
-        !self.multi_viewport
-    }
-
     fn tab_style_override(&self, tab: &Tab, global: &egui_dock::TabStyle) -> Option<egui_dock::TabStyle> {
         // Viewport randlos (wie im GE).
         (*tab == Tab::Viewport).then(|| {

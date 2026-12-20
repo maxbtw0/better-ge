@@ -27,7 +27,7 @@ mod view_menu;
 mod replace;
 mod export;
 mod mod_project;
-mod window_drag;
+pub(crate) mod window_drag;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +144,8 @@ pub struct BetterGeApp {
     os_spawn: HashMap<u64, egui::ViewportBuilder>,
     /// Innenfläche jedes Fensters in Bildschirmkoordinaten (Ziel beim Ziehen von Tabs über Fenstergrenzen).
     window_rects: HashMap<TabLocation, egui::Rect>,
+    /// Neu erzeugte OS-Fenster, die ab dem Zeitpunkt nach vorne geholt werden.
+    os_raise: Vec<(egui::ViewportId, f64)>,
     /// Tab, der gerade über einem anderen Fenster gezogen wird.
     cross_drag: Option<window_drag::CrossDrag>,
     save_dialog: Option<String>,
@@ -312,6 +314,7 @@ impl BetterGeApp {
             multi_viewport,
             os_spawn: HashMap::new(),
             window_rects: HashMap::new(),
+            os_raise: Vec::new(),
             cross_drag: None,
             save_dialog: None,
             script_window_pos: Default::default(),
@@ -1015,12 +1018,18 @@ impl BetterGeApp {
         self.panels.theme.dock_style(&ctx.global_style())
     }
 
-    fn show_os_windows(&mut self, ctx: &egui::Context, drags: &mut Vec<window_drag::TabDragEvent>) {
+    fn show_os_windows(&mut self, ctx: &egui::Context, drags: &mut Vec<window_drag::TabDragEvent>, floating: &mut Vec<(TabLocation, Option<egui::Pos2>)>) {
         let style = self.dock_area_style(ctx);
         let mut closed = Vec::new();
         let cross_drag = self.cross_drag;
         let window_rects = &mut self.window_rects;
+        let now = ctx.input(|i| i.time);
         for win in &mut self.layout.os_windows {
+            if !self.os_spawn.contains_key(&win.id) {
+                // Neu erzeugte Extrafenster (auch beim Start wiederhergestellte) kurz danach nach vorne holen,
+                // sonst verschwinden sie hinter dem Editor, der zuletzt sichtbar wird.
+                self.os_raise.push((win.viewport_id(), now + 0.4));
+            }
             let builder = self
                 .os_spawn
                 .entry(win.id)
@@ -1051,6 +1060,9 @@ impl BetterGeApp {
                         .show_inside(ui, &mut viewer);
                 });
                 drags.extend(window_drag::track(ui.ctx(), dock_id, &win.dock, here));
+                if win.dock.iter_surfaces().count() > 1 {
+                    floating.push((here, window_drag::screen_pointer(ui.ctx())));
+                }
                 window_drag::paint_drop_hint(ui.ctx(), cross_drag, &win.dock, here);
                 if allow_edits && panels.viewport.modal_transform.is_none() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
                     panels.object_shortcuts(ui.ctx(), keys);
@@ -1078,6 +1090,22 @@ impl BetterGeApp {
             self.os_spawn.remove(&id);
             self.window_rects.remove(&TabLocation::OsWindow(id));
         }
+    }
+
+    /// Holt neu erzeugte OS-Fenster nach vorne (einmalig, kurz nach dem Erzeugen).
+    fn raise_new_os_windows(&mut self, ctx: &egui::Context) {
+        if self.os_raise.is_empty() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        self.os_raise.retain(|(vp, at)| {
+            if now < *at {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+                return true;
+            }
+            ctx.send_viewport_cmd_to(*vp, egui::ViewportCommand::Focus);
+            false
+        });
     }
 
     fn process_requests(&mut self, ctx: &egui::Context) {
@@ -2504,17 +2532,23 @@ impl eframe::App for BetterGeApp {
                 .show_inside(ui, &mut viewer);
         });
         let mut drags: Vec<window_drag::TabDragEvent> = Vec::new();
+        let mut floating = Vec::new();
         if self.multi_viewport {
             if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
                 self.window_rects.insert(TabLocation::Main, r);
             }
             drags.extend(window_drag::track(&ctx, egui::Id::new("main-dock"), &self.layout.dock, TabLocation::Main));
             window_drag::paint_drop_hint(&ctx, self.cross_drag, &self.layout.dock, TabLocation::Main);
+            if self.layout.dock.iter_surfaces().count() > 1 {
+                floating.push((TabLocation::Main, window_drag::screen_pointer(&ctx)));
+            }
         }
 
-        self.show_os_windows(&ctx, &mut drags);
+        self.show_os_windows(&ctx, &mut drags, &mut floating);
         if self.multi_viewport {
+            self.detach_floating(floating);
             self.handle_tab_drags(&ctx, drags);
+            self.raise_new_os_windows(&ctx);
         }
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
         if self.conversion.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {

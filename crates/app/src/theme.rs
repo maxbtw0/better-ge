@@ -367,6 +367,11 @@ impl Theme {
             state.outline_color = self.accent.c();
         }
         s.overlay.selection_color = self.accent.c().gamma_multiply(0.25);
+        // Andock-Kreuz: gleiche Maße wie beim Ziehen in andere Fenster, großzügige Trefferflächen.
+        s.overlay.overlay_type = egui_dock::OverlayType::Widgets;
+        s.overlay.button_spacing = crate::app::window_drag::BUTTON_SPACING;
+        s.overlay.max_button_size = crate::app::window_drag::MAX_BUTTON_SIZE;
+        s.overlay.feel.interact_expansion = crate::app::window_drag::HIT_EXPANSION;
         s.buttons.close_tab_color = self.text_weak.c();
         s.buttons.close_tab_active_color = self.text_strong.c();
         s.buttons.close_tab_bg_fill = self.widget_hover.c();
