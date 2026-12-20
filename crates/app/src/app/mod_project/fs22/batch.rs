@@ -414,6 +414,7 @@ impl Plan {
             let mut aux = read(&path)?;
             let before = aux.write();
             match aux.tag(aux.root()) {
+                "light" => compat::light(&mut aux, &paths.data_dir, &mut log)?,
                 "powerTakeOff" => {
                     dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?
                 }
@@ -537,6 +538,7 @@ impl Plan {
                                 vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
                             }
                             vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
+                            compat::links(&mut config,&mut xml,paths,&mut log)?;
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
@@ -641,6 +643,11 @@ impl Plan {
                                     slots.colors(config, &mut xml, &mut log)?;
                                     compat::color_values(config, &legacy_colors);
                                 }
+                                compat::fixed_colors(
+                                    configs.iter_mut().map(|(_, c, _)| c).collect(),
+                                    &mut xml,
+                                    &legacy_colors,
+                                )?;
                             }
                         }
                     } else if xml.iter_tag("Material").any(|n| {

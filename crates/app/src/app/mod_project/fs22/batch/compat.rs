@@ -2,7 +2,7 @@ use super::*;
 
 // Color-mask materials in LS22 can use an all-black RGB payload solely as an
 // opacity mask. LS25 multiplies this by colorScale. Write a separate white
-// RGBA8 DDS with the original alpha at every mip, never change the source.
+// BC3 DDS using the original alpha at every mip, never change the source.
 fn neutral_mask(path: &Path) -> Result<Option<Vec<u8>>> {
     let tex = assets::load_texture(path, &assets::LoadOptions { max_size: 8192 })?;
     if !tex.more_layers.is_empty() || tex.width.max(tex.height) > 4096 {
@@ -21,20 +21,20 @@ fn neutral_mask(path: &Path) -> Result<Option<Vec<u8>>> {
     if !opaque || !transparent {
         return Ok(None);
     }
-    // DDS_HEADER with pitch, mip count, DX10 pixel format. Single 2D array slice.
+    // DDS_HEADER with linear size, mip count, DX10 pixel format. Single 2D array slice.
     let mut header = [0u32; 37];
     header[0] = u32::from_le_bytes(*b"DDS ");
     header[1] = 124;
-    header[2] = 0x2100f;
+    header[2] = 0xa1007;
     header[3] = tex.height;
     header[4] = tex.width;
-    header[5] = tex.width * 4;
+    header[5] = tex.width.div_ceil(4) * tex.height.div_ceil(4) * 16;
     header[7] = tex.mips.len() as u32;
     header[19] = 32;
     header[20] = 4;
     header[21] = u32::from_le_bytes(*b"DX10");
     header[27] = if tex.mips.len() > 1 { 0x401008 } else { 0x1000 };
-    header[32] = 28;
+    header[32] = 77;
     header[33] = 3;
     header[35] = 1;
     let mut bytes = header
@@ -42,8 +42,35 @@ fn neutral_mask(path: &Path) -> Result<Option<Vec<u8>>> {
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
     for level in 0..tex.mips.len() {
-        for p in tex.decode_level(level)?.chunks_exact(4) {
-            bytes.extend([255, 255, 255, p[3]]);
+        let pixels = tex.decode_level(level)?;
+        let w = (tex.width >> level).max(1) as usize;
+        let h = (tex.height >> level).max(1) as usize;
+        for y in (0..h).step_by(4) {
+            for x in (0..w).step_by(4) {
+                let alpha: [u8; 16] = std::array::from_fn(|i| {
+                    let col = (x + i % 4).min(w - 1);
+                    let row = (y + i / 4).min(h - 1);
+                    pixels[4 * (row * w + col) + 3]
+                });
+                let hi = *alpha.iter().max().unwrap();
+                let lo = *alpha.iter().min().unwrap();
+                let mut block = u64::from(hi) | (u64::from(lo) << 8);
+                if hi != lo {
+                    let span = u32::from(hi - lo);
+                    for (i, a) in alpha.into_iter().enumerate() {
+                        let step = (u32::from(hi - a) * 7 + span / 2) / span;
+                        let code = match step {
+                            0 => 0,
+                            7 => 1,
+                            n => n + 1,
+                        };
+                        block |= u64::from(code) << (16 + i * 3);
+                    }
+                }
+                bytes.extend(block.to_le_bytes());
+                // White RGB565 endpoint, all texels select endpoint zero.
+                bytes.extend([255, 255, 0, 0, 0, 0, 0, 0]);
+            }
         }
     }
     Ok(Some(bytes))
@@ -456,4 +483,333 @@ pub(super) fn color_values(config: &mut Document, colors: &BTreeMap<String, Stri
             }
         }
     }
+}
+
+// Only replace a simple legacy lamp if the corresponding LS25 model no
+// longer contains its static-light node. Keep custom lights and animations.
+fn model(doc: &Document) -> Option<&str> {
+    let id = doc.find(doc.root(), "filename")?;
+    doc.child_nodes(id)
+        .iter()
+        .find_map(|&n| doc.text(n))
+        .map(str::trim)
+}
+
+pub(super) fn light(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> Result<()> {
+    let Some(name) = model(xml).and_then(|s| s.strip_prefix("$data/")) else {
+        return Ok(());
+    };
+    if xml
+        .children(xml.root())
+        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode" | "defaultLight"))
+        || xml.iter_tag("defaultLight").count() != 1
+    {
+        return Ok(());
+    }
+    let Ok(file) = local(data, name) else {
+        return Ok(());
+    };
+    let sibling = file.with_extension("xml");
+    if !sibling.is_file() {
+        return Ok(());
+    }
+    let scene = Document::load(&file)?;
+    let invalid = xml
+        .iter_tag("defaultLight")
+        .filter_map(|n| xml.get_raw(n, "node"))
+        .any(|v| v.split('|').all(|i| i.parse::<usize>().is_ok()) && !resolves(&scene, v));
+    if !invalid {
+        return Ok(());
+    }
+    let current = read(&sibling)?;
+    let root = |d: &Document| {
+        d.find(d.root(), "rootNode")
+            .and_then(|n| d.get_raw(n, "node"))
+            .map(str::to_owned)
+    };
+    if current.tag(current.root()) == "light"
+        && model(&current) == model(xml)
+        && root(xml) == root(&current)
+        && current.iter_tag("staticLightCompound").next().is_some()
+        && current
+            .iter_tag("node")
+            .filter_map(|id| current.get_raw(id, "node"))
+            .all(|v| resolves(&scene, v))
+    {
+        log.push(format!(
+            "Lichtdefinition für {name} an LS25-Modell angepasst"
+        ));
+        *xml = current;
+    }
+    Ok(())
+}
+
+pub(super) fn links(
+    config: &mut Document,
+    scene: &mut Document,
+    paths: &PathConfig,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let mut map = None;
+    for n in config.iter().collect::<Vec<_>>() {
+        if config.is_removed(n) {
+            continue;
+        }
+        let tag = config.tag(n);
+        if !matches!(
+            tag,
+            "material" | "sharedLight" | "dynamicallyLoadedPart" | "dashboard"
+        ) {
+            continue;
+        }
+        if tag == "material" && config.get_raw(n, "refNode").is_none() {
+            continue;
+        }
+        let view = map.get_or_insert_with(|| {
+            scene::MapDocument::from_document(scene.clone(), None, paths.clone())
+        });
+        let target = |key| {
+            config
+                .get_raw(n, key)
+                .and_then(|v| placeable::resolve(config, view, v).ok())
+        };
+        if tag == "dashboard" {
+            if config.get_raw(n, "displayType") != Some("EMITTER") {
+                continue;
+            }
+            let Some(link) = config
+                .get_raw(n, "node")
+                .filter(|s| s.len() >= 4 && !s.contains(['>', '|']))
+            else {
+                continue;
+            };
+            let Some(current) = target("node") else {
+                continue;
+            };
+            let Some(group) = scene.parent(current) else {
+                continue;
+            };
+            let Some(id) = scene.get_raw(current, "materialIds") else {
+                continue;
+            };
+            let Some(mat) = scene
+                .iter_tag("Material")
+                .find(|&m| scene.get_raw(m, "materialId") == Some(id))
+            else {
+                continue;
+            };
+            let Some(shader) = scene.get_raw(mat, "customShaderId") else {
+                continue;
+            };
+            if !scene.iter_tag("File").any(|f| {
+                scene.get_raw(f, "fileId") == Some(shader)
+                    && scene.get_raw(f, "filename") == Some("$data/shaders/vehicleShader.xml")
+            }) {
+                continue;
+            }
+            let mut candidates = scene.descendants(group).filter(|&k| {
+                let Some(name) = scene.get_raw(k, "name") else {
+                    return false;
+                };
+                if name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_') != link {
+                    return false;
+                }
+                let Some(id) = scene.get_raw(k, "materialIds") else {
+                    return false;
+                };
+                scene.iter_tag("Material").any(|m| {
+                    scene.get_raw(m, "materialId") == Some(id)
+                        && scene.children(m).any(|p| {
+                            matches!(scene.get_raw(p, "name"), Some("lightControl" | "lightIds0"))
+                        })
+                })
+            });
+            if let (Some(k), None) = (candidates.next(), candidates.next()) {
+                if let Some(path) = view.index_path(k) {
+                    log.push(format!("Instrumentenbeleuchtung {link} an {path} gebunden"));
+                    config.set(n, "node", &path);
+                }
+            }
+            continue;
+        }
+        if tag == "material" {
+            let slot = |key| {
+                let id = scene.get_raw(target(key)?, "materialIds")?;
+                let mut candidates = scene
+                    .iter_tag("Material")
+                    .filter(|&m| scene.get_raw(m, "materialId") == Some(id));
+                let name = scene.get_raw(candidates.next()?, "name")?;
+                (scene
+                    .iter_tag("Material")
+                    .filter(|&m| scene.get_raw(m, "name") == Some(name))
+                    .count()
+                    == 1)
+                    .then(|| name.to_owned())
+            };
+            if let (Some(a), Some(b)) = (slot("node"), slot("refNode")) {
+                config.set(n, "materialSlotName", &a);
+                config.set(n, "sourceMaterialSlotName", &b);
+                config.remove_attr(n, "node");
+                config.remove_attr(n, "refNode");
+            }
+            continue;
+        }
+        let Some(id) = target("linkNode") else {
+            continue;
+        };
+        let Some(rel) = config
+            .get_raw(n, "filename")
+            .and_then(|v| v.strip_prefix("$data/"))
+        else {
+            continue;
+        };
+        let Ok(file) = local(&paths.data_dir, rel) else {
+            continue;
+        };
+        if scene.get_raw(id, "referenceRuntimeLoaded") == Some("false") {
+            continue;
+        }
+        if scene.get_raw(id, "referenceId").is_some() {
+            // The XML selects the actual model and, for multi-root lights,
+            // the correct side. Retain the editor preview and all indices.
+            scene.set(id, "referenceRuntimeLoaded", "false");
+            log.push(format!("Doppelte Laufzeitreferenz deaktiviert – {rel}"));
+        } else if tag == "sharedLight"
+            && rel.contains("/reflectors/")
+            && config.iter_tag("objectChange").any(|k| {
+                config.get_raw(k, "node") == config.get_raw(n, "linkNode")
+                    && (config.get_raw(k, "visibilityActive").is_some()
+                        || config.get_raw(k, "visibilityInactive").is_some())
+            })
+            && scene.tag(id) == "TransformGroup"
+            && scene.children(id).next().is_none()
+            && config.attrs(n).count() == 2
+        {
+            let light = read(&file)?;
+            let Some(name) = model(&light) else { continue };
+            if light
+                .children(light.root())
+                .any(|k| !matches!(light.tag(k), "filename" | "rootNode"))
+                || light
+                    .find(light.root(), "rootNode")
+                    .and_then(|k| light.get_raw(k, "node"))
+                    != Some("0")
+                || !name
+                    .strip_prefix("$data/")
+                    .is_some_and(|p| local(&paths.data_dir, p).is_ok())
+            {
+                continue;
+            }
+            let Some(files) = scene.find(scene.root(), "Files") else {
+                continue;
+            };
+            let existing = scene
+                .iter_tag("File")
+                .find(|&k| scene.get_raw(k, "filename") == Some(name))
+                .and_then(|k| scene.get_raw(k, "fileId"))
+                .map(str::to_owned);
+            let fresh = |key| {
+                scene
+                    .iter()
+                    .filter_map(|k| scene.get_raw(k, key)?.parse::<u32>().ok())
+                    .max()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .map(|v| v.to_string())
+                    .ok_or("Keine freie ID")
+            };
+            let node = fresh("nodeId")?;
+            let fid = if let Some(v) = existing {
+                v
+            } else {
+                let v = fresh("fileId")?;
+                let f = scene.create_element_with("File", &[("fileId", &v), ("filename", name)]);
+                scene.append_child(files, f)?;
+                v
+            };
+            let child = scene.create_element_with(
+                "ReferenceNode",
+                &[
+                    ("nodeId", &node),
+                    ("referenceId", &fid),
+                    ("name", "reflector"),
+                ],
+            );
+            scene.append_child(id, child)?;
+            config.remove(n)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn fixed_colors(
+    mut configs: Vec<&mut Document>,
+    scene: &mut Document,
+    colors: &BTreeMap<String, String>,
+) -> Result<()> {
+    // A shared scene may only inherit a fixed color common to every variant.
+    if configs.is_empty()
+        || configs
+            .iter()
+            .any(|c| c.iter_tag("designConfiguration").count() != 1)
+    {
+        return Ok(());
+    }
+    let mut common = BTreeMap::new();
+    for (i, c) in configs.iter().enumerate() {
+        let mut current = BTreeMap::new();
+        for n in c.iter_tag("material") {
+            if c.get_raw(n, "materialTemplateUseColorOnly") != Some("true")
+                || !c
+                    .parent(n)
+                    .is_some_and(|p| c.tag(p) == "designConfiguration")
+                || c.attrs(n).count() != 3
+                || c.children(n).next().is_some()
+            {
+                continue;
+            }
+            let Some(rgb) = c
+                .get_raw(n, "materialTemplateName")
+                .and_then(|k| colors.get(k))
+            else {
+                continue;
+            };
+            let Some(slot) = c.get_raw(n, "materialSlotName") else {
+                continue;
+            };
+            current.insert((slot.to_owned(), rgb), n);
+        }
+        if i == 0 {
+            for (key, n) in current {
+                common.insert(key, vec![n]);
+            }
+        } else {
+            common.retain(|key, ids| {
+                if let Some(&id) = current.get(key) {
+                    ids.push(id);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+    for ((slot, rgb), ids) in common {
+        let Some(mat) = scene
+            .iter_tag("Material")
+            .find(|&k| scene.get_raw(k, "name") == Some(&slot))
+        else {
+            continue;
+        };
+        let param = scene
+            .children(mat)
+            .find(|&k| scene.get_raw(k, "name") == Some("colorScale"));
+        if let Some(p) = param {
+            scene.set(p, "value", rgb);
+            for (config, id) in configs.iter_mut().zip(ids) {
+                config.remove(id)?;
+            }
+        }
+    }
+    Ok(())
 }

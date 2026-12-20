@@ -798,11 +798,48 @@ fn conversion_corpus() -> Result<()> {
                     return Err(format!("Alte Kollision in {}", scene.display()).into());
                 }
                 for entry in entries {
-                    read(&dest.join(&entry.path))?;
+                    let config = read(&dest.join(&entry.path))?;
+                    let map = scene::MapDocument::from_document(doc.clone(), None, paths.clone());
+                    for n in config
+                        .iter_tag("sharedLight")
+                        .chain(config.iter_tag("dynamicallyLoadedPart"))
+                    {
+                        if let Some(node) = config
+                            .get_raw(n, "linkNode")
+                            .and_then(|link| placeable::resolve(&config, &map, link).ok())
+                        {
+                            if doc.get_raw(node, "referenceId").is_some()
+                                && doc.get_raw(node, "referenceRuntimeLoaded") != Some("false")
+                            {
+                                return Err(format!(
+                                    "Doppelte Referenz in {}",
+                                    entry.path.display()
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    for n in config.iter_tag("material") {
+                        if config.get_raw(n, "materialTemplateName") == Some("HOLARAS_RED")
+                            || config.get_raw(n, "refNode").is_some()
+                        {
+                            return Err(
+                                format!("Altes Material in {}", entry.path.display()).into()
+                            );
+                        }
+                    }
                 }
             }
             for file in super::super::super::files(&dest, "xml")? {
                 let doc = read(&file)?;
+                if doc.tag(doc.root()) == "light"
+                    && doc.write().contains("sideMarker06Orange.i3d")
+                    && doc
+                        .iter_tag("defaultLight")
+                        .any(|n| doc.get_raw(n, "node") == Some("0|0"))
+                {
+                    return Err("Ungültiger statischer Lichtknoten".into());
+                }
                 if doc.tag(doc.root()) == "powerTakeOff" {
                     let start = doc.find(doc.root(), "startNode").unwrap();
                     if doc
@@ -964,6 +1001,10 @@ fn color_mask_alpha_and_shop_slot() -> Result<()> {
                 .find(|&n| doc.get_raw(n, "fileId") == id)
                 .unwrap();
             let path = dest.join(doc.get_raw(file, "filename").unwrap());
+            assert_eq!(
+                assets::load_texture(&path, &Default::default())?.format,
+                assets::TexFormat::Bc3
+            );
             let pixels = assets::load_texture(
                 &assets::resolve_texture_path(&path).unwrap(),
                 &Default::default(),
@@ -981,7 +1022,7 @@ fn color_mask_alpha_and_shop_slot() -> Result<()> {
             assert!(pixels
                 .chunks_exact(4)
                 .zip(source.chunks_exact(4))
-                .all(|(p, s)| p[..3] == [255; 3] && p[3] == s[3]));
+                .all(|(p, s)| p[..3] == [255; 3] && p[3].abs_diff(s[3]) <= 19));
         } else {
             let group = vehicle
                 .find(vehicle.root(), "baseColorConfigurations")
