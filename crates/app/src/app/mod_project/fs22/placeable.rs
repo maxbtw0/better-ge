@@ -130,6 +130,17 @@ pub(super) fn prepare(
                 let new = xml.create_element("colorConfigurations");
                 xml.insert_child(root, position, new)?;
                 for value in values {
+                    let value = if value.split_whitespace().count() == 4
+                        && value.split_whitespace().all(|v| v.parse::<f32>().is_ok())
+                    {
+                        value
+                            .split_whitespace()
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    } else {
+                        value
+                    };
                     add(xml, new, "colorConfiguration", &[("color", &value)])?;
                 }
                 for node in xml.children(nodes).collect::<Vec<_>>() {

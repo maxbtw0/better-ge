@@ -54,6 +54,29 @@ pub(super) fn prepare(
     log: &mut Vec<String>,
 ) -> Result<()> {
     configurations::convert(xml, scene, log)?;
+    if let Some(category) = xml
+        .find(xml.root(), "storeData")
+        .and_then(|s| xml.find(s, "category"))
+    {
+        let round = xml
+            .iter_tag("baleType")
+            .filter_map(|n| xml.get_raw(n, "isRoundBale"))
+            .collect::<std::collections::BTreeSet<_>>();
+        let shape = if round.len() == 1 {
+            round.first().copied().map(str::to_owned)
+        } else {
+            None
+        };
+        for id in xml.child_nodes(category).to_vec() {
+            let target = match (xml.text(id).map(str::trim), shape.as_deref()) {
+                (Some("balers"), Some("false")) => "balersSquare",
+                (Some("balers"), Some("true")) => "balersRound",
+                (Some("potatoVehicles"), _) => "potatoHarvesting",
+                _ => continue,
+            };
+            xml.set_text(id, target);
+        }
+    }
     // XML paths start at the mod root, including for vehicles in subdirectories.
     let mut fallback = |name: &str| -> Result<Option<String>> {
         let name = name.trim().replace('\\', "/");
@@ -152,6 +175,97 @@ pub(super) fn prepare(
                 };
                 xml.set(n, "template", new);
                 sounds += 1;
+            }
+            "randomlyMovingPart" if xml.get_raw(n, "rotMean").is_some() => {
+                let angles = xml
+                    .get_raw(n, "rotMean")
+                    .unwrap()
+                    .split_whitespace()
+                    .map(str::parse::<f32>)
+                    .collect::<std::result::Result<Vec<_>, _>>();
+                if let Ok(v) = angles {
+                    if let [a, b] = v.as_slice() {
+                        if xml.get_raw(n, "rotMax").is_none() {
+                            xml.set(n, "rotMax", &(b - a).abs().to_string());
+                        }
+                        for key in [
+                            "rotMean",
+                            "rotVariance",
+                            "rotTimeMean",
+                            "rotTimeVariance",
+                            "pauseMean",
+                            "pauseVariance",
+                        ] {
+                            xml.remove_attr(n, key);
+                        }
+                        log.push("Zufallsbewegung auf Winkelbereich umgestellt, LS25-Standardzeiten prüfen".into());
+                    }
+                }
+            }
+            "tire" if xml.parent(n).is_some_and(|p| xml.tag(p) == "wheel") => {
+                if let Some(v) = xml.get_raw(n, "isCareWheel").map(str::to_owned) {
+                    let wheel = xml.parent(n).unwrap();
+                    if xml.get_raw(wheel, "isCareWheel").is_none() {
+                        xml.set(wheel, "isCareWheel", &v);
+                    }
+                    xml.remove_attr(n, "isCareWheel");
+                }
+            }
+            "fruitExtraObject" => {
+                if let Some(v) = xml.get_raw(n, "anim").map(str::to_owned) {
+                    if xml.get_raw(n, "animationName").is_none() {
+                        xml.set(n, "animationName", &v);
+                    }
+                    xml.remove_attr(n, "anim");
+                }
+                if xml.get_raw(n, "isDefault") == Some("true") {
+                    for key in ["fruitType", "fillType"] {
+                        xml.remove_attr(n, key);
+                    }
+                }
+            }
+            "mountCollisionMask"
+                if xml
+                    .parent(n)
+                    .is_some_and(|p| xml.tag(p) == "dynamicMountAttacher") =>
+            {
+                let fork = super::vehicle::rename(xml, n, "fork")?;
+                xml.remove_attr(fork, "collisionMask");
+            }
+            "bottomArm"
+                if xml.get_raw(n, "categoryRange").is_none()
+                    && xml.get_raw(n, "widthRange").is_none() =>
+            {
+                xml.set(n, "categoryRange", "2");
+                log.push("Unterlenker ohne Breitenangabe – Kategorie II prüfen".into());
+            }
+            "levelerNode" => {
+                for key in ["minDropHeight", "maxDropHeight"] {
+                    xml.remove_attr(n, key);
+                }
+            }
+            "hose" | "local"
+                if xml.get_raw(n, "color").is_some()
+                    && xml.parent(n).is_some_and(|p| {
+                        matches!(
+                            xml.tag(p),
+                            "powerTakeOffs" | "connectionHoses" | "localHose"
+                        )
+                    }) =>
+            {
+                let color = xml.get_raw(n, "color").unwrap().to_owned();
+                if xml.get_raw(n, "type") == Some("CABLE_BOUNDLE") {
+                    xml.set(n, "type", "CABLE_BUNDLE");
+                }
+                if xml.get_raw(n, "materialTemplateName").is_none() {
+                    let value = color
+                        .split_whitespace()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    xml.set(n, "materialTemplateName", &value);
+                    xml.remove_attr(n, "color");
+                }
             }
             "joint" if xml.get_raw(n, "rotDriveRotation") == Some("- - 0") => {
                 xml.set(n, "rotDriveRotation", "0 0 0");

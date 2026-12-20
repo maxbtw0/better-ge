@@ -316,7 +316,7 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
     Ok(tiles)
 }
 
-fn variation(old: &str) -> Option<&'static str> {
+pub(super) fn variation(old: &str) -> Option<&'static str> {
     Some(match old {
         "" | "colorMask" => "",
         "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
@@ -328,7 +328,13 @@ fn variation(old: &str) -> Option<&'static str> {
         "reflector_colorMask" => "reflector",
         "tirePressureDeformation" => "tirePressureDeformation",
         "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
-        "uvScroll_colorMask" => "uvTransform",
+        "uvScroll_colorMask" | "uvRotate_colorMask" | "uvRotate" | "uvScroll" => "uvTransform",
+        "windBend_colorMask_vtxColor" => "windBend_vtxColor",
+        "windBend_colorMask" => "windBend",
+        "backLight_colorMask" => "backLight",
+        "meshScroll_colorMask" => "meshScroll",
+        "shaking_colorMask" => "shaking",
+        "shaking_colorMask_Decal" => "shaking_vmaskUV2",
         _ => return None,
     })
 }
@@ -735,6 +741,12 @@ pub(super) fn materials(
                     }
                 }
                 let part = match (slots.parts.get(&id).copied(), tile) {
+                    (Some("powerTakeOff_main_mat"), Tile::Color(0)) => {
+                        Some("powerTakeOff_main_mat")
+                    }
+                    (Some("powerTakeOff_decal_mat"), Tile::Color(_)) if tiles.len() == 1 => {
+                        Some("powerTakeOff_decal_mat")
+                    }
                     (Some("hub_main_mat"), Tile::Detail(8)) => Some("hub_bolt_mat"),
                     (Some("hub_main_mat"), Tile::Color(1)) => Some("hub_main_mat"),
                     (Some("upperLink_main_mat"), Tile::Color(0)) => Some("upperLink_main_mat"),
@@ -784,7 +796,7 @@ pub(super) fn materials(
     Ok(Some(bytes))
 }
 
-fn rename(xml: &mut Document, n: NodeId, tag: &str) -> Result<NodeId> {
+pub(super) fn rename(xml: &mut Document, n: NodeId, tag: &str) -> Result<NodeId> {
     let parent = xml.parent(n).ok_or("Fehlender XML-Elternknoten")?;
     let pos = xml
         .children(parent)
@@ -861,6 +873,27 @@ impl Slots {
                 }
             }
         }
+        // A shop entry often carries only the old material name. A sibling
+        // definition with baseNode can disambiguate renamed materials.
+        if named.is_none() && !name.is_empty() && x.get_raw(m, "baseNode").is_none() {
+            let mut candidates = std::collections::BTreeSet::new();
+            for other in x.iter_tag("material").filter(|&n| {
+                x.get_raw(n, "name") == Some(name) && x.get_raw(n, "baseNode").is_some()
+            }) {
+                if let Ok(node) =
+                    super::placeable::resolve(x, map, x.get_raw(other, "baseNode").unwrap())
+                {
+                    if let Some(shape) = map.attr(node, "shapeId").and_then(|v| v.parse().ok()) {
+                        if let Some(slot) = self.by_shape.get(&(shape, index)) {
+                            candidates.insert(slot.clone());
+                        }
+                    }
+                }
+            }
+            if candidates.len() == 1 {
+                return candidates.into_iter().collect();
+            }
+        }
         named.cloned().unwrap_or_default()
     }
 
@@ -935,15 +968,30 @@ impl Slots {
         let fixed = x.find(root, "baseMaterial");
         let mut defaults = vec![];
         let mut configured = std::collections::BTreeSet::new();
-        for m in x.iter_tag("material").collect::<Vec<_>>() {
+        let materials = x.iter_tag("material").collect::<Vec<_>>();
+        let mut aliases = BTreeMap::new();
+        for &m in &materials {
+            if let Some(i) = x.get_raw(m, "shaderParameter").and_then(color_index) {
+                aliases.insert(m, self.targets(x, &map, m, i, log));
+            }
+        }
+        for m in materials {
             let parent = x.parent(m).unwrap();
             if let Some(index) = x.get_raw(m, "shaderParameter").and_then(color_index) {
-                let targets = self.targets(x, &map, m, index, log);
+                let targets = aliases.remove(&m).unwrap_or_default();
                 if targets.is_empty() {
                     log.push(format!(
                         "Prüfen – kein Slot für {:?} colorMat{index}",
                         x.get_raw(m, "name")
                     ));
+                    // No matching color tile exists in the converted geometry.
+                    // Keep the option but omit its obsolete FS22 binding.
+                    if x.children(m).next().is_none()
+                        && x.tag(parent).contains("Color")
+                        && x.tag(parent).ends_with("Configurations")
+                    {
+                        x.remove(m)?;
+                    }
                     continue;
                 }
                 for slot in targets {
@@ -1011,6 +1059,9 @@ impl Slots {
                         "Prüfen – ohne Vorlagenzuordnung: {:?} colorMat{index} {value}",
                         x.get_raw(m, "name")
                     ));
+                    if targets.is_empty() && Some(parent) == fixed {
+                        x.remove(param)?;
+                    }
                     continue;
                 }
                 for slot in targets {

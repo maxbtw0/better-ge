@@ -415,3 +415,85 @@ pub(super) fn wheel(
     }
     Ok(())
 }
+
+// LS22 indexes from the file wrapper. LS25 indexes from the first component
+// unless a component is made explicit. Resolve against the source before writing.
+pub(super) fn pto(
+    xml: &mut Document,
+    root: &Path,
+    bindings: &mut Bindings,
+    jobs: &mut BTreeMap<PathBuf, Vec<Entry>>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let r = xml.root();
+    let Some(name) = xml.get(r, "filename") else {
+        return Ok(());
+    };
+    if name.starts_with('$') {
+        return Ok(());
+    }
+    let path = local(root, &name)?;
+    let scene = Document::load(&path)?;
+    let file = path.strip_prefix(root)?.to_owned();
+    jobs.entry(file.clone()).or_default();
+    let nodes = bindings.entry(file).or_default();
+    let base = scene
+        .find(scene.root(), "Scene")
+        .ok_or("Gelenkwelle ohne Scene")?;
+    let mut count = 0;
+    for n in xml.iter().collect::<Vec<_>>() {
+        if xml.tag(n) == "i3dMapping" {
+            continue;
+        }
+        for attr in ["node", "referenceNode"] {
+            let Some(v) = xml.get_raw(n, attr) else {
+                continue;
+            };
+            if !v.split('|').all(|i| i.parse::<usize>().is_ok()) {
+                continue;
+            }
+            let mut id = base;
+            for part in v.split('|') {
+                id = scene
+                    .children(id)
+                    .nth(part.parse()?)
+                    .ok_or_else(|| format!("Gelenkwelle {} – Knoten {v} fehlt", path.display()))?;
+            }
+            let (component, tail) = v.split_once('|').unwrap_or((v, ""));
+            let mapped = format!("{component}>{tail}");
+            if scene.tag(id) == "Shape" {
+                nodes.insert(
+                    mapped.clone(),
+                    if xml.tag(n) == "decal" {
+                        "powerTakeOff_decal_mat"
+                    } else {
+                        "powerTakeOff_main_mat"
+                    },
+                );
+            }
+            xml.set(n, attr, &mapped);
+            count += 1;
+        }
+    }
+    for (old, new, slot) in [
+        (
+            "colorShaderParameter",
+            "colorMaterialName",
+            "powerTakeOff_main_mat",
+        ),
+        (
+            "decalColorShaderParameter",
+            "decalColorMaterialName",
+            "powerTakeOff_decal_mat",
+        ),
+    ] {
+        if xml.get_raw(r, old).is_some() && nodes.values().any(|&v| v == slot) {
+            xml.set(r, new, slot);
+            xml.remove_attr(r, old);
+        }
+    }
+    log.push(format!(
+        "Gelenkwelle – {count} Pfade an der I3D geprüft und umgestellt"
+    ));
+    Ok(())
+}

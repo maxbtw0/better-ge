@@ -1,5 +1,6 @@
 use super::*;
 
+mod compat;
 mod dependencies;
 mod loops;
 #[cfg(test)]
@@ -331,6 +332,8 @@ impl Plan {
             .into_iter()
             .collect::<BTreeSet<_>>();
         let mut generated = vehicle::Details::default();
+        let mut shared = compat::Shared::default();
+        let legacy_colors = compat::colors(old, &paths.data_dir, &meta)?;
         let mut jobs = self.jobs.clone();
         let mut building_parts = BTreeSet::new();
         for entry in self
@@ -363,6 +366,7 @@ impl Plan {
             .filter(|e| e.kind == Kind::Vehicle)
         {
             let config = read(&root.join(&entry.path))?;
+            shared.inspect(&config, root, &paths.data_dir, old, &mut changes)?;
             for file in dependencies::scenes(&config, root, &mut bindings)? {
                 jobs.entry(file).or_default();
             }
@@ -375,7 +379,9 @@ impl Plan {
                         | "sounds"
                         | "beaconLight"
                         | "hub"
-                )
+                ) || config
+                    .parent(n)
+                    .is_some_and(|p| config.tag(p) == "powerTakeOffs")
             }) {
                 if let Some(name) = config.get(n, "filename") {
                     if !name.starts_with('$') && name.to_ascii_lowercase().ends_with(".xml") {
@@ -408,8 +414,12 @@ impl Plan {
             let mut aux = read(&path)?;
             let before = aux.write();
             match aux.tag(aux.root()) {
+                "powerTakeOff" => {
+                    dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?
+                }
                 "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut log)?,
                 "sounds" => {
+                    compat::sound_templates(&mut aux, &paths.data_dir, &mut log)?;
                     loops::convert(&aux, root, &mut changes, &mut log)?;
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
                 }
@@ -447,8 +457,14 @@ impl Plan {
                 ));
             }
         }
+        for scene in shared.scenes.keys() {
+            jobs.entry(scene.clone()).or_default();
+        }
         for (scene, entries) in &jobs {
-            let external = self.external.get(scene);
+            let external = self
+                .external
+                .get(scene)
+                .or_else(|| shared.scenes.get(scene));
             let path = if let Some(relative) = external {
                 log.push(format!(
                     "Externe LS22-Szene lokal übernommen – {}",
@@ -514,12 +530,14 @@ impl Plan {
                                     log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
                                 }
                             }
+                            shared.apply(&mut config);
                             vehicle_xml::configuration_params(&mut config, &meta);
                             dependencies::arms(&mut config,root,&mut changes,&mut log)?;
                             if materials {
                                 vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
                             }
                             vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
+                            compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
                         Kind::Map => log.push("Prüfen – Kartenkonfiguration, Terrain und Skripte bleiben unverändert.".into()),
@@ -589,6 +607,7 @@ impl Plan {
                     };
                     let shared_binary = changes.contains_key(&target);
                     if materials && kind != Kind::Map {
+                        compat::alpha_masks(&mut xml, root, scene, &mut changes, &mut log)?;
                         let mut slots = vehicle::Slots::default();
                         if let Some(nodes) = bindings.get(scene) {
                             slots.bind_parts(&xml, nodes)?;
@@ -620,6 +639,7 @@ impl Plan {
                             if kind == Kind::Vehicle {
                                 for (_, config, _) in &mut configs {
                                     slots.colors(config, &mut xml, &mut log)?;
+                                    compat::color_values(config, &legacy_colors);
                                 }
                             }
                         }

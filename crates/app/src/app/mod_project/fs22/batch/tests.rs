@@ -275,6 +275,9 @@ fn lomma_and_deutz() -> Result<()> {
         } else {
             let sounds = read(&dest.join("sounds/deutz_agrostar_661_sounds.xml"))?;
             assert!(sounds.write().contains("waterSplash01"));
+            let air = sounds.iter_tag("compressedAir").next().unwrap();
+            assert_eq!(sounds.get_raw(air, "template"), Some("compressedAir"));
+            assert!(sounds.get_raw(air, "file").is_none());
             let scene = Document::load(dest.join("deutzAgroStar661.i3d"))?;
             assert!(!scene.write().contains("collisionMask=\"2105410\""));
             assert!(scene.write().contains("staticLight_vertex"));
@@ -800,6 +803,17 @@ fn conversion_corpus() -> Result<()> {
             }
             for file in super::super::super::files(&dest, "xml")? {
                 let doc = read(&file)?;
+                if doc.tag(doc.root()) == "powerTakeOff" {
+                    let start = doc.find(doc.root(), "startNode").unwrap();
+                    if doc
+                        .get_raw(start, "node")
+                        .unwrap()
+                        .chars()
+                        .all(|c| c.is_ascii_digit())
+                    {
+                        return Err(format!("Legacy PTO in {}", file.display()).into());
+                    }
+                }
                 for n in doc.iter_tag("tire") {
                     if let Some(path) = doc
                         .get_raw(n, "filename")
@@ -840,6 +854,34 @@ fn conversion_corpus() -> Result<()> {
 }
 
 #[test]
+fn missing_sound_uses_matching_event_only() -> Result<()> {
+    let root = temp_dir("sound_templates");
+    fs::create_dir_all(root.join("sounds"))?;
+    fs::write(
+        root.join("sounds/soundTemplates.xml"),
+        r#"<templates><template name="compressedAir"/></templates>"#,
+    )?;
+    fs::write(root.join("sounds/valid.ogg"), b"")?;
+    let mut xml = Document::parse(
+        r#"<sounds><compressedAir file="$data/sounds/missing.wav"/><compressedAir file="$data/sounds/valid.wav"/><other file="$data/sounds/missing.wav"/></sounds>"#,
+    )?;
+    compat::sound_templates(&mut xml, &root, &mut vec![])?;
+    let mut air = xml.iter_tag("compressedAir");
+    let first = air.next().unwrap();
+    assert_eq!(xml.get_raw(first, "template"), Some("compressedAir"));
+    assert!(xml.get_raw(first, "file").is_none());
+    assert_eq!(
+        xml.get_raw(air.next().unwrap(), "file"),
+        Some("$data/sounds/valid.wav")
+    );
+    assert!(xml
+        .get_raw(xml.iter_tag("other").next().unwrap(), "file")
+        .is_some());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn production_bales_and_shared_sound_aliases() -> Result<()> {
     let paths = PathConfig::default();
     let scene = Document::parse(
@@ -871,6 +913,86 @@ fn production_bales_and_shared_sound_aliases() -> Result<()> {
     let text = config.write();
     for value in ["defaultSowingAirBlower", "harvesterToolWork", "custom"] {
         assert!(text.contains(value));
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_shader_features() {
+    for (old, new) in [
+        ("windBend_colorMask_vtxColor", "windBend_vtxColor"),
+        ("uvRotate_colorMask", "uvTransform"),
+        ("uvScroll", "uvTransform"),
+    ] {
+        assert_eq!(vehicle::variation(old), Some(new));
+    }
+}
+
+#[test]
+#[ignore = "Lokale LS22- und LS25-Daten"]
+fn color_mask_alpha_and_shop_slot() -> Result<()> {
+    let dir = temp_dir("color_mask");
+    let paths = PathConfig::default();
+    for (pack, scene, config) in [
+        (
+            "claasTucano550_580_Pack_crossplay",
+            "vario770.i3d",
+            "vario770.xml",
+        ),
+        ("Quadro_Pro_Baler_Pack", "Quadro_V.i3d", "Quadro_V.xml"),
+    ] {
+        let zip = dir.join(format!("FS22_{pack}.zip"));
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../samples/to_convert")
+                .join(zip.file_name().unwrap()),
+            &zip,
+        )?;
+        let desc = super::super::super::extract(&zip, &paths)?;
+        let dest = dir.join(format!("FS25_{pack}"));
+        Plan::scan(&desc)?.write(&dest, &paths, &old_data(&paths), true)?;
+        let doc = read(&dest.join(scene))?;
+        let vehicle = read(&dest.join(config))?;
+        if scene == "vario770.i3d" {
+            let mat = doc
+                .iter_tag("Material")
+                .find(|&n| doc.get_raw(n, "materialId") == Some("11"))
+                .unwrap();
+            let id = doc.get_raw(doc.find(mat, "Texture").unwrap(), "fileId");
+            let file = doc
+                .iter_tag("File")
+                .find(|&n| doc.get_raw(n, "fileId") == id)
+                .unwrap();
+            let path = dest.join(doc.get_raw(file, "filename").unwrap());
+            let pixels = assets::load_texture(
+                &assets::resolve_texture_path(&path).unwrap(),
+                &Default::default(),
+            )?
+            .decode_level(0)?;
+            let source = assets::load_texture(
+                &desc
+                    .parent()
+                    .unwrap()
+                    .join("textures/vario770Alfa_diffuse.dds"),
+                &Default::default(),
+            )?
+            .decode_level(0)?;
+            assert_eq!(pixels.len(), source.len());
+            assert!(pixels
+                .chunks_exact(4)
+                .zip(source.chunks_exact(4))
+                .all(|(p, s)| p[..3] == [255; 3] && p[3] == s[3]));
+        } else {
+            let group = vehicle
+                .find(vehicle.root(), "baseColorConfigurations")
+                .unwrap();
+            let m = vehicle.find(group, "material").unwrap();
+            let slot = vehicle.get_raw(m, "materialSlotName").unwrap();
+            assert!(slot.starts_with("Quadro_mat_") && slot.ends_with("_color0"));
+            assert!(!vehicle.iter_tag("designConfiguration").any(|n| vehicle
+                .children(n)
+                .any(|c| vehicle.get_raw(c, "materialSlotName") == Some(slot))));
+        }
     }
     Ok(())
 }
