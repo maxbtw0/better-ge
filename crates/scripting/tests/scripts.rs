@@ -244,3 +244,20 @@ except ValueError:
     assert_eq!(l.layers.len(), 1);
     assert!(l.layers[0].normal.as_ref().unwrap().ends_with("tex/b_normal.png"));
 }
+
+#[test]
+fn foliage_api() {
+    let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="5" filename="data/densityMap_fruits.png"/><File fileId="10" filename="$data/foliage/wheat/wheat.xml"/></Files>
+<Scene><TerrainTransformGroup name="terrain" heightMapId="1" nodeId="8"><Layers><FoliageSystem>
+<FoliageMultiLayer densityMapId="5" numChannels="11" numTypeIndexChannels="6" compressionChannels="6"><FoliageType name="wheat" foliageXmlId="10"/></FoliageMultiLayer>
+</FoliageSystem></Layers></TerrainTransformGroup></Scene></i3D>"#;
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());
+    let src = "import betterGE as ge
+assert ge.getFoliageLayers() == [('data/densityMap_fruits.png', 6, 5, 63, ['wheat'])], ge.getFoliageLayers()
+try:
+    ge.addFoliageType('x', 'gibtsnicht/x.xml', 0)
+    raise AssertionError('kein Fehler')
+except ValueError:
+    pass";
+    run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
+}

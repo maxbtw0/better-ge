@@ -26,6 +26,8 @@ pub enum Tab {
     PlaceableToolkit,
     /// Bodentexturen des Terrains (Layer, CombinedLayer, Weight-Maps).
     GroundTextures,
+    /// Foliage-Layer (FoliageMultiLayer, FoliageTypes, Density Maps).
+    FoliageLayers,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -66,15 +68,15 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 11] = [
+    pub const MENU: [Tab; 12] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::TerrainBrushes, Tab::GroundTextures, Tab::PlaceableToolkit,
+        Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
-            Tab::FieldToolkit | Tab::TerrainBrushes | Tab::GroundTextures => Some(WindowCategory::Map),
+            Tab::FieldToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers => Some(WindowCategory::Map),
             Tab::PlaceableToolkit => Some(WindowCategory::Building),
             _ => None,
         }
@@ -93,6 +95,7 @@ impl Tab {
             Tab::PlaceableToolkit => "Placeable Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
             Tab::GroundTextures => "Ground Textures",
+            Tab::FoliageLayers => "Foliage Layers",
         }
     }
 
@@ -109,13 +112,14 @@ impl Tab {
             Tab::PlaceableToolkit => icons::BARN,
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
             Tab::GroundTextures => icons::STACK,
+            Tab::FoliageLayers => icons::FLOWER_TULIP,
         }
     }
 
     /// Größe, mit der das Fenster beim Öffnen frei (als eigenes OS-Fenster, mittig) erscheint; `None` = andocken.
     pub fn floating_size(self) -> Option<[f32; 2]> {
         match self {
-            Tab::GroundTextures => Some([1040.0, 680.0]),
+            Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
             _ => None,
         }
     }
@@ -474,7 +478,7 @@ mod tests {
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes, Tab::GroundTextures], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers], "Ground Textures unter Fenster → Map");
         assert!(WindowCategory::Vehicle.tabs().is_empty());
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();

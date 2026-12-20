@@ -55,8 +55,25 @@ fn load_density(path: &Path, type_bits: u32) -> Result<DensityMap, String> {
     Ok(DensityMap { size, data: Arc::new(data), type_bits })
 }
 
-/// Lädt alles außer den Shape-Dateien (blockierend; im Hintergrund-Thread aufrufen).
-pub fn load(fs: &FoliageSystem, paths: &PathConfig) -> LoadedFoliage {
+/// Density Maps, die das Dokument schon geladen (und ggf. geändert oder neu angelegt) hat – haben Vorrang vor der Platte.
+pub fn document_densities(map: &MapDocument, fs: &FoliageSystem) -> HashMap<PathBuf, DensityMap> {
+    let mut out = HashMap::new();
+    for ml in &fs.multi_layers {
+        let (Some(id), Some(gdm)) = (ml.file_id, ml.gdm_path()) else { continue };
+        let Some(scene::PlaneImage::Gdm(g)) = map.plane(id) else { continue };
+        let data: Vec<u16> = match &g.image {
+            terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
+            terrain::GdmImage::U16(g) => g.data.clone(),
+            terrain::GdmImage::U32(_) => continue,
+        };
+        out.insert(gdm, DensityMap { size: g.size() as u32, data: Arc::new(data), type_bits: ml.num_type_index_channels });
+    }
+    out
+}
+
+/// Lädt alles außer den Shape-Dateien (blockierend; im Hintergrund-Thread aufrufen). `densities`: Density Maps aus
+/// dem Dokument (statt von der Platte).
+pub fn load(fs: &FoliageSystem, paths: &PathConfig, densities: &HashMap<PathBuf, DensityMap>) -> LoadedFoliage {
     let t = std::time::Instant::now();
     let mut warnings = Vec::new();
     let mut sources: Vec<GroupSource> = Vec::new();
@@ -66,7 +83,7 @@ pub fn load(fs: &FoliageSystem, paths: &PathConfig) -> LoadedFoliage {
     let mut layers = Vec::new();
     for ml in &fs.multi_layers {
         let Some(gdm) = ml.gdm_path() else { continue };
-        let density = match load_density(&gdm, ml.num_type_index_channels) {
+        let density = match densities.get(&gdm).cloned().map_or_else(|| load_density(&gdm, ml.num_type_index_channels), Ok) {
             Ok(d) => d,
             Err(e) => {
                 warnings.push(format!("Density Map {e}"));
@@ -181,11 +198,12 @@ impl FoliageState {
         let mut st = FoliageState { rx: None, sources: Vec::new(), groups: Vec::new(), files: Vec::new(), done: Vec::new(), types: 0, busy: false };
         let Some(fs) = map.foliage_system().filter(|f| !f.multi_layers.is_empty()) else { return st };
         let paths = map.path_config().clone();
+        let densities = document_densities(map, &fs);
         let (tx, rx) = mpsc::channel();
         let ok = std::thread::Builder::new()
             .name("foliage-loader".into())
             .spawn(move || {
-                let _ = tx.send(load(&fs, &paths));
+                let _ = tx.send(load(&fs, &paths, &densities));
                 notify();
             })
             .is_ok();
@@ -283,7 +301,7 @@ mod tests {
     fn map_us_value_to_type_state_shape() {
         let Some(map) = map_us() else { return };
         let fs = map.foliage_system().unwrap();
-        let l = load(&fs, map.path_config());
+        let l = load(&fs, map.path_config(), &HashMap::new());
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
         assert_eq!(l.desc.layers.len(), 4);
         assert_eq!(l.desc.cell_size, 16.0);
@@ -444,7 +462,7 @@ mod tests {
         use render::glam::{Mat4, Vec3};
         let Some(map) = map_us() else { return };
         let terrain = crate::loader::load_terrain(&map).unwrap().unwrap();
-        let mut l = load(&map.foliage_system().unwrap(), map.path_config());
+        let mut l = load(&map.foliage_system().unwrap(), map.path_config(), &HashMap::new());
         l.desc.terrain_size = (terrain.width - 1) as f32 * terrain.units_per_pixel;
         for g in &mut l.desc.groups {
             for lod in &mut g.lods {

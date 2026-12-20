@@ -291,6 +291,7 @@ impl BetterGeApp {
             field_toolkit: Default::default(),
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
+            foliage_layers: Default::default(),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -1324,6 +1325,7 @@ impl BetterGeApp {
         self.materials_dirty = true;
         self.panels.material.reset();
         self.panels.ground_textures.reset();
+        self.panels.foliage_layers.reset();
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -1555,6 +1557,13 @@ impl BetterGeApp {
         let planes_changed = std::mem::take(&mut changes.planes_changed);
         let heights_changed = std::mem::take(&mut changes.heights_changed);
         let mut weights_changed = std::mem::take(&mut changes.weights_changed);
+        // Foliage-Layer umgebaut (Typ hinzugefügt/gelöscht, Kanäle, neue Density Map): Foliage aus dem Dokument neu laden
+        let foliage_reset = changes.foliage_changed;
+        if foliage_reset {
+            let c = ctx.clone();
+            o.foliage = crate::foliage::FoliageState::start(&o.map, move || c.request_repaint());
+            ctx.request_repaint();
+        }
         // Bodentexturen angelegt/gelöscht/geändert: Layer-Tabelle, Texturen und alle Weights neu übernehmen
         if changes.terrain_layers_changed {
             o.terrain_tex.reload_layers(&o.map);
@@ -1642,6 +1651,9 @@ impl BetterGeApp {
         let Some(rs) = frame.wgpu_render_state() else { return };
         let mut r = rs.renderer.write();
         let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return };
+        if foliage_reset {
+            res.scene.set_foliage(None);
+        }
         if let Some(data) = replacement {
             res.scene.set_foliage(None);
             res.scene.clear_terrain_textures(&rs.device, &rs.queue);
@@ -1725,7 +1737,7 @@ impl BetterGeApp {
                     continue;
                 }
                 let (Some(def), Some(scene::PlaneImage::Gdm(g))) = (defs.iter().find(|d| d.file_id == *file_id), o.map.plane(*file_id)) else { continue };
-                if def.kind != scene::PlaneKind::Foliage {
+                if def.kind != scene::PlaneKind::Foliage || foliage_reset {
                     continue;
                 }
                 let path = o.map.path_config().resolve(&base, &def.disk_filename());
@@ -2031,6 +2043,7 @@ impl BetterGeApp {
         self.vertex_check.dirty = true;
         self.panels.material.reset();
         self.panels.ground_textures.reset();
+        self.panels.foliage_layers.reset();
         self.apply_streaming();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {

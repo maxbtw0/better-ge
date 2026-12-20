@@ -28,6 +28,9 @@
 //! | `getGroundTextures()` | Bodentexturen als `(name, [layer], texel)` (`texel=None`, solange die Weights laden) |
 //! | `addGroundTextureFromFile(path)`, `addGroundTextureFromBasegame(name, map="mapUS")` | Bodentextur anlegen (Normal/Height/Displacement und Varianten automatisch), gibt den Namen zurück |
 //! | `deleteGroundTexture(name, replacement=None)` | Bodentextur samt Weight-Maps löschen, Fläche → `replacement`; gibt die umverteilten Texel zurück |
+//! | `getFoliageLayers()` | je FoliageMultiLayer `(densityMap, typKanäle, zustandsKanäle, maxTypen, [typen])` |
+//! | `addFoliageType(name, xml, layer=None, size=2048, type_channels=0)` | FoliageType anlegen; `layer=None` = neue Density Map; Fehler beim Typ-Limit |
+//! | `removeFoliageType(name)`, `setFoliageChannels(layer, typeChannels, stateChannels)` | Typ löschen (Indizes rücken nach), Layer umbauen („Limit erhöhen“) |
 //! | `setGroundTextureFile(layer, slot, filename)` | `slot` = `diffuse`/`normal`/`height`/`displacement` eines `<Layer>` (`filename=None` entfernt) |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -603,6 +606,57 @@ fn set_ground_texture_file(layer: String, slot: String, filename: Option<String>
     })
 }
 
+// ------------------------------------------------------------------ Foliage
+
+#[pyfunction(name = "getFoliageLayers")]
+fn get_foliage_layers() -> PyResult<Vec<(String, u32, u32, usize, Vec<String>)>> {
+    ctx(|c| {
+        let fs = c.map.foliage_system().unwrap_or_default();
+        Ok(fs
+            .multi_layers
+            .iter()
+            .map(|m| {
+                let f = m.file_id.and_then(|id| c.map.file(id)).map(|f| f.filename.clone()).unwrap_or_default();
+                (f, m.num_type_index_channels, m.state_channels(), m.max_types(), m.types.iter().map(|t| t.name.clone()).collect())
+            })
+            .collect())
+    })
+}
+
+#[pyfunction(name = "addFoliageType")]
+#[pyo3(signature = (name, xml, layer=None, size=2048, type_channels=0))]
+fn add_foliage_type(name: String, xml: String, layer: Option<usize>, size: usize, type_channels: u32) -> PyResult<(usize, u32)> {
+    ctx(|c| {
+        let path = c.map.resolve_path(&xml);
+        let t = scene::foliage_edit::read_foliage_template(&path, xml.clone())
+            .ok_or_else(|| PyValueError::new_err(format!("{xml}: keine Foliage-XML (<foliageType>) gefunden")))?;
+        let target = match layer {
+            Some(i) => scene::foliage_edit::FoliageTarget::Layer(i),
+            None => scene::foliage_edit::FoliageTarget::New { size, type_index_channels: type_channels },
+        };
+        c.map.add_foliage_type(&target, &name, &xml, t.state_channels).map_err(err)
+    })
+}
+
+#[pyfunction(name = "removeFoliageType")]
+fn remove_foliage_type(name: String) -> PyResult<()> {
+    ctx(|c| {
+        let fs = c.map.foliage_system().unwrap_or_default();
+        let (i, t) = fs
+            .multi_layers
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| m.types.iter().position(|t| t.name.eq_ignore_ascii_case(&name)).map(|k| (i, k as u32 + 1)))
+            .ok_or_else(|| PyValueError::new_err(format!("FoliageType {name} nicht gefunden")))?;
+        c.map.remove_foliage_type(i, t).map_err(err)
+    })
+}
+
+#[pyfunction(name = "setFoliageChannels")]
+fn set_foliage_channels(layer: usize, type_channels: u32, state_channels: u32) -> PyResult<()> {
+    ctx(|c| c.map.set_foliage_channels(layer, type_channels, state_channels).map_err(err))
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -650,6 +704,10 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         add_ground_texture_from_basegame,
         delete_ground_texture,
         set_ground_texture_file,
+        get_foliage_layers,
+        add_foliage_type,
+        remove_foliage_type,
+        set_foliage_channels,
         is_node,
         get_index_path,
         duplicate,

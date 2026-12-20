@@ -19,7 +19,7 @@ use terrain::{Gdm, GdmHeader};
 
 use crate::document::MapDocument;
 use crate::foliage_layers::{max_types, FoliageMultiLayer, FoliageSystem};
-use crate::planes::{LoadedPlane, PlaneDef, PlaneImage, PlaneKind};
+use crate::planes::{LoadedPlane, PlaneDef, PlaneImage};
 use crate::terrain_edit::RasterDelta;
 use crate::{Command, NodeId, SceneError};
 
@@ -58,7 +58,7 @@ pub enum FoliageTarget {
 pub enum FoliageFit {
     Fits,
     /// Alle Typindizes belegt: Typ-Kanäle erhöhen.
-    TypeLimit { used: usize, max: usize },
+    TypeLimit { used: usize, max: usize, type_channels: u32 },
     /// Zu wenige Zustandskanäle für die Foliage-XML.
     StateChannels { needed: u32, available: u32 },
 }
@@ -67,10 +67,10 @@ impl FoliageFit {
     pub fn message(&self) -> String {
         match self {
             FoliageFit::Fits => "passt".into(),
-            FoliageFit::TypeLimit { used, max } if *max == 1 => {
+            FoliageFit::TypeLimit { used, max, type_channels: 0 } => {
                 format!("Einzeltyp-Layer: {used} von {max} Typ belegt. Für mehr Typen Typ-Kanäle hinzufügen oder eine neue Density Map anlegen.")
             }
-            FoliageFit::TypeLimit { used, max } => {
+            FoliageFit::TypeLimit { used, max, .. } => {
                 format!("Maximale Anzahl Foliage-Typen erreicht ({used} von {max}). Erst das Limit erhöhen (ein Typ-Kanal mehr verdoppelt es).")
             }
             FoliageFit::StateChannels { needed, available } => {
@@ -84,7 +84,7 @@ impl FoliageMultiLayer {
     /// Passt ein weiterer Typ mit `state_channels` Zustandskanälen hinein?
     pub fn fit(&self, state_channels: u32) -> FoliageFit {
         if self.types.len() >= self.max_types() {
-            return FoliageFit::TypeLimit { used: self.types.len(), max: self.max_types() };
+            return FoliageFit::TypeLimit { used: self.types.len(), max: self.max_types(), type_channels: self.num_type_index_channels };
         }
         if state_channels > self.state_channels() {
             return FoliageFit::StateChannels { needed: state_channels, available: self.state_channels() };
