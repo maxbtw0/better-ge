@@ -290,6 +290,7 @@ impl BetterGeApp {
             },
             field_toolkit: Default::default(),
             placeable_toolkit: Default::default(),
+            ground_textures: Default::default(),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -1309,6 +1310,7 @@ impl BetterGeApp {
         }
         self.materials_dirty = true;
         self.panels.material.reset();
+        self.panels.ground_textures.reset();
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -1539,7 +1541,17 @@ impl BetterGeApp {
         }
         let planes_changed = std::mem::take(&mut changes.planes_changed);
         let heights_changed = std::mem::take(&mut changes.heights_changed);
-        let weights_changed = std::mem::take(&mut changes.weights_changed);
+        let mut weights_changed = std::mem::take(&mut changes.weights_changed);
+        // Bodentexturen angelegt/gelöscht/geändert: Layer-Tabelle, Texturen und alle Weights neu übernehmen
+        if changes.terrain_layers_changed {
+            o.terrain_tex.reload_layers(&o.map);
+            if let (Some(tm), Some(l)) = (&mut self.panels.textures, &o.terrain_tex.layers) {
+                tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
+            }
+            self.materials_dirty = true;
+            weights_changed.clear();
+            ctx.request_repaint();
+        }
         let spline_changes = scene::ChangeSet {
             structure_changed: changes.structure_changed,
             attributes_changed: changes.attributes_changed.clone(),
@@ -2005,6 +2017,7 @@ impl BetterGeApp {
     fn reload_textures(&mut self, max_size: Option<u32>) {
         self.vertex_check.dirty = true;
         self.panels.material.reset();
+        self.panels.ground_textures.reset();
         self.apply_streaming();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {

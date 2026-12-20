@@ -53,7 +53,26 @@ pub struct TerrainTexState {
     disp_present: Vec<bool>,
     /// Anzahl Grund-Layer im Displacement-Array (Overlays beginnen dahinter).
     disp_base: usize,
+    /// Layer wurden eingefügt/gelöscht: gepackte Weights des Dokuments vollständig neu hochladen.
+    upload_weights: bool,
 
+}
+
+/// Displacement-Maps (Grund-Layer, dann Overlays = Ebenen des gemeinsamen Arrays) im Hintergrund laden.
+/// Rückgabe: Empfänger und Anzahl der Grund-Layer-Ebenen.
+fn spawn_displacement(layers: &TerrainLayers) -> (Receiver<TerrainDisplacement>, usize) {
+    let base: Vec<Option<PathBuf>> = layers.layers.iter().take(render::MAX_TERRAIN_LAYERS).map(|l| l.displacement.clone()).collect();
+    let disp_base = base.len().min(MAX_DISPLACEMENT_LAYERS);
+    let mut disp_paths: Vec<Option<PathBuf>> = base.into_iter().take(disp_base).collect();
+    if layers.ground.is_some() {
+        disp_paths.extend(layers.overlays.iter().take(render::MAX_GROUND_LAYERS).map(|o| o.displacement.clone()));
+    }
+    disp_paths.truncate(MAX_DISPLACEMENT_LAYERS);
+    let (dtx, drx) = channel();
+    let _ = std::thread::Builder::new().name("terrain-displacement".into()).spawn(move || {
+        let _ = dtx.send(load_displacement(&disp_paths));
+    });
+    (drx, disp_base)
 }
 
 /// Ergebnis des Ground-Map-Threads: (Kantenlänge, Werte) oder Fehlertext.
@@ -116,18 +135,7 @@ impl TerrainTexState {
                 None => tracing::warn!("Feldboden: DetailLayer {} ohne Datei", g.name),
             }
         }
-        // Displacement-Maps: Grund-Layer, dann Overlays (Ebenen des gemeinsamen Arrays)
-        let base: Vec<Option<PathBuf>> = layers.layers.iter().take(render::MAX_TERRAIN_LAYERS).map(|l| l.displacement.clone()).collect();
-        let disp_base = base.len().min(MAX_DISPLACEMENT_LAYERS);
-        let mut disp_paths: Vec<Option<PathBuf>> = base.into_iter().take(disp_base).collect();
-        if layers.ground.is_some() {
-            disp_paths.extend(layers.overlays.iter().take(render::MAX_GROUND_LAYERS).map(|o| o.displacement.clone()));
-        }
-        disp_paths.truncate(MAX_DISPLACEMENT_LAYERS);
-        let (dtx, drx) = channel();
-        let _ = std::thread::Builder::new().name("terrain-displacement".into()).spawn(move || {
-            let _ = dtx.send(load_displacement(&disp_paths));
-        });
+        let (drx, disp_base) = spawn_displacement(&layers);
         Self {
             layers: Some(layers),
             weights_rx: Some(rx),
@@ -138,6 +146,29 @@ impl TerrainTexState {
             disp_base,
             ..Default::default()
         }
+    }
+
+    /// `<Layers>` im Dokument geändert (Bodentextur angelegt/gelöscht, Texturen getauscht, Einstellungen): Layer neu
+    /// lesen, Displacement neu laden, Weights des Dokuments komplett hochladen und die Farbkarte neu bauen. Die
+    /// Weight-Maps selbst kommen aus dem Dokument (umnummeriert), nicht von der Platte.
+    pub fn reload_layers(&mut self, map: &MapDocument) {
+        let Some(layers) = map.terrain_layers() else {
+            self.layers = None;
+            return;
+        };
+        let count_changed = self.layers.as_ref().is_none_or(|l| {
+            l.layers.len() != layers.layers.len() || l.layers.iter().zip(&layers.layers).any(|(a, b)| a.displacement != b.displacement)
+        });
+        if count_changed {
+            let (rx, base) = spawn_displacement(&layers);
+            self.disp_rx = Some(rx);
+            self.disp_base = base;
+            self.disp_present.clear();
+        }
+        self.layers = Some(layers);
+        self.upload_weights = true;
+        self.color_key = None;
+        self.patches.clear();
     }
 
     pub fn weights_edited(&mut self, rect: [usize; 4]) {
@@ -239,6 +270,18 @@ impl TerrainTexState {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.weights_rx = None,
+            }
+        }
+        if self.upload_weights && self.weights_rx.is_none() {
+            self.upload_weights = false;
+            if let Some(p) = map.terrain_weights() {
+                let slots = p.stats.max_layers_per_texel().clamp(1, terrain::weights::SLOTS) as u32;
+                renderer.set_terrain_weights(
+                    device,
+                    queue,
+                    &TerrainWeightsRef { width: p.width as u32, height: p.height as u32, indices: &p.indices, weights: &p.weights, slots },
+                );
+                changed = true;
             }
         }
         // Farbkarte fertig → hochladen (danach erneut prüfen, ob sich Farben inzwischen geändert haben)

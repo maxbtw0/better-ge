@@ -116,6 +116,17 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
 - Offen: `displacementMap`, exakte `getBlendWeights`-Formel (GE-Vergleich), baryzentrisch statt bilinear,
   `terrainDistanceWeight`. Feldboden: s. u.
 
+### Bodentexturen verwalten (Fenster „Ground Textures“)
+Code: `crates/scene/src/ground_textures.rs`, UI `crates/app/src/panels/ground_textures.rs`.
+- Anlegen: neue `<Layer>` hinter den letzten (bestehende Indizes bleiben), Weight-Map `<ordner>/<name>_weight.png` im Ordner
+  der vorhandenen, leer, wird beim Speichern geschrieben; bei mehreren Varianten zusätzlich `<CombinedLayer>` [H: GE-Test offen].
+- Löschen: `<Layer>`, CombinedLayer-Eintrag und Weight-`<File>` entfernen; Indizes in den gepackten Weights rücken nach,
+  Fläche geht an die Ersatz-Textur (Varianten in Rauschflecken). Weight-Datei wird beim Speichern an derselben Stelle
+  gelöscht (nie in geschützten Pfaden). Ein Undo-Schritt (`RasterDelta::WeightLayout`).
+- Basegame-Vorlagen: `<Layers>` von `maps/*/map*.i3d` (mapUS 43, mapEU 19, mapAS 50 CombinedLayer) samt Einstellungen,
+  dazu übrige `*_diffuse` aus `maps/*/textures/terrain`. `<LayerAttributes>` sind in allen drei Maps gleich
+  (color, softness, materialId, aiDriveCost) [V].
+
 ## Feldboden (`DetailLayer` mit `groundDetail`, densityMap_ground)
 Code: `crates/scene/src/terrain_layers.rs` (`OverlayLayer`, `CombinedOverlayLayer`, `GroundDetailDef`),
 `crates/app/src/terrain_tex.rs` (`ground_descs`, Laden), `crates/render/src/terrain_textures.rs` (GPU),

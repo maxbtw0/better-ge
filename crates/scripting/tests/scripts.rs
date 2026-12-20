@@ -219,3 +219,28 @@ fn console_edits_are_atomic_and_undoable() {
     assert!(map.find_by_name("root").is_some());
     assert!(!map.can_undo());
 }
+
+#[test]
+fn ground_texture_api() {
+    let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="2" filename="data/a01_weight.png"/><File fileId="3" filename="data/a02_weight.png"/><File fileId="4" filename="data/b_weight.png"/></Files>
+<Scene><TerrainTransformGroup name="terrain" heightMapId="1" nodeId="8"><Layers>
+<Layer name="a01" weightMapId="2"/><Layer name="a02" weightMapId="3"/><Layer name="b" weightMapId="4"/><CombinedLayer name="A" layers="a01;a02"/>
+</Layers></TerrainTransformGroup></Scene></i3D>"#;
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());
+    let grid = |v: [u8; 4]| Some(terrain::Grid::from_vec(2, 2, v.to_vec()));
+    map.attach_terrain_weights(terrain::weights::pack_weights(&[grid([255, 0, 0, 0]), grid([0; 4]), grid([0, 255, 255, 255])]).unwrap());
+    let src = "import betterGE as ge
+assert ge.getGroundTextures() == [('A', ['a01', 'a02'], 1), ('b', ['b'], 3)], ge.getGroundTextures()
+ge.setGroundTextureFile('b', 'normal', 'tex/b_normal.png')
+assert ge.deleteGroundTexture('A', 'b') == 1
+assert ge.getGroundTextures() == [('b', ['b'], 4)]
+try:
+    ge.deleteGroundTexture('gibtsnicht')
+    raise AssertionError('kein Fehler')
+except ValueError:
+    pass";
+    run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
+    let l = map.terrain_layers().unwrap();
+    assert_eq!(l.layers.len(), 1);
+    assert!(l.layers[0].normal.as_ref().unwrap().ends_with("tex/b_normal.png"));
+}

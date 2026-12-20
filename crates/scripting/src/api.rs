@@ -25,6 +25,10 @@
 //! | `worldToLocal(n, x, y, z)`, `localToWorld(n, x, y, z)` | Punkte |
 //! | `worldDirectionToLocal(n, x, y, z)`, `localDirectionToWorld(n, x, y, z)` | Richtungen |
 //! | `hasTerrain()`, `getTerrainHeight(x, z)` | Terrainhöhe an Welt-x/z (`None` außerhalb) |
+//! | `getGroundTextures()` | Bodentexturen als `(name, [layer], texel)` (`texel=None`, solange die Weights laden) |
+//! | `addGroundTextureFromFile(path)`, `addGroundTextureFromBasegame(name, map="mapUS")` | Bodentextur anlegen (Normal/Height/Displacement und Varianten automatisch), gibt den Namen zurück |
+//! | `deleteGroundTexture(name, replacement=None)` | Bodentextur samt Weight-Maps löschen, Fläche → `replacement`; gibt die umverteilten Texel zurück |
+//! | `setGroundTextureFile(layer, slot, filename)` | `slot` = `diffuse`/`normal`/`height`/`displacement` eines `<Layer>` (`filename=None` entfernt) |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
@@ -516,6 +520,89 @@ fn get_terrain_height(x: f32, z: f32) -> PyResult<Option<f32>> {
     })
 }
 
+// ------------------------------------------------------------------ Bodentexturen
+
+fn ground_textures(c: &Context<'_>) -> PyResult<(scene::TerrainLayers, Vec<scene::ground_textures::GroundTexture>)> {
+    let l = c.map.terrain_layers().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+    let g = l.ground_textures();
+    Ok((l, g))
+}
+
+fn added_name(c: &Context<'_>, added: &[usize]) -> String {
+    c.map.terrain_layers().unwrap_or_default().ground_textures().into_iter().find(|g| g.layers.contains(&added[0])).map(|g| g.name).unwrap_or_default()
+}
+
+#[pyfunction(name = "getGroundTextures")]
+fn get_ground_textures() -> PyResult<Vec<(String, Vec<String>, Option<u64>)>> {
+    ctx(|c| {
+        let (l, groups) = ground_textures(c)?;
+        let usage = c.map.terrain_layer_usage();
+        Ok(groups
+            .into_iter()
+            .map(|g| {
+                let texels = usage.as_ref().map(|u| g.layers.iter().map(|&i| u.get(i).copied().unwrap_or(0)).sum());
+                (g.name, g.layers.iter().map(|&i| l.layers[i].name.clone()).collect(), texels)
+            })
+            .collect())
+    })
+}
+
+#[pyfunction(name = "addGroundTextureFromFile")]
+fn add_ground_texture_from_file(path: String) -> PyResult<String> {
+    ctx(|c| {
+        let (paths, base) = (c.map.path_config().clone(), c.map.base_dir());
+        let t = scene::ground_textures::template_from_diffuse(std::path::Path::new(&path), &|p| paths.to_i3d_filename(&base, p));
+        let added = c.map.add_ground_texture(&t.to_new()).map_err(err)?;
+        Ok(added_name(c, &added))
+    })
+}
+
+#[pyfunction(name = "addGroundTextureFromBasegame")]
+#[pyo3(signature = (name, map="mapUS"))]
+fn add_ground_texture_from_basegame(name: String, map: &str) -> PyResult<String> {
+    ctx(|c| {
+        let catalog = scene::ground_textures::basegame_catalog(&c.map.path_config().data_dir);
+        let t = catalog
+            .iter()
+            .find(|t| t.source.eq_ignore_ascii_case(map) && t.name.eq_ignore_ascii_case(&name))
+            .ok_or_else(|| PyValueError::new_err(format!("Basegame-Bodentextur {name} in {map} nicht gefunden")))?;
+        let added = c.map.add_ground_texture(&t.to_new()).map_err(err)?;
+        Ok(added_name(c, &added))
+    })
+}
+
+#[pyfunction(name = "deleteGroundTexture")]
+#[pyo3(signature = (name, replacement=None))]
+fn delete_ground_texture(name: String, replacement: Option<String>) -> PyResult<u64> {
+    ctx(|c| {
+        let (_, groups) = ground_textures(c)?;
+        let find = |n: &str| groups.iter().find(|g| g.name.eq_ignore_ascii_case(n)).ok_or_else(|| PyValueError::new_err(format!("Bodentextur {n} nicht gefunden")));
+        let remove = find(&name)?.layers.clone();
+        let target = match &replacement {
+            Some(r) => find(r)?.layers.clone(),
+            None => Vec::new(),
+        };
+        c.map.delete_ground_texture(&remove, &target).map_err(err)
+    })
+}
+
+#[pyfunction(name = "setGroundTextureFile")]
+#[pyo3(signature = (layer, slot, filename))]
+fn set_ground_texture_file(layer: String, slot: String, filename: Option<String>) -> PyResult<()> {
+    ctx(|c| {
+        let (l, _) = ground_textures(c)?;
+        let node = l.layers.iter().find(|x| x.name == layer).and_then(|x| x.node).ok_or_else(|| PyValueError::new_err(format!("Layer {layer} nicht gefunden")))?;
+        let attr = match slot.to_ascii_lowercase().as_str() {
+            "diffuse" => "detailMapId",
+            "normal" => "normalMapId",
+            "height" => "heightMapId",
+            "displacement" => "displacementMapId",
+            _ => return Err(PyValueError::new_err("slot: diffuse, normal, height oder displacement")),
+        };
+        c.map.execute(Command::SetFileRef { node, attr: attr.into(), filename }).map(|_| ()).map_err(err)
+    })
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -558,6 +645,11 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         local_direction_to_world,
         has_terrain,
         get_terrain_height,
+        get_ground_textures,
+        add_ground_texture_from_file,
+        add_ground_texture_from_basegame,
+        delete_ground_texture,
+        set_ground_texture_file,
         is_node,
         get_index_path,
         duplicate,
