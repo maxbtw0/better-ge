@@ -112,6 +112,14 @@ impl Tab {
         }
     }
 
+    /// Größe, mit der das Fenster beim Öffnen frei (als eigenes OS-Fenster, mittig) erscheint; `None` = andocken.
+    pub fn floating_size(self) -> Option<[f32; 2]> {
+        match self {
+            Tab::GroundTextures => Some([1040.0, 680.0]),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> String {
         format!("{} {}", self.icon(), self.title())
     }
@@ -297,6 +305,18 @@ impl WorkspaceLayout {
         }
     }
 
+    /// Öffnet einen Tab in einem neuen, freien OS-Fenster (`pos` = linke obere Ecke in Bildschirmkoordinaten).
+    /// Ist er schon offen, wird er nur nach vorne geholt.
+    pub fn open_floating(&mut self, tab: Tab, size: [f32; 2], pos: Option<[f32; 2]>) -> Option<u64> {
+        if self.is_open(tab) {
+            self.open_or_focus(tab);
+            return None;
+        }
+        let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
+        self.os_windows.push(OsWindowLayout { id, dock: with_german_translations(DockState::new(vec![tab])), pos, size, origin_node: None });
+        Some(id)
+    }
+
     /// Löst einen Tab aus dem Hauptfenster in ein neues OS-Fenster.
     pub fn pop_out(&mut self, tab: Tab, size: [f32; 2]) -> Option<u64> {
         let path = self.dock.find_tab(&tab)?;
@@ -448,6 +468,12 @@ mod tests {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
         assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
+        let mut l = Preset::Map.layout();
+        let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();
+        assert_eq!(l.locate(Tab::GroundTextures), Some(TabLocation::OsWindow(id)), "frei, nicht angedockt");
+        assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
+        assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
+        assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes, Tab::GroundTextures], "Ground Textures unter Fenster → Map");
         assert!(WindowCategory::Vehicle.tabs().is_empty());
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");

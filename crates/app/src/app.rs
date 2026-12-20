@@ -829,6 +829,19 @@ impl BetterGeApp {
         }
     }
 
+    /// Fenster ein-/ausblenden. Große Werkzeugfenster (z. B. Ground Textures) erscheinen als freies Fenster mittig über
+    /// dem Editor, nicht angedockt (der Nutzer kann sie danach selbst andocken).
+    fn toggle_tab(&mut self, ctx: &egui::Context, tab: Tab) {
+        match tab.floating_size() {
+            Some(size) if self.multi_viewport && !self.layout.is_open(tab) => {
+                let main = ctx.input(|i| i.viewport().outer_rect);
+                let pos = main.map(|r| [r.center().x - size[0] / 2.0, r.center().y - size[1] / 2.0]);
+                self.layout.open_floating(tab, size, pos);
+            }
+            _ => self.layout.toggle(tab),
+        }
+    }
+
     fn window_menu(&mut self, ui: &mut egui::Ui) {
         for tab in Tab::MENU.into_iter().filter(|t| t.category().is_none()) {
             let mut open = self.layout.is_open(tab);
@@ -844,7 +857,7 @@ impl BetterGeApp {
                     for tab in tabs {
                         let mut open = self.layout.is_open(tab);
                         if ui.checkbox(&mut open, tab.label()).changed() {
-                            self.layout.toggle(tab);
+                            self.toggle_tab(ui.ctx(), tab);
                         }
                     }
                 })
