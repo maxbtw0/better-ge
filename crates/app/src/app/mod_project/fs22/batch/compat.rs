@@ -501,8 +501,13 @@ pub(super) fn light(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> R
     };
     if xml
         .children(xml.root())
-        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode" | "defaultLight"))
+        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode" | "defaultLight" | "brakeLight"))
         || xml.iter_tag("defaultLight").count() != 1
+        || xml.iter_tag("brakeLight").count() > 1
+        || xml.iter().any(|n| {
+            matches!(xml.tag(n), "defaultLight" | "brakeLight")
+                && (xml.children(n).next().is_some() || xml.get_raw(n, "shaderNode").is_some())
+        })
     {
         return Ok(());
     }

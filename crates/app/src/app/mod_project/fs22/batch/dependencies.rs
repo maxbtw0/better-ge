@@ -467,6 +467,11 @@ pub(super) fn scenes(xml: &Document, root: &Path, bindings: &mut Bindings) -> Re
     };
     for n in xml.iter() {
         match xml.tag(n) {
+            "file" if xml.tag(xml.root()) == "crawler" => {
+                if let Some(name) = xml.get(n, "name") {
+                    add(&name)?;
+                }
+            }
             "tire"
             | "innerRim"
             | "outerRim"

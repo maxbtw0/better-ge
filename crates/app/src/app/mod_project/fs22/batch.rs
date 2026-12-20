@@ -380,6 +380,7 @@ impl Plan {
                     config.tag(n),
                     "wheel"
                         | "dynamicallyLoadedWheel"
+                        | "crawler"
                         | "sharedLight"
                         | "sounds"
                         | "beaconLight"
@@ -419,6 +420,13 @@ impl Plan {
             let mut aux = read(&path)?;
             let before = aux.write();
             match aux.tag(aux.root()) {
+                "crawler" => {
+                    for n in aux.iter_tag("scrollerNode").collect::<Vec<_>>() {
+                        if aux.get_raw(n, "shaderParameterName") == Some("scrollPosition") {
+                            aux.set(n, "shaderParameterName", "scrollPos");
+                        }
+                    }
+                }
                 "light" => compat::light(&mut aux, &paths.data_dir, &mut log)?,
                 "powerTakeOff" => {
                     dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?

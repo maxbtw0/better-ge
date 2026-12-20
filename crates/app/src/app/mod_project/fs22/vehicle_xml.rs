@@ -71,6 +71,7 @@ pub(super) fn prepare(
             let target = match (xml.text(id).map(str::trim), shape.as_deref()) {
                 (Some("balers"), Some("false")) => "balersSquare",
                 (Some("balers"), Some("true")) => "balersRound",
+                (Some("sprayerVehicles"), _) => "sprayers",
                 (Some("potatoVehicles"), _) => "potatoHarvesting",
                 _ => continue,
             };
@@ -382,13 +383,9 @@ pub(super) fn prepare(
                 else {
                     continue;
                 };
-                if matches!(
-                    old,
-                    "vehicles/johnDeere/header625X/header625X.xml"
-                        | "vehicles/johnDeere/header608C/header608C.xml"
-                        | "vehicles/capello/helianthus5700/helianthus5700.xml"
-                        | "vehicles/claas/corio1275C/corio1275C.xml"
-                ) && !paths.data_dir.join(old).is_file()
+                if old.starts_with("vehicles/")
+                    && old.ends_with(".xml")
+                    && !paths.data_dir.join(old).is_file()
                     && paths.data_dir.join("vehicles").is_dir()
                 {
                     log.push(format!(
@@ -399,7 +396,6 @@ pub(super) fn prepare(
                 }
                 let new=match old {
                     "objects/pallets/bonsilage/bonsilagePallet.xml"=>"objects/pallets/silageAdditive/multiPurchasePallet_silageAdditivePallet.xml",
-                    "vehicles/claas/orbis750/orbis750.xml"=>"vehicles/kemper/plus375/plus375.xml",
                     _=>continue
                 };
                 if !paths.data_dir.join(old).is_file() && paths.data_dir.join(new).is_file() {
@@ -408,8 +404,8 @@ pub(super) fn prepare(
                 }
             }
             "animationNode"
-                if xml.get_raw(n, "class") == Some("ScrollingAnimation")
-                    && xml.get_raw(n, "shaderParameterName") == Some("scrollPosition") =>
+                if xml.get_raw(n, "shaderParameterName") == Some("scrollPosition")
+                    && matches!(xml.get_raw(n, "class"), None | Some("ScrollingAnimation")) =>
             {
                 xml.set(n, "shaderParameterName", "scrollPos");
                 log.push("Kettenanimation auf scrollPos umgestellt".into());
@@ -426,6 +422,30 @@ pub(super) fn prepare(
                         xml.remove_attr(n, key);
                         log.push(format!("Zapfwelle – {key} auf {target} umgestellt"));
                     }
+                }
+            }
+            "reverseLight" if xml.parent(n).is_some_and(|p| xml.tag(p) == "reverseLights") => {
+                let group = xml.parent(n).unwrap();
+                let Some(high) = xml.parent(group)
+                    .and_then(|lights| xml.find(lights, "realLights"))
+                    .and_then(|real| xml.find(real, "high"))
+                else {
+                    continue;
+                };
+                let Some(link) = xml.get_raw(n, "node") else {
+                    continue;
+                };
+                let view = map.get_or_insert_with(|| {
+                    MapDocument::from_document(scene.clone(), None, paths.clone())
+                });
+                if placeable::resolve(xml, view, link).is_ok_and(|id| scene.tag(id) == "Light") {
+                    xml.remove_attr(n, "intensity");
+                    let index = xml.children(high).count();
+                    xml.move_node(n, high, index)?;
+                    if xml.children(group).next().is_none() {
+                        xml.remove(group)?;
+                    }
+                    log.push("Rückfahrlicht als reale Lichtquelle übernommen".into());
                 }
             }
             "defaultLight" if xml.get_raw(n, "shaderNode").is_some() => {
@@ -488,6 +508,7 @@ pub(super) fn prepare(
                 {
                     Some("hellaWorkingLightOval_01_front.xml") => Some("hellaWorkingLight01.xml"),
                     Some("hellaWorkingLightRound_01_front.xml") => Some("hellaWorkingLight02.xml"),
+                    Some("hellaWorkingLightSquare_01_back.xml") => Some("hellaWorkingLight05.xml"),
                     Some("hellaWorkingLightSquare_02_back.xml") => Some("hellaWorkingLight06.xml"),
                     _ => None,
                 };

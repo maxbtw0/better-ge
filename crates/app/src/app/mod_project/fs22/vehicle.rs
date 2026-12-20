@@ -339,6 +339,7 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
 pub(super) fn variation(old: &str) -> Option<&'static str> {
     Some(match old {
         "" | "colorMask" => "",
+        "Decal_uvScroll" => "uvTransform_vmaskUV2",
         "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
         "Decal_normalThirdUV" | "Decal_normalThirdUV_colorMask" => "vmaskUV2_normalUV3",
         "staticLight" => "staticLight_vertex",

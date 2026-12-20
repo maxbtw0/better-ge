@@ -14,6 +14,15 @@ pub(super) fn remap(xml: &mut Document, n: NodeId, data: &Path, log: &mut Vec<St
         return;
     };
     let new = match old {
+        "vehicles/claas/lexion8000/sounds/lexion8000.xml" => {
+            "vehicles/claas/lexion8900/sounds/lexion8000.xml"
+        }
+        "shared/assets/lights/lizard/rearLight54_left1.xml" => {
+            "shared/assets/lights/lizard/rearLight54_left01.xml"
+        }
+        "shared/assets/lights/lizard/rearLight54_right1.xml" => {
+            "shared/assets/lights/lizard/rearLight54_right01.xml"
+        }
         "shared/assets/lights/lizard/workingLight12_reverse.xml" => {
             "shared/assets/lights/lizard/workingLight12.xml"
         }
@@ -54,6 +63,7 @@ pub(super) fn remap(xml: &mut Document, n: NodeId, data: &Path, log: &mut Vec<St
         "vehicles/nardi/n60_30/n60_30.xml" => "vehicles/nardi/n70_30/n70_30.xml",
         "vehicles/nardi/n60_40/n60_40.xml" => "vehicles/nardi/n70_40/n70_40.xml",
         "vehicles/nardi/n40b/n40b.xml" => "vehicles/nardi/n40bx/n40bx.xml",
+        "vehicles/claas/orbis750/orbis750.xml" => "vehicles/kemper/plus375/plus375.xml",
         "vehicles/claas/lexion8000/lexion8000.xml" => "vehicles/claas/lexion8900/lexion8900.xml",
         "vehicles/claas/trion750/trion750.xml" => "vehicles/claas/lexion6900/lexion6900.xml",
         _ => return,
@@ -72,6 +82,7 @@ pub(super) fn sound(name: &str) -> Option<&'static str> {
         "BALE_WRAPPING_01" => "baleWrapping01",
         "BALE_WRAPPING_02" => "baleWrapping02",
         "BALE_WRAPPING_STOP_02" => "baleWrappingStop02",
+        "DEFAULT_SPRAYER" => "defaultSprayer",
         "DEFAULT_CULTIVATOR_WORK" => "defaultCultivatorWork",
         "DEFAULT_MOWER_START" => "defaultMowerStart",
         "DEFAULT_MOWER_STOP" => "defaultMowerStop",

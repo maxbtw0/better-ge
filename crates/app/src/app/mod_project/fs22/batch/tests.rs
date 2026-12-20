@@ -1323,3 +1323,133 @@ fn hub_color_names_and_values() -> Result<()> {
     assert!(log.iter().any(|l| l.contains("Nabenfarbe")));
     Ok(())
 }
+
+#[test]
+#[ignore = "Lokale LS22-Testmods und Spielinstallationen"]
+fn sprayers_and_combine() -> Result<()> {
+    let paths = PathConfig::default();
+    let mut failures = Vec::new();
+    for model in [
+        "amazonePantera4502",
+        "DammannProfiClassTandem",
+        "claasLexion",
+    ] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../samples/FS22_{model}_betterGE"));
+        let dest = std::env::var_os("BETTERGE_CORPUS_OUTPUT").map_or_else(
+            || temp_dir(model).join("converted"),
+            |dir| PathBuf::from(dir).join(format!("FS25_{model}")),
+        );
+        Plan::scan(&root.join("modDesc.xml"))?.write(&dest, &paths, &old_data(&paths), true)?;
+        let mut check = |file: &str, required: &[&str], obsolete: &[&str]| -> Result<()> {
+            let text = std::fs::read_to_string(dest.join(file))?;
+            for s in required {
+                if !text.contains(s) {
+                    failures.push(format!("{file} fehlt {s}"));
+                }
+            }
+            for s in obsolete {
+                if text.contains(s) {
+                    failures.push(format!("{file} enthält {s}"));
+                }
+            }
+            Ok(())
+        };
+        match model {
+            "amazonePantera4502" => check(
+                "amazonePantera4502.xml",
+                &["<category>sprayers</category>"],
+                &[],
+            )?,
+            "DammannProfiClassTandem" => {
+                check(
+                    "xml/profiClassTandem.xml",
+                    &[
+                        "defaultSprayer",
+                        "hellaWorkingLight05.xml",
+                        "<reverseLight ",
+                    ],
+                    &["<reverseLights>", "DEFAULT_SPRAYER"],
+                )?;
+                check("xml/backlight_top.xml", &["staticLightCompound"], &["0|1"])?;
+            }
+            _ => {
+                for file in ["lexion.xml", "lexion_us.xml"] {
+                    check(
+                        file,
+                        &[
+                            "shaderParameterName=\"scrollPos\"",
+                            "rearLight54_left01.xml",
+                            "rearLight54_right01.xml",
+                            "<sounds filename=",
+                        ],
+                        &[
+                            "scrollPosition",
+                            "diamant12.xml",
+                            "helianthus12000.xml",
+                            "corio875FC.xml",
+                            "lexion8000/sounds",
+                            "rearLight54_left1.xml",
+                            "rearLight54_right1.xml",
+                        ],
+                    )?;
+                }
+                check("lexion.i3d", &["uvTransform_vmaskUV2"], &["Decal_uvScroll"])?;
+                check(
+                    "crawlers/terraTracLexion.i3d",
+                    &["motionPathRubber_vmaskUV2", "trackArray"],
+                    &["mTrackArray"],
+                )?;
+                check(
+                    "crawlers/terraTracLexion.xml",
+                    &["scrollPos"],
+                    &["scrollPosition"],
+                )?;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn vehicle_shop_and_animation_migration() -> Result<()> {
+    let dir = temp_dir("shop_animations");
+    let mut paths = PathConfig::default();
+    paths.data_dir = dir.join("data");
+    fs::create_dir_all(paths.data_dir.join("vehicles"))?;
+    fs::write(paths.data_dir.join("vehicles/keep.xml"), "<vehicle/>")?;
+    let mut xml = Document::parse(
+        r#"<vehicle>
+        <storeData><category>sprayerVehicles</category><combinations>
+            <combination xmlFilename="$data/vehicles/keep.xml"/>
+            <combination xmlFilename="$data/vehicles/missing.xml"/>
+            <combination xmlFilename="local.xml"/>
+        </combinations></storeData>
+        <work template="DEFAULT_SPRAYER"/>
+        <animationNode shaderParameterName="scrollPosition"/>
+        <animationNode class="Custom" shaderParameterName="scrollPosition"/>
+    </vehicle>"#,
+    )?;
+    let scene = Document::parse("<i3D><Scene/></i3D>")?;
+    vehicle_xml::prepare(
+        &mut xml,
+        &scene,
+        &paths,
+        &dir,
+        &mut BTreeMap::new(),
+        &mut vec![],
+    )?;
+    let out = xml.write();
+    assert!(out.contains("<category>sprayers</category>"));
+    assert!(out.contains("keep.xml") && out.contains("local.xml"));
+    assert!(!out.contains("missing.xml"));
+    assert!(out.contains("defaultSprayer"));
+    assert!(out.contains(r#"shaderParameterName="scrollPos""#));
+    assert!(out.contains(r#"class="Custom" shaderParameterName="scrollPosition""#));
+    assert_eq!(
+        vehicle::variation("Decal_uvScroll"),
+        Some("uvTransform_vmaskUV2")
+    );
+    Ok(())
+}
