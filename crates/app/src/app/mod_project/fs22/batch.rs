@@ -339,6 +339,7 @@ impl Plan {
         let mut shared = compat::Shared::default();
         let legacy_colors = compat::colors(old, &paths.data_dir, &meta)?;
         let mut jobs = self.jobs.clone();
+        let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
         for entry in self
             .jobs
@@ -434,12 +435,7 @@ impl Plan {
                         if let Some(value) =
                             aux.child_nodes(color).iter().find_map(|&id| aux.text(id))
                         {
-                            let rgb = value
-                                .split_whitespace()
-                                .take(3)
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            hub_colors.insert(path.clone(), rgb);
+                            hub_colors.insert(path.clone(), value.trim().to_owned());
                         }
                         aux.remove(color)?;
                     }
@@ -507,7 +503,7 @@ impl Plan {
                     }
                     match kind {
                         Kind::Building => {
-                            dependencies::building(&mut config,&mut meta,&paths.data_dir,old,&mut log)?;
+                            dependencies::building(&mut config,&meta,&mut l10n,&paths.data_dir,old,&mut log)?;
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -523,18 +519,7 @@ impl Plan {
                             }
                         }
                         Kind::Vehicle => {
-                            if let Some(wheels)=config.find(config.root(),"wheels"){
-                                let colors=config.iter_tag("hub").filter_map(|n|config.get_raw(n,"filename"))
-                                    .filter_map(|name|local(root,name).ok()).filter_map(|p|hub_colors.get(&p)).collect::<BTreeSet<_>>();
-                                if colors.len()==1 && config.find(wheels,"hubMaterial").is_none(){
-                                    let hub=config.create_element_with("hubMaterial",&[("materialTemplateName","metalPainted")]);
-                                    let scale=config.create_element_with("colorScale",&[("value",colors.first().unwrap())]);
-                                    config.append_child(hub,scale)?;
-                                    config.append_child(wheels,hub)?;
-                                }else if colors.len()>1{
-                                    log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
-                                }
-                            }
+                            dependencies::hub_material(&mut config, root, &hub_colors, &legacy_colors, &mut log)?;
                             shared.apply(&mut config);
                             vehicle_xml::configuration_params(&mut config, &meta);
                             dependencies::arms(&mut config,root,&mut changes,&mut log)?;
@@ -745,27 +730,51 @@ impl Plan {
         for rel in extras.keys() {
             log.push(format!("FS22-Textur übernommen – {}", rel.display()))
         }
+        l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
             self.desc.strip_prefix(root)?.to_owned(),
             meta.write().into_bytes(),
         );
         let mut files = Vec::new();
         collect(root, &mut files)?;
-        fs::create_dir(dest)?;
-        for src in files {
-            let rel = src.strip_prefix(root)?;
-            if changes.contains_key(rel) || skip.contains(&src) {
-                continue;
+        // Build the mod beside the target and rename it only once complete,
+        // so that a failure never leaves a half-written mod behind.
+        let staging = parent.join(format!(
+            ".{name}.betterGE-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir(&staging)?;
+        let written = (|| -> Result<()> {
+            let write = |rel: &Path, result: std::io::Result<()>| {
+                result.map_err(|e| format!("{} – {e}", rel.display()))
+            };
+            for src in files {
+                let rel = src.strip_prefix(root)?;
+                if changes.contains_key(rel) || skip.contains(&src) {
+                    continue;
+                }
+                write(rel, copy(&src, &staging.join(rel)))?;
             }
-            copy(&src, &dest.join(rel))?;
-        }
-        for (rel, src) in extras {
-            copy(&src, &dest.join(rel))?;
-        }
-        for (rel, bytes) in changes {
-            let target = dest.join(rel);
-            fs::create_dir_all(target.parent().unwrap())?;
-            fs::File::create_new(target)?.write_all(&bytes)?;
+            for (rel, src) in &extras {
+                write(rel, copy(src, &staging.join(rel)))?;
+            }
+            for (rel, bytes) in &changes {
+                let target = staging.join(rel);
+                write(
+                    rel,
+                    fs::create_dir_all(target.parent().unwrap())
+                        .and_then(|_| fs::File::create_new(&target)?.write_all(bytes)),
+                )?;
+            }
+            fs::rename(&staging, dest)?;
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Zielordner nicht angelegt – {e}").into());
         }
         log.push(format!(
             "\n{} Szenen geschrieben. Ingame-Test offen.",
@@ -783,7 +792,7 @@ impl Plan {
     }
 }
 
-fn copy(src: &Path, target: &Path) -> Result<()> {
+fn copy(src: &Path, target: &Path) -> std::io::Result<()> {
     fs::create_dir_all(target.parent().unwrap())?;
     std::io::copy(
         &mut fs::File::open(src)?,

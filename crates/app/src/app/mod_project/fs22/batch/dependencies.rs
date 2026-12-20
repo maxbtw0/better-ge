@@ -1,21 +1,99 @@
 use super::*;
 
-pub(super) fn building(
-    xml: &mut Document,
-    meta: &mut Document,
-    data: &Path,
-    old: &Path,
-    log: &mut Vec<String>,
-) -> Result<()> {
-    if let Some(old) = xml.find(xml.root(), "placeableType") {
-        xml.remove(old)?;
+/// Shop names of converted buildings. FS loads either the inline modDesc
+/// texts or, with l10n#filenamePrefix, only the per-language files.
+pub(super) struct L10n {
+    prefix: Option<String>,
+    files: BTreeMap<String, (PathBuf, Document, bool)>,
+    keys: BTreeSet<String>,
+    entries: Vec<(String, Vec<(String, String)>)>,
+}
+
+impl L10n {
+    pub(super) fn load(meta: &Document, root: &Path) -> Result<Self> {
+        let mut l10n = Self {
+            prefix: None,
+            files: BTreeMap::new(),
+            keys: meta
+                .iter_tag("text")
+                .filter_map(|n| meta.get_raw(n, "name"))
+                .map(str::to_owned)
+                .collect(),
+            entries: vec![],
+        };
+        let Some(prefix) = meta
+            .find(meta.root(), "l10n")
+            .and_then(|n| meta.get(n, "filenamePrefix"))
+            .map(|p| p.trim().replace('\\', "/"))
+        else {
+            return Ok(l10n);
+        };
+        let path = Path::new(&prefix);
+        let stem = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|_| {
+                !prefix.contains(':')
+                    && path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+            })
+            .ok_or_else(|| format!("Ungültiges l10n-Präfix {prefix}"))?
+            .to_owned();
+        let dir = root.join(path.parent().unwrap_or(Path::new("")));
+        if dir.is_dir() {
+            for entry in fs::read_dir(&dir)? {
+                let file = entry?.path();
+                let Some(lang) = file
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix(&format!("{stem}_")))
+                    .and_then(|s| s.strip_suffix(".xml"))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let rel = local(root, &format!("{prefix}_{lang}.xml"))?
+                    .strip_prefix(root)?
+                    .to_owned();
+                let doc = read(&file)?;
+                for n in doc.iter() {
+                    if let Some(key) = doc
+                        .get_raw(n, "name")
+                        .filter(|_| doc.tag(n) == "text")
+                        .or_else(|| doc.get_raw(n, "k").filter(|_| doc.tag(n) == "e"))
+                    {
+                        l10n.keys.insert(key.to_owned());
+                    }
+                }
+                let utf8 = std::str::from_utf8(&fs::read(&file)?).is_ok();
+                l10n.files.insert(lang, (rel, doc, utf8));
+            }
+        }
+        l10n.prefix = Some(prefix);
+        Ok(l10n)
     }
-    // FS25 storeData.name is a single string. Keep both language variants.
-    if let Some(store) = xml.find(xml.root(), "storeData") {
-        if let Some(name) = xml
-            .find(store, "name")
-            .filter(|&n| xml.find(n, "en").is_some())
-        {
+
+    fn add(&mut self, texts: Vec<(String, String)>) -> String {
+        let key = (1..)
+            .map(|i| format!("shopItem_convertedBuilding{i}"))
+            .find(|k| !self.keys.contains(k))
+            .unwrap();
+        self.keys.insert(key.clone());
+        self.entries.push((key.clone(), texts));
+        key
+    }
+
+    pub(super) fn finish(
+        mut self,
+        meta: &mut Document,
+        changes: &mut BTreeMap<PathBuf, Vec<u8>>,
+        log: &mut Vec<String>,
+    ) -> Result<()> {
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let Some(prefix) = self.prefix.take() else {
             let group = if let Some(n) = meta.find(meta.root(), "l10n") {
                 n
             } else {
@@ -23,20 +101,89 @@ pub(super) fn building(
                 meta.append_child(meta.root(), n)?;
                 n
             };
-            let key = (1..)
-                .map(|i| format!("shopItem_convertedBuilding{i}"))
-                .find(|key| {
-                    !meta
-                        .children(group)
-                        .any(|n| meta.get_raw(n, "name") == Some(key.as_str()))
-                })
-                .unwrap();
-            let text = meta.create_element_with("text", &[("name", &key)]);
-            for lang in xml.children(name) {
-                let copy = meta.copy_subtree(xml, lang)?;
-                meta.append_child(text, copy)?;
+            for (key, texts) in self.entries {
+                let text = meta.create_element_with("text", &[("name", &key)]);
+                for (lang, value) in texts {
+                    let source = Document::parse(format!("<{lang}>{}</{lang}>", i3dxml::escape(&value)))?;
+                    let copy = meta.copy_subtree(&source, source.root())?;
+                    meta.append_child(text, copy)?;
+                }
+                meta.append_child(group, text)?;
             }
-            meta.append_child(group, text)?;
+            return Ok(());
+        };
+        // Every language the name provides gets a file, so FS finds it there.
+        for (lang, _) in self.entries.iter().flat_map(|(_, t)| t) {
+            if !self.files.contains_key(lang) {
+                let rel = PathBuf::from(format!("{prefix}_{lang}.xml"));
+                let doc = Document::parse(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<l10n>\n    <texts>\n    </texts>\n</l10n>\n",
+                )?;
+                log.push(format!("Übersetzungsdatei angelegt – {}", rel.display()));
+                self.files.insert(lang.clone(), (rel, doc, true));
+            }
+        }
+        for (lang, (rel, mut doc, utf8)) in self.files {
+            let r = doc.root();
+            let elements = doc.find(r, "elements").filter(|_| doc.find(r, "texts").is_none());
+            let group = match elements.or_else(|| doc.find(r, "texts")) {
+                Some(n) => n,
+                None => {
+                    let n = doc.create_element("texts");
+                    doc.append_child(r, n)?;
+                    n
+                }
+            };
+            for (key, texts) in &self.entries {
+                let pick = |l: &str| texts.iter().find(|(k, _)| k == l).map(|(_, v)| v);
+                let value = pick(&lang).or_else(|| pick("en")).unwrap_or(&texts[0].1);
+                let n = if elements.is_some() {
+                    doc.create_element_with("e", &[("k", key), ("v", value)])
+                } else {
+                    doc.create_element_with("text", &[("name", key), ("text", value)])
+                };
+                doc.append_child(group, n)?;
+            }
+            changes.insert(rel, if utf8 { doc.write().into_bytes() } else { doc.to_bytes()? });
+        }
+        log.push(format!(
+            "{} Shopname(n) in Übersetzungsdateien {prefix}_*.xml eingetragen",
+            self.entries.len()
+        ));
+        Ok(())
+    }
+}
+
+pub(super) fn building(
+    xml: &mut Document,
+    meta: &Document,
+    l10n: &mut L10n,
+    data: &Path,
+    old: &Path,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    if let Some(old) = xml.find(xml.root(), "placeableType") {
+        xml.remove(old)?;
+    }
+    // FS25 storeData.name is a single string. Keep all language variants.
+    if let Some(store) = xml.find(xml.root(), "storeData") {
+        if let Some(name) = xml
+            .find(store, "name")
+            .filter(|&n| xml.find(n, "en").is_some())
+        {
+            let texts = xml
+                .children(name)
+                .map(|lang| {
+                    let value = xml
+                        .child_nodes(lang)
+                        .iter()
+                        .find_map(|&id| xml.text(id))
+                        .map(|s| i3dxml::unescape(s.trim()).into_owned())
+                        .unwrap_or_default();
+                    (xml.tag(lang).to_owned(), value)
+                })
+                .collect();
+            let key = l10n.add(texts);
             let source = Document::parse(format!("<name>$l10n_{key}</name>"))?;
             let new = xml.copy_subtree(&source, source.root())?;
             let index = xml.children(store).position(|n| n == name).unwrap();
@@ -93,6 +240,74 @@ pub(super) fn building(
             }
         }
     }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum HubColor {
+    Rgb(String),
+    Template(String),
+}
+
+// FS22 hub XMLs carry color1 either as RGB or as a brand color name. FS25
+// colors hubs per vehicle through wheels/hubMaterial instead.
+fn hub_color(value: &str, legacy: &BTreeMap<String, String>) -> HubColor {
+    let parts = value.split_whitespace().collect::<Vec<_>>();
+    if parts.len() >= 3
+        && parts[..3]
+            .iter()
+            .all(|v| v.parse::<f32>().is_ok_and(f32::is_finite))
+    {
+        HubColor::Rgb(parts[..3].join(" "))
+    } else if let Some(rgb) = legacy.get(value) {
+        HubColor::Rgb(rgb.clone())
+    } else {
+        HubColor::Template(value.to_owned())
+    }
+}
+
+pub(super) fn hub_material(
+    config: &mut Document,
+    dir: &Path,
+    hubs: &BTreeMap<PathBuf, String>,
+    legacy: &BTreeMap<String, String>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let colors = config
+        .iter_tag("hub")
+        .filter_map(|n| config.get_raw(n, "filename"))
+        .filter_map(|name| local(dir, name).ok())
+        .filter_map(|p| hubs.get(&p))
+        .filter(|v| !v.is_empty())
+        .map(|v| hub_color(v, legacy))
+        .collect::<BTreeSet<_>>();
+    let Some(color) = colors.first().cloned() else {
+        return Ok(());
+    };
+    let Some(wheels) = config.find(config.root(), "wheels") else {
+        log.push("Prüfen – Nabenfarbe ohne wheels-Eintrag nicht übernommen.".into());
+        return Ok(());
+    };
+    if config.find(wheels, "hubMaterial").is_some() {
+        return Ok(());
+    }
+    if colors.len() > 1 {
+        log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
+        return Ok(());
+    }
+    let hub = match color {
+        HubColor::Rgb(rgb) => {
+            let hub = config.create_element_with("hubMaterial", &[("materialTemplateName", "metalPainted")]);
+            let scale = config.create_element_with("colorScale", &[("value", &rgb)]);
+            config.append_child(hub, scale)?;
+            hub
+        }
+        HubColor::Template(name) => {
+            log.push(format!("Nabenfarbe {name} als FS25-Materialvorlage übernommen"));
+            config.create_element_with("hubMaterial", &[("materialTemplateName", &name)])
+        }
+    };
+    config.append_child(wheels, hub)?;
     Ok(())
 }
 

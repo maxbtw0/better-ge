@@ -1194,3 +1194,132 @@ fn color_mask_alpha_and_shop_slot() -> Result<()> {
     }
     Ok(())
 }
+
+/// A small building mod. `l10n` is the modDesc l10n block.
+fn shed_mod(dir: &Path, l10n: &str) -> Result<PathBuf> {
+    let root = dir.join("FS22_Shed");
+    fs::create_dir_all(&root)?;
+    fs::write(
+        root.join("modDesc.xml"),
+        format!(r#"<modDesc descVersion="79">{l10n}<storeItems><storeItem xmlFilename="shed.xml"/></storeItems></modDesc>"#),
+    )?;
+    fs::write(
+        root.join("shed.xml"),
+        r#"<placeable type="simplePlaceable"><storeData><name><en>Shed &amp; Co</en><de>Schuppen</de><it>Capanno</it></name></storeData><base><filename>shed.i3d</filename></base></placeable>"#,
+    )?;
+    fs::write(root.join("shed.i3d"), "<i3D><Scene/></i3D>")?;
+    Ok(root.join("modDesc.xml"))
+}
+
+fn shop_key(dest: &Path) -> Result<String> {
+    let shed = read(&dest.join("shed.xml"))?;
+    let name = shed.iter_tag("name").next().unwrap();
+    let text = shed.text(shed.child_nodes(name)[0]).unwrap().trim().to_owned();
+    Ok(text.strip_prefix("$l10n_").unwrap().to_owned())
+}
+
+#[test]
+fn building_name_inline_in_moddesc() -> Result<()> {
+    let dir = temp_dir("l10n_inline");
+    let desc = shed_mod(&dir, r#"<l10n><text name="other"><en>x</en></text></l10n>"#)?;
+    let dest = dir.join("FS25_Shed");
+    Plan::scan(&desc)?.write(&dest, &Default::default(), &dir.join("FS22/data"), false)?;
+    let key = shop_key(&dest)?;
+    let meta = read(&dest.join("modDesc.xml"))?;
+    let text = meta
+        .iter_tag("text")
+        .find(|&n| meta.get_raw(n, "name") == Some(key.as_str()))
+        .unwrap();
+    let langs = meta
+        .children(text)
+        .map(|n| (meta.tag(n).to_owned(), meta.text(meta.child_nodes(n)[0]).unwrap().to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        langs,
+        [("en".into(), "Shed &amp; Co".into()), ("de".into(), "Schuppen".into()), ("it".into(), "Capanno".into())]
+    );
+    Ok(())
+}
+
+#[test]
+fn building_name_in_translation_files() -> Result<()> {
+    let dir = temp_dir("l10n_files");
+    let desc = shed_mod(&dir, r#"<l10n filenamePrefix="translations/translation"/>"#)?;
+    let lang = desc.with_file_name("translations");
+    fs::create_dir(&lang)?;
+    fs::write(lang.join("translation_en.xml"), r#"<l10n><texts><text name="a" text="A"/></texts></l10n>"#)?;
+    fs::write(lang.join("translation_de.xml"), r#"<l10n><elements><e k="a" v="A"/></elements></l10n>"#)?;
+    fs::write(lang.join("translation_fr.xml"), r#"<l10n><texts><text name="a" text="A"/></texts></l10n>"#)?;
+    let dest = dir.join("FS25_Shed");
+    Plan::scan(&desc)?.write(&dest, &Default::default(), &dir.join("FS22/data"), false)?;
+    let key = shop_key(&dest)?;
+    assert!(!fs::read_to_string(dest.join("modDesc.xml"))?.contains(&key));
+    for (file, tag, k, v, expected) in [
+        ("translation_en.xml", "text", "name", "text", "Shed & Co"),
+        ("translation_de.xml", "e", "k", "v", "Schuppen"),
+        ("translation_fr.xml", "text", "name", "text", "Shed & Co"),
+        ("translation_it.xml", "text", "name", "text", "Capanno"),
+    ] {
+        let doc = read(&dest.join("translations").join(file))?;
+        let n = doc
+            .iter_tag(tag)
+            .find(|&n| doc.get_raw(n, k) == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("{file}"));
+        assert_eq!(doc.get(n, v).as_deref(), Some(expected), "{file}");
+        assert_eq!(doc.iter_tag(tag).any(|n| doc.get_raw(n, k) == Some("a")), file != "translation_it.xml");
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_write_leaves_no_partial_mod() -> Result<()> {
+    let dir = temp_dir("partial_write");
+    let desc = shed_mod(&dir, "")?;
+    let root = desc.parent().unwrap();
+    let old = dir.join("FS22/data");
+    fs::create_dir_all(&old)?;
+    fs::write(old.join("logo.dds"), "22")?;
+    fs::create_dir(root.join("extraTextures"))?;
+    fs::write(root.join("extraTextures/logo.dds"), "mod")?;
+    fs::write(
+        root.join("shed.i3d"),
+        r#"<i3D><Files><File fileId="1" filename="$data/logo.png"/></Files><Scene/></i3D>"#,
+    )?;
+    let data = dir.join("FS25/data");
+    fs::create_dir_all(&data)?;
+    let dest = dir.join("FS25_Shed");
+    assert!(Plan::scan(&desc)?
+        .write(&dest, &PathConfig::with_data_dir(data), &old, false)
+        .is_err());
+    let mut left = fs::read_dir(&dir)?
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    left.sort();
+    assert_eq!(left, ["FS22", "FS22_Shed", "FS25"]);
+    Ok(())
+}
+
+#[test]
+fn hub_color_names_and_values() -> Result<()> {
+    let dir = temp_dir("hub_colors");
+    fs::write(dir.join("hub.xml"), "<hub/>")?;
+    let hub = dir.join("hub.xml").canonicalize()?;
+    let legacy = BTreeMap::from([("MOD_RED".to_owned(), "0.5 0 0".to_owned())]);
+    for (value, expected) in [
+        ("0.1 0.2 0.3 0", r#"<hubMaterial materialTemplateName="metalPainted"><colorScale value="0.1 0.2 0.3"/></hubMaterial>"#),
+        ("MOD_RED", r#"<hubMaterial materialTemplateName="metalPainted"><colorScale value="0.5 0 0"/></hubMaterial>"#),
+        ("SHARED_BLACK1", r#"<hubMaterial materialTemplateName="SHARED_BLACK1"/>"#),
+    ] {
+        let mut config = Document::parse(r#"<vehicle><wheels><hubs><hub filename="hub.xml"/></hubs></wheels></vehicle>"#)?;
+        let hubs = BTreeMap::from([(hub.clone(), value.to_owned())]);
+        dependencies::hub_material(&mut config, &dir.canonicalize()?, &hubs, &legacy, &mut vec![])?;
+        let compact = config.write().split_whitespace().collect::<Vec<_>>().join(" ").replace("> <", "><");
+        assert!(compact.contains(expected), "{value}: {compact}");
+    }
+    let mut config = Document::parse(r#"<vehicle><hub filename="hub.xml"/></vehicle>"#)?;
+    let mut log = vec![];
+    let hubs = BTreeMap::from([(hub, "SHARED_BLACK1".to_owned())]);
+    dependencies::hub_material(&mut config, &dir.canonicalize()?, &hubs, &legacy, &mut log)?;
+    assert!(log.iter().any(|l| l.contains("Nabenfarbe")));
+    Ok(())
+}

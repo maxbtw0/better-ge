@@ -171,11 +171,15 @@ enum Tile {
     Base,
 }
 
-fn tile([u, v]: [f32; 2]) -> Tile {
+/// FS22 lays out eight columns per row. The flag is false for UVs outside
+/// them, which are assigned to the nearest edge column instead.
+fn tile([u, v]: [f32; 2]) -> (Tile, bool) {
+    let inside = (0.0..8.0).contains(&u);
+    let column = (u.floor() as i32).clamp(0, 7);
     if v < 0. {
-        Tile::Color((u as i32).clamp(0, 7) as u8)
+        (Tile::Color(column as u8), inside)
     } else {
-        Tile::Detail((u.floor() + 8. * v.floor()) as u32)
+        (Tile::Detail(column as u32 + 8 * v.floor() as u32), inside)
     }
 }
 
@@ -246,19 +250,27 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
     }
     let mut groups = BTreeMap::<Tile, Vec<u32>>::new();
     let mut mixed = 0;
+    let mut outside = 0;
     for face in index.chunks_exact(3) {
         let [a, b, c] = [face[0], face[1], face[2]].map(|i| uv[i as usize]);
-        let key = if tile(a) == tile(b) && tile(a) == tile(c) {
+        let (key, inside) = if tile(a).0 == tile(b).0 && tile(a).0 == tile(c).0 {
             tile(a)
         } else {
             mixed += 1;
             tile([(a[0] + b[0] + c[0]) / 3., (a[1] + b[1] + c[1]) / 3.])
         };
+        outside += usize::from(!inside);
         groups.entry(key).or_default().extend(face);
     }
     if mixed > 0 {
         log.push(format!(
             "Prüfen – {}: {mixed} Dreiecke an Kachelgrenzen nach Schwerpunkt zugeordnet.",
+            mesh.name
+        ));
+    }
+    if outside > 0 {
+        log.push(format!(
+            "Prüfen – {}: {outside} Dreiecke außerhalb der UV-Kacheln (U 0–8) der nächsten Randkachel zugeordnet.",
             mesh.name
         ));
     }
@@ -1223,6 +1235,16 @@ mod tests {
             assert!(y <= 0.);
             assert_eq!(v.rem_euclid(1.), y.rem_euclid(1.));
         }
+    }
+    #[test]
+    fn tiles_outside_the_grid_are_flagged() {
+        assert_eq!(tile([2.5, -0.5]), (Tile::Color(2), true));
+        assert_eq!(tile([3.5, 1.5]), (Tile::Detail(11), true));
+        // Off-grid UVs snap to the nearest edge column and are reported.
+        assert_eq!(tile([8.3, -0.5]), (Tile::Color(7), false));
+        assert_eq!(tile([-0.5, -0.5]), (Tile::Color(0), false));
+        assert_eq!(tile([-0.5, 1.2]), (Tile::Detail(8), false));
+        assert_eq!(tile([9.5, 0.5]), (Tile::Detail(7), false));
     }
     #[test]
     fn material_options_use_slots() -> Result<()> {
