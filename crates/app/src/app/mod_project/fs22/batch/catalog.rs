@@ -1,5 +1,6 @@
 //! Only owned by the conversion dialog. No editor-global index or file watcher.
 use super::*;
+mod compare;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::sync::{
@@ -354,6 +355,8 @@ pub(super) struct Panel {
     status: String,
     work: Option<std::thread::JoinHandle<std::result::Result<(Arc<Catalog>, String), String>>>,
     progress: Arc<Progress>,
+    comparing: Option<std::thread::JoinHandle<std::result::Result<compare::Report, String>>>,
+    comparison: Option<std::result::Result<compare::Report, String>>,
     group: String,
     search: String,
     results: Vec<String>,
@@ -370,9 +373,10 @@ impl Panel {
         self.index.clone()
     }
     pub fn busy(&self) -> bool {
-        self.work.is_some()
+        self.work.is_some() || self.comparing.is_some()
     }
     fn start(&mut self, data: PathBuf, force: bool) {
+        self.comparison = None;
         self.progress = Arc::new(Progress::default());
         let progress = self.progress.clone();
         self.work = Some(std::thread::spawn(move || {
@@ -383,7 +387,7 @@ impl Panel {
         }));
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, data: &Path) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, data: &Path, old: &Path) {
         if self.work.is_none() && self.status.is_empty() {
             self.start(data.to_owned(), false);
         }
@@ -411,11 +415,25 @@ impl Panel {
                 }
             }
         }
+        if self.comparing.as_ref().is_some_and(|w| w.is_finished()) {
+            self.comparison = Some(
+                self.comparing
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err("Vergleich abgebrochen".into())),
+            );
+        }
         if self.busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(format!(
-                    "FS25-Katalog wird geladen … {} Einträge geprüft",
+                    "{} … {} Einträge geprüft",
+                    if self.comparing.is_some() {
+                        "FS22 und FS25 werden verglichen"
+                    } else {
+                        "FS25-Katalog wird geladen"
+                    },
                     self.progress.count.load(Ordering::Relaxed)
                 ));
             });
@@ -451,6 +469,30 @@ impl Panel {
         let Some(index) = &self.index else {
             return;
         };
+        if !self.busy() && ui.button("Mit FS22 vergleichen").on_hover_text("Vergleicht gleichnamige Modelle und Soundsets. Vorschläge ändern den Mod nicht.").clicked(){
+            self.progress=Arc::new(Progress::default());
+            let progress=self.progress.clone();
+            let index=index.clone();
+            let (old,data)=(old.to_owned(),data.to_owned());
+            self.comparing=Some(std::thread::spawn(move||compare::run(&index,&old,&data,&progress).map_err(|e|e.to_string())));
+            ui.ctx().request_repaint();
+        }
+        if let Some(result) = &self.comparison {
+            match result {
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                Ok(report) => {
+                    ui.collapsing(report.summary(), |ui|{
+                        ui.label("Gleiche Änderung / vergleichbare Paare. Die Vorschläge werden nicht automatisch angewendet.");
+                        if ui.button("Vergleich kopieren").clicked(){ui.ctx().copy_text(report.text());}
+                        egui::ScrollArea::vertical().id_salt("comparison-results").max_height(140.0).show(ui,|ui|{
+                            for line in report.rows.iter().chain(&report.skipped){ui.monospace(line);}
+                        });
+                    });
+                }
+            }
+        }
         ui.collapsing("Katalog durchsuchen", |ui| {
             let previous = self.group.clone();
             if self.group.is_empty() {

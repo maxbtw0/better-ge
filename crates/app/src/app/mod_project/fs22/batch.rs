@@ -1036,7 +1036,7 @@ impl Dialog {
         if self.log.is_none() {
             ui.label(self.plan.summary(0));
             if !busy {
-                self.catalog.ui(ui, &paths.data_dir);
+                self.catalog.ui(ui, &paths.data_dir, old);
             }
         }
         egui::ScrollArea::vertical()
