@@ -676,6 +676,7 @@ impl Plan {
                             &paths.data_dir,
                             &mut generated,
                             &mut slots,
+                            configs.is_empty() && bindings.get(scene).is_none_or(BTreeMap::is_empty),
                             &mut log,
                         )? {
                             let rel = target.clone();

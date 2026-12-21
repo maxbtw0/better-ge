@@ -657,6 +657,7 @@ pub(super) fn materials(
     data: &Path,
     details: &mut Details,
     slots: &mut Slots,
+    standalone: bool,
     log: &mut Vec<String>,
 ) -> Result<Option<Vec<u8>>> {
     blink::glow(xml, log)?;
@@ -730,8 +731,20 @@ pub(super) fn materials(
                     )
                 })
         });
-        if ids.len() != 1
-            || (!lights && !decals && nodes.iter().any(|&n| material(n) != material(nodes[0])))
+        // A standalone part may reuse a mesh for several fixed colours. The
+        // UV partition is identical, but each instance needs its own materials.
+        // Configurable vehicles still require unambiguous colour slot bindings.
+        let instanced = nodes.iter().any(|&n| material(n) != material(nodes[0]));
+        let shared_colors = standalone && instanced && ids.len() == 1 && {
+            let variation = source.get_raw(mats[&ids[0]], "customShaderVariation");
+            matches!(variation, Some("colorMask" | "Decal_colorMask"))
+                && nodes.iter().all(|&n| {
+                    material(n).trim().parse::<u32>().ok()
+                        .and_then(|id| mats.get(&id))
+                        .is_some_and(|&m| source.get_raw(m, "customShaderVariation") == variation)
+                })
+        };
+        if ids.len() != 1 || (instanced && !lights && !decals && !shared_colors)
         {
             log.push(format!(
                 "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
@@ -820,7 +833,7 @@ pub(super) fn materials(
                     newid
                 };
                 if let Tile::Color(i) = tile {
-                    if !lights {
+                    if !lights && !shared_colors {
                         slots.by_shape.insert((id, i), slot.clone());
                         let v = slots.by_name.entry((name.into(), i)).or_default();
                         if !v.contains(&slot) {
@@ -844,7 +857,9 @@ pub(super) fn materials(
                 names.push(part.map(str::to_owned).unwrap_or(slot));
                 new_ids.push(newid.to_string());
             }
-            if lights {
+            if shared_colors {
+                names = (0..tiles.len()).map(|i| format!("part_{id}_{i}")).collect();
+            } else if lights {
                 names = tiles
                     .iter()
                     .map(|(t, blink)| format!("light_{id}_{t:?}{}", if *blink { "_blink" } else { "" }).replace(['(', ')'], ""))

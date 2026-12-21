@@ -609,6 +609,7 @@ fn basegame_vehicle_decals() -> Result<()> {
             &paths.data_dir,
             &mut details,
             &mut vehicle::Slots::default(),
+            false,
             &mut log,
         )?;
         for (m, base) in decals {
