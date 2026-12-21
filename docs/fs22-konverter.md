@@ -71,6 +71,12 @@ verwendet der Konverter `forageMixers`, für Stroheinstreuer `strawBlowers`.
 Bei anderen Fahrzeugen bleibt die Kategorie ohne passende Regel erhalten.
 Feste Teilkollisionen der Mischwagen und ihre Trigger werden getrennt geprüft.
 
+Fahrzeug-XMLs können eine Szene aus dem Spielordner verwenden, zum Beispiel
+Schneidwerkswagen. Ihre Node-Pfade gehören zur FS22-Szene. Der Konverter
+übernimmt diese daher nach `extraVehicles/`, auch wenn FS25 eine gleichnamige
+Szene enthält. Fehlt die FS22-Installation, bleibt die XML unverändert und
+steht als Prüfhinweis im Protokoll.
+
 ## Protokoll lesen
 
 Die Meldungen im Konvertierungsteil beschreiben unter anderem fehlende
@@ -84,7 +90,8 @@ direkt zugewiesene Shapes mit Node-ID und Slot (Zählung ab 0).
 
 Bei der Materialkonvertierung trennt der Konverter für unterstützte
 Fahrzeuglichter blinkende UV-Bereiche von dauerhaft leuchtenden. Einfache
-Impulse verwenden `blinkSimple`, Mehrfachimpulse `blinkMulti`.
+Impulse verwenden `blinkSimple`, Mehrfachimpulse `blinkMulti`. Lauflichter
+verwenden `blinkSimple` mit Lichttyp 3 und den zweiten UV-Satz.
 Bei Glow-Materialien übernimmt er Frequenz und Phase. FS25 verwendet eine
 andere Helligkeitskurve. Im Spiel daher auch Ein- und Ausschaltzeiten prüfen.
 
@@ -97,7 +104,8 @@ Varianten, Licht, Bewegung, Sounds und Funktionen im Spiel prüfen.
 - `cargo test -p app batch::catalog -- --include-ignored --nocapture` prüft
   zusätzlich die installierten Spiele.
 - `cargo test -p app full_sample_sweep -- --ignored --nocapture` verarbeitet
-  die Originalmods aus `samples` und `samples/to_convert`. Der Test bevorzugt
+  die Originalmods aus `samples` und `samples/to_convert` mit vier Mods
+  gleichzeitig. Der Test bevorzugt
   verfügbare FS25-Alternativen und übernimmt ansonsten verfügbare Originale.
   `BETTERGE_SWEEP` bestimmt einen neuen Ausgabeordner. Wenn
   `BETTERGE_BASELINE` auf vorhandene Vergleichsausgaben zeigt, prüft derselbe

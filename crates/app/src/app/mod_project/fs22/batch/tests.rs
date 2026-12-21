@@ -564,7 +564,7 @@ fn spare_wheel_in_xml_folder() -> Result<()> {
         r#"<wheel><default><tire filename="$data/shared/wheels/tires/trelleborg/TM600/520_85R38.i3d" nodeLeft="0|0" nodeRight="0|0"/><outerRim widthAndDiam="18 38"/></default></wheel>"#,
     )?;
     let dest = dir.join("FS25_Wheels");
-    Plan::scan_with_data(&root.join("modDesc.xml"), &data)?.write(
+    Plan::scan(&root.join("modDesc.xml"))?.write(
         &dest,
         &PathConfig::with_data_dir(&data),
         &dir.join("old/data"),
@@ -1490,9 +1490,6 @@ fn sprayers_and_combine() -> Result<()> {
                         ],
                         &[
                             "scrollPosition",
-                            "diamant12.xml",
-                            "helianthus12000.xml",
-                            "corio875FC.xml",
                             "lexion8000/sounds",
                             "rearLight54_left1.xml",
                             "rearLight54_right1.xml",
@@ -1808,18 +1805,21 @@ fn full_sample_sweep() -> Result<()> {
         "Beide Ausgaben wurden mit demselben Validator geprüft. − behoben, + neu, = verblieben.".into()];
     let (mut before_count, mut after_count, mut added) = (0, 0, 0);
     let (mut first_runs, mut first_findings) = (0, 0);
-    for (name, file) in sources {
-        let mut run = || -> Result<()> {
+    // Mods are independent. A few workers keep the sweep short without
+    // exhausting memory on the large texture packs.
+    let queue = std::sync::Mutex::new(sources.into_iter());
+    let results = std::sync::Mutex::new(BTreeMap::new());
+    let run = |name: &str, file: &Path| -> std::result::Result<_, String> {
+        let convert = || -> Result<Option<(Option<BTreeSet<String>>, BTreeSet<String>)>> {
             let desc = if file.is_dir() {
                 file.join("modDesc.xml")
             } else {
                 let archive = work.join(file.file_name().unwrap());
-                fs::copy(&file, &archive)?;
+                fs::copy(file, &archive)?;
                 super::super::super::extract(&archive, &paths)?
             };
-            let plan = Plan::scan_with_data(&desc, &paths.data_dir)?;
-            let dest = out.join(suggested_name(&name));
-            plan.convert_to(
+            let dest = out.join(suggested_name(name));
+            Plan::scan(&desc)?.convert_to(
                 &dest,
                 &paths,
                 &old,
@@ -1828,39 +1828,53 @@ fn full_sample_sweep() -> Result<()> {
                 Choice::Substitute,
                 Some(&index),
             )?;
-            if let Some(base) = &baseline {
-                let previous = base.join(suggested_name(&name));
-                let check = |p: &Path| {
-                    catalog::validate::run(p, &paths.data_dir, Some(&index))
-                        .map(|v| v.lines().into_iter().skip(1).collect::<BTreeSet<_>>())
+            let Some(base) = &baseline else {
+                return Ok(None);
+            };
+            let check = |p: &Path| {
+                catalog::validate::run(p, &paths.data_dir, Some(&index))
+                    .map(|v| v.lines().into_iter().skip(1).collect::<BTreeSet<_>>())
+            };
+            let previous = base.join(suggested_name(name));
+            let before = if !previous.exists() && base.is_dir() {
+                None
+            } else {
+                Some(check(&previous)?)
+            };
+            Ok(Some((before, check(&dest)?)))
+        };
+        convert().map_err(|e| e.to_string())
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let Some((name, file)) = queue.lock().unwrap().next() else {
+                    break;
                 };
-                let b = check(&dest)?;
-                if !previous.exists() && base.is_dir() {
-                    first_runs += 1;
-                    first_findings += b.len();
-                    comparison.push(format!("{name} · ohne Vergleichsausgabe · {} Befunde", b.len()));
-                    comparison.extend(b.iter().map(|msg| format!("  · {msg}")));
-                    return Ok(());
-                }
-                let a = check(&previous)?;
+                let result = run(&name, &file);
+                results.lock().unwrap().insert(name, result);
+            });
+        }
+    });
+    for (name, result) in results.into_inner().unwrap() {
+        match result {
+            Err(e) => failed.push(format!("{name} – {e}")),
+            Ok(None) => {}
+            Ok(Some((None, b))) => {
+                first_runs += 1;
+                first_findings += b.len();
+                comparison.push(format!("{name} · ohne Vergleichsausgabe · {} Befunde", b.len()));
+                comparison.extend(b.iter().map(|msg| format!("  · {msg}")));
+            }
+            Ok(Some((Some(a), b))) => {
                 before_count += a.len();
                 after_count += b.len();
                 added += b.difference(&a).count();
                 comparison.push(format!("{name} · {} → {} Befunde", a.len(), b.len()));
-                for msg in a.difference(&b) {
-                    comparison.push(format!("  − {msg}"));
-                }
-                for msg in b.difference(&a) {
-                    comparison.push(format!("  + {msg}"));
-                }
-                for msg in b.intersection(&a) {
-                    comparison.push(format!("  = {msg}"));
-                }
+                comparison.extend(a.difference(&b).map(|msg| format!("  − {msg}")));
+                comparison.extend(b.difference(&a).map(|msg| format!("  + {msg}")));
+                comparison.extend(b.intersection(&a).map(|msg| format!("  = {msg}")));
             }
-            Ok(())
-        };
-        if let Err(e) = run() {
-            failed.push(format!("{name} – {e}"));
         }
     }
     if baseline.is_some() {
@@ -1872,5 +1886,147 @@ fn full_sample_sweep() -> Result<()> {
             .write_all(comparison.join("\n").as_bytes())?;
     }
     assert!(failed.is_empty(), "{failed:#?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Lokale LS22-Testmods und Spielinstallationen"]
+fn rotating_headers_shared_windows_and_slide_lights() -> Result<()> {
+    let paths = PathConfig::default();
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let dir = temp_dir("rotating_headers");
+    let convert = |name: &str| -> Result<PathBuf> {
+        let folder = samples.join(format!("FS22_{name}_betterGE/modDesc.xml"));
+        let desc = if folder.is_file() {
+            folder
+        } else {
+            let zip = dir.join(format!("FS22_{name}.zip"));
+            fs::copy(samples.join("to_convert").join(zip.file_name().unwrap()), &zip)?;
+            super::super::super::extract(&zip, &paths)?
+        };
+        let dest = dir.join(format!("FS25_{name}"));
+        Plan::scan(&desc)?.write(&dest, &paths, &old_data(&paths), true)?;
+        Ok(dest)
+    };
+    // Every material of the named nodes, with its variation and parameters.
+    let materials = |doc: &Document, shape: &str| {
+        let ids = doc
+            .iter_tag("Shape")
+            .filter(|&n| doc.get_raw(n, "name") == Some(shape))
+            .flat_map(|n| doc.get_raw(n, "materialIds").unwrap().split_whitespace())
+            .collect::<BTreeSet<_>>();
+        assert!(!ids.is_empty(), "{shape}");
+        doc.iter_tag("Material")
+            .filter(|&m| ids.contains(doc.get_raw(m, "materialId").unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let has = |doc: &Document, m, key: &str| {
+        doc.children(m).any(|n| doc.get_raw(n, "name") == Some(key))
+    };
+
+    let cx7 = convert("NewHolland_CX7_crossplay")?;
+    let doc = read(&cx7.join("xmlFilename/header4418N.i3d"))?;
+    // FS25 ships the same header: cutters use two materials, the others one.
+    for (shape, count) in [("cutters", 2), ("rotationPartLeft", 1), ("rotationPartRight", 1)] {
+        let mats = materials(&doc, shape);
+        assert_eq!(mats.len(), count, "{shape}");
+        for m in mats {
+            assert_eq!(doc.get_raw(m, "customShaderVariation"), Some("vtxRotate"));
+            assert!(has(&doc, m, "trackArray") && has(&doc, m, "detailDiffuse"));
+            assert!(!has(&doc, m, "colorMat0") && !has(&doc, m, "mTrackArray"));
+        }
+    }
+    let doc = read(&cx7.join("cx7.i3d"))?;
+    for m in materials(&doc, "twofill") {
+        assert_eq!(doc.get_raw(m, "customShaderVariation"), None);
+        assert!(has(&doc, m, "detailDiffuse") && !has(&doc, m, "colorMat0"));
+    }
+    // The FS22 node paths only fit the FS22 scene, although FS25 has a scene
+    // with the same file name.
+    let xml = read(&cx7.join("xmlFilename/n70_30.xml"))?;
+    assert!(cx7.join("extraVehicles/nardi/n70_30/n70_30.i3d").is_file());
+    assert!(xml.write().contains("<filename>extraVehicles/nardi/n70_30/n70_30.i3d</filename>"));
+    assert!(!xml.write().contains("defaultHydraulicSound") && !xml.write().contains("colorMat"));
+    let xml = read(&cx7.join("xmlFilename/n60_30.xml"))?;
+    assert_eq!(xml.iter_tag("lockPosition").count(), 2);
+
+    let merlo = convert("MerloP417")?;
+    let doc = read(&merlo.join("MerloP417.i3d"))?;
+    for shape in ["windowTint", "windowNoTint", "windowFront"] {
+        for m in materials(&doc, shape) {
+            assert!(has(&doc, m, "detailDiffuse") && !has(&doc, m, "RDT"), "{shape}");
+        }
+    }
+
+    let pantera = convert("amazonePantera4502")?;
+    let doc = read(&pantera.join("amazonePantera4502.i3d"))?;
+    for m in materials(&doc, "turnLightLeft_slide") {
+        assert_eq!(doc.get_raw(m, "customShaderVariation"), Some("staticLight_vertex_slide"));
+        assert!(has(&doc, m, "blinkSimple") && has(&doc, m, "lightIds0") && !has(&doc, m, "colorMat0"));
+        let mask = doc.children(m).find(|&n| doc.get_raw(n, "name") == Some("lightTypeBitMask"));
+        assert_eq!(doc.get_raw(mask.unwrap(), "value"), Some("3"));
+    }
+    Ok(())
+}
+
+/// Without an FS22 installation the FS25 scene stays referenced, with a note.
+#[test]
+fn external_scene_prefers_fs22_and_falls_back() -> Result<()> {
+    for installed in [true, false] {
+        let dir = temp_dir(if installed { "external_fs22" } else { "external_fs25" });
+        let root = dir.join("FS22_Trailer");
+        let (old, mut paths) = (dir.join("old/data"), PathConfig::default());
+        paths.data_dir = dir.join("new/data");
+        fs::create_dir_all(&root)?;
+        let rel = "vehicles/brand/trailer.i3d";
+        for data in [Some(&paths.data_dir), installed.then_some(&old)].into_iter().flatten() {
+            fs::create_dir_all(data.join("vehicles/brand"))?;
+            fs::write(data.join(rel), "<i3D><Scene/></i3D>")?;
+        }
+        fs::create_dir_all(&old)?;
+        fs::write(root.join("own.i3d"), "<i3D><Scene/></i3D>")?;
+        fs::write(
+            root.join("modDesc.xml"),
+            r#"<modDesc descVersion="60"><storeItems><storeItem xmlFilename="a.xml"/><storeItem xmlFilename="b.xml"/></storeItems></modDesc>"#,
+        )?;
+        for (file, scene) in [("a.xml", format!("$data/{rel}")), ("b.xml", "own.i3d".into())] {
+            fs::write(
+                root.join(file),
+                format!(r#"<vehicle type="trailer"><base><filename>{scene}</filename></base></vehicle>"#),
+            )?;
+        }
+        let dest = dir.join("FS25_Trailer");
+        let plan = Plan::scan(&root.join("modDesc.xml"))?;
+        let log = plan.write(&dest, &paths, &old, false)?;
+        let xml = fs::read_to_string(dest.join("a.xml"))?;
+        assert_eq!(xml.contains("extraVehicles/brand/trailer.i3d"), installed, "{xml}");
+        assert_eq!(xml.contains("$data/vehicles/brand/trailer.i3d"), !installed);
+        assert_eq!(dest.join("extraVehicles/brand/trailer.i3d").is_file(), installed);
+        assert_eq!(log.contains("FS22-Szene fehlt"), !installed, "{log}");
+    }
+    Ok(())
+}
+
+/// An open file in the finished folder blocks its rename on Windows.
+#[cfg(windows)]
+#[test]
+fn publishing_waits_for_scanners() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = temp_dir("publish");
+    let staging = dir.join("staging");
+    fs::create_dir(&staging)?;
+    fs::write(staging.join("a.dds"), "x")?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(staging.join("a.dds"))?;
+    assert!(fs::rename(&staging, dir.join("done")).is_err());
+    let scanner = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(held);
+    });
+    publish(&staging, &dir.join("done"))?;
+    scanner.join().unwrap();
+    assert!(dir.join("done/a.dds").is_file());
     Ok(())
 }

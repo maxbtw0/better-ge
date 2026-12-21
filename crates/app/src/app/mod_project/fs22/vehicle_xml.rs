@@ -44,6 +44,33 @@ pub(super) fn configuration_params(xml: &mut Document, meta: &Document) {
     }
 }
 
+/// Transport locks name the exact header they hold. Entries for base-game
+/// headers that FS25 no longer has can never match.
+pub(super) fn locks(
+    xml: &mut Document,
+    root: &Path,
+    paths: &PathConfig,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    for n in xml.iter_tag("lockPosition").collect::<Vec<_>>() {
+        let Some(name) = xml.get(n, "xmlFilename").map(|s| s.into_owned()) else {
+            continue;
+        };
+        let rel = name.strip_prefix("$data/").unwrap_or(&name);
+        if rel.starts_with("vehicles/")
+            && rel.ends_with(".xml")
+            && !paths.data_dir.join(rel).is_file()
+            && !root.join(rel).is_file()
+        {
+            log.push(format!(
+                "Transportverriegelung entfernt – {name} gibt es in FS25 nicht"
+            ));
+            xml.remove(n)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     xml: &mut Document,
     scene: &Document,

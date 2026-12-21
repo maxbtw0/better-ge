@@ -43,6 +43,21 @@ pub(super) struct Plan {
     errors: Vec<String>,
 }
 
+/// Virus scanners and the search index briefly hold freshly written files open.
+/// Windows then refuses to rename the folder, so wait for them to finish.
+fn publish(staging: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match fs::rename(staging, dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempts < 40 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn read(path: &Path) -> Result<Document> {
     let bytes = fs::read(path)?;
     Ok(match std::str::from_utf8(&bytes) {
@@ -59,12 +74,7 @@ fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
 }
 
 impl Plan {
-    #[cfg(test)]
     pub(super) fn scan(desc: &Path) -> Result<Self> {
-        Self::scan_with_data(desc, &PathConfig::default().data_dir)
-    }
-
-    fn scan_with_data(desc: &Path, data: &Path) -> Result<Self> {
         let desc = desc.canonicalize()?;
         let root = desc.parent().unwrap();
         let meta = read(&desc)?;
@@ -151,8 +161,10 @@ impl Plan {
                         .and_then(|&n| source.text(n))
                     {
                         let name = i3dxml::unescape(name.trim());
-                        // Local store XML with a discontinued FS22 base-game vehicle scene.
-                        // Both the scene and its binary are read from LS22, never written there.
+                        // Local store XML with an FS22 base-game vehicle scene. Its node
+                        // paths and materials describe the FS22 scene, even if FS25 has one
+                        // with the same name. Both the scene and its binary are read from
+                        // LS22, never written there.
                         if kind == Kind::Vehicle && parent == file {
                             if let Some(rel) = name.strip_prefix("$data/vehicles/") {
                                 let src = Path::new("vehicles").join(rel);
@@ -164,14 +176,12 @@ impl Plan {
                                 {
                                     return Err("Ungültiger externer Fahrzeugpfad".into());
                                 }
-                                if !data.join(&src).is_file() {
-                                    let target = Path::new("extraVehicles").join(rel);
-                                    if root.join(&target).exists() {
-                                        return Err("Ziel der externen Szene bereits belegt".into());
-                                    }
-                                    plan.external.insert(target.clone(), src);
-                                    break root.join(target);
+                                let target = Path::new("extraVehicles").join(rel);
+                                if root.join(&target).exists() {
+                                    return Err("Ziel der externen Szene bereits belegt".into());
                                 }
+                                plan.external.insert(target.clone(), src);
+                                break root.join(target);
                             }
                         }
                         if name.starts_with('$') {
@@ -373,6 +383,18 @@ impl Plan {
         let mut shared = compat::Shared::default();
         let legacy_colors = compat::colors(old, &paths.data_dir, &meta, catalog)?;
         let mut jobs = self.jobs.clone();
+        // Without FS22 the XML can only keep using the FS25 scene of the same name.
+        for (target, src) in &self.external {
+            if !old.join(src).is_file() && paths.data_dir.join(src).is_file() {
+                for e in jobs.remove(target).into_iter().flatten() {
+                    log.push(format!(
+                        "Prüfen – {} · FS22-Szene fehlt, XML unverändert mit FS25-Szene {}",
+                        e.path.display(),
+                        src.display()
+                    ));
+                }
+            }
+        }
         let shop = decisions::shop_choices(self, paths, ask, &mut log)?;
         let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
@@ -588,6 +610,7 @@ impl Plan {
                                 vehicle::dashboards(&config,&mut xml,paths,&mut log)?;
                             }
                             vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
+                            vehicle_xml::locks(&mut config, root, paths, &mut log)?;
                             compat::links(&mut config,&mut xml,paths,&mut log)?;
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
@@ -861,7 +884,7 @@ impl Plan {
             }
             let findings = catalog::validate::run(&staging, &paths.data_dir, catalog)?;
             log.extend(findings.lines());
-            fs::rename(&staging, dest)?;
+            publish(&staging, dest)?;
             Ok(())
         })();
         if let Err(e) = written {
@@ -914,13 +937,13 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    pub(crate) fn new(input: &Path, desc: &Path, paths: &PathConfig) -> Result<Self> {
+    pub(crate) fn new(input: &Path, desc: &Path) -> Result<Self> {
         let source = if input == desc {
             desc.parent().unwrap()
         } else {
             input
         };
-        let plan = Plan::scan_with_data(desc, &paths.data_dir)?;
+        let plan = Plan::scan(desc)?;
         let selected = plan.first().unwrap_or_default();
         Ok(Self {
             catalog: Default::default(),

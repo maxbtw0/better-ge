@@ -126,7 +126,7 @@ pub(super) fn begin(
             .show();
         match answer {
             rfd::MessageDialogResult::Yes => {
-                *dialog = Some(Dialog::new(path, &desc, paths)?);
+                *dialog = Some(Dialog::new(path, &desc)?);
                 return Ok(None);
             }
             rfd::MessageDialogResult::No => {}

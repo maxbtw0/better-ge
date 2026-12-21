@@ -359,6 +359,8 @@ pub(super) fn variation(old: &str) -> Option<&'static str> {
         "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
         "Decal_normalThirdUV" | "Decal_normalThirdUV_colorMask" => "vmaskUV2_normalUV3",
         "staticLight" | "staticLight_multiBlink" => "staticLight_vertex",
+        "staticLight_slide" => "staticLight_vertex_slide",
+        "vtxRotate" | "vtxRotate_colorMask" => "vtxRotate",
         "rim_colorMask" => "rim",
         "rim_numberOfStatics_colorMask" => "rim_numberOfStatics",
         "rimDual_colorMask" => "rimDual_numberOfStatics",
@@ -417,7 +419,14 @@ fn apply(
     for n in xml.children(m).collect::<Vec<_>>() {
         match xml.get_raw(n, "name").unwrap_or("") {
             "mTrackArray" => xml.set(n, "name", "trackArray"),
-            "lightControl" if new == "staticLight_vertex" => xml.set(n, "name", "lightIds0"),
+            "lightControl" if new.starts_with("staticLight_vertex") => xml.set(n, "name", "lightIds0"),
+            // One angle for the whole mesh became a vector with four angles.
+            "rotationAngle" | "prevRotationAngle" if new == "vtxRotate" => {
+                let value = xml.get_raw(n, "value").unwrap_or("0").trim().to_owned();
+                if !value.contains(' ') {
+                    xml.set(n, "value", &format!("{value} 0 0 0"));
+                }
+            }
             "dirtColor" | "offsetUV" => {
                 let value = xml
                     .get_raw(n, "value")
@@ -442,7 +451,7 @@ fn apply(
         }
     }
     let parameter = match new {
-        "staticLight_vertex" => Some(("lightIds0", "0 0 0 0")),
+        "staticLight_vertex" | "staticLight_vertex_slide" => Some(("lightIds0", "0 0 0 0")),
         "rim" | "rim_numberOfStatics" | "rimDual_numberOfStatics" => {
             Some(("widthAndDiam", "40 40 1"))
         }
@@ -467,7 +476,7 @@ fn apply(
         })
     } else if new == "tirePressureDeformation" {
         "rubberBlack"
-    } else if new == "staticLight_vertex" {
+    } else if new.starts_with("staticLight_vertex") {
         "plasticPainted"
     } else {
         // A diffuse texture (including an alpha decal) still needs FS25 detail maps.
@@ -621,6 +630,27 @@ fn dry(uv: &mut [[f32; 2]]) -> f32 {
     v.ceil()
 }
 
+/// FS22 turns all parts of a `vtxRotate` mesh with one angle. FS25 selects one
+/// of four angles by the U column, but the converted XML only drives the first.
+/// Whole-tile shifts keep the texture; U <= 0 also covers vertices on the edge.
+fn single_angle(mesh: &mut Mesh) {
+    let Some(uv) = mesh.uvs[0].as_mut() else {
+        return;
+    };
+    for subset in &mesh.subsets {
+        let first = subset.first_vertex as usize;
+        let Some(part) = uv.get_mut(first..first + subset.num_vertices as usize) else {
+            continue;
+        };
+        let max = part.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+        if max >= 1.0 {
+            for p in part {
+                p[0] -= max.ceil();
+            }
+        }
+    }
+}
+
 // Rotation uses absolute UV coordinates. A whole-tile translation preserves
 // the sampled texture only if its pivot moves by exactly the same amount.
 fn shift_pivot(xml: &mut Document, mat: NodeId, shift: f32) -> Result<()> {
@@ -722,10 +752,11 @@ pub(super) fn materials(
                 .parse::<u32>()
                 .ok()
                 .and_then(|id| mats.get(&id))
-                .is_some_and(|&m| matches!(source.get_raw(m, "customShaderVariation"), Some("staticLight" | "staticLight_multiBlink")))
+                .is_some_and(|&m| matches!(source.get_raw(m, "customShaderVariation"), Some("staticLight" | "staticLight_multiBlink" | "staticLight_slide")))
         });
-        // Plain decals can share geometry while selecting different logo textures.
-        let decals = nodes.iter().all(|&n| {
+        // Plain materials and decals keep their geometry in one piece. Instances can
+        // select different textures, e.g. clear and tinted windows or logos.
+        let undivided = nodes.iter().all(|&n| {
             material(n)
                 .parse::<u32>()
                 .ok()
@@ -733,15 +764,22 @@ pub(super) fn materials(
                 .is_some_and(|&m| {
                     matches!(
                         source.get_raw(m, "customShaderVariation"),
-                        Some("Decal" | "Decal_normalThirdUV")
+                        None | Some("" | "Decal" | "Decal_normalThirdUV")
                     )
                 })
         });
         // A standalone part may reuse a mesh for several fixed colours. The
         // UV partition is identical, but each instance needs its own materials.
-        // Configurable vehicles still require unambiguous colour slot bindings.
+        // Configurable vehicles still require unambiguous colour slot bindings,
+        // unless the mesh has no colour tile that a configuration could address.
         let instanced = nodes.iter().any(|&n| material(n) != material(nodes[0]));
-        let shared_colors = standalone && instanced && ids.len() == 1 && {
+        let colorless = || {
+            shapes
+                .mesh(id)
+                .and_then(|m| m.uvs[0].as_ref())
+                .is_some_and(|uv| uv.iter().all(|p| p[1] >= 0.0))
+        };
+        let shared_colors = instanced && ids.len() == 1 && (standalone || colorless()) && {
             let variation = source.get_raw(mats[&ids[0]], "customShaderVariation");
             matches!(variation, Some("colorMask" | "Decal_colorMask"))
                 && nodes.iter().all(|&n| {
@@ -750,7 +788,7 @@ pub(super) fn materials(
                         .is_some_and(|&m| source.get_raw(m, "customShaderVariation") == variation)
                 })
         };
-        if ids.len() != 1 || (instanced && !lights && !decals && !shared_colors)
+        if ids.len() != 1 || (instanced && !lights && !undivided && !shared_colors)
         {
             log.push(format!(
                 "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
@@ -781,6 +819,9 @@ pub(super) fn materials(
         };
         if tiles.is_empty() {
             continue;
+        }
+        if variation(old) == Some("vtxRotate") {
+            single_angle(mesh);
         }
         let shift = mesh.uvs[0].as_deref_mut().map(dry).unwrap_or_default();
         let pivot_shift = if matches!(old, "uvRotate" | "uvRotate_colorMask") {
@@ -1274,6 +1315,36 @@ mod tests {
             assert!(y <= 0.);
             assert_eq!(v.rem_euclid(1.), y.rem_euclid(1.));
         }
+    }
+    #[test]
+    fn rotating_tiles_share_the_first_angle() -> Result<()> {
+        // FS25 picks rotationAngle[floor(u)]; FS22 turns every tile with one angle.
+        for column in 0..8 {
+            let u = column as f32;
+            let mut mesh = scene::Primitive::Cube.geometry().to_mesh("disc", 1, 7);
+            let count = mesh.positions.len();
+            mesh.uvs[0] = Some(
+                (0..count)
+                    .map(|i| [u + [0.25, 0.5, 1.0][i % 3], 1.5])
+                    .collect(),
+            );
+            let before = mesh.uvs[0].clone().unwrap();
+            single_angle(&mut mesh);
+            for (a, b) in before.iter().zip(mesh.uvs[0].as_ref().unwrap()) {
+                assert_eq!(a[1], b[1]);
+                assert_eq!((a[0] - b[0]).fract(), 0.0);
+                assert!(b[0] < 1.0, "{b:?}");
+            }
+        }
+        // Meshes that already use the first column stay untouched.
+        let mut mesh = scene::Primitive::Cube.geometry().to_mesh("disc", 1, 7);
+        let uv = vec![[0.5, 2.5]; mesh.positions.len()];
+        mesh.uvs[0] = Some(uv.clone());
+        single_angle(&mut mesh);
+        assert_eq!(mesh.uvs[0], Some(uv));
+        assert_eq!(variation("vtxRotate_colorMask"), Some("vtxRotate"));
+        assert_eq!(variation("staticLight_slide"), Some("staticLight_vertex_slide"));
+        Ok(())
     }
     #[test]
     fn tiles_outside_the_grid_are_flagged() {

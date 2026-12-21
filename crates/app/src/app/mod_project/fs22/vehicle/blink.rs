@@ -39,6 +39,7 @@ fn migrate(
     let offset = param(doc, m, "blinkOffset");
     let speed = param(doc, m, "blinkSpeed");
     let multi = doc.get_raw(m, "customShaderVariation") == Some("staticLight_multiBlink");
+    let slide = doc.get_raw(m, "customShaderVariation") == Some("staticLight_slide");
     let name = doc.get_raw(m, "name").unwrap_or("?").to_owned();
     if ["blinkSimple", "blinkMulti", "lightTypeBitMask"]
         .iter()
@@ -82,7 +83,7 @@ fn migrate(
             if !(0.0..=100.0).contains(&hz) || !phase.is_finite() {
                 return Ok(());
             }
-            ("blinkSimple", format!("{hz:.9} {phase:.9}"), "1")
+            ("blinkSimple", format!("{hz:.9} {phase:.9}"), if slide { "3" } else { "1" })
         };
         add(doc, m, key, &value)?;
         if vehicle.is_some() {
@@ -155,6 +156,29 @@ mod tests {
                 assert!((old.cos() - ((hz * t + phase) * TAU).cos()).abs() < 1e-10);
             }
         }
+    }
+
+    // staticLight_slide: FS22 sweeps with 3.5 * z * (t + TAU * x - y) / PI - 0.3,
+    // FS25 with blinkSimple.x * t + blinkSimple.y - 0.3 and light type 3.
+    #[test]
+    fn slide_keeps_the_sweep_position() -> Result<()> {
+        let mut doc = Document::parse(
+            r#"<Material customShaderVariation="staticLight_slide"><CustomParameter name="blinkOffset" value="0.25 1.3 1.5 0"/></Material>"#,
+        )?;
+        let m = doc.root();
+        vehicle(&mut doc, m, true, &mut vec![])?;
+        assert_eq!(
+            doc.get_raw(param(&doc, m, "lightTypeBitMask").unwrap(), "value"),
+            Some("3")
+        );
+        let v = values(&doc, param(&doc, m, "blinkSimple").unwrap()).unwrap();
+        for frame in 0..1200 {
+            let t = frame as f64 / 60.;
+            let old = 3.5 * 1.5 * (t + TAU * 0.25 - 1.3) / std::f64::consts::PI;
+            let diff = (old - (v[0] * t + v[1])).rem_euclid(1.);
+            assert!(diff.min(1. - diff) < 1e-6, "{t} {diff}");
+        }
+        Ok(())
     }
 
     #[test]
