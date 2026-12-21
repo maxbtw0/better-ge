@@ -155,6 +155,7 @@ impl Check<'_> {
                 self.out.errors.insert(format!("{file} · widersprüchliches Mapping · {key} · {detail}"));
             }
         }
+        let mut shader_issues = BTreeMap::<String, BTreeSet<String>>::new();
         for n in doc.iter() {
             let tag = doc.tag(n);
             if matches!(tag, "filename" | "image" | "iconFilename" | "category") {
@@ -274,9 +275,26 @@ impl Check<'_> {
                             .get(group)
                             .is_some_and(|g| !g.contains(&format!("{v}  {shader}")))
                         {
-                            self.out
-                                .warnings
-                                .insert(format!("{file} · {key} nicht im Katalog · {p} · {v}"));
+                            let id = doc.get_raw(n, "materialId").unwrap_or("?");
+                            let name = doc.get_raw(n, "name").unwrap_or("?");
+                            let mut uses = BTreeSet::new();
+                            for shape in doc.iter_tag("Shape") {
+                                let ids = doc.get_raw(shape, "materialIds").unwrap_or("");
+                                for (slot, material) in ids.split_whitespace().enumerate() {
+                                    if material == id {
+                                        let shape_name = doc.get_raw(shape, "name").unwrap_or("?");
+                                        let node = doc.get_raw(shape, "nodeId").unwrap_or("?");
+                                        uses.insert(format!("{shape_name} (Node {node}, Slot {slot})"));
+                                    }
+                                }
+                            }
+                            let usage = if uses.is_empty() {
+                                "keine direkte Shape-Zuweisung".to_owned()
+                            } else {
+                                uses.into_iter().collect::<Vec<_>>().join(", ")
+                            };
+                            shader_issues.entry(format!("{file} · {key} nicht im Katalog · {p} · {v}"))
+                                .or_default().insert(format!("{name} (ID {id}) → {usage}"));
                         }
                     };
                     if let Some(v) = doc
@@ -292,6 +310,9 @@ impl Check<'_> {
                     }
                 }
             }
+        }
+        for (msg, materials) in shader_issues {
+            self.out.warnings.insert(format!("{msg} · {}", materials.into_iter().collect::<Vec<_>>().join(" / ")));
         }
     }
 }
@@ -341,6 +362,22 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shader_findings_group_materials_and_show_zero_based_slots() -> Result<()> {
+        let root = crate::references::tests::temp_dir("shader_slots");
+        fs::write(root.join("test.i3d"), r#"<i3D><Files><File fileId="1" filename="$data/shaders/test.xml"/></Files>
+        <Materials><Material name="a" materialId="4" customShaderId="1" customShaderVariation="obsolete"/>
+        <Material name="b" materialId="5" customShaderId="1" customShaderVariation="obsolete"/></Materials>
+        <Scene><Shape name="body" nodeId="6" materialIds="5 4"/></Scene></i3D>"#)?;
+        let mut index = Catalog::default();
+        index.groups.entry("Shader-Varianten".into()).or_default();
+        let report = run(&root, &root, Some(&index))?.lines().join("\n");
+        assert_eq!(report.matches("obsolete").count(), 1);
+        assert!(report.contains("a (ID 4) → body (Node 6, Slot 1)"), "{report}");
+        assert!(report.contains("b (ID 5) → body (Node 6, Slot 0)"), "{report}");
+        Ok(())
+    }
+
     #[test]
     fn checks_staged_scene_references_and_templates() -> Result<()> {
         let dir = crate::references::tests::temp_dir("staged_validator");

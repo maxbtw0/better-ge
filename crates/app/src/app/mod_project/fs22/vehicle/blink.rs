@@ -1,0 +1,178 @@
+//! FS22 uses angular speed for glow and a different time origin for vehicle lights.
+use super::*;
+use std::f64::consts::TAU;
+
+fn param(doc: &Document, m: NodeId, key: &str) -> Option<NodeId> {
+    doc.children(m)
+        .find(|&n| doc.tag(n) == "CustomParameter" && doc.get_raw(n, "name") == Some(key))
+}
+
+fn add(doc: &mut Document, m: NodeId, name: &str, value: &str) -> Result<()> {
+    let n = doc.create_element_with("CustomParameter", &[("name", name), ("value", value)]);
+    doc.append_child(m, n)?;
+    Ok(())
+}
+
+fn timing([x, y, z]: [f64; 3], speed: Option<f64>) -> (f64, f64) {
+    let frequency = speed.unwrap_or(7.) * z / TAU;
+    let phase = if speed.is_some() {
+        x - frequency * y
+    } else {
+        frequency * (TAU * x - y)
+    };
+    (frequency, phase.rem_euclid(1.))
+}
+
+fn values(doc: &Document, n: NodeId) -> Option<Vec<f64>> {
+    doc.get_raw(n, "value")?
+        .split_whitespace()
+        .map(|s| s.parse::<f64>().ok().filter(|x| x.is_finite()))
+        .collect()
+}
+
+fn migrate(
+    doc: &mut Document,
+    m: NodeId,
+    vehicle: Option<bool>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let offset = param(doc, m, "blinkOffset");
+    let speed = param(doc, m, "blinkSpeed");
+    let multi = doc.get_raw(m, "customShaderVariation") == Some("staticLight_multiBlink");
+    let name = doc.get_raw(m, "name").unwrap_or("?").to_owned();
+    if ["blinkSimple", "blinkMulti", "lightTypeBitMask"]
+        .iter()
+        .any(|key| param(doc, m, key).is_some())
+    {
+        return Ok(());
+    }
+    let mut xyz = if vehicle.is_some() {
+        [0., 0., 1.]
+    } else {
+        [1., 0., 1.]
+    };
+    if let Some(n) = offset {
+        let Some(v) = values(doc, n).filter(|v| v.len() >= 3) else {
+            return Ok(());
+        };
+        xyz.copy_from_slice(&v[..3]);
+    }
+    let rate = if vehicle.is_none() {
+        Some(if let Some(n) = speed {
+            let Some(v) = values(doc, n).and_then(|v| v.first().copied()) else {
+                return Ok(());
+            };
+            v
+        } else {
+            7.
+        })
+    } else {
+        None
+    };
+    if vehicle != Some(false) {
+        let (key, value, mask) = if multi {
+            let [ticks, pause, rate] = xyz;
+            if ticks < 1. || pause < 0. || xyz.iter().any(|v| *v > 100.) || rate <= 0. {
+                log.push(format!("Prüfen – {name} · ungültige Mehrfachimpulse"));
+                return Ok(());
+            }
+            ("blinkMulti", format!("{ticks} {pause} {rate} 0"), "2")
+        } else {
+            let (hz, phase) = timing(xyz, rate);
+            if !(0.0..=100.0).contains(&hz) || !phase.is_finite() {
+                return Ok(());
+            }
+            ("blinkSimple", format!("{hz:.9} {phase:.9}"), "1")
+        };
+        add(doc, m, key, &value)?;
+        if vehicle.is_some() {
+            add(doc, m, "lightTypeBitMask", mask)?;
+        }
+        let note = if vehicle.is_none() {
+            " · Glow-Helligkeitskurve im Spiel prüfen"
+        } else {
+            ""
+        };
+        log.push(format!("Blinklicht · {name} · {key} {value}{note}"));
+    }
+    if let Some(n) = offset {
+        doc.remove(n)?;
+    }
+    if let Some(n) = speed.filter(|_| vehicle.is_none()) {
+        doc.remove(n)?;
+    }
+    Ok(())
+}
+
+pub(super) fn vehicle(
+    doc: &mut Document,
+    m: NodeId,
+    blinking: bool,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    migrate(doc, m, Some(blinking), log)
+}
+
+pub(super) fn glow(doc: &mut Document, log: &mut Vec<String>) -> Result<()> {
+    let shaders = doc
+        .iter_tag("File")
+        .filter(|&n| doc.get_raw(n, "filename") == Some("$data/shaders/glowShader.xml"))
+        .filter_map(|n| doc.get_raw(n, "fileId"))
+        .collect::<Vec<_>>();
+    let mats = doc
+        .iter_tag("Material")
+        .filter(|&m| {
+            doc.get_raw(m, "customShaderId")
+                .is_some_and(|id| shaders.contains(&id))
+                && matches!(
+                    doc.get_raw(m, "customShaderVariation"),
+                    Some("staticLight" | "blink")
+                )
+                && (param(doc, m, "blinkSpeed").is_some() || param(doc, m, "blinkOffset").is_some())
+        })
+        .collect::<Vec<_>>();
+    for m in mats {
+        migrate(doc, m, None, log)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn phase_and_frequency_match_over_time() {
+        for speed in [None, Some(7.), Some(3.5)] {
+            let [x, y, z] = [0.25, 1.3, 1.5];
+            let (hz, phase) = timing([x, y, z], speed);
+            for frame in 0..1200 {
+                let t = frame as f64 / 60.;
+                let old = if let Some(rate) = speed {
+                    rate * z * (t - y) + TAU * x
+                } else {
+                    7. * z * (t + TAU * x - y)
+                };
+                assert!((old.cos() - ((hz * t + phase) * TAU).cos()).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn multi_blink_preserves_ticks_and_pause() -> Result<()> {
+        let mut doc = Document::parse(
+            r#"<Material customShaderVariation="staticLight_multiBlink"><CustomParameter name="blinkOffset" value="2 5 50 0"/></Material>"#,
+        )?;
+        let m = doc.root();
+        vehicle(&mut doc, m, true, &mut vec![])?;
+        assert_eq!(
+            doc.get_raw(param(&doc, m, "blinkMulti").unwrap(), "value"),
+            Some("2 5 50 0")
+        );
+        assert_eq!(
+            doc.get_raw(param(&doc, m, "lightTypeBitMask").unwrap(), "value"),
+            Some("2")
+        );
+        assert!(param(&doc, m, "blinkSimple").is_none());
+        Ok(())
+    }
+}

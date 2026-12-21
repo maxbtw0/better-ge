@@ -34,6 +34,24 @@ Vergleichsregeln ihre Gültigkeit. Nach manuellen Änderungen tief im Spielordne
 **Neu erfassen** und anschließend **Mit FS22 vergleichen** wählen. Persönliche
 Dateientscheidungen lassen sich separat zurücksetzen.
 
+## Entscheidungen für einen Mod
+
+Bei fehlenden Schneidwerken fasst der Konverter die betroffenen Fahrzeug-XMLs
+pro Quellpfad zusammen. Er prüft für bekannte Alternativen den Anschluss
+`cutter` auf beiden Seiten, Shop-Kategorie, Preis, Sichtbarkeit und eine
+Shop-Empfehlung eines FS25-Referenzfahrzeugs. Breite und Preis stehen im Dialog.
+Vorhandene Empfehlungen werden nicht doppelt angeboten. Die Passform am
+Fahrzeug und die tatsächliche Verfügbarkeit im Spiel bleiben zu testen.
+**Nur diese Shop-Empfehlung entfernen** löscht den Verweis in den genannten
+Shop-Einträgen. Das Fahrzeug und seine Anbaupunkte bleiben erhalten.
+
+Bei mehrfach belegten I3D-IDs zeigt der Dialog die Zielpfade, die Knotennamen
+und direkte XML-Verwendungen. Nur aufgelöste Ziele sind auswählbar. Die Wahl
+gilt für die angezeigte XML-Datei. Gleiche IDs mit identischem Ziel fasst der
+Konverter automatisch zusammen. **Offenlassen** bewahrt die unterschiedlichen
+Ziele bzw. den fehlenden Shop-Pfad. Diese Entscheidungen werden nicht für
+andere Mods gespeichert. Der automatische Testlauf lässt sie offen.
+
 ## Protokoll lesen
 
 Die Meldungen im Konvertierungsteil beschreiben unter anderem fehlende
@@ -42,6 +60,14 @@ beschreibt die fertige Ausgabe. Er prüft unter anderem lokale und externe
 Dateiverweise, Material- und Shader-IDs, Mappings, Vorlagen und Shop-Kategorien.
 Ein unbekannter Katalogeintrag kann auch eine mod-eigene Definition sein.
 Node-Pfade und Materialslots werden gegen die Hauptszene geprüft.
+Shader-Hinweise gruppieren die betroffenen Materialien je Szene und nennen
+direkt zugewiesene Shapes mit Node-ID und Slot (Zählung ab 0).
+
+Bei der Materialkonvertierung trennt der Konverter für unterstützte
+Fahrzeuglichter blinkende UV-Bereiche von dauerhaft leuchtenden. Einfache
+Impulse verwenden `blinkSimple`, Mehrfachimpulse `blinkMulti`.
+Bei Glow-Materialien übernimmt er Frequenz und Phase. FS25 verwendet eine
+andere Helligkeitskurve. Im Spiel daher auch Ein- und Ausschaltzeiten prüfen.
 
 Die Prüfung führt kein Lua aus und simuliert weder Physik noch Rendering.
 Varianten, Licht, Bewegung, Sounds und Funktionen im Spiel prüfen.
@@ -56,4 +82,5 @@ Varianten, Licht, Bewegung, Sounds und Funktionen im Spiel prüfen.
   verfügbare FS25-Alternativen und übernimmt ansonsten verfügbare Originale.
   `BETTERGE_SWEEP` bestimmt einen neuen Ausgabeordner. Wenn
   `BETTERGE_BASELINE` auf vorhandene Vergleichsausgaben zeigt, prüft derselbe
-  Validator beide Stände und schreibt `Vergleich.txt`.
+  Validator beide Stände und schreibt `Vergleich.txt` mit behobenen (−),
+  neuen (+) und verbliebenen (=) Befunden pro Mod.

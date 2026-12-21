@@ -5,6 +5,8 @@ use i3dxml::NodeId;
 use shapes::{Entity, Indices, Mesh, ShapesFile, Skin};
 use std::collections::{BTreeMap, HashMap};
 
+mod blink;
+
 pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) -> Result<()> {
     let flags = CollisionFlags::builtin();
     for n in xml.iter().collect::<Vec<_>>() {
@@ -235,10 +237,10 @@ fn reorder<T: Copy>(values: &mut Vec<T>, order: &[usize]) {
 
 /// A material boundary may require two copies of a vertex. Apply the same
 /// permutation to every attribute, including the skin and secondary UV sets.
-fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
+fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Tile, bool)>> {
     mesh.validate()?;
     let Some(uv) = mesh.uvs[0].as_ref() else {
-        return Ok(vec![Tile::Base]);
+        return Ok(vec![(Tile::Base, false)]);
     };
     let index = mesh.indices_u32();
     if mesh.subsets.len() != 1
@@ -248,7 +250,7 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
     {
         return Err(format!("{} – unerwartete Subsets", mesh.name).into());
     }
-    let mut groups = BTreeMap::<Tile, Vec<u32>>::new();
+    let mut groups = BTreeMap::<(Tile, bool), Vec<u32>>::new();
     let mut mixed = 0;
     let mut outside = 0;
     for face in index.chunks_exact(3) {
@@ -260,7 +262,15 @@ fn split(mesh: &mut Mesh, log: &mut Vec<String>) -> Result<Vec<Tile>> {
             tile([(a[0] + b[0] + c[0]) / 3., (a[1] + b[1] + c[1]) / 3.])
         };
         outside += usize::from(!inside);
-        groups.entry(key).or_default().extend(face);
+        // FS22 gates emissive pixels by the original V coordinate. FS25 selects
+        // the light type per material, so keep both parts of a tile separate.
+        let blinking = lights && (a[1] + b[1] + c[1]) / 3.0 < -1.0;
+        if lights && [a,b,c].iter().any(|p| p[1] < -1.0)
+            && [a,b,c].iter().any(|p| p[1] > -1.0) {
+            log.push(format!("Prüfen – {} · Dreieck überschreitet die Blinkgrenze, Material unverändert.",mesh.name));
+            return Ok(vec![]);
+        }
+        groups.entry((key, blinking)).or_default().extend(face);
     }
     if mixed > 0 {
         log.push(format!(
@@ -342,7 +352,7 @@ pub(super) fn variation(old: &str) -> Option<&'static str> {
         "Decal_uvScroll" => "uvTransform_vmaskUV2",
         "Decal" | "Decal_colorMask" | "secondUV" | "secondUV_colorMask" => "vmaskUV2",
         "Decal_normalThirdUV" | "Decal_normalThirdUV_colorMask" => "vmaskUV2_normalUV3",
-        "staticLight" => "staticLight_vertex",
+        "staticLight" | "staticLight_multiBlink" => "staticLight_vertex",
         "rim_colorMask" => "rim",
         "rim_numberOfStatics_colorMask" => "rim_numberOfStatics",
         "rimDual_colorMask" => "rimDual_numberOfStatics",
@@ -649,6 +659,7 @@ pub(super) fn materials(
     slots: &mut Slots,
     log: &mut Vec<String>,
 ) -> Result<Option<Vec<u8>>> {
+    blink::glow(xml, log)?;
     let source = xml.clone();
     let shader_ids = source
         .iter_tag("File")
@@ -704,7 +715,7 @@ pub(super) fn materials(
                 .parse::<u32>()
                 .ok()
                 .and_then(|id| mats.get(&id))
-                .is_some_and(|&m| source.get_raw(m, "customShaderVariation") == Some("staticLight"))
+                .is_some_and(|&m| matches!(source.get_raw(m, "customShaderVariation"), Some("staticLight" | "staticLight_multiBlink")))
         });
         // Plain decals can share geometry while selecting different logo textures.
         let decals = nodes.iter().all(|&n| {
@@ -745,10 +756,13 @@ pub(super) fn materials(
             continue;
         }
         let tiles = if old.contains("colorMask") || lights {
-            split(mesh, log)?
+            split(mesh, lights, log)?
         } else {
-            vec![Tile::Base]
+            vec![(Tile::Base, false)]
         };
+        if tiles.is_empty() {
+            continue;
+        }
         let shift = mesh.uvs[0].as_deref_mut().map(dry).unwrap_or_default();
         let pivot_shift = if matches!(old, "uvRotate" | "uvRotate_colorMask") {
             shift
@@ -771,18 +785,18 @@ pub(super) fn materials(
             let name = source.get_raw(m, "name").unwrap_or("material");
             let mut names = vec![];
             let mut new_ids = vec![];
-            for &tile in &tiles {
+            for &(tile, blinking) in &tiles {
                 let suffix = match tile {
                     Tile::Color(i) => format!("color{i}"),
                     Tile::Detail(i) => format!("detail{i}"),
                     Tile::Base => "base".into(),
                 };
-                let slot = format!("{name}_{orig}_{suffix}");
-                let key = (orig, tile, pivot_shift.to_bits());
+                let slot = format!("{name}_{orig}_{suffix}{}", if blinking { "_blink" } else { "" });
+                let key = (orig, tile, pivot_shift.to_bits(), blinking);
                 let newid = if let Some(&v) = created.get(&key) {
                     v
                 } else {
-                    let (node, newid) = if !created.keys().any(|&(k, _, _)| k == orig) {
+                    let (node, newid) = if !created.keys().any(|&(k, _, _, _)| k == orig) {
                         (m, orig)
                     } else {
                         let n = xml.copy_subtree(&source, m)?;
@@ -794,6 +808,9 @@ pub(super) fn materials(
                     };
                     if tile != Tile::Base {
                         xml.set(node, "name", &slot);
+                    }
+                    if lights {
+                        blink::vehicle(xml, node, blinking, log)?;
                     }
                     apply(xml, node, tile, library, log)?;
                     if pivot_shift != 0.0 {
@@ -830,7 +847,7 @@ pub(super) fn materials(
             if lights {
                 names = tiles
                     .iter()
-                    .map(|t| format!("light_{id}_{t:?}").replace(['(', ')'], ""))
+                    .map(|(t, blink)| format!("light_{id}_{t:?}{}", if *blink { "_blink" } else { "" }).replace(['(', ')'], ""))
                     .collect();
             }
             mesh.material_slots = Some(names);
@@ -843,7 +860,7 @@ pub(super) fn materials(
         return Ok(None);
     }
     for (&id, &n) in &mats {
-        if !created.keys().any(|&(k, _, _)| k == id)
+        if !created.keys().any(|&(k, _, _, _)| k == id)
             && !xml.iter_tag("Shape").any(|s| {
                 xml.get_raw(s, "materialIds")
                     .unwrap_or("")
