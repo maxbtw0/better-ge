@@ -155,6 +155,32 @@ impl Check<'_> {
                 self.out.errors.insert(format!("{file} · widersprüchliches Mapping · {key} · {detail}"));
             }
         }
+        if root == "light" {
+            let model = doc
+                .find(doc.root(), "filename")
+                .and_then(|n| value(doc, n))
+                .and_then(|name| match name.strip_prefix("$data/") {
+                    Some(rel) => local(self.data, rel).ok(),
+                    None => [Some(Path::new("")), path.parent()]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|p| local(&self.root.join(p), name).ok()),
+                })
+                .and_then(|p| Document::load(p).ok());
+            for n in doc.iter().filter(|_| model.is_some()) {
+                let Some(node) = doc.get_raw(n, "shaderNode").or(doc.get_raw(n, "node")) else {
+                    continue;
+                };
+                if node.split(['|', '>']).all(|p| p.is_empty() || p.parse::<usize>().is_ok())
+                    && !super::super::compat::resolves(model.as_ref().unwrap(), node)
+                {
+                    self.out.errors.insert(format!(
+                        "{file} · Node-Pfad fehlt im Lichtmodell · {} {node}",
+                        doc.tag(n)
+                    ));
+                }
+            }
+        }
         let mut shader_issues = BTreeMap::<String, BTreeSet<String>>::new();
         for n in doc.iter() {
             let tag = doc.tag(n);
@@ -195,7 +221,9 @@ impl Check<'_> {
                     }
                 }
                 if key == "template"
-                    && (root == "sounds" || doc.parent(n).is_some_and(|p| doc.tag(p) == "sounds"))
+                    && (root == "sounds"
+                        || tag.ends_with("Sound")
+                        || doc.parent(n).is_some_and(|p| doc.tag(p) == "sounds"))
                 {
                     if self
                         .index
@@ -391,6 +419,23 @@ mod tests {
         assert_eq!(result.errors.len(), 2, "{:?}", result.errors);
         assert!(result.errors.iter().any(|e| e.contains("other.xml")));
         assert!(result.errors.iter().any(|e| e.contains("missing.xml")));
+        Ok(())
+    }
+
+    #[test]
+    fn light_nodes_and_event_sounds_are_checked() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("light_nodes");
+        let (root, data) = (dir.join("mod"), dir.join("data"));
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&data)?;
+        fs::write(data.join("lamp.i3d"), "<i3D><Scene><Shape><Shape/></Shape></Scene></i3D>")?;
+        fs::write(root.join("lamp.xml"), r#"<light><filename>$data/lamp.i3d</filename><rootNode node="0"/><defaultLight node="0|0"/><brakeLight node="0|4"/></light>"#)?;
+        fs::write(root.join("tank.xml"), r#"<vehicle><dischargeNode><dischargeSound template="SLURRY_01"/></dischargeNode></vehicle>"#)?;
+        let mut index = Catalog::default();
+        index.sounds.insert("slurry01".into());
+        let report = run(&root, &data, Some(&index))?.lines().join("\n");
+        assert!(report.contains("brakeLight 0|4") && !report.contains("defaultLight"), "{report}");
+        assert!(report.contains("dischargeSound · SLURRY_01"), "{report}");
         Ok(())
     }
 

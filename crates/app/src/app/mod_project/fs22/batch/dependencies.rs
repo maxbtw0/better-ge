@@ -447,10 +447,12 @@ pub(super) fn scenes(xml: &Document, root: &Path, bindings: &mut Bindings) -> Re
             return Ok(None);
         }
         if !files.contains_key(name) {
-            files.insert(
-                name.to_owned(),
-                local(root, name)?.strip_prefix(root)?.to_owned(),
-            );
+            // Mods also ship unused definitions whose model is missing. The
+            // final check lists the file, the other parts still convert.
+            let Ok(path) = local(root, name) else {
+                return Ok(None);
+            };
+            files.insert(name.to_owned(), path.strip_prefix(root)?.to_owned());
         }
         Ok(files.get(name).cloned())
     };

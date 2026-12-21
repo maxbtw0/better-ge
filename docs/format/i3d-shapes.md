@@ -34,6 +34,8 @@ Unsere Neuverschlüsselung der mapUS ist byte-identisch zum Original [V]. GE lie
 **Seed 0 = unverschlüsselt** [GE, T1c]: Payload im Klartext wird gelesen; verschlüsselt mit Seed-0-Key dagegen nicht (T1).
 Andere Seeds funktionieren (T1b: Seed 1). Basegame nutzt nur Seeds 1–255. GE vergibt beim Speichern einen neuen Seed.
 Versionen im Basegame: v10 (4899 Dateien), v9 (123), v7 (39) = 5061.
+Ältere FS22-Mods enthalten auch **v5**: Dort hat ein Subset nur die vier u32, keine `uvDensity` [V, 3 Meshes aus zwei
+Mods byte-identisch, höchster Index = Vertexzahl − 1]. Beim Speichern in v10 werden die Dichten aus der Geometrie berechnet.
 
 ## 3. Entity-Typen
 | type | Inhalt | mapUS |
@@ -62,7 +64,7 @@ u32     options                                // Bitfeld, s.u.
 f32     vtxCompression                         // nur v ≥ 9; in mapUS immer 0.0
 Subset[numSubsets]:
     u32 firstVertex, numVertices, firstIndex, numIndices
-    f32 uvDensity  – je einer pro gesetztem UV-Flag (UV1..UV4)
+    f32 uvDensity  – je einer pro gesetztem UV-Flag (UV1..UV4)       // fehlt in v5 [V]; v6 ungeprüft
 MaterialSlotName[numSubsets]: u16 len · char[len] · pad auf 2      // nur v ≥ 9 (oft len 0)
 pad auf 4
 indices: u16[numCorners] (u32 wenn numVertices > 65536)
@@ -96,7 +98,7 @@ Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein O
 | 0x080 | Tangents | V |
 | 0x100 | Single Blend Weights (Merge Groups) | V (Layout) |
 | 0x200 | Generic Value | V |
-| 0x01000000 | „CPU Mesh“ | H (Community) |
+| 0x01000000 | „CPU Mesh“; gesetzt bei allen 40 geprüften `shadowFocusBox`- und 99 Emitter-Meshes des Basegames, fehlt es, meldet FS25 „Must be a shape and cpu mesh“ | V (Statistik + Spiel-Log), Wirkung der Korrektur im Spiel offen |
 | 0x40000000 | unbekannt, nur zusammen mit 0x80000000 (Merged Meshes der Fahrzeuge) | – |
 | 0x80000000 | noBindPose: Single-Blend-Vertices liegen bone-lokal | V (Geometrie, s. u.) |
 Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …

@@ -491,7 +491,7 @@ impl Plan {
                         }
                     }
                 }
-                "light" => compat::light(&mut aux, &paths.data_dir, &mut log)?,
+                "light" => compat::light(&mut aux, &path, &paths.data_dir, &mut log)?,
                 "powerTakeOff" => {
                     dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?
                 }
@@ -586,6 +586,7 @@ impl Plan {
                             shared.apply(&mut config);
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
+                            vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut log);
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -663,6 +664,7 @@ impl Plan {
                     extras.insert(rel, src);
                 }
                 skip.extend(plan.replaced_shaders);
+                log.extend(plan.notes);
                 let binary = xml
                     .iter_tag("Shapes")
                     .next()
@@ -739,6 +741,22 @@ impl Plan {
                     }
                     if kind == Kind::Vehicle {
                         let rel = target.as_path();
+                        if !shared_binary {
+                            let list = configs.iter().map(|(_, c, _)| c).collect::<Vec<_>>();
+                            if let Some(bytes) = vehicle::repair::meshes(
+                                &mut xml,
+                                &list,
+                                paths,
+                                &binary,
+                                changes.get(rel).map(Vec::as_slice),
+                                &mut log,
+                            )? {
+                                changes.insert(rel.to_owned(), bytes);
+                            }
+                        }
+                        for (_, config, _) in &mut configs {
+                            vehicle::repair::inert_lights(config, &xml, paths, &mut log)?;
+                        }
                         let mut fuel_path = None;
                         for (_, config, _) in &mut configs {
                             if materials {

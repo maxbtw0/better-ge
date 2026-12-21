@@ -157,8 +157,10 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
         } else {
             match (yes("trigger"), mask) {
                 (false, 255) if yes("dynamic") => "DYNAMIC_OBJECT",
-                (false, 255 | 8194 | 524543 | 262399 | 0xffffffff)
-                    if yes("static") || yes("kinematic") =>
+                // All eight solid layers, with any additional blocking flag.
+                (false, mask)
+                    if (mask == 8194 || mask & 0xff == 0xff)
+                        && (yes("static") || yes("kinematic")) =>
                 {
                     "PLACEABLE_BUILDING"
                 }
@@ -202,6 +204,7 @@ fn texture(path: &Path) -> Option<PathBuf> {
 struct Resources {
     textures: Vec<(PathBuf, PathBuf)>,
     replaced_shaders: Vec<PathBuf>,
+    notes: Vec<String>,
 }
 
 fn data_file(
@@ -245,6 +248,13 @@ fn resources(
         .filter_map(|m| xml.get_raw(m, "customShaderId").map(str::to_owned))
         .collect::<Vec<_>>();
     let mut plan = Resources::default();
+    // Some exporters separate the material list with commas.
+    for n in xml.iter_tag("Shape").collect::<Vec<_>>() {
+        if let Some(ids) = xml.get_raw(n, "materialIds").filter(|v| v.contains(',')) {
+            let ids = ids.replace(',', " ");
+            xml.set(n, "materialIds", &ids);
+        }
+    }
     for id in xml.iter_tag("File").collect::<Vec<_>>() {
         let name = xml
             .get(id, "filename")
@@ -258,7 +268,39 @@ fn resources(
             || name.to_ascii_lowercase().ends_with("shader.xml")
         {
             let shader = Path::new("shaders").join(file);
-            local(data, shader.to_str().ok_or("Shadername ungültig")?)?;
+            if local(data, shader.to_str().ok_or("Shadername ungültig")?).is_err() {
+                // A mod shader without an FS25 counterpart stays, one that only
+                // FS22 shipped is dropped together with its parameters.
+                let own = !name.starts_with('$')
+                    && base
+                        .join(path)
+                        .canonicalize()
+                        .is_ok_and(|p| p.is_file() && p.starts_with(root));
+                if own {
+                    plan.notes.push(format!(
+                        "Prüfen – eigener FS22-Shader {name} unverändert übernommen"
+                    ));
+                    continue;
+                }
+                plan.notes.push(format!(
+                    "Prüfen – Shader {name} fehlt in FS25, Materialien ohne Shader übernommen"
+                ));
+                let shader_id = xml.get_raw(id, "fileId").map(str::to_owned);
+                for m in xml.iter_tag("Material").collect::<Vec<_>>() {
+                    if xml.get_raw(m, "customShaderId") != shader_id.as_deref() {
+                        continue;
+                    }
+                    xml.remove_attr(m, "customShaderId");
+                    xml.remove_attr(m, "customShaderVariation");
+                    for n in xml.children(m).collect::<Vec<_>>() {
+                        if matches!(xml.tag(n), "CustomParameter" | "Custommap") {
+                            xml.remove(n)?;
+                        }
+                    }
+                }
+                xml.remove(id)?;
+                continue;
+            }
             if !name.starts_with("$data/") && path.is_relative() {
                 if let Ok(source) = base.join(path).canonicalize() {
                     if source.starts_with(root)
@@ -314,7 +356,11 @@ fn resources(
             if !found
                 .is_some_and(|p| p.is_file() && p.canonicalize().is_ok_and(|p| p.starts_with(root)))
             {
-                return Err(format!("Lokale Datei fehlt oder ist extern: {name}").into());
+                if !is_texture {
+                    return Err(format!("Lokale Datei fehlt oder ist extern: {name}").into());
+                }
+                // The original mod already lacks this texture.
+                plan.notes.push(format!("Fehler – Textur {name} fehlt schon im Original"));
             }
             continue;
         };
@@ -337,6 +383,30 @@ fn resources(
                     continue;
                 }
             }
+        }
+        // The game's own FS22 scenes contain a few references to models that
+        // neither game ships. Nothing was visible there before either.
+        // A lamp that only FS22 has goes missing alone instead of stopping the mod.
+        let lamp = rel.starts_with("shared/assets/lights/");
+        if rel.ends_with(".i3d")
+            && !data.join(rel).is_file()
+            && (lamp || !old.join(rel).is_file())
+        {
+            plan.notes.push(if old.join(rel).is_file() {
+                format!("Prüfen – Leuchte {name} fehlt in FS25 ohne Ersatz, Verweis entfernt")
+            } else {
+                format!("Verweis auf {name} entfernt, fehlt schon in FS22")
+            });
+            let file_id = xml.get_raw(id, "fileId").map(str::to_owned);
+            for n in xml.iter().collect::<Vec<_>>() {
+                if xml.get_raw(n, "referenceId").is_some()
+                    && xml.get_raw(n, "referenceId") == file_id.as_deref()
+                {
+                    xml.remove_attr(n, "referenceId");
+                }
+            }
+            xml.remove(id)?;
+            continue;
         }
         let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {
             continue;
@@ -575,7 +645,14 @@ mod tests {
         );
         assert!(xml.write().contains("../extraTextures/logo.dds"));
         assert!(xml.write().contains("$data/shaders/buildingShader.xml"));
-        assert!(resources(&mut xml, &base, &dir, &old, &old).is_err());
+        // Without the shader in FS25 the material stays, but without its parameters.
+        let mut xml = Document::parse(
+            r#"<i3D><Files><File fileId="1" filename="$data/shaders/buildingShader.xml"/></Files><Materials><Material materialId="1" customShaderId="1"><CustomParameter name="x" value="1"/></Material></Materials></i3D>"#,
+        )
+        .unwrap();
+        let copies = resources(&mut xml, &base, &dir, &old, &old).unwrap();
+        assert_eq!(copies.notes.len(), 1);
+        assert!(!xml.write().contains("buildingShader") && !xml.write().contains("customShaderId"));
     }
 
     #[test]

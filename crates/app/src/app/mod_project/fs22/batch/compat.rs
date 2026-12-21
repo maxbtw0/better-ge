@@ -222,7 +222,7 @@ pub(super) fn sounds(
     Ok(())
 }
 
-fn resolves(doc: &Document, path: &str) -> bool {
+pub(super) fn resolves(doc: &Document, path: &str) -> bool {
     let Some(mut id) = doc.find(doc.root(), "Scene") else {
         return false;
     };
@@ -484,17 +484,25 @@ fn model(doc: &Document) -> Option<&str> {
         .map(str::trim)
 }
 
-pub(super) fn light(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> Result<()> {
+const LIGHTS: [&str; 5] = [
+    "defaultLight",
+    "brakeLight",
+    "turnLightLeft",
+    "turnLightRight",
+    "reverseLight",
+];
+
+pub(super) fn light(xml: &mut Document, path: &Path, data: &Path, log: &mut Vec<String>) -> Result<()> {
     let Some(name) = model(xml).and_then(|s| s.strip_prefix("$data/")) else {
         return Ok(());
     };
     if xml
         .children(xml.root())
-        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode" | "defaultLight" | "brakeLight"))
+        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode") && !LIGHTS.contains(&xml.tag(n)))
         || xml.iter_tag("defaultLight").count() != 1
-        || xml.iter_tag("brakeLight").count() > 1
+        || LIGHTS.iter().any(|t| xml.iter_tag(t).count() > 1)
         || xml.iter().any(|n| {
-            matches!(xml.tag(n), "defaultLight" | "brakeLight")
+            LIGHTS.contains(&xml.tag(n))
                 && (xml.children(n).next().is_some() || xml.get_raw(n, "shaderNode").is_some())
         })
     {
@@ -503,13 +511,20 @@ pub(super) fn light(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> R
     let Ok(file) = local(data, name) else {
         return Ok(());
     };
-    let sibling = file.with_extension("xml");
-    if !sibling.is_file() {
+    // Lamps with two sides have one definition per side next to the model.
+    let Some(sibling) = path
+        .file_name()
+        .map(|n| file.with_file_name(n))
+        .into_iter()
+        .chain([file.with_extension("xml")])
+        .find(|p| p.is_file())
+    else {
         return Ok(());
-    }
+    };
     let scene = Document::load(&file)?;
-    let invalid = xml
-        .iter_tag("defaultLight")
+    let invalid = LIGHTS
+        .iter()
+        .flat_map(|t| xml.iter_tag(t))
         .filter_map(|n| xml.get_raw(n, "node"))
         .any(|v| v.split('|').all(|i| i.parse::<usize>().is_ok()) && !resolves(&scene, v));
     if !invalid {

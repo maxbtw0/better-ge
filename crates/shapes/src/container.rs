@@ -25,7 +25,7 @@ pub struct RawEntity {
 /// Container level view of a `.i3d.shapes` file. `to_bytes(from_bytes(x)) == x`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawShapesFile {
-    /// Format version (FS25 basegame: 7, 9, 10).
+    /// Format version (FS25 basegame: 7, 9, 10; older mods: 5).
     pub version: u8,
     /// Cipher seed; 0 = plaintext.
     pub seed: u8,

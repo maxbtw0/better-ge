@@ -298,7 +298,8 @@ impl Document {
                 end = find(b, i + 9, b">").ok_or_else(|| err(i, "unterminated DOCTYPE"))? + 1;
             } else if b[i..].starts_with(b"</") {
                 let gt = find(b, i + 2, b">").ok_or_else(|| err(i, "unterminated end tag"))?;
-                let name = &b[i + 2..gt];
+                // XML allows whitespace before the closing bracket.
+                let name = b[i + 2..gt].trim_ascii_end();
                 let top = stack.pop().ok_or_else(|| err(i, "end tag without open element"))?;
                 let el = self.el_mut(top);
                 el.selfclose = false;

@@ -71,6 +71,86 @@ pub(super) fn locks(
     Ok(())
 }
 
+type Templates = std::sync::Arc<std::collections::BTreeSet<String>>;
+
+/// Names in one game's sound template list. The files do not change while the
+/// converter runs, so every path is read once.
+fn sound_templates(data: &Path) -> Templates {
+    static CACHE: std::sync::Mutex<BTreeMap<PathBuf, Templates>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let file = data.join("sounds/soundTemplates.xml");
+    let mut cache = CACHE.lock().unwrap();
+    cache
+        .entry(file.clone())
+        .or_insert_with(|| {
+            let doc = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|s| Document::parse(s.trim_start_matches('\u{feff}')).ok());
+            std::sync::Arc::new(
+                doc.iter()
+                    .flat_map(|d| d.iter_tag("template").filter_map(|n| d.get_raw(n, "name")))
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+        .clone()
+}
+
+/// FS25 spells most FS22 sound templates differently (SLURRY_01 → slurry01).
+/// Only names known to FS22 and unknown to FS25 are touched, in any element.
+pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &mut Vec<String>) {
+    let (before, after) = (sound_templates(old), sound_templates(data));
+    let plain = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let mut renamed = BTreeMap::new();
+    for n in xml.iter().collect::<Vec<_>>() {
+        let Some(name) = xml.get_raw(n, "template").map(str::to_owned) else {
+            continue;
+        };
+        if xml.tag(n) == "material" || after.contains(&name) || !before.contains(&name) {
+            continue;
+        }
+        let target = super::verified::sound(&name)
+            .filter(|v| after.contains(*v))
+            .map(str::to_owned)
+            .or_else(|| {
+                let key = plain(&name);
+                let mut hits = after.iter().filter(|v| plain(v) == key);
+                hits.next().filter(|_| hits.next().is_none()).cloned()
+            });
+        if let Some(target) = target {
+            xml.set(n, "template", &target);
+            renamed.insert(name, target);
+        }
+    }
+    for (from, to) in renamed {
+        log.push(format!("Soundvorlage {from} → {to}"));
+    }
+}
+
+/// FS25 splits number lists at every space and rejects the empty last entry.
+fn trim_numbers(xml: &mut Document) {
+    for n in xml.iter().collect::<Vec<_>>() {
+        let fixed = xml
+            .attrs(n)
+            .filter(|(_, v)| v.contains(char::is_whitespace))
+            .filter_map(|(k, v)| {
+                let parts = v.split_whitespace().collect::<Vec<_>>();
+                let clean = parts.join(" ");
+                (clean != v && !parts.is_empty() && parts.iter().all(|p| p.parse::<f64>().is_ok()))
+                    .then(|| (k.to_owned(), clean))
+            })
+            .collect::<Vec<_>>();
+        for (k, v) in fixed {
+            xml.set(n, &k, &v);
+        }
+    }
+}
+
 pub(super) fn prepare(
     xml: &mut Document,
     scene: &Document,
@@ -148,6 +228,8 @@ pub(super) fn prepare(
             }
         }
     }
+    trim_numbers(xml);
+    renamed_sounds(xml, &paths.data_dir, old, log);
     let mut map = None;
     let mut sounds = 0;
     for n in xml.iter().collect::<Vec<_>>() {

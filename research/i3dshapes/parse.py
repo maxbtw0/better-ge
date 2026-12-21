@@ -60,7 +60,7 @@ def parse_shape(data: bytes, etype: int, version: int = 10) -> dict:
     subs = []
     for _ in range(nsub):
         sub = {"firstVertex": r.u32(), "numVertices": r.u32(), "firstIndex": r.u32(), "numIndices": r.u32()}
-        sub["uvDensity"] = [r.f32() for b in (OPT_UV1, OPT_UV2, OPT_UV3, OPT_UV4) if opts & b]
+        sub["uvDensity"] = [r.f32() for b in (OPT_UV1, OPT_UV2, OPT_UV3, OPT_UV4) if opts & b] if version >= 6 else []
         subs.append(sub)
     s["subsets"] = subs
     names = []

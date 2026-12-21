@@ -1797,6 +1797,13 @@ fn full_sample_sweep() -> Result<()> {
             }
         }
     }
+    // Only the given archives, e.g. a selection from another folder. They are
+    // copied before unpacking.
+    if let Some(list) = std::env::var_os("BETTERGE_SOURCES") {
+        sources = std::env::split_paths(&list)
+            .map(|p| (p.file_stem().unwrap().to_string_lossy().into_owned(), p))
+            .collect();
+    }
     let mut failed = vec![];
     let work = temp_dir("sweep_sources");
     let index = catalog::analyzed(&paths.data_dir, &old)?;
@@ -1893,21 +1900,8 @@ fn full_sample_sweep() -> Result<()> {
 #[ignore = "Lokale LS22-Testmods und Spielinstallationen"]
 fn rotating_headers_shared_windows_and_slide_lights() -> Result<()> {
     let paths = PathConfig::default();
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
     let dir = temp_dir("rotating_headers");
-    let convert = |name: &str| -> Result<PathBuf> {
-        let folder = samples.join(format!("FS22_{name}_betterGE/modDesc.xml"));
-        let desc = if folder.is_file() {
-            folder
-        } else {
-            let zip = dir.join(format!("FS22_{name}.zip"));
-            fs::copy(samples.join("to_convert").join(zip.file_name().unwrap()), &zip)?;
-            super::super::super::extract(&zip, &paths)?
-        };
-        let dest = dir.join(format!("FS25_{name}"));
-        Plan::scan(&desc)?.write(&dest, &paths, &old_data(&paths), true)?;
-        Ok(dest)
-    };
+    let convert = |name: &str| convert_sample(name, &dir, &paths);
     // Every material of the named nodes, with its variation and parameters.
     let materials = |doc: &Document, shape: &str| {
         let ids = doc
@@ -2028,5 +2022,106 @@ fn publishing_waits_for_scanners() -> Result<()> {
     publish(&staging, &dir.join("done"))?;
     scanner.join().unwrap();
     assert!(dir.join("done/a.dds").is_file());
+    Ok(())
+}
+
+/// Converts an original mod from `samples`, unpacked or as ZIP.
+fn convert_sample(name: &str, dir: &Path, paths: &PathConfig) -> Result<PathBuf> {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let folder = samples.join(format!("FS22_{name}_betterGE/modDesc.xml"));
+    let desc = if folder.is_file() {
+        folder
+    } else {
+        let zip = dir.join(format!("FS22_{name}.zip"));
+        fs::copy(samples.join("to_convert").join(zip.file_name().unwrap()), &zip)?;
+        super::super::super::extract(&zip, paths)?
+    };
+    let dest = dir.join(format!("FS25_{name}"));
+    Plan::scan(&desc)?.write(&dest, paths, &old_data(paths), true)?;
+    Ok(dest)
+}
+
+/// Warnings and errors from the FS25 log of 22.12.2026.
+#[test]
+#[ignore = "Lokale LS22-Testmods und Spielinstallationen"]
+fn game_log_findings() -> Result<()> {
+    let paths = PathConfig::default();
+    let dir = temp_dir("game_log");
+    let mut failures = vec![];
+    let mut check = |ok: bool, what: &str| {
+        if !ok {
+            failures.push(what.to_owned());
+        }
+    };
+    let shape = |doc: &Document, name: &str| {
+        doc.iter_tag("Shape").find(|&n| doc.get_raw(n, "name") == Some(name)).unwrap()
+    };
+    let load = |file: &Path, id: &str| -> Result<shapes::Mesh> {
+        let shapes = shapes::ShapesFile::from_bytes(&fs::read(file.with_extension("i3d.shapes"))?)?;
+        Ok(shapes.mesh(id.parse()?).unwrap().clone())
+    };
+
+    let pantera = convert_sample("amazonePantera4502", &dir, &paths)?;
+    let file = pantera.join("amazonePantera4502.i3d");
+    let doc = read(&file)?;
+    let cabin = shape(&doc, "cabin");
+    let bones = doc.get_raw(cabin, "skinBindNodeIds").unwrap().split_whitespace().count();
+    let Some(shapes::Skin::Weighted { weights, bone_indices }) =
+        load(&file, doc.get_raw(cabin, "shapeId").unwrap())?.skin
+    else {
+        panic!("Skin fehlt");
+    };
+    check(
+        weights.iter().zip(&bone_indices).all(|(w, b)| {
+            w.iter().zip(b).all(|(&w, &b)| w == 0.0 || (b as usize) < bones)
+        }),
+        "Bone außerhalb der Bindung",
+    );
+    check(
+        !fs::read_to_string(pantera.join("amazonePantera4502.xml"))?.contains("SLURRY_01"),
+        "SLURRY_01",
+    );
+    for side in ["left", "right"] {
+        let xml = fs::read_to_string(pantera.join(format!("lights/rearLight37_{side}.xml")))?;
+        check(xml.contains("staticLightCompound"), "Lichtknoten rearLight37");
+    }
+
+    let cx7 = convert_sample("NewHolland_CX7_crossplay", &dir, &paths)?;
+    let doc = read(&cx7.join("cx7.i3d"))?;
+    let focus = doc.get_raw(shape(&doc, "shadowFocusBox"), "shapeId").unwrap();
+    check(
+        load(&cx7.join("cx7.i3d"), focus)?.options & shapes::opt::CPU_MESH != 0,
+        "CPU-Mesh",
+    );
+    let xml = fs::read_to_string(cx7.join("cx7.xml"))?;
+    check(!xml.contains("\"0 1 2 \""), "Leerzeichen am Ende");
+    for inert in ["cabinLightGlass", "hellaWorkingLightRound_01_1", "workingLightSquare_02_02"] {
+        check(!xml.contains(&format!("shaderNode=\"{inert}\"")), inert);
+    }
+    check(!xml.contains("<reverseLight shaderNode=\"REworkLightBack\""), "Lichtquelle als Shape");
+    check(xml.contains("shaderNode=\"REworklightBackStatic\""), "gültiges Rücklicht fehlt");
+
+    let siloking = convert_sample("SilokingFeedMixer_Package", &dir, &paths)?;
+    let doc = read(&siloking.join("i3d/selfLineCompact1612.i3d"))?;
+    for name in ["dashboard_symbol1_decal", "dashboard_symbol2_decal", "dashboard_symbol4_decal"] {
+        let id = doc.get_raw(shape(&doc, name), "materialIds");
+        let m = doc.iter_tag("Material").find(|&m| doc.get_raw(m, "materialId") == id).unwrap();
+        check(doc.get_raw(m, "customShaderVariation") == Some("staticLight"), name);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+/// Defects of the original mod must not stop the conversion of its other parts.
+#[test]
+fn missing_wheel_models_do_not_stop_a_mod() -> Result<()> {
+    let dir = temp_dir("missing_wheel_model");
+    fs::write(dir.join("tire.i3d"), "<i3D/>")?;
+    let wheel = Document::parse(
+        r#"<wheel><default><tire filename="absent/tire.i3d"/><outerRim filename="tire.i3d"/></default></wheel>"#,
+    )?;
+    let root = dir.canonicalize()?;
+    let files = dependencies::scenes(&wheel, &root, &mut Default::default())?;
+    assert_eq!(files, [PathBuf::from("tire.i3d")]);
     Ok(())
 }

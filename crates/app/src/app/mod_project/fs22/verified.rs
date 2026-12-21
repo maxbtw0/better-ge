@@ -76,6 +76,11 @@ pub(super) fn sound(name: &str) -> Option<&'static str> {
         "lowStartGroundMed01" => "hydraulicClose02",
         "raiseGroundMed01" => "hydraulicOpen02",
         "switch" => "switch01",
+        "hydraulicPiston01" => "hydraulicOpen01",
+        "foldStopMed01" => "hydraulicClose02",
+        "foldStartSm02" => "hydraulicSmallOpen",
+        "foldStopSm01" => "hydraulicSmallClose",
+        "BALE_WRAPPING_STOP" => "baleWrappingStop01",
         _ => return None,
     })
 }
@@ -87,6 +92,10 @@ pub(super) fn asset(old: &str) -> Option<&'static str> {
         }
         "vehicles/claas/lexion8000/sounds/lexion8000.xml" => {
             "vehicles/claas/lexion8900/sounds/lexion8000.xml"
+        }
+        // The most frequent choice on the vehicles that both games contain.
+        "shared/assets/upperLinks/walterscheid04.i3d" => {
+            "shared/assets/upperLinks/walterscheidHO_140_750.xml"
         }
         "shared/assets/lights/lizard/rearLight54_left1.xml" => {
             "shared/assets/lights/lizard/rearLight54_left01.xml"

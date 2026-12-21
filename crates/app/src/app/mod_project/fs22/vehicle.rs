@@ -6,6 +6,7 @@ use shapes::{Entity, Indices, Mesh, ShapesFile, Skin};
 use std::collections::{BTreeMap, HashMap};
 
 mod blink;
+pub(super) mod repair;
 
 pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut Vec<String>) -> Result<()> {
     let flags = CollisionFlags::builtin();
@@ -259,6 +260,7 @@ fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Ti
     let mut groups = BTreeMap::<(Tile, bool), Vec<u32>>::new();
     let mut mixed = 0;
     let mut outside = 0;
+    let mut crossing = 0;
     for face in index.chunks_exact(3) {
         let [a, b, c] = [face[0], face[1], face[2]].map(|i| uv[i as usize]);
         let (key, inside) = if tile(a).0 == tile(b).0 && tile(a).0 == tile(c).0 {
@@ -273,14 +275,19 @@ fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Ti
         let blinking = lights && (a[1] + b[1] + c[1]) / 3.0 < -1.0;
         if lights && [a,b,c].iter().any(|p| p[1] < -1.0)
             && [a,b,c].iter().any(|p| p[1] > -1.0) {
-            log.push(format!("Prüfen – {} · Dreieck überschreitet die Blinkgrenze, Material unverändert.",mesh.name));
-            return Ok(vec![]);
+            crossing += 1;
         }
         groups.entry((key, blinking)).or_default().extend(face);
     }
     if mixed > 0 {
         log.push(format!(
             "Prüfen – {}: {mixed} Dreiecke an Kachelgrenzen nach Schwerpunkt zugeordnet.",
+            mesh.name
+        ));
+    }
+    if crossing > 0 {
+        log.push(format!(
+            "Prüfen – {}: {crossing} Dreiecke an der Blinkgrenze nach Schwerpunkt zugeordnet.",
             mesh.name
         ));
     }
@@ -366,9 +373,16 @@ pub(super) fn variation(old: &str) -> Option<&'static str> {
         "rimDual_colorMask" => "rimDual_numberOfStatics",
         "reflector_colorMask" => "reflector",
         "tirePressureDeformation" => "tirePressureDeformation",
+        "tirePressureDeformation_secondUV" => "tirePressureDeformation_vmaskUV2",
+        "motionPath_secondUV_colorMask" => "motionPath_vmaskUV2",
+        "uvScale" | "uvScale_colorMask" => "uvTransform",
+        "localCatmullRom" | "localCatmullRom_colorMask" | "localCatmullRom_colorMask_uvScale" => {
+            "localCatmullRom_uvTransform"
+        }
         "motionPathRubber_secondUV_colorMask" => "motionPathRubber_vmaskUV2",
         "uvScroll_colorMask" | "uvRotate_colorMask" | "uvRotate" | "uvScroll" => "uvTransform",
         "windBend_colorMask_vtxColor" => "windBend_vtxColor",
+        "windBend_vtxColor_Decal" => "windBend_vtxColor_vmaskUV2",
         "windBend_colorMask" => "windBend",
         "backLight_colorMask" => "backLight",
         "meshScroll_colorMask" => "meshScroll",
@@ -398,10 +412,15 @@ fn apply(
                 .find(|&n| xml.get_raw(n, "name") == Some(param.as_str()))
                 .and_then(|n| xml.get_raw(n, "value"))
                 .unwrap_or("0.5 0.5 0.5 1");
-            let numbers = value
+            let mut numbers = value
                 .split_whitespace()
                 .map(str::parse::<f32>)
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            if numbers.len() == 3 {
+                // The shader default supplies the missing material layer.
+                numbers.push(1.0);
+                log.push(format!("Prüfen – {param} ohne Materialangabe, Lack eingesetzt"));
+            }
             if numbers.len() != 4 && !(numbers.len() == 5 && numbers[4] == 1.0) {
                 return Err(format!("Ungültiger Wert für {param}").into());
             }
@@ -571,7 +590,15 @@ pub(super) fn dashboards(
         else {
             continue;
         };
-        if scene.get_raw(mat, "customShaderId").is_some() || scene.find(mat, "Texture").is_none() {
+        // Plain vehicleShader decals have no light control either.
+        let plain = scene.get_raw(mat, "customShaderId").is_none_or(|id| {
+            scene.get_raw(mat, "customShaderVariation").unwrap_or("").is_empty()
+                && scene.iter_tag("File").any(|f| {
+                    scene.get_raw(f, "fileId") == Some(id)
+                        && scene.get_raw(f, "filename") == Some("$data/shaders/vehicleShader.xml")
+                })
+        });
+        if !plain || scene.find(mat, "Texture").is_none() {
             continue;
         }
         let existing = scene
@@ -600,6 +627,11 @@ pub(super) fn dashboards(
         scene.set(copy, "materialId", &id);
         scene.set(copy, "customShaderId", &shader);
         scene.set(copy, "customShaderVariation", "staticLight");
+        for n in scene.children(copy).collect::<Vec<_>>() {
+            if matches!(scene.tag(n), "CustomParameter" | "Custommap") {
+                scene.remove(n)?;
+            }
+        }
         let control = scene.create_element_with(
             "CustomParameter",
             &[("name", "lightControl"), ("value", "0")],
@@ -651,27 +683,32 @@ fn single_angle(mesh: &mut Mesh) {
     }
 }
 
-// Rotation uses absolute UV coordinates. A whole-tile translation preserves
-// the sampled texture only if its pivot moves by exactly the same amount.
-fn shift_pivot(xml: &mut Document, mat: NodeId, shift: f32) -> Result<()> {
+// Rotation and scale use absolute UV coordinates. A whole-tile translation
+// preserves the sampled texture only if the pivot moves by the same amount.
+fn shift_pivot(xml: &mut Document, mat: NodeId, scaled: bool, shift: f32) -> Result<()> {
+    let (name, default, v) = if scaled {
+        ("uvScale", "1 1 0 0", 3)
+    } else {
+        ("uvCenterSize", "0.5 0.5 1 1", 1)
+    };
     let existing = xml
         .children(mat)
-        .find(|&n| xml.get_raw(n, "name") == Some("uvCenterSize"));
+        .find(|&n| xml.get_raw(n, "name") == Some(name));
     let raw = existing
         .and_then(|n| xml.get_raw(n, "value"))
-        .unwrap_or("0.5 0.5 1 1");
+        .unwrap_or(default);
     let mut values = raw
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if values.len() != 4 {
-        return Err("Ungültiges UV-Drehzentrum".into());
+        return Err(format!("Ungültiger Wert für {name}").into());
     }
-    values[1] = (values[1].parse::<f32>()? - shift).to_string();
+    values[v] = (values[v].parse::<f32>()? - shift).to_string();
     let param = if let Some(n) = existing {
         n
     } else {
-        let n = xml.create_element_with("CustomParameter", &[("name", "uvCenterSize")]);
+        let n = xml.create_element_with("CustomParameter", &[("name", name)]);
         xml.append_child(mat, n)?;
         n
     };
@@ -770,8 +807,7 @@ pub(super) fn materials(
         });
         // A standalone part may reuse a mesh for several fixed colours. The
         // UV partition is identical, but each instance needs its own materials.
-        // Configurable vehicles still require unambiguous colour slot bindings,
-        // unless the mesh has no colour tile that a configuration could address.
+        // Such a mesh on a configurable vehicle keeps the colours of its instances.
         let instanced = nodes.iter().any(|&n| material(n) != material(nodes[0]));
         let colorless = || {
             shapes
@@ -779,7 +815,7 @@ pub(super) fn materials(
                 .and_then(|m| m.uvs[0].as_ref())
                 .is_some_and(|uv| uv.iter().all(|p| p[1] >= 0.0))
         };
-        let shared_colors = instanced && ids.len() == 1 && (standalone || colorless()) && {
+        let shared_colors = instanced && ids.len() == 1 && {
             let variation = source.get_raw(mats[&ids[0]], "customShaderVariation");
             matches!(variation, Some("colorMask" | "Decal_colorMask"))
                 && nodes.iter().all(|&n| {
@@ -794,6 +830,11 @@ pub(super) fn materials(
                 "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
             ));
             continue;
+        }
+        if shared_colors && !standalone && !colorless() {
+            log.push(format!(
+                "Prüfen – Shape {id} mit mehreren Materialbelegungen, Farben aus der I3D fest übernommen."
+            ));
         }
         let orig = ids[0];
         let m = mats[&orig];
@@ -824,7 +865,8 @@ pub(super) fn materials(
             single_angle(mesh);
         }
         let shift = mesh.uvs[0].as_deref_mut().map(dry).unwrap_or_default();
-        let pivot_shift = if matches!(old, "uvRotate" | "uvRotate_colorMask") {
+        let scaled = old.contains("uvScale");
+        let pivot_shift = if scaled || matches!(old, "uvRotate" | "uvRotate_colorMask") {
             shift
         } else {
             0.0
@@ -874,7 +916,7 @@ pub(super) fn materials(
                     }
                     apply(xml, node, tile, library, log)?;
                     if pivot_shift != 0.0 {
-                        shift_pivot(xml, node, pivot_shift)?;
+                        shift_pivot(xml, node, scaled, pivot_shift)?;
                     }
                     created.insert(key, newid);
                     newid
@@ -981,6 +1023,10 @@ impl Slots {
     ) -> Result<()> {
         let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
         for (path, &slot) in nodes {
+            // Unused entries may hold a placeholder such as "-".
+            if path.split(['|', '>']).any(|p| !p.is_empty() && p.parse::<usize>().is_err()) {
+                continue;
+            }
             let mut n = scene;
             for i in path.split(['|', '>']).filter(|p| !p.is_empty()) {
                 n = xml
@@ -1343,7 +1389,25 @@ mod tests {
         single_angle(&mut mesh);
         assert_eq!(mesh.uvs[0], Some(uv));
         assert_eq!(variation("vtxRotate_colorMask"), Some("vtxRotate"));
+        for (old, new) in [
+            ("tirePressureDeformation_secondUV", "tirePressureDeformation_vmaskUV2"),
+            ("motionPath_secondUV_colorMask", "motionPath_vmaskUV2"),
+            ("uvScale_colorMask", "uvTransform"),
+            ("localCatmullRom_colorMask_uvScale", "localCatmullRom_uvTransform"),
+        ] {
+            assert_eq!(variation(old), Some(new));
+        }
         assert_eq!(variation("staticLight_slide"), Some("staticLight_vertex_slide"));
+        Ok(())
+    }
+    #[test]
+    fn uv_scale_pivot_follows_the_tile_shift() -> Result<()> {
+        let mut xml = Document::parse(
+            r#"<Material><CustomParameter name="uvScale" value="2.5 1.5 0 0.25"/></Material>"#,
+        )?;
+        let root = xml.root();
+        shift_pivot(&mut xml, root, true, 3.0)?;
+        assert!(xml.write().contains(r#"value="2.5 1.5 0 -2.75""#));
         Ok(())
     }
     #[test]

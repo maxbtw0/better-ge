@@ -119,6 +119,23 @@ fn index_width_follows_vertex_count() {
 }
 
 #[test]
+fn version_5_has_no_uv_densities() {
+    let m = sample_mesh();
+    let sets = m.subsets[0].uv_densities.len();
+    assert!(sets > 0);
+    let mut old = m.clone();
+    old.vtx_compression = None;
+    old.material_slots = None;
+    let (v5, v7) = (old.write(5).unwrap(), old.write(7).unwrap());
+    assert_eq!(v7.len() - v5.len(), 4 * sets * m.subsets.len());
+    let back = Mesh::parse(&v5, MeshKind::Shape, 5).unwrap();
+    assert_eq!(back.indices, m.indices);
+    assert_eq!(back.write(5).unwrap(), v5);
+    // The derived densities allow saving in a newer version.
+    assert!(back.write(10).is_ok());
+}
+
+#[test]
 fn inconsistent_options_are_rejected() {
     let mut m = sample_mesh();
     m.normals = None;

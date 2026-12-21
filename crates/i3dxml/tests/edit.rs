@@ -267,3 +267,10 @@ fn raw_slot_snapshot_restores_exactly() {
     assert_eq!(d.write(), src);
     assert_eq!(i3dxml::NodeId::from_index(a.index()), a);
 }
+
+#[test]
+fn end_tags_may_contain_trailing_whitespace() {
+    let doc = i3dxml::Document::parse("<a><b x=\"1\"></b ></a\n>").unwrap();
+    assert_eq!(doc.iter_tag("b").count(), 1);
+    assert!(i3dxml::Document::parse("<a></b ></a>").is_err());
+}

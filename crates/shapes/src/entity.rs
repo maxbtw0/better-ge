@@ -236,6 +236,25 @@ pub struct Mesh {
     pub tail: Vec<u8>,
 }
 
+fn uv_density(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> f32 {
+    let (mut world, mut texture) = (0.0f64, 0.0f64);
+    for t in indices.chunks_exact(3) {
+        let corner = |i: u32| Some((positions.get(i as usize)?, uv.get(i as usize)?));
+        let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else {
+            continue;
+        };
+        let edge = |p: &[f32; 3]| [0, 1, 2].map(|k| f64::from(p[k] - a.0[k]));
+        let (e, f) = (edge(b.0), edge(c.0));
+        let cross = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+        world += cross.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let flat = |p: &[f32; 2]| [0, 1].map(|k| f64::from(p[k] - a.1[k]));
+        let (e, f) = (flat(b.1), flat(c.1));
+        texture += (e[0] * f[1] - e[1] * f[0]).abs();
+    }
+    let density = (texture / world).sqrt() as f32;
+    if density.is_finite() { density.min(1.0) } else { 1.0 }
+}
+
 impl Mesh {
     pub fn entity_type(&self) -> i32 {
         self.kind.entity_type()
@@ -328,7 +347,7 @@ impl Mesh {
                 num_vertices: r.u32()?,
                 first_index: r.u32()?,
                 num_indices: r.u32()?,
-                uv_densities: r.vec_f32(nuv)?,
+                uv_densities: if version >= 6 { r.vec_f32(nuv)? } else { Vec::new() },
             });
         }
         let material_slots = if version >= 9 {
@@ -388,7 +407,7 @@ impl Mesh {
             MeshTrailer::None
         };
         let tail = r.rest().to_vec();
-        Ok(Self {
+        let mut mesh = Self {
             kind,
             name,
             id,
@@ -407,7 +426,22 @@ impl Mesh {
             generic,
             trailer,
             tail,
-        })
+        };
+        if version < 6 {
+            // Derived values: the file has none, newer versions require them.
+            mesh.fill_uv_densities();
+        }
+        Ok(mesh)
+    }
+
+    /// Sets the UV density of every subset from its geometry: √(UV area / world area).
+    fn fill_uv_densities(&mut self) {
+        let indices = self.indices.as_u32().into_owned();
+        for subset in &mut self.subsets {
+            let first = subset.first_index as usize;
+            let part = indices.get(first..first.saturating_add(subset.num_indices as usize)).unwrap_or(&[]);
+            subset.uv_densities = self.uvs.iter().flatten().map(|uv| uv_density(&self.positions, uv, part)).collect();
+        }
     }
 
     pub fn write(&self, version: u8) -> Result<Vec<u8>> {
@@ -479,7 +513,9 @@ impl Mesh {
             w.u32(s.num_vertices);
             w.u32(s.first_index);
             w.u32(s.num_indices);
-            w.f32s(&s.uv_densities);
+            if version >= 6 {
+                w.f32s(&s.uv_densities);
+            }
         }
         if version >= 9 {
             for i in 0..self.subsets.len() {
