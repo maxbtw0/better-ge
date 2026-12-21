@@ -58,6 +58,17 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
     let production = xml
         .find(r, "productionPoint")
         .is_some_and(|p| xml.find(p, "productions").is_some() && xml.find(p, "storage").is_some());
+    let silo_house = xml.find(r, "silo").is_some()
+        && xml.find(r, "farmhouse").is_some()
+        && meta.find(meta.root(), "placeableTypes").is_some_and(|types| {
+            meta.children(types).any(|ty| {
+                meta.get_raw(ty, "name") == Some(kind)
+                    && meta.get_raw(ty, "parent") == Some("silo")
+                    && meta.get_raw(ty, "filename") == Some("$dataS/scripts/placeables/Placeable.lua")
+                    && meta.children(ty).any(|s| meta.tag(s) == "specialization"
+                        && meta.get_raw(s, "name") == Some("farmhouse"))
+            })
+        });
     let supported = match kind {
         "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation" => {
             inherited || xml.find(r, kind).is_some()
@@ -67,11 +78,11 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
         "sellingStation" | "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
         | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
-        _ => (production && has("productionPoint")) || (has("silo") && has("husbandry")),
+        _ => silo_house || (production && has("productionPoint")) || (has("silo") && has("husbandry")),
     };
     if xml.tag(r) != "placeable"
         || !supported
-        || (kind != "silo" && !has("silo") && xml.find(r, "silo").is_some())
+        || (kind != "silo" && !silo_house && !has("silo") && xml.find(r, "silo").is_some())
         || xml.find(r, "storages").is_some()
         || (inherited
             && !matches!(
@@ -278,6 +289,17 @@ fn resources(
             let src = base.join(path);
             let found = if is_texture {
                 texture(&src)
+            } else if !src.exists()
+                && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("d"))
+                && xml.get_raw(id, "fileId").is_some_and(|file_id| {
+                    xml.iter().any(|n| matches!(xml.tag(n), "Normalmap" | "Glossmap" | "Texture" | "Custommap")
+                        && xml.get_raw(n, "fileId") == Some(file_id))
+                })
+                && src.with_extension("dds").is_file()
+            {
+                let dds = path.with_extension("dds");
+                xml.set(id, "filename", &dds.to_string_lossy().replace('\\', "/"));
+                Some(base.join(dds))
             } else if !src.is_file()
                 && path
                     .extension()

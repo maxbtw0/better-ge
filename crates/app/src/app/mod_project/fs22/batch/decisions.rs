@@ -61,6 +61,97 @@ pub(super) fn describe(
     )
 }
 
+// A stale second block can include unrelated settings (support, brakes).
+// Only offer its removal when the other block has fully resolved joint paths.
+pub(super) fn attachable(
+    doc: &mut Document,
+    scene_doc: &Document,
+    file: &Path,
+    paths: &PathConfig,
+    ask: Ask,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let blocks = doc
+        .children(doc.root())
+        .filter(|&n| doc.tag(n) == "attachable")
+        .collect::<Vec<_>>();
+    if blocks.len() != 2 {
+        return Ok(());
+    }
+    let map = scene::MapDocument::from_document(scene_doc.clone(), None, paths.clone());
+    let mut invalid = Vec::new();
+    let mut summary = vec![file.display().to_string()];
+    for (i, &block) in blocks.iter().enumerate() {
+        let mut missing = BTreeSet::new();
+        let mut joints = 0;
+        for n in doc
+            .descendants(block)
+            .filter(|&n| doc.tag(n) == "inputAttacherJoint")
+        {
+            let Some(node) = doc.get_raw(n, "node") else {
+                return Ok(());
+            };
+            for path in std::iter::once(node).chain(doc.get_raw(n, "topReferenceNode")) {
+                if !path.contains('>')
+                    || !path
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '>' | '|'))
+                {
+                    return Ok(());
+                }
+                if map.node_by_index_path(path).is_none() {
+                    missing.insert(path);
+                }
+            }
+            joints += 1;
+        }
+        if joints == 0 {
+            return Ok(());
+        }
+        let fields = doc
+            .children(block)
+            .map(|n| doc.tag(n))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let state = if missing.is_empty() {
+            "Anschlusspfade vorhanden".to_string()
+        } else {
+            invalid.push((i, block));
+            format!(
+                "Fehlende Pfade {}",
+                missing.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        };
+        summary.push(format!("Block {} · {fields} · {state}", i + 1));
+    }
+    log.push(format!(
+        "Doppelte Anhängevorrichtung · {}",
+        summary.join(" · ")
+    ));
+    if let [(i, block)] = invalid.as_slice() {
+        let label = format!(
+            "Block {} mit allen enthaltenen Einstellungen entfernen",
+            i + 1
+        );
+        if select(
+            ask,
+            "Doppelte Anhängevorrichtung".into(),
+            summary.join("\n"),
+            vec![label],
+        )?
+        .is_some()
+        {
+            doc.remove(*block)?;
+            log.push(format!(
+                "{} · Anhängeblock {} entfernt",
+                file.display(),
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn mappings(
     doc: &mut Document,
     scene_doc: &Document,
@@ -344,6 +435,34 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(doc.iter_tag("i3dMapping").count(), 1);
         assert!(doc.write().contains("0>1") && doc.write().contains("node=\"arm\""));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_attacher_requires_an_explicit_choice() -> Result<()> {
+        let mut doc = Document::parse(
+            r#"<vehicle><attachable><inputAttacherJoint node="0>0"/></attachable>
+            <attachable><inputAttacherJoint node="0>1"/><support/><brakeForce>0.08</brakeForce></attachable></vehicle>"#,
+        )?;
+        let scene = Document::parse(
+            r#"<i3D><Scene><TransformGroup name="root" nodeId="1"><TransformGroup name="joint" nodeId="2"/></TransformGroup></Scene></i3D>"#,
+        )?;
+        let file = Path::new("tool.xml");
+        let paths = PathConfig::default();
+        attachable(&mut doc, &scene, file, &paths, None, &mut vec![])?;
+        assert_eq!(doc.iter_tag("attachable").count(), 2);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let Question::Select { detail, answer, .. } = rx.recv().unwrap() else {
+                panic!()
+            };
+            assert!(detail.contains("brakeForce") && detail.contains("0>1"));
+            answer.send(Some(0)).unwrap();
+        });
+        attachable(&mut doc, &scene, file, &paths, Some(&tx), &mut vec![])?;
+        worker.join().unwrap();
+        assert_eq!(doc.iter_tag("attachable").count(), 1);
+        assert!(doc.write().contains("0>0"));
         Ok(())
     }
 

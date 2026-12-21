@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod blink;
 
-pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) -> Result<()> {
+pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut Vec<String>) -> Result<()> {
     let flags = CollisionFlags::builtin();
     for n in xml.iter().collect::<Vec<_>>() {
         let Some(mask) = xml.get_raw(n, "collisionMask") else {
@@ -26,6 +26,12 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, log: &mut Vec<String>) 
             continue;
         }
         let preset = match mask {
+            // FS25 mixer bodies use VEHICLE for their solid compound children.
+            "8450" | "8396802" | "25178370"
+                if vehicle && mixer && !trigger && xml.get_raw(n, "compoundChild") == Some("true") =>
+            {
+                "VEHICLE"
+            }
             "16781314" | "16777216" if vehicle && trigger => "DYN_OBJECT_TRIGGER",
             "1082130432" | "1075838976" if vehicle && trigger => "FILL_TRIGGER",
             "134225922" | "134225920" if vehicle && !trigger => "FORK",

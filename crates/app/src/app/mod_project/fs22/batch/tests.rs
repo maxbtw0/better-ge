@@ -486,6 +486,57 @@ fn vehicle_xml_without_material_conversion() -> Result<()> {
 }
 
 #[test]
+fn mixer_masks_require_solid_compound_children() -> Result<()> {
+    let source = r#"<i3D><Scene>
+        <Shape compoundChild="true" collisionMask="8450"/>
+        <Shape compoundChild="true" collisionMask="8396802"/>
+        <Shape compoundChild="true" collisionMask="25178370"/>
+        <Shape compoundChild="true" trigger="true" collisionMask="8450"/>
+        <Shape collisionMask="8396802"/>
+    </Scene></i3D>"#;
+    for (mixer, expected) in [(true, 3), (false, 0)] {
+        let mut doc = Document::parse(source)?;
+        vehicle::filters(&mut doc, true, mixer, &mut vec![])?;
+        assert_eq!(doc.write().matches("collisionFilterMask=\"0xfe3ffb83\"").count(), expected);
+        assert_eq!(doc.write().matches("collisionMask=").count(), 5 - expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn expanded_sample_texture_extension() -> Result<()> {
+    let root = temp_dir("truncated_dds").canonicalize()?;
+    fs::write(root.join("normal.dds"), b"DDS ")?;
+    for (tag, repair) in [("Normalmap", true), ("ReferenceNode", false)] {
+        let mut scene = Document::parse(&format!(r#"<i3D><Files><File fileId="75" filename="normal.d"/></Files><{tag} fileId="75"/></i3D>"#))?;
+        let result = resources(&mut scene, &root, &root, &root, &root);
+        assert_eq!(result.is_ok(), repair, "{tag}");
+        assert_eq!(scene.write().contains("normal.dds"), repair);
+    }
+    Ok(())
+}
+
+#[test]
+fn expanded_sample_sounds_and_categories() -> Result<()> {
+    let scene = Document::parse("<i3D><Scene/></i3D>")?;
+    for (kind, section, expected) in [
+        ("mixerWagon", "", "forageMixers"),
+        ("drivableMixerWagon", "", "forageMixers"),
+        ("custom", "<strawBlower/>", "strawBlowers"),
+        ("custom", "", "animals"),
+    ] {
+        let mut doc = Document::parse(&format!(r#"<vehicle type="{kind}"><storeData><category>animals</category></storeData>{section}
+            <sounds><turn template="DEFAULT_PLOW_TURN"/><work template="DEFAULT_PLOW_WORK"/>
+            <start template="BALE_WRAPPING_START"/><stop template="SILAGE_MIX_STOP_01"/></sounds></vehicle>"#))?;
+        vehicle_xml::prepare(&mut doc, &scene, &PathConfig::default(), Path::new(""), &mut BTreeMap::new(), &mut vec![])?;
+        for value in [expected, "defaultPlowTurn", "defaultPlowWork", "baleWrappingStart01", "silageMixStop01"] {
+            assert!(doc.write().contains(value), "{}", doc.write());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn spare_wheel_in_xml_folder() -> Result<()> {
     let dir = temp_dir("spare_wheel");
     let root = dir.join("FS22_Wheels");
@@ -1756,6 +1807,7 @@ fn full_sample_sweep() -> Result<()> {
     let mut comparison=vec!["FS22 → FS25 · Vergleich der konvertierten Testmods".to_owned(),index.rule_summary(),
         "Beide Ausgaben wurden mit demselben Validator geprüft. − behoben, + neu, = verblieben.".into()];
     let (mut before_count, mut after_count, mut added) = (0, 0, 0);
+    let (mut first_runs, mut first_findings) = (0, 0);
     for (name, file) in sources {
         let mut run = || -> Result<()> {
             let desc = if file.is_dir() {
@@ -1782,7 +1834,15 @@ fn full_sample_sweep() -> Result<()> {
                     catalog::validate::run(p, &paths.data_dir, Some(&index))
                         .map(|v| v.lines().into_iter().skip(1).collect::<BTreeSet<_>>())
                 };
-                let (a, b) = (check(&previous)?, check(&dest)?);
+                let b = check(&dest)?;
+                if !previous.exists() && base.is_dir() {
+                    first_runs += 1;
+                    first_findings += b.len();
+                    comparison.push(format!("{name} · ohne Vergleichsausgabe · {} Befunde", b.len()));
+                    comparison.extend(b.iter().map(|msg| format!("  · {msg}")));
+                    return Ok(());
+                }
+                let a = check(&previous)?;
                 before_count += a.len();
                 after_count += b.len();
                 added += b.difference(&a).count();
@@ -1806,7 +1866,7 @@ fn full_sample_sweep() -> Result<()> {
     if baseline.is_some() {
         comparison.insert(
             1,
-            format!("{before_count} → {after_count} Befunde · {added} neu"),
+            format!("{before_count} → {after_count} Befunde · {added} neu · separat {first_runs} ohne Vergleichsausgabe mit {first_findings} Befunden"),
         );
         fs::File::create_new(out.join("Vergleich.txt"))?
             .write_all(comparison.join("\n").as_bytes())?;

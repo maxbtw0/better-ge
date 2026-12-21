@@ -52,6 +52,25 @@ Konverter automatisch zusammen. **Offenlassen** bewahrt die unterschiedlichen
 Ziele bzw. den fehlenden Shop-Pfad. Diese Entscheidungen werden nicht für
 andere Mods gespeichert. Der automatische Testlauf lässt sie offen.
 
+Bei zwei `attachable`-Blöcken mit direkten Knotenpfaden prüft der Konverter
+die Anhängepunkte und oberen Referenzknoten beider Blöcke. Sind die Pfade nur
+in einem der Blöcke vollständig, kann der andere Block entfernt werden.
+Dabei entfallen **alle** darin enthaltenen Angaben. Bei der Sipma Z274 betrifft
+das auch die Stütze und die Bremskraft. Bei Unsicherheit **Offenlassen** wählen.
+
+## Gebäude und Fahrzeuge
+
+Fehlende Dekorationen unter `$data/maps/textures/shared/props/` kann der
+Konverter aus der FS22-Installation übernehmen. Dazu prüft er die von den
+Gebäuden verwendeten Knoten der jeweiligen I3D. Bei Übernahme liegen Szene
+und Shapes unter `extraMaps/`, fehlende Texturen unter `extraTextures/`.
+Die Auswahl **Originalpfad behalten** lässt den fehlenden Verweis stehen.
+
+Die frühere Shop-Kategorie `animals` umfasst mehrere Funktionen. Für Mischwagen
+verwendet der Konverter `forageMixers`, für Stroheinstreuer `strawBlowers`.
+Bei anderen Fahrzeugen bleibt die Kategorie ohne passende Regel erhalten.
+Feste Teilkollisionen der Mischwagen und ihre Trigger werden getrennt geprüft.
+
 ## Protokoll lesen
 
 Die Meldungen im Konvertierungsteil beschreiben unter anderem fehlende
@@ -83,4 +102,6 @@ Varianten, Licht, Bewegung, Sounds und Funktionen im Spiel prüfen.
   `BETTERGE_SWEEP` bestimmt einen neuen Ausgabeordner. Wenn
   `BETTERGE_BASELINE` auf vorhandene Vergleichsausgaben zeigt, prüft derselbe
   Validator beide Stände und schreibt `Vergleich.txt` mit behobenen (−),
-  neuen (+) und verbliebenen (=) Befunden pro Mod.
+  neuen (+) und verbliebenen (=) Befunden pro Mod. Gibt es für einen Mod noch
+  keine frühere Ausgabe, stehen seine Befunde separat im Bericht. Sie fließen
+  erst beim nächsten Vergleich mit dieser Ausgabe in die Differenz ein.

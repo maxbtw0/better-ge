@@ -376,6 +376,7 @@ impl Plan {
         let shop = decisions::shop_choices(self, paths, ask, &mut log)?;
         let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
+        let mut props = BTreeMap::<String, BTreeSet<String>>::new();
         for entry in self
             .jobs
             .values()
@@ -384,6 +385,9 @@ impl Plan {
         {
             let config = read(&root.join(&entry.path))?;
             for n in config.iter_tag("dynamicallyLoadedPart") {
+                if let Some(name) = config.get_raw(n, "filename").filter(|s| s.starts_with("$data/maps/textures/shared/props/")) {
+                    props.entry(name.to_owned()).or_default().insert(config.get_raw(n, "node").unwrap_or("").to_owned());
+                }
                 if let Some(name) = config
                     .get(n, "filename")
                     .filter(|v| !v.starts_with('$') && v.to_ascii_lowercase().ends_with(".i3d"))
@@ -396,6 +400,8 @@ impl Plan {
                 }
             }
         }
+        shared.building_props(root, old, &paths.data_dir, props)?;
+        building_parts.extend(shared.scenes.keys().cloned());
         let mut dependencies = BTreeSet::new();
         let mut bindings = dependencies::Bindings::new();
         let mut hub_colors = BTreeMap::new();
@@ -544,6 +550,7 @@ impl Plan {
                         decisions::mappings(&mut config, &xml, &entry.path, paths, ask, &mut log)?;
                     }
                     if kind == Kind::Vehicle {
+                        decisions::attachable(&mut config, &xml, &entry.path, paths, ask, &mut log)?;
                         decisions::apply_shop(&mut config, &shop)?;
                     }
                     if external.is_some() {
@@ -554,6 +561,7 @@ impl Plan {
                     }
                     match kind {
                         Kind::Building => {
+                            shared.apply(&mut config);
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
                             let nav = external_navigation(&config, root, paths)?;
@@ -600,7 +608,9 @@ impl Plan {
                 if kind == Kind::Building {
                     collisions(&mut xml, &roles)?;
                 } else {
-                    vehicle::filters(&mut xml, kind == Kind::Vehicle, &mut log)?;
+                    let mixer = !entries.is_empty() && entries.iter().all(|e|
+                        matches!(e.class.as_str(), "mixerWagon" | "drivableMixerWagon"));
+                    vehicle::filters(&mut xml, kind == Kind::Vehicle, mixer, &mut log)?;
                 }
                 log.push(format!(
                     "{count} alte Kollisionsmasken · {} Kollisionsrollen aus XML",

@@ -254,7 +254,12 @@ impl Shared {
         rel: &str,
         nodes: &[&str],
     ) -> Result<Option<String>> {
-        let Some(tail) = rel.strip_prefix("shared/") else {
+        // Keep the source directory depth for relative extraTextures links.
+        let (prefix, tail) = if let Some(tail) = rel.strip_prefix("shared/") {
+            ("extraShared", tail)
+        } else if rel.starts_with("maps/textures/shared/props/") {
+            ("extraMaps", &rel["maps/".len()..])
+        } else {
             return Ok(None);
         };
         if tail.contains([':', '\\'])
@@ -271,12 +276,29 @@ impl Shared {
         if nodes.is_empty() || !nodes.iter().all(|path| resolves(&scene, path)) {
             return Ok(None);
         }
-        let dest = format!("extraShared/{tail}");
+        let dest = format!("{prefix}/{tail}");
         if root.join(&dest).exists() {
             return Err(format!("Zieldatei belegt: {dest}").into());
         }
         self.scenes.insert(PathBuf::from(&dest), PathBuf::from(rel));
         Ok(Some(dest))
+    }
+
+    pub fn building_props(
+        &mut self, root: &Path, old: &Path, data: &Path,
+        props: BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<()> {
+        for (name, nodes) in props {
+            let Some(rel) = name.strip_prefix("$data/maps/textures/shared/props/") else {continue};
+            if !rel.ends_with(".i3d") || rel.contains(['/', '\\', ':']) {continue}
+            let source = &name["$data/".len()..];
+            if data.join(source).is_file() || nodes.contains("") {continue}
+            let paths = nodes.iter().map(String::as_str).collect::<Vec<_>>();
+            if let Some(dest) = self.include(root, old, source, &paths)? {
+                self.replacements.insert(name, dest);
+            }
+        }
+        Ok(())
     }
 
     pub fn inspect(

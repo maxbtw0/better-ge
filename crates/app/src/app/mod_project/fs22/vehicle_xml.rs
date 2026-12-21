@@ -72,6 +72,12 @@ pub(super) fn prepare(
                 (Some("balers"), Some("true")) => "balersRound",
                 (Some("sprayerVehicles"), _) => "sprayers",
                 (Some("potatoVehicles"), _) => "potatoHarvesting",
+                (Some("animals" | "animalsVehicles"), _) => match xml.get_raw(xml.root(), "type") {
+                    Some("mixerWagon" | "drivableMixerWagon") => "forageMixers",
+                    Some("strawBlower") => "strawBlowers",
+                    _ if xml.find(xml.root(), "strawBlower").is_some() => "strawBlowers",
+                    _ => continue,
+                },
                 _ => continue,
             };
             xml.set_text(id, target);
@@ -150,7 +156,7 @@ pub(super) fn prepare(
             | "waterSplash"
             | "toggleLights"
             | "switchLight"
-            | "turnLight" => {
+            | "turn" | "honk" | "turnLight" => {
                 let Some(new) = xml.get_raw(n, "template").and_then(super::verified::sound) else {
                     continue;
                 };

@@ -182,7 +182,17 @@ impl Check<'_> {
                     || matches!(key, "file" | "image" | "filename" | "externalShapesFile")
                     || v.starts_with("$data/")
                 {
-                    self.reference(path, &i3dxml::unescape(v));
+                    // Nardi trailers also use unprefixed game vehicle keys.
+                    // Keep the normal mod-local lookup for all other references.
+                    let name = i3dxml::unescape(v);
+                    let game_lock = tag == "lockPosition"
+                        && key == "xmlFilename"
+                        && name.starts_with("vehicles/")
+                        && name.ends_with(".xml")
+                        && local(self.data, &name).is_ok();
+                    if !game_lock {
+                        self.reference(path, &name);
+                    }
                 }
                 if key == "template"
                     && (root == "sounds" || doc.parent(n).is_some_and(|p| doc.tag(p) == "sounds"))
@@ -362,6 +372,28 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lock_positions_also_resolve_game_vehicle_keys() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("header_locks");
+        let root = dir.join("mod");
+        let data = dir.join("data");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(data.join("vehicles"))?;
+        fs::write(data.join("vehicles/header.xml"), "<vehicle/>")?;
+        fs::write(root.join("trailer.xml"), r#"<vehicle>
+            <lockPosition xmlFilename="vehicles/header.xml"/>
+            <lockPosition xmlFilename="vehicles/missing.xml"/>
+            <lockPosition xmlFilename="local.xml"/>
+        </vehicle>"#)?;
+        fs::write(root.join("local.xml"), "<vehicle/>")?;
+        fs::write(root.join("other.xml"), r#"<vehicle><part xmlFilename="vehicles/header.xml"/></vehicle>"#)?;
+        let result = run(&root, &data, None)?;
+        assert_eq!(result.errors.len(), 2, "{:?}", result.errors);
+        assert!(result.errors.iter().any(|e| e.contains("other.xml")));
+        assert!(result.errors.iter().any(|e| e.contains("missing.xml")));
+        Ok(())
+    }
+
     #[test]
     fn shader_findings_group_materials_and_show_zero_based_slots() -> Result<()> {
         let root = crate::references::tests::temp_dir("shader_slots");
