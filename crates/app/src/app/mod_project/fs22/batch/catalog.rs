@@ -88,7 +88,7 @@ impl Progress {
     }
 }
 
-fn value<'a>(doc: &'a Document, n: i3dxml::NodeId) -> Option<&'a str> {
+pub(super) fn value<'a>(doc: &'a Document, n: i3dxml::NodeId) -> Option<&'a str> {
     doc.child_nodes(n)
         .iter()
         .find_map(|&id| doc.text(id))

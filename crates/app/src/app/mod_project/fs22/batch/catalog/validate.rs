@@ -126,6 +126,7 @@ impl Check<'_> {
             .collect::<BTreeSet<_>>();
         let mut slots = BTreeSet::new();
         let mut links = BTreeMap::new();
+        let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
         let mut scene = None;
         if matches!(root, "vehicle" | "placeable") {
             scene = models::scene(self.root, path.to_str().unwrap_or(""), doc)
@@ -140,17 +141,20 @@ impl Check<'_> {
             }
             for n in doc.iter_tag("i3dMapping") {
                 if let (Some(key), Some(node)) = (doc.get_raw(n, "id"), doc.get_raw(n, "node")) {
-                    if links.insert(key, node).is_some_and(|v| v != node) {
-                        self.out
-                            .errors
-                            .insert(format!("{file} · widersprüchliches Mapping · {key}"));
-                    }
+                    links.insert(key, node);
+                    targets.entry(key).or_default().insert(node);
                 }
             }
         }
         let map = scene.map(|s| {
             scene::MapDocument::from_document(s, None, PathConfig::with_data_dir(self.data))
         });
+        for (key, nodes) in targets {
+            if nodes.len() > 1 {
+                let (detail, _) = super::super::decisions::describe(doc, key, &nodes, map.as_ref());
+                self.out.errors.insert(format!("{file} · widersprüchliches Mapping · {key} · {detail}"));
+            }
+        }
         for n in doc.iter() {
             let tag = doc.tag(n);
             if matches!(tag, "filename" | "image" | "iconFilename" | "category") {

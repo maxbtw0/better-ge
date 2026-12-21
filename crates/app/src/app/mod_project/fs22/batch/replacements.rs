@@ -19,7 +19,17 @@ pub(super) fn reset_choices() -> Result<()> {
     Ok(())
 }
 
-pub(super) struct Question {
+pub(super) enum Question {
+    File(FileQuestion),
+    Select {
+        title: String,
+        detail: String,
+        options: Vec<String>,
+        answer: std::sync::mpsc::Sender<Option<usize>>,
+    },
+}
+
+pub(super) struct FileQuestion {
     pub path: String,
     pub original: Option<String>,
     pub alternative: Option<String>,
@@ -94,13 +104,13 @@ impl<'a> Resolver<'a> {
             answer
         } else if let Some(tx) = self.ask {
             let (answer, rx) = std::sync::mpsc::channel();
-            tx.send(Question {
+            tx.send(Question::File(FileQuestion {
                 path: path.into(),
                 original: original.clone(),
                 alternative: alternative.clone(),
                 reason: reason.clone(),
                 answer,
-            })
+            }))
             .map_err(|_| "Dialog geschlossen")?;
             let (answer, remember) = rx.recv().map_err(|_| "Konvertierung abgebrochen")?;
             if remember {
@@ -485,9 +495,8 @@ mod tests {
         let paths = PathConfig::default();
         let (tx, rx) = std::sync::mpsc::channel::<Question>();
         let response = std::thread::spawn(move || {
-            rx.recv()
-                .unwrap()
-                .answer
+            let Question::File(q) = rx.recv().unwrap() else { panic!() };
+            q.answer
                 .send((Choice::Substitute, true))
                 .unwrap()
         });

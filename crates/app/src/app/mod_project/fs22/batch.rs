@@ -3,6 +3,7 @@ use super::*;
 mod catalog;
 mod compat;
 mod dependencies;
+mod decisions;
 mod loops;
 mod replacements;
 use replacements::{Choice, Question, Resolver};
@@ -372,6 +373,7 @@ impl Plan {
         let mut shared = compat::Shared::default();
         let legacy_colors = compat::colors(old, &paths.data_dir, &meta, catalog)?;
         let mut jobs = self.jobs.clone();
+        let shop = decisions::shop_choices(self, paths, ask, &mut log)?;
         let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
         for entry in self
@@ -538,6 +540,12 @@ impl Plan {
                 for entry in entries {
                     let mut config = read(&root.join(&entry.path))?;
                     let before = config.write();
+                    if kind != Kind::Map {
+                        decisions::mappings(&mut config, &xml, &entry.path, paths, ask, &mut log)?;
+                    }
+                    if kind == Kind::Vehicle {
+                        decisions::apply_shop(&mut config, &shop)?;
+                    }
                     if external.is_some() {
                         let base = config.find(config.root(), "base").unwrap_or(config.root());
                         let name = config.find(base, "filename").ok_or("Fahrzeugdatei fehlt")?;
@@ -981,7 +989,31 @@ impl Dialog {
         open: &mut Option<PathBuf>,
     ) {
         ui.set_width(690.0f32.min(ui.ctx().content_rect().width() * 0.9));
-        if let Some(q) = &self.question {
+        if let Some(Question::Select { title, detail, options, answer }) = &self.question {
+            ui.heading(title);
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(detail);
+            });
+            let mut selected = None;
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                for (i, label) in options.iter().enumerate() {
+                    if ui.button(label).clicked() {
+                        selected = Some(i);
+                    }
+                }
+            });
+            ui.label("Die Auswahl gilt nur für diese Konvertierung.");
+            ui.separator();
+            if selected.is_some() || ui.button("Offenlassen").clicked() {
+                let _ = answer.send(selected);
+                self.question = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if let Some(Question::File(q)) = &self.question {
             ui.heading("Datei fehlt in FS25");
             ui.group(|ui| {
                 ui.set_width(ui.available_width());

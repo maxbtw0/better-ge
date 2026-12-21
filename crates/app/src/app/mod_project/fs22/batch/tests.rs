@@ -1670,6 +1670,7 @@ fn tractor_original_sound_copy() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel::<Question>();
     let replies = std::thread::spawn(move || {
         for q in rx {
+            let Question::File(q) = q else { panic!() };
             println!(
                 "{} {:?} {:?} {:?}",
                 q.path, q.original, q.alternative, q.reason
@@ -1752,7 +1753,7 @@ fn full_sample_sweep() -> Result<()> {
     let index = catalog::analyzed(&paths.data_dir, &old)?;
     let baseline = std::env::var_os("BETTERGE_BASELINE").map(PathBuf::from);
     let mut comparison=vec!["FS22 → FS25 · Vergleich der konvertierten Testmods".to_owned(),index.rule_summary(),
-        "Beide Ausgaben wurden mit demselben Validator geprüft. − behoben, + neu. Unveränderte Befunde stehen in den einzelnen Konvertierungsprotokollen.".into()];
+        "Beide Ausgaben wurden mit demselben Validator geprüft. − behoben, + neu, = verblieben.".into()];
     let (mut before_count, mut after_count, mut added) = (0, 0, 0);
     for (name, file) in sources {
         let mut run = || -> Result<()> {
@@ -1790,6 +1791,9 @@ fn full_sample_sweep() -> Result<()> {
                 }
                 for msg in b.difference(&a) {
                     comparison.push(format!("  + {msg}"));
+                }
+                for msg in b.intersection(&a) {
+                    comparison.push(format!("  = {msg}"));
                 }
             }
             Ok(())
