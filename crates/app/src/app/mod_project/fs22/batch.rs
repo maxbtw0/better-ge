@@ -36,6 +36,7 @@ struct Entry {
 pub(super) struct Plan {
     desc: PathBuf,
     jobs: BTreeMap<PathBuf, Vec<Entry>>,
+    wheels: BTreeSet<PathBuf>,
     external: BTreeMap<PathBuf, PathBuf>,
     notes: Vec<String>,
     errors: Vec<String>,
@@ -69,6 +70,7 @@ impl Plan {
         let mut plan = Self {
             desc: desc.clone(),
             jobs: BTreeMap::new(),
+            wheels: BTreeSet::new(),
             external: BTreeMap::new(),
             notes: vec![],
             errors: vec![],
@@ -114,6 +116,10 @@ impl Plan {
                 let xml = read(&file)?;
                 let r = xml.root();
                 let kind = match xml.tag(r) {
+                    "wheel" if !explicit => {
+                        plan.wheels.insert(file.clone());
+                        return Ok(());
+                    }
                     "placeable" => Kind::Building,
                     "vehicle" => Kind::Vehicle,
                     "map" if explicit => Kind::Map,
@@ -425,23 +431,9 @@ impl Plan {
                 }
             }
         }
-        // Include spare wheel definitions shipped alongside the selected sets.
-        let wheels = root.join("shared/wheels");
-        if wheels.is_dir()
-            && wheels.canonicalize()?.starts_with(root)
-            && self
-                .jobs
-                .values()
-                .flatten()
-                .any(|e| e.kind == Kind::Vehicle)
-        {
-            for path in super::super::files(&wheels, "xml")? {
-                if path.canonicalize()?.starts_with(root)
-                    && read(&path).is_ok_and(|doc| doc.tag(doc.root()) == "wheel")
-                {
-                    dependencies.insert(path.canonicalize()?);
-                }
-            }
+        // Spare wheels can also live beside the vehicle XML.
+        if self.jobs.values().flatten().any(|e| e.kind == Kind::Vehicle) {
+            dependencies.extend(self.wheels.iter().cloned());
         }
         for (name, target) in shared.replacements.clone() {
             if let Some(rel) = name.strip_prefix("$data/") {

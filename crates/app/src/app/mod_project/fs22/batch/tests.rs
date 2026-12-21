@@ -486,6 +486,53 @@ fn vehicle_xml_without_material_conversion() -> Result<()> {
 }
 
 #[test]
+fn spare_wheel_in_xml_folder() -> Result<()> {
+    let dir = temp_dir("spare_wheel");
+    let root = dir.join("FS22_Wheels");
+    let data = dir.join("game/data");
+    let tires = data.join("shared/wheels/tires/trelleborg/TM600");
+    fs::create_dir_all(&tires)?;
+    fs::create_dir_all(root.join("xml"))?;
+    fs::write(
+        root.join("modDesc.xml"),
+        r#"<modDesc descVersion="75"><storeItems><storeItem xmlFilename="vehicle.xml"/></storeItems></modDesc>"#,
+    )?;
+    fs::write(
+        root.join("vehicle.xml"),
+        r#"<vehicle type="trailer"><base><filename>trailer.i3d</filename></base></vehicle>"#,
+    )?;
+    fs::write(root.join("trailer.i3d"), "<i3D><Scene/></i3D>")?;
+    let file = "xml/520_85R38.xml";
+    fs::write(
+        root.join(file),
+        r#"<wheel><default><tire filename="$data/shared/wheels/tires/trelleborg/TM600/R38_TM600.i3d" nodeLeft="7|0" nodeRight="7|0" isCareWheel="true"/><outerRim widthAndDiam="16 38"/></default></wheel>"#,
+    )?;
+    fs::write(tires.join("520_85R38.i3d"), "<i3D><Scene/></i3D>")?;
+    fs::write(
+        tires.join("520_85R38.xml"),
+        r#"<wheel><default><tire filename="$data/shared/wheels/tires/trelleborg/TM600/520_85R38.i3d" nodeLeft="0|0" nodeRight="0|0"/><outerRim widthAndDiam="18 38"/></default></wheel>"#,
+    )?;
+    let dest = dir.join("FS25_Wheels");
+    Plan::scan_with_data(&root.join("modDesc.xml"), &data)?.write(
+        &dest,
+        &PathConfig::with_data_dir(&data),
+        &dir.join("old/data"),
+        true,
+    )?;
+    let result = read(&dest.join(file))?.write();
+    for expected in [
+        "520_85R38.i3d",
+        "nodeLeft=\"0|0\"",
+        "nodeRight=\"0|0\"",
+        "16 38",
+        "<default isCareWheel=\"true\"",
+    ] {
+        assert!(result.contains(expected), "{result}");
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_pack_shares_scenes_and_logs() -> Result<()> {
     let dir = temp_dir("mixed_pack");
     let root = dir.join("FS22_Mixed");
