@@ -402,7 +402,7 @@ mod tests {
                 let mesh = doc.shapes().unwrap().meshes().find(|s| shape_ids.contains(&s.id)).unwrap_or_else(|| panic!("{file} {}", m.name));
                 let uvs = mesh.uvs[0].as_deref().unwrap();
                 if !bb {
-                    let idx = mesh.indices_u32();
+                    let idx = mesh.absolute_indices();
                     let tris = idx.len() / 3;
                     // Anteil deckender Maske über die Dreiecksflächen (Schwerpunkt + 9 Punkte je Dreieck)
                     let covered = |flip: bool| {

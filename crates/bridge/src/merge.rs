@@ -365,21 +365,6 @@ fn canonical(v: [u32; 3]) -> [u32; 3] {
     [v[m], v[(m + 1) % 3], v[(m + 2) % 3]]
 }
 
-/// UV-Dichte eines Dreiecksnetzes [H]: √(UV-Fläche / Weltfläche) (wie `scene::insert::PrimitiveMesh::uv_density`).
-pub fn uv_density(pos: &[[f32; 3]], uv: &[[f32; 2]], tris: &[[u32; 3]]) -> f32 {
-    let (mut world, mut area) = (0.0f64, 0.0f64);
-    for t in tris {
-        let p = t.map(|i| Vec3::from(pos[i as usize]));
-        let w = t.map(|i| Vec2::from(uv[i as usize]));
-        world += (p[1] - p[0]).cross(p[2] - p[0]).length() as f64 * 0.5;
-        area += (w[1] - w[0]).perp_dot(w[2] - w[0]).abs() as f64 * 0.5;
-    }
-    if world <= 0.0 {
-        return 1.0;
-    }
-    ((area / world).sqrt() as f32).min(1.0)
-}
-
 /// Bounding Sphere [H]: Mittelpunkt der AABB, Radius = größter Abstand.
 pub fn bounding_sphere(pos: impl Iterator<Item = Vec3> + Clone) -> [f32; 4] {
     let (lo, hi) = pos.clone().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)));
@@ -421,7 +406,7 @@ pub fn add_channels(mesh: &Mesh, d: &Display, ret: &Returned) -> Option<(Mesh, D
         for (s, sub) in m.subsets.iter_mut().enumerate() {
             let tris: Vec<[u32; 3]> = d.tris.iter().filter(|t| t.subset as usize == s && d.exportable(t)).map(|t| t.v).collect();
             let pos: Vec<[f32; 3]> = d.verts.iter().map(|v| v.pos).collect();
-            sub.uv_densities.push(uv_density(&pos, &uv, &tris));
+            sub.uv_densities.push(shapes::uv_density(&pos, &uv, tris.as_flattened()));
         }
         d.verts.iter_mut().zip(&uv).for_each(|(v, u)| v.uv[k] = Some(*u));
         m.uvs[k] = Some(uv);
@@ -679,7 +664,7 @@ pub fn merge(inp: &MergeInput, ret: &Returned) -> MergeResult {
                 .map(|k| match &store.uvs[k] {
                     Some(uv) => {
                         let shape: Vec<[f32; 3]> = (0..store.len()).map(|i| shape_pos(&store, &conv, i)).collect();
-                        uv_density(&shape, uv, &new_tris)
+                        shapes::uv_density(&shape, uv, new_tris.as_flattened())
                     }
                     None => 1.0,
                 })
@@ -805,7 +790,7 @@ pub fn build_new(ret: &Returned, slot_materials: &[u32], name: &str, id: u32, ve
         }
         let shape: Vec<[f32; 3]> = store.positions.clone();
         let uv_densities = (0..4)
-            .filter_map(|k| store.uvs[k].as_ref().map(|uv| uv_density(&shape, uv, &tris)))
+            .filter_map(|k| store.uvs[k].as_ref().map(|uv| shapes::uv_density(&shape, uv, tris.as_flattened())))
             .collect();
         subsets.push(Subset {
             first_vertex,

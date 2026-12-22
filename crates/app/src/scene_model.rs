@@ -31,7 +31,7 @@ pub fn node_icon(kind: NodeKind, bone: bool) -> &'static str {
 /// Teile von Merged Meshes sind sichtbare Objekte und zählen nicht dazu.
 pub fn skin_bones(map: &MapDocument) -> HashSet<NodeId> {
     let mut skins = map.skin_bones(map.nodes());
-    skins.retain(|&n, _| map.kind(n) == NodeKind::Shape && !map.mesh(n).is_some_and(crate::render_sync::is_merged_mesh));
+    skins.retain(|&n, _| map.kind(n) == NodeKind::Shape && !map.mesh(n).is_some_and(shapes::Mesh::is_bone_local));
     skins.into_iter().flat_map(|(n, bones)| bones.into_iter().flatten().filter(move |&b| b != n)).collect()
 }
 

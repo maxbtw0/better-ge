@@ -61,11 +61,6 @@ pub struct MergedPart {
     pub sphere: Vec4,
 }
 
-/// Merged Mesh mit bone-lokalen Vertices (siehe [`MergedShape`]).
-pub fn is_merged_mesh(mesh: &shapes::Mesh) -> bool {
-    matches!(mesh.skin, Some(shapes::Skin::SingleBlend(_))) && mesh.options & shapes::opt::NO_BIND_POSE != 0
-}
-
 /// Sortiert die Dreiecke jedes Subsets (`ranges`: Indexbereich + Vertex-Basis) nach dem Bone ihres ersten Vertex.
 /// Rückgabe: absolute Indizes und Teile (ohne MeshIds).
 fn merged_layout(mesh: &shapes::Mesh, indices: &[u32], ranges: &[MeshPart]) -> (Vec<u32>, Vec<MergedPart>) {
@@ -169,28 +164,18 @@ impl MeshTable {
 fn push_mesh(batch: &mut GeometryBatch, table: &mut MeshTable, mesh: &shapes::Mesh) {
     {
         let indices = mesh.indices_u32();
-        let n = mesh.positions.len() as u32;
         let mut parts = Vec::new();
         if mesh.subsets.is_empty() {
             parts.push(MeshPart { first_index: 0, index_count: indices.len() as u32, base_vertex: 0 });
         }
-        for s in &mesh.subsets {
-            let slice = indices.get(s.first_index as usize..(s.first_index + s.num_indices) as usize).unwrap_or(&[]);
-            let (lo, hi) = slice.iter().fold((u32::MAX, 0), |(a, b), &i| (a.min(i), b.max(i)));
-            // [H] Subset-Indizes sind absolut (liegen in firstVertex..firstVertex+numVertices);
-            // Fallback: relativ zu firstVertex.
-            let in_abs = !slice.is_empty() && lo >= s.first_vertex && hi < s.first_vertex + s.num_vertices;
-            let base = if in_abs || s.first_vertex == 0 || slice.is_empty() || hi + s.first_vertex >= n { 0 } else { s.first_vertex };
-            if s.first_vertex > 0 && in_abs {
-                table.subsets_absolute += 1;
-            } else if base > 0 {
-                table.subsets_relative += 1;
-            }
-            parts.push(MeshPart { first_index: s.first_index, index_count: s.num_indices, base_vertex: base });
+        for (s, base_vertex) in mesh.subsets.iter().zip(mesh.subset_bases()) {
+            table.subsets_absolute += usize::from(s.first_vertex > 0 && base_vertex == 0);
+            table.subsets_relative += usize::from(base_vertex > 0);
+            parts.push(MeshPart { first_index: s.first_index, index_count: s.num_indices, base_vertex });
         }
         let first = batch.vertices.len();
         let gpu_parts = parts.clone();
-        let merged = is_merged_mesh(mesh).then(|| merged_layout(mesh, &indices, &parts));
+        let merged = mesh.is_bone_local().then(|| merged_layout(mesh, &indices, &parts));
         let ids = match &merged {
             None => batch.push_mesh(&mesh.positions, mesh.normals.as_deref(), mesh.uvs[0].as_deref(), mesh.tangents.as_deref(), &indices, &parts),
             Some((idx, mparts)) => {

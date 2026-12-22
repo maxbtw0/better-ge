@@ -143,14 +143,11 @@ fn collect(doc: &MapDocument, roots: &[scene::NodeId], base: Mat4, stack: &mut H
                 collect(&nested, &nested.roots(), matrix, stack, out)?;
                 stack.remove(&key);
             }
-            let Some(id) = doc.attr(n, "shapeId").and_then(|v| v.parse().ok()) else {
-                continue;
-            };
-            let Some(shapes::Entity::Mesh(m)) = doc.shape_entity(id) else { continue };
+            let Some(m) = doc.mesh(n) else { continue };
             if m.indices.is_empty() {
                 continue;
             }
-            let mut indices = m.indices_u32().into_owned();
+            let mut indices = m.absolute_indices().into_owned();
             if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= m.positions.len()) {
                 return Err("Ungültige Dreiecksindizes".into());
             }
@@ -159,14 +156,29 @@ fn collect(doc: &MapDocument, roots: &[scene::NodeId], base: Mat4, stack: &mut H
                     tri.swap(1, 2)
                 }
             }
+            // Teile eines Merged Meshes liegen im lokalen Raum ihres Bones, alles andere im Shape-Raum.
+            let bones: Vec<Mat4> = match &m.skin {
+                Some(shapes::Skin::SingleBlend(_)) if m.is_bone_local() => {
+                    let bones = doc.skin_bones(&[n]).remove(&n).unwrap_or_default();
+                    bones.into_iter().map(|b| b.and_then(|b| doc.world_matrix(b)).map_or(matrix, |world| base * world)).collect()
+                }
+                _ => Vec::new(),
+            };
+            let bone_of = |i: usize| match &m.skin {
+                Some(shapes::Skin::SingleBlend(b)) => b.get(i).map(|&b| b as usize),
+                _ => None,
+            };
+            let normal_matrices: Vec<Mat4> = bones.iter().map(|m| m.inverse().transpose()).collect();
             let normal = matrix.inverse().transpose();
+            let at = |list: &[Mat4], shape: Mat4, i: usize| bone_of(i).and_then(|b| list.get(b).copied()).unwrap_or(shape);
             let normals = m
                 .normals
                 .iter()
                 .flatten()
-                .map(|&v| normal.transform_vector3(Vec3::from(v)).normalize_or_zero().to_array())
+                .enumerate()
+                .map(|(i, &v)| at(&normal_matrices, normal, i).transform_vector3(Vec3::from(v)).normalize_or_zero().to_array())
                 .collect();
-            let positions = m.positions.iter().map(|&v| matrix.transform_point3(Vec3::from(v)).to_array()).collect();
+            let positions = m.positions.iter().enumerate().map(|(i, &v)| at(&bones, matrix, i).transform_point3(Vec3::from(v)).to_array()).collect();
             out.push(Mesh {
                 name: doc.name(n).replace(['\n', '\r', '\0'], " "),
                 positions,
@@ -213,4 +225,46 @@ fn obj(meshes: &[Mesh], out: &mut impl Write) -> Result<()> {
         n += m.normals.len();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exported(doc: &MapDocument) -> Vec<Mesh> {
+        let mut out = Vec::new();
+        collect(doc, &doc.roots(), Mat4::IDENTITY, &mut HashSet::new(), &mut out).unwrap();
+        out
+    }
+
+    /// Bug: Teile eines Merged Meshes lagen beim OBJ-/FBX-Export alle am Shape statt an ihrem Bone.
+    #[test]
+    fn merged_parts_are_exported_at_their_bones() {
+        let meshes = exported(&crate::render_sync::tests::merged_doc());
+        assert_eq!(meshes[0].positions[2], [10.0, 1.0, 0.0], "Bone 0 = Shape");
+        assert_eq!(meshes[0].positions[5], [10.0, 6.0, 0.0], "Bone 1 liegt 5 m höher");
+    }
+
+    /// Bug: Subset-Indizes relativ zu `firstVertex` wurden beim Export und Picking nicht umgerechnet.
+    #[test]
+    fn relative_subset_indices_are_resolved() {
+        let mut mesh = crate::render_sync::tests::merged_mesh();
+        (mesh.skin, mesh.options) = (None, 0);
+        mesh.sync_options();
+        for p in &mut mesh.positions[3..] {
+            p[1] += 5.0;
+        }
+        let subset = |first: u32| shapes::Subset { first_vertex: first, num_vertices: 3, first_index: first, num_indices: 3, uv_densities: vec![] };
+        mesh.subsets = vec![subset(0), subset(3)];
+        mesh.indices = shapes::Indices::U16(vec![0, 1, 2, 0, 1, 2]);
+        let mut file = shapes::ShapesFile::new(10, 0);
+        file.entities.push(shapes::Entity::Mesh(mesh));
+        let xml = br#"<i3D name="t" version="1.6"><Scene><Shape name="a" shapeId="1" nodeId="1"/></Scene></i3D>"#;
+        let doc = MapDocument::from_document_with_shapes(i3dxml::Document::from_bytes(xml).unwrap(), None, Default::default(), Some(file));
+        assert_eq!(exported(&doc)[0].indices, [0, 1, 2, 3, 4, 5]);
+        let (_, table) = crate::render_sync::build_geometry(&doc);
+        let sync = crate::render_sync::RenderSync::extract(&doc, &table);
+        let ray = crate::picking::Ray { origin: Vec3::new(0.0, 5.0, 10.0), dir: Vec3::NEG_Z };
+        assert!(crate::picking::pick(&doc, &sync, None, &ray, Vec3::ZERO, false).is_some());
+    }
 }

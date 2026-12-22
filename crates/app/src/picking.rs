@@ -280,7 +280,7 @@ pub fn pick_with(
                 let Some(mesh) = map.shape_entity(sync.slot_shape[i]).and_then(|e| e.as_mesh()) else { continue };
                 // verformter Skin (CPU-Skinning) statt Ruhelage
                 let positions = sync.skinned_positions.get(&node).map_or(&mesh.positions[..], |p| &p[..]);
-                ray_indexed(ray, &sync.instances[i].model, positions, &mesh.indices, None)
+                ray_triangles(ray, &sync.instances[i].model, positions, &mesh.absolute_indices())
             }
         };
         if let Some(t) = hit {

@@ -28,7 +28,7 @@ pub struct SkinSource {
 impl SkinSource {
     /// Skin eines Meshes, das nicht bone-lokal ist (gewichtet oder Single Blend ohne `NO_BIND_POSE`).
     pub fn from_mesh(mesh: &shapes::Mesh, vertices: &[Vertex], parts: &[MeshPart]) -> Option<SkinSource> {
-        if crate::render_sync::is_merged_mesh(mesh) {
+        if mesh.is_bone_local() {
             return None;
         }
         let influences: Vec<[(u8, f32); 4]> = match mesh.skin.as_ref()? {

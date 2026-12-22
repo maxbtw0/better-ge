@@ -130,6 +130,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
             let Some(shape) = table.shapes.get(&m.id) else { continue };
             let indices = match &shape.merged {
                 Some(g) => shapes::Indices::U32(g.indices.to_vec()),
+                None if m.subset_bases().iter().any(|&b| b > 0) => shapes::Indices::U32(m.absolute_indices().into_owned()),
                 None => m.indices,
             };
             pick.insert(m.id, Arc::new(PickMesh { positions: m.positions, indices }));

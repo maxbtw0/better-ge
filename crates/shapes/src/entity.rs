@@ -236,7 +236,8 @@ pub struct Mesh {
     pub tail: Vec<u8>,
 }
 
-fn uv_density(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> f32 {
+/// UV density of a triangle list [H]: √(UV area / world area), at most 1.
+pub fn uv_density(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> f32 {
     let (mut world, mut texture) = (0.0f64, 0.0f64);
     for t in indices.chunks_exact(3) {
         let corner = |i: u32| Some((positions.get(i as usize)?, uv.get(i as usize)?));
@@ -268,6 +269,33 @@ impl Mesh {
     /// Index buffer as u32 (borrowed if already u32).
     pub fn indices_u32(&self) -> Cow<'_, [u32]> {
         self.indices.as_u32()
+    }
+    /// Vertices are stored in the local space of their bone ("merged mesh"): one bone per vertex, no bind pose.
+    pub fn is_bone_local(&self) -> bool {
+        matches!(self.skin, Some(Skin::SingleBlend(_))) && self.options & opt::NO_BIND_POSE != 0
+    }
+    /// What to add to the indices of every subset. [H] Usually they are absolute and lie in
+    /// `first_vertex..first_vertex + num_vertices` (0), otherwise relative to `first_vertex`.
+    pub fn subset_bases(&self) -> Vec<u32> {
+        let indices = self.indices_u32();
+        let base = |s: &Subset| {
+            let slice = indices.get(s.first_index as usize..s.first_index.saturating_add(s.num_indices) as usize).unwrap_or(&[]);
+            let (lo, hi) = slice.iter().fold((u32::MAX, 0), |(a, b), &i| (a.min(i), b.max(i)));
+            let absolute = lo >= s.first_vertex && hi < s.first_vertex.saturating_add(s.num_vertices);
+            let fits = hi.saturating_add(s.first_vertex) < self.positions.len() as u32;
+            if slice.is_empty() || absolute || !fits { 0 } else { s.first_vertex }
+        };
+        self.subsets.iter().map(base).collect()
+    }
+    /// Index buffer with [`subset_bases`](Self::subset_bases) applied: every index addresses `positions`.
+    pub fn absolute_indices(&self) -> Cow<'_, [u32]> {
+        let mut indices = self.indices_u32();
+        for (s, base) in self.subsets.iter().zip(self.subset_bases()).filter(|(_, base)| *base > 0) {
+            for i in &mut indices.to_mut()[s.first_index as usize..(s.first_index + s.num_indices) as usize] {
+                *i += base;
+            }
+        }
+        indices
     }
     pub fn attachments(&self) -> &[Attachment] {
         match &self.trailer {
@@ -436,7 +464,7 @@ impl Mesh {
 
     /// Sets the UV density of every subset from its geometry: √(UV area / world area).
     fn fill_uv_densities(&mut self) {
-        let indices = self.indices.as_u32().into_owned();
+        let indices = self.absolute_indices().into_owned();
         for subset in &mut self.subsets {
             let first = subset.first_index as usize;
             let part = indices.get(first..first.saturating_add(subset.num_indices as usize)).unwrap_or(&[]);

@@ -184,19 +184,9 @@ impl PrimitiveMesh {
         mesh
     }
 
-    /// [H] UV-Dichte des Subsets: √(UV-Fläche / Weltfläche), höchstens 1 (passt zu den mapUS-Meshes).
+    /// UV-Dichte des Subsets, siehe [`shapes::uv_density`].
     pub fn uv_density(&self) -> f32 {
-        let (mut world, mut uv) = (0.0f64, 0.0f64);
-        for t in self.indices.chunks_exact(3) {
-            let p = [t[0], t[1], t[2]].map(|i| Vec3::from(self.positions[i as usize]));
-            let w = [t[0], t[1], t[2]].map(|i| Vec2::from(self.uvs[i as usize]));
-            world += (p[1] - p[0]).cross(p[2] - p[0]).length() as f64 * 0.5;
-            uv += (w[1] - w[0]).perp_dot(w[2] - w[0]).abs() as f64 * 0.5;
-        }
-        if world <= 0.0 {
-            return 1.0;
-        }
-        ((uv / world).sqrt() as f32).min(1.0)
+        shapes::uv_density(&self.positions, &self.uvs, &self.indices)
     }
 }
 

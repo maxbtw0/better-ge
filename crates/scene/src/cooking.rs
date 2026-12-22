@@ -102,7 +102,7 @@ pub fn cook_missing(doc: &Document, scene: Option<NodeId>, shapes: &mut ShapesFi
         if !want_tm && !want_cm {
             continue;
         }
-        let indices = mesh.indices_u32().into_owned();
+        let indices = mesh.absolute_indices().into_owned();
         let mut atts = match std::mem::replace(&mut mesh.trailer, MeshTrailer::None) {
             MeshTrailer::Attachments(a) => a,
             _ => Vec::new(),

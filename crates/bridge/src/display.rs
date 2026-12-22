@@ -37,8 +37,8 @@ impl SkinMode {
     pub fn of(mesh: &Mesh) -> SkinMode {
         match &mesh.skin {
             None => SkinMode::None,
+            Some(_) if mesh.is_bone_local() => SkinMode::Merged,
             Some(Skin::Weighted { .. }) => SkinMode::Weighted,
-            Some(Skin::SingleBlend(_)) if mesh.options & shapes::opt::NO_BIND_POSE != 0 => SkinMode::Merged,
             Some(Skin::SingleBlend(_)) => SkinMode::Single,
         }
     }
@@ -76,29 +76,12 @@ pub struct Tri {
     pub v: [u32; 3],
 }
 
-/// Basis der Indizes eines Subsets: 0 = absolut (Regelfall [H]), sonst `first_vertex` (relativ). Gleiche Erkennung
-/// wie beim Rendern (`app::render_sync::push_mesh`).
-pub fn subset_base(mesh: &Mesh, indices: &[u32], s: usize) -> u32 {
-    let sub = &mesh.subsets[s];
-    let n = mesh.positions.len() as u32;
-    let slice = indices.get(sub.first_index as usize..(sub.first_index + sub.num_indices) as usize).unwrap_or(&[]);
-    let (lo, hi) = slice.iter().fold((u32::MAX, 0), |(a, b), &i| (a.min(i), b.max(i)));
-    let in_abs = !slice.is_empty() && lo >= sub.first_vertex && hi < sub.first_vertex + sub.num_vertices;
-    if in_abs || sub.first_vertex == 0 || slice.is_empty() || hi + sub.first_vertex >= n {
-        0
-    } else {
-        sub.first_vertex
-    }
-}
-
 /// Alle Dreiecke der Subsets (absolute Indizes) und die Index-Basis je Subset.
 pub fn triangles(mesh: &Mesh) -> (Vec<Tri>, Vec<u32>) {
     let idx = mesh.indices_u32();
     let mut tris = Vec::with_capacity(idx.len() / 3);
-    let mut bases = Vec::with_capacity(mesh.subsets.len());
-    for (s, sub) in mesh.subsets.iter().enumerate() {
-        let base = subset_base(mesh, &idx, s);
-        bases.push(base);
+    let bases = mesh.subset_bases();
+    for (s, (sub, &base)) in mesh.subsets.iter().zip(&bases).enumerate() {
         let start = sub.first_index as usize;
         let end = (start + sub.num_indices as usize).min(idx.len());
         for (k, t) in idx[start.min(end)..end].chunks_exact(3).enumerate() {

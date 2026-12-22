@@ -33,26 +33,10 @@ pub struct DecalMesh {
 
 impl DecalMesh {
     pub fn from_mesh(m: &shapes::Mesh) -> DecalMesh {
-        let mut idx = m.indices_u32().into_owned();
-        let n = m.positions.len() as u32;
-        let mut parts = Vec::new();
-        if m.subsets.is_empty() {
+        let idx = m.absolute_indices().into_owned();
+        let mut parts: Vec<_> = m.subsets.iter().map(|s| (s.first_index, s.num_indices)).collect();
+        if parts.is_empty() {
             parts.push((0, idx.len() as u32));
-        }
-        for s in &m.subsets {
-            let (a, b) = (s.first_index as usize, (s.first_index + s.num_indices) as usize);
-            let Some(slice) = idx.get(a..b) else {
-                parts.push((0, 0));
-                continue;
-            };
-            // wie render_sync::build_geometry: absolut, sonst relativ zu firstVertex
-            let (lo, hi) = slice.iter().fold((u32::MAX, 0), |(x, y), &i| (x.min(i), y.max(i)));
-            let in_abs = !slice.is_empty() && lo >= s.first_vertex && hi < s.first_vertex + s.num_vertices;
-            let base = if in_abs || s.first_vertex == 0 || slice.is_empty() || hi + s.first_vertex >= n { 0 } else { s.first_vertex };
-            for i in &mut idx[a..b] {
-                *i += base;
-            }
-            parts.push((s.first_index, s.num_indices));
         }
         DecalMesh { positions: m.positions.clone(), uvs: m.uvs[0].clone(), tangents: m.tangents.clone(), colors: m.colors.clone(), indices: idx, parts }
     }
