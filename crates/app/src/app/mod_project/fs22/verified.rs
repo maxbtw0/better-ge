@@ -85,6 +85,16 @@ pub(super) fn sound(name: &str) -> Option<&'static str> {
     })
 }
 
+/// FS22 templates for small parts were quieter or higher copies that FS25 lacks.
+/// Returns the remaining template with its volume and pitch factor.
+pub(super) fn small_sound(name: &str) -> Option<(&'static str, f32, f32)> {
+    Some(match name {
+        "clackVar2Small" => ("clackVar2", 1.0, 2.5),
+        "loopLayer1Small" => ("loopLayer1", 0.5, 2.0),
+        _ => return None,
+    })
+}
+
 pub(super) fn asset(old: &str) -> Option<&'static str> {
     Some(match old {
         "vehicles/johnDeere/series7810/sounds/series7810.xml" => {
@@ -156,13 +166,15 @@ pub(super) fn asset(old: &str) -> Option<&'static str> {
         "shared/assets/upperLinks/walterscheid03.i3d" => {
             "shared/assets/upperLinks/walterscheidHO_90_600.xml"
         }
-        "shared/assets/lights/hella/hellaWorkingLightOval_01_front.xml" => {
+        "shared/assets/lights/hella/hellaWorkingLightOval_01_front.xml"
+        | "shared/assets/lights/hella/hellaWorkingLightOval_01_back.xml" => {
             "shared/assets/lights/hella/hellaWorkingLight01.xml"
         }
         "shared/assets/lights/hella/hellaWorkingLightRound_01_front.xml" => {
             "shared/assets/lights/hella/hellaWorkingLight02.xml"
         }
-        "shared/assets/lights/hella/hellaWorkingLightSquare_01_back.xml" => {
+        "shared/assets/lights/hella/hellaWorkingLightSquare_01_back.xml"
+        | "shared/assets/lights/hella/hellaWorkingLightSquare_01_front.xml" => {
             "shared/assets/lights/hella/hellaWorkingLight05.xml"
         }
         "shared/assets/lights/hella/hellaWorkingLightSquare_02_back.xml" => {

@@ -131,6 +131,19 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
         if xml.tag(n) == "material" || after.contains_key(&name) || !before.contains_key(&name) {
             continue;
         }
+        if let Some((base, volume, pitch)) = super::verified::small_sound(&name)
+            .filter(|(base, ..)| after.contains_key(*base))
+        {
+            xml.set(n, "template", base);
+            for (key, factor) in [("volumeScale", volume), ("pitchScale", pitch)] {
+                let own = xml.get_raw(n, key).map_or(Some(1.0), |v| v.trim().parse::<f32>().ok());
+                if let Some(own) = own.filter(|_| factor != 1.0) {
+                    xml.set(n, key, &(own * factor).to_string());
+                }
+            }
+            renamed.insert(name, base.to_owned());
+            continue;
+        }
         let target = super::verified::sound(&name)
             .filter(|v| after.contains_key(*v))
             .map(str::to_owned)
@@ -174,6 +187,25 @@ fn repeated_modifiers(xml: &mut Document, data: &Path, log: &mut Vec<String>) ->
         log.push(format!("{removed} Kurvenpunkte entfernt, die FS25-Soundvorlage enthält sie bereits"));
     }
     Ok(())
+}
+
+/// FS25 applies configurations before it knows the moving parts. Switching one
+/// that early stops loading the vehicle, the flag moves the changes behind it.
+fn late_object_changes(xml: &mut Document, log: &mut Vec<String>) {
+    for group in xml
+        .iter()
+        .filter(|&n| xml.tag(n).ends_with("Configurations"))
+        .collect::<Vec<_>>()
+    {
+        let moving = xml.descendants(group).any(|n| {
+            xml.tag(n) == "objectChange"
+                && xml.attrs(n).any(|(key, _)| key.starts_with("movingPartUpdate"))
+        });
+        if moving && xml.get_raw(group, "postLoadObjectChange").is_none() {
+            xml.set(group, "postLoadObjectChange", "true");
+            log.push(format!("{} werden erst nach dem Laden der beweglichen Teile angewendet", xml.tag(group)));
+        }
+    }
 }
 
 /// Every configuration needs its own save ID, otherwise FS25 restores the wrong one.
@@ -301,6 +333,7 @@ pub(super) fn prepare(
     renamed_sounds(xml, &paths.data_dir, old, log);
     repeated_modifiers(xml, &paths.data_dir, log)?;
     unique_save_ids(xml, log);
+    late_object_changes(xml, log);
     let mut map = None;
     let mut sounds = 0;
     for n in xml.iter().collect::<Vec<_>>() {

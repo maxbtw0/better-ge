@@ -2268,3 +2268,66 @@ fn lua_scripts_are_reported_as_errors() -> Result<()> {
     assert!(!report.contains("Zusätzliche I3D unverändert"), "{report}");
     Ok(())
 }
+
+/// Third log of 22.12.2026: the engine drops children of referenced nodes, so
+/// a light link below a reference was missing in the game.
+#[test]
+fn light_links_do_not_hang_below_references() -> Result<()> {
+    let mut scene = parse(
+        r#"<i3D><Scene><TransformGroup name="root" nodeId="1"><Shape shapeId="1" name="a" nodeId="2" referenceId="9" referenceRuntimeLoaded="false"/><ReferenceNode name="b" nodeId="3" referenceId="9"/></TransformGroup></Scene></i3D>"#,
+    );
+    let mut config = parse(
+        r#"<vehicle><objectChange node="0>0" visibilityActive="false"/><objectChange node="0>1" visibilityActive="false"/><sharedLight linkNode="0>0" filename="a.xml"/><sharedLight linkNode="0>1" filename="a.xml"/></vehicle>"#,
+    );
+    compat::visible_links(&mut config, &mut scene, &PathConfig::default(), &mut vec![])?;
+    let links = config
+        .iter_tag("sharedLight")
+        .map(|n| config.get(n, "linkNode").unwrap().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(links, ["0>0|0", "0>1"]);
+    let shape = scene.iter_tag("Shape").next().unwrap();
+    assert!(scene.get_raw(shape, "referenceId").is_none());
+    assert!(scene.get_raw(shape, "referenceRuntimeLoaded").is_none());
+    Ok(())
+}
+
+/// Switching moving parts before the game has loaded them stops the vehicle.
+#[test]
+fn moving_part_switches_wait_for_loading_and_small_sounds_are_scaled() -> Result<()> {
+    let dir = temp_dir("third_game_log");
+    let (data, old) = (dir.join("data"), dir.join("old"));
+    for (root, names) in [(&data, "clackVar2 loopLayer1"), (&old, "clackVar2Small loopLayer1Small")] {
+        fs::create_dir_all(root.join("sounds"))?;
+        let list = names.split(' ').map(|n| format!(r#"<template name="{n}"/>"#)).collect::<String>();
+        fs::write(root.join("sounds/soundTemplates.xml"), format!("<soundTemplates>{list}</soundTemplates>"))?;
+    }
+    let mut xml = parse(
+        r#"<vehicle><design2Configurations><design2Configuration><objectChange node="a" movingPartUpdateActive="true"/></design2Configuration></design2Configurations>
+        <designConfigurations><designConfiguration><objectChange node="a" visibilityActive="true"/></designConfiguration></designConfigurations>
+        <sound template="clackVar2Small" pitchScale="2"/><sound template="loopLayer1Small"/></vehicle>"#,
+    );
+    vehicle_xml::prepare(
+        &mut xml,
+        &parse("<i3D><Scene/></i3D>"),
+        &PathConfig::with_data_dir(&data),
+        &old,
+        &mut BTreeMap::new(),
+        &mut vec![],
+    )?;
+    let flag = |tag: &str| {
+        let n = xml.iter_tag(tag).next().unwrap();
+        xml.get_raw(n, "postLoadObjectChange").map(str::to_owned)
+    };
+    assert_eq!(flag("design2Configurations").as_deref(), Some("true"));
+    assert_eq!(flag("designConfigurations"), None);
+    let sounds = xml
+        .iter_tag("sound")
+        .map(|n| ["template", "volumeScale", "pitchScale"].map(|k| xml.get_raw(n, k).unwrap_or("")))
+        .collect::<Vec<_>>();
+    assert_eq!(sounds, [["clackVar2", "", "5"], ["loopLayer1", "0.5", "2"]]);
+    assert_eq!(
+        verified::asset("shared/assets/lights/hella/hellaWorkingLightOval_01_back.xml"),
+        Some("shared/assets/lights/hella/hellaWorkingLight01.xml")
+    );
+    Ok(())
+}

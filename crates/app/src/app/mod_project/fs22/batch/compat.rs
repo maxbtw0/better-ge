@@ -764,6 +764,7 @@ pub(super) fn visible_links(
         .iter_tag("sharedLight")
         .filter_map(|n| Some((n, find("linkNode", n)?)))
         .filter(|&(_, id)| switched.contains(&id) || scene.get_raw(id, "visibility") == Some("false"))
+        .filter(|&(_, id)| scene.tag(id) != "ReferenceNode")
         .collect::<Vec<_>>();
     if lights.is_empty() {
         return Ok(());
@@ -775,6 +776,9 @@ pub(super) fn visible_links(
         .unwrap_or(0);
     let mut links = vec![];
     for (n, id) in lights {
+        // The engine drops the children of references. The node keeps its own mesh.
+        scene.remove_attr(id, "referenceId");
+        scene.remove_attr(id, "referenceRuntimeLoaded");
         let name = format!("{}_light", scene.get_raw(id, "name").unwrap_or("link"));
         let existing = scene
             .children(id)
