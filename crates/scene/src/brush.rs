@@ -7,6 +7,7 @@
 //! (Eckpunkte), Weight-/Plane-Texel haben ihr Zentrum bei `x = min + (px + 0,5) · Größe/n`.
 
 use glam::{Vec2, Vec3};
+use rayon::prelude::*;
 use terrain::weights::{FALLBACK_INDEX, SLOTS};
 
 use crate::document::MapDocument;
@@ -345,6 +346,40 @@ impl Dab {
     }
 }
 
+/// Terrain für wiederholte Höhen- und Neigungsabfragen, siehe [`MapDocument::terrain_heights`].
+pub struct TerrainHeights<'a> {
+    geo: TerrainGeo,
+    map: RasterMap,
+    grid: std::sync::RwLockReadGuard<'a, terrain::Grid<u16>>,
+}
+
+impl TerrainHeights<'_> {
+    /// Welthöhe an x/z, bilinear.
+    pub fn height(&self, p: Vec2) -> Option<f32> {
+        let (geo, g) = (&self.geo, &*self.grid);
+        let q = (p - self.map.min) / self.map.cell;
+        if q.x < 0.0 || q.y < 0.0 || q.x > (g.width - 1) as f32 || q.y > (g.height - 1) as f32 {
+            return None;
+        }
+        let (x0, y0) = ((q.x.floor() as usize).min(g.width - 2), (q.y.floor() as usize).min(g.height - 2));
+        let (fx, fy) = (q.x - x0 as f32, q.y - y0 as f32);
+        let v = |x: usize, y: usize| g.data[y * g.width + x] as f32;
+        let a = v(x0, y0) + (v(x0 + 1, y0) - v(x0, y0)) * fx;
+        let b = v(x0, y0 + 1) + (v(x0 + 1, y0 + 1) - v(x0, y0 + 1)) * fx;
+        Some(geo.origin.y + (a + (b - a) * fy) / 65535.0 * geo.height_scale)
+    }
+
+    /// Neigung in Grad an x/z.
+    pub fn slope(&self, p: Vec2) -> Option<f32> {
+        let d = self.geo.units_per_pixel;
+        let center = self.height(p);
+        let h = |dx: f32, dz: f32| self.height(p + Vec2::new(dx, dz)).or(center);
+        let gx = (h(d, 0.0)? - h(-d, 0.0)?) / (2.0 * d);
+        let gz = (h(0.0, d)? - h(0.0, -d)?) / (2.0 * d);
+        Some(Vec2::new(gx, gz).length().atan().to_degrees())
+    }
+}
+
 impl MapDocument {
     /// (`unitsPerPixel`, `heightScale`) des Terrains; fehlende und unmögliche Werte gelten als Standard.
     pub fn terrain_scale(&self, terrain: i3dxml::NodeId) -> (f32, f32) {
@@ -365,29 +400,20 @@ impl MapDocument {
         Ok((geo, RasterMap::heights(geo, g.width, g.height)))
     }
 
+    /// Höhenabfrage für viele Punkte (Heightmap angehängt).
+    pub fn terrain_heights(&self) -> Option<TerrainHeights<'_>> {
+        let (geo, map) = self.need_geo().ok()?;
+        Some(TerrainHeights { geo, map, grid: self.heightmap()? })
+    }
+
     /// Welthöhe des Terrains an x/z (bilinear aus der angehängten Heightmap).
     pub fn terrain_height_at(&self, x: f32, z: f32) -> Option<f32> {
-        let (geo, m) = self.need_geo().ok()?;
-        let g = self.heightmap()?;
-        let q = (Vec2::new(x, z) - m.min) / m.cell;
-        if q.x < 0.0 || q.y < 0.0 || q.x > (g.width - 1) as f32 || q.y > (g.height - 1) as f32 {
-            return None;
-        }
-        let (x0, y0) = ((q.x.floor() as usize).min(g.width - 2), (q.y.floor() as usize).min(g.height - 2));
-        let (fx, fy) = (q.x - x0 as f32, q.y - y0 as f32);
-        let v = |x: usize, y: usize| g.data[y * g.width + x] as f32;
-        let a = v(x0, y0) + (v(x0 + 1, y0) - v(x0, y0)) * fx;
-        let b = v(x0, y0 + 1) + (v(x0 + 1, y0 + 1) - v(x0, y0 + 1)) * fx;
-        Some(geo.origin.y + (a + (b - a) * fy) / 65535.0 * geo.height_scale)
+        self.terrain_heights()?.height(Vec2::new(x, z))
     }
 
     /// Neigung in Grad an x/z.
     pub fn terrain_slope_at(&self, x: f32, z: f32) -> Option<f32> {
-        let d = self.terrain_geo()?.units_per_pixel;
-        let h = |dx: f32, dz: f32| self.terrain_height_at(x + dx, z + dz);
-        let gx = (h(d, 0.0).or(h(0.0, 0.0))? - h(-d, 0.0).or(h(0.0, 0.0))?) / (2.0 * d);
-        let gz = (h(0.0, d).or(h(0.0, 0.0))? - h(0.0, -d).or(h(0.0, 0.0))?) / (2.0 * d);
-        Some(Vec2::new(gx, gz).length().atan().to_degrees())
+        self.terrain_heights()?.slope(Vec2::new(x, z))
     }
 
     /// Stärkster Textur-Layer an x/z (`None`: keine Weights, außerhalb oder Standard-Layer).
@@ -415,27 +441,27 @@ impl MapDocument {
         if let Some(c) = &f.plane {
             self.load_plane(c.file_id)?;
         }
+        let heights = f.slope.and_then(|_| self.terrain_heights());
         let geo = self.terrain_geo();
+        let weights = geo.zip(self.terrain_weights()).map(|(geo, w)| (RasterMap::texels(geo, w.width, w.height), w));
+        let plane = f.plane.as_ref().zip(geo).map(|(c, geo)| {
+            let img = self.plane(c.file_id).expect("geladen");
+            (c, RasterMap::texels(geo, img.width(), img.height()), img)
+        });
         let [x0, y0, w, h] = rect;
-        let mut mask = Vec::with_capacity(w * h);
-        for y in y0..y0 + h {
-            for x in x0..x0 + w {
-                let p = m.pos(x, y);
-                let mut ok = true;
-                if let Some((lo, hi)) = f.slope {
-                    ok &= self.terrain_slope_at(p.x, p.y).is_some_and(|s| s >= lo && s <= hi);
-                }
-                if let (true, Some(layers)) = (ok, &f.on_layers) {
-                    ok &= self.texture_layer_at(p.x, p.y).is_some_and(|l| layers.contains(&l));
-                }
-                if let (true, Some(c), Some(geo)) = (ok, &f.plane, geo) {
-                    let img = self.plane(c.file_id).expect("geladen");
-                    let v = RasterMap::texels(geo, img.width(), img.height()).texel(p).map(|(px, py)| img.get(px, py));
-                    ok &= v.is_some_and(|v| (!c.nonzero || v != 0) && c.bits.iter().all(|b| b.test(v)));
-                }
-                mask.push(ok);
-            }
-        }
+        let allowed = |i: usize| {
+            let p = m.pos(x0 + i % w, y0 + i / w);
+            f.slope.is_none_or(|(lo, hi)| heights.as_ref().and_then(|t| t.slope(p)).is_some_and(|s| s >= lo && s <= hi))
+                && f.on_layers.as_ref().is_none_or(|layers| {
+                    let texel = weights.as_ref().and_then(|(map, w)| map.texel(p).map(|(x, y)| y * w.width + x).map(|i| (w.indices[i], w.weights[i])));
+                    texel.and_then(|t| dominant_layer(&t)).is_some_and(|l| layers.contains(&l))
+                })
+                && plane.as_ref().is_none_or(|(c, map, img)| {
+                    let v = map.texel(p).map(|(px, py)| img.get(px, py));
+                    v.is_some_and(|v| (!c.nonzero || v != 0) && c.bits.iter().all(|b| b.test(v)))
+                })
+        };
+        let mask = (0..w * h).into_par_iter().with_min_len(4096).map(allowed).collect();
         Ok(Some(mask))
     }
 

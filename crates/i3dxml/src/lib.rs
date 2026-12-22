@@ -25,4 +25,4 @@ pub mod latin1;
 
 pub use doc::{Encoding, Descendants, Document, EditError, NodeId, ParseError, RawNode};
 pub use escape::{escape, unescape};
-pub use ids::{fmt_id_list, id_list, map_id_list};
+pub use ids::{fmt_id_list, id_list, map_id_list, replace_ids};

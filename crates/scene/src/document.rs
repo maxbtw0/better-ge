@@ -1137,18 +1137,17 @@ impl MapDocument {
         let mut next = self.last_node_id();
         let created = self.edit_structure(label, slots, |doc| {
             let mut created = Vec::with_capacity(groups.len());
-            for ((clipboard, _, count), places) in groups.iter().zip(&mut destinations) {
+            let mut copies = crate::clipboard::Copies::default();
+            for ((clipboard, _, count), places) in groups.iter().zip(&destinations) {
                 let mut all = Vec::with_capacity(count * places.len());
                 for _ in 0..*count {
-                    let (nodes, id) = clipboard.insert(doc, places, next)?;
+                    let (nodes, id, _) = clipboard.copy_into(doc, places, next, None, &mut copies)?;
                     next = id;
-                    for ((_, after), &node) in places.iter_mut().zip(&nodes) {
-                        *after = after.map(|_| node);
-                    }
                     all.extend(nodes);
                 }
                 created.push(all);
             }
+            copies.place(doc)?;
             Ok(created)
         })?;
         self.max_node_id = next;
@@ -1184,6 +1183,7 @@ impl MapDocument {
         let mut next = self.last_node_id().max(explicit.unwrap_or(0));
         let created = self.edit_structure(label, slots, |d| {
             let mut created: Vec<NodeId> = Vec::with_capacity(nodes.len());
+            let mut children = Vec::with_capacity(nodes.len());
             for n in nodes {
                 let parent = match n.parent {
                     NewParent::Node(p) => p.or(scene).expect("checked above"),
@@ -1197,9 +1197,10 @@ impl MapDocument {
                     next += 1;
                     d.set(el, "nodeId", &next.to_string());
                 }
-                d.append_child(parent, el)?;
+                children.push((parent, el));
                 created.push(el);
             }
+            append_all(d, children)?;
             Ok(created)
         })?;
         self.max_node_id = next;
@@ -1214,22 +1215,26 @@ impl MapDocument {
         let persp = self.persp_camera().filter(|_| self.pin_persp);
         let mut slots = Vec::new();
         let mut targets = Vec::with_capacity(moves.len());
+        let mut seen = HashSet::new();
         for &(node, parent) in moves {
             self.check_node(node)?;
             if persp == Some(node) {
                 return Err(SceneError::Invalid("Die Editor-Kamera bleibt am Ende der Szene.".into()));
             }
             let parent = self.scene_parent_el(parent)?;
-            history::structural_slots(&self.doc, node, &mut slots);
-            history::parent_slots(&self.doc, parent, &mut slots);
-            targets.push((node, parent));
+            for parent in self.doc.parent(node).into_iter().chain([parent]) {
+                if seen.insert(parent) {
+                    history::parent_slots(&self.doc, parent, &mut slots);
+                }
+            }
+            history::subtree_slots(&self.doc, node, &mut slots);
+            targets.push((parent, node));
         }
         self.edit_structure(label, slots, |d| {
-            for (node, parent) in targets {
-                let end = d.children(parent).filter(|&c| c != node).count();
-                d.move_node(node, parent, end)?;
+            for &(_, node) in &targets {
+                d.detach(node)?;
             }
-            Ok(())
+            append_all(d, targets)
         })
     }
 
@@ -1319,7 +1324,6 @@ impl MapDocument {
     }
 
     fn execute_batch(&mut self, cmds: impl IntoIterator<Item = Command>) -> Result<Vec<CommandOutput>> {
-        let first = self.history.open.as_ref().map_or(0, |tx| tx.deltas.len());
         let mut outs = Vec::new();
         let mut cmds = cmds.into_iter().peekable();
         while let Some(mut c) = cmds.next() {
@@ -1334,17 +1338,6 @@ impl MapDocument {
                 c = Command::DeleteNodes { nodes };
             }
             outs.extend(std::iter::repeat_n(self.execute(c)?, count));
-        }
-        // Attribute edits of many nodes become one delta, together with the previous step of the same drag.
-        if let Some(tx) = &mut self.history.open {
-            let from = first.min(tx.deltas.len()).saturating_sub(1);
-            if tx.deltas.len() - from > 1 {
-                let steps = tx.deltas.split_off(from);
-                match Delta::squash(steps) {
-                    Ok(delta) => tx.deltas.push(delta),
-                    Err(steps) => tx.deltas.extend(steps),
-                }
-            }
         }
         Ok(outs)
     }
@@ -1373,7 +1366,13 @@ impl MapDocument {
     pub fn with_transaction<T, E>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
         let outer = !self.in_transaction();
         self.begin_transaction(label);
+        let first = self.transaction_len().unwrap_or(0);
+        self.history.nested += 1;
         let r = f(self);
+        self.history.nested -= 1;
+        if self.history.nested == 0 {
+            self.squash_from(first);
+        }
         if outer {
             match &r {
                 Ok(_) => self.commit_transaction(),
@@ -1381,6 +1380,20 @@ impl MapDocument {
             }
         }
         r
+    }
+
+    /// Attribute edits of many nodes since `first` become one delta, together with the previous step of the same drag.
+    /// Only after the outermost batch: edits node by node would otherwise go through all earlier ones each time.
+    fn squash_from(&mut self, first: usize) {
+        let Some(tx) = &mut self.history.open else { return };
+        let from = first.min(tx.deltas.len()).saturating_sub(1);
+        if tx.deltas.len() - from > 1 {
+            let steps = tx.deltas.split_off(from);
+            match Delta::squash(steps) {
+                Ok(delta) => tx.deltas.push(delta),
+                Err(steps) => tx.deltas.extend(steps),
+            }
+        }
     }
 
     /// Undo everything done in the open transaction and drop it.
@@ -2285,6 +2298,24 @@ impl PoseEdit {
             }
         }
     }
+}
+
+/// Append detached elements to their parents, one pass per parent.
+fn append_all(d: &mut Document, children: Vec<(NodeId, NodeId)>) -> Result<()> {
+    let mut blocks: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+    let mut block_of = HashMap::new();
+    for (parent, child) in children {
+        let i = *block_of.entry(parent).or_insert_with(|| {
+            blocks.push((parent, Vec::new()));
+            blocks.len() - 1
+        });
+        blocks[i].1.push(child);
+    }
+    for (parent, children) in blocks {
+        let end = d.children(parent).count();
+        d.insert_children(parent, end, &children)?;
+    }
+    Ok(())
 }
 
 /// Parsing and formatting dominate when dragging many nodes, hence in parallel.

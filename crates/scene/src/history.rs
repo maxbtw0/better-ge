@@ -264,6 +264,8 @@ pub(crate) struct History {
     pub saved_id: u64,
     /// open transaction
     pub open: Option<Step>,
+    /// Running calls of `with_transaction`.
+    pub nested: usize,
 }
 
 impl History {

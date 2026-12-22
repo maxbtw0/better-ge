@@ -20,10 +20,9 @@ impl SceneClipboard {
         let scene = xml.find(xml.root(), "Scene").expect("clipboard scene");
         let mut copies = Vec::with_capacity(roots.len());
         for &root in roots {
-            let copy = xml.copy_subtree(doc, root)?;
-            xml.append_child(scene, copy)?;
-            copies.push(copy);
+            copies.push(xml.copy_subtree(doc, root)?);
         }
+        xml.insert_children(scene, 0, &copies)?;
         let nodes = SceneGraph::build(&xml).order;
         let node_ids: HashSet<u32> = nodes.iter().filter_map(|&node| id_attr(&xml, node)).collect();
         let user_container = xml.find(xml.root(), "UserAttributes").expect("clipboard user attributes");
@@ -32,11 +31,12 @@ impl SceneClipboard {
             for entry in doc.children(container).filter(|&n| doc.tag(n) == "UserAttribute") {
                 if let Some(id) = id_attr(doc, entry).filter(|n| node_ids.contains(n)) {
                     let copy = xml.copy_subtree(doc, entry)?;
-                    xml.append_child(user_container, copy)?;
                     user_attributes.push((copy, id));
                 }
             }
         }
+        let entries: Vec<_> = user_attributes.iter().map(|e| e.0).collect();
+        xml.insert_children(user_container, 0, &entries)?;
         Ok(Self { xml, roots: copies, nodes, user_attributes })
     }
 
@@ -58,14 +58,21 @@ impl SceneClipboard {
         !self.user_attributes.is_empty()
     }
 
-    pub(crate) fn insert(&self, doc: &mut Document, destinations: &[(NodeId, Option<NodeId>)], max_id: u32) -> Result<(Vec<NodeId>, u32), SceneError> {
-        self.insert_with_id(doc, destinations, max_id, None).map(|(nodes, next, _)| (nodes, next))
-    }
-
     /// Replacement keeps the destination ID so external references to the root survive.
     pub(crate) fn insert_with_id(
         &self, doc: &mut Document, destinations: &[(NodeId, Option<NodeId>)],
         max_id: u32, root_id: Option<u32>,
+    ) -> Result<(Vec<NodeId>, u32, HashMap<u32, u32>), SceneError> {
+        let mut copies = Copies::default();
+        let (created, next, remapped) = self.copy_into(doc, destinations, max_id, root_id, &mut copies)?;
+        copies.place(doc)?;
+        Ok((created, next, remapped))
+    }
+
+    /// Detached copies, collected in `copies` until [`Copies::place`].
+    pub(crate) fn copy_into(
+        &self, doc: &mut Document, destinations: &[(NodeId, Option<NodeId>)],
+        max_id: u32, root_id: Option<u32>, copies: &mut Copies,
     ) -> Result<(Vec<NodeId>, u32, HashMap<u32, u32>), SceneError> {
         let mut next = max_id;
         let mut new_ids = HashMap::with_capacity(self.nodes.len());
@@ -92,32 +99,48 @@ impl SceneClipboard {
                     doc.set(cloned, "nodeId", &id.to_string());
                 }
                 if let Some(bones) = self.xml.get_raw(original, "skinBindNodeIds") {
-                    let mut changed = false;
-                    let rewritten = bones
-                        .split_ascii_whitespace()
-                        .map(|part| {
-                            if let Some(new_id) = part.parse::<u32>().ok().and_then(|id| remapped.get(&id)) {
-                                changed = true;
-                                new_id.to_string()
-                            } else {
-                                part.to_string()
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    if changed {
-                        doc.set(cloned, "skinBindNodeIds", &rewritten.join(" "));
+                    if let Some(bones) = i3dxml::replace_ids(bones, |id| remapped.get(&id).copied()) {
+                        doc.set(cloned, "skinBindNodeIds", &bones);
                     }
                 }
             }
-            let index = if let Some(sibling) = after {
-                doc.children(parent).position(|n| n == sibling).expect("valid paste sibling") + 1
-            } else {
-                doc.children(parent).count()
-            };
-            doc.insert_child(parent, index, copy)?;
             created.push(copy);
+            copies.nodes.push((parent, after, copy));
         }
-        if self.has_user_attributes() {
+        for &(entry, id) in &self.user_attributes {
+            let copy = doc.copy_subtree(&self.xml, entry)?;
+            doc.set(copy, "nodeId", &remapped[&id].to_string());
+            copies.user_attributes.push((remapped[&id], copy));
+        }
+        Ok((created, next, remapped))
+    }
+}
+
+/// Copies that still have to be attached, so that each parent is rewritten only once.
+#[derive(Default)]
+pub(crate) struct Copies {
+    /// Parent, sibling to insert after (`None` = at the end), copy.
+    nodes: Vec<(NodeId, Option<NodeId>, NodeId)>,
+    /// `<UserAttribute>` elements with their new node ids.
+    user_attributes: Vec<(u32, NodeId)>,
+}
+
+impl Copies {
+    pub fn place(mut self, doc: &mut Document) -> Result<(), SceneError> {
+        let mut parents: HashMap<NodeId, Vec<(Option<NodeId>, NodeId)>> = HashMap::new();
+        for (parent, after, copy) in self.nodes {
+            parents.entry(parent).or_default().push((after, copy));
+        }
+        for (parent, copies) in parents {
+            let index: HashMap<_, _> = doc.children(parent).enumerate().map(|(i, n)| (n, i + 1)).collect();
+            let mut block: Vec<_> = copies.into_iter().map(|(after, copy)| (after.map_or(usize::MAX, |n| index[&n]), copy)).collect();
+            block.sort_by_key(|b| b.0);
+            for b in &mut block {
+                b.0 = b.0.min(index.len());
+            }
+            doc.insert_children_at(parent, &block)?;
+        }
+        if !self.user_attributes.is_empty() {
             let root = doc.root();
             let container = if let Some(container) = doc.find(root, "UserAttributes") {
                 container
@@ -126,15 +149,12 @@ impl SceneClipboard {
                 doc.append_child(root, container)?;
                 container
             };
-            let mut entries: Vec<_> = self.user_attributes.iter().map(|&(entry, id)| (remapped[&id], entry)).collect();
-            entries.sort_unstable_by_key(|&(id, _)| id);
-            for (id, entry) in entries {
-                let copy = doc.copy_subtree(&self.xml, entry)?;
-                doc.set(copy, "nodeId", &id.to_string());
-                doc.append_child(container, copy)?;
-            }
+            self.user_attributes.sort_by_key(|&(id, _)| id);
+            let entries: Vec<_> = self.user_attributes.into_iter().map(|e| e.1).collect();
+            let end = doc.children(container).count();
+            doc.insert_children(container, end, &entries)?;
         }
-        Ok((created, next, remapped))
+        Ok(())
     }
 }
 

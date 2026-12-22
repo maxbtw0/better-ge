@@ -375,3 +375,18 @@ fn mass_from_mesh_volume() {
     assert!((m.mesh_volume(cube).unwrap().0 - 6.0).abs() < 1e-4);
     assert_eq!(m.mesh_volume(node(&m, "plain")), None, "Shape ohne geladene Geometrie");
 }
+
+/// Kopierte Skins zeigen auf die mitkopierten Bones, auch bei Listen mit Kommas (wie im Basegame).
+#[test]
+fn copied_skins_follow_their_bones_in_both_list_styles() {
+    for (list, sep) in [("2,3", ","), ("2 3", " ")] {
+        let mut map = open(&format!(
+            r#"<i3D name="t" version="1.6"><Scene><TransformGroup name="g" nodeId="1"><TransformGroup name="a" nodeId="2"/><TransformGroup name="b" nodeId="3"/><Shape name="s" nodeId="4" shapeId="1" skinBindNodeIds="{list}"/></TransformGroup></Scene></i3D>"#
+        ));
+        let g = node(&map, "g");
+        let clip = map.copy_subtrees(&[g]).unwrap();
+        let copy = map.insert_copies("copy", &clip, &[(None, Some(g))]).unwrap()[0];
+        let ids: Vec<_> = map.children(copy).iter().map(|&n| map.attr(n, "nodeId").unwrap()).collect();
+        assert_eq!(map.attr(map.children(copy)[2], "skinBindNodeIds"), Some(ids[..2].join(sep)));
+    }
+}

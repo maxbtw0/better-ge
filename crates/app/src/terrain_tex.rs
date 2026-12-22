@@ -165,10 +165,14 @@ impl TerrainTexState {
             self.disp_base = base;
             self.disp_present.clear();
         }
+        // Reglerwerte (Kachelgröße, Übergang …) ändern nur die Layer-Tabelle.
+        let order = |l: &TerrainLayers| l.layers.iter().map(|l| (l.node, l.weight.clone())).collect::<Vec<_>>();
+        if self.layers.as_ref().map(order) != Some(order(&layers)) {
+            self.upload_weights = true;
+            self.color_key = None;
+            self.patches.clear();
+        }
         self.layers = Some(layers);
-        self.upload_weights = true;
-        self.color_key = None;
-        self.patches.clear();
     }
 
     pub fn weights_edited(&mut self, rect: [usize; 4]) {

@@ -762,9 +762,15 @@ impl Document {
 
     /// Insert a block of detached elements at the given element index, in slice order.
     pub fn insert_children(&mut self, parent: NodeId, index: usize, children: &[NodeId]) -> Result<(), EditError> {
+        self.insert_children_at(parent, &children.iter().map(|&c| (index, c)).collect::<Vec<_>>())
+    }
+
+    /// Insert detached elements at several places in one pass. The element indices count the present children and
+    /// must not decrease; entries with the same index keep their order.
+    pub fn insert_children_at(&mut self, parent: NodeId, children: &[(usize, NodeId)]) -> Result<(), EditError> {
         self.check_el(parent)?;
         let mut unique = HashSet::new();
-        for &child in children {
+        for &(_, child) in children {
             self.check_el(child)?;
             if child == self.root {
                 return Err(EditError::IsRoot);
@@ -791,7 +797,7 @@ impl Document {
             .filter(|(_, &c)| self.is_element(c))
             .map(|(i, _)| i)
             .collect();
-        if index > elem_pos.len() {
+        if children.iter().any(|c| c.0 > elem_pos.len()) || !children.is_sorted_by_key(|c| c.0) {
             return Err(EditError::IndexOutOfRange);
         }
         if children.is_empty() {
@@ -820,17 +826,24 @@ impl Document {
             el.selfclose = false;
             el.tail_ws = tail;
         }
-        let pos = if index == 0 { 0 } else { elem_pos[index - 1] + 1 };
-        let mut inserted = Vec::with_capacity(children.len() * 2);
-        for &child in children {
+        let mut inserted = 0;
+        let old = std::mem::take(&mut self.el_mut(parent).children);
+        let mut all = Vec::with_capacity(old.len() + children.len() * 2);
+        for &(index, child) in children {
+            let pos = if index == 0 { 0 } else { elem_pos[index - 1] + 1 };
+            // so far: `taken` old children and two entries per inserted one
+            let taken = all.len() - inserted;
+            all.extend_from_slice(&old[taken..pos]);
             let nl = if top { TOP_NEWLINES.iter().find(|(t, _)| *t == self.tag(child)).map_or(2, |x| x.1) } else { 1 };
             let ws = self.intern(&format!("{}{}", eol.repeat(nl), self.indent(pd + 1)));
             let wsid = self.push(Some(parent), Kind::Text(ws));
-            inserted.extend([wsid, child]);
+            all.extend([wsid, child]);
+            inserted += 2;
             self.nodes[child.index()].parent = parent.0;
             self.reindent(child, pd + 1, &eol);
         }
-        self.el_mut(parent).children.splice(pos..pos, inserted);
+        all.extend_from_slice(&old[all.len() - inserted..]);
+        self.el_mut(parent).children = all;
         Ok(())
     }
 
