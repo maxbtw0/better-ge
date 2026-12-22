@@ -395,15 +395,15 @@ impl WorkspaceLayout {
                 insert_into(self.dock_of_mut(window)?, tab, leaf, split);
                 None
             }
-            DropTarget::NewWindow { pos, size } => Some(self.push_window(vec![tab], Some(pos), size)),
+            DropTarget::NewWindow { pos, size } => Some(self.push_window(vec![tab], Some(pos), size, None)),
         };
         self.os_windows.retain(|w| w.dock.iter_all_tabs().next().is_some());
         new_id
     }
 
-    fn push_window(&mut self, tabs: Vec<Tab>, pos: Option<[f32; 2]>, size: [f32; 2]) -> u64 {
+    fn push_window(&mut self, tabs: Vec<Tab>, pos: Option<[f32; 2]>, size: [f32; 2], origin_node: Option<usize>) -> u64 {
         let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
-        self.os_windows.push(OsWindowLayout { id, dock: with_german_translations(DockState::new(tabs)), pos, size, origin_node: None });
+        self.os_windows.push(OsWindowLayout { id, dock: with_german_translations(DockState::new(tabs)), pos, size, origin_node });
         id
     }
 
@@ -428,7 +428,7 @@ impl WorkspaceLayout {
             .rev()
             .map(|tabs| {
                 let size = tabs[0].floating_size().unwrap_or(if tabs[0] == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] });
-                self.push_window(tabs, pos, size)
+                self.push_window(tabs, pos, size, None)
             })
             .collect()
     }
@@ -450,9 +450,7 @@ impl WorkspaceLayout {
             self.open_or_focus(tab);
             return None;
         }
-        let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
-        self.os_windows.push(OsWindowLayout { id, dock: with_german_translations(DockState::new(vec![tab])), pos, size, origin_node: None });
-        Some(id)
+        Some(self.push_window(vec![tab], pos, size, None))
     }
 
     /// Löst einen Tab aus dem Hauptfenster in ein neues OS-Fenster.
@@ -463,15 +461,7 @@ impl WorkspaceLayout {
         let leaf_survives = self.dock.leaf(path.node_path()).is_ok_and(|l| l.tabs().len() > 1);
         let origin_node = (path.surface == egui_dock::SurfaceIndex::main() && leaf_survives).then_some(path.node.0);
         self.dock.remove_tab(path)?;
-        let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
-        self.os_windows.push(OsWindowLayout {
-            id,
-            dock: with_german_translations(DockState::new(vec![tab])),
-            pos: None,
-            size,
-            origin_node,
-        });
-        Some(id)
+        Some(self.push_window(vec![tab], None, size, origin_node))
     }
 
     /// Dockt alle Tabs eines OS-Fensters wieder ins Hauptfenster an und schließt es.

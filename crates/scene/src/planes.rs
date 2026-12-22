@@ -266,12 +266,7 @@ impl MapDocument {
         self.load_plane(file_id)?;
         let p = self.planes.loaded.get_mut(&file_id).expect("geladen");
         let (iw, ih) = (p.image.width(), p.image.height());
-        let [x, y, w, h] = rect;
-        let (x1, y1) = ((x + w).min(iw), (y + h).min(ih));
-        if x >= x1 || y >= y1 {
-            return Ok(0);
-        }
-        let rect = [x, y, x1 - x, y1 - y];
+        let Some(rect) = crate::terrain_edit::clip(rect, iw, ih) else { return Ok(0) };
         if self.stroke.is_some() {
             // Pinselstrich: Vorher-Zustand kachelweise, Delta erst beim Abschluss (terrain_edit)
             self.stroke_plane_tiles(file_id, rect);

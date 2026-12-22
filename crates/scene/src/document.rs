@@ -18,7 +18,7 @@ use crate::command::{ChangeSet, Command, CommandOutput};
 use crate::graph::{is_scene_node, read_attrs, NodeKind, SceneGraph, StructureEdit};
 use crate::history::{self, Delta, History};
 use crate::math::{fmt_g, fmt_vec3, parse_vec3, Transform};
-use crate::paths::PathConfig;
+use crate::paths::{same_file, PathConfig};
 use crate::render::{ExtractOptions, RenderInstance};
 use crate::selection::Selection;
 use crate::tables::{FileEntry, InstanceParameter, Material, Tables};
@@ -436,14 +436,7 @@ impl MapDocument {
         }
         let delta = history::MeshDelta { shape_id, index, before, after: entity.map(Box::new) };
         self.apply_mesh_delta(&delta, false);
-        match &mut self.history.open {
-            Some(tx) => tx.meshes.push(delta),
-            None => {
-                let mut e = self.history.new_entry("Mesh ändern");
-                e.meshes.push(delta);
-                self.history.push(e);
-            }
-        }
+        self.record_step("Mesh ändern", |step| step.meshes.push(delta));
         Ok(())
     }
 
@@ -624,11 +617,6 @@ impl MapDocument {
     /// World matrices of all scene nodes, parallel to [`nodes`](Self::nodes).
     pub fn world_matrices(&self) -> &[Mat4] {
         &self.graph.world
-    }
-
-    /// Effective visibility of all scene nodes, parallel to [`nodes`](Self::nodes).
-    pub fn visibilities(&self) -> &[bool] {
-        &self.graph.visible
     }
 
     /// Recompute all world matrices from the stored local matrices (normally done incrementally; exposed
@@ -899,19 +887,39 @@ impl MapDocument {
 
     fn record_edit(&mut self, label: impl Into<String>, delta: Delta) {
         self.after_deltas(std::slice::from_ref(&delta));
-        match &mut self.history.open {
-            Some(tx) => {
-                let merged = tx.deltas.last_mut().is_some_and(|last| last.try_merge(&delta));
-                if !merged {
-                    tx.deltas.push(delta);
-                }
+        self.record_step(label, |step| {
+            let merged = step.deltas.last_mut().is_some_and(|last| last.try_merge(&delta));
+            if !merged {
+                step.deltas.push(delta);
             }
+        });
+    }
+
+    /// Add to the open transaction, or to a new undo step without one.
+    fn record_step(&mut self, label: impl Into<String>, add: impl FnOnce(&mut history::Step)) {
+        match &mut self.history.open {
+            Some(tx) => add(tx),
             None => {
                 let mut e = self.history.new_entry(label);
-                e.deltas.push(delta);
+                add(&mut e);
                 self.history.push(e);
             }
         }
+    }
+
+    /// Take a step back (`undo`) or do it again.
+    fn apply_step(&mut self, e: &history::Step, undo: bool) {
+        if undo {
+            e.deltas.iter().rev().for_each(|d| d.undo(&mut self.doc));
+        } else {
+            e.deltas.iter().for_each(|d| d.redo(&mut self.doc));
+        }
+        self.after_deltas(&e.deltas);
+        self.apply_planes(&e.planes, undo);
+        self.apply_splines(&e.splines, undo);
+        self.apply_meshes(&e.meshes, undo);
+        self.apply_rasters(&e.raster, undo);
+        self.apply_xml(&e.xml, undo);
     }
 
     /// Record a structural edit of the elements `slots` as (part of) one undo step.
@@ -923,41 +931,20 @@ impl MapDocument {
 
     pub(crate) fn record_raster_edit(&mut self, label: &str, delta: crate::terrain_edit::RasterDelta) {
         self.revision += 1;
-        match &mut self.history.open {
-            Some(tx) => tx.raster.push(delta),
-            None => {
-                let mut e = self.history.new_entry(label);
-                e.raster.push(delta);
-                self.history.push(e);
-            }
-        }
+        self.record_step(label, |step| step.raster.push(delta));
     }
 
     pub(crate) fn record_plane_edit(&mut self, label: &str, delta: crate::planes::PlaneDelta) {
         self.revision += 1;
-        match &mut self.history.open {
-            Some(tx) => tx.planes.push(delta),
-            None => {
-                let mut e = self.history.new_entry(label);
-                e.planes.push(delta);
-                self.history.push(e);
-            }
-        }
+        self.record_step(label, |step| step.planes.push(delta));
     }
 
     pub(crate) fn record_xml_edit(&mut self, label: &str, delta: history::XmlDelta) {
         self.revision += 1;
-        match &mut self.history.open {
-            Some(tx) => match tx.xml.last_mut() {
-                Some(last) => last.after = delta.after,
-                None => tx.xml.push(delta),
-            },
-            None => {
-                let mut e = self.history.new_entry(label);
-                e.xml.push(delta);
-                self.history.push(e);
-            }
-        }
+        self.record_step(label, |step| match step.xml.last_mut() {
+            Some(last) => last.after = delta.after,
+            None => step.xml.push(delta),
+        });
     }
 
     fn apply_xml(&mut self, deltas: &[history::XmlDelta], undo: bool) {
@@ -1400,15 +1387,7 @@ impl MapDocument {
     pub fn cancel_transaction(&mut self) {
         self.cancel_stroke();
         if let Some(e) = self.history.open.take() {
-            self.apply_rasters(&e.raster, true);
-            for d in e.deltas.iter().rev() {
-                d.undo(&mut self.doc);
-            }
-            self.after_deltas(&e.deltas);
-            self.apply_planes(&e.planes, true);
-            self.apply_splines(&e.splines, true);
-            self.apply_meshes(&e.meshes, true);
-            self.apply_xml(&e.xml, true);
+            self.apply_step(&e, true);
         }
     }
 
@@ -1441,15 +1420,7 @@ impl MapDocument {
     pub fn undo(&mut self) -> bool {
         self.commit_transaction();
         let Some(e) = self.history.undo.pop() else { return false };
-        for d in e.deltas.iter().rev() {
-            d.undo(&mut self.doc);
-        }
-        self.after_deltas(&e.deltas);
-        self.apply_planes(&e.planes, true);
-        self.apply_splines(&e.splines, true);
-        self.apply_meshes(&e.meshes, true);
-        self.apply_rasters(&e.raster, true);
-        self.apply_xml(&e.xml, true);
+        self.apply_step(&e, true);
         self.history.redo.push(e);
         true
     }
@@ -1457,15 +1428,7 @@ impl MapDocument {
     pub fn redo(&mut self) -> bool {
         self.commit_transaction();
         let Some(e) = self.history.redo.pop() else { return false };
-        for d in &e.deltas {
-            d.redo(&mut self.doc);
-        }
-        self.after_deltas(&e.deltas);
-        self.apply_planes(&e.planes, false);
-        self.apply_splines(&e.splines, false);
-        self.apply_meshes(&e.meshes, false);
-        self.apply_rasters(&e.raster, false);
-        self.apply_xml(&e.xml, false);
+        self.apply_step(&e, false);
         self.history.undo.push(e);
         true
     }
@@ -2334,11 +2297,19 @@ fn write_transform(d: &mut Document, n: NodeId, t: &Transform) {
     PoseEdit::new(d, n, t).write(d, n);
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => std::path::absolute(a).ok() == std::path::absolute(b).ok(),
+/// Mod- oder Map-XML lesen (Kodierung bleibt für [`save_xml`] erhalten).
+pub(crate) fn load_xml(path: &Path) -> Result<Document> {
+    let bytes = std::fs::read(path).map_err(|e| SceneError::Io { path: path.to_path_buf(), source: e })?;
+    Document::from_xml_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))
+}
+
+/// XML schreiben, nicht in geschützte Ordner.
+pub(crate) fn save_xml(doc: &Document, path: &Path, paths: &PathConfig) -> Result<()> {
+    if paths.is_protected(path) {
+        return Err(SceneError::ProtectedPath(path.to_path_buf()));
     }
+    let bytes = doc.to_bytes().map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+    write_atomic(path, &bytes)
 }
 
 /// See [`MapDocument::file_ref`].

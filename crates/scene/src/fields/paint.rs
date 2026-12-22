@@ -63,9 +63,15 @@ impl MapDocument {
     pub fn terrain_frame(&self) -> Option<TerrainFrame> {
         let t = self.terrain_node()?;
         let doc = self.document();
-        let upp = doc.get(t, "unitsPerPixel").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(1.0);
-        let hm = doc.get(t, "heightMapId").and_then(|v| v.trim().parse::<u32>().ok()).and_then(|id| self.file(id))?;
-        let (w, h) = terrain::png_io::image_size(&hm.path).ok()?;
+        let (upp, _) = self.terrain_scale(t);
+        let (w, h) = match self.heightmap() {
+            Some(g) => (g.width, g.height),
+            None => {
+                let hm = doc.get(t, "heightMapId").and_then(|v| v.trim().parse::<u32>().ok()).and_then(|id| self.file(id))?;
+                let (w, h) = terrain::png_io::image_size(&hm.path).ok()?;
+                (w as usize, h as usize)
+            }
+        };
         let origin = self.world_matrix(t).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate());
         Some(TerrainFrame { size: (w.max(h).saturating_sub(1)) as f32 * upp, origin: Vec2::new(origin.x, origin.z) })
     }

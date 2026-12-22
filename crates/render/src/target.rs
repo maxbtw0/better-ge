@@ -121,11 +121,6 @@ impl RenderTarget {
         true
     }
 
-    /// Beginnt einen Pass, der Farbe (mit MSAA-Resolve) und Tiefe löscht.
-    pub fn begin_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, clear: [f64; 4]) -> wgpu::RenderPass<'e> {
-        self.begin_opaque_pass(encoder, clear, false)
-    }
-
     pub(crate) fn begin_opaque_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, clear: [f64; 4], keep: bool) -> wgpu::RenderPass<'e> {
         let resolve = if keep { &self.water_input.as_ref().expect("Wasserressourcen vor dem opaken Pass").view } else { &self.resolved_view };
         self.begin_viewport_pass(encoder, wgpu::LoadOp::Clear(wgpu::Color { r: clear[0], g: clear[1], b: clear[2], a: clear[3] }), resolve, false, keep)

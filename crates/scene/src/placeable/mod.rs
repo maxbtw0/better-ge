@@ -46,8 +46,7 @@ const TEMPLATE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no
 
 impl PlaceableXml {
     pub fn load(path: &Path, source: XmlSource) -> Result<PlaceableXml> {
-        let bytes = std::fs::read(path).map_err(|e| SceneError::Io { path: path.to_path_buf(), source: e })?;
-        let doc = Document::from_xml_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+        let doc = crate::document::load_xml(path)?;
         Self::from_document(doc, path, source)
     }
 
@@ -81,7 +80,7 @@ impl PlaceableXml {
     pub fn i3d_filename(&self) -> Option<String> {
         let base = self.doc.find(self.doc.root(), "base")?;
         let f = self.doc.find(base, "filename")?;
-        element_text(&self.doc, f)
+        self.doc.element_text(f)
     }
 
     /// `type`-Attribut der Wurzel (z. B. `simplePlaceable`, `silo`, `husbandryAnimals`).
@@ -231,21 +230,10 @@ impl PlaceableXml {
     }
 
     pub(crate) fn write(&mut self, paths: &crate::PathConfig) -> Result<()> {
-        if paths.is_protected(&self.path) {
-            return Err(SceneError::ProtectedPath(self.path.clone()));
-        }
-        let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("{}: {e}", self.path.display())))?;
-        crate::document::write_atomic(&self.path, &bytes)?;
+        crate::document::save_xml(&self.doc, &self.path, paths)?;
         self.dirty = false;
         Ok(())
     }
-}
-
-/// Textinhalt eines Elements (`<filename>x.i3d</filename>`), getrimmt.
-pub(crate) fn element_text(doc: &Document, el: NodeId) -> Option<String> {
-    let s: String = doc.child_nodes(el).iter().filter_map(|&c| doc.text(c)).collect();
-    let s = i3dxml::unescape(s.trim()).into_owned();
-    (!s.is_empty()).then_some(s)
 }
 
 /// Mapping-ID aus einem Node-Namen (Leerzeichen und XML-kritische Zeichen ersetzt).

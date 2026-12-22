@@ -7,11 +7,7 @@ pub(super) use fs22::Dialog;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn descriptor(scene: &Path) -> Option<PathBuf> {
-    scene
-        .ancestors()
-        .skip(1)
-        .map(|p| p.join("modDesc.xml"))
-        .find(|p| p.is_file())
+    scene::paths::mod_root(scene).map(|p| p.join("modDesc.xml"))
 }
 
 fn files(root: &Path, extension: &str) -> Result<Vec<PathBuf>> {

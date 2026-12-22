@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use i3dxml::Document;
 
+use crate::paths::{mod_root, same_file};
+
 /// Herkunft der Zuordnung.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XmlSource {
@@ -47,14 +49,7 @@ fn parse_placeable(path: &Path) -> Option<Document> {
 
 fn base_filename(doc: &Document) -> Option<String> {
     let base = doc.find(doc.root(), "base")?;
-    super::element_text(doc, doc.find(base, "filename")?)
-}
-
-fn same(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
-    }
+    doc.element_text(doc.find(base, "filename")?)
 }
 
 /// Zeigt `<base><filename>` der XML auf `i3d`? Relative Pfade gelten ab dem Mod-Ordner, ersatzweise ab
@@ -65,7 +60,7 @@ fn points_to(doc: &Document, xml: &Path, i3d: &Path, mod_root: Option<&Path>) ->
         return false;
     }
     let f = f.replace('\\', "/");
-    mod_root.into_iter().chain(xml.parent()).any(|dir| same(&dir.join(&f), i3d))
+    mod_root.into_iter().chain(xml.parent()).any(|dir| same_file(&dir.join(&f), i3d))
 }
 
 fn norm(s: &str) -> String {
@@ -106,10 +101,6 @@ pub(crate) fn similarity(a: &str, b: &str) -> f32 {
 
 /// Ab dieser Ähnlichkeit gilt ein Name als „sehr ähnlich“ (z. B. `shed.i3d` ↔ `shed01.xml`).
 const MIN_SIMILARITY: f32 = 0.75;
-
-fn mod_root(i3d: &Path) -> Option<PathBuf> {
-    i3d.ancestors().skip(1).find(|p| p.join("modDesc.xml").is_file()).map(Path::to_path_buf)
-}
 
 /// Placeable-XML zur i3d suchen.
 pub fn find_placeable_xml(i3d: &Path) -> Option<(PathBuf, XmlSource)> {

@@ -164,7 +164,7 @@ impl Check<'_> {
                     None => [Some(Path::new("")), path.parent()]
                         .into_iter()
                         .flatten()
-                        .find_map(|p| local(&self.root.join(p), name).ok()),
+                        .find_map(|p| local(&self.root.join(p), &name).ok()),
                 })
                 .and_then(|p| Document::load(p).ok());
             for n in doc.iter().filter(|_| model.is_some()) {
@@ -191,7 +191,7 @@ impl Check<'_> {
                             && self.index.is_some_and(|c| {
                                 c.groups
                                     .get("Shop-Kategorien")
-                                    .is_some_and(|g| !g.contains(v))
+                                    .is_some_and(|g| !g.contains(&v))
                             })
                         {
                             self.out
@@ -199,7 +199,7 @@ impl Check<'_> {
                                 .insert(format!("{file} · Shop-Kategorie nicht im Katalog · {v}"));
                         }
                     } else {
-                        self.reference(path, &i3dxml::unescape(v));
+                        self.reference(path, &v);
                     }
                 }
             }

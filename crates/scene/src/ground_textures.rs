@@ -151,16 +151,7 @@ impl MapDocument {
 
     /// Ordner neuer Weight-Maps: wie die erste vorhandene (`$data/maps/x/data/`), sonst `data/` neben der i3d.
     fn weight_dir(&self) -> String {
-        let doc = self.document();
-        let first = self.layers_element().ok().and_then(|ls| {
-            doc.children(ls)
-                .filter(|&c| doc.tag(c) == "Layer")
-                .find_map(|c| doc.get(c, "weightMapId")?.trim().parse::<u32>().ok().and_then(|id| self.file(id)).map(|f| f.filename.clone()))
-        });
-        match first.as_deref().and_then(|f| f.rfind('/')) {
-            Some(i) => first.unwrap()[..=i].to_string(),
-            None => "data/".into(),
-        }
+        self.dir_of_first(self.layers_element().ok(), "Layer", "weightMapId")
     }
 
     /// Legt eine Bodentextur an (ein Undo-Schritt). Rückgabe: Indizes der neuen Layer.
@@ -231,7 +222,7 @@ impl MapDocument {
                 let attrs = vec![
                     ("name".to_string(), cn.clone()),
                     ("layers".to_string(), names.join(";")),
-                    ("noiseFrequency".to_string(), fmt_num(tex.noise_frequency)),
+                    ("noiseFrequency".to_string(), crate::math::fmt_g(tex.noise_frequency)),
                 ];
                 doc.execute(Command::CreateNode { parent: Some(layers_el), index: Some(at), tag: "CombinedLayer".into(), attrs })?;
             }
@@ -443,11 +434,6 @@ fn recount(p: &mut PackedWeights, layers: usize) {
     }
     p.stats.coverage = coverage;
     p.stats.layers_per_texel = per;
-}
-
-fn fmt_num(v: f32) -> String {
-    let s = format!("{v:.3}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 // ------------------------------------------------------------------ Vorlagen (Basegame, Dateien)

@@ -328,17 +328,35 @@ pub fn variant(p: Vec2, n: usize, seed: u32) -> usize {
     (u * n as f32) as usize
 }
 
+impl Dab {
+    /// Texel im Rechteck `r`, die dieser Abdruck trifft (Maske, Pinselform, Rauschen und Dichte), mit Weltposition.
+    fn hits<'a>(&'a self, m: &'a RasterMap, r: [usize; 4], op: PaintOp, mask: Option<&'a [bool]>) -> impl Iterator<Item = (usize, usize, Vec2)> + 'a {
+        let [x0, y0, w, h] = r;
+        (0..w * h).filter(move |&i| mask.is_none_or(|mask| mask[i])).filter_map(move |i| {
+            let (x, y) = (x0 + i % w, y0 + i / w);
+            let pos = m.pos(x, y);
+            let f = self.brush.falloff(pos);
+            if f <= 0.0 {
+                return None;
+            }
+            let k = rate(self.brush.opacity * f * self.noise_at(pos, op == PaintOp::Add), self.dt);
+            (hash01(x as i64, y as i64, self.seed) < k).then_some((x, y, pos))
+        })
+    }
+}
+
 impl MapDocument {
+    /// (`unitsPerPixel`, `heightScale`) des Terrains; fehlende und unmögliche Werte gelten als Standard.
+    pub fn terrain_scale(&self, terrain: i3dxml::NodeId) -> (f32, f32) {
+        let f = |k: &str, d: f32| self.attr(terrain, k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(d);
+        (f("unitsPerPixel", 1.0), f("heightScale", 255.0))
+    }
+
     /// Lage des Terrains (Heightmap angehängt oder PNG-Header lesbar).
     pub fn terrain_geo(&self) -> Option<TerrainGeo> {
         let t = self.terrain_node()?;
-        let f = |k: &str, d: f32| self.attr(t, k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(d);
-        let upp = f("unitsPerPixel", 1.0);
-        let size = match self.heightmap() {
-            Some(g) => (g.width.max(g.height).saturating_sub(1)) as f32 * upp,
-            None => self.terrain_frame()?.size,
-        };
-        Some(TerrainGeo { origin: self.terrain_origin()?, size, units_per_pixel: upp, height_scale: f("heightScale", 255.0) })
+        let (upp, height_scale) = self.terrain_scale(t);
+        Some(TerrainGeo { origin: self.terrain_origin()?, size: self.terrain_frame()?.size, units_per_pixel: upp, height_scale })
     }
 
     fn need_geo(&self) -> Result<(TerrainGeo, RasterMap)> {
@@ -547,44 +565,29 @@ impl MapDocument {
         let layers = layers.to_vec();
         let variant_seed = layers[0] as u32 * 7919 + 17;
         self.edit_weights("Textur malen", rect, move |pw, r| {
-            let [x0, y0, w, h] = r;
-            for y in 0..h {
-                for x in 0..w {
-                    if mask.as_ref().is_some_and(|mk| !mk[y * w + x]) {
-                        continue;
+            for (x, y, pos) in dab.hits(&m, r, op, mask.as_deref()) {
+                let i = y * pw.width + x;
+                match op {
+                    PaintOp::Add => {
+                        let l = layers[variant(pos, layers.len(), variant_seed)] as u8;
+                        pw.indices[i] = [l, 0, 0, 0];
+                        pw.weights[i] = [255, 0, 0, 0];
                     }
-                    let pos = m.pos(x0 + x, y0 + y);
-                    let f = dab.brush.falloff(pos);
-                    if f <= 0.0 {
-                        continue;
-                    }
-                    let k = rate(dab.brush.opacity * f * dab.noise_at(pos, op == PaintOp::Add), dab.dt);
-                    if hash01((x0 + x) as i64, (y0 + y) as i64, dab.seed) >= k {
-                        continue;
-                    }
-                    let i = (y0 + y) * pw.width + x0 + x;
-                    match op {
-                        PaintOp::Add => {
-                            let l = layers[variant(pos, layers.len(), variant_seed)] as u8;
-                            pw.indices[i] = [l, 0, 0, 0];
-                            pw.weights[i] = [255, 0, 0, 0];
+                    PaintOp::Remove => {
+                        let (idx, wt) = (pw.indices[i], pw.weights[i]);
+                        let keep: Vec<(u8, u8)> = (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX && !layers.contains(&(idx[s] as usize))).map(|s| (idx[s], wt[s])).collect();
+                        if keep.len() == (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX).count() {
+                            continue;
                         }
-                        PaintOp::Remove => {
-                            let (idx, wt) = (pw.indices[i], pw.weights[i]);
-                            let keep: Vec<(u8, u8)> = (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX && !layers.contains(&(idx[s] as usize))).map(|s| (idx[s], wt[s])).collect();
-                            if keep.len() == (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX).count() {
-                                continue;
-                            }
-                            let (mut ni, mut nw) = ([0u8; SLOTS], [0u8; SLOTS]);
-                            if keep.is_empty() {
-                                (ni[0], nw[0]) = (FALLBACK_INDEX, 255);
-                            }
-                            for (s, (l, v)) in keep.into_iter().enumerate() {
-                                (ni[s], nw[s]) = (l, v);
-                            }
-                            pw.indices[i] = ni;
-                            pw.weights[i] = nw;
+                        let (mut ni, mut nw) = ([0u8; SLOTS], [0u8; SLOTS]);
+                        if keep.is_empty() {
+                            (ni[0], nw[0]) = (FALLBACK_INDEX, 255);
                         }
+                        for (s, (l, v)) in keep.into_iter().enumerate() {
+                            (ni[s], nw[s]) = (l, v);
+                        }
+                        pw.indices[i] = ni;
+                        pw.weights[i] = nw;
                     }
                 }
             }
@@ -603,28 +606,12 @@ impl MapDocument {
         let paint = *paint;
         let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
         self.edit_plane(paint.file_id, label, rect, |img: &mut PlaneImage, r| {
-            let [x0, y0, w, h] = r;
-            for y in 0..h {
-                for x in 0..w {
-                    if mask.as_ref().is_some_and(|mk| !mk[y * w + x]) {
-                        continue;
-                    }
-                    let pos = m.pos(x0 + x, y0 + y);
-                    let f = dab.brush.falloff(pos);
-                    if f <= 0.0 {
-                        continue;
-                    }
-                    let k = rate(dab.brush.opacity * f * dab.noise_at(pos, op == PaintOp::Add), dab.dt);
-                    if hash01((x0 + x) as i64, (y0 + y) as i64, dab.seed) >= k {
-                        continue;
-                    }
-                    let (px, py) = (x0 + x, y0 + y);
-                    match op {
-                        PaintOp::Add => img.set_bits(px, py, paint.first, paint.num, paint.value),
-                        PaintOp::Remove => {
-                            if paint.remove_where.is_none_or(|b| b.test(img.get(px, py))) {
-                                img.set_bits(px, py, paint.first, paint.num, 0);
-                            }
+            for (x, y, _) in dab.hits(&m, r, op, mask.as_deref()) {
+                match op {
+                    PaintOp::Add => img.set_bits(x, y, paint.first, paint.num, paint.value),
+                    PaintOp::Remove => {
+                        if paint.remove_where.is_none_or(|b| b.test(img.get(x, y))) {
+                            img.set_bits(x, y, paint.first, paint.num, 0);
                         }
                     }
                 }

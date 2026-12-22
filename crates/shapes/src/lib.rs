@@ -60,20 +60,6 @@ impl ShapesFile {
 
     /// Parses all entities; fails on the first payload error.
     pub fn from_raw(raw: RawShapesFile) -> Result<Self> {
-        let (file, errors) = Self::parse_entities(raw, true);
-        match errors.into_iter().next() {
-            Some(e) => Err(e),
-            None => Ok(file),
-        }
-    }
-
-    /// Parses all entities; payloads that fail to parse are kept as [`Entity::Raw`] and their
-    /// errors returned alongside.
-    pub fn from_raw_lenient(raw: RawShapesFile) -> (Self, Vec<Error>) {
-        Self::parse_entities(raw, false)
-    }
-
-    fn parse_entities(raw: RawShapesFile, strict: bool) -> (Self, Vec<Error>) {
         let version = raw.version;
         let total: usize = raw.entities.iter().map(|e| e.data.len()).sum();
         let mut slots: Vec<(usize, RawEntity, Option<Result<Entity>>)> =
@@ -82,21 +68,13 @@ impl ShapesFile {
             *out = Some(Entity::parse(e, version));
         });
         let mut entities = Vec::with_capacity(slots.len());
-        let mut errors = Vec::new();
         for (i, raw_e, res) in slots {
-            match res {
-                Some(Ok(e)) => entities.push(e),
-                Some(Err(err)) => {
-                    errors.push(err.in_entity(i, raw_e.entity_type));
-                    if strict {
-                        break;
-                    }
-                    entities.push(Entity::Raw(raw_e));
-                }
-                None => entities.push(Entity::Raw(raw_e)),
-            }
+            entities.push(match res {
+                Some(res) => res.map_err(|e| e.in_entity(i, raw_e.entity_type))?,
+                None => Entity::Raw(raw_e),
+            });
         }
-        (Self { version: raw.version, seed: raw.seed, entities }, errors)
+        Ok(Self { version: raw.version, seed: raw.seed, entities })
     }
 
     /// Serializes all entities into a container view.

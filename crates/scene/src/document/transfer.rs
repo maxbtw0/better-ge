@@ -18,18 +18,16 @@ const FILE_KEYS: &[&str] = &[
 ];
 type Ids = BTreeMap<u32, u32>;
 
-fn collect(xml: &Document, root: NodeId, keys: &[&str], ids: &mut Ids) -> Result<()> {
+fn collect(xml: &Document, root: NodeId, keys: &[&str], ids: &mut Ids) {
     for n in xml.descendants(root) {
         for &key in keys {
             if let Some(value) = xml.get_raw(n, key) {
-                for part in value.split([',', ' ', '\t', '\n', '\r']).filter(|v| !v.is_empty()) {
-                    let id = part.parse().map_err(|_| SceneError::Invalid(format!("{key} ungültig: {part}")))?;
+                for id in i3dxml::id_list(value).flatten() {
                     ids.insert(id, 0);
                 }
             }
         }
     }
-    Ok(())
 }
 
 fn number(ids: &mut Ids, mut last: u32) -> Result<()> {
@@ -44,13 +42,10 @@ fn rewrite(xml: &mut Document, root: NodeId, keys: &[&str], ids: &Ids) {
     for n in xml.descendants(root).collect::<Vec<_>>() {
         for &key in keys {
             if let Some(value) = xml.get_raw(n, key) {
-                let v = value
-                    .split([',', ' ', '\t', '\n', '\r'])
-                    .filter(|v| !v.is_empty())
-                    .map(|s| ids[&s.parse::<u32>().unwrap()].to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                xml.set(n, key, &v);
+                if i3dxml::id_list(value).flatten().next().is_some() {
+                    let v = i3dxml::map_id_list(value, |_, id| Some(ids[&id?]));
+                    xml.set(n, key, &v);
+                }
             }
         }
     }
@@ -124,12 +119,12 @@ impl MapDocument {
         let mut clip = src.copy_subtrees(roots)?;
         let root = clip.xml.root();
         let (mut files, mut materials, mut shapes) = (Ids::new(), Ids::new(), Ids::new());
-        collect(&clip.xml, root, FILE_KEYS, &mut files)?;
-        collect(&clip.xml, root, &["materialIds", "materialId"], &mut materials)?;
-        collect(&clip.xml, root, &["shapeId"], &mut shapes)?;
+        collect(&clip.xml, root, FILE_KEYS, &mut files);
+        collect(&clip.xml, root, &["materialIds", "materialId"], &mut materials);
+        collect(&clip.xml, root, &["shapeId"], &mut shapes);
         for &id in materials.keys() {
             let mat = src.material(id).ok_or_else(|| SceneError::Invalid(format!("Material {id} fehlt")))?;
-            collect(&src.doc, mat.node, FILE_KEYS, &mut files)?;
+            collect(&src.doc, mat.node, FILE_KEYS, &mut files);
         }
         number(&mut materials, self.next_material_id() - 1)?;
         number(&mut files, self.next_file_id() - 1)?;
@@ -221,5 +216,22 @@ impl MapDocument {
             self.selection.set(nodes.iter().copied());
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_material_ids_keep_their_subset() {
+        let mut xml = Document::parse(r#"<i3D><Shape materialIds="1,,4"/><Shape materialIds="4 1"/><Shape materialIds="x"/></i3D>"#).unwrap();
+        let mut ids = Ids::new();
+        collect(&xml, xml.root(), &["materialIds"], &mut ids);
+        number(&mut ids, 10).unwrap();
+        let root = xml.root();
+        rewrite(&mut xml, root, &["materialIds"], &ids);
+        let lists: Vec<_> = xml.iter_tag("Shape").map(|n| xml.get_raw(n, "materialIds").unwrap()).collect();
+        assert_eq!(lists, ["11,0,12", "12,11", "x"]);
     }
 }

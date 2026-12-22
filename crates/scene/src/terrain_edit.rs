@@ -101,7 +101,8 @@ pub(crate) fn tiles(rect: [usize; 4], width: usize, height: usize) -> impl Itera
     })
 }
 
-pub(crate) fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> [usize; 4] {
+/// Kleinstes Rechteck um beide.
+pub fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> [usize; 4] {
     let Some(a) = a else { return b };
     let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
     let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
@@ -309,22 +310,25 @@ impl MapDocument {
         self.revision += 1;
     }
 
+    /// Dateien aus `saved`, die nicht mehr in `current` stehen, löschen (nie geschützte Pfade).
+    pub(crate) fn delete_removed<'a>(&self, saved: impl Iterator<Item = &'a PathBuf>, current: &[PathBuf]) -> Vec<PathBuf> {
+        let removed = saved.filter(|p| !current.contains(*p) && !self.path_config().is_protected(p) && p.is_file());
+        // Schlägt das Löschen fehl, bleibt nur eine unbenutzte Datei liegen.
+        removed.filter(|p| std::fs::remove_file(p).is_ok()).cloned().collect()
+    }
+
+    /// Ordner neuer Dateien: wie die erste, auf die `attr` der `tag`-Kinder von `parent` zeigt, sonst `data/`.
+    pub(crate) fn dir_of_first(&self, parent: Option<NodeId>, tag: &str, attr: &str) -> String {
+        let doc = self.document();
+        let id = |c: NodeId| doc.get(c, attr)?.trim().parse::<u32>().ok();
+        let files = parent.into_iter().flat_map(|p| doc.children(p)).filter(|&c| doc.tag(c) == tag).filter_map(id).filter_map(|id| self.file(id));
+        let first = files.map(|f| f.filename.as_str()).next();
+        first.and_then(|f| Some(f[..=f.rfind('/')?].to_string())).unwrap_or_else(|| "data/".into())
+    }
+
     /// Weight-Dateien gelöschter Layer entfernen (nur beim Speichern an dieselbe Stelle, nie geschützte Pfade).
     pub(crate) fn delete_removed_weight_files(&mut self) -> Vec<PathBuf> {
-        let current = self.weight_paths();
-        let mut deleted = Vec::new();
-        {
-            for p in self.rasters.saved_weight_files.iter().flatten() {
-                if current.contains(p) || self.path_config().is_protected(p) || !p.is_file() {
-                    continue;
-                }
-                // Schlägt das fehl, bleibt nur eine unbenutzte Datei liegen.
-                if std::fs::remove_file(p).is_ok() {
-                    deleted.push(p.clone());
-                }
-            }
-        }
-        deleted
+        self.delete_removed(self.rasters.saved_weight_files.iter().flatten(), &self.weight_paths())
     }
 
     pub fn terrain_weights(&self) -> Option<&PackedWeights> {

@@ -5,7 +5,7 @@
 //!
 //! Ablauf pro Frame:
 //! 1. [`SceneRenderer::prepare`] (Kamera, geänderte Instanzdaten hochladen, Culling, Draw-Liste),
-//! 2. [`RenderTarget::begin_pass`] + [`SceneRenderer::render`],
+//! 2. [`SceneRenderer::render`] in einen Pass auf das [`RenderTarget`],
 //! 3. [`Blitter::draw`] ins Ausgabebild.
 //!
 //! Geometrie wird CPU-seitig als [`GeometryBatch`] gesammelt (z. B. im Lade-Thread) und auf einmal

@@ -10,6 +10,7 @@
 //! Existing attachments are kept; only missing ones are cooked (GE would otherwise cook them on load with the
 //! warning "Mesh Cooking" and write them on its next save).
 
+use crate::attributes::{rigid_body_of, RigidBody};
 use std::collections::HashMap;
 
 use i3dxml::{Document, NodeId};
@@ -36,41 +37,21 @@ impl CookStats {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rb {
-    Static,
-    Dynamic,
-    Kinematic,
-}
-
-fn rb_type(doc: &Document, n: NodeId) -> Option<Rb> {
-    let t = |k: &str| doc.get_raw(n, k) == Some("true");
-    if t("static") {
-        Some(Rb::Static)
-    } else if t("dynamic") {
-        Some(Rb::Dynamic)
-    } else if t("kinematic") {
-        Some(Rb::Kinematic)
-    } else {
-        None
-    }
-}
-
 /// Required attachments per shapeId, derived from all `<Shape>` nodes below `scene`.
 pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32, CollisionNeed> {
     let mut out: HashMap<u32, CollisionNeed> = HashMap::new();
     let Some(scene) = scene else { return out };
-    let mut stack: Vec<(NodeId, Option<Rb>)> = doc.children(scene).map(|c| (c, None)).collect();
+    let mut stack: Vec<(NodeId, Option<RigidBody>)> = doc.children(scene).map(|c| (c, None)).collect();
     stack.reverse();
     while let Some((n, ancestor)) = stack.pop() {
-        let own = rb_type(doc, n);
+        let own = Some(rigid_body_of(doc, n)).filter(|r| *r != RigidBody::None);
         let compound_child = doc.get_raw(n, "compoundChild") == Some("true");
-        let eff = own.or(if compound_child { Some(ancestor.unwrap_or(Rb::Static)) } else { None });
+        let eff = own.or(if compound_child { Some(ancestor.unwrap_or(RigidBody::Static)) } else { None });
         if doc.tag(n) == "Shape" {
             if let (Some(eff), Some(id)) = (eff, doc.get_raw(n, "shapeId").and_then(|v| v.trim().parse::<u32>().ok())) {
                 let trigger = doc.get_raw(n, "trigger") == Some("true");
                 let need = out.entry(id).or_default();
-                if eff == Rb::Static && !trigger {
+                if eff == RigidBody::Static && !trigger {
                     need.triangle_mesh = true;
                 } else {
                     need.convex_hull = true;

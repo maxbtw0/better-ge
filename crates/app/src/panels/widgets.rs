@@ -157,6 +157,68 @@ impl Thumbs {
     }
 }
 
+/// Einmal im Hintergrund geladene Daten eines Fensters.
+pub struct Background<T> {
+    value: Option<std::sync::Arc<T>>,
+    rx: Option<std::sync::mpsc::Receiver<T>>,
+}
+
+impl<T> Default for Background<T> {
+    fn default() -> Self {
+        Self { value: None, rx: None }
+    }
+}
+
+impl<T: Send + 'static> Background<T> {
+    /// Laden, falls noch nicht geschehen.
+    pub fn start(&mut self, name: &str, load: impl FnOnce() -> T + Send + 'static) {
+        if self.value.is_some() || self.rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let _ = tx.send(load());
+        });
+        self.rx = Some(rx);
+    }
+
+    /// Ergebnis abholen; solange geladen wird, bald neu zeichnen.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.rx else { return };
+        match rx.try_recv() {
+            Ok(v) => {
+                self.value = Some(v.into());
+                self.rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.rx = None,
+        }
+    }
+
+    pub fn get(&self) -> Option<std::sync::Arc<T>> {
+        self.value.clone()
+    }
+
+    #[cfg(test)]
+    pub fn set(&mut self, value: T) {
+        self.value = Some(value.into());
+    }
+}
+
+/// Zeile einer Auswahlliste: Fläche mit Hintergrund (ausgewählt, unter der Maus, sonst `idle`).
+pub fn list_row(ui: &mut egui::Ui, height: f32, selected: bool, idle: egui::Color32, theme: &Theme) -> (egui::Rect, egui::Response) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let fill = if selected {
+        theme.selection_fill(theme.bg_panel)
+    } else if resp.hovered() {
+        theme.widget_hover.c().gamma_multiply(0.6)
+    } else {
+        idle
+    };
+    ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+    (rect, resp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

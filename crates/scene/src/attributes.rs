@@ -251,6 +251,12 @@ pub fn parse_hex(s: &str) -> Option<u32> {
     }
 }
 
+/// Mask typed by the user: always hexadecimal, with or without `0x`.
+pub fn parse_hex_input(s: &str) -> Option<u32> {
+    let s = s.trim();
+    u32::from_str_radix(s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s), 16).ok()
+}
+
 /// GE's mask format (`0x%x`).
 pub fn fmt_hex(v: u32) -> String {
     format!("0x{v:x}")
@@ -388,6 +394,20 @@ pub struct UserAttrEdit {
     pub value: Option<(String, String)>,
 }
 
+/// See [`MapDocument::rigid_body`].
+pub(crate) fn rigid_body_of(d: &i3dxml::Document, node: NodeId) -> RigidBody {
+    let t = |k: &str| d.get_raw(node, k).is_some_and(|v| v.trim() == "true");
+    if t("static") {
+        RigidBody::Static
+    } else if t("dynamic") {
+        RigidBody::Dynamic
+    } else if t("kinematic") {
+        RigidBody::Kinematic
+    } else {
+        RigidBody::None
+    }
+}
+
 fn user_attribute_node_id(d: &i3dxml::Document, el: NodeId) -> Option<u32> {
     d.get_raw(el, "nodeId")?.trim().parse().ok()
 }
@@ -469,16 +489,7 @@ impl MapDocument {
 
     /// Rigid body type from the `static`/`dynamic`/`kinematic` flags (first set flag wins).
     pub fn rigid_body(&self, node: NodeId) -> RigidBody {
-        let t = |k: &str| self.document().get_raw(node, k) == Some("true");
-        if t("static") {
-            RigidBody::Static
-        } else if t("dynamic") {
-            RigidBody::Dynamic
-        } else if t("kinematic") {
-            RigidBody::Kinematic
-        } else {
-            RigidBody::None
-        }
+        rigid_body_of(self.document(), node)
     }
 
     /// Rigid body at all: a type flag or `compoundChild` (compound children carry no type flag in the Basegame,

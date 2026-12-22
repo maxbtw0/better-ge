@@ -67,11 +67,6 @@ impl<T: Pixel> Grid<T> {
     }
 
     #[inline(always)]
-    pub fn in_bounds(&self, x: i64, y: i64) -> bool {
-        x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height
-    }
-
-    #[inline(always)]
     pub fn get(&self, x: usize, y: usize) -> T {
         self.data[self.index(x, y)]
     }

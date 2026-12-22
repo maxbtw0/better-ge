@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
@@ -76,8 +75,7 @@ pub struct GroundTexturesState {
     selected: Option<String>,
     view: View,
     show_existing: bool,
-    catalog: Option<Vec<GroundTemplate>>,
-    catalog_rx: Option<Receiver<Vec<GroundTemplate>>>,
+    catalog: widgets::Background<Vec<GroundTemplate>>,
     thumbs: Thumbs,
     /// (Dokument-Revision, Texel je Layer, Texel gesamt)
     usage: Option<((u64, usize), Vec<u64>, u64)>,
@@ -92,7 +90,7 @@ pub struct GroundTexturesState {
 impl GroundTexturesState {
     /// Andere Map geöffnet.
     pub fn reset(&mut self) {
-        let catalog = self.catalog.take();
+        let catalog = std::mem::take(&mut self.catalog);
         *self = Self { catalog, file_dir: self.file_dir.take(), ..Default::default() };
     }
 }
@@ -113,12 +111,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut Ope
         ui.centered_and_justified(|ui| ui.label(RichText::new("Die Map hat kein Terrain.").weak()));
         return;
     };
-    if let Some(rx) = &st.catalog_rx {
-        if let Ok(c) = rx.try_recv() {
-            st.catalog = Some(c);
-            st.catalog_rx = None;
-        }
-    }
+    st.catalog.poll(ui.ctx());
     refresh_usage(st, map);
     let groups = layers.ground_textures();
     if st.selected.as_ref().is_none_or(|s| !groups.iter().any(|g| &g.name == s)) {
@@ -141,9 +134,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut Ope
             View::AddGame | View::Swap => gallery(ui, st, map, &layers, &groups, theme),
         }
     });
-    if st.catalog_rx.is_some() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-    }
 }
 
 /// Nutzung neu zählen, wenn sich das Dokument geändert hat (nicht während eines Pinselstrichs).
@@ -241,15 +231,7 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
         }
         for g in shown {
             let selected = st.selected.as_deref() == Some(g.name.as_str()) && st.view != View::AddGame;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::click());
-            let fill = if selected {
-                theme.selection_fill(theme.bg_panel)
-            } else if resp.hovered() {
-                theme.widget_hover.c().gamma_multiply(0.6)
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-            ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+            let (rect, resp) = widgets::list_row(ui, 48.0, selected, egui::Color32::TRANSPARENT, theme);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             thumb(&mut child, st, group_diffuse(layers, g), 40.0, egui::Sense::hover(), theme);
             child.add_space(4.0);
@@ -293,15 +275,8 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
 }
 
 fn start_catalog(st: &mut GroundTexturesState, map: &MapDocument) {
-    if st.catalog.is_some() || st.catalog_rx.is_some() {
-        return;
-    }
     let data = map.path_config().data_dir.clone();
-    let (tx, rx) = channel();
-    let _ = std::thread::Builder::new().name("ground-catalog".into()).spawn(move || {
-        let _ = tx.send(scene::ground_textures::basegame_catalog(&data));
-    });
-    st.catalog_rx = Some(rx);
+    st.catalog.start("ground-catalog", move || scene::ground_textures::basegame_catalog(&data));
 }
 
 fn add_from_files(st: &mut GroundTexturesState, map: &mut MapDocument) {
@@ -687,7 +662,7 @@ fn gallery(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
         .color(theme.text_weak.c()),
     );
     ui.separator();
-    let Some(catalog) = st.catalog.clone() else {
+    let Some(catalog) = st.catalog.get() else {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Basegame-Maps werden gelesen…");
@@ -710,7 +685,7 @@ fn gallery(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
     let mut clicked: Option<GroundTemplate> = None;
     egui::ScrollArea::vertical().id_salt("ground-gallery").auto_shrink([false, false]).show(ui, |ui| {
         let mut sources: Vec<&str> = Vec::new();
-        for t in &catalog {
+        for t in catalog.iter() {
             if !sources.contains(&t.source.as_str()) {
                 sources.push(&t.source);
             }

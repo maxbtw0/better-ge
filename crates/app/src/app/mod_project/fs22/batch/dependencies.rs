@@ -324,9 +324,8 @@ pub(super) fn beacon(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> 
     // The FS25 base-game lamps have other nodes, take over their definition.
     let model = xml
         .find(root, "filename")
-        .and_then(|n| xml.child_nodes(n).iter().find_map(|&t| xml.text(t)))
-        .and_then(|v| v.trim().strip_prefix("$data/"))
-        .map(|v| v.replace('\\', "/"));
+        .and_then(|n| xml.element_text(n))
+        .and_then(|v| v.strip_prefix("$data/").map(|v| v.replace('\\', "/")));
     if let Some(model) = model {
         let file = data.join(&model).with_extension("xml");
         if !model.contains("..") && file.is_file() {

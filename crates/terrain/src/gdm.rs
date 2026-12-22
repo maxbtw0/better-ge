@@ -194,6 +194,14 @@ macro_rules! dispatch {
 }
 
 impl GdmImage {
+    /// Alle Pixel als u16; `None` bei mehr als 16 Kanälen.
+    pub fn to_u16(&self) -> Option<Vec<u16>> {
+        match self {
+            GdmImage::U8(g) => Some(g.data.iter().map(|&v| v as u16).collect()),
+            GdmImage::U16(g) => Some(g.data.clone()),
+            GdmImage::U32(_) => None,
+        }
+    }
     pub fn new(size: usize, num_channels: u8) -> Self {
         match num_channels {
             0..=8 => GdmImage::U8(Grid::new(size, size)),
@@ -223,27 +231,8 @@ impl GdmImage {
     pub fn set_bits(&mut self, x: usize, y: usize, first_channel: u32, num_channels: u32, value: u32) {
         dispatch!(self, g => g.set_bits(x, y, first_channel, num_channels, value))
     }
-    pub fn as_u8(&self) -> Option<&Grid<u8>> {
-        if let GdmImage::U8(g) = self { Some(g) } else { None }
-    }
-    pub fn as_u16(&self) -> Option<&Grid<u16>> {
-        if let GdmImage::U16(g) = self { Some(g) } else { None }
-    }
     pub fn as_u32(&self) -> Option<&Grid<u32>> {
         if let GdmImage::U32(g) = self { Some(g) } else { None }
-    }
-    pub fn as_u8_mut(&mut self) -> Option<&mut Grid<u8>> {
-        if let GdmImage::U8(g) = self { Some(g) } else { None }
-    }
-    pub fn as_u16_mut(&mut self) -> Option<&mut Grid<u16>> {
-        if let GdmImage::U16(g) = self { Some(g) } else { None }
-    }
-    pub fn as_u32_mut(&mut self) -> Option<&mut Grid<u32>> {
-        if let GdmImage::U32(g) = self { Some(g) } else { None }
-    }
-    /// Alle Werte als u32 (Kopie).
-    pub fn to_u32_grid(&self) -> Grid<u32> {
-        dispatch!(self, g => Grid::from_vec(g.width, g.height, g.data.iter().map(|v| v.to_u32()).collect()))
     }
 }
 
@@ -589,21 +578,12 @@ impl GdmChunkCache {
         self.mark_dirty_rect(x, y, 1, 1);
     }
 
-    pub fn mark_all_dirty(&mut self) {
-        self.dirty.fill(true);
-    }
-
     pub fn is_dirty(&self, cx: usize, cy: usize) -> bool {
         self.dirty[cy * self.n + cx]
     }
 
     pub fn dirty_count(&self) -> usize {
         self.dirty.iter().filter(|&&d| d).count()
-    }
-
-    /// Kodierte Bytes eines Chunks (Stand der letzten Aktualisierung).
-    pub fn chunk_bytes(&self, cx: usize, cy: usize) -> &[u8] {
-        &self.chunks[cy * self.n + cx]
     }
 
     /// Kodiert alle dirty Chunks neu. Panics, wenn die Geometrie nicht zu `gdm` passt.

@@ -60,14 +60,20 @@ pub struct GpuTerrainLayer {
     pub color: [f32; 4],
 }
 
+impl GpuTerrainLayer {
+    fn new(textures: [Option<TextureId>; 3], displacement: Option<u32>, unit_size: f32, [a, b, c]: [f32; 3], [red, green, blue]: [f32; 3]) -> Self {
+        let [diffuse, normal, height] = textures.map(|t| t.map_or(0, |t| t.0));
+        GpuTerrainLayer {
+            textures: [diffuse, normal, height, displacement.map_or(0, |l| l + 1)],
+            params: [1.0 / unit_size.max(1e-3), a, b, c],
+            color: [red, green, blue, 1.0],
+        }
+    }
+}
+
 impl TerrainLayerDesc {
     pub fn gpu(&self) -> GpuTerrainLayer {
-        let t = |t: Option<TextureId>| t.map_or(0, |t| t.0);
-        GpuTerrainLayer {
-            textures: [t(self.diffuse), t(self.normal), t(self.height), self.displacement.map_or(0, |l| l + 1)],
-            params: [1.0 / self.unit_size.max(1e-3), self.blend_contrast, self.displacement_height, 0.0],
-            color: [self.color[0], self.color[1], self.color[2], 1.0],
-        }
+        GpuTerrainLayer::new([self.diffuse, self.normal, self.height], self.displacement, self.unit_size, [self.blend_contrast, self.displacement_height.max(0.0), 0.0], self.color)
     }
 }
 
@@ -115,12 +121,7 @@ impl Default for GroundLayerDesc {
 
 impl GroundLayerDesc {
     pub fn gpu(&self) -> GpuTerrainLayer {
-        let t = |t: Option<TextureId>| t.map_or(0, |t| t.0);
-        GpuTerrainLayer {
-            textures: [t(self.diffuse), t(self.normal), t(self.height), self.displacement.map_or(0, |l| l + 1)],
-            params: [1.0 / self.unit_size.max(1e-3), self.blend_contrast, self.noise_scale, self.depth.max(0.0)],
-            color: [self.color[0], self.color[1], self.color[2], 1.0],
-        }
+        GpuTerrainLayer::new([self.diffuse, self.normal, self.height], self.displacement, self.unit_size, [self.blend_contrast, self.noise_scale, self.depth.max(0.0)], self.color)
     }
 }
 

@@ -212,9 +212,9 @@ fn terrain_source(map: &MapDocument) -> Result<Option<TerrainSource>, String> {
         .and_then(|v| v.trim().parse().ok())
         .ok_or_else(|| "Terrain ohne heightMapId".to_string())?;
     let file = map.file(file_id).ok_or_else(|| format!("heightMapId {file_id}: kein <File>"))?;
-    let f = |k: &str, d: f32| map.attr(node, k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+    let (units, scale) = map.terrain_scale(node);
     let model = map.world_matrix(node).unwrap_or(Mat4::IDENTITY);
-    Ok(Some(TerrainSource { path: file.path.clone(), scale: f("heightScale", 255.0), units: f("unitsPerPixel", 1.0), model }))
+    Ok(Some(TerrainSource { path: file.path.clone(), scale, units, model }))
 }
 
 fn read_terrain(source: TerrainSource) -> Result<TerrainData, String> {

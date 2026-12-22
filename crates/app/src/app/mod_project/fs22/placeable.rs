@@ -9,10 +9,10 @@ pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Res
     let path = xml
         .iter_tag("i3dMapping")
         .find(|&n| xml.get_raw(n, "id") == Some(reference))
-        .and_then(|n| xml.get_raw(n, "node"))
-        .unwrap_or(reference);
+        .and_then(|n| xml.get(n, "node"))
+        .unwrap_or(reference.into());
     let path = if path.contains('>') {
-        path.to_owned()
+        path.into_owned()
     } else {
         format!("0>{path}")
     };

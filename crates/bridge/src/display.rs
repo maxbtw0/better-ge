@@ -51,10 +51,6 @@ impl SkinMode {
             SkinMode::Merged => "merged",
         }
     }
-
-    pub fn single_bone(self) -> bool {
-        matches!(self, SkinMode::Single | SkinMode::Merged)
-    }
 }
 
 /// Daten eines Vertex im Shape-Raum.

@@ -265,7 +265,7 @@ fn header(data: &Path, target: &str, category: &str, reference: &str) -> Option<
     let field = |tag: &str| catalog::value(&doc, doc.find(store, tag)?);
     let price = field("price")?.parse::<u32>().ok()?;
     if field("category")? != category
-        || field("showInStore") == Some("false")
+        || field("showInStore").as_deref() == Some("false")
         || price == 0
         || !doc
             .iter_tag("inputAttacherJoint")

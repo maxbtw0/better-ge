@@ -97,7 +97,7 @@ impl FoliageMultiLayer {
 /// Neuer Pixelwert beim Umbau `(alte Typ-Kanäle, alte Zustandskanäle)` → `(neue …)`; `remap` ordnet Typindizes neu
 /// zu (`None` = Pixel leeren). Einzeltyp-Layer: Zustand ≠ 0 ⇒ Typ 1.
 fn convert(v: u32, old: (u32, u32), new: (u32, u32), remap: &dyn Fn(u32) -> Option<u32>) -> u32 {
-    let mask = |n: u32| if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
+    let mask = terrain::grid::bit_mask;
     let (t, s) = if old.0 == 0 { (u32::from(v != 0), v & mask(old.1)) } else { (v & mask(old.0), (v >> old.0) & mask(old.1)) };
     if t == 0 {
         return 0;
@@ -167,17 +167,7 @@ impl MapDocument {
 
     /// Gelöschte Foliage-Density-Maps beim Speichern an derselben Stelle entfernen (nie geschützte Pfade).
     pub(crate) fn delete_removed_foliage_files(&mut self) -> Vec<PathBuf> {
-        let current = self.foliage_gdm_paths();
-        let mut deleted = Vec::new();
-        for p in self.planes.saved_foliage_files.iter().flatten() {
-            if current.contains(p) || self.path_config().is_protected(p) || !p.is_file() {
-                continue;
-            }
-            if std::fs::remove_file(p).is_ok() {
-                deleted.push(p.clone());
-            }
-        }
-        deleted
+        self.delete_removed(self.planes.saved_foliage_files.iter().flatten(), &self.foliage_gdm_paths())
     }
 
     pub(crate) fn mark_foliage_files_saved(&mut self) {
@@ -226,16 +216,7 @@ impl MapDocument {
 
     /// Ordner neuer Density Maps: wie die erste vorhandene Foliage-Density-Map, sonst `data/`.
     fn density_dir(&self) -> String {
-        let doc = self.document();
-        let first = self.foliage_system_element().and_then(|fs| {
-            doc.children(fs)
-                .filter(|&m| doc.tag(m) == "FoliageMultiLayer")
-                .find_map(|m| doc.get(m, "densityMapId")?.trim().parse::<u32>().ok().and_then(|id| self.file(id)).map(|f| f.filename.clone()))
-        });
-        match first.as_deref().and_then(|f| f.rfind('/')) {
-            Some(i) => first.unwrap()[..=i].to_string(),
-            None => "data/".into(),
-        }
+        self.dir_of_first(self.foliage_system_element(), "FoliageMultiLayer", "densityMapId")
     }
 
     fn unique_density_filename(&self, dir: &str, name: &str) -> String {

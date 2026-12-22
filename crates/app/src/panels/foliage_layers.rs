@@ -3,7 +3,6 @@
 //! löschen und das Typ-Limit erhöhen. Aufbau wie „Ground Textures“; Logik in `scene::foliage_edit`.
 
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
@@ -74,8 +73,7 @@ pub struct FoliageLayersState {
     only_unused: bool,
     sel: Option<Sel>,
     add: AddForm,
-    catalog: Option<Vec<FoliageTemplate>>,
-    catalog_rx: Option<Receiver<Vec<FoliageTemplate>>>,
+    catalog: widgets::Background<Vec<FoliageTemplate>>,
     /// (Revision, Pixel je Typ je MultiLayer; `None` = Density Map nicht lesbar)
     usage: Option<((u64, Vec<(Option<u32>, u32, usize)>), Vec<Option<Vec<u64>>>)>,
     /// Umbau-Werte (Typ-, Zustandskanäle) für den gewählten Layer.
@@ -87,7 +85,7 @@ pub struct FoliageLayersState {
 
 impl FoliageLayersState {
     pub fn reset(&mut self) {
-        let (catalog, icons) = (self.catalog.take(), std::mem::take(&mut self.icons));
+        let (catalog, icons) = (std::mem::take(&mut self.catalog), std::mem::take(&mut self.icons));
         *self = Self { catalog, icons, ..Default::default() };
     }
 }
@@ -117,12 +115,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
         return;
     }
     let fs = map.foliage_system().unwrap_or_default();
-    if let Some(rx) = &st.catalog_rx {
-        if let Ok(c) = rx.try_recv() {
-            st.catalog = Some(c);
-            st.catalog_rx = None;
-        }
-    }
+    st.catalog.poll(ui.ctx());
     refresh_usage(st, map, &fs);
     st.sel = match st.sel {
         Some(Sel::Layer(i)) if i < fs.multi_layers.len() => st.sel,
@@ -150,9 +143,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
             }
         }
     });
-    if st.catalog_rx.is_some() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-    }
 }
 
 /// Nutzung aller MultiLayer neu zählen, wenn sich das Dokument geändert hat (lädt die Density Maps ins Dokument).
@@ -228,9 +218,7 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
             }
             // Kopf des MultiLayers
             let selected = st.sel == Some(Sel::Layer(i));
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::click());
-            let fill = if selected { theme.selection_fill(theme.bg_panel) } else if resp.hovered() { theme.widget_hover.c().gamma_multiply(0.6) } else { theme.bg_tabbar.c() };
-            ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+            let (rect, resp) = widgets::list_row(ui, 46.0, selected, theme.bg_tabbar.c(), theme);
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
             c.spacing_mut().item_spacing.y = 2.0;
             c.horizontal(|ui| {
@@ -248,9 +236,7 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
             }
             for (t, name) in rows {
                 let selected = st.sel == Some(Sel::Type(i, t));
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
-                let fill = if selected { theme.selection_fill(theme.bg_panel) } else if resp.hovered() { theme.widget_hover.c().gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT };
-                ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+                let (rect, resp) = widgets::list_row(ui, 34.0, selected, egui::Color32::TRANSPARENT, theme);
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 let xml = ml.types[t as usize - 1].xml.clone();
                 plant_icon(&mut c, st, xml.as_deref(), map.path_config(), 30.0, theme);
@@ -272,15 +258,8 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
 }
 
 fn start_catalog(st: &mut FoliageLayersState, map: &MapDocument) {
-    if st.catalog.is_some() || st.catalog_rx.is_some() {
-        return;
-    }
     let data = map.path_config().data_dir.clone();
-    let (tx, rx) = channel();
-    let _ = std::thread::Builder::new().name("foliage-catalog".into()).spawn(move || {
-        let _ = tx.send(scene::foliage_edit::basegame_foliage(&data));
-    });
-    st.catalog_rx = Some(rx);
+    st.catalog.start("foliage-catalog", move || scene::foliage_edit::basegame_foliage(&data));
 }
 
 // ------------------------------------------------------------------ MultiLayer
@@ -514,23 +493,21 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
         }
         let needle = st.search.to_lowercase();
         egui::ScrollArea::vertical().id_salt("foliage-catalog").auto_shrink([false, false]).show(ui, |ui| {
-            let Some(cat) = st.catalog.clone() else {
+            let Some(cat) = st.catalog.get() else {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Basegame-Foliage wird gelesen…");
                 });
                 return;
             };
-            for t in cat {
+            for t in cat.iter() {
                 let used = existing.contains(&t.filename.to_ascii_lowercase());
                 if (used && !st.add.show_existing) || (!needle.is_empty() && !t.filename.to_lowercase().contains(&needle)) {
                     continue;
                 }
                 let on = st.add.template.as_ref().is_some_and(|x| x.filename == t.filename);
                 let rel = t.filename.trim_start_matches("$data/foliage/").to_string();
-                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
-                let fill = if on { theme.selection_fill(theme.bg_panel) } else if r.hovered() { theme.widget_hover.c().gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT };
-                ui.painter().rect_filled(rect, theme.compact_radius(), fill);
+                let (rect, r) = widgets::list_row(ui, 34.0, on, egui::Color32::TRANSPARENT, theme);
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 plant_icon(&mut c, st, Some(&t.path), map.path_config(), 30.0, theme);
                 c.add_space(4.0);
@@ -540,7 +517,7 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
                 }
                 let r = r.on_hover_text(format!("{} Zustandskanäle · {}", t.state_channels, t.states.join(", ")));
                 if r.clicked() {
-                    select_template(st, fs, t);
+                    select_template(st, fs, t.clone());
                 }
             }
         });
@@ -701,7 +678,7 @@ mod tests {
         assert!(has("Limit erhöhen → 3 Typen"), "{t:?}");
         // Hinzufügen-Formular: Vorlage in den vollen Layer → Fehlermeldung mit Limit-Button
         st.sel = Some(Sel::Add);
-        st.catalog = Some(Vec::new());
+        st.catalog.set(Vec::new());
         let tpl = FoliageTemplate { name: "oat".into(), filename: "$data/foliage/oat/oat.xml".into(), path: "x".into(), state_channels: 2, states: vec!["a".into()] };
         st.add.template = Some(tpl);
         st.add.name = "oat".into();

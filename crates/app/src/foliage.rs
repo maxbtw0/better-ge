@@ -44,17 +44,12 @@ pub fn node_at(doc: &MapDocument, path: &[u32]) -> Option<NodeId> {
     rest.iter().try_fold(*doc.roots().get(root as usize)?, |n, &i| doc.children_iter(n).nth(i as usize))
 }
 
-/// Density Map als u16-Pixel (bis 16 Kanäle).
-fn load_density(path: &Path, type_bits: u32) -> Result<DensityMap, String> {
+/// Density Map als (Kantenlänge, u16-Pixel zeilenweise), bis 16 Kanäle.
+pub fn load_density(path: &Path) -> Result<(u32, Vec<u16>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let gdm = terrain::Gdm::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let size = gdm.size() as u32;
-    let data: Vec<u16> = match gdm.image {
-        terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
-        terrain::GdmImage::U16(g) => g.data,
-        terrain::GdmImage::U32(_) => return Err(format!("{}: mehr als 16 Kanäle", path.display())),
-    };
-    Ok(DensityMap { size, data: Arc::new(data), type_bits })
+    let data = gdm.image.to_u16().ok_or_else(|| format!("{}: mehr als 16 Kanäle", path.display()))?;
+    Ok((gdm.size() as u32, data))
 }
 
 /// Density Maps, die das Dokument schon geladen (und ggf. geändert oder neu angelegt) hat – haben Vorrang vor der Platte.
@@ -63,11 +58,7 @@ pub fn document_densities(map: &MapDocument, fs: &FoliageSystem) -> HashMap<Path
     for ml in &fs.multi_layers {
         let (Some(id), Some(gdm)) = (ml.file_id, ml.gdm_path()) else { continue };
         let Some(scene::PlaneImage::Gdm(g)) = map.plane(id) else { continue };
-        let data: Vec<u16> = match &g.image {
-            terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
-            terrain::GdmImage::U16(g) => g.data.clone(),
-            terrain::GdmImage::U32(_) => continue,
-        };
+        let Some(data) = g.image.to_u16() else { continue };
         out.insert(gdm, DensityMap { size: g.size() as u32, data: Arc::new(data), type_bits: ml.num_type_index_channels });
     }
     out
@@ -85,7 +76,7 @@ pub fn load(fs: &FoliageSystem, paths: &PathConfig, densities: &HashMap<PathBuf,
     let mut layers = Vec::new();
     for ml in &fs.multi_layers {
         let Some(gdm) = ml.gdm_path() else { continue };
-        let density = match densities.get(&gdm).cloned().map_or_else(|| load_density(&gdm, ml.num_type_index_channels), Ok) {
+        let density = match densities.get(&gdm).cloned().map_or_else(|| load_density(&gdm).map(|(size, data)| DensityMap { size, data: Arc::new(data), type_bits: ml.num_type_index_channels }), Ok) {
             Ok(d) => d,
             Err(e) => {
                 warnings.push(format!("Density Map {e}"));

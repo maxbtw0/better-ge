@@ -2660,11 +2660,7 @@ fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) 
 /// kurzen Strichs), sonst einzeln (Undo eines langen Strichs quer über die Map).
 fn coalesce_rects(rects: &[[usize; 4]]) -> Vec<[usize; 4]> {
     let Some(&first) = rects.first() else { return Vec::new() };
-    let u = rects.iter().fold(first, |a, b| {
-        let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
-        let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
-        [x0, y0, x1 - x0, y1 - y0]
-    });
+    let u = rects.iter().fold(first, |a, &b| scene::terrain_edit::union(Some(a), b));
     let sum: usize = rects.iter().map(|r| r[2] * r[3]).sum();
     if u[2] * u[3] <= (512 * 512).max(sum * 2) {
         vec![u]

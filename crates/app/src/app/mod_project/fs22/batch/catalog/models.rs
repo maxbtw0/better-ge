@@ -7,7 +7,7 @@ fn normalized(text: &str) -> String {
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
-fn leaf<'a>(doc: &'a Document, tags: &[&str]) -> Option<&'a str> {
+fn leaf(doc: &Document, tags: &[&str]) -> Option<String> {
     let id = tags.iter().try_fold(doc.root(), |n, t| doc.find(n, t))?;
     value(doc, id)
 }
@@ -48,12 +48,12 @@ impl Model {
         let mut specs = BTreeSet::new();
         if let Some(store) = doc.find(doc.root(), "storeData") {
             if let Some(n) = doc.find(store, "name") {
-                for text in [value(doc, n), doc.get_raw(n, "params")]
+                for text in [value(doc, n), doc.get(n, "params").map(|v| v.into_owned())]
                     .into_iter()
                     .flatten()
                     .filter(|s| !s.starts_with('$'))
                 {
-                    names.insert(normalized(text));
+                    names.insert(normalized(&text));
                 }
             }
             if let Some(n) = doc.find(store, "specs") {
@@ -75,9 +75,9 @@ impl Model {
         Self {
             path: path.into(),
             root: doc.tag(doc.root()).into(),
-            brand: normalized(leaf(doc, &["storeData", "brand"]).unwrap_or("")),
+            brand: normalized(&leaf(doc, &["storeData", "brand"]).unwrap_or_default()),
             kind: doc.get_raw(doc.root(), "type").unwrap_or("").into(),
-            category: leaf(doc, &["storeData", "category"]).unwrap_or("").into(),
+            category: leaf(doc, &["storeData", "category"]).unwrap_or_default(),
             scene: scene(root, path, doc),
             names,
             specs,

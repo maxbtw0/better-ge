@@ -2054,11 +2054,6 @@ impl SceneRenderer {
         self.scene_lines = Some((buf, data.len() as u32));
     }
 
-    /// Anzahl der Linien-Vertices (2 pro Segment).
-    pub fn line_vertex_count(&self) -> u32 {
-        self.scene_lines.as_ref().map_or(0, |l| l.1)
-    }
-
     /// Fähigkeiten des Geräts für Materialtexturen.
     pub fn texture_caps(&self) -> TextureCaps {
         self.pool.caps()
@@ -2403,11 +2398,6 @@ impl SceneRenderer {
         }
         self.cull_dirty = true;
         true
-    }
-
-    /// Anzahl der Meshes in der Arena (nächste Id von [`Self::append_geometry`]).
-    pub fn mesh_count(&self) -> u32 {
-        self.meshes.len() as u32
     }
 
     /// Belegter Grafikspeicher der Geometrie-Arena (Vertices + Indizes, Bytes) und der zuletzt hochgeladenen
@@ -3008,12 +2998,6 @@ impl SceneRenderer {
         self.stats.foliage = self.foliage.stats;
         self.stats.draw_calls += self.foliage.stats.draws;
         self.stats.triangles += self.foliage.stats.triangles;
-    }
-
-    /// Aktuelle Draw-Liste eines Passes (Layout = `DrawIndexedIndirectArgs`), z. B. für einen späteren
-    /// Indirect-Buffer.
-    pub fn draw_commands(&self, pass: MaterialPass, variant: CullVariant) -> &[DrawCommand] {
-        &self.draws[draw_list_index(pass, variant)]
     }
 
     pub fn set_frame_ms(&mut self, ms: f32) {

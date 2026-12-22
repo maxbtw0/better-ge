@@ -127,7 +127,7 @@ impl TerrainTexState {
                     let path = map.path_config().resolve(&map.base_dir(), &def.disk_filename());
                     let (tx, rx) = channel();
                     let _ = std::thread::Builder::new().name("terrain-ground".into()).spawn(move || {
-                        let _ = tx.send(load_ground_map(&path));
+                        let _ = tx.send(crate::foliage::load_density(&path));
                     });
                     ground_file = Some(def.file_id);
                     ground_rx = Some(rx);
@@ -525,18 +525,6 @@ pub fn layer_texture_keys(layers: &TerrainLayers) -> Vec<(PathBuf, bool)> {
     let mut seen = std::collections::HashSet::new();
     keys.retain(|k| seen.insert(k.clone()));
     keys
-}
-
-/// Ground-Density-Map als u16-Werte (Kantenlänge, Werte zeilenweise).
-fn load_ground_map(path: &Path) -> Result<(u32, Vec<u16>), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let gdm = terrain::Gdm::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let data: Vec<u16> = match &gdm.image {
-        terrain::GdmImage::U8(g) => g.data.iter().map(|&v| v as u16).collect(),
-        terrain::GdmImage::U16(g) => g.data.clone(),
-        terrain::GdmImage::U32(_) => return Err(format!("{}: mehr als 16 Kanäle", path.display())),
-    };
-    Ok((gdm.size() as u32, data))
 }
 
 /// Displacement-Maps laden (BC4/PNG → R-Kanal), auf [`DISPLACEMENT_SIZE`]² abtasten.

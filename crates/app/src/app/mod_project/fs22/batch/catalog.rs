@@ -88,12 +88,8 @@ impl Progress {
     }
 }
 
-pub(super) fn value<'a>(doc: &'a Document, n: i3dxml::NodeId) -> Option<&'a str> {
-    doc.child_nodes(n)
-        .iter()
-        .find_map(|&id| doc.text(id))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+pub(super) fn value(doc: &Document, n: i3dxml::NodeId) -> Option<String> {
+    doc.element_text(n)
 }
 
 impl Catalog {
@@ -136,7 +132,7 @@ impl Catalog {
                 for n in doc.children(store) {
                     if doc.tag(n) == "category" {
                         if let Some(v) = value(doc, n) {
-                            self.add("Shop-Kategorien", v);
+                            self.add("Shop-Kategorien", &v);
                         }
                     }
                 }

@@ -129,6 +129,18 @@ fn normalized_forms(path: &Path) -> Vec<String> {
     out
 }
 
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => std::path::absolute(a).ok() == std::path::absolute(b).ok(),
+    }
+}
+
+/// Mod-Ordner einer Datei: der nächste Ordner darüber mit `modDesc.xml`.
+pub fn mod_root(file: &Path) -> Option<PathBuf> {
+    file.ancestors().skip(1).find(|p| p.join("modDesc.xml").is_file()).map(Path::to_path_buf)
+}
+
 /// Without `.` and `..`, purely by name.
 pub fn lexical(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();

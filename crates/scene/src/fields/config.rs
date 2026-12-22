@@ -68,8 +68,7 @@ const EMPTY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\" 
 
 impl FieldsConfig {
     pub fn load(path: &Path) -> Result<FieldsConfig> {
-        let bytes = std::fs::read(path).map_err(|e| SceneError::Io { path: path.to_path_buf(), source: e })?;
-        let doc = Document::from_xml_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+        let doc = crate::document::load_xml(path)?;
         Ok(FieldsConfig { path: path.to_path_buf(), doc, dirty: false })
     }
 
@@ -180,11 +179,7 @@ impl FieldsConfig {
 
     /// Schreibt die Datei (nicht in geschützte Ordner).
     pub fn save(&mut self, paths: &PathConfig) -> Result<()> {
-        if paths.is_protected(&self.path) {
-            return Err(SceneError::ProtectedPath(self.path.clone()));
-        }
-        let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("fields.xml: {e}")))?;
-        crate::document::write_atomic(&self.path, &bytes)?;
+        crate::document::save_xml(&self.doc, &self.path, paths)?;
         self.dirty = false;
         Ok(())
     }
@@ -222,15 +217,8 @@ fn resolve_config_path(paths: &PathConfig, map_xml: &Path, name: &str) -> PathBu
     if name.starts_with("$data") || Path::new(name).is_absolute() {
         return paths.resolve(Path::new(""), name);
     }
-    // Mod-Ordner = nächster Vorfahre mit modDesc.xml
-    let mut d = map_xml.parent();
-    while let Some(dir) = d {
-        if dir.join("modDesc.xml").exists() {
-            return dir.join(name);
-        }
-        d = dir.parent();
-    }
-    map_xml.parent().unwrap_or(Path::new("")).join(name)
+    let base = crate::paths::mod_root(map_xml).or_else(|| map_xml.parent().map(Path::to_path_buf));
+    base.unwrap_or_default().join(name)
 }
 
 /// Früchte der Map: FoliageTypes aller FoliageMultiLayer, deren Foliage-XML ein `<fruitType>` hat.

@@ -14,6 +14,7 @@
 //!   die xz-Distanz (wie GIANTS `lodViewpointToBlockDistance`); im Ausblendbereich landet eine Instanz in beiden
 //!   LODs, der Shader überblendet per Dithering.
 
+use ::terrain::grid::bit_mask;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -179,10 +180,10 @@ impl FoliageDesc {
         }
         let v = v as u32;
         let tb = layer.density.type_bits;
-        let (ty, state_bits) = if tb > 0 { (v & ((1 << tb) - 1), v >> tb) } else { (1, v) };
+        let (ty, state_bits) = if tb > 0 { (v & bit_mask(tb), v >> tb) } else { (1, v) };
         let Some(Some(t)) = ty.checked_sub(1).and_then(|i| layer.types.get(i as usize)) else { return };
         for (si, sl) in t.sublayers.iter().enumerate() {
-            let sv = (state_bits >> sl.channel_offset) & ((1u32 << sl.num_channels.min(16)) - 1);
+            let sv = (state_bits >> sl.channel_offset) & bit_mask(sl.num_channels.min(16));
             if sv > 0 && sl.states.get(sv as usize - 1).is_some_and(|s| s.as_ref().is_some_and(|s| !s.shapes.is_empty())) {
                 out.push((ty, si as u32, sv));
             }

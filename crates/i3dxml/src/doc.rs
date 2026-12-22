@@ -651,11 +651,6 @@ impl Document {
         self.el(id).attrs[idx].quote
     }
 
-    /// `true` if the element is stored as `<Tag .../>`.
-    pub fn is_self_closing(&self, id: NodeId) -> bool {
-        self.el(id).selfclose
-    }
-
     // ------------------------------------------------------------------ attribute edits
 
     /// Change or add an attribute (value is escaped). The existing attribute keeps its position and trivia;
@@ -702,6 +697,13 @@ impl Document {
     }
 
     // ------------------------------------------------------------------ tree edits
+
+    /// Text of an element (`<filename>x.i3d</filename>`), trimmed and unescaped; `None` if empty.
+    pub fn element_text(&self, id: NodeId) -> Option<String> {
+        let s: String = self.child_nodes(id).iter().filter_map(|&c| self.text(c)).collect();
+        let s = crate::unescape(s.trim()).into_owned();
+        (!s.is_empty()).then_some(s)
+    }
 
     /// Create a detached, childless element (insert it with [`insert_child`](Self::insert_child)).
     pub fn create_element(&mut self, tag: &str) -> NodeId {

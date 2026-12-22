@@ -376,9 +376,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
                 let val = if t.is_empty() {
                     Some(FieldValue::Unset)
                 } else {
-                    // Eingabe immer hexadezimal (mit oder ohne 0x)
-                    let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-                    u32::from_str_radix(h, 16).ok().map(FieldValue::Hex)
+                    attributes::parse_hex_input(t).map(FieldValue::Hex)
                 };
                 match val {
                     Some(v) => set_attr(map, node, spec.name, spec.format(&v)),
@@ -740,8 +738,7 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
                 });
                 if let Some(nv) = edit_text(ui, id, &text, 120.0, if dmixed { "Unterschiedlich" } else { "Standard" }, dmixed) {
                     let t = nv.trim();
-                    let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-                    let val = if t.is_empty() { Some(scene::collision::DEFAULT_FILTER) } else { u32::from_str_radix(h, 16).ok() };
+                    let val = if t.is_empty() { Some(scene::collision::DEFAULT_FILTER) } else { attributes::parse_hex_input(t) };
                     match val {
                         Some(v) => set_attr(map, node, spec.name, spec.format(&FieldValue::Hex(v))),
                         None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
@@ -816,10 +813,9 @@ fn mask_dialog(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocumen
                 ui.label(label);
                 if let Some(nv) = commit_edit(ui, ui.id().with(("mask-num", label, v)), &text, 260.0) {
                     let t = nv.trim();
-                    let t = if radix == 16 { t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t) } else { t };
-                    match u32::from_str_radix(t, radix) {
-                        Ok(n) => dlg.value = n,
-                        Err(_) => tracing::warn!("{label}: ungültig: {t:?}"),
+                    match if radix == 16 { attributes::parse_hex_input(t) } else { u32::from_str_radix(t, radix).ok() } {
+                        Some(n) => dlg.value = n,
+                        None => tracing::warn!("{label}: ungültig: {t:?}"),
                     }
                 }
                 ui.end_row();
@@ -999,18 +995,7 @@ fn visibility_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme:
             edit_each(map, node, "Sichtbarkeitsbedingung", |map, n| map.clear_visibility_condition(n));
         }
         ui.end_row();
-        for name in [
-            "minuteOfDayStart",
-            "minuteOfDayEnd",
-            "dayOfYearStart",
-            "dayOfYearEnd",
-            "weatherRequiredMask",
-            "weatherPreventMask",
-            "viewerSpacialityRequiredMask",
-            "viewerSpacialityPreventMask",
-            "renderInvisible",
-            "visibleShaderParameter",
-        ] {
+        for name in attributes::VISIBILITY_CONDITION_ATTRS {
             field_row(ui, map, node, name);
         }
     });

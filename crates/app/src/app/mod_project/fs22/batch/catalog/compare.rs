@@ -161,7 +161,7 @@ impl Evidence {
     }
 }
 
-fn brand(doc: &Document) -> Option<&str> {
+fn brand(doc: &Document) -> Option<String> {
     doc.find(doc.root(), "storeData")
         .and_then(|n| doc.find(n, "brand"))
         .and_then(|n| value(doc, n))
@@ -207,7 +207,7 @@ pub(super) fn run(
                 return Err("unterschiedliche Dokumenttypen".into());
             }
             if let (Some(a), Some(b)) = (brand(&before), brand(&after)) {
-                if !a.eq_ignore_ascii_case(b) {
+                if !a.eq_ignore_ascii_case(&b) {
                     return Err("unterschiedliche Marken".into());
                 }
             }
