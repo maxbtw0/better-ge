@@ -109,7 +109,8 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         .filter(|&i| rs.instances[i].visible && !rs.selection_only(i))
         .map(|i| Template { source: rs.slot_source[i], inst: rs.instances[i], sphere: rs.slot_sphere[i], shape_id: rs.slot_shape[i], decal: rs.slot_decal[i], tris: rs.slot_tris[i] })
         .collect();
-    let decal_meshes = crate::terrain_decals::decal_meshes(&doc, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));
+    let mut decal_meshes = HashMap::new();
+    crate::terrain_decals::add_decal_meshes(&doc, &mut decal_meshes, rs.slot_decal.iter().zip(&rs.slot_shape).filter(|(d, _)| d.is_some()).map(|(_, &s)| s));
     let nested = doc
         .nodes()
         .iter()

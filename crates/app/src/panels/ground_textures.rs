@@ -224,7 +224,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut Ope
 
 /// Nutzung neu zählen, wenn sich das Dokument geändert hat (nicht während eines Pinselstrichs).
 fn refresh_usage(st: &mut GroundTexturesState, map: &MapDocument) {
-    let rev = map.revision();
+    let rev = map.content_revision();
     if st.usage.as_ref().is_some_and(|u| u.0 == rev) || map.in_stroke() {
         return;
     }

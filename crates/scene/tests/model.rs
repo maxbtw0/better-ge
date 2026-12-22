@@ -444,10 +444,48 @@ fn batched_transforms_merge_inside_transaction() {
     assert_eq!(m.local_transform(g).translation, Vec3::new(20.0, 0.0, 0.0));
     assert_eq!(m.local_transform(s2).translation, Vec3::new(20.0, 0.0, 0.0));
     let c = m.take_changes();
-    assert!(c.attributes_changed.contains(&g) && c.attributes_changed.contains(&s2));
+    assert!(c.transforms_changed.contains(&g) && c.transforms_changed.contains(&s2));
     assert!(m.undo());
     assert!(!m.can_undo());
     assert_eq!(text(&m), original);
+}
+
+/// Dragging replaces the previous step: the string buffer must not grow with every frame, components that return
+/// to their start keep their text, and undo stays byte-exact.
+#[test]
+fn dragging_does_not_grow_the_document() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let nodes = [by_name(&m, "g"), by_name(&m, "s2")];
+    let start = nodes.map(|n| m.local_transform(n));
+    let revision = m.content_revision();
+    let step = |m: &mut MapDocument, x: f32| {
+        let moved = |i: usize| Transform { translation: start[i].translation + Vec3::X * x, ..start[i] };
+        m.execute(Command::SetTransforms { nodes: vec![(nodes[0], moved(0)), (nodes[1], moved(1))] }).unwrap();
+    };
+    m.begin_transaction("Ziehen");
+    step(&mut m, 1.0);
+    let len = m.document().text_len();
+    for i in 0..500 {
+        step(&mut m, (i % 9 + 1) as f32);
+    }
+    assert!(m.document().text_len() <= len + 16);
+    assert_eq!(m.content_revision(), revision, "Caches without world matrices stay valid");
+    assert!(m.revision() > revision);
+    let g = m.subtree_revision(nodes[0]);
+    step(&mut m, 77.0);
+    assert_ne!(m.subtree_revision(nodes[0]), g);
+    step(&mut m, 0.0);
+    assert_eq!(text(&m), original);
+    step(&mut m, 2.5);
+    let moved = text(&m);
+    m.commit_transaction();
+    // a later edit appends behind the drag and must not be cut off
+    m.execute(Command::Rename { node: nodes[0], name: "neuer Name".into() }).unwrap();
+    assert!(m.undo() && m.undo());
+    assert_eq!(text(&m), original);
+    assert!(m.redo());
+    assert_eq!(text(&m), moved);
 }
 
 #[test]
@@ -461,7 +499,7 @@ fn change_events_and_modified() {
     assert!(m.is_modified());
     let c = m.take_changes();
     assert!(!c.structure_changed);
-    assert_eq!(c.attributes_changed, [g]);
+    assert!(c.attributes_changed.is_empty(), "moving is no other attribute change");
     assert_eq!(c.transforms_changed.len(), 5, "whole subtree of g");
     assert!(c.transforms_changed.contains(&s2));
     assert!(m.world_matrix(s2).unwrap().transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-6));

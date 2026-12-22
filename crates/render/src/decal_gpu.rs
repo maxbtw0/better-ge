@@ -1,6 +1,8 @@
 //! GPU-Teil der terrainDecal-Projektion (siehe [`crate::decal`]): Vertexpuffer aller Decals, LOD-Karte,
 //! Pipeline (Alpha-Blending, kein Tiefenschreiben, Tiefen-Bias), Culling und Zeichnen nach dem Terrain.
 
+use rayon::prelude::*;
+
 use std::borrow::Cow;
 
 use glam::{Vec3, Vec4};
@@ -47,6 +49,12 @@ pub(crate) struct DecalGpu {
     lod_tex: Option<(wgpu::Texture, u32)>,
     lod_data: Vec<u8>,
     bind_group: Option<wgpu::BindGroup>,
+}
+
+/// Platz für eine Projektion mit `count` Vertices: Beim Ziehen über das Terrain schwankt die Zahl, mit etwas Reserve
+/// behält sie ihren Bereich.
+fn reserve(count: u32) -> u32 {
+    count + count / 2 + 6
 }
 
 impl DecalGpu {
@@ -218,7 +226,7 @@ impl DecalGpu {
             let old = positions.get(&d.slot).map(|&i| &self.ranges[i]);
             let n = d.vertices.len() as u64;
             live = live - old.map_or(0, |r| r.count as u64) * size + n * size;
-            if n > old.map_or(0, |r| r.capacity as u64) { needed += n * size; }
+            if n > old.map_or(0, |r| r.capacity as u64) { needed += reserve(n as u32) as u64 * size; }
         }
         let max = device.limits().max_buffer_size;
         if needed > max || needed.saturating_sub(live) > (live / 3).max(4 << 20) { return false; }
@@ -236,24 +244,25 @@ impl DecalGpu {
             }
             self.vbuf = Some(new);
         }
-        for d in decals {
+        let bounds: Vec<_> = decals.par_iter().map(|d| (!d.vertices.is_empty()).then(|| { let b = d.bounds(); (b.sphere(t), b) })).collect();
+        for (d, bounds) in decals.into_iter().zip(bounds) {
             let old = positions.get(&d.slot).copied();
             let count = d.vertices.len() as u32;
-            if count == 0 {
+            let Some((sphere, bounds)) = bounds else {
                 if let Some(i) = old { self.ranges[i].count = 0; }
                 continue;
-            }
+            };
             let (first, capacity) = match old.map(|i| &self.ranges[i]) {
                 Some(r) if r.capacity >= count => (r.first, r.capacity),
                 _ => {
                     let first = (self.used / size) as u32;
-                    self.used += size * count as u64;
-                    (first, count)
+                    let capacity = reserve(count);
+                    self.used += size * capacity as u64;
+                    (first, capacity)
                 }
             };
             queue.write_buffer(self.vbuf.as_ref().unwrap(), first as u64 * size, bytemuck::cast_slice(&d.vertices));
-            let bounds = d.bounds();
-            let range = DecalRange { first, count, capacity, order: 0, slot: d.slot, sphere: bounds.sphere(t),
+            let range = DecalRange { first, count, capacity, order: 0, slot: d.slot, sphere,
                 layer: d.layer, height: d.height, bounds, samples: d.samples };
             if let Some(i) = old { self.ranges[i] = range; } else { self.ranges.push(range); }
         }

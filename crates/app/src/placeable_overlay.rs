@@ -54,7 +54,7 @@ fn color(kind: AreaKind, alpha: u8) -> Color32 {
 impl PlaceableViewState {
     /// Trigger der zugeordneten XML (zwischengespeichert bis zur nächsten Änderung).
     pub fn triggers(&mut self, o: &OpenMap) -> &[Trigger] {
-        let rev = o.map.revision();
+        let rev = o.map.content_revision();
         if self.cache.as_ref().is_none_or(|(r, _)| *r != rev) {
             let list = o.map.placeable().map(|x| triggers::triggers(&o.map, x)).unwrap_or_default();
             self.cache = Some((rev, list));

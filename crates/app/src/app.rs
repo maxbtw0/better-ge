@@ -9,6 +9,7 @@ use egui_phosphor::regular as icons;
 use scene::{MapDocument, SaveOptions, SceneError};
 
 use crate::actions;
+use crate::bench::Bench;
 use crate::camera::{step_speed, EditorCamera, NavSettings};
 use crate::config::{config_path, AppConfig};
 use crate::keybinds::{Command, Gesture, Keybinds};
@@ -77,48 +78,6 @@ impl FpsCounter {
     }
 }
 
-/// Benchmark (`--bench`): misst Frame-Zeiten über eine feste Dauer und beendet danach das Programm.
-pub struct Bench {
-    pub duration: f64,
-    start: Option<f64>,
-    frames: Vec<f64>,
-    loading: Vec<f64>,
-    ready_frames: u8,
-    /// Noch ausstehende Neuladevorgänge (`--reloads`) und Zeitpunkt der letzten Bereitschaft.
-    reloads: u32,
-    settle: Option<(f64, f64)>,
-}
-
-/// Wartezeit vor der Speichermessung: verzögerte Freigaben (GPU) sind dann durch.
-const MEMORY_SETTLE: f64 = 4.0;
-
-impl Bench {
-    pub fn new(duration: f32, reloads: u32) -> Self {
-        let settle = (reloads > 0).then_some((MEMORY_SETTLE, 0.0));
-        Self { duration: duration as f64, start: None, frames: Vec::new(), loading: Vec::new(), ready_frames: 0, reloads, settle }
-    }
-
-    /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
-    pub fn tick(&mut self, now: f64) -> Option<String> {
-        let start = *self.start.get_or_insert(now);
-        self.frames.push(now);
-        if now - start < self.duration || self.frames.len() < 3 {
-            return None;
-        }
-        let mut dt: Vec<f64> = self.frames.windows(2).map(|w| (w[1] - w[0]) * 1e3).collect();
-        dt.sort_by(|a, b| a.total_cmp(b));
-        let n = dt.len();
-        let avg = (now - start) / n as f64;
-        Some(format!(
-            "Benchmark: {:.1} FPS (Ø {:.2} ms, Median {:.2} ms, P95 {:.2} ms, P99 {:.2} ms) über {n} Frames",
-            1e3 / (avg * 1e3),
-            avg * 1e3,
-            dt[n / 2],
-            dt[n * 95 / 100], dt[n * 99 / 100]
-        ))
-    }
-}
-
 fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Box<dyn std::error::Error>> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
     let mut png = png::Encoder::new(file, image.size[0] as u32, image.size[1] as u32);
@@ -170,6 +129,8 @@ pub struct BetterGeApp {
     force_instance_upload: bool,
     /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
     decals_dirty: bool,
+    /// Einzelne Projektionen, die nach einer Bewegung neu aufs Terrain gelegt werden.
+    decal_queue: crate::terrain_decals::DecalQueue,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
     start_camera: Option<[f32; 5]>,
     active_camera: crate::active_camera::ActiveCamera,
@@ -203,7 +164,7 @@ pub struct BetterGeApp {
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, select, reloads, screenshot, ui_script, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, bench_move, select, reloads, screenshot, ui_script, .. } = cli;
         let ui_script = ui_script.and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| crate::ui_script::UiScript::parse(&t)) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -336,10 +297,11 @@ impl BetterGeApp {
             vertex_check: Default::default(),
             force_instance_upload: false,
             decals_dirty: false,
+            decal_queue: Default::default(),
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
-            bench: bench.map(|d| Bench::new(d, reloads)),
+            bench: bench.map(|d| Bench::new(d, reloads, bench_move)),
             screenshot,
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
@@ -394,6 +356,9 @@ impl BetterGeApp {
 
     fn persist(&mut self) -> bool {
         self.sync_config();
+        if self.bench.is_some() {
+            return true; // Benchmarks lassen Einstellungen und zuletzt geöffnete Dateien unberührt
+        }
         match self.config.save() {
             Ok(()) => true,
             Err(error) => {
@@ -1397,6 +1362,7 @@ impl BetterGeApp {
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
         self.vertex_check = Default::default();
+        self.decal_queue.clear();
         let skin = crate::skinning::Skinning::new(&map, &table);
         self.blender.reset();
         self.replace = None;
@@ -1584,7 +1550,7 @@ impl BetterGeApp {
             o.map.cancel_transaction();
         }
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
-        if viewport.modal_transform.is_none() && o.map.in_transaction() && !self.panels.material.holds_transaction() && !ctx.input(|i| i.pointer.any_down()) {
+        if viewport.modal_transform.is_none() && !self.bench.as_ref().is_some_and(Bench::moving) && o.map.in_transaction() && !self.panels.material.holds_transaction() && !ctx.input(|i| i.pointer.any_down()) {
             o.map.commit_transaction();
         }
         if self.active_camera.sync(&mut o.map, &mut viewport.camera) {
@@ -1630,12 +1596,6 @@ impl BetterGeApp {
             weights_changed.clear();
             ctx.request_repaint();
         }
-        let spline_changes = scene::ChangeSet {
-            structure_changed: changes.structure_changed,
-            attributes_changed: changes.attributes_changed.clone(),
-            splines_changed: changes.splines_changed.clone(),
-            ..Default::default()
-        };
         // Lichter nur neu sammeln, wenn sich ein Licht oder ein Vorfahr eines Lichts geändert hat.
         if changes.structure_changed
             || changes.attributes_changed.iter().chain(&changes.transforms_changed).any(|n| self.panels.viewport.light_nodes.contains(n))
@@ -1737,7 +1697,7 @@ impl BetterGeApp {
                 }
             }
         }
-        if let Some(lines) = self.panels.viewport.splines.lines_if_changed(&o.map, &spline_changes) {
+        if let Some(lines) = self.panels.viewport.splines.lines_if_changed(&o.map, &changes) {
             res.scene.set_lines(&rs.device, &lines);
             ctx.request_repaint();
         }
@@ -1876,7 +1836,7 @@ impl BetterGeApp {
         // terrainDecal-Projektionen: nach Neuaufbau, Terrain-Änderung, Option oder Bewegen eines Decals
         let full_projection = rebuild || terrain.is_some();
         let visibility_changed = std::mem::take(&mut self.decals_dirty);
-        let decals_dirty = full_projection || visibility_changed || !changed_decals.is_empty();
+        let decals_dirty = full_projection || visibility_changed || !changed_decals.is_empty() || !self.decal_queue.is_empty();
         if decals_dirty {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
@@ -1927,13 +1887,10 @@ impl BetterGeApp {
             rebuild = !res.scene.append_scene_instances(first, &o.sync.instances[first..]);
         }
         if !rebuild {
-            for &s in &slots {
-                if appended && s as usize >= first { continue; }
-                if !res.scene.update_instance(s as usize, &o.sync.instances[s as usize]) {
-                    rebuild = true;
-                    break;
-                }
+            if appended {
+                slots.retain(|&s| (s as usize) < first);
             }
+            rebuild = !res.scene.update_instances(&slots, &o.sync.instances);
         }
         if rebuild {
             res.scene.set_scene_instances(&o.sync.instances);
@@ -1942,15 +1899,19 @@ impl BetterGeApp {
             res.scene.set_terrain_transform(&rs.queue, m, vis);
         }
         let mut project_all = full_projection;
-        if !project_all && !changed_decals.is_empty() && res.scene.terrain().is_some() {
-            changed_decals.sort_unstable();
-            changed_decals.dedup();
-            let patches = crate::terrain_decals::build_slots(&o.map, &o.sync, Some(&o.refs), res.scene.terrain(), changed_decals.iter().copied());
-            project_all = patches.len() != changed_decals.len() || !res.scene.patch_terrain_decals(&rs.device, &rs.queue, patches,
-                |slot| o.map.scene_position(o.sync.slot_node[slot as usize]).unwrap_or_default());
+        if let Some(t) = res.scene.shared_terrain().filter(|_| !project_all) {
+            self.decal_queue.push(changed_decals);
+            if !self.decal_queue.is_empty() {
+                project_all = match self.decal_queue.build(&o.map, &mut o.sync, Some(&o.refs), &t) {
+                    Some(patches) => !res.scene.patch_terrain_decals(&rs.device, &rs.queue, patches,
+                        |slot| o.map.scene_position(o.sync.slot_node[slot as usize]).unwrap_or_default()),
+                    None => true,
+                };
+            }
         }
         if project_all {
-            let decals = crate::terrain_decals::build(&o.map, &o.sync, Some(&o.refs), res.scene.terrain());
+            self.decal_queue.clear();
+            let decals = crate::terrain_decals::build(&o.map, &mut o.sync, Some(&o.refs), res.scene.terrain());
             res.scene.set_terrain_decals(&rs.device, &decals);
         }
         ctx.request_repaint();
@@ -2042,7 +2003,13 @@ impl BetterGeApp {
             tracing::info!("{report}");
             eprintln!("{report}");
         }
-        if let Some(report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
+        if let (Some(b), Some(o)) = (&mut self.bench, &mut self.panels.open) {
+            b.move_objects(&mut o.map, &o.sync);
+        }
+        if let Some(mut report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
+            if let (Some(b), Some(o)) = (&mut self.bench, &mut self.panels.open) {
+                report += &b.finish_move(&mut o.map);
+            }
             let s = self.panels.viewport.stats;
             let report = format!(
                 "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms; Schatten {} Caster, {} Draws, {:.2} Mio. Dreiecke; Wasser {} Draws",
@@ -2468,6 +2435,7 @@ impl eframe::App for BetterGeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let frame_start = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.fps.tick(now);
@@ -2573,7 +2541,9 @@ impl eframe::App for BetterGeApp {
         if std::mem::take(&mut self.panels.scenegraph.request_focus) {
             self.focus_selection();
         }
+        let sync_start = std::time::Instant::now();
         self.sync_render(&ctx, frame);
+        let sync_time = sync_start.elapsed();
         // Auch ohne geöffnetes Dokument vorbereiten. Aktive Anforderungen wurden zuerst eingereiht.
         if let (Some(preload), Some(rs)) = (&mut self.preload, &self.render_state) {
             let mut r = rs.renderer.write();
@@ -2596,6 +2566,9 @@ impl eframe::App for BetterGeApp {
 
         if self.config.continuous_repaint {
             ctx.request_repaint();
+        }
+        if let Some(b) = &mut self.bench {
+            b.cpu(frame_start.elapsed(), sync_time, &self.panels.viewport.stats);
         }
         self.run_bench(&ctx, now);
         self.run_ui_script(&ctx);
@@ -2788,7 +2761,7 @@ mod tests {
 
     #[test]
     fn bench_reports_after_duration() {
-        let mut b = Bench::new(1.0, 0);
+        let mut b = Bench::new(1.0, 0, 0);
         let mut out = None;
         for i in 0..=100 {
             out = b.tick(i as f64 * 0.01);

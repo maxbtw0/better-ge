@@ -52,7 +52,7 @@ pub fn skin_bones(map: &MapDocument) -> HashSet<NodeId> {
     out
 }
 
-/// [`skin_bones`], neu berechnet bei jeder Revision der Map.
+/// [`skin_bones`], neu berechnet bei jeder inhaltlichen Änderung der Map (Verschieben zählt nicht).
 #[derive(Default)]
 pub struct BoneCache {
     revision: Option<u64>,
@@ -61,8 +61,8 @@ pub struct BoneCache {
 
 impl BoneCache {
     pub fn get(&mut self, map: &MapDocument) -> &HashSet<NodeId> {
-        if self.revision != Some(map.scene_revision()) {
-            self.revision = Some(map.scene_revision());
+        if self.revision != Some(map.content_revision()) {
+            self.revision = Some(map.content_revision());
             self.bones = skin_bones(map);
         }
         &self.bones

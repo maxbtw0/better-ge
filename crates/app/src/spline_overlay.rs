@@ -92,10 +92,14 @@ pub struct SplineViewState {
     pub drag: Option<PointDrag>,
     /// Lokale Polylinien je shapeId (für die GPU-Linien).
     polylines: HashMap<u32, Vec<Vec3>>,
-    /// Stand der hochgeladenen Linien: (Revision, Auswahl).
-    uploaded: Option<(u64, Vec<NodeId>)>,
-    /// Alle Spline-Shape-Nodes (neu bei Struktur-/Attributänderungen).
+    /// Ausgewählte Splines beim letzten Hochladen der Linien (`None` = noch nichts hochgeladen).
+    uploaded: Option<Vec<NodeId>>,
+    /// Alle Spline-Shape-Nodes in Szenenreihenfolge (neu bei Struktur-/Attributänderungen).
     nodes: Option<Vec<NodeId>>,
+}
+
+fn spline_nodes(map: &MapDocument) -> Vec<NodeId> {
+    map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect()
 }
 
 /// Ausgewertete, ausgewählte Spline (Weltkoordinaten).
@@ -281,11 +285,15 @@ impl SplineViewState {
         if changes.structure_changed || !changes.attributes_changed.is_empty() {
             self.nodes = None;
         }
-        let key = (map.scene_revision(), map.selection.nodes().to_vec());
-        if self.uploaded.as_ref() == Some(&key) {
+        let mut changed = self.nodes.is_none() || !changes.splines_changed.is_empty();
+        let nodes = self.nodes.get_or_insert_with(|| spline_nodes(map));
+        // `transforms_changed` ist sortiert; meist gibt es viel weniger Splines als bewegte Nodes.
+        changed |= nodes.iter().any(|n| changes.transforms_changed.binary_search(n).is_ok());
+        let selected: Vec<NodeId> = nodes.iter().copied().filter(|&n| map.selection.contains(n)).collect();
+        if !changed && self.uploaded.as_ref() == Some(&selected) {
             return None;
         }
-        self.uploaded = Some(key);
+        self.uploaded = Some(selected);
         Some(self.build_lines(map))
     }
 
@@ -298,7 +306,7 @@ impl SplineViewState {
     /// Sichtbare Spline, deren Kurve am Bildschirm höchstens `PICK_PX` von `mouse` entfernt ist
     /// (Ansicht → Auswählbar → Splines). Bei mehreren gewinnt die der Kamera nächste.
     pub fn pick_line(&mut self, map: &MapDocument, view: &View, mouse: Vec2) -> Option<(NodeId, f32)> {
-        let nodes = self.nodes.get_or_insert_with(|| map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect());
+        let nodes = self.nodes.get_or_insert_with(|| spline_nodes(map));
         let mut best: Option<(f32, NodeId, f32)> = None;
         for &n in nodes.iter() {
             if !map.is_node(n) || !map.is_visible(n) {
@@ -330,7 +338,7 @@ impl SplineViewState {
 
     fn build_lines(&mut self, map: &MapDocument) -> Vec<LineSegment> {
         let mut out = Vec::new();
-        let nodes = self.nodes.get_or_insert_with(|| map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect());
+        let nodes = self.nodes.get_or_insert_with(|| spline_nodes(map));
         for &n in nodes.iter() {
             if !map.is_node(n) {
                 continue;

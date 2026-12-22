@@ -73,9 +73,8 @@ impl DecalMesh {
     }
 }
 
-/// CPU-Geometrie der angegebenen Shapes eines Dokuments.
-pub fn decal_meshes(doc: &MapDocument, shape_ids: impl IntoIterator<Item = u32>) -> HashMap<u32, Arc<DecalMesh>> {
-    let mut out = HashMap::new();
+/// Ergänzt `out` um die CPU-Geometrie der angegebenen Shapes eines Dokuments.
+pub fn add_decal_meshes(doc: &MapDocument, out: &mut HashMap<u32, Arc<DecalMesh>>, shape_ids: impl IntoIterator<Item = u32>) {
     for id in shape_ids {
         if let std::collections::hash_map::Entry::Vacant(entry) = out.entry(id) {
             if let Some(mesh) = doc.shape_entity(id).and_then(|e| e.as_mesh()) {
@@ -83,25 +82,73 @@ pub fn decal_meshes(doc: &MapDocument, shape_ids: impl IntoIterator<Item = u32>)
             }
         }
     }
-    out
+}
+
+/// Bewegte oder neu geladene Projektionen, die noch neu aufs Terrain gelegt werden müssen. Beim Verschieben sehr
+/// vieler Decals verteilt sich das reihum über mehrere Bilder, statt die Oberfläche anzuhalten.
+#[derive(Default)]
+pub struct DecalQueue {
+    slots: std::collections::VecDeque<usize>,
+    queued: std::collections::HashSet<usize>,
+}
+
+impl DecalQueue {
+    /// Zeit pro Bild fürs Projizieren.
+    const BUDGET: std::time::Duration = std::time::Duration::from_micros(1500);
+    const BATCH: usize = 32;
+
+    pub fn push(&mut self, slots: impl IntoIterator<Item = usize>) {
+        self.slots.extend(slots.into_iter().filter(|s| self.queued.insert(*s)));
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.queued.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// Die nächsten Projektionen (mindestens eine Portion). `None`, wenn eine nicht gebaut werden konnte und deshalb
+    /// alle neu nötig sind.
+    pub fn build(&mut self, map: &MapDocument, sync: &mut RenderSync, refs: Option<&RefLibrary>, terrain: &TerrainData) -> Option<Vec<TerrainDecal>> {
+        let start = std::time::Instant::now();
+        let mut out = Vec::new();
+        while !self.slots.is_empty() && (out.is_empty() || start.elapsed() < Self::BUDGET) {
+            let batch: Vec<usize> = self.slots.drain(..self.slots.len().min(Self::BATCH)).collect();
+            for s in &batch {
+                self.queued.remove(s);
+            }
+            let built = build_slots(map, sync, refs, Some(terrain), batch.iter().copied());
+            if built.len() != batch.len() {
+                return None;
+            }
+            out.extend(built);
+        }
+        Some(out)
+    }
 }
 
 /// Projektionen aller terrainDecal-Slots (Map + Referenz-Inhalte). Leer ohne Terrain.
-pub fn build(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>) -> Vec<TerrainDecal> {
-    let slots = sync.slot_decal.iter().enumerate().filter_map(|(s, d)| d.map(|_| s));
-    build_slots(map, sync, refs, terrain, slots)
+pub fn build(map: &MapDocument, sync: &mut RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>) -> Vec<TerrainDecal> {
+    let slots: Vec<usize> = sync.slot_decal.iter().enumerate().filter_map(|(s, d)| d.map(|_| s)).collect();
+    build_slots(map, sync, refs, terrain, slots.into_iter())
 }
 
-pub fn build_slots(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>,
+fn build_slots(map: &MapDocument, sync: &mut RenderSync, refs: Option<&RefLibrary>, terrain: Option<&TerrainData>,
                    slots: impl Iterator<Item = usize> + Clone) -> Vec<TerrainDecal> {
     let Some(t) = terrain else { return Vec::new() };
-    let map_ids = slots.clone().filter(|&s| sync.slot_ref[s].is_none()).map(|s| sync.slot_shape[s]);
-    let map_meshes = decal_meshes(map, map_ids);
+    // Geometrie der Map-Shapes einmal aufbereiten; sie bleibt bis zur nächsten Extraktion (Mesh ersetzt) gültig.
+    let (slot_ref, slot_shape) = (&sync.slot_ref, &sync.slot_shape);
+    let ids = slots.clone().filter(|&s| slot_ref[s].is_none()).map(|s| slot_shape[s]);
+    add_decal_meshes(map, &mut sync.decal_meshes, ids);
+    let sync = &*sync;
     let mut jobs: Vec<(usize, Arc<DecalMesh>, crate::render_sync::DecalInfo)> = slots
         .filter_map(|s| {
             let d = sync.slot_decal[s]?;
             let mesh = match sync.slot_ref[s] {
-                None => map_meshes.get(&sync.slot_shape[s])?.clone(),
+                None => sync.decal_meshes.get(&sync.slot_shape[s])?.clone(),
                 Some(f) => refs?.decal_mesh(f, sync.slot_shape[s])?.clone(),
             };
             Some((s, mesh, d))

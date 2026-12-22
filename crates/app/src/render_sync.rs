@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use render::glam::{Mat4, Vec3, Vec4};
 use render::{world_sphere, GeometryBatch, LodRange, MeshId, MeshPart, SceneInstance};
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
@@ -368,6 +369,8 @@ pub struct RenderSync {
     /// Verformte Positionen (Shape-Raum) der Skin-Shapes, siehe [`crate::skinning`] – fürs Picking.
     pub skinned_positions: HashMap<NodeId, Arc<Vec<[f32; 3]>>>,
     slot_lod: Vec<SlotLod>,
+    /// Aufbereitete Geometrie der terrainDecal-Shapes der Map (shapeId →), siehe [`crate::terrain_decals`].
+    pub decal_meshes: HashMap<u32, Arc<crate::terrain_decals::DecalMesh>>,
     /// terrainDecal-Eigenschaften pro Slot.
     pub slot_decal: Vec<Option<DecalInfo>>,
     /// Slots eines Shape-Nodes (zusammenhängend).
@@ -405,15 +408,23 @@ fn parse_f32(s: Option<String>) -> Option<f32> {
     s.and_then(|v| v.trim().parse().ok())
 }
 
-fn shader_overrides(map: &MapDocument, n: NodeId, subset: u32) -> render::gsl::Overrides {
-    let mut out = render::gsl::Overrides::default();
-    for p in map.instance_parameters(n).into_iter().filter(|p| p.material_index == subset) {
-        out.set(&p.name, &render::assets::shader_xml::parse_floats(&p.value));
+/// Shader-Parameter pro Instanz (`<PerInstanceMaterialParameters>`) nach (nodeId, Subset). Ein gemeinsamer Index
+/// verhindert einen linearen Durchlauf der Instanztabelle pro Subset.
+fn instance_overrides(map: &MapDocument) -> HashMap<(u32, u32), render::gsl::Overrides> {
+    let mut overrides = HashMap::<(u32, u32), render::gsl::Overrides>::new();
+    let doc = map.document();
+    if let Some(section) = doc.find(doc.root(), "PerInstanceMaterialParameters") {
+        for entry in doc.children(section) {
+            let Some(id) = doc.get_raw(entry, "nodeId").and_then(|v| v.parse().ok()) else { continue };
+            for p in doc.children(entry).filter(|&p| doc.tag(p) == "CustomParameter") {
+                let subset = doc.get_raw(p, "materialIndex").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if let (Some(name), Some(value)) = (doc.get(p, "name"), doc.get(p, "value")) {
+                    overrides.entry((id, subset)).or_default().set(&name, &render::assets::shader_xml::parse_floats(&value));
+                }
+            }
+        }
     }
-    if condition_failed(map, n) {
-        out.fail_condition();
-    }
-    out
+    overrides
 }
 
 impl RenderSync {
@@ -424,20 +435,7 @@ impl RenderSync {
 
     /// Shapes der Map und – falls `refs` gegeben – die geladenen Inhalte der ReferenceNodes.
     pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
-        // Ein gemeinsamer Index verhindert einen linearen Durchlauf der Instanztabelle pro Subset.
-        let mut overrides = HashMap::<(u32,u32), render::gsl::Overrides>::new();
-        let doc = map.document();
-        if let Some(section) = doc.find(doc.root(), "PerInstanceMaterialParameters") {
-            for entry in doc.children(section) {
-                let Some(id) = doc.get_raw(entry, "nodeId").and_then(|v| v.parse().ok()) else { continue };
-                for p in doc.children(entry).filter(|&p| doc.tag(p) == "CustomParameter") {
-                    let subset = doc.get_raw(p, "materialIndex").and_then(|v| v.parse().ok()).unwrap_or(0);
-                    if let (Some(name), Some(value)) = (doc.get(p, "name"), doc.get(p, "value")) {
-                        overrides.entry((id,subset)).or_default().set(&name, &render::assets::shader_xml::parse_floats(&value));
-                    }
-                }
-            }
-        }
+        let overrides = instance_overrides(map);
         let mut rs = RenderSync { material_ids: map.materials().iter().map(|m| m.material_id).collect(), ..Default::default() };
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
@@ -761,8 +759,12 @@ impl RenderSync {
         }
         let mut touched = HashSet::new();
         // doubleSided wirkt nur auf die Pipeline-Wahl → Instanz-Update statt Neuaufbau
+        let mut instance_parameters = None;
         for &n in &changes.attributes_changed {
             let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
+            let instance_parameters = instance_parameters.get_or_insert_with(|| instance_overrides(map));
+            let node_id = map.node_id_attr(n);
+            let failed = condition_failed(map, n);
             let ds = map.attr(n, "doubleSided").as_deref() == Some("true");
             for s in start..start + count {
                 if self.slot_ref[s as usize].is_some() {
@@ -770,7 +772,10 @@ impl RenderSync {
                 }
                 let inst = &mut self.instances[s as usize];
                 let double_sided = ds || inst.billboard;
-                let overrides = shader_overrides(map, n, s - start);
+                let mut overrides = node_id.and_then(|id| instance_parameters.get(&(id, s - start))).copied().unwrap_or_default();
+                if failed {
+                    overrides.fail_condition();
+                }
                 if inst.double_sided != double_sided || inst.overrides != overrides {
                     inst.overrides = overrides;
                     inst.double_sided = double_sided;
@@ -780,48 +785,68 @@ impl RenderSync {
                 }
             }
         }
-        let mut moved = Vec::new();
-        for &n in &changes.transforms_changed {
-            if Some(n) == self.terrain {
-                if let Some(m) = map.world_matrix(n) {
-                    up.terrain = Some((m, map.is_visible(n)));
-                }
-            }
-            let own = self.node_slots.get(&n).map_or(0..0, |&(start, count)| start..start + count);
-            let by_bone = self.bone_slots.get(&n).map_or(&[][..], |v| &v[..]);
-            for s in own.chain(by_bone.iter().copied()) {
-                let i = s as usize;
-                let node = self.slot_node[i];
-                let bone = self.slot_bone[i];
-                let Some(world) = map.world_matrix(node) else { continue };
-                let Some(driver) = bone.map_or(Some(world), |b| map.world_matrix(b)) else { continue };
-                let visible = map.is_visible(node) && bone.is_none_or(|b| map.is_visible(b));
-                let model = driver * self.slot_local[i];
-                let inst = &mut self.instances[i];
-                let model_changed = inst.model != model;
-                let visible_changed = inst.visible != visible;
-                let lod_changed = inst.lod.as_mut().is_some_and(|lod| {
-                    let center = match self.slot_lod[i] {
-                        SlotLod::Group(g) => group_center(map, g),
-                        SlotLod::Local(c) => world.transform_point3(c),
-                        SlotLod::None => lod.center,
-                    };
-                    let changed = lod.center != center;
-                    lod.center = center;
-                    changed
-                });
-                if model_changed {
-                    inst.model = model;
-                    self.spheres[i] = world_sphere(&model, self.slot_sphere[i]);
-                    moved.push(i);
-                    up.decal_geometry_changed |= self.slot_decal[i].is_some();
-                }
-                inst.visible = visible;
-                if (model_changed || visible_changed || lod_changed) && touched.insert(s) {
-                    up.slots.push(s);
-                }
+        if let Some(n) = self.terrain.filter(|n| changes.transforms_changed.binary_search(n).is_ok()) {
+            up.terrain = map.world_matrix(n).map(|m| (m, map.is_visible(n)));
+        }
+        // Betroffene Slots in zusammenhängenden, disjunkten Bereichen (ein Shape kann selbst und über Bones betroffen sein).
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for n in &changes.transforms_changed {
+            ranges.extend(self.node_slots.get(n).map(|&(start, count)| (start, start + count)));
+            if !self.bone_slots.is_empty() {
+                ranges.extend(self.bone_slots.get(n).into_iter().flatten().map(|&s| (s, s + 1)));
             }
         }
+        ranges.sort_unstable();
+        let mut end = 0;
+        ranges.retain_mut(|r| {
+            r.0 = r.0.max(end);
+            end = end.max(r.1);
+            r.0 < r.1
+        });
+        let mut parts = Vec::with_capacity(ranges.len());
+        let (mut instances, mut spheres, mut first) = (&mut self.instances[..], &mut self.spheres[..], 0);
+        for &(start, end) in &ranges {
+            let (skip, len) = (start as usize - first, (end - start) as usize);
+            let (part, rest) = std::mem::take(&mut instances)[skip..].split_at_mut(len);
+            let (part_spheres, rest_spheres) = std::mem::take(&mut spheres)[skip..].split_at_mut(len);
+            parts.push((start as usize, part, part_spheres));
+            (instances, spheres, first) = (rest, rest_spheres, end as usize);
+        }
+        let (slot_node, slot_bone, slot_local, slot_lod, slot_sphere) = (&self.slot_node, &self.slot_bone, &self.slot_local, &self.slot_lod, &self.slot_sphere);
+        // (Slot, Weltmatrix geändert)
+        let changed: Vec<(u32, bool)> = parts
+            .into_par_iter()
+            .with_min_len(32)
+            .flat_map_iter(|(start, instances, spheres)| {
+                instances.iter_mut().zip(spheres).enumerate().filter_map(move |(k, (inst, sphere))| {
+                    let i = start + k;
+                    let world = map.world_matrix(slot_node[i])?;
+                    let driver = slot_bone[i].map_or(Some(world), |b| map.world_matrix(b))?;
+                    let visible = map.is_visible(slot_node[i]) && slot_bone[i].is_none_or(|b| map.is_visible(b));
+                    let model = driver * slot_local[i];
+                    let moved = inst.model != model;
+                    let mut changed = moved || inst.visible != visible;
+                    if let Some(lod) = &mut inst.lod {
+                        let center = match slot_lod[i] {
+                            SlotLod::Group(g) => group_center(map, g),
+                            SlotLod::Local(c) => world.transform_point3(c),
+                            SlotLod::None => lod.center,
+                        };
+                        changed |= lod.center != center;
+                        lod.center = center;
+                    }
+                    if moved {
+                        inst.model = model;
+                        *sphere = world_sphere(&model, slot_sphere[i]);
+                    }
+                    inst.visible = visible;
+                    changed.then_some((i as u32, moved))
+                })
+            })
+            .collect();
+        up.slots.extend(changed.iter().map(|c| c.0).filter(|s| touched.is_empty() || !touched.contains(s)));
+        let moved: Vec<usize> = changed.iter().filter(|c| c.1).map(|c| c.0 as usize).collect();
+        up.decal_geometry_changed = moved.iter().any(|&i| self.slot_decal[i].is_some());
         if moved.len() > self.spheres.len() / 64 {
             self.pick_tree.refit(&self.spheres, 0, self.spheres.len());
         } else {
@@ -1483,7 +1508,7 @@ pub(crate) mod tests {
         let instances = start.elapsed();
         let start = std::time::Instant::now();
         if update.rebuild || update.decal_geometry_changed || update.terrain.is_some() {
-            std::hint::black_box(crate::terrain_decals::build(&loaded.map, &loaded.sync, None, loaded.terrain.as_ref()));
+            std::hint::black_box(crate::terrain_decals::build(&loaded.map, &mut loaded.sync, None, loaded.terrain.as_ref()));
         }
         let decals = start.elapsed();
         eprintln!("20 Felder: Modell {model:.1?}, Instanzen {instances:.1?}, Terrain-Decals {decals:.1?}, Vollextraktion {}", update.rebuild);

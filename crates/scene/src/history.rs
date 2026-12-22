@@ -22,6 +22,10 @@ pub(crate) struct Delta {
     pub scene_move: Option<SceneMove>,
     /// elements whose attributes may have changed
     pub attr_nodes: Vec<NodeId>,
+    /// Only transform/visibility attributes of scene nodes changed.
+    pub pose: bool,
+    /// Strings interned by the (last merged) edit, as range of the document's string buffer.
+    text: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,7 +76,35 @@ impl Delta {
         for (a, b) in self.touched.iter_mut().zip(&later.touched) {
             a.2 = b.2.clone();
         }
+        self.pose &= later.pose;
+        self.text = later.text.clone();
         true
+    }
+
+    /// Take back this attribute-only edit of exactly `nodes` in the document, so that [`finish_repeat`](Self::finish_repeat)
+    /// can replace its result. Cheaper than recording and merging a new edit, and the strings of the previous result
+    /// are dropped instead of piling up. `false` (nothing done) if the edit was a different one.
+    pub fn begin_repeat(&self, doc: &mut Document, nodes: impl ExactSizeIterator<Item = NodeId>) -> bool {
+        if self.structural
+            || !self.appended.is_empty()
+            || self.text.end != doc.text_len()
+            || self.touched.len() != nodes.len()
+            || !self.touched.iter().map(|t| t.0).eq(nodes)
+        {
+            return false;
+        }
+        for (id, before, _) in &self.touched {
+            doc.restore_attrs(*id, before);
+        }
+        doc.truncate_text(self.text.start);
+        true
+    }
+
+    pub fn finish_repeat(&mut self, doc: &Document) {
+        for (id, _, after) in &mut self.touched {
+            doc.store_attrs(*id, after);
+        }
+        self.text.end = doc.text_len();
     }
 }
 
@@ -89,11 +121,12 @@ pub(crate) fn record<T, E>(
     let ids: Vec<NodeId> = slots.into_iter().filter(|id| seen.insert(*id)).collect();
     let before: Vec<RawNode> = ids.iter().map(|&i| doc.raw_node(i)).collect();
     let start = doc.slot_count();
+    let text = doc.text_len();
     match f(doc) {
         Ok(v) => {
             let touched = ids.iter().zip(before).map(|(&i, b)| (i, b, doc.raw_node(i))).collect();
             let appended = (start..doc.slot_count()).map(|i| doc.raw_node(NodeId::from_index(i))).collect();
-            Ok((v, Delta { touched, appended_start: start, appended, structural, scene_move: None, attr_nodes }))
+            Ok((v, Delta { touched, appended_start: start, appended, structural, scene_move: None, attr_nodes, pose: false, text: text..doc.text_len() }))
         }
         Err(e) => {
             for (&i, b) in ids.iter().zip(before).rev() {

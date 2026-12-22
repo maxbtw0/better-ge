@@ -65,10 +65,35 @@ pub(crate) struct ShadowGpu {
     pub valid: bool,
     /// Womit jede Kaskade zuletzt gezeichnet wurde (`None` = veraltet).
     rendered: [Option<Cascade>; CASCADES],
+    /// Kaskaden (Bitmaske) mit geänderten Schattenwerfern, siehe [`outdated_now`].
+    pub outdated: u32,
+    /// Zuletzt wegen geänderter Schattenwerfer gezeichnete ferne Kaskade.
+    last_far: usize,
     /// In diesem Frame neu zeichnen.
     pub redraw: [bool; CASCADES],
     /// Casterlisten in [`Self::draws`] vorhanden.
     pub listed: [bool; CASCADES],
+}
+
+/// Welche der geänderten Kaskaden (Bitmaske) in diesem Bild neu gezeichnet werden: nahe sofort, von mehreren fernen
+/// (große, dreieckreiche Bereiche mit groben Schatten) reihum eine. Beim Ziehen von Objekten bleibt es so flüssig.
+fn outdated_now(outdated: u32, last_far: &mut usize) -> u32 {
+    const NEAR: usize = 2;
+    let far = CASCADES - NEAR;
+    let next = (1..=far).map(|i| NEAR + (*last_far + i) % far).find(|k| outdated & 1 << k != 0);
+    if let Some(k) = next {
+        *last_far = k - NEAR;
+    }
+    outdated & ((1 << NEAR) - 1) | next.map_or(0, |k| 1 << k)
+}
+
+#[test]
+fn far_cascades_take_turns() {
+    let mut last = 0;
+    assert_eq!(outdated_now(0b0000, &mut last), 0);
+    assert_eq!(outdated_now(0b0100, &mut last), 0b0100);
+    let turns: Vec<u32> = (0..4).map(|_| outdated_now(0b1111, &mut last)).collect();
+    assert_eq!(turns, [0b1011, 0b0111, 0b1011, 0b0111]);
 }
 
 fn make_texture(device: &wgpu::Device, res: u32, count: usize) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
@@ -196,6 +221,8 @@ impl ShadowGpu {
             indirect_start: [[0; SHADOW_KINDS]; CASCADES],
             valid: false,
             rendered: [None; CASCADES],
+            outdated: 0,
+            last_far: 0,
             redraw: [false; CASCADES],
             listed: [false; CASCADES],
         }
@@ -205,17 +232,31 @@ impl ShadowGpu {
     /// Szene geändert hat. Setzt [`Self::cascades`] und [`Self::redraw`].
     pub fn select(&mut self, wanted: Option<[Cascade; CASCADES]>) {
         let Some(wanted) = wanted else {
-            (self.cascades, self.redraw) = (None, [false; CASCADES]);
+            (self.cascades, self.redraw, self.outdated) = (None, [false; CASCADES], 0);
             return;
         };
         if !self.valid {
             self.rendered = [None; CASCADES];
         }
+        let now = outdated_now(self.outdated, &mut self.last_far);
+        for (k, r) in self.rendered.iter_mut().enumerate() {
+            if now & 1 << k != 0 {
+                *r = None;
+            }
+        }
         self.cascades = Some(std::array::from_fn(|k| {
             let kept = self.rendered[k].filter(|r| !(self.foliage && k < 2) && r.covers(&wanted[k]));
             self.redraw[k] = kept.is_none();
+            if kept.is_none() {
+                self.outdated &= !(1 << k);
+            }
             kept.map_or(wanted[k], |r| Cascade { split_far: wanted[k].split_far, ..r })
         }));
+    }
+
+    /// Kaskaden, die der Schatten geänderter Instanzen treffen kann.
+    pub fn drawn(&self) -> crate::renderer::DrawnCascades {
+        self.rendered.map(|c| c.map(|c| (c.cull, c.min_caster_radius())))
     }
 
     /// Draw-Listen in den Indirect-Puffer schreiben (nach dem Culling).

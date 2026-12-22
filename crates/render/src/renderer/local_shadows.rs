@@ -18,40 +18,51 @@ impl InstanceSet {
             .iter()
             .map(|f| Frustum::from_view_proj(f.camera.view_proj()))
             .collect();
-        let mut lists = vec![Vec::new(); faces.len()];
-        out.resize_with(faces.len(), Vec::new);
-        for (mesh, runs) in meshes.iter().zip(&self.mesh_runs) {
-            if mesh.index_count == 0 {
-                continue;
-            }
-            for p in runs.iter().cloned().flatten() {
+        // Die sechs Würfelseiten eines Punktlichts teilen sich Ort und Reichweite.
+        let mut lights: Vec<_> = faces.iter().map(|f| (f.camera.position, f.range)).collect();
+        lights.dedup();
+        let lights = &lights[..];
+        let candidates = |m: usize| {
+            let (mesh, runs) = (&meshes[m], &self.mesh_runs[m]);
+            let positions = runs.iter().cloned().flatten().filter(|_| mesh.index_count > 0);
+            positions.filter_map(move |p| {
                 let c = &self.cull[p];
                 if !c.casts || !c.visible || c.hide_mesh {
-                    continue;
+                    return None;
                 }
-                let m = c.material as usize;
-                let Some(kind) = shadow_kind(passes.get(m).copied().unwrap_or_default()) else {
-                    continue;
-                };
-                let clip = if use_clip {
-                    c.clip_distance
-                } else {
-                    f32::INFINITY
-                };
-                if !within_view_distance(c.sphere, clip, c.lod.as_ref(), eye) {
-                    continue;
-                }
-                let slot = if kind == 2 {
-                    0
-                } else {
-                    slots.get(m).copied().unwrap_or(0)
-                };
                 let center = c.sphere.truncate();
+                let near = |&(eye, range): &(Vec3, f32)| center.distance_squared(eye) <= (range + c.sphere.w).powi(2);
+                if !lights.iter().any(near) {
+                    return None;
+                }
+                let material = c.material as usize;
+                let kind = shadow_kind(passes.get(material).copied().unwrap_or_default())?;
+                let clip = if use_clip { c.clip_distance } else { f32::INFINITY };
+                if !within_view_distance(c.sphere, clip, c.lod.as_ref(), eye) {
+                    return None;
+                }
+                let slot = if kind == 2 { 0 } else { slots.get(material).copied().unwrap_or(0) };
+                Some((m, kind, slot, p as u32))
+            })
+        };
+        let candidates: Vec<(usize, usize, usize, u32)> = self
+            .mesh_parts(meshes.len())
+            .into_par_iter()
+            .flat_map_iter(|part| part.flat_map(candidates))
+            .collect();
+
+        let mut lists = vec![Vec::new(); faces.len()];
+        out.resize_with(faces.len(), Vec::new);
+        for casters in candidates.chunk_by(|a, b| a.0 == b.0) {
+            let mesh = &meshes[casters[0].0];
+            for &(_, kind, slot, p) in casters {
+                let sphere = self.cull[p as usize].sphere;
+                let center = sphere.truncate();
                 for (i, f) in faces.iter().enumerate() {
-                    if center.distance_squared(f.camera.position) <= (f.range + c.sphere.w).powi(2)
-                        && frusta[i].intersects_sphere(center, c.sphere.w)
+                    if center.distance_squared(f.camera.position) <= (f.range + sphere.w).powi(2)
+                        && frusta[i].intersects_sphere(center, sphere.w)
                     {
-                        lists[i].push((kind, slot, p as u32));
+                        lists[i].push((kind, slot, p));
                     }
                 }
             }

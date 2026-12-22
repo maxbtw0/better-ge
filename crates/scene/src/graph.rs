@@ -99,6 +99,9 @@ pub(crate) struct SceneGraph {
     pub visible: Vec<bool>,
     /// arena index -> position in `order` (NONE if not a scene node)
     pub pos_of: Vec<u32>,
+    /// `tick` of the last change of the world matrix or visibility, per position
+    changed: Vec<u64>,
+    tick: u64,
 }
 
 impl SceneGraph {
@@ -161,12 +164,16 @@ impl SceneGraph {
         }
         g.world = vec![Mat4::IDENTITY; g.order.len()];
         g.visible = vec![true; g.order.len()];
+        g.changed = vec![0; g.order.len()];
+        g.tick = old.map_or(0, |o| o.tick);
         g.update_range(0, g.order.len());
         g
     }
 
     /// Recompute world matrices and effective visibility for `order[from..to]` (parents must be up to date).
     pub fn update_range(&mut self, from: usize, to: usize) {
+        self.tick += 1;
+        self.changed[from..to].fill(self.tick);
         for i in from..to {
             let p = self.parent[i];
             if p == NONE {
@@ -197,7 +204,11 @@ impl SceneGraph {
     pub fn refresh_local(&mut self, doc: &Document, id: NodeId) -> Option<std::ops::Range<usize>> {
         let pos = self.pos(id)?;
         let (t, vis) = read_local(doc, id);
-        let m = t.matrix();
+        self.set_local(pos, t.matrix(), vis)
+    }
+
+    /// Set the local matrix and visibility of one node and update its subtree, see [`refresh_local`](Self::refresh_local).
+    pub fn set_local(&mut self, pos: usize, m: Mat4, vis: bool) -> Option<std::ops::Range<usize>> {
         if m == self.local[pos] && vis == self.own_visible[pos] {
             return None;
         }
@@ -206,6 +217,11 @@ impl SceneGraph {
         let end = self.end[pos] as usize;
         self.update_range(pos, end);
         Some(pos..end)
+    }
+
+    /// Highest change counter in the subtree at `pos`: differs after any movement or visibility change in it.
+    pub fn subtree_tick(&self, pos: usize) -> u64 {
+        self.changed[pos..self.end[pos] as usize].iter().copied().max().unwrap_or(0)
     }
 
     pub fn parent_of(&self, pos: usize) -> Option<usize> {

@@ -51,7 +51,7 @@ struct FieldShape {
 }
 
 struct Cache {
-    revision: u64,
+    revision: (u64, u64),
     selection: Vec<scene::NodeId>,
     fields: Vec<FieldShape>,
     frame: Option<TerrainFrame>,
@@ -122,6 +122,11 @@ fn drape(t: Option<&TerrainData>, a: Vec3, b: Vec3, step: f32, lift: f32, out: &
     }
 }
 
+/// Ändert sich, wenn Felder bearbeitet oder bewegt wurden. Das Verschieben anderer Objekte zählt nicht.
+pub fn fields_revision(map: &scene::MapDocument) -> (u64, u64) {
+    (map.content_revision(), map.fields_root().map_or(0, |n| map.subtree_revision(n)))
+}
+
 impl FieldViewState {
     /// Standard: Felder mit Sicherheitsrand sichtbar.
     pub fn new() -> Self {
@@ -156,7 +161,7 @@ impl FieldViewState {
     }
 
     fn rebuild(&mut self, o: &OpenMap) {
-        let rev = o.map.scene_revision();
+        let rev = fields_revision(&o.map);
         let sel = o.map.selection.nodes().to_vec();
         if self.cache.as_ref().is_some_and(|c| c.revision == rev && c.selection == sel) {
             return;

@@ -137,7 +137,7 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
     let map = MapDocument::open_with(path, OpenOptions { paths, ..OpenOptions::default() }).map_err(|e| e.to_string())?;
     rep.open_ms = t0.elapsed().as_secs_f64() * 1e3;
     let source = terrain_source(&map);
-    let (geometry, table, sync, terrain) = std::thread::scope(|scope| {
+    let (geometry, table, mut sync, terrain) = std::thread::scope(|scope| {
         let job = scope.spawn(move || {
             let t = Instant::now();
             let result = source.and_then(|source| source.map(read_terrain).transpose());
@@ -157,7 +157,7 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
         (geometry, table, sync, terrain)
     });
     progress("Projiziere Terrain-Decals…", 0.85);
-    let initial_decals = crate::terrain_decals::build(&map, &sync, None, terrain.as_ref());
+    let initial_decals = crate::terrain_decals::build(&map, &mut sync, None, terrain.as_ref());
     rep.total_ms = t0.elapsed().as_secs_f64() * 1e3;
     progress("Lade auf die GPU…", 0.95);
     Ok(LoadedMap { map, geometry, table, sync, terrain, initial_decals, arena: ArenaHint::read(path), timings: rep })

@@ -28,6 +28,7 @@ fn workers() -> &'static rayon::ThreadPool {
 
 mod actions;
 mod app;
+mod bench;
 mod blender_link;
 mod camera;
 mod active_camera;
@@ -92,6 +93,8 @@ pub struct CliArgs {
     pub camera: Option<[f32; 5]>,
     /// Benchmark-Dauer in Sekunden.
     pub bench: Option<f32>,
+    /// Mit `--bench`: so viele Objekte auswählen und in jedem Frame verschieben.
+    pub bench_move: usize,
     /// Mit `--bench`: Map nach dem Laden so oft neu laden und jeweils den Speicherverbrauch melden.
     pub reloads: u32,
     /// Mit `--bench`: Bild des Fensters am Ende als PNG speichern.
@@ -116,6 +119,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
             "--select" => out.select = it.next(),
             "--ui-script" => out.ui_script = it.next().map(PathBuf::from),
             "--bench" => out.bench = it.next().and_then(|s| s.trim().parse().ok()).filter(|&s: &f32| s > 0.0),
+            "--bench-move" => out.bench_move = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
             "--screenshot" => out.screenshot = it.next().map(PathBuf::from),
             "--reloads" => out.reloads = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
             _ if a.starts_with("--") => tracing::warn!("Unbekannte Option {a}"),

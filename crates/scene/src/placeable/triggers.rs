@@ -134,7 +134,7 @@ fn describe(doc: &Document, el: XmlId, attr: &str) -> String {
 pub fn triggers(map: &MapDocument, x: &PlaceableXml) -> Vec<Trigger> {
     let doc = x.doc();
     let mut out: Vec<Trigger> = Vec::new();
-    let mut push = |t: Trigger, out: &mut Vec<Trigger>| {
+    let push = |t: Trigger, out: &mut Vec<Trigger>| {
         if !out.iter().any(|o| o.node == t.node && o.kind == t.kind) {
             out.push(t);
         }

@@ -209,12 +209,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
 
 /// Nutzung aller MultiLayer neu zählen, wenn sich das Dokument geändert hat (lädt die Density Maps ins Dokument).
 fn refresh_usage(st: &mut FoliageLayersState, map: &mut MapDocument, fs: &FoliageSystem) {
-    let rev = map.revision();
+    let rev = map.content_revision();
     if st.usage.as_ref().is_some_and(|u| u.0 == rev) || map.in_stroke() {
         return;
     }
     let u = (0..fs.multi_layers.len()).map(|i| map.foliage_usage(i).ok()).collect();
-    st.usage = Some((map.revision(), u));
+    st.usage = Some((map.content_revision(), u));
 }
 
 fn type_usage(st: &FoliageLayersState, layer: usize, t: u32) -> Option<u64> {

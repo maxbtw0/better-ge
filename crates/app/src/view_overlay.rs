@@ -28,7 +28,7 @@ pub const BONE_COLOR: Color32 = Color32::from_rgb(235, 225, 200);
 pub const LIGHT_COLOR: Color32 = Color32::from_rgb(255, 240, 60);
 pub const LIGHT_DIR_COLOR: Color32 = Color32::from_rgb(255, 40, 255);
 
-/// Nodes mit Symbolen, neu bei jeder Revision der Map.
+/// Nodes mit Symbolen, neu bei jeder inhaltlichen Änderung der Map (Verschieben zählt nicht).
 #[derive(Default)]
 pub struct IconCache {
     revision: Option<u64>,
@@ -38,8 +38,8 @@ pub struct IconCache {
 
 impl IconCache {
     fn refresh(&mut self, map: &MapDocument) -> &[(NodeId, NodeKind)] {
-        if self.revision != Some(map.scene_revision()) {
-            self.revision = Some(map.scene_revision());
+        if self.revision != Some(map.content_revision()) {
+            self.revision = Some(map.content_revision());
             self.nodes = map
                 .nodes()
                 .iter()

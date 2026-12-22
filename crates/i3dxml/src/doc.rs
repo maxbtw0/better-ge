@@ -41,7 +41,7 @@ struct Span {
     e: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Attr {
     ws: Span,
     name: Span,
@@ -488,6 +488,33 @@ impl Document {
     /// checks: the caller must restore a consistent set of slots.
     pub fn restore_raw_node(&mut self, id: NodeId, raw: RawNode) {
         self.nodes[id.index()] = raw.0;
+    }
+
+    /// Like [`restore_raw_node`](Self::restore_raw_node) for attribute-only edits: writes back the attributes of an
+    /// element without allocating.
+    pub fn restore_attrs(&mut self, id: NodeId, raw: &RawNode) {
+        if let (Kind::Element(e), Kind::Element(old)) = (&mut self.nodes[id.index()].kind, &raw.0.kind) {
+            e.attrs.clone_from(&old.attrs);
+        }
+    }
+
+    /// Update a snapshot of the same element after an attribute-only edit without allocating.
+    pub fn store_attrs(&self, id: NodeId, raw: &mut RawNode) {
+        if let (Kind::Element(e), Kind::Element(old)) = (&self.nodes[id.index()].kind, &mut raw.0.kind) {
+            old.attrs.clone_from(&e.attrs);
+        }
+    }
+
+    /// Length of the append-only string buffer (see [`truncate_text`](Self::truncate_text)).
+    pub fn text_len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Drop all strings interned since the buffer had length `len`, so repeated edits of the same values
+    /// (dragging) do not grow the document. The caller must first have restored every slot edited since then
+    /// and must not use snapshots taken in between.
+    pub fn truncate_text(&mut self, len: usize) {
+        self.buf.truncate(len);
     }
 
     pub fn is_element(&self, id: NodeId) -> bool {

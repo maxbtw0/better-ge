@@ -118,14 +118,11 @@ impl Skinning {
     /// Skin-Shapes, deren Verformung sich durch `changes` geändert haben kann. `rebuilt`: Instanzen wurden neu
     /// extrahiert (Struktur geändert) → Skins neu sammeln.
     pub fn affected(&mut self, map: &MapDocument, table: &MeshTable, changes: &ChangeSet, rebuilt: bool) -> Vec<NodeId> {
-        // Jede Kamerabewegung und jedes Verschieben meldet Attributänderungen: nur neu sammeln (Suche über die ganze
-        // Map), wenn sich Skins wirklich geändert haben.
+        // Nur neu sammeln (Suche über die ganze Map), wenn sich Skins wirklich geändert haben.
         let skins_changed = || {
-            let mut nodes: Vec<NodeId> = changes.attributes_changed.iter().copied().filter(|&n| map.is_node(n)).collect();
-            nodes.sort_unstable();
-            nodes.dedup();
-            nodes.into_iter().any(|n| {
-                let known = self.nodes.iter().find(|s| s.node == n);
+            let known: HashMap<NodeId, &SkinNode> = self.nodes.iter().map(|s| (s.node, s)).collect();
+            changes.attributes_changed.iter().copied().filter(|&n| map.is_node(n)).any(|n| {
+                let known = known.get(&n);
                 skin_attributes(map, table, n) != known.map(|s| (s.shape_id, s.list.clone()))
             })
         };
@@ -339,7 +336,7 @@ mod tests {
         map.take_changes();
         map.set_persp_camera(Vec3::splat(2.0), Vec3::ZERO).unwrap();
         let c = map.take_changes();
-        assert!(!c.attributes_changed.is_empty() && !c.structure_changed);
+        assert!(!c.transforms_changed.is_empty() && !c.structure_changed);
         assert_eq!(skin.affected(&map, &table, &c, false), Vec::<NodeId>::new(), "Kamera bewegt");
         // Andere Bones am Skin: neu sammeln
         map.execute(Command::SetAttribute { node: hose, name: "skinBindNodeIds".into(), value: Some("4 3".into()) }).unwrap();

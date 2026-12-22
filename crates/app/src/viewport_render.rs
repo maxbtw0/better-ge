@@ -75,9 +75,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         if !std::sync::Arc::ptr_eq(&r.scene.lights, &self.lights) {
             r.scene.lights = self.lights.clone();
         }
+        let started = std::time::Instant::now();
         r.scene.prepare(device, queue, &self.camera, self.time);
         r.scene.render_shadows(egui_encoder);
         r.scene.render(device, egui_encoder, &mut r.target);
+        r.scene.set_frame_ms(started.elapsed().as_secs_f32() * 1e3);
         if let Some(started) = r.first_map_frame.take() {
             tracing::info!("Erstes Kartenbild für GPU vorbereitet nach {} ms", started.elapsed().as_millis());
         }

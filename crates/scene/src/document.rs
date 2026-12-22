@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use rayon::prelude::*;
 use glam::{Mat4, Vec3};
 use i3dxml::{Document, NodeId};
 use shapes::{Entity, ShapesFile};
@@ -102,6 +103,8 @@ pub struct MapDocument {
     /// Zählt jede Änderung (Befehl, Undo/Redo, Plane-Edit) – für Caches in der UI.
     pub(crate) revision: u64,
     scene_revision: u64,
+    /// Teil von `revision`, der nur auf Lage- und Sichtbarkeitsänderungen entfällt.
+    pose_revisions: u64,
     max_node_id: u32,
     pin_persp: bool,
     timings: LoadTimings,
@@ -232,6 +235,7 @@ impl MapDocument {
             stroke: None,
             revision: 0,
             scene_revision: 0,
+            pose_revisions: 0,
             max_node_id,
             pin_persp: false,
             timings: *timings,
@@ -709,7 +713,6 @@ impl MapDocument {
         if let Some(r) = self.graph.refresh_local(&self.doc, cam) {
             self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
         }
-        self.changes.attributes_changed.push(cam);
         Ok(cam)
     }
 
@@ -717,10 +720,38 @@ impl MapDocument {
 
     /// Execute a command as its own undo step (or inside the open transaction).
     pub fn execute(&mut self, cmd: Command) -> Result<CommandOutput> {
+        if let Command::SetTransforms { nodes } = &cmd {
+            if self.repeat_transforms(nodes) {
+                return Ok(CommandOutput::default());
+            }
+        }
         let label = cmd.label();
         let (out, delta) = self.apply(&cmd)?;
         self.record_edit(label, delta);
         Ok(out)
+    }
+
+    /// Nächster Schritt eines Ziehens: Die letzte Änderung der offenen Transaktion betrifft dieselben Nodes und wird
+    /// ersetzt. `false`, wenn es keine solche Änderung gibt.
+    fn repeat_transforms(&mut self, nodes: &[(NodeId, Transform)]) -> bool {
+        let Some(mut delta) = self.history.open.as_mut().and_then(|tx| tx.deltas.pop()) else { return false };
+        let repeated = delta.pose && delta.begin_repeat(&mut self.doc, nodes.iter().map(|n| n.0));
+        if repeated {
+            let edits = pose_edits(&self.doc, nodes);
+            for ((n, _), edit) in nodes.iter().zip(&edits) {
+                edit.write(&mut self.doc, *n);
+            }
+            delta.finish_repeat(&self.doc);
+            self.count_revision(true);
+            for ((n, _), edit) in nodes.iter().zip(&edits) {
+                let pos = self.graph.pos(*n).expect("Pose-Änderungen betreffen nur Scene-Nodes");
+                if let Some(r) = self.graph.set_local(pos, edit.local, edit.visible) {
+                    self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
+                }
+            }
+        }
+        self.history.open.as_mut().expect("offen").deltas.push(delta);
+        repeated
     }
 
     /// Continuous navigation on a user camera is one undo step per gesture.
@@ -745,6 +776,18 @@ impl MapDocument {
         self.revision
     }
 
+    /// Wie [`revision`](Self::revision), bleibt aber beim reinen Verschieben, Drehen, Skalieren und Ein-/Ausblenden
+    /// gleich. Für Caches, die nicht von Weltmatrizen abhängen: sie überstehen damit das Ziehen von Objekten.
+    pub fn content_revision(&self) -> u64 {
+        self.revision - self.pose_revisions
+    }
+
+    /// Ändert sich bei jeder Bewegung und Sichtbarkeitsänderung im Teilbaum von `id` (0 ohne Scene-Node).
+    /// Zusammen mit [`content_revision`](Self::content_revision) Schlüssel für Caches über einen Teilbaum.
+    pub fn subtree_revision(&self, id: NodeId) -> u64 {
+        self.graph.pos(id).map_or(0, |p| self.graph.subtree_tick(p))
+    }
+
     /// Änderungen an Nodes, Meshes und Splines, ohne Rasterbearbeitungen.
     pub fn scene_revision(&self) -> u64 {
         self.scene_revision
@@ -755,7 +798,6 @@ impl MapDocument {
     }
 
     fn record_edit(&mut self, label: impl Into<String>, delta: Delta) {
-        self.revision += 1;
         self.after_deltas(std::slice::from_ref(&delta));
         match &mut self.history.open {
             Some(tx) => {
@@ -828,6 +870,9 @@ impl MapDocument {
     }
 
     fn apply_planes(&mut self, deltas: &[crate::planes::PlaneDelta], undo: bool) {
+        if deltas.is_empty() {
+            return;
+        }
         self.revision += 1;
         let iter: Box<dyn Iterator<Item = &crate::planes::PlaneDelta>> = if undo { Box::new(deltas.iter().rev()) } else { Box::new(deltas.iter()) };
         for d in iter {
@@ -1254,6 +1299,22 @@ impl MapDocument {
             .map_or(elems.len(), |(i, _)| i)
     }
 
+    fn set_transforms(&mut self, nodes: &[(NodeId, Transform)]) -> Result<(CommandOutput, Delta)> {
+        for (n, _) in nodes {
+            self.check_el(*n)?;
+        }
+        let ids: Vec<NodeId> = nodes.iter().map(|(n, _)| *n).collect();
+        let pose = ids.iter().all(|&n| self.graph.pos(n).is_some());
+        let (_, mut delta) = history::record(&mut self.doc, ids.iter().copied(), false, ids.clone(), |d| {
+            for ((n, _), edit) in nodes.iter().zip(&pose_edits(d, nodes)) {
+                edit.write(d, *n);
+            }
+            Ok::<_, SceneError>(())
+        })?;
+        delta.pose = pose;
+        Ok((CommandOutput::default(), delta))
+    }
+
     fn apply(&mut self, cmd: &Command) -> Result<(CommandOutput, Delta)> {
         let none = CommandOutput::default();
         match cmd {
@@ -1263,7 +1324,8 @@ impl MapDocument {
                     return Err(SceneError::Invalid("Nur die Transformation einer Referenz ist editierbar".into()));
                 }
                 let (n, name, value) = (*node, name.clone(), value.clone());
-                let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
+                let pose = self.graph.pos(n).is_some() && matches!(name.as_str(), "translation" | "rotation" | "scale" | "visibility");
+                let mut r = history::record(&mut self.doc, [n], false, vec![n], |d| {
                     match &value {
                         Some(v) => d.set(n, &name, v),
                         None => {
@@ -1272,6 +1334,7 @@ impl MapDocument {
                     }
                     Ok::<_, SceneError>(())
                 })?;
+                r.1.pose = pose;
                 Ok((none, r.1))
             }
             Command::Rename { node, name } => {
@@ -1282,29 +1345,8 @@ impl MapDocument {
                 name: "visibility".into(),
                 value: (!visible).then(|| "false".to_string()),
             }),
-            Command::SetTransform { node, transform } => {
-                self.check_el(*node)?;
-                let n = *node;
-                let t = *transform;
-                let r = history::record(&mut self.doc, [n], false, vec![n], |d| {
-                    write_transform(d, n, &t);
-                    Ok::<_, SceneError>(())
-                })?;
-                Ok((none, r.1))
-            }
-            Command::SetTransforms { nodes } => {
-                for (n, _) in nodes {
-                    self.check_el(*n)?;
-                }
-                let ids: Vec<NodeId> = nodes.iter().map(|(n, _)| *n).collect();
-                let r = history::record(&mut self.doc, ids.iter().copied(), false, ids.clone(), |d| {
-                    for (n, t) in nodes {
-                        write_transform(d, *n, t);
-                    }
-                    Ok::<_, SceneError>(())
-                })?;
-                Ok((none, r.1))
-            }
+            Command::SetTransform { node, transform } => self.set_transforms(&[(*node, *transform)]),
+            Command::SetTransforms { nodes } => self.set_transforms(nodes),
             Command::CreateNode { parent, index, tag, attrs } => {
                 let parent = self.scene_parent_el(*parent)?;
                 let at = self.element_index(parent, *index, None);
@@ -1701,11 +1743,16 @@ impl MapDocument {
         }
     }
 
+    fn count_revision(&mut self, pose: bool) {
+        self.scene_revision += 1;
+        self.revision += 1;
+        self.pose_revisions += u64::from(pose);
+    }
+
     /// Update derived data after deltas were applied/undone/redone and queue change events.
     fn after_deltas(&mut self, deltas: &[Delta]) {
         if deltas.is_empty() { return; }
-        self.scene_revision += 1;
-        self.revision += 1;
+        self.count_revision(deltas.iter().all(|d| d.pose));
         if deltas.iter().any(|d| d.structural) {
             let attr: Vec<NodeId> = deltas.iter().flat_map(|d| d.attr_nodes.iter().copied()).collect();
             if deltas.iter().all(|d| !d.structural || d.scene_move.is_some()) {
@@ -1723,7 +1770,9 @@ impl MapDocument {
         let mut tables = false;
         for d in deltas {
             for &n in &d.attr_nodes {
-                self.changes.attributes_changed.push(n);
+                if !d.pose {
+                    self.changes.attributes_changed.push(n);
+                }
                 if self.graph.pos(n).is_some() {
                     if let Some(r) = self.graph.refresh_local(&self.doc, n) {
                         self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
@@ -1938,35 +1987,73 @@ impl MapDocument {
     }
 }
 
-/// Write `translation`/`rotation`/`scale` only where the parsed value differs; absent default values stay absent.
-fn write_transform(d: &mut Document, n: NodeId, t: &Transform) {
-    for (name, v, default) in [
-        ("translation", t.translation, Vec3::ZERO),
-        ("rotation", t.rotation_deg, Vec3::ZERO),
-        ("scale", t.scale, Vec3::ONE),
-    ] {
-        if name == "scale" && d.tag(n) == "Camera" {
-            continue;
-        }
-        match d.get_raw(n, name) {
-            Some(cur) if parse_vec3(cur, default) == v => {}
-            Some(cur) => {
-                // keep the text of unchanged components
-                let old = parse_vec3(cur, default);
-                let parts: Vec<&str> = cur.split_ascii_whitespace().collect();
-                let s = (0..3)
-                    .map(|i| match parts.get(i) {
-                        Some(p) if old[i] == v[i] => p.to_string(),
-                        _ => fmt_g(v[i]),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                d.set(n, name, &s);
+/// New attribute texts of one node for a transform (`None` = stays as it is) and the pose they result in.
+struct PoseEdit {
+    values: [Option<String>; 3],
+    local: Mat4,
+    visible: bool,
+}
+
+const POSE_ATTRS: [&str; 3] = ["translation", "rotation", "scale"];
+
+impl PoseEdit {
+    /// `translation`/`rotation`/`scale` only where the parsed value differs; absent default values stay absent.
+    fn new(d: &Document, n: NodeId, t: &Transform) -> PoseEdit {
+        let mut current = [None; 3];
+        let mut visible = true;
+        for (k, v) in d.attrs(n) {
+            match POSE_ATTRS.iter().position(|a| *a == k) {
+                Some(i) => current[i] = Some(v),
+                None if k == "visibility" => visible = v != "false",
+                None => {}
             }
-            None if v == default => {}
-            None => d.set(n, name, &fmt_vec3(v)),
+        }
+        let wanted = [t.translation, t.rotation_deg, t.scale];
+        let defaults = [Vec3::ZERO, Vec3::ZERO, Vec3::ONE];
+        let mut result = defaults;
+        let values = std::array::from_fn(|i| {
+            let (v, default) = (wanted[i], defaults[i]);
+            let old = current[i].map_or(default, |c| parse_vec3(c, default));
+            result[i] = old;
+            if old == v || (i == 2 && d.tag(n) == "Camera") {
+                return None;
+            }
+            // keep the text of unchanged components
+            let mut parts = current[i].unwrap_or_default().split_ascii_whitespace();
+            let mut text = String::with_capacity(36);
+            for k in 0..3 {
+                if k > 0 {
+                    text.push(' ');
+                }
+                match parts.next() {
+                    Some(p) if old[k] == v[k] => text.push_str(p),
+                    _ => text.push_str(&fmt_g(v[k])),
+                }
+            }
+            result[i] = parse_vec3(&text, default);
+            Some(text)
+        });
+        let [translation, rotation_deg, scale] = result;
+        PoseEdit { values, local: Transform { translation, rotation_deg, scale }.matrix(), visible }
+    }
+
+    fn write(&self, d: &mut Document, n: NodeId) {
+        for (name, value) in POSE_ATTRS.iter().zip(&self.values) {
+            if let Some(v) = value {
+                d.set(n, name, v);
+            }
         }
     }
+}
+
+/// Parsing and formatting dominate when dragging many nodes, hence in parallel.
+fn pose_edits(d: &Document, nodes: &[(NodeId, Transform)]) -> Vec<PoseEdit> {
+    nodes.par_iter().with_min_len(128).map(|(n, t)| PoseEdit::new(d, *n, t)).collect()
+}
+
+/// Write one transform outside of [`Command::SetTransforms`].
+fn write_transform(d: &mut Document, n: NodeId, t: &Transform) {
+    PoseEdit::new(d, n, t).write(d, n);
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

@@ -2,6 +2,7 @@
 
 use render::glam::{Mat4, Vec3, Vec4};
 use render::culling::within_view_distance;
+use rayon::prelude::*;
 use scene::{MapDocument, NodeId};
 
 use crate::references::RefLibrary;
@@ -73,7 +74,8 @@ impl PickTree {
             let (lower, upper) = self.levels.split_at_mut(level);
             let dst = &mut upper[0];
             dst.resize(count.div_ceil(Self::WIDTH), Bounds(Vec3::ZERO, Vec3::ZERO));
-            for i in lo..hi {
+            dst[lo..hi].par_iter_mut().with_min_len(1024).enumerate().for_each(|(k, out)| {
+                let i = lo + k;
                 let mut bounds = Bounds(Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                 for j in i * Self::WIDTH..((i + 1) * Self::WIDTH).min(count) {
                     let b = if level == 0 {
@@ -86,8 +88,8 @@ impl PickTree {
                     bounds.0 = bounds.0.min(b.0);
                     bounds.1 = bounds.1.max(b.1);
                 }
-                dst[i] = bounds;
-            }
+                *out = bounds;
+            });
             count = dst.len();
             if count == 1 { break; }
             level += 1;

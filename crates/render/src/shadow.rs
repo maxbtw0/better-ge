@@ -105,6 +105,11 @@ pub struct Cascade {
 }
 
 impl Cascade {
+    /// Caster unter ~1,5 Texel Radius sind in der Kaskade kaum sichtbar und werden nicht gezeichnet.
+    pub fn min_caster_radius(&self) -> f32 {
+        self.texel * 1.5
+    }
+
     /// Reicht die mit `self` gezeichnete Shadow Map für den Blick von `wanted`?
     pub fn covers(&self, wanted: &Cascade) -> bool {
         let (have, need) = (&self.cull, &wanted.need);

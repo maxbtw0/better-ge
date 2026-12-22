@@ -116,7 +116,8 @@ pub struct ChangeSet {
     pub added: Vec<NodeId>,
     /// Scene nodes that disappeared; their ids are dead now.
     pub removed: Vec<NodeId>,
-    /// Elements whose attributes may have changed (scene nodes and others, e.g. `Material`).
+    /// Elements whose attributes may have changed (scene nodes and others, e.g. `Material`). Pure transform and
+    /// visibility edits are reported in `transforms_changed` only.
     pub attributes_changed: Vec<NodeId>,
     /// Scene nodes whose world matrix or effective visibility may have changed (whole subtrees).
     pub transforms_changed: Vec<NodeId>,

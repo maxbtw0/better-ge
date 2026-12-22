@@ -5,7 +5,7 @@
 //!   (`base_vertex`/`first_index` pro Mesh, siehe [`GeometryBatch`]).
 //! - **Instanzen**: ein globaler Storage-Buffer (`array<Instance>`), nach Mesh sortiert. Die Instanzen
 //!   werden in Slot-Reihenfolge übergeben ([`SceneRenderer::set_scene_instances`]) und einzeln
-//!   aktualisiert ([`SceneRenderer::update_instance`]) – nur geänderte Instanzen gehen zur GPU.
+//!   aktualisiert ([`SceneRenderer::update_instances`]) – nur geänderte Instanzen gehen zur GPU.
 //! - **Culling** (CPU, pro Frame bei Kamera-/Instanzänderung): Sichtbarkeit, `clipDistance`, LOD-Bereich,
 //!   Frustum gegen die Bounding-Sphere. Ergebnis ist eine Indexliste (`visible: array<u32>`) und pro Mesh
 //!   ein [`DrawCommand`] im Layout von `DrawIndexedIndirectArgs`. Später kann ein Compute-Shader dieselbe
@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3, Vec4};
+use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::environment::Environment;
@@ -498,12 +499,16 @@ pub struct RenderStats {
     pub animated_shader: bool,
     /// Dauer des letzten CPU-Cullings in ms.
     pub cull_ms: f32,
+    /// CPU-Zeit des letzten Bildes für Vorbereiten und Aufzeichnen aller Pässe in ms.
+    pub frame_ms: f32,
     /// Geladene Materialtexturen und ihr Grafikspeicher.
     pub textures: u32,
     pub texture_bytes: u64,
     /// Terrain-Weights + Farbkarte (Bytes; Layertexturen zählen zu `texture_bytes`).
     pub terrain_texture_bytes: u64,
     pub foliage: crate::foliage_gpu::FoliageStats,
+    /// Schatten ferner Kaskaden folgen noch: ein weiteres Bild nötig.
+    pub shadows_outdated: bool,
     /// Shadow-Pässe (alle Kaskaden): Caster-Instanzen, Draws, Dreiecke.
     pub shadow_instances: u32,
     pub shadow_draws: u32,
@@ -656,6 +661,8 @@ pub(crate) struct InstanceSet {
     /// Sortierte Positionen, deren GPU-Daten sich geändert haben.
     dirty: Vec<u32>,
     dirty_all: bool,
+    /// Kaskaden, deren Schatten sich durch [`Self::update`] seit dem letzten Bild geändert hat (Bitmaske).
+    shadow_change: u32,
 }
 
 /// LOD-Code je Instanz für die Debug-Ansicht MeshLod: 0 = keine LOD-Gruppe, sonst Stufe + 1. Die Stufe ist der Rang
@@ -709,6 +716,44 @@ fn upload_ranges_follow_cost_and_fragmentation() {
     assert_eq!(upload_ranges(&[1, 3, 99], 1000, 192), [1..4, 99..100]);
     assert!(upload_ranges(&[], 0, 192).is_empty());
     assert_eq!(upload_ranges(&(0..50000).step_by(40).collect::<Vec<_>>(), 50000, 192), [0..50000]);
+}
+
+/// Bereich und kleinster Casterradius jeder gezeichneten Kaskade (`None` = wird ohnehin neu gezeichnet).
+pub(crate) type DrawnCascades = [Option<(LightBox, f32)>; CASCADES];
+
+/// Bitmaske der Kaskaden, deren Schatten sich durch die Änderung einer Instanz ändert. Auswahl und Markierung zählen nicht.
+fn changed_cascades(drawn: &DrawnCascades, old: (&CullEntry, &Instance), new: (&CullEntry, &Instance)) -> u32 {
+    let casts = |c: &CullEntry| c.casts && c.visible && !c.hide_mesh;
+    let key = |(c, g): (&CullEntry, &Instance)| (casts(c), c.clip_distance, c.lod, c.material, g.model, g.overrides);
+    if key(old) == key(new) {
+        return 0;
+    }
+    let mut mask = 0;
+    for c in [old.0, new.0].into_iter().filter(|c| casts(c)) {
+        for (k, cascade) in drawn.iter().enumerate() {
+            let hit = cascade.as_ref().is_some_and(|(area, min_radius)| c.sphere.w >= *min_radius && area.intersects_sphere(c.sphere));
+            mask |= u32::from(hit) << k;
+        }
+    }
+    mask
+}
+
+/// Wendet `f` parallel auf die nach Position sortierten, eindeutigen Einträge (Position, Slot) an. `base` = Position
+/// des ersten Elements von `cull`/`gpu`. Rückgabe: alle Bitmasken von `f` vereint.
+fn scatter(items: &[(u32, u32)], base: usize, cull: &mut [CullEntry], gpu: &mut [Instance], f: &(impl Fn(u32, &mut CullEntry, &mut Instance) -> u32 + Sync)) -> u32 {
+    let mut out = 0;
+    if items.len() <= 1024 {
+        for &(p, slot) in items {
+            out |= f(slot, &mut cull[p as usize - base], &mut gpu[p as usize - base]);
+        }
+        return out;
+    }
+    let (left, right) = items.split_at(items.len() / 2);
+    let mid = right[0].0 as usize;
+    let (cull_left, cull_right) = cull.split_at_mut(mid - base);
+    let (gpu_left, gpu_right) = gpu.split_at_mut(mid - base);
+    let (a, b) = rayon::join(|| scatter(left, base, cull_left, gpu_left, f), || scatter(right, mid, cull_right, gpu_right, f));
+    a | b
 }
 
 impl InstanceSet {
@@ -775,7 +820,12 @@ impl InstanceSet {
     }
 
     fn write(&mut self, p: usize, inst: &SceneInstance, local_sphere: Vec4, lod_code: u32) {
-        self.cull[p] = CullEntry {
+        self.cull[p] = Self::entry(inst, local_sphere);
+        self.gpu[p] = inst.gpu(lod_code);
+    }
+
+    fn entry(inst: &SceneInstance, local_sphere: Vec4) -> CullEntry {
+        CullEntry {
             sphere: world_sphere(&inst.model, local_sphere),
             clip_distance: inst.clip_distance,
             lod: inst.lod,
@@ -787,26 +837,38 @@ impl InstanceSet {
             variant: CullVariant::of(inst.double_sided, &inst.model),
             casts: inst.casts_shadows || inst.shadow_only,
             shadow_only: inst.shadow_only,
-        };
-        self.gpu[p] = inst.gpu(lod_code);
+        }
     }
 
-    /// Aktualisiert einen Slot. `false`, wenn ein Neuaufbau nötig ist (unbekannter Slot oder anderes Mesh).
-    pub fn update(&mut self, slot: usize, inst: &SceneInstance, mesh_spheres: &[Vec4]) -> bool {
-        let Some(&p) = self.slot_pos.get(slot) else { return false };
-        if p == u32::MAX || self.slot_mesh[slot] != inst.mesh {
-            return false;
-        }
-        // LOD-Stufe: bei unverändertem LOD-Bereich die beim Aufbau ermittelte behalten
-        let p_us = p as usize;
-        let lod_code = match inst.lod {
-            None => 0,
-            Some(l) if self.cull[p_us].lod == Some(l) => (self.gpu[p_us].params[1] >> 2) & 63,
-            Some(l) => if l.min <= 0.0 { 1 } else { 2 },
-        };
-        self.write(p_us, inst, mesh_spheres[inst.mesh.0 as usize], lod_code);
+    /// Aktualisiert die Slots `slots` aus `instances` (Index = Slot). `false` (nichts geändert), wenn ein Neuaufbau
+    /// nötig ist (unbekannter Slot oder anderes Mesh).
+    pub fn update(&mut self, slots: &[u32], instances: &[SceneInstance], mesh_spheres: &[Vec4], drawn: &DrawnCascades) -> bool {
+        let positions: Option<Vec<(u32, u32)>> = slots
+            .par_iter()
+            .with_min_len(4096)
+            .map(|&slot| {
+                let p = *self.slot_pos.get(slot as usize)?;
+                (p != u32::MAX && self.slot_mesh[slot as usize] == instances.get(slot as usize)?.mesh).then_some((p, slot))
+            })
+            .collect();
+        let Some(mut positions) = positions else { return false };
+        positions.par_sort_unstable();
+        positions.dedup();
+        let shadows = scatter(&positions, 0, &mut self.cull, &mut self.gpu, &|slot, cull: &mut CullEntry, gpu: &mut Instance| {
+            let inst = &instances[slot as usize];
+            // LOD-Stufe: bei unverändertem LOD-Bereich die beim Aufbau ermittelte behalten
+            let lod_code = match (inst.lod, cull.lod) {
+                (None, _) => 0,
+                (Some(l), Some(old)) if (l.min, l.max) == (old.min, old.max) => (gpu.params[1] >> 2) & 63,
+                (Some(l), _) => if l.min <= 0.0 { 1 } else { 2 },
+            };
+            let old = std::mem::replace(cull, Self::entry(inst, mesh_spheres[inst.mesh.0 as usize]));
+            let old_gpu = std::mem::replace(gpu, inst.gpu(lod_code));
+            changed_cascades(drawn, (&old, &old_gpu), (cull, gpu))
+        });
+        self.shadow_change |= shadows;
         if !self.dirty_all {
-            self.dirty.push(p);
+            self.dirty.extend(positions.iter().map(|p| p.0));
         }
         true
     }
@@ -868,26 +930,74 @@ impl InstanceSet {
         use_view_distance: bool,
         visible: &mut Vec<u32>,
         draws: &mut [Vec<DrawCommand>; SCENE_DRAW_LISTS],
-        mut shadow: Option<ShadowCull<'_>>,
+        shadow: Option<ShadowCull<'_>>,
     ) {
+        // Mesh-Bereiche parallel, danach in Mesh-Reihenfolge aneinanderhängen.
+        let shadow_boxes = shadow.as_ref().map(|sc| (sc.boxes, sc.min_radius));
+        let parts: Vec<CullPart> = self
+            .mesh_parts(meshes.len())
+            .into_par_iter()
+            .map(|m| self.cull_part(&meshes[m.clone()], &self.mesh_runs[m], passes, frustum, cam, use_view_distance, shadow_boxes))
+            .collect();
+
         visible.clear();
-        let mut lists: [Vec<u32>; SCENE_DRAW_LISTS] = Default::default();
-        for d in draws.iter_mut() {
-            d.clear();
+        let mut join = |out: &mut Vec<DrawCommand>, lists: &mut dyn Iterator<Item = (&Vec<u32>, &Vec<DrawCommand>)>| {
+            out.clear();
+            for (list, draws) in lists {
+                let offset = visible.len() as u32;
+                out.extend(draws.iter().map(|d| DrawCommand { first_instance: d.first_instance + offset, ..*d }));
+                visible.extend_from_slice(list);
+            }
+        };
+        for (k, out) in draws.iter_mut().enumerate() {
+            join(out, &mut parts.iter().map(|p| (&p.lists[k], &p.draws[k])));
         }
-        let mut slists: [[Vec<u32>; SHADOW_KINDS]; CASCADES] = Default::default();
-        if let Some(sc) = &mut shadow {
-            for d in sc.draws.iter_mut().flatten() {
-                d.clear();
+        if let Some(sc) = shadow {
+            for (k, kinds) in sc.draws.iter_mut().enumerate() {
+                for (t, out) in kinds.iter_mut().enumerate() {
+                    join(out, &mut parts.iter().map(|p| (&p.shadow_lists[k][t], &p.shadow_draws[k][t])));
+                }
             }
         }
-        let rot = shadow.as_ref().map_or(Mat4::IDENTITY, |sc| sc.boxes[0].rot);
+    }
+
+    /// Teilt die Meshes mit Instanzen (höchstens `meshes`) in Bereiche mit ähnlich vielen Instanzen.
+    fn mesh_parts(&self, meshes: usize) -> Vec<std::ops::Range<usize>> {
+        const PART: usize = 16 * 1024;
+        let mut parts = Vec::new();
+        let (mut start, mut count) = (0, 0);
+        let runs = &self.mesh_runs[..meshes.min(self.mesh_runs.len())];
+        for (m, r) in runs.iter().enumerate() {
+            count += r.iter().map(|r| r.len()).sum::<usize>();
+            if count >= PART || m + 1 == runs.len() {
+                parts.push(start..m + 1);
+                (start, count) = (m + 1, 0);
+            }
+        }
+        parts
+    }
+
+    /// Culling eines Mesh-Bereichs; `first_instance` zählt innerhalb der jeweiligen Liste.
+    #[allow(clippy::too_many_arguments)]
+    fn cull_part(
+        &self,
+        meshes: &[MeshRange],
+        runs: &[Vec<std::ops::Range<usize>>],
+        passes: &[MaterialPass],
+        frustum: &Frustum,
+        cam: Vec3,
+        use_view_distance: bool,
+        shadow: Option<(&[LightBox; CASCADES], [f32; CASCADES])>,
+    ) -> CullPart {
+        let mut part = CullPart::default();
+        let CullPart { lists, draws, shadow_lists: slists, shadow_draws: sdraws } = &mut part;
+        let rot = shadow.as_ref().map_or(Mat4::IDENTITY, |sc| sc.0[0].rot);
         let mut firsts = [0usize; SCENE_DRAW_LISTS];
         let mut sfirsts = [[0usize; SHADOW_KINDS]; CASCADES];
         // Meshes, die nach dem letzten `set` angehängt wurden, haben noch keine Instanzen.
-        for (range, runs) in meshes.iter().zip(&self.mesh_runs) {
+        for (range, runs) in meshes.iter().zip(runs) {
             if runs.is_empty() { continue; }
-            for (f, l) in firsts.iter_mut().zip(&lists) {
+            for (f, l) in firsts.iter_mut().zip(lists.iter()) {
                 *f = l.len();
             }
             for (f, l) in sfirsts.iter_mut().flatten().zip(slists.iter().flatten()) {
@@ -908,11 +1018,11 @@ impl InstanceSet {
                 if !active {
                     continue;
                 }
-                if let (Some(sc), true) = (&shadow, c.casts) {
+                if let (Some(sc), true) = (shadow, c.casts) {
                     if let Some(kind) = shadow_kind(pass) {
                         let lc = rot.transform_point3(c.sphere.truncate());
                         let r = c.sphere.w;
-                        for ((b, &min_r), list) in sc.boxes.iter().zip(&sc.min_radius).zip(slists.iter_mut()) {
+                        for ((b, &min_r), list) in sc.0.iter().zip(&sc.1).zip(slists.iter_mut()) {
                             if r >= min_r
                                 && lc.x + r >= b.min.x
                                 && lc.x - r <= b.max.x
@@ -956,36 +1066,28 @@ impl InstanceSet {
                     draws[k].push(cmd(count, firsts[k]));
                 }
             }
-            if let Some(sc) = &mut shadow {
+            if shadow.is_some() {
                 for k in 0..CASCADES {
                     for t in 0..SHADOW_KINDS {
                         let count = slists[k][t].len() - sfirsts[k][t];
                         if count > 0 {
-                            sc.draws[k][t].push(cmd(count, sfirsts[k][t]));
+                            sdraws[k][t].push(cmd(count, sfirsts[k][t]));
                         }
                     }
                 }
             }
         }
-        for k in 0..SCENE_DRAW_LISTS {
-            let offset = visible.len() as u32;
-            for d in &mut draws[k] {
-                d.first_instance += offset;
-            }
-            visible.extend_from_slice(&lists[k]);
-        }
-        if let Some(sc) = &mut shadow {
-            for (dk, lk) in sc.draws.iter_mut().zip(&slists) {
-                for (d, l) in dk.iter_mut().zip(lk) {
-                    let offset = visible.len() as u32;
-                    for c in d.iter_mut() {
-                        c.first_instance += offset;
-                    }
-                    visible.extend_from_slice(l);
-                }
-            }
-        }
+        part
     }
+}
+
+/// Teilergebnis von [`InstanceSet::cull_part`].
+#[derive(Default)]
+struct CullPart {
+    lists: [Vec<u32>; SCENE_DRAW_LISTS],
+    draws: [Vec<DrawCommand>; SCENE_DRAW_LISTS],
+    shadow_lists: [[Vec<u32>; SHADOW_KINDS]; CASCADES],
+    shadow_draws: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES],
 }
 
 /// Caster-Auswahl der Shadow-Pässe für [`InstanceSet::cull_with_shadows`]: sichtbar, `castsShadows` oder
@@ -2278,7 +2380,7 @@ impl SceneRenderer {
     }
 
     /// Überschreibt Vertices ab `first_vertex` (Arena) – CPU-Skinning. `meshes` bekommen die lokale
-    /// Bounding-Sphere `sphere`; ihre Instanzen danach mit [`Self::update_instance`] neu schreiben.
+    /// Bounding-Sphere `sphere`; ihre Instanzen danach mit [`Self::update_instances`] neu schreiben.
     pub fn write_vertices(&mut self, queue: &wgpu::Queue, first_vertex: i32, vertices: &[Vertex], meshes: &[MeshId], sphere: Vec4) -> bool {
         let vsize = std::mem::size_of::<Vertex>() as u64;
         let (Ok(first), false) = (u64::try_from(first_vertex), vertices.is_empty()) else { return false };
@@ -2330,12 +2432,10 @@ impl SceneRenderer {
         true
     }
 
-    /// Aktualisiert eine Instanz. `false`, wenn der Slot unbekannt ist oder das Mesh wechselt
-    /// (dann [`Self::set_scene_instances`] aufrufen).
-    pub fn update_instance(&mut self, slot: usize, inst: &SceneInstance) -> bool {
-        let ok = self.set.update(slot, inst, &self.mesh_spheres);
-        self.cull_dirty |= ok;
-        ok
+    /// Aktualisiert die Instanzen `slots` (Index in `instances`). `false`, wenn ein Slot unbekannt ist oder das Mesh
+    /// wechselt (dann [`Self::set_scene_instances`] aufrufen).
+    pub fn update_instances(&mut self, slots: &[u32], instances: &[SceneInstance]) -> bool {
+        slots.is_empty() || self.set.update(slots, instances, &self.mesh_spheres, &self.shadow.drawn())
     }
 
     /// Setzt das Terrain (oder entfernt es mit `None`).
@@ -2641,7 +2741,8 @@ impl SceneRenderer {
 
         // Sonnenschatten: Kaskaden je Frame (billig), Shadow Map bei Bedarf neu anlegen
         let demand_view = DemandView::new(&camera.proj, camera.position, self.viewport_height, st.use_view_distance);
-        if self.cull_dirty || self.set.dirty_all {
+        let instances_changed = self.set.dirty_all || !self.set.dirty.is_empty();
+        if self.cull_dirty || instances_changed {
             self.demand.invalidate();
         }
         let mut rebind = false;
@@ -2659,18 +2760,20 @@ impl SceneRenderer {
         if shadow_key != self.last_shadow || self.last_settings.is_some_and(|prev| prev.show_terrain != st.show_terrain) {
             self.cull_dirty = true;
         }
-        // Shadow Map ungültig bei jeder Änderung von Einstellungen, Instanzen oder Materialien (auch neu geladene Texturen);
+        // Shadow Map ungültig bei jeder Änderung von Einstellungen oder Materialien (auch neu geladene Texturen) und in den
+        // Kaskaden, in deren Bereich sich Schattenwerfer geändert haben;
         // Kamerabewegungen prüft `ShadowGpu::select` je Kaskade. Andere Auflösungen aus dem Streaming ändern nichts.
         // Die Pixel-Lupe folgt der Maus und betrifft nur den Blit – sie darf die Shadow Map nicht ungültig machen.
         let shadow_settings = RenderSettings { magnifier: None, ..self.settings };
         let mut invalidate = self.last_settings != Some(shadow_settings) || self.cull_dirty || rebind;
-        invalidate |= self.set.dirty_all || !self.set.dirty.is_empty() || self.material_bind_dirty;
+        invalidate |= self.set.dirty_all || self.material_bind_dirty;
         invalidate |= self.last_cull.is_none_or(|c| c.2 != self.settings.use_view_distance);
         // BETTEREDITOR_SHADOW_ALWAYS: jedes Frame neu zeichnen (Benchmark „Kamera in Bewegung“)
         static ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if invalidate || *ALWAYS.get_or_init(|| std::env::var_os("BETTEREDITOR_SHADOW_ALWAYS").is_some()) {
             self.shadow.valid = false;
         }
+        self.shadow.outdated |= std::mem::take(&mut self.set.shadow_change);
         self.last_settings = Some(shadow_settings);
         self.shadow.select(wanted);
         for k in sh.split_count.clamp(1, CASCADES)..CASCADES {
@@ -2741,7 +2844,7 @@ impl SceneRenderer {
         let fine_radius = if self.displacement_factor() > 0.0 { self.ground_displacement.0 } else { 0.0 };
         // Casterlisten gibt es nur für die beim letzten Culling neu gezeichneten Kaskaden.
         let lists_missing = (0..CASCADES).any(|k| self.shadow.redraw[k] && !self.shadow.listed[k]);
-        if self.cull_dirty || changed_faces || lists_missing || self.last_cull != Some(key) || self.last_fine != fine_radius
+        if self.cull_dirty || instances_changed || changed_faces || lists_missing || self.last_cull != Some(key) || self.last_fine != fine_radius
             || (invalidate && !self.shadow.faces.is_empty()) {
             let t = Instant::now();
             let frustum = Frustum::from_view_proj(vp);
@@ -2753,8 +2856,7 @@ impl SceneRenderer {
                     let boxes = std::array::from_fn(|k| if redraw[k] { cs[k].cull } else { LightBox { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY, ..cs[k].cull } });
                     self.shadow.listed = redraw;
                     let mut sd = std::mem::take(&mut self.shadow.draws);
-                    // Caster unter ~1,5 Texel Radius sind in der Kaskade kaum sichtbar
-                    let sc = ShadowCull { boxes: &boxes, min_radius: cs.map(|c| c.texel * 1.5), draws: &mut sd };
+                    let sc = ShadowCull { boxes: &boxes, min_radius: cs.map(|c| c.min_caster_radius()), draws: &mut sd };
                     self.set.cull_with_shadows(&self.meshes, &self.passes, &frustum, camera.position, self.settings.use_view_distance, &mut visible, &mut draws, Some(sc));
                     self.shadow.draws = sd;
                     self.shadow.group_draws(&visible, |p| {
@@ -2871,6 +2973,7 @@ impl SceneRenderer {
                 wake();
             }
         }
+        self.stats.shadows_outdated = self.shadow.outdated != 0;
         self.stats.meshes = self.meshes.len() as u32;
         self.stats.instances = self.set.len() as u32;
         let shadow_cmds = || self.shadow.draws.iter().flatten().flatten()
@@ -2904,6 +3007,10 @@ impl SceneRenderer {
     /// Indirect-Buffer.
     pub fn draw_commands(&self, pass: MaterialPass, variant: CullVariant) -> &[DrawCommand] {
         &self.draws[draw_list_index(pass, variant)]
+    }
+
+    pub fn set_frame_ms(&mut self, ms: f32) {
+        self.stats.frame_ms = ms;
     }
 
     pub fn stats(&self) -> RenderStats {
@@ -3101,7 +3208,7 @@ mod tests {
         let code = |set: &InstanceSet, slot: usize| set.gpu[set.slot_pos[slot] as usize].params[1] >> 2;
         assert_eq!((0..insts.len()).map(|slot| code(&set, slot)).collect::<Vec<_>>(), [3, 1, 2, 0, 1, 2]);
         // Update mit unverändertem LOD-Bereich behält die Stufe
-        assert!(set.update(0, &insts[0], &s));
+        assert!(set.update(&[0], &insts, &s, &Default::default()));
         assert_eq!(code(&set, 0), 3);
     }
 
@@ -3164,7 +3271,7 @@ mod tests {
         set.append(&insts[1..], &spheres);
         assert_eq!(set.slot_pos[0], 0);
         insts[1] = at(0, 5.);
-        assert!(set.update(1, &insts[1], &spheres));
+        assert!(set.update(&[1], &insts, &spheres, &Default::default()));
         let mut full = InstanceSet::default();
         full.set(&insts, &spheres);
         let visible = |s: &InstanceSet| {
@@ -3277,10 +3384,9 @@ mod tests {
         set.dirty_all = false;
         let mut hidden = at(0, -10.0);
         hidden.visible = false;
-        assert!(set.update(0, &hidden, &s));
         let mut far = at(0, -500.0);
         far.clip_distance = 100.0;
-        assert!(set.update(1, &far, &s));
+        assert!(set.update(&[1, 0, 1], &[hidden, far], &s, &Default::default()));
         assert_eq!(set.dirty, vec![0, 1]);
         let (mut vis, mut draws) = (Vec::new(), Default::default());
         set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
@@ -3290,12 +3396,46 @@ mod tests {
         // LOD gilt auch ohne Sichtweite
         let mut lod = at(0, -12.0);
         lod.lod = Some(LodRange { center: Vec3::new(0.0, 0.0, -12.0), min: 0.0, max: 5.0 });
-        assert!(set.update(1, &lod, &s));
+        assert!(set.update(&[1], &[hidden, lod], &s, &Default::default()));
         set.cull(&m, &[], &frustum(), Vec3::ZERO, false, &mut vis, &mut draws);
         assert!(vis.is_empty());
         // anderes Mesh → Neuaufbau nötig
-        assert!(!set.update(0, &at(1, -10.0), &s));
-        assert!(!set.update(9, &at(0, -10.0), &s));
+        assert!(!set.update(&[0], &[at(1, -10.0)], &s, &Default::default()));
+        assert!(!set.update(&[9], &[at(0, -10.0)], &s, &Default::default()));
+    }
+
+    /// Viele Instanzen laufen über den parallelen Weg: gleiches Ergebnis wie ein Neuaufbau, Schattenbereich nur um
+    /// die bewegten Schattenwerfer, Auswählen allein ändert keinen Schatten.
+    #[test]
+    fn bulk_updates_match_a_rebuild() {
+        let (m, s) = meshes();
+        let mut insts: Vec<_> = (0..40_000).map(|i| at(i % 2, -10.0 - i as f32 * 0.01)).collect();
+        insts.iter_mut().for_each(|i| i.casts_shadows = true);
+        let mut set = InstanceSet::default();
+        set.set(&insts, &s);
+        let slots: Vec<u32> = (0..40_000).filter(|i| i % 3 != 0).collect();
+        for &i in &slots {
+            insts[i as usize].selected = true;
+        }
+        let area = |z: f32| Some((LightBox { rot: Mat4::IDENTITY, min: Vec3::new(-9.0, -9.0, z - 5.0), max: Vec3::new(9.0, 9.0, z + 5.0) }, 0.0));
+        let drawn = [area(-100.0), area(300.0), None, area(-400.0)];
+        assert!(set.update(&slots, &insts, &s, &drawn));
+        assert_eq!(set.shadow_change, 0);
+        for &i in &slots {
+            insts[i as usize].model.w_axis.x += 0.5;
+        }
+        assert!(set.update(&slots, &insts, &s, &drawn));
+        assert_eq!(set.shadow_change, 0b1001, "nur Kaskaden mit bewegten Schattenwerfern");
+        let mut fresh = InstanceSet::default();
+        fresh.set(&insts, &s);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&set.gpu), bytemuck::cast_slice::<_, u8>(&fresh.gpu));
+        let cull = |set: &InstanceSet| {
+            let (mut vis, mut draws) = (Vec::new(), <[Vec<DrawCommand>; SCENE_DRAW_LISTS]>::default());
+            set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
+            (vis, draws)
+        };
+        let (a, b) = (cull(&set), cull(&fresh));
+        assert!(!a.0.is_empty() && a.0 == b.0 && a.1 == b.1);
     }
 
     #[test]
@@ -3353,7 +3493,7 @@ mod tests {
         assert_eq!(draws[HIDDEN_HIGHLIGHT_LIST][0].instance_count, 5);
         assert_eq!(draws[SELECTION_WIRE_LIST], [DrawCommand { first_instance: 6, ..draws[0][0] }]);
 
-        assert!(set.update(1, &SceneInstance { selected: false, highlight_hidden: false, ..hidden }, &s));
+        assert!(set.update(&[1], &[hidden, SceneInstance { selected: false, highlight_hidden: false, ..hidden }], &s, &Default::default()));
         set.cull(&m, &passes, &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
         assert_eq!(vis, [0, 2, 3, 4, 5, 0]);
     }
@@ -3470,7 +3610,7 @@ mod tests {
         assert_eq!(vis, vec![0, 2, 1, 3], "Listen: einseitig, einseitig gespiegelt, doppelseitig, doppelseitig gespiegelt");
         // doubleSided live umschalten: Update des Slots genügt (kein Neuaufbau)
         set.dirty_all = false;
-        assert!(set.update(0, &ds(-10.0, true, false), &s));
+        assert!(set.update(&[0], &[ds(-10.0, true, false)], &s, &Default::default()));
         set.cull(&m, &[], &frustum(), Vec3::ZERO, true, &mut vis, &mut draws);
         assert_eq!(count(&draws, true, false), 2);
         assert_eq!(count(&draws, false, false), 0);

@@ -31,7 +31,7 @@ pub struct FieldToolkitState {
     /// Revision der Map bei der letzten Validierung.
     pub issues_revision: Option<u64>,
     pub message: Option<(bool, String)>,
-    list: Option<(u64, Vec<Row>)>,
+    list: Option<((u64, u64), Vec<Row>)>,
 }
 
 impl Default for FieldToolkitState {
@@ -191,7 +191,7 @@ pub fn ui(
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
         return;
     };
-    let rev = o.map.scene_revision();
+    let rev = crate::field_overlay::fields_revision(&o.map);
     if st.list.as_ref().is_none_or(|(r, _)| *r != rev) {
         st.list = Some((rev, rows(o)));
     }

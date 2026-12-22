@@ -11,15 +11,9 @@ impl MapDocument {
         for &(n, t, vis) in poses {
             let Some(pos) = self.graph.pos(n) else { continue };
             self.previewed.insert(n);
-            let m = t.matrix();
-            if self.graph.local[pos] == m && self.graph.own_visible[pos] == vis {
-                continue;
+            if let Some(r) = self.graph.set_local(pos, t.matrix(), vis) {
+                self.changes.transforms_changed.extend_from_slice(&self.graph.order[r]);
             }
-            self.graph.local[pos] = m;
-            self.graph.own_visible[pos] = vis;
-            let end = self.graph.end[pos] as usize;
-            self.graph.update_range(pos, end);
-            self.changes.transforms_changed.extend_from_slice(&self.graph.order[pos..end]);
         }
     }
 
