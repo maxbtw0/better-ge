@@ -210,7 +210,9 @@ pub fn light_type_attrs(kind: &str) -> &'static [&'static str] {
 
 /// Field by XML name.
 pub fn field(name: &str) -> Option<&'static FieldSpec> {
-    FIELDS.iter().find(|f| f.name == name)
+    static BY_NAME: std::sync::LazyLock<std::collections::HashMap<&str, &FieldSpec>> =
+        std::sync::LazyLock::new(|| FIELDS.iter().rev().map(|f| (f.name, f)).collect());
+    BY_NAME.get(name).copied()
 }
 
 /// Fields of a tab that apply to a node kind, in panel order.

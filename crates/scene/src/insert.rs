@@ -16,6 +16,8 @@ type Result<T> = std::result::Result<T, SceneError>;
 
 /// Standardmaterial der Körper (Name wie bei Maya-Exporten, mittelgrau).
 pub const DEFAULT_MATERIAL_NAME: &str = "lambert1";
+/// `diffuseColor` des Standardmaterials.
+pub const DEFAULT_DIFFUSE_COLOR: &str = "0.5 0.5 0.5 1";
 const DEFAULT_MATERIAL_COLOR: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 /// Version einer neu angelegten Shapes-Datei (FS25 / GE 10).
 pub const DEFAULT_SHAPES_VERSION: u8 = 10;
@@ -259,16 +261,22 @@ impl MapDocument {
         out.created.ok_or_else(|| SceneError::Invalid(format!("{tag} wurde nicht erstellt")))
     }
 
-    /// materialId des Standardmaterials (`lambert1`, mittelgrau, ohne Texturen/Shader); legt es bei Bedarf an.
-    fn default_material(&mut self) -> Result<u32> {
-        if let Some(m) = self.materials().iter().find(|m| {
+    /// materialId des Standardmaterials (`lambert1`, mittelgrau, ohne Texturen/Shader), falls vorhanden.
+    pub fn find_default_material(&self) -> Option<u32> {
+        let plain = |m: &&crate::Material| {
             m.name == DEFAULT_MATERIAL_NAME
                 && m.diffuse_color == Some(DEFAULT_MATERIAL_COLOR)
                 && m.diffuse_file.is_none()
                 && m.normal_file.is_none()
                 && m.custom_shader_file.is_none()
-        }) {
-            return Ok(m.material_id);
+        };
+        self.materials().iter().find(plain).map(|m| m.material_id)
+    }
+
+    /// [`Self::find_default_material`]; legt es bei Bedarf an.
+    fn default_material(&mut self) -> Result<u32> {
+        if let Some(id) = self.find_default_material() {
+            return Ok(id);
         }
         let doc = self.document();
         let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid("i3d ohne <Materials>".into()))?;
@@ -280,7 +288,7 @@ impl MapDocument {
             attrs: vec![
                 ("name".into(), DEFAULT_MATERIAL_NAME.into()),
                 ("materialId".into(), id.to_string()),
-                ("diffuseColor".into(), "0.5 0.5 0.5 1".into()),
+                ("diffuseColor".into(), DEFAULT_DIFFUSE_COLOR.into()),
             ],
         })?;
         Ok(id)

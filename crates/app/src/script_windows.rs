@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, vec2, ComboBox, DragValue, RichText, ScrollArea, TextEdit};
+use eframe::egui::{self, vec2, ComboBox, DragValue, ScrollArea, TextEdit};
 use scripting::ui::{UiEvent, Widget, WidgetKind};
 
 use crate::dialog::{bar, dialog, Kind};
@@ -204,21 +204,9 @@ fn draw(ui: &mut egui::Ui, window: u64, theme: &Theme, widgets: &mut [Widget], i
                 Fit::Cell => LABEL_MIN,
             };
             ui.add_enabled_ui(enabled, |ui| {
-                egui::Frame::new()
-                    .fill(theme.bg_input.c().gamma_multiply(0.35))
-                    .stroke(egui::Stroke::new(1.0, theme.border.c()))
-                    .corner_radius(theme.control_radius())
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = GAP;
-                            if !title.is_empty() {
-                                ui.label(RichText::new(title).strong());
-                            }
-                            column(ui, window, theme, widgets, &children, label, events);
-                        })
-                    })
+                ui.vertical(|ui| {
+                    crate::panels::widgets::group_frame(ui, theme, GAP, &title, |ui| column(ui, window, theme, widgets, &children, label, events));
+                });
             });
             return;
         }

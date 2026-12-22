@@ -19,7 +19,7 @@ pub mod session;
 pub mod testing;
 
 pub use apply::{apply, plan, read_return, Applied, Deletion, Plan, PlanLine, ReturnPackage};
-pub use export::export;
+pub use export::{collect, export, Export};
 pub use session::Session;
 
 use std::path::{Path, PathBuf};

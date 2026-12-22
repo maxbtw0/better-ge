@@ -537,8 +537,17 @@ impl BetterGeApp {
         ui.separator();
         ui.add_enabled_ui(!loading && !self.config.recent_files.is_empty(), |ui| {
             ui.menu_button(format!("{} Zuletzt verwendete Dateien", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
-                for p in self.config.recent_files.clone() {
-                    let exists = p.exists();
+                // Netzlaufwerke können langsam antworten: nicht in jedem Bild nachsehen.
+                let now = ui.input(|i| i.time);
+                let id = ui.id().with("recent");
+                let known = ui.data(|d| d.get_temp::<(f64, Vec<bool>)>(id));
+                let known = known.filter(|(at, list)| now - at < 5.0 && list.len() == self.config.recent_files.len());
+                let (_, exists) = known.unwrap_or_else(|| {
+                    let list = (now, self.config.recent_files.iter().map(|p| p.exists()).collect::<Vec<_>>());
+                    ui.data_mut(|d| d.insert_temp(id, list.clone()));
+                    list
+                });
+                for (p, exists) in self.config.recent_files.clone().into_iter().zip(exists) {
                     let r = ui.add_enabled(exists, egui::Button::new(p.display().to_string()));
                     if r.clicked() {
                         ui.close();
@@ -1843,7 +1852,7 @@ impl BetterGeApp {
         let full_projection = rebuild || terrain.is_some();
         let visibility_changed = std::mem::take(&mut self.decals_dirty);
         let decals_dirty = full_projection || visibility_changed || !changed_decals.is_empty() || !self.decal_queue.is_empty();
-        if decals_dirty {
+        if full_projection || visibility_changed || !changed_decals.is_empty() {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
         }

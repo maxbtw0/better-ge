@@ -111,8 +111,9 @@ impl MapDocument {
     pub fn duplicate_materials(&self) -> HashMap<u32, u32> {
         let mut first: HashMap<String, u32> = HashMap::new();
         let mut out = HashMap::new();
-        for m in self.materials() {
-            let Some(sig) = self.material_signature(m.material_id) else { continue };
+        let signatures: Vec<_> = self.materials().par_iter().map(|m| (m, self.material_signature(m.material_id))).collect();
+        for (m, sig) in signatures {
+            let Some(sig) = sig else { continue };
             match first.get(&sig) {
                 Some(&f) if f != m.material_id => {
                     out.insert(m.material_id, f);

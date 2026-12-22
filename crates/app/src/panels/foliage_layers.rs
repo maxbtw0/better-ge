@@ -152,6 +152,8 @@ fn refresh_usage(st: &mut FoliageLayersState, map: &mut MapDocument, fs: &Foliag
     if st.usage.as_ref().is_some_and(|u| u.0 == rev) || map.in_stroke() {
         return;
     }
+    // Fehler meldet das Zählen je MultiLayer.
+    let _ = map.load_planes(&fs.multi_layers.iter().filter_map(|l| l.file_id).collect::<Vec<_>>());
     let u = (0..fs.multi_layers.len()).map(|i| map.foliage_usage(i).ok()).collect();
     st.usage = Some((rev, u));
 }

@@ -5,6 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke};
 use egui_phosphor::regular as icons;
+use rayon::prelude::*;
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::actions::{self, DropTarget};
@@ -44,7 +45,7 @@ pub fn search(map: &MapDocument, needle: &str) -> Vec<NodeId> {
         return Vec::new();
     }
     let d = map.document();
-    map.nodes().iter().copied().filter(|&n| d.get(n, "name").is_some_and(|v| v.to_lowercase().contains(&needle))).collect()
+    map.nodes().par_iter().copied().filter(|&n| d.get(n, "name").is_some_and(|v| v.to_lowercase().contains(&needle))).collect()
 }
 
 /// Pfad `a / b / c` eines Nodes.

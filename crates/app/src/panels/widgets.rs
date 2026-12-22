@@ -14,6 +14,11 @@ pub const FOOTER_BUTTON: f32 = 96.0;
 
 /// Gruppe im Stil der Editor-Fenster.
 pub fn group(ui: &mut egui::Ui, theme: &Theme, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    group_frame(ui, theme, 6.0, title, add);
+}
+
+/// Rahmen einer Gruppe mit eigenem Zeilenabstand; ohne Überschrift, wenn `title` leer ist.
+pub fn group_frame(ui: &mut egui::Ui, theme: &Theme, gap: f32, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(theme.bg_input.c().gamma_multiply(0.35))
         .stroke(egui::Stroke::new(1.0, theme.border.c()))
@@ -21,8 +26,10 @@ pub fn group(ui: &mut egui::Ui, theme: &Theme, title: &str, add: impl FnOnce(&mu
         .inner_margin(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new(title).strong());
+            ui.spacing_mut().item_spacing.y = gap;
+            if !title.is_empty() {
+                ui.label(RichText::new(title).strong());
+            }
             add(ui);
         });
 }

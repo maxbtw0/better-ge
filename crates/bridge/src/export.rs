@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::Mat4;
+use rayon::prelude::*;
 use scene::attributes::{self, FieldKind, FieldValue};
 use scene::{MapDocument, Material, NodeId, NodeKind};
 use serde_json::json;
@@ -178,9 +179,9 @@ fn mat_cols(m: &Mat4) -> [f32; 16] {
     m.to_cols_array()
 }
 
-/// Benutzerattribute eines Nodes (Name, Typ, Wert).
-pub fn user_attrs(map: &MapDocument, n: NodeId) -> Vec<(String, String, String)> {
-    map.user_attributes(n).into_iter().map(|a| (a.name, a.kind, a.value)).collect()
+/// Benutzerattribute (Name, Typ, Wert) je Node.
+pub fn user_attrs(map: &MapDocument, nodes: &[NodeId]) -> Vec<Vec<(String, String, String)>> {
+    map.user_attributes_of(nodes).into_iter().map(|l| l.into_iter().map(|a| (a.name, a.kind, a.value)).collect()).collect()
 }
 
 pub fn shape_id_of(map: &MapDocument, n: NodeId) -> Option<u32> {
@@ -208,7 +209,72 @@ pub fn bone_matrices(map: &MapDocument, shape_node: NodeId, bones: &[Option<Node
 
 /// Exportiert `roots` (leer = ganze Szene) nach `dir` und liefert die Sitzung.
 pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str) -> Result<(Session, Manifest), BridgeError> {
-    std::fs::create_dir_all(dir.join("return")).map_err(|e| BridgeError::io(dir, e))?;
+    collect(map, roots, dir, session_id)?.write()
+}
+
+/// Mesh, das noch für Blender umgerechnet und geschrieben werden muss.
+struct MeshJob {
+    uid: String,
+    shape_id: u32,
+    mesh: shapes::Mesh,
+    bones: Vec<Option<NodeId>>,
+    bones_out: Vec<BoneOut>,
+    matrices: Vec<Mat4>,
+    owner: NodeId,
+}
+
+/// Aus dem Dokument gelesener Export. [`Export::write`] braucht das Dokument nicht mehr und kann in einem anderen
+/// Thread laufen.
+pub struct Export {
+    session: Session,
+    man: Manifest,
+    meshes: Vec<MeshJob>,
+    shaders: Vec<(String, PathBuf)>,
+}
+
+impl Export {
+    /// Meshes umrechnen, alles schreiben.
+    pub fn write(self) -> Result<(Session, Manifest), BridgeError> {
+        let Export { mut session, mut man, meshes, shaders } = self;
+        let dir = session.dir.clone();
+        std::fs::create_dir_all(dir.join("return")).map_err(|e| BridgeError::io(&dir, e))?;
+        let write = |job: MeshJob| {
+            let display = Display::new(&job.mesh, &job.matrices);
+            let bm = BlenderMesh::new(&display);
+            let w = bm.write(&display);
+            let file = format!("mesh_{}.bin", job.shape_id);
+            std::fs::write(dir.join(&file), &w.bytes).map_err(|e| BridgeError::io(&dir.join(&file), e))?;
+            let out = MeshOut {
+                uid: job.uid.clone(),
+                shape_id: job.shape_id,
+                name: job.mesh.name.clone(),
+                file,
+                num_verts: bm.verts.len() as u32,
+                num_tris: bm.tris.len() as u32,
+                num_subsets: job.mesh.subsets.len() as u32,
+                uv_sets: job.mesh.num_uv_sets() as u32,
+                has_normals: job.mesh.normals.is_some(),
+                has_color: job.mesh.colors.is_some(),
+                has_generic: job.mesh.generic.is_some(),
+                skin: display.mode.name().into(),
+                bones: job.bones_out,
+                sections: w.sections,
+            };
+            Ok((out, MeshBase { uid: job.uid, shape_id: job.shape_id, mesh: job.mesh, display, bones: job.bones, owner: job.owner }))
+        };
+        let written = meshes.into_par_iter().with_max_len(1).map(write).collect::<Result<Vec<_>, BridgeError>>()?;
+        for (out, base) in written {
+            session.meshes.insert(out.uid.clone(), base);
+            man.meshes.push(out);
+        }
+        man.shaders = shaders.par_iter().filter_map(|(f, p)| shader_out(f, p)).collect();
+        write_json(&dir.join("manifest.json"), &man)?;
+        Ok((session, man))
+    }
+}
+
+/// Liest `roots` (leer = ganze Szene) für den Export nach `dir` aus dem Dokument.
+pub fn collect(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str) -> Result<Export, BridgeError> {
     // Wurzeln: gültig, nicht in einer anderen Wurzel enthalten, in Szenenreihenfolge
     let mut roots: Vec<NodeId> = if roots.is_empty() { map.roots() } else { map.top_level(roots) };
     roots.sort_by_key(|&n| map.scene_position(n));
@@ -223,25 +289,12 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
     let in_set: HashSet<NodeId> = order.iter().copied().collect();
 
     // Proxies: Eltern der Wurzeln und Bones außerhalb der Auswahl
-    let mut proxies: Vec<NodeId> = Vec::new();
-    let add_proxy = |n: NodeId, proxies: &mut Vec<NodeId>| {
-        if !in_set.contains(&n) && !proxies.contains(&n) {
-            proxies.push(n);
-        }
-    };
-    for &r in &roots {
-        if let Some(p) = map.parent(r) {
-            add_proxy(p, &mut proxies);
-        }
-    }
-    for &n in &order {
-        if map.kind(n) == NodeKind::Shape {
-            for b in skin_bones(map, n).into_iter().flatten() {
-                add_proxy(b, &mut proxies);
-            }
-        }
-    }
-    let uid_of = |n: NodeId| if in_set.contains(&n) { Some(node_uid(n)) } else if proxies.contains(&n) { Some(proxy_uid(n)) } else { None };
+    let mut proxies: Vec<NodeId> = roots.iter().filter_map(|&r| map.parent(r)).collect();
+    let mut skins = map.skin_bones(&order);
+    proxies.extend(order.iter().filter_map(|n| skins.get(n)).flatten().flatten());
+    let mut proxy_set = HashSet::new();
+    proxies.retain(|n| !in_set.contains(n) && proxy_set.insert(*n));
+    let uid_of = |n: NodeId| if in_set.contains(&n) { Some(node_uid(n)) } else { proxy_set.contains(&n).then(|| proxy_uid(n)) };
 
     let mut session = Session { id: session_id.into(), dir: dir.to_path_buf(), map_path: map.path().map(Path::to_path_buf), ..Default::default() };
     let mut man = Manifest {
@@ -273,10 +326,12 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
         });
     }
 
+    let mut meshes = Vec::new();
+    let mut seen_meshes = HashSet::new();
     let mut used_materials: HashSet<u32> = HashSet::new();
-    for &n in &order {
+    let read: Vec<_> = order.par_iter().map(|&n| typed_attrs(map, n)).collect();
+    for ((&n, (attrs, raw)), user) in order.iter().zip(read).zip(user_attrs(map, &order)) {
         let t = map.local_transform(n);
-        let (attrs, raw) = typed_attrs(map, n);
         let parent = map.parent(n).and_then(uid_of);
         let materials: Vec<u32> = map
             .attr(n, "materialIds")
@@ -305,46 +360,25 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             if let Some(id) = shape_id {
                 if let Some(m) = map.shape_entity(id).and_then(|e| e.as_mesh()) {
                     let uid = mesh_uid(id);
-                    if !session.meshes.contains_key(&uid) {
-                        let bones = skin_bones(map, n);
-                        let mats = bone_matrices(map, n, &bones);
-                        let display = Display::new(m, &mats);
-                        let bm = BlenderMesh::new(&display);
-                        let w = bm.write(&display);
-                        let file = format!("mesh_{id}.bin");
-                        std::fs::write(dir.join(&file), &w.bytes).map_err(|e| BridgeError::io(&dir.join(&file), e))?;
-                        man.meshes.push(MeshOut {
-                            uid: uid.clone(),
-                            shape_id: id,
-                            name: m.name.clone(),
-                            file,
-                            num_verts: bm.verts.len() as u32,
-                            num_tris: bm.tris.len() as u32,
-                            num_subsets: m.subsets.len() as u32,
-                            uv_sets: m.num_uv_sets() as u32,
-                            has_normals: m.normals.is_some(),
-                            has_color: m.colors.is_some(),
-                            has_generic: m.generic.is_some(),
-                            skin: display.mode.name().into(),
-                            bones: bones
-                                .iter()
-                                .zip(&mats)
-                                .map(|(b, mat)| BoneOut {
-                                    node: b.and_then(uid_of),
-                                    name: b.map(|b| map.name(b)).unwrap_or_default(),
-                                    matrix: mat_cols(mat),
-                                })
-                                .collect(),
-                            sections: w.sections,
-                        });
-                        session.meshes.insert(uid.clone(), MeshBase { uid: uid.clone(), shape_id: id, mesh: m.clone(), display, bones, owner: n });
+                    if seen_meshes.insert(id) {
+                        let bones = skins.remove(&n).unwrap_or_default();
+                        let matrices = bone_matrices(map, n, &bones);
+                        let bones_out = bones
+                            .iter()
+                            .zip(&matrices)
+                            .map(|(b, mat)| BoneOut {
+                                node: b.and_then(uid_of),
+                                name: b.map(|b| map.name(b)).unwrap_or_default(),
+                                matrix: mat_cols(mat),
+                            })
+                            .collect();
+                        meshes.push(MeshJob { uid: uid.clone(), shape_id: id, mesh: m.clone(), bones, bones_out, matrices, owner: n });
                     }
                     mesh = Some(uid);
                 }
             }
         }
         let uid = node_uid(n);
-        let user = user_attrs(map, n);
         man.nodes.push(NodeOut {
             uid: uid.clone(),
             tag: map.tag(n).into(),
@@ -361,6 +395,7 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             user_attrs: user.clone(),
         });
         session.node_index.insert(uid.clone(), session.nodes.len());
+        session.node_pos.insert(n, session.nodes.len());
         session.nodes.push(NodeBase {
             uid,
             node: n,
@@ -378,8 +413,8 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
     }
 
     let slots = map.material_slot_names();
-    for m in map.materials() {
-        let out = material_out(map, m, used_materials.contains(&m.material_id), &slots);
+    let materials: Vec<_> = map.materials().par_iter().map(|m| material_out(map, m, used_materials.contains(&m.material_id), &slots)).collect();
+    for out in materials {
         session.materials.insert(out.uid.clone(), out.clone());
         man.materials.push(out);
     }
@@ -405,8 +440,5 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
             }
         }
     }
-    man.shaders = shader_files.iter().filter_map(|(f, p)| shader_out(f, p)).collect();
-
-    write_json(&dir.join("manifest.json"), &man)?;
-    Ok((session, man))
+    Ok(Export { session, man, meshes, shaders: shader_files })
 }

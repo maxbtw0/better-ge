@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use terrain::{Gdm, GdmChunkCache, Grle};
 
 use crate::document::MapDocument;
@@ -226,26 +227,39 @@ impl MapDocument {
 
     /// Lädt die Plane (falls nicht schon geladen).
     pub fn load_plane(&mut self, file_id: u32) -> Result<()> {
-        if self.planes.loaded.contains_key(&file_id) {
+        self.load_planes(&[file_id])
+    }
+
+    /// [`Self::load_plane`] für mehrere Planes, gleichzeitig gelesen. Beim ersten Fehler bleiben die übrigen geladen.
+    pub fn load_planes(&mut self, file_ids: &[u32]) -> Result<()> {
+        let missing: Vec<u32> = file_ids.iter().copied().filter(|id| !self.planes.loaded.contains_key(id)).collect();
+        if missing.is_empty() {
             return Ok(());
         }
-        let def = self
-            .plane_defs()
-            .into_iter()
-            .find(|d| d.file_id == file_id)
-            .ok_or_else(|| SceneError::Invalid(format!("keine Data Plane mit fileId {file_id}")))?;
-        let path = self.plane_path(&self.base_dir(), &def);
-        let bytes = std::fs::read(&path).map_err(|e| SceneError::Io { path: path.clone(), source: e })?;
-        let bad = |e: terrain::Error| SceneError::Invalid(format!("{}: {e}", path.display()));
-        let (image, cache) = match def.kind {
-            PlaneKind::Info => (PlaneImage::Grle(Grle::decode(&bytes).map_err(bad)?), None),
-            _ => {
-                let (g, c) = Gdm::decode_with_cache(&bytes).map_err(bad)?;
-                (PlaneImage::Gdm(g), Some(c))
-            }
+        let (defs, base) = (self.plane_defs(), self.base_dir());
+        let read = |&file_id: &u32| {
+            let def = defs.iter().find(|d| d.file_id == file_id).ok_or_else(|| SceneError::Invalid(format!("keine Data Plane mit fileId {file_id}")))?;
+            let path = self.plane_path(&base, def);
+            let bytes = std::fs::read(&path).map_err(|e| SceneError::Io { path: path.clone(), source: e })?;
+            let bad = |e: terrain::Error| SceneError::Invalid(format!("{}: {e}", path.display()));
+            let (image, cache) = match def.kind {
+                PlaneKind::Info => (PlaneImage::Grle(Grle::decode(&bytes).map_err(bad)?), None),
+                _ => {
+                    let (g, c) = Gdm::decode_with_cache(&bytes).map_err(bad)?;
+                    (PlaneImage::Gdm(g), Some(c))
+                }
+            };
+            Ok((file_id, LoadedPlane { def: def.clone(), image, cache, dirty: false }))
         };
-        self.planes.loaded.insert(file_id, LoadedPlane { def, image, cache, dirty: false });
-        Ok(())
+        let read: Vec<Result<_>> = missing.par_iter().map(read).collect();
+        let mut result = Ok(());
+        for plane in read {
+            match plane {
+                Ok((id, plane)) => _ = self.planes.loaded.insert(id, plane),
+                Err(e) => result = result.and(Err(e)),
+            }
+        }
+        result
     }
 
     /// Geladene Plane.

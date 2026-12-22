@@ -112,10 +112,7 @@ fn header(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap, theme: &Theme, ke
             ui.label(RichText::new("Textur-Weights werden noch geladen …").weak());
         }
     });
-    if let Some((ok, m)) = &st.message {
-        let col = if *ok { c(theme.success) } else { c(theme.warn) };
-        ui.label(RichText::new(m).color(col).small());
-    }
+    st.message.show(ui, theme);
     let _ = keys;
 }
 
@@ -483,7 +480,7 @@ fn mesh_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &
     });
     if take {
         st.mesh_templates = sel;
-        st.message = Some((true, format!("{} Vorlage(n) übernommen", st.mesh_templates.len())));
+        st.message.0 = Some((true, format!("{} Vorlage(n) übernommen", st.mesh_templates.len())));
     }
 }
 

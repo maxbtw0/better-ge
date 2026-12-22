@@ -10,6 +10,7 @@ scene = { path = "../scene" }
 shapes = { path = "../shapes" }
 i3dxml = { path = "../i3dxml" }
 assets = { path = "../assets" }
+rayon = "1.12.0"
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

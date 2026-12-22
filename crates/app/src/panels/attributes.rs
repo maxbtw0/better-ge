@@ -85,8 +85,16 @@ pub fn collision_flags() -> &'static CollisionFlags {
 }
 
 thread_local! {
-    /// Während des Rigid-Body-Tabs gelten Änderungen nur für die ausgewählten Rigid Bodies.
-    static RIGID_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Knoten, für die Änderungen während [`rigid_only`] gelten.
+    static RIGID_NODES: std::cell::RefCell<Option<Vec<NodeId>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Während `f` (Rigid-Body-Tab) gelten Änderungen nur für die ausgewählten Rigid Bodies.
+fn rigid_only(map: &mut MapDocument, node: NodeId, f: impl FnOnce(&mut MapDocument)) {
+    let nodes = edit_nodes(map, &node).iter().copied().filter(|&n| n == node || map.is_rigid_body(n)).collect();
+    RIGID_NODES.set(Some(nodes));
+    f(map);
+    RIGID_NODES.set(None);
 }
 
 fn run<T>(r: Result<T, scene::SceneError>) {
@@ -97,15 +105,13 @@ fn run<T>(r: Result<T, scene::SceneError>) {
 
 /// Knoten, auf die eine Änderung wirkt: die ganze Auswahl (im Rigid-Body-Tab nur deren Rigid Bodies).
 fn edit_nodes<'a>(map: &'a MapDocument, node: &'a NodeId) -> Cow<'a, [NodeId]> {
-    let nodes = if map.selection.contains(*node) && map.selection.nodes().iter().all(|&n| map.is_node(n)) {
-        map.selection.nodes()
+    if let Some(nodes) = RIGID_NODES.with_borrow(Clone::clone) {
+        return nodes.into();
+    }
+    if map.selection.contains(*node) && map.selection.nodes().iter().all(|&n| map.is_node(n)) {
+        map.selection.nodes().into()
     } else {
-        std::slice::from_ref(node)
-    };
-    if RIGID_ONLY.with(|r| r.get()) {
-        nodes.iter().copied().filter(|&n| n == *node || map.is_rigid_body(n)).collect()
-    } else {
-        nodes.into()
+        std::slice::from_ref(node).into()
     }
 }
 
@@ -233,11 +239,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
                     AttrTab::Light => light_tab(ui, map, node, st.shadow_view),
-                    AttrTab::RigidBody => {
-                        RIGID_ONLY.with(|r| r.set(true));
-                        rigid_body_tab(ui, st, map, node, theme);
-                        RIGID_ONLY.with(|r| r.set(false));
-                    }
+                    AttrTab::RigidBody => rigid_only(map, node, |map| rigid_body_tab(ui, st, map, node, theme)),
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
                 }
@@ -647,7 +649,7 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
 
 // ------------------------------------------------------------------ Rigid Body
 
-/// Tab „Rigid Body“ wie im GE. Alle Änderungen gelten für die ausgewählten Rigid Bodies (`RIGID_ONLY`).
+/// Tab „Rigid Body“ wie im GE. Alle Änderungen gelten für die ausgewählten Rigid Bodies ([`rigid_only`]).
 fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     let flags = collision_flags();
     let count = edit_nodes(map, &node).len();
@@ -1280,11 +1282,11 @@ mod rigid_body_tests {
         </Scene></i3D>"#);
         let [a, b, c] = ["a", "b", "c"].map(|n| map.find_by_name(n).unwrap());
         map.selection.set([a, b, c]);
-        RIGID_ONLY.with(|r| r.set(true));
         let spec = attributes::field("density").unwrap();
-        apply_field_edit(&mut map, a, spec, FieldValue::Num(0.2), DragEvents { changed: true, ..Default::default() });
-        edit_each(&mut map, a, "Kollisionsfilter", |map, n| map.set_collision_filter(n, 0x3e, 0xfffffbff));
-        RIGID_ONLY.with(|r| r.set(false));
+        rigid_only(&mut map, a, |map| {
+            apply_field_edit(map, a, spec, FieldValue::Num(0.2), DragEvents { changed: true, ..Default::default() });
+            edit_each(map, a, "Kollisionsfilter", |map, n| map.set_collision_filter(n, 0x3e, 0xfffffbff));
+        });
         for n in [a, b] {
             assert_eq!(map.attr(n, "density").as_deref(), Some("0.2"));
             assert_eq!(map.attr(n, "collisionFilterGroup").as_deref(), Some("0x3e"));

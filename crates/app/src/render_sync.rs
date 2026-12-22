@@ -885,12 +885,10 @@ impl RenderSync {
                 stale.extend(&self.skins);
             }
         }
-        for &n in changes.attributes_changed.iter().filter(|&&n| map.is_node(n)) {
-            let sig = NodeSig::read(map, n);
+        let edited = changes.attributes_changed.par_iter().with_min_len(256).filter(|&&n| map.is_node(n)).map(|&n| (n, NodeSig::read(map, n)));
+        let edited: Vec<_> = edited.filter(|(n, sig)| self.sigs.get(n).map_or_else(|| !sig.is_empty(), |old| old != sig)).collect();
+        for (n, sig) in edited {
             let old = self.sigs.get(&n);
-            if old.map_or_else(|| sig.is_empty(), |old| *old == sig) {
-                continue;
-            }
             stale.insert(n);
             let group = |s: &NodeSig| (s.lod.clone(), s.water_mirror_group, s.condition_failed);
             if old.map(group).unwrap_or_default() != group(&sig) {

@@ -81,18 +81,6 @@ pub enum DropTarget {
     After(NodeId),
 }
 
-/// `true`, wenn `node` im Teilbaum von `root` liegt (inkl. `root`).
-pub fn in_subtree(map: &MapDocument, root: NodeId, node: NodeId) -> bool {
-    let mut p = Some(node);
-    while let Some(q) = p {
-        if q == root {
-            return true;
-        }
-        p = map.parent(q);
-    }
-    false
-}
-
 /// Verschiebt Nodes (Weltlage bleibt erhalten). Ungültige Ziele (in den eigenen Teilbaum) werden
 /// abgelehnt. Ein Undo-Schritt.
 pub fn move_nodes(map: &mut MapDocument, nodes: &[NodeId], target: DropTarget) -> Result<usize, SceneError> {
@@ -124,9 +112,10 @@ pub fn can_drop(map: &MapDocument, nodes: &[NodeId], target: DropTarget) -> bool
         DropTarget::Before(s) | DropTarget::After(s) if map.is_node(s) => map.parent(s),
         _ => return false,
     };
+    let above: HashSet<NodeId> = std::iter::successors(parent, |&p| map.parent(p)).collect();
     parent.is_none_or(|p| map.is_node(p) && map.kind(p) != scene::NodeKind::ReferenceNode)
         && !nodes.is_empty()
-        && nodes.iter().all(|&n| map.is_node(n) && parent.is_none_or(|p| !in_subtree(map, n, p)))
+        && nodes.iter().all(|n| map.is_node(*n) && !above.contains(n))
 }
 
 /// Auswahl per Klick: ohne Modifier ersetzen, Strg = umschalten, Shift = Bereich ab `anchor` in `rows`.

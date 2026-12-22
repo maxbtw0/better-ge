@@ -14,6 +14,7 @@ use crate::attributes::{rigid_body_of, RigidBody};
 use std::collections::HashMap;
 
 use i3dxml::{Document, NodeId};
+use rayon::prelude::*;
 use shapes::{Attachment, Entity, MeshTrailer, ShapesFile};
 
 pub const ATTACHMENT_TM: u32 = 1;
@@ -70,18 +71,18 @@ pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32
 /// Cooks every required but missing attachment. Returns what was added.
 pub fn cook_missing(doc: &Document, scene: Option<NodeId>, shapes: &mut ShapesFile) -> CookStats {
     let needs = required_collisions(doc, scene);
-    let mut stats = CookStats::default();
-    for e in &mut shapes.entities {
-        let Entity::Mesh(mesh) = e else { continue };
+    let cooked = shapes.entities.par_iter_mut().map(|e| {
+        let mut stats = CookStats::default();
+        let Entity::Mesh(mesh) = e else { return stats };
         if mesh.kind != shapes::MeshKind::Shape {
-            continue;
+            return stats;
         }
-        let Some(need) = needs.get(&mesh.id) else { continue };
+        let Some(need) = needs.get(&mesh.id) else { return stats };
         let has = |m: &shapes::Mesh, f: u32| m.attachments().iter().any(|a| a.flags == f);
         let want_tm = need.triangle_mesh && !has(mesh, ATTACHMENT_TM);
         let want_cm = need.convex_hull && !has(mesh, ATTACHMENT_CM);
         if !want_tm && !want_cm {
-            continue;
+            return stats;
         }
         let indices = mesh.absolute_indices().into_owned();
         let mut atts = match std::mem::replace(&mut mesh.trailer, MeshTrailer::None) {
@@ -101,6 +102,10 @@ pub fn cook_missing(doc: &Document, scene: Option<NodeId>, shapes: &mut ShapesFi
             stats.convex_hulls += 1;
         }
         mesh.trailer = MeshTrailer::Attachments(atts);
-    }
-    stats
+        stats
+    });
+    cooked.reduce(CookStats::default, |a, b| CookStats {
+        triangle_meshes: a.triangle_meshes + b.triangle_meshes,
+        convex_hulls: a.convex_hulls + b.convex_hulls,
+    })
 }

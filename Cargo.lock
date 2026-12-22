@@ -578,6 +578,7 @@ dependencies = [
  "assets",
  "glam",
  "i3dxml",
+ "rayon",
  "scene",
  "serde",
  "serde_json",

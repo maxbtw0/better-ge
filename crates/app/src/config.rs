@@ -345,13 +345,23 @@ pub fn detect_fs22(game: &Path) -> PathBuf {
     libraries.iter().map(|l| l.join("steamapps/common").join(folder)).find(|p| p.join("data/shaders").is_dir()).unwrap_or(sibling)
 }
 
+/// Ordner der Einstellungen (`%APPDATA%/bettereditor`).
+pub fn config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("bettereditor"))
+}
+
+/// Ordner für Logs, Absturzberichte usw. (`%LOCALAPPDATA%/betterGE/<name>`).
+pub fn local_dir(name: &str) -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("betterGE").join(name)
+}
+
 /// Pfad der Konfigurationsdatei. `BETTEREDITOR_CONFIG` überschreibt ihn (Tests/Benchmarks, ohne die
 /// Nutzerkonfiguration anzufassen).
 pub fn config_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BETTEREDITOR_CONFIG").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    dirs::config_dir().map(|d| d.join("bettereditor").join("config.ron"))
+    config_dir().map(|d| d.join("config.ron"))
 }
 
 impl AppConfig {

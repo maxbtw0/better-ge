@@ -5,7 +5,7 @@
 //! (`p' = Σ wₖ · Mₖ · p`, `Mₖ = Shape⁻¹ · Bone · Bone_bind⁻¹ · Shape_bind`) und in die Geometrie-Arena geschrieben.
 //! Merged Meshes (bone-lokal) laufen über eigene Slots je Bone ([`crate::render_sync::MergedShape`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use render::glam::{Mat3, Mat4, Vec3, Vec4};
@@ -135,13 +135,11 @@ impl Skinning {
             self.collect(map, table);
             return self.nodes.iter().map(|s| s.node).collect();
         }
-        if changes.transforms_changed.is_empty() {
-            return Vec::new();
-        }
-        let moved: HashSet<NodeId> = changes.transforms_changed.iter().copied().collect();
+        // sortiert, siehe `ChangeSet`
+        let moved = |n: &NodeId| changes.transforms_changed.binary_search(n).is_ok();
         self.nodes
             .iter()
-            .filter(|s| moved.contains(&s.node) || s.bones.iter().flatten().any(|b| moved.contains(b)))
+            .filter(|s| moved(&s.node) || s.bones.iter().flatten().any(moved))
             .map(|s| s.node)
             .collect()
     }

@@ -119,14 +119,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
     let log_height = (ui.available_height() - 2.0 * f32::from(LOG_PADDING)).max(0.0);
     let row_height = ui.text_style_height(&TextStyle::Monospace) + 1.0;
 
-    // Gefilterte Einträge sammeln (Lock nur kurz halten).
+    // Nur Nummern der gefilterten Einträge sammeln; kopiert werden die sichtbaren Zeilen (Lock nur kurz halten).
     let filter = st.filter.to_lowercase();
-    let rows: Vec<LogEntry> = st.logs.with_entries(|entries| {
+    let rows: Vec<usize> = st.logs.with_entries(|entries| {
         entries
             .iter()
-            .filter(|e| st.level_visible(e.level))
-            .filter(|e| filter.is_empty() || e.message.to_lowercase().contains(&filter) || e.target.contains(&filter))
-            .cloned()
+            .enumerate()
+            .filter(|(_, e)| st.level_visible(e.level))
+            .filter(|(_, e)| filter.is_empty() || e.message.to_lowercase().contains(&filter) || e.target.contains(&filter))
+            .map(|(i, _)| i)
             .collect()
     });
 
@@ -145,7 +146,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show_rows(ui, row_height, rows.len(), |ui, range| {
-                    for entry in &rows[range] {
+                    let visible: Vec<LogEntry> = st.logs.with_entries(|entries| rows[range].iter().filter_map(|&i| entries.get(i).cloned()).collect());
+                    for entry in &visible {
                         let (level, color) = entry_style(theme, entry);
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(RichText::new(format!("{:8.2}", entry.time)).monospace().weak()).extend());

@@ -9,7 +9,7 @@ pub(super) enum Choice {
 
 type DecisionKey = (String, Option<String>, Option<String>);
 pub(super) fn preferences() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("bettereditor/converter/decisions.json"))
+    crate::config::config_dir().map(|d| d.join("converter/decisions.json"))
 }
 
 pub(super) fn reset_choices() -> Result<()> {

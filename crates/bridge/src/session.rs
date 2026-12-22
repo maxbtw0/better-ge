@@ -50,6 +50,8 @@ pub struct Session {
     pub map_path: Option<PathBuf>,
     pub nodes: Vec<NodeBase>,
     pub node_index: HashMap<String, usize>,
+    /// Node → Platz in `nodes`.
+    pub node_pos: HashMap<NodeId, usize>,
     /// Proxy-uid → Node.
     pub proxies: HashMap<String, NodeId>,
     pub meshes: HashMap<String, MeshBase>,
@@ -61,9 +63,9 @@ pub struct Session {
     /// Mesh- und Spline-uid → shapeId.
     pub created_meshes: HashMap<String, u32>,
     pub created_materials: HashMap<String, u32>,
-    /// Schon einmal aus Blender übernommene Werte (uid, Feld). Sie werden auch dann verglichen, wenn Blender wieder
+    /// Schon einmal aus Blender übernommene Werte (uid → Felder). Sie werden auch dann verglichen, wenn Blender wieder
     /// den Exportstand schickt (in Blender rückgängig gemacht).
-    pub applied: HashSet<(String, String)>,
+    pub applied: HashMap<String, HashSet<String>>,
     /// Zuletzt verarbeitetes Rückpaket.
     pub last_seq: u64,
 }
@@ -71,6 +73,11 @@ pub struct Session {
 impl Session {
     pub fn node(&self, uid: &str) -> Option<&NodeBase> {
         self.node_index.get(uid).map(|&i| &self.nodes[i])
+    }
+
+    /// Exportstand eines Nodes der Map.
+    pub fn base_of(&self, n: NodeId) -> Option<&NodeBase> {
+        self.node_pos.get(&n).map(|&i| &self.nodes[i])
     }
 
     /// Ordner der Rückpakete.

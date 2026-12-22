@@ -27,7 +27,7 @@ use render::assets::shader_xml::{parse_floats, ResolvedParameter, ShaderXml};
 use crate::theme::Theme;
 
 /// Standard-Diffuse-Farbe, wenn eine Diffuse Map entfernt wird (GE schreibt meist `0.5 0.5 0.5 1`).
-pub const DEFAULT_DIFFUSE_COLOR: &str = "0.5 0.5 0.5 1";
+pub use scene::insert::DEFAULT_DIFFUSE_COLOR;
 /// Shading Rates (GE-Auswahl; `1x1` = Attribut fehlt).
 pub const SHADING_RATES: [&str; 7] = ["1x1", "1x2", "2x1", "2x2", "2x4", "4x2", "4x4"];
 

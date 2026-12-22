@@ -10,7 +10,7 @@ use crate::logging::LogBuffer;
 const LOG_LINES: usize = 300;
 
 pub fn dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("betterGE").join("crash")
+    crate::config::local_dir("crash")
 }
 
 /// Text des Berichts.

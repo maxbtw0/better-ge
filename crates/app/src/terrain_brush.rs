@@ -454,7 +454,7 @@ pub struct BrushState {
     dabs: u32,
     /// Einstellungen geändert → Konfiguration speichern.
     pub changed: bool,
-    pub message: Option<(bool, String)>,
+    pub message: crate::panels::widgets::Message,
     /// Mesh: Vorlagen (aus der Auswahl übernommen).
     pub mesh_templates: Vec<NodeId>,
     /// Zustandsnamen je FoliageType (aus den Foliage-XMLs).
@@ -637,7 +637,7 @@ impl BrushState {
                 if !s.reported {
                     s.reported = true;
                     tracing::error!("{}: {e}", tab.stroke_label());
-                    self.message = Some((false, e));
+                    self.message.0 = Some((false, e));
                 }
                 return;
             }
@@ -779,10 +779,10 @@ impl BrushState {
         match msg {
             Some(m) => {
                 tracing::info!("Pinsel: {m}");
-                self.message = Some((true, m));
+                self.message.0 = Some((true, m));
                 self.changed = true;
             }
-            None => self.message = Some((false, "Strg+R: unter dem Pinsel nichts zum Übernehmen".into())),
+            None => self.message.0 = Some((false, "Strg+R: unter dem Pinsel nichts zum Übernehmen".into())),
         }
     }
 
@@ -814,7 +814,7 @@ impl BrushState {
         self.hover = None;
         self.mesh_templates.clear();
         self.state_names.clear();
-        self.message = None;
+        self.message.0 = None;
         self.info_failed = None;
     }
 
@@ -835,7 +835,7 @@ impl BrushState {
         }
         if let Err(e) = o.map.load_plane(file_id) {
             tracing::error!("Info-Layer „{}“ laden: {e}", i.layer);
-            self.message = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
+            self.message.0 = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
             self.info_failed = Some(file_id);
         }
     }

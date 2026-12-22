@@ -19,7 +19,7 @@ const SUFFIX: &str = ".log";
 static CURRENT: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("betterGE").join("logs")
+    crate::config::local_dir("logs")
 }
 
 /// Pfad der Log-Datei dieser Sitzung (falls sie angelegt werden konnte).

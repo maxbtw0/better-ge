@@ -1,10 +1,12 @@
 //! Rückweg: Rückpaket lesen, mit der Baseline vergleichen ([`Plan`]) und als **ein** Undo-Schritt anwenden.
 
-use std::cell::RefCell;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 use glam::{Mat4, Vec3};
+use rayon::prelude::*;
 use scene::attributes::{self, FieldKind, FieldValue};
 use scene::math::fmt_g;
 use scene::{Command, MapDocument, NewNode, NewParent, NodeId, NodeKind, Transform, UserAttrEdit};
@@ -289,7 +291,7 @@ fn field_from_json(spec: &scene::FieldSpec, v: &Value) -> Option<FieldValue> {
 
 fn field_eq(a: &FieldValue, b: &FieldValue) -> bool {
     match (a, b) {
-        (FieldValue::Num(x), FieldValue::Num(y)) => fmt_g(*x as f32) == fmt_g(*y as f32),
+        (FieldValue::Num(x), FieldValue::Num(y)) => x == y || fmt_g(*x as f32) == fmt_g(*y as f32),
         (FieldValue::Color(x), FieldValue::Color(y)) => x.iter().zip(y).all(|(p, q)| fmt_g(*p as f32) == fmt_g(*q as f32)),
         _ => a == b,
     }
@@ -549,25 +551,25 @@ struct Ctx<'a> {
     /// Material-uid → Id (bestehend, früher angelegt oder neu vergeben).
     mat_ids: HashMap<String, u32>,
     default_material: Option<u32>,
-    touched: RefCell<Vec<(String, String)>>,
+    /// Benutzerattribute aller Nodes, die welche haben.
+    user_attrs: HashMap<NodeId, Vec<(String, String, String)>>,
+    touched: Mutex<Vec<(String, String)>>,
 }
 
 impl Ctx<'_> {
     /// Feld wurde früher schon aus Blender übernommen.
     fn applied(&self, uid: &str, key: &str) -> bool {
-        self.session.applied.contains(&(uid.to_string(), key.to_string()))
+        self.session.applied.get(uid).is_some_and(|keys| keys.contains(key))
     }
 
     fn touch(&self, uid: &str, key: &str) {
-        self.touched.borrow_mut().push((uid.into(), key.into()));
+        self.touched.lock().unwrap_or_else(|e| e.into_inner()).push((uid.into(), key.into()));
     }
 
     /// uid eines Nodes in dieser Sitzung.
     fn uid_of(&self, n: NodeId) -> Option<&str> {
         let s = self.session;
-        s.nodes
-            .iter()
-            .find(|b| b.node == n)
+        s.base_of(n)
             .map(|b| b.uid.as_str())
             .or_else(|| s.proxies.iter().chain(&s.created_nodes).find(|(_, &v)| v == n).map(|(k, _)| k.as_str()))
     }
@@ -582,7 +584,7 @@ impl Ctx<'_> {
         slot_of: &HashMap<u32, String>,
     ) -> Merged {
         let (map, session) = (self.map, self.session);
-        let orig_materials: Vec<u32> = session.nodes.iter().find(|b| b.node == base.owner).map(|b| b.materials.clone()).unwrap_or_default();
+        let orig_materials: Vec<u32> = session.base_of(base.owner).map(|b| b.materials.clone()).unwrap_or_default();
         let mut bones = base.bones.clone();
         let mut group_bone: Vec<Option<u16>> = Vec::new();
         for (name, buid) in &raw.info.groups {
@@ -653,7 +655,8 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut lines = Vec::new();
     let mut warnings = Vec::new();
     let mut ops = Vec::new();
-    let mut ctx = Ctx { map, session, mat_ids: HashMap::new(), default_material: None, touched: RefCell::default() };
+    let user_attrs = map.nodes().iter().copied().zip(user_attrs(map, map.nodes())).filter(|(_, l)| !l.is_empty()).collect();
+    let mut ctx = Ctx { map, session, mat_ids: HashMap::new(), default_material: None, user_attrs, touched: Mutex::default() };
     warnings.extend(pkg.man.warnings.iter().cloned());
 
     // ---- Materialien
@@ -728,11 +731,8 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     // Standardmaterial für leere Slots
     let needs_default = pkg.man.objects.iter().any(|o| o.mesh.is_some() && (o.materials.is_empty() || o.materials.iter().any(|m| m.is_none())));
     if needs_default {
-        let existing = map.materials().iter().find(|m| {
-            m.name == scene::insert::DEFAULT_MATERIAL_NAME && m.diffuse_file.is_none() && m.custom_shader_file.is_none() && m.normal_file.is_none()
-        });
-        ctx.default_material = Some(match existing {
-            Some(m) => m.material_id,
+        ctx.default_material = Some(match map.find_default_material() {
+            Some(id) => id,
             None => {
                 let id = next_mat;
                 ops.insert(
@@ -741,7 +741,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         uid: String::new(),
                         id,
                         name: scene::insert::DEFAULT_MATERIAL_NAME.into(),
-                        attrs: vec![("diffuseColor".into(), "0.5 0.5 0.5 1".into())],
+                        attrs: vec![("diffuseColor".into(), scene::insert::DEFAULT_DIFFUSE_COLOR.into())],
                         cmds: Vec::new(),
                     },
                 );
@@ -794,17 +794,27 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         }
     }
     let created_nodes: HashSet<NodeId> = session.created_nodes.values().copied().collect();
-    for uid in mesh_uids {
-        let raw = &pkg.meshes[uid];
-        // Objekte mit diesem Mesh (bestehende zuerst)
-        let mut users = objects_of.remove(uid.as_str()).unwrap_or_default();
+    for users in objects_of.values_mut() {
+        // bestehende Objekte zuerst
         users.sort_by_key(|o| session.node(&o.uid).is_none());
-        let Some(first) = users.first().copied() else { continue };
-        if let Some(base) = session.meshes.get(uid) {
-            let owner_obj = users.iter().find(|o| session.node(&o.uid).is_some_and(|b| b.node == base.owner)).copied().unwrap_or(first);
-            let orig_materials: Vec<u32> = session.nodes.iter().find(|b| b.node == base.owner).map(|b| b.materials.clone()).unwrap_or_default();
+    }
+    // Abgleich mit dem Exportstand: der teure Teil, für alle Meshes gleichzeitig
+    let merged: Vec<Option<Merged>> = mesh_uids
+        .par_iter()
+        .with_max_len(1)
+        .map(|uid| {
+            let (base, users) = (session.meshes.get(*uid)?, objects_of.get(uid.as_str())?);
+            let owner_obj = users.iter().find(|o| session.node(&o.uid).is_some_and(|b| b.node == base.owner)).or(users.first())?;
+            let orig_materials = session.base_of(base.owner).map(|b| b.materials.clone()).unwrap_or_default();
             let slots = slot_ids(&ctx, owner_obj, &orig_materials);
-            let Merged { res, mesh, bones, slots_changed, channels_added } = ctx.merge_mesh(base, raw, &slots, &slot_changes, &slot_of);
+            Some(ctx.merge_mesh(base, &pkg.meshes[*uid], &slots, &slot_changes, &slot_of))
+        })
+        .collect();
+    for (uid, merged) in mesh_uids.into_iter().zip(merged) {
+        let raw = &pkg.meshes[uid];
+        let users = objects_of.remove(uid.as_str()).unwrap_or_default();
+        let Some(first) = users.first().copied() else { continue };
+        if let (Some(base), Some(Merged { res, mesh, bones, slots_changed, channels_added })) = (session.meshes.get(uid), merged) {
             warnings.extend(res.warnings.iter().cloned());
             shape_infos.insert(
                 uid.clone(),
@@ -849,9 +859,10 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             }
             // materialIds aller Nodes mit diesem Shape
             let new_count = res.subset_origin.iter().filter(|o| o.is_none()).count();
+            let user_of: HashMap<NodeId, &ObjectIn> = users.iter().rev().filter_map(|&o| Some((ctx.node_of(&o.uid)?, o))).collect();
             for &n in nodes_of_shape.get(&base.shape_id).into_iter().flatten() {
                 let cur = map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default();
-                let obj = users.iter().find(|o| ctx.node_of(&o.uid) == Some(n));
+                let obj = user_of.get(&n).copied();
                 // Kopie mit eigenem (bisher unverändertem) Mesh: ihre Einträge setzt der Objektabgleich
                 if obj.is_none() && created_nodes.contains(&n) {
                     continue;
@@ -974,8 +985,9 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     }
 
     // ---- Splines
+    let used_curves: HashSet<&str> = pkg.man.objects.iter().filter_map(|o| o.curve.as_deref()).collect();
     for c in &pkg.man.curves {
-        if !pkg.man.objects.iter().any(|o| o.curve.as_deref() == Some(&c.uid)) {
+        if !used_curves.contains(c.uid.as_str()) {
             continue;
         }
         let known = session.curves.get(&c.uid);
@@ -1074,19 +1086,29 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             order.append(&mut pending);
         }
     }
-    for o in order {
-        let existing = session.node(&o.uid).cloned().or_else(|| {
-            let n = *session.created_nodes.get(&o.uid)?;
-            map.is_node(n).then(|| current_base(map, session, n, &o.uid))
-        });
-        match existing {
-            Some(base) => {
-                if !map.is_node(base.node) {
-                    warnings.push(format!("{} wurde in Better GE gelöscht – Änderungen übersprungen", base.name));
-                    continue;
-                }
-                let mut out = NodeOps { lines: &mut lines, moves: &mut moves, cmds: &mut cmds, warnings: &mut warnings };
+    let diffs: Vec<Option<NodeOps>> = order
+        .par_iter()
+        .map(|o| {
+            let base = session.node(&o.uid).map(Cow::Borrowed).or_else(|| {
+                let n = *session.created_nodes.get(&o.uid)?;
+                map.is_node(n).then(|| Cow::Owned(current_base(map, session, n, &o.uid)))
+            })?;
+            let mut out = NodeOps::default();
+            if map.is_node(base.node) {
                 diff_node(&ctx, &base, o, &shape_infos, &slot_ids, &mut out, &parent_ref);
+            } else {
+                out.warnings.push(format!("{} wurde in Better GE gelöscht – Änderungen übersprungen", base.name));
+            }
+            Some(out)
+        })
+        .collect();
+    for (o, diff) in order.into_iter().zip(diffs) {
+        match diff {
+            Some(diff) => {
+                lines.extend(diff.lines);
+                moves.extend(diff.moves);
+                cmds.extend(diff.cmds);
+                warnings.extend(diff.warnings);
             }
             None => {
                 let parent = match parent_ref(&ctx, &o.parent) {
@@ -1244,7 +1266,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             }
         }
         // in Blender gelöschte Eltern: Kinder, die weiterleben, wurden schon umgehängt; Nachfahren entfallen
-        let del_nodes: Vec<NodeId> = deletions.iter().map(|d| d.node).collect();
+        let del_nodes: HashSet<NodeId> = deletions.iter().map(|d| d.node).collect();
         deletions.retain(|d| !std::iter::successors(map.parent(d.node), |&p| map.parent(p)).any(|a| del_nodes.contains(&a)));
         for i in 0..deletions.len() {
             ops.push(Op::Delete { index: i });
@@ -1261,7 +1283,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         warnings,
         deletions,
         ops,
-        touched: ctx.touched.into_inner(),
+        touched: ctx.touched.into_inner().unwrap_or_else(|e| e.into_inner()),
         new_materials,
         new_meshes,
         merge_materials: pkg.man.merge_materials,
@@ -1321,9 +1343,7 @@ fn remap_bone(ctx: &Ctx, objects: &HashMap<&str, &ObjectIn>, o: &ObjectIn, b: No
 fn current_base(map: &MapDocument, session: &Session, n: NodeId, uid: &str) -> NodeBase {
     let parent = map.parent(n).map(|p| {
         session
-            .nodes
-            .iter()
-            .find(|b| b.node == p)
+            .base_of(p)
             .map(|b| b.uid.clone())
             .or_else(|| session.proxies.iter().find(|(_, &v)| v == p).map(|(k, _)| k.clone()))
             .or_else(|| session.created_nodes.iter().find(|(_, &v)| v == p).map(|(k, _)| k.clone()))
@@ -1340,20 +1360,21 @@ fn current_base(map: &MapDocument, session: &Session, n: NodeId, uid: &str) -> N
         mesh: shape_id_of(map, n).filter(|_| map.spline(n).is_none()).map(mesh_uid),
         curve: map.spline(n).map(|s| mesh_uid(s.id)),
         shape_id: shape_id_of(map, n),
-        user_attrs: user_attrs(map, n),
+        user_attrs: user_attrs(map, &[n]).pop().unwrap_or_default(),
         materials: map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default(),
     }
 }
 
-type ParentFn<'a> = dyn Fn(&Ctx, &Option<String>) -> Result<ParentRef, String> + 'a;
+type ParentFn<'a> = dyn Fn(&Ctx, &Option<String>) -> Result<ParentRef, String> + Sync + 'a;
 
-type SlotFn<'a> = dyn Fn(&Ctx, &ObjectIn, &[u32]) -> Vec<u32> + 'a;
+type SlotFn<'a> = dyn Fn(&Ctx, &ObjectIn, &[u32]) -> Vec<u32> + Sync + 'a;
 
-struct NodeOps<'a> {
-    lines: &'a mut Vec<PlanLine>,
-    moves: &'a mut Vec<Op>,
-    cmds: &'a mut Vec<Op>,
-    warnings: &'a mut Vec<String>,
+#[derive(Default)]
+struct NodeOps {
+    lines: Vec<PlanLine>,
+    moves: Vec<Op>,
+    cmds: Vec<Op>,
+    warnings: Vec<String>,
 }
 
 /// Unterschiede eines bestehenden Nodes. Ein Feld wird übernommen, wenn es vom Exportstand abweicht oder schon einmal aus
@@ -1405,17 +1426,17 @@ fn diff_node(
             Err(u) => out.warnings.push(format!("{name}: neuer Eltern-Node {u} unbekannt, nicht verschoben")),
         }
     }
-    let mut local = o.clone();
+    let mut merged = merged_transform(&base.transform, o);
     let mut new_m = Mat4::from_cols_array(&o.matrix);
     if kind == NodeKind::Camera {
         // Kameras haben in der i3d keine Skalierung
-        local.scale = base.transform.scale.to_array();
-        new_m = merged_transform(&base.transform, &local).matrix();
+        merged.scale = base.transform.scale;
+        new_m = merged.matrix();
     }
     let cur_t = map.local_transform(n);
     let again = ctx.applied(uid, "@transform");
     if moved || again || !mat_close(&new_m, &base.transform.matrix()) {
-        let t = merged_transform(&base.transform, &local);
+        let t = merged;
         if moved || ((again || t != base.transform) && !mat_close(&t.matrix(), &cur_t.matrix())) {
             let conflict = cur_t != base.transform && !again;
             out.lines.push(PlanLine { text: format!("{name}: Transformation"), conflict });
@@ -1505,8 +1526,8 @@ fn diff_node(
 
 fn diff_user_attrs(ctx: &Ctx, base: &NodeBase, o: &ObjectIn, out: &mut NodeOps) {
     let Some(user) = &o.user_attrs else { return };
-    let (map, uid, name) = (ctx.map, &base.uid, &base.name);
-    let cur = user_attrs(map, base.node);
+    let (uid, name) = (&base.uid, &base.name);
+    let cur = ctx.user_attrs.get(&base.node).map_or(&[][..], Vec::as_slice);
     let find = |l: &[(String, String, String)], k: &str| l.iter().find(|a| a.0 == k).map(|a| (a.1.clone(), a.2.clone()));
     let applied = |k: &str| ctx.applied(uid, &format!("@user:{k}"));
     let mut want: Vec<(String, Option<(String, String)>)> = Vec::new();
@@ -1526,7 +1547,7 @@ fn diff_user_attrs(ctx: &Ctx, base: &NodeBase, o: &ObjectIn, out: &mut NodeOps) 
     want.extend(base.user_attrs.iter().filter(|b| gone(&b.0)).map(|b| (b.0.clone(), None)));
     want.extend(cur.iter().filter(|c| applied(&c.0) && gone(&c.0) && find(&base.user_attrs, &c.0).is_none()).map(|c| (c.0.clone(), None)));
     for (k, v) in want {
-        let c = find(&cur, &k);
+        let c = find(cur, &k);
         if c == v {
             continue;
         }
@@ -1563,7 +1584,9 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
         Ok::<_, BridgeError>(a)
     })?;
     session.last_seq = session.last_seq.max(plan.seq);
-    session.applied.extend(plan.touched.iter().cloned());
+    for (uid, key) in &plan.touched {
+        session.applied.entry(uid.clone()).or_default().insert(key.clone());
+    }
     Ok(applied)
 }
 
