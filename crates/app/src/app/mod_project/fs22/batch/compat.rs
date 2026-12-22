@@ -262,11 +262,7 @@ impl Shared {
         } else {
             return Ok(None);
         };
-        if tail.contains([':', '\\'])
-            || !Path::new(tail)
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
+        if !super::super::is_plain_path(tail) {
             return Ok(None);
         }
         let Ok(file) = local(old, rel) else {
@@ -526,7 +522,7 @@ pub(super) fn light(xml: &mut Document, path: &Path, data: &Path, log: &mut Vec<
         .iter()
         .flat_map(|t| xml.iter_tag(t))
         .filter_map(|n| xml.get_raw(n, "node"))
-        .any(|v| v.split('|').all(|i| i.parse::<usize>().is_ok()) && !resolves(&scene, v));
+        .any(|v| dependencies::is_node_index(v) && !resolves(&scene, v));
     if !invalid {
         return Ok(());
     }
@@ -606,7 +602,7 @@ pub(super) fn links(
             };
             if !scene.iter_tag("File").any(|f| {
                 scene.get_raw(f, "fileId") == Some(shader)
-                    && scene.get_raw(f, "filename") == Some("$data/shaders/vehicleShader.xml")
+                    && scene.get_raw(f, "filename") == Some(crate::presets::VEHICLE_SHADER)
             }) {
                 continue;
             }

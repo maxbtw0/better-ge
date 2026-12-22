@@ -64,14 +64,7 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut 
                 continue;
             }
         };
-        let p = flags
-            .presets
-            .iter()
-            .find(|p| p.name == preset)
-            .ok_or("Preset fehlt")?;
-        xml.remove_attr(n, "collisionMask");
-        xml.set(n, "collisionFilterGroup", &format!("{:#x}", p.group));
-        xml.set(n, "collisionFilterMask", &format!("{:#x}", p.mask));
+        super::set_filter(xml, n, &flags, preset)?;
     }
     Ok(())
 }
@@ -595,7 +588,7 @@ pub(super) fn dashboards(
             matches!(scene.get_raw(mat, "customShaderVariation").unwrap_or(""), "" | "Decal")
                 && scene.iter_tag("File").any(|f| {
                     scene.get_raw(f, "fileId") == Some(id)
-                        && scene.get_raw(f, "filename") == Some("$data/shaders/vehicleShader.xml")
+                        && scene.get_raw(f, "filename") == Some(crate::presets::VEHICLE_SHADER)
                 })
         });
         if !plain || scene.find(mat, "Texture").is_none() {
@@ -1045,13 +1038,8 @@ impl Slots {
         let name = x.get_raw(m, "name").unwrap_or("");
         let named = self.by_name.get(&(name.into(), index));
         if let Some(base) = x.get_raw(m, "baseNode") {
-            let path = x
-                .iter_tag("i3dMapping")
-                .find(|&n| x.get_raw(n, "id") == Some(base))
-                .and_then(|n| x.get_raw(n, "node"))
-                .unwrap_or(base);
-            if let Some(node) = map.node_by_index_path(path) {
-                if let Some(shape) = map.attr(node, "shapeId").and_then(|v| v.parse().ok()) {
+            if let Ok(node) = super::placeable::resolve(x, map, base) {
+                if let Some(shape) = map.shape_id(node) {
                     if let Some(actual) = self.by_shape.get(&(shape, index)) {
                         if !named.is_some_and(|v| v.contains(actual)) {
                             log.push(format!(
@@ -1073,7 +1061,7 @@ impl Slots {
                 if let Ok(node) =
                     super::placeable::resolve(x, map, x.get_raw(other, "baseNode").unwrap())
                 {
-                    if let Some(shape) = map.attr(node, "shapeId").and_then(|v| v.parse().ok()) {
+                    if let Some(shape) = map.shape_id(node) {
                         if let Some(slot) = self.by_shape.get(&(shape, index)) {
                             candidates.insert(slot.clone());
                         }

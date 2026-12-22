@@ -1533,30 +1533,37 @@ impl MapDocument {
             })?;
             return Ok((CommandOutput::default(), delta));
         };
-        if name.is_empty() {
-            return Err(SceneError::Invalid("empty filename".into()));
-        }
-        let files = self.doc.find(self.doc.root(), "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
-        let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
-        let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
         let mut slots = vec![el];
-        if reuse.is_none() {
-            history::parent_slots(&self.doc, files, &mut slots);
-        }
-        let (name, attr) = (name.to_string(), attr.to_string());
-        let (_, delta) = history::record(&mut self.doc, slots, reuse.is_none(), vec![el], |d| {
-            let fid = match reuse {
-                Some(f) => f,
-                None => {
-                    let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
-                    d.append_child(files, f)?;
-                    new_id
-                }
-            };
+        let file = self.file_ref(name, &mut slots)?;
+        let attr = attr.to_string();
+        let (_, delta) = history::record(&mut self.doc, slots, file.is_new(), vec![el], |d| {
+            let fid = file.write(d)?;
             d.set(el, &attr, &fid.to_string());
             Ok::<_, SceneError>(())
         })?;
         Ok((CommandOutput::default(), delta))
+    }
+
+    /// `<File>` for `name`, a new one if there is none yet. `slots` gets what creating it changes.
+    fn file_ref(&self, name: &str, slots: &mut Vec<NodeId>) -> Result<FileRef> {
+        if name.is_empty() {
+            return Err(SceneError::Invalid("empty filename".into()));
+        }
+        if let Some(f) = self.tables.files.iter().find(|f| f.filename == name) {
+            return Ok(FileRef { id: f.file_id, create: None });
+        }
+        let files = self.doc.find(self.doc.root(), "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
+        history::parent_slots(&self.doc, files, slots);
+        Ok(FileRef { id: self.next_file_id(), create: Some((files, name.to_string())) })
+    }
+
+    pub(crate) fn next_file_id(&self) -> u32 {
+        self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1)
+    }
+
+    /// First free `materialId`.
+    pub fn next_material_id(&self) -> u32 {
+        self.materials().iter().map(|m| m.material_id).max().map_or(1, |m| m + 1)
     }
 
     fn apply_custom_shader(&mut self, mat: NodeId, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
@@ -1574,27 +1581,10 @@ impl MapDocument {
             })?;
             return Ok((CommandOutput::default(), delta));
         };
-        if name.is_empty() {
-            return Err(SceneError::Invalid("empty shader filename".into()));
-        }
-        let root = self.doc.root();
-        let files = self.doc.find(root, "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
-        let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
-        let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
         let mut slots = vec![mat];
-        if reuse.is_none() {
-            history::parent_slots(&self.doc, files, &mut slots);
-        }
-        let name = name.to_string();
-        let (_, delta) = history::record(&mut self.doc, slots, reuse.is_none(), vec![mat], |d| {
-            let fid = match reuse {
-                Some(f) => f,
-                None => {
-                    let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
-                    d.append_child(files, f)?;
-                    new_id
-                }
-            };
+        let file = self.file_ref(name, &mut slots)?;
+        let (_, delta) = history::record(&mut self.doc, slots, file.is_new(), vec![mat], |d| {
+            let fid = file.write(d)?;
             d.set(mat, "customShaderId", &fid.to_string());
             Ok::<_, SceneError>(())
         })?;
@@ -1770,7 +1760,6 @@ impl MapDocument {
         let existing = self.doc.children(mat).find(|&c| {
             self.doc.tag(c) == slot && custom_name.is_none_or(|name| self.doc.get(c, "name").as_deref() == Some(name))
         });
-        let root = self.doc.root();
         let mut slots = Vec::new();
         let mut attr_nodes = vec![mat];
         if let Some(e) = existing {
@@ -1787,16 +1776,11 @@ impl MapDocument {
                 Ok((CommandOutput::default(), delta))
             }
             Some(name) => {
-                let files = self.doc.find(root, "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
-                let reuse = self.tables.files.iter().find(|f| f.filename == name).map(|f| f.file_id);
-                let new_id = self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1);
-                if reuse.is_none() {
-                    history::parent_slots(&self.doc, files, &mut slots);
-                }
+                let file = self.file_ref(name, &mut slots)?;
                 if existing.is_none() {
                     history::parent_slots(&self.doc, mat, &mut slots);
                 }
-                let structural = reuse.is_none() || existing.is_none();
+                let structural = file.is_new() || existing.is_none();
                 // insertion index (element children) for a new slot element
                 let rank = |t: &str| crate::tables::MATERIAL_SLOT_ORDER.iter().position(|s| *s == t);
                 let elems: Vec<NodeId> = self.doc.children(mat).collect();
@@ -1812,16 +1796,9 @@ impl MapDocument {
                         None => elems.len(),
                     }
                 };
-                let (slot, name) = (slot.to_string(), name.to_string());
+                let slot = slot.to_string();
                 let (_, delta) = history::record(&mut self.doc, slots, structural, attr_nodes, |d| {
-                    let fid = match reuse {
-                        Some(f) => f,
-                        None => {
-                            let f = d.create_element_with("File", &[("fileId", &new_id.to_string()), ("filename", &name)]);
-                            d.append_child(files, f)?;
-                            new_id
-                        }
-                    };
+                    let fid = file.write(d)?;
                     match existing {
                         Some(e) => d.set(e, "fileId", &fid.to_string()),
                         None => {
@@ -2183,7 +2160,33 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// See [`MapDocument::file_ref`].
+struct FileRef {
+    id: u32,
+    /// `<Files>` and file name of a new entry.
+    create: Option<(NodeId, String)>,
+}
+
+impl FileRef {
+    fn is_new(&self) -> bool {
+        self.create.is_some()
+    }
+
+    /// Creates the element if necessary and returns the `fileId`.
+    fn write(&self, d: &mut Document) -> Result<u32> {
+        if let Some((files, name)) = &self.create {
+            let f = d.create_element_with("File", &[("fileId", &self.id.to_string()), ("filename", name)]);
+            d.append_child(*files, f)?;
+        }
+        Ok(self.id)
+    }
+}
+
+/// Writes via a temporary file next to `path`, so that a failure never leaves a half-written file. Creates the folder.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp-save");
     let tmp = PathBuf::from(tmp);

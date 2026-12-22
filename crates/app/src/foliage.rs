@@ -13,7 +13,7 @@ use render::assets::foliage_xml::{parse_index_path, shape_source_path, FoliageXm
 use render::{
     DensityMap, FoliageDesc, FoliageGroup, FoliageLodDesc, FoliageMapLayer, FoliagePart, FoliageStateDesc, FoliageSubLayer, FoliageTypeDesc, MeshId,
 };
-use scene::{FoliageSystem, MapDocument, OpenOptions, PathConfig};
+use scene::{NodeId, FoliageSystem, MapDocument, OpenOptions, PathConfig};
 
 use crate::references::RefLibrary;
 
@@ -35,11 +35,13 @@ pub struct LoadedFoliage {
 
 /// Index einer Shape im Szenengraph einer i3d: erste Zahl = Wurzelknoten, dann Kindindizes.
 pub fn resolve_index_path(doc: &MapDocument, path: &[u32]) -> Option<u32> {
-    let mut n = *doc.roots().get(*path.first()? as usize)?;
-    for &i in &path[1..] {
-        n = *doc.children(n).get(i as usize)?;
-    }
-    doc.shape_id(n)
+    doc.shape_id(node_at(doc, path)?)
+}
+
+/// Node zu einem Indexpfad (erste Zahl = Wurzelknoten, dann Kindindizes).
+pub fn node_at(doc: &MapDocument, path: &[u32]) -> Option<NodeId> {
+    let (&root, rest) = path.split_first()?;
+    rest.iter().try_fold(*doc.roots().get(root as usize)?, |n, &i| doc.children_iter(n).nth(i as usize))
 }
 
 /// Density Map als u16-Pixel (bis 16 Kanäle).

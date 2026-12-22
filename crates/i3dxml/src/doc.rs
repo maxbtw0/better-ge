@@ -132,6 +132,18 @@ pub struct Document {
     elements: usize,
     /// Einrückung pro Ebene für neu eingefügte Elemente (GE-i3d: zwei Leerzeichen).
     indent_unit: String,
+    encoding: Encoding,
+}
+
+/// How [`Document::to_bytes`] writes characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encoding {
+    /// iso-8859-1 as in every i3d, other characters are an error.
+    #[default]
+    Latin1,
+    /// iso-8859-1, other characters become character references.
+    Latin1Escaped,
+    Utf8,
 }
 
 fn is_ws(b: u8) -> bool {
@@ -171,6 +183,7 @@ impl Document {
             root: NodeId(NONE),
             elements: 0,
             indent_unit: "  ".into(),
+            encoding: Encoding::default(),
         };
         doc.parse_tokens()?;
         Ok(doc)
@@ -179,6 +192,20 @@ impl Document {
     /// Parse raw file bytes (iso-8859-1: every byte is one char).
     pub fn from_bytes(bytes: &[u8]) -> Result<Document, ParseError> {
         Document::parse(latin1::decode(bytes))
+    }
+
+    /// Parse an XML file other than an i3d: UTF-8 if it is valid UTF-8 (for pure ASCII the declared encoding
+    /// decides), iso-8859-1 otherwise. [`to_bytes`](Self::to_bytes) keeps the encoding.
+    pub fn from_xml_bytes(bytes: &[u8]) -> Result<Document, ParseError> {
+        let head = bytes[..bytes.len().min(100)].to_ascii_lowercase();
+        let declared_latin1 = || find(&head, 0, b"iso-8859-1").is_some();
+        let utf8 = std::str::from_utf8(bytes).ok().filter(|_| !(bytes.is_ascii() && declared_latin1()));
+        let mut doc = match utf8 {
+            Some(text) => Document::parse(text)?,
+            None => Document::from_bytes(bytes)?,
+        };
+        doc.encoding = if utf8.is_some() { Encoding::Utf8 } else { Encoding::Latin1Escaped };
+        Ok(doc)
     }
 
     pub fn load(path: impl AsRef<Path>) -> std::io::Result<Document> {
@@ -225,9 +252,23 @@ impl Document {
         out
     }
 
-    /// Lossless serialisation encoded as iso-8859-1. Fails if a char > U+00FF was set.
+    /// Lossless serialisation in the encoding of the document. An i3d (iso-8859-1) fails if a char > U+00FF was set.
     pub fn to_bytes(&self) -> Result<Vec<u8>, latin1::EncodeError> {
-        latin1::encode(&self.write())
+        let text = self.write();
+        match self.encoding {
+            Encoding::Latin1 => latin1::encode(&text),
+            Encoding::Utf8 => Ok(text.into_bytes()),
+            Encoding::Latin1Escaped => {
+                let mut bytes = Vec::with_capacity(text.len());
+                for c in text.chars() {
+                    match u8::try_from(c as u32) {
+                        Ok(b) => bytes.push(b),
+                        Err(_) => bytes.extend(format!("&#{};", c as u32).bytes()),
+                    }
+                }
+                Ok(bytes)
+            }
+        }
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> std::io::Result<()> {

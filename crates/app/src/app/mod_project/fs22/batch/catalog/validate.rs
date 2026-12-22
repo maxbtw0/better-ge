@@ -385,7 +385,7 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
             continue;
         }
         check.out.files += 1;
-        match read_model(&root.join(path)) {
+        match read(&root.join(path)) {
             Ok(doc) => check.document(path, &doc),
             Err(e) => {
                 check

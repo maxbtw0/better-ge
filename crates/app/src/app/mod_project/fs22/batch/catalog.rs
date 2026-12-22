@@ -96,35 +96,6 @@ pub(super) fn value<'a>(doc: &'a Document, n: i3dxml::NodeId) -> Option<&'a str>
         .filter(|s| !s.is_empty())
 }
 
-// Some GIANTS XML files have whitespace before the closing '>' in end tags.
-// Normalize only the in-memory catalog copy, never the lossless editor document.
-fn read_model(file: &Path) -> Result<Document> {
-    let bytes = fs::read(file)?;
-    let parse = |bytes: &[u8]| match std::str::from_utf8(bytes) {
-        Ok(s) => Document::parse(s),
-        Err(_) => Document::from_bytes(bytes),
-    };
-    match parse(&bytes) {
-        Ok(doc) => Ok(doc),
-        Err(err) if err.msg.starts_with("unexpected </") => {
-            let mut fixed = Vec::with_capacity(bytes.len());
-            let mut tail = &bytes[..];
-            while let Some(i) = tail.windows(2).position(|w| w == b"</") {
-                let Some(end) = tail[i..].iter().position(|&b| b == b'>').map(|e| i + e) else {
-                    break;
-                };
-                fixed.extend_from_slice(&tail[..i]);
-                fixed.extend_from_slice(tail[i..end].trim_ascii_end());
-                fixed.push(b'>');
-                tail = &tail[end + 1..];
-            }
-            fixed.extend_from_slice(tail);
-            Ok(parse(&fixed)?)
-        }
-        Err(e) => Err(e.into()),
-    }
-}
-
 impl Catalog {
     fn add(&mut self, group: &str, name: &str) {
         self.groups
@@ -294,7 +265,7 @@ impl Catalog {
                 }
             }
             let result = match lower.rsplit('.').next().unwrap_or("") {
-                "xml" => read_model(&file).map(|doc| self.xml(&path, &doc)),
+                "xml" => read(&file).map(|doc| self.xml(&path, &doc)),
                 "i3d" => self.materials(&path, &file),
                 "gls" | "ogg" | "wav" => {
                     self.add("Audiodateien", &path);

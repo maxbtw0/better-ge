@@ -562,3 +562,18 @@ fn trigger_markers_set_change_remove() {
     m.undo();
     assert_eq!(markers::markers(m.placeable().unwrap().doc()).len(), 1);
 }
+
+/// Bug: UTF-8-XMLs wurden als Latin-1 gelesen und geschrieben, neue Umlaute machten die Datei ungültig.
+#[test]
+fn umlauts_stay_utf8() {
+    let dir = scratch("umlaut");
+    let path = dir.join("shed.xml");
+    std::fs::write(&path, XML.replace("type=\"silo\"", "type=\"Getreidehöhe\"")).unwrap();
+    let mut x = PlaceableXml::load(&path, XmlSource::Created).unwrap();
+    let root = x.doc.root();
+    assert_eq!(x.doc.get_raw(root, "type"), Some("Getreidehöhe"));
+    x.doc.set(root, "type", "Größe €");
+    x.write(&PathConfig::default()).unwrap();
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).expect("gültiges UTF-8");
+    assert_eq!(text, XML.replace("type=\"silo\"", "type=\"Größe €\""));
+}

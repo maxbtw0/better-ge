@@ -129,7 +129,8 @@ fn normalized_forms(path: &Path) -> Vec<String> {
     out
 }
 
-fn lexical(p: &Path) -> PathBuf {
+/// Without `.` and `..`, purely by name.
+pub fn lexical(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

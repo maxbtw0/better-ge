@@ -425,11 +425,7 @@ impl MapDocument {
     /// Node for an index path (inverse of [`Self::index_path`]).
     pub fn node_by_index_path(&self, path: &str) -> Option<NodeId> {
         let (root, rest) = path.trim().split_once('>')?;
-        let mut n = *self.roots().get(root.trim().parse::<usize>().ok()?)?;
-        for p in rest.split('|').filter(|p| !p.trim().is_empty()) {
-            n = *self.children(n).get(p.trim().parse::<usize>().ok()?)?;
-        }
-        Some(n)
+        self.node_by_relative_path(*self.roots().get(root.trim().parse::<usize>().ok()?)?, rest)
     }
 
     /// Combined values over the node and its ancestors (see [`Combined`]).

@@ -4,7 +4,7 @@ use super::*;
 /// texts or, with l10n#filenamePrefix, only the per-language files.
 pub(super) struct L10n {
     prefix: Option<String>,
-    files: BTreeMap<String, (PathBuf, Document, bool)>,
+    files: BTreeMap<String, (PathBuf, Document)>,
     keys: BTreeSet<String>,
     entries: Vec<(String, Vec<(String, String)>)>,
 }
@@ -33,10 +33,7 @@ impl L10n {
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|_| {
-                !prefix.contains(':')
-                    && path
-                        .components()
-                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                super::super::is_plain_path(&prefix)
             })
             .ok_or_else(|| format!("Ungültiges l10n-Präfix {prefix}"))?
             .to_owned();
@@ -66,8 +63,7 @@ impl L10n {
                         l10n.keys.insert(key.to_owned());
                     }
                 }
-                let utf8 = std::str::from_utf8(&fs::read(&file)?).is_ok();
-                l10n.files.insert(lang, (rel, doc, utf8));
+                l10n.files.insert(lang, (rel, doc));
             }
         }
         l10n.prefix = Some(prefix);
@@ -116,14 +112,14 @@ impl L10n {
         for (lang, _) in self.entries.iter().flat_map(|(_, t)| t) {
             if !self.files.contains_key(lang) {
                 let rel = PathBuf::from(format!("{prefix}_{lang}.xml"));
-                let doc = Document::parse(
-                    "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<l10n>\n    <texts>\n    </texts>\n</l10n>\n",
+                let doc = Document::from_xml_bytes(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<l10n>\n    <texts>\n    </texts>\n</l10n>\n".as_bytes(),
                 )?;
                 log.push(format!("Übersetzungsdatei angelegt – {}", rel.display()));
-                self.files.insert(lang.clone(), (rel, doc, true));
+                self.files.insert(lang.clone(), (rel, doc));
             }
         }
-        for (lang, (rel, mut doc, utf8)) in self.files {
+        for (lang, (rel, mut doc)) in self.files {
             let r = doc.root();
             let elements = doc.find(r, "elements").filter(|_| doc.find(r, "texts").is_none());
             let group = match elements.or_else(|| doc.find(r, "texts")) {
@@ -144,7 +140,7 @@ impl L10n {
                 };
                 doc.append_child(group, n)?;
             }
-            changes.insert(rel, if utf8 { doc.write().into_bytes() } else { doc.to_bytes()? });
+            changes.insert(rel, doc.to_bytes()?);
         }
         log.push(format!(
             "{} Shopname(n) in Übersetzungsdateien {prefix}_*.xml eingetragen",
@@ -300,11 +296,16 @@ pub(super) fn hub_material(
     Ok(())
 }
 
+/// FS22 node index such as `0|2|1`, not the name of a mapping.
+pub(super) fn is_node_index(value: &str) -> bool {
+    value.split('|').all(|p| p.parse::<usize>().is_ok())
+}
+
 /// FS22 counted node indices from the scene root. FS25 reads a path without
 /// ">" below the first component, so the scene index needs its own part.
 fn scene_index(value: &str) -> Option<String> {
     let value = value.trim();
-    if !value.split('|').all(|p| p.parse::<usize>().is_ok()) {
+    if !is_node_index(value) {
         return None;
     }
     Some(match value.split_once('|') {
@@ -451,18 +452,8 @@ pub(super) fn arms(
             xml.remove_attr(n, "color");
         }
         if let Some(bottom) = xml.parent(n).and_then(|p| xml.find(p, "bottomArm")) {
-            if xml.get_raw(bottom, "categoryRange").is_none()
-                && xml.get_raw(bottom, "widthRange").is_none()
-            {
-                xml.set(
-                    bottom,
-                    "categoryRange",
-                    if xml.get_raw(n, "zScale") == Some("-1") {
-                        "2 3"
-                    } else {
-                        "2"
-                    },
-                );
+            let category = if xml.get_raw(n, "zScale") == Some("-1") { "2 3" } else { "2" };
+            if super::super::vehicle_xml::default_category(xml, bottom, category) {
                 log.push(
                     "Prüfen – Unterlenker-Kategorie anhand der Einbaurichtung voreingestellt"
                         .into(),
@@ -567,16 +558,8 @@ pub(super) fn wheel(
 ) -> Result<()> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     for n in xml.iter_tag("tire").collect::<Vec<_>>() {
-        if let Some(value) = xml.get_raw(n, "isCareWheel").map(str::to_owned) {
-            if let Some(parent) = xml
-                .parent(n)
-                .filter(|&p| matches!(xml.tag(p), "default" | "configuration"))
-            {
-                if xml.get_raw(parent, "isCareWheel").is_none() {
-                    xml.set(parent, "isCareWheel", &value);
-                }
-                xml.remove_attr(n, "isCareWheel");
-            }
+        if xml.parent(n).is_some_and(|p| matches!(xml.tag(p), "default" | "configuration")) {
+            super::super::vehicle_xml::care_wheel(xml, n);
         }
         let Some(name) = xml
             .get_raw(n, "filename")
@@ -711,9 +694,7 @@ pub(super) fn pto(
             let Some(v) = xml.get_raw(n, attr) else {
                 continue;
             };
-            if !v.split('|').all(|i| i.parse::<usize>().is_ok()) {
-                continue;
-            }
+            let Some(mapped) = scene_index(v) else { continue };
             let mut id = base;
             for part in v.split('|') {
                 id = scene
@@ -721,8 +702,6 @@ pub(super) fn pto(
                     .nth(part.parse()?)
                     .ok_or_else(|| format!("Gelenkwelle {} – Knoten {v} fehlt", path.display()))?;
             }
-            let (component, tail) = v.split_once('|').unwrap_or((v, ""));
-            let mapped = format!("{component}>{tail}");
             if scene.tag(id) == "Shape" {
                 nodes.insert(
                     mapped.clone(),

@@ -198,8 +198,8 @@ pub(super) fn run(
             continue;
         }
         let mut pair = || -> Result<()> {
-            let before = read_model(&local(old, source)?)?;
-            let after = read_model(&local(data, path)?)?;
+            let before = read(&local(old, source)?)?;
+            let after = read(&local(data, path)?)?;
             let root = before.tag(before.root());
             if root != after.tag(after.root())
                 || !matches!(root, "vehicle" | "placeable" | "sounds")
@@ -289,7 +289,7 @@ pub(super) fn run(
         .filter(|s| s.starts_with("shaders/") && s.ends_with(".xml"))
     {
         progress.step()?;
-        if let (Ok(before), Ok(after)) = (read_model(&old.join(file)), read_model(&data.join(file)))
+        if let (Ok(before), Ok(after)) = (read(&old.join(file)), read(&data.join(file)))
         {
             report.rules.shader(file, &before, &after);
         }

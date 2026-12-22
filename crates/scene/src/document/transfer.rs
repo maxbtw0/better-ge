@@ -131,8 +131,8 @@ impl MapDocument {
             let mat = src.material(id).ok_or_else(|| SceneError::Invalid(format!("Material {id} fehlt")))?;
             collect(&src.doc, mat.node, FILE_KEYS, &mut files)?;
         }
-        number(&mut materials, self.materials().iter().map(|m| m.material_id).max().unwrap_or(0))?;
-        number(&mut files, self.files().iter().map(|f| f.file_id).max().unwrap_or(0))?;
+        number(&mut materials, self.next_material_id() - 1)?;
+        number(&mut files, self.next_file_id() - 1)?;
         number(&mut shapes, self.next_shape_id() - 1)?;
         rewrite(&mut clip.xml, root, FILE_KEYS, &files);
         rewrite(&mut clip.xml, root, &["materialIds", "materialId"], &materials);

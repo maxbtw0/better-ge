@@ -657,7 +657,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     warnings.extend(pkg.man.warnings.iter().cloned());
 
     // ---- Materialien
-    let mut next_mat = map.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
+    let mut next_mat = map.next_material_id();
     let mut new_materials = Vec::new();
     let mut material_ops = Vec::new();
     let cur_slots = material_slot_names(map);

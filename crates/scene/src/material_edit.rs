@@ -101,7 +101,7 @@ impl MapDocument {
         if users.iter().all(|&u| u == owner) {
             return Ok(material_id);
         }
-        let new_id = self.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
+        let new_id = self.next_material_id();
         self.with_transaction("Material für Objekt kopieren", |doc| {
             doc.copy_material(m, new_id)?;
             let (attr, value) = refs_in(doc, owner, material_id).expect("owner benutzt das Material");

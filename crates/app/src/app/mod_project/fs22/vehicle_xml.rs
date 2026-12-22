@@ -1,4 +1,5 @@
 use super::{data_file, placeable, Document, Path, PathBuf, PathConfig, Result};
+use i3dxml::NodeId;
 use scene::MapDocument;
 use std::collections::BTreeMap;
 mod configurations;
@@ -421,13 +422,7 @@ pub(super) fn prepare(
                 }
             }
             "tire" if xml.parent(n).is_some_and(|p| xml.tag(p) == "wheel") => {
-                if let Some(v) = xml.get_raw(n, "isCareWheel").map(str::to_owned) {
-                    let wheel = xml.parent(n).unwrap();
-                    if xml.get_raw(wheel, "isCareWheel").is_none() {
-                        xml.set(wheel, "isCareWheel", &v);
-                    }
-                    xml.remove_attr(n, "isCareWheel");
-                }
+                care_wheel(xml, n);
             }
             "fruitExtraObject" => {
                 if let Some(v) = xml.get_raw(n, "anim").map(str::to_owned) {
@@ -450,12 +445,10 @@ pub(super) fn prepare(
                 let fork = super::vehicle::rename(xml, n, "fork")?;
                 xml.remove_attr(fork, "collisionMask");
             }
-            "bottomArm"
-                if xml.get_raw(n, "categoryRange").is_none()
-                    && xml.get_raw(n, "widthRange").is_none() =>
-            {
-                xml.set(n, "categoryRange", "2");
-                log.push("Unterlenker ohne Breitenangabe – Kategorie II prüfen".into());
+            "bottomArm" => {
+                if default_category(xml, n, "2") {
+                    log.push("Unterlenker ohne Breitenangabe – Kategorie II prüfen".into());
+                }
             }
             "levelerNode" => {
                 for key in ["minDropHeight", "maxDropHeight"] {
@@ -694,4 +687,24 @@ pub(super) fn prepare(
         log.push(format!("{sounds} Soundvorlagen auf FS25 umgestellt"));
     }
     Ok(())
+}
+
+/// FS25 reads `isCareWheel` from the wheel or its configuration, no longer from the tire.
+pub(super) fn care_wheel(xml: &mut Document, tire: NodeId) {
+    let (Some(value), Some(parent)) = (xml.get_raw(tire, "isCareWheel").map(str::to_owned), xml.parent(tire)) else {
+        return;
+    };
+    if xml.get_raw(parent, "isCareWheel").is_none() {
+        xml.set(parent, "isCareWheel", &value);
+    }
+    xml.remove_attr(tire, "isCareWheel");
+}
+
+/// Sets the category of a lower link without category or width. `true` if it was missing.
+pub(super) fn default_category(xml: &mut Document, bottom_arm: NodeId, category: &str) -> bool {
+    let missing = ["categoryRange", "widthRange"].iter().all(|k| xml.get_raw(bottom_arm, k).is_none());
+    if missing {
+        xml.set(bottom_arm, "categoryRange", category);
+    }
+    missing
 }

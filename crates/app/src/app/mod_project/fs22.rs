@@ -95,6 +95,19 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Replaces the FS22 collision mask of a node by an FS25 filter preset.
+fn set_filter(xml: &mut Document, node: i3dxml::NodeId, flags: &CollisionFlags, preset: &str) -> Result<()> {
+    let p = flags
+        .presets
+        .iter()
+        .find(|p| p.name == preset)
+        .ok_or("Kollisionspreset fehlt")?;
+    xml.remove_attr(node, "collisionMask");
+    xml.set(node, "collisionFilterGroup", &format!("{:#x}", p.group));
+    xml.set(node, "collisionFilterMask", &format!("{:#x}", p.mask));
+    Ok(())
+}
+
 fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
     let flags = CollisionFlags::builtin();
     let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
@@ -182,14 +195,7 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
                 }
             }
         };
-        let p = flags
-            .presets
-            .iter()
-            .find(|p| p.name == preset)
-            .ok_or("Kollisionspreset fehlt")?;
-        xml.remove_attr(id, "collisionMask");
-        xml.set(id, "collisionFilterGroup", &format!("{:#x}", p.group));
-        xml.set(id, "collisionFilterMask", &format!("{:#x}", p.mask));
+        set_filter(xml, id, &flags, preset)?;
     }
     Ok(())
 }
@@ -207,17 +213,21 @@ struct Resources {
     notes: Vec<String>,
 }
 
+/// Relative path with `/` that stays below its folder: no drive, no `..`, not absolute.
+fn is_plain_path(rel: &str) -> bool {
+    !rel.contains([':', '\\'])
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 fn data_file(
     rel: &str,
     data: &Path,
     old: &Path,
     is_texture: bool,
 ) -> Result<Option<(PathBuf, PathBuf)>> {
-    if rel.contains(':')
-        || Path::new(rel)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    if !is_plain_path(rel) {
         return Err("Ungültiger $data-Pfad".into());
     }
     let target = data.join(rel);

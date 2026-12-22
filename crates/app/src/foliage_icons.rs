@@ -11,7 +11,9 @@ use std::path::Path;
 
 use render::assets::foliage_xml::{parse_index_path, shape_source_path, FoliageState, FoliageXml};
 use render::assets::{self, resolve_texture_path};
-use scene::{MapDocument, NodeId, OpenOptions, PathConfig};
+use scene::{MapDocument, OpenOptions, PathConfig};
+
+use crate::foliage::node_at;
 
 /// Fertiges Icon (RGBA, nicht vormultipliziert).
 #[derive(Clone, Debug, PartialEq)]
@@ -28,15 +30,6 @@ pub fn icon_state(states: &[FoliageState]) -> Option<&FoliageState> {
         .find(|s| s.name.eq_ignore_ascii_case("harvestReady") && !s.shapes.is_empty())
         .or_else(|| states.iter().find(|s| s.harvest_ready && !s.shapes.is_empty()))
         .or_else(|| states.iter().find(|s| !s.shapes.is_empty() && !s.name.eq_ignore_ascii_case("invisible")))
-}
-
-/// Node zu einem Indexpfad (erste Zahl = Wurzelknoten, dann Kindindizes).
-fn node_at(doc: &MapDocument, path: &[u32]) -> Option<NodeId> {
-    let mut n = *doc.roots().get(*path.first()? as usize)?;
-    for &i in &path[1..] {
-        n = *doc.children(n).get(i as usize)?;
-    }
-    Some(n)
 }
 
 /// Geladene Textur (RGBA8).

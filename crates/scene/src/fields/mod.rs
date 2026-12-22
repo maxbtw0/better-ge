@@ -139,7 +139,7 @@ impl MapDocument {
     pub fn node_by_relative_path(&self, base: NodeId, path: &str) -> Option<NodeId> {
         let mut n = base;
         for p in path.split('|').map(str::trim).filter(|p| !p.is_empty()) {
-            n = *self.children(n).get(p.parse::<usize>().ok()?)?;
+            n = self.children_iter(n).nth(p.parse().ok()?)?;
         }
         Some(n)
     }

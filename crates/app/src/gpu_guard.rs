@@ -16,6 +16,7 @@ pub struct GpuHealth {
 
 impl GpuHealth {
     /// Anzahl der seit Start aufgetretenen GPU-Fehler.
+    #[cfg(test)]
     pub fn error_count(&self) -> u64 {
         self.errors.load(Ordering::Relaxed)
     }

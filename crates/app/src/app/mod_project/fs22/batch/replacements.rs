@@ -291,10 +291,7 @@ impl<'a> Resolver<'a> {
                                 if let Some(bottom) =
                                     xml.parent(n).and_then(|p| xml.find(p, "bottomArm"))
                                 {
-                                    if xml.get_raw(bottom, "categoryRange").is_none()
-                                        && xml.get_raw(bottom, "widthRange").is_none()
-                                    {
-                                        xml.set(bottom, "categoryRange", "2");
+                                    if super::super::vehicle_xml::default_category(xml, bottom, "2") {
                                         log.push(
                                             "Prüfen – Unterlenker auf Kategorie II voreingestellt"
                                                 .into(),

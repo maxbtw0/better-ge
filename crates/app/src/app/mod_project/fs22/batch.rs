@@ -60,12 +60,29 @@ fn publish(staging: &Path, dest: &Path) -> std::io::Result<()> {
     }
 }
 
-fn read(path: &Path) -> Result<Document> {
-    let bytes = fs::read(path)?;
-    Ok(match std::str::from_utf8(&bytes) {
-        Ok(s) => Document::parse(s)?,
-        Err(_) => Document::from_bytes(&bytes)?,
-    })
+// Some GIANTS XML files have whitespace before the closing '>' in end tags.
+// Normalize only the copy in memory, the lossless editor document rejects it.
+fn read(file: &Path) -> Result<Document> {
+    let bytes = fs::read(file)?;
+    match Document::from_xml_bytes(&bytes) {
+        Ok(doc) => Ok(doc),
+        Err(err) if err.msg.starts_with("unexpected </") => {
+            let mut fixed = Vec::with_capacity(bytes.len());
+            let mut tail = &bytes[..];
+            while let Some(i) = tail.windows(2).position(|w| w == b"</") {
+                let Some(end) = tail[i..].iter().position(|&b| b == b'>').map(|e| i + e) else {
+                    break;
+                };
+                fixed.extend_from_slice(&tail[..i]);
+                fixed.extend_from_slice(tail[i..end].trim_ascii_end());
+                fixed.push(b'>');
+                tail = &tail[end + 1..];
+            }
+            fixed.extend_from_slice(tail);
+            Ok(Document::from_xml_bytes(&fixed)?)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
@@ -171,11 +188,7 @@ impl Plan {
                         if kind == Kind::Vehicle && parent == file {
                             if let Some(rel) = name.strip_prefix("$data/vehicles/") {
                                 let src = Path::new("vehicles").join(rel);
-                                if rel.contains(':')
-                                    || rel.contains('\\')
-                                    || !Path::new(rel)
-                                        .components()
-                                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                                if !super::is_plain_path(rel)
                                 {
                                     return Err("Ungültiger externer Fahrzeugpfad".into());
                                 }
@@ -544,12 +557,7 @@ impl Plan {
                 jobs.entry(file).or_default();
             }
             if aux.write() != before {
-                let bytes = if std::str::from_utf8(&fs::read(&path)?).is_ok() {
-                    aux.write().into_bytes()
-                } else {
-                    aux.to_bytes()?
-                };
-                changes.insert(path.strip_prefix(root)?.to_owned(), bytes);
+                changes.insert(path.strip_prefix(root)?.to_owned(), aux.to_bytes()?);
                 log.push(format!(
                     "XML angepasst – {}",
                     path.strip_prefix(root)?.display()
@@ -839,13 +847,7 @@ impl Plan {
                 for (entry, config, before) in configs {
                     if config.write() != before {
                         log.push(format!("XML angepasst – {}", entry.path.display()));
-                        let data =
-                            if std::str::from_utf8(&fs::read(root.join(&entry.path))?).is_ok() {
-                                config.write().into_bytes()
-                            } else {
-                                config.to_bytes()?
-                            };
-                        changes.insert(entry.path.clone(), data);
+                        changes.insert(entry.path.clone(), config.to_bytes()?);
                     }
                 }
                 if materials && kind != Kind::Map {
@@ -890,7 +892,7 @@ impl Plan {
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
             self.desc.strip_prefix(root)?.to_owned(),
-            meta.write().into_bytes(),
+            meta.to_bytes()?,
         );
         let mut files = Vec::new();
         collect(root, &mut files)?;

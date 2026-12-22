@@ -360,12 +360,8 @@ impl OwnPresets {
 
     fn save(&self) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("kein Speicherort")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
         let text = ron::ser::to_string_pretty(&self.list, Default::default()).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("ron.tmp");
-        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+        scene::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Vec<OwnPreset>)) -> Result<(), String> {

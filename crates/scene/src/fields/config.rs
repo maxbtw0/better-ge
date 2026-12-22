@@ -69,13 +69,13 @@ const EMPTY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\" 
 impl FieldsConfig {
     pub fn load(path: &Path) -> Result<FieldsConfig> {
         let bytes = std::fs::read(path).map_err(|e| SceneError::Io { path: path.to_path_buf(), source: e })?;
-        let doc = Document::from_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+        let doc = Document::from_xml_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
         Ok(FieldsConfig { path: path.to_path_buf(), doc, dirty: false })
     }
 
     /// Neue, leere Datei (wird erst beim Speichern geschrieben).
     pub fn new_empty(path: &Path) -> FieldsConfig {
-        FieldsConfig { path: path.to_path_buf(), doc: Document::parse(EMPTY).expect("gültig"), dirty: true }
+        FieldsConfig { path: path.to_path_buf(), doc: Document::from_xml_bytes(EMPTY.as_bytes()).expect("gültig"), dirty: true }
     }
 
     fn fields_el(&self) -> Option<NodeId> {
@@ -184,9 +184,6 @@ impl FieldsConfig {
             return Err(SceneError::ProtectedPath(self.path.clone()));
         }
         let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("fields.xml: {e}")))?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
-        }
         crate::document::write_atomic(&self.path, &bytes)?;
         self.dirty = false;
         Ok(())
@@ -207,7 +204,7 @@ pub fn find_fields_config(map: &MapDocument) -> Option<(PathBuf, PathBuf)> {
                 if bytes.len() > 2_000_000 {
                     continue;
                 }
-                let Ok(doc) = Document::from_bytes(&bytes) else { continue };
+                let Ok(doc) = Document::from_xml_bytes(&bytes) else { continue };
                 if doc.tag(doc.root()) != "map" {
                     continue;
                 }

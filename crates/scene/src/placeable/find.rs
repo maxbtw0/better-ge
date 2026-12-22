@@ -41,7 +41,7 @@ fn parse_placeable(path: &Path) -> Option<Document> {
     if std::fs::metadata(path).ok()?.len() > MAX_XML {
         return None;
     }
-    let doc = Document::from_bytes(&std::fs::read(path).ok()?).ok()?;
+    let doc = Document::from_xml_bytes(&std::fs::read(path).ok()?).ok()?;
     (doc.tag(doc.root()) == "placeable").then_some(doc)
 }
 
@@ -147,7 +147,7 @@ pub fn find_placeable_xml(i3d: &Path) -> Option<(PathBuf, XmlSource)> {
     }
     // (3) modDesc → storeItems
     let root = root?;
-    let desc = Document::from_bytes(&std::fs::read(root.join("modDesc.xml")).ok()?).ok()?;
+    let desc = Document::from_xml_bytes(&std::fs::read(root.join("modDesc.xml")).ok()?).ok()?;
     let items = desc.find(desc.root(), "storeItems")?;
     for item in desc.children(items).filter(|&c| desc.tag(c) == "storeItem") {
         let Some(f) = desc.get(item, "xmlFilename") else { continue };

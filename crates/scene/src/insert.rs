@@ -272,7 +272,7 @@ impl MapDocument {
         }
         let doc = self.document();
         let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid("i3d ohne <Materials>".into()))?;
-        let id = self.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
+        let id = self.next_material_id();
         self.execute(Command::CreateNode {
             parent: Some(section),
             index: None,

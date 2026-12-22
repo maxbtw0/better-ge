@@ -3,24 +3,14 @@
 //! Der Windows-Dialog (`SHCreateItemFromParsingName`) lehnt Pfade mit `/` ab; rfd ignoriert den Fehler still und
 //! öffnet dann den zuletzt benutzten Ordner. Pfade daher vorher in die native Form bringen.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Absolut, lexikalisch normalisiert, mit nativen Trennzeichen.
 pub fn native_dir(p: &Path) -> PathBuf {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.to_string_lossy();
     let s = if cfg!(windows) { s.replace('/', "\\") } else { s.into_owned() };
-    let mut out = PathBuf::new();
-    for c in Path::new(&s).components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c.as_os_str()),
-        }
-    }
-    out
+    scene::paths::lexical(Path::new(&s))
 }
 
 /// `set_directory` mit nativem Pfad (nur wenn der Ordner existiert).

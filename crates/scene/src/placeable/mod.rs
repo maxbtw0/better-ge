@@ -47,14 +47,14 @@ const TEMPLATE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no
 impl PlaceableXml {
     pub fn load(path: &Path, source: XmlSource) -> Result<PlaceableXml> {
         let bytes = std::fs::read(path).map_err(|e| SceneError::Io { path: path.to_path_buf(), source: e })?;
-        let doc = Document::from_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
+        let doc = Document::from_xml_bytes(&bytes).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
         Self::from_document(doc, path, source)
     }
 
     /// Neue XML (wird erst beim Speichern geschrieben); `i3d_ref` steht in `<base><filename>`.
     pub fn new_empty(path: &Path, i3d_ref: &str) -> PlaceableXml {
         let text = TEMPLATE.replace("{I3D}", &i3dxml::escape(i3d_ref));
-        let doc = Document::parse(text).expect("gültige Vorlage");
+        let doc = Document::from_xml_bytes(text.as_bytes()).expect("gültige Vorlage");
         let mut p = Self::from_document(doc, path, XmlSource::Created).expect("placeable");
         p.dirty = true;
         p
@@ -235,9 +235,6 @@ impl PlaceableXml {
             return Err(SceneError::ProtectedPath(self.path.clone()));
         }
         let bytes = self.doc.to_bytes().map_err(|e| SceneError::Invalid(format!("{}: {e}", self.path.display())))?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
-        }
         crate::document::write_atomic(&self.path, &bytes)?;
         self.dirty = false;
         Ok(())

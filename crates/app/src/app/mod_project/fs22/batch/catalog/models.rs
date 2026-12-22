@@ -152,7 +152,7 @@ fn candidates(
         if data.join(&rel).is_file() {
             continue;
         }
-        if let Ok(doc) = read_model(&p) {
+        if let Ok(doc) = read(&p) {
             if matches!(doc.tag(doc.root()), "vehicle" | "placeable") {
                 out.push(Model::new(root, &rel, &doc));
             }
@@ -175,7 +175,7 @@ pub(super) fn moved(
     for path in &index.models {
         progress.step()?;
         if !old.join(path).is_file() {
-            if let Ok(doc) = read_model(&data.join(path)) {
+            if let Ok(doc) = read(&data.join(path)) {
                 after.push(Model::new(data, path, &doc));
             }
         }
