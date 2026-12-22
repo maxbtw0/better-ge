@@ -148,6 +148,10 @@ impl Validation {
         self.issues.values().any(|e| !e.acknowledged)
     }
 
+    pub fn has_issues(&self) -> bool {
+        !self.issues.is_empty()
+    }
+
     pub fn refresh(
         &mut self,
         map: &MapDocument,
@@ -214,6 +218,10 @@ impl Validation {
                 && sync.slot_source[end] == source
             {
                 end += 1;
+            }
+            if sync.is_dead(start) {
+                start = end;
+                continue;
             }
             let mut messages = Vec::new();
             let mut eligible = true;

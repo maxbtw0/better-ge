@@ -164,7 +164,7 @@ pub struct BetterGeApp {
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, bench_move, select, reloads, screenshot, ui_script, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, bench_move, bench_edit, select, reloads, screenshot, ui_script, .. } = cli;
         let ui_script = ui_script.and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| crate::ui_script::UiScript::parse(&t)) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -301,7 +301,7 @@ impl BetterGeApp {
             start_camera,
             active_camera: Default::default(),
             torn_menus: Vec::new(),
-            bench: bench.map(|d| Bench::new(d, reloads, bench_move)),
+            bench: bench.map(|d| Bench::new(d, reloads, bench_move, bench_edit)),
             screenshot,
             materials_dirty: false,
             render_state: cc.wgpu_render_state.clone(),
@@ -1596,9 +1596,11 @@ impl BetterGeApp {
             weights_changed.clear();
             ctx.request_repaint();
         }
-        // Lichter nur neu sammeln, wenn sich ein Licht oder ein Vorfahr eines Lichts geändert hat.
-        if changes.structure_changed
-            || changes.attributes_changed.iter().chain(&changes.transforms_changed).any(|n| self.panels.viewport.light_nodes.contains(n))
+        // Lichter nur neu sammeln, wenn sich ein Licht, ein Vorfahr eines Lichts oder das Terrain geändert hat.
+        let light_nodes = &self.panels.viewport.light_nodes;
+        if (changes.structure_changed && o.sync.terrain != o.map.terrain_node())
+            || changes.added.iter().any(|&n| o.map.is_node(n) && o.map.kind(n) == scene::NodeKind::Light)
+            || [&changes.removed, &changes.attributes_changed, &changes.transforms_changed].into_iter().flatten().any(|n| light_nodes.contains(n))
         {
             apply_lights(&mut self.panels.viewport, &o.map);
         }
@@ -1621,14 +1623,17 @@ impl BetterGeApp {
             o.refs.request_nodes(&o.map, changes.added.iter().chain(&changes.attributes_changed).copied());
         }
         let mut slots = Vec::new();
+        let mut extracted = Vec::new();
+        let first = o.sync.instances.len();
         let mut terrain = None;
         let mut terrain_replaced = false;
         let mut changed_decals = Vec::new();
         if !changes.is_empty() {
             self.panels.scenegraph.on_changes(&o.map, &changes);
-            let up = o.sync.apply_changes(&o.map, &changes);
+            let up = o.sync.update(&o.map, &o.table, Some(&o.refs), &changes);
             terrain_replaced = up.terrain_replaced;
-            if up.rebuild || meshes_replaced {
+            self.vertex_check.dirty |= up.recheck_vertices || (!changes.removed.is_empty() && self.vertex_check.has_issues());
+            if up.rebuild {
                 let t = std::time::Instant::now();
                 o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
                 tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
@@ -1636,9 +1641,10 @@ impl BetterGeApp {
                 terrain = up.terrain.or_else(|| o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n)))));
             } else {
                 slots = up.slots;
+                extracted = up.extracted;
                 terrain = up.terrain;
                 if up.decal_geometry_changed {
-                    changed_decals.extend(slots.iter().map(|&s| s as usize).filter(|&i| o.sync.slot_decal[i].is_some()));
+                    changed_decals.extend(slots.iter().map(|&s| s as usize).chain(first..o.sync.instances.len()).filter(|&i| o.sync.slot_decal[i].is_some()));
                 }
             }
         }
@@ -1682,17 +1688,17 @@ impl BetterGeApp {
         }
         // CPU-Skinning: Skins, deren Bones sich relativ zum Shape bewegt haben, verformen und hochladen
         if !changes.is_empty() || rebuild {
-            for n in o.skin.affected(&o.map, &o.table, &changes, rebuild) {
+            for n in o.skin.affected(&o.map, &o.table, &changes, rebuild || meshes_replaced) {
                 let Some(d) = o.skin.deform(&o.map, &o.table, n) else { continue };
                 upload_skin(&mut res.scene, &rs.queue, &o.table, &d);
                 let deformed = o.skin.deformed_nodes().contains(&n);
                 slots.extend(o.sync.set_skinned(n, deformed.then(|| d.positions.clone()), d.sphere));
             }
-            if rebuild {
+            if rebuild || !extracted.is_empty() {
                 // neu extrahierte Instanzen kennen die (weiterhin hochgeladene) Verformung noch nicht
-                for n in o.skin.deformed_nodes() {
+                for n in o.skin.deformed_nodes().into_iter().filter(|n| rebuild || extracted.contains(n)) {
                     if let Some(d) = o.skin.current(&o.map, &o.table, n) {
-                        o.sync.set_skinned(n, Some(d.positions.clone()), d.sphere);
+                        slots.extend(o.sync.set_skinned(n, Some(d.positions.clone()), d.sphere));
                     }
                 }
             }
@@ -1787,7 +1793,7 @@ impl BetterGeApp {
         if refs_pending > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        let first = o.sync.instances.len();
+        let streamed = o.sync.instances.len();
         if arrived > 0 && !o.sync.queue_references(&o.map, &o.refs) {
             o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
             rebuild = true;
@@ -1795,7 +1801,7 @@ impl BetterGeApp {
         }
         if o.sync.references_pending() {
             o.sync.append_references(&o.map, &o.refs, 16384);
-            changed_decals.extend((first..o.sync.instances.len()).filter(|&s| o.sync.slot_decal[s].is_some()));
+            changed_decals.extend((streamed..o.sync.instances.len()).filter(|&s| o.sync.slot_decal[s].is_some()));
             ctx.request_repaint();
         }
         let appended = !rebuild && o.sync.instances.len() > first;
@@ -2005,6 +2011,7 @@ impl BetterGeApp {
         }
         if let (Some(b), Some(o)) = (&mut self.bench, &mut self.panels.open) {
             b.move_objects(&mut o.map, &o.sync);
+            b.edit_objects(&mut o.map, &o.sync);
         }
         if let Some(mut report) = self.bench.as_mut().and_then(|b| b.tick(now)) {
             if let (Some(b), Some(o)) = (&mut self.bench, &mut self.panels.open) {
@@ -2598,8 +2605,7 @@ fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::Ma
     vp.light_nodes = nodes;
     vp.scene_lights = std::sync::Arc::new(apply_lighting(&mut vp.render_settings, &lights));
     // Himmel nur über einer Landschaft; einzelne Modelle stehen wie im GIANTS Editor vor Grau.
-    let terrain = map.nodes().iter().any(|&n| map.kind(n) == scene::NodeKind::TerrainTransformGroup);
-    if !terrain {
+    if map.terrain_node().is_none() {
         vp.render_settings.background = render::Background::Grey;
     }
 }
@@ -2761,7 +2767,7 @@ mod tests {
 
     #[test]
     fn bench_reports_after_duration() {
-        let mut b = Bench::new(1.0, 0, 0);
+        let mut b = Bench::new(1.0, 0, 0, 0);
         let mut out = None;
         for i in 0..=100 {
             out = b.tick(i as f64 * 0.01);

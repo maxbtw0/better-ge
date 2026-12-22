@@ -76,7 +76,7 @@ fn skin_attributes(map: &MapDocument, table: &MeshTable, n: NodeId) -> Option<(u
     if map.kind(n) != NodeKind::Shape {
         return None;
     }
-    let shape_id = map.attr(n, "shapeId")?.trim().parse::<u32>().ok()?;
+    let shape_id = map.shape_id(n)?;
     table.shapes.get(&shape_id)?.skin.as_ref()?;
     Some((shape_id, map.attr(n, "skinBindNodeIds")?.to_string()))
 }
@@ -99,12 +99,11 @@ impl Skinning {
     }
 
     fn collect(&mut self, map: &MapDocument, table: &MeshTable) {
-        let mut ids: Option<HashMap<u32, NodeId>> = None;
         self.nodes.clear();
-        for &n in map.nodes() {
+        let mut skins: Vec<_> = map.skin_bones(map.nodes()).into_iter().collect();
+        skins.sort_unstable_by_key(|s| map.scene_position(s.0));
+        for (n, bones) in skins {
             let Some((shape_id, list)) = skin_attributes(map, table, n) else { continue };
-            let ids = ids.get_or_insert_with(|| map.nodes().iter().filter_map(|&b| Some((map.node_id_attr(b)?, b))).collect());
-            let bones: Vec<Option<NodeId>> = list.split_ascii_whitespace().map(|v| v.parse::<u32>().ok().and_then(|id| ids.get(&id).copied())).collect();
             for b in std::iter::once(n).chain(bones.iter().flatten().copied()) {
                 if let Some(w) = map.world_matrix(b) {
                     self.bind.entry(b).or_insert(w);
@@ -126,7 +125,13 @@ impl Skinning {
                 skin_attributes(map, table, n) != known.map(|s| (s.shape_id, s.list.clone()))
             })
         };
-        if rebuilt || changes.structure_changed || skins_changed() {
+        // Neue und entfernte Knoten zählen nur, wenn sie zu einem Skin gehören (können).
+        let removed = |n: &NodeId| changes.removed.binary_search(n).is_ok();
+        let structure_changed = changes.structure_changed
+            && (self.nodes.iter().any(|s| {
+                removed(&s.node) || s.bones.iter().any(|b| b.as_ref().map_or(!changes.added.is_empty(), removed))
+            }) || changes.added.iter().any(|&n| map.is_node(n) && skin_attributes(map, table, n).is_some()));
+        if rebuilt || structure_changed || skins_changed() {
             self.collect(map, table);
             return self.nodes.iter().map(|s| s.node).collect();
         }

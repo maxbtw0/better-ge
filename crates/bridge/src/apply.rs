@@ -836,8 +836,8 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             }
             // materialIds aller Nodes mit diesem Shape
             let new_count = res.subset_origin.iter().filter(|o| o.is_none()).count();
-            for &n in map.nodes() {
-                if map.kind(n) != NodeKind::Shape || shape_id_of(map, n) != Some(base.shape_id) {
+            for n in map.nodes_of_kind(NodeKind::Shape) {
+                if map.shape_id(n) != Some(base.shape_id) {
                     continue;
                 }
                 let cur = map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default();

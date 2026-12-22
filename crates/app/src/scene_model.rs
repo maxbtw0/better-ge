@@ -1,7 +1,7 @@
 //! Darstellung der Node-Typen aus `crates/scene` (Icons). Die Panels arbeiten direkt mit
 //! [`scene::MapDocument`]; Änderungen laufen ausschließlich über [`scene::Command`]s.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use egui_phosphor::regular as icons;
 use scene::{MapDocument, NodeId, NodeKind};
@@ -30,26 +30,9 @@ pub fn node_icon(kind: NodeKind, bone: bool) -> &'static str {
 /// Bones der Skins (gewichtet oder Single Blend im Shape-Raum): Nodes aus `skinBindNodeIds` außer dem Shape selbst.
 /// Teile von Merged Meshes sind sichtbare Objekte und zählen nicht dazu.
 pub fn skin_bones(map: &MapDocument) -> HashSet<NodeId> {
-    let mut ids: Option<HashMap<u32, NodeId>> = None;
-    let mut out = HashSet::new();
-    for &n in map.nodes() {
-        if map.kind(n) != NodeKind::Shape {
-            continue;
-        }
-        let Some(list) = map.document().get_raw(n, "skinBindNodeIds") else { continue };
-        let merged = map
-            .document()
-            .get_raw(n, "shapeId")
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .and_then(|id| map.shape_entity(id)?.as_mesh())
-            .is_some_and(crate::render_sync::is_merged_mesh);
-        if merged {
-            continue;
-        }
-        let ids = ids.get_or_insert_with(|| map.nodes().iter().filter_map(|&b| Some((map.node_id_attr(b)?, b))).collect());
-        out.extend(list.split_ascii_whitespace().filter_map(|v| ids.get(&v.parse::<u32>().ok()?).copied()).filter(|&b| b != n));
-    }
-    out
+    let mut skins = map.skin_bones(map.nodes());
+    skins.retain(|&n, _| map.kind(n) == NodeKind::Shape && !map.mesh(n).is_some_and(crate::render_sync::is_merged_mesh));
+    skins.into_iter().flat_map(|(n, bones)| bones.into_iter().flatten().filter(move |&b| b != n)).collect()
 }
 
 /// [`skin_bones`], neu berechnet bei jeder inhaltlichen Änderung der Map (Verschieben zählt nicht).

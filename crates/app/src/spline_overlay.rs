@@ -99,7 +99,7 @@ pub struct SplineViewState {
 }
 
 fn spline_nodes(map: &MapDocument) -> Vec<NodeId> {
-    map.nodes().iter().copied().filter(|&n| map.spline(n).is_some()).collect()
+    map.find_nodes(|n| map.spline(n).is_some())
 }
 
 /// Ausgewertete, ausgewählte Spline (Weltkoordinaten).
@@ -282,8 +282,12 @@ impl SplineViewState {
         for id in &changes.splines_changed {
             self.polylines.remove(id);
         }
-        if changes.structure_changed || !changes.attributes_changed.is_empty() {
-            self.nodes = None;
+        if let Some(nodes) = &self.nodes {
+            // Nur neu suchen, wenn eine Spline dazugekommen oder weggefallen ist.
+            let differs = |&n: &NodeId| (map.is_node(n) && map.spline(n).is_some()) != nodes.contains(&n);
+            if [&changes.added, &changes.removed, &changes.attributes_changed].into_iter().flatten().any(differs) {
+                self.nodes = None;
+            }
         }
         let mut changed = self.nodes.is_none() || !changes.splines_changed.is_empty();
         let nodes = self.nodes.get_or_insert_with(|| spline_nodes(map));

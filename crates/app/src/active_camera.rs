@@ -98,7 +98,7 @@ impl ActiveCamera {
             .filter(camera)
             .or_else(|| self.node.filter(camera))
             .or_else(|| map.persp_camera())
-            .or_else(|| map.nodes().iter().copied().find(camera));
+            .or_else(|| map.nodes_of_kind(NodeKind::Camera).next());
         let node = match next {
             Some(n) => n,
             None => {

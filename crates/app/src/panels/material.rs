@@ -35,6 +35,8 @@ pub const SHADING_RATES: [&str; 7] = ["1x1", "1x2", "2x1", "2x2", "2x4", "4x2", 
 #[derive(Default)]
 pub struct MaterialIndex {
     revision: Option<u64>,
+    /// Stand der Materialtabelle, zu dem `duplicates` gehört.
+    resources: Option<u64>,
     usage: HashMap<u32, Vec<NodeId>>,
     duplicates: HashMap<u32, u32>,
     suggestions: HashMap<u32, Option<Suggestion>>,
@@ -48,10 +50,14 @@ impl MaterialIndex {
         }
         self.revision = Some(map.content_revision());
         self.usage = map.material_usage();
+        self.suggestions.clear();
+        if self.resources == Some(map.resource_revision()) {
+            return;
+        }
+        self.resources = Some(map.resource_revision());
         // leere Materialien (frisch aus Blender) sind alle gleich grau, aber nicht dasselbe Material
         self.duplicates = map.duplicate_materials();
         self.duplicates.retain(|&id, _| map.material(id).is_some_and(|m| !scene::material_replace::is_bare(m)));
-        self.suggestions.clear();
     }
 
     pub fn users(&self, id: u32) -> &[NodeId] {

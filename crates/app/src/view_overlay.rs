@@ -40,15 +40,8 @@ impl IconCache {
     fn refresh(&mut self, map: &MapDocument) -> &[(NodeId, NodeKind)] {
         if self.revision != Some(map.content_revision()) {
             self.revision = Some(map.content_revision());
-            self.nodes = map
-                .nodes()
-                .iter()
-                .copied()
-                .filter_map(|n| {
-                    let k = map.kind(n);
-                    matches!(k, NodeKind::Light | NodeKind::Camera | NodeKind::AudioSource | NodeKind::Note).then_some((n, k))
-                })
-                .collect();
+            let kinds = [NodeKind::Light, NodeKind::Camera, NodeKind::AudioSource, NodeKind::Note];
+            self.nodes = kinds.into_iter().flat_map(|k| map.nodes_of_kind(k).map(move |n| (n, k))).collect();
             self.nodes.extend(crate::scene_model::skin_bones(map).into_iter().map(|b| (b, NodeKind::TransformGroup)));
         }
         &self.nodes
@@ -235,7 +228,7 @@ pub fn paint_bounding_volumes(painter: &egui::Painter, o: &OpenMap, view: &View)
     }
     let stroke = Stroke::new(1.0, Color32::from_rgb(120, 255, 160));
     for (i, s) in o.sync.spheres.iter().enumerate() {
-        if !o.map.selection.contains(o.sync.slot_node[i]) {
+        if !o.map.selection.contains(o.sync.slot_node[i]) || o.sync.is_dead(i) {
             continue;
         }
         let c = s.truncate();
@@ -264,7 +257,7 @@ pub fn pick_filtered(o: &OpenMap, ray: &Ray, cam: Vec3, use_view_distance: bool,
         .then(|| {
             let t = o.terrain.as_deref()?;
             let p = crate::field_overlay::ray_terrain(t, ray)?;
-            let node = o.map.nodes().iter().copied().find(|&n| o.map.kind(n) == NodeKind::TerrainTransformGroup)?;
+            let node = o.map.terrain_node()?;
             Some((node, p.distance(ray.origin)))
         })
         .flatten();

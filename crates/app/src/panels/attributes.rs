@@ -3,10 +3,12 @@
 //! Die rohen XML-Attribute bleiben als einklappbarer Bereich „XML (roh)“ erhalten. Alle Änderungen laufen über
 //! Commands (ein Undo-Schritt pro Drag bzw. Eingabe); Standardwerte entfernen das Attribut wie im GE.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
+use rayon::prelude::*;
 use scene::attributes::{self, fmt_hex, FieldKind, FieldSpec, FieldValue, USER_ATTR_TYPES};
 use scene::collision::CollisionFlags;
 use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody};
@@ -94,7 +96,7 @@ fn run<T>(r: Result<T, scene::SceneError>) {
 }
 
 /// Knoten, auf die eine Änderung wirkt: die ganze Auswahl (im Rigid-Body-Tab nur deren Rigid Bodies).
-fn edit_nodes(map: &MapDocument, node: &NodeId) -> Vec<NodeId> {
+fn edit_nodes<'a>(map: &'a MapDocument, node: &'a NodeId) -> Cow<'a, [NodeId]> {
     let nodes = if map.selection.contains(*node) && map.selection.nodes().iter().all(|&n| map.is_node(n)) {
         map.selection.nodes()
     } else {
@@ -103,12 +105,13 @@ fn edit_nodes(map: &MapDocument, node: &NodeId) -> Vec<NodeId> {
     if RIGID_ONLY.with(|r| r.get()) {
         nodes.iter().copied().filter(|&n| n == *node || map.is_rigid_body(n)).collect()
     } else {
-        nodes.to_vec()
+        nodes.into()
     }
 }
 
-fn mixed<T: PartialEq>(map: &MapDocument, node: NodeId, primary: &T, value: impl Fn(NodeId) -> T) -> bool {
-    edit_nodes(map, &node).iter().any(|&n| n != node && value(n) != *primary)
+/// Weicht der Wert bei einem der bearbeiteten Knoten ab? Läuft für jedes Feld in jedem Bild, bei großer Auswahl parallel.
+fn mixed<T: PartialEq + Sync>(map: &MapDocument, node: NodeId, primary: &T, value: impl Fn(NodeId) -> T + Sync) -> bool {
+    edit_nodes(map, &node).par_iter().with_min_len(512).any(|&n| n != node && value(n) != *primary)
 }
 
 fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<String>) {
@@ -136,7 +139,7 @@ fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<Strin
 }
 
 fn edit_each(map: &mut MapDocument, node: NodeId, label: &str, mut edit: impl FnMut(&mut MapDocument, NodeId) -> Result<(), scene::SceneError>) {
-    let nodes = edit_nodes(map, &node);
+    let nodes = edit_nodes(map, &node).into_owned();
     let own_transaction = !map.in_transaction();
     map.begin_transaction(label);
     for node in nodes {
@@ -463,10 +466,12 @@ fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>;
         map.begin_transaction("Transformieren");
     }
     if ev.changed {
-        let edits: Vec<_> = edit_nodes(map, &node)
+        // Immer alle Knoten, auch gerade unveränderte: Schritte eines Ziehens an denselben Knoten ersetzen sich.
+        let mut changed = false;
+        let nodes: Vec<_> = edit_nodes(map, &node)
             .iter()
             .copied()
-            .filter_map(|node| {
+            .map(|node| {
                 let old = map.local_transform(node);
                 let mut transform = old;
                 for (vector, axes) in [&mut transform.translation, &mut transform.rotation_deg, &mut transform.scale].into_iter().zip(axes.chunks_exact(3)) {
@@ -479,11 +484,12 @@ fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>;
                 if map.kind(node) == NodeKind::Camera {
                     transform.scale = old.scale;
                 }
-                (old != transform).then_some(Command::SetTransform { node, transform })
+                changed |= old != transform;
+                (node, transform)
             })
             .collect();
-        if !edits.is_empty() {
-            run(map.execute_all("Transformieren", edits));
+        if changed {
+            run(map.execute(Command::SetTransforms { nodes }));
         }
     }
     if ev.stopped {
@@ -551,15 +557,16 @@ fn section(ui: &mut egui::Ui, title: &str, theme: &Theme) {
 fn transform_grid(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
     egui::Grid::new("attr-transform").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
         let t = map.local_transform(node);
-        let mut different = [[false; 3]; 3];
-        for n in edit_nodes(map, &node) {
-            let other = map.local_transform(n);
-            for (i, (a, b)) in [t.translation, t.rotation_deg, t.scale].into_iter().zip([other.translation, other.rotation_deg, other.scale]).enumerate() {
-                for axis in 0..3 {
-                    different[i][axis] |= a[axis] != b[axis];
-                }
-            }
-        }
+        let rows = |t: scene::Transform| [t.translation, t.rotation_deg, t.scale];
+        let own = rows(t);
+        let different = edit_nodes(map, &node)
+            .par_iter()
+            .with_min_len(512)
+            .map(|&n| {
+                let other = rows(map.local_transform(n));
+                [0, 1, 2].map(|i| [0, 1, 2].map(|axis| own[i][axis] != other[i][axis]))
+            })
+            .reduce(|| [[false; 3]; 3], |a, b| [0, 1, 2].map(|i| [0, 1, 2].map(|axis| a[i][axis] | b[i][axis])));
         let mut ev = DragEvents::default();
         let mut axes = [None; 9];
         axes[..3].copy_from_slice(&vec3_row(ui, "Verschieben", t.translation, different[0], 0.1, &mut ev));
@@ -1022,7 +1029,7 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     }
     let count = nodes.len();
     let mut attrs = BTreeMap::new();
-    for &n in &nodes {
+    for &n in nodes.iter() {
         for a in map.user_attributes(n) {
             let row = attrs.entry(a.name).or_insert_with(|| UserRow {
                 kind: a.kind.clone(),

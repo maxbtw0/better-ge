@@ -120,6 +120,8 @@ impl DecalQueue {
             for s in &batch {
                 self.queued.remove(s);
             }
+            // Inzwischen gelöschte Decals zeichnet der Renderer nicht mehr.
+            let batch: Vec<usize> = batch.into_iter().filter(|&s| sync.slot_decal[s].is_some()).collect();
             let built = build_slots(map, sync, refs, Some(terrain), batch.iter().copied());
             if built.len() != batch.len() {
                 return None;

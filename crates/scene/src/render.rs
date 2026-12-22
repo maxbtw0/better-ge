@@ -152,10 +152,7 @@ impl crate::document::MapDocument {
     pub fn scene_lights(&self) -> SceneLights {
         let mut out = SceneLights { sun: self.sun_light(), ..Default::default() };
         let num = |n, name: &str, default: f32| self.attr(n, name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(default);
-        for &n in self.nodes() {
-            if self.kind(n) != crate::graph::NodeKind::Light {
-                continue;
-            }
+        for n in self.nodes_of_kind(crate::graph::NodeKind::Light) {
             out.nodes.push(n);
             let kind = self.attr(n, "type");
             let spot = kind.as_deref() == Some("spot");
@@ -197,8 +194,8 @@ impl crate::document::MapDocument {
     /// Sonne der Szene (siehe [`SunLight`]).
     pub fn sun_light(&self) -> Option<SunLight> {
         let mut best: Option<(bool, SunLight)> = None;
-        for &n in self.nodes() {
-            if self.kind(n) != crate::graph::NodeKind::Light || self.attr(n, "type").as_deref() != Some("directional") || !self.is_visible(n) {
+        for n in self.nodes_of_kind(crate::graph::NodeKind::Light) {
+            if self.attr(n, "type").as_deref() != Some("directional") || !self.is_visible(n) {
                 continue;
             }
             let Some(w) = self.world_matrix(n) else { continue };

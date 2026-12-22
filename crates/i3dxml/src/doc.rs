@@ -889,8 +889,13 @@ impl Document {
 
     /// Remove a node and its whole subtree. Its ids become dead.
     pub fn remove(&mut self, id: NodeId) -> Result<(), EditError> {
-        self.detach(id)?;
-        let mut stack = vec![id];
+        self.remove_elements(&[id])
+    }
+
+    /// [`remove`](Self::remove) for several elements, none of them inside another. Every parent is only rewritten once.
+    pub fn remove_elements(&mut self, ids: &[NodeId]) -> Result<(), EditError> {
+        self.detach_elements(ids)?;
+        let mut stack = ids.to_vec();
         while let Some(n) = stack.pop() {
             if let Kind::Element(e) = &self.nodes[n.index()].kind {
                 stack.extend_from_slice(&e.children);

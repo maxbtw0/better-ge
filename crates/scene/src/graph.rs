@@ -68,20 +68,31 @@ pub fn is_scene_node(doc: &Document, id: NodeId) -> bool {
     NODE_TAGS.contains(&doc.tag(id)) || doc.get_raw(id, "nodeId").is_some()
 }
 
-/// Local transform + own visibility read from the element's attributes.
-pub fn read_local(doc: &Document, id: NodeId) -> (Transform, bool) {
-    let mut t = Transform::IDENTITY;
-    let mut vis = true;
+/// Attributes the scenegraph keeps for every node, so that lookups over a whole map do not have to read the document.
+#[derive(Clone, Copy, Debug)]
+pub struct NodeAttrs {
+    pub transform: Transform,
+    /// Own visibility.
+    pub visible: bool,
+    pub node_id: Option<u32>,
+    /// Has `skinBindNodeIds`.
+    pub skin: bool,
+}
+
+pub fn read_attrs(doc: &Document, id: NodeId) -> NodeAttrs {
+    let mut a = NodeAttrs { transform: Transform::IDENTITY, visible: true, node_id: None, skin: false };
     for (k, v) in doc.attrs(id) {
         match k {
-            "translation" => t.translation = parse_vec3(v, Vec3::ZERO),
-            "rotation" => t.rotation_deg = parse_vec3(v, Vec3::ZERO),
-            "scale" => t.scale = parse_vec3(v, Vec3::ONE),
-            "visibility" => vis = v != "false",
+            "translation" => a.transform.translation = parse_vec3(v, Vec3::ZERO),
+            "rotation" => a.transform.rotation_deg = parse_vec3(v, Vec3::ZERO),
+            "scale" => a.transform.scale = parse_vec3(v, Vec3::ONE),
+            "visibility" => a.visible = v != "false",
+            "nodeId" => a.node_id = v.parse().ok(),
+            "skinBindNodeIds" => a.skin = true,
             _ => {}
         }
     }
-    (t, vis)
+    a
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,6 +107,8 @@ pub(crate) struct SceneGraph {
     pub local: Vec<Mat4>,
     pub world: Vec<Mat4>,
     pub own_visible: Vec<bool>,
+    pub node_id: Vec<Option<u32>>,
+    pub skin: Vec<bool>,
     pub visible: Vec<bool>,
     /// arena index -> position in `order` (NONE if not a scene node)
     pub pos_of: Vec<u32>,
@@ -114,13 +127,25 @@ impl SceneGraph {
     pub fn build_reusing(doc: &Document, old: Option<&SceneGraph>, changed: &HashSet<NodeId>) -> SceneGraph {
         let mut g = SceneGraph { scene: doc.find(doc.root(), "Scene"), ..Default::default() };
         g.pos_of = vec![NONE; doc.slot_count()];
+        if let Some(old) = old {
+            let n = old.order.len() + 64;
+            g.order.reserve(n);
+            g.parent.reserve(n);
+            g.end.reserve(n);
+            g.kind.reserve(n);
+            g.local.reserve(n);
+            g.own_visible.reserve(n);
+            g.node_id.reserve(n);
+            g.skin.reserve(n);
+        }
         let Some(scene) = g.scene else { return g };
         // explicit stack: (element, parent pos); children pushed in reverse to keep document order
         let mut stack: Vec<(NodeId, u32)> = Vec::new();
+        let known = |id: NodeId| old.and_then(|o| o.pos(id).map(|p| (o, p))).filter(|_| !changed.contains(&id));
         let push_children = |doc: &Document, stack: &mut Vec<(NodeId, u32)>, el: NodeId, ppos: u32| {
             let kids = doc.child_nodes(el);
             for &c in kids.iter().rev() {
-                if doc.is_element(c) && is_scene_node(doc, c) {
+                if known(c).is_some() || (doc.is_element(c) && is_scene_node(doc, c)) {
                     stack.push((c, ppos));
                 }
             }
@@ -141,17 +166,21 @@ impl SceneGraph {
             g.order.push(id);
             g.parent.push(ppos);
             g.end.push(NONE);
-            match old.and_then(|o| o.pos(id).map(|p| (o, p))).filter(|_| !changed.contains(&id)) {
+            match known(id) {
                 Some((o, p)) => {
                     g.kind.push(o.kind[p]);
                     g.local.push(o.local[p]);
                     g.own_visible.push(o.own_visible[p]);
+                    g.node_id.push(o.node_id[p]);
+                    g.skin.push(o.skin[p]);
                 }
                 None => {
                     g.kind.push(NodeKind::from_tag(doc.tag(id)));
-                    let (t, vis) = read_local(doc, id);
-                    g.local.push(t.matrix());
-                    g.own_visible.push(vis);
+                    let a = read_attrs(doc, id);
+                    g.local.push(a.transform.matrix());
+                    g.own_visible.push(a.visible);
+                    g.node_id.push(a.node_id);
+                    g.skin.push(a.skin);
                 }
             }
             g.pos_of[id.index()] = pos;
@@ -199,12 +228,14 @@ impl SceneGraph {
         }
     }
 
-    /// Re-read the local transform of one node and update its subtree. Returns the subtree range, or
+    /// Re-read the attributes of one node and update its subtree. Returns the subtree range, or
     /// `None` if the node is unknown or its local matrix and visibility did not change.
     pub fn refresh_local(&mut self, doc: &Document, id: NodeId) -> Option<std::ops::Range<usize>> {
         let pos = self.pos(id)?;
-        let (t, vis) = read_local(doc, id);
-        self.set_local(pos, t.matrix(), vis)
+        let a = read_attrs(doc, id);
+        self.node_id[pos] = a.node_id;
+        self.skin[pos] = a.skin;
+        self.set_local(pos, a.transform.matrix(), a.visible)
     }
 
     /// Set the local matrix and visibility of one node and update its subtree, see [`refresh_local`](Self::refresh_local).
@@ -230,16 +261,15 @@ impl SceneGraph {
     }
 
     /// Positions of the direct children of `pos` (or of the top level for `None`).
-    pub fn children_of(&self, pos: Option<usize>) -> Vec<usize> {
+    pub fn children_of(&self, pos: Option<usize>) -> impl Iterator<Item = usize> + '_ {
         let (mut i, end) = match pos {
             Some(p) => (p + 1, self.end[p] as usize),
             None => (0, self.order.len()),
         };
-        let mut out = Vec::new();
-        while i < end {
-            out.push(i);
+        std::iter::from_fn(move || {
+            let child = (i < end).then_some(i)?;
             i = self.end[i] as usize;
-        }
-        out
+            Some(child)
+        })
     }
 }

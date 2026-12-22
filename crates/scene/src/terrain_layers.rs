@@ -253,7 +253,7 @@ impl TerrainLayers {
 impl MapDocument {
     /// Erster TerrainTransformGroup der Szene.
     pub fn terrain_node(&self) -> Option<NodeId> {
-        self.nodes().iter().copied().find(|&n| self.kind(n) == NodeKind::TerrainTransformGroup)
+        self.nodes_of_kind(NodeKind::TerrainTransformGroup).next()
     }
 
     /// Textur-Layer des (ersten) Terrains; `None` ohne Terrain.

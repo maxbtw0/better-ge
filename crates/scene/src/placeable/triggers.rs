@@ -157,8 +157,8 @@ pub fn triggers(map: &MapDocument, x: &PlaceableXml) -> Vec<Trigger> {
             push(Trigger { kind: kind_of(doc, el, attr), node: n, reference: Some(r.into_owned()), label: describe(doc, el, attr) }, &mut out);
         }
     }
-    for &n in map.nodes() {
-        if map.kind(n) == NodeKind::Shape && map.attr(n, "trigger").as_deref() == Some("true") && !out.iter().any(|t| t.node == n) {
+    for n in map.nodes_of_kind(NodeKind::Shape) {
+        if map.attr(n, "trigger").as_deref() == Some("true") && !out.iter().any(|t| t.node == n) {
             push(Trigger { kind: TriggerKind::Unreferenced, node: n, reference: None, label: map.name(n) }, &mut out);
         }
     }

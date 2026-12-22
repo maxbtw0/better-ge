@@ -274,7 +274,7 @@ impl App {
     fn view_camera(&mut self, ui: &mut egui::Ui, torn: bool) {
         let active = self.active_camera.node();
         if let Some(open) = &mut self.panels.open {
-            let cameras: Vec<_> = open.map.nodes().iter().copied().filter(|&n| open.map.kind(n) == scene::NodeKind::Camera).collect();
+            let cameras: Vec<_> = open.map.nodes_of_kind(scene::NodeKind::Camera).collect();
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for n in cameras {
                     let name = open.map.name(n);

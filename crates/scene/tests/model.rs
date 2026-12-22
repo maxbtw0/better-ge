@@ -489,6 +489,49 @@ fn dragging_does_not_grow_the_document() {
 }
 
 #[test]
+fn deleting_many_nodes_is_one_edit() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let g = by_name(&m, "g");
+    let mut nodes: Vec<_> = m.subtree(g).to_vec();
+    nodes.push(by_name(&m, "s2"));
+    nodes.reverse();
+    nodes.push(g);
+    let out = m.execute_all("Löschen", nodes.iter().map(|&node| Command::DeleteNode { node })).unwrap();
+    assert_eq!(out.len(), nodes.len(), "one result per command");
+    assert!(nodes.iter().all(|&n| !m.is_node(n)));
+    let deleted = text(&m);
+    assert!(m.undo());
+    assert_eq!(text(&m), original);
+    assert!(m.redo());
+    assert_eq!(text(&m), deleted);
+    assert!(m.undo() && !m.can_undo());
+    assert!(m.execute(Command::DeleteNodes { nodes: vec![g, m.document().root()] }).is_err());
+    assert_eq!(text(&m), original);
+}
+
+#[test]
+fn attribute_edits_of_many_nodes_combine() {
+    let mut m = open(MAP);
+    let original = text(&m);
+    let nodes = [by_name(&m, "g"), by_name(&m, "s2")];
+    m.begin_transaction("Ziehen");
+    for i in 0..50 {
+        let edits = nodes.map(|node| Command::SetAttribute { node, name: "clipDistance".into(), value: Some(i.to_string()) });
+        m.execute_all("Sichtweite", edits).unwrap();
+        // a pose step in between must not cut off the strings of the attributes
+        m.execute(Command::SetTransform { node: nodes[0], transform: Transform { translation: Vec3::X * i as f32, ..Default::default() } }).unwrap();
+    }
+    let changed = text(&m);
+    assert!(changed.matches("clipDistance=\"49\"").count() == 2);
+    m.commit_transaction();
+    assert!(m.undo());
+    assert_eq!(text(&m), original);
+    assert!(m.redo());
+    assert_eq!(text(&m), changed);
+}
+
+#[test]
 fn change_events_and_modified() {
     let mut m = open(MAP);
     assert!(!m.is_modified());

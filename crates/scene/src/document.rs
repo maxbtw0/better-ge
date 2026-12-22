@@ -15,7 +15,7 @@ use i3dxml::{Document, NodeId};
 use shapes::{Entity, ShapesFile};
 
 use crate::command::{ChangeSet, Command, CommandOutput};
-use crate::graph::{is_scene_node, read_local, NodeKind, SceneGraph};
+use crate::graph::{is_scene_node, read_attrs, NodeKind, SceneGraph};
 use crate::history::{self, Delta, History};
 use crate::math::{fmt_g, fmt_vec3, parse_vec3, Transform};
 use crate::paths::PathConfig;
@@ -105,6 +105,7 @@ pub struct MapDocument {
     scene_revision: u64,
     /// Teil von `revision`, der nur auf Lage- und Sichtbarkeitsänderungen entfällt.
     pose_revisions: u64,
+    resource_revision: u64,
     max_node_id: u32,
     pin_persp: bool,
     timings: LoadTimings,
@@ -236,6 +237,7 @@ impl MapDocument {
             revision: 0,
             scene_revision: 0,
             pose_revisions: 0,
+            resource_revision: 0,
             max_node_id,
             pin_persp: false,
             timings: *timings,
@@ -501,15 +503,17 @@ impl MapDocument {
 
     /// Top-level scene nodes (children of `<Scene>`).
     pub fn roots(&self) -> Vec<NodeId> {
-        self.graph.children_of(None).into_iter().map(|p| self.graph.order[p]).collect()
+        self.graph.children_of(None).map(|p| self.graph.order[p]).collect()
     }
 
     /// Scene-node children (data children like terrain `Layers` are not included).
     pub fn children(&self, id: NodeId) -> Vec<NodeId> {
-        match self.graph.pos(id) {
-            Some(p) => self.graph.children_of(Some(p)).into_iter().map(|c| self.graph.order[c]).collect(),
-            None => Vec::new(),
-        }
+        self.children_iter(id).collect()
+    }
+
+    /// [`children`](Self::children) without a list.
+    pub fn children_iter(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.graph.pos(id).into_iter().flat_map(|p| self.graph.children_of(Some(p))).map(|c| self.graph.order[c])
     }
 
     /// Scene parent (`None` for top-level nodes and non-nodes).
@@ -542,7 +546,10 @@ impl MapDocument {
 
     /// `nodeId` attribute.
     pub fn node_id_attr(&self, id: NodeId) -> Option<u32> {
-        self.doc.get_raw(id, "nodeId")?.parse().ok()
+        match self.graph.pos(id) {
+            Some(p) => self.graph.node_id[p],
+            None => self.doc.get_raw(id, "nodeId")?.parse().ok(),
+        }
     }
 
     /// Unescaped attribute value.
@@ -557,12 +564,12 @@ impl MapDocument {
 
     /// Local transform as stored in the i3d.
     pub fn local_transform(&self, id: NodeId) -> Transform {
-        read_local(&self.doc, id).0
+        read_attrs(&self.doc, id).transform
     }
 
     /// Own `visibility` attribute (default true).
     pub fn own_visibility(&self, id: NodeId) -> bool {
-        read_local(&self.doc, id).1
+        read_attrs(&self.doc, id).visible
     }
 
     /// Effective visibility (all ancestors visible).
@@ -610,7 +617,47 @@ impl MapDocument {
 
     /// Scene node with the given `nodeId` attribute.
     pub fn find_by_node_id(&self, node_id: u32) -> Option<NodeId> {
-        self.graph.order.iter().copied().find(|&n| self.node_id_attr(n) == Some(node_id))
+        self.graph.node_id.iter().position(|&id| id == Some(node_id)).map(|p| self.graph.order[p])
+    }
+
+    /// Scene nodes matching `filter` in scene order. Runs in parallel, for attribute scans over a whole map.
+    pub fn find_nodes(&self, filter: impl Fn(NodeId) -> bool + Sync) -> Vec<NodeId> {
+        self.graph.order.par_iter().with_min_len(4096).copied().filter(|&n| filter(n)).collect()
+    }
+
+    /// Scene nodes of one kind in scene order.
+    pub fn nodes_of_kind(&self, kind: NodeKind) -> impl Iterator<Item = NodeId> + '_ {
+        self.graph.kind.iter().zip(&self.graph.order).filter(move |(k, _)| **k == kind).map(|(_, &n)| n)
+    }
+
+    /// `shapeId` of a node.
+    pub fn shape_id(&self, id: NodeId) -> Option<u32> {
+        self.doc.get_raw(id, "shapeId")?.trim().parse().ok()
+    }
+
+    /// Loaded mesh of a `Shape` node.
+    pub fn mesh(&self, id: NodeId) -> Option<&shapes::Mesh> {
+        self.shape_entity(self.shape_id(id)?)?.as_mesh()
+    }
+
+    /// Nodes listed in `skinBindNodeIds` of each of `nodes` (`None` = not in the map), only for nodes with that
+    /// attribute. The first node with an id wins, like [`find_by_node_id`](Self::find_by_node_id).
+    pub fn skin_bones(&self, nodes: &[NodeId]) -> HashMap<NodeId, Vec<Option<NodeId>>> {
+        let ids = |n: NodeId| {
+            let list = self.doc.get_raw(n, "skinBindNodeIds").unwrap_or_default();
+            list.split_ascii_whitespace().map(|v| v.parse::<u32>().ok())
+        };
+        let skins = || nodes.iter().copied().filter(|&n| self.graph.pos(n).is_some_and(|p| self.graph.skin[p]));
+        let wanted: HashSet<u32> = skins().flat_map(ids).flatten().collect();
+        let mut index = HashMap::with_capacity(wanted.len());
+        if !wanted.is_empty() {
+            for (id, &n) in self.graph.node_id.iter().zip(&self.graph.order) {
+                if let Some(id) = id.filter(|id| wanted.contains(id)) {
+                    index.entry(id).or_insert(n);
+                }
+            }
+        }
+        skins().map(|n| (n, ids(n).map(|id| index.get(&id?).copied()).collect())).collect()
     }
 
     /// Resolved file of a `ReferenceNode` (`referenceId` -> `<File>`).
@@ -654,7 +701,7 @@ impl MapDocument {
     pub fn pin_editor_camera(&mut self) {
         self.pin_persp = true;
         if self.move_persp_to_end() {
-            self.after_structure_change(&[], &[], None);
+            self.after_structure_change(&[], &[], None, true);
         }
     }
 
@@ -670,7 +717,7 @@ impl MapDocument {
     }
 
     pub fn has_camera(&self) -> bool {
-        self.nodes().iter().any(|&n| self.kind(n) == NodeKind::Camera)
+        self.nodes_of_kind(NodeKind::Camera).next().is_some()
     }
 
     /// Camera `persp` (direct child of `<Scene>`).
@@ -704,7 +751,7 @@ impl MapDocument {
                 }
                 // Mod XML addresses existing roots by index (e.g. 0> for the main object).
                 self.doc.append_child(scene, cam)?;
-                self.after_structure_change(&[cam], &[cam], None);
+                self.after_structure_change(&[cam], &[cam], None, true);
                 cam
             }
         };
@@ -791,6 +838,11 @@ impl MapDocument {
     /// Änderungen an Nodes, Meshes und Splines, ohne Rasterbearbeitungen.
     pub fn scene_revision(&self) -> u64 {
         self.scene_revision
+    }
+
+    /// Changes when `<Files>`, `<Materials>` or anything else outside the scenegraph may have changed.
+    pub fn resource_revision(&self) -> u64 {
+        self.resource_revision
     }
 
     pub fn set_undo_steps(&mut self, steps: usize) {
@@ -995,6 +1047,8 @@ impl MapDocument {
                 }
             }
             destinations.push((parent, after));
+        }
+        for parent in destinations.iter().map(|d| d.0).collect::<HashSet<_>>() {
             history::parent_slots(&self.doc, parent, &mut slots);
         }
         if clipboard.has_user_attributes() {
@@ -1003,7 +1057,7 @@ impl MapDocument {
             history::parent_slots(&self.doc, container, &mut slots);
         }
         // Raw attributes can have supplied explicit IDs since the last creation.
-        let max_id = self.nodes().iter().filter_map(|&node| self.node_id_attr(node)).max().unwrap_or(0).max(self.max_node_id);
+        let max_id = self.graph.node_id.iter().copied().flatten().max().unwrap_or(0).max(self.max_node_id);
         let ((created, max_id), delta) = history::record(&mut self.doc, slots, true, Vec::new(), |doc| {
             clipboard.insert(doc, &destinations, max_id)
         })?;
@@ -1098,15 +1152,38 @@ impl MapDocument {
         if !nested {
             self.begin_transaction(label);
         }
+        let first = self.history.open.as_ref().map_or(0, |tx| tx.deltas.len());
         let mut outs = Vec::new();
-        for c in cmds {
+        let mut cmds = cmds.into_iter().peekable();
+        while let Some(mut c) = cmds.next() {
+            // Every structural edit rebuilds the scenegraph: delete neighbouring commands together.
+            let mut count = 1;
+            if let Command::DeleteNode { node } = c {
+                let mut nodes = vec![node];
+                while let Some(Command::DeleteNode { node }) = cmds.next_if(|c| matches!(c, Command::DeleteNode { .. })) {
+                    nodes.push(node);
+                }
+                count = nodes.len();
+                c = Command::DeleteNodes { nodes };
+            }
             match self.execute(c) {
-                Ok(o) => outs.push(o),
+                Ok(o) => outs.extend(std::iter::repeat_n(o, count)),
                 Err(e) => {
                     if !nested {
                         self.cancel_transaction();
                     }
                     return Err(e);
+                }
+            }
+        }
+        // Attribute edits of many nodes become one delta, together with the previous step of the same drag.
+        if let Some(tx) = &mut self.history.open {
+            let from = first.min(tx.deltas.len()).saturating_sub(1);
+            if tx.deltas.len() - from > 1 {
+                let steps = tx.deltas.split_off(from);
+                match Delta::squash(steps) {
+                    Ok(delta) => tx.deltas.push(delta),
+                    Err(steps) => tx.deltas.extend(steps),
                 }
             }
         }
@@ -1299,6 +1376,33 @@ impl MapDocument {
             .map_or(elems.len(), |(i, _)| i)
     }
 
+    fn delete_nodes(&mut self, nodes: &[NodeId]) -> Result<(CommandOutput, Delta)> {
+        let all: HashSet<NodeId> = nodes.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut roots = Vec::with_capacity(nodes.len());
+        let mut parents = Vec::new();
+        for &n in nodes {
+            self.check_el(n)?;
+            if n == self.doc.root() || Some(n) == self.graph.scene {
+                return Err(SceneError::Invalid("cannot delete the root or <Scene>".into()));
+            }
+            if std::iter::successors(self.doc.parent(n), |&p| self.doc.parent(p)).any(|p| all.contains(&p)) || !seen.insert(n) {
+                continue;
+            }
+            roots.push(n);
+            parents.extend(self.doc.parent(n).filter(|&p| seen.insert(p)));
+        }
+        let mut slots = Vec::new();
+        for p in parents {
+            history::parent_slots(&self.doc, p, &mut slots);
+        }
+        for &n in &roots {
+            history::subtree_slots(&self.doc, n, &mut slots);
+        }
+        let (_, delta) = history::record(&mut self.doc, slots, true, Vec::new(), |d| d.remove_elements(&roots).map_err(SceneError::from))?;
+        Ok((CommandOutput::default(), delta))
+    }
+
     fn set_transforms(&mut self, nodes: &[(NodeId, Transform)]) -> Result<(CommandOutput, Delta)> {
         for (n, _) in nodes {
             self.check_el(*n)?;
@@ -1375,17 +1479,8 @@ impl MapDocument {
                 }
                 Ok((CommandOutput { created: Some(id) }, delta))
             }
-            Command::DeleteNode { node } => {
-                self.check_el(*node)?;
-                if *node == self.doc.root() || Some(*node) == self.graph.scene {
-                    return Err(SceneError::Invalid("cannot delete the root or <Scene>".into()));
-                }
-                let mut slots = Vec::new();
-                history::structural_slots(&self.doc, *node, &mut slots);
-                let n = *node;
-                let (_, delta) = history::record(&mut self.doc, slots, true, Vec::new(), |d| d.remove(n).map_err(SceneError::from))?;
-                Ok((none, delta))
-            }
+            Command::DeleteNode { node } => self.delete_nodes(&[*node]),
+            Command::DeleteNodes { nodes } => self.delete_nodes(nodes),
             Command::MoveNode { node, new_parent, index, keep_world } => {
                 self.check_node(*node)?;
                 if self.pin_persp && self.persp_camera() == Some(*node) {
@@ -1759,10 +1854,11 @@ impl MapDocument {
                 let moves = deltas.iter().filter_map(|d| d.scene_move.as_ref());
                 let parents = moves.clone().flat_map(|m| m.parents.iter().copied()).collect();
                 let touched: Vec<_> = moves.flat_map(|m| m.nodes.iter().copied()).chain(attr.iter().copied()).collect();
-                self.after_structure_change(&touched, &attr, Some(parents));
+                self.after_structure_change(&touched, &attr, Some(parents), false);
             } else {
                 let touched: Vec<_> = deltas.iter().flat_map(|d| d.slots()).collect();
-                self.after_structure_change(&touched, &attr, None);
+                let resources = self.touches_resources(&touched);
+                self.after_structure_change(&touched, &attr, None, resources);
             }
             self.changes.attributes_changed.extend_from_slice(&attr);
             return;
@@ -1787,8 +1883,18 @@ impl MapDocument {
         }
     }
 
+    /// Did a structural edit of `touched` reach the tables outside `<Scene>`?
+    fn touches_resources(&self, touched: &[NodeId]) -> bool {
+        let root = self.doc.root();
+        let in_tables = |n: NodeId| {
+            let section = std::iter::successors(Some(n), |&n| self.doc.parent(n)).find(|&n| self.doc.parent(n) == Some(root));
+            section.is_some_and(|s| matches!(self.doc.tag(s), "Files" | "Materials"))
+        };
+        touched.iter().any(|&n| self.doc.is_element(n) && self.graph.pos(n).is_none() && (n == root || in_tables(n)))
+    }
+
     /// `attr_changed`: nodes whose attributes changed too (their local transform is re-read).
-    fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId], move_parents: Option<Vec<NodeId>>) {
+    fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId], move_parents: Option<Vec<NodeId>>, resources: bool) {
         if self.pin_persp {
             self.move_persp_to_end();
         }
@@ -1830,22 +1936,34 @@ impl MapDocument {
             let graph = &self.graph;
             self.selection.retain(|n| graph.pos(n).is_some() || (!doc.is_removed(n) && doc.parent(n).is_some()));
         }
-        // Parent and descendant snapshots can touch the same subtree. Report each range once.
+        // Parent and descendant snapshots can touch the same subtree. Report each range once, and in it only nodes that
+        // moved: siblings of an inserted or deleted node are touched as well.
         let mut positions: Vec<_> = touched.iter().filter_map(|&node| self.graph.pos(node)).collect();
         positions.sort_unstable();
-        let mut end = 0;
-        for pos in positions {
-            if pos >= end {
-                end = self.graph.end[pos] as usize;
-                self.changes.transforms_changed.extend_from_slice(&self.graph.order[pos..end]);
+        let (mut end, mut moved_end) = (0, 0);
+        let graph = &self.graph;
+        let parent = |g: &SceneGraph, pos: usize| g.parent_of(pos).map(|p| g.order[p]);
+        for start in positions {
+            for pos in start.max(end)..graph.end[start] as usize {
+                let same = old.pos(graph.order[pos]).is_some_and(|o| {
+                    if parent(&old, o) != parent(graph, pos) {
+                        moved_end = moved_end.max(graph.end[pos] as usize);
+                    }
+                    old.world[o] == graph.world[pos] && old.visible[o] == graph.visible[pos]
+                });
+                if !same || pos < moved_end {
+                    self.changes.transforms_changed.push(graph.order[pos]);
+                }
             }
+            end = end.max(graph.end[start] as usize);
         }
-        if !moves_only || attr_changed.iter().any(|&n| !self.is_node(n)) {
+        if resources || attr_changed.iter().any(|&n| !self.is_node(n)) {
             self.rebuild_tables();
         }
     }
 
     fn rebuild_tables(&mut self) {
+        self.resource_revision += 1;
         let old_files = self.tables.files.len();
         let old_mats = self.tables.materials.len();
         let new = Tables::build(&self.doc, &self.base_dir(), &self.paths);

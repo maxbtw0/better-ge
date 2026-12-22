@@ -5,7 +5,7 @@
 //! the appended slots, redo writes the "after" states. This restores the document byte-exactly (also for
 //! non-canonical formatting) and keeps node ids stable across undo/redo.
 
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::ops::Range;
 
 use i3dxml::{Document, NodeId, RawNode};
@@ -33,6 +33,9 @@ pub(crate) struct SceneMove {
     pub nodes: Vec<NodeId>,
     pub parents: Vec<NodeId>,
 }
+
+/// [`Delta::text`] of an edit whose strings are not one contiguous range.
+const NO_TEXT: Range<usize> = usize::MAX..usize::MAX;
 
 impl Delta {
     pub fn undo(&self, doc: &mut Document) {
@@ -81,12 +84,40 @@ impl Delta {
         true
     }
 
+    /// Combine consecutive attribute-only edits into one, whatever nodes they touch. `Err` returns them unchanged.
+    pub fn squash(deltas: Vec<Delta>) -> Result<Delta, Vec<Delta>> {
+        if deltas.is_empty() || deltas.iter().any(|d| d.structural || !d.appended.is_empty()) {
+            return Err(deltas);
+        }
+        let mut deltas = deltas.into_iter();
+        let mut all = deltas.next().expect("not empty");
+        let mut index: HashMap<NodeId, usize> = all.touched.iter().enumerate().map(|(i, t)| (t.0, i)).collect();
+        let mut attr_nodes: HashSet<NodeId> = all.attr_nodes.iter().copied().collect();
+        for d in deltas {
+            for (id, before, after) in d.touched {
+                match index.entry(id) {
+                    Entry::Occupied(e) => all.touched[*e.get()].2 = after,
+                    Entry::Vacant(e) => {
+                        e.insert(all.touched.len());
+                        all.touched.push((id, before, after));
+                    }
+                }
+            }
+            all.attr_nodes.extend(d.attr_nodes.into_iter().filter(|n| attr_nodes.insert(*n)));
+            all.pose &= d.pose;
+            // strings of several edits are mixed: never cut them off
+            all.text = NO_TEXT;
+        }
+        Ok(all)
+    }
+
     /// Take back this attribute-only edit of exactly `nodes` in the document, so that [`finish_repeat`](Self::finish_repeat)
     /// can replace its result. Cheaper than recording and merging a new edit, and the strings of the previous result
     /// are dropped instead of piling up. `false` (nothing done) if the edit was a different one.
     pub fn begin_repeat(&self, doc: &mut Document, nodes: impl ExactSizeIterator<Item = NodeId>) -> bool {
         if self.structural
             || !self.appended.is_empty()
+            || self.text == NO_TEXT
             || self.text.end != doc.text_len()
             || self.touched.len() != nodes.len()
             || !self.touched.iter().map(|t| t.0).eq(nodes)
@@ -166,7 +197,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
     }
 }
 
-impl Entry {
+impl Step {
     pub fn is_empty(&self) -> bool {
         self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty()
     }
@@ -174,7 +205,7 @@ impl Entry {
 
 /// One undo step (a single command or a transaction).
 #[derive(Clone, Debug)]
-pub(crate) struct Entry {
+pub(crate) struct Step {
     pub id: u64,
     pub label: String,
     pub deltas: Vec<Delta>,
@@ -223,8 +254,8 @@ pub(crate) struct SplineDelta {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
-    pub undo: Vec<Entry>,
-    pub redo: Vec<Entry>,
+    pub undo: Vec<Step>,
+    pub redo: Vec<Step>,
     next_id: u64,
     limit: Option<usize>,
     // Zustand unmittelbar vor dem ältesten noch erreichbaren Schritt.
@@ -232,13 +263,13 @@ pub(crate) struct History {
     /// id of the top undo entry at the last save (0 = empty history)
     pub saved_id: u64,
     /// open transaction
-    pub open: Option<Entry>,
+    pub open: Option<Step>,
 }
 
 impl History {
-    pub fn new_entry(&mut self, label: impl Into<String>) -> Entry {
+    pub fn new_entry(&mut self, label: impl Into<String>) -> Step {
         self.next_id += 1;
-        Entry {
+        Step {
             id: self.next_id,
             label: label.into(),
             deltas: Vec::new(),
@@ -254,7 +285,7 @@ impl History {
         self.undo.last().map_or(self.base_id, |e| e.id)
     }
 
-    pub fn push(&mut self, entry: Entry) {
+    pub fn push(&mut self, entry: Step) {
         if entry.is_empty() {
             return;
         }

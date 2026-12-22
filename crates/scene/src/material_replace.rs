@@ -1,6 +1,7 @@
 //! Materialien durch vorhandene ersetzen (gleiche materialId), Übersicht über ihre Benutzung und Vorschläge
 //! über den Namen (Materialliste, „Ersetzen durch…“, „Mehrere Materialien ersetzen“).
 
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 use i3dxml::NodeId;
@@ -79,20 +80,31 @@ impl MapDocument {
     pub fn material_usage(&self) -> HashMap<u32, Vec<NodeId>> {
         let doc = self.document();
         let mut out: HashMap<u32, Vec<NodeId>> = HashMap::new();
-        for e in doc.iter() {
-            let mut add = |id: u32| {
-                let v = out.entry(id).or_default();
-                if v.last() != Some(&e) {
-                    v.push(e);
+        // Elements in document order, in blocks: every scene node with its data children, and the other sections.
+        let is_data = |&c: &NodeId| !self.is_node(c);
+        let scene = self.nodes();
+        let sections: Vec<NodeId> = doc.children(doc.root()).filter(|&c| doc.tag(c) != "Scene").collect();
+        let users: Vec<(u32, NodeId)> = scene
+            .par_iter()
+            .with_min_len(4096)
+            .flat_map_iter(|&n| std::iter::once(n).chain(doc.children(n).filter(is_data).flat_map(|c| doc.descendants(c))))
+            .chain(sections.par_iter().flat_map_iter(|&s| doc.descendants(s)))
+            .flat_map_iter(|e| {
+                let (mut list, mut single) = ("", None);
+                for (k, v) in doc.attrs(e) {
+                    match k {
+                        "materialIds" => list = v,
+                        "materialId" if doc.tag(e) != "Material" => single = v.trim().parse().ok(),
+                        _ => {}
+                    }
                 }
-            };
-            if let Some(v) = doc.get_raw(e, "materialIds") {
-                ids(v).flatten().for_each(&mut add);
-            }
-            if doc.tag(e) != "Material" {
-                if let Some(id) = doc.get_raw(e, "materialId").and_then(|v| v.trim().parse().ok()) {
-                    add(id);
-                }
+                ids(list).flatten().chain(single).map(move |id| (id, e))
+            })
+            .collect();
+        for (id, e) in users {
+            let v = out.entry(id).or_default();
+            if v.last() != Some(&e) {
+                v.push(e);
             }
         }
         out

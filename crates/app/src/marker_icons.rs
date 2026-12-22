@@ -41,7 +41,7 @@ impl MarkerIcons {
     fn load(&mut self, ctx: &egui::Context, map: &MapDocument, filename: &str) -> Result<MarkerIcon, String> {
         let path = map.resolve_path(filename);
         let doc = MapDocument::open_with(&path, OpenOptions { paths: map.path_config().clone(), load_shapes: true }).map_err(|e| e.to_string())?;
-        let shape = doc.nodes().iter().copied().find(|&n| doc.kind(n) == NodeKind::Shape).ok_or("kein Shape")?;
+        let shape = doc.nodes_of_kind(NodeKind::Shape).next().ok_or("kein Shape")?;
         let id: u32 = doc.attr(shape, "shapeId").and_then(|v| v.trim().parse().ok()).ok_or("ohne shapeId")?;
         let Some(shapes::Entity::Mesh(mesh)) = doc.shape_entity(id) else { return Err("Mesh fehlt".into()) };
         let (lo, hi) = bounds3(&mesh.positions).ok_or("leeres Mesh")?;

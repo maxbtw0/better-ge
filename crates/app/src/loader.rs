@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use render::glam::Mat4;
 use render::{GeometryBatch, TerrainData};
-use scene::{MapDocument, NodeKind, OpenOptions};
+use scene::{MapDocument, OpenOptions};
 
 use crate::render_sync::{build_geometry, MeshTable, RenderSync};
 
@@ -204,7 +204,7 @@ struct TerrainSource {
 }
 
 fn terrain_source(map: &MapDocument) -> Result<Option<TerrainSource>, String> {
-    let Some(node) = map.nodes().iter().copied().find(|&n| map.kind(n) == NodeKind::TerrainTransformGroup) else {
+    let Some(node) = map.terrain_node() else {
         return Ok(None);
     };
     let file_id: u32 = map

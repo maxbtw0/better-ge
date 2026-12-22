@@ -78,12 +78,8 @@ pub fn typed_attrs(map: &MapDocument, n: NodeId) -> (Vec<AttrOut>, Vec<(String, 
 /// (bei Gleichstand der alphabetisch erste).
 pub fn material_slot_names(map: &MapDocument) -> HashMap<u32, String> {
     let mut counts: HashMap<u32, HashMap<&str, usize>> = HashMap::new();
-    for &n in map.nodes() {
-        if map.kind(n) != NodeKind::Shape {
-            continue;
-        }
-        let Some(id) = map.attr(n, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) else { continue };
-        let Some(slots) = map.shape_entity(id).and_then(|e| e.as_mesh()).and_then(|m| m.material_slots.as_ref()) else { continue };
+    for n in map.nodes_of_kind(NodeKind::Shape) {
+        let Some(slots) = map.mesh(n).and_then(|m| m.material_slots.as_ref()) else { continue };
         if slots.iter().all(String::is_empty) {
             continue;
         }
@@ -223,9 +219,7 @@ pub fn spline_kind_name(k: shapes::SplineKind) -> &'static str {
 
 /// `skinBindNodeIds` eines Nodes, aufgelöst.
 pub fn skin_bones(map: &MapDocument, n: NodeId) -> Vec<Option<NodeId>> {
-    map.attr(n, "skinBindNodeIds")
-        .map(|s| s.split_ascii_whitespace().map(|v| v.parse().ok().and_then(|id| map.find_by_node_id(id))).collect())
-        .unwrap_or_default()
+    map.skin_bones(&[n]).remove(&n).unwrap_or_default()
 }
 
 /// Bind-Matrizen der Bones im Shape-Raum (`Shape⁻¹ · Bone`, unauflösbar = Einheit).

@@ -1,16 +1,20 @@
 //! Benchmark (`--bench`): misst Frame-Zeiten über eine feste Dauer und beendet danach das Programm.
-//! Mit `--bench-move N` werden dabei N Objekte wie beim Ziehen am Gizmo in jedem Frame verschoben.
+//! Mit `--bench-move N` werden dabei N Objekte wie beim Ziehen am Gizmo in jedem Frame verschoben, mit
+//! `--bench-edit N` reihum dupliziert, gelöscht, ausgeblendet und umgehängt (jeweils mit Rückgängig).
 
 use std::time::{Duration, Instant};
 
 use render::glam::{Mat3, Vec3};
-use scene::{Command, MapDocument};
+use scene::{Command, MapDocument, NodeId};
 
+use crate::actions;
 use crate::gizmo::{self, GizmoFrame, Op, Target};
 use crate::render_sync::RenderSync;
 
 /// Wartezeit vor der Speichermessung: verzögerte Freigaben (GPU) sind dann durch.
 const MEMORY_SETTLE: f64 = 4.0;
+/// Abstand der Bearbeitungen von `--bench-edit`.
+const EDIT_FRAMES: usize = 20;
 
 pub struct Bench {
     pub duration: f64,
@@ -28,6 +32,10 @@ pub struct Bench {
     render_ms: Vec<f64>,
     cull_ms: Vec<f64>,
     move_count: usize,
+    edit_count: usize,
+    /// Gemessene Bearbeitungen: Dauer des Befehls und CPU-Zeit des Frames danach.
+    edits: Vec<(&'static str, f64, f64)>,
+    copies: Vec<NodeId>,
     targets: Vec<Target>,
 }
 
@@ -43,7 +51,7 @@ fn ms(t: Instant) -> f64 {
 }
 
 impl Bench {
-    pub fn new(duration: f32, reloads: u32, move_count: usize) -> Self {
+    pub fn new(duration: f32, reloads: u32, move_count: usize, edit_count: usize) -> Self {
         let settle = (reloads > 0).then_some((MEMORY_SETTLE, 0.0));
         Self {
             duration: duration as f64,
@@ -59,6 +67,9 @@ impl Bench {
             render_ms: Vec::new(),
             cull_ms: Vec::new(),
             move_count,
+            edit_count,
+            edits: Vec::new(),
+            copies: Vec::new(),
             targets: Vec::new(),
         }
     }
@@ -98,6 +109,65 @@ impl Bench {
         self.move_ms.push(ms(t));
     }
 
+    /// Nächste Bearbeitung von `--bench-edit`, alle [`EDIT_FRAMES`] Frames.
+    pub fn edit_objects(&mut self, map: &mut MapDocument, sync: &RenderSync) {
+        if self.edit_count == 0 || self.start.is_none() {
+            return;
+        }
+        let frame = self.ui_ms.len();
+        if frame % EDIT_FRAMES == 1 {
+            if let (Some(e), Some(ui)) = (self.edits.last_mut(), self.ui_ms.last()) {
+                e.2 = *ui;
+            }
+        }
+        if frame % EDIT_FRAMES != 0 {
+            return;
+        }
+        const STEPS: [&str; 10] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen"];
+        let step = self.edits.len() % STEPS.len();
+        if step == 0 {
+            let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| sync.node_slots.contains_key(n)).take(self.edit_count).collect();
+            map.selection.set(nodes);
+        }
+        if step == 3 || step == 5 || step == 7 {
+            map.selection.set(self.copies.iter().copied());
+        }
+        let selected = map.selection.nodes().to_vec();
+        let t = Instant::now();
+        let result = match step {
+            0 => actions::duplicate_selection(map),
+            3 => actions::delete_selection(map).map(|_| ()),
+            5 => actions::hide_selection(map),
+            7 => actions::move_nodes(map, &actions::top_level(map, &selected), actions::DropTarget::Into(None)).map(|_| ()),
+            2 => {
+                map.redo();
+                Ok(())
+            }
+            _ => {
+                map.undo();
+                Ok(())
+            }
+        };
+        self.edits.push((STEPS[step], ms(t), 0.0));
+        if let Err(e) = result {
+            tracing::error!("Benchmark: {e}");
+        }
+        if step == 0 {
+            self.copies = map.selection.nodes().to_vec();
+        }
+    }
+
+    fn edit_report(&self) -> String {
+        let mut names: Vec<_> = self.edits.iter().map(|e| e.0).collect();
+        names.truncate(10);
+        let mut out = String::new();
+        for name in names {
+            let of = |i: usize| summary(&self.edits.iter().filter(|e| e.0 == name && e.2 > 0.0).map(|e| if i == 0 { e.1 } else { e.2 }).collect::<Vec<_>>());
+            out += &format!("\n  {name}: Befehl {}, Frame danach {}", of(0), of(1));
+        }
+        out
+    }
+
     /// Ziehen beenden, Rückgängig/Wiederholen messen.
     pub fn finish_move(&mut self, map: &mut MapDocument) -> String {
         let mut out = format!("; UI {}, davon Abgleich {}; Rendern (CPU) {}, davon Culling {}", summary(&self.ui_ms), summary(&self.sync_ms), summary(&self.render_ms), summary(&self.cull_ms));
@@ -118,7 +188,7 @@ impl Bench {
             );
             self.targets.clear();
         }
-        out
+        out + &self.edit_report()
     }
 
     /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.

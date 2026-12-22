@@ -6,8 +6,7 @@
 //!   eigener `clipDistance` (nicht vererbt, GE-Test T6) und LOD-Bereich aus `lodDistance` der Eltern-TransformGroup.
 //!   [`RenderSync::extract_with`] ergänzt die Inhalte der ReferenceNodes (siehe [`crate::references`]): ihre Slots
 //!   gehören dem ReferenceNode (Picking/Auswahl), Weltmatrix = ReferenceNode · Vorlage.
-//! - [`RenderSync::apply_changes`]: inkrementelle Updates nach [`scene::ChangeSet`], auch beim Verschieben
-//!   von Knoten mit unveränderter LOD- und Mesh-Zuordnung.
+//! - [`RenderSync::update`]: inkrementelle Updates nach [`scene::ChangeSet`]. Nur betroffene Knoten bekommen neue Slots.
 //! - [`RenderSync::sync_selection`]: Hervorhebung der Auswahl (ausgewählte Nodes samt Teilbaum).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -330,6 +329,75 @@ fn is_water_mirror_group(map: &MapDocument, n: NodeId) -> bool {
 /// LOD-Zugehörigkeit: (LOD-Gruppe, min, max).
 type LodSlot = Option<(NodeId, f32, f32)>;
 
+/// Entfernungen einer LOD-Gruppe (`lodDistance`) als Bereiche ihrer Kinder.
+fn lod_ranges(distances: &str) -> Vec<(f32, f32)> {
+    let min: Vec<f32> = distances.split_ascii_whitespace().filter_map(|v| v.parse().ok()).collect();
+    (0..min.len()).map(|i| (min[i], min.get(i + 1).copied().unwrap_or(f32::INFINITY))).collect()
+}
+
+/// Was die übergeordneten Gruppen zur Extraktion eines Knotens beitragen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Context {
+    lod: LodSlot,
+    condition_failed: bool,
+    /// Liegt direkt in einer `waterInMirror`-Gruppe.
+    mirror: bool,
+}
+
+impl Context {
+    fn of(map: &MapDocument, n: NodeId) -> Context {
+        let mut lod = None;
+        let mut child = n;
+        while let Some(group) = map.parent(child).filter(|_| lod.is_none()) {
+            if let Some(d) = map.document().get_raw(group, "lodDistance") {
+                let level = map.children(group).iter().position(|&c| c == child);
+                lod = level.and_then(|i| lod_ranges(d).get(i).map(|&(min, max)| (group, min, max)));
+            }
+            child = group;
+        }
+        Context { lod, condition_failed: condition_failed(map, n), mirror: map.parent(n).is_some_and(|p| is_water_mirror_group(map, p)) }
+    }
+}
+
+/// Nachschlagetabellen, die mehrere extrahierte Knoten gemeinsam nutzen.
+struct Lookup<'a> {
+    map: &'a MapDocument,
+    table: &'a MeshTable,
+    refs: Option<&'a RefLibrary>,
+    overrides: HashMap<(u32, u32), render::gsl::Overrides>,
+    bones: HashMap<NodeId, Vec<Option<NodeId>>>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(map: &'a MapDocument, table: &'a MeshTable, refs: Option<&'a RefLibrary>, nodes: &[NodeId]) -> Self {
+        Self { map, table, refs, overrides: instance_overrides(map), bones: map.skin_bones(nodes) }
+    }
+}
+
+/// Führt `$f` für jede Liste mit einem Eintrag pro Slot aus.
+macro_rules! each_slot_list {
+    ($sync:expr, $list:ident => $f:expr) => {{
+        let s = &mut *$sync;
+        { let $list = &mut s.instances; $f; }
+        { let $list = &mut s.spheres; $f; }
+        { let $list = &mut s.slot_node; $f; }
+        { let $list = &mut s.slot_shape; $f; }
+        { let $list = &mut s.slot_source; $f; }
+        { let $list = &mut s.slot_ref; $f; }
+        { let $list = &mut s.slot_local; $f; }
+        { let $list = &mut s.slot_sphere; $f; }
+        { let $list = &mut s.slot_bone; $f; }
+        { let $list = &mut s.slot_tris; $f; }
+        { let $list = &mut s.slot_lod; $f; }
+        { let $list = &mut s.slot_decal; $f; }
+    }};
+}
+
+/// `slot_shape` freigegebener Slots.
+const DEAD: u32 = u32::MAX;
+/// Ab so vielen freigegebenen Slots (und einem Viertel aller) wird neu extrahiert.
+const MAX_DEAD: usize = 100_000;
+
 /// Woher das LOD-Zentrum eines Slots kommt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SlotLod {
@@ -376,6 +444,18 @@ pub struct RenderSync {
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
+    /// Umgebung der Knoten mit Slots beim Extrahieren.
+    contexts: HashMap<NodeId, Context>,
+    /// Knoten mit `skinBindNodeIds`.
+    skins: HashSet<NodeId>,
+    /// Kinder der LOD-Gruppen beim Extrahieren (ihre Reihenfolge bestimmt die Entfernungen).
+    lod_children: HashMap<NodeId, Vec<NodeId>>,
+    /// Pfade der `<Files>` beim Extrahieren.
+    files: HashMap<u32, std::path::PathBuf>,
+    /// Freigegebene Slots entfernter oder geänderter Knoten. Kommt derselbe Inhalt zurück (Rückgängig), wird der
+    /// Bereich wieder benutzt.
+    retired: HashMap<NodeId, (u32, u32)>,
+    dead: usize,
     // Group by document file ID so repeated props only resolve their path once per batch.
     waiting: std::collections::BTreeMap<u32, Vec<NodeId>>,
     ready: std::collections::VecDeque<(NodeId, usize)>,
@@ -402,6 +482,10 @@ pub struct SyncUpdate {
     pub terrain: Option<(Mat4, bool)>,
     /// Die Weltmatrix mindestens eines aufs Terrain projizierten Decals hat sich geändert.
     pub decal_geometry_changed: bool,
+    /// Knoten, deren Slots neu angelegt wurden (neue Slots liegen am Ende von `instances`).
+    pub extracted: Vec<NodeId>,
+    /// Wiederverwendete Slots brauchen eine neue Prüfung ihrer Vertex-Attribute.
+    pub recheck_vertices: bool,
 }
 
 fn parse_f32(s: Option<String>) -> Option<f32> {
@@ -435,130 +519,207 @@ impl RenderSync {
 
     /// Shapes der Map und – falls `refs` gegeben – die geladenen Inhalte der ReferenceNodes.
     pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
-        let overrides = instance_overrides(map);
-        let mut rs = RenderSync { material_ids: map.materials().iter().map(|m| m.material_id).collect(), ..Default::default() };
+        let lookup = Lookup::new(map, table, refs, map.nodes());
+        let mut rs = RenderSync {
+            material_ids: map.materials().iter().map(|m| m.material_id).collect(),
+            files: map.files().iter().map(|f| (f.file_id, f.path.clone())).collect(),
+            terrain: map.terrain_node(),
+            ..Default::default()
+        };
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
-        let mut lod: Vec<LodSlot> = vec![None; size];
-        let mut failed = vec![false; size];
-        // nodeId → Node, erst beim ersten Merged Mesh aufgebaut
-        let mut node_ids: Option<HashMap<u32, NodeId>> = None;
+        let mut contexts = vec![Context::default(); size];
         for &n in nodes {
-            let parent = map.parent(n);
-            let pl = parent.and_then(|p| lod[p.index()]);
-            let sig = NodeSig::read(map, n);
-            failed[n.index()] = sig.condition_failed || parent.is_some_and(|p| failed[p.index()]);
-            if lod[n.index()].is_none() {
-                lod[n.index()] = pl;
+            // `lod` ist bei Kindern einer LOD-Gruppe schon gesetzt, sonst gilt der Bereich der Eltern.
+            let mut context = contexts[n.index()];
+            context.condition_failed = own_condition_failed(map, n);
+            if let Some(p) = map.parent(n) {
+                context.lod = context.lod.or(contexts[p.index()].lod);
+                context.condition_failed |= contexts[p.index()].condition_failed;
+                context.mirror = is_water_mirror_group(map, p);
             }
-            if let Some(ld) = &sig.lod {
-                let dists: Vec<f32> = ld.split_ascii_whitespace().filter_map(|v| v.parse().ok()).collect();
-                for (i, c) in map.children(n).into_iter().enumerate() {
-                    let Some(&min) = dists.get(i) else { break };
-                    let max = dists.get(i + 1).copied().unwrap_or(f32::INFINITY);
-                    lod[c.index()] = Some((n, min, max));
+            contexts[n.index()] = context;
+            if let Some(d) = map.document().get_raw(n, "lodDistance") {
+                for (c, (min, max)) in map.children(n).into_iter().zip(lod_ranges(d)) {
+                    contexts[c.index()].lod = Some((n, min, max));
                 }
             }
-            if !sig.is_empty() {
-                rs.sigs.insert(n, sig);
-            }
-            match map.kind(n) {
-                NodeKind::TerrainTransformGroup if rs.terrain.is_none() => rs.terrain = Some(n),
-                NodeKind::Shape => {}
-                NodeKind::ReferenceNode => {
-                    if let Some(entry) = map.reference_file(n) {
-                        rs.waiting.entry(entry.file_id).or_default().push(n);
-                    }
-                    if let Some(lib) = refs {
-                        if let Some(file) = lib.node_file(map, n) {
-                            rs.push_reference(map, lib, n, file);
-                        }
-                    }
-                    continue;
-                }
-                _ => continue,
-            }
-            let Some(inst) = map.render_instance(n) else { continue };
-            // nonRenderable-Meshes bleiben für Auswahl und (bei Decals) Projektion verfügbar.
-            let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
-            // Die abgesenkten Wasserflächen der Basegame-Spiegel sind in der Hauptkamera doppelte Geometrie.
-            let mirror_water = map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000)
-                && parent.is_some_and(|p| is_water_mirror_group(map, p));
-            let Some(meshes) = table.shapes.get(&inst.shape_id) else { continue };
-            let start = rs.instances.len() as u32;
-            let visible = map.is_visible(n);
-            // (Subset, Mesh, Weltmatrix, lokale Sphere, sichtbar, Bone, Indexbereich)
-            let mut items: Vec<(usize, MeshId, Mat4, Vec4, bool, Option<NodeId>, Option<(u32, u32)>)> = Vec::new();
-            if let Some(merged) = &meshes.merged {
-                let ids = node_ids.get_or_insert_with(|| nodes.iter().filter_map(|&b| Some((map.node_id_attr(b)?, b))).collect());
-                let bones: Vec<Option<NodeId>> = map
-                    .attr(n, "skinBindNodeIds")
-                    .map(|s| s.split_ascii_whitespace().map(|v| v.parse().ok().and_then(|id: u32| ids.get(&id).copied())).collect())
-                    .unwrap_or_default();
-                rs.merged_indices.insert(inst.shape_id, merged.indices.clone());
-                for p in &merged.parts {
-                    let Some(mesh) = p.mesh else { continue };
-                    // Ohne auflösbaren Bone bleibt das Teil am Shape [H].
-                    let bone = bones.get(p.bone as usize).copied().flatten().filter(|&b| b != n);
-                    let model = bone.and_then(|b| map.world_matrix(b)).unwrap_or(inst.world);
-                    let vis = visible && bone.is_none_or(|b| map.is_visible(b));
-                    items.push((p.subset as usize, mesh, model, p.sphere, vis, bone, Some((p.first_index, p.index_count))));
-                }
-            } else {
-                for (i, part) in meshes.parts.iter().enumerate() {
-                    let Some(mesh) = part else { continue };
-                    items.push((i, *mesh, inst.world, meshes.sphere, visible, None, None));
-                }
-            }
-            for (i, mesh, model, sphere, visible, bone, tris) in items {
-                let mat = inst.material_ids.get(i).or(inst.material_ids.last()).copied();
-                let color = mat
-                    .and_then(|m| map.material(m))
-                    .and_then(|m| m.diffuse_color)
-                    .map_or(DEFAULT_COLOR, |c| Vec4::new(c[0], c[1], c[2], 1.0));
-                let lod_info = lod[n.index()];
-                let mut si = SceneInstance::new(mesh, model);
-                si.color = color;
-                si.overrides = map.node_id_attr(n).and_then(|id| overrides.get(&(id,i as u32))).copied().unwrap_or_default();
-                if failed[n.index()] {
-                    si.overrides.fail_condition();
-                }
-                // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
-                si.material = mat.and_then(|m| map.material_position(m)).map_or(0, |p| p as u32 + 1);
-                // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
-                si.clip_distance = parse_f32(map.attr(n, "clipDistance")).filter(|&c| c > 0.0).unwrap_or(f32::INFINITY);
-                si.visible = visible;
-                si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
-                si.double_sided = inst.double_sided || si.billboard;
-                si.lod = lod_info.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
-                let decal = if is_decal && !mirror_water { DecalInfo::read(map, n, i as u32) } else { None };
-                si.hide_mesh = inst.non_renderable || mirror_water;
-                si.casts_shadows = inst.casts_shadows;
-                si.receive_shadows = inst.receive_shadows;
-                si.shadow_only = !is_decal && inst.is_shadow_proxy();
-                rs.instances.push(si);
-                rs.slot_decal.push(decal);
-                if let Some(b) = bone {
-                    rs.bone_slots.entry(b).or_default().push(rs.instances.len() as u32 - 1);
-                }
-                rs.spheres.push(world_sphere(&model, sphere));
-                rs.slot_node.push(n);
-                rs.slot_shape.push(inst.shape_id);
-                rs.slot_source.push(crate::vertex_check::Source { node: n, attributes: meshes.attributes });
-                rs.slot_ref.push(None);
-                rs.slot_local.push(Mat4::IDENTITY);
-                rs.slot_sphere.push(sphere);
-                rs.slot_bone.push(bone);
-                rs.slot_tris.push(tris);
-                rs.slot_lod.push(lod_info.map_or(SlotLod::None, |l| SlotLod::Group(l.0)));
-            }
-            let count = rs.instances.len() as u32 - start;
-            if count > 0 {
-                rs.node_slots.insert(n, (start, count));
-            }
+            let start = rs.instances.len();
+            rs.extract_node(&lookup, n, context);
+            rs.place(n, start, &mut SyncUpdate::default());
         }
         rs.pick_tree.refit(&rs.spheres, 0, rs.spheres.len());
         rs
+    }
+
+    /// Hängt die Slots eines Knotens an und merkt sich, wovon sie abhängen. Danach [`Self::place`] aufrufen.
+    fn extract_node(&mut self, lookup: &Lookup, n: NodeId, context: Context) {
+        let map = lookup.map;
+        let sig = NodeSig::read(map, n);
+        if sig.lod.is_some() {
+            self.lod_children.insert(n, map.children(n));
+        }
+        if sig.skin.is_some() {
+            self.skins.insert(n);
+        }
+        if !sig.is_empty() {
+            self.sigs.insert(n, sig);
+        }
+        match map.kind(n) {
+            NodeKind::Shape => {}
+            NodeKind::ReferenceNode => {
+                self.contexts.insert(n, context);
+                let file = lookup.refs.and_then(|lib| lib.node_file(map, n));
+                // Solange noch Dateien laden, kann der Inhalt wachsen (siehe `queue_references`).
+                if file.is_none() || lookup.refs.is_none_or(|lib| lib.pending() != 0) {
+                    if let Some(entry) = map.reference_file(n) {
+                        self.waiting.entry(entry.file_id).or_default().push(n);
+                    }
+                }
+                if let (Some(lib), Some(file)) = (lookup.refs, file) {
+                    self.push_reference(map, lib, n, file);
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.contexts.insert(n, context);
+        let Some(inst) = map.render_instance(n) else { return };
+        // nonRenderable-Meshes bleiben für Auswahl und (bei Decals) Projektion verfügbar.
+        let is_decal = map.attr(n, "terrainDecal").as_deref() == Some("true");
+        // Die abgesenkten Wasserflächen der Basegame-Spiegel sind in der Hauptkamera doppelte Geometrie.
+        let mirror_water = context.mirror && map.attr(n, "objectMask").as_deref().and_then(scene::attributes::parse_hex) == Some(0x8000);
+        let Some(meshes) = lookup.table.shapes.get(&inst.shape_id) else { return };
+        let visible = map.is_visible(n);
+        // (Subset, Mesh, Weltmatrix, lokale Sphere, sichtbar, Bone, Indexbereich)
+        let mut items: Vec<(usize, MeshId, Mat4, Vec4, bool, Option<NodeId>, Option<(u32, u32)>)> = Vec::new();
+        if let Some(merged) = &meshes.merged {
+            let bones = lookup.bones.get(&n).map_or(&[][..], |b| b);
+            self.merged_indices.insert(inst.shape_id, merged.indices.clone());
+            for p in &merged.parts {
+                let Some(mesh) = p.mesh else { continue };
+                // Ohne auflösbaren Bone bleibt das Teil am Shape [H].
+                let bone = bones.get(p.bone as usize).copied().flatten().filter(|&b| b != n);
+                let model = bone.and_then(|b| map.world_matrix(b)).unwrap_or(inst.world);
+                let vis = visible && bone.is_none_or(|b| map.is_visible(b));
+                items.push((p.subset as usize, mesh, model, p.sphere, vis, bone, Some((p.first_index, p.index_count))));
+            }
+        } else {
+            for (i, part) in meshes.parts.iter().enumerate() {
+                let Some(mesh) = part else { continue };
+                items.push((i, *mesh, inst.world, meshes.sphere, visible, None, None));
+            }
+        }
+        let node_id = map.node_id_attr(n);
+        // [GE, T6] nur die eigene clipDistance zählt, keine Vererbung von TransformGroups
+        let clip_distance = parse_f32(map.attr(n, "clipDistance")).filter(|&c| c > 0.0).unwrap_or(f32::INFINITY);
+        let lod = context.lod.map(|(g, min, max)| LodRange { center: group_center(map, g), min, max });
+        for (i, mesh, model, sphere, visible, bone, tris) in items {
+            let mat = inst.material_ids.get(i).or(inst.material_ids.last()).copied();
+            let color = mat
+                .and_then(|m| map.material(m))
+                .and_then(|m| m.diffuse_color)
+                .map_or(DEFAULT_COLOR, |c| Vec4::new(c[0], c[1], c[2], 1.0));
+            let mut si = SceneInstance::new(mesh, model);
+            si.color = color;
+            si.overrides = node_id.and_then(|id| lookup.overrides.get(&(id, i as u32))).copied().unwrap_or_default();
+            if context.condition_failed {
+                si.overrides.fail_condition();
+            }
+            // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
+            si.material = mat.and_then(|m| map.material_position(m)).map_or(0, |p| p as u32 + 1);
+            si.clip_distance = clip_distance;
+            si.visible = visible;
+            si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
+            si.double_sided = inst.double_sided || si.billboard;
+            si.lod = lod;
+            si.hide_mesh = inst.non_renderable || mirror_water;
+            si.casts_shadows = inst.casts_shadows;
+            si.receive_shadows = inst.receive_shadows;
+            si.shadow_only = !is_decal && inst.is_shadow_proxy();
+            self.instances.push(si);
+            self.slot_decal.push(if is_decal && !mirror_water { DecalInfo::read(map, n, i as u32) } else { None });
+            self.spheres.push(world_sphere(&model, sphere));
+            self.slot_node.push(n);
+            self.slot_shape.push(inst.shape_id);
+            self.slot_source.push(crate::vertex_check::Source { node: n, attributes: meshes.attributes });
+            self.slot_ref.push(None);
+            self.slot_local.push(Mat4::IDENTITY);
+            self.slot_sphere.push(sphere);
+            self.slot_bone.push(bone);
+            self.slot_tris.push(tris);
+            self.slot_lod.push(context.lod.map_or(SlotLod::None, |l| SlotLod::Group(l.0)));
+        }
+    }
+
+    /// Ordnet die ab `start` angehängten Slots dem Knoten zu. Passen sie in seinen freigegebenen Bereich, ziehen sie dorthin.
+    fn place(&mut self, n: NodeId, start: usize, up: &mut SyncUpdate) {
+        let count = self.instances.len() - start;
+        let mut first = start;
+        if let Some((old, old_count)) = self.retired.remove(&n) {
+            let old = old as usize;
+            if count == old_count as usize && (0..count).all(|i| self.instances[old + i].mesh == self.instances[start + i].mesh) {
+                for i in 0..count {
+                    let (before, now) = (&self.instances[old + i], &self.instances[start + i]);
+                    let same = before.material == now.material && self.slot_source[old + i] == self.slot_source[start + i];
+                    let flags = (before.invalid_attributes, before.uv0_as_uv1);
+                    if same {
+                        (self.instances[start + i].invalid_attributes, self.instances[start + i].uv0_as_uv1) = flags;
+                    }
+                    up.recheck_vertices |= !same;
+                }
+                each_slot_list!(self, list => {
+                    for i in 0..count {
+                        list.swap(old + i, start + i);
+                    }
+                    list.truncate(start);
+                });
+                self.dead -= count;
+                first = old;
+                up.slots.extend((old..old + count).map(|s| s as u32));
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        self.node_slots.insert(n, (first as u32, count as u32));
+        for s in first..first + count {
+            if let Some(b) = self.slot_bone[s] {
+                self.bone_slots.entry(b).or_default().push(s as u32);
+            }
+            up.decal_geometry_changed |= self.slot_decal[s].is_some();
+        }
+    }
+
+    /// Gibt die Slots eines entfernten oder geänderten Knotens frei. Sie bleiben unsichtbar liegen, damit alle anderen
+    /// Slots ihre Nummer behalten.
+    fn release(&mut self, n: NodeId, up: &mut SyncUpdate) {
+        self.sigs.remove(&n);
+        self.contexts.remove(&n);
+        self.skins.remove(&n);
+        self.lod_children.remove(&n);
+        self.highlighted.remove(&n);
+        let Some((start, count)) = self.node_slots.remove(&n) else { return };
+        for s in start..start + count {
+            let i = s as usize;
+            let inst = &mut self.instances[i];
+            (inst.visible, inst.hide_mesh, inst.selected, inst.highlight_hidden) = (false, true, false, false);
+            self.spheres[i].w = 0.0;
+            self.slot_shape[i] = DEAD;
+            self.slot_ref[i] = None;
+            self.slot_decal[i] = None;
+            if let Some(slots) = self.slot_bone[i].take().and_then(|b| self.bone_slots.get_mut(&b)) {
+                slots.retain(|&x| x != s);
+            }
+            up.slots.push(s);
+        }
+        self.dead += count as usize;
+        self.retired.insert(n, (start, count));
+    }
+
+    /// Slot eines entfernten Knotens (siehe [`Self::release`]).
+    pub fn is_dead(&self, slot: usize) -> bool {
+        self.slot_shape[slot] == DEAD
     }
 
     /// Queue only complete files. A nested graph may still grow while dependencies
@@ -573,7 +734,7 @@ impl RenderSync {
             let Some(loaded) = lib.loaded(file) else { return pending };
             if pending && !loaded.nested.is_empty() { return true; }
             let count = lib.flat(file).len();
-            for &n in nodes.iter() {
+            for &n in nodes.iter().filter(|&&n| map.is_node(n)) {
                 if let Some(&(_, old)) = self.node_slots.get(&n) {
                     compatible &= old as usize == count;
                 } else if count > 0 {
@@ -588,17 +749,7 @@ impl RenderSync {
         if compatible && added > 0 {
             self.queued_slots += added;
             let n = self.queued_slots;
-            self.instances.reserve(n);
-            self.spheres.reserve(n);
-            self.slot_node.reserve(n);
-            self.slot_shape.reserve(n);
-            self.slot_ref.reserve(n);
-            self.slot_local.reserve(n);
-            self.slot_sphere.reserve(n);
-            self.slot_bone.reserve(n);
-            self.slot_tris.reserve(n);
-            self.slot_lod.reserve(n);
-            self.slot_decal.reserve(n);
+            each_slot_list!(self, list => list.reserve(n));
         }
         compatible
     }
@@ -613,7 +764,13 @@ impl RenderSync {
         while self.instances.len() - start < budget {
             let Some((n, file)) = self.ready.pop_front() else { break };
             self.queued_slots -= lib.flat(file).len();
-            self.push_reference(map, lib, n, file);
+            // inzwischen gelöscht oder durch eine Bearbeitung schon angelegt
+            if map.is_node(n) && !self.node_slots.contains_key(&n) {
+                let first = self.instances.len();
+                self.push_reference(map, lib, n, file);
+                self.retired.remove(&n);
+                self.place(n, first, &mut SyncUpdate::default());
+            }
         }
         if self.instances.len() > start {
             self.selection_snapshot = None;
@@ -621,7 +778,7 @@ impl RenderSync {
         }
     }
 
-    /// Slots für den Inhalt eines ReferenceNode (zusammenhängend, alle dem ReferenceNode zugeordnet).
+    /// Slots für den Inhalt eines ReferenceNode anhängen (alle dem ReferenceNode zugeordnet, danach [`Self::place`]).
     fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId, file: usize) {
         let flat = lib.flat(file);
         if flat.is_empty() {
@@ -632,7 +789,6 @@ impl RenderSync {
         let failed = condition_failed(map, n);
         // Referenz-Materialien liegen in der Renderer-Tabelle hinter Standard (0) und den Map-Materialien.
         let mat_base = 1 + map.materials().len() as u32;
-        let start = self.instances.len() as u32;
         for f in flat.iter() {
             let c = f.composed(&world);
             let mut si = SceneInstance::new(f.mesh, c.model);
@@ -664,7 +820,6 @@ impl RenderSync {
             self.slot_tris.push(f.tris);
             self.slot_lod.push(f.lod.map_or(SlotLod::None, |l| SlotLod::Local(l.center)));
         }
-        self.node_slots.insert(n, (start, self.instances.len() as u32 - start));
     }
 
     /// Verformung eines Skin-Shapes übernehmen (`None` = Ruhelage): Bounding-Spheres und Picking. Rückgabe: Slots.
@@ -707,8 +862,71 @@ impl RenderSync {
         self.instances[slot].hide_mesh && self.slot_decal[slot].is_none()
     }
 
-    /// Übernimmt Änderungen. Bei `rebuild` sind `instances` veraltet – der Aufrufer extrahiert neu.
+    /// Knoten, deren Slots nach `changes` nicht mehr stimmen (auch entfernte). `None`: alles neu extrahieren.
+    fn stale_nodes(&self, map: &MapDocument, changes: &ChangeSet) -> Option<Vec<NodeId>> {
+        // Neue, entfernte oder umsortierte Materialien verschieben die Indizes aller Instanzen. Reine
+        // Material-Attribute ändern nur die Materialtabelle.
+        if changes.materials_changed && !map.materials().iter().map(|m| m.material_id).eq(self.material_ids.iter().copied()) {
+            return None;
+        }
+        let mut stale: HashSet<NodeId> = changes.added.iter().chain(&changes.removed).copied().collect();
+        // Knoten, deren Umgebung sich geändert haben kann
+        let mut moved: HashSet<NodeId> = HashSet::new();
+        if changes.structure_changed {
+            moved.extend(changes.transforms_changed.iter().filter(|n| self.contexts.contains_key(n)));
+            for (&group, children) in &self.lod_children {
+                if map.is_node(group) && !map.children_iter(group).eq(children.iter().copied()) {
+                    stale.insert(group);
+                    moved.extend(map.subtree(group));
+                }
+            }
+            // Bones von Merged Meshes können dazugekommen oder verschwunden sein.
+            if !stale.is_empty() {
+                stale.extend(&self.skins);
+            }
+        }
+        for &n in changes.attributes_changed.iter().filter(|&&n| map.is_node(n)) {
+            let sig = NodeSig::read(map, n);
+            let old = self.sigs.get(&n);
+            if old.map_or_else(|| sig.is_empty(), |old| *old == sig) {
+                continue;
+            }
+            stale.insert(n);
+            let group = |s: &NodeSig| (s.lod.clone(), s.water_mirror_group, s.condition_failed);
+            if old.map(group).unwrap_or_default() != group(&sig) {
+                moved.extend(map.subtree(n));
+            }
+        }
+        if changes.files_changed {
+            let same = |id: &u32| map.file(*id).map(|f| &f.path) == self.files.get(id);
+            let ids = self.sigs.iter().filter_map(|(&n, sig)| Some((n, sig.reference.as_ref()?.parse().ok()?)));
+            stale.extend(ids.filter(|(_, id)| !same(id)).map(|(n, _)| n));
+        }
+        if !changes.meshes_changed.is_empty() {
+            let ids = self.sigs.iter().filter_map(|(&n, sig)| Some((n, sig.shape_id.as_ref()?.trim().parse().ok()?)));
+            stale.extend(ids.filter(|(_, id)| changes.meshes_changed.contains(id)).map(|(n, _)| n));
+        }
+        moved.retain(|n| !stale.contains(n));
+        let moved: Vec<NodeId> = moved.into_iter().collect();
+        stale.par_extend(moved.into_par_iter().with_min_len(256).filter(|&n| self.contexts.get(&n).is_some_and(|c| *c != Context::of(map, n))));
+        let mut stale: Vec<NodeId> = stale.into_iter().collect();
+        stale.sort_unstable_by_key(|&n| map.scene_position(n));
+        Some(stale)
+    }
+
+    /// Übernimmt Änderungen und legt dabei nur die Slots geänderter Knoten neu an. Bei `rebuild` sind `instances`
+    /// veraltet – der Aufrufer extrahiert neu.
+    pub fn update(&mut self, map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>, changes: &ChangeSet) -> SyncUpdate {
+        self.update_with(map, Some((table, refs)), changes)
+    }
+
+    /// Wie [`Self::update`], aber ohne Meshes: `rebuild`, sobald Slots neu angelegt werden müssten.
+    #[cfg(test)]
     pub fn apply_changes(&mut self, map: &MapDocument, changes: &ChangeSet) -> SyncUpdate {
+        self.update_with(map, None, changes)
+    }
+
+    fn update_with(&mut self, map: &MapDocument, sources: Option<(&MeshTable, Option<&RefLibrary>)>, changes: &ChangeSet) -> SyncUpdate {
         let mut up = SyncUpdate::default();
         if changes.structure_changed {
             self.selection_snapshot = None;
@@ -720,42 +938,43 @@ impl RenderSync {
                 return up;
             }
         }
-        // Material-Attribute ändern nur die Materialtabelle; neue/entfernte/umsortierte Materialien
-        // verschieben die Indizes der Instanzen → Neuaufbau.
-        let materials_moved = changes.materials_changed
-            && !map.materials().iter().map(|m| m.material_id).eq(self.material_ids.iter().copied());
-        let structure_needs_rebuild = changes.structure_changed
-            && changes.move_parents.as_ref().is_none_or(|parents| {
-                parents.iter().copied().any(|parent| {
-                    if !map.is_node(parent) {
-                        return false;
-                    }
-                    // LOD-Stufen hängen auch von der Geschwisterreihenfolge ab. Wasser-Spiegel
-                    // können durch ihren unmittelbaren Parent ganz aus der Extraktion entfallen.
-                    is_water_mirror_group(map, parent)
-                        || self.sigs.get(&parent).is_some_and(|sig| sig.water_mirror_group)
-                        || std::iter::successors(Some(parent), |&n| map.parent(n))
-                            .any(|n| map.document().get_raw(n, "lodDistance").is_some())
-                }) || changes.transforms_changed.iter().any(|&n| map.kind(n) == NodeKind::TerrainTransformGroup)
-            });
-        if structure_needs_rebuild || materials_moved || changes.files_changed {
-            up.rebuild = true;
+        let stale = self.stale_nodes(map, changes);
+        up.rebuild = match (&stale, sources) {
+            (None, _) => true,
+            (Some(stale), None) => !stale.is_empty(),
+            (Some(_), Some(_)) => self.dead > MAX_DEAD.max(self.instances.len() / 4),
+        };
+        if up.rebuild {
             return up;
         }
-        for &n in &changes.attributes_changed {
-            if !map.is_node(n) {
-                continue;
+        if let (Some(mut stale), Some((table, refs))) = (stale.filter(|s| !s.is_empty()), sources) {
+            let end = self.instances.len();
+            for &n in &stale {
+                self.release(n, &mut up);
             }
-            let sig = NodeSig::read(map, n);
-            let old = self.sigs.get(&n);
-            let same = match old {
-                Some(o) => *o == sig,
-                None => sig.is_empty(),
-            };
-            if !same {
-                up.rebuild = true;
-                return up;
+            for id in &changes.meshes_changed {
+                self.decal_meshes.remove(id);
             }
+            stale.retain(|&n| map.is_node(n));
+            let lookup = Lookup::new(map, table, refs, &stale);
+            for n in stale {
+                let start = self.instances.len();
+                self.extract_node(&lookup, n, Context::of(map, n));
+                self.place(n, start, &mut up);
+                up.extracted.push(n);
+            }
+            self.selection_snapshot = None;
+            if up.slots.len() > end / 64 {
+                self.pick_tree.refit(&self.spheres, 0, self.spheres.len());
+            } else {
+                for &s in &up.slots {
+                    self.pick_tree.refit(&self.spheres, s as usize, s as usize + 1);
+                }
+                self.pick_tree.refit(&self.spheres, end, self.spheres.len());
+            }
+        }
+        if changes.files_changed {
+            self.files = map.files().iter().map(|f| (f.file_id, f.path.clone())).collect();
         }
         let mut touched = HashSet::new();
         // doubleSided wirkt nur auf die Pipeline-Wahl → Instanz-Update statt Neuaufbau
@@ -846,7 +1065,7 @@ impl RenderSync {
             .collect();
         up.slots.extend(changed.iter().map(|c| c.0).filter(|s| touched.is_empty() || !touched.contains(s)));
         let moved: Vec<usize> = changed.iter().filter(|c| c.1).map(|c| c.0 as usize).collect();
-        up.decal_geometry_changed = moved.iter().any(|&i| self.slot_decal[i].is_some());
+        up.decal_geometry_changed |= moved.iter().any(|&i| self.slot_decal[i].is_some());
         if moved.len() > self.spheres.len() / 64 {
             self.pick_tree.refit(&self.spheres, 0, self.spheres.len());
         } else {
@@ -1435,6 +1654,100 @@ pub(crate) mod tests {
         assert!(rs.apply_changes(&map, &c).rebuild);
         rs = RenderSync::extract(&map, &t);
         assert_eq!(rs.instances.len(), 3); // LOD0, LOD1 und col
+    }
+
+    /// Abgleich pro Knoten muss dasselbe ergeben wie eine vollständige Extraktion.
+    #[track_caller]
+    pub(crate) fn assert_matches_extraction(sync: &RenderSync, full: &RenderSync) {
+        let nodes = |s: &RenderSync| s.node_slots.keys().copied().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(nodes(sync), nodes(full));
+        for (n, &(start, count)) in &full.node_slots {
+            let (other, other_count) = sync.node_slots[n];
+            assert_eq!(count, other_count);
+            for (a, b) in (start as usize..).zip(other as usize..(other + count) as usize) {
+                assert_eq!(sync.instances[b], full.instances[a]);
+                assert_eq!(sync.spheres[b], full.spheres[a]);
+                assert_eq!((sync.slot_node[b], sync.slot_shape[b], sync.slot_ref[b], sync.slot_bone[b]), (full.slot_node[a], full.slot_shape[a], full.slot_ref[a], full.slot_bone[a]));
+                assert_eq!((sync.slot_local[b], sync.slot_sphere[b], sync.slot_tris[b], sync.slot_decal[b]), (full.slot_local[a], full.slot_sphere[a], full.slot_tris[a], full.slot_decal[a]));
+                assert_eq!((sync.slot_lod[b], sync.slot_source[b]), (full.slot_lod[a], full.slot_source[a]));
+            }
+        }
+        let live = (0..sync.instances.len()).filter(|&i| !sync.is_dead(i)).count();
+        assert_eq!(live, full.instances.len());
+        assert_eq!(sync.dead, sync.instances.len() - live);
+        assert!((0..sync.instances.len()).filter(|&i| sync.is_dead(i)).all(|i| !sync.instances[i].visible && sync.instances[i].hide_mesh));
+        let bones = |s: &RenderSync| s.bone_slots.iter().filter(|b| !b.1.is_empty()).map(|(&b, v)| (b, v.len())).collect::<BTreeMap<_, _>>();
+        assert_eq!(bones(sync), bones(full));
+    }
+
+    #[test]
+    fn structural_edits_match_a_full_extraction() {
+        let table = table();
+        let mut map = doc(XML);
+        let mut sync = RenderSync::extract(&map, &table);
+        map.take_changes();
+        let find = |map: &MapDocument, n: &str| map.find_by_name(n).unwrap();
+        let (a, lod, lod0) = (find(&map, "a"), find(&map, "lod"), find(&map, "LOD0"));
+        let attr = |node, name: &str, value: &str| Command::SetAttribute { node, name: name.into(), value: Some(value.into()) };
+        type Edit<'a> = Box<dyn Fn(&mut MapDocument) + 'a>;
+        let edits: Vec<Edit> = vec![
+            Box::new(|m| { m.selection.set([a]); crate::actions::duplicate_selection(m).unwrap(); }),
+            Box::new(|m| { m.move_scene_nodes(&[lod0], Some(lod), None).unwrap(); }),
+            Box::new(|m| { m.move_scene_nodes(&[lod0], None, None).unwrap(); }),
+            Box::new(|m| { m.move_scene_nodes(&[a], Some(lod), Some(0)).unwrap(); }),
+            Box::new(|m| { m.execute(attr(lod, "lodDistance", "0 77")).unwrap(); }),
+            Box::new(|m| { m.execute(attr(lod, "weatherPreventMask", "1")).unwrap(); }),
+            Box::new(|m| { m.execute(attr(a, "materialIds", "2,2")).unwrap(); }),
+            Box::new(|m| { m.selection.set([lod]); crate::actions::duplicate_selection(m).unwrap(); }),
+            Box::new(|m| { m.execute(Command::DeleteNode { node: lod }).unwrap(); }),
+            Box::new(|m| { m.undo(); m.execute(Command::DeleteNode { node: a }).unwrap(); }),
+        ];
+        let mut check = |map: &mut MapDocument, what: &str| {
+            let changes = map.take_changes();
+            let before = sync.instances.len();
+            let up = sync.update(map, &table, None, &changes);
+            assert!(!up.rebuild, "{what}");
+            assert!(up.slots.iter().all(|&s| (s as usize) < before), "{what}: neue Slots liegen am Ende");
+            assert_matches_extraction(&sync, &RenderSync::extract(map, &table));
+            sync.sync_selection(map);
+            map.selection.clear();
+            sync.sync_selection(map);
+            sync.instances.len()
+        };
+        for (i, edit) in edits.iter().enumerate() {
+            edit(&mut map);
+            check(&mut map, &format!("Schritt {i}"));
+        }
+        while map.undo() {
+            check(&mut map, "Rückgängig");
+        }
+        while map.redo() {
+            check(&mut map, "Wiederholen");
+        }
+        let len = check(&mut map, "Ende");
+        for _ in 0..5 {
+            map.undo();
+            check(&mut map, "Rückgängig");
+            map.redo();
+            assert_eq!(check(&mut map, "Wiederholen"), len, "dieselben Slots wieder benutzen");
+        }
+    }
+
+    #[test]
+    fn deleting_and_restoring_bones_matches_a_full_extraction() {
+        let mut map = merged_doc();
+        let (_, table) = build_geometry(&map);
+        let mut sync = RenderSync::extract(&map, &table);
+        assert!(!sync.bone_slots.is_empty());
+        map.take_changes();
+        let part = map.find_by_name("part").unwrap();
+        map.execute(Command::DeleteNode { node: part }).unwrap();
+        for step in 0..3 {
+            let changes = map.take_changes();
+            assert!(!sync.update(&map, &table, None, &changes).rebuild);
+            assert_matches_extraction(&sync, &RenderSync::extract(&map, &table));
+            if step % 2 == 0 { map.undo(); } else { map.redo(); }
+        }
     }
 
     #[test]

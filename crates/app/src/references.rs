@@ -394,8 +394,7 @@ impl RefLibrary {
     pub fn request_near_camera(&mut self, map: &MapDocument, camera: &crate::camera::EditorCamera) {
         let mut nearest = HashMap::new();
         let forward = camera.forward();
-        for &node in map.nodes() {
-            if map.kind(node) != NodeKind::ReferenceNode { continue; }
+        for node in map.nodes_of_kind(NodeKind::ReferenceNode) {
             let Some(file) = map.reference_file(node) else { continue };
             let distance = map.world_matrix(node).map_or(f32::INFINITY, |world| {
                 let delta = world.w_axis.truncate() - camera.position;
@@ -953,8 +952,17 @@ pub(crate) mod tests {
         assert!(rs.instances.iter().all(|i| i.visible));
         map.execute(Command::DeleteNode { node: r1 }).unwrap();
         let c = map.take_changes();
-        assert!(rs.apply_changes(&map, &c).rebuild);
-        rs = RenderSync::extract_with(&map, &t, Some(&l));
+        assert!(!rs.update(&map, &t, Some(&l), &c).rebuild);
+        let full = |map: &MapDocument| RenderSync::extract_with(map, &t, Some(&l));
+        crate::render_sync::tests::assert_matches_extraction(&rs, &full(&map));
+        map.undo();
+        let c = map.take_changes();
+        rs.update(&map, &t, Some(&l), &c);
+        crate::render_sync::tests::assert_matches_extraction(&rs, &full(&map));
+        assert_eq!(rs.instances.len(), 4, "freigegebene Slots werden wieder benutzt");
+        map.redo();
+        map.take_changes();
+        rs = full(&map);
         assert_eq!(rs.instances.len(), 2);
         // Löschen → Neuaufbau, Instanzen weg
         let r2 = map.find_by_name("r2").unwrap();

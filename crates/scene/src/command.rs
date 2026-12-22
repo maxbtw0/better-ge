@@ -24,6 +24,8 @@ pub enum Command {
     CreateNode { parent: Option<NodeId>, index: Option<usize>, tag: String, attrs: Vec<(String, String)> },
     /// Remove a node with its subtree.
     DeleteNode { node: NodeId },
+    /// [`Command::DeleteNode`] for several nodes as one edit. Nodes inside another listed node are deleted with it.
+    DeleteNodes { nodes: Vec<NodeId> },
     /// Reparent/reorder. `new_parent: None` = `<Scene>`; `index` as in `CreateNode` (counted without the
     /// moved node). `keep_world`: rewrite the local transform so the world transform stays the same.
     MoveNode { node: NodeId, new_parent: Option<NodeId>, index: Option<usize>, keep_world: bool },
@@ -62,7 +64,7 @@ impl Command {
             Command::SetVisibility { .. } => "Sichtbarkeit".into(),
             Command::Rename { .. } => "Umbenennen".into(),
             Command::CreateNode { tag, .. } => format!("{tag} erstellen"),
-            Command::DeleteNode { .. } => "Löschen".into(),
+            Command::DeleteNode { .. } | Command::DeleteNodes { .. } => "Löschen".into(),
             Command::MoveNode { .. } => "Verschieben".into(),
             Command::SetMaterialTexture { slot, filename: Some(_), .. } => format!("{slot} zuweisen"),
             Command::SetMaterialTexture { slot, filename: None, .. } => format!("{slot} entfernen"),
