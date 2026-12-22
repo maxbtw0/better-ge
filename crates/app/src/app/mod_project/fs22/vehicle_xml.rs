@@ -71,9 +71,22 @@ pub(super) fn locks(
     Ok(())
 }
 
-type Templates = std::sync::Arc<std::collections::BTreeSet<String>>;
+type Modifiers = std::collections::BTreeSet<(String, String)>;
+type Templates = std::sync::Arc<BTreeMap<String, Modifiers>>;
 
-/// Names in one game's sound template list. The files do not change while the
+/// Volume, pitch and filter curves of one sound as (attribute, modifier type).
+fn modifiers(doc: &Document, sound: i3dxml::NodeId) -> impl Iterator<Item = (i3dxml::NodeId, (String, String))> + '_ {
+    doc.children(sound).flat_map(move |attribute| {
+        doc.children(attribute)
+            .filter(|&n| doc.tag(n) == "modifier")
+            .filter_map(move |n| {
+                let kind = doc.get_raw(n, "type")?.to_owned();
+                Some((n, (doc.tag(attribute).to_owned(), kind)))
+            })
+    })
+}
+
+/// Names and curves in one game's sound template list. The files do not change while the
 /// converter runs, so every path is read once.
 fn sound_templates(data: &Path) -> Templates {
     static CACHE: std::sync::Mutex<BTreeMap<PathBuf, Templates>> =
@@ -88,8 +101,12 @@ fn sound_templates(data: &Path) -> Templates {
                 .and_then(|s| Document::parse(s.trim_start_matches('\u{feff}')).ok());
             std::sync::Arc::new(
                 doc.iter()
-                    .flat_map(|d| d.iter_tag("template").filter_map(|n| d.get_raw(n, "name")))
-                    .map(str::to_owned)
+                    .flat_map(|d| {
+                        d.iter_tag("template").filter_map(|n| {
+                            let name = d.get_raw(n, "name")?.to_owned();
+                            Some((name, modifiers(d, n).map(|(_, m)| m).collect()))
+                        })
+                    })
                     .collect(),
             )
         })
@@ -111,15 +128,15 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
         let Some(name) = xml.get_raw(n, "template").map(str::to_owned) else {
             continue;
         };
-        if xml.tag(n) == "material" || after.contains(&name) || !before.contains(&name) {
+        if xml.tag(n) == "material" || after.contains_key(&name) || !before.contains_key(&name) {
             continue;
         }
         let target = super::verified::sound(&name)
-            .filter(|v| after.contains(*v))
+            .filter(|v| after.contains_key(*v))
             .map(str::to_owned)
             .or_else(|| {
                 let key = plain(&name);
-                let mut hits = after.iter().filter(|v| plain(v) == key);
+                let mut hits = after.keys().filter(|v| plain(v) == key);
                 hits.next().filter(|_| hits.next().is_none()).cloned()
             });
         if let Some(target) = target {
@@ -129,6 +146,58 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
     }
     for (from, to) in renamed {
         log.push(format!("Soundvorlage {from} → {to}"));
+    }
+}
+
+/// FS25 adds own curve points to those of the template and rejects them when
+/// the template already defines the same curve.
+fn repeated_modifiers(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> Result<()> {
+    let templates = sound_templates(data);
+    let mut removed = 0;
+    for n in xml.iter().collect::<Vec<_>>() {
+        if xml.is_removed(n) {
+            continue;
+        }
+        let Some(known) = xml.get_raw(n, "template").and_then(|t| templates.get(t)) else {
+            continue;
+        };
+        let double = modifiers(xml, n)
+            .filter(|(_, m)| known.contains(m))
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        removed += double.len();
+        for id in double {
+            xml.remove(id)?;
+        }
+    }
+    if removed > 0 {
+        log.push(format!("{removed} Kurvenpunkte entfernt, die FS25-Soundvorlage enthält sie bereits"));
+    }
+    Ok(())
+}
+
+/// Every configuration needs its own save ID, otherwise FS25 restores the wrong one.
+fn unique_save_ids(xml: &mut Document, log: &mut Vec<String>) {
+    let groups = xml
+        .iter()
+        .filter(|&n| xml.tag(n).ends_with("Configurations"))
+        .collect::<Vec<_>>();
+    for group in groups {
+        let entries = xml
+            .children(group)
+            .filter_map(|n| Some((n, xml.get_raw(n, "saveId")?.to_owned())))
+            .collect::<Vec<_>>();
+        let mut used = entries.iter().map(|(_, id)| id.clone()).collect::<std::collections::BTreeSet<_>>();
+        let mut seen = std::collections::BTreeSet::new();
+        for (n, id) in entries {
+            if seen.insert(id.clone()) {
+                continue;
+            }
+            let fresh = (2..).map(|i| format!("{id}_{i}")).find(|v| !used.contains(v)).unwrap();
+            log.push(format!("Doppelte saveId {id} → {fresh}"));
+            xml.set(n, "saveId", &fresh);
+            used.insert(fresh);
+        }
     }
 }
 
@@ -230,6 +299,8 @@ pub(super) fn prepare(
     }
     trim_numbers(xml);
     renamed_sounds(xml, &paths.data_dir, old, log);
+    repeated_modifiers(xml, &paths.data_dir, log)?;
+    unique_save_ids(xml, log);
     let mut map = None;
     let mut sounds = 0;
     for n in xml.iter().collect::<Vec<_>>() {
@@ -381,6 +452,25 @@ pub(super) fn prepare(
                     xml.remove_attr(n, "color");
                 }
             }
+            // The wheel node itself is already the default drive node.
+            "physics"
+                if xml.get_raw(n, "driveNode").is_some()
+                    && xml.get_raw(n, "driveNode") == xml.get_raw(n, "repr") =>
+            {
+                xml.remove_attr(n, "driveNode");
+            }
+            "objectChange" => {
+                for key in ["centerOfMassActive", "centerOfMassInactive"] {
+                    let Some(value) = xml.get_raw(n, key).map(str::to_owned) else {
+                        continue;
+                    };
+                    if value.split_whitespace().any(|p| p.parse::<f32>().is_err()) {
+                        // The game ignores such a vector, too. The missing number is unknown.
+                        xml.remove_attr(n, key);
+                        log.push(format!("Prüfen – ungültiger Schwerpunkt \"{value}\" entfernt"));
+                    }
+                }
+            }
             "joint" if xml.get_raw(n, "rotDriveRotation") == Some("- - 0") => {
                 xml.set(n, "rotDriveRotation", "0 0 0");
             }
@@ -404,14 +494,15 @@ pub(super) fn prepare(
                 for (key, target) in [
                     ("color", "materialTemplateName"),
                     ("color2", "materialTemplateName2"),
+                    ("decalColor", "decalMaterialTemplateName"),
                 ] {
                     if let Some(color) = xml.get_raw(n, key).map(str::to_owned) {
-                        if !color.contains(' ') {
-                            if xml.get_raw(n, target).is_none() {
-                                xml.set(n, target, &color);
-                            }
-                            xml.remove_attr(n, key);
+                        // FS25 takes a template name or exactly three color values.
+                        let value = color.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+                        if xml.get_raw(n, target).is_none() {
+                            xml.set(n, target, &value);
                         }
+                        xml.remove_attr(n, key);
                     }
                 }
             }

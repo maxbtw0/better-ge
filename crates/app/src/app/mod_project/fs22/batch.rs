@@ -40,6 +40,8 @@ pub(super) struct Plan {
     wheels: BTreeSet<PathBuf>,
     external: BTreeMap<PathBuf, PathBuf>,
     notes: Vec<String>,
+    /// Lua files, reported as errors without stopping the conversion.
+    scripts: Vec<String>,
     errors: Vec<String>,
 }
 
@@ -84,13 +86,14 @@ impl Plan {
             wheels: BTreeSet::new(),
             external: BTreeMap::new(),
             notes: vec![],
+            scripts: vec![],
             errors: vec![],
         };
-        if meta.iter_tag("extraSourceFiles").next().is_some()
-            || !super::super::files(root, "lua")?.is_empty()
-        {
-            plan.notes
-                .push("Lua-Skripte werden unverändert kopiert. Spiel-API prüfen.".into());
+        for file in super::super::files(root, "lua")? {
+            let rel = file.strip_prefix(root)?.display().to_string();
+            plan.scripts.push(format!(
+                "Lua-Skript gefunden, wird nicht konvertiert – {rel} · FS22-Code unverändert kopiert, kann in FS25 abstürzen oder das Laden blockieren"
+            ));
         }
         let mut wanted = BTreeSet::new();
         for n in meta.iter() {
@@ -272,7 +275,9 @@ impl Plan {
     }
 
     fn preview(&self) -> String {
-        self.overview(0)
+        let mut lines = vec![self.overview(self.scripts.len())];
+        lines.extend(self.scripts.iter().map(|s| format!("Fehler – {s}")));
+        lines.join("\n")
     }
 
     fn overview(&self, conversion_errors: usize) -> String {
@@ -347,6 +352,7 @@ impl Plan {
             self.overview(errors)
         );
         let mut log = vec![header(0)];
+        log.extend(self.scripts.iter().map(|s| format!("Fehler – {s}")));
         let mut meta = read(&self.desc)?;
         log.push(format!(
             "\nmodDesc.xml – descVersion {} → 100",
@@ -476,6 +482,25 @@ impl Plan {
                 }
             }
         }
+        // Hose materials and connectors are only named by the mod's hose list.
+        for list in meta
+            .iter_tag("connectionHose")
+            .filter_map(|n| meta.get(n, "xmlFilename"))
+            .filter_map(|name| local(root, &name).ok())
+        {
+            let hoses = read(&list)?;
+            for n in hoses.iter() {
+                let Some(name) = hoses.get(n, "filename") else {
+                    continue;
+                };
+                if name.starts_with('$') || !name.to_ascii_lowercase().ends_with(".i3d") {
+                    continue;
+                }
+                if let Ok(file) = local(root, &name) {
+                    jobs.entry(file.strip_prefix(root)?.to_owned()).or_default();
+                }
+            }
+        }
         for path in dependencies {
             let mut aux = read(&path)?;
             let before = aux.write();
@@ -499,7 +524,7 @@ impl Plan {
                 "sounds" => {
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
                 }
-                "beaconLight" => dependencies::beacon(&mut aux, &mut log)?,
+                "beaconLight" => dependencies::beacon(&mut aux, &paths.data_dir, &mut log)?,
                 "hub" => {
                     if let Some(color) = aux.find(aux.root(), "color1") {
                         if let Some(value) =
@@ -613,6 +638,7 @@ impl Plan {
                             vehicle_xml::prepare(&mut config, &xml, paths, old, &mut extras, &mut log)?;
                             vehicle_xml::locks(&mut config, root, paths, &mut log)?;
                             compat::links(&mut config,&mut xml,paths,&mut log)?;
+                            compat::visible_links(&mut config,&mut xml,paths,&mut log)?;
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
@@ -1137,7 +1163,7 @@ impl Dialog {
         ui.label(self.source.display().to_string());
         ui.separator();
         if self.log.is_none() {
-            ui.label(self.plan.summary(0));
+            ui.label(self.plan.summary(self.plan.scripts.len()));
             if !busy {
                 self.catalog.ui(ui, &paths.data_dir, old);
                 ui.horizontal(|ui| {
@@ -1159,9 +1185,20 @@ impl Dialog {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if let Some(log) = &self.log {
-                    ui.monospace(log);
+                    // Errors stand out from the rest of the long log.
+                    let mut job = egui::text::LayoutJob::default();
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    for line in log.split_inclusive('\n') {
+                        let color = if line.starts_with("Fehler – ") {
+                            ui.visuals().error_fg_color
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        job.append(line, 0.0, egui::TextFormat::simple(font.clone(), color));
+                    }
+                    ui.label(job);
                 } else {
-                    for error in &self.plan.errors {
+                    for error in self.plan.errors.iter().chain(&self.plan.scripts) {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                     for note in &self.plan.notes {
@@ -1191,7 +1228,7 @@ impl Dialog {
                 &mut self.materials,
                 "Vehicle-Shader und ColorMat-Bereiche umwandeln (experimentell)",
             );
-            ui.label("Alle Szenen werden in eine neue Kopie übernommen. Karten und Fahrzeuge benötigen weitere Prüfung. Terrain und Lua bleiben unverändert.");
+            ui.label("Alle Szenen werden in eine neue Kopie übernommen. Karten und Fahrzeuge benötigen weitere Prüfung. Terrain bleibt unverändert. Lua-Skripte werden nicht konvertiert.");
         }
         if done {
             egui::ComboBox::from_label("Danach öffnen")

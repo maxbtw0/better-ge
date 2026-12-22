@@ -300,45 +300,79 @@ pub(super) fn hub_material(
     Ok(())
 }
 
-pub(super) fn beacon(xml: &mut Document, log: &mut Vec<String>) -> Result<()> {
+/// FS22 counted node indices from the scene root. FS25 reads a path without
+/// ">" below the first component, so the scene index needs its own part.
+fn scene_index(value: &str) -> Option<String> {
+    let value = value.trim();
+    if !value.split('|').all(|p| p.parse::<usize>().is_ok()) {
+        return None;
+    }
+    Some(match value.split_once('|') {
+        Some((root, rest)) => format!("{root}>{rest}"),
+        None => format!("{value}>"),
+    })
+}
+
+pub(super) fn beacon(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> Result<()> {
     let root = xml.root();
     if xml.find(root, "variations").is_some() {
         return Ok(());
     }
-    let Some(rotator) = xml.find(root, "rotator") else {
-        return Ok(());
-    };
-    let Some(light) = xml.find(root, "light") else {
-        return Ok(());
-    };
-    let normalize = |s: &str| s.replacen('|', ">", 1);
-    let Some(node) = xml.get_raw(rotator, "node").map(normalize) else {
-        return Ok(());
-    };
-    let Some(shader) = xml.get_raw(light, "shaderNode").map(normalize) else {
-        return Ok(());
-    };
-    let variations = xml.create_element("variations");
-    xml.append_child(root, variations)?;
-    let variant = xml.create_element_with("variation", &[("name", "ROTATE"), ("rootNode", &node)]);
-    xml.append_child(variations, variant)?;
-    let intensity = xml.get_raw(light, "intensity").unwrap_or("100").to_owned();
-    let lamp = xml.create_element_with(
-        "staticLight",
-        &[("node", &shader), ("intensity", &intensity)],
-    );
-    xml.append_child(variant, lamp)?;
-    xml.remove(light)?;
-    for tag in ["rotator", "realLight", "device"] {
-        if let Some(n) = xml.find(root, tag) {
-            if let Some(index) = xml.get_raw(n, "node").map(normalize) {
-                xml.set(n, "node", &index);
+    let light = xml.find(root, "light");
+    let rotator = xml.find(root, "rotator");
+    // The FS25 base-game lamps have other nodes, take over their definition.
+    let model = xml
+        .find(root, "filename")
+        .and_then(|n| xml.child_nodes(n).iter().find_map(|&t| xml.text(t)))
+        .and_then(|v| v.trim().strip_prefix("$data/"))
+        .map(|v| v.replace('\\', "/"));
+    if let Some(model) = model {
+        let file = data.join(&model).with_extension("xml");
+        if !model.contains("..") && file.is_file() {
+            let mut current = read(&file)?;
+            let blinks = light.is_some_and(|n| xml.get_raw(n, "multiBlink") == Some("true"));
+            if let (true, Some(group)) = (blinks, current.find(current.root(), "variations")) {
+                // The first variation is the default.
+                for n in current.children(group).collect::<Vec<_>>() {
+                    if current.get_raw(n, "name") == Some("ROTATE") {
+                        current.detach(n)?;
+                        current.append_child(group, n)?;
+                    }
+                }
             }
-            xml.detach(n)?;
-            xml.append_child(variant, n)?;
+            *xml = current;
+            log.push(format!("Rundumleuchte {model} auf FS25-Definition umgestellt"));
+            return Ok(());
         }
     }
-    log.push("Rundumleuchte mit ROTATE-Variante und I3D-Pfaden konvertiert".into());
+    for n in xml.iter().collect::<Vec<_>>() {
+        for key in ["node", "shaderNode"] {
+            if let Some(path) = xml.get_raw(n, key).and_then(scene_index) {
+                xml.set(n, key, &path);
+            }
+        }
+    }
+    if let Some(light) = light {
+        if let Some(shader) = xml.get(light, "shaderNode").map(|v| v.into_owned()) {
+            let lamp = vehicle::rename(xml, light, "staticLight")?;
+            xml.remove_attr(lamp, "shaderNode");
+            xml.set(lamp, "node", &shader);
+            if let Some(node) = rotator.and_then(|n| xml.get(n, "node")).map(|v| v.into_owned()) {
+                let variations = xml.create_element("variations");
+                xml.append_child(root, variations)?;
+                let variant =
+                    xml.create_element_with("variation", &[("name", "ROTATE"), ("rootNode", &node)]);
+                xml.append_child(variations, variant)?;
+                for tag in ["staticLight", "rotator", "realLight", "device"] {
+                    if let Some(n) = xml.find(root, tag) {
+                        xml.detach(n)?;
+                        xml.append_child(variant, n)?;
+                    }
+                }
+            }
+        }
+    }
+    log.push("Rundumleuchte auf FS25-Licht und I3D-Pfade umgestellt".into());
     Ok(())
 }
 

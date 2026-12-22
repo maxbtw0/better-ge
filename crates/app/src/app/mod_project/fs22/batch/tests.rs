@@ -2125,3 +2125,146 @@ fn missing_wheel_models_do_not_stop_a_mod() -> Result<()> {
     assert_eq!(files, [PathBuf::from("tire.i3d")]);
     Ok(())
 }
+
+fn parse(xml: &str) -> Document {
+    Document::parse(xml).unwrap()
+}
+
+/// FS25 reads "0|2" below the first component, FS22 read it from the scene root.
+#[test]
+fn beacon_paths_and_static_lights() -> Result<()> {
+    let dir = temp_dir("beacon_paths");
+    let mut log = vec![];
+    let mut blink = parse(
+        r#"<beaconLight><filename>a.i3d</filename><rootNode node="6"/><light shaderNode="6|1" intensity="175" multiBlink="true"/><realLight node="6|2|0"/></beaconLight>"#,
+    );
+    dependencies::beacon(&mut blink, &dir, &mut log)?;
+    let get = |d: &Document, tag: &str, key: &str| {
+        d.iter_tag(tag).next().and_then(|n| d.get(n, key).map(|v| v.into_owned()))
+    };
+    assert_eq!(get(&blink, "rootNode", "node").as_deref(), Some("6>"));
+    assert_eq!(get(&blink, "staticLight", "node").as_deref(), Some("6>1"));
+    assert_eq!(get(&blink, "staticLight", "multiBlink").as_deref(), Some("true"));
+    assert_eq!(get(&blink, "realLight", "node").as_deref(), Some("6>2|0"));
+    assert!(blink.iter_tag("light").next().is_none());
+
+    let mut rotate = parse(
+        r#"<beaconLight><filename>a.i3d</filename><rootNode node="0"/><light shaderNode="0" intensity="250"/><rotator node="0|0" speed="0.015"/><realLight node="0|0|0"/></beaconLight>"#,
+    );
+    dependencies::beacon(&mut rotate, &dir, &mut log)?;
+    assert_eq!(get(&rotate, "rootNode", "node").as_deref(), Some("0>"));
+    assert_eq!(get(&rotate, "staticLight", "node").as_deref(), Some("0>"));
+    assert_eq!(get(&rotate, "realLight", "node").as_deref(), Some("0>0|0"));
+
+    // Base-game lamps were rebuilt, their FS25 definition replaces the old one.
+    fs::write(
+        dir.join("lamp.xml"),
+        r#"<beaconLight><filename>$data/lamp.i3d</filename><variations><variation name="ROTATE"/><variation name="BLINK"/></variations></beaconLight>"#,
+    )?;
+    let mut base = parse(
+        r#"<beaconLight><filename>$data/lamp.i3d</filename><rootNode node="0"/><light shaderNode="0|0" multiBlink="true"/><rotator node="0|0" speed="0"/></beaconLight>"#,
+    );
+    dependencies::beacon(&mut base, &dir, &mut log)?;
+    assert_eq!(get(&base, "variation", "name").as_deref(), Some("BLINK"));
+    assert!(base.iter_tag("rotator").next().is_none());
+    Ok(())
+}
+
+/// FS25 skips a shared light whose link node is hidden while loading.
+#[test]
+fn lights_on_switched_nodes_get_a_visible_link() -> Result<()> {
+    let mut scene = parse(
+        r#"<i3D><Scene><TransformGroup name="root" nodeId="1"><TransformGroup name="lamp" nodeId="2"/><TransformGroup name="fixed" nodeId="3"/></TransformGroup></Scene></i3D>"#,
+    );
+    let mut config = parse(
+        r#"<vehicle><objectChange node="lamp" visibilityActive="true" visibilityInactive="false"/><sharedLights><sharedLight linkNode="lamp" filename="a.xml"/><sharedLight linkNode="fixed" filename="a.xml"/></sharedLights><i3dMappings><i3dMapping id="lamp" node="0>0"/><i3dMapping id="fixed" node="0>1"/></i3dMappings></vehicle>"#,
+    );
+    let mut log = vec![];
+    for _ in 0..2 {
+        compat::visible_links(&mut config, &mut scene, &PathConfig::default(), &mut log)?;
+    }
+    let links = config
+        .iter_tag("sharedLight")
+        .map(|n| config.get(n, "linkNode").unwrap().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(links, ["0>0|0", "fixed"]);
+    assert_eq!(scene.iter_tag("TransformGroup").count(), 4);
+    Ok(())
+}
+
+#[test]
+fn vehicle_xml_findings_from_the_second_game_log() -> Result<()> {
+    let dir = temp_dir("second_game_log");
+    let data = dir.join("data");
+    fs::create_dir_all(data.join("sounds"))?;
+    fs::write(
+        data.join("sounds/soundTemplates.xml"),
+        r#"<soundTemplates><template name="compressedAir"><volume><modifier type="BRAKE_TIME" value="0" modifiedValue="0"/></volume></template></soundTemplates>"#,
+    )?;
+    let mut xml = parse(
+        r#"<vehicle>
+        <physics repr="wheel" driveNode="wheel"/><physics repr="wheel" driveNode="drive"/>
+        <topArm color="0.1 0.2 0.3 1" decalColor="SHARED_WHITE1"/>
+        <objectChange node="a" massActive="1" centerOfMassActive="0 0.45 -"/>
+        <wheelConfigurations><wheelConfiguration saveId="6"/><wheelConfiguration saveId="6"/><wheelConfiguration saveId="7"/></wheelConfigurations>
+        <compressedAir template="compressedAir"><volume indoor="1"><modifier type="BRAKE_TIME" value="0" modifiedValue="0"/><modifier type="LOAD" value="0" modifiedValue="0"/></volume></compressedAir>
+        </vehicle>"#,
+    );
+    let scene = parse("<i3D><Scene/></i3D>");
+    vehicle_xml::prepare(
+        &mut xml,
+        &scene,
+        &PathConfig::with_data_dir(&data),
+        &dir,
+        &mut BTreeMap::new(),
+        &mut vec![],
+    )?;
+    let out = xml.write();
+    assert!(!out.contains(r#"driveNode="wheel""#) && out.contains(r#"driveNode="drive""#));
+    assert!(out.contains(r#"materialTemplateName="0.1 0.2 0.3""#), "{out}");
+    assert!(out.contains(r#"decalMaterialTemplateName="SHARED_WHITE1""#));
+    assert!(!out.contains("centerOfMassActive") && out.contains("massActive"));
+    let ids = xml
+        .iter_tag("wheelConfiguration")
+        .map(|n| xml.get_raw(n, "saveId").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["6", "6_2", "7"]);
+    assert!(!out.contains("BRAKE_TIME") && out.contains("LOAD"));
+    Ok(())
+}
+
+/// Scripts are copied, but the log has to say clearly that nobody converted them.
+#[test]
+fn lua_scripts_are_reported_as_errors() -> Result<()> {
+    let dir = temp_dir("lua_error");
+    let desc = shed_mod(&dir, "")?;
+    let root = desc.parent().unwrap();
+    fs::create_dir_all(root.join("scripts"))?;
+    fs::write(root.join("scripts/Extra.lua"), "print('x')")?;
+    fs::create_dir_all(root.join("hoses"))?;
+    fs::write(
+        &desc,
+        fs::read_to_string(&desc)?.replace(
+            "</modDesc>",
+            r#"<connectionHoses><connectionHose xmlFilename="hoses/hoses.xml"/></connectionHoses></modDesc>"#,
+        ),
+    )?;
+    fs::write(
+        root.join("hoses/hoses.xml"),
+        r#"<connectionHoses><material filename="hoses/holder.i3d"/></connectionHoses>"#,
+    )?;
+    fs::write(root.join("hoses/holder.i3d"), "<i3D><Scene/></i3D>")?;
+    let paths = PathConfig::default();
+    let plan = Plan::scan(&desc)?;
+    assert!(plan.preview().contains("1 Fehler"), "{}", plan.preview());
+    let dest = dir.join("FS25_Shed");
+    let report = plan.write(&dest, &paths, &old_data(&paths), false)?;
+    let line = report.lines().find(|l| l.contains("Extra.lua")).unwrap();
+    assert!(line.starts_with("Fehler – ") && line.contains("nicht konvertiert"), "{line}");
+    let summary = report.lines().find(|l| l.contains("XML-Einträge")).unwrap();
+    assert!(!summary.contains(" · 0 Fehler"), "{summary}");
+    assert_eq!(fs::read_to_string(dest.join("scripts/Extra.lua"))?, "print('x')");
+    // Scenes used only by the hose definitions are converted as well.
+    assert!(!report.contains("Zusätzliche I3D unverändert"), "{report}");
+    Ok(())
+}

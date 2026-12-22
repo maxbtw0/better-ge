@@ -276,14 +276,20 @@ fn resources(
                         .join(path)
                         .canonicalize()
                         .is_ok_and(|p| p.is_file() && p.starts_with(root));
-                if own {
+                // Such code only compiles against the FS22 shader functions.
+                let outdated = own
+                    && fs::read_to_string(base.join(path)).is_ok_and(|code| {
+                        code.contains("tex2D(") || code.contains("getDefaultTexCoords(In, object)")
+                    });
+                if own && !outdated {
                     plan.notes.push(format!(
                         "Prüfen – eigener FS22-Shader {name} unverändert übernommen"
                     ));
                     continue;
                 }
                 plan.notes.push(format!(
-                    "Prüfen – Shader {name} fehlt in FS25, Materialien ohne Shader übernommen"
+                    "Prüfen – Shader {name} {}, Materialien ohne Shader übernommen",
+                    if outdated { "läuft in FS25 nicht" } else { "fehlt in FS25" }
                 ));
                 let shader_id = xml.get_raw(id, "fileId").map(str::to_owned);
                 for m in xml.iter_tag("Material").collect::<Vec<_>>() {

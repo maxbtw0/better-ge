@@ -592,7 +592,7 @@ pub(super) fn dashboards(
         };
         // Plain vehicleShader decals have no light control either.
         let plain = scene.get_raw(mat, "customShaderId").is_none_or(|id| {
-            scene.get_raw(mat, "customShaderVariation").unwrap_or("").is_empty()
+            matches!(scene.get_raw(mat, "customShaderVariation").unwrap_or(""), "" | "Decal")
                 && scene.iter_tag("File").any(|f| {
                     scene.get_raw(f, "fileId") == Some(id)
                         && scene.get_raw(f, "filename") == Some("$data/shaders/vehicleShader.xml")

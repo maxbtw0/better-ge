@@ -737,6 +737,70 @@ pub(super) fn links(
     Ok(())
 }
 
+/// FS25 does not load a shared light at all while its link node is hidden, e.g.
+/// by the selected configuration. A child node stays visible itself and still
+/// follows the switched parent.
+pub(super) fn visible_links(
+    config: &mut Document,
+    scene: &mut Document,
+    paths: &PathConfig,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let view = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
+    let find = |key: &str, n| {
+        config
+            .get(n, key)
+            .and_then(|v| placeable::resolve(config, &view, &v).ok())
+    };
+    let switched = config
+        .iter_tag("objectChange")
+        .filter(|&n| {
+            config.get_raw(n, "visibilityActive").is_some()
+                || config.get_raw(n, "visibilityInactive").is_some()
+        })
+        .filter_map(|n| find("node", n))
+        .collect::<BTreeSet<_>>();
+    let lights = config
+        .iter_tag("sharedLight")
+        .filter_map(|n| Some((n, find("linkNode", n)?)))
+        .filter(|&(_, id)| switched.contains(&id) || scene.get_raw(id, "visibility") == Some("false"))
+        .collect::<Vec<_>>();
+    if lights.is_empty() {
+        return Ok(());
+    }
+    let mut next = scene
+        .iter()
+        .filter_map(|n| scene.get_raw(n, "nodeId")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    let mut links = vec![];
+    for (n, id) in lights {
+        let name = format!("{}_light", scene.get_raw(id, "name").unwrap_or("link"));
+        let existing = scene
+            .children(id)
+            .find(|&k| scene.tag(k) == "TransformGroup" && scene.get_raw(k, "name") == Some(&name));
+        let child = if let Some(k) = existing {
+            k
+        } else {
+            next = next.checked_add(1).ok_or("Keine freie ID")?;
+            let k = scene.create_element("TransformGroup");
+            scene.set(k, "name", &i3dxml::unescape(&name));
+            scene.set(k, "nodeId", &next.to_string());
+            scene.append_child(id, k)?;
+            k
+        };
+        links.push((n, child));
+    }
+    let view = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
+    let count = links.len();
+    for (n, child) in links {
+        let path = view.index_path(child).ok_or("Leuchtenknoten ohne Pfad")?;
+        config.set(n, "linkNode", &path);
+    }
+    log.push(format!("{count} Leuchten an ausblendbaren Knoten über sichtbare Unterknoten angebunden"));
+    Ok(())
+}
+
 pub(super) fn fixed_colors(
     mut configs: Vec<&mut Document>,
     scene: &mut Document,
