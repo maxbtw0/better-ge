@@ -54,6 +54,13 @@ Python-Code in `research/` bleibt Referenz/Testorakel.
 - Kein Leck beim Neuladen: 11 Ladevorgänge ohne VRAM-Druck bleiben bei 3,1–3,6 GB Arbeitssatz, GPU-Belegung konstant.
 - Nachmessen: `betterGE --bench 2 --reloads 10 map.i3d`.
 
+### Bearbeiten großer Mengen (gemessen 2026-12-22, mapUS, RTX 3070)
+- Ziehen von 14 / 1811 / 18618 Objekten: 56 / 41 / 23 FPS (Stillstand 60).
+- Duplizieren, Löschen, Umhängen von 40 Objekten: Befehl ca. 2 ms, Frame danach ca. 10 ms.
+- Nachmessen: `betterGE --no-vsync --bench 6 --bench-move 2000 map.i3d` bzw. `--bench 14 --bench-edit 40`.
+- Mehrere Objekte immer in einem Aufruf ändern (`execute_all`, `create_nodes`, `insert_placed`, `set_world_matrices`,
+  in Python `ge.setWorldMatrices`, `ge.duplicateTo`, `ge.delete(liste)`), nicht einzeln in einer Schleife.
+
 ## UI [E: Dark Mode, Docking wie GE, egui + egui_dock]
 Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 - **Alles sind andockbare Fenster** in einem Raster; jedes Fenster kann herausgezogen werden (eigenes OS-Fenster) und an

@@ -36,6 +36,7 @@ pub(crate) struct ShadowGpu {
     pub faces: Vec<crate::lights::Face>,
     pub local_draws: Vec<Vec<(usize, usize, DrawCommand)>>,
     pub local_dirty: bool,
+    pub local_casters: crate::renderer::LocalCasters,
     /// Gruppe 0 der Shadow-Pipelines: Kamera, Instanzen, sichtbare Indizes (= Binding 0–2 des Frame-Layouts).
     pub layout: wgpu::BindGroupLayout,
     cams: Vec<wgpu::Buffer>,
@@ -202,7 +203,7 @@ impl ShadowGpu {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             .then(|| GrowBuffer::new(device, "shadow indirect", wgpu::BufferUsages::INDIRECT, 64 * 1024));
         Self {
-            local_view, local_layers, faces: Vec::new(), local_draws: Vec::new(), local_dirty: false,
+            local_view, local_layers, faces: Vec::new(), local_draws: Vec::new(), local_dirty: false, local_casters: Default::default(),
             layout,
             cams,
             bind_groups: Vec::new(),

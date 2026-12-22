@@ -1365,6 +1365,7 @@ struct MeshShaderInputs {
 
 mod pipelines;
 mod local_shadows;
+pub(crate) use local_shadows::LocalCasters;
 pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
 use pipelines::Program;
 
@@ -2821,8 +2822,8 @@ impl SceneRenderer {
                     .expect("instance slice is capped at the binding limit").1;
             }
         }
-        if !self.set.dirty.is_empty() {
-            let mut d = std::mem::take(&mut self.set.dirty);
+        let mut d = std::mem::take(&mut self.set.dirty);
+        if !d.is_empty() {
             d.sort_unstable();
             d.dedup();
             d.retain(|&s| (s as usize) < gpu.len());
@@ -2830,8 +2831,6 @@ impl SceneRenderer {
             for range in upload_ranges(&d, gpu.len(), stride) {
                 queue.write_buffer(&self.instances.buffer, (range.start * stride) as u64, bytemuck::cast_slice(&gpu[range]));
             }
-            d.clear();
-            self.set.dirty = d;
         }
 
         // Culling nur bei Änderung von Kamera, Instanzen oder Einstellungen
@@ -2876,6 +2875,11 @@ impl SceneRenderer {
             }
             self.stats.animated_shader = self.mesh_runs.iter().flatten().any(|run| self.shaders.animated(run.slot));
             self.shadow.local_draws.clear();
+            let reset = invalidate || changed_faces;
+            if reset {
+                self.shadow.local_casters.reset();
+            }
+            let mut casters_changed = false;
             if !self.shadow.faces.is_empty() {
                 for (i, face) in self.shadow.faces.iter().enumerate() {
                     let mut cu = u;
@@ -2886,10 +2890,11 @@ impl SceneRenderer {
                     cu.position = face.camera.position.extend(1.).to_array();
                     self.shadow.write_camera(queue, CASCADES+i, bytemuck::bytes_of(&cu));
                 }
-                self.set.local_casters(&self.meshes, &self.passes, &self.shadow.faces, camera.position,
-                    st.use_view_distance, &self.material_slots, &mut visible, &mut self.shadow.local_draws);
+                casters_changed = self.set.local_casters(&self.meshes, &self.passes, &self.shadow.faces, camera.position,
+                    st.use_view_distance, &self.material_slots, &mut self.shadow.local_casters, &d,
+                    &mut visible, &mut self.shadow.local_draws);
             }
-            self.shadow.local_dirty = !self.shadow.faces.is_empty();
+            self.shadow.local_dirty |= !self.shadow.faces.is_empty() && (reset || casters_changed);
             self.last_shadow = shadow_key;
             self.visible = visible;
             self.draws = draws;
@@ -2927,6 +2932,8 @@ impl SceneRenderer {
             self.last_cull = Some(key);
             self.stats.cull_ms = t.elapsed().as_secs_f32() * 1e3;
         }
+        d.clear();
+        self.set.dirty = d;
         if rebind {
             self.rebind_frame(device);
         }
