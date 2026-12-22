@@ -55,7 +55,7 @@ fn selected_materials(map: &MapDocument) -> Vec<u32> {
     for &root in map.selection.nodes().iter().filter(|&&n| map.is_node(n)) {
         for &n in map.subtree(root) {
             let Some(list) = map.document().get_raw(n, "materialIds") else { continue };
-            out.extend(list.split(',').filter_map(|t| t.trim().parse().ok()).filter(|&id| map.material(id).is_some() && seen.insert(id)));
+            out.extend(i3dxml::id_list(list).flatten().filter(|&id| map.material(id).is_some() && seen.insert(id)));
         }
     }
     out

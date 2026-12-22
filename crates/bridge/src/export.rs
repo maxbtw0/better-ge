@@ -84,7 +84,7 @@ pub fn material_slot_names(map: &MapDocument) -> HashMap<u32, String> {
             continue;
         }
         let Some(ids) = map.attr(n, "materialIds") else { continue };
-        for (i, mid) in ids.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter_map(|v| v.trim().parse::<u32>().ok()).enumerate() {
+        for (i, mid) in i3dxml::id_list(&ids).enumerate().filter_map(|(i, id)| Some((i, id?))) {
             if let Some(s) = slots.get(i).filter(|s| !s.is_empty()) {
                 *counts.entry(mid).or_default().entry(s.as_str()).or_default() += 1;
             }
@@ -304,7 +304,7 @@ pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str)
         let parent = map.parent(n).and_then(uid_of);
         let materials: Vec<u32> = map
             .attr(n, "materialIds")
-            .map(|s| s.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter_map(|v| v.trim().parse().ok()).collect())
+            .map(|s| i3dxml::id_list(&s).flatten().collect())
             .unwrap_or_default();
         used_materials.extend(&materials);
         let mut mesh = None;

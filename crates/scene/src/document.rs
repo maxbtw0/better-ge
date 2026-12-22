@@ -645,7 +645,7 @@ impl MapDocument {
     pub fn skin_bones(&self, nodes: &[NodeId]) -> HashMap<NodeId, Vec<Option<NodeId>>> {
         let ids = |n: NodeId| {
             let list = self.doc.get_raw(n, "skinBindNodeIds").unwrap_or_default();
-            list.split_ascii_whitespace().map(|v| v.parse::<u32>().ok())
+            i3dxml::id_list(list)
         };
         let skins = || nodes.iter().copied().filter(|&n| self.graph.pos(n).is_some_and(|p| self.graph.skin[p]));
         let wanted: HashSet<u32> = skins().flat_map(ids).flatten().collect();

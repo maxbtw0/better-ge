@@ -15,7 +15,7 @@ type Result<T> = std::result::Result<T, SceneError>;
 fn refs_in(map: &MapDocument, el: NodeId, id: u32) -> Option<(&'static str, String)> {
     let doc = map.document();
     if let Some(v) = doc.get(el, "materialIds") {
-        if v.split(',').any(|t| t.trim().parse::<u32>().ok() == Some(id)) {
+        if i3dxml::id_list(&v).any(|v| v == Some(id)) {
             return Some(("materialIds", v.into_owned()));
         }
     }
@@ -30,10 +30,7 @@ fn refs_in(map: &MapDocument, el: NodeId, id: u32) -> Option<(&'static str, Stri
 }
 
 fn replace_id(list: &str, from: u32, to: u32) -> String {
-    list.split(',')
-        .map(|t| if t.trim().parse::<u32>().ok() == Some(from) { to.to_string() } else { t.trim().to_string() })
-        .collect::<Vec<_>>()
-        .join(",")
+    i3dxml::map_id_list(list, |_, id| if id == Some(from) { Some(to) } else { id })
 }
 
 /// Zahlenlisten normalisiert (`0.50` = `0.5`), sonst der Text.
@@ -180,16 +177,7 @@ impl MapDocument {
     /// Setzt den Material-Slot-Namen aller Subsets (aller Shapes der Map), die `material_id` benutzen
     /// (geteilter Editor). Liefert die Anzahl geänderter Subsets.
     pub fn set_material_slot_name_for_material(&mut self, material_id: u32, name: &str) -> Result<usize> {
-        let mut targets: Vec<(u32, usize)> = Vec::new();
-        for u in self.material_users(material_id) {
-            let Some(shape) = self.attr(u, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) else { continue };
-            let Some(ids) = self.attr(u, "materialIds") else { continue };
-            for (i, t) in ids.split(',').enumerate() {
-                if t.trim().parse::<u32>().ok() == Some(material_id) && !targets.contains(&(shape, i)) {
-                    targets.push((shape, i));
-                }
-            }
-        }
+        let targets = self.subsets_with_material(material_id);
         let own = self.transaction_len().is_none();
         if own {
             self.begin_transaction("Slot-Name ändern");

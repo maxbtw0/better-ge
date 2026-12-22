@@ -921,7 +921,7 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     });
     let skin = map.attr(node, "skinBindNodeIds");
     let bones: Vec<String> = skin.as_deref().map(|s| s.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
-    let materials = map.attr(node, "materialIds").map_or(0, |m| m.split(',').filter(|p| !p.trim().is_empty()).count());
+    let materials = map.attr(node, "materialIds").map_or(0, |m| i3dxml::id_list(&m).count());
     let yes = |b: bool| if b { "Ja" } else { "Nein" };
     grid(ui, "attr-form", |ui| {
         readonly(ui, "Geometrie", geometry, theme);

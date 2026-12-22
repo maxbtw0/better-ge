@@ -250,11 +250,11 @@ impl Plan {
 }
 
 fn parse_list(s: &str) -> Vec<u32> {
-    s.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter_map(|v| v.trim().parse().ok()).collect()
+    i3dxml::id_list(s).flatten().collect()
 }
 
 fn fmt_list(v: &[u32]) -> String {
-    v.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+    i3dxml::fmt_id_list(v.iter().copied())
 }
 
 fn fmt_floats(v: &[f64]) -> String {

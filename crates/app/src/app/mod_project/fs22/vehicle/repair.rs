@@ -161,7 +161,7 @@ pub(in super::super) fn inert_lights(
                 || xml.tag(node) == "Shape"
                     && xml
                         .get_raw(node, "materialIds")
-                        .is_some_and(|ids| !ids.split_whitespace().any(controllable));
+                        .is_some_and(|ids| !i3dxml::id_list(ids).flatten().any(|id| controllable(&id.to_string())));
             if inert {
                 removed.push(link.to_owned());
                 config.remove(n)?;

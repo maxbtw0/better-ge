@@ -604,14 +604,20 @@ impl GrowBuffer {
     }
 }
 
-/// Neue Kapazität: mindestens `needed`, sonst Verdopplung.
+/// Neue Kapazität: mindestens `needed`, sonst Verdopplung, große Puffer um ein Viertel.
 pub(crate) fn grow_capacity(current: u64, needed: u64) -> u64 {
     let mut cap = current.max(256);
     while cap < needed {
-        cap = cap.saturating_mul(2);
+        cap = if cap < LARGE_BUFFER { cap.saturating_mul(2) } else { align_to(cap.saturating_add(cap / 4), 256) };
     }
     cap
 }
+
+const LARGE_BUFFER: u64 = 256 << 20;
+
+/// Reserve in der Geometrie-Arena für später eingefügte Meshes: Ein voller Puffer müsste sonst schon beim ersten
+/// eingefügten Körper komplett umkopiert werden.
+const GEOMETRY_RESERVE: u64 = 16 << 20;
 
 /// Bindung eines Storage-Puffers, höchstens `max` Byte (Gerätelimit `max_storage_buffer_binding_size`; die
 /// Kapazität eines [`GrowBuffer`] kann es durch die Verdopplung überschreiten).
@@ -2330,6 +2336,7 @@ impl SceneRenderer {
         let fit = |buf: &mut GrowBuffer, needed: usize, suggested: u64| {
             let needed = needed as u64;
             let target = if (needed..=max).contains(&suggested) { suggested } else { needed };
+            let target = target + if target > GEOMETRY_RESERVE && target + GEOMETRY_RESERVE <= max { GEOMETRY_RESERVE } else { 0 };
             if target > buf.capacity || buf.capacity > target.saturating_mul(2).max(16 << 20) {
                 *buf = GrowBuffer::new(device, buf.label, buf.usage, target);
             }
@@ -3224,6 +3231,7 @@ mod tests {
         assert_eq!(grow_capacity(256, 100), 256);
         assert_eq!(grow_capacity(256, 257), 512);
         assert_eq!(grow_capacity(1024, 5000), 8192);
+        assert_eq!(grow_capacity(512 << 20, (512 << 20) + 1), 640 << 20);
         assert_eq!(align_to(5, 4), 8);
         assert_eq!(align_to(8, 4), 8);
     }

@@ -635,9 +635,9 @@ pub(super) fn prepare(
                     .filter(|&id| scene.tag(id) == "Shape")
                     .filter(|&id| {
                         scene.get_raw(id, "materialIds").is_some_and(|ids| {
-                            ids.split_whitespace().any(|mid| {
+                            i3dxml::id_list(ids).flatten().any(|mid| {
                                 scene.iter_tag("Material").any(|mat| {
-                                    scene.get_raw(mat, "materialId") == Some(mid)
+                                    scene.get_raw(mat, "materialId").is_some_and(|id| id.parse() == Ok(mid))
                                         && matches!(
                                             scene.get_raw(mat, "customShaderVariation"),
                                             Some("staticLight" | "staticLight_vertex")

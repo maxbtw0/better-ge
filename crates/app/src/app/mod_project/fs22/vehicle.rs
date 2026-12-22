@@ -775,10 +775,7 @@ pub(super) fn materials(
     let mut touched = 0;
     for (id, nodes) in uses {
         let material = |n| source.get_raw(n, "materialIds").unwrap_or("");
-        let ids = material(nodes[0])
-            .split_whitespace()
-            .filter_map(|s| s.parse::<u32>().ok())
-            .collect::<Vec<_>>();
+        let ids = i3dxml::id_list(material(nodes[0])).flatten().collect::<Vec<_>>();
         if !ids.iter().any(|k| mats.contains_key(k)) {
             continue;
         }
@@ -956,7 +953,7 @@ pub(super) fn materials(
             }
             mesh.material_slots = Some(names);
             for n in nodes {
-                xml.set(n, "materialIds", &new_ids.join(" "));
+                xml.set(n, "materialIds", &new_ids.join(","));
             }
         }
     }
@@ -966,10 +963,7 @@ pub(super) fn materials(
     for (&id, &n) in &mats {
         if !created.keys().any(|&(k, _, _, _)| k == id)
             && !xml.iter_tag("Shape").any(|s| {
-                xml.get_raw(s, "materialIds")
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .any(|v| v.parse() == Ok(id))
+                i3dxml::id_list(xml.get_raw(s, "materialIds").unwrap_or("")).any(|v| v == Some(id))
             })
         {
             xml.remove(n)?;

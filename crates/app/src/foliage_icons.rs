@@ -84,8 +84,8 @@ pub fn plant_icon(xml: &Path, paths: &PathConfig, size: usize) -> Result<Icon, S
         .rev()
         .filter_map(|l| {
             let n = node_at(&doc, &parse_index_path(&l.block_shape)?)?;
-            let id: u32 = doc.attr(n, "materialIds")?.split(|c: char| c == ',' || c.is_whitespace()).next()?.trim().parse().ok()?;
-            let shape_id: u32 = doc.attr(n, "shapeId")?.trim().parse().ok()?;
+            let id: u32 = i3dxml::id_list(&doc.attr(n, "materialIds")?).next()??;
+            let shape_id: u32 = doc.shape_id(n)?;
             let rect = match doc.shape_entity(shape_id) {
                 Some(shapes::Entity::Mesh(m)) => m.uvs[0].as_ref().filter(|uv| !uv.is_empty()).map(|uv| {
                     let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];

@@ -275,8 +275,9 @@ impl Check<'_> {
                     }
                 }
                 if is_scene && key == "materialIds" {
-                    for id in v.split_whitespace() {
-                        if !ids.contains(id) {
+                    for id in i3dxml::id_list(v) {
+                        let id = id.map_or_else(|| v.to_owned(), |id| id.to_string());
+                        if !ids.contains(id.as_str()) {
                             self.out
                                 .errors
                                 .insert(format!("{file} · Material-ID fehlt · {id}"));
@@ -318,8 +319,8 @@ impl Check<'_> {
                             let mut uses = BTreeSet::new();
                             for shape in doc.iter_tag("Shape") {
                                 let ids = doc.get_raw(shape, "materialIds").unwrap_or("");
-                                for (slot, material) in ids.split_whitespace().enumerate() {
-                                    if material == id {
+                                for (slot, material) in i3dxml::id_list(ids).enumerate() {
+                                    if material.is_some_and(|m| id.parse() == Ok(m)) {
                                         let shape_name = doc.get_raw(shape, "name").unwrap_or("?");
                                         let node = doc.get_raw(shape, "nodeId").unwrap_or("?");
                                         uses.insert(format!("{shape_name} (Node {node}, Slot {slot})"));

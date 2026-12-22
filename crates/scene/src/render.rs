@@ -32,7 +32,7 @@ pub struct RenderInstance {
     /// Entity id in the `.i3d.shapes` file.
     pub shape_id: u32,
     pub world: Mat4,
-    /// `materialIds` (comma separated in the i3d; one per mesh subset).
+    /// `materialIds` (one per mesh subset).
     pub material_ids: Vec<u32>,
     pub non_renderable: bool,
     pub casts_shadows: bool,
@@ -63,7 +63,7 @@ impl RenderInstance {
             match k {
                 "shapeId" => inst.shape_id = v.trim().parse().ok()?,
                 "materialIds" => {
-                    inst.material_ids = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                    inst.material_ids = i3dxml::id_list(v).map(|id| id.unwrap_or(0)).collect();
                 }
                 "nonRenderable" => inst.non_renderable = v == "true",
                 "castsShadows" => inst.casts_shadows = v == "true",

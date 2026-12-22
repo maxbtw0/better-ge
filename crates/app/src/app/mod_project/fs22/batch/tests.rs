@@ -1907,11 +1907,11 @@ fn rotating_headers_shared_windows_and_slide_lights() -> Result<()> {
         let ids = doc
             .iter_tag("Shape")
             .filter(|&n| doc.get_raw(n, "name") == Some(shape))
-            .flat_map(|n| doc.get_raw(n, "materialIds").unwrap().split_whitespace())
+            .flat_map(|n| i3dxml::id_list(doc.get_raw(n, "materialIds").unwrap()).flatten())
             .collect::<BTreeSet<_>>();
         assert!(!ids.is_empty(), "{shape}");
         doc.iter_tag("Material")
-            .filter(|&m| ids.contains(doc.get_raw(m, "materialId").unwrap()))
+            .filter(|&m| ids.contains(&doc.get_raw(m, "materialId").unwrap().parse().unwrap()))
             .collect::<Vec<_>>()
     };
     let has = |doc: &Document, m, key: &str| {

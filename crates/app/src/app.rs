@@ -1608,9 +1608,9 @@ impl BetterGeApp {
         let meshes_replaced = !changes.meshes_changed.is_empty();
         if changes.materials_changed || changes.files_changed {
             if let Some(tm) = &mut self.panels.textures {
-                tm.request_map(&o.map);
+                self.vertex_check.dirty |= tm.request_map(&o.map);
                 tm.request_refs(&o.refs, &|s| o.map.resolve_path(s));
-                if let Some(l) = &o.terrain_tex.layers {
+                if let Some(l) = o.terrain_tex.layers.as_ref().filter(|_| changes.files_changed) {
                     tm.request_paths(crate::terrain_tex::layer_texture_keys(l));
                 }
             }
@@ -1773,7 +1773,7 @@ impl BetterGeApp {
             }
         }
         // Foliage: Beschreibung übernehmen, Shape-Varianten zuordnen, sobald ihre Dateien geladen sind
-        let (desc, groups_changed) = o.foliage.pump(&mut o.refs, 1 + o.map.materials().len() as u32);
+        let (desc, groups_changed) = o.foliage.pump(&mut o.refs, crate::render_sync::reference_material_base(&o.map));
         if let Some(mut desc) = desc {
             if let Some(t) = res.scene.terrain() {
                 desc.terrain_size = (t.width.max(t.height) - 1) as f32 * t.units_per_pixel;
@@ -1833,7 +1833,7 @@ impl BetterGeApp {
             );
         }
         if let Some(tm) = &self.panels.textures {
-            let full = rebuild || changes.materials_changed || changes.files_changed || self.vertex_check.dirty;
+            let full = rebuild || self.vertex_check.dirty;
             if full || appended {
                 self.vertex_check.refresh(&o.map, &o.refs, &mut o.sync, tm, if full { 0 } else { first }, &mut slots);
                 ctx.request_repaint();

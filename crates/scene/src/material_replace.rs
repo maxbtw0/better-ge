@@ -71,10 +71,6 @@ pub fn is_bare(m: &Material) -> bool {
     m.textures.is_empty() && m.custom_shader_file.is_none() && m.custom_parameters.is_empty()
 }
 
-fn ids(list: &str) -> impl Iterator<Item = Option<u32>> + '_ {
-    list.split(',').map(|t| t.trim().parse::<u32>().ok())
-}
-
 impl MapDocument {
     /// Elemente je Material (wie [`MapDocument::material_users`], ein Durchlauf für alle; jedes Element einmal).
     pub fn material_usage(&self) -> HashMap<u32, Vec<NodeId>> {
@@ -98,7 +94,7 @@ impl MapDocument {
                         _ => {}
                     }
                 }
-                ids(list).flatten().chain(single).map(move |id| (id, e))
+                i3dxml::id_list(list).flatten().chain(single).map(move |id| (id, e))
             })
             .collect();
         for (id, e) in users {
@@ -159,11 +155,11 @@ impl MapDocument {
     }
 
     /// (shapeId, Subset) aller Verweise auf das Material.
-    fn subsets_with_material(&self, material_id: u32) -> Vec<(u32, usize)> {
+    pub(crate) fn subsets_with_material(&self, material_id: u32) -> Vec<(u32, usize)> {
         let mut out = Vec::new();
         for u in self.material_users(material_id) {
-            let (Some(shape), Some(list)) = (self.attr(u, "shapeId").and_then(|s| s.trim().parse().ok()), self.attr(u, "materialIds")) else { continue };
-            for (i, id) in ids(&list).enumerate() {
+            let (Some(shape), Some(list)) = (self.shape_id(u), self.attr(u, "materialIds")) else { continue };
+            for (i, id) in i3dxml::id_list(&list).enumerate() {
                 if id == Some(material_id) && !out.contains(&(shape, i)) {
                     out.push((shape, i));
                 }
@@ -204,18 +200,16 @@ impl MapDocument {
             return Err(SceneError::Invalid(format!("materialId {into} fehlt")));
         }
         let list = self.attr(owner, "materialIds").ok_or_else(|| SceneError::Invalid(format!("{} hat keine Materialien", self.name(owner))))?;
-        let mut parts: Vec<String> = list.split(',').map(|t| t.trim().to_string()).collect();
-        let Some(p) = parts.get_mut(index) else {
-            return Err(SceneError::Invalid(format!("{} hat kein Material {index}", self.name(owner))));
-        };
-        if p.parse() == Ok(into) {
-            return Ok(());
+        match i3dxml::id_list(&list).nth(index) {
+            None => return Err(SceneError::Invalid(format!("{} hat kein Material {index}", self.name(owner)))),
+            Some(id) if id == Some(into) => return Ok(()),
+            Some(_) => {}
         }
-        *p = into.to_string();
+        let ids = i3dxml::map_id_list(&list, |i, id| if i == index { Some(into) } else { id });
         let slot = if take_slot { self.slot_name_of_material(into) } else { None };
-        let shape = self.attr(owner, "shapeId").and_then(|s| s.trim().parse().ok());
+        let shape = self.shape_id(owner);
         self.step("Material ersetzen", |m| {
-            m.execute(Command::SetAttribute { node: owner, name: "materialIds".into(), value: Some(parts.join(",")) })?;
+            m.execute(Command::SetAttribute { node: owner, name: "materialIds".into(), value: Some(ids) })?;
             match shape {
                 Some(shape) => m.take_slot_name(&[(shape, index)], slot.as_deref()),
                 None => Ok(()),

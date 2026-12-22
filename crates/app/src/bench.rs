@@ -123,7 +123,7 @@ impl Bench {
         if frame % EDIT_FRAMES != 0 {
             return;
         }
-        const STEPS: [&str; 10] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen"];
+        const STEPS: [&str; 14] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen", "Würfel einfügen", "Rückgängig (Einfügen)", "Material ändern", "Rückgängig (Material)"];
         let step = self.edits.len() % STEPS.len();
         if step == 0 {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| sync.node_slots.contains_key(n)).take(self.edit_count).collect();
@@ -139,6 +139,11 @@ impl Bench {
             3 => actions::delete_selection(map).map(|_| ()),
             5 => actions::hide_selection(map),
             7 => actions::move_nodes(map, &actions::top_level(map, &selected), actions::DropTarget::Into(None)).map(|_| ()),
+            10 => map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).map(|_| ()),
+            12 => {
+                let node = map.materials()[0].node;
+                map.execute(Command::SetAttribute { node, name: "diffuseColor".into(), value: Some("0.2 0.4 0.6 1".into()) }).map(|_| ())
+            }
             2 => {
                 map.redo();
                 Ok(())
@@ -159,7 +164,7 @@ impl Bench {
 
     fn edit_report(&self) -> String {
         let mut names: Vec<_> = self.edits.iter().map(|e| e.0).collect();
-        names.truncate(10);
+        names.truncate(14);
         let mut out = String::new();
         for name in names {
             let of = |i: usize| summary(&self.edits.iter().filter(|e| e.0 == name && e.2 > 0.0).map(|e| if i == 0 { e.1 } else { e.2 }).collect::<Vec<_>>());

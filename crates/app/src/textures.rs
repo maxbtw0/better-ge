@@ -117,6 +117,10 @@ struct MaterialCache {
     dirty: HashSet<u32>,
     refs: usize,
     reset: bool,
+    /// Texturen je Slot (für `users`).
+    keys: Vec<Vec<TexKey>>,
+    /// Material und Dateien der Map-Slots beim letzten Übernehmen.
+    sources: Vec<Option<(Material, Vec<Option<PathBuf>>)>>,
     /// Kacheln je Achse bei Impostor-Atlanten (Slot → Faktor für den Texturbedarf).
     grids: HashMap<u32, f32>,
     /// Texturen eigener Shader-Maps: UV-Skalierung im Shader unbekannt.
@@ -124,13 +128,41 @@ struct MaterialCache {
 }
 
 impl MaterialCache {
+    /// Leerer Cache mit dem Standardmaterial und Platz für die Materialien der Map.
+    fn new(base: usize) -> Self {
+        let descs = vec![MaterialDesc { color: DEFAULT_COLOR, ..Default::default() }; base];
+        Self { shaders: vec![None; base], keys: vec![Vec::new(); base], sources: vec![None; base], descs, reset: true, ..Default::default() }
+    }
+
     fn add(&mut self, material: &Material, shader: Option<ShaderRender>, file: impl Fn(u32) -> Option<PathBuf>, keys: &mut Vec<TexKey>) {
-        let slot = self.descs.len() as u32;
-        if let Some(b) = shader.as_ref().and_then(|s| s.billboard.as_ref()) {
+        self.shaders.push(None);
+        self.descs.push(MaterialDesc::default());
+        self.keys.push(Vec::new());
+        self.set(self.descs.len() - 1, material, shader, file, keys);
+    }
+
+    /// Slot auf den Stand ohne Material zurücksetzen.
+    fn clear(&mut self, slot: usize) {
+        for key in std::mem::take(&mut self.keys[slot]) {
+            if let Some(users) = self.users.get_mut(&key) {
+                users.retain(|&s| s != slot as u32);
+            }
+        }
+        self.grids.remove(&(slot as u32));
+        self.shaders[slot] = None;
+        self.dirty.insert(slot as u32);
+    }
+
+    fn set(&mut self, slot: usize, material: &Material, shader: Option<ShaderRender>, file: impl Fn(u32) -> Option<PathBuf>, keys: &mut Vec<TexKey>) {
+        self.clear(slot);
+        self.shaders[slot] = shader;
+        let shader = self.shaders[slot].as_ref();
+        let (index, slot) = (slot, slot as u32);
+        if let Some(b) = shader.and_then(|s| s.billboard.as_ref()) {
             self.grids.insert(slot, b.grid);
         }
         let own = [material.diffuse_file, material.normal_file, material.gloss_file, material.emissive_file];
-        for (src, srgb) in material_texture_sources(material, shader.as_ref()) {
+        for (src, srgb) in material_texture_sources(material, shader) {
             let from_shader = !matches!(src, TexSource::File(f) if own.contains(&Some(f)));
             let path = match src {
                 TexSource::File(fid) => match file(fid) { Some(p) => p, None => continue },
@@ -141,11 +173,9 @@ impl MaterialCache {
                 self.shader_maps.insert(key.clone());
             }
             self.users.entry(key.clone()).or_default().push(slot);
+            self.keys[index].push(key.clone());
             keys.push(key);
         }
-        self.dirty.insert(slot);
-        self.shaders.push(shader);
-        self.descs.push(MaterialDesc::default());
     }
 
     /// Verknüpfung einer gestreamten Textur mit ihren Materialien.
@@ -273,28 +303,57 @@ impl TextureManager {
         self.budget = budget;
     }
 
-    /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen).
-    pub fn request_map(&mut self, map: &MapDocument) {
+    /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen). Übernimmt nur geänderte Materialien.
+    /// `true`, wenn sich dabei Shader oder Texturen geändert haben, nicht nur Werte.
+    pub fn request_map(&mut self, map: &MapDocument) -> bool {
         let data = |s: &str| map.resolve_path(s);
         let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
-        self.cache = MaterialCache {
-            shaders: vec![None],
-            descs: vec![MaterialDesc { color: DEFAULT_COLOR, ..Default::default() }],
-            reset: true,
-            ..Default::default()
-        };
-        let mut keys = Vec::new();
-        for m in map.materials() {
-            let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
-            self.cache.add(m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
+        let base = crate::render_sync::reference_material_base(map) as usize;
+        if self.cache.sources.len() != base {
+            self.cache = MaterialCache::new(base);
         }
-        self.links_dirty = true;
-        self.replan = true;
+        let mut structural = false;
+        let mut keys = Vec::new();
+        for slot in 1..base {
+            let source = map.materials().get(slot - 1).map(|m| {
+                let ids = m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file);
+                (m, ids.map(|id| map.file(id).map(|f| f.path.clone())).collect::<Vec<_>>())
+            });
+            let old = &self.cache.sources[slot];
+            if old.as_ref().map(|(m, files)| (m, files)) == source.as_ref().map(|(m, files)| (*m, files)) {
+                continue;
+            }
+            structural |= match (old, &source) {
+                (Some((a, a_files)), Some((b, b_files))) => {
+                    a_files != b_files || a.custom_shader_variation != b.custom_shader_variation
+                        || a.alpha_blending != b.alpha_blending || a.textures != b.textures
+                        || a.custom_shader_file.is_some() != b.custom_shader_file.is_some()
+                }
+                _ => true,
+            };
+            match source {
+                Some((m, files)) => {
+                    let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
+                    self.cache.set(slot, m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
+                    self.cache.sources[slot] = Some((m.clone(), files));
+                }
+                None => {
+                    self.cache.clear(slot);
+                    self.cache.sources[slot] = None;
+                }
+            }
+        }
+        self.links_dirty |= structural;
+        self.replan |= structural;
         self.request_keys(keys);
+        structural
     }
 
     /// The reference library only appends materials during streaming.
     pub fn request_refs(&mut self, refs: &RefLibrary, data: &dyn Fn(&str) -> PathBuf) {
+        if refs.materials.len() == self.cache.refs {
+            return;
+        }
         let mut keys = Vec::new();
         for rm in &refs.materials[self.cache.refs..] {
             let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
@@ -602,16 +661,21 @@ impl TextureManager {
         self.shaders.history.lock().unwrap_or_else(|e|e.into_inner()).save();
         let mut dirty: Vec<_> = self.cache.dirty.drain().collect();
         dirty.sort_unstable();
+        let base = crate::render_sync::reference_material_base(map) as usize;
         for &slot in &dirty {
             let i = slot as usize;
             let shader = self.cache.shaders[i].as_ref();
-            let desc = if let Some(m) = map.materials().get(i - 1) {
+            let desc = if i < base {
+                let Some(m) = i.checked_sub(1).and_then(|i| map.materials().get(i)) else {
+                    self.cache.descs[i] = MaterialDesc { color: DEFAULT_COLOR, ..Default::default() };
+                    continue;
+                };
                 material_desc(m, shader, &|src, srgb| match src {
                     TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
                     TexSource::Path(p) => self.loaded(p, srgb),
                 })
             } else {
-                let rm = &refs.materials[i - 1 - map.materials().len()];
+                let rm = &refs.materials[i - base];
                 material_desc(&rm.material, shader, &|src, srgb| match src {
                     TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
                     TexSource::Path(p) => self.loaded(p, srgb),

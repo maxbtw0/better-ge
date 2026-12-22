@@ -188,6 +188,8 @@ pub struct FoliageState {
     files: Vec<usize>,
     /// Gruppe vollständig zugeordnet (Datei geladen bzw. fehlgeschlagen).
     done: Vec<bool>,
+    /// Platz des ersten Referenz-Materials, mit dem `groups` erstellt wurde.
+    material_base: u32,
     pub types: usize,
     pub busy: bool,
 }
@@ -195,7 +197,7 @@ pub struct FoliageState {
 impl FoliageState {
     /// Startet das Laden im Hintergrund (ohne FoliageSystem: nichts zu tun).
     pub fn start(map: &MapDocument, notify: impl Fn() + Send + 'static) -> FoliageState {
-        let mut st = FoliageState { rx: None, sources: Vec::new(), groups: Vec::new(), files: Vec::new(), done: Vec::new(), types: 0, busy: false };
+        let mut st = FoliageState { rx: None, sources: Vec::new(), groups: Vec::new(), files: Vec::new(), done: Vec::new(), material_base: 0, types: 0, busy: false };
         let Some(fs) = map.foliage_system().filter(|f| !f.multi_layers.is_empty()) else { return st };
         let paths = map.path_config().clone();
         let densities = document_densities(map, &fs);
@@ -254,6 +256,14 @@ impl FoliageState {
             }
         }
         let mut changed = false;
+        if self.material_base != material_base {
+            // Die Materialtabelle der Map ist über ihre Reserve gewachsen (oder geschrumpft).
+            for part in self.groups.iter_mut().flat_map(|g| &mut g.lods).flat_map(|l| &mut l.parts).filter(|p| p.material != 0) {
+                part.material = part.material - self.material_base + material_base;
+                changed = true;
+            }
+            self.material_base = material_base;
+        }
         for (g, src) in self.sources.iter().enumerate() {
             if self.done[g] {
                 continue;
@@ -386,7 +396,7 @@ mod tests {
                 let shape_ids: Vec<u32> = doc
                     .nodes()
                     .iter()
-                    .filter(|&&n| doc.attr(n, "materialIds").and_then(|v| v.split(',').next().and_then(|x| x.trim().parse::<u32>().ok())) == Some(mid))
+                    .filter(|&&n| doc.attr(n, "materialIds").and_then(|v| i3dxml::id_list(&v).next().flatten()) == Some(mid))
                     .filter_map(|&n| doc.attr(n, "shapeId")?.parse().ok())
                     .collect();
                 let mesh = doc.shapes().unwrap().meshes().find(|s| shape_ids.contains(&s.id)).unwrap_or_else(|| panic!("{file} {}", m.name));

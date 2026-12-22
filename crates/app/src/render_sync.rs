@@ -326,6 +326,18 @@ fn is_water_mirror_group(map: &MapDocument, n: NodeId) -> bool {
     map.document().get(n, "name").is_some_and(|name| name == "waterInMirror")
 }
 
+/// Platz des ersten Materials der Referenzdateien in der Materialtabelle des Renderers. Davor liegen das Standardmaterial
+/// (0) und die Materialien der Map mit Reserve, damit ein neues Material nicht alle Referenzen verschiebt.
+pub fn reference_material_base(map: &MapDocument) -> u32 {
+    (map.materials().len() as u32 + 1).next_multiple_of(256)
+}
+
+/// Materialien der Map: materialId → (Position, Impostor-Shader), beides steht in den Instanzen.
+fn material_places(map: &MapDocument) -> HashMap<u32, (usize, bool)> {
+    let ids = map.materials().iter().map(|m| m.material_id);
+    ids.filter_map(|id| Some((id, (map.material_position(id)?, is_billboard_material(map, id))))).collect()
+}
+
 /// LOD-Zugehörigkeit: (LOD-Gruppe, min, max).
 type LodSlot = Option<(NodeId, f32, f32)>;
 
@@ -465,8 +477,9 @@ pub struct RenderSync {
     selection_snapshot: Option<Vec<(NodeId, bool)>>,
     /// TerrainTransformGroup (für Transform-/Sichtbarkeitsupdates).
     pub terrain: Option<NodeId>,
-    /// materialIds in Dokumentreihenfolge beim Extrahieren (Instanzen speichern Positionen darin).
-    material_ids: Vec<u32>,
+    /// [`material_places`] und [`reference_material_base`] beim Extrahieren.
+    materials: HashMap<u32, (usize, bool)>,
+    material_base: u32,
 }
 
 /// Ergebnis von [`RenderSync::apply_changes`].
@@ -521,7 +534,8 @@ impl RenderSync {
     pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
         let lookup = Lookup::new(map, table, refs, map.nodes());
         let mut rs = RenderSync {
-            material_ids: map.materials().iter().map(|m| m.material_id).collect(),
+            materials: material_places(map),
+            material_base: reference_material_base(map),
             files: map.files().iter().map(|f| (f.file_id, f.path.clone())).collect(),
             terrain: map.terrain_node(),
             ..Default::default()
@@ -787,8 +801,7 @@ impl RenderSync {
         let Some(world) = map.world_matrix(n) else { return };
         let visible = map.is_visible(n);
         let failed = condition_failed(map, n);
-        // Referenz-Materialien liegen in der Renderer-Tabelle hinter Standard (0) und den Map-Materialien.
-        let mat_base = 1 + map.materials().len() as u32;
+        let mat_base = reference_material_base(map);
         for f in flat.iter() {
             let c = f.composed(&world);
             let mut si = SceneInstance::new(f.mesh, c.model);
@@ -864,12 +877,14 @@ impl RenderSync {
 
     /// Knoten, deren Slots nach `changes` nicht mehr stimmen (auch entfernte). `None`: alles neu extrahieren.
     fn stale_nodes(&self, map: &MapDocument, changes: &ChangeSet) -> Option<Vec<NodeId>> {
-        // Neue, entfernte oder umsortierte Materialien verschieben die Indizes aller Instanzen. Reine
-        // Material-Attribute ändern nur die Materialtabelle.
-        if changes.materials_changed && !map.materials().iter().map(|m| m.material_id).eq(self.material_ids.iter().copied()) {
-            return None;
-        }
         let mut stale: HashSet<NodeId> = changes.added.iter().chain(&changes.removed).copied().collect();
+        // Neue, entfernte oder umsortierte Materialien verschieben Indizes. Reine Material-Attribute ändern nur die
+        // Materialtabelle.
+        if changes.materials_changed || changes.files_changed {
+            if reference_material_base(map) != self.material_base {
+                return None;
+            }
+        }
         // Knoten, deren Umgebung sich geändert haben kann
         let mut moved: HashSet<NodeId> = HashSet::new();
         if changes.structure_changed {
@@ -897,14 +912,27 @@ impl RenderSync {
                 moved.extend(map.subtree(n));
             }
         }
-        if changes.files_changed {
-            let same = |id: &u32| map.file(*id).map(|f| &f.path) == self.files.get(id);
-            let ids = self.sigs.iter().filter_map(|(&n, sig)| Some((n, sig.reference.as_ref()?.parse().ok()?)));
-            stale.extend(ids.filter(|(_, id)| !same(id)).map(|(n, _)| n));
+        // Geänderte Materialien, Meshes und Dateien betreffen alle Knoten, die auf sie verweisen.
+        let mut materials = HashSet::new();
+        let mut files = HashSet::new();
+        if changes.materials_changed || changes.files_changed {
+            let now = material_places(map);
+            materials.extend(now.keys().chain(self.materials.keys()).copied().filter(|id| now.get(id) != self.materials.get(id)));
         }
-        if !changes.meshes_changed.is_empty() {
-            let ids = self.sigs.iter().filter_map(|(&n, sig)| Some((n, sig.shape_id.as_ref()?.trim().parse().ok()?)));
-            stale.extend(ids.filter(|(_, id)| changes.meshes_changed.contains(id)).map(|(n, _)| n));
+        if changes.files_changed {
+            let ids = map.files().iter().map(|f| f.file_id).chain(self.files.keys().copied());
+            files.extend(ids.filter(|id| map.file(*id).map(|f| &f.path) != self.files.get(id)));
+        }
+        if !(materials.is_empty() && files.is_empty() && changes.meshes_changed.is_empty()) {
+            let doc = map.document();
+            stale.extend(map.find_nodes(|n| match map.kind(n) {
+                NodeKind::Shape => {
+                    map.shape_id(n).is_some_and(|id| changes.meshes_changed.contains(&id))
+                        || (!materials.is_empty() && doc.get_raw(n, "materialIds").is_some_and(|v| i3dxml::id_list(v).flatten().any(|id| materials.contains(&id))))
+                }
+                NodeKind::ReferenceNode => !files.is_empty() && doc.get_raw(n, "referenceId").is_some_and(|v| v.parse().is_ok_and(|id| files.contains(&id))),
+                _ => false,
+            }));
         }
         moved.retain(|n| !stale.contains(n));
         let moved: Vec<NodeId> = moved.into_iter().collect();
@@ -972,6 +1000,9 @@ impl RenderSync {
                 }
                 self.pick_tree.refit(&self.spheres, end, self.spheres.len());
             }
+        }
+        if changes.materials_changed || changes.files_changed {
+            self.materials = material_places(map);
         }
         if changes.files_changed {
             self.files = map.files().iter().map(|f| (f.file_id, f.path.clone())).collect();
@@ -1680,6 +1711,17 @@ pub(crate) mod tests {
         assert_eq!(bones(sync), bones(full));
     }
 
+    /// Bug: Das Basegame trennt `materialIds` mit Komma oder Leerzeichen, der Editor verstand nur Kommas.
+    #[test]
+    fn material_ids_may_be_separated_by_spaces() {
+        let table = table();
+        let materials = |xml: &str| RenderSync::extract(&doc(xml), &table).instances.iter().map(|i| i.material).collect::<Vec<_>>();
+        let commas = materials(XML);
+        assert!(XML.contains("materialIds=\"1,2\""));
+        assert_eq!(materials(&XML.replace("materialIds=\"1,2\"", "materialIds=\"1 2\"")), commas);
+        assert_eq!(materials(&XML.replace("materialIds=\"1,2\"", "materialIds=\"1, 2\"")), commas);
+    }
+
     #[test]
     fn structural_edits_match_a_full_extraction() {
         let table = table();
@@ -1699,6 +1741,11 @@ pub(crate) mod tests {
             Box::new(|m| { m.execute(attr(lod, "weatherPreventMask", "1")).unwrap(); }),
             Box::new(|m| { m.execute(attr(a, "materialIds", "2,2")).unwrap(); }),
             Box::new(|m| { m.selection.set([lod]); crate::actions::duplicate_selection(m).unwrap(); }),
+            Box::new(|m| {
+                let section = m.document().find(m.document().root(), "Materials");
+                let attrs = vec![("name".into(), "neu".into()), ("materialId".into(), "99".into())];
+                m.execute(Command::CreateNode { parent: section, index: Some(0), tag: "Material".into(), attrs }).unwrap();
+            }),
             Box::new(|m| { m.execute(Command::DeleteNode { node: lod }).unwrap(); }),
             Box::new(|m| { m.undo(); m.execute(Command::DeleteNode { node: a }).unwrap(); }),
         ];

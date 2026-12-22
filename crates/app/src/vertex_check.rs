@@ -168,12 +168,11 @@ impl Validation {
             |id, have| {
                 let req = tm.requirements(id)?;
                 let (missing, eligible) = req.failure(have)?;
-                let index = id.checked_sub(1)? as usize;
-                let mat = map.materials().get(index).or_else(|| {
-                    refs.materials
-                        .get(index.checked_sub(map.materials().len())?)
-                        .map(|m| &m.material)
-                })?;
+                let base = crate::render_sync::reference_material_base(map);
+                let mat = match id.checked_sub(base) {
+                    Some(index) => &refs.materials.get(index as usize)?.material,
+                    None => map.materials().get(id.checked_sub(1)? as usize)?,
+                };
                 Some((
                     format!(
                         "Material „{}“ (ID {}) · {} · fehlt: {}",

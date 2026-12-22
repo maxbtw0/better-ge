@@ -52,7 +52,7 @@ impl MarkerIcons {
         let ext = (hi - lo).abs();
         let size = ext.max_element().max(0.05);
         // Emissivemap (sonst Diffuse) des ersten Materials
-        let mat_id: u32 = doc.attr(shape, "materialIds").and_then(|v| v.split(',').next()?.trim().parse().ok()).ok_or("ohne Material")?;
+        let mat_id: u32 = doc.attr(shape, "materialIds").and_then(|v| i3dxml::id_list(&v).next()?).ok_or("ohne Material")?;
         let mat = doc.materials().iter().find(|m| m.material_id == mat_id).ok_or("Material fehlt")?;
         let file_id = mat.emissive_file.or(mat.diffuse_file).ok_or("Material ohne Textur")?;
         let tex_path = doc.file(file_id).map(|f| f.path.clone()).ok_or("Texturdatei fehlt")?;

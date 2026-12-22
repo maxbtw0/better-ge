@@ -867,9 +867,10 @@ pub(crate) mod tests {
         let r2 = map.find_by_name("r2").unwrap();
         assert_eq!(rs.slot_node, vec![r1, r1, r2, r2], "Slots gehören dem ReferenceNode");
         assert_eq!(rs.node_slots[&r2], (2, 2));
-        // Materialreihenfolge der Datei: propA (Pos. 0), propB (Pos. 1) → global 1 + 2 Map-Materialien + Pos.
+        // Materialreihenfolge der Datei: propA (Pos. 0), propB (Pos. 1) → ab reference_material_base
         let mats: Vec<u32> = rs.instances.iter().map(|i| i.material).collect();
-        assert_eq!(mats, [4, 3, 4, 3], "LOD0 = propB, LOD1 = propA");
+        let base = crate::render_sync::reference_material_base(&map);
+        assert_eq!(mats, [base + 1, base, base + 1, base], "LOD0 = propB, LOD1 = propA");
         assert!(rs.instances.iter().all(|i| i.mesh == MeshId(10)), "ein Mesh für alle Instanzen (Instancing)");
         assert_eq!(rs.instances[0].clip_distance, 200.0);
         assert!(rs.instances[1].double_sided && !rs.instances[0].double_sided);
