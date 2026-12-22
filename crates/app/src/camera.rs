@@ -209,13 +209,8 @@ impl EditorCamera {
 impl EditorCamera {
     /// Strahl durch einen Punkt in NDC (`x`, `y` ∈ [-1, 1], y nach oben).
     pub fn ray(&self, ndc: Vec2, aspect: f32) -> crate::picking::Ray {
-        if self.orthographic {
-            let offset = (self.right() * ndc.x * aspect + self.up() * ndc.y) * (self.ortho_height * 0.5);
-            return crate::picking::Ray { origin: self.position + offset, dir: self.forward() };
-        }
-        let th = (self.fov_y * 0.5).tan();
-        let dir = self.forward() + self.right() * (ndc.x * th * aspect) + self.up() * (ndc.y * th);
-        crate::picking::Ray { origin: self.position, dir: dir.normalize() }
+        let half = if self.orthographic { self.ortho_height * 0.5 } else { (self.fov_y * 0.5).tan() };
+        crate::picking::Ray::through(self.position, [self.right() * (half * aspect), self.up() * half, self.forward()], ndc, self.orthographic)
     }
 
     /// Übernimmt die i3d-Kamera `persp` (translation, rotation in Grad, R = Rz·Ry·Rx, Blick entlang lokal −Z).

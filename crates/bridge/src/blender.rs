@@ -30,42 +30,17 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// Pfade der `path`-Einträge einer `libraryfolders.vdf`.
-pub fn parse_library_folders(vdf: &str) -> Vec<PathBuf> {
-    vdf.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let rest = l.strip_prefix("\"path\"")?.trim();
-            let v = rest.strip_prefix('"')?.strip_suffix('"')?;
-            Some(PathBuf::from(v.replace("\\\\", "\\")))
-        })
-        .collect()
-}
-
 /// Mögliche `blender.exe` (existierend, ohne Duplikate). `game_dir`: FS25-Ordner (seine Steam-Bibliothek wird mit
 /// durchsucht).
 pub fn candidates(game_dir: Option<&Path>) -> Vec<PathBuf> {
     let exe = if cfg!(windows) { "blender.exe" } else { "blender" };
-    let mut steam_roots = vec![PathBuf::from("C:/Program Files (x86)/Steam"), PathBuf::from("C:/Program Files/Steam")];
-    if let Some(g) = game_dir {
-        // …/steamapps/common/Farming Simulator 25 → Bibliothekswurzel
-        if let Some(root) = g.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))).and_then(Path::parent) {
-            steam_roots.push(root.to_path_buf());
-        }
-    }
-    let mut libs: Vec<PathBuf> = steam_roots.clone();
-    for r in &steam_roots {
-        if let Ok(s) = std::fs::read_to_string(r.join("steamapps/libraryfolders.vdf")) {
-            libs.extend(parse_library_folders(&s));
-        }
-    }
     let mut out: Vec<PathBuf> = Vec::new();
     let mut push = |p: PathBuf| {
         if p.is_file() && !out.iter().any(|o| o.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
             out.push(p);
         }
     };
-    for l in libs {
+    for l in scene::paths::steam_libraries(game_dir) {
         push(l.join("steamapps/common/Blender").join(exe));
     }
     let mut foundations = vec![PathBuf::from("C:/Program Files/Blender Foundation")];
@@ -125,12 +100,6 @@ pub fn launch(exe: &Path, bootstrap: &Path, package: &Path) -> Result<(), Bridge
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn steam_library_folders_are_parsed() {
-        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"S:\\\\SteamLibrary\"\n\t}\n}";
-        assert_eq!(parse_library_folders(vdf), [PathBuf::from("C:\\Program Files (x86)\\Steam"), PathBuf::from("S:\\SteamLibrary")]);
-    }
 
     #[test]
     fn version_line_is_parsed() {

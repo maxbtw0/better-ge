@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::EditorCamera;
 use crate::picking::Ray;
+use scene::fields::geom::segment_distance;
 
 mod modal;
 pub use modal::ModalTransform;
@@ -191,13 +192,9 @@ impl View {
     /// Strahl durch eine Bildschirmposition.
     pub fn ray(&self, pos: Vec2) -> Ray {
         let ndc = Vec2::new((pos.x - self.rect_min.x) / self.size.x * 2.0 - 1.0, 1.0 - (pos.y - self.rect_min.y) / self.size.y * 2.0);
-        let aspect = self.size.x / self.size.y.max(1.0);
-        if let Some(h) = self.ortho_height {
-            let offset = (self.right * ndc.x * aspect + self.up * ndc.y) * (h * 0.5);
-            return Ray { origin: self.eye + offset, dir: self.forward };
-        }
-        let dir = self.forward + self.right * (ndc.x * self.tan_half_fov * aspect) + self.up * (ndc.y * self.tan_half_fov);
-        Ray { origin: self.eye, dir: dir.normalize() }
+        let half = self.ortho_height.map_or(self.tan_half_fov, |h| h * 0.5);
+        let right = self.right * (self.size.x / self.size.y.max(1.0));
+        Ray::through(self.eye, [right * half, self.up * half, self.forward], ndc, self.ortho_height.is_some())
     }
 
     /// Weltmeter pro Bildschirmpunkt in der Tiefe von `p`.
@@ -332,14 +329,8 @@ pub fn orthonormal_axes(m: &Mat3) -> Mat3 {
 
 // ------------------------------------------------------------------ Trefferprüfung
 
-fn dist_point_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let ab = b - a;
-    let t = if ab.length_squared() > 1e-9 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
-}
-
 fn dist_polyline(p: Vec2, pts: &[Vec2]) -> f32 {
-    pts.windows(2).map(|w| dist_point_segment(p, w[0], w[1])).fold(f32::INFINITY, f32::min)
+    pts.windows(2).map(|w| segment_distance(p, w[0], w[1])).fold(f32::INFINITY, f32::min)
 }
 
 /// Punkt in konvexem Polygon (beliebiger Umlaufsinn).
@@ -428,7 +419,7 @@ pub fn hit_test(frame: &GizmoFrame, view: &View, mode: GizmoMode, mouse: Vec2) -
         if frame.axis_visible(i, view) {
             if mode.shows(Handle::Move(i)) {
                 if let (Some(p0), Some(p1)) = (view.project(o + a * frame.radius * ARROW_START), view.project(o + a * frame.radius)) {
-                    offer(dist_point_segment(mouse, p0, p1), Handle::Move(i));
+                    offer(segment_distance(mouse, p0, p1), Handle::Move(i));
                 }
             }
             let cube_at = if mode == GizmoMode::Scale { 1.0 } else { SCALE_CUBE_AT };
@@ -437,7 +428,7 @@ pub fn hit_test(frame: &GizmoFrame, view: &View, mode: GizmoMode, mouse: Vec2) -
                 offer((mouse.distance(c) - r_px).max(0.0), Handle::Scale(i));
                 if mode == GizmoMode::Scale {
                     if let Some(p0) = view.project(o + a * frame.radius * ARROW_START) {
-                        offer(dist_point_segment(mouse, p0, c), Handle::Scale(i));
+                        offer(segment_distance(mouse, p0, c), Handle::Scale(i));
                     }
                 }
             }
@@ -505,27 +496,6 @@ pub struct DragState {
     pub cancelled: bool,
 }
 
-/// Parameter `s` des Punkts auf der Linie `origin + s·dir`, der dem Strahl am nächsten liegt.
-fn closest_on_line(origin: Vec3, dir: Vec3, ray: &Ray) -> Option<f32> {
-    let w0 = origin - ray.origin;
-    let b = dir.dot(ray.dir);
-    let denom = 1.0 - b * b;
-    if denom < 1e-5 {
-        return None;
-    }
-    let s = (b * ray.dir.dot(w0) - dir.dot(w0)) / denom;
-    Some(s)
-}
-
-fn ray_plane(ray: &Ray, origin: Vec3, normal: Vec3) -> Option<Vec3> {
-    let d = ray.dir.dot(normal);
-    if d.abs() < 1e-6 {
-        return None;
-    }
-    let t = (origin - ray.origin).dot(normal) / d;
-    (t > 0.0).then(|| ray.origin + ray.dir * t)
-}
-
 fn snap(v: f32, step: f32, on: bool) -> f32 {
     if on && step > 0.0 {
         (v / step).round() * step
@@ -559,10 +529,10 @@ impl DragState {
         };
         match handle {
             Handle::Move(i) | Handle::Scale(i) => {
-                d.start_param = closest_on_line(frame.origin, frame.axis(i), &ray).unwrap_or(0.0);
+                d.start_param = ray.closest_on_line(frame.origin, frame.axis(i)).unwrap_or(0.0);
             }
             Handle::Plane(i) => {
-                d.start_hit = ray_plane(&ray, frame.origin, frame.axis(i)).unwrap_or(frame.origin);
+                d.start_hit = ray.plane(frame.origin, frame.axis(i)).unwrap_or(frame.origin);
             }
             Handle::Rotate(_) | Handle::RotateView => {
                 let n = frame.ring_normal(handle, view);
@@ -576,7 +546,7 @@ impl DragState {
                     .map(|(p, _)| p)
                     .unwrap_or(frame.origin + n.any_orthonormal_vector() * frame.radius);
                 let edge_on = ray.dir.dot(n).abs() < 0.2;
-                let hit = if edge_on { None } else { ray_plane(&ray, frame.origin, n) };
+                let hit = if edge_on { None } else { ray.plane(frame.origin, n) };
                 match hit.and_then(|h| (h - frame.origin).try_normalize()) {
                     Some(dir) => d.ring_start_dir = dir,
                     None => {
@@ -608,11 +578,11 @@ impl DragState {
         let f = &self.frame;
         let op = match self.handle {
             Handle::Move(i) => {
-                let s = closest_on_line(f.origin, f.axis(i), &ray)?;
+                let s = ray.closest_on_line(f.origin, f.axis(i))?;
                 Op::Translate(f.axis(i) * snap(s - self.start_param, snap_settings.translate, snap_on))
             }
             Handle::Plane(i) => {
-                let hit = ray_plane(&ray, f.origin, f.axis(i))?;
+                let hit = ray.plane(f.origin, f.axis(i))?;
                 let mut local = f.axes.transpose() * (hit - self.start_hit);
                 local[i] = 0.0;
                 let local = Vec3::new(
@@ -626,7 +596,7 @@ impl DragState {
                 let raw = match self.screen_tangent {
                     Some(t) => (mouse - self.start_mouse).dot(t) / RADIUS_PX,
                     None => {
-                        let hit = ray_plane(&ray, f.origin, self.ring_normal)?;
+                        let hit = ray.plane(f.origin, self.ring_normal)?;
                         let v = hit - f.origin;
                         let v0 = self.ring_start_dir;
                         v0.cross(v).dot(self.ring_normal).atan2(v0.dot(v))
@@ -641,7 +611,7 @@ impl DragState {
                 Op::Rotate { axis: self.ring_normal, angle_deg: snap(self.angle_acc.to_degrees(), snap_settings.rotate_deg, snap_on) }
             }
             Handle::Scale(i) => {
-                let s = closest_on_line(f.origin, f.axis(i), &ray)?;
+                let s = ray.closest_on_line(f.origin, f.axis(i))?;
                 let k = snap(1.0 + (s - self.start_param) / f.radius, snap_settings.scale, snap_on).max(0.001);
                 let mut v = Vec3::ONE;
                 v[i] = k;
@@ -758,21 +728,8 @@ pub fn pivot_world(map: &scene::MapDocument) -> Option<Mat4> {
 
 /// Ziele eines Zieh-Vorgangs: ausgewählte Scene-Nodes ohne ausgewählten Vorfahren (sonst doppelt bewegt).
 pub fn targets(map: &scene::MapDocument) -> Vec<Target> {
-    let sel = &map.selection;
-    sel.nodes()
-        .iter()
-        .copied()
-        .filter(|&n| map.world_matrix(n).is_some())
-        .filter(|&n| {
-            let mut p = map.parent(n);
-            while let Some(a) = p {
-                if sel.contains(a) {
-                    return false;
-                }
-                p = map.parent(a);
-            }
-            true
-        })
+    map.top_level(map.selection.nodes())
+        .into_iter()
         .map(|n| Target {
             node: n,
             start: map.local_transform(n),

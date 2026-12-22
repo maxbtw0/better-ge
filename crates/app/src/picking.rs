@@ -16,6 +16,35 @@ pub struct Ray {
 }
 
 impl Ray {
+    /// Durch `ndc` (−1…1, y nach oben) einer Kamera in `eye`. `axes`: halbe Bildbreite und -höhe (perspektivisch im
+    /// Abstand 1) und die Blickrichtung.
+    pub fn through(eye: Vec3, [right, up, forward]: [Vec3; 3], ndc: render::glam::Vec2, orthographic: bool) -> Ray {
+        let offset = right * ndc.x + up * ndc.y;
+        if orthographic {
+            Ray { origin: eye + offset, dir: forward }
+        } else {
+            Ray { origin: eye, dir: (forward + offset).normalize() }
+        }
+    }
+
+    /// Schnittpunkt mit der Ebene durch `origin`, nur vor dem Strahlanfang.
+    pub fn plane(&self, origin: Vec3, normal: Vec3) -> Option<Vec3> {
+        let d = self.dir.dot(normal);
+        if d.abs() < 1e-6 {
+            return None;
+        }
+        let t = (origin - self.origin).dot(normal) / d;
+        (t > 0.0).then(|| self.origin + self.dir * t)
+    }
+
+    /// Parameter `s` des Punkts auf der Linie `origin + s·dir`, der dem Strahl am nächsten liegt.
+    pub fn closest_on_line(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let w0 = origin - self.origin;
+        let b = dir.dot(self.dir);
+        let denom = 1.0 - b * b;
+        (denom >= 1e-5).then(|| (b * self.dir.dot(w0) - dir.dot(w0)) / denom)
+    }
+
     #[cfg(test)]
     pub fn at(&self, t: f32) -> Vec3 {
         self.origin + self.dir * t

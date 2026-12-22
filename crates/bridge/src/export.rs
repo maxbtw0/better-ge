@@ -232,11 +232,9 @@ pub fn bone_matrices(map: &MapDocument, shape_node: NodeId, bones: &[Option<Node
 pub fn export(map: &MapDocument, roots: &[NodeId], dir: &Path, session_id: &str) -> Result<(Session, Manifest), BridgeError> {
     std::fs::create_dir_all(dir.join("return")).map_err(|e| BridgeError::io(dir, e))?;
     // Wurzeln: gültig, nicht in einer anderen Wurzel enthalten, in Szenenreihenfolge
-    let mut roots: Vec<NodeId> = if roots.is_empty() { map.roots() } else { roots.iter().copied().filter(|&n| map.is_node(n)).collect() };
+    let mut roots: Vec<NodeId> = if roots.is_empty() { map.roots() } else { map.top_level(roots) };
     roots.sort_by_key(|&n| map.scene_position(n));
     roots.dedup();
-    let all: HashSet<NodeId> = roots.iter().copied().collect();
-    roots.retain(|&r| !std::iter::successors(map.parent(r), |&p| map.parent(p)).any(|a| all.contains(&a)));
     if roots.is_empty() {
         return Err(BridgeError::Nothing);
     }

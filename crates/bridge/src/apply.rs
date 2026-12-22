@@ -1582,7 +1582,8 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
             ParentRef::Created(u) => Some(*created.get(u).ok_or_else(|| BridgeError::Package(format!("Eltern {u} wurde nicht angelegt")))?),
         })
     };
-    for op in &plan.ops {
+    let mut ops = plan.ops.iter().peekable();
+    while let Some(op) = ops.next() {
         match op {
             Op::NewMaterial { uid, id, name, attrs, cmds } => {
                 if map.material(*id).is_some() {
@@ -1652,12 +1653,28 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                 map.execute(c.clone())?;
             }
             Op::Delete { index } => {
-                let d = &plan.deletions[*index];
-                if !d.enabled || !map.is_node(d.node) {
-                    continue;
+                // Aufeinanderfolgende gemeinsam: jede Strukturänderung baut den Szenengraphen neu auf.
+                let mut nodes = Vec::new();
+                let mut next = Some(*index);
+                while let Some(i) = next {
+                    let d = &plan.deletions[i];
+                    if d.enabled && map.is_node(d.node) {
+                        nodes.push(d.node);
+                        session.created_nodes.remove(&d.uid);
+                    }
+                    next = match ops.peek() {
+                        Some(Op::Delete { index }) => {
+                            ops.next();
+                            Some(*index)
+                        }
+                        _ => None,
+                    };
                 }
-                map.execute(Command::DeleteNode { node: d.node })?;
-                session.created_nodes.remove(&d.uid);
+                if !nodes.is_empty() {
+                    changes += map.top_level(&nodes).len();
+                    map.execute(Command::DeleteNodes { nodes })?;
+                }
+                continue;
             }
         }
         changes += 1;

@@ -115,7 +115,7 @@ impl Query {
             Mode::Selection => self.selection.clone(),
         };
         hits.retain(|&n| n != source && map.is_node(n));
-        Ok((source, actions::top_level(map, &hits)))
+        Ok((source, map.top_level(&hits)))
     }
 }
 

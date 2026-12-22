@@ -341,21 +341,8 @@ pub fn detect_fs22(game: &Path) -> PathBuf {
     if sibling.join("data/shaders").is_dir() {
         return sibling;
     }
-    let steam = Path::new(scene::paths::DEFAULT_GAME_DIR).ancestors().nth(2).unwrap();
-    if let Ok(vdf) = std::fs::read_to_string(steam.join("libraryfolders.vdf")) {
-        for line in vdf.lines() {
-            let mut fields = line.split('"');
-            if fields.nth(1) == Some("path") {
-                if let Some(path) = fields.nth(1) {
-                    let candidate = PathBuf::from(path.replace("\\\\", "\\")).join("steamapps/common").join(folder);
-                    if candidate.join("data/shaders").is_dir() {
-                        return candidate;
-                    }
-                }
-            }
-        }
-    }
-    sibling
+    let libraries = scene::paths::steam_libraries(Some(game));
+    libraries.iter().map(|l| l.join("steamapps/common").join(folder)).find(|p| p.join("data/shaders").is_dir()).unwrap_or(sibling)
 }
 
 /// Pfad der Konfigurationsdatei. `BETTEREDITOR_CONFIG` überschreibt ihn (Tests/Benchmarks, ohne die

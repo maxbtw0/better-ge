@@ -508,6 +508,13 @@ impl MapDocument {
         self.graph.pos(id).into_iter().flat_map(|p| self.graph.children_of(Some(p))).map(|c| self.graph.order[c])
     }
 
+    /// Scene nodes of `nodes` without those below another one of them, in the given order.
+    pub fn top_level(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let set: HashSet<NodeId> = nodes.iter().copied().collect();
+        let below = |n| std::iter::successors(self.parent(n), |&p| self.parent(p)).any(|p| set.contains(&p));
+        nodes.iter().copied().filter(|&n| self.is_node(n) && !below(n)).collect()
+    }
+
     /// Scene parent (`None` for top-level nodes and non-nodes).
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
         let p = self.graph.parent_of(self.graph.pos(id)?)?;

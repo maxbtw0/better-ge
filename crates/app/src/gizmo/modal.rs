@@ -221,7 +221,7 @@ impl ModalTransform {
                     if start_ray.dir.dot(normal).abs() < 0.15 || ray.dir.dot(normal).abs() < 0.15 {
                         return None;
                     }
-                    Some(ray_plane(&ray, origin, normal)? - ray_plane(&start_ray, origin, normal)?)
+                    Some(ray.plane(origin, normal)? - start_ray.plane(origin, normal)?)
                 };
                 let screen_move =
                     || (view.right * delta.x - view.up * delta.y) * view.world_per_px(origin);
@@ -231,8 +231,8 @@ impl ModalTransform {
                     Constraint::Axis(i, _) => {
                         let axis = frame.axis(i);
                         let distance = if axis.dot(view.forward).abs() < 0.98 {
-                            closest_on_line(origin, axis, &start_ray)
-                                .zip(closest_on_line(origin, axis, &ray))
+                            start_ray.closest_on_line(origin, axis)
+                                .zip(ray.closest_on_line(origin, axis))
                                 .map(|(start, end)| end - start)
                         } else {
                             None

@@ -448,7 +448,7 @@ fn info_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &
 fn mesh_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &Keybinds) {
     st.mesh_templates.retain(|&n| o.map.is_node(n));
     let templates: Vec<String> = st.mesh_templates.iter().map(|&n| o.map.name(n).to_string()).collect();
-    let sel = crate::actions::top_level(&o.map, o.map.selection.nodes());
+    let sel = o.map.top_level(o.map.selection.nodes());
     let mut take = false;
     let m = &mut st.cfg.mesh_opts;
     section(ui, "mesh", "Mesh", true, |ui| {

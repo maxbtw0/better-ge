@@ -23,7 +23,7 @@ pub fn selection(map: &MapDocument, path: &Path, bundle: bool) -> Result<()> {
     }) {
         return Err("Eine referenzierte I3D darf nicht überschrieben werden".into());
     }
-    let roots = actions::top_level(map, map.selection.nodes());
+    let roots = map.top_level(map.selection.nodes());
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     match ext.as_str() {
         "i3d" => {

@@ -5,29 +5,9 @@ use std::collections::HashSet;
 
 use scene::{Command, MapDocument, NodeId, SceneClipboard, SceneError};
 
-/// Nur die obersten ausgewählten Nodes (Nodes, deren Vorfahr ebenfalls ausgewählt ist, entfallen).
-pub fn top_level(map: &MapDocument, nodes: &[NodeId]) -> Vec<NodeId> {
-    let set: HashSet<NodeId> = nodes.iter().copied().collect();
-    nodes
-        .iter()
-        .copied()
-        .filter(|&n| map.is_node(n))
-        .filter(|&n| {
-            let mut p = map.parent(n);
-            while let Some(q) = p {
-                if set.contains(&q) {
-                    return false;
-                }
-                p = map.parent(q);
-            }
-            true
-        })
-        .collect()
-}
-
 /// Löscht die Auswahl (ein Undo-Schritt). Gibt die Anzahl gelöschter Teilbäume zurück.
 pub fn delete_selection(map: &mut MapDocument) -> Result<usize, SceneError> {
-    let nodes = top_level(map, map.selection.nodes());
+    let nodes = map.top_level(map.selection.nodes());
     if nodes.is_empty() {
         return Ok(0);
     }
@@ -38,11 +18,11 @@ pub fn delete_selection(map: &mut MapDocument) -> Result<usize, SceneError> {
 }
 
 pub fn copy_selection(map: &MapDocument) -> Result<SceneClipboard, SceneError> {
-    map.copy_subtrees(&top_level(map, map.selection.nodes()))
+    map.copy_subtrees(&map.top_level(map.selection.nodes()))
 }
 
 pub fn duplicate_selection(map: &mut MapDocument) -> Result<(), SceneError> {
-    let roots = top_level(map, map.selection.nodes());
+    let roots = map.top_level(map.selection.nodes());
     let clipboard = map.copy_subtrees(&roots)?;
     let targets: Vec<_> = roots.iter().map(|&n| (map.parent(n), Some(n))).collect();
     let created = map.insert_copies("Duplizieren", &clipboard, &targets)?;
@@ -65,7 +45,7 @@ pub fn paste_nodes(map: &mut MapDocument, clipboard: &SceneClipboard) -> Result<
 }
 
 pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
-    let nodes = top_level(map, map.selection.nodes());
+    let nodes = map.top_level(map.selection.nodes());
     let visible: Vec<_> = nodes.into_iter().filter(|&node| map.is_visible(node)).collect();
     if !visible.is_empty() {
         map.execute_all("Ausblenden", visible.into_iter().map(|node| Command::SetVisibility { node, visible: false }))?;
@@ -200,7 +180,7 @@ mod tests {
         let l0 = map.find_by_name("LOD0").unwrap();
         let before = map.document().to_bytes().unwrap();
         map.selection.set([lod, l0]);
-        assert_eq!(top_level(&map, map.selection.nodes()), vec![lod]);
+        assert_eq!(map.top_level(map.selection.nodes()), vec![lod]);
         assert_eq!(delete_selection(&mut map).unwrap(), 1);
         assert!(!map.is_node(l0) && map.selection.is_empty());
         assert_eq!(map.undo_label(), Some("Löschen"));

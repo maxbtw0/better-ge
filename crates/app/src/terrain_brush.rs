@@ -769,7 +769,7 @@ impl BrushState {
                 })
             }
             BrushTab::Mesh => {
-                let sel: Vec<NodeId> = crate::actions::top_level(&o.map, o.map.selection.nodes());
+                let sel: Vec<NodeId> = o.map.top_level(o.map.selection.nodes());
                 (!sel.is_empty()).then(|| {
                     self.mesh_templates = sel;
                     format!("{} Vorlage(n) aus der Auswahl übernommen", self.mesh_templates.len())

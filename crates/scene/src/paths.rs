@@ -5,6 +5,26 @@ use std::path::{Component, Path, PathBuf};
 /// Default FS25 install directory (Steam).
 pub const DEFAULT_GAME_DIR: &str = "C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25";
 
+/// Paths of the `path` entries of a Steam `libraryfolders.vdf`.
+pub fn parse_library_folders(vdf: &str) -> Vec<PathBuf> {
+    let path = |line: &str| {
+        let value = line.trim().strip_prefix("\"path\"")?.trim();
+        Some(PathBuf::from(value.strip_prefix('"')?.strip_suffix('"')?.replace("\\\\", "\\")))
+    };
+    vdf.lines().filter_map(path).collect()
+}
+
+/// Steam libraries: the default ones, the one `game` lies in and those registered there (may repeat or be missing).
+pub fn steam_libraries(game: Option<&Path>) -> Vec<PathBuf> {
+    let mut libraries = vec![PathBuf::from("C:/Program Files (x86)/Steam"), PathBuf::from("C:/Program Files/Steam")];
+    let steamapps = game.and_then(|g| g.ancestors().find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))));
+    libraries.extend(steamapps.and_then(Path::parent).map(Path::to_path_buf));
+    let registered = libraries.iter().filter_map(|l| std::fs::read_to_string(l.join("steamapps/libraryfolders.vdf")).ok());
+    let registered: Vec<PathBuf> = registered.flat_map(|vdf| parse_library_folders(&vdf)).collect();
+    libraries.extend(registered);
+    libraries
+}
+
 /// Where `$data` points to and which directories must never be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathConfig {
@@ -154,6 +174,12 @@ fn is_within(path: &str, dir: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_library_folders_are_read() {
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"S:\\\\SteamLibrary\"\n\t}\n}";
+        assert_eq!(parse_library_folders(vdf), [PathBuf::from("C:\\Program Files (x86)\\Steam"), PathBuf::from("S:\\SteamLibrary")]);
+    }
 
     #[test]
     fn resolve_paths() {

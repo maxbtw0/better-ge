@@ -584,7 +584,7 @@ impl BetterGeApp {
     /// Datei → In Blender öffnen (`selection`: nur die ausgewählten Teilbäume).
     fn open_in_blender(&mut self, ctx: &egui::Context, selection: bool) {
         let Some(o) = self.panels.open.as_ref() else { return };
-        let roots = if selection { actions::top_level(&o.map, o.map.selection.nodes()) } else { Vec::new() };
+        let roots = if selection { o.map.top_level(o.map.selection.nodes()) } else { Vec::new() };
         if selection && roots.is_empty() {
             return;
         }

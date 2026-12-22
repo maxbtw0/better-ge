@@ -111,7 +111,6 @@ pub struct SplineView {
     pub cvs: Vec<Vec3>,
     pub eps: Vec<Vec3>,
     pub distances: Vec<f32>,
-    pub length: f32,
     pub polyline: Vec<Vec3>,
     /// Polylinien-Index jedes EP.
     pub ep_index: Vec<usize>,
@@ -132,7 +131,6 @@ impl SplineView {
             world,
             eps: curve.edit_points(),
             distances: curve.ep_distances(),
-            length: curve.length(),
             polyline: curve.polyline(PER_SEGMENT),
             cvs,
         })
@@ -174,27 +172,14 @@ pub fn hit_test(views: &[SplineView], view: &View, mouse: Vec2, opts: PointOptio
     best.map(|b| b.1)
 }
 
-fn ray_plane(ray: &Ray, origin: Vec3, normal: Vec3) -> Option<Vec3> {
-    let denom = ray.dir.dot(normal);
-    if denom.abs() < 1e-6 {
-        return None;
-    }
-    let t = (origin - ray.origin).dot(normal) / denom;
-    (t > 0.0).then(|| ray.origin + ray.dir * t)
-}
-
 /// Punkt auf der senkrechten Geraden durch `p`, der dem Strahl am nächsten liegt.
 fn closest_on_vertical(p: Vec3, ray: &Ray) -> Option<Vec3> {
-    let (d1, d2) = (Vec3::Y, ray.dir);
-    let r = p - ray.origin;
-    let (a, b, e) = (1.0, d1.dot(d2), d2.dot(d2));
-    let denom = a * e - b * b;
-    if denom.abs() < 1e-6 {
-        return None;
-    }
-    let (c, f) = (d1.dot(r), d2.dot(r));
-    let s = (b * f - c * e) / denom;
-    Some(p + Vec3::Y * s)
+    ray.closest_on_line(p, Vec3::Y).map(|s| p + Vec3::Y * s)
+}
+
+/// Ebene, in der ein Punkt gezogen wird: waagerecht, bei streifendem Blick die Bildebene.
+fn drag_plane(view: &View, ray: &Ray) -> Vec3 {
+    if ray.dir.y.abs() > 0.08 { Vec3::Y } else { -view.forward }
 }
 
 impl PointDrag {
@@ -203,9 +188,8 @@ impl PointDrag {
         if self.vertical {
             return closest_on_vertical(self.start, &ray).map(|p| Vec3::new(self.start.x, p.y + self.grab.y, self.start.z));
         }
-        // waagerecht; bei streifendem Blick in der Bildebene
-        let normal = if ray.dir.y.abs() > 0.08 { Vec3::Y } else { -view.forward };
-        ray_plane(&ray, self.start, normal).map(|p| {
+        let normal = drag_plane(view, &ray);
+        ray.plane(self.start, normal).map(|p| {
             let q = p + self.grab;
             if normal == Vec3::Y { Vec3::new(q.x, self.start.y, q.z) } else { q }
         })
@@ -268,8 +252,7 @@ impl SplineViewState {
                 closest_on_vertical(start, &view.ray(p)).map_or(Vec3::ZERO, |q| Vec3::new(0.0, start.y - q.y, 0.0))
             } else {
                 let ray = view.ray(p);
-                let normal = if ray.dir.y.abs() > 0.08 { Vec3::Y } else { -view.forward };
-                ray_plane(&ray, start, normal).map_or(Vec3::ZERO, |q| start - q)
+                ray.plane(start, drag_plane(view, &ray)).map_or(Vec3::ZERO, |q| start - q)
             };
             o.map.begin_transaction("Spline-Punkt verschieben");
             self.drag = Some(PointDrag { handle: h, start, grab, vertical, world_inv: sv.world.inverse(), cancelled: false });

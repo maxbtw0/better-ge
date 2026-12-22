@@ -138,7 +138,7 @@ impl Bench {
             0 => actions::duplicate_selection(map),
             3 => actions::delete_selection(map).map(|_| ()),
             5 => actions::hide_selection(map),
-            7 => actions::move_nodes(map, &actions::top_level(map, &selected), actions::DropTarget::Into(None)).map(|_| ()),
+            7 => actions::move_nodes(map, &map.top_level(&selected), actions::DropTarget::Into(None)).map(|_| ()),
             10 => map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).map(|_| ()),
             12 => {
                 let node = map.materials()[0].node;
