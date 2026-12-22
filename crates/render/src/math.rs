@@ -12,6 +12,11 @@ pub fn perspective_reverse_z(fov_y_radians: f32, aspect: f32, z_near: f32) -> Ma
     Mat4::perspective_infinite_reverse_rh(fov_y_radians, aspect.max(1e-6), z_near)
 }
 
+/// Die 8 Ecken eines Quaders.
+pub(crate) fn box_corners(a: Vec3, b: Vec3) -> [Vec3; 8] {
+    std::array::from_fn(|i| Vec3::select(glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0), b, a))
+}
+
 /// Kameradaten, die der Renderer pro Frame braucht (unabhängig von der UI).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraParams {

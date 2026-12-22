@@ -787,7 +787,7 @@ fn material_packs() -> Result<()> {
                         if let Some(ids) = out.get_raw(n, "materialIds") {
                             assert_eq!(
                                 mesh.subsets.len(),
-                                ids.split_whitespace().count(),
+                                i3dxml::id_list(ids).count(),
                                 "shape {id}"
                             );
                         }

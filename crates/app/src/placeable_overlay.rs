@@ -101,16 +101,10 @@ impl PlaceableViewState {
             let bbox = *self.boxes.entry(t.node).or_insert_with(|| triggers::local_box(&o.map, t.node));
             match bbox {
                 Some((lo, hi)) => {
-                    let c: Vec<Vec3> = (0..8)
-                        .map(|i| m.transform_point3(Vec3::new(if i & 1 != 0 { hi.x } else { lo.x }, if i & 2 != 0 { hi.y } else { lo.y }, if i & 4 != 0 { hi.z } else { lo.z })))
-                        .collect();
-                    for i in 0..8usize {
-                        for bit in [1usize, 2, 4] {
-                            if i & bit == 0 {
-                                if let (Some(p), Some(q)) = (proj(c[i]), proj(c[i | bit])) {
-                                    painter.line_segment([p, q], stroke);
-                                }
-                            }
+                    let corners = scene::math::box_corners(lo, hi).map(|p| m.transform_point3(p));
+                    for [a, b] in scene::math::box_edges(&corners) {
+                        if let (Some(p), Some(q)) = (proj(a), proj(b)) {
+                            painter.line_segment([p, q], stroke);
                         }
                     }
                     let top = m.transform_point3(Vec3::new((lo.x + hi.x) * 0.5, hi.y, (lo.z + hi.z) * 0.5));

@@ -19,8 +19,31 @@ mod widgets;
 use keyboard::KeyboardPreview;
 use widgets::{card, hint, row, toggle_row};
 
-#[derive(Clone, PartialEq)]
-pub struct Settings {
+/// Alle Felder des Entwurfs; jedes gibt es unter demselben Namen in [`AppConfig`].
+macro_rules! settings {
+    ($($(#[$meta:meta])* pub $field:ident: $ty:ty,)*) => {
+        #[derive(Clone, PartialEq)]
+        pub struct Settings {
+            $($(#[$meta])* pub $field: $ty,)*
+        }
+
+        impl From<&AppConfig> for Settings {
+            fn from(config: &AppConfig) -> Self {
+                Self { $($field: config.$field.clone(),)* }.checked()
+            }
+        }
+
+        impl Settings {
+            pub fn write_to(&self, config: &mut AppConfig) {
+                let checked = self.clone().checked();
+                $(config.$field = checked.$field;)*
+                config.fs22_dir = normalize_game_dir(&config.fs22_dir);
+            }
+        }
+    };
+}
+
+settings! {
     pub appearance: Appearance,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
@@ -69,107 +92,11 @@ pub struct Settings {
     pub gizmo: GizmoSettings,
 }
 
-impl From<&AppConfig> for Settings {
-    fn from(config: &AppConfig) -> Self {
-        Self {
-            appearance: config.appearance.clone(),
-            nav_scheme: config.nav_scheme,
-            nav_speed: config.nav_speed,
-            blender_transforms: config.blender_transforms,
-            blender_z_up_keys: config.blender_z_up_keys,
-            transform_guides: config.transform_guides,
-            show_grid: config.show_grid,
-            show_axes: config.show_axes,
-            selection_display: config.selection_display,
-            selection_color: config.selection_color,
-            show_polycount: config.show_polycount,
-            use_view_distance: config.use_view_distance,
-            gpu_backend: config.gpu_backend,
-            vsync: config.vsync,
-            texture_max_size: config.texture_max_size,
-            undo_steps: config.undo_steps.clamp(1, 256),
-            continuous_repaint: config.continuous_repaint,
-            keybinds: config.keybinds.clone(),
-            toolbar: config.toolbar.clone(),
-            game_dir: config.game_dir.clone(),
-            fs22_dir: config.fs22_dir.clone(),
-            blender_path: config.blender_path.clone(),
-            show_terrain: config.show_terrain,
-            hide_decal_meshes: config.hide_decal_meshes,
-            textures: config.textures,
-            normal_maps: config.normal_maps,
-            normal_map_directx: config.normal_map_directx,
-            terrain_textures: config.terrain_textures,
-            terrain_fallback_layer: config.terrain_fallback_layer.clone(),
-            ground_detail: config.ground_detail,
-            ground_parallax: config.ground_parallax,
-            plow_share: config.plow_share,
-            show_foliage: config.show_foliage,
-            foliage_distance: config.foliage_distance,
-            weather: config.weather,
-            shadows: config.shadows,
-            shadow_resolution: config.shadow_resolution,
-            shadow_distance: config.shadow_distance,
-            shadow_foliage: config.shadow_foliage,
-            soft_shadows: config.soft_shadows,
-            ge_lighting: config.ge_lighting,
-            terrain_detail: config.terrain_detail,
-            quality_profile: config.quality_profile,
-            texture_streaming: config.texture_streaming,
-            texture_budget_mb: config.texture_budget_mb,
-            gizmo: config.gizmo,
-        }
-    }
-}
-
 impl Settings {
-    pub fn write_to(&self, config: &mut AppConfig) {
-        config.appearance.clone_from(&self.appearance);
-        config.nav_scheme = self.nav_scheme;
-        config.nav_speed = self.nav_speed;
-        config.blender_transforms = self.blender_transforms;
-        config.blender_z_up_keys = self.blender_z_up_keys;
-        config.transform_guides = self.transform_guides;
-        config.show_grid = self.show_grid;
-        config.show_axes = self.show_axes;
-        config.selection_display = self.selection_display;
-        config.selection_color = self.selection_color;
-        config.show_polycount = self.show_polycount;
-        config.use_view_distance = self.use_view_distance;
-        config.gpu_backend = self.gpu_backend;
-        config.vsync = self.vsync;
-        config.texture_max_size = self.texture_max_size;
-        config.undo_steps = self.undo_steps.clamp(1, 256);
-        config.continuous_repaint = self.continuous_repaint;
-        config.keybinds.clone_from(&self.keybinds);
-        config.toolbar.clone_from(&self.toolbar);
-        config.game_dir.clone_from(&self.game_dir);
-        config.fs22_dir = normalize_game_dir(&self.fs22_dir);
-        config.blender_path.clone_from(&self.blender_path);
-        config.show_terrain = self.show_terrain;
-        config.hide_decal_meshes = self.hide_decal_meshes;
-        config.textures = self.textures;
-        config.normal_maps = self.normal_maps;
-        config.normal_map_directx = self.normal_map_directx;
-        config.terrain_textures = self.terrain_textures;
-        config.terrain_fallback_layer.clone_from(&self.terrain_fallback_layer);
-        config.ground_detail = self.ground_detail;
-        config.ground_parallax = self.ground_parallax;
-        config.plow_share = self.plow_share;
-        config.show_foliage = self.show_foliage;
-        config.foliage_distance = self.foliage_distance;
-        config.weather = self.weather;
-        config.shadows = self.shadows;
-        config.shadow_resolution = self.shadow_resolution;
-        config.shadow_distance = self.shadow_distance;
-        config.shadow_foliage = self.shadow_foliage;
-        config.soft_shadows = self.soft_shadows;
-        config.ge_lighting = self.ge_lighting;
-        config.terrain_detail = self.terrain_detail;
-        config.quality_profile = self.quality_profile;
-        config.texture_streaming = self.texture_streaming;
-        config.texture_budget_mb = self.texture_budget_mb.clamp(*TEXTURE_BUDGET.start(), *TEXTURE_BUDGET.end());
-        config.gizmo = self.gizmo;
+    fn checked(mut self) -> Self {
+        self.undo_steps = self.undo_steps.clamp(1, 256);
+        self.texture_budget_mb = self.texture_budget_mb.clamp(*TEXTURE_BUDGET.start(), *TEXTURE_BUDGET.end());
+        self
     }
 
     fn profile_values(&self) -> ProfileValues {

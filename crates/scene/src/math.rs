@@ -8,6 +8,23 @@
 
 use glam::{Mat3, Mat4, Vec3};
 
+/// Axis-aligned box (min, max) of points, `None` without points.
+pub fn bounds3(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+    let mut points = points.into_iter();
+    let first = points.next()?;
+    Some(points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+}
+
+/// Corners of a box; bit 0/1/2 of the index selects `hi` for x/y/z.
+pub fn box_corners(lo: Vec3, hi: Vec3) -> [Vec3; 8] {
+    std::array::from_fn(|i| Vec3::select(glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0), hi, lo))
+}
+
+/// The 12 edges between [`box_corners`].
+pub fn box_edges(corners: &[Vec3; 8]) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+    (0..8usize).flat_map(move |i| [1, 2, 4].into_iter().filter(move |bit| i & bit == 0).map(move |bit| [corners[i], corners[i | bit]]))
+}
+
 /// Local transform of a scene node as written in the i3d.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {

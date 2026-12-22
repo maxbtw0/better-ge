@@ -514,8 +514,7 @@ impl TerrainData {
 fn transform_aabb(m: &Mat4, a: Vec3, b: Vec3) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
-    for i in 0..8 {
-        let p = Vec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z });
+    for p in crate::math::box_corners(a, b) {
         let w = m.transform_point3(p);
         lo = lo.min(w);
         hi = hi.max(w);

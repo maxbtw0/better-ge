@@ -367,10 +367,7 @@ fn canonical(v: [u32; 3]) -> [u32; 3] {
 
 /// Bounding Sphere [H]: Mittelpunkt der AABB, Radius = größter Abstand.
 pub fn bounding_sphere(pos: impl Iterator<Item = Vec3> + Clone) -> [f32; 4] {
-    let (lo, hi) = pos.clone().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)));
-    if lo.x > hi.x {
-        return [0.0; 4];
-    }
+    let Some((lo, hi)) = scene::math::bounds3(pos.clone()) else { return [0.0; 4] };
     let c = (lo + hi) * 0.5;
     let r = pos.map(|p| p.distance(c)).fold(0.0f32, f32::max);
     [c.x, c.y, c.z, r]

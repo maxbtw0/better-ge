@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
-use render::glam::{Vec2, Vec3};
+use render::glam::Vec3;
 use scene::{MapDocument, NodeKind, OpenOptions};
 
 #[derive(Clone)]
@@ -43,9 +43,9 @@ impl MarkerIcons {
         let doc = MapDocument::open_with(&path, OpenOptions { paths: map.path_config().clone(), load_shapes: true }).map_err(|e| e.to_string())?;
         let shape = doc.nodes_of_kind(NodeKind::Shape).next().ok_or("kein Shape")?;
         let mesh = doc.mesh(shape).ok_or("Mesh fehlt")?;
-        let (lo, hi) = bounds3(&mesh.positions).ok_or("leeres Mesh")?;
+        let (lo, hi) = scene::math::bounds3(mesh.positions.iter().map(|&p| p.into())).ok_or("leeres Mesh")?;
         let uvs = mesh.uvs[0].as_ref().ok_or("ohne UVs")?;
-        let (uv_lo, uv_hi) = bounds2(uvs).ok_or("ohne UVs")?;
+        let (uv_lo, uv_hi) = scene::fields::geom::bounds(&uvs.iter().map(|&p| p.into()).collect::<Vec<_>>()).ok_or("ohne UVs")?;
         let world = doc.world_matrix(shape).ok_or("keine Matrix")?;
         let offset = world.transform_point3((lo + hi) * 0.5);
         let ext = (hi - lo).abs();
@@ -85,18 +85,6 @@ fn load_additive(ctx: &egui::Context, path: &Path) -> Result<TextureHandle, Stri
         .collect();
     let image = ColorImage { size: [w as usize, h as usize], pixels, source_size: egui::vec2(w as f32, h as f32) };
     Ok(ctx.load_texture(format!("marker:{}", path.display()), image, TextureOptions::LINEAR))
-}
-
-fn bounds3(p: &[[f32; 3]]) -> Option<(Vec3, Vec3)> {
-    let mut it = p.iter().map(|&v| Vec3::from(v));
-    let f = it.next()?;
-    Some(it.fold((f, f), |(a, b), v| (a.min(v), b.max(v))))
-}
-
-fn bounds2(p: &[[f32; 2]]) -> Option<(Vec2, Vec2)> {
-    let mut it = p.iter().map(|&v| Vec2::from(v));
-    let f = it.next()?;
-    Some(it.fold((f, f), |(a, b), v| (a.min(v), b.max(v))))
 }
 
 #[cfg(test)]

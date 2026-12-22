@@ -137,11 +137,8 @@ impl DecalBounds {
         let b = t.model.transform_point3(Vec3::new(bx, h1, bz));
         let c = (a + b) * 0.5;
         // Weltmatrix kann drehen: Radius über alle 8 Ecken
-        let mut r = 0f32;
-        for i in 0..8 {
-            let p = Vec3::new(if i & 1 == 0 { ax } else { bx }, if i & 2 == 0 { h0 } else { h1 }, if i & 4 == 0 { az } else { bz });
-            r = r.max(t.model.transform_point3(p).distance(c));
-        }
+        let corners = crate::math::box_corners(Vec3::new(ax, h0, az), Vec3::new(bx, h1, bz));
+        let r = corners.iter().map(|&p| t.model.transform_point3(p).distance(c)).fold(0f32, f32::max);
         c.extend(r)
     }
 }

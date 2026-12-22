@@ -169,7 +169,5 @@ pub fn triggers(map: &MapDocument, x: &PlaceableXml) -> Vec<Trigger> {
 /// Lokale Bounding-Box (min, max) des Meshes eines Shape-Nodes.
 pub fn local_box(map: &MapDocument, node: NodeId) -> Option<(glam::Vec3, glam::Vec3)> {
     let m = map.mesh(node)?;
-    let mut it = m.positions.iter().map(|&p| glam::Vec3::from(p));
-    let first = it.next()?;
-    Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+    crate::math::bounds3(m.positions.iter().map(|&p| p.into()))
 }

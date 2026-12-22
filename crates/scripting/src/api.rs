@@ -463,9 +463,7 @@ fn get_bounding_sphere(n: usize) -> PyResult<Option<(f32, f32, f32, f32)>> {
 }
 
 fn aabb(points: &[[f32; 3]]) -> Option<(Vec3, Vec3)> {
-    let mut it = points.iter().map(|p| Vec3::from(*p));
-    let first = it.next()?;
-    Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+    scene::math::bounds3(points.iter().map(|&p| p.into()))
 }
 
 #[pyfunction(name = "getBoundingBox")]
@@ -473,24 +471,13 @@ fn get_bounding_box(n: usize) -> PyResult<Option<(V3, V3)>> {
     ctx(|c| {
         let root = node(c, n)?;
         let to_local = frame(c, Some(n))?.inverse();
-        let mut bounds: Option<(Vec3, Vec3)> = None;
+        let mut corners = Vec::new();
         for &id in c.map.subtree(root) {
-            let Some(mesh) = mesh_of(c, id) else { continue };
-            let Some((lo, hi)) = aabb(&mesh.positions) else { continue };
+            let Some((lo, hi)) = mesh_of(c, id).and_then(|m| aabb(&m.positions)) else { continue };
             let m = to_local * c.map.world_matrix(id).unwrap_or(Mat4::IDENTITY);
-            for i in 0..8 {
-                let corner = Vec3::new(
-                    if i & 1 == 0 { lo.x } else { hi.x },
-                    if i & 2 == 0 { lo.y } else { hi.y },
-                    if i & 4 == 0 { lo.z } else { hi.z },
-                );
-                let p = m.transform_point3(corner);
-                bounds = Some(match bounds {
-                    None => (p, p),
-                    Some((a, b)) => (a.min(p), b.max(p)),
-                });
-            }
+            corners.extend(scene::math::box_corners(lo, hi).map(|p| m.transform_point3(p)));
         }
+        let bounds = scene::math::bounds3(corners);
         Ok(bounds.map(|(a, b)| (v3(a), v3(b))))
     })
 }

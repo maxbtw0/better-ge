@@ -175,18 +175,8 @@ impl AreaShape {
         match *self {
             AreaShape::Quad(q) => (0..4).map(|i| [q[i], q[(i + 1) % 4]]).collect(),
             AreaShape::Box { start, end_local: e } => {
-                let c: Vec<Vec3> = (0..8)
-                    .map(|i| start.transform_point3(Vec3::new(if i & 1 != 0 { e.x } else { 0.0 }, if i & 2 != 0 { e.y } else { 0.0 }, if i & 4 != 0 { e.z } else { 0.0 })))
-                    .collect();
-                let mut out = Vec::new();
-                for i in 0..8usize {
-                    for bit in [1usize, 2, 4] {
-                        if i & bit == 0 {
-                            out.push([c[i], c[i | bit]]);
-                        }
-                    }
-                }
-                out
+                let corners = crate::math::box_corners(Vec3::ZERO, e).map(|p| start.transform_point3(p));
+                crate::math::box_edges(&corners).collect()
             }
         }
     }
