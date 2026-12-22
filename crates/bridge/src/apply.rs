@@ -7,7 +7,7 @@ use std::path::Path;
 use glam::{Mat4, Vec3};
 use scene::attributes::{self, FieldKind, FieldValue};
 use scene::math::fmt_g;
-use scene::{Command, MapDocument, NodeId, NodeKind, Transform};
+use scene::{Command, MapDocument, NewNode, NewParent, NodeId, NodeKind, Transform, UserAttrEdit};
 use serde_json::Value;
 
 use crate::display::{normalize_skin, NO_SKIN};
@@ -1575,6 +1575,7 @@ fn merge_new_materials(map: &mut MapDocument, session: &mut Session, plan: &Plan
 fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Applied, BridgeError> {
     let mut created: HashMap<String, NodeId> = HashMap::new();
     let mut changes = 0;
+    let mut user_attributes = Vec::new();
     let resolve = |p: &ParentRef, created: &HashMap<String, NodeId>| -> Result<Option<NodeId>, BridgeError> {
         Ok(match p {
             ParentRef::Scene => None,
@@ -1616,10 +1617,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
             }
             Op::UserAttr { node, name, value } => {
                 let node = resolve(node, &created)?.ok_or(BridgeError::Stale)?;
-                match value {
-                    Some((kind, v)) => map.set_user_attribute(node, name, kind, v)?,
-                    None => map.remove_user_attribute(node, name)?,
-                }
+                user_attributes.push(UserAttrEdit { node, name: name.clone(), value: value.clone() });
             }
             Op::Bones { node, bones } => {
                 let node = resolve(node, &created)?.ok_or(BridgeError::Stale)?;
@@ -1636,18 +1634,40 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                     map.execute(Command::SetInstanceParameter { shape, material_index: p.material_index, name: p.name, value: Some(p.value) })?;
                 }
             }
-            Op::Create { uid, parent, tag, attrs } => {
-                let parent = resolve(parent, &created)?;
-                let out = map.execute(Command::CreateNode { parent, index: None, tag: tag.clone(), attrs: attrs.clone() })?;
-                let node = out.created.ok_or_else(|| BridgeError::Package(format!("{tag} nicht angelegt")))?;
-                created.insert(uid.clone(), node);
-                session.created_nodes.insert(uid.clone(), node);
-            }
-            Op::Move { node, parent } => {
-                let parent = resolve(parent, &created)?;
-                if map.parent(*node) != parent {
-                    map.execute(Command::MoveNode { node: *node, new_parent: parent, index: None, keep_world: false })?;
+            // Aufeinanderfolgende Strukturänderungen gemeinsam
+            Op::Create { .. } => {
+                let mut uids: Vec<&String> = Vec::new();
+                let mut index: HashMap<&String, usize> = HashMap::new();
+                let mut nodes = Vec::new();
+                let mut next = Some(op);
+                while let Some(Op::Create { uid, parent, tag, attrs }) = next {
+                    let parent = match parent {
+                        ParentRef::Created(u) if index.contains_key(u) => NewParent::Created(index[u]),
+                        p => NewParent::Node(resolve(p, &created)?),
+                    };
+                    index.insert(uid, nodes.len());
+                    uids.push(uid);
+                    nodes.push(NewNode { parent, tag: tag.clone(), attrs: attrs.clone() });
+                    next = ops.next_if(|op| matches!(op, Op::Create { .. }));
                 }
+                for (uid, node) in uids.iter().zip(map.create_nodes("Anlegen", &nodes)?) {
+                    created.insert((*uid).clone(), node);
+                    session.created_nodes.insert((*uid).clone(), node);
+                }
+                changes += nodes.len();
+                continue;
+            }
+            Op::Move { .. } => {
+                let mut moves = Vec::new();
+                let mut next = Some(op);
+                while let Some(Op::Move { node, parent }) = next {
+                    moves.push((*node, resolve(parent, &created)?));
+                    next = ops.next_if(|op| matches!(op, Op::Move { .. }));
+                }
+                changes += moves.len();
+                moves.retain(|(node, parent)| map.parent(*node) != *parent);
+                map.reparent_nodes("Verschieben", &moves)?;
+                continue;
             }
             Op::Node(c) => {
                 map.execute(c.clone())?;
@@ -1678,6 +1698,9 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
             }
         }
         changes += 1;
+    }
+    if !user_attributes.is_empty() {
+        map.edit_user_attributes("Benutzerattribut", &user_attributes)?;
     }
     for (uid, id) in &plan.new_meshes {
         session.created_meshes.insert(uid.clone(), *id);

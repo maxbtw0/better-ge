@@ -104,25 +104,6 @@ impl FieldSet {
 }
 
 impl MapDocument {
-    /// `nodeId` → `<UserAttribute>`-Element (einmal aufbauen statt je Node suchen).
-    fn user_attribute_index(&self) -> HashMap<u32, NodeId> {
-        let d = self.document();
-        let Some(ua) = d.find(d.root(), "UserAttributes") else { return HashMap::new() };
-        d.children(ua)
-            .filter(|&c| d.tag(c) == "UserAttribute")
-            .filter_map(|c| Some((d.get_raw(c, "nodeId")?.trim().parse().ok()?, c)))
-            .collect()
-    }
-
-    fn user_attrs_of(&self, index: &HashMap<u32, NodeId>, node: NodeId) -> Vec<(String, String)> {
-        let Some(&el) = self.node_id_attr(node).and_then(|id| index.get(&id)) else { return Vec::new() };
-        let d = self.document();
-        d.children(el)
-            .filter(|&c| d.tag(c) == "Attribute")
-            .map(|c| (self.attr(c, "name").unwrap_or_default(), self.attr(c, "value").unwrap_or_default()))
-            .collect()
-    }
-
     /// Feld-Wurzel: erster Scene-Node (Pre-Order) mit UserAttribute `onCreate = "FieldUtil.onCreate"`.
     pub fn fields_root(&self) -> Option<NodeId> {
         let d = self.document();
@@ -159,41 +140,46 @@ impl MapDocument {
         let Some(root) = self.fields_root() else { return FieldSet::default() };
         let mut set = FieldSet { root: Some(root), ..Default::default() };
         for (i, node) in self.children(root).into_iter().enumerate() {
-            let attributes = self.user_attrs_of(&index, node);
-            let get = |k: &str| attributes.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-            let Some(poly_path) = get("polygonIndex") else {
-                set.others.push(node);
-                continue;
-            };
-            let polygon = self.node_by_relative_path(node, &poly_path);
-            let points = polygon
-                .map(|p| {
-                    self.children(p)
-                        .into_iter()
-                        .map(|c| FieldPoint { node: c, world: self.world_matrix(c).map_or(Vec3::ZERO, |m| m.w_axis.truncate()) })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let name_indicator = get("nameIndicatorIndex").and_then(|p| self.node_by_relative_path(node, &p));
-            let teleport_indicator = get("teleportIndicatorIndex").and_then(|p| self.node_by_relative_path(node, &p));
-            let note = name_indicator.and_then(|n| {
-                let c = self.children(n);
-                (c.len() == 1 && self.tag(c[0]) == "Note").then(|| c[0])
-            });
-            set.fields.push(Field {
-                node,
-                name: self.name(node),
-                index: i,
-                world: self.world_matrix(node).map_or(Vec3::ZERO, |m| m.w_axis.truncate()),
-                polygon,
-                points,
-                name_indicator,
-                teleport_indicator,
-                note,
-                attributes,
-            });
+            match self.read_field(&index, i, node) {
+                Some(field) => set.fields.push(field),
+                None => set.others.push(node),
+            }
         }
         set
+    }
+
+    /// Ein Kind der Feld-Wurzel an Stelle `i`; `None` ohne `polygonIndex`.
+    pub(super) fn read_field(&self, index: &HashMap<u32, NodeId>, i: usize, node: NodeId) -> Option<Field> {
+        let attributes: Vec<_> = self.user_attributes_in(index, node).into_iter().map(|a| (a.name, a.value)).collect();
+        let get = |k: &str| attributes.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let poly_path = get("polygonIndex")?;
+        let polygon = self.node_by_relative_path(node, &poly_path);
+        let points = polygon
+            .map(|p| {
+                self.children(p)
+                    .into_iter()
+                    .map(|c| FieldPoint { node: c, world: self.world_matrix(c).map_or(Vec3::ZERO, |m| m.w_axis.truncate()) })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name_indicator = get("nameIndicatorIndex").and_then(|p| self.node_by_relative_path(node, &p));
+        let teleport_indicator = get("teleportIndicatorIndex").and_then(|p| self.node_by_relative_path(node, &p));
+        let note = name_indicator.and_then(|n| {
+            let c = self.children(n);
+            (c.len() == 1 && self.tag(c[0]) == "Note").then(|| c[0])
+        });
+        Some(Field {
+            node,
+            name: self.name(node),
+            index: i,
+            world: self.world_matrix(node).map_or(Vec3::ZERO, |m| m.w_axis.truncate()),
+            polygon,
+            points,
+            name_indicator,
+            teleport_indicator,
+            note,
+            attributes,
+        })
     }
 
     /// Feld, zu dem `node` gehört (der Node selbst oder ein Vorfahre mit `polygonIndex`).

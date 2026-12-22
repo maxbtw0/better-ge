@@ -6,12 +6,20 @@ use super::{geom, note_text, Field, FIELDS_ROOT_CALLBACK};
 use crate::command::Command;
 use crate::document::MapDocument;
 use crate::math::{fmt_vec3, Transform};
-use crate::{NodeId, SceneError};
+use crate::{NewNode, NewParent, NodeId, SceneError, UserAttrEdit};
 
 type Result<T> = std::result::Result<T, SceneError>;
 
 /// Terrainhöhe an Welt-x/z.
 pub type HeightFn<'a> = &'a dyn Fn(f32, f32) -> Option<f32>;
+
+fn tg(parent: NewParent, name: &str, translation: Vec3) -> NewNode {
+    let mut attrs = vec![("name".to_string(), name.to_string())];
+    if translation != Vec3::ZERO {
+        attrs.push(("translation".into(), fmt_vec3(translation)));
+    }
+    NewNode { parent, tag: "TransformGroup".into(), attrs }
+}
 
 impl MapDocument {
     fn world_of(&self, n: NodeId) -> Mat4 {
@@ -23,14 +31,6 @@ impl MapDocument {
         parent.map_or(world, |p| self.world_of(p).inverse().transform_point3(world))
     }
 
-    fn create_tg(&mut self, parent: Option<NodeId>, name: &str, translation: Vec3) -> Result<NodeId> {
-        let mut attrs = vec![("name".to_string(), name.to_string())];
-        if translation != Vec3::ZERO {
-            attrs.push(("translation".into(), fmt_vec3(translation)));
-        }
-        Ok(self.execute(Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs })?.created.expect("created"))
-    }
-
     /// GE „Feld-Rootnode erstellen“: `fields` unter dem obersten Node `gameplay` (sonst unter der Szene) mit
     /// UserAttribute `onCreate`. Existiert schon eine Wurzel, wird sie zurückgegeben.
     pub fn create_fields_root(&mut self) -> Result<NodeId> {
@@ -39,7 +39,7 @@ impl MapDocument {
         }
         let parent = self.roots().into_iter().find(|&n| self.name(n) == "gameplay");
         self.with_transaction("Feld-Wurzel erstellen", |m| {
-            let root = m.create_tg(parent, "fields", Vec3::ZERO)?;
+            let root = m.create_nodes("Feld-Wurzel erstellen", &[tg(NewParent::Node(parent), "fields", Vec3::ZERO)])?[0];
             m.set_user_attribute(root, "onCreate", "scriptCallback", FIELDS_ROOT_CALLBACK)?;
             Ok(root)
         })
@@ -68,17 +68,18 @@ impl MapDocument {
         let name = self.next_field_name();
         let field = self.with_transaction("Feld erstellen", |m| {
             let root = m.create_fields_root()?;
-            let field = m.create_tg(Some(root), &name, m.local_pos(Some(root), center))?;
-            let poly = m.create_tg(Some(field), "polygonPoints", Vec3::ZERO)?;
-            for (i, &p) in points.iter().enumerate() {
-                let local = m.local_pos(Some(poly), p);
-                m.create_tg(Some(poly), &format!("point{}", i + 1), local)?;
-            }
-            let ind = m.create_tg(Some(field), "nameIndicator", Vec3::ZERO)?;
             let area = geom::area_ha(&points.iter().map(|p| Vec2::new(p.x, p.z)).collect::<Vec<_>>());
-            m.execute(Command::CreateNode {
-                parent: Some(ind),
-                index: None,
+            let place = m.local_pos(Some(root), center);
+            let to_field = (m.world_of(root) * Mat4::from_translation(place)).inverse();
+            let (field, polygon, indicator) = (NewParent::Created(0), NewParent::Created(1), NewParent::Created(2));
+            let mut nodes = vec![
+                tg(NewParent::Node(Some(root)), &name, place),
+                tg(field, "polygonPoints", Vec3::ZERO),
+                tg(field, "nameIndicator", Vec3::ZERO),
+                tg(field, "teleportIndicator", Vec3::ZERO),
+            ];
+            nodes.push(NewNode {
+                parent: indicator,
                 tag: "Note".into(),
                 attrs: vec![
                     ("name".into(), "Note".into()),
@@ -86,18 +87,19 @@ impl MapDocument {
                     ("color".into(), "4278190080".into()),
                     ("fixedSize".into(), "true".into()),
                 ],
-            })?;
-            m.create_tg(Some(field), "teleportIndicator", Vec3::ZERO)?;
-            for (k, t, v) in [
+            });
+            nodes.extend(points.iter().enumerate().map(|(i, &p)| tg(polygon, &format!("point{}", i + 1), to_field.transform_point3(p))));
+            let field = m.create_nodes("Feld erstellen", &nodes)?[0];
+            let attributes = [
                 ("angle", "integer", "0"),
                 ("missionAllowed", "boolean", "true"),
                 ("missionOnlyGrass", "boolean", "false"),
                 ("nameIndicatorIndex", "string", "1"),
                 ("polygonIndex", "string", "0"),
                 ("teleportIndicatorIndex", "string", "2"),
-            ] {
-                m.set_user_attribute(field, k, t, v)?;
-            }
+            ];
+            let edits = attributes.map(|(k, t, v)| UserAttrEdit { node: field, name: k.into(), value: Some((t.into(), v.into())) });
+            m.edit_user_attributes("Feld erstellen", &edits)?;
             Ok::<_, SceneError>(field)
         })?;
         self.selection.set([field]);
@@ -106,7 +108,10 @@ impl MapDocument {
 
     fn field_or_err(&self, node: NodeId) -> Result<Field> {
         let f = self.field_of(node).ok_or_else(|| SceneError::Invalid("kein Feld ausgewählt".into()))?;
-        self.field_set().fields.into_iter().find(|x| x.node == f).ok_or_else(|| SceneError::Invalid("Feld liegt nicht unter der Feld-Wurzel".into()))
+        let root = self.fields_root().filter(|&r| self.parent(f) == Some(r));
+        let index = root.and_then(|r| self.children_iter(r).position(|c| c == f));
+        let field = index.and_then(|i| self.read_field(&self.user_attribute_index(), i, f));
+        field.ok_or_else(|| SceneError::Invalid("Feld liegt nicht unter der Feld-Wurzel".into()))
     }
 
     /// Setzt den Feld-Node auf `target` (Welt), alle Kinder behalten ihre Weltlage.
@@ -222,27 +227,6 @@ impl MapDocument {
             m.execute(Command::DeleteNodes { nodes: removed })?;
             m.rename_field_points(f.node)?;
             m.align_field_points(f.node, height)?;
-            m.update_field_note(f.node)?;
-            Ok(n)
-        })
-    }
-
-    /// Polygonpunkt einfügen (nach Punkt `after`, Weltposition).
-    pub fn insert_field_point(&mut self, field: NodeId, after: usize, world: Vec3) -> Result<NodeId> {
-        let f = self.field_or_err(field)?;
-        let poly = f.polygon.ok_or_else(|| SceneError::Invalid("Feld ohne polygonPoints".into()))?;
-        let local = self.local_pos(Some(poly), world);
-        self.with_transaction("Punkt einfügen", |m| {
-            let n = m
-                .execute(Command::CreateNode {
-                    parent: Some(poly),
-                    index: Some((after + 1).min(f.points.len())),
-                    tag: "TransformGroup".into(),
-                    attrs: vec![("name".into(), "point".into()), ("translation".into(), fmt_vec3(local))],
-                })?
-                .created
-                .expect("created");
-            m.rename_field_points(f.node)?;
             m.update_field_note(f.node)?;
             Ok(n)
         })

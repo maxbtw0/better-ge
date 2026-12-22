@@ -10,7 +10,10 @@
 //! Writing follows GE: a value equal to the default removes the attribute ([`FieldKind::Bool`] with
 //! `always` is the exception: GE writes `castsShadows`/`receiveShadows` on every shape).
 
+use std::collections::{BTreeMap, HashMap};
+
 use crate::command::Command;
+use crate::history;
 use crate::document::MapDocument;
 use crate::graph::NodeKind;
 use crate::math::fmt_g;
@@ -377,6 +380,22 @@ pub struct UserAttr {
 /// Types of user attributes seen in mapUS (GE's choice list).
 pub const USER_ATTR_TYPES: &[&str] = &["boolean", "integer", "float", "string", "scriptCallback"];
 
+/// Change of a user attribute: (type, value), or `None` to remove it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserAttrEdit {
+    pub node: NodeId,
+    pub name: String,
+    pub value: Option<(String, String)>,
+}
+
+fn user_attribute_node_id(d: &i3dxml::Document, el: NodeId) -> Option<u32> {
+    d.get_raw(el, "nodeId")?.trim().parse().ok()
+}
+
+fn find_user_attribute(d: &i3dxml::Document, el: NodeId, name: &str) -> Option<NodeId> {
+    d.children(el).find(|&c| d.tag(c) == "Attribute" && d.get(c, "name").unwrap_or_default() == name)
+}
+
 impl MapDocument {
     /// Typed value of a simple field.
     pub fn field_value(&self, node: NodeId, spec: &FieldSpec) -> FieldValue {
@@ -572,17 +591,45 @@ impl MapDocument {
         d.find(d.root(), "UserAttributes")
     }
 
+    /// `nodeId` → `<UserAttribute>` element.
+    pub(crate) fn user_attribute_index(&self) -> HashMap<u32, NodeId> {
+        let d = self.document();
+        let mut out = HashMap::new();
+        for c in self.user_attributes_el().into_iter().flat_map(|ua| d.children(ua)).filter(|&c| d.tag(c) == "UserAttribute") {
+            if let Some(id) = user_attribute_node_id(d, c) {
+                out.entry(id).or_insert(c);
+            }
+        }
+        out
+    }
+
     /// `<UserAttribute nodeId=…>` element of a scene node.
     pub fn user_attribute_element(&self, node: NodeId) -> Option<NodeId> {
-        let id = self.node_id_attr(node)?.to_string();
+        let id = self.node_id_attr(node)?;
         let d = self.document();
-        let ua = self.user_attributes_el()?;
-        d.children(ua).find(|&c| d.tag(c) == "UserAttribute" && d.get_raw(c, "nodeId") == Some(id.as_str()))
+        d.children(self.user_attributes_el()?).find(|&c| d.tag(c) == "UserAttribute" && user_attribute_node_id(d, c) == Some(id))
+    }
+
+    /// [`user_attributes`](Self::user_attributes) of many nodes.
+    pub fn user_attributes_of(&self, nodes: &[NodeId]) -> Vec<Vec<UserAttr>> {
+        if let [node] = nodes {
+            return vec![self.user_attributes(*node)];
+        }
+        let index = self.user_attribute_index();
+        nodes.iter().map(|&n| self.user_attributes_in(&index, n)).collect()
+    }
+
+    pub(crate) fn user_attributes_in(&self, index: &HashMap<u32, NodeId>, node: NodeId) -> Vec<UserAttr> {
+        let el = self.node_id_attr(node).and_then(|id| index.get(&id));
+        el.map_or_else(Vec::new, |&el| self.read_user_attributes(el))
     }
 
     /// User attributes of a scene node in document order.
     pub fn user_attributes(&self, node: NodeId) -> Vec<UserAttr> {
-        let Some(el) = self.user_attribute_element(node) else { return Vec::new() };
+        self.user_attribute_element(node).map_or_else(Vec::new, |el| self.read_user_attributes(el))
+    }
+
+    fn read_user_attributes(&self, el: NodeId) -> Vec<UserAttr> {
         let d = self.document();
         d.children(el)
             .filter(|&c| d.tag(c) == "Attribute")
@@ -595,76 +642,110 @@ impl MapDocument {
             .collect()
     }
 
-    /// Add or change a user attribute (one undo step). Creates `<UserAttributes>` (end of the file) and the
-    /// node's `<UserAttribute>` (sorted by nodeId) if needed; new attributes are inserted alphabetically [H: order
-    /// as in mapUS].
+    /// Add or change a user attribute (one undo step), see [`edit_user_attributes`](Self::edit_user_attributes).
     pub fn set_user_attribute(&mut self, node: NodeId, name: &str, kind: &str, value: &str) -> Result<(), SceneError> {
-        if self.kind(node) == NodeKind::ReferenceNode {
-            return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
-        }
-        if name.trim().is_empty() {
-            return Err(SceneError::Invalid("empty user attribute name".into()));
-        }
-        let nid = self.node_id_attr(node).ok_or_else(|| SceneError::Invalid("node has no nodeId".into()))?;
-        if let Some(a) = self.user_attributes(node).into_iter().find(|a| a.name == name) {
-            return self
-                .execute_all(
-                    "Benutzerattribut",
-                    [
-                        Command::SetAttribute { node: a.element, name: "type".into(), value: Some(kind.into()) },
-                        Command::SetAttribute { node: a.element, name: "value".into(), value: Some(value.into()) },
-                    ],
-                )
-                .map(|_| ());
-        }
-        self.with_transaction("Benutzerattribut", |doc| {
-            let root = doc.document().root();
-            let ua = match doc.user_attributes_el() {
-                Some(u) => u,
-                None => doc
-                    .execute(Command::CreateNode { parent: Some(root), index: None, tag: "UserAttributes".into(), attrs: Vec::new() })?
-                    .created
-                    .expect("created"),
-            };
-            let el = match doc.user_attribute_element(node) {
-                Some(e) => e,
-                None => {
-                    let d = doc.document();
-                    let at = d
-                        .children(ua)
-                        .filter(|&c| d.tag(c) == "UserAttribute")
-                        .take_while(|&c| d.get_raw(c, "nodeId").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v < nid))
-                        .count();
-                    doc.execute(Command::CreateNode {
-                        parent: Some(ua),
-                        index: Some(at),
-                        tag: "UserAttribute".into(),
-                        attrs: vec![("nodeId".into(), nid.to_string())],
-                    })?
-                    .created
-                    .expect("created")
-                }
-            };
-            let at = doc.user_attributes(node).iter().take_while(|a| a.name.as_str() < name).count();
-            doc.execute(Command::CreateNode {
-                parent: Some(el),
-                index: Some(at),
-                tag: "Attribute".into(),
-                attrs: vec![("name".into(), name.into()), ("type".into(), kind.into()), ("value".into(), value.into())],
-            })?;
-            Ok(())
-        })    }
+        self.edit_user_attributes("Benutzerattribut", &[UserAttrEdit { node, name: name.into(), value: Some((kind.into(), value.into())) }])
+    }
 
     /// Remove a user attribute (and the then empty `<UserAttribute>`), one undo step.
     pub fn remove_user_attribute(&mut self, node: NodeId, name: &str) -> Result<(), SceneError> {
-        if self.kind(node) == NodeKind::ReferenceNode {
-            return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
+        self.edit_user_attributes("Benutzerattribut entfernen", &[UserAttrEdit { node, name: name.into(), value: None }])
+    }
+
+    /// Add, change and remove user attributes of any number of nodes in one edit. Creates `<UserAttributes>` (end of the
+    /// file) and `<UserAttribute>` (sorted by nodeId) where needed; new attributes are inserted alphabetically [H: order
+    /// as in mapUS]. A `<UserAttribute>` left empty is removed.
+    pub fn edit_user_attributes(&mut self, label: &str, edits: &[UserAttrEdit]) -> Result<(), SceneError> {
+        let index = self.user_attribute_index();
+        // per node, sorted by nodeId
+        let mut nodes: BTreeMap<u32, (Option<NodeId>, Vec<&UserAttrEdit>)> = BTreeMap::new();
+        let mut set = Vec::new();
+        let mut structural = false;
+        for e in edits {
+            if self.kind(e.node) == NodeKind::ReferenceNode {
+                return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
+            }
+            if e.name.trim().is_empty() {
+                return Err(SceneError::Invalid("empty user attribute name".into()));
+            }
+            let id = self.node_id_attr(e.node).ok_or_else(|| SceneError::Invalid("node has no nodeId".into()))?;
+            let element = index.get(&id).copied();
+            let old = element.and_then(|el| find_user_attribute(self.document(), el, &e.name));
+            match (old, &e.value) {
+                (Some(node), Some((kind, value))) => {
+                    for (name, value) in [("type", kind), ("value", value)] {
+                        set.push(Command::SetAttribute { node, name: name.into(), value: Some(value.clone()) });
+                    }
+                }
+                (None, None) => return Err(SceneError::Invalid(format!("no user attribute {:?}", e.name))),
+                _ => structural = true,
+            }
+            nodes.entry(id).or_insert((element, Vec::new())).1.push(e);
         }
-        let attrs = self.user_attributes(node);
-        let Some(a) = attrs.iter().find(|a| a.name == name) else {
-            return Err(SceneError::Invalid(format!("no user attribute {name:?}")));
-        };
-        let target = if attrs.len() == 1 { self.user_attribute_element(node).expect("exists") } else { a.element };
-        self.execute_all("Benutzerattribut entfernen", [Command::DeleteNode { node: target }]).map(|_| ())
+        if !structural {
+            return self.execute_all(label, set).map(|_| ());
+        }
+
+        let d = self.document();
+        let container = self.user_attributes_el();
+        let mut slots = Vec::new();
+        history::parent_slots(d, container.unwrap_or(d.root()), &mut slots);
+        for el in nodes.values().filter_map(|n| n.0) {
+            history::subtree_slots(d, el, &mut slots);
+        }
+        // For every place the largest nodeId up to there: new entries go before the first larger one.
+        let mut largest: Vec<u32> = container.map_or_else(Vec::new, |ua| {
+            d.children(ua).filter(|&c| d.tag(c) == "UserAttribute").map(|c| user_attribute_node_id(d, c).unwrap_or(u32::MAX)).collect()
+        });
+        for i in 1..largest.len() {
+            largest[i] = largest[i].max(largest[i - 1]);
+        }
+        self.edit_structure(label, slots, |d| {
+            let container = match container {
+                Some(ua) => ua,
+                None => {
+                    let ua = d.create_element("UserAttributes");
+                    d.append_child(d.root(), ua)?;
+                    ua
+                }
+            };
+            let mut places: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+            for (id, (element, _)) in nodes.iter_mut().filter(|(_, n)| n.0.is_none()) {
+                let el = d.create_element_with("UserAttribute", &[("nodeId", &id.to_string())]);
+                places.entry(largest.partition_point(|l| l < id)).or_default().push(el);
+                *element = Some(el);
+            }
+            for (at, new) in places.iter().rev() {
+                d.insert_children(container, *at, new)?;
+            }
+            let mut removed = Vec::new();
+            for (element, edits) in nodes.values() {
+                let el = element.expect("created above");
+                let mut gone = Vec::new();
+                for e in edits {
+                    let old = find_user_attribute(d, el, &e.name).filter(|a| !gone.contains(a));
+                    match (old, &e.value) {
+                        (Some(a), Some((kind, value))) => {
+                            d.set(a, "type", kind);
+                            d.set(a, "value", value);
+                        }
+                        (Some(a), None) => gone.push(a),
+                        (None, Some((kind, value))) => {
+                            let at = d.children(el).take_while(|&c| d.get(c, "name").is_some_and(|n| *n < *e.name)).count();
+                            let a = d.create_element_with("Attribute", &[("name", &e.name), ("type", kind), ("value", value)]);
+                            d.insert_child(el, at, a)?;
+                        }
+                        (None, None) => {}
+                    }
+                }
+                if d.children(el).all(|c| gone.contains(&c)) {
+                    removed.push(el);
+                } else {
+                    removed.extend(gone);
+                }
+            }
+            d.remove_elements(&removed)?;
+            Ok(())
+        })
     }
 }

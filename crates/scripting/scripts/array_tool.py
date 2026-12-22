@@ -159,17 +159,14 @@ def plan(node, s):
     return out
 
 
-def build(node, matrices, group, created):
-    """Legt die Kopien an; neue Top-Level-Nodes landen in `created`. Gibt die Kopien zurück."""
-    parent = ge.getParent(node)
-    container = None
-    if group and matrices:
-        container = ge.createTransformGroup(ge.getName(node) + "_array", parent)
-        created.append(container)
-    copies = ge.duplicateTo(node, matrices, container)
-    if container is None:
-        created.extend(copies)
-    return copies
+def build(sources, plans, group, created):
+    """Legt die Kopien aller Quellen an; neue Top-Level-Nodes landen in `created`. Gibt die Kopien je Quelle zurück."""
+    items = [(n, p, ge.getName(n) + "_array" if group and p else None) for n, p in zip(sources, plans)]
+    out = []
+    for copies, container in ge.duplicateManyTo(items):
+        created.extend([container] if container is not None else copies)
+        out.append(copies)
+    return out
 
 
 def main():
@@ -202,7 +199,7 @@ def main():
             ge.setWorldMatrices([c for cs in current for c in cs], [m for matrices in plans for m in matrices])
         else:
             clear()
-            state["copies"] = [build(n, p, s.group, state["created"]) for n, p in zip(sources, plans)]
+            state["copies"] = build(sources, plans, s.group, state["created"])
             state["signature"] = signature
         ge.setSelection(sources)
         total = sum(len(p) for p in plans)

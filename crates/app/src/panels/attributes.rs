@@ -143,6 +143,21 @@ fn edit_each(map: &mut MapDocument, node: NodeId, label: &str, mut edit: impl Fn
     run(map.with_transaction(label, |map| nodes.into_iter().try_for_each(|node| edit(map, node))));
 }
 
+/// Benutzerattribut `name` aller bearbeiteten Knoten: `edit` macht aus dem bisherigen das neue (Typ, Wert).
+fn edit_user_attribute(map: &mut MapDocument, node: NodeId, name: &str, edit: impl Fn(Option<&scene::UserAttr>) -> Option<(String, String)>) {
+    let nodes = edit_nodes(map, &node).into_owned();
+    let mut edits = Vec::with_capacity(nodes.len());
+    for (node, attrs) in nodes.iter().zip(map.user_attributes_of(&nodes)) {
+        let old = attrs.iter().find(|a| a.name == name);
+        let value = edit(old);
+        if old.is_some() || value.is_some() {
+            edits.push(scene::UserAttrEdit { node: *node, name: name.into(), value });
+        }
+    }
+    let label = if edits.iter().all(|e| e.value.is_none()) { "Benutzerattribut entfernen" } else { "Benutzerattribut" };
+    run(map.edit_user_attributes(label, &edits));
+}
+
 /// Einzeiliges Textfeld, das erst bei Enter/Fokusverlust einen Wert liefert (Esc verwirft).
 pub fn commit_edit(ui: &mut egui::Ui, id: egui::Id, current: &str, width: f32) -> Option<String> {
     edit_text(ui, id, current, width, "", false)
@@ -1017,8 +1032,8 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     }
     let count = nodes.len();
     let mut attrs = BTreeMap::new();
-    for &n in nodes.iter() {
-        for a in map.user_attributes(n) {
+    for of_node in map.user_attributes_of(&nodes) {
+        for a in of_node {
             let row = attrs.entry(a.name).or_insert_with(|| UserRow {
                 kind: a.kind.clone(),
                 value: a.value.clone(),
@@ -1046,24 +1061,13 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
                 }
             });
             if let Some(kind) = kind.as_ref().filter(|_| kind != before) {
-                edit_each(map, node, "Benutzerattribut", |map, n| {
-                    let old = map.user_attributes(n).into_iter().find(|attr| attr.name == *name);
-                    map.set_user_attribute(n, name, kind, old.as_ref().map_or(a.value.as_str(), |v| v.value.as_str()))
-                });
+                edit_user_attribute(map, node, name, |old| Some((kind.clone(), old.map_or(&a.value, |o| &o.value).clone())));
             }
             if let Some(v) = edit_text(ui, ui.id().with(("uval", node, name)), &a.value, 200.0, "Unterschiedlich", a.mixed_value || a.count != count) {
-                edit_each(map, node, "Benutzerattribut", |map, n| {
-                    let old = map.user_attributes(n).into_iter().find(|attr| attr.name == *name);
-                    map.set_user_attribute(n, name, old.as_ref().map_or(a.kind.as_str(), |v| v.kind.as_str()), &v)
-                });
+                edit_user_attribute(map, node, name, |old| Some((old.map_or(&a.kind, |o| &o.kind).clone(), v.clone())));
             }
             if ui.small_button(icons::X).on_hover_text("Benutzerattribut entfernen").clicked() {
-                edit_each(map, node, "Benutzerattribut entfernen", |map, n| {
-                    if map.user_attributes(n).iter().any(|attr| attr.name == *name) {
-                        map.remove_user_attribute(n, name)?;
-                    }
-                    Ok(())
-                });
+                edit_user_attribute(map, node, name, |_| None);
             }
             ui.end_row();
         }
@@ -1079,7 +1083,7 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
         let ok = !name.is_empty() && !attrs.contains_key(&name);
         if ui.add_enabled(ok, egui::Button::new(icons::PLUS).small()).on_hover_text("Benutzerattribut hinzufügen").clicked() {
             let value = std::mem::take(&mut st.new_user_value);
-            edit_each(map, node, "Benutzerattribut", |map, n| map.set_user_attribute(n, &name, USER_ATTR_TYPES[t], &value));
+            edit_user_attribute(map, node, &name, |_| Some((USER_ATTR_TYPES[t].into(), value.clone())));
             st.new_user_name.clear();
         }
         ui.end_row();

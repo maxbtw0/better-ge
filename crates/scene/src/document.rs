@@ -79,6 +79,32 @@ pub struct SaveReport {
     pub deleted_weights: Vec<PathBuf>,
 }
 
+/// Copies of `source` behind `after` or at the end of `parent`, see [`MapDocument::insert_placed`].
+#[derive(Clone, Debug)]
+pub struct PlacedCopies {
+    pub source: NodeId,
+    pub parent: Option<NodeId>,
+    pub after: Option<NodeId>,
+    /// World matrix of each copy.
+    pub matrices: Vec<Mat4>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NewParent {
+    /// `None`: `<Scene>`
+    Node(Option<NodeId>),
+    /// Index of an earlier entry of the same call.
+    Created(usize),
+}
+
+/// A node for [`MapDocument::create_nodes`].
+#[derive(Clone, Debug)]
+pub struct NewNode {
+    pub parent: NewParent,
+    pub tag: String,
+    pub attrs: Vec<(String, String)>,
+}
+
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
 /// [`NodeId`]s (arena ids of the i3d document, valid until the node is deleted).
 pub struct MapDocument {
@@ -866,6 +892,13 @@ impl MapDocument {
         }
     }
 
+    /// Record a structural edit of the elements `slots` as (part of) one undo step.
+    pub(crate) fn edit_structure<T>(&mut self, label: &str, slots: Vec<NodeId>, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        let (out, delta) = history::record(&mut self.doc, slots, true, Vec::new(), f)?;
+        self.record_edit(label, delta);
+        Ok(out)
+    }
+
     pub(crate) fn record_raster_edit(&mut self, label: &str, delta: crate::terrain_edit::RasterDelta) {
         self.revision += 1;
         match &mut self.history.open {
@@ -1026,64 +1059,169 @@ impl MapDocument {
         clipboard: &SceneClipboard,
         targets: &[(Option<NodeId>, Option<NodeId>)],
     ) -> Result<Vec<NodeId>> {
-        self.insert_series(label, clipboard, targets, 1)
+        self.insert_groups(label, &[(clipboard, targets, 1)]).map(|mut created| created.remove(0))
     }
 
-    /// [`insert_copies`](Self::insert_copies) `count` times, each round behind the previous one.
-    pub fn insert_series(
-        &mut self,
-        label: &str,
-        clipboard: &SceneClipboard,
-        targets: &[(Option<NodeId>, Option<NodeId>)],
-        count: usize,
-    ) -> Result<Vec<NodeId>> {
-        if targets.len() != clipboard.len() {
-            return Err(SceneError::Invalid("Anzahl der Einfügeziele passt nicht zur Auswahl".into()));
+    /// Copies of several nodes at world matrices, in one undo step with two edits however many there are.
+    pub fn insert_placed(&mut self, label: &str, copies: &[PlacedCopies]) -> Result<Vec<Vec<NodeId>>> {
+        let clipboards = copies.iter().map(|c| self.copy_subtrees(&[c.source])).collect::<Result<Vec<_>>>()?;
+        let targets: Vec<_> = copies.iter().map(|c| [(c.parent, c.after)]).collect();
+        let groups: Vec<_> = clipboards.iter().zip(&targets).zip(copies).map(|((clip, target), c)| (clip, &target[..], c.matrices.len())).collect();
+        self.with_transaction(label, |map| {
+            let created = map.insert_groups(label, &groups)?;
+            let placed = created.iter().flatten().copied().zip(copies.iter().flat_map(|c| c.matrices.iter().copied()));
+            map.set_world_matrices(placed)?;
+            Ok(created)
+        })
+    }
+
+    /// Set the world matrices of nodes, none of them inside another, in one edit.
+    pub fn set_world_matrices(&mut self, matrices: impl IntoIterator<Item = (NodeId, Mat4)>) -> Result<()> {
+        let mut inverse: HashMap<Option<NodeId>, Mat4> = HashMap::new();
+        let mut nodes = Vec::new();
+        for (node, m) in matrices {
+            let parent = self.parent(node);
+            let inverse = inverse.entry(parent).or_insert_with(|| parent.and_then(|p| self.world_matrix(p)).unwrap_or(Mat4::IDENTITY).inverse());
+            nodes.push((node, Transform::from_matrix(&(*inverse * m))));
         }
-        if clipboard.is_empty() || count == 0 {
-            return Ok(Vec::new());
+        if nodes.is_empty() {
+            return Ok(());
         }
-        let mut destinations = Vec::with_capacity(targets.len());
-        let mut slots = Vec::new();
-        for &(parent, after) in targets {
-            if let Some(parent) = parent {
-                self.check_node(parent)?;
+        self.execute(Command::SetTransforms { nodes }).map(|_| ())
+    }
+
+    /// Insert every clipboard at its targets the given number of times. Returns the copies of each.
+    fn insert_groups(&mut self, label: &str, groups: &[(&SceneClipboard, &[(Option<NodeId>, Option<NodeId>)], usize)]) -> Result<Vec<Vec<NodeId>>> {
+        let mut destinations = Vec::with_capacity(groups.len());
+        for (clipboard, targets, _) in groups {
+            if targets.len() != clipboard.len() {
+                return Err(SceneError::Invalid("Anzahl der Einfügeziele passt nicht zur Auswahl".into()));
             }
-            let parent = self.scene_parent_el(parent)?;
-            if let Some(sibling) = after {
-                self.check_node(sibling)?;
-                if self.doc.parent(sibling) != Some(parent) {
-                    return Err(SceneError::Invalid("Einfügeziel liegt in einem anderen Teilbaum".into()));
+            let mut places = Vec::with_capacity(targets.len());
+            for &(parent, after) in *targets {
+                if let Some(parent) = parent {
+                    self.check_node(parent)?;
                 }
+                let parent = self.scene_parent_el(parent)?;
+                if let Some(sibling) = after {
+                    self.check_node(sibling)?;
+                    if self.doc.parent(sibling) != Some(parent) {
+                        return Err(SceneError::Invalid("Einfügeziel liegt in einem anderen Teilbaum".into()));
+                    }
+                }
+                places.push((parent, after));
             }
-            destinations.push((parent, after));
+            destinations.push(places);
         }
-        for parent in destinations.iter().map(|d| d.0).collect::<HashSet<_>>() {
+        if groups.iter().all(|(clipboard, _, count)| clipboard.is_empty() || *count == 0) {
+            return Ok(vec![Vec::new(); groups.len()]);
+        }
+        let mut slots = Vec::new();
+        for parent in destinations.iter().flatten().map(|d| d.0).collect::<HashSet<_>>() {
             history::parent_slots(&self.doc, parent, &mut slots);
         }
-        if clipboard.has_user_attributes() {
+        if groups.iter().any(|g| g.0.has_user_attributes()) {
             let root = self.doc.root();
             let container = self.doc.find(root, "UserAttributes").unwrap_or(root);
             history::parent_slots(&self.doc, container, &mut slots);
         }
-        // Raw attributes can have supplied explicit IDs since the last creation.
-        let max_id = self.graph.node_id.iter().copied().flatten().max().unwrap_or(0).max(self.max_node_id);
-        let ((created, max_id), delta) = history::record(&mut self.doc, slots, true, Vec::new(), |doc| {
-            let mut all = Vec::with_capacity(count * destinations.len());
-            let mut next = max_id;
-            for _ in 0..count {
-                let (created, id) = clipboard.insert(doc, &destinations, next)?;
-                next = id;
-                for ((_, after), &node) in destinations.iter_mut().zip(&created) {
-                    *after = after.map(|_| node);
+        let mut next = self.last_node_id();
+        let created = self.edit_structure(label, slots, |doc| {
+            let mut created = Vec::with_capacity(groups.len());
+            for ((clipboard, _, count), places) in groups.iter().zip(&mut destinations) {
+                let mut all = Vec::with_capacity(count * places.len());
+                for _ in 0..*count {
+                    let (nodes, id) = clipboard.insert(doc, places, next)?;
+                    next = id;
+                    for ((_, after), &node) in places.iter_mut().zip(&nodes) {
+                        *after = after.map(|_| node);
+                    }
+                    all.extend(nodes);
                 }
-                all.extend(created);
+                created.push(all);
             }
-            Ok::<_, SceneError>((all, next))
+            Ok(created)
         })?;
-        self.max_node_id = max_id;
-        self.record_edit(label, delta);
+        self.max_node_id = next;
         Ok(created)
+    }
+
+    /// Raw attributes can have supplied explicit IDs since the last creation.
+    fn last_node_id(&self) -> u32 {
+        self.graph.node_id.iter().copied().flatten().max().unwrap_or(0).max(self.max_node_id)
+    }
+
+    /// Create many nodes at the end of their parents in one edit, see [`Command::CreateNode`].
+    pub fn create_nodes(&mut self, label: &str, nodes: &[NewNode]) -> Result<Vec<NodeId>> {
+        if nodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slots = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, n) in nodes.iter().enumerate() {
+            match n.parent {
+                NewParent::Node(p) => {
+                    let parent = self.scene_parent_el(p)?;
+                    if seen.insert(parent) {
+                        history::parent_slots(&self.doc, parent, &mut slots);
+                    }
+                }
+                NewParent::Created(p) if p < i => {}
+                NewParent::Created(_) => return Err(SceneError::Invalid("Eltern müssen vor den Kindern stehen".into())),
+            }
+        }
+        let scene = self.graph.scene;
+        let explicit = nodes.iter().flat_map(|n| &n.attrs).filter(|(k, _)| k == "nodeId").filter_map(|(_, v)| v.parse().ok()).max();
+        let mut next = self.last_node_id().max(explicit.unwrap_or(0));
+        let created = self.edit_structure(label, slots, |d| {
+            let mut created: Vec<NodeId> = Vec::with_capacity(nodes.len());
+            for n in nodes {
+                let parent = match n.parent {
+                    NewParent::Node(p) => p.or(scene).expect("checked above"),
+                    NewParent::Created(i) => created[i],
+                };
+                let el = d.create_element(&n.tag);
+                for (k, v) in &n.attrs {
+                    d.set(el, k, v);
+                }
+                if d.get_raw(el, "nodeId").is_none() {
+                    next += 1;
+                    d.set(el, "nodeId", &next.to_string());
+                }
+                d.append_child(parent, el)?;
+                created.push(el);
+            }
+            Ok(created)
+        })?;
+        self.max_node_id = next;
+        Ok(created)
+    }
+
+    /// Move each node to the end of its new parent in one edit and keep the local transforms.
+    pub fn reparent_nodes(&mut self, label: &str, moves: &[(NodeId, Option<NodeId>)]) -> Result<()> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        let persp = self.persp_camera().filter(|_| self.pin_persp);
+        let mut slots = Vec::new();
+        let mut targets = Vec::with_capacity(moves.len());
+        for &(node, parent) in moves {
+            self.check_node(node)?;
+            if persp == Some(node) {
+                return Err(SceneError::Invalid("Die Editor-Kamera bleibt am Ende der Szene.".into()));
+            }
+            let parent = self.scene_parent_el(parent)?;
+            history::structural_slots(&self.doc, node, &mut slots);
+            history::parent_slots(&self.doc, parent, &mut slots);
+            targets.push((node, parent));
+        }
+        self.edit_structure(label, slots, |d| {
+            for (node, parent) in targets {
+                let end = d.children(parent).filter(|&c| c != node).count();
+                d.move_node(node, parent, end)?;
+            }
+            Ok(())
+        })
     }
 
     /// Move a block of scene nodes to one parent, preserving each node's original world transform.

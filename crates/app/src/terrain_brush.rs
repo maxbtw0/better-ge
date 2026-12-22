@@ -5,12 +5,12 @@
 //! (Höhe, Textur, Foliage mit Wachstumszustand, Info-Wert), Strg+Mausrad ändert die Größe. Ein Strich ist ein
 //! Undo-Schritt. Die Operationen liegen in [`scene::brush`], das Fenster in [`crate::panels::terrain_brush`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use render::glam::{Mat4, Quat, Vec2, Vec3};
 use scene::brush::{self as sb, BitsMatch, PaintFilter, PaintOp, PlaneCondition, PlanePaint};
-use scene::{Command as SceneCommand, NodeId, PlaneKind, Transform};
+use scene::{Command as SceneCommand, NodeId, PlaneKind};
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::View;
@@ -865,6 +865,9 @@ impl BrushState {
         let b = dab.brush;
         if !add {
             let Some(t) = s.target else { return Ok(()) };
+            // Kopien liegen genau an ihrem gemerkten Platz (Zentimeter)
+            let place = |p: Vec2| (p * 100.0).round().as_ivec2();
+            let mut removed = HashSet::new();
             let mut hit = Vec::new();
             for c in o.map.children(t) {
                 let Some(w) = o.map.world_matrix(c) else { continue };
@@ -872,10 +875,11 @@ impl BrushState {
                 let f = b.falloff(p);
                 if f > 0.0 && sb::hash01(c.index() as i64, 7, dab.seed) < sb::rate(b.opacity * f, dab.dt) {
                     hit.push(c);
-                    s.placed.retain(|q| q.0.distance(p) > 0.01);
+                    removed.insert(place(p));
                 }
             }
             if !hit.is_empty() {
+                s.placed.retain(|q| !removed.contains(&place(q.0)));
                 o.map.execute(SceneCommand::DeleteNodes { nodes: hit }).map_err(|e| e.to_string())?;
             }
             return Ok(());
@@ -898,7 +902,7 @@ impl BrushState {
                 t
             }
         };
-        let inv = o.map.world_matrix(target).unwrap_or(Mat4::IDENTITY).inverse();
+        let mut copies: Vec<scene::PlacedCopies> = Vec::new();
         let (lo, hi) = (m.min_dist.max(0.0), m.max_dist.max(m.min_dist));
         let area = std::f32::consts::PI * b.radius * b.radius;
         let cell = (lo * lo).max(0.25);
@@ -922,9 +926,6 @@ impl BrushState {
                 continue;
             }
             let template = self.mesh_templates[(sb::hash01(k as i64, 5, dab.seed) * self.mesh_templates.len() as f32) as usize % self.mesh_templates.len()];
-            let clip = o.map.copy_subtrees(&[template]).map_err(|e| e.to_string())?;
-            let created = o.map.insert_copies("Meshes malen", &clip, &[(Some(target), None)]).map_err(|e| e.to_string())?;
-            let Some(&node) = created.first() else { continue };
             let yaw = if m.random_y { sb::hash01(k as i64, 6, dab.seed) * std::f32::consts::TAU } else { 0.0 };
             let mut rot = Quat::from_rotation_y(yaw);
             if m.align_to_terrain {
@@ -933,9 +934,14 @@ impl BrushState {
             }
             let sc = m.scale_min + (m.scale_max - m.scale_min) * sb::hash01(k as i64, 8, dab.seed);
             let world = Mat4::from_scale_rotation_translation(Vec3::splat(sc), rot, Vec3::new(p.x, y, p.y));
-            let t = Transform::from_matrix(&(inv * world));
-            o.map.execute(SceneCommand::SetTransform { node, transform: t }).map_err(|e| e.to_string())?;
+            match copies.iter_mut().find(|c| c.source == template) {
+                Some(c) => c.matrices.push(world),
+                None => copies.push(scene::PlacedCopies { source: template, parent: Some(target), after: None, matrices: vec![world] }),
+            }
             s.placed.push((p, spacing));
+        }
+        if !copies.is_empty() {
+            o.map.insert_placed("Meshes malen", &copies).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

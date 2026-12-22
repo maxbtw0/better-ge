@@ -10,7 +10,8 @@
 //! | `findByName(name)` | erster Node mit dem Namen oder `None` |
 //! | `isNode(n)`, `getIndexPath(n)` | Node existiert noch (z. B. nach Undo), GE-Indexpfad `0>2\|1` |
 //! | `duplicate(n)`, `delete(n)` | Kopie samt Kindern direkt hinter `n` (gibt die Kopie zurück), Löschen samt Kindern (`n` auch Liste) |
-//! | `duplicateTo(n, matrices, parent=None)` | eine Kopie je Weltmatrix hinter `n` bzw. am Ende von `parent` (gibt die Kopien zurück); viel schneller als einzeln |
+//! | `duplicateTo(n, matrices, parent=None)` | eine Kopie je Weltmatrix hinter `n` bzw. am Ende von `parent` (gibt die Kopien zurück); viel schneller als einzeln. `parent` als Text: neue TransformGroup dieses Namens neben `n` |
+//! | `duplicateManyTo([(n, matrices, parent), ...])` | `duplicateTo` für viele Quellen in einem Schritt, gibt je Quelle `(Kopien, neue Gruppe oder None)` zurück |
 //! | `setWorldMatrices(nodes, matrices)` | `setWorldMatrix` für viele Nodes in einem Schritt |
 //! | `createTransformGroup(name, parent=None)`, `setParent(n, parent, keepWorld=True)` | Gruppe anlegen, umhängen |
 //! | `getVisibility(n)`, `setVisibility(n, visible)` | eigene Sichtbarkeit (`visibility`-Attribut) |
@@ -297,25 +298,58 @@ fn duplicate(n: usize) -> PyResult<usize> {
     })
 }
 
-/// Kopien von `n` mit den Weltmatrizen `matrices` direkt hinter `n` bzw. am Ende von `parent`.
+/// Ziel von Kopien: ein vorhandener Node oder der Name einer neuen TransformGroup neben der Quelle.
+#[derive(FromPyObject)]
+enum CopyTarget {
+    Node(usize),
+    NewGroup(String),
+}
+
+type CopyItem = (usize, Vec<Rows>, Option<CopyTarget>);
+
+/// Kopien mit den angegebenen Weltmatrizen direkt hinter der Quelle bzw. am Ende des Ziels.
 #[pyfunction(name = "duplicateTo")]
 #[pyo3(signature = (n, matrices, parent=None))]
-fn duplicate_to(n: usize, matrices: Vec<Rows>, parent: Option<usize>) -> PyResult<Vec<usize>> {
-    ctx(|c| {
+fn duplicate_to(n: usize, matrices: Vec<Rows>, parent: Option<CopyTarget>) -> PyResult<Vec<usize>> {
+    ctx(|c| Ok(copy_placed(c, vec![(n, matrices, parent)])?.remove(0).0))
+}
+
+/// `duplicateTo` für viele Quellen in einem Schritt: je Quelle (Kopien, neue Gruppe).
+#[pyfunction(name = "duplicateManyTo")]
+fn duplicate_many_to(items: Vec<CopyItem>) -> PyResult<Vec<(Vec<usize>, Option<usize>)>> {
+    ctx(|c| copy_placed(c, items))
+}
+
+fn copy_placed(c: &mut Context<'_>, items: Vec<CopyItem>) -> PyResult<Vec<(Vec<usize>, Option<usize>)>> {
+    let mut copies = Vec::with_capacity(items.len());
+    let mut groups = Vec::new();
+    for (n, matrices, target) in items {
         let source = node(c, n)?;
-        let target = match parent {
-            Some(p) => (Some(node(c, p)?), None),
+        let matrices: Vec<Mat4> = matrices.into_iter().map(from_rows).collect();
+        matrices.iter().try_for_each(|&m| transform_of(m).map(|_| ()))?;
+        let (parent, after) = match &target {
+            Some(CopyTarget::Node(p)) => (Some(node(c, *p)?), None),
+            Some(CopyTarget::NewGroup(_)) => (None, None),
             None => (c.map.parent(source), Some(source)),
         };
-        c.map
-            .with_transaction("Duplizieren", |map| {
-                let clipboard = map.copy_subtrees(&[source]).map_err(err)?;
-                let created = map.insert_series("Duplizieren", &clipboard, &[target], matrices.len()).map_err(err)?;
-                place(map, created.iter().copied().zip(matrices))?;
-                Ok(created)
-            })
-            .map(|created| created.into_iter().map(|n| n.index()).collect())
-    })
+        if let Some(CopyTarget::NewGroup(name)) = target {
+            let parent = scene::NewParent::Node(c.map.parent(source));
+            groups.push((copies.len(), scene::NewNode { parent, tag: "TransformGroup".into(), attrs: vec![("name".into(), name)] }));
+        }
+        copies.push(scene::PlacedCopies { source, parent, after, matrices });
+    }
+    c.map
+        .with_transaction("Duplizieren", |map| {
+            let nodes: Vec<_> = groups.iter().map(|g| g.1.clone()).collect();
+            let mut new = vec![None; copies.len()];
+            for ((i, _), group) in groups.iter().zip(map.create_nodes("Duplizieren", &nodes)?) {
+                copies[*i].parent = Some(group);
+                new[*i] = Some(group.index());
+            }
+            let created = map.insert_placed("Duplizieren", &copies)?;
+            Ok::<_, SceneError>(created.into_iter().map(|c| c.into_iter().map(|n| n.index()).collect()).zip(new).collect())
+        })
+        .map_err(err)
 }
 
 #[derive(FromPyObject)]
@@ -501,15 +535,9 @@ fn transform_of(m: Mat4) -> PyResult<Transform> {
 
 /// Setzt Weltmatrizen in einem Befehl.
 fn place(map: &mut scene::MapDocument, matrices: impl IntoIterator<Item = (NodeId, Rows)>) -> PyResult<()> {
-    let local = |(node, m): (NodeId, Rows)| {
-        let parent = map.parent(node).and_then(|p| map.world_matrix(p)).unwrap_or(Mat4::IDENTITY);
-        Ok((node, transform_of(parent.inverse() * from_rows(m))?))
-    };
-    let nodes = matrices.into_iter().map(local).collect::<PyResult<Vec<_>>>()?;
-    if nodes.is_empty() {
-        return Ok(());
-    }
-    map.execute(Command::SetTransforms { nodes }).map(|_| ()).map_err(err)
+    let matrices: Vec<_> = matrices.into_iter().map(|(n, m)| (n, from_rows(m))).collect();
+    matrices.iter().try_for_each(|&(_, m)| transform_of(m).map(|_| ()))?;
+    map.set_world_matrices(matrices).map_err(err)
 }
 
 fn set_local(c: &mut Context<'_>, node: NodeId, m: Mat4) -> PyResult<()> {
@@ -759,6 +787,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_index_path,
         duplicate,
         duplicate_to,
+        duplicate_many_to,
         delete,
         create_transform_group,
         set_parent,
