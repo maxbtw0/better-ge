@@ -13,6 +13,8 @@ use crate::render_sync::RenderSync;
 
 /// Wartezeit vor der Speichermessung: verzögerte Freigaben (GPU) sind dann durch.
 const MEMORY_SETTLE: f64 = 4.0;
+/// Verschiedene Bearbeitungen von `--bench-edit`.
+const EDIT_STEPS: usize = 18;
 /// Abstand der Bearbeitungen von `--bench-edit`.
 const EDIT_FRAMES: usize = 20;
 
@@ -123,9 +125,9 @@ impl Bench {
         if frame % EDIT_FRAMES != 0 {
             return;
         }
-        const STEPS: [&str; 14] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen", "Würfel einfügen", "Rückgängig (Einfügen)", "Material ändern", "Rückgängig (Material)"];
+        const STEPS: [&str; EDIT_STEPS] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen", "Würfel einfügen", "Rückgängig (Einfügen)", "Material ändern", "Rückgängig (Material)", "Sichtweite ändern", "Rückgängig (Sichtweite)", "Alles auswählen", "Auswahl aufheben"];
         let step = self.edits.len() % STEPS.len();
-        if step == 0 {
+        if step == 0 || step == 14 {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| map.kind(*n) == scene::NodeKind::Shape && map.is_visible(*n) && sync.node_slots.contains_key(n)).take(self.edit_count).collect();
             map.selection.set(nodes);
         }
@@ -143,6 +145,18 @@ impl Bench {
             12 => {
                 let node = map.materials()[0].node;
                 map.execute(Command::SetAttribute { node, name: "diffuseColor".into(), value: Some("0.2 0.4 0.6 1".into()) }).map(|_| ())
+            }
+            14 => {
+                let far = |&node: &scene::NodeId| Command::SetAttribute { node, name: "clipDistance".into(), value: Some("123".into()) };
+                map.execute_all("Sichtweite", selected.iter().map(far)).map(|_| ())
+            }
+            16 => {
+                map.selection.set(map.roots());
+                Ok(())
+            }
+            17 => {
+                map.selection.clear();
+                Ok(())
             }
             2 => {
                 map.redo();
@@ -164,7 +178,7 @@ impl Bench {
 
     fn edit_report(&self) -> String {
         let mut names: Vec<_> = self.edits.iter().map(|e| e.0).collect();
-        names.truncate(14);
+        names.truncate(EDIT_STEPS);
         let mut out = String::new();
         for name in names {
             let of = |i: usize| summary(&self.edits.iter().filter(|e| e.0 == name && e.2 > 0.0).map(|e| if i == 0 { e.1 } else { e.2 }).collect::<Vec<_>>());

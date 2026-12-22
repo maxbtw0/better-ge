@@ -367,27 +367,25 @@ struct Lookup<'a> {
 
 impl<'a> Lookup<'a> {
     fn new(map: &'a MapDocument, table: &'a MeshTable, refs: Option<&'a RefLibrary>, nodes: &[NodeId]) -> Self {
-        Self { map, table, refs, overrides: instance_overrides(map), bones: map.skin_bones(nodes) }
+        Self { map, table, refs, overrides: instance_overrides(map, nodes), bones: map.skin_bones(nodes) }
     }
 }
 
-/// Führt `$f` für jede Liste mit einem Eintrag pro Slot aus.
+/// Führt `$f` für jede Liste mit einem Eintrag pro Slot aus, bei zwei `RenderSync` für deren gleiche Listen.
 macro_rules! each_slot_list {
-    ($sync:expr, $list:ident => $f:expr) => {{
+    (@one ($sync:expr, $list:ident => $f:expr) $($field:ident)*) => {{
         let s = &mut *$sync;
-        { let $list = &mut s.instances; $f; }
-        { let $list = &mut s.spheres; $f; }
-        { let $list = &mut s.slot_node; $f; }
-        { let $list = &mut s.slot_shape; $f; }
-        { let $list = &mut s.slot_source; $f; }
-        { let $list = &mut s.slot_ref; $f; }
-        { let $list = &mut s.slot_local; $f; }
-        { let $list = &mut s.slot_sphere; $f; }
-        { let $list = &mut s.slot_bone; $f; }
-        { let $list = &mut s.slot_tris; $f; }
-        { let $list = &mut s.slot_lod; $f; }
-        { let $list = &mut s.slot_decal; $f; }
+        $( { let $list = &mut s.$field; $f; } )*
     }};
+    (@two ($sync:expr, $other:expr, $list:ident, $from:ident => $f:expr) $($field:ident)*) => {{
+        let (s, o) = (&mut *$sync, &mut *$other);
+        $( { let ($list, $from) = (&mut s.$field, &mut o.$field); $f; } )*
+    }};
+    (@fields $kind:ident $args:tt) => {
+        each_slot_list!(@$kind $args instances spheres slot_node slot_shape slot_source slot_ref slot_local slot_sphere slot_bone slot_tris slot_lod slot_decal)
+    };
+    ($sync:expr, $list:ident => $f:expr) => { each_slot_list!(@fields one ($sync, $list => $f)) };
+    ($sync:expr, $other:expr, $list:ident, $from:ident => $f:expr) => { each_slot_list!(@fields two ($sync, $other, $list, $from => $f)) };
 }
 
 /// `slot_shape` freigegebener Slots.
@@ -457,8 +455,8 @@ pub struct RenderSync {
     waiting: std::collections::BTreeMap<u32, Vec<NodeId>>,
     ready: std::collections::VecDeque<(NodeId, usize)>,
     queued_slots: usize,
-    /// Hervorgehobene Nodes; der Wert erlaubt auch für ausgeblendete Meshes eine Markierung.
-    highlighted: HashMap<NodeId, bool>,
+    /// Hervorgehobene Nodes, sortiert. Maßgeblich sind `selected` und `highlight_hidden` ihrer Slots.
+    highlighted: Vec<NodeId>,
     selection_snapshot: Option<Vec<(NodeId, bool)>>,
     /// TerrainTransformGroup (für Transform-/Sichtbarkeitsupdates).
     pub terrain: Option<NodeId>,
@@ -491,13 +489,17 @@ fn parse_f32(s: Option<String>) -> Option<f32> {
 }
 
 /// Shader-Parameter pro Instanz (`<PerInstanceMaterialParameters>`) nach (nodeId, Subset). Ein gemeinsamer Index
-/// verhindert einen linearen Durchlauf der Instanztabelle pro Subset.
-fn instance_overrides(map: &MapDocument) -> HashMap<(u32, u32), render::gsl::Overrides> {
+/// verhindert einen linearen Durchlauf der Instanztabelle pro Subset. Nur Einträge von `nodes`.
+fn instance_overrides(map: &MapDocument, nodes: &[NodeId]) -> HashMap<(u32, u32), render::gsl::Overrides> {
     let mut overrides = HashMap::<(u32, u32), render::gsl::Overrides>::new();
     let doc = map.document();
     if let Some(section) = doc.find(doc.root(), "PerInstanceMaterialParameters") {
+        let wanted: Option<HashSet<u32>> = (nodes.len() < map.nodes().len()).then(|| nodes.iter().filter_map(|&n| map.node_id_attr(n)).collect());
         for entry in doc.children(section) {
             let Some(id) = doc.get_raw(entry, "nodeId").and_then(|v| v.parse().ok()) else { continue };
+            if wanted.as_ref().is_some_and(|w| !w.contains(&id)) {
+                continue;
+            }
             for p in doc.children(entry).filter(|&p| doc.tag(p) == "CustomParameter") {
                 let subset = doc.get_raw(p, "materialIndex").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if let (Some(name), Some(value)) = (doc.get(p, "name"), doc.get(p, "value")) {
@@ -528,6 +530,7 @@ impl RenderSync {
         let nodes = map.nodes();
         let size = nodes.iter().map(|n| n.index() + 1).max().unwrap_or(0);
         let mut contexts = vec![Context::default(); size];
+        let mut work = Vec::with_capacity(nodes.len());
         for &n in nodes {
             // `lod` ist bei Kindern einer LOD-Gruppe schon gesetzt, sonst gilt der Bereich der Eltern.
             let mut context = contexts[n.index()];
@@ -543,12 +546,47 @@ impl RenderSync {
                     contexts[c.index()].lod = Some((n, min, max));
                 }
             }
-            let start = rs.instances.len();
-            rs.extract_node(&lookup, n, context);
-            rs.place(n, start, &mut SyncUpdate::default());
+            work.push((n, context));
         }
+        rs.extract_nodes(&lookup, &work, &mut SyncUpdate::default());
         rs.pick_tree.refit(&rs.spheres, 0, rs.spheres.len());
         rs
+    }
+
+    /// Legt die Slots mehrerer Knoten an, bei vielen parallel in Blöcken. Das Ergebnis hängt nicht davon ab.
+    fn extract_nodes(&mut self, lookup: &Lookup, nodes: &[(NodeId, Context)], up: &mut SyncUpdate) {
+        const BLOCK: usize = 512;
+        for batch in nodes.chunks(BLOCK * 64) {
+            let extract = |nodes: &[(NodeId, Context)]| {
+                let mut part = RenderSync::default();
+                let count = |&(n, context): &(NodeId, Context)| {
+                    let start = part.instances.len();
+                    part.extract_node(lookup, n, context);
+                    part.instances.len() - start
+                };
+                let counts: Vec<usize> = nodes.iter().map(count).collect();
+                (part, counts)
+            };
+            let parts: Vec<_> = batch.par_chunks(BLOCK).map(extract).collect();
+            for ((mut part, counts), nodes) in parts.into_iter().zip(batch.chunks(BLOCK)) {
+                let mut start = self.instances.len();
+                let mut end = start;
+                each_slot_list!(self, &mut part, list, from => list.append(from));
+                self.sigs.extend(part.sigs);
+                self.contexts.extend(part.contexts);
+                self.skins.extend(part.skins);
+                self.lod_children.extend(part.lod_children);
+                self.merged_indices.extend(part.merged_indices);
+                for (file, nodes) in part.waiting {
+                    self.waiting.entry(file).or_default().extend(nodes);
+                }
+                for (&(n, _), count) in nodes.iter().zip(counts) {
+                    self.place(n, start, count, &mut end, up);
+                    start += count;
+                }
+                each_slot_list!(self, list => list.truncate(end));
+            }
+        }
     }
 
     /// Hängt die Slots eines Knotens an und merkt sich, wovon sie abhängen. Danach [`Self::place`] aufrufen.
@@ -651,10 +689,10 @@ impl RenderSync {
         }
     }
 
-    /// Ordnet die ab `start` angehängten Slots dem Knoten zu. Passen sie in seinen freigegebenen Bereich, ziehen sie dorthin.
-    fn place(&mut self, n: NodeId, start: usize, up: &mut SyncUpdate) {
-        let count = self.instances.len() - start;
-        let mut first = start;
+    /// Ordnet die `count` Slots ab `start` dem Knoten zu. Passen sie in seinen freigegebenen Bereich, ziehen sie dorthin,
+    /// sonst rücken sie nach `end` auf. Ab `end` bleibt am Schluss nur Abfall.
+    fn place(&mut self, n: NodeId, start: usize, count: usize, end: &mut usize, up: &mut SyncUpdate) {
+        let mut first = *end;
         if let Some((old, old_count)) = self.retired.remove(&n) {
             let old = old as usize;
             if count == old_count as usize && (0..count).all(|i| self.instances[old + i].mesh == self.instances[start + i].mesh) {
@@ -671,7 +709,6 @@ impl RenderSync {
                     for i in 0..count {
                         list.swap(old + i, start + i);
                     }
-                    list.truncate(start);
                 });
                 self.dead -= count;
                 first = old;
@@ -680,6 +717,14 @@ impl RenderSync {
         }
         if count == 0 {
             return;
+        }
+        if first == *end {
+            if first != start {
+                each_slot_list!(self, list => for i in 0..count {
+                    list.swap(first + i, start + i);
+                });
+            }
+            *end += count;
         }
         self.node_slots.insert(n, (first as u32, count as u32));
         for s in first..first + count {
@@ -697,7 +742,6 @@ impl RenderSync {
         self.contexts.remove(&n);
         self.skins.remove(&n);
         self.lod_children.remove(&n);
-        self.highlighted.remove(&n);
         let Some((start, count)) = self.node_slots.remove(&n) else { return };
         for s in start..start + count {
             let i = s as usize;
@@ -768,7 +812,8 @@ impl RenderSync {
                 let first = self.instances.len();
                 self.push_reference(map, lib, n, file);
                 self.retired.remove(&n);
-                self.place(n, first, &mut SyncUpdate::default());
+                let count = self.instances.len() - first;
+                self.place(n, first, count, &mut { first }, &mut SyncUpdate::default());
             }
         }
         if self.instances.len() > start {
@@ -874,11 +919,12 @@ impl RenderSync {
         let mut moved: HashSet<NodeId> = HashSet::new();
         if changes.structure_changed {
             moved.extend(changes.transforms_changed.iter().filter(|n| self.contexts.contains_key(n)));
-            for (&group, children) in &self.lod_children {
-                if map.is_node(group) && !map.children_iter(group).eq(children.iter().copied()) {
-                    stale.insert(group);
-                    moved.extend(map.subtree(group));
-                }
+            let differs = |(&group, children): (&NodeId, &Vec<NodeId>)| {
+                (map.is_node(group) && !map.children_iter(group).eq(children.iter().copied())).then_some(group)
+            };
+            for group in self.lod_children.par_iter().filter_map(differs).collect::<Vec<_>>() {
+                stale.insert(group);
+                moved.extend(map.subtree(group));
             }
             // Bones von Merged Meshes können dazugekommen oder verschwunden sein.
             if !stale.is_empty() {
@@ -969,12 +1015,9 @@ impl RenderSync {
             }
             stale.retain(|&n| map.is_node(n));
             let lookup = Lookup::new(map, table, refs, &stale);
-            for n in stale {
-                let start = self.instances.len();
-                self.extract_node(&lookup, n, Context::of(map, n));
-                self.place(n, start, &mut up);
-                up.extracted.push(n);
-            }
+            let work: Vec<_> = stale.par_iter().with_min_len(256).map(|&n| (n, Context::of(map, n))).collect();
+            self.extract_nodes(&lookup, &work, &mut up);
+            up.extracted = stale;
             self.selection_snapshot = None;
             if up.slots.len() > end / 64 {
                 self.pick_tree.refit(&self.spheres, 0, self.spheres.len());
@@ -996,7 +1039,7 @@ impl RenderSync {
         let mut instance_parameters = None;
         for &n in &changes.attributes_changed {
             let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
-            let instance_parameters = instance_parameters.get_or_insert_with(|| instance_overrides(map));
+            let instance_parameters = instance_parameters.get_or_insert_with(|| instance_overrides(map, &changes.attributes_changed));
             let node_id = map.node_id_attr(n);
             let failed = condition_failed(map, n);
             let ds = map.attr(n, "doubleSided").as_deref() == Some("true");
@@ -1099,30 +1142,42 @@ impl RenderSync {
             return Vec::new();
         }
         self.selection_snapshot = Some(selected.collect());
-        let mut now = HashMap::new();
+        // Knoten mit Slots und ob auch ihre ausgeblendeten Meshes markiert werden
+        let mut now: Vec<(NodeId, bool)> = Vec::new();
         for &sel in map.selection.nodes() {
             let hidden_subtree = !map.is_visible(sel);
-            for &n in map.subtree(sel) {
-                if self.node_slots.contains_key(&n) {
-                    *now.entry(n).or_insert(false) |= n == sel || hidden_subtree;
-                }
+            let nodes = map.subtree(sel).par_iter().with_min_len(1024).filter(|n| self.node_slots.contains_key(n));
+            now.par_extend(nodes.map(|&n| (n, n == sel || hidden_subtree)));
+        }
+        now.par_sort_unstable_by_key(|&(n, hidden)| (n, !hidden));
+        now.dedup_by_key(|e| e.0);
+        let wanted = |n: NodeId| now.binary_search_by_key(&n, |e| e.0).map_or((false, false), |i| (true, now[i].1));
+        let mut nodes = std::mem::take(&mut self.highlighted);
+        nodes.extend(now.iter().map(|e| e.0));
+        nodes.par_sort_unstable();
+        nodes.dedup();
+        let instances = &self.instances;
+        let changed: Vec<u32> = nodes
+            .par_iter()
+            .with_min_len(1024)
+            .filter_map(|&n| Some((*self.node_slots.get(&n)?, wanted(n))))
+            .flat_map_iter(|((start, count), want)| (start..start + count).filter(move |&s| {
+                let inst = &instances[s as usize];
+                (inst.selected, inst.highlight_hidden) != want
+            }))
+            .collect();
+        let set = |inst: &mut SceneInstance, n: NodeId| (inst.selected, inst.highlight_hidden) = wanted(n);
+        if changed.len() < self.instances.len() / 8 {
+            for &s in &changed {
+                set(&mut self.instances[s as usize], self.slot_node[s as usize]);
             }
+        } else {
+            let mut marked = vec![false; self.instances.len()];
+            changed.iter().for_each(|&s| marked[s as usize] = true);
+            let slots = self.instances.par_iter_mut().zip(&self.slot_node).zip(marked);
+            slots.filter(|e| e.1).for_each(|((inst, &n), _)| set(inst, n));
         }
-        if now == self.highlighted {
-            return Vec::new();
-        }
-        let mut changed = Vec::new();
-        let removed = self.highlighted.keys().filter(|n| !now.contains_key(n)).map(|&n| (n, false, false));
-        let updated = now.iter().filter(|(n, hidden)| self.highlighted.get(n) != Some(*hidden)).map(|(&n, &hidden)| (n, true, hidden));
-        for (n, selected, highlight_hidden) in removed.chain(updated) {
-            let (start, count) = self.node_slots[&n];
-            for s in start..start + count {
-                self.instances[s as usize].selected = selected;
-                self.instances[s as usize].highlight_hidden = highlight_hidden;
-                changed.push(s);
-            }
-        }
-        self.highlighted = now;
+        self.highlighted = now.into_iter().map(|e| e.0).collect();
         changed
     }
 

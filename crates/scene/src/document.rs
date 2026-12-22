@@ -675,10 +675,9 @@ impl MapDocument {
         let wanted: HashSet<u32> = skins().flat_map(ids).flatten().collect();
         let mut index = HashMap::with_capacity(wanted.len());
         if !wanted.is_empty() {
-            for (id, &n) in self.graph.node_id.iter().zip(&self.graph.order) {
-                if let Some(id) = id.filter(|id| wanted.contains(id)) {
-                    index.entry(id).or_insert(n);
-                }
+            let all = self.graph.node_id.par_iter().zip(&self.graph.order).with_min_len(4096);
+            for (id, n) in all.filter_map(|(id, &n)| Some((id.filter(|id| wanted.contains(id))?, n))).collect::<Vec<_>>() {
+                index.entry(id).or_insert(n);
             }
         }
         skins().map(|n| (n, ids(n).map(|id| index.get(&id?).copied()).collect())).collect()

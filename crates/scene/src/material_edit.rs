@@ -156,7 +156,7 @@ impl MapDocument {
         let mut nodes = map.keys().map(node).collect::<Result<Vec<_>>>()?;
         nodes.sort_unstable();
         let usage = self.material_usage();
-        let mut users: Vec<NodeId> = map.keys().filter_map(|id| usage.get(id)).flatten().copied().collect();
+        let mut users: Vec<NodeId> = map.keys().flat_map(|&id| usage.users(id)).copied().collect();
         users.sort_unstable();
         users.dedup();
         let doc = self.document();

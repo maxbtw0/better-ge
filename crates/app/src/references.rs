@@ -304,7 +304,8 @@ pub struct RefLibrary {
     /// Geflachte Instanzen pro Datei (nach jedem `pump` mit neuen Dateien neu berechnet).
     flat: Vec<Arc<Vec<FlatInstance>>>,
     shared: Option<Shared>,
-    rx: Option<Receiver<Done>>,
+    /// Der Mutex macht die Bibliothek nur für parallele Leser teilbar.
+    rx: Option<Mutex<Receiver<Done>>>,
     tx: Option<SyncSender<Done>>,
     notify: Arc<dyn Fn() + Send + Sync>,
     workers: usize,
@@ -327,7 +328,7 @@ impl RefLibrary {
             materials: Vec::new(),
             flat: Vec::new(),
             shared: None,
-            rx: Some(rx),
+            rx: Some(Mutex::new(rx)),
             tx: Some(tx),
             notify,
             workers,
@@ -451,8 +452,8 @@ impl RefLibrary {
         let mut used = 0usize;
         let start = Instant::now();
         while used < budget && (n == 0 || start.elapsed() < std::time::Duration::from_millis(5)) {
-            let Some(rx) = &self.rx else { break };
-            let done = match rx.try_recv() {
+            let Some(rx) = &mut self.rx else { break };
+            let done = match rx.get_mut().unwrap().try_recv() {
                 Ok(d) => d,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             };

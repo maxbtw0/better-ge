@@ -72,16 +72,28 @@ pub fn is_bare(m: &Material) -> bool {
     m.textures.is_empty() && m.custom_shader_file.is_none() && m.custom_parameters.is_empty()
 }
 
+/// Elemente je Material, siehe [`MapDocument::material_usage`].
+#[derive(Default)]
+pub struct MaterialUsage {
+    elements: Vec<NodeId>,
+    ranges: HashMap<u32, std::ops::Range<usize>>,
+}
+
+impl MaterialUsage {
+    pub fn users(&self, material: u32) -> &[NodeId] {
+        self.ranges.get(&material).map_or(&[], |r| &self.elements[r.clone()])
+    }
+}
+
 impl MapDocument {
     /// Elemente je Material (wie [`MapDocument::material_users`], ein Durchlauf für alle; jedes Element einmal).
-    pub fn material_usage(&self) -> HashMap<u32, Vec<NodeId>> {
+    pub fn material_usage(&self) -> MaterialUsage {
         let doc = self.document();
-        let mut out: HashMap<u32, Vec<NodeId>> = HashMap::new();
         // Elements in document order, in blocks: every scene node with its data children, and the other sections.
         let is_data = |&c: &NodeId| !self.is_node(c);
         let scene = self.nodes();
         let sections: Vec<NodeId> = doc.children(doc.root()).filter(|&c| doc.tag(c) != "Scene").collect();
-        let users: Vec<(u32, NodeId)> = scene
+        let mut users: Vec<(u32, u32, NodeId)> = scene
             .par_iter()
             .with_min_len(4096)
             .flat_map_iter(|&n| std::iter::once(n).chain(doc.children(n).filter(is_data).flat_map(|c| doc.descendants(c))))
@@ -95,16 +107,20 @@ impl MapDocument {
                         _ => {}
                     }
                 }
-                i3dxml::id_list(list).flatten().chain(single).map(move |id| (id, e))
+                i3dxml::id_list(list).flatten().chain(single).map(move |id| (id, 0, e))
             })
             .collect();
-        for (id, e) in users {
-            let v = out.entry(id).or_default();
-            if v.last() != Some(&e) {
-                v.push(e);
-            }
+        // The place in the document keeps the order within a material.
+        users.par_iter_mut().with_min_len(4096).enumerate().for_each(|(i, u)| u.1 = i as u32);
+        users.par_sort_unstable();
+        users.dedup_by_key(|u| (u.0, u.2));
+        let mut ranges = HashMap::new();
+        let mut start = 0;
+        for run in users.chunk_by(|a, b| a.0 == b.0) {
+            ranges.insert(run[0].0, start..start + run.len());
+            start += run.len();
         }
-        out
+        MaterialUsage { elements: users.into_iter().map(|u| u.2).collect(), ranges }
     }
 
     /// Materialien mit denselben Eigenschaften wie ein anderes: Material → erstes gleiches in Dokumentreihenfolge.
@@ -266,7 +282,7 @@ impl MapDocument {
         let mut nodes = Vec::new();
         for id in material_ids {
             let m = self.material(*id).ok_or_else(|| SceneError::Invalid(format!("materialId {id} fehlt")))?;
-            if usage.contains_key(id) {
+            if !usage.users(*id).is_empty() {
                 return Err(SceneError::Invalid(format!("Material „{}“ wird noch benutzt", m.name)));
             }
             nodes.push(m.node);

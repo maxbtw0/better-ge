@@ -6,6 +6,7 @@ use crate::{
 };
 use eframe::egui;
 use scene::{MapDocument, NodeId};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 const NAMES: [&str; 11] = [
@@ -196,7 +197,7 @@ impl Validation {
         sync: &mut RenderSync,
         first: usize,
         slots: &mut Vec<u32>,
-        failure: impl Fn(u32, Attributes) -> Option<(String, bool)>,
+        failure: impl Fn(u32, Attributes) -> Option<(String, bool)> + Sync,
         name: impl Fn(NodeId) -> String,
     ) {
         self.dirty = false;
@@ -205,23 +206,25 @@ impl Validation {
         } else {
             BTreeMap::new()
         };
-        let mut start = first;
-        while start < sync.instances.len() {
-            let node = sync.slot_node[start];
-            let file = sync.slot_ref[start];
-            let source = sync.slot_source[start];
-            let mut end = start + 1;
-            while end < sync.instances.len()
-                && sync.slot_node[end] == node
-                && sync.slot_ref[end] == file
-                && sync.slot_source[end] == source
-            {
-                end += 1;
-            }
-            if sync.is_dead(start) {
-                start = end;
+        // Fast alle Slots sind in Ordnung und brauchen nur diesen Vergleich.
+        let suspicious: Vec<usize> = (first..sync.instances.len())
+            .into_par_iter()
+            .with_min_len(4096)
+            .filter(|&i| {
+                let inst = &sync.instances[i];
+                inst.invalid_attributes || inst.uv0_as_uv1 || failure(inst.material, sync.slot_source[i].attributes).is_some()
+            })
+            .collect();
+        let mut end = first;
+        for i in suspicious {
+            if i < end || sync.is_dead(i) {
                 continue;
             }
+            // alle Slots derselben Shape gemeinsam
+            let (node, file, source) = (sync.slot_node[i], sync.slot_ref[i], sync.slot_source[i]);
+            let same = |&s: &usize| sync.slot_node[s] == node && sync.slot_ref[s] == file && sync.slot_source[s] == source;
+            let start = (end..i).rev().take_while(same).last().unwrap_or(i);
+            end = (i..sync.instances.len()).take_while(same).last().unwrap_or(i) + 1;
             let mut messages = Vec::new();
             let mut eligible = true;
             for inst in &sync.instances[start..end] {
@@ -265,7 +268,6 @@ impl Validation {
                     slots.push(i as u32);
                 }
             }
-            start = end;
         }
     }
 

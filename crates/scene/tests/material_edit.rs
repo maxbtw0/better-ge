@@ -146,9 +146,9 @@ fn shared_slot_name_covers_every_subset_with_the_material() {
 fn usage_lists_every_material_once_per_element() {
     let m = doc();
     let u = m.material_usage();
-    assert_eq!(u[&1], m.material_users(1));
-    assert_eq!(u[&2], m.material_users(2));
-    assert_eq!(u[&3], [node(&m, "a")]);
+    assert_eq!(u.users(1), m.material_users(1));
+    assert_eq!(u.users(2), m.material_users(2));
+    assert_eq!(u.users(3), [node(&m, "a")]);
     assert_eq!(m.duplicate_materials(), [(2, 1)].into());
 }
 

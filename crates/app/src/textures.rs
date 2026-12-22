@@ -219,7 +219,7 @@ pub struct TextureManager {
     opts: LoadOptions,
     entries: HashMap<TexKey, TexState>,
     queue: Queue,
-    results: Receiver<Done>,
+    results: Mutex<Receiver<Done>>,
     generation: Arc<AtomicU64>,
     warned: HashSet<PathBuf>,
     started: Option<Instant>,
@@ -272,7 +272,7 @@ impl TextureManager {
             opts,
             entries: HashMap::new(),
             queue,
-            results,
+            results: Mutex::new(results),
             generation,
             warned: HashSet::new(),
             started: None,
@@ -443,7 +443,7 @@ impl TextureManager {
         // und damit weniger Bindgruppen- und Materialupdates.
         let limit = std::time::Duration::from_millis(if interacting { 6 } else { 20 });
         while budget > 0 && (!changed || start.elapsed() < limit) {
-            let done = match self.results.try_recv() {
+            let done = match self.results.get_mut().unwrap().try_recv() {
                 Ok(d) => d,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             };

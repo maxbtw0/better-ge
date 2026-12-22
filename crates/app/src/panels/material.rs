@@ -37,21 +37,15 @@ pub struct MaterialIndex {
     revision: Option<u64>,
     /// Stand der Materialtabelle, zu dem `duplicates` gehört.
     resources: Option<u64>,
-    usage: HashMap<u32, Vec<NodeId>>,
+    usage: scene::material_replace::MaterialUsage,
     duplicates: HashMap<u32, u32>,
     suggestions: HashMap<u32, Option<Suggestion>>,
 }
 
 impl MaterialIndex {
     fn refresh(&mut self, map: &MapDocument) {
-        // während eines Drags (offene Transaktion) ändern sich Werte, aber keine Verweise
-        if self.revision == Some(map.node_revision()) || (self.revision.is_some() && map.in_transaction()) {
-            return;
-        }
-        self.revision = Some(map.node_revision());
-        self.usage = map.material_usage();
-        self.suggestions.clear();
-        if self.resources == Some(map.resource_revision()) {
+        self.refresh_usage(map);
+        if self.resources == Some(map.resource_revision()) || (self.resources.is_some() && map.in_transaction()) {
             return;
         }
         self.resources = Some(map.resource_revision());
@@ -60,8 +54,19 @@ impl MaterialIndex {
         self.duplicates.retain(|&id, _| map.material(id).is_some_and(|m| !scene::material_replace::is_bare(m)));
     }
 
+    /// Ohne die gleichen Materialien: das Fenster „Material“ zeigt sie nicht.
+    fn refresh_usage(&mut self, map: &MapDocument) {
+        // während eines Drags (offene Transaktion) ändern sich Werte, aber keine Verweise
+        if self.revision == Some(map.node_revision()) || (self.revision.is_some() && map.in_transaction()) {
+            return;
+        }
+        self.revision = Some(map.node_revision());
+        self.usage = map.material_usage();
+        self.suggestions.clear();
+    }
+
     pub fn users(&self, id: u32) -> &[NodeId] {
-        self.usage.get(&id).map_or(&[], Vec::as_slice)
+        self.usage.users(id)
     }
 
     fn suggestion(&mut self, map: &MapDocument, id: u32) -> Option<&Suggestion> {
@@ -355,7 +360,6 @@ pub fn ui(
         ui.label(RichText::new("Keine I3D geladen").color(weak));
         return;
     };
-    st.index.refresh(map);
     let shape = selected_shape(map);
     let node = shape.as_ref().map(|s| s.0);
     if st.last_node != node {
@@ -374,6 +378,7 @@ pub fn ui(
         }
         return;
     }
+    st.index.refresh_usage(map);
     let (owner, ids) = match (&shape, st.pinned) {
         (Some((n, ids)), None) => (Some(*n), ids.clone()),
         (_, pinned) => (None, pinned.into_iter().collect()),
