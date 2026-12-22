@@ -38,8 +38,8 @@ pub struct IconCache {
 
 impl IconCache {
     fn refresh(&mut self, map: &MapDocument) -> &[(NodeId, NodeKind)] {
-        if self.revision != Some(map.content_revision()) {
-            self.revision = Some(map.content_revision());
+        if self.revision != Some(map.node_revision()) {
+            self.revision = Some(map.node_revision());
             let kinds = [NodeKind::Light, NodeKind::Camera, NodeKind::AudioSource, NodeKind::Note];
             self.nodes = kinds.into_iter().flat_map(|k| map.nodes_of_kind(k).map(move |n| (n, k))).collect();
             self.nodes.extend(crate::scene_model::skin_bones(map).into_iter().map(|b| (b, NodeKind::TransformGroup)));
@@ -227,12 +227,12 @@ pub fn paint_bounding_volumes(painter: &egui::Painter, o: &OpenMap, view: &View)
         return;
     }
     let stroke = Stroke::new(1.0, Color32::from_rgb(120, 255, 160));
-    for (i, s) in o.sync.spheres.iter().enumerate() {
-        if !o.map.selection.contains(o.sync.slot_node[i]) || o.sync.is_dead(i) {
-            continue;
-        }
-        let c = s.truncate();
-        circle3(painter, view, c, view.right, view.up, s.w, stroke);
+    // Mehr Kreise wären ohnehin nicht mehr zu unterscheiden.
+    const MAX_CIRCLES: usize = 2000;
+    let slots = o.map.selection.nodes().iter().filter_map(|n| o.sync.node_slots.get(n)).flat_map(|&(start, count)| start as usize..(start + count) as usize);
+    for i in slots.filter(|&i| !o.sync.is_dead(i)).take(MAX_CIRCLES) {
+        let s = o.sync.spheres[i];
+        circle3(painter, view, s.truncate(), view.right, view.up, s.w, stroke);
     }
 }
 

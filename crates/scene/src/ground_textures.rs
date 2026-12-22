@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use glam::Vec2;
+use rayon::prelude::*;
 use terrain::weights::{PackedWeights, FALLBACK_INDEX, SLOTS};
 
 use crate::brush::{variant, RasterMap};
@@ -111,17 +112,26 @@ impl MapDocument {
     pub fn terrain_layer_usage(&self) -> Option<Vec<u64>> {
         let p = self.terrain_weights()?;
         let n = self.terrain_layers().map_or(0, |l| l.layers.len());
-        let mut out = vec![0u64; n];
-        for (idx, wt) in p.indices.iter().zip(&p.weights) {
-            for s in 0..SLOTS {
-                if wt[s] > 0 && idx[s] != FALLBACK_INDEX {
-                    if let Some(c) = out.get_mut(idx[s] as usize) {
-                        *c += 1;
+        const BLOCK: usize = 1 << 17;
+        let blocks: Vec<Vec<u64>> = p
+            .indices
+            .par_chunks(BLOCK)
+            .zip(p.weights.par_chunks(BLOCK))
+            .map(|(indices, weights)| {
+                let mut out = vec![0u64; n];
+                for (idx, wt) in indices.iter().zip(weights) {
+                    for s in 0..SLOTS {
+                        if wt[s] > 0 && idx[s] != FALLBACK_INDEX {
+                            if let Some(c) = out.get_mut(idx[s] as usize) {
+                                *c += 1;
+                            }
+                        }
                     }
                 }
-            }
-        }
-        Some(out)
+                out
+            })
+            .collect();
+        Some((0..n).map(|l| blocks.iter().map(|b| b[l]).sum()).collect())
     }
 
     /// `base` oder `base_2`, `base_3`, … – frei unter Layer- und CombinedLayer-Namen.

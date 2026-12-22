@@ -5,7 +5,7 @@
 //! Ziehen bewegt den Punkt in der Waagerechten durch seine Startposition, mit Shift nur in der Höhe (Y).
 //! Ein Ziehvorgang ist ein Undo-Schritt; Esc oder Rechtsklick bricht ab.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke};
 use render::glam::{Mat4, Vec2, Vec3};
@@ -240,7 +240,7 @@ impl SplineViewState {
         if !resp.hovered() {
             return false;
         }
-        let views: Vec<SplineView> = selected_splines(&o.map).into_iter().filter_map(|n| SplineView::new(&o.map, n)).collect();
+        let views: Vec<SplineView> = self.shown(&o.map).into_iter().filter_map(|n| SplineView::new(&o.map, n)).collect();
         self.hover = hit_test(&views, view, p, self.points);
         let Some(h) = self.hover else { return false };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -260,6 +260,18 @@ impl SplineViewState {
         true
     }
 
+    /// Ausgewählte Splines mit Punkten und Beschriftung; bei sehr vielen zeigen die übrigen nur ihre Linie.
+    fn shown(&self, map: &MapDocument) -> Vec<NodeId> {
+        const MAX_SPLINES: usize = 50;
+        match &self.uploaded {
+            Some(selected) if selected.len() > MAX_SPLINES => {
+                let primary = map.selection.primary().filter(|n| selected.contains(n));
+                selected.iter().copied().filter(|&n| Some(n) != primary).take(MAX_SPLINES - 1).chain(primary).collect()
+            }
+            _ => selected_splines(map),
+        }
+    }
+
     /// GPU-Linien neu bauen, wenn sich Map oder Auswahl geändert haben (`None` = unverändert).
     pub fn lines_if_changed(&mut self, map: &MapDocument, changes: &scene::ChangeSet) -> Option<Vec<LineSegment>> {
         for id in &changes.splines_changed {
@@ -267,7 +279,8 @@ impl SplineViewState {
         }
         if let Some(nodes) = &self.nodes {
             // Nur neu suchen, wenn eine Spline dazugekommen oder weggefallen ist.
-            let differs = |&n: &NodeId| (map.is_node(n) && map.spline(n).is_some()) != nodes.contains(&n);
+            let known: HashSet<NodeId> = nodes.iter().copied().collect();
+            let differs = |&n: &NodeId| (map.is_node(n) && map.spline(n).is_some()) != known.contains(&n);
             if [&changes.added, &changes.removed, &changes.attributes_changed].into_iter().flatten().any(differs) {
                 self.nodes = None;
             }
@@ -350,7 +363,7 @@ impl SplineViewState {
 
     /// Overlay der ausgewählten Splines.
     pub fn paint(&self, painter: &egui::Painter, map: &MapDocument, view: &View) {
-        for n in selected_splines(map) {
+        for n in self.shown(map) {
             let Some(sv) = SplineView::new(map, n) else { continue };
             paint_spline(painter, &sv, view, self.points, self.hover, self.drag.as_ref().filter(|d| !d.cancelled).map(|d| d.handle));
         }

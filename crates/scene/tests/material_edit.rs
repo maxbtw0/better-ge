@@ -231,3 +231,20 @@ fn suggestions_prefer_equal_names_and_skip_bare_materials() {
     assert_eq!(s(10), None);
     assert_eq!(m.suggest_replacement(6, &[1].into()), None);
 }
+
+/// Editor und Blender-Export zählen gleich: ein mehrfach aufgestelltes Shape zählt je Subset einmal.
+#[test]
+fn slot_name_of_a_material_does_not_depend_on_the_number_of_instances() {
+    let xml = XML.replace(
+        "</Scene>",
+        r#"<Shape name="b2" shapeId="2" materialIds="3" nodeId="10"/><Shape name="b3" shapeId="2" materialIds="3" nodeId="11"/><Shape name="b4" shapeId="2" materialIds="3" nodeId="12"/><Shape name="e" shapeId="3" materialIds="3" nodeId="13"/></Scene>"#,
+    );
+    let mut shapes = ShapesFile::new(10, 0);
+    shapes.entities = vec![mesh(1, 2), mesh(2, 1), mesh(3, 1)];
+    let mut m = MapDocument::from_document_with_shapes(i3dxml::Document::parse(&xml).unwrap(), None, PathConfig::default(), Some(shapes));
+    m.set_material_slot_name(1, 1, "y").unwrap();
+    m.set_material_slot_name(2, 0, "x").unwrap();
+    m.set_material_slot_name(3, 0, "y").unwrap();
+    assert_eq!(m.slot_name_of_material(3).as_deref(), Some("y"));
+    assert_eq!(m.material_slot_names()[&3], "y");
+}

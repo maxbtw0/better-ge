@@ -2,6 +2,8 @@
 //! (bei Bedarf eigene Kopie, [`MapDocument::isolate_material`]); Materialien mit gleichen Eigenschaften werden
 //! zusammengefasst ([`MapDocument::identical_material`], [`MapDocument::merge_material`]). Der Name zählt dabei nicht.
 
+use std::collections::HashMap;
+
 use i3dxml::NodeId;
 
 use crate::command::Command;
@@ -111,26 +113,30 @@ impl MapDocument {
     }
 
     fn copy_material(&mut self, m: NodeId, new_id: u32) -> Result<NodeId> {
+        fn copy(d: &mut i3dxml::Document, from: NodeId, parent: NodeId, index: usize) -> Result<NodeId> {
+            let tag = d.tag(from).to_string();
+            let attrs: Vec<(String, String)> = d.attrs(from).map(|(k, _)| (k.to_string(), d.get(from, k).unwrap_or_default().into_owned())).collect();
+            let new = d.create_element(&tag);
+            for (k, v) in &attrs {
+                d.set(new, k, v);
+            }
+            d.insert_child(parent, index, new)?;
+            let children: Vec<NodeId> = d.children(from).collect();
+            for (i, c) in children.into_iter().enumerate() {
+                copy(d, c, new, i)?;
+            }
+            Ok(new)
+        }
         let doc = self.document();
         let section = doc.parent(m).ok_or_else(|| SceneError::Invalid("Material ohne <Materials>".into()))?;
-        let index = doc.children(section).position(|c| c == m).map(|i| i + 1);
-        let attrs: Vec<(String, String)> =
-            self.attrs(m).into_iter().map(|(k, v)| if k == "materialId" { (k, new_id.to_string()) } else { (k, v) }).collect();
-        let out = self.execute(Command::CreateNode { parent: Some(section), index, tag: "Material".into(), attrs })?;
-        let copy = out.created.ok_or_else(|| SceneError::Invalid("Material nicht angelegt".into()))?;
-        self.copy_children(m, copy)?;
-        Ok(copy)
-    }
-
-    fn copy_children(&mut self, from: NodeId, to: NodeId) -> Result<()> {
-        let kids: Vec<NodeId> = self.document().children(from).collect();
-        for c in kids {
-            let tag = self.document().tag(c).to_string();
-            let out = self.execute(Command::CreateNode { parent: Some(to), index: None, tag, attrs: self.attrs(c) })?;
-            let n = out.created.ok_or_else(|| SceneError::Invalid("Element nicht angelegt".into()))?;
-            self.copy_children(c, n)?;
-        }
-        Ok(())
+        let index = doc.children(section).position(|c| c == m).map_or(0, |i| i + 1);
+        let mut slots = Vec::new();
+        crate::history::parent_slots(doc, section, &mut slots);
+        self.edit_structure("Material kopieren", slots, |d| {
+            let new = copy(d, m, section, index)?;
+            d.set(new, "materialId", &new_id.to_string());
+            Ok(new)
+        })
     }
 
     /// Stellt alle Verweise von `from` auf `into` um und löscht `from`. Liefert die Anzahl umgestellter Elemente.
@@ -139,19 +145,35 @@ impl MapDocument {
         if from == into {
             return Ok(0);
         }
-        let node = self.material(from).ok_or_else(|| SceneError::Invalid(format!("materialId {from} fehlt")))?.node;
-        if self.material(into).is_none() {
-            return Err(SceneError::Invalid(format!("materialId {into} fehlt")));
-        }
-        let users = self.material_users(from);
-        self.with_transaction("Materialien zusammenfassen", |doc| {
-            for &u in &users {
-                let (attr, value) = refs_in(doc, u, from).expect("Verweis");
-                doc.execute(Command::SetAttribute { node: u, name: attr.into(), value: Some(replace_id(&value, from, into)) })?;
+        self.redirect_materials("Materialien zusammenfassen", &HashMap::from([(from, into)]))
+    }
+
+    /// Stellt alle Verweise auf die Schlüssel von `map` auf deren Werte um und löscht die Schlüssel-Materialien.
+    /// Liefert die Anzahl umgestellter Elemente.
+    pub(crate) fn redirect_materials(&mut self, label: &str, map: &HashMap<u32, u32>) -> Result<usize> {
+        let node = |id: &u32| self.material(*id).map(|m| m.node).ok_or_else(|| SceneError::Invalid(format!("materialId {id} fehlt")));
+        map.values().try_for_each(|id| node(id).map(|_| ()))?;
+        let mut nodes = map.keys().map(node).collect::<Result<Vec<_>>>()?;
+        nodes.sort_unstable();
+        let usage = self.material_usage();
+        let mut users: Vec<NodeId> = map.keys().filter_map(|id| usage.get(id)).flatten().copied().collect();
+        users.sort_unstable();
+        users.dedup();
+        let doc = self.document();
+        let mut cmds = Vec::with_capacity(users.len() + 1);
+        for &u in &users {
+            for name in ["materialIds", "materialId"] {
+                let Some(old) = doc.get(u, name).filter(|_| name == "materialIds" || doc.tag(u) != "Material") else { continue };
+                let new = i3dxml::map_id_list(&old, |_, id| id.map(|id| map.get(&id).copied().unwrap_or(id)));
+                if new != *old {
+                    cmds.push(Command::SetAttribute { node: u, name: name.into(), value: Some(new) });
+                }
             }
-            doc.execute(Command::DeleteNode { node })?;
-            Ok(users.len())
-        })    }
+        }
+        cmds.push(Command::DeleteNodes { nodes });
+        self.execute_all(label, cmds)?;
+        Ok(users.len())
+    }
 
     /// Setzt den Material-Slot-Namen aller Subsets (aller Shapes der Map), die `material_id` benutzen
     /// (geteilter Editor). Liefert die Anzahl geänderter Subsets.

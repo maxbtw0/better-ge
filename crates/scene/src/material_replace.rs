@@ -8,6 +8,7 @@ use i3dxml::NodeId;
 
 use crate::command::Command;
 use crate::document::MapDocument;
+use crate::graph::NodeKind;
 use crate::tables::Material;
 use crate::SceneError;
 
@@ -145,8 +146,18 @@ impl MapDocument {
 
     /// Häufigster nicht leerer Material-Slot-Name der Subsets mit diesem Material.
     pub fn slot_name_of_material(&self, material_id: u32) -> Option<String> {
+        self.most_used_slot_name(&self.subsets_with_material(material_id))
+    }
+
+    /// [`slot_name_of_material`](Self::slot_name_of_material) aller Materialien.
+    pub fn material_slot_names(&self) -> HashMap<u32, String> {
+        self.subsets_by_material().into_iter().filter_map(|(id, subsets)| Some((id, self.most_used_slot_name(&subsets)?))).collect()
+    }
+
+    /// Jedes Subset zählt einmal, egal wie oft das Shape in der Szene steht; bei Gleichstand der alphabetisch erste Name.
+    fn most_used_slot_name(&self, subsets: &[(u32, usize)]) -> Option<String> {
         let mut count: HashMap<&str, usize> = HashMap::new();
-        for (shape, i) in self.subsets_with_material(material_id) {
+        for &(shape, i) in subsets {
             if let Some(s) = self.material_slot_name(shape, i).filter(|s| !s.is_empty()) {
                 *count.entry(s).or_default() += 1;
             }
@@ -156,12 +167,19 @@ impl MapDocument {
 
     /// (shapeId, Subset) aller Verweise auf das Material.
     pub(crate) fn subsets_with_material(&self, material_id: u32) -> Vec<(u32, usize)> {
-        let mut out = Vec::new();
-        for u in self.material_users(material_id) {
-            let (Some(shape), Some(list)) = (self.shape_id(u), self.attr(u, "materialIds")) else { continue };
-            for (i, id) in i3dxml::id_list(&list).enumerate() {
-                if id == Some(material_id) && !out.contains(&(shape, i)) {
-                    out.push((shape, i));
+        self.subsets_by_material().remove(&material_id).unwrap_or_default()
+    }
+
+    /// Material → (shapeId, Subset) aller Verweise, jedes Paar einmal.
+    fn subsets_by_material(&self) -> HashMap<u32, Vec<(u32, usize)>> {
+        let doc = self.document();
+        let mut seen = HashSet::new();
+        let mut out: HashMap<u32, Vec<(u32, usize)>> = HashMap::new();
+        for n in self.nodes_of_kind(NodeKind::Shape) {
+            let (Some(shape), Some(list)) = (self.shape_id(n), doc.get_raw(n, "materialIds")) else { continue };
+            for (i, id) in i3dxml::id_list(list).enumerate() {
+                if let Some(id) = id.filter(|&id| seen.insert((id, shape, i))) {
+                    out.entry(id).or_default().push((shape, i));
                 }
             }
         }
@@ -226,11 +244,16 @@ impl MapDocument {
             return Ok(0);
         }
         self.with_transaction(if resolved.len() == 1 { "Material ersetzen" } else { "Materialien ersetzen" }, |m| {
-            let mut n = 0;
-            for (from, to) in resolved {
-                let (slot, subsets) = if take_slots { (m.slot_name_of_material(to), m.subsets_with_material(from)) } else { (None, Vec::new()) };
-                n += m.merge_material(from, to)?;
-                m.take_slot_name(&subsets, slot.as_deref())?;
+            let subsets = if take_slots { m.subsets_by_material() } else { HashMap::new() };
+            let mut names = Vec::new();
+            for (from, to) in &resolved {
+                if let (Some(old), Some(new)) = (subsets.get(from), subsets.get(to)) {
+                    names.push((old, m.most_used_slot_name(new)));
+                }
+            }
+            let n = m.redirect_materials("Materialien ersetzen", &resolved.iter().copied().collect())?;
+            for (subsets, slot) in names {
+                m.take_slot_name(subsets, slot.as_deref())?;
             }
             Ok(n)
         })

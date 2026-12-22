@@ -249,7 +249,7 @@ impl Dialog {
                 });
             });
         });
-        let revision = map.scene_revision();
+        let revision = map.node_revision();
         if self.cached.as_ref().is_none_or(|(rev, old)| *rev != revision || old != q) {
             self.cached = Some((revision, q.clone()));
             self.message.clear();
@@ -271,7 +271,7 @@ impl Dialog {
                     Ok(created) => {
                         map.selection.set(created);
                         self.hits.drain(..replace_count);
-                        self.cached = Some((map.scene_revision(), q.clone()));
+                        self.cached = Some((map.node_revision(), q.clone()));
                         self.message = format!("Ersetzt: {replace_count}");
                     }
                     Err(e) => self.message = e.to_string(),

@@ -423,7 +423,10 @@ impl MapDocument {
         let shapes = self
             .shapes
             .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
-        let pos = shapes.entities.iter().position(|e| e.id() == Some(shape_id));
+        if self.shapes_index.is_empty() {
+            self.shapes_index = shapes.id_index();
+        }
+        let pos = self.shapes_index.get(&shape_id).copied();
         let (index, before) = match pos {
             Some(i) => (i, Some(Box::new(shapes.entities[i].clone()))),
             None => (shapes.entities.len(), None),
@@ -449,7 +452,10 @@ impl MapDocument {
             .shapes
             .get_or_insert_with(|| ShapesFile::new(crate::insert::DEFAULT_SHAPES_VERSION, crate::insert::DEFAULT_SHAPES_SEED));
         let target = if undo { &d.before } else { &d.after };
-        let pos = shapes.entities.iter().position(|e| e.id() == Some(d.shape_id));
+        if self.shapes_index.is_empty() {
+            self.shapes_index = shapes.id_index();
+        }
+        let pos = self.shapes_index.get(&d.shape_id).copied();
         if [&d.before, &d.after].into_iter().flatten().any(|e| e.as_spline().is_some()) {
             self.changes.splines_changed.push(d.shape_id);
         }
@@ -457,14 +463,19 @@ impl MapDocument {
             (Some(i), Some(e)) => shapes.entities[i] = (**e).clone(),
             (Some(i), None) => {
                 shapes.entities.remove(i);
+                self.shapes_index = shapes.id_index();
             }
             (None, Some(e)) => {
                 let at = d.index.min(shapes.entities.len());
                 shapes.entities.insert(at, (**e).clone());
+                if at + 1 == shapes.entities.len() {
+                    self.shapes_index.insert(d.shape_id, at);
+                } else {
+                    self.shapes_index = shapes.id_index();
+                }
             }
             (None, None) => {}
         }
-        self.shapes_index = shapes.id_index();
         self.shapes_dirty = true;
         self.scene_revision += 1;
         self.revision += 1;
@@ -864,6 +875,17 @@ impl MapDocument {
     /// Änderungen an Nodes, Meshes und Splines, ohne Rasterbearbeitungen.
     pub fn scene_revision(&self) -> u64 {
         self.scene_revision
+    }
+
+    /// Wie [`scene_revision`](Self::scene_revision), aber ohne reine Bewegungen und Ein-/Ausblenden: für Caches über
+    /// Struktur und Attribute der Nodes.
+    pub fn node_revision(&self) -> u64 {
+        self.scene_revision - self.pose_revisions
+    }
+
+    /// Änderungen an Heightmap, Weights, Data Planes, Layern und Placeable-XML, ohne Nodes.
+    pub fn raster_revision(&self) -> u64 {
+        self.revision - self.scene_revision
     }
 
     /// Changes when `<Files>`, `<Materials>` or anything else outside the scenegraph may have changed.

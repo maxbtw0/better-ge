@@ -910,9 +910,10 @@ impl RenderSync {
         }
         if !(materials.is_empty() && files.is_empty() && changes.meshes_changed.is_empty()) {
             let doc = map.document();
+            let meshes: HashSet<u32> = changes.meshes_changed.iter().copied().collect();
             stale.extend(map.find_nodes(|n| match map.kind(n) {
                 NodeKind::Shape => {
-                    map.shape_id(n).is_some_and(|id| changes.meshes_changed.contains(&id))
+                    map.shape_id(n).is_some_and(|id| meshes.contains(&id))
                         || (!materials.is_empty() && doc.get_raw(n, "materialIds").is_some_and(|v| i3dxml::id_list(v).flatten().any(|id| materials.contains(&id))))
                 }
                 NodeKind::ReferenceNode => !files.is_empty() && doc.get_raw(n, "referenceId").is_some_and(|v| v.parse().is_ok_and(|id| files.contains(&id))),

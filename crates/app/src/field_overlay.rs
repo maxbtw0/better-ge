@@ -124,7 +124,7 @@ fn drape(t: Option<&TerrainData>, a: Vec3, b: Vec3, step: f32, lift: f32, out: &
 
 /// Ändert sich, wenn Felder bearbeitet oder bewegt wurden. Das Verschieben anderer Objekte zählt nicht.
 pub fn fields_revision(map: &scene::MapDocument) -> (u64, u64) {
-    (map.content_revision(), map.fields_root().map_or(0, |n| map.subtree_revision(n)))
+    (map.node_revision(), map.fields_root().map_or(0, |n| map.subtree_revision(n)))
 }
 
 impl FieldViewState {

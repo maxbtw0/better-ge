@@ -80,7 +80,7 @@ pub struct GroundTexturesState {
     catalog_rx: Option<Receiver<Vec<GroundTemplate>>>,
     thumbs: Thumbs,
     /// (Dokument-Revision, Texel je Layer, Texel gesamt)
-    usage: Option<(u64, Vec<u64>, u64)>,
+    usage: Option<((u64, usize), Vec<u64>, u64)>,
     delete: Option<DeleteDialog>,
     /// Name im Bearbeitungsfeld (Original, Text).
     rename: Option<(String, String)>,
@@ -148,7 +148,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut Ope
 
 /// Nutzung neu zählen, wenn sich das Dokument geändert hat (nicht während eines Pinselstrichs).
 fn refresh_usage(st: &mut GroundTexturesState, map: &MapDocument) {
-    let rev = map.content_revision();
+    let rev = (map.raster_revision(), map.terrain_layers().map_or(0, |l| l.layers.len()));
     if st.usage.as_ref().is_some_and(|u| u.0 == rev) || map.in_stroke() {
         return;
     }

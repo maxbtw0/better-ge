@@ -372,15 +372,20 @@ impl ModalTransform {
         view: &View,
         map: &scene::MapDocument,
     ) {
-        for t in &self.targets {
-            if map.kind(t.node) != scene::NodeKind::TransformGroup {
-                continue;
+        // Bei riesigen Auswahlen genügt ein Teil der Kreuze.
+        const MAX_CROSSES: usize = 1000;
+        let groups = self.targets.iter().filter(|t| map.kind(t.node) == scene::NodeKind::TransformGroup);
+        let mut left = MAX_CROSSES;
+        for t in groups {
+            if left == 0 {
+                break;
             }
             let Some(world) = map.world_matrix(t.node) else {
                 continue;
             };
             let p = world.w_axis.truncate();
-            let Some(c) = view.project(p) else { continue };
+            let Some(c) = view.project(p).filter(|c| painter.clip_rect().expand(20.0).contains(pos(*c))) else { continue };
+            left -= 1;
             // ~14 px Armlänge unabhängig vom Abstand
             let len = 14.0;
             for (i, color) in COL_AXIS.into_iter().enumerate() {

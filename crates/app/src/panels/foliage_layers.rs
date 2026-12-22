@@ -77,7 +77,7 @@ pub struct FoliageLayersState {
     catalog: Option<Vec<FoliageTemplate>>,
     catalog_rx: Option<Receiver<Vec<FoliageTemplate>>>,
     /// (Revision, Pixel je Typ je MultiLayer; `None` = Density Map nicht lesbar)
-    usage: Option<(u64, Vec<Option<Vec<u64>>>)>,
+    usage: Option<((u64, Vec<(Option<u32>, u32, usize)>), Vec<Option<Vec<u64>>>)>,
     /// Umbau-Werte (Typ-, Zustandskanäle) für den gewählten Layer.
     channels: Option<(usize, u32, u32)>,
     rename: Option<((usize, u32), String)>,
@@ -157,12 +157,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
 
 /// Nutzung aller MultiLayer neu zählen, wenn sich das Dokument geändert hat (lädt die Density Maps ins Dokument).
 fn refresh_usage(st: &mut FoliageLayersState, map: &mut MapDocument, fs: &FoliageSystem) {
-    let rev = map.content_revision();
+    let types = fs.multi_layers.iter().map(|l| (l.file_id, l.num_type_index_channels, l.types.len())).collect();
+    let rev = (map.raster_revision(), types);
     if st.usage.as_ref().is_some_and(|u| u.0 == rev) || map.in_stroke() {
         return;
     }
     let u = (0..fs.multi_layers.len()).map(|i| map.foliage_usage(i).ok()).collect();
-    st.usage = Some((map.content_revision(), u));
+    st.usage = Some((rev, u));
 }
 
 fn type_usage(st: &FoliageLayersState, layer: usize, t: u32) -> Option<u64> {

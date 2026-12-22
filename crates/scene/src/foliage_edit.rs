@@ -12,6 +12,7 @@
 //!
 //! Jede Operation ist ein Undo-Schritt (XML + vollständiger Plane-Zustand, `RasterDelta::Plane`).
 
+use rayon::prelude::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -197,27 +198,30 @@ impl MapDocument {
         let id = ml.file_id.ok_or_else(|| SceneError::Invalid("MultiLayer ohne densityMapId".into()))?;
         self.load_plane(id)?;
         let img = self.plane(id).expect("geladen");
-        let mut out = vec![0u64; ml.types.len().max(1)];
+        let types = ml.types.len();
         let tic = ml.num_type_index_channels;
-        let mask = if tic == 0 { 0 } else { (1u32 << tic) - 1 };
-        let mut count = |v: u32| {
-            let t = if tic == 0 { u32::from(v != 0) } else { v & mask };
-            if t > 0 {
-                if let Some(c) = out.get_mut(t as usize - 1) {
+        let mask = terrain::grid::bit_mask(tic);
+        // Zählwert 0 = kein Typ
+        let count = |data: &mut dyn Iterator<Item = u32>| {
+            let mut out = vec![0u64; types + 1];
+            for v in data {
+                let t = if tic == 0 { u32::from(v != 0) } else { v & mask };
+                if let Some(c) = out.get_mut(t as usize) {
                     *c += 1;
                 }
             }
+            out
         };
-        match img {
+        const BLOCK: usize = 1 << 18;
+        let blocks: Vec<Vec<u64>> = match img {
             PlaneImage::Gdm(g) => match &g.image {
-                terrain::GdmImage::U8(g) => g.data.iter().for_each(|&v| count(v as u32)),
-                terrain::GdmImage::U16(g) => g.data.iter().for_each(|&v| count(v as u32)),
-                terrain::GdmImage::U32(g) => g.data.iter().for_each(|&v| count(v)),
+                terrain::GdmImage::U8(g) => g.data.par_chunks(BLOCK).map(|b| count(&mut b.iter().map(|&v| v as u32))).collect(),
+                terrain::GdmImage::U16(g) => g.data.par_chunks(BLOCK).map(|b| count(&mut b.iter().map(|&v| v as u32))).collect(),
+                terrain::GdmImage::U32(g) => g.data.par_chunks(BLOCK).map(|b| count(&mut b.iter().copied())).collect(),
             },
-            PlaneImage::Grle(_) => {}
-        }
-        out.truncate(ml.types.len());
-        Ok(out)
+            PlaneImage::Grle(_) => Vec::new(),
+        };
+        Ok((1..=types).map(|t| blocks.iter().map(|b| b[t]).sum()).collect())
     }
 
     /// Ordner neuer Density Maps: wie die erste vorhandene Foliage-Density-Map, sonst `data/`.

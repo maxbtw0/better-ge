@@ -45,10 +45,10 @@ pub struct MaterialIndex {
 impl MaterialIndex {
     fn refresh(&mut self, map: &MapDocument) {
         // während eines Drags (offene Transaktion) ändern sich Werte, aber keine Verweise
-        if self.revision == Some(map.content_revision()) || (self.revision.is_some() && map.in_transaction()) {
+        if self.revision == Some(map.node_revision()) || (self.revision.is_some() && map.in_transaction()) {
             return;
         }
-        self.revision = Some(map.content_revision());
+        self.revision = Some(map.node_revision());
         self.usage = map.material_usage();
         self.suggestions.clear();
         if self.resources == Some(map.resource_revision()) {
@@ -654,7 +654,7 @@ fn preset_line(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, m: 
     if !presets::has_vehicle_shader(map, m) {
         return;
     }
-    let key = (m.material_id, map.content_revision());
+    let key = (m.material_id, map.node_revision());
     if st.recognized.as_ref().is_none_or(|(k, _)| *k != key) {
         let (t, b) = st.library(map).recognize(map, m);
         st.recognized = Some((key, (t.map(|t| t.name.clone()), b.map(|b| b.name.clone()))));

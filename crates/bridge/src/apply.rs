@@ -11,7 +11,7 @@ use scene::{Command, MapDocument, NewNode, NewParent, NodeId, NodeKind, Transfor
 use serde_json::Value;
 
 use crate::display::{normalize_skin, NO_SKIN};
-use crate::export::{bone_matrices, material_out, material_slot_names, mesh_uid, shape_id_of, skin_bones, user_attrs, STRUCTURAL};
+use crate::export::{bone_matrices, material_out, mesh_uid, shape_id_of, skin_bones, user_attrs, STRUCTURAL};
 use crate::merge::{self, MergeInput, MergeResult, Returned};
 use crate::package::*;
 use crate::session::{MeshBase, NodeBase, Session};
@@ -660,7 +660,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut next_mat = map.next_material_id();
     let mut new_materials = Vec::new();
     let mut material_ops = Vec::new();
-    let cur_slots = material_slot_names(map);
+    let cur_slots = map.material_slot_names();
     // Slot-Namen: in Blender geändert (gilt für alle Subsets der übertragenen Meshes mit dem Material) bzw. für neue
     // Subsets (Slot-Name des Materials)
     let mut slot_changes: HashMap<u32, String> = HashMap::new();
@@ -781,10 +781,23 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut changed_shapes: HashSet<u32> = HashSet::new();
     let mut mesh_uids: Vec<&String> = pkg.meshes.keys().collect();
     mesh_uids.sort_by_key(|u| (!session.meshes.contains_key(*u), *u));
+    let mut objects_of: HashMap<&str, Vec<&ObjectIn>> = HashMap::new();
+    for o in &pkg.man.objects {
+        if let Some(mesh) = &o.mesh {
+            objects_of.entry(mesh).or_default().push(o);
+        }
+    }
+    let mut nodes_of_shape: HashMap<u32, Vec<NodeId>> = HashMap::new();
+    for n in map.nodes_of_kind(NodeKind::Shape) {
+        if let Some(id) = map.shape_id(n) {
+            nodes_of_shape.entry(id).or_default().push(n);
+        }
+    }
+    let created_nodes: HashSet<NodeId> = session.created_nodes.values().copied().collect();
     for uid in mesh_uids {
         let raw = &pkg.meshes[uid];
         // Objekte mit diesem Mesh (bestehende zuerst)
-        let mut users: Vec<&ObjectIn> = pkg.man.objects.iter().filter(|o| o.mesh.as_deref() == Some(uid)).collect();
+        let mut users = objects_of.remove(uid.as_str()).unwrap_or_default();
         users.sort_by_key(|o| session.node(&o.uid).is_none());
         let Some(first) = users.first().copied() else { continue };
         if let Some(base) = session.meshes.get(uid) {
@@ -836,14 +849,11 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             }
             // materialIds aller Nodes mit diesem Shape
             let new_count = res.subset_origin.iter().filter(|o| o.is_none()).count();
-            for n in map.nodes_of_kind(NodeKind::Shape) {
-                if map.shape_id(n) != Some(base.shape_id) {
-                    continue;
-                }
+            for &n in nodes_of_shape.get(&base.shape_id).into_iter().flatten() {
                 let cur = map.attr(n, "materialIds").map(|s| parse_list(&s)).unwrap_or_default();
                 let obj = users.iter().find(|o| ctx.node_of(&o.uid) == Some(n));
                 // Kopie mit eigenem (bisher unverändertem) Mesh: ihre Einträge setzt der Objektabgleich
-                if obj.is_none() && session.created_nodes.values().any(|&c| c == n) {
+                if obj.is_none() && created_nodes.contains(&n) {
                     continue;
                 }
                 let own_slots = obj.map(|o| slot_ids(&ctx, o, &cur));
