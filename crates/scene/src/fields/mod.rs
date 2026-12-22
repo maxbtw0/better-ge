@@ -13,7 +13,7 @@ pub mod edit;
 pub mod geom;
 pub mod paint;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Vec2, Vec3};
 
@@ -125,14 +125,10 @@ impl MapDocument {
 
     /// Feld-Wurzel: erster Scene-Node (Pre-Order) mit UserAttribute `onCreate = "FieldUtil.onCreate"`.
     pub fn fields_root(&self) -> Option<NodeId> {
-        let index = self.user_attribute_index();
-        if index.is_empty() {
-            return None;
-        }
-        self.nodes().iter().copied().find(|&n| {
-            self.node_id_attr(n).is_some_and(|id| index.contains_key(&id))
-                && self.user_attrs_of(&index, n).iter().any(|(k, v)| k == "onCreate" && v == FIELDS_ROOT_CALLBACK)
-        })
+        let d = self.document();
+        let is_callback = |c: &NodeId| d.get(*c, "name").as_deref() == Some("onCreate") && d.get(*c, "value").as_deref() == Some(FIELDS_ROOT_CALLBACK);
+        let marked = self.user_attribute_index().into_iter().filter(|(_, el)| d.children(*el).any(|c| d.tag(c) == "Attribute" && is_callback(&c)));
+        marked.filter_map(|(id, _)| self.find_by_node_id(id)).min_by_key(|&n| self.scene_position(n))
     }
 
     /// Relativer GIANTS-Indexpfad (`"0"`, `"1|2"`) ab `base`.
@@ -202,15 +198,18 @@ impl MapDocument {
 
     /// Feld, zu dem `node` gehört (der Node selbst oder ein Vorfahre mit `polygonIndex`).
     pub fn field_of(&self, node: NodeId) -> Option<NodeId> {
-        let index = self.user_attribute_index();
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if self.user_attrs_of(&index, n).iter().any(|(k, _)| k == "polygonIndex") {
-                return Some(n);
-            }
-            cur = self.parent(n);
-        }
-        None
+        self.fields_of(&[node]).pop()
+    }
+
+    /// Felder, zu denen `nodes` gehören, jedes einmal.
+    pub fn fields_of(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let d = self.document();
+        let has_polygon = |(_, el): &(u32, NodeId)| d.children(*el).any(|c| d.tag(c) == "Attribute" && d.get_raw(c, "name") == Some("polygonIndex"));
+        let fields: HashSet<u32> = self.user_attribute_index().into_iter().filter(has_polygon).map(|(id, _)| id).collect();
+        let is_field = |n: &NodeId| self.node_id_attr(*n).is_some_and(|id| fields.contains(&id));
+        let mut seen = HashSet::new();
+        let field = |&n: &NodeId| std::iter::successors(Some(n), |&n| self.parent(n)).find(is_field);
+        nodes.iter().filter_map(field).filter(|&f| seen.insert(f)).collect()
     }
 }
 

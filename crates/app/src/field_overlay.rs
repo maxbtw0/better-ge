@@ -168,7 +168,7 @@ impl FieldViewState {
         }
         let t = o.terrain.as_deref();
         let set = o.map.field_set();
-        let selected_fields: Vec<scene::NodeId> = sel.iter().filter_map(|&n| o.map.field_of(n)).collect();
+        let selected_fields: Vec<scene::NodeId> = o.map.fields_of(&sel);
         let fields = set
             .fields
             .iter()

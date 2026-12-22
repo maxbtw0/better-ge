@@ -438,6 +438,32 @@ fn copies(map: &MapDocument, name: &str) -> Vec<NodeId> {
 }
 
 #[test]
+fn many_copies_are_one_edit() {
+    let mut map = doc();
+    let before = map.document().write();
+    let out = exec(
+        &mut map,
+        r#"import betterGE as ge
+root = ge.findByName("root")
+at = lambda x: [[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+copies = ge.duplicateTo(root, [at(5), at(6), at(7)])
+print([ge.getWorldMatrix(c)[0][3] for c in copies], [ge.getName(x) for x in ge.getRootNodes()])
+print(len({ge.getIndexPath(c) for c in copies}), ge.getRootNodes()[1:4] == copies)
+ge.setWorldMatrices(copies, [at(1), at(2), at(3)])
+inside = ge.duplicateTo(ge.getChildren(root)[0], [at(9)], copies[0])
+print([ge.getWorldMatrix(c)[0][3] for c in copies + inside], ge.getParent(inside[0]) == copies[0])
+ge.delete(copies)
+print([ge.isNode(c) for c in copies])
+"#,
+    );
+    assert_eq!(out[1], "3 True", "{out:?}");
+    assert_eq!(out[2], "[1.0, 2.0, 3.0, 9.0] True", "{out:?}");
+    assert_eq!(out[3], "[False, False, False]", "{out:?}");
+    assert!(out[0].starts_with("[5.0, 6.0, 7.0] ['root', 'root', 'root', 'root'"), "{out:?}");
+    assert_eq!(map.document().write(), before);
+}
+
+#[test]
 fn array_tool_works_like_blenders_array_modifier() {
     let mut map = doc();
     let src = cube(&mut map, "pole");

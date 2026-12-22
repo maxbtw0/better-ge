@@ -9,7 +9,9 @@
 //! | `getRootNodes()`, `getChildren(n)`, `getParent(n)` | Hierarchie (`getParent` → `None` an der Wurzel) |
 //! | `findByName(name)` | erster Node mit dem Namen oder `None` |
 //! | `isNode(n)`, `getIndexPath(n)` | Node existiert noch (z. B. nach Undo), GE-Indexpfad `0>2\|1` |
-//! | `duplicate(n)`, `delete(n)` | Kopie samt Kindern direkt hinter `n` (gibt die Kopie zurück), Löschen samt Kindern |
+//! | `duplicate(n)`, `delete(n)` | Kopie samt Kindern direkt hinter `n` (gibt die Kopie zurück), Löschen samt Kindern (`n` auch Liste) |
+//! | `duplicateTo(n, matrices, parent=None)` | eine Kopie je Weltmatrix hinter `n` bzw. am Ende von `parent` (gibt die Kopien zurück); viel schneller als einzeln |
+//! | `setWorldMatrices(nodes, matrices)` | `setWorldMatrix` für viele Nodes in einem Schritt |
 //! | `createTransformGroup(name, parent=None)`, `setParent(n, parent, keepWorld=True)` | Gruppe anlegen, umhängen |
 //! | `getVisibility(n)`, `setVisibility(n, visible)` | eigene Sichtbarkeit (`visibility`-Attribut) |
 //! | `getClipDistance(n)`, `setClipDistance(n, d)`, `getCombinedClipDistance(n)` | eigene bzw. kombinierte Sichtweite (`(clip, minClip)`, Minimum/Maximum über die Eltern) |
@@ -295,11 +297,46 @@ fn duplicate(n: usize) -> PyResult<usize> {
     })
 }
 
-#[pyfunction(name = "delete")]
-fn delete(n: usize) -> PyResult<()> {
+/// Kopien von `n` mit den Weltmatrizen `matrices` direkt hinter `n` bzw. am Ende von `parent`.
+#[pyfunction(name = "duplicateTo")]
+#[pyo3(signature = (n, matrices, parent=None))]
+fn duplicate_to(n: usize, matrices: Vec<Rows>, parent: Option<usize>) -> PyResult<Vec<usize>> {
     ctx(|c| {
-        let node = node(c, n)?;
-        c.map.execute(Command::DeleteNode { node }).map(|_| ()).map_err(err)
+        let source = node(c, n)?;
+        let target = match parent {
+            Some(p) => (Some(node(c, p)?), None),
+            None => (c.map.parent(source), Some(source)),
+        };
+        c.map
+            .with_transaction("Duplizieren", |map| {
+                let clipboard = map.copy_subtrees(&[source]).map_err(err)?;
+                let created = map.insert_series("Duplizieren", &clipboard, &[target], matrices.len()).map_err(err)?;
+                place(map, created.iter().copied().zip(matrices))?;
+                Ok(created)
+            })
+            .map(|created| created.into_iter().map(|n| n.index()).collect())
+    })
+}
+
+#[derive(FromPyObject)]
+enum OneOrMany {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+/// `n`: ein Node oder eine Liste. Viele Nodes in einem Aufruf zu löschen ist viel schneller als einzeln.
+#[pyfunction(name = "delete")]
+fn delete(n: OneOrMany) -> PyResult<()> {
+    ctx(|c| {
+        let ids = match n {
+            OneOrMany::One(n) => vec![n],
+            OneOrMany::Many(list) => list,
+        };
+        let nodes = ids.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        c.map.execute(Command::DeleteNodes { nodes }).map(|_| ()).map_err(err)
     })
 }
 
@@ -468,11 +505,28 @@ fn from_rows(r: Rows) -> Mat4 {
     Mat4::from_cols_array_2d(&r).transpose()
 }
 
-fn set_local(c: &mut Context<'_>, node: NodeId, m: Mat4) -> PyResult<()> {
+fn transform_of(m: Mat4) -> PyResult<Transform> {
     if !m.is_finite() || m.determinant().abs() < 1e-12 {
         return Err(PyValueError::new_err("Matrix ist nicht invertierbar"));
     }
-    let transform = Transform::from_matrix(&m);
+    Ok(Transform::from_matrix(&m))
+}
+
+/// Setzt Weltmatrizen in einem Befehl.
+fn place(map: &mut scene::MapDocument, matrices: impl IntoIterator<Item = (NodeId, Rows)>) -> PyResult<()> {
+    let local = |(node, m): (NodeId, Rows)| {
+        let parent = map.parent(node).and_then(|p| map.world_matrix(p)).unwrap_or(Mat4::IDENTITY);
+        Ok((node, transform_of(parent.inverse() * from_rows(m))?))
+    };
+    let nodes = matrices.into_iter().map(local).collect::<PyResult<Vec<_>>>()?;
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    map.execute(Command::SetTransforms { nodes }).map(|_| ()).map_err(err)
+}
+
+fn set_local(c: &mut Context<'_>, node: NodeId, m: Mat4) -> PyResult<()> {
+    let transform = transform_of(m)?;
     c.map.execute(Command::SetTransform { node, transform }).map(|_| ()).map_err(err)
 }
 
@@ -498,8 +552,19 @@ fn set_local_matrix(n: usize, m: Rows) -> PyResult<()> {
 fn set_world_matrix(n: usize, m: Rows) -> PyResult<()> {
     ctx(|c| {
         let node = node(c, n)?;
-        let parent = c.map.parent(node).filter(|&p| c.map.is_node(p)).and_then(|p| c.map.world_matrix(p)).unwrap_or(Mat4::IDENTITY);
-        set_local(c, node, parent.inverse() * from_rows(m))
+        place(c.map, [(node, m)])
+    })
+}
+
+/// Weltmatrizen vieler Nodes in einem Befehl.
+#[pyfunction(name = "setWorldMatrices")]
+fn set_world_matrices(nodes: Vec<usize>, matrices: Vec<Rows>) -> PyResult<()> {
+    ctx(|c| {
+        if nodes.len() != matrices.len() {
+            return Err(PyValueError::new_err("Anzahl der Nodes und Matrizen ist verschieden"));
+        }
+        let nodes = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        place(c.map, nodes.into_iter().zip(matrices))
     })
 }
 
@@ -706,6 +771,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         is_node,
         get_index_path,
         duplicate,
+        duplicate_to,
         delete,
         create_transform_group,
         set_parent,
@@ -721,6 +787,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_world_matrix,
         set_local_matrix,
         set_world_matrix,
+        set_world_matrices,
     );
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;

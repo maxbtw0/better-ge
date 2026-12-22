@@ -166,17 +166,9 @@ def build(node, matrices, group, created):
     if group and matrices:
         container = ge.createTransformGroup(ge.getName(node) + "_array", parent)
         created.append(container)
-    copies = []
-    last = node  # jede Kopie hinter die vorige: Reihenfolge in der Hierarchie = Schrittreihenfolge
-    for m in matrices:
-        copy = ge.duplicate(last)
-        last = copy
-        if container is not None:
-            ge.setParent(copy, container)
-        else:
-            created.append(copy)
-        ge.setWorldMatrix(copy, m)
-        copies.append(copy)
+    copies = ge.duplicateTo(node, matrices, container)
+    if container is None:
+        created.extend(copies)
     return copies
 
 
@@ -190,9 +182,7 @@ def main():
     w = {}
 
     def clear():
-        for n in reversed(state["created"]):
-            if ge.isNode(n):
-                ge.delete(n)
+        ge.delete([n for n in state["created"] if ge.isNode(n)])
         state["copies"], state["signature"] = [], None
 
     def regenerate():
@@ -209,9 +199,7 @@ def main():
         signature = (tuple(sources), tuple(len(p) for p in plans), s.group)
         current = state["copies"]
         if signature == state["signature"] and all(ge.isNode(c) for cs in current for c in cs):
-            for cs, matrices in zip(current, plans):
-                for c, m in zip(cs, matrices):
-                    ge.setWorldMatrix(c, m)
+            ge.setWorldMatrices([c for cs in current for c in cs], [m for matrices in plans for m in matrices])
         else:
             clear()
             state["copies"] = [build(n, p, s.group, state["created"]) for n, p in zip(sources, plans)]

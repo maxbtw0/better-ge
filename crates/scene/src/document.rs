@@ -1025,10 +1025,21 @@ impl MapDocument {
         clipboard: &SceneClipboard,
         targets: &[(Option<NodeId>, Option<NodeId>)],
     ) -> Result<Vec<NodeId>> {
+        self.insert_series(label, clipboard, targets, 1)
+    }
+
+    /// [`insert_copies`](Self::insert_copies) `count` times, each round behind the previous one.
+    pub fn insert_series(
+        &mut self,
+        label: &str,
+        clipboard: &SceneClipboard,
+        targets: &[(Option<NodeId>, Option<NodeId>)],
+        count: usize,
+    ) -> Result<Vec<NodeId>> {
         if targets.len() != clipboard.len() {
             return Err(SceneError::Invalid("Anzahl der Einfügeziele passt nicht zur Auswahl".into()));
         }
-        if clipboard.is_empty() {
+        if clipboard.is_empty() || count == 0 {
             return Ok(Vec::new());
         }
         let mut destinations = Vec::with_capacity(targets.len());
@@ -1057,7 +1068,17 @@ impl MapDocument {
         // Raw attributes can have supplied explicit IDs since the last creation.
         let max_id = self.graph.node_id.iter().copied().flatten().max().unwrap_or(0).max(self.max_node_id);
         let ((created, max_id), delta) = history::record(&mut self.doc, slots, true, Vec::new(), |doc| {
-            clipboard.insert(doc, &destinations, max_id)
+            let mut all = Vec::with_capacity(count * destinations.len());
+            let mut next = max_id;
+            for _ in 0..count {
+                let (created, id) = clipboard.insert(doc, &destinations, next)?;
+                next = id;
+                for ((_, after), &node) in destinations.iter_mut().zip(&created) {
+                    *after = after.map(|_| node);
+                }
+                all.extend(created);
+            }
+            Ok::<_, SceneError>((all, next))
         })?;
         self.max_node_id = max_id;
         self.record_edit(label, delta);

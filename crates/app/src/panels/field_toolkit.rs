@@ -215,7 +215,7 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
         ui.label(RichText::new("Noch keine Felder – unter „Neues Feld“ zeichnen.").weak());
         return;
     }
-    let selected: Vec<NodeId> = o.map.selection.nodes().iter().filter_map(|&n| o.map.field_of(n)).collect();
+    let selected = o.map.fields_of(o.map.selection.nodes());
     let cfg = o.fields_config.config.as_ref();
     let issue_of = |n: NodeId| st.issues.iter().filter(|i| i.field == n).map(|i| i.severity).max();
     let mut clicked: Option<(NodeId, bool, bool)> = None;
@@ -316,10 +316,7 @@ fn targets(st: &FieldToolkitState, o: &OpenMap) -> Vec<NodeId> {
     if st.all_fields {
         return o.map.field_set().fields.iter().map(|f| f.node).collect();
     }
-    let mut v: Vec<NodeId> = o.map.selection.nodes().iter().filter_map(|&n| o.map.field_of(n)).collect();
-    v.sort_unstable();
-    v.dedup();
-    v
+    o.map.fields_of(o.map.selection.nodes())
 }
 
 /// Hinweis, wenn keine Zielfelder da sind.
@@ -480,7 +477,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
         }
         return;
     }
-    let sel: Vec<NodeId> = o.map.selection.nodes().iter().filter_map(|&n| o.map.field_of(n)).collect();
+    let sel = o.map.fields_of(o.map.selection.nodes());
     let set = o.map.field_set();
     let Some(field) = sel.first().and_then(|&n| set.by_node(n)) else {
         ui.label(RichText::new("Ein Feld auswählen. Ohne Eintrag hat ein Feld keine Startfrucht (Standard).").weak());
