@@ -1545,24 +1545,16 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
     if map.revision() != plan.revision {
         return Err(BridgeError::Stale);
     }
-    map.begin_transaction("Aus Blender übernehmen");
-    match run(map, session, plan).and_then(|mut a| {
+    let applied = map.with_transaction("Aus Blender übernehmen", |map| {
+        let mut a = run(map, session, plan)?;
         if plan.merge_materials {
             a.merged = merge_new_materials(map, session, plan)?;
         }
-        Ok(a)
-    }) {
-        Ok(a) => {
-            map.commit_transaction();
-            session.last_seq = session.last_seq.max(plan.seq);
-            session.applied.extend(plan.touched.iter().cloned());
-            Ok(a)
-        }
-        Err(e) => {
-            map.cancel_transaction();
-            Err(e)
-        }
-    }
+        Ok::<_, BridgeError>(a)
+    })?;
+    session.last_seq = session.last_seq.max(plan.seq);
+    session.applied.extend(plan.touched.iter().cloned());
+    Ok(applied)
 }
 
 /// Fasst neu angelegte Materialien mit gleichen vorhandenen zusammen (Name egal); die Sitzung vergisst sie, damit

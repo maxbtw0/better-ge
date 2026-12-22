@@ -168,21 +168,6 @@ impl MapDocument {
         out
     }
 
-    fn step<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        let own = self.transaction_len().is_none();
-        if own {
-            self.begin_transaction(label);
-        }
-        let r = f(self);
-        if own {
-            match &r {
-                Ok(_) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        r
-    }
-
     fn take_slot_name(&mut self, subsets: &[(u32, usize)], slot: Option<&str>) -> Result<()> {
         let Some(slot) = slot else { return Ok(()) };
         for &(shape, i) in subsets {
@@ -208,7 +193,7 @@ impl MapDocument {
         let ids = i3dxml::map_id_list(&list, |i, id| if i == index { Some(into) } else { id });
         let slot = if take_slot { self.slot_name_of_material(into) } else { None };
         let shape = self.shape_id(owner);
-        self.step("Material ersetzen", |m| {
+        self.with_transaction("Material ersetzen", |m| {
             m.execute(Command::SetAttribute { node: owner, name: "materialIds".into(), value: Some(ids) })?;
             match shape {
                 Some(shape) => m.take_slot_name(&[(shape, index)], slot.as_deref()),
@@ -240,7 +225,7 @@ impl MapDocument {
         if resolved.is_empty() {
             return Ok(0);
         }
-        self.step(if resolved.len() == 1 { "Material ersetzen" } else { "Materialien ersetzen" }, |m| {
+        self.with_transaction(if resolved.len() == 1 { "Material ersetzen" } else { "Materialien ersetzen" }, |m| {
             let mut n = 0;
             for (from, to) in resolved {
                 let (slot, subsets) = if take_slots { (m.slot_name_of_material(to), m.subsets_with_material(from)) } else { (None, Vec::new()) };
@@ -263,10 +248,8 @@ impl MapDocument {
             nodes.push(m.node);
         }
         let label = if nodes.len() == 1 { "Material löschen" } else { "Materialien löschen" };
-        self.step(label, |m| {
-            for node in nodes {
-                m.execute(Command::DeleteNode { node })?;
-            }
+        self.with_transaction(label, |m| {
+            m.execute(Command::DeleteNodes { nodes })?;
             Ok(())
         })
     }

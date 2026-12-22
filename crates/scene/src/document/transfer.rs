@@ -149,8 +149,7 @@ impl MapDocument {
         for tag in ["Files", "Materials", "Shapes", "PerInstanceMaterialParameters"] {
             history::parent_slots(&self.doc, self.doc.find(self.doc.root(), tag).unwrap_or(self.doc.root()), &mut slots);
         }
-        self.begin_transaction("I3D importieren");
-        let result = (|| {
+        let result = self.with_transaction("I3D importieren", |doc| {
             for (&old, &new) in &shapes {
                 let mut entity = src
                     .shape_entity(old)
@@ -162,16 +161,16 @@ impl MapDocument {
                     Entity::NavMesh(n) => n.id = new,
                     _ => return Err(SceneError::Invalid(format!("Shape {old} nicht unterstützt"))),
                 }
-                self.set_shape_entity(new, Some(entity))?;
+                doc.set_shape_entity(new, Some(entity))?;
             }
-            let created = self.insert_copies("Import", &clip, &vec![(None, None); roots.len()])?;
+            let created = doc.insert_copies("Import", &clip, &vec![(None, None); roots.len()])?;
             let mut instances = Vec::new();
             if let Some(params) = src.doc.find(src.doc.root(), "PerInstanceMaterialParameters") {
                 let mut ids = HashMap::new();
                 for (&a, &b) in roots.iter().zip(&created) {
-                    for (&old, &new) in src.subtree(a).iter().zip(self.subtree(b)) {
+                    for (&old, &new) in src.subtree(a).iter().zip(doc.subtree(b)) {
                         if let Some(id) = src.node_id_attr(old) {
-                            ids.insert(id, self.node_id_attr(new).unwrap());
+                            ids.insert(id, doc.node_id_attr(new).unwrap());
                         }
                     }
                 }
@@ -181,7 +180,7 @@ impl MapDocument {
                     }
                 }
             }
-            let (_, delta) = history::record(&mut self.doc, slots, true, vec![], |xml| {
+            let (_, delta) = history::record(&mut doc.doc, slots, true, vec![], |xml| {
                 if !shapes.is_empty() {
                     section(xml, "Shapes")?;
                 }
@@ -215,14 +214,11 @@ impl MapDocument {
                 }
                 Ok::<_, SceneError>(())
             })?;
-            self.record_edit("Ressourcen", delta);
+            doc.record_edit("Ressourcen", delta);
             Ok(created)
-        })();
+        });
         if let Ok(nodes) = &result {
-            self.commit_transaction();
             self.selection.set(nodes.iter().copied());
-        } else {
-            self.cancel_transaction();
         }
         result
     }

@@ -140,20 +140,7 @@ fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<Strin
 
 fn edit_each(map: &mut MapDocument, node: NodeId, label: &str, mut edit: impl FnMut(&mut MapDocument, NodeId) -> Result<(), scene::SceneError>) {
     let nodes = edit_nodes(map, &node).into_owned();
-    let own_transaction = !map.in_transaction();
-    map.begin_transaction(label);
-    for node in nodes {
-        if let Err(e) = edit(map, node) {
-            if own_transaction {
-                map.cancel_transaction();
-            }
-            run(Err::<(), _>(e));
-            return;
-        }
-    }
-    if own_transaction {
-        map.commit_transaction();
-    }
+    run(map.with_transaction(label, |map| nodes.into_iter().try_for_each(|node| edit(map, node))));
 }
 
 /// Einzeiliges Textfeld, das erst bei Enter/Fokusverlust einen Wert liefert (Esc verwirft).
@@ -459,13 +446,29 @@ pub struct DragEvents {
     pub stopped: bool,
 }
 
+impl DragEvents {
+    pub fn of(r: &egui::Response) -> DragEvents {
+        DragEvents { started: r.drag_started(), changed: r.changed(), stopped: r.drag_stopped() }
+    }
+
+    /// `edit` bei einer Änderung; ein ganzes Ziehen ist ein Undo-Schritt.
+    pub fn apply(self, map: &mut MapDocument, label: &str, edit: impl FnOnce(&mut MapDocument)) {
+        if self.started {
+            map.begin_transaction(label);
+        }
+        if self.changed {
+            edit(map);
+        }
+        if self.stopped {
+            map.commit_transaction();
+        }
+    }
+}
+
 /// Wendet eine Transform-Änderung an: Drag-Beginn öffnet eine Transaktion, Drag-Ende schließt sie
 /// (ein Undo-Schritt pro Drag); Tastatureingabe ohne Drag ist ein eigener Schritt.
 fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>; 9], ev: DragEvents) {
-    if ev.started {
-        map.begin_transaction("Transformieren");
-    }
-    if ev.changed {
+    ev.apply(map, "Transformieren", |map| {
         // Immer alle Knoten, auch gerade unveränderte: Schritte eines Ziehens an denselben Knoten ersetzen sich.
         let mut changed = false;
         let nodes: Vec<_> = edit_nodes(map, &node)
@@ -491,23 +494,12 @@ fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>;
         if changed {
             run(map.execute(Command::SetTransforms { nodes }));
         }
-    }
-    if ev.stopped {
-        map.commit_transaction();
-    }
+    });
 }
 
 /// Wie [`apply_transform_edit`] für ein Attributfeld (Standardwert entfernt das Attribut).
 pub fn apply_field_edit(map: &mut MapDocument, node: NodeId, spec: &FieldSpec, v: FieldValue, ev: DragEvents) {
-    if ev.started {
-        map.begin_transaction(spec.label);
-    }
-    if ev.changed {
-        set_attr(map, node, spec.name, spec.format(&v));
-    }
-    if ev.stopped {
-        map.commit_transaction();
-    }
+    ev.apply(map, spec.label, |map| set_attr(map, node, spec.name, spec.format(&v)));
 }
 
 fn numeric_edit(ui: &mut egui::Ui, id: egui::Id, value: &mut f64, mixed: bool, speed: f64, min_decimals: usize, max_decimals: usize) -> DragEvents {
@@ -850,15 +842,11 @@ fn camera_number(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, field: 
     let different = mixed(map, node, &value, |n| field.read(map, n));
     ui.label(field.label).on_hover_text(format!("{} – {}", field.min, field.max));
     let ev = numeric_edit(ui, ui.id().with(field.name), &mut value, different, field.speed, 0, 6);
-    if ev.started {
-        map.begin_transaction(field.label);
-    }
-    if ev.changed && value.is_finite() {
-        set_attr(map, node, field.name, Some(value.to_string()));
-    }
-    if ev.stopped {
-        map.commit_transaction();
-    }
+    ev.apply(map, field.label, |map| {
+        if value.is_finite() {
+            set_attr(map, node, field.name, Some(value.to_string()));
+        }
+    });
     ui.end_row();
 }
 

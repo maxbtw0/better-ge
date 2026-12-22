@@ -267,19 +267,13 @@ impl MapDocument {
                 }
                 let node = ml.node.expect("aus dem Dokument");
                 let label = format!("Foliage {name} hinzufügen");
-                self.begin_transaction(&label);
-                let r = (|| -> Result<()> {
-                    let out = self.execute(Command::CreateNode { parent: Some(node), index: None, tag: "FoliageType".into(), attrs: vec![("name".into(), name.clone())] })?;
+                self.with_transaction(&label, |doc| -> Result<()> {
+                    let out = doc.execute(Command::CreateNode { parent: Some(node), index: None, tag: "FoliageType".into(), attrs: vec![("name".into(), name.clone())] })?;
                     let t = out.created.ok_or_else(|| SceneError::Invalid("FoliageType nicht angelegt".into()))?;
-                    self.execute(Command::SetFileRef { node: t, attr: "foliageXmlId".into(), filename: Some(xml_filename.into()) })?;
+                    doc.execute(Command::SetFileRef { node: t, attr: "foliageXmlId".into(), filename: Some(xml_filename.into()) })?;
+                    doc.changes.foliage_changed = true;
                     Ok(())
-                })();
-                if let Err(e) = r {
-                    self.cancel_transaction();
-                    return Err(e);
-                }
-                self.changes.foliage_changed = true;
-                self.commit_transaction();
+                })?;
                 Ok((*i, ml.types.len() as u32 + 1))
             }
             FoliageTarget::New { size, type_index_channels } => {
@@ -293,11 +287,10 @@ impl MapDocument {
                 let layers = self.document().find(terrain, "Layers").ok_or_else(|| SceneError::Invalid("Das Terrain hat keine <Layers>.".into()))?;
                 let filename = self.unique_density_filename(&self.density_dir(), &name);
                 let label = format!("Foliage-Layer {name} anlegen");
-                self.begin_transaction(&label);
-                let r = (|| -> Result<NodeId> {
-                    let fs_el = match self.foliage_system_element() {
+                self.with_transaction(&label, |doc| -> Result<()> {
+                    let fs_el = match doc.foliage_system_element() {
                         Some(f) => f,
-                        None => self
+                        None => doc
                             .execute(Command::CreateNode {
                                 parent: Some(layers),
                                 index: None,
@@ -311,25 +304,17 @@ impl MapDocument {
                     if tic > 0 {
                         attrs.push(("compressionChannels".into(), tic.to_string()));
                     }
-                    let ml = self.execute(Command::CreateNode { parent: Some(fs_el), index: None, tag: "FoliageMultiLayer".into(), attrs })?.created.expect("angelegt");
-                    self.execute(Command::SetFileRef { node: ml, attr: "densityMapId".into(), filename: Some(filename.clone()) })?;
-                    let t = self.execute(Command::CreateNode { parent: Some(ml), index: None, tag: "FoliageType".into(), attrs: vec![("name".into(), name.clone())] })?.created.expect("angelegt");
-                    self.execute(Command::SetFileRef { node: t, attr: "foliageXmlId".into(), filename: Some(xml_filename.into()) })?;
-                    Ok(ml)
-                })();
-                let ml = match r {
-                    Ok(ml) => ml,
-                    Err(e) => {
-                        self.cancel_transaction();
-                        return Err(e);
-                    }
-                };
-                let file_id: u32 = self.attr(ml, "densityMapId").and_then(|v| v.trim().parse().ok()).expect("gesetzt");
-                let def = self.plane_defs().into_iter().find(|d| d.file_id == file_id).expect("Plane-Def");
-                let snap = Arc::new(PlaneSnapshot { def, image: PlaneImage::Gdm(Gdm::new(header)) });
-                self.set_plane_snapshot(file_id, Some(&snap));
-                self.record_raster_edit(&label, RasterDelta::Plane { file_id, before: None, after: Some(snap) });
-                self.commit_transaction();
+                    let ml = doc.execute(Command::CreateNode { parent: Some(fs_el), index: None, tag: "FoliageMultiLayer".into(), attrs })?.created.expect("angelegt");
+                    doc.execute(Command::SetFileRef { node: ml, attr: "densityMapId".into(), filename: Some(filename.clone()) })?;
+                    let t = doc.execute(Command::CreateNode { parent: Some(ml), index: None, tag: "FoliageType".into(), attrs: vec![("name".into(), name.clone())] })?.created.expect("angelegt");
+                    doc.execute(Command::SetFileRef { node: t, attr: "foliageXmlId".into(), filename: Some(xml_filename.into()) })?;
+                    let file_id: u32 = doc.attr(ml, "densityMapId").and_then(|v| v.trim().parse().ok()).expect("gesetzt");
+                    let def = doc.plane_defs().into_iter().find(|d| d.file_id == file_id).expect("Plane-Def");
+                    let snap = Arc::new(PlaneSnapshot { def, image: PlaneImage::Gdm(Gdm::new(header)) });
+                    doc.set_plane_snapshot(file_id, Some(&snap));
+                    doc.record_raster_edit(&label, RasterDelta::Plane { file_id, before: None, after: Some(snap) });
+                    Ok(())
+                })?;
                 let index = self.foliage_system().map_or(0, |f| f.multi_layers.len() - 1);
                 Ok((index, 1))
             }
@@ -386,22 +371,17 @@ impl MapDocument {
                 }
             }
             let before = file_id.and_then(|id| self.plane_snapshot(id));
-            self.begin_transaction(&label);
-            let mut cmds = vec![Command::DeleteNode { node: ml.node.expect("aus dem Dokument") }];
-            cmds.extend(deletes.into_iter().map(|node| Command::DeleteNode { node }));
-            for c in cmds {
-                if let Err(e) = self.execute(c) {
-                    self.cancel_transaction();
-                    return Err(e);
+            let mut nodes = vec![ml.node.expect("aus dem Dokument")];
+            nodes.extend(deletes);
+            return self.with_transaction(&label, |doc| {
+                doc.execute(Command::DeleteNodes { nodes })?;
+                if let Some(id) = file_id {
+                    doc.set_plane_snapshot(id, None);
+                    doc.record_raster_edit(&label, RasterDelta::Plane { file_id: id, before, after: None });
                 }
-            }
-            if let Some(id) = file_id {
-                self.set_plane_snapshot(id, None);
-                self.record_raster_edit(&label, RasterDelta::Plane { file_id: id, before, after: None });
-            }
-            self.changes.foliage_changed = true;
-            self.commit_transaction();
-            return Ok(());
+                doc.changes.foliage_changed = true;
+                Ok(())
+            });
         }
         let label = format!("Foliage {} löschen", ty.name);
         let mut cmds = vec![Command::DeleteNode { node: ty.node.expect("aus dem Dokument") }];
@@ -445,24 +425,21 @@ impl MapDocument {
             cmds.push(set("numTypeIndexChannels", Some(new.0.to_string())));
             cmds.push(set("compressionChannels", (new.0 > 0).then(|| new.0.to_string())));
         }
-        self.begin_transaction(label);
-        for c in cmds {
-            // compressionChannels entfernen, das es nicht gibt, ist kein Fehler
-            let ignore = matches!(&c, Command::SetAttribute { value: None, .. });
-            if let Err(e) = self.execute(c) {
-                if ignore {
-                    continue;
+        self.with_transaction(label, |doc| {
+            for c in cmds {
+                // compressionChannels entfernen, das es nicht gibt, ist kein Fehler
+                let ignore = matches!(&c, Command::SetAttribute { value: None, .. });
+                match doc.execute(c) {
+                    Err(e) if !ignore => return Err(e),
+                    _ => {}
                 }
-                self.cancel_transaction();
-                return Err(e);
             }
-        }
-        let def = self.plane_defs().into_iter().find(|d| d.file_id == file_id).unwrap_or_else(|| before.def.clone());
-        let after = Arc::new(PlaneSnapshot { def, image: PlaneImage::Gdm(dst) });
-        self.set_plane_snapshot(file_id, Some(&after));
-        self.record_raster_edit(label, RasterDelta::Plane { file_id, before: Some(before), after: Some(after) });
-        self.commit_transaction();
-        Ok(())
+            let def = doc.plane_defs().into_iter().find(|d| d.file_id == file_id).unwrap_or_else(|| before.def.clone());
+            let after = Arc::new(PlaneSnapshot { def, image: PlaneImage::Gdm(dst) });
+            doc.set_plane_snapshot(file_id, Some(&after));
+            doc.record_raster_edit(label, RasterDelta::Plane { file_id, before: Some(before), after: Some(after) });
+            Ok(())
+        })
     }
 
     /// `<File fileId=id>`-Element.

@@ -46,10 +46,7 @@ pub fn move_selection_to(map: &mut MapDocument, point: Vec3) -> bool {
             (t.node, tr)
         })
         .collect();
-    map.begin_transaction("An Klickposition setzen");
-    let r = map.execute(scene::Command::SetTransforms { nodes });
-    map.commit_transaction();
-    match r {
+    match map.execute_all("An Klickposition setzen", [scene::Command::SetTransforms { nodes }]) {
         Ok(_) => true,
         Err(e) => {
             tracing::error!("An Klickposition setzen: {e}");

@@ -382,15 +382,7 @@ impl MapDocument {
             return Ok(());
         }
         slots[subset] = name.to_string();
-        let own = self.history.open.is_none();
-        if own {
-            self.begin_transaction("Slot-Name ändern");
-        }
-        let r = self.set_shape_entity(shape_id, Some(Entity::Mesh(m)));
-        if own {
-            self.commit_transaction();
-        }
-        r
+        self.with_transaction("Slot-Name ändern", |doc| doc.set_shape_entity(shape_id, Some(Entity::Mesh(m))))
     }
 
     /// Ersetzt (`Some`) die Entity mit `shape_id`, legt sie an (am Ende der Datei) oder entfernt sie (`None`).
@@ -944,8 +936,7 @@ impl MapDocument {
         if self.graph.pos(node).is_none() || self.doc.tag(node) != "Shape" {
             return None;
         }
-        let id = self.doc.get_raw(node, "shapeId")?.trim().parse().ok()?;
-        self.shape_entity(id)?.as_spline()
+        self.shape_entity(self.shape_id(node)?)?.as_spline()
     }
 
     /// Setzt die CVs (lokal zum Node) der Spline eines `<Shape>`-Nodes. Undo-fähig; innerhalb einer Transaktion
@@ -958,7 +949,7 @@ impl MapDocument {
         if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
             return Err(SceneError::Invalid("Spline braucht mindestens 2 endliche Punkte".into()));
         }
-        let shape_id: u32 = self.doc.get_raw(node, "shapeId").and_then(|v| v.trim().parse().ok()).expect("geprüft");
+        let shape_id = self.shape_id(node).expect("geprüft");
         let s = self.spline_entity_mut(shape_id).expect("geprüft");
         if s.points == points {
             return Ok(());
@@ -1148,10 +1139,10 @@ impl MapDocument {
 
     /// Execute several commands as one undo step; on error everything is rolled back.
     pub fn execute_all(&mut self, label: &str, cmds: impl IntoIterator<Item = Command>) -> Result<Vec<CommandOutput>> {
-        let nested = self.history.open.is_some();
-        if !nested {
-            self.begin_transaction(label);
-        }
+        self.with_transaction(label, |doc| doc.execute_batch(cmds))
+    }
+
+    fn execute_batch(&mut self, cmds: impl IntoIterator<Item = Command>) -> Result<Vec<CommandOutput>> {
         let first = self.history.open.as_ref().map_or(0, |tx| tx.deltas.len());
         let mut outs = Vec::new();
         let mut cmds = cmds.into_iter().peekable();
@@ -1166,15 +1157,7 @@ impl MapDocument {
                 count = nodes.len();
                 c = Command::DeleteNodes { nodes };
             }
-            match self.execute(c) {
-                Ok(o) => outs.extend(std::iter::repeat_n(o, count)),
-                Err(e) => {
-                    if !nested {
-                        self.cancel_transaction();
-                    }
-                    return Err(e);
-                }
-            }
+            outs.extend(std::iter::repeat_n(self.execute(c)?, count));
         }
         // Attribute edits of many nodes become one delta, together with the previous step of the same drag.
         if let Some(tx) = &mut self.history.open {
@@ -1186,9 +1169,6 @@ impl MapDocument {
                     Err(steps) => tx.deltas.extend(steps),
                 }
             }
-        }
-        if !nested {
-            self.commit_transaction();
         }
         Ok(outs)
     }
@@ -1210,6 +1190,21 @@ impl MapDocument {
             e.planes.extend(planes);
             self.history.push(e);
         }
+    }
+
+    /// `f` as one undo step; on error everything is rolled back. Nested calls run in the outer transaction, which
+    /// then also decides about the rollback.
+    pub fn with_transaction<T, E>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        let outer = !self.in_transaction();
+        self.begin_transaction(label);
+        let r = f(self);
+        if outer {
+            match &r {
+                Ok(_) => self.commit_transaction(),
+                Err(_) => self.cancel_transaction(),
+            }
+        }
+        r
     }
 
     /// Undo everything done in the open transaction and drop it.

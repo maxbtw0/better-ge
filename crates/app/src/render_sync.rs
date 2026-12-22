@@ -120,7 +120,7 @@ pub fn missing_meshes(map: &MapDocument, table: &MeshTable, added: &[NodeId]) ->
     let mut ids: Vec<u32> = added
         .iter()
         .filter(|&&n| map.is_node(n) && map.kind(n) == NodeKind::Shape)
-        .filter_map(|&n| map.attr(n, "shapeId")?.trim().parse().ok())
+        .filter_map(|&n| map.shape_id(n))
         .filter(|id| !table.shapes.contains_key(id))
         .filter(|&id| map.shape_entity(id).is_some_and(|e| e.as_mesh().is_some()))
         .collect();

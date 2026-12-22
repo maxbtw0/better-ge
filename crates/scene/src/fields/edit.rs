@@ -14,22 +14,6 @@ type Result<T> = std::result::Result<T, SceneError>;
 pub type HeightFn<'a> = &'a dyn Fn(f32, f32) -> Option<f32>;
 
 impl MapDocument {
-    /// `f` als ein Undo-Schritt (bei Fehler alles zurück). Verschachtelt: läuft in der äußeren Transaktion.
-    pub fn with_transaction<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        let outer = !self.in_transaction();
-        if outer {
-            self.begin_transaction(label);
-        }
-        let r = f(self);
-        if outer {
-            match &r {
-                Ok(_) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        r
-    }
-
     fn world_of(&self, n: NodeId) -> Mat4 {
         self.world_matrix(n).unwrap_or(Mat4::IDENTITY)
     }
@@ -114,7 +98,7 @@ impl MapDocument {
             ] {
                 m.set_user_attribute(field, k, t, v)?;
             }
-            Ok(field)
+            Ok::<_, SceneError>(field)
         })?;
         self.selection.set([field]);
         Ok(field)
@@ -235,9 +219,7 @@ impl MapDocument {
             return Ok(0);
         }
         self.with_transaction("Punkte vereinfachen", |m| {
-            for node in removed {
-                m.execute(Command::DeleteNode { node })?;
-            }
+            m.execute(Command::DeleteNodes { nodes: removed })?;
             m.rename_field_points(f.node)?;
             m.align_field_points(f.node, height)?;
             m.update_field_note(f.node)?;

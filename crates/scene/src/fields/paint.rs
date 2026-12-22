@@ -143,7 +143,7 @@ impl MapDocument {
                 let a = a.min(terrain::grid::bit_mask(an));
                 n = n.max(m.paint_fields(label, &fs, &def, af, an, &|_| a)?);
             }
-            Ok(n)
+            Ok::<_, SceneError>(n)
         })?;
         Ok(PaintReport { plane: def.name, pixels })
     }

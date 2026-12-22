@@ -269,13 +269,12 @@ impl MapDocument {
         }
         let found = detect(self, kind, selected, &used);
         let label = format!("{} hinzufügen", kind.label());
-        self.begin_transaction(&label);
-        let r = (|| {
+        self.with_transaction(&label, |doc| {
             let (nodes, created) = match found {
                 Some(n) => (n, false),
-                None => (self.create_area_nodes(kind, selected, size)?, true),
+                None => (doc.create_area_nodes(kind, selected, size)?, true),
             };
-            let el = self.edit_placeable(&label, |x, map| {
+            let el = doc.edit_placeable(&label, |x, map| {
                 let leveling_new = matches!(kind, AreaKind::Level | AreaKind::Paint) && x.doc.find(x.doc.root(), "leveling").is_none();
                 let c = x.section(kind.section())?;
                 if leveling_new {
@@ -300,17 +299,7 @@ impl MapDocument {
                 Ok(el)
             })?;
             Ok(AreaAdded { el, start: nodes.0, created })
-        })();
-        match r {
-            Ok(v) => {
-                self.commit_transaction();
-                Ok(v)
-            }
-            Err(e) => {
-                self.cancel_transaction();
-                Err(e)
-            }
-        }
+        })
     }
 
     fn create_area_nodes(&mut self, kind: AreaKind, parent: NodeId, (center, size): (Vec3, Vec3)) -> Result<(NodeId, NodeId, Option<NodeId>)> {

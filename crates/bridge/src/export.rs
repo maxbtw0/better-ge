@@ -206,7 +206,7 @@ pub fn user_attrs(map: &MapDocument, n: NodeId) -> Vec<(String, String, String)>
 }
 
 pub fn shape_id_of(map: &MapDocument, n: NodeId) -> Option<u32> {
-    map.attr(n, "shapeId").and_then(|s| s.trim().parse().ok())
+    map.shape_id(n)
 }
 
 /// `cubic`/`linear`.

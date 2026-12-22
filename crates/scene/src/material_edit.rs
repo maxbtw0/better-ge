@@ -102,21 +102,12 @@ impl MapDocument {
             return Ok(material_id);
         }
         let new_id = self.materials().iter().map(|m| m.material_id).max().unwrap_or(0) + 1;
-        let own = self.transaction_len().is_none();
-        if own {
-            self.begin_transaction("Material für Objekt kopieren");
-        }
-        let r = self.copy_material(m, new_id).and_then(|_| {
-            let (attr, value) = refs_in(self, owner, material_id).expect("owner benutzt das Material");
-            self.execute(Command::SetAttribute { node: owner, name: attr.into(), value: Some(replace_id(&value, material_id, new_id)) })
-        });
-        if own {
-            match &r {
-                Ok(_) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        r.map(|_| new_id)
+        self.with_transaction("Material für Objekt kopieren", |doc| {
+            doc.copy_material(m, new_id)?;
+            let (attr, value) = refs_in(doc, owner, material_id).expect("owner benutzt das Material");
+            doc.execute(Command::SetAttribute { node: owner, name: attr.into(), value: Some(replace_id(&value, material_id, new_id)) })?;
+            Ok(new_id)
+        })
     }
 
     fn copy_material(&mut self, m: NodeId, new_id: u32) -> Result<NodeId> {
@@ -153,53 +144,28 @@ impl MapDocument {
             return Err(SceneError::Invalid(format!("materialId {into} fehlt")));
         }
         let users = self.material_users(from);
-        let own = self.transaction_len().is_none();
-        if own {
-            self.begin_transaction("Materialien zusammenfassen");
-        }
-        let r = (|| {
+        self.with_transaction("Materialien zusammenfassen", |doc| {
             for &u in &users {
-                let (attr, value) = refs_in(self, u, from).expect("Verweis");
-                self.execute(Command::SetAttribute { node: u, name: attr.into(), value: Some(replace_id(&value, from, into)) })?;
+                let (attr, value) = refs_in(doc, u, from).expect("Verweis");
+                doc.execute(Command::SetAttribute { node: u, name: attr.into(), value: Some(replace_id(&value, from, into)) })?;
             }
-            self.execute(Command::DeleteNode { node })?;
+            doc.execute(Command::DeleteNode { node })?;
             Ok(users.len())
-        })();
-        if own {
-            match &r {
-                Ok(_) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        r
-    }
+        })    }
 
     /// Setzt den Material-Slot-Namen aller Subsets (aller Shapes der Map), die `material_id` benutzen
     /// (geteilter Editor). Liefert die Anzahl geänderter Subsets.
     pub fn set_material_slot_name_for_material(&mut self, material_id: u32, name: &str) -> Result<usize> {
         let targets = self.subsets_with_material(material_id);
-        let own = self.transaction_len().is_none();
-        if own {
-            self.begin_transaction("Slot-Name ändern");
-        }
-        let mut n = 0;
-        let mut res = Ok(());
-        for (shape, i) in targets {
-            if self.material_slot_name(shape, i).is_some_and(|s| s == name) {
-                continue;
+        self.with_transaction("Slot-Name ändern", |doc| {
+            let mut n = 0;
+            for (shape, i) in targets {
+                if doc.material_slot_name(shape, i).is_none_or(|s| s != name) {
+                    doc.set_material_slot_name(shape, i, name)?;
+                    n += 1;
+                }
             }
-            if let Err(e) = self.set_material_slot_name(shape, i, name) {
-                res = Err(e);
-                break;
-            }
-            n += 1;
-        }
-        if own {
-            match &res {
-                Ok(_) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        res.map(|_| n)
+            Ok(n)
+        })
     }
 }

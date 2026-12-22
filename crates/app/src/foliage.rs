@@ -39,7 +39,7 @@ pub fn resolve_index_path(doc: &MapDocument, path: &[u32]) -> Option<u32> {
     for &i in &path[1..] {
         n = *doc.children(n).get(i as usize)?;
     }
-    doc.attr(n, "shapeId")?.trim().parse().ok()
+    doc.shape_id(n)
 }
 
 /// Density Map als u16-Pixel (bis 16 Kanäle).

@@ -94,6 +94,10 @@ const fn b(default: bool) -> FieldKind {
     FieldKind::Bool { default, always: false }
 }
 
+/// Defaults of a light without the attribute.
+pub const LIGHT_RANGE: f32 = 500.0;
+pub const LIGHT_CONE_ANGLE: f32 = 60.0;
+
 const fn light_num(default: f64) -> FieldKind {
     FieldKind::NumAlways { default, int: false }
 }
@@ -169,9 +173,9 @@ pub const FIELDS: &[FieldSpec] = &[
     f("scattering", "Lichtstreuung", Tab::Light, b(false), Applies::Light, true),
     f("scatteringIntensity", "Intensität der Streuung", Tab::Light, light_num(1.0), Applies::Light, false),
     f("scatteringConeAngle", "Winkel des Streukegels", Tab::Light, light_num(0.0), Applies::Light, false),
-    f("range", "Reichweite", Tab::Light, light_num(500.0), Applies::Light, true),
+    f("range", "Reichweite", Tab::Light, light_num(LIGHT_RANGE as f64), Applies::Light, true),
     f("color", "Farbe", Tab::Light, FieldKind::Color { default: [1.0, 1.0, 1.0] }, Applies::Light, true),
-    f("coneAngle", "Kegelwinkel", Tab::Light, light_num(60.0), Applies::Light, true),
+    f("coneAngle", "Kegelwinkel", Tab::Light, light_num(LIGHT_CONE_ANGLE as f64), Applies::Light, true),
     f("iesProfileFileId", "IES Profil (Datei-ID)", Tab::Light, FieldKind::Num { default: None, int: true }, Applies::Light, false),
     f("dropOff", "Abfallen", Tab::Light, light_num(5.0), Applies::Light, true),
     f("castShadowMap", "Cast Shadow Map", Tab::Light, b(false), Applies::Light, true),
@@ -508,8 +512,7 @@ impl MapDocument {
     /// over all triangles. GE shows "Masse" = density × volume and "Schwerpunkt" [H: GE presumably uses the cooked
     /// convex hull for dynamic bodies; for closed meshes both agree]. `None` without mesh or for open/flat meshes.
     pub fn mesh_volume(&self, node: NodeId) -> Option<(f64, [f64; 3])> {
-        let id = self.document().get_raw(node, "shapeId")?.trim().parse::<u32>().ok()?;
-        let mesh = self.shape_entity(id)?.as_mesh()?;
+        let mesh = self.mesh(node)?;
         let s = self.local_transform(node).scale;
         let p = |i: u32| -> Option<[f64; 3]> {
             let v = mesh.positions.get(i as usize)?;
@@ -618,29 +621,25 @@ impl MapDocument {
                 )
                 .map(|_| ());
         }
-        let outer = !self.in_transaction();
-        if outer {
-            self.begin_transaction("Benutzerattribut");
-        }
-        let r = (|| {
-            let root = self.document().root();
-            let ua = match self.user_attributes_el() {
+        self.with_transaction("Benutzerattribut", |doc| {
+            let root = doc.document().root();
+            let ua = match doc.user_attributes_el() {
                 Some(u) => u,
-                None => self
+                None => doc
                     .execute(Command::CreateNode { parent: Some(root), index: None, tag: "UserAttributes".into(), attrs: Vec::new() })?
                     .created
                     .expect("created"),
             };
-            let el = match self.user_attribute_element(node) {
+            let el = match doc.user_attribute_element(node) {
                 Some(e) => e,
                 None => {
-                    let d = self.document();
+                    let d = doc.document();
                     let at = d
                         .children(ua)
                         .filter(|&c| d.tag(c) == "UserAttribute")
                         .take_while(|&c| d.get_raw(c, "nodeId").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v < nid))
                         .count();
-                    self.execute(Command::CreateNode {
+                    doc.execute(Command::CreateNode {
                         parent: Some(ua),
                         index: Some(at),
                         tag: "UserAttribute".into(),
@@ -650,23 +649,15 @@ impl MapDocument {
                     .expect("created")
                 }
             };
-            let at = self.user_attributes(node).iter().take_while(|a| a.name.as_str() < name).count();
-            self.execute(Command::CreateNode {
+            let at = doc.user_attributes(node).iter().take_while(|a| a.name.as_str() < name).count();
+            doc.execute(Command::CreateNode {
                 parent: Some(el),
                 index: Some(at),
                 tag: "Attribute".into(),
                 attrs: vec![("name".into(), name.into()), ("type".into(), kind.into()), ("value".into(), value.into())],
             })?;
             Ok(())
-        })();
-        if outer {
-            match &r {
-                Ok(()) => self.commit_transaction(),
-                Err(_) => self.cancel_transaction(),
-            }
-        }
-        r
-    }
+        })    }
 
     /// Remove a user attribute (and the then empty `<UserAttribute>`), one undo step.
     pub fn remove_user_attribute(&mut self, node: NodeId, name: &str) -> Result<(), SceneError> {

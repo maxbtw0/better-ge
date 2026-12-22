@@ -142,7 +142,7 @@ pub fn paint_light(painter: &egui::Painter, view: &View, map: &MapDocument, n: N
     let width = if selected { 2.0 } else { 1.0 };
     let shape = Stroke::new(width, LIGHT_COLOR);
     let axis = Stroke::new(width, LIGHT_DIR_COLOR);
-    let range = attr_f32(map, n, "range").filter(|r| *r > 0.0).unwrap_or(10.0);
+    let range = attr_f32(map, n, "range").unwrap_or(scene::attributes::LIGHT_RANGE).max(0.0);
     match map.attr(n, "type").as_deref().unwrap_or("point") {
         "directional" => {
             // Pfeile mit fester Bildschirmgröße (Länge ~ Abstand zur Kamera)
@@ -153,7 +153,7 @@ pub fn paint_light(painter: &egui::Painter, view: &View, map: &MapDocument, n: N
             }
         }
         "spot" => {
-            let half = (attr_f32(map, n, "coneAngle").unwrap_or(60.0) * 0.5).clamp(0.5, 89.5).to_radians();
+            let half = (attr_f32(map, n, "coneAngle").unwrap_or(scene::attributes::LIGHT_CONE_ANGLE) * 0.5).clamp(0.5, 89.5).to_radians();
             let base = p + dir * range * half.cos();
             let r = range * half.sin();
             circle3(painter, view, base, x, y, r, shape);

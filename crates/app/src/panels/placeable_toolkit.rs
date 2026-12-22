@@ -258,16 +258,8 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
 
 /// Ein Wert-Widget als ein Undo-Schritt pro Zieh-Vorgang.
 fn tx_edit(o: &mut OpenMap, resp: &egui::Response, label: &str, apply: impl FnOnce(&mut MapDocument) -> Result<(), SceneError>) -> Option<SceneError> {
-    if resp.drag_started() {
-        o.map.begin_transaction(label);
-    }
     let mut err = None;
-    if resp.changed() {
-        err = apply(&mut o.map).err();
-    }
-    if resp.drag_stopped() {
-        o.map.commit_transaction();
-    }
+    crate::panels::attributes::DragEvents::of(resp).apply(&mut o.map, label, |map| err = apply(map).err());
     err
 }
 

@@ -191,8 +191,7 @@ impl MapDocument {
         );
         let combined_at = elems.iter().rposition(|&c| doc.tag(c) == "CombinedLayer").map(|i| i + 1 + tex.layers.len());
         let label = format!("Bodentextur {} anlegen", combined_name.as_deref().unwrap_or(&names[0]));
-        self.begin_transaction(&label);
-        let result = (|| -> Result<()> {
+        self.with_transaction(&label, |doc| -> Result<()> {
             for (k, (l, name)) in tex.layers.iter().zip(&names).enumerate() {
                 let mut attrs = vec![("name".to_string(), name.clone())];
                 let given = |key: &str| l.attrs.iter().any(|(a, _)| a == key);
@@ -206,16 +205,16 @@ impl MapDocument {
                         attrs.push((a.into(), v.into()));
                     }
                 }
-                let out = self.execute(Command::CreateNode { parent: Some(layers_el), index: Some(layer_at + k), tag: "Layer".into(), attrs })?;
+                let out = doc.execute(Command::CreateNode { parent: Some(layers_el), index: Some(layer_at + k), tag: "Layer".into(), attrs })?;
                 let node = out.created.ok_or_else(|| SceneError::Invalid("Layer nicht angelegt".into()))?;
                 let files = [&l.diffuse, &l.normal, &l.height, &l.displacement];
                 for ((attr, _), file) in LAYER_FILE_ATTRS.iter().zip(files) {
                     if let Some(f) = file.as_ref().filter(|f| !f.is_empty()) {
-                        self.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: Some(f.clone()) })?;
+                        doc.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: Some(f.clone()) })?;
                     }
                 }
-                let weight = self.unique_weight_filename(&dir, name);
-                self.execute(Command::SetFileRef { node, attr: "weightMapId".into(), filename: Some(weight) })?;
+                let weight = doc.unique_weight_filename(&dir, name);
+                doc.execute(Command::SetFileRef { node, attr: "weightMapId".into(), filename: Some(weight) })?;
             }
             if let Some(cn) = &combined_name {
                 let at = combined_at.unwrap_or(layer_at + tex.layers.len());
@@ -224,23 +223,18 @@ impl MapDocument {
                     ("layers".to_string(), names.join(";")),
                     ("noiseFrequency".to_string(), fmt_num(tex.noise_frequency)),
                 ];
-                self.execute(Command::CreateNode { parent: Some(layers_el), index: Some(at), tag: "CombinedLayer".into(), attrs })?;
+                doc.execute(Command::CreateNode { parent: Some(layers_el), index: Some(at), tag: "CombinedLayer".into(), attrs })?;
             }
+            let (w, h) = (packed.width, packed.height);
+            let mut dirty = before.as_ref().map(|l| l.dirty.clone()).unwrap_or_default();
+            dirty.resize(first_new, None);
+            dirty.extend(std::iter::repeat_n(Some([0, 0, w, h]), tex.layers.len()));
+            let touched = before.as_ref().map(|l| l.touched.clone()).unwrap_or_else(|| vec![0; (w * h).div_ceil(64)]);
+            let after = Arc::new(WeightLayout { packed, dirty, touched });
+            doc.set_weight_layout(Some(&after));
+            doc.record_raster_edit(&label, RasterDelta::WeightLayout { before, after: Some(after) });
             Ok(())
-        })();
-        if let Err(e) = result {
-            self.cancel_transaction();
-            return Err(e);
-        }
-        let (w, h) = (packed.width, packed.height);
-        let mut dirty = before.as_ref().map(|l| l.dirty.clone()).unwrap_or_default();
-        dirty.resize(first_new, None);
-        dirty.extend(std::iter::repeat_n(Some([0, 0, w, h]), tex.layers.len()));
-        let touched = before.as_ref().map(|l| l.touched.clone()).unwrap_or_else(|| vec![0; (w * h).div_ceil(64)]);
-        let after = Arc::new(WeightLayout { packed, dirty, touched });
-        self.set_weight_layout(Some(&after));
-        self.record_raster_edit(&label, RasterDelta::WeightLayout { before, after: Some(after) });
-        self.commit_transaction();
+        })?;
         Ok((first_new..first_new + tex.layers.len()).collect())
     }
 
@@ -392,21 +386,16 @@ impl MapDocument {
             }
         }
         cmds.extend(file_nodes.into_iter().map(|node| Command::DeleteNode { node }));
-        self.begin_transaction(&label);
-        for c in cmds {
-            if let Err(e) = self.execute(c) {
-                self.cancel_transaction();
-                return Err(e);
+        self.with_transaction(&label, |doc| {
+            doc.execute_all(&label, cmds)?;
+            if before.is_some() {
+                doc.set_weight_layout(after.as_deref());
+                doc.record_raster_edit(&label, RasterDelta::WeightLayout { before, after });
+            } else {
+                doc.changes.terrain_layers_changed = true;
             }
-        }
-        if before.is_some() {
-            self.set_weight_layout(after.as_deref());
-            self.record_raster_edit(&label, RasterDelta::WeightLayout { before, after });
-        } else {
-            self.changes.terrain_layers_changed = true;
-        }
-        self.commit_transaction();
-        Ok(moved)
+            Ok(moved)
+        })
     }
 
     /// Weights werden erwartet (Layer vorhanden), sind aber noch nicht angehängt.

@@ -181,8 +181,7 @@ fn set_attribute(n: usize, name: String, value: Option<String>) -> PyResult<()> 
 fn shape_id(c: &Context<'_>, n: usize) -> PyResult<u32> {
     let node = node(c, n)?;
     c.map
-        .attr(node, "shapeId")
-        .and_then(|s| s.trim().parse().ok())
+        .shape_id(node)
         .ok_or_else(|| PyValueError::new_err(format!("{} hat keine shapeId", c.map.name(node))))
 }
 
@@ -385,11 +384,7 @@ fn mesh_of<'a>(c: &'a Context<'_>, id: NodeId) -> Option<&'a shapes::Mesh> {
     if c.map.tag(id) != "Shape" {
         return None;
     }
-    let sid: u32 = c.map.attr(id, "shapeId")?.trim().parse().ok()?;
-    match c.map.shape_entity(sid)? {
-        shapes::Entity::Mesh(m) => Some(m),
-        _ => None,
-    }
+    c.map.mesh(id)
 }
 
 #[pyfunction(name = "getShapeType")]
@@ -399,7 +394,7 @@ fn get_shape_type(n: usize) -> PyResult<Option<&'static str>> {
         if c.map.tag(id) != "Shape" {
             return Ok(None);
         }
-        let Some(sid) = c.map.attr(id, "shapeId").and_then(|s| s.trim().parse::<u32>().ok()) else { return Ok(None) };
+        let Some(sid) = c.map.shape_id(id) else { return Ok(None) };
         Ok(match c.map.shape_entity(sid) {
             Some(shapes::Entity::Mesh(_)) => Some("mesh"),
             Some(shapes::Entity::Spline(_)) => Some("spline"),

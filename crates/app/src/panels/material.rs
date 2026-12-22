@@ -393,7 +393,7 @@ pub fn ui(
     merge_dialog(ui.ctx(), st, map);
 
     egui::ScrollArea::vertical().id_salt("material").auto_shrink([false, false]).show(ui, |ui| {
-        let shape_id = owner.and_then(|n| map.attr(n, "shapeId")).and_then(|s| s.trim().parse::<u32>().ok());
+        let shape_id = owner.and_then(|n| map.shape_id(n));
         let found = map.material(cur).cloned();
         if let Some(m) = &found {
             header(ui, st, map, m, owner, textures, theme);

@@ -865,14 +865,18 @@ impl BrushState {
         let b = dab.brush;
         if !add {
             let Some(t) = s.target else { return Ok(()) };
+            let mut hit = Vec::new();
             for c in o.map.children(t) {
                 let Some(w) = o.map.world_matrix(c) else { continue };
                 let p = Vec2::new(w.w_axis.x, w.w_axis.z);
                 let f = b.falloff(p);
                 if f > 0.0 && sb::hash01(c.index() as i64, 7, dab.seed) < sb::rate(b.opacity * f, dab.dt) {
-                    o.map.execute(SceneCommand::DeleteNode { node: c }).map_err(|e| e.to_string())?;
+                    hit.push(c);
                     s.placed.retain(|q| q.0.distance(p) > 0.01);
                 }
+            }
+            if !hit.is_empty() {
+                o.map.execute(SceneCommand::DeleteNodes { nodes: hit }).map_err(|e| e.to_string())?;
             }
             return Ok(());
         }
