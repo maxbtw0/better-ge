@@ -117,50 +117,32 @@ pub(crate) struct SceneGraph {
     tick: u64,
 }
 
-impl SceneGraph {
-    pub fn build(doc: &Document) -> SceneGraph {
-        Self::build_reusing(doc, None, &HashSet::new())
-    }
+/// Freshly read subtrees that become `order[start..]`.
+#[derive(Default)]
+struct Part {
+    order: Vec<NodeId>,
+    parent: Vec<u32>,
+    end: Vec<u32>,
+    kind: Vec<NodeKind>,
+    local: Vec<Mat4>,
+    own_visible: Vec<bool>,
+    node_id: Vec<Option<u32>>,
+    skin: Vec<bool>,
+}
 
-    /// Like [`build`](Self::build), but takes local matrices/visibility of nodes that exist in `old` and are
-    /// not in `changed` from `old` instead of re-parsing their attributes.
-    pub fn build_reusing(doc: &Document, old: Option<&SceneGraph>, changed: &HashSet<NodeId>) -> SceneGraph {
-        let mut g = SceneGraph { scene: doc.find(doc.root(), "Scene"), ..Default::default() };
-        g.pos_of = vec![NONE; doc.slot_count()];
-        if let Some(old) = old {
-            let n = old.order.len() + 64;
-            g.order.reserve(n);
-            g.parent.reserve(n);
-            g.end.reserve(n);
-            g.kind.reserve(n);
-            g.local.reserve(n);
-            g.own_visible.reserve(n);
-            g.node_id.reserve(n);
-            g.skin.reserve(n);
-        }
-        let Some(scene) = g.scene else { return g };
+impl Part {
+    /// Attributes of nodes that `known` finds in a graph are taken from there.
+    fn read<'a>(doc: &Document, roots: Vec<NodeId>, parent: u32, start: u32, known: impl Fn(NodeId) -> Option<(&'a SceneGraph, usize)>) -> Part {
+        let mut g = Part::default();
         // explicit stack: (element, parent pos); children pushed in reverse to keep document order
-        let mut stack: Vec<(NodeId, u32)> = Vec::new();
-        let known = |id: NodeId| old.and_then(|o| o.pos(id).map(|p| (o, p))).filter(|_| !changed.contains(&id));
-        let push_children = |doc: &Document, stack: &mut Vec<(NodeId, u32)>, el: NodeId, ppos: u32| {
-            let kids = doc.child_nodes(el);
-            for &c in kids.iter().rev() {
-                if known(c).is_some() || (doc.is_element(c) && is_scene_node(doc, c)) {
-                    stack.push((c, ppos));
-                }
-            }
-        };
-        push_children(doc, &mut stack, scene, NONE);
+        let mut stack: Vec<(NodeId, u32)> = roots.into_iter().rev().map(|n| (n, parent)).collect();
         // ends are filled when a subtree is closed: track open ancestors
         let mut open: Vec<u32> = Vec::new();
         while let Some((id, ppos)) = stack.pop() {
-            let pos = g.order.len() as u32;
+            let pos = start + g.order.len() as u32;
             // close finished subtrees: everything on `open` that is not an ancestor-or-self of ppos
-            while let Some(&top) = open.last() {
-                if top == ppos {
-                    break;
-                }
-                g.end[top as usize] = pos;
+            while let Some(&top) = open.last().filter(|&&top| top != ppos) {
+                g.end[(top - start) as usize] = pos;
                 open.pop();
             }
             g.order.push(id);
@@ -183,20 +165,269 @@ impl SceneGraph {
                     g.skin.push(a.skin);
                 }
             }
-            g.pos_of[id.index()] = pos;
             open.push(pos);
-            push_children(doc, &mut stack, id, pos);
+            for &c in doc.child_nodes(id).iter().rev() {
+                if known(c).is_some() || (doc.is_element(c) && is_scene_node(doc, c)) {
+                    stack.push((c, pos));
+                }
+            }
         }
-        let n = g.order.len() as u32;
+        let n = start + g.order.len() as u32;
         for p in open {
-            g.end[p as usize] = n;
+            g.end[(p - start) as usize] = n;
         }
-        g.world = vec![Mat4::IDENTITY; g.order.len()];
-        g.visible = vec![true; g.order.len()];
-        g.changed = vec![0; g.order.len()];
-        g.tick = old.map_or(0, |o| o.tick);
-        g.update_range(0, g.order.len());
         g
+    }
+}
+
+/// Range of old positions whose nodes are replaced by the subtrees `new`; its parent is kept.
+struct Window {
+    parent: Option<usize>,
+    old: std::ops::Range<usize>,
+    new: Vec<NodeId>,
+}
+
+/// Move the kept `segments` (old range, shift) in place.
+fn shift_segments<T: Copy>(v: &mut Vec<T>, segments: &[(std::ops::Range<usize>, isize)], new_len: usize, fill: T) {
+    if new_len > v.len() {
+        v.resize(new_len, fill);
+    }
+    let mut shift = |(range, by): &(std::ops::Range<usize>, isize)| v.copy_within(range.clone(), (range.start as isize + by) as usize);
+    // New positions keep the order, so nothing is overwritten before it was moved.
+    segments.iter().filter(|s| s.1 < 0).for_each(&mut shift);
+    segments.iter().rev().filter(|s| s.1 > 0).for_each(&mut shift);
+    v.truncate(new_len);
+}
+
+/// Result of [`SceneGraph::update_structure`].
+pub(crate) struct StructureEdit {
+    pub read: Vec<ReadAgain>,
+    pub removed: Vec<NodeId>,
+}
+
+/// The nodes from position `start` on were read again.
+pub(crate) struct ReadAgain {
+    pub start: usize,
+    /// Previous state of each of them, `None` for new nodes.
+    pub previous: Vec<Option<OldState>>,
+}
+
+pub(crate) struct OldState {
+    pub parent: Option<NodeId>,
+    pub world: Mat4,
+    pub visible: bool,
+}
+
+impl SceneGraph {
+    pub fn build(doc: &Document) -> SceneGraph {
+        let mut g = SceneGraph { scene: doc.find(doc.root(), "Scene"), ..Default::default() };
+        g.pos_of = vec![NONE; doc.slot_count()];
+        let Some(scene) = g.scene else { return g };
+        let roots: Vec<NodeId> = doc.children(scene).filter(|&c| is_scene_node(doc, c)).collect();
+        let part = Part::read(doc, roots, NONE, 0, |_| None);
+        for (i, id) in part.order.iter().enumerate() {
+            g.pos_of[id.index()] = i as u32;
+        }
+        let n = part.order.len();
+        (g.order, g.parent, g.end) = (part.order, part.parent, part.end);
+        (g.kind, g.local, g.own_visible, g.node_id, g.skin) = (part.kind, part.local, part.own_visible, part.node_id, part.skin);
+        g.world = vec![Mat4::IDENTITY; n];
+        g.visible = vec![true; n];
+        g.changed = vec![0; n];
+        g.update_range(0, n);
+        g
+    }
+
+    /// Follow a structural edit of the document. `touched` are all elements the edit may have changed, including the
+    /// parents of inserted, removed and moved nodes; attributes of nodes in `changed` are read again. Only the subtrees
+    /// at the changed places are replaced. `None` if no scene node is involved.
+    pub fn update_structure(&mut self, doc: &Document, touched: &[NodeId], changed: &HashSet<NodeId>) -> Option<StructureEdit> {
+        let scene = doc.find(doc.root(), "Scene");
+        if self.pos_of.len() < doc.slot_count() {
+            self.pos_of.resize(doc.slot_count(), NONE);
+        }
+        // Old positions of everything touched; `top` if the children of the scene itself may have changed.
+        let mut top = scene != self.scene || touched.iter().any(|&n| Some(n) == scene);
+        let mut dirty: Vec<usize> = changed.iter().filter_map(|&n| self.pos(n)).collect();
+        for &n in touched {
+            if let Some(p) = self.pos(n) {
+                dirty.push(p);
+            } else if doc.is_element(n) {
+                // a new node, or data inside of a node
+                match doc.parent(n) {
+                    Some(p) if Some(p) == scene => top = true,
+                    Some(p) => dirty.extend(self.pos(p)),
+                    None => {}
+                }
+            }
+        }
+        if !top && dirty.is_empty() {
+            return None;
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        self.scene = scene;
+        let mut windows = Vec::new();
+        self.find_windows(doc, None, top, &dirty, changed, &mut windows);
+        Some(self.replace_windows(doc, windows, changed))
+    }
+
+    /// Changed places below `parent` in document order. `compare`: its child list may have changed.
+    fn find_windows(&self, doc: &Document, parent: Option<usize>, compare: bool, dirty: &[usize], changed: &HashSet<NodeId>, out: &mut Vec<Window>) {
+        let old: Vec<usize> = self.children_of(parent).collect();
+        let (mut before, mut after) = (old.len(), 0);
+        let mut new = Vec::new();
+        if compare {
+            if let Some(element) = parent.map(|p| self.order[p]).or(self.scene) {
+                new.extend(doc.children(element).filter(|&c| self.pos(c).is_some() || is_scene_node(doc, c)));
+            }
+            let same = |&(&o, &n): &(&usize, &NodeId)| self.order[o] == n;
+            before = old.iter().zip(&new).take_while(same).count();
+            after = old[before..].iter().rev().zip(new[before..].iter().rev()).take_while(same).count();
+        }
+        let kept = |from: usize, to: usize, out: &mut Vec<Window>| {
+            for &c in &old[from..to] {
+                let end = self.end[c] as usize;
+                let inside = &dirty[dirty.partition_point(|&d| d < c)..];
+                let inside = &inside[..inside.partition_point(|&d| d < end)];
+                if inside.is_empty() {
+                    continue;
+                }
+                if changed.contains(&self.order[c]) {
+                    out.push(Window { parent, old: c..end, new: vec![self.order[c]] });
+                } else {
+                    self.find_windows(doc, Some(c), inside[0] == c, inside, changed, out);
+                }
+            }
+        };
+        kept(0, before, out);
+        let (old_end, new_end) = (old.len() - after, if compare { new.len() - after } else { before });
+        if before < old_end || before < new_end {
+            let parent_end = parent.map_or(self.order.len(), |p| self.end[p] as usize);
+            let at = |i: usize| old.get(i).copied().unwrap_or(parent_end);
+            out.push(Window { parent, old: at(before)..at(old_end), new: new[before..new_end].to_vec() });
+        }
+        kept(old_end, old.len(), out);
+    }
+
+    fn replace_windows(&mut self, doc: &Document, windows: Vec<Window>, changed: &HashSet<NodeId>) -> StructureEdit {
+        // Growth of the array by all windows before the i-th one.
+        let mut growth = vec![0isize];
+        // The parent of a window is kept: it moves by the windows before it.
+        let shift_at = |growth: &[isize], pos: usize| growth[windows[..growth.len() - 1].partition_point(|w| w.old.end <= pos && w.old.start <= pos)];
+        let mut parts = Vec::with_capacity(windows.len());
+        for w in &windows {
+            let ppos = w.parent.map_or(NONE, |p| (p as isize + shift_at(&growth, p)) as u32);
+            let shift = *growth.last().unwrap();
+            let start = (w.old.start as isize + shift) as usize;
+            let part = Part::read(doc, w.new.clone(), ppos, start as u32, |id| {
+                self.pos(id).filter(|_| !changed.contains(&id)).map(|p| (&*self, p))
+            });
+            growth.push(shift + part.order.len() as isize - w.old.len() as isize);
+            parts.push((start, part));
+        }
+        let state = |p: usize| OldState { parent: self.parent_of(p).map(|p| self.order[p]), world: self.world[p], visible: self.visible[p] };
+        let read: Vec<ReadAgain> = parts
+            .iter()
+            .map(|(start, part)| ReadAgain { start: *start, previous: part.order.iter().map(|&n| self.pos(n).map(state)).collect() })
+            .collect();
+        let gone: Vec<NodeId> = windows.iter().flat_map(|w| self.order[w.old.clone()].iter().copied()).collect();
+        for n in &gone {
+            self.pos_of[n.index()] = NONE;
+        }
+        for (start, part) in &parts {
+            for (i, n) in part.order.iter().enumerate() {
+                self.pos_of[n.index()] = (start + i) as u32;
+            }
+        }
+        let removed = gone.into_iter().filter(|n| self.pos_of[n.index()] == NONE).collect();
+
+        // Kept nodes between the windows: (old range, shift).
+        let old_len = self.order.len();
+        let segments: Vec<(std::ops::Range<usize>, isize)> = (0..=windows.len())
+            .map(|i| {
+                let from = if i == 0 { 0 } else { windows[i - 1].old.end };
+                (from..windows.get(i).map_or(old_len, |w| w.old.start), growth[i])
+            })
+            .filter(|(r, _)| !r.is_empty())
+            .collect();
+        // A window at the end of a node belongs to that node and its ancestors, but not to what ends there as well.
+        for (i, w) in windows.iter().enumerate() {
+            let mut ancestor = w.parent;
+            while let Some(p) = ancestor {
+                self.end[p] = (self.end[p] as isize + growth[i + 1] - growth[i]) as u32;
+                ancestor = self.parent_of(p);
+            }
+        }
+        for (range, shift) in &segments {
+            for i in range.clone() {
+                self.end[i] = (self.end[i] as isize + shift) as u32;
+                let p = self.parent[i];
+                if p != NONE {
+                    let by = if p as usize >= range.start { *shift } else { shift_at(&growth, p as usize) };
+                    self.parent[i] = (p as isize + by) as u32;
+                }
+                if *shift != 0 {
+                    self.pos_of[self.order[i].index()] = (i as isize + shift) as u32;
+                }
+            }
+        }
+        let new_len = (old_len as isize + growth.last().unwrap()) as usize;
+        macro_rules! replace {
+            ($($field:ident: $fill:expr, $part:expr;)*) => {$(
+                shift_segments(&mut self.$field, &segments, new_len, $fill);
+                for (start, part) in &parts {
+                    let target = &mut self.$field[*start..start + part.order.len()];
+                    #[allow(clippy::redundant_closure_call)]
+                    ($part)(target, part);
+                }
+            )*};
+        }
+        replace! {
+            order: self.scene.unwrap_or(doc.root()), |t: &mut [NodeId], p: &Part| t.copy_from_slice(&p.order);
+            parent: NONE, |t: &mut [u32], p: &Part| t.copy_from_slice(&p.parent);
+            end: NONE, |t: &mut [u32], p: &Part| t.copy_from_slice(&p.end);
+            kind: NodeKind::Other, |t: &mut [NodeKind], p: &Part| t.copy_from_slice(&p.kind);
+            local: Mat4::IDENTITY, |t: &mut [Mat4], p: &Part| t.copy_from_slice(&p.local);
+            own_visible: true, |t: &mut [bool], p: &Part| t.copy_from_slice(&p.own_visible);
+            node_id: None, |t: &mut [Option<u32>], p: &Part| t.copy_from_slice(&p.node_id);
+            skin: false, |t: &mut [bool], p: &Part| t.copy_from_slice(&p.skin);
+            world: Mat4::IDENTITY, |_: &mut [Mat4], _: &Part| ();
+            visible: true, |_: &mut [bool], _: &Part| ();
+            changed: 0, |_: &mut [u64], _: &Part| ();
+        }
+        for (w, (start, part)) in windows.iter().zip(&parts) {
+            self.update_range(*start, start + part.order.len());
+            let mut ancestor = w.parent.map(|p| (p as isize + shift_at(&growth, p)) as usize);
+            while let Some(p) = ancestor {
+                self.changed[p] = self.tick;
+                ancestor = self.parent_of(p);
+            }
+        }
+        StructureEdit { read, removed }
+    }
+
+    /// First difference to `other` apart from change counters (check of the partial update).
+    #[cfg(debug_assertions)]
+    pub fn difference(&self, other: &SceneGraph) -> Option<&'static str> {
+        let used = |g: &SceneGraph| g.pos_of.iter().enumerate().filter(|(_, p)| **p != NONE).map(|(i, p)| (i, *p)).collect::<Vec<_>>();
+        [
+            ("scene", self.scene == other.scene),
+            ("order", self.order == other.order),
+            ("parent", self.parent == other.parent),
+            ("end", self.end == other.end),
+            ("kind", self.kind == other.kind),
+            ("local", self.local == other.local),
+            ("world", self.world == other.world),
+            ("own_visible", self.own_visible == other.own_visible),
+            ("node_id", self.node_id == other.node_id),
+            ("skin", self.skin == other.skin),
+            ("visible", self.visible == other.visible),
+            ("pos_of", used(self) == used(other)),
+        ]
+        .into_iter()
+        .find(|(_, same)| !same)
+        .map(|(name, _)| name)
     }
 
     /// Recompute world matrices and effective visibility for `order[from..to]` (parents must be up to date).
@@ -214,11 +445,6 @@ impl SceneGraph {
                 self.visible[i] = self.visible[p] && self.own_visible[i];
             }
         }
-    }
-
-    /// Recompute world matrices of all nodes.
-    pub fn update_all(&mut self) {
-        self.update_range(0, self.order.len());
     }
 
     pub fn pos(&self, id: NodeId) -> Option<usize> {

@@ -126,7 +126,7 @@ impl Bench {
         const STEPS: [&str; 14] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen", "Würfel einfügen", "Rückgängig (Einfügen)", "Material ändern", "Rückgängig (Material)"];
         let step = self.edits.len() % STEPS.len();
         if step == 0 {
-            let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| sync.node_slots.contains_key(n)).take(self.edit_count).collect();
+            let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| map.kind(*n) == scene::NodeKind::Shape && map.is_visible(*n) && sync.node_slots.contains_key(n)).take(self.edit_count).collect();
             map.selection.set(nodes);
         }
         if step == 3 || step == 5 || step == 7 {

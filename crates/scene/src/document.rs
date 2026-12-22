@@ -15,7 +15,7 @@ use i3dxml::{Document, NodeId};
 use shapes::{Entity, ShapesFile};
 
 use crate::command::{ChangeSet, Command, CommandOutput};
-use crate::graph::{is_scene_node, read_attrs, NodeKind, SceneGraph};
+use crate::graph::{is_scene_node, read_attrs, NodeKind, SceneGraph, StructureEdit};
 use crate::history::{self, Delta, History};
 use crate::math::{fmt_g, fmt_vec3, parse_vec3, Transform};
 use crate::paths::PathConfig;
@@ -598,7 +598,7 @@ impl MapDocument {
     /// for benchmarks). Returns the elapsed time in ms.
     pub fn recompute_world_matrices(&mut self) -> f64 {
         let t = Instant::now();
-        self.graph.update_all();
+        self.graph.update_range(0, self.graph.order.len());
         t.elapsed().as_secs_f64() * 1e3
     }
 
@@ -700,7 +700,8 @@ impl MapDocument {
     pub fn pin_editor_camera(&mut self) {
         self.pin_persp = true;
         if self.move_persp_to_end() {
-            self.after_structure_change(&[], &[], None, true);
+            let scene: Vec<NodeId> = self.graph.scene.into_iter().collect();
+            self.after_structure_change(&scene, &[], None, true);
         }
     }
 
@@ -1895,23 +1896,35 @@ impl MapDocument {
 
     /// `attr_changed`: nodes whose attributes changed too (their local transform is re-read).
     fn after_structure_change(&mut self, touched: &[NodeId], attr_changed: &[NodeId], move_parents: Option<Vec<NodeId>>, resources: bool) {
-        if self.pin_persp {
-            self.move_persp_to_end();
+        let mut touched = touched.to_vec();
+        touched.extend(move_parents.iter().flatten());
+        if self.pin_persp && self.move_persp_to_end() {
+            touched.extend(self.graph.scene);
+            touched.extend(self.persp_camera());
         }
-        let old = std::mem::take(&mut self.graph);
+        let previous = self.terrain_node();
         let changed: std::collections::HashSet<NodeId> = attr_changed.iter().copied().collect();
-        self.graph = SceneGraph::build_reusing(&self.doc, Some(&old), &changed);
-        let previous = old.kind.iter().position(|k| *k == NodeKind::TerrainTransformGroup).map(|p| old.order[p]);
+        let edit = self.graph.update_structure(&self.doc, &touched, &changed);
+        #[cfg(debug_assertions)]
+        assert_eq!(self.graph.difference(&SceneGraph::build(&self.doc)), None);
+        if let Some(edit) = edit {
+            self.after_graph_edit(edit, previous, move_parents);
+        }
+        if resources || attr_changed.iter().any(|&n| !self.is_node(n)) {
+            self.rebuild_tables();
+        }
+    }
+
+    fn after_graph_edit(&mut self, edit: StructureEdit, previous_terrain: Option<NodeId>, move_parents: Option<Vec<NodeId>>) {
         let current = self.terrain_node();
-        if previous != current {
-            if let Some(node) = previous.filter(|_| self.dirty_rasters()) {
+        if previous_terrain != current {
+            if let Some(node) = previous_terrain.filter(|_| self.dirty_rasters()) {
                 self.inactive_rasters.insert(node, std::mem::take(&mut self.rasters));
             }
             self.rasters = current.and_then(|node| self.inactive_rasters.remove(&node)).unwrap_or_default();
             self.changes.heights_changed.clear();
             self.changes.weights_changed.clear();
         }
-        let moves_only = move_parents.is_some();
         self.changes.move_parents = match (self.changes.structure_changed, self.changes.move_parents.take(), move_parents) {
             (false, _, parents) => parents,
             (true, Some(mut previous), Some(parents)) => {
@@ -1921,44 +1934,31 @@ impl MapDocument {
             _ => None,
         };
         self.changes.structure_changed = true;
-        if !moves_only {
-            for &n in &old.order {
-                if self.graph.pos(n).is_none() {
-                    self.changes.removed.push(n);
-                }
-            }
-            for &n in &self.graph.order {
-                if old.pos(n).is_none() {
-                    self.changes.added.push(n);
-                }
-            }
-            let doc = &self.doc;
-            let graph = &self.graph;
+        if !edit.removed.is_empty() {
+            let (doc, graph) = (&self.doc, &self.graph);
             self.selection.retain(|n| graph.pos(n).is_some() || (!doc.is_removed(n) && doc.parent(n).is_some()));
+            self.changes.removed.extend(edit.removed);
         }
-        // Parent and descendant snapshots can touch the same subtree. Report each range once, and in it only nodes that
-        // moved: siblings of an inserted or deleted node are touched as well.
-        let mut positions: Vec<_> = touched.iter().filter_map(|&node| self.graph.pos(node)).collect();
-        positions.sort_unstable();
-        let (mut end, mut moved_end) = (0, 0);
+        // Siblings of an inserted or deleted node were read again as well: report only what moved.
         let graph = &self.graph;
-        let parent = |g: &SceneGraph, pos: usize| g.parent_of(pos).map(|p| g.order[p]);
-        for start in positions {
-            for pos in start.max(end)..graph.end[start] as usize {
-                let same = old.pos(graph.order[pos]).is_some_and(|o| {
-                    if parent(&old, o) != parent(graph, pos) {
+        let mut moved_end = 0;
+        for (pos, old) in edit.read.iter().flat_map(|r| (r.start..).zip(&r.previous)) {
+            let node = graph.order[pos];
+            let same = match old {
+                Some(old) => {
+                    if old.parent != graph.parent_of(pos).map(|p| graph.order[p]) {
                         moved_end = moved_end.max(graph.end[pos] as usize);
                     }
-                    old.world[o] == graph.world[pos] && old.visible[o] == graph.visible[pos]
-                });
-                if !same || pos < moved_end {
-                    self.changes.transforms_changed.push(graph.order[pos]);
+                    old.world == graph.world[pos] && old.visible == graph.visible[pos]
                 }
+                None => {
+                    self.changes.added.push(node);
+                    false
+                }
+            };
+            if !same || pos < moved_end {
+                self.changes.transforms_changed.push(node);
             }
-            end = end.max(graph.end[start] as usize);
-        }
-        if resources || attr_changed.iter().any(|&n| !self.is_node(n)) {
-            self.rebuild_tables();
         }
     }
 
