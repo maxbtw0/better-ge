@@ -5,15 +5,16 @@
 //! gewählten oder die Basegame-Galerie. Jede Änderung wirkt sofort (Undo wie überall); Logik in
 //! `scene::ground_textures`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
 use scene::ground_textures::{template_from_diffuse, GroundTemplate, GroundTexture, LAYER_FILE_ATTRS};
 use scene::{Command, LayerAttributeKind, MapDocument, TerrainLayers};
 
+use super::widgets::{self, group, Message, Rgba, Thumb, Thumbs, FOOTER_BUTTON};
 use super::OpenMap;
 use crate::dialog::{bar, dialog, Kind};
 use crate::theme::Theme;
@@ -28,9 +29,6 @@ const LABEL_WIDTH: f32 = 190.0;
 const TILE: f32 = 104.0;
 /// Vorschau in der Texturtabelle.
 const SLOT: f32 = 40.0;
-/// Mindestbreite der Buttons in Fußleisten.
-const FOOTER_BUTTON: f32 = 96.0;
-
 /// Zahlen-Einstellungen der `<Layer>` (Attribut, Beschriftung, Standard, Schrittweite, Bereich, Tooltip).
 const NUMBER_ATTRS: [(&str, &str, f32, f64, (f64, f64), &str); 8] = [
     ("unitSize", "Kachelgröße (m)", 1.0, 0.05, (0.01, 100.0), "unitSize: Fläche, über die sich die Textur einmal wiederholt."),
@@ -43,74 +41,11 @@ const NUMBER_ATTRS: [(&str, &str, f32, f64, (f64, f64), &str); 8] = [
     ("firmnessWet", "Festigkeit nass", 1.0, 0.005, (0.0, 1.0), "firmnessWet: Tragfähigkeit bei Nässe."),
 ];
 
-/// Ein Vorschaubild im Cache.
-enum Thumb {
-    Pending,
-    Ready(egui::TextureHandle),
-    Missing,
-}
-
-type ThumbResult = (PathBuf, Option<(usize, usize, Vec<u8>)>);
-
-/// Vorschaubilder der Texturen (kleinste Mip-Stufe ≤ [`THUMB`], im Hintergrund dekodiert, Alpha deckend).
-struct Thumbs {
-    map: HashMap<PathBuf, Thumb>,
-    tx: Sender<ThumbResult>,
-    rx: Receiver<ThumbResult>,
-}
-
-impl Default for Thumbs {
-    fn default() -> Self {
-        let (tx, rx) = channel();
-        Self { map: HashMap::new(), tx, rx }
-    }
-}
-
-impl Thumbs {
-    fn pump(&mut self, ctx: &egui::Context) {
-        while let Ok((path, img)) = self.rx.try_recv() {
-            let t = match img {
-                Some((w, h, px)) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
-                    Thumb::Ready(ctx.load_texture(format!("ground-thumb-{}", path.display()), img, egui::TextureOptions::LINEAR))
-                }
-                None => Thumb::Missing,
-            };
-            self.map.insert(path, t);
-        }
-    }
-
-    fn pending(&self) -> bool {
-        self.map.values().any(|t| matches!(t, Thumb::Pending))
-    }
-
-    fn get(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureId> {
-        match self.map.get(path) {
-            Some(Thumb::Ready(t)) => Some(t.id()),
-            Some(_) => None,
-            None => {
-                self.map.insert(path.to_path_buf(), Thumb::Pending);
-                let (tx, ctx, p) = (self.tx.clone(), ctx.clone(), path.to_path_buf());
-                crate::workers().spawn(move || {
-                    let r = load_thumb(&p);
-                    let _ = tx.send((p, r));
-                    ctx.request_repaint();
-                });
-                None
-            }
-        }
-    }
-}
-
-fn load_thumb(p: &Path) -> Option<(usize, usize, Vec<u8>)> {
-    use render::assets;
-    let r = assets::resolve_texture_path(p)?;
-    let t = assets::load_texture(&r, &assets::LoadOptions { max_size: THUMB }).ok()?;
-    let mut px = t.decode_level(0).ok()?;
+fn load_thumb(p: &Path) -> Option<Rgba> {
+    let (w, h, mut px) = render::assets::load_rgba(p, THUMB).ok()?;
     // Alpha der Diffuse ist die Blend-Höhe, nicht Transparenz
     px.chunks_exact_mut(4).for_each(|c| c[3] = 255);
-    let (w, h) = t.mip_size(0);
-    Some((w as usize, h as usize, px))
+    Some((w, h, px))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,7 +86,7 @@ pub struct GroundTexturesState {
     rename: Option<(String, String)>,
     /// Letzter Ordner von „Aus Dateien…“.
     file_dir: Option<PathBuf>,
-    status: Option<(String, bool)>,
+    status: Message,
 }
 
 impl GroundTexturesState {
@@ -159,16 +94,6 @@ impl GroundTexturesState {
     pub fn reset(&mut self) {
         let catalog = self.catalog.take();
         *self = Self { catalog, file_dir: self.file_dir.take(), ..Default::default() };
-    }
-
-    fn ok(&mut self, msg: String) {
-        tracing::info!(success = true, "{msg}");
-        self.status = Some((msg, true));
-    }
-
-    fn fail(&mut self, msg: String) {
-        tracing::error!("{msg}");
-        self.status = Some((msg, false));
     }
 }
 
@@ -179,7 +104,6 @@ fn percent(n: u64, total: u64) -> String {
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut OpenMap>, theme: &Theme) {
-    st.thumbs.pump(ui.ctx());
     let Some(o) = open else {
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
         return;
@@ -217,7 +141,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut Ope
             View::AddGame | View::Swap => gallery(ui, st, map, &layers, &groups, theme),
         }
     });
-    if st.thumbs.pending() || st.catalog_rx.is_some() {
+    if st.catalog_rx.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
@@ -249,19 +173,18 @@ fn group_diffuse<'a>(layers: &'a TerrainLayers, g: &GroundTexture) -> Option<&'a
 
 fn thumb(ui: &mut egui::Ui, st: &mut GroundTexturesState, path: Option<&Path>, size: f32, sense: egui::Sense, theme: &Theme) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
-    let tex = path.and_then(|p| st.thumbs.get(ui.ctx(), p));
+    let tex = path.map(|p| st.thumbs.get(ui.ctx(), p, load_thumb));
     let radius = theme.compact_radius();
     match tex {
-        Some(id) => {
+        Some(Thumb::Ready(id)) => {
             egui::Image::new((id, rect.size())).corner_radius(radius).paint_at(ui, rect);
         }
-        None => {
+        tex => {
             ui.painter().rect_filled(rect, radius, theme.bg_input.c());
-            let missing = path.is_some_and(|p| matches!(st.thumbs.map.get(p), Some(Thumb::Missing)));
-            let (icon, color) = match (path, missing) {
-                (None, _) => ("–", theme.text_weak.c()),
-                (Some(_), true) => (icons::WARNING, theme.warn.c()),
-                (Some(_), false) => (icons::HOURGLASS, theme.text_weak.c()),
+            let (icon, color) = match tex {
+                None => ("–", theme.text_weak.c()),
+                Some(Thumb::Missing) => (icons::WARNING, theme.warn.c()),
+                Some(_) => (icons::HOURGLASS, theme.text_weak.c()),
             };
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(14.0), color);
         }
@@ -398,10 +321,10 @@ fn add_template(st: &mut GroundTexturesState, map: &mut MapDocument, t: &GroundT
         Ok(added) => {
             let l = map.terrain_layers().unwrap_or_default();
             let name = l.ground_textures().into_iter().find(|g| g.layers.contains(&added[0])).map(|g| g.name).unwrap_or_else(|| t.name.clone());
-            st.ok(format!("Bodentextur {name} hinzugefügt ({} Layer, leere Weight-Map(s) werden beim Speichern angelegt)", added.len()));
+            st.status.ok(format!("Bodentextur {name} hinzugefügt ({} Layer, leere Weight-Map(s) werden beim Speichern angelegt)", added.len()));
             st.selected = Some(name);
         }
-        Err(e) => st.fail(format!("Bodentextur {} nicht hinzugefügt: {e}", t.name)),
+        Err(e) => st.status.fail(format!("Bodentextur {} nicht hinzugefügt: {e}", t.name)),
     }
 }
 
@@ -416,33 +339,12 @@ fn open_delete(st: &mut GroundTexturesState, g: &GroundTexture, groups: &[Ground
 
 // ------------------------------------------------------------------ Details
 
-/// Gruppe im Stil der Editor-Fenster (volle Breite, Titel, Rahmen).
-fn group(ui: &mut egui::Ui, theme: &Theme, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(theme.bg_input.c().gamma_multiply(0.35))
-        .stroke(egui::Stroke::new(1.0, theme.border.c()))
-        .corner_radius(theme.control_radius())
-        .inner_margin(10)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new(title).strong());
-            add(ui);
-        });
-}
-
 /// Formularzeile: Beschriftung in der gemeinsamen Spalte, Eingabe füllt den Rest.
 fn form_row<R>(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        let h = ui.spacing().interact_size.y;
-        let r = ui.add_sized([LABEL_WIDTH, h], egui::Label::new(RichText::new(label).weak()).truncate());
-        if !hint.is_empty() {
-            r.on_hover_text(hint);
-        }
+    widgets::form_row(ui, LABEL_WIDTH, label, hint, |ui| {
         ui.spacing_mut().interact_size.x = ui.available_width();
         add(ui)
     })
-    .inner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -454,15 +356,7 @@ fn details(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
     };
     egui::Panel::bottom(egui::Id::new("ground-details-footer")).frame(bar(theme)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            match &st.status {
-                Some((msg, ok)) => {
-                    let c = if *ok { theme.text_weak.c() } else { theme.error.c() };
-                    ui.add(egui::Label::new(RichText::new(msg).small().color(c)).truncate());
-                }
-                None => {
-                    ui.label("");
-                }
-            }
+            st.status.show_in_footer(ui, theme, "");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let del = ui
                     .add_enabled(!loading, egui::Button::new(format!("{} Löschen…", icons::TRASH)).min_size(vec2(FOOTER_BUTTON, 0.0)))
@@ -521,7 +415,7 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
         }
         let taken = layers.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&new)) || layers.combined.iter().any(|c| c.name.eq_ignore_ascii_case(&new));
         if taken {
-            st.fail(format!("Der Name {new} ist schon vergeben."));
+            st.status.fail(format!("Der Name {new} ist schon vergeben."));
             st.rename = None;
             return;
         }
@@ -532,10 +426,10 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
         if let Some(node) = node {
             match map.execute(Command::SetAttribute { node, name: "name".into(), value: Some(new.clone()) }) {
                 Ok(_) => {
-                    st.ok(format!("Bodentextur {} in {new} umbenannt", g.name));
+                    st.status.ok(format!("Bodentextur {} in {new} umbenannt", g.name));
                     st.selected = Some(new);
                 }
-                Err(e) => st.fail(format!("Umbenennen fehlgeschlagen: {e}")),
+                Err(e) => st.status.fail(format!("Umbenennen fehlgeschlagen: {e}")),
             }
         }
         st.rename = None;
@@ -603,8 +497,8 @@ fn textures_group(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut Map
                 if rm.clicked() {
                     let others: Vec<usize> = g.layers.iter().copied().filter(|&o| o != li).collect();
                     match map.delete_ground_texture(&[li], &others) {
-                        Ok(_) => st.ok(format!("Variante {} gelöscht", l.name)),
-                        Err(e) => st.fail(format!("Variante {} nicht gelöscht: {e}", l.name)),
+                        Ok(_) => st.status.ok(format!("Variante {} gelöscht", l.name)),
+                        Err(e) => st.status.fail(format!("Variante {} nicht gelöscht: {e}", l.name)),
                     }
                 }
                 ui.end_row();
@@ -742,8 +636,8 @@ fn exec(map: &mut MapDocument, cmds: Vec<Command>, drag: bool, label: &str) {
 
 fn run<T>(st: &mut GroundTexturesState, r: Result<T, scene::SceneError>, msg: &str) {
     match r {
-        Ok(_) => st.ok(msg.to_string()),
-        Err(e) => st.fail(format!("{msg}: {e}")),
+        Ok(_) => st.status.ok(msg.to_string()),
+        Err(e) => st.status.fail(format!("{msg}: {e}")),
     }
 }
 
@@ -971,10 +865,10 @@ fn delete_dialog(ctx: &egui::Context, st: &mut GroundTexturesState, map: &mut Ma
     match map.delete_ground_texture(&d.layers, &replacement) {
         Ok(moved) => {
             let to = d.target.clone().filter(|_| moved > 0).map(|t| format!(", {moved} Texel → {t}")).unwrap_or_default();
-            st.ok(format!("Bodentextur {} gelöscht ({} Layer{to})", d.name, d.layers.len()));
+            st.status.ok(format!("Bodentextur {} gelöscht ({} Layer{to})", d.name, d.layers.len()));
             st.selected = d.target.or_else(|| groups.iter().find(|g| g.name != d.name).map(|g| g.name.clone()));
         }
-        Err(e) => st.fail(format!("Bodentextur {} nicht gelöscht: {e}", d.name)),
+        Err(e) => st.status.fail(format!("Bodentextur {} nicht gelöscht: {e}", d.name)),
     }
 }
 

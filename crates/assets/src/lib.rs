@@ -23,7 +23,7 @@ mod texture;
 pub use format::TexFormat;
 pub use png_load::decode_png;
 pub use resolve::{resolve_texture_path, texture_candidates};
-pub use texture::{dds_mips, load_texture, load_texture_bytes, AlphaInfo, LoadOptions, TextureData};
+pub use texture::{dds_mips, load_rgba, load_texture, load_texture_bytes, AlphaInfo, LoadOptions, TextureData};
 
 use std::path::PathBuf;
 

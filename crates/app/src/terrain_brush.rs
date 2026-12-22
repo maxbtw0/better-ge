@@ -1068,37 +1068,11 @@ fn paint_info(painter: &egui::Painter, o: &OpenMap, view: &View, opts: &InfoOpti
     while cell * R as f32 * 2.0 < center.distance(view.eye) {
         cell *= 2.0;
     }
-    let (cx, cz) = ((center.x / cell).floor() as i32, (center.z / cell).floor() as i32);
-    let mut mesh = egui::Mesh::default();
-    let mut corner_cache = HashMap::new();
-    let mut corner = |i: i32, j: i32| -> Option<Pos2> {
-        *corner_cache.entry((i, j)).or_insert_with(|| {
-            let (x, z) = (i as f32 * cell, j as f32 * cell);
-            let y = t.and_then(|t| t.height_at_world(x, z)).unwrap_or(center.y) + 0.12;
-            view.project(Vec3::new(x, y, z)).map(|q| Pos2::new(q.x, q.y))
-        })
-    };
-    for j in cz - R..cz + R {
-        for i in cx - R..cx + R {
-            if (i - cx) * (i - cx) + (j - cz) * (j - cz) > R * R {
-                continue;
-            }
-            let p = Vec2::new((i as f32 + 0.5) * cell, (j as f32 + 0.5) * cell);
-            let Some((px, py)) = m.texel(p) else { continue };
-            let v = (img.get(px, py) >> first) & terrain::grid::bit_mask(num);
-            if v == 0 {
-                continue;
-            }
-            let (Some(a), Some(b), Some(c), Some(d)) = (corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)) else { continue };
-            let alpha = if v == opts.value { 0.45 } else { 0.22 };
-            let col = crate::field_overlay::farmland_color(v).gamma_multiply(alpha);
-            let base = mesh.vertices.len() as u32;
-            for q in [a, b, c, d] {
-                mesh.colored_vertex(q, col);
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let height = |x, z| t.and_then(|t| t.height_at_world(x, z)).unwrap_or(center.y) + 0.12;
+    crate::field_overlay::paint_terrain_cells(painter, view, center, cell, R, height, |p| {
+        let (px, py) = m.texel(p)?;
+        let v = img.get_bits(px, py, first, num);
+        let alpha = if v == opts.value { 0.45 } else { 0.22 };
+        (v > 0).then(|| crate::field_overlay::farmland_color(v).gamma_multiply(alpha))
+    });
 }

@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
 use scene::math::parse_floats;
 use scene::{MapDocument, Material};
 
+use crate::panels::widgets::{Thumb, Thumbs};
 use crate::textures::{TexState, TextureManager, DEFAULT_SPECULAR};
 
 const SIZE: usize = 72;
@@ -164,7 +165,7 @@ impl AsinClamped for f32 {
 #[derive(Default)]
 pub struct Previews {
     balls: HashMap<u64, egui::TextureHandle>,
-    icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    icons: Thumbs,
 }
 
 impl Previews {
@@ -182,20 +183,12 @@ impl Previews {
             .id()
     }
 
-    /// Icon einer GIANTS-Vorlage (`None`: fehlt oder nicht lesbar).
+    /// Icon einer GIANTS-Vorlage (`None`: lädt noch, fehlt oder nicht lesbar).
     pub fn icon(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureId> {
-        self.icons
-            .entry(path.to_path_buf())
-            .or_insert_with(|| {
-                let resolved = assets::resolve_texture_path(path)?;
-                let data = assets::load_texture(&resolved, &assets::LoadOptions { max_size: 128 }).ok()?;
-                let (w, h) = data.mip_size(0);
-                let px = data.decode_level(0).ok()?;
-                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
-                Some(ctx.load_texture("material-icon", img, egui::TextureOptions::LINEAR))
-            })
-            .as_ref()
-            .map(|t| t.id())
+        match self.icons.get(ctx, path, |p| assets::load_rgba(p, 128).ok()) {
+            Thumb::Ready(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Kugel eines Materials zeichnen.

@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::PlaneKind;
 
-use super::OpenMap;
+use super::{widgets, OpenMap};
 use crate::keybinds::{Command, Keybinds};
 use crate::terrain_brush::{foliage_target, info_group, BrushState, BrushTab, ButtonOp, FoliageRemove, LimitCfg, LimitOptions, NoiseSettings, PenShape};
 use crate::theme::Theme;
@@ -17,20 +17,11 @@ const LABEL_WIDTH: f32 = 110.0;
 const COMBO_WIDTH: f32 = 200.0;
 
 fn section(ui: &mut egui::Ui, id: &str, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("terrain_brush", id)).default_open(open).show(ui, |ui| {
-        ui.add_space(2.0);
-        egui::Grid::new(("terrain_brush_grid", id)).num_columns(2).spacing([10.0, 6.0]).show(ui, add);
-        ui.add_space(4.0);
-    });
+    widgets::section(ui, ("terrain_brush", id), title, open, |ui| widgets::grid(ui, ("terrain_brush_grid", id), add));
 }
 
 fn row(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let r = ui.add_sized([LABEL_WIDTH, ui.spacing().interact_size.y], egui::Label::new(RichText::new(label).weak()).truncate());
-    if !hint.is_empty() {
-        r.on_hover_text(hint);
-    }
-    ui.horizontal_wrapped(add);
-    ui.end_row();
+    widgets::grid_row(ui, LABEL_WIDTH, label, hint, add);
 }
 
 fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, log: bool) {

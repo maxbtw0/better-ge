@@ -237,6 +237,15 @@ pub fn dds_mips(path: &Path) -> Option<(u32, u32, u32)> {
     Some((i.width, i.height, i.mip_count.max(1)))
 }
 
+/// Oberste Stufe ≤ `max_size` als RGBA8 (Breite, Höhe, Pixel). Der Pfad wird wie in der i3d aufgelöst (PNG → DDS).
+pub fn load_rgba(path: &Path, max_size: u32) -> Result<(u32, u32, Vec<u8>), TextureError> {
+    let missing = || TextureError::Io { path: path.to_path_buf(), source: std::io::ErrorKind::NotFound.into() };
+    let file = crate::resolve_texture_path(path).ok_or_else(missing)?;
+    let t = load_texture(&file, &LoadOptions { max_size })?;
+    let (w, h) = t.mip_size(0);
+    Ok((w, h, t.decode_level(0)?))
+}
+
 /// Lädt eine Textur von der Platte (Pfad ist bereits aufgelöst, siehe [`crate::resolve_texture_path`]).
 pub fn load_texture(path: &Path, opts: &LoadOptions) -> Result<TextureData, TextureError> {
     use std::io::{Read, Seek, SeekFrom};

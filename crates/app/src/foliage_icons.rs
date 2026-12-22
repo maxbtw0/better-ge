@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use render::assets::foliage_xml::{parse_index_path, shape_source_path, FoliageState, FoliageXml};
-use render::assets::{load_texture, resolve_texture_path, LoadOptions};
+use render::assets::{self, resolve_texture_path};
 use scene::{MapDocument, NodeId, OpenOptions, PathConfig};
 
 /// Fertiges Icon (RGBA, nicht vormultipliziert).
@@ -39,14 +39,6 @@ fn node_at(doc: &MapDocument, path: &[u32]) -> Option<NodeId> {
     Some(n)
 }
 
-/// RGBA-Bild einer Textur (oberste Stufe ≤ `max_size`).
-fn load_rgba(path: &Path, max_size: u32) -> Result<(usize, usize, Vec<u8>), String> {
-    let r = resolve_texture_path(path).ok_or_else(|| format!("{} fehlt", path.display()))?;
-    let t = load_texture(&r, &LoadOptions { max_size }).map_err(|e| e.to_string())?;
-    let (w, h) = t.mip_size(0);
-    Ok((w as usize, h as usize, t.decode_level(0).map_err(|e| e.to_string())?))
-}
-
 /// Geladene Textur (RGBA8).
 struct Img {
     w: usize,
@@ -56,8 +48,8 @@ struct Img {
 
 impl Img {
     fn load(path: &Path, max_size: u32) -> Result<Img, String> {
-        let (w, h, px) = load_rgba(path, max_size)?;
-        Ok(Img { w, h, px })
+        let (w, h, px) = assets::load_rgba(path, max_size).map_err(|e| e.to_string())?;
+        Ok(Img { w: w as usize, h: h as usize, px })
     }
 
     /// Nächster Texel an Textur-UV (0,0 = oben links), wiederholt wie beim Rendern.

@@ -545,16 +545,14 @@ fn load_displacement(paths: &[Option<PathBuf>]) -> TerrainDisplacement {
     let mut data = vec![128u8; s * s * paths.len()];
     let mut present = vec![false; paths.len()];
     for (i, p) in paths.iter().enumerate() {
-        let Some(file) = p.as_deref().and_then(render::assets::resolve_texture_path) else { continue };
-        let tex = match render::assets::load_texture(&file, &render::assets::LoadOptions { max_size: 256 }) {
-            Ok(t) => t,
+        let Some(file) = p.as_deref().filter(|p| render::assets::resolve_texture_path(p).is_some()) else { continue };
+        let (w, h, rgba) = match render::assets::load_rgba(file, 256) {
+            Ok((w, h, rgba)) => (w as usize, h as usize, rgba),
             Err(e) => {
                 tracing::warn!("Feldboden-Displacement {}: {e}", file.display());
                 continue;
             }
         };
-        let Ok(rgba) = tex.decode_level(0) else { continue };
-        let (w, h) = (tex.width as usize, tex.height as usize);
         for y in 0..s {
             for x in 0..s {
                 let (sx, sy) = (x * w / s, y * h / s);
@@ -569,14 +567,7 @@ fn load_displacement(paths: &[Option<PathBuf>]) -> TerrainDisplacement {
 
 /// Alle Werte einer (im Dokument geladenen) Plane als u16.
 pub fn plane_values(img: &PlaneImage) -> (u32, Vec<u16>) {
-    let (w, h) = (img.width(), img.height());
-    let mut v = Vec::with_capacity(w * h);
-    for y in 0..h {
-        for x in 0..w {
-            v.push(img.get(x, y) as u16);
-        }
-    }
-    (w as u32, v)
+    (img.width() as u32, plane_rect_values(img, [0, 0, img.width(), img.height()]))
 }
 
 /// Rechteck `[x, y, w, h]` einer Plane als u16 (für das Nachladen nach dem Malen).

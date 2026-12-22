@@ -73,15 +73,7 @@ impl MarkerIcons {
 
 /// Textur laden (PNG-Pfad → DDS daneben) und für additives Zeichnen umrechnen: Farbe bleibt, Alpha 0.
 fn load_additive(ctx: &egui::Context, path: &Path) -> Result<TextureHandle, String> {
-    let file = assets::resolve_texture_path(path).ok_or("Datei fehlt")?;
-    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-    let (w, h, rgba) = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")) {
-        let data = assets::dds::decode(&bytes, 0).map_err(|e| e.to_string())?;
-        let (w, h) = data.mip_size(0);
-        (w, h, data.decode_level(0).map_err(|e| e.to_string())?)
-    } else {
-        assets::decode_png(&bytes).map_err(|e| e.to_string())?
-    };
+    let (w, h, rgba) = assets::load_rgba(path, u32::MAX).map_err(|e| e.to_string())?;
     let pixels = rgba
         .chunks_exact(4)
         .map(|p| {
@@ -92,7 +84,7 @@ fn load_additive(ctx: &egui::Context, path: &Path) -> Result<TextureHandle, Stri
         })
         .collect();
     let image = ColorImage { size: [w as usize, h as usize], pixels, source_size: egui::vec2(w as f32, h as f32) };
-    Ok(ctx.load_texture(format!("marker:{}", file.display()), image, TextureOptions::LINEAR))
+    Ok(ctx.load_texture(format!("marker:{}", path.display()), image, TextureOptions::LINEAR))
 }
 
 fn bounds3(p: &[[f32; 3]]) -> Option<(Vec3, Vec3)> {

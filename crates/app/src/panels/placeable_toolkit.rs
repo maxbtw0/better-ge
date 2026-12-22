@@ -16,6 +16,7 @@ use scene::placeable::triggers::{Trigger, TriggerKind};
 use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
 use scene::{Command, MapDocument, NodeId, SceneError, Transform};
 
+use super::widgets::{self, Message};
 use super::{OpenMap, PanelRequest};
 use crate::placeable_overlay::PlaceableViewState;
 use crate::theme::Theme;
@@ -23,7 +24,7 @@ use crate::theme::Theme;
 /// UI-Zustand des Fensters.
 #[derive(Default)]
 pub struct PlaceableToolkitState {
-    message: Option<(bool, String)>,
+    message: Message,
     /// Zeit-Cursor (0..1) je Animated Object (XML-Element).
     cursor: HashMap<NodeId, f32>,
     /// Animated Object, dessen Pose im Viewport gezeigt wird.
@@ -52,26 +53,8 @@ impl PlaceableToolkitState {
     }
 }
 
-fn report<T>(st: &mut PlaceableToolkitState, what: &str, r: Result<T, SceneError>, ok: impl FnOnce(T) -> String) {
-    match r {
-        Ok(v) => {
-            let msg = ok(v);
-            tracing::info!("Placeable Toolkit – {what}: {msg}");
-            st.message = Some((true, msg));
-        }
-        Err(e) => {
-            tracing::error!("Placeable Toolkit – {what}: {e}");
-            st.message = Some((false, format!("{what}: {e}")));
-        }
-    }
-}
-
 fn section(ui: &mut egui::Ui, id: &str, title: String, open: bool, add: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("placeable_toolkit", id)).default_open(open).show(ui, |ui| {
-        ui.add_space(2.0);
-        add(ui);
-        ui.add_space(4.0);
-    });
+    widgets::section(ui, ("placeable_toolkit", id), title, open, add);
 }
 
 /// Genau ein ausgewählter Node.
@@ -173,7 +156,7 @@ fn auto_find(st: &mut PlaceableToolkitState, o: &mut OpenMap) {
     let Some(i3d) = o.map.path().map(Path::to_path_buf) else { return };
     if let Some((xml, source)) = find_placeable_xml(&i3d) {
         let r = o.map.open_placeable(&xml, source);
-        report(st, "Gebäude-XML", r, |_| format!("{} zugeordnet ({})", file_name(&xml), source.label()));
+        st.message.report("Gebäude-XML", r, |_| format!("{} zugeordnet ({})", file_name(&xml), source.label()));
     }
 }
 
@@ -216,7 +199,7 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
             }
             if let Some(p) = d.pick_file() {
                 let r = o.map.open_placeable(&p, XmlSource::User);
-                report(st, "Gebäude-XML", r, |_| format!("{} zugeordnet", file_name(&p)));
+                st.message.report("Gebäude-XML", r, |_| format!("{} zugeordnet", file_name(&p)));
                 st.stop();
             }
         }
@@ -229,18 +212,18 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
                 d = d.set_file_name(format!("{}.xml", i3d.file_stem().unwrap_or_default().to_string_lossy()));
                 if let Some(p) = d.save_file() {
                     o.map.set_placeable(Some(PlaceableXml::new_empty(&p, &i3d_reference(&i3d))));
-                    st.message = Some((true, format!("{} angelegt – Strg+S schreibt die Datei", file_name(&p))));
+                    st.message.0 = Some((true, format!("{} angelegt – Strg+S schreibt die Datei", file_name(&p))));
                     st.stop();
                 }
             } else {
-                st.message = Some((false, "Die i3d muss erst gespeichert werden".into()));
+                st.message.0 = Some((false, "Die i3d muss erst gespeichert werden".into()));
             }
         }
         if ui.button(format!("{} Suchen", icons::MAGNIFYING_GLASS)).on_hover_text("Automatisch suchen: XML im Ordner der i3d (Verweis oder ähnlicher Name), sonst modDesc.xml").clicked() {
             let before = o.map.placeable().map(|x| x.path.clone());
             auto_find(st, o);
-            if o.map.placeable().map(|x| x.path.clone()) == before && st.message.as_ref().is_none_or(|m| m.0) {
-                st.message = Some((before.is_some(), match before {
+            if o.map.placeable().map(|x| x.path.clone()) == before && st.message.0.as_ref().is_none_or(|m| m.0) {
+                st.message.0 = Some((before.is_some(), match before {
                     Some(_) => "Keine andere Gebäude-XML gefunden".into(),
                     None => "Keine passende Gebäude-XML gefunden – bitte wählen oder neu anlegen".into(),
                 }));
@@ -248,10 +231,7 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
             st.stop();
         }
     });
-    if let Some((ok, msg)) = &st.message {
-        let (icon, c) = if *ok { (icons::CHECK, theme.text.c().gamma_multiply(0.75)) } else { (icons::X_CIRCLE, theme.error.c()) };
-        ui.add(egui::Label::new(RichText::new(format!("{icon} {msg}")).color(c).small()).truncate()).on_hover_text(msg);
-    }
+    st.message.show(ui, theme);
 }
 
 // ---------------------------------------------------------------------------------------- Animated Objects
@@ -282,7 +262,7 @@ fn animated_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut O
                     st.cursor.insert(*el, 0.0);
                     st.preview = Some(*el);
                 }
-                report(st, "Animated Object", r, |(_, id)| format!("„{id}“ angelegt – jetzt Teil auswählen und Keyframe bei 0 % setzen"));
+                st.message.report("Animated Object", r, |(_, id)| format!("„{id}“ angelegt – jetzt Teil auswählen und Keyframe bei 0 % setzen"));
             }
         }
         ui.checkbox(&mut st.record_visibility, "Sichtbarkeit aufnehmen").on_hover_text("Keyframes speichern auch visibility (z. B. Occluder, die beim Öffnen verschwinden)");
@@ -321,7 +301,7 @@ fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut Op
                         if text.trim() != obj.save_id && !text.trim().is_empty() {
                             let el = obj.el;
                             let r = o.map.edit_placeable("saveId", |x, _| x.set_attr(el, "saveId", Some(text.trim())));
-                            report(st, "saveId", r, |_| format!("saveId = {}", text.trim()));
+                            st.message.report("saveId", r, |_| format!("saveId = {}", text.trim()));
                         }
                     }
                 });
@@ -334,7 +314,7 @@ fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut Op
                         .on_hover_text("Gesamtdauer; Keyframe-Zeiten sind Anteile (0–100 %) davon");
                     let el = obj.el;
                     if let Some(e) = tx_edit(o, &r, "Dauer", |m| m.edit_placeable("Dauer", |x, _| x.set_duration(el, d))) {
-                        st.message = Some((false, e.to_string()));
+                        st.message.0 = Some((false, e.to_string()));
                     }
                 });
                 ui.end_row();
@@ -362,7 +342,7 @@ fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut Op
                     st.preview = None;
                     st.play = None;
                 }
-                report(st, "Animated Object", r, |_| format!("„{}“ gelöscht", obj.save_id));
+                st.message.report("Animated Object", r, |_| format!("„{}“ gelöscht", obj.save_id));
             }
         });
     });
@@ -513,7 +493,7 @@ fn set_keyframe(st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: NodeId, no
         Ok(()) => {
             o.map.commit_transaction();
             let name = o.map.name(node);
-            st.message = Some((true, format!("Keyframe {:.0} % an „{name}“ gesetzt", time * 100.0)));
+            st.message.0 = Some((true, format!("Keyframe {:.0} % an „{name}“ gesetzt", time * 100.0)));
             // nächster sinnvoller Zeitpunkt: nach dem Start das Ende
             if time < 0.001 {
                 st.cursor.insert(obj, 1.0);
@@ -522,7 +502,7 @@ fn set_keyframe(st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: NodeId, no
         }
         Err(e) => {
             o.map.cancel_transaction();
-            st.message = Some((false, format!("Keyframe: {e}")));
+            st.message.0 = Some((false, format!("Keyframe: {e}")));
         }
     }
 }
@@ -560,7 +540,7 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                 if ui.small_button(icons::TRASH).on_hover_text("Teil mit allen Keyframes entfernen").clicked() {
                     let el = part.el;
                     let r = o.map.edit_placeable("Teil entfernen", |x, _| x.remove(el));
-                    report(st, "Teil", r, |_| format!("„{}“ entfernt", part.node));
+                    st.message.report("Teil", r, |_| format!("„{}“ entfernt", part.node));
                 }
             });
             egui::Grid::new(("keys", part.el)).striped(true).num_columns(6).spacing([8.0, 2.0]).show(ui, |ui| {
@@ -574,7 +554,7 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                     let r = ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %").max_decimals(1));
                     let el = k.el;
                     if let Some(e) = tx_edit(o, &r, "Keyframe-Zeit", |m| m.edit_placeable("Keyframe-Zeit", |x, _| x.set_key_time(el, pct / 100.0 * scale))) {
-                        st.message = Some((false, e.to_string()));
+                        st.message.0 = Some((false, e.to_string()));
                     }
                     r.on_hover_text(format!("time = {} in der XML (größter Keyframe = 100 %)", scene::math::fmt_g(k.time)));
                     ui.label(k.rotation.map_or_else(|| RichText::new("–").weak(), |v| RichText::new(fmt_v(v)).monospace()));
@@ -588,7 +568,7 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                         for (label, v) in [("–", None), ("an", Some(true)), ("aus", Some(false))] {
                             if ui.selectable_label(k.visibility == v, label).clicked() && k.visibility != v {
                                 let r = o.map.edit_placeable("Sichtbarkeit", |x, _| x.set_key_visibility(el, v));
-                                report(st, "Sichtbarkeit", r, |_| "Keyframe-Sichtbarkeit geändert".into());
+                                st.message.report("Sichtbarkeit", r, |_| "Keyframe-Sichtbarkeit geändert".into());
                             }
                         }
                     });
@@ -599,7 +579,7 @@ fn parts(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj
                     }
                     if ui.small_button(RichText::new(icons::X).color(theme.error.c())).on_hover_text("Keyframe löschen").clicked() {
                         let r = o.map.edit_placeable("Keyframe löschen", |x, _| x.remove(el));
-                        report(st, "Keyframe", r, |_| "Keyframe gelöscht".into());
+                        st.message.report("Keyframe", r, |_| "Keyframe gelöscht".into());
                     }
                     ui.end_row();
                 }
@@ -625,12 +605,12 @@ fn controls(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, 
         if ui.add_enabled(sel.is_some(), egui::Button::new("Aus Auswahl").small()).on_disabled_hover_text("Trigger-Node auswählen").clicked() {
             let el = obj.el;
             let r = o.map.edit_placeable("Trigger", |x, map| x.set_trigger(map, el, sel));
-            report(st, "Trigger", r, |_| format!("Trigger = {}", sel.map(|n| o.map.name(n)).unwrap_or_default()));
+            st.message.report("Trigger", r, |_| format!("Trigger = {}", sel.map(|n| o.map.name(n)).unwrap_or_default()));
         }
         if obj.controls.trigger.is_some() && ui.small_button(icons::X).on_hover_text("Trigger entfernen").clicked() {
             let el = obj.el;
             let r = o.map.edit_placeable("Trigger", |x, map| x.set_trigger(map, el, None));
-            report(st, "Trigger", r, |_| "Trigger entfernt".into());
+            st.message.report("Trigger", r, |_| "Trigger entfernt".into());
         }
     });
     ui.horizontal(|ui| {
@@ -643,7 +623,7 @@ fn controls(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, 
                 if ui.selectable_label(current.0 == *pos && current.1 == *neg, format!("{pos} / {neg}")).clicked() {
                     let el = obj.el;
                     let r = o.map.edit_placeable("Aktionstext", |x, _| x.set_control_texts(el, pos, neg));
-                    report(st, "Aktionstext", r, |_| format!("{pos} / {neg}"));
+                    st.message.report("Aktionstext", r, |_| format!("{pos} / {neg}"));
                 }
             }
         });
@@ -663,7 +643,7 @@ fn sounds(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, ob
                 let el = obj.el;
                 let t = template.clone().or_else(|| default_template(kind).map(str::to_string));
                 let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, sel, t.as_deref()));
-                report(st, "Sound", r, |_| format!("{label}: Quelle gesetzt"));
+                st.message.report("Sound", r, |_| format!("{label}: Quelle gesetzt"));
             }
             match s.and_then(|s| s.link_node.as_deref()) {
                 Some(l) => node_link(ui, o, l, requests),
@@ -704,12 +684,12 @@ fn sounds(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, ob
             if let Some(t) = chosen {
                 let el = obj.el;
                 let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, link, Some(&t)));
-                report(st, "Sound", r, |_| format!("{label}: {t}"));
+                st.message.report("Sound", r, |_| format!("{label}: {t}"));
             }
             if s.is_some() && ui.small_button(icons::X).on_hover_text("Sound entfernen").clicked() {
                 let el = obj.el;
                 let r = o.map.edit_placeable("Sound", |x, map| x.set_sound(map, el, kind, None, None));
-                report(st, "Sound", r, |_| format!("{label} entfernt"));
+                st.message.report("Sound", r, |_| format!("{label} entfernt"));
             }
         });
     }
@@ -771,7 +751,7 @@ fn areas_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut P
                     if let Ok(a) = &r {
                         o.map.selection.set([a.start]);
                     }
-                    report(st, kind.label(), r, |a| {
+                    st.message.report(kind.label(), r, |a| {
                         if a.created {
                             format!("{} angelegt – Größe per Gizmo an Width/Height anpassen", o.map.name(a.start))
                         } else {
@@ -790,7 +770,7 @@ fn areas_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut P
                     if ui.small_button(icons::X).on_hover_text("Eintrag aus der XML entfernen (TGs bleiben in der i3d)").clicked() {
                         let el = a.el;
                         let r = o.map.edit_placeable("Area entfernen", |x, _| x.remove(el));
-                        report(st, kind.label(), r, |_| "Eintrag entfernt".into());
+                        st.message.report(kind.label(), r, |_| "Eintrag entfernt".into());
                     }
                     let complete = a.start.is_some() && a.a.is_some() && (a.b.is_some() || !kind.three_points());
                     if !complete {
@@ -913,7 +893,7 @@ fn markers_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut
     ui.add_enabled_ui(sel.is_some(), |ui| {
         if let (Some(file), Some(n)) = (marker_combo(ui, view, &o.map, "marker_new", None), sel) {
             let r = o.map.edit_placeable("Trigger-Symbol", |x, map| x.set_marker(map, n, &file));
-            report(st, "Trigger-Symbol", r, |_| format!("{} an „{}“", scene::placeable::markers::icon_name(&file), o.map.name(n)));
+            st.message.report("Trigger-Symbol", r, |_| format!("{} an „{}“", scene::placeable::markers::icon_name(&file), o.map.name(n)));
         }
     });
     if list.is_empty() {
@@ -927,12 +907,12 @@ fn markers_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut
             if let Some(file) = marker_combo(ui, view, &o.map, ("marker", mk.el), Some(&mk.filename)) {
                 let el = mk.el;
                 let r = o.map.edit_placeable("Trigger-Symbol", |x, _| x.set_marker_file(el, &file));
-                report(st, "Trigger-Symbol", r, |_| format!("Symbol {}", scene::placeable::markers::icon_name(&file)));
+                st.message.report("Trigger-Symbol", r, |_| format!("Symbol {}", scene::placeable::markers::icon_name(&file)));
             }
             if ui.small_button(icons::X).on_hover_text("Symbol entfernen (der Node bleibt)").clicked() {
                 let el = mk.el;
                 let r = o.map.edit_placeable("Trigger-Symbol entfernen", |x, _| x.remove_marker(el));
-                report(st, "Trigger-Symbol", r, |_| "entfernt".into());
+                st.message.report("Trigger-Symbol", r, |_| "entfernt".into());
             }
             node_link(ui, o, &mk.node, requests);
         });

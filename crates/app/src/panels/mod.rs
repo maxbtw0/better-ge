@@ -11,6 +11,7 @@ pub mod python;
 pub mod scenegraph;
 pub mod terrain_brush;
 pub mod viewport;
+pub mod widgets;
 
 use eframe::egui;
 use egui_dock::{NodePath, TabViewer};
