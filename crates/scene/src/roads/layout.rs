@@ -80,12 +80,12 @@ pub(crate) struct OuterLane {
     pub toward: f32,
 }
 
-/// Abbiegepfeil auf dem normalen Fahrstreifen, wenn er nur einer Richtung dient. `turn` −1 = links, +1 = rechts.
+/// Pfeile auf dem normalen Fahrstreifen neben einem Abbiegestreifen. `turns`: links, geradeaus, rechts.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LaneArrow {
     pub shape: Widening,
     pub toward: f32,
-    pub turn: f32,
+    pub turns: [bool; 3],
 }
 
 /// Eckausrundung am Ende einer Zufahrt. `d` = Abstand von der Kreuzungsmitte.
@@ -231,6 +231,27 @@ pub struct Arm {
     pub(crate) mouth: Option<Mouth>,
     /// Abstand von der Mitte, ab dem Linien und Verkehr beginnen.
     pub(crate) cut: f32,
+    /// Bis hierhin (Abstand von der Mitte) reicht die Kreuzungsfläche, ab hier beginnt die Straße.
+    pub(crate) limit: f32,
+    /// Zebrastreifen: Abstand von der Mitte, Anfang und Ende.
+    pub(crate) zebra: Option<(f32, f32)>,
+}
+
+/// So weit reicht die Kreuzungsfläche über Ausrundung und Zebrastreifen hinaus (m).
+const LIMIT_MARGIN: f32 = 3.0;
+/// Überblendung vom Belag der Kreuzung in den der Straße (m).
+const LIMIT_BLEND: f32 = 2.5;
+
+impl Arm {
+    /// Länge der Überblendung.
+    pub(crate) fn blend(&self) -> f32 {
+        LIMIT_BLEND.min(self.limit * 0.4)
+    }
+
+    /// Bogenlänge im Abstand `d` von der Mitte.
+    pub(crate) fn at(&self, d: f32) -> f32 {
+        self.s + self.out * d
+    }
 }
 
 /// Erkannte Kreuzung mit ihren Einstellungen.
@@ -244,6 +265,10 @@ pub struct JunctionInfo {
     pub corners: Vec<super::WalkCorner>,
     /// Breite des Gehwegs am Außenrand eines Kreisels (m).
     pub(crate) walk: f32,
+    /// Linksabbieger: Zufahrt und Richtung zu der Seite, auf der ihr Geradeausverkehr fährt.
+    pub(crate) lane_sides: Vec<(usize, Vec2)>,
+    /// Ränder der Kreuzungsfläche, nur in [`super::RoadOverview`] gefüllt.
+    pub rims: Vec<Vec<glam::Vec3>>,
 }
 
 /// Abbiegerichtung an einer Kreuzung.
@@ -325,11 +350,13 @@ pub(crate) struct Plan {
     pub rings: Vec<f32>,
     /// Kreuzung am Anfang bzw. Ende: Mitte und Richtung zur eigenen Seite.
     pub joined: [Option<(Vec2, Vec2)>; 2],
+    /// Zebrastreifen: Anfang und Ende.
+    pub zebras: Vec<(f32, f32)>,
 }
 
 impl Plan {
     pub fn plain(road: Road, path: Path, h: Vec<f32>) -> Plan {
-        Plan { road, path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![], arrows: vec![], walk_cuts: vec![], walk_extra: vec![], rings: vec![], joined: [None; 2] }
+        Plan { road, path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![], arrows: vec![], walk_cuts: vec![], walk_extra: vec![], rings: vec![], joined: [None; 2], zebras: vec![] }
     }
 
     pub fn half(&self) -> f32 {
@@ -495,7 +522,7 @@ fn find_junctions(roads: &[RoadInput], net: &Network) -> Vec<JunctionInfo> {
                 let exists = if end { (out > 0.0) == (s < path.len() * 0.5) } else { true };
                 if exists {
                     let dir = path.at(s).1 * out;
-                    arms.push(Arm { road, road_id: roads[road].road.id, s, out, dir, through: false, mouth: None, cut: 0.0 });
+                    arms.push(Arm { road, road_id: roads[road].road.id, s, out, dir, through: false, mouth: None, cut: 0.0, limit: 0.0, zebra: None });
                 }
             }
         }
@@ -512,7 +539,7 @@ fn find_junctions(roads: &[RoadInput], net: &Network) -> Vec<JunctionInfo> {
             None if touches.len() > 2 => touches.iter().map(|t| roads[t.0].path.at(t.1).0).sum::<Vec2>() / touches.len() as f32,
             None => pos,
         };
-        out.push(JunctionInfo { pos, height: 0.0, arms, settings: net.junction_at(pos), corners: Vec::new(), walk: 0.0 });
+        out.push(JunctionInfo { pos, height: 0.0, arms, settings: net.junction_at(pos), corners: Vec::new(), walk: 0.0, lane_sides: Vec::new(), rims: Vec::new() });
     }
     out
 }
@@ -593,12 +620,13 @@ impl Layout {
             p.nodes.sort_by(|x, y| at(x).partial_cmp(&at(y)).unwrap());
             add_islands(p);
         }
-        for j in &junctions {
+        for j in &mut junctions {
             add_turn_lanes(j, &mut plans, net.left_hand_traffic);
         }
         for j in &mut junctions {
             add_corners(j, &mut plans);
         }
+        set_limits(&mut junctions, &mut plans);
         let mut out = Layout { plans, junctions, walks: Vec::new() };
         out.match_heights();
         super::walk::add_walks(&mut out);
@@ -722,7 +750,7 @@ fn add_islands(p: &mut Plan) {
 /// Verziehung eines Abbiegestreifens (m).
 const TURN_TAPER: f32 = 20.0;
 
-fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
+fn add_turn_lanes(j: &mut JunctionInfo, plans: &mut [Plan], left_hand: bool) {
     if j.is_joint() || j.is_roundabout() {
         return;
     }
@@ -736,6 +764,7 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
         if arm.out > 0.0 { w.taper1 = taper } else { w.taper0 = taper }
         w
     };
+    let mut lane_sides = Vec::new();
     let widest = j.arms.iter().map(|a| plans[a.road].half()).fold(0.0, f32::max);
     for (i, arm) in j.arms.iter().enumerate() {
         let p = &plans[arm.road];
@@ -743,21 +772,22 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
             continue;
         }
         let set = j.settings.arm(arm.road_id, arm.out > 0.0);
-        let (left, right) = (set.left && j.has_turn(i, Turn::Left), set.right && j.has_turn(i, Turn::Right));
-        let (inner, mut outer) = if left_hand { (right, left) } else { (left, right) };
-        let both = inner && outer;
-        let sides = if left_hand { (Turn::Right, Turn::Left) } else { (Turn::Left, Turn::Right) };
+        let (to_left, to_right) = (set.left && j.has_turn(i, Turn::Left), set.right && j.has_turn(i, Turn::Right));
+        let (inner, mut outer) = if left_hand { (to_right, to_left) } else { (to_left, to_right) };
         // Geht es nicht geradeaus, dient der normale Fahrstreifen schon einer der beiden Richtungen
         outer &= !inner || j.has_turn(i, Turn::Straight);
         let length = set.length.clamp(5.0, 300.0) + widest;
         let width = lane(p);
         let toward = -arm.out;
-        // Ohne Geradeausverkehr dient der normale Fahrstreifen allein der anderen Richtung
-        if (inner || outer) && !j.has_turn(i, Turn::Straight) && (both || j.has_turn(i, if inner { sides.1 } else { sides.0 })) {
-            let turn = if inner == left_hand { -1.0 } else { 1.0 };
-            plans[arm.road].arrows.push(LaneArrow { shape: shape(arm, length, TURN_TAPER, width), toward, turn });
+        // Der normale Fahrstreifen bekommt Pfeile für alles, was keinen eigenen Streifen hat
+        let own = if left_hand { [outer, false, inner] } else { [inner, false, outer] };
+        let turns = [Turn::Left, Turn::Straight, Turn::Right].map(|t| j.has_turn(i, t));
+        let turns = [0, 1, 2].map(|k| turns[k] && !own[k]);
+        if (inner || outer) && turns.contains(&true) {
+            plans[arm.road].arrows.push(LaneArrow { shape: shape(arm, length, TURN_TAPER, width), toward, turns });
         }
         if inner {
+            lane_sides.push((i, right(arm.dir * arm.out) * SIGN[((toward > 0.0) != left_hand) as usize]));
             plans[arm.road].medians.push(Median { shape: shape(arm, length, TURN_TAPER, width), usage: MedianUse::Lane { toward } });
             // Gegenüber muss die Fahrbahn denselben Versatz haben, sonst springt die Achse der Fahrstreifen
             let across = (0..j.arms.len()).find(|&k| k != i && j.arms[k].through && arm.through);
@@ -780,6 +810,7 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
             plans[arm.road].outer.push(OuterLane { shape, side, toward });
         }
     }
+    j.lane_sides = lane_sides;
 }
 
 fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
@@ -886,6 +917,31 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
         let reach = plans[arm.road].gaps.iter().filter(|g| g.s0 <= arm.s + 0.01 && g.s1 >= arm.s - 0.01);
         let reach = reach.map(|g| if arm.out > 0.0 { g.s1 - arm.s } else { arm.s - g.s0 }).fold(1.0, f32::max);
         j.arms[k].cut = reach;
+    }
+}
+
+/// Bestimmt, wo die Kreuzungsflächen enden, und setzt die Zebrastreifen.
+fn set_limits(junctions: &mut [JunctionInfo], plans: &mut [Plan]) {
+    let nodes: Vec<Vec<f32>> = plans.iter().map(|p| p.nodes.iter().map(|&(n, a)| junctions[n].arms[a].s).collect()).collect();
+    for j in junctions.iter_mut().filter(|j| !j.is_joint()) {
+        for arm in &mut j.arms {
+            let p = &mut plans[arm.road];
+            let corner = p.flares.iter().filter(|f| (f.at - arm.s).abs() < 0.01 && f.out == arm.out).map(|f| f.end()).fold(0.0, f32::max);
+            let corner = if arm.through { arm.cut } else { corner.max(arm.cut) };
+            // Höchstens bis zur Mitte vor der nächsten Kreuzung
+            let end = if arm.out > 0.0 { p.path.len() - arm.s } else { arm.s };
+            let next = nodes[arm.road].iter().map(|s| (s - arm.s) * arm.out).filter(|d| *d > 0.5).fold(f32::MAX, f32::min);
+            let room = end.min(next * 0.5);
+            let set = j.settings.arm(arm.road_id, arm.out > 0.0);
+            let from = corner + set.zebra_gap.clamp(0.0, 50.0);
+            let to = from + set.zebra_width.clamp(1.0, 12.0);
+            arm.zebra = (set.zebra && to < room).then_some((from, to));
+            if let Some((a, b)) = arm.zebra {
+                let (a, b) = (arm.at(a), arm.at(b));
+                p.zebras.push((a.min(b), a.max(b)));
+            }
+            arm.limit = (arm.zebra.map_or(corner, |z| z.1) + LIMIT_MARGIN).min(room);
+        }
     }
 }
 

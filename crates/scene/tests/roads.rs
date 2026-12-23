@@ -103,6 +103,29 @@ fn covers(tris: &[[Vec3; 3]], q: Vec2) -> bool {
     tris.iter().any(|t| opacity(t, &[1.0; 3], q).is_some())
 }
 
+/// Belag aller Straßen und Kreuzungen zusammen, wie er im Spiel übereinander liegt.
+fn pavement(map: &MapDocument) -> Vec<[Vec3; 3]> {
+    layers(map).into_iter().flatten().map(|t| t.0).collect()
+}
+
+type Layer = Vec<([Vec3; 3], [f32; 3])>;
+
+/// Je Belagsfläche die Dreiecke mit Deckkraft an den Ecken.
+fn layers(map: &MapDocument) -> Vec<Layer> {
+    let groups = map.children(map.roads_root().unwrap());
+    groups.into_iter().flat_map(|g| map.children(g)).filter(|&c| map.name(c) == "surface").map(|node| {
+        let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
+        let colors = m.colors.as_ref().unwrap();
+        let alpha: Vec<[f32; 3]> = m.indices.as_u32().chunks(3).map(|t| [0, 1, 2].map(|k| colors[t[k] as usize][3])).collect();
+        triangles(map, node).into_iter().zip(alpha).collect()
+    }).collect()
+}
+
+/// Anteil des Geländes, der bei `q` durchscheint.
+fn clear(layers: &[Layer], q: Vec2) -> f32 {
+    layers.iter().map(|tris| 1.0 - tris.iter().filter_map(|(t, a)| opacity(t, a, q)).fold(0.0, f32::max)).product()
+}
+
 /// Deckkraft des Dreiecks bei `q`, `None` außerhalb.
 fn opacity(t: &[Vec3; 3], alpha: &[f32; 3], q: Vec2) -> Option<f32> {
     let [a, b, c] = t.map(|v| Vec2::new(v.x, v.z));
@@ -159,13 +182,16 @@ fn t_junctions_at_every_angle() {
         assert_eq!((r.roads, r.junctions), (2, 1));
         let main = triangles(&map, part(&map, "road01", "surface").unwrap());
         let side = triangles(&map, part(&map, "road02", "surface").unwrap());
+        let all = layers(&map);
         // Lückenlos vom Rand der Hauptstraße in die Nebenstraße
         let d = Vec2::from_angle(degrees.to_radians());
         for k in 0..60 {
             let q = d * (k as f32 * 0.5);
-            assert!(covers(&main, q) || covers(&side, q), "Loch bei {q} ({degrees}°)");
+            assert!(clear(&all, q) < 0.05, "Loch bei {q} ({degrees}°)");
         }
-        for t in main.iter().chain(&side) {
+        let cross = triangles(&map, part(&map, "crossing01", "surface").unwrap());
+        assert!(!covers(&main, Vec2::ZERO) && !covers(&side, Vec2::ZERO) && covers(&cross, Vec2::ZERO));
+        for t in main.iter().chain(&side).chain(&cross) {
             assert!(t.iter().all(|v| v.is_finite()));
             let n = (t[1] - t[0]).cross(t[2] - t[0]);
             assert!(n.y > -1e-4, "Dreieck zeigt nach unten: {t:?} ({degrees}°)");
@@ -185,22 +211,22 @@ fn crossing_splines_make_an_x_junction() {
         map.generate_roads(None, false).unwrap();
         let main = triangles(&map, part(&map, "road01", "surface").unwrap());
         let side = triangles(&map, part(&map, "road02", "surface").unwrap());
+        let all = layers(&map);
         for k in -60..60 {
             let q = d * (k as f32 * 0.5);
-            assert!(covers(&main, q) || covers(&side, q), "Loch bei {q} ({degrees}°)");
+            assert!(clear(&all, q) < 0.05, "Loch bei {q} ({degrees}°)");
         }
-        // Eckausrundungen ragen weder auf die Gegenseite noch über den Bogen hinaus
-        let area = |t: &[[Vec3; 3]]| t.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).y * 0.5).sum::<f32>();
-        let radius = 8.0f32;
-        let angle = degrees.to_radians();
-        let sector = |a: f32| radius * radius / (a * 0.5).tan() - radius * radius * (std::f32::consts::PI - a) * 0.5;
-        let road = 6.0 * 2.0 * (120.0 - 3.75 / angle.sin());
-        let expected = road + 2.0 * (sector(angle) + sector(std::f32::consts::PI - angle));
-        let overlap = 2.0 * 45.0;
-        let got = area(&side);
-        assert!(got > expected - 5.0 && got < expected + overlap, "Fläche {got} statt {expected} ({degrees}°)");
-        // Die Nebenstraße liegt nicht quer über der Hauptstraße
-        assert!(!covers(&side, Vec2::ZERO));
+        assert!(!covers(&main, Vec2::ZERO) && !covers(&side, Vec2::ZERO));
+        // Eckausrundungen: 8 m Radius, der Mittelpunkt liegt neben beiden Fahrbahnen
+        let cross = triangles(&map, part(&map, "crossing01", "surface").unwrap());
+        for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let (main_side, side_side) = (Vec2::Y * a, d.perp() * b);
+            let det = main_side.perp_dot(side_side);
+            let (u, v) = (3.75 + 8.0, 3.0 + 8.0);
+            let centre = Vec2::new(u * side_side.y - v * main_side.y, v * main_side.x - u * side_side.x) / det;
+            let inward = -centre.normalize();
+            assert!(!covers(&cross, centre + inward * 7.7) && covers(&cross, centre + inward * 8.4), "Ecke bei {centre} ({degrees}°)");
+        }
         assert_eq!(traffic_groups(&map).len(), 1);
         // Je Zufahrt drei Ziele
         assert_eq!(map.children(traffic_groups(&map)[0]).len(), 12);
@@ -243,7 +269,7 @@ fn traffic_connects_with_and_without_turn_lanes() {
 
     let mut j = map.road_junctions().remove(0).settings;
     for (road, forward) in [(1, true), (1, false), (2, true)] {
-        j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 30.0 });
+        j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 30.0, ..Default::default() });
     }
     let mut net = map.road_network();
     net.set_junction(j);
@@ -506,13 +532,13 @@ fn line_textures_are_not_stretched() {
     let j = map.road_junctions()[0].clone();
     let mut settings = scene::roads::Junction { control: Control::Stop, ..j.settings.clone() };
     for forward in [true, false] {
-        settings.set_arm(ArmSettings { road: road.id, forward, left: true, right: true, length: 25.0 });
+        settings.set_arm(ArmSettings { road: road.id, forward, left: true, right: true, length: 25.0, ..Default::default() });
     }
     net.set_junction(settings);
     map.set_road_network(&net).unwrap();
     map.generate_roads(None, false).unwrap();
     let mut checked = 0;
-    for name in ["road01", "road02"] {
+    for name in ["road01", "road02", "crossing01"] {
         let node = part(&map, name, "markings").unwrap();
         let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
         let uvs = m.uvs[0].as_ref().unwrap();
@@ -650,14 +676,13 @@ fn one_sided_turn_lanes_leave_no_hole() {
             let info = map.road_junctions().remove(0);
             let mut s = info.settings.clone();
             for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
-                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: left && info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0 });
+                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: left && info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0, ..Default::default() });
             }
             let mut net = map.road_network();
             net.set_junction(s);
             map.set_road_network(&net).unwrap();
             map.generate_roads(None, false).unwrap();
-            let mut all = triangles(&map, part(&map, "road01", "surface").unwrap());
-            all.extend(triangles(&map, part(&map, "road02", "surface").unwrap()));
+            let all = pavement(&map);
             // Quer über die Einmündung: von der Hauptstraße lückenlos in die Nebenstraße
             for k in -5..=5 {
                 for z in 0..40 {
@@ -722,16 +747,17 @@ fn both_lanes_of_the_stem_get_arrows() {
         let (_, mut map) = make_map("arrows");
         t_junction(&mut map, 90.0);
         let mut j = map.road_junctions().remove(0).settings;
-        j.set_arm(ArmSettings { road: 2, forward: true, left, right, length: 35.0 });
+        j.set_arm(ArmSettings { road: 2, forward: true, left, right, length: 35.0, ..Default::default() });
         let mut net = map.road_network();
         net.set_junction(j);
         map.set_road_network(&net).unwrap();
         map.generate_roads(None, false).unwrap();
-        let tris = triangles(&map, part(&map, "road02", "markings").unwrap());
-        // Pfeilspitzen: Dreiecke mit 0,94 m Grundseite quer zur Pfeilrichtung, nach West (links... rechts) getrennt
+        let mut tris = triangles(&map, part(&map, "road02", "markings").unwrap());
+        tris.extend(triangles(&map, part(&map, "crossing01", "markings").unwrap()));
+        // Pfeilspitzen: Dreiecke mit 1,1 m Grundseite quer zur Pfeilrichtung, nach West (links... rechts) getrennt
         let tip = |t: &[Vec3; 3]| {
             let area = (t[1] - t[0]).cross(t[2] - t[0]).y * 0.5;
-            ((area - 0.94 * 0.6 * 0.5).abs() < 0.01).then(|| (t[0] + t[1] + t[2]) / 3.0)
+            ((area - 1.1 * 0.75 * 0.5).abs() < 0.01).then(|| (t[0] + t[1] + t[2]) / 3.0)
         };
         tris.iter().filter_map(tip).map(|p| p.x).collect::<Vec<f32>>()
     };
@@ -979,7 +1005,7 @@ fn ground_beside_a_junction_has_no_cliffs() {
         if both {
             let mut j = map.road_junctions().remove(0).settings;
             for (road, forward) in [(1, true), (1, false), (2, true)] {
-                j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 30.0 });
+                j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 30.0, ..Default::default() });
             }
             let mut net = map.road_network();
             net.set_junction(j);
@@ -1012,27 +1038,19 @@ fn mouths_fit_a_curved_through_road() {
         if lanes {
             let mut s = info.settings.clone();
             for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
-                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0 });
+                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0, ..Default::default() });
             }
             let mut net = map.road_network();
             net.set_junction(s);
             map.set_road_network(&net).unwrap();
         }
         map.generate_roads(None, false).unwrap();
-        // Deckkraft beider Beläge zusammen, die Ränder sind weich
-        let mut all = Vec::new();
-        for road in ["road01", "road02"] {
-            let node = part(&map, road, "surface").unwrap();
-            let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
-            let colors = m.colors.as_ref().unwrap();
-            let alpha: Vec<[f32; 3]> = m.indices.as_u32().chunks(3).map(|t| [0, 1, 2].map(|k| colors[t[k] as usize][3])).collect();
-            all.push(triangles(&map, node).into_iter().zip(alpha).collect::<Vec<_>>());
-        }
+        let all = layers(&map);
         for x in -11..=11 {
             for z in 0..60 {
                 let q = Vec2::new(x as f32 * 0.2, z as f32 * 0.2);
-                let clear: f32 = all.iter().map(|tris| 1.0 - tris.iter().filter_map(|(t, a)| opacity(t, a, q)).fold(0.0, f32::max)).product();
-                assert!(clear < 0.3, "Loch bei {q}: {clear:.2} durchsichtig (Bogen {bend}, Abbieger {lanes})");
+                let gap = clear(&all, q);
+                assert!(gap < 0.05, "Loch bei {q}: {gap:.2} durchsichtig (Bogen {bend}, Abbieger {lanes})");
             }
         }
         if !lanes {
@@ -1042,4 +1060,154 @@ fn mouths_fit_a_curved_through_road() {
             }
         }
     }
+}
+
+/// Kreuzung mit einstellbaren Zufahrten; liefert die Map nach dem Generieren.
+fn junction_map(name: &str, degrees: f32, side: RoadKind, change: impl Fn(&mut scene::roads::Junction, &JunctionInfo)) -> MapDocument {
+    let (_, mut map) = make_map(name);
+    let (_, node) = t_junction(&mut map, degrees);
+    map.set_road(node, &Road { id: 2, ..traffic_road(side) }).unwrap();
+    let info = map.road_junctions().remove(0);
+    let mut j = info.settings.clone();
+    change(&mut j, &info);
+    let mut net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, false).unwrap();
+    map
+}
+
+/// Alle Linien von Straßen und Kreuzungen.
+fn markings(map: &MapDocument) -> Vec<[Vec3; 3]> {
+    let groups = map.children(map.roads_root().unwrap());
+    groups.into_iter().flat_map(|g| map.children(g)).filter(|&c| map.name(c) == "markings").flat_map(|c| triangles(map, c)).collect()
+}
+
+/// Bugreport (Bild): Randlinien hörten vor der Einmündung auf, statt in einer Rundung in die andere Straße zu laufen.
+#[test]
+fn edge_lines_run_around_the_corner() {
+    for degrees in [60.0f32, 90.0, 120.0] {
+        for lanes in [false, true] {
+            let map = junction_map("edge_lines", degrees, RoadKind::Main, |j, info| {
+                for (i, a) in info.arms.iter().enumerate().filter(|_| lanes) {
+                    j.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), ..Default::default() });
+                }
+            });
+            // Von der Hauptstraße aus der Linie folgen: jeder Schritt findet den nächsten
+            let tris = markings(&map);
+            let d = Vec2::from_angle(degrees.to_radians());
+            for sign in [-1.0f32, 1.0] {
+                let mut q = Vec2::new(sign * 80.0, 3.75 - 0.375);
+                assert!(covers(&tris, q), "keine Randlinie bei {q}");
+                let mut dir = Vec2::new(-sign, 0.0);
+                let mut steps = 0;
+                // Bis weit in die Nebenstraße
+                while q.dot(d) < 70.0 || q.perp_dot(d).abs() > 5.0 {
+                    let next = (-12..=12).map(|k| if k % 2 == 0 { k / 2 } else { -(k + 1) / 2 }).map(|k| Vec2::from_angle(k as f32 * 0.05).rotate(dir)).find(|v| covers(&tris, q + *v * 0.4));
+                    let Some(v) = next else { panic!("Randlinie reißt bei {q} ab ({degrees}°, Seite {sign}, Abbieger {lanes})") };
+                    // Auf die Mitte der Linie zurück
+                    let at = q + v * 0.4;
+                    let across: Vec<f32> = (-10..=10).map(|k| k as f32 * 0.02).filter(|k| covers(&tris, at + v.perp() * *k)).collect();
+                    let to = at + v.perp() * (across.iter().sum::<f32>() / across.len() as f32);
+                    dir = (dir + (to - q).normalize()).normalize();
+                    q = to;
+                    steps += 1;
+                    assert!(steps < 800, "Linie führt nicht in die Nebenstraße: {q} ({degrees}°, Seite {sign}, Abbieger {lanes})");
+                }
+            }
+        }
+    }
+}
+
+/// Bugreport (Bild): Die Sperrfläche gegenüber dem Linksabbieger endete offen.
+#[test]
+fn hatched_area_is_closed_at_the_junction() {
+    let map = junction_map("hatch_end", 90.0, RoadKind::Side, |j, info| {
+        for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
+            j.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), right: false, ..Default::default() });
+        }
+    });
+    let tris = markings(&map);
+    // Irgendwo auf der Hauptstraße nahe der Kreuzung quert ein Strich die ganze Sperrfläche
+    let closed = |x: f32| (-14..=14).all(|k| covers(&tris, Vec2::new(x, k as f32 * 0.1)));
+    assert!((-300..300).any(|k| closed(k as f32 * 0.05)), "Sperrfläche ohne Abschluss");
+}
+
+#[test]
+fn zebra_crossings_span_the_road_and_lower_the_sidewalk() {
+    let (_, mut map) = make_map("zebra");
+    let (main, _) = t_junction(&mut map, 90.0);
+    let mut road = map.road(main).unwrap();
+    road.sections.push(Section { kind: SectionKind::sidewalk(), side: Side::Both, from: 0.3, to: 2.7 });
+    map.set_road(main, &road).unwrap();
+    let before = map.road_junctions().remove(0).settings;
+    let mut j = before.clone();
+    for (road, forward) in [(1, true), (2, true)] {
+        j.set_arm(ArmSettings { road, forward, zebra: true, left: true, right: true, ..before.arm(road, forward) });
+    }
+    let mut net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let tris = markings(&map);
+    // Quer über die Straße gezählt: abwechselnd 0,5 m Weiß und Lücke
+    let stripes = |p: &dyn Fn(f32) -> Vec2, half: f32| {
+        let on: Vec<bool> = (0..(half * 40.0) as usize).map(|k| covers(&tris, p(-half + k as f32 * 0.05))).collect();
+        on.windows(2).filter(|w| !w[0] && w[1]).count()
+    };
+    let best = |across: &dyn Fn(f32, f32) -> Vec2, half: f32| (10..50).map(|k| k as f32 * 0.5).map(|d| (d, stripes(&|l| across(d, l), half))).max_by_key(|x| x.1).unwrap();
+    let (at, n) = best(&|d, l| Vec2::new(l, d), 5.0);
+    assert!(n >= 5, "Nebenstraße: {n} Streifen bei {at}");
+    let (x, n) = best(&|d, l| Vec2::new(d, l), 6.0);
+    assert!(n >= 6, "Hauptstraße: {n} Streifen bei {x}");
+    // Gehweg am Überweg abgesenkt, weiter weg in voller Höhe
+    let walk = part(&map, "road01", "sidewalk01").unwrap();
+    let road = pavement(&map);
+    let ground = |q: Vec2| road.iter().filter(|t| opacity(t, &[1.0; 3], q).is_some()).map(|t| t[0].y).fold(f32::MIN, f32::max);
+    let low = walk_top(&map, walk, Vec2::new(x - 1.0, -6.4)).expect("Gehweg");
+    let high = walk_top(&map, walk, Vec2::new(x + 12.0, -6.4)).expect("Gehweg");
+    let (g0, g1) = (ground(Vec2::new(x - 1.0, -5.0)), ground(Vec2::new(x + 12.0, -5.0)));
+    assert!(low - g0 < 0.07 && high - g1 > 0.1, "abgesenkt {:.2}, normal {:.2}", low - g0, high - g1);
+    // Die Sperrfläche endet geschlossen hinter dem Zebrastreifen
+    let map = junction_map("zebra_hatch", 90.0, RoadKind::Side, |j, info| {
+        for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
+            j.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), zebra: true, ..Default::default() });
+        }
+    });
+    let hatch = markings(&map);
+    let sign = if best(&|d, l| Vec2::new(d, l), 6.0).0 > 0.0 { -1.0 } else { 1.0 };
+    let closed: Vec<f32> = (200..700).map(|k| k as f32 * 0.05).filter(|x| (-10..=10).all(|k| covers(&hatch, Vec2::new(sign * x, k as f32 * 0.1)))).collect();
+    let stripe = (200..360).map(|k| k as f32 * 0.05).filter(|x| covers(&hatch, Vec2::new(sign * x, -3.0)) || covers(&hatch, Vec2::new(sign * x, -3.5))).fold(0.0, f32::max);
+    assert!(closed.first().is_some_and(|x| *x > stripe), "Abschluss bei {closed:?}, Zebrastreifen bis {stripe}");
+    let (_, mut map) = make_map("zebra_off");
+    t_junction(&mut map, 90.0);
+    // Ausgeschaltet verschwinden sie wieder
+    net.set_junction(before);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let tris = markings(&map);
+    assert!((0..1000).filter(|k| covers(&tris, Vec2::new(x, -5.0 + *k as f32 * 0.01))).count() < 60);
+}
+
+/// Vorgabe des Nutzers: Nur die Fläche ist ein eigenes Objekt, die Splines bleiben ganz.
+#[test]
+fn crossings_are_their_own_object_and_leave_the_splines_alone() {
+    let (_, mut map) = make_map("own_object");
+    let (main, side) = t_junction(&mut map, 75.0);
+    let points = |map: &MapDocument| [main, side].map(|n| map.spline(n).unwrap().points.clone());
+    let before = points(&map);
+    map.generate_roads(None, false).unwrap();
+    assert_eq!(points(&map), before);
+    let node = part(&map, "crossing01", "surface").unwrap();
+    let layer = |road: &str, p: &str| map.attr(part(&map, road, p).unwrap(), "decalLayer").unwrap().parse::<i32>().unwrap();
+    assert!(layer("road01", "surface") < layer("crossing01", "surface") && layer("crossing01", "surface") < layer("road01", "markings"));
+    assert_eq!(map.attr(node, "nonRenderable").as_deref(), Some("true"));
+    let id = map.shape_id(node);
+    map.generate_roads(None, false).unwrap();
+    assert_eq!(map.shape_id(part(&map, "crossing01", "surface").unwrap()), id, "bleibt dasselbe Objekt");
+    // Ohne Nebenstraße gibt es keine Kreuzung mehr, die Hauptstraße schließt sich
+    map.execute(Command::DeleteNode { node: side }).unwrap();
+    map.generate_roads(None, false).unwrap();
+    assert!(group(&map, "crossing01").is_none());
+    assert!(covers(&triangles(&map, part(&map, "road01", "surface").unwrap()), Vec2::ZERO));
 }

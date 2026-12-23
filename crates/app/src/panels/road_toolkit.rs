@@ -604,6 +604,27 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
                 s.set_arm(arm);
             }
         }
+        let through = |i: usize| map.roads().get(j.arms[i].road).is_some_and(|r| r.road.lines.left != LineStyle::None || r.road.lines.right != LineStyle::None) && j.arms[i].through;
+        let lined = !ring && (0..j.arms.len()).any(through);
+        ui.add_enabled(lined, egui::Checkbox::new(&mut s.guide, "Randlinie gestrichelt über die Einmündung"))
+            .on_hover_text("Führt die Randlinie der durchgehenden Straße an der Nebenstraße vorbei. Die Rundung in die Nebenstraße bleibt.")
+            .on_disabled_hover_text("Dafür braucht die durchgehende Straße eine Randlinie");
+        ui.label(RichText::new("Zebrastreifen (Breite, Abstand)").strong());
+        for (i, a) in j.arms.iter().enumerate() {
+            let mut arm = s.arm(a.road_id, a.out > 0.0);
+            let before = arm;
+            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), "Der Buchstabe steht im Viewport an der Zufahrt.", |ui| {
+                ui.add(egui::Checkbox::without_text(&mut arm.zebra)).on_hover_text("Gehwege senken sich am Überweg ab. Ist bis zur nächsten Kreuzung kein Platz, entfällt der Zebrastreifen.");
+                let half = egui::vec2((ui.available_width() - ui.spacing().item_spacing.x) * 0.5, ui.spacing().interact_size.y);
+                ui.add_enabled_ui(arm.zebra, |ui| {
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_width).speed(0.05).range(1.0..=12.0).max_decimals(1).suffix(" m")).on_hover_text("Breite in Fahrtrichtung, üblich sind 3 bis 4 m.");
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_gap).speed(0.05).range(0.0..=50.0).max_decimals(1).suffix(" m")).on_hover_text("Abstand vom Ende der Eckausrundung.");
+                });
+            });
+            if arm != before {
+                s.set_arm(arm);
+            }
+        }
         ui.label(RichText::new("Gehweg").strong());
         let none = "Dafür muss an einer der Straßen ein Gehweg bis an die Kreuzung reichen";
         let any = !j.corners.is_empty();
@@ -729,7 +750,7 @@ mod tests {
         let (texts, _) = show(420.0, None);
         let y = |name: &str| texts.iter().find(|t| t.0.contains(name)).unwrap_or_else(|| panic!("{name} fehlt")).1.top();
         assert!(y("Linksverkehr") < y("Straßen"));
-        for name in ["Um die Ecken führen", "Weiterführen (m)", "Ecke "] {
+        for name in ["Um die Ecken führen", "Weiterführen (m)", "Ecke ", "Zebrastreifen", "Randlinie gestrichelt"] {
             y(name);
         }
     }

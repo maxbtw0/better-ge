@@ -13,6 +13,7 @@
 //! `onCreate = TrafficSystem.onCreate`, weil das Spiel sie nur dort liest [V mapUS, MapToolkitAI.lua].
 
 mod build;
+mod crossing;
 mod ground;
 mod layout;
 mod mesh;
@@ -440,8 +441,9 @@ impl Control {
     }
 }
 
-/// Abbiegestreifen einer Zufahrt.
+/// Abbiegestreifen und Zebrastreifen einer Zufahrt.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ArmSettings {
     pub road: u32,
     /// Zufahrt liegt von der Kreuzung aus in Spline-Richtung.
@@ -450,6 +452,17 @@ pub struct ArmSettings {
     pub right: bool,
     /// Länge des Streifens ohne Verziehung (m).
     pub length: f32,
+    pub zebra: bool,
+    /// Breite des Überwegs in Fahrtrichtung (m).
+    pub zebra_width: f32,
+    /// Abstand des Zebrastreifens vom Ende der Eckausrundung (m).
+    pub zebra_gap: f32,
+}
+
+impl Default for ArmSettings {
+    fn default() -> Self {
+        Self { road: 0, forward: true, left: false, right: false, length: 30.0, zebra: false, zebra_width: 3.0, zebra_gap: 0.5 }
+    }
 }
 
 /// Einstellungen einer Kreuzung, über ihre Lage wiedergefunden.
@@ -464,6 +477,8 @@ pub struct Junction {
     /// Außenradius des Kreisverkehrs (m).
     pub ring_radius: f32,
     pub ring_width: f32,
+    /// Randlinie der durchgehenden Straße gestrichelt über die Einmündung führen.
+    pub guide: bool,
     pub arms: Vec<ArmSettings>,
     /// Gehwege um die Ecken führen.
     pub walk: bool,
@@ -477,14 +492,14 @@ pub struct Junction {
 
 impl Default for Junction {
     fn default() -> Self {
-        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), paving: COBBLE.into() }
+        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, guide: false, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), paving: COBBLE.into() }
     }
 }
 
 impl Junction {
     pub fn arm(&self, road: u32, forward: bool) -> ArmSettings {
         let found = self.arms.iter().find(|a| a.road == road && a.forward == forward);
-        found.copied().unwrap_or(ArmSettings { road, forward, left: false, right: false, length: 30.0 })
+        found.copied().unwrap_or(ArmSettings { road, forward, ..Default::default() })
     }
 
     pub fn set_arm(&mut self, arm: ArmSettings) {

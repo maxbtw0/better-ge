@@ -444,5 +444,8 @@ Mesh und Projektion waren doppelt zu sehen → `nonRenderable`. Weiße Linien fe
 Ergebnis 2 (2026-12-23): Linien ohne Texturfehler. Gemeldet: Straße sinkt mit jedem Generieren tiefer, Leitplanken- und
 Inseltexturen verzerrt, Loch bei einseitigem Rechtsabbieger, fehlender Rechtspfeil, Gehweg endet an Kreuzungen, Gruben und
 Spitzen neben Kreuzungen. Alles behoben, in Better GE geprüft.
-Nachtest im GE offen: `make_t20 --regenerate` setzt das Gelände der vorhandenen T20-Map auf T3 zurück und erneuert alle
-Straßen.
+
+Ergebnis 3 (2026-12-23, GE): „soweit positiv“. Gemeldet: sichtbarer Schnitt zwischen Haupt- und Nebenstraße, offene
+Randlinien und Sperrflächen, unschöne Pfeile → Kreuzung als eigenes Objekt mit durchgehenden Linien, neue Pfeile,
+Zebrastreifen. Nachtest im GE offen, vor allem die drei Decal-Ebenen (Straße 1, Kreuzung 2, Linien 3).
+`make_t20 --regenerate [map.i3d]` erneuert die Straßen einer vorhandenen Map.

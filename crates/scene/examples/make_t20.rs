@@ -36,10 +36,11 @@ fn free_spot(map: &MapDocument) -> Vec2 {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Straßen einer schon vorhandenen (z. B. im GE gespeicherten) T20-Map auf dem ursprünglichen Gelände neu erzeugen
+    // Straßen einer schon vorhandenen (z. B. im GE gespeicherten) T20-Map (oder der angegebenen Kopie) neu erzeugen
     if std::env::args().any(|a| a == "--regenerate") {
-        let file = Path::new("tests/T20_roads/mapUS.i3d");
-        std::fs::copy("tests/T3_localTerrain_cultivatedSquare/data/dem.png", "tests/T20_roads/data/dem.png")?;
+        let given = std::env::args().skip(1).find(|a| a.ends_with(".i3d"));
+        let given = given.unwrap_or_else(|| "tests/T20_roads/mapUS.i3d".into());
+        let file = Path::new(&given);
         let mut map = MapDocument::open(file)?;
         map.load_heightmap()?;
         let mut time = std::time::Instant::now();
@@ -97,7 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{} bei {}", j.label(), j.pos);
         if j.pos.distance(c + Vec2::new(-60.0, 0.0)) < 5.0 {
             for (road, forward) in [(1, true), (1, false), (2, true)] {
-                s.set_arm(ArmSettings { road, forward, left: true, right: true, length: 25.0 });
+                s.set_arm(ArmSettings { road, forward, left: true, right: true, length: 25.0, ..Default::default() });
             }
         } else if j.pos.distance(c + Vec2::new(-68.0, 110.0)) < 15.0 {
             (s.kind, s.ring_radius) = (JunctionKind::Roundabout, 15.0);

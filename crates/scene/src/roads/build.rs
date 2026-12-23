@@ -8,6 +8,7 @@ use shapes::{Entity, Indices, Mesh, MeshKind, MeshTrailer, Spline, SplineKind, S
 
 use super::ground::GroundPreview;
 use super::layout::{natural_heights, JunctionInfo, Layout, RoadInput};
+use super::crossing::{build_crossing, outlines};
 use super::mesh::{build_road, build_roundabout, Instances, Mat, Part, PartKind, RoadMesh};
 use super::path::Path;
 use super::profile::{plan_key, probe, Profile};
@@ -178,11 +179,15 @@ fn to_entity(part: &Part, id: u32, version: u8, name: &str, inverse: Mat4, origi
     mesh
 }
 
+/// Linien liegen über Straßen (1) und Kreuzungen (2).
+const LINE_LAYER: &str = "3";
+
 fn part_attributes(kind: PartKind) -> Vec<(String, String)> {
     let base: &[(&str, &str)] = match kind {
         // Aufs Terrain projiziert, Linien eine Ebene darüber. Ohne nonRenderable zeigt der GE das Mesh zusätzlich
         PartKind::Surface => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "1")],
-        PartKind::Lines => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "2")],
+        PartKind::Crossing => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "2")],
+        PartKind::Lines => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", LINE_LAYER)],
         PartKind::Solid => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("clipDistance", "600"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::Rail => &[("clipDistance", "500"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::RailCollision => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("castsShadows", "false"), ("receiveShadows", "false"), ("nonRenderable", "true")],
@@ -440,7 +445,9 @@ impl MapDocument {
         let (layout, used) = self.road_layout(&refs, &self.road_network(), &HashMap::new());
         let waiting = self.pending_plans(&refs, &layout, &used);
         let pending = used.iter().zip(waiting).filter(|(_, p)| *p).map(|(&i, _)| refs[i].node).collect();
+        let rims: Vec<_> = layout.junctions.iter().map(|j| if j.is_joint() || j.is_roundabout() { Vec::new() } else { outlines(&layout, j) }).collect();
         let mut junctions = layout.junctions;
+        junctions.iter_mut().zip(rims).for_each(|(j, r)| j.rims = r);
         junctions.iter_mut().flat_map(|j| &mut j.arms).for_each(|a| a.road = used[a.road]);
         let mut shapes: HashMap<usize, (Path, Vec<[f32; 2]>)> = HashMap::new();
         for (p, i) in layout.plans.into_iter().zip(used) {
@@ -449,14 +456,14 @@ impl MapDocument {
         }
         let roads: Vec<RoadShape> = refs.into_iter().enumerate().map(|(i, r)| {
             let axis = shapes.remove(&i);
-            let mouths: Vec<_> = junctions.iter().flat_map(|j| j.arms.iter().filter(|a| a.road == i).filter_map(|a| Some((a, a.mouth.as_ref()?, j.pos)))).collect();
+            let mouths: Vec<_> = junctions.iter().flat_map(|j| j.arms.iter().filter(|a| a.road == i).map(|a| (a, a.mouth.as_ref().filter(|_| j.is_roundabout()), j.pos))).collect();
             let inside = axis.iter().flat_map(|(path, edges)| {
                 (0..path.p.len()).map(|k| {
                     [(0, -1.0), (1, 1.0)].map(|(side, sign)| {
                         let q = path.p[k] + super::path::right(path.dir[k]) * (sign * edges[k][side]);
                         mouths.iter().any(|(a, m, pos)| {
                             let d = (path.s[k] - a.s) * a.out;
-                            d > -0.5 && d < 2.0 * a.cut + 20.0 && m.distance(q - *pos) < 0.0
+                            d > -0.5 && m.map_or(d < a.limit, |m| d < 2.0 * a.cut + 20.0 && m.distance(q - *pos) < 0.0)
                         })
                     })
                 })
@@ -558,19 +565,25 @@ impl MapDocument {
             self.delete_generated(*n)?;
         }
 
-        // ---- Kreisverkehre
+        // ---- Kreuzungen und Kreisverkehre
         let old: Vec<(NodeId, Vec2)> = self.generated(root, JUNCTION_ATTRIBUTE).into_iter().map(|(n, v)| {
             let mut c = v.split_whitespace().filter_map(|x| x.parse().ok());
             (n, Vec2::new(c.next().unwrap_or(f32::MAX), c.next().unwrap_or(f32::MAX)))
         }).collect();
         let mut kept = HashSet::new();
-        for (n, j) in layout.junctions.iter().enumerate().filter(|(_, j)| j.is_roundabout()) {
-            let group = old.iter().filter(|(g, p)| !kept.contains(g) && p.distance(j.pos) < JUNCTION_MATCH).min_by(|a, b| a.1.distance(j.pos).total_cmp(&b.1.distance(j.pos))).map(|o| o.0);
+        let real: Vec<(usize, &JunctionInfo)> = layout.junctions.iter().enumerate().filter(|(_, j)| !j.is_joint()).collect();
+        let meshes: Vec<Option<RoadMesh>> = real.par_iter().map(|(_, j)| {
+            j.arms.iter().any(|a| near[a.road]).then(|| if j.is_roundabout() { build_roundabout(&layout, j, &net) } else { build_crossing(&layout, j, &net) })
+        }).collect();
+        for ((n, j), mesh) in real.into_iter().zip(meshes) {
+            // Nur dieselbe Bauart weiterverwenden: Der Kreisel heißt anders und hat eine Mittelinsel
+            let same = |g: NodeId| self.child_named(g, "island").is_some() == j.is_roundabout();
+            let group = old.iter().filter(|(g, p)| !kept.contains(g) && p.distance(j.pos) < JUNCTION_MATCH && same(*g)).min_by(|a, b| a.1.distance(j.pos).total_cmp(&b.1.distance(j.pos))).map(|o| o.0);
             kept.extend(group);
-            if j.arms.iter().any(|a| near[a.road]) {
-                let mesh = build_roundabout(&layout, j, &net);
+            if let Some(mesh) = mesh {
                 let key = format!("{} {}", number(j.pos.x), number(j.pos.y));
-                kept.insert(self.write_group(root, group, &format!("roundabout{:02}", n + 1), (JUNCTION_ATTRIBUTE, &key), &mesh, &net, &users)?);
+                let name = format!("{}{:02}", if j.is_roundabout() { "roundabout" } else { "crossing" }, n + 1);
+                kept.insert(self.write_group(root, group, &name, (JUNCTION_ATTRIBUTE, &key), &mesh, &net, &users)?);
             }
         }
         for (n, _) in old.iter().filter(|(n, _)| !kept.contains(n)) {
@@ -752,8 +765,12 @@ impl MapDocument {
             match old {
                 Some(node) => {
                     // Übrige Attribute gehören dem Nutzer, aber ein sichtbares Decal-Mesh läge doppelt auf der Projektion
-                    if matches!(part.kind, PartKind::Surface | PartKind::Lines) {
+                    if matches!(part.kind, PartKind::Surface | PartKind::Crossing | PartKind::Lines) {
                         attrs.push(("nonRenderable".into(), "true".into()));
+                    }
+                    // Vor den eigenen Kreuzungsflächen lagen Linien auf Ebene 2
+                    if part.kind == PartKind::Lines && self.attr(node, "decalLayer").as_deref() == Some("2") {
+                        attrs.push(("decalLayer".into(), LINE_LAYER.into()));
                     }
                     for (k, v) in attrs {
                         if self.attr(node, &k).as_deref() != Some(&v) {

@@ -494,6 +494,13 @@ impl RoadViewState {
                 line(&mut (0..path.p.len()).map(|k| (!r.inside[k][side]).then(|| drape(t, beside(path, path.s[k], sign * edges[k][side]), path.y[k]))), stroke);
             }
         }
+        for j in &overview.junctions {
+            let on = selected.is_some_and(|i| j.arms.iter().any(|a| a.road == i));
+            let stroke = Stroke::new(if on { 2.0 } else { 1.0 }, if on { accent } else { Color32::from_white_alpha(110) });
+            for rim in &j.rims {
+                line(&mut rim.iter().map(|q| Some(drape(t, Vec2::new(q.x, q.z), q.y))), stroke);
+            }
+        }
         if let Some((path, edges, road)) = selected.and_then(|i| overview.roads[i].axis.as_ref().map(|a| (&a.0, &a.1, &overview.roads[i].road.road))) {
             for (n, x) in road.sections.iter().enumerate() {
                 let (a, b) = (path.s_at(x.from), path.s_at(x.to));

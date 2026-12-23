@@ -1004,7 +1004,7 @@ mod tests {
         assert_eq!((j.len(), j[0].label()), (1, "T-Kreuzung"));
         assert!(j[0].pos.distance(Vec2::new(20.0, 0.0)) < 1.0, "{}", j[0].pos);
         let root = h.o.map.roads_root().unwrap();
-        assert_eq!(h.o.map.children(root).len(), 3, "Splines und zwei erzeugte Straßen (Live-Vorschau)");
+        assert_eq!(h.o.map.children(root).len(), 4, "Splines, zwei erzeugte Straßen und ihre Kreuzung (Live-Vorschau)");
         // Klick auf den Kreuzungspunkt wählt sie, die Auswahl der Straße bleibt
         let selected = h.o.map.selection.nodes().to_vec();
         let p = h.screen(Vec3::new(j[0].pos.x, 0.0, j[0].pos.y));

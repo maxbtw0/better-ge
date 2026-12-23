@@ -30,6 +30,8 @@ pub(crate) struct Strip {
     pub height: [f32; 2],
     /// Freies Ende, das zum Boden hin abfällt.
     pub open: [bool; 2],
+    /// Abgesenkt vor Zebrastreifen: Mitte am Fahrbahnrand und halbe Breite.
+    pub dips: Vec<(Vec2, f32)>,
 }
 
 /// So nah muss ein Gehweg an die Ecke reichen, um dort weiterzulaufen (m).
@@ -45,16 +47,16 @@ struct Found {
 }
 
 /// Ansatz einer Ecke an einer Zufahrt.
-struct End<'a> {
-    arm: &'a Arm,
-    side: usize,
-    s: f32,
+pub(crate) struct End<'a> {
+    pub arm: &'a Arm,
+    pub side: usize,
+    pub s: f32,
     radius: f32,
     walk: Option<Found>,
 }
 
 impl End<'_> {
-    fn point(&self, p: &Plan, s: f32) -> (Vec2, f32) {
+    pub fn point(&self, p: &Plan, s: f32) -> (Vec2, f32) {
         let (c, d) = p.path.at(s);
         (c + right(d) * SIGN[self.side] * p.edge(s, self.side), p.height(s))
     }
@@ -65,7 +67,7 @@ impl End<'_> {
     }
 
     /// Weg von der Kreuzung.
-    fn away(&self, p: &Plan) -> Vec2 {
+    pub fn away(&self, p: &Plan) -> Vec2 {
         p.path.at(self.s).1 * self.arm.out
     }
 
@@ -94,7 +96,7 @@ fn find_walk(p: &Plan, side: usize, s: f32, out: f32) -> Option<Found> {
     })
 }
 
-fn end<'a>(plans: &[Plan], arm: &'a Arm, toward: Vec2) -> Option<End<'a>> {
+pub(crate) fn end<'a>(plans: &[Plan], arm: &'a Arm, toward: Vec2) -> Option<End<'a>> {
     let p = &plans[arm.road];
     let side = side_of(arm, toward);
     let (d, radius) = if arm.through {
@@ -109,7 +111,7 @@ fn end<'a>(plans: &[Plan], arm: &'a Arm, toward: Vec2) -> Option<End<'a>> {
 }
 
 /// Kreisbogen (bei ungleichen Schenkeln: Bézier) von `a` mit Richtung `da` nach `b` mit Richtung `db`, ohne `a`.
-fn arc(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Vec<Vec2> {
+pub(crate) fn arc(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Vec<Vec2> {
     let (chord, angle) = (a.distance(b), da.angle_to(db).abs());
     let k = if angle < 0.05 { chord / 3.0 } else { 4.0 / 3.0 * (angle * 0.25).tan() * chord / (2.0 * (angle * 0.5).sin()) };
     let (c0, c1) = (a + da * k, b - db * k);
@@ -205,7 +207,9 @@ pub(crate) fn add_walks(layout: &mut Layout) {
             }
             let length = j.settings.walk_length.clamp(0.0, 200.0);
             let (pa, pb) = (&plans[arm_a.road], &plans[arm_b.road]);
-            let (lead, mut tail) = (a.lead(pa, length), b.lead(pb, length));
+            // Bis hinter den Zebrastreifen, damit er am Gehweg ankommt
+            let least = |e: &End| e.arm.zebra.map_or(0.0, |z| z.1 - (e.s - e.arm.s).abs() + 1.5);
+            let (lead, mut tail) = (a.lead(pa, length.max(least(&a))), b.lead(pb, length.max(least(&b))));
             tail.reverse();
             let mut pts: Vec<(Vec2, f32)> = lead.iter().map(|&s| a.point(pa, s)).collect();
             pts.push(a.point(pa, a.s));
@@ -223,6 +227,7 @@ pub(crate) fn add_walks(layout: &mut Layout) {
                 width: [first.width, last.width],
                 height: [first.height, last.height],
                 open: [a.walk.is_none(), b.walk.is_none()],
+                dips: [(&a, pa), (&b, pb)].iter().filter_map(|(e, p)| e.arm.zebra.map(|z| (e.point(p, e.arm.at((z.0 + z.1) * 0.5)).0, (z.1 - z.0) * 0.5))).collect(),
                 pts,
             };
             let mut edits = Vec::new();

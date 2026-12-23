@@ -23,6 +23,10 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   decalLayer 1 bzw. 2. Fahrbahn: `vertexPaintShader`, Variation `alphaNoise_terrainFormat`. Weiße Linien wie im
   Basegame ohne Custom Shader. Vorhandene Materialien `road_*_mat` werden wiederverwendet,
   Anpassungen im Material-Fenster bleiben also erhalten.
+- **Kreuzungsfläche:** eigenes Objekt `roads/crossingNN` (`crossing.rs`) mit Belag der durchgehenden Straße und allen
+  Linien bis zum Ende der Eckausrundungen. Die Splines laufen unverändert hindurch (Entscheidung des Nutzers), nur Belag
+  und Linien der Straßen beginnen erst am Rand der Kreuzung. Dort blendet ihr Belag auf 2,5 m über. Ebenen:
+  Straße 1, Kreuzung 2, Linien 3. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
 - **Kreuzungen:** Straßenende auf einer anderen Straße → T, zwei Straßen schneiden sich → X, beliebiger Winkel. Die
   höhere Straßenart läuft durch. Links-/Rechtsabbieger je Zufahrt, Bauart Kreisverkehr. Die Einstellungen finden ihre
   Kreuzung über die Lage (25 m) wieder.
@@ -39,4 +43,3 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 ## Offen
 - GE-/Spieltest T20 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
 - Brücken und Tunnel.
-- In Kurven endet die Randlinie der Hauptstraße bis zu 3 m vor der Ausrundung der Einmündung.

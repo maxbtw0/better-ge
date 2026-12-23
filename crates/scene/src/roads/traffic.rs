@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use glam::{Vec2, Vec3};
 
 use super::layout::{lane_offset, smooth, JunctionInfo, Layout, MedianUse, Plan, Turn, SIGN};
-use super::mesh::{point, spans};
+use super::mesh::{point, spans, Cut};
 
 pub(crate) struct Lane {
     pub name: String,
@@ -77,7 +77,7 @@ impl Traffic {
         let mut splits = Vec::new();
         for (i, p) in layout.plans.iter().enumerate().filter(|(_, p)| p.road.traffic) {
             let joint = |s: f32| p.nodes.iter().copied().find(|&(n, a)| layout.junctions[n].is_joint() && (layout.junctions[n].arms[a].s - s).abs() < 0.01);
-            for (k, span) in spans(p, &layout.junctions, false).iter().enumerate() {
+            for (k, span) in spans(p, &layout.junctions, Cut::Lanes).iter().enumerate() {
                 for toward in [1.0f32, -1.0] {
                     if toward < 0.0 && p.road.one_way {
                         continue;
