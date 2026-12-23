@@ -464,11 +464,15 @@ impl SceneInstance {
         }
     }
 
+    /// a > 1.5 markiert die Auswahl (Shader hebt hervor).
+    fn color_alpha(&self) -> f32 {
+        if self.selected { 2.0 } else { 1.0 }
+    }
+
     /// GPU-Daten; `lod_code` = LOD-Stufe + 1 (0 = keine LOD-Gruppe) für die Debug-Ansicht MeshLod.
     fn gpu(&self, lod_code: u32) -> Instance {
         let mut c = self.color;
-        // a > 1.5 markiert die Auswahl (Shader hebt hervor).
-        c.w = if self.selected { 2.0 } else { 1.0 };
+        c.w = self.color_alpha();
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
         i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1) | (lod_code.min(63) << 2);
@@ -875,6 +879,24 @@ impl InstanceSet {
         self.shadow_change |= shadows;
         if !self.dirty_all {
             self.dirty.extend(positions.iter().map(|p| p.0));
+        }
+        true
+    }
+
+    /// Wie [`Self::update`], wenn sich nur die Hervorhebung der Slots geändert hat. Bei sehr vielen (alles ausgewählt)
+    /// ein Durchlauf über alle Instanzen, der sonst nichts anfasst.
+    pub fn update_selection(&mut self, slots: &[u32], instances: &[SceneInstance], mesh_spheres: &[Vec4], drawn: &DrawnCascades) -> bool {
+        if slots.len() < self.gpu.len() / 4 || instances.len() != self.slot_pos.len() {
+            return self.update(slots, instances, mesh_spheres, drawn);
+        }
+        self.cull.par_iter_mut().zip(&mut self.gpu).zip(&self.sorted).with_min_len(4096).for_each(|((cull, gpu), &slot)| {
+            let inst = &instances[slot as usize];
+            cull.selected = inst.selected;
+            cull.highlight_hidden = inst.highlight_hidden && !inst.invalid_attributes;
+            gpu.color[3] = inst.color_alpha();
+        });
+        if !self.dirty_all {
+            self.dirty.extend(0..self.gpu.len() as u32);
         }
         true
     }
@@ -2436,6 +2458,11 @@ impl SceneRenderer {
         slots.is_empty() || self.set.update(slots, instances, &self.mesh_spheres, &self.shadow.drawn())
     }
 
+    /// Wie [`Self::update_instances`], wenn sich nur `selected` und `highlight_hidden` geändert haben.
+    pub fn update_selection(&mut self, slots: &[u32], instances: &[SceneInstance]) -> bool {
+        slots.is_empty() || self.set.update_selection(slots, instances, &self.mesh_spheres, &self.shadow.drawn())
+    }
+
     /// Setzt das Terrain (oder entfernt es mit `None`).
     pub fn set_terrain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: Option<TerrainData>) {
         self.terrain = data.map(|data| {
@@ -3418,7 +3445,7 @@ mod tests {
         }
         let area = |z: f32| Some((LightBox { rot: Mat4::IDENTITY, min: Vec3::new(-9.0, -9.0, z - 5.0), max: Vec3::new(9.0, 9.0, z + 5.0) }, 0.0));
         let drawn = [area(-100.0), area(300.0), None, area(-400.0)];
-        assert!(set.update(&slots, &insts, &s, &drawn));
+        assert!(set.update_selection(&slots, &insts, &s, &drawn));
         assert_eq!(set.shadow_change, 0);
         for &i in &slots {
             insts[i as usize].model.w_axis.x += 0.5;

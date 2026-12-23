@@ -89,14 +89,9 @@ impl MapDocument {
     /// Elemente je Material (wie [`MapDocument::material_users`], ein Durchlauf für alle; jedes Element einmal).
     pub fn material_usage(&self) -> MaterialUsage {
         let doc = self.document();
-        // Elements in document order, in blocks: every scene node with its data children, and the other sections.
-        let is_data = |&c: &NodeId| !self.is_node(c);
-        let scene = self.nodes();
         let sections: Vec<NodeId> = doc.children(doc.root()).filter(|&c| doc.tag(c) != "Scene").collect();
-        let mut users: Vec<(u32, u32, NodeId)> = scene
-            .par_iter()
-            .with_min_len(4096)
-            .flat_map_iter(|&n| std::iter::once(n).chain(doc.children(n).filter(is_data).flat_map(|c| doc.descendants(c))))
+        let mut users: Vec<(u32, u32, NodeId)> = self
+            .scene_elements()
             .chain(sections.par_iter().flat_map_iter(|&s| doc.descendants(s)))
             .flat_map_iter(|e| {
                 let (mut list, mut single) = ("", None);

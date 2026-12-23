@@ -353,11 +353,7 @@ impl MapDocument {
 
     /// Nächste freie shapeId (größte in Shapes-Datei oder Szene vergebene + 1).
     pub fn next_shape_id(&self) -> u32 {
-        let used = self
-            .graph
-            .scene
-            .map(|s| self.doc.descendants(s).filter_map(|e| self.doc.get_raw(e, "shapeId")?.trim().parse::<u32>().ok()).max().unwrap_or(0))
-            .unwrap_or(0);
+        let used = self.scene_elements().filter_map(|e| self.doc.get_raw(e, "shapeId")?.trim().parse::<u32>().ok()).max().unwrap_or(0);
         let in_file = self.shapes.as_ref().and_then(|s| s.entities.iter().filter_map(Entity::id).max()).unwrap_or(0);
         in_file.max(used) + 1
     }
@@ -647,6 +643,12 @@ impl MapDocument {
     /// Scene nodes matching `filter` in scene order. Runs in parallel, for attribute scans over a whole map.
     pub fn find_nodes(&self, filter: impl Fn(NodeId) -> bool + Sync) -> Vec<NodeId> {
         self.graph.order.par_iter().with_min_len(4096).copied().filter(|&n| filter(n)).collect()
+    }
+
+    /// Every scene node followed by its data children, in document order.
+    pub(crate) fn scene_elements(&self) -> impl ParallelIterator<Item = NodeId> + '_ {
+        let data = |n| self.doc.children(n).filter(|&c| !self.is_node(c)).flat_map(|c| self.doc.descendants(c));
+        self.graph.order.par_iter().with_min_len(4096).flat_map_iter(move |&n| std::iter::once(n).chain(data(n)))
     }
 
     /// Scene nodes of one kind in scene order.
@@ -1286,7 +1288,7 @@ impl MapDocument {
         let mut slots = Vec::new();
         let mut parents = HashSet::from([parent]);
         let parent_inverse = self.world_matrix(parent).unwrap_or(Mat4::IDENTITY).inverse();
-        let mut locals = Vec::new();
+        let mut outside = Vec::new();
         for &node in nodes {
             let old_parent = self.doc.parent(node).expect("scene node has a parent");
             parents.insert(old_parent);
@@ -1295,20 +1297,21 @@ impl MapDocument {
                 history::subtree_slots(&self.doc, node, &mut slots);
             }
             if old_parent != parent {
-                let world = self.world_matrix(node).expect("validated scene node");
-                locals.push((node, Transform::from_matrix(&(parent_inverse * world))));
+                outside.push(node);
             }
         }
         let parents: Vec<_> = parents.into_iter().collect();
         for &p in &parents {
             history::parent_slots(&self.doc, p, &mut slots);
         }
-        let changed = locals.iter().map(|(node, _)| *node).collect();
-        let (_, mut delta) = history::record(&mut self.doc, slots, true, changed, |doc| {
+        let local = |&node: &NodeId| (node, Transform::from_matrix(&(parent_inverse * self.world_matrix(node).expect("validated scene node"))));
+        let locals: Vec<_> = outside.par_iter().with_min_len(128).map(local).collect();
+        let edits = pose_edits(&self.doc, &locals);
+        let (_, mut delta) = history::record(&mut self.doc, slots, true, outside, |doc| {
             doc.detach_elements(nodes)?;
             doc.insert_children(parent, insert_at, nodes)?;
-            for (node, transform) in locals {
-                write_transform(doc, node, &transform);
+            for (edit, (node, _)) in edits.into_iter().zip(&locals) {
+                edit.write(doc, *node);
             }
             Ok::<_, SceneError>(())
         })?;

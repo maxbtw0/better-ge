@@ -1856,7 +1856,7 @@ impl BetterGeApp {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
         }
-        slots.extend(o.sync.sync_selection(&o.map));
+        let highlighted = o.sync.sync_selection(&o.map);
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
             let interacting = !tm.is_idle() && ctx.input(|i| {
@@ -1895,7 +1895,7 @@ impl BetterGeApp {
         if self.shaders_pending {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if !rebuild && !appended && slots.is_empty() && terrain.is_none() && !decals_dirty {
+        if !rebuild && !appended && slots.is_empty() && highlighted.is_empty() && terrain.is_none() && !decals_dirty {
             return;
         }
         if appended {
@@ -1905,7 +1905,7 @@ impl BetterGeApp {
             if appended {
                 slots.retain(|&s| (s as usize) < first);
             }
-            rebuild = !res.scene.update_instances(&slots, &o.sync.instances);
+            rebuild = !(res.scene.update_instances(&slots, &o.sync.instances) && res.scene.update_selection(&highlighted, &o.sync.instances));
         }
         if rebuild {
             res.scene.set_scene_instances(&o.sync.instances);
