@@ -77,6 +77,14 @@ Schneidwerkswagen. Ihre Node-Pfade gehören zur FS22-Szene. Der Konverter
 Szene enthält. Fehlt die FS22-Installation, bleibt die XML unverändert und
 steht als Prüfhinweis im Protokoll.
 
+Gewächshäuser, Objektlager, Siloerweiterungen und Verkaufsstationen sind in beiden Spielen fast gleich aufgebaut.
+Eigene Gebäudetypen übernimmt der Konverter, wenn sie nur eingebaute Spezialisierungen kombinieren.
+Unbekannte Kollisionsmasken an Gebäuden leitet er aus den Objektbits ab. Das Protokoll nennt jede
+Ableitung mit „Prüfen – Kollision“. Verschiedene Zäune an einem Stall werden vereinheitlicht, einzelne Tore entfallen.
+
+Fehlt ein Reifen- oder Leuchtenmodell in FS25, liegt das FS22-Original samt Texturen unter `extraShared/` und
+`extraTextures/`. Listen mit Auftragsfahrzeugen entfallen, weil FS25 andere Auftragstypen verwendet.
+
 ## Protokoll lesen
 
 Die Meldungen im Konvertierungsteil beschreiben unter anderem fehlende
@@ -100,6 +108,7 @@ Varianten, Licht, Bewegung, Sounds und Funktionen im Spiel prüfen.
 
 ## Regressionstests
 
+- `BETTERGE_SOURCES` nennt für den Sweep einzelne Archive (mit `;` getrennt), z. B. aus `samples/modhub`.
 - `cargo test -p app fs22` führt die regulären Konvertertests aus.
 - `cargo test -p app batch::catalog -- --include-ignored --nocapture` prüft
   zusätzlich die installierten Spiele.

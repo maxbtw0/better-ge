@@ -247,7 +247,7 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    fn include(
+    pub(super) fn include(
         &mut self,
         root: &Path,
         old: &Path,
@@ -478,6 +478,50 @@ fn model(doc: &Document) -> Option<&str> {
         .iter()
         .find_map(|&n| doc.text(n))
         .map(str::trim)
+}
+
+/// Lamps whose model FS25 dropped: the FS25 lamp of the same name and colour,
+/// otherwise the FS22 model itself.
+pub(super) fn missing_lamp(
+    xml: &mut Document,
+    paths: &PathConfig,
+    root: &Path,
+    old: &Path,
+    shared: &mut Shared,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let Some(name) = model(xml).and_then(|s| s.strip_prefix("$data/")).map(str::to_owned) else {
+        return Ok(());
+    };
+    if !super::super::is_plain_path(&name) || paths.data_dir.join(&name).is_file() {
+        return Ok(());
+    }
+    let current = paths.data_dir.join(&name).with_extension("xml");
+    if current.is_file() {
+        let doc = read(&current)?;
+        if doc.tag(doc.root()) == "light" {
+            *xml = doc;
+            log.push(format!("Leuchte {name} auf FS25-Definition umgestellt"));
+            return Ok(());
+        }
+    }
+    let nodes = xml
+        .iter()
+        .filter_map(|n| xml.get_raw(n, "node").map(str::to_owned))
+        .collect::<Vec<_>>();
+    let nodes = nodes.iter().map(String::as_str).collect::<Vec<_>>();
+    if let Some(dest) = shared.include(root, old, &name, &nodes)? {
+        let id = xml.find(xml.root(), "filename").ok_or("Leuchtenmodell fehlt")?;
+        let text = xml
+            .child_nodes(id)
+            .iter()
+            .copied()
+            .find(|&n| xml.text(n).is_some())
+            .ok_or("Leuchtenmodell fehlt")?;
+        xml.set_text(text, &dest);
+        log.push(format!("Fehler – $data/{name} fehlt in FS25, FS22-Original übernommen → {dest}"));
+    }
+    Ok(())
 }
 
 const LIGHTS: [&str; 5] = [

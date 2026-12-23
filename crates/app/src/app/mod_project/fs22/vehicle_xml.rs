@@ -281,6 +281,21 @@ pub(super) fn prepare(
                 (Some("balers"), Some("true")) => "balersRound",
                 (Some("sprayerVehicles"), _) => "sprayers",
                 (Some("potatoVehicles"), _) => "potatoHarvesting",
+                (Some("mowerVehicles"), _) => "mowers",
+                (Some("miscVehicles"), _) => "miscDrivables",
+                (Some("wood" | "woodHarvesting"), _) => {
+                    let has = |tag| xml.find(xml.root(), tag).is_some();
+                    match () {
+                        _ if has("woodHarvester") && has("motorized") => "forestryHarvesters",
+                        _ if has("woodHarvester") => "forestryExcavatorTools",
+                        _ if has("woodCrusher") => "woodChippers",
+                        _ if has("winch") => "forestryWinches",
+                        _ if has("treePlanter") => "forestryPlanters",
+                        _ if has("stumpCutter") => "forestryStumpCutters",
+                        _ if has("motorized") => "forestryForwarders",
+                        _ => "forestryMisc",
+                    }
+                }
                 (Some("animals" | "animalsVehicles"), _) => match xml.get_raw(xml.root(), "type") {
                     Some("mixerWagon" | "drivableMixerWagon") => "forageMixers",
                     Some("strawBlower") => "strawBlowers",

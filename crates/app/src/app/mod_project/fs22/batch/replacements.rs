@@ -242,6 +242,15 @@ impl<'a> Resolver<'a> {
                         target = Some(rel.to_owned());
                     }
                 }
+                // Lamps that no longer need separate sides.
+                if target.is_none() && rel.starts_with("shared/assets/lights/") && ext == "xml" {
+                    let stem = rel.trim_end_matches(".xml");
+                    target = ["_left", "_right"]
+                        .iter()
+                        .find_map(|side| stem.strip_suffix(side))
+                        .map(|base| format!("{base}.xml"))
+                        .filter(|p| data.join(p).is_file());
+                }
                 let mut template = None;
                 if target.is_none() && key == "file" && sound {
                     if rel == "sounds/vehicles/hydraulic/hydraulic_loop_01.ogg"

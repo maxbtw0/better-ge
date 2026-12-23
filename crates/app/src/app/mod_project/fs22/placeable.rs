@@ -20,6 +20,72 @@ pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Res
         .ok_or_else(|| format!("I3D-Verweis nicht auflösbar: {reference} ({path})").into())
 }
 
+/// References to assets that FS25 split up or moved.
+pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
+    // In-world trigger markers. Store images are independent.
+    for marker in xml.iter_tag("triggerMarker").collect::<Vec<_>>() {
+        if xml.get_raw(marker, "filename") != Some("$data/shared/assets/marker/markerIcons.xml") {
+            continue;
+        }
+        let icon = match (xml.get_raw(marker, "node"), xml.get_raw(marker, "id")) {
+            (Some("markerFood"), Some("UNLOAD")) => "Food",
+            (Some("markerLiquidManure"), Some("LOAD")) => "Slurry",
+            (Some("markerMilk"), Some("LOAD")) => "Milk",
+            (_, Some("LOAD")) => "Load",
+            (_, Some("UNLOAD")) => "Unload",
+            (_, Some("ANIMALS")) => "Animals",
+            (_, Some("WRENCH")) => "Wrench",
+            (_, Some("WATER")) => "Water",
+            (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
+            (_, id) => return Err(format!("Unbekanntes Trigger-Symbol: {id:?}").into()),
+        };
+        let path = format!("shared/assets/marker/markerIcon{icon}.i3d");
+        if !paths.data_dir.join(&path).is_file() {
+            return Err(format!("FS25-Trigger-Symbol fehlt: {path}").into());
+        }
+        xml.set(marker, "filename", &format!("$data/{path}"));
+        xml.remove_attr(marker, "id");
+    }
+    for plant in xml.iter_tag("plant").collect::<Vec<_>>() {
+        let target = xml
+            .get_raw(plant, "xmlFilename")
+            .and_then(|v| v.strip_prefix("$data/placeables/lizard/greenhouses/"))
+            .map(|v| format!("placeables/brandless/greenhouses/vegetables/{v}"));
+        if let Some(target) = target.filter(|t| paths.data_dir.join(t).is_file()) {
+            xml.set(plant, "xmlFilename", &format!("$data/{target}"));
+        }
+    }
+    Ok(())
+}
+
+/// FS25 barns have one fence type and gates only as part of a section.
+pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Result<()> {
+    let Some(fences) = xml.find(xml.root(), "husbandry").and_then(|h| xml.find(h, "fences")) else {
+        return Ok(());
+    };
+    let mut first: Option<String> = None;
+    for n in xml.children(fences).collect::<Vec<_>>() {
+        if xml.tag(n) == "gate" {
+            xml.remove(n)?;
+            log.push("Fehler – Einzelnes Zauntor am Stall entfällt, FS25 braucht dafür Start- und Endknoten.".into());
+            continue;
+        }
+        let Some(name) = xml.get_raw(n, "filename").map(str::to_owned) else {
+            continue;
+        };
+        match &first {
+            Some(kind) if *kind != name => {
+                log.push(format!("Prüfen – Stallzaun {name} vereinheitlicht auf {kind}"));
+                let kind = kind.clone();
+                xml.set(n, "filename", &kind);
+            }
+            Some(_) => {}
+            None => first = Some(name),
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     xml: &mut Document,
     scene: &Document,
@@ -82,7 +148,15 @@ pub(super) fn prepare(
             }
         }
     }
-    // FS25 registers bale triggers on the station, alongside unloadTrigger.
+    // Containers and pallets with wood have their own trigger type in FS25.
+    for wood in xml.iter_tag("woodTrigger").collect::<Vec<_>>() {
+        if xml.get_raw(wood, "class") == Some("PalletUnloadTrigger") {
+            let pallet = super::vehicle::rename(xml, wood, "palletTrigger")?;
+            xml.remove_attr(pallet, "class");
+        }
+    }
+    // FS25 registers bale, wood and pallet triggers on the station, alongside unloadTrigger.
+    let own_trigger = |tag: &str| matches!(tag, "baleTrigger" | "woodTrigger" | "palletTrigger");
     for trigger in xml.iter_tag("unloadTrigger").collect::<Vec<_>>() {
         let Some(station) = xml
             .parent(trigger)
@@ -91,14 +165,14 @@ pub(super) fn prepare(
             continue;
         };
         // Some LS22 stations use an unloadTrigger solely to group bale triggers.
-        let wrapper = xml.children(trigger).any(|n| xml.tag(n) == "baleTrigger")
-            && xml.children(trigger).all(|n| xml.tag(n) == "baleTrigger")
+        let wrapper = xml.children(trigger).any(|n| own_trigger(xml.tag(n)))
+            && xml.children(trigger).all(|n| own_trigger(xml.tag(n)))
             && xml
                 .attrs(trigger)
                 .all(|(key, _)| matches!(key, "fillTypes" | "fillTypeCategories"));
         for bale in xml
             .children(trigger)
-            .filter(|&n| xml.tag(n) == "baleTrigger")
+            .filter(|&n| own_trigger(xml.tag(n)))
             .collect::<Vec<_>>()
         {
             for key in ["fillTypes", "fillTypeCategories"] {
@@ -151,30 +225,7 @@ pub(super) fn prepare(
             }
         }
     }
-    // In-world trigger markers. Store images are independent.
-    for marker in xml.iter_tag("triggerMarker").collect::<Vec<_>>() {
-        if xml.get_raw(marker, "filename") != Some("$data/shared/assets/marker/markerIcons.xml") {
-            continue;
-        }
-        let icon = match (xml.get_raw(marker, "node"), xml.get_raw(marker, "id")) {
-            (Some("markerFood"), Some("UNLOAD")) => "Food",
-            (Some("markerLiquidManure"), Some("LOAD")) => "Slurry",
-            (Some("markerMilk"), Some("LOAD")) => "Milk",
-            (_, Some("LOAD")) => "Load",
-            (_, Some("UNLOAD")) => "Unload",
-            (_, Some("ANIMALS")) => "Animals",
-            (_, Some("WRENCH")) => "Wrench",
-            (_, Some("WATER")) => "Water",
-            (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
-            (_, id) => return Err(format!("Unbekanntes Trigger-Symbol: {id:?}").into()),
-        };
-        let path = format!("shared/assets/marker/markerIcon{icon}.i3d");
-        if !paths.data_dir.join(&path).is_file() {
-            return Err(format!("FS25-Trigger-Symbol fehlt: {path}").into());
-        }
-        xml.set(marker, "filename", &format!("$data/{path}"));
-        xml.remove_attr(marker, "id");
-    }
+    markers(xml, paths)?;
     if let Some(h) = xml.find(xml.root(), "husbandry") {
         xml.set_indent_unit(&xml.detect_indent_unit().unwrap_or_else(|| "    ".into()));
         husbandry(xml, &map, h, paths, external_nav)?;
@@ -214,6 +265,7 @@ pub(super) fn prepare(
                     "PLAYER_VEHICLE_TRIGGER"
                 }
                 ("unloadTrigger" | "feedingTrough", "exactFillRootNode") => "EXACT_FILL_ROOT_NODE",
+                ("objectTrigger", "node") => "OBJECT_TRIGGER",
                 ("baleTrigger", "triggerNode") => "DYN_OBJECT_TRIGGER",
                 ("palletTrigger", "node" | "triggerNode") | ("sellingPoint", "sellTriggerNode") => {
                     "VEHICLE_TRIGGER"
@@ -252,6 +304,19 @@ pub(super) fn prepare(
                         )
                     }) {
                         roles.insert(id, "PLAYER_VEHICLE_TRIGGER");
+                    } else if [old, role].contains(&"EXACT_FILL_ROOT_NODE")
+                        && [old, role].contains(&"WOOD_TRIGGER")
+                    {
+                        roles.insert(id, "WOOD_FILL_TRIGGER");
+                    } else if [old, role].contains(&"EXACT_FILL_ROOT_NODE")
+                        && [old, role].contains(&"DYN_OBJECT_TRIGGER")
+                    {
+                        roles.insert(id, "BALE_FILL_TRIGGER");
+                    } else if matches!(old, "WOOD_FILL_TRIGGER" | "BALE_FILL_TRIGGER")
+                        && matches!(role, "EXACT_FILL_ROOT_NODE" | "WOOD_TRIGGER" | "DYN_OBJECT_TRIGGER")
+                        && (old == "WOOD_FILL_TRIGGER") != (role == "DYN_OBJECT_TRIGGER")
+                    {
+                        roles.insert(id, old);
                     } else {
                         return Err(format!(
                             "Mehrdeutige Trigger-Belegung: {reference} ({old}, {role})"
@@ -382,6 +447,8 @@ fn husbandry(
             xml.set(root, "type", "cowHusbandryBarnMilk");
             buffalo_milk(xml, h)?;
         }
+        // Mod types on top of the FS25 dairy barn.
+        Some(kind) if kind.starts_with("cowHusbandry") => buffalo_milk(xml, h)?,
         Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
             xml.set(root, "type", "chickenHusbandryPasture")
         }
@@ -436,7 +503,11 @@ fn husbandry(
                 "cowFenceSingleton.xml" => "cowFence/cowFence.xml",
                 "chickenNetFenceSingleton.xml" => "chickenNetFence/chickenNetFence.xml",
                 "sheepNetFenceSingleton.xml" => "sheepNetFence/sheepNetFence.xml",
+                "fencesFarmLevel01Singleton.xml" => "level01/fencesFarmLevel01.xml",
+                "fencesFarmLevel02Singleton.xml" => "level02/fencesFarmLevel02.xml",
                 "fencesFarmLevel03Singleton.xml" => "level03/fencesFarmLevel03.xml",
+                "fencesFarmLevel04Singleton.xml" => "level04/fencesFarmLevel04.xml",
+                "fencesFarmLevel05Singleton.xml" => "level05/fencesFarmLevel05.xml",
                 _ => return Err(format!("Unbekannter Stallzaun: {name}").into()),
             };
             let rel = format!("placeables/brandless/fences/husbandries/{target}");
@@ -509,6 +580,112 @@ mod tests {
                 ("0x20000000", "0x10000")
             ]
         );
+        Ok(())
+    }
+
+    const MARKED: &str = r#"<i3D><Scene><TransformGroup nodeId="1">
+        <Shape nodeId="2" name="a" static="true" trigger="true" collisionMask="1090521088"/>
+        <Shape nodeId="3" name="b" kinematic="true" trigger="true" collisionMask="16781567"/>
+        <Shape nodeId="4" name="c" static="true" trigger="true" collisionMask="3149824"/>
+        <Shape nodeId="5" name="car" static="true" collisionMask="28704"/>
+        <Shape nodeId="6" name="collisionSale" static="true" collisionMask="256"/>
+        <Shape nodeId="7" name="bags" compoundChild="true" collisionMask="2109442"/>
+        <Shape nodeId="8" name="mount" kinematic="true" trigger="true" collisionMask="134217728"/>
+        <Shape nodeId="9" name="odd" static="true" trigger="true" collisionMask="1052672"/>
+        <Shape nodeId="10" name="baleTrigger" static="true" trigger="true" collisionMask="18874368"/>
+    </TransformGroup></Scene></i3D>"#;
+
+    #[test]
+    fn shared_triggers_and_decoration_masks_follow_fs25_scenes() -> Result<()> {
+        let mut scene = Document::parse(MARKED)?;
+        let mut x = Document::parse(
+            r#"<placeable type="sellingStation"><sellingStation>
+            <unloadTrigger exactFillRootNode="0>0"><woodTrigger triggerNode="0>0"/></unloadTrigger>
+            <unloadTrigger exactFillRootNode="0>1"><baleTrigger triggerNode="0>1"/></unloadTrigger></sellingStation>
+            <objectStorage><objectTrigger node="0>2"/></objectStorage></placeable>"#,
+        )?;
+        let roles = prepare(&mut x, &scene, &Default::default(), false)?;
+        collisions(&mut scene, &roles)?;
+        let pairs = scene
+            .iter_tag("Shape")
+            .map(|n| {
+                assert!(scene.get_raw(n, "collisionMask").is_none());
+                (
+                    scene.get_raw(n, "collisionFilterGroup").unwrap(),
+                    scene.get_raw(n, "collisionFilterMask").unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pairs,
+            [
+                ("0x60000000", "0x20000800"),
+                ("0x60000000", "0x20040000"),
+                ("0x20000000", "0x50000"),
+                ("0x1034", "0xfffffbff"),
+                ("0x2", "0x1"),
+                ("0x1034", "0xfffffbff"),
+                ("0x20000000", "0x20000"),
+                ("0x20000000", "0x100000"),
+                ("0x20000000", "0x50000"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wood_and_container_triggers_move_to_the_station() -> Result<()> {
+        let scene = Document::parse(MARKED)?;
+        let mut x = Document::parse(
+            r#"<placeable type="sellingStation"><sellingStation>
+            <unloadTrigger exactFillRootNode="0>0" fillTypes="WOOD"><woodTrigger triggerNode="0>0"/></unloadTrigger>
+            <unloadTrigger fillTypes="WOOD"><woodTrigger class="PalletUnloadTrigger" triggerNode="0>1"/></unloadTrigger>
+            </sellingStation></placeable>"#,
+        )?;
+        prepare(&mut x, &scene, &Default::default(), false)?;
+        let station = x.iter_tag("sellingStation").next().unwrap();
+        let tags = x.children(station).map(|n| x.tag(n)).collect::<Vec<_>>();
+        assert_eq!(tags.len(), 3, "{tags:?}");
+        for tag in ["unloadTrigger", "woodTrigger", "palletTrigger"] {
+            assert!(tags.contains(&tag), "{tags:?}");
+        }
+        assert_eq!(x.write().matches(r#"fillTypes="WOOD""#).count(), 3);
+        assert!(!x.write().contains("PalletUnloadTrigger"));
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_barn_fences_and_gates_do_not_stop_the_mod() -> Result<()> {
+        let mut x = Document::parse(
+            r#"<placeable type="sheepHusbandry"><husbandry><fences><fence filename="a.xml"/><fence filename="b.xml"/><gate node="0" filename="b.xml"/></fences></husbandry></placeable>"#,
+        )?;
+        let mut log = vec![];
+        simplify_fences(&mut x, &mut log)?;
+        assert_eq!(x.write().matches(r#"<fence filename="a.xml"/>"#).count(), 2);
+        assert!(!x.write().contains("<gate"));
+        assert_eq!(log.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn storage_greenhouse_and_composed_barn_types_are_supported() -> Result<()> {
+        let meta = Document::parse(
+            r#"<modDesc><placeableTypes>
+            <type name="cowSolar" parent="cowHusbandry" filename="$dataS/scripts/placeables/Placeable.lua"><specialization name="solarPanels"/></type>
+            <type name="pigManure" parent="baseHusbandry" filename="$dataS/scripts/vehicles/Vehicle.lua"><specialization name="husbandryStraw"/><specialization name="manureHeap"/></type>
+            <type name="scripted" parent="baseHusbandry" filename="$dataS/scripts/placeables/Placeable.lua"><specialization name="myScript"/></type>
+            </placeableTypes></modDesc>"#,
+        )?;
+        let ok = |s: &str| super::super::validate_building(&Document::parse(s).unwrap(), &meta).is_ok();
+        assert!(ok(r#"<placeable type="greenhouse"><greenhouse/><productionPoint/></placeable>"#));
+        assert!(ok(r#"<placeable type="objectStorage"><objectStorage/></placeable>"#));
+        assert!(ok(r#"<placeable type="siloExtension"><siloExtension/></placeable>"#));
+        assert!(ok(r#"<placeable type="sellingStation"><sellingStation/></placeable>"#));
+        assert!(ok(r#"<placeable type="cowSolar"><husbandry/></placeable>"#));
+        assert!(ok(r#"<placeable type="pigManure"><husbandry/><manureHeap/></placeable>"#));
+        assert!(!ok(r#"<placeable type="scripted"><husbandry/></placeable>"#));
+        assert!(!ok(r#"<placeable type="unknown"><husbandry/></placeable>"#));
+        assert!(!ok(r#"<placeable type="greenhouse"><productionPoint/></placeable>"#));
         Ok(())
     }
 

@@ -39,6 +39,8 @@ pub(super) struct Plan {
     jobs: BTreeMap<PathBuf, Vec<Entry>>,
     wheels: BTreeSet<PathBuf>,
     external: BTreeMap<PathBuf, PathBuf>,
+    /// Shop entries for several pallets at once, on an FS22 base-game scene.
+    purchases: Vec<PathBuf>,
     notes: Vec<String>,
     /// Lua files, reported as errors without stopping the conversion.
     scripts: Vec<String>,
@@ -92,6 +94,12 @@ fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
     })
 }
 
+/// Invisible carrier of the multi-item purchase, renamed in FS25.
+const PURCHASE_SCENE: (&str, &str) = (
+    "$data/objects/buyableBales/buyableBale.i3d",
+    "$data/objects/multiPurchaseItem/multiPurchaseItem.i3d",
+);
+
 impl Plan {
     pub(super) fn scan(desc: &Path) -> Result<Self> {
         let desc = desc.canonicalize()?;
@@ -102,6 +110,7 @@ impl Plan {
             jobs: BTreeMap::new(),
             wheels: BTreeSet::new(),
             external: BTreeMap::new(),
+            purchases: vec![],
             notes: vec![],
             scripts: vec![],
             errors: vec![],
@@ -199,6 +208,10 @@ impl Plan {
                                 plan.external.insert(target.clone(), src);
                                 break root.join(target);
                             }
+                        }
+                        if kind == Kind::Vehicle && name == PURCHASE_SCENE.0 {
+                            plan.purchases.push(rel.clone());
+                            return Ok(());
                         }
                         if name.starts_with('$') {
                             plan.notes
@@ -372,6 +385,7 @@ impl Plan {
             meta.get_raw(meta.root(), "descVersion").unwrap_or("?")
         ));
         meta.set(meta.root(), "descVersion", "100");
+        super::placeable_types(&mut meta, &mut log);
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
@@ -417,6 +431,7 @@ impl Plan {
         let shop = decisions::shop_choices(self, paths, ask, &mut log)?;
         let mut l10n = dependencies::L10n::load(&meta, root)?;
         let mut building_parts = BTreeSet::new();
+        let mut plants = BTreeSet::new();
         let mut props = BTreeMap::<String, BTreeSet<String>>::new();
         for entry in self
             .jobs
@@ -440,10 +455,38 @@ impl Plan {
                     }
                 }
             }
+            for name in config.iter_tag("husbandry").filter_map(|n| config.get(n, "cleaningAreasFilename")) {
+                if let Ok(file) = local(root, &name) {
+                    let file = file.strip_prefix(root)?.to_owned();
+                    if !self.jobs.contains_key(&file) {
+                        building_parts.insert(file.clone());
+                        jobs.entry(file).or_default();
+                    }
+                }
+            }
+            // Own greenhouse plants: a definition XML that names its scene.
+            for name in config.iter_tag("plant").filter_map(|n| config.get(n, "xmlFilename")) {
+                let Ok(path) = local(root, &name) else {
+                    continue;
+                };
+                let plant = read(&path)?;
+                let scene = plant
+                    .find(plant.root(), "i3dFilename")
+                    .and_then(|n| plant.element_text(n))
+                    .and_then(|v| local(root, v.trim()).ok());
+                if let Some(file) = scene {
+                    let file = file.strip_prefix(root)?.to_owned();
+                    if !self.jobs.contains_key(&file) {
+                        building_parts.insert(file.clone());
+                        jobs.entry(file).or_default();
+                    }
+                }
+                plants.insert(path);
+            }
         }
         shared.building_props(root, old, &paths.data_dir, props)?;
         building_parts.extend(shared.scenes.keys().cloned());
-        let mut dependencies = BTreeSet::new();
+        let mut dependencies = plants;
         let mut bindings = dependencies::Bindings::new();
         let mut hub_colors = BTreeMap::new();
         for entry in self
@@ -529,14 +572,18 @@ impl Plan {
                         }
                     }
                 }
-                "light" => compat::light(&mut aux, &path, &paths.data_dir, &mut log)?,
+                "light" => {
+                    compat::missing_lamp(&mut aux, paths, root, old, &mut shared, &mut log)?;
+                    compat::light(&mut aux, &path, &paths.data_dir, &mut log)?
+                }
                 "powerTakeOff" => {
                     dependencies::pto(&mut aux, root, &mut bindings, &mut jobs, &mut log)?
                 }
-                "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut resolver, &mut log)?,
+                "wheel" => dependencies::wheel(&mut aux, &path, paths, &mut resolver, &mut shared, &mut log)?,
                 "sounds" => {
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
                 }
+                "greenhousePlant" => dependencies::plant(&mut aux),
                 "beaconLight" => dependencies::beacon(&mut aux, &paths.data_dir, &mut log)?,
                 "hub" => {
                     if let Some(color) = aux.find(aux.root(), "color1") {
@@ -562,6 +609,41 @@ impl Plan {
                     "XML angepasst – {}",
                     path.strip_prefix(root)?.display()
                 ));
+            }
+        }
+        for path in &self.purchases {
+            let mut config = read(&root.join(path))?;
+            resolver.apply(&mut config, &mut log)?;
+            let base = config.find(config.root(), "base").unwrap_or(config.root());
+            let text = config
+                .find(base, "filename")
+                .and_then(|n| config.child_nodes(n).first().copied());
+            if let Some(text) = text.filter(|_| {
+                paths.data_dir.join(PURCHASE_SCENE.1.trim_start_matches("$data/")).is_file()
+            }) {
+                config.set_text(text, PURCHASE_SCENE.1);
+            }
+            let scene = Document::parse("<i3D><Scene/></i3D>")?;
+            vehicle_xml::prepare(&mut config, &scene, paths, old, &mut extras, &mut log)?;
+            if let Some(c) = catalog {
+                c.apply_rules(&mut config, &mut log);
+            }
+            changes.insert(path.clone(), config.to_bytes()?);
+            log.push(format!("XML angepasst – {}", path.display()));
+        }
+        // Contract vehicles are grouped by FS22 mission types, FS25 names them "...Mission".
+        for n in meta.iter_tag("missionVehicles").collect::<Vec<_>>() {
+            let Some(file) = meta.get(n, "filename").and_then(|v| local(root, &v).ok()) else {
+                continue;
+            };
+            let missions = read(&file)?;
+            let outdated = missions.iter_tag("mission").any(|m| {
+                missions.get_raw(m, "type").is_some_and(|t| !t.ends_with("Mission"))
+            });
+            if outdated {
+                meta.remove(n)?;
+                log.push("Prüfen – Auftragsfahrzeuge entfernt, FS22-Auftragstypen gibt es in FS25 nicht".into());
+                skip.insert(file);
             }
         }
         for scene in shared.scenes.keys() {
@@ -617,6 +699,8 @@ impl Plan {
                     match kind {
                         Kind::Building => {
                             shared.apply(&mut config);
+                            placeable::markers(&mut config, paths)?;
+                            placeable::simplify_fences(&mut config, &mut log)?;
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
                             vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut log);
@@ -664,7 +748,7 @@ impl Plan {
                     .filter(|&n| xml.get_raw(n, "collisionMask").is_some())
                     .count();
                 if kind == Kind::Building {
-                    collisions(&mut xml, &roles)?;
+                    log.extend(collisions(&mut xml, &roles)?);
                 } else {
                     let mixer = !entries.is_empty() && entries.iter().all(|e|
                         matches!(e.class.as_str(), "mixerWagon" | "drivableMixerWagon"));
@@ -679,6 +763,16 @@ impl Plan {
                 } else {
                     root.to_owned()
                 };
+                // Shared FS22 models name their textures relative to themselves.
+                if let Some(folder) = external.and_then(|p| p.parent()) {
+                    let folder = folder.to_string_lossy().replace('\\', "/");
+                    for n in xml.iter_tag("File").collect::<Vec<_>>() {
+                        let name = xml.get(n, "filename").map(|v| v.replace('\\', "/"));
+                        if let Some(name) = name.filter(|v| !v.starts_with('$') && super::is_plain_path(v)) {
+                            xml.set(n, "filename", &format!("$data/{folder}/{name}"));
+                        }
+                    }
+                }
                 if external.is_some()
                     && xml.iter_tag("File").any(|n| {
                         xml.get_raw(n, "filename")

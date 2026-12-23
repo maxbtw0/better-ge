@@ -35,6 +35,49 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
+/// Built-in FS25 specializations that mods combine into their own building types.
+const SPECIALIZATIONS: &[&str] = &[
+    "farmhouse", "greenhouse", "husbandry", "husbandryAnimals", "husbandryFence", "husbandryFood",
+    "husbandryLiquidManure", "husbandryMeadow", "husbandryMilk", "husbandryPallets", "husbandryStraw",
+    "husbandryWater", "incomePerHour", "infoTrigger", "manureHeap", "objectStorage", "productionPoint",
+    "sellingStation", "silo", "solarPanels", "wardrobe", "workshop",
+];
+
+/// A mod type that only combines built-in specializations of a barn or a plain building.
+fn composed_husbandry(meta: &Document, kind: &str) -> bool {
+    meta.find(meta.root(), "placeableTypes").is_some_and(|types| {
+        meta.children(types).any(|ty| {
+            meta.get_raw(ty, "name") == Some(kind)
+                && meta.get_raw(ty, "className").is_none_or(|c| c == "Placeable")
+                && matches!(
+                    meta.get_raw(ty, "parent"),
+                    Some("simplePlaceable" | "baseHusbandry" | "cowHusbandry" | "pigHusbandry" | "sheepHusbandry")
+                )
+                && meta.children(ty).all(|s| {
+                    meta.tag(s) == "specialization"
+                        && meta.get_raw(s, "name").is_some_and(|n| SPECIALIZATIONS.contains(&n))
+                })
+        })
+    })
+}
+
+/// Adapts the building types of the modDesc to the FS25 type names.
+fn placeable_types(meta: &mut Document, log: &mut Vec<String>) {
+    for ty in meta.iter_tag("type").collect::<Vec<_>>() {
+        if !meta.parent(ty).is_some_and(|p| meta.tag(p) == "placeableTypes") {
+            continue;
+        }
+        let name = meta.get_raw(ty, "name").unwrap_or("?").to_owned();
+        if meta.get_raw(ty, "parent") == Some("cowHusbandry") {
+            meta.set(ty, "parent", "cowHusbandryBarnMilk");
+            log.push(format!("Gebäudetyp {name} · cowHusbandry → cowHusbandryBarnMilk"));
+        }
+        if meta.get_raw(ty, "filename") == Some("$dataS/scripts/vehicles/Vehicle.lua") {
+            meta.set(ty, "filename", "$dataS/scripts/placeables/Placeable.lua");
+        }
+    }
+}
+
 fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
     let r = xml.root();
     let kind = xml.get_raw(r, "type").unwrap_or("");
@@ -69,20 +112,23 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
                         && meta.get_raw(s, "name") == Some("farmhouse"))
             })
         });
+    let composed = xml.find(r, "husbandry").is_some() && composed_husbandry(meta, kind);
     let supported = match kind {
+        "objectStorage" | "siloExtension" | "sellingStation" => xml.find(r, kind).is_some(),
+        "greenhouse" => xml.find(r, kind).is_some() && xml.find(r, "productionPoint").is_some(),
         "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation" => {
             inherited || xml.find(r, kind).is_some()
         }
         "simplePlaceable" | "workshop" | "garageWorkshop" | "garageSolarPanels" => true,
         "productionPoint" if production => true,
-        "sellingStation" | "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
+        "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
         | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
-        _ => silo_house || (production && has("productionPoint")) || (has("silo") && has("husbandry")),
+        _ => silo_house || composed || (production && has("productionPoint")) || (has("silo") && has("husbandry")),
     };
     if xml.tag(r) != "placeable"
         || !supported
-        || (kind != "silo" && !silo_house && !has("silo") && xml.find(r, "silo").is_some())
+        || (kind != "silo" && !silo_house && !composed && !has("silo") && xml.find(r, "silo").is_some())
         || xml.find(r, "storages").is_some()
         || (inherited
             && !matches!(
@@ -108,7 +154,37 @@ fn set_filter(xml: &mut Document, node: i3dxml::NodeId, flags: &CollisionFlags, 
     Ok(())
 }
 
-fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
+/// Group and mask of combinations without a GE preset. Values of the same nodes in FS25 scenes.
+fn combined_filter(role: &str) -> Option<(&'static str, &'static str)> {
+    Some(match role {
+        // Fill node and trigger in one shape, like baleTriggerBunker.
+        "WOOD_FILL_TRIGGER" => ("0x60000000", "0x20000800"),
+        "BALE_FILL_TRIGGER" => ("0x60000000", "0x20040000"),
+        "OBJECT_TRIGGER" => ("0x20000000", "0x50000"),
+        "MOUNT_TRIGGER" => ("0x20000000", "0x20000"),
+        // Only a target for the cursor when selling, never solid.
+        "SELECTION_COL" => ("0x2", "0x1"),
+        _ => return None,
+    })
+}
+
+/// Trigger role of an FS22 mask by its object bits.
+fn trigger_role(mask: u32) -> Option<&'static str> {
+    let bit = |n: u32| mask & (1 << n) != 0;
+    Some(match () {
+        _ if bit(30) => "FILL_TRIGGER",
+        _ if bit(27) => "MOUNT_TRIGGER",
+        _ if bit(20) && bit(21) => "PLAYER_VEHICLE_TRIGGER",
+        _ if bit(20) => "PLAYER_TRIGGER",
+        _ if bit(21) && bit(24) => "OBJECT_TRIGGER",
+        _ if bit(21) => "VEHICLE_TRIGGER",
+        _ if bit(24) => "DYN_OBJECT_TRIGGER",
+        _ => return None,
+    })
+}
+
+fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
     let flags = CollisionFlags::builtin();
     let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
     for id in xml.descendants(scene).collect::<Vec<_>>() {
@@ -160,6 +236,13 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
                 xml.set(id, "collisionFilterMask", "0xfffffbff");
                 continue;
             }
+            if let Some((group, mask)) = combined_filter(role) {
+                xml.remove_attr(id, "collisionMask");
+                xml.set(id, "trigger", "true");
+                xml.set(id, "collisionFilterGroup", group);
+                xml.set(id, "collisionFilterMask", mask);
+                continue;
+            }
             if role != "EXACT_FILL_ROOT_NODE" {
                 if !yes("static") && !yes("kinematic") && !yes("dynamic") {
                     xml.set(id, "static", "true");
@@ -186,18 +269,34 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<()> {
                 (true, 16777216) => "DYN_OBJECT_TRIGGER",
                 (false, 1073741824) => "EXACT_FILL_ROOT_NODE",
                 (true, 1073741824 | 1075838976) => "FILL_TRIGGER",
-                _ => {
-                    return Err(format!(
-                        "Unbekannte FS22-Kollision bei {} (Maske {raw})",
-                        xml.get_raw(id, "name").unwrap_or("?")
-                    )
-                    .into())
+                (false, 256) => "SELECTION_COL",
+                (trigger, _) => {
+                    let name = xml.get_raw(id, "name").unwrap_or("?");
+                    let guess = if trigger {
+                        trigger_role(mask).ok_or_else(|| {
+                            format!("Unbekannte FS22-Kollision bei {name} (Maske {raw})")
+                        })?
+                    } else if yes("dynamic") {
+                        "DYNAMIC_OBJECT"
+                    } else {
+                        "PLACEABLE_BUILDING"
+                    };
+                    notes.push(format!("Prüfen – Kollision {name} (Maske {raw}) als {guess} übernommen"));
+                    guess
                 }
             }
         };
-        set_filter(xml, id, &flags, preset)?;
+        if let Some((group, mask)) = combined_filter(preset) {
+            xml.remove_attr(id, "collisionMask");
+            xml.set(id, "collisionFilterGroup", group);
+            xml.set(id, "collisionFilterMask", mask);
+        } else {
+            set_filter(xml, id, &flags, preset)?;
+        }
     }
-    Ok(())
+    notes.sort();
+    notes.dedup();
+    Ok(notes)
 }
 
 fn texture(path: &Path) -> Option<PathBuf> {

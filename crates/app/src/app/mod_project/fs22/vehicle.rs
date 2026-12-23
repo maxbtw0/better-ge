@@ -33,13 +33,22 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut 
             {
                 "VEHICLE"
             }
+            // Log grabs also used the dynamic object bit, FS25 looks for trees.
+            "16777216"
+                if vehicle
+                    && trigger
+                    && xml.get_raw(n, "name").is_some_and(|s| s.starts_with("logGrab")) =>
+            {
+                "WOOD_TRIGGER"
+            }
+            "2048" if vehicle && trigger => "WOOD_TRIGGER",
             "16781314" | "16777216" if vehicle && trigger => "DYN_OBJECT_TRIGGER",
             "1082130432" | "1075838976" if vehicle && trigger => "FILL_TRIGGER",
             "134225922" | "134225920" if vehicle && !trigger => "FORK",
-            "25178120" | "16789512" if vehicle && !trigger => "PALLET_FLOOR",
+            "25178120" | "16789512" | "16781578" if vehicle && !trigger => "PALLET_FLOOR",
             "10494210" | "8397058" | "16781314" if vehicle && !trigger => "VEHICLE",
             "2109442" | "2105410" | "2105346" | "6303874" | "69218306" if vehicle => "VEHICLE",
-            "4202626" | "8194" if vehicle && xml.get_raw(n, "compoundChild") == Some("true") => {
+            "4202626" | "8194" | "16777216" if vehicle && xml.get_raw(n, "compoundChild") == Some("true") => {
                 "VEHICLE"
             }
             "1073741824" if vehicle && xml.get_raw(n, "trigger") == Some("true") => "FILL_TRIGGER",

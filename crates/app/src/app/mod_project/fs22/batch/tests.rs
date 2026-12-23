@@ -2331,3 +2331,88 @@ fn moving_part_switches_wait_for_loading_and_small_sounds_are_scaled() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn modhub_vehicle_masks_and_categories() -> Result<()> {
+    let mut scene = Document::parse(
+        r#"<i3D><Scene><Shape name="body" dynamic="true" compound="true" collisionMask="2109442">
+        <Shape name="floorCollision" compoundChild="true" collisionMask="16781578"/>
+        <Shape name="tableMoveCol" compoundChild="true" collisionMask="16777216"/>
+        <Shape name="moveTrigger" kinematic="true" trigger="true" collisionMask="2048"/>
+        <Shape name="logGrabTrigger" kinematic="true" trigger="true" collisionMask="16777216"/>
+        <Shape name="baleTrigger" kinematic="true" trigger="true" collisionMask="16777216"/>
+        </Shape></Scene></i3D>"#,
+    )?;
+    vehicle::filters(&mut scene, true, false, &mut vec![])?;
+    let masks = scene
+        .iter_tag("Shape")
+        .map(|n| scene.get_raw(n, "collisionFilterMask").unwrap_or("-"))
+        .collect::<Vec<_>>();
+    assert_eq!(masks, ["0xfe3ffb83", "0xfe3dfb83", "0xfe3ffb83", "0x800", "0x800", "0x40000"]);
+
+    let empty = Document::parse("<i3D><Scene/></i3D>")?;
+    for (old, parts, new) in [
+        ("mowerVehicles", "<motorized/><mower/>", "mowers"),
+        ("miscVehicles", "<motorized/>", "miscDrivables"),
+        ("woodHarvesting", "<motorized/><woodHarvester/>", "forestryHarvesters"),
+        ("woodHarvesting", "<woodHarvester/>", "forestryExcavatorTools"),
+        ("woodHarvesting", "<motorized/><dynamicMountAttacher/>", "forestryForwarders"),
+        ("wood", "<woodCrusher/>", "woodChippers"),
+        ("wood", "<winch/>", "forestryWinches"),
+        ("wood", "<treePlanter/>", "forestryPlanters"),
+        ("wood", "<stumpCutter/>", "forestryStumpCutters"),
+        ("wood", "", "forestryMisc"),
+    ] {
+        let mut doc = Document::parse(&format!(
+            r#"<vehicle type="x"><storeData><category>{old}</category></storeData>{parts}</vehicle>"#
+        ))?;
+        vehicle_xml::prepare(&mut doc, &empty, &PathConfig::default(), Path::new(""), &mut BTreeMap::new(), &mut vec![])?;
+        assert!(doc.write().contains(&format!("<category>{new}</category>")), "{old} {parts}");
+    }
+    Ok(())
+}
+
+#[test]
+fn fs22_only_lamps_tyres_and_purchase_pallets() -> Result<()> {
+    let dir = temp_dir("fs22_only_parts");
+    let (root, data, old) = (dir.join("FS22_Parts"), dir.join("game/data"), dir.join("old/data"));
+    let write = |path: PathBuf, text: &str| -> Result<()> {
+        fs::create_dir_all(path.parent().unwrap())?;
+        Ok(fs::write(path, text)?)
+    };
+    let model = "<i3D><Files/><Materials/><Shapes/><Scene><TransformGroup name=\"a\" nodeId=\"1\"><TransformGroup name=\"b\" nodeId=\"2\"/></TransformGroup></Scene></i3D>";
+    let lights = "shared/assets/lights/lizard";
+    write(root.join("modDesc.xml"), r#"<modDesc descVersion="75"><storeItems><storeItem xmlFilename="v.xml"/><storeItem xmlFilename="multi.xml"/></storeItems><missionVehicles filename="missions.xml"/></modDesc>"#)?;
+    write(root.join("missions.xml"), r#"<missionVehicles><mission type="mow_bale"/></missionVehicles>"#)?;
+    write(root.join("v.xml"), r#"<vehicle type="trailer"><base><filename>v.i3d</filename></base>
+        <sharedLight filename="own.xml"/><sharedLight filename="color.xml"/><sharedLight filename="$data/shared/assets/lights/lizard/side1_left.xml"/>
+        <wheels><wheelConfigurations><wheelConfiguration><wheels><wheel filename="wheel.xml"/></wheels></wheelConfiguration></wheelConfigurations></wheels></vehicle>"#)?;
+    write(root.join("multi.xml"), r#"<vehicle type="multipleItemPurchase"><storeData><category>pallets</category></storeData><base><filename>$data/objects/buyableBales/buyableBale.i3d</filename></base></vehicle>"#)?;
+    write(root.join("v.i3d"), "<i3D><Scene/></i3D>")?;
+    write(root.join("own.xml"), &format!(r#"<light><filename>$data/{lights}/only22.i3d</filename><rootNode node="0"/><defaultLight node="0|0" lightTypes="0"/></light>"#))?;
+    write(root.join("color.xml"), &format!(r#"<light><filename>$data/{lights}/lampRed.i3d</filename><rootNode node="0"/><defaultLight node="0|0" lightTypes="0"/></light>"#))?;
+    write(root.join("wheel.xml"), r#"<wheel><default><tire filename="$data/shared/wheels/tires/x/R15.i3d" nodeLeft="0|0" nodeRight="0|0"/></default></wheel>"#)?;
+    write(old.join(lights).join("only22.i3d"), &model.replace("<Files/>", r#"<Files><File fileId="1" filename="$data/shared/lamp_normal.png"/></Files>"#))?;
+    write(old.join("shared/lamp_normal.dds"), "DDS ")?;
+    // Shared FS22 models also name textures relative to their own folder.
+    write(old.join("shared/wheels/tires/x/R15.i3d"), &model.replace("<Files/>", r#"<Files><File fileId="1" filename="x_normal.png"/></Files>"#))?;
+    write(old.join("shared/wheels/tires/x/x_normal.dds"), "DDS ")?;
+    write(data.join(lights).join("lamp.i3d"), model)?;
+    write(data.join(lights).join("lampRed.xml"), &format!(r#"<light><filename>$data/{lights}/lamp.i3d</filename><staticLightCompound/></light>"#))?;
+    write(data.join(lights).join("side1.xml"), "<light/>")?;
+    write(data.join("objects/multiPurchaseItem/multiPurchaseItem.i3d"), model)?;
+    let dest = dir.join("FS25_Parts");
+    let paths = PathConfig::with_data_dir(&data);
+    Plan::scan(&root.join("modDesc.xml"))?.write(&dest, &paths, &old, false)?;
+    let text = |name: &str| fs::read_to_string(dest.join(name)).unwrap();
+    assert!(text("own.xml").contains(&format!("extraShared/{}/only22.i3d", &lights[7..])), "{}", text("own.xml"));
+    assert!(dest.join(format!("extraShared/{}/only22.i3d", &lights[7..])).is_file());
+    assert!(text("color.xml").contains("/lamp.i3d") && text("color.xml").contains("staticLightCompound"));
+    assert!(text("wheel.xml").contains("extraShared/wheels/tires/x/R15.i3d"));
+    assert!(dest.join("extraTextures/shared/wheels/tires/x/x_normal.dds").is_file());
+    assert!(dest.join("extraTextures/shared/lamp_normal.dds").is_file());
+    assert!(text("v.xml").contains("lizard/side1.xml"));
+    assert!(text("multi.xml").contains("$data/objects/multiPurchaseItem/multiPurchaseItem.i3d"));
+    assert!(!text("modDesc.xml").contains("missionVehicles") && !dest.join("missions.xml").exists());
+    Ok(())
+}

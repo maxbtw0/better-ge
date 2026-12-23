@@ -314,6 +314,15 @@ fn scene_index(value: &str) -> Option<String> {
     })
 }
 
+/// Growth stages of a greenhouse plant use node paths below the first component.
+pub(super) fn plant(xml: &mut Document) {
+    for n in xml.iter().collect::<Vec<_>>() {
+        if let Some(path) = xml.get_raw(n, "node").and_then(scene_index) {
+            xml.set(n, "node", &path);
+        }
+    }
+}
+
 pub(super) fn beacon(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> Result<()> {
     let root = xml.root();
     if xml.find(root, "variations").is_some() {
@@ -492,6 +501,7 @@ pub(super) fn scenes(xml: &Document, root: &Path, bindings: &mut Bindings) -> Re
             | "outerRim"
             | "topArm"
             | "dynamicallyLoadedPart"
+            | "wheelChock"
             | "additional" => {
                 if let Some(name) = xml.get(n, "filename") {
                     if let Some(file) = add(&name)? {
@@ -553,6 +563,7 @@ pub(super) fn wheel(
     path: &Path,
     paths: &PathConfig,
     resolver: &mut Resolver,
+    shared: &mut compat::Shared,
     log: &mut Vec<String>,
 ) -> Result<()> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -580,13 +591,26 @@ pub(super) fn wheel(
                     .is_file())
             .then_some(size)
         }) else {
-            resolver.choose(
-                &format!("$data/shared/wheels/tires/{name}"),
-                None,
+            let source = format!("shared/wheels/tires/{name}");
+            let nodes = ["node", "nodeLeft", "nodeRight"]
+                .into_iter()
+                .filter_map(|key| xml.get_raw(n, key))
+                .collect::<Vec<_>>();
+            let original = shared.include(resolver.root, resolver.old, &source, &nodes)?;
+            let choice = resolver.choose(
+                &format!("$data/{source}"),
+                original.clone(),
                 None,
                 Some("Reifengröße fehlt".into()),
                 log,
             )?;
+            if let Some(dest) = original {
+                if choice == Choice::Keep {
+                    shared.scenes.remove(Path::new(&dest));
+                } else {
+                    xml.set(n, "filename", &dest);
+                }
+            }
             continue;
         };
         let reference = folder.with_file_name(format!("{size}.xml"));
