@@ -86,19 +86,30 @@ pub struct GenerateReport {
     pub notes: Vec<String>,
 }
 
-/// JSON nur aus ASCII: Die i3d ist ISO-8859-1, Namen können aber beliebige Zeichen enthalten.
+/// JSON für ein User Attribute: nur ASCII (die i3d ist ISO-8859-1) und ohne `"`, `&`, `<`, `>`, weil der GE Attributwerte
+/// unmaskiert speichert und die i3d sonst kein gültiges XML mehr ist. Zeichenketten stehen deshalb in `'…'`.
 fn to_json<T: serde::Serialize>(v: &T) -> String {
     let text = serde_json::to_string(v).expect("reine Daten");
     let mut out = String::with_capacity(text.len());
     let mut units = [0u16; 2];
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            c.encode_utf16(&mut units).iter().for_each(|u| out.push_str(&format!("\\u{u:04x}")));
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => out.push('\''),
+            '\\' => match chars.next() {
+                Some('"') => out.push_str("\\u0022"),
+                next => out.extend(['\\'].into_iter().chain(next)),
+            },
+            c if c.is_ascii() && !['\'', '&', '<', '>'].contains(&c) => out.push(c),
+            c => c.encode_utf16(&mut units).iter().for_each(|u| out.push_str(&format!("\\u{u:04x}"))),
         }
     }
     out
+}
+
+/// Gegenstück zu [`to_json`]; liest auch die erste Fassung mit `"`.
+fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    if text.contains('"') { serde_json::from_str(text) } else { serde_json::from_str(&text.replace('\'', "\"")) }.ok()
 }
 
 fn number(v: f32) -> String {
@@ -115,7 +126,7 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 fn to_entity(part: &Part, id: u32, version: u8, name: &str, inverse: Mat4, origin: Vec3) -> Mesh {
-    let coloured = matches!(part.kind, PartKind::Surface | PartKind::Lines);
+    let coloured = part.subsets.iter().any(|(m, _)| matches!(m, Mat::Surface(_) | Mat::Yellow));
     let (mut positions, mut normals, mut tangents, mut uvs, mut colors, mut indices, mut subsets) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for (_, buf) in &part.subsets {
         let g = buf.b.geometry();
@@ -166,9 +177,9 @@ fn to_entity(part: &Part, id: u32, version: u8, name: &str, inverse: Mat4, origi
 
 fn part_attributes(kind: PartKind) -> Vec<(String, String)> {
     let base: &[(&str, &str)] = match kind {
-        // Wie die Straßen der Basegame-Maps: aufs Terrain projiziert, Linien eine Ebene darüber
-        PartKind::Surface => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("terrainDecal", "true"), ("renderedInViewports", "false"), ("decalLayer", "1")],
-        PartKind::Lines => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("terrainDecal", "true"), ("renderedInViewports", "false"), ("decalLayer", "2")],
+        // Aufs Terrain projiziert, Linien eine Ebene darüber. Ohne nonRenderable zeigt der GE das Mesh zusätzlich
+        PartKind::Surface => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "1")],
+        PartKind::Lines => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "2")],
         PartKind::Solid => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("clipDistance", "600"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::Rail => &[("clipDistance", "500"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::RailCollision => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("castsShadows", "false"), ("receiveShadows", "false"), ("nonRenderable", "true")],
@@ -223,7 +234,7 @@ impl MapDocument {
             .zip(attributes)
             .filter_map(|(node, a)| {
                 let text = a.into_iter().find(|a| a.name == ROAD_ATTRIBUTE)?.value;
-                let road = serde_json::from_str(&text).ok()?;
+                let road = from_json(&text)?;
                 Some(RoadRef { node, name: self.name(node), road })
             })
             .collect()
@@ -231,7 +242,7 @@ impl MapDocument {
 
     pub fn road(&self, node: NodeId) -> Option<Road> {
         self.spline(node)?;
-        serde_json::from_str(&self.string_attribute(node, ROAD_ATTRIBUTE)?).ok()
+        from_json(&self.string_attribute(node, ROAD_ATTRIBUTE)?)
     }
 
     pub fn set_road(&mut self, node: NodeId, road: &Road) -> Result<()> {
@@ -243,7 +254,7 @@ impl MapDocument {
 
     pub fn road_network(&self) -> Network {
         let text = self.roads_root().and_then(|r| self.string_attribute(r, ROADS_ATTRIBUTE));
-        text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        text.and_then(|t| from_json(&t)).unwrap_or_default()
     }
 
     pub fn set_road_network(&mut self, net: &Network) -> Result<()> {
@@ -471,6 +482,12 @@ impl MapDocument {
             }
         }
         let mut net = self.road_network();
+        // Erste Fassung der Attribute (mit `"`) ersetzen: Der GE macht daraus beim Speichern ungültiges XML
+        for (node, name, text) in roads.iter().map(|r| (r.node, ROAD_ATTRIBUTE, to_json(&r.road))).chain([(root, ROADS_ATTRIBUTE, to_json(&net))]) {
+            if self.string_attribute(node, name).is_some_and(|t| t.contains('"')) {
+                self.set_user_attribute(node, name, "string", &text)?;
+            }
+        }
         let (layout, used) = self.road_layout(&roads, &net);
         let chosen: Vec<bool> = used.iter().map(|&i| targets.is_none_or(|t| t.contains(&roads[i].node))).collect();
         let mut ranges: Ranges = layout.plans.iter().zip(&chosen).map(|(p, &c)| if c { vec![(0.0, p.path.len())] } else { vec![] }).collect();
@@ -617,6 +634,10 @@ impl MapDocument {
             let mut attrs = vec![("shapeId".to_string(), id.to_string()), ("materialIds".into(), ids.join(",")), ("translation".into(), triple(origin))];
             match old {
                 Some(node) => {
+                    // Übrige Attribute gehören dem Nutzer, aber ein sichtbares Decal-Mesh läge doppelt auf der Projektion
+                    if matches!(part.kind, PartKind::Surface | PartKind::Lines) {
+                        attrs.push(("nonRenderable".into(), "true".into()));
+                    }
                     for (k, v) in attrs {
                         if self.attr(node, &k).as_deref() != Some(&v) {
                             self.execute(Command::SetAttribute { node, name: k, value: Some(v) })?;
@@ -687,7 +708,8 @@ impl MapDocument {
                 let s = net.surface(s);
                 (surface_material(&s.name), true, [s.diffuse, s.normal, s.specular])
             }
-            Mat::White => ("road_markings_white_mat".into(), true, texture_set("mapEU/textures/buildings/infrastructure/roadsSigns")),
+            // Wie im Basegame ohne vertexPaintShader. Neuer Name, damit Maps mit dem alten Material wechseln
+            Mat::White => ("road_lines_white_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/roadsSigns")),
             Mat::Yellow => ("road_markings_yellow_mat".into(), true, texture_set("mapUS/textures/buildings/infrastructure/roadSigns")),
             Mat::Paving => ("road_paving_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/roads")),
             Mat::Rail => ("road_guardrail_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/trafficGuardrail")),

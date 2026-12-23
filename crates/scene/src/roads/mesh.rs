@@ -97,7 +97,26 @@ const WHITE_BAND: [f32; 2] = [138.0 / 512.0, 183.0 / 512.0];
 const YELLOW_BAND: [f32; 2] = [10.0 / 512.0, 110.0 / 512.0];
 /// Verhältnis Band zu sichtbarer Linie.
 const WHITE_SCALE: f32 = 45.0 / 39.0;
-const LINE_REPEAT: f32 = 24.0;
+/// Länge einer Bildwiederholung je Meter Linienbreite: gleiche Pixeldichte längs und quer.
+const WHITE_REPEAT: f32 = 4096.0 / 39.0;
+const YELLOW_REPEAT: f32 = 4096.0 / 100.0;
+/// Breiter Block in `roadsSigns_diffuse` für Haltelinien, Pfeile und Schraffuren (Pixel: links, oben, rechts, unten).
+const PAINT_BLOCK: [f32; 4] = [2200.0, 352.0, 4010.0, 478.0];
+
+/// UV einer weißen Fläche: unverzerrt aus dem breiten Block, lange Seite waagerecht.
+fn paint_uv(p: [Vec3; 4]) -> [Vec2; 4] {
+    let q = p.map(|p| Vec2::new(p.x, p.z));
+    let edge = |k: usize| q[(k + 1) % 4] - q[k];
+    let along = (0..4).map(edge).max_by(|a, b| a.length().total_cmp(&b.length())).unwrap_or(Vec2::X).normalize_or(Vec2::X);
+    let local = q.map(|v| Vec2::new((v - q[0]).dot(along), (v - q[0]).dot(along.perp())));
+    let (lo, hi) = local.iter().fold((local[0], local[0]), |(a, b), &v| (a.min(v), b.max(v)));
+    let size = (hi - lo).max(Vec2::splat(0.01));
+    let [x0, y0, x1, y1] = PAINT_BLOCK;
+    let scale = 270.0f32.min((x1 - x0) / size.x).min((y1 - y0) / size.y);
+    // Ausschnitt je nach Lage verschieben, damit sich Abnutzung nicht sichtbar wiederholt
+    let shift = (q[0].x * 0.37 + q[0].y * 0.61).rem_euclid(1.0) * (x1 - x0 - size.x * scale);
+    local.map(|v| Vec2::new((x0 + shift + (v.x - lo.x) * scale) / 4096.0, (y0 + (v.y - lo.y) * scale) / 512.0))
+}
 /// Bänder in `mapEU/…/roads_diffuse`: Platten, Pflaster, Bordstein.
 const SLABS: [f32; 2] = [0.636, 0.745];
 const COBBLE: [f32; 2] = [0.757, 0.868];
@@ -292,7 +311,7 @@ impl Painter<'_> {
         if b - a < 0.05 {
             return;
         }
-        let ([v0, v1], scale) = if yellow { (YELLOW_BAND, 1.0) } else { (WHITE_BAND, WHITE_SCALE) };
+        let ([v0, v1], scale, repeat) = if yellow { (YELLOW_BAND, 1.0, YELLOW_REPEAT) } else { (WHITE_BAND, WHITE_SCALE, WHITE_REPEAT) };
         let half = width * scale * 0.5;
         let (p, mouths) = (self.p, &self.mouths);
         let rows = p.stations(a, b, 1.5).into_iter().map(|s| {
@@ -301,7 +320,7 @@ impl Painter<'_> {
             if inside_mouth(mouths, s, l0) || inside_mouth(mouths, s, l1) {
                 return None;
             }
-            let u = s / LINE_REPEAT;
+            let u = s / (repeat * width);
             Some(vec![Vertex { p: l0, n: Vec3::Y, uv: Vec2::new(u, v0), alpha: 1.0 }, Vertex { p: l1, n: Vec3::Y, uv: Vec2::new(u, v1), alpha: 1.0 }])
         });
         let rows: Vec<_> = rows.collect();
@@ -330,9 +349,7 @@ impl Painter<'_> {
     fn shape(&mut self, s: f32, lat: f32, toward: f32, quad: [[f32; 2]; 4]) {
         let p = self.p;
         let pts = quad.map(|[x, y]| point(p, s + x * toward, lat + y * toward, 0.04));
-        let v = (WHITE_BAND[0] + WHITE_BAND[1]) * 0.5;
-        let uv = [[0.0, -0.01], [0.02, -0.01], [0.02, 0.01], [0.0, 0.01]].map(|[u, w]| Vec2::new(0.3 + u, v + w));
-        self.white.quad(pts, Vec3::Y, uv);
+        self.white.quad(pts, Vec3::Y, paint_uv(pts));
     }
 
     /// Abbiegepfeil; `turn` −1 = links, +1 = rechts.
@@ -352,9 +369,7 @@ impl Painter<'_> {
                 let (x0, x1) = (s - m * 0.7, s + m * 0.7);
                 if x0 > a && x1 + 0.35 < b {
                     let q = [(x0, -m), (x0 + 0.35, -m), (x1 + 0.35, m), (x1, m)].map(|(s, l)| point(p, s, l.clamp(-p.median(s) * 0.5, p.median(s) * 0.5), 0.04));
-                    let v = (WHITE_BAND[0] + WHITE_BAND[1]) * 0.5;
-                    let u = s / LINE_REPEAT;
-                    self.white.quad(q, Vec3::Y, [[0.0, -0.01], [0.02, -0.01], [0.02, 0.01], [0.0, 0.01]].map(|[x, y]| Vec2::new(u + x, v + y)));
+                    self.white.quad(q, Vec3::Y, paint_uv(q));
                 }
             }
             s += 2.0;
@@ -383,8 +398,7 @@ impl Painter<'_> {
         while x + dash <= length + 1e-3 {
             let (l0, l1) = (lat[0] + sign * x, lat[0] + sign * (x + dash));
             let q = [place(l0, STOP_DISTANCE), place(l1, STOP_DISTANCE), place(l1, STOP_DISTANCE + depth), place(l0, STOP_DISTANCE + depth)];
-            let v = (WHITE_BAND[0] + WHITE_BAND[1]) * 0.5;
-            self.white.quad(q, Vec3::Y, [[0.0, -0.01], [0.04, -0.01], [0.04, 0.01], [0.0, 0.01]].map(|[u, w]| Vec2::new(0.3 + u, v + w)));
+            self.white.quad(q, Vec3::Y, paint_uv(q));
             x += dash + gap.max(0.01);
         }
     }

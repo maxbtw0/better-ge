@@ -36,6 +36,15 @@ fn free_spot(map: &MapDocument) -> Vec2 {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Straßen einer schon vorhandenen (z. B. im GE gespeicherten) T20-Map neu erzeugen
+    if std::env::args().any(|a| a == "--regenerate") {
+        let file = Path::new("tests/T20_roads/mapUS.i3d");
+        let mut map = MapDocument::open(file)?;
+        map.load_heightmap()?;
+        println!("{} Straßen, {:?}", map.roads().len(), map.generate_roads(None, false)?);
+        map.save(file)?;
+        return Ok(());
+    }
     let out = Path::new("tests/T20_roads");
     if out.exists() {
         std::fs::remove_dir_all(out)?;

@@ -5,7 +5,8 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 `crates/app/src/road_overlay.rs`, Fenster: `crates/app/src/panels/road_toolkit.rs`.
 
 ## Aufbau in der Szene
-- `map` → `roads` (wird angelegt, falls nötig). Einstellungen liegen als JSON (nur ASCII) in UserAttributes:
+- `map` → `roads` (wird angelegt, falls nötig). Einstellungen liegen als JSON in UserAttributes, nur ASCII
+  und mit `'` statt `"` (siehe `docs/format/i3d-scene.md`, UserAttributes):
   `roads.roadToolkit` = Netz (Linksverkehr, eigene Beläge, Kreuzungen), `roads/splines/<name>.road` = Straße.
 - Erzeugt wird in direkte Kinder von `roads` (`roadSource` = Straßen-ID, bei Kreiseln `roadJunction` = Mitte).
 - Entscheidungen des Nutzers: Eine verschobene Straße springt beim Generieren an die Spline zurück. Hängt sie woanders
@@ -15,8 +16,9 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   Spiel sie nur dort liest **[verifiziert an mapUS]**. Fehlt der Node, entsteht er unter `gameplay`.
 
 ## Bausteine
-- **Fahrbahn und Linien:** terrainDecal-Meshes wie im Basegame (`vertexPaintShader`, Variation
-  `alphaNoise_terrainFormat`, decalLayer 1 bzw. 2). Vorhandene Materialien `road_*_mat` werden wiederverwendet,
+- **Fahrbahn und Linien:** terrainDecal-Meshes mit `nonRenderable="true"` (sonst zeigt der GE Mesh und Projektion),
+  decalLayer 1 bzw. 2. Fahrbahn: `vertexPaintShader`, Variation `alphaNoise_terrainFormat`. Weiße Linien wie im
+  Basegame ohne Custom Shader. Vorhandene Materialien `road_*_mat` werden wiederverwendet,
   Anpassungen im Material-Fenster bleiben also erhalten.
 - **Kreuzungen:** Straßenende auf einer anderen Straße → T, zwei Straßen schneiden sich → X, beliebiger Winkel. Die
   höhere Straßenart läuft durch. Links-/Rechtsabbieger je Zufahrt, Bauart Kreisverkehr. Die Einstellungen finden ihre

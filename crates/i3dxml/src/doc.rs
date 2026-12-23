@@ -166,6 +166,40 @@ fn find(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
     None
 }
 
+/// Escapes quotes, `<` and bare `&` in the values of `<Attribute …/>` lines; `None` if there are none.
+fn escape_user_attributes(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let value = line.trim_start().starts_with("<Attribute ").then(|| {
+            let start = line.find(" value=\"")? + 8;
+            let end = line.rfind("\"/>").filter(|&e| e >= start)?;
+            Some((start, end))
+        });
+        let Some((start, end)) = value.flatten().filter(|&(a, b)| line[a..b].contains(['"', '<', '&'])) else {
+            out.push_str(line);
+            continue;
+        };
+        out.push_str(&line[..start]);
+        let raw = &line[start..end];
+        for (i, c) in raw.char_indices() {
+            let entity = || ["&quot;", "&amp;", "&lt;", "&gt;", "&apos;", "&#"].iter().any(|e| raw[i..].starts_with(e));
+            match c {
+                '"' => out.push_str("&quot;"),
+                '<' => out.push_str("&lt;"),
+                '&' if !entity() => out.push_str("&amp;"),
+                c => {
+                    out.push(c);
+                    continue;
+                }
+            }
+            changed = true;
+        }
+        out.push_str(&line[end..]);
+    }
+    changed.then_some(out)
+}
+
 impl Document {
     // ------------------------------------------------------------------ IO
 
@@ -190,8 +224,18 @@ impl Document {
     }
 
     /// Parse raw file bytes (iso-8859-1: every byte is one char).
+    ///
+    /// GE 10.0.14 writes user attribute values without escaping, so a value containing quotes makes the file it
+    /// saves malformed. Such values are escaped again; every other error is reported as is.
     pub fn from_bytes(bytes: &[u8]) -> Result<Document, ParseError> {
-        Document::parse(latin1::decode(bytes))
+        let error = match Document::parse(latin1::decode(bytes)) {
+            Ok(doc) => return Ok(doc),
+            Err(e) => e,
+        };
+        match escape_user_attributes(&latin1::decode(bytes)) {
+            Some(text) => Document::parse(text).map_err(|_| error),
+            None => Err(error),
+        }
     }
 
     /// Parse an XML file other than an i3d: UTF-8 if it is valid UTF-8 (for pure ASCII the declared encoding

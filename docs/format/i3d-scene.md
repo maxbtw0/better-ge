@@ -86,6 +86,9 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
     bisher. Test `render_sync::tests::terrain_decal_shapes_follow_non_renderable`. GE-Bestätigung offen.
   - Schatten-Proxys (`renderedInViewports="false"` + `castsShadows="true"`, z. B. `proxyMesh` der Bäume) werden
     ausgeblendet [H, siehe `shaders.md`]; terrainDecals sind davon ausgenommen.
+- **UserAttributes [GE, T20]:** GE 10.0.14 speichert Attributwerte **unmaskiert**. Enthält ein Wert `"`, ist die
+  gespeicherte i3d kein gültiges XML mehr. Eigene Werte daher ohne `"` (und vorsorglich ohne `&`, `<`, `>`) schreiben.
+  `i3dxml::Document::from_bytes` maskiert solche `<Attribute>`-Zeilen beim Laden nach.
 - **LOD [H]:** `TransformGroup lodDistance="d0 d1 …"` – Kind *i* (Scene-Node-Reihenfolge) ist aktiv, wenn der Abstand
   Kamera → Weltposition der LOD-Gruppe in `[d_i, d_{i+1})` liegt (letztes Kind bis ∞); gilt für den ganzen Teilbaum
   des Kindes. mapUS: 21.300 LOD-Gruppen, meist `"0 15"`/`"0 25"` mit LOD0/LOD1.

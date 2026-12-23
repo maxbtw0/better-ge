@@ -458,3 +458,128 @@ fn editing_points_keeps_sections_in_place() {
     same(&map, "ersten Punkt gelöscht");
     assert_eq!(map.road_path(node).unwrap().len().round(), 160.0);
 }
+
+/// Bugreport: Im GE waren Mesh und Projektion gleichzeitig zu sehen.
+#[test]
+fn decals_hide_their_mesh_and_lines_lie_on_top() {
+    let (_dir, mut map) = make_map("decal_attributes");
+    t_junction(&mut map, 90.0);
+    map.generate_roads(None, false).unwrap();
+    let get = |part_name: &str, a: &str| map.attr(part(&map, "road01", part_name).unwrap(), a);
+    for p in ["surface", "markings"] {
+        assert_eq!(get(p, "terrainDecal").as_deref(), Some("true"), "{p}");
+        assert_eq!(get(p, "nonRenderable").as_deref(), Some("true"), "{p}");
+    }
+    let layer = |p: &str| get(p, "decalLayer").unwrap().parse::<i32>().unwrap();
+    assert!(layer("markings") > layer("surface"));
+}
+
+/// Wie im Basegame: weiße Linien ohne vertexPaintShader, auch wenn die Map noch das alte Material hat.
+#[test]
+fn white_lines_use_a_plain_material() {
+    let (_dir, mut map) = make_map("line_material");
+    t_junction(&mut map, 90.0);
+    map.generate_roads(None, false).unwrap();
+    let node = part(&map, "road01", "markings").unwrap();
+    let id: u32 = map.attr(node, "materialIds").unwrap().parse().unwrap();
+    let material = map.materials().into_iter().find(|m| m.material_id == id).unwrap().node;
+    assert_eq!(map.attr(material, "customShaderId"), None);
+    assert_eq!(map.attr(material, "customShaderVariation"), None);
+}
+
+/// Bugreport: Pfeile, Schraffuren und Haltelinien zogen einen schmalen Texturstreifen in die Breite.
+#[test]
+fn line_textures_are_not_stretched() {
+    let (_dir, mut map) = make_map("line_texture");
+    let (main, _) = t_junction(&mut map, 90.0);
+    let mut road = map.road(main).unwrap();
+    road.sections.push(Section { kind: SectionKind::Island { width: 3.0, taper: 15.0, raised: false }, side: Side::Both, from: 0.1, to: 0.7 });
+    map.set_road(main, &road).unwrap();
+    let mut net = map.road_network();
+    let j = map.road_junctions()[0].clone();
+    let mut settings = scene::roads::Junction { control: Control::Stop, ..j.settings.clone() };
+    for forward in [true, false] {
+        settings.set_arm(ArmSettings { road: road.id, forward, left: true, right: true, length: 25.0 });
+    }
+    net.set_junction(settings);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let mut checked = 0;
+    for name in ["road01", "road02"] {
+        let node = part(&map, name, "markings").unwrap();
+        let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
+        let uvs = m.uvs[0].as_ref().unwrap();
+        let idx: Vec<usize> = m.indices.as_u32().iter().map(|&i| i as usize).collect();
+        for t in idx.chunks(3) {
+            let p = |k: usize| Vec3::from(m.positions[t[k]]);
+            let uv = |k: usize| Vec2::new(uvs[t[k]][0] * 4096.0, uvs[t[k]][1] * 512.0);
+            let (e1, e2) = (p(1) - p(0), p(2) - p(0));
+            if e1.cross(e2).length() < 1e-3 {
+                continue;
+            }
+            // Pixel je Meter längs und quer zur ersten Kante
+            let x = e1.normalize();
+            let y = (e2 - x * e2.dot(x)).normalize();
+            let du = (uv(1) - uv(0)) / e1.length();
+            let dv = (uv(2) - uv(0) - du * e2.dot(x)) / e2.dot(y);
+            let (a, b, c) = (du.length_squared(), dv.length_squared(), du.dot(dv));
+            let d = ((a - b).powi(2) + 4.0 * c * c).sqrt();
+            let ratio = ((a + b + d) / (a + b - d).max(1e-6)).sqrt();
+            assert!(ratio < 1.6, "{name}: Textur {ratio:.1}-fach verzerrt bei {}", p(0));
+            checked += 1;
+        }
+    }
+    assert!(checked > 100);
+}
+
+/// Der GE speichert Attributwerte unmaskiert: Anführungszeichen machten die i3d unlesbar.
+#[test]
+fn settings_survive_saving_in_ge() {
+    let (dir, mut map) = make_map("ge_save");
+    let (main, _) = t_junction(&mut map, 90.0);
+    let mut net = map.road_network();
+    net.surfaces.push(Surface { name: "Bäcker's \"Straße\" <a> & b\\c".into(), ..builtin_surfaces().remove(0) });
+    map.set_road_network(&net).unwrap();
+    let road = Road { surface: net.surfaces[0].name.clone(), ..map.road(main).unwrap() };
+    map.set_road(main, &road).unwrap();
+    map.save(dir.join("t.i3d")).unwrap();
+    let text = std::fs::read_to_string(dir.join("t.i3d")).unwrap();
+    let line = |name: &str| text.lines().find(|l| l.contains(&format!("<Attribute name=\"{name}\""))).unwrap().to_string();
+    for name in ["road", "roadToolkit"] {
+        assert!(!line(name).contains(['&']), "maskiertes Zeichen: {}", line(name));
+        assert_eq!(line(name).matches('"').count(), 6, "{}", line(name));
+    }
+    let again = open(&dir.join("t.i3d"));
+    assert_eq!(again.road_network(), net);
+    assert!(again.roads().iter().any(|r| r.road == road));
+
+    // Erste Fassung (JSON mit doppelten Anführungszeichen), im GE gespeichert
+    let old = serde_json::to_string(&Road::default()).unwrap();
+    let l = line("road");
+    let start = l.find("value=\"").unwrap() + 7;
+    let broken = text.replace(&l, &format!("{}{old}\"/>", &l[..start]));
+    std::fs::write(dir.join("old.i3d"), broken).unwrap();
+    std::fs::copy(dir.join("t.i3d.shapes"), dir.join("old.i3d.shapes")).unwrap();
+    let mut map = open(&dir.join("old.i3d"));
+    assert!(map.roads().iter().any(|r| r.road == Road::default()));
+    map.load_heightmap().unwrap();
+    map.generate_roads(None, false).unwrap();
+    map.save(dir.join("old.i3d")).unwrap();
+    assert!(!std::fs::read_to_string(dir.join("old.i3d")).unwrap().contains("&quot;"), "alte Schreibweise bleibt stehen");
+}
+
+/// Straßen aus der ersten Fassung hatten „Nicht darstellbar“ nicht; Generieren holt das nach.
+#[test]
+fn regenerating_hides_the_mesh_of_older_roads() {
+    let (_dir, mut map) = make_map("older_roads");
+    t_junction(&mut map, 90.0);
+    map.generate_roads(None, false).unwrap();
+    let node = part(&map, "road01", "surface").unwrap();
+    for (name, value) in [("nonRenderable", None), ("clipDistance", Some("700".to_string()))] {
+        map.execute(Command::SetAttribute { node, name: name.into(), value }).unwrap();
+    }
+    map.generate_roads(None, false).unwrap();
+    let node = part(&map, "road01", "surface").unwrap();
+    assert_eq!(map.attr(node, "nonRenderable").as_deref(), Some("true"));
+    assert_eq!(map.attr(node, "clipDistance").as_deref(), Some("700"), "eigene Werte bleiben");
+}

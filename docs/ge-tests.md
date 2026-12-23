@@ -436,3 +436,8 @@ X-Kreuzung, Kreisverkehr mit Feldweg, Gehweg, Leitplanke, Verkehrsinsel, Leitpfo
 3. In GE speichern und in Better GE öffnen: Zeigt das Road Toolkit noch alle Straßen (JSON-Attribute erhalten)?
 4. Im Spiel: Fährt der Verkehr auf den neuen Straßen, biegt er ab und fährt er durch den Kreisel?
 5. Im Spiel: Mit Bodentextur Beton/Asphalt unter der Straße entstehen keine Reifenspuren?
+
+Ergebnis 1 (2026-12-23, GE 10.0.14): lädt ohne grobe Fehler, Attribute werden angezeigt. Beim Speichern schrieb der GE
+die JSON-Anführungszeichen unmaskiert, die i3d war danach ungültiges XML → andere Schreibweise, Reparatur beim Laden.
+Mesh und Projektion waren doppelt zu sehen → `nonRenderable`. Weiße Linien fehlerhaft → Material und UV korrigiert.
+Nachtest offen: `make_t20 --regenerate` erneuert die Straßen einer vorhandenen T20-Map.
