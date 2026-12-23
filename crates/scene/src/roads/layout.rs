@@ -1,9 +1,12 @@
 //! Straßennetz: Kreuzungen finden und Querschnitte längs jeder Straße bestimmen (Breite, Mittelstreifen,
 //! Abbiegestreifen, Eckausrundungen, Höhen). Reine Geometrie ohne Zugriff aufs Dokument.
 
+use std::sync::Arc;
+
 use glam::Vec2;
 
 use super::path::{right, Path};
+use super::profile::{probe, Terrain};
 use super::{Control, Junction, JunctionKind, LineStyle, Network, Road, RoadKind, SectionKind, SNAP};
 
 /// Zwei Straßen mit mehr Höhenunterschied kreuzen sich nicht (Brücke, m).
@@ -77,6 +80,14 @@ pub(crate) struct OuterLane {
     pub toward: f32,
 }
 
+/// Abbiegepfeil auf dem normalen Fahrstreifen, wenn er nur einer Richtung dient. `turn` −1 = links, +1 = rechts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LaneArrow {
+    pub shape: Widening,
+    pub toward: f32,
+    pub turn: f32,
+}
+
 /// Eckausrundung am Ende einer Zufahrt. `d` = Abstand von der Kreuzungsmitte.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Flare {
@@ -88,7 +99,7 @@ pub(crate) struct Flare {
     /// Ab hier zur Mitte hin liegt der Rand in der anderen Fahrbahn; volle Breite `full`.
     bend: f32,
     pub full: f32,
-    radius: f32,
+    pub radius: f32,
 }
 
 impl Flare {
@@ -132,23 +143,45 @@ pub(crate) struct Gap {
 }
 
 /// Bis wohin eine Zufahrt reicht.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Mouth {
-    /// Gerade parallel zu `dir` durch die Kreuzungsmitte, Rand im Abstand `edge` auf der Seite `normal`.
-    Line { normal: Vec2, edge: f32 },
+    /// Gerade durch die Kreuzungsmitte, der Rand liegt auf der Seite `normal`. `edges` = sein Abstand je Meter längs
+    /// `along` ab −[`MOUTH_SPAN`]: Mit Abbiegestreifen auf nur einer Seite ist die Fahrbahn links und rechts der
+    /// Einmündung verschieden breit.
+    Line { normal: Vec2, along: Vec2, edges: Arc<[f32]> },
     /// Kreis um die Mitte.
     Circle { radius: f32 },
     /// Bis zur Mitte (gleichrangige Zufahrten).
     Centre,
 }
 
+/// Halbe Länge, über die der Rand der durchgehenden Fahrbahn abgetastet ist (m).
+const MOUTH_SPAN: i32 = 60;
+
+fn sampled(edges: &[f32], x: f32) -> f32 {
+    let x = (x + MOUTH_SPAN as f32).clamp(0.0, (edges.len() - 1) as f32);
+    let i = (x as usize).min(edges.len() - 2);
+    edges[i] + (edges[i + 1] - edges[i]) * (x - i as f32)
+}
+
 impl Mouth {
     /// Abstand von `p` (relativ zur Mitte) zum Rand der durchgehenden Fahrbahn, negativ = darin.
     pub fn distance(&self, p: Vec2) -> f32 {
-        match *self {
-            Mouth::Line { normal, edge } => p.dot(normal) - edge,
+        match self {
+            Mouth::Line { normal, along, edges } => p.dot(*normal) - sampled(edges, p.dot(*along)),
             Mouth::Circle { radius } => p.length() - radius,
             Mouth::Centre => p.length(),
+        }
+    }
+
+    /// Mit geradem Rand auf Höhe der breitesten Stelle vor der Einmündung (für Wartelinien).
+    pub fn straight(&self, half: f32) -> Mouth {
+        match self {
+            Mouth::Line { normal, along, edges } => {
+                let widest = (-4..=4).map(|k| sampled(edges, k as f32 * half * 0.25)).fold(0.0, f32::max);
+                Mouth::Line { normal: *normal, along: *along, edges: Arc::from([widest, widest]) }
+            }
+            other => other.clone(),
         }
     }
 
@@ -156,8 +189,17 @@ impl Mouth {
     pub fn clip(&self, p: Vec2, dir: Vec2) -> Vec2 {
         match *self {
             Mouth::Line { normal, .. } => {
-                let d = self.distance(p) + OVERLAP;
-                if d < 0.0 { p - dir * (d / dir.dot(normal).max(0.2)) } else { p }
+                let slope = dir.dot(normal).max(0.2);
+                let mut p = p;
+                // Beim Schieben ändert sich bei schrägen Zufahrten die Lage längs und damit der Rand
+                for _ in 0..6 {
+                    let d = self.distance(p) + OVERLAP;
+                    if d >= -1e-3 {
+                        break;
+                    }
+                    p -= dir * (d / slope);
+                }
+                p
             }
             Mouth::Circle { radius } => {
                 let r = (radius - OVERLAP).max(0.1);
@@ -198,6 +240,10 @@ pub struct JunctionInfo {
     pub height: f32,
     pub arms: Vec<Arm>,
     pub settings: Junction,
+    /// Ecken, um die ein Gehweg laufen kann.
+    pub corners: Vec<super::WalkCorner>,
+    /// Breite des Gehwegs am Außenrand eines Kreisels (m).
+    pub(crate) walk: f32,
 }
 
 /// Abbiegerichtung an einer Kreuzung.
@@ -270,9 +316,22 @@ pub(crate) struct Plan {
     pub gaps: Vec<Gap>,
     /// (Kreuzung, Zufahrt), nach Lage sortiert.
     pub nodes: Vec<(usize, usize)>,
+    pub arrows: Vec<LaneArrow>,
+    /// Hier übernimmt eine Gehweg-Ecke: (Seite, Anfang, Ende). Der Gehweg der Straße selbst endet davor ohne Rampe.
+    pub walk_cuts: Vec<(usize, f32, f32)>,
+    /// Gehweg außerhalb der Abschnitte: (Seite, Anfang, Ende, Breite).
+    pub walk_extra: Vec<(usize, f32, f32, f32)>,
+    /// Maße anliegender Kreisel, damit eine Änderung daran als neuer Geländestand zählt.
+    pub rings: Vec<f32>,
+    /// Kreuzung am Anfang bzw. Ende: Mitte und Richtung zur eigenen Seite.
+    pub joined: [Option<(Vec2, Vec2)>; 2],
 }
 
 impl Plan {
+    pub fn plain(road: Road, path: Path, h: Vec<f32>) -> Plan {
+        Plan { road, path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![], arrows: vec![], walk_cuts: vec![], walk_extra: vec![], rings: vec![], joined: [None; 2] }
+    }
+
     pub fn half(&self) -> f32 {
         self.road.width.clamp(1.5, 40.0) * 0.5
     }
@@ -308,7 +367,8 @@ impl Plan {
         let t = self.path.t_at(s);
         let walk = self.road.sections.iter().filter(|x| x.side.indices().contains(&side) && t >= x.from && t <= x.to);
         let walk = walk.filter_map(|x| if let SectionKind::Sidewalk { width, .. } = x.kind { Some(width + 0.3) } else { None });
-        self.edge(s, side) + walk.fold(0.0, f32::max)
+        let extra = self.walk_extra.iter().filter(|x| x.0 == side && s >= x.1 && s <= x.2).map(|x| x.3 + 0.3);
+        self.edge(s, side) + walk.chain(extra).fold(0.0, f32::max)
     }
 
     pub fn height(&self, s: f32) -> f32 {
@@ -358,11 +418,14 @@ impl Plan {
 pub(crate) struct RoadInput {
     pub road: Road,
     pub path: Path,
+    /// Ursprüngliches Gelände je Achspunkt, soweit bekannt.
+    pub natural: Vec<Option<f32>>,
 }
 
 pub(crate) struct Layout {
     pub plans: Vec<Plan>,
     pub junctions: Vec<JunctionInfo>,
+    pub walks: Vec<super::walk::Strip>,
 }
 
 /// Eine Berührung: Straße, Bogenlänge, Ende der Straße.
@@ -449,9 +512,29 @@ fn find_junctions(roads: &[RoadInput], net: &Network) -> Vec<JunctionInfo> {
             None if touches.len() > 2 => touches.iter().map(|t| roads[t.0].path.at(t.1).0).sum::<Vec2>() / touches.len() as f32,
             None => pos,
         };
-        out.push(JunctionInfo { pos, height: 0.0, arms, settings: net.junction_at(pos) });
+        out.push(JunctionInfo { pos, height: 0.0, arms, settings: net.junction_at(pos), corners: Vec::new(), walk: 0.0 });
     }
     out
+}
+
+/// Verlängert Straßen, die kurz vor der Kreuzungsmitte enden, bis dorthin: Alle Maße der Kreuzung zählen ab der Mitte.
+fn reach_centres(roads: &mut [RoadInput], junctions: &[JunctionInfo]) -> bool {
+    let mut any = false;
+    for j in junctions.iter().filter(|j| !j.is_joint()) {
+        for a in &j.arms {
+            let r = &mut roads[a.road];
+            let at_end = if a.out > 0.0 { a.s < 0.01 } else { a.s > r.path.len() - 0.01 };
+            if !at_end || r.path.closed || (r.path.at(a.s).0 - j.pos).dot(a.dir) < 0.3 {
+                continue;
+            }
+            r.path.extend_to(j.pos, a.out > 0.0);
+            if !r.natural.is_empty() {
+                r.natural.insert(if a.out > 0.0 { 0 } else { r.natural.len() }, None);
+            }
+            any = true;
+        }
+    }
+    any
 }
 
 /// Das durchgehende Zufahrtenpaar: möglichst gerade, hoher Rang, dieselbe Straße.
@@ -474,14 +557,17 @@ fn choose_through(arms: &[Arm], roads: &[RoadInput]) -> Option<(usize, usize)> {
 }
 
 /// Seite der Spline, auf der `d` von der Zufahrt aus liegt.
-fn side_of(arm: &Arm, d: Vec2) -> usize {
+pub(crate) fn side_of(arm: &Arm, d: Vec2) -> usize {
     ((right(arm.dir * arm.out).dot(d)) > 0.0) as usize
 }
 
 impl Layout {
     /// `terrain`: Geländehöhe an x/z.
-    pub fn new(roads: Vec<RoadInput>, net: &Network, terrain: &dyn Fn(Vec2) -> Option<f32>) -> Layout {
+    pub fn new(mut roads: Vec<RoadInput>, net: &Network, terrain: Terrain) -> Layout {
         let mut junctions = find_junctions(&roads, net);
+        if reach_centres(&mut roads, &junctions) {
+            junctions = find_junctions(&roads, net);
+        }
         for j in &mut junctions {
             if !j.is_roundabout() {
                 if let Some((a, b)) = choose_through(&j.arms, &roads) {
@@ -493,8 +579,8 @@ impl Layout {
         let mut plans: Vec<Plan> = roads
             .into_iter()
             .map(|r| {
-                let h = base_heights(&r.road, &r.path, terrain);
-                Plan { road: r.road, path: r.path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![] }
+                let h = base_heights(&r.road, &r.path, &r.natural, terrain);
+                Plan::plain(r.road, r.path, h)
             })
             .collect();
         for (n, j) in junctions.iter().enumerate() {
@@ -513,8 +599,22 @@ impl Layout {
         for j in &mut junctions {
             add_corners(j, &mut plans);
         }
-        let mut out = Layout { plans, junctions };
+        let mut out = Layout { plans, junctions, walks: Vec::new() };
         out.match_heights();
+        super::walk::add_walks(&mut out);
+        for a in out.junctions.iter().filter(|j| !j.is_joint()).flat_map(|j| j.arms.iter().map(move |a| (j.pos, a))) {
+            let (pos, a) = a;
+            let p = &mut out.plans[a.road];
+            let end = [0.0, p.path.len()].iter().position(|s| (a.s - s).abs() < 0.01);
+            if let (Some(k), false) = (end, p.path.closed) {
+                p.joined[k] = Some((pos, if let Some(Mouth::Line { normal, .. }) = &a.mouth { *normal } else { a.dir }));
+            }
+        }
+        for j in out.junctions.iter().filter(|j| j.is_roundabout()) {
+            for a in &j.arms {
+                out.plans[a.road].rings.extend([j.ring_radius(), j.walk, j.height]);
+            }
+        }
         out
     }
 
@@ -568,22 +668,18 @@ fn self_height(h: &[f32], path: &Path, s: f32) -> f32 {
     h[i] + (h[i + 1] - h[i]) * f
 }
 
+/// Gelände unter der Achse vor dem ersten Generieren.
+pub(crate) fn natural_heights(road: &Road, path: &Path, known: &[Option<f32>], terrain: Terrain) -> Vec<f32> {
+    let at = |i: usize| known.get(i).copied().flatten().or_else(|| probe(terrain, path.p[i], road.width)).unwrap_or(path.y[i]);
+    (0..path.p.len()).map(at).collect()
+}
+
 /// Höhenverlauf der Achse: geglättetes Gelände oder die Spline selbst.
-fn base_heights(road: &Road, path: &Path, terrain: &dyn Fn(Vec2) -> Option<f32>) -> Vec<f32> {
+fn base_heights(road: &Road, path: &Path, known: &[Option<f32>], terrain: Terrain) -> Vec<f32> {
     if !road.ground.follow_terrain {
         return path.y.clone();
     }
-    let raw: Vec<f32> = path
-        .p
-        .iter()
-        .zip(&path.dir)
-        .zip(&path.y)
-        .map(|((&p, &d), &y)| {
-            let r = right(d) * road.width * 0.35;
-            let samples: Vec<f32> = [p, p + r, p - r].into_iter().filter_map(terrain).collect();
-            if samples.is_empty() { y } else { samples.iter().sum::<f32>() / samples.len() as f32 }
-        })
-        .collect();
+    let raw = natural_heights(road, path, known, terrain);
     let span = road.ground.smoothing.clamp(0.0, 200.0);
     if span < 0.5 {
         return raw;
@@ -613,7 +709,7 @@ fn base_heights(road: &Road, path: &Path, terrain: &dyn Fn(Vec2) -> Option<f32>)
 
 fn add_islands(p: &mut Plan) {
     for x in &p.road.sections {
-        let SectionKind::Island { width, taper, raised } = x.kind else { continue };
+        let SectionKind::Island { width, taper, raised, .. } = x.kind else { continue };
         let (a, b) = (p.path.s_at(x.from), p.path.s_at(x.to));
         let taper = taper.clamp(0.0, (b - a) * 0.5);
         p.medians.push(Median {
@@ -631,6 +727,8 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
         return;
     }
     let lane = |p: &Plan| (p.road.width / f32::from(p.road.lanes.max(1))).min(3.5);
+    // Rechtsabbieger an der durchgehenden Straße: Der breitere Rand läuft innerhalb der Einmündung aus
+    let across = j.arms.iter().filter(|a| !a.through).map(|a| plans[a.road].half()).fold(0.0, f32::max);
     // Bereich ab der Mitte nach außen, voll bis `length` hinter dem Rand der Kreuzung
     let shape = |arm: &Arm, length: f32, taper: f32, width: f32| {
         let (a, b) = (arm.s, arm.s + arm.out * length);
@@ -647,11 +745,18 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
         let set = j.settings.arm(arm.road_id, arm.out > 0.0);
         let (left, right) = (set.left && j.has_turn(i, Turn::Left), set.right && j.has_turn(i, Turn::Right));
         let (inner, mut outer) = if left_hand { (right, left) } else { (left, right) };
+        let both = inner && outer;
+        let sides = if left_hand { (Turn::Right, Turn::Left) } else { (Turn::Left, Turn::Right) };
         // Geht es nicht geradeaus, dient der normale Fahrstreifen schon einer der beiden Richtungen
         outer &= !inner || j.has_turn(i, Turn::Straight);
         let length = set.length.clamp(5.0, 300.0) + widest;
         let width = lane(p);
         let toward = -arm.out;
+        // Ohne Geradeausverkehr dient der normale Fahrstreifen allein der anderen Richtung
+        if (inner || outer) && !j.has_turn(i, Turn::Straight) && (both || j.has_turn(i, if inner { sides.1 } else { sides.0 })) {
+            let turn = if inner == left_hand { -1.0 } else { 1.0 };
+            plans[arm.road].arrows.push(LaneArrow { shape: shape(arm, length, TURN_TAPER, width), toward, turn });
+        }
         if inner {
             plans[arm.road].medians.push(Median { shape: shape(arm, length, TURN_TAPER, width), usage: MedianUse::Lane { toward } });
             // Gegenüber muss die Fahrbahn denselben Versatz haben, sonst springt die Achse der Fahrstreifen
@@ -668,7 +773,11 @@ fn add_turn_lanes(j: &JunctionInfo, plans: &mut [Plan], left_hand: bool) {
         if outer {
             // Verkehr zur Kreuzung fährt rechts (bzw. links): Seite relativ zur Spline
             let side = ((toward > 0.0) != left_hand) as usize;
-            plans[arm.road].outer.push(OuterLane { shape: shape(arm, length, TURN_TAPER * 0.75, width), side, toward });
+            let mut shape = shape(arm, length, TURN_TAPER * 0.75, width);
+            if arm.through {
+                if arm.out > 0.0 { shape.taper0 = across } else { shape.taper1 = across }
+            }
+            plans[arm.road].outer.push(OuterLane { shape, side, toward });
         }
     }
 }
@@ -710,10 +819,14 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
                 .collect()
         };
         let mut cut = 0.0f32;
+        let lengths: Vec<f32> = plans.iter().map(|p| p.path.len()).collect();
+        let room = |a: &Arm| (if a.out > 0.0 { lengths[a.road] - a.s } else { a.s }) * 0.45;
         for k in neighbours {
             let other = &arms[k];
             let side = side_of(arm, other.dir);
-            let edge = plans[other.road].core(other.s + other.out * 0.5, side_of(other, arm.dir));
+            // Breite dort messen, wo die Ecke liegt: In der Mitte läuft ein einseitiger Abbiegestreifen erst aus
+            let far = (plans[arm.road].half() / arm.dir.perp_dot(other.dir).abs().max(0.35) + 1.0).min(room(other));
+            let edge = plans[other.road].core(other.s + other.out * if other.through { far } else { 0.5 }, side_of(other, arm.dir));
             let half = plans[arm.road].core(arm.s + arm.out * edge, side);
             let angle = arm.dir.angle_to(other.dir).abs();
             if angle > 3.0 {
@@ -722,7 +835,6 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
             let angle = angle.max(0.35);
             let (sin, cos) = angle.sin_cos();
             let corner = (edge + half * cos) / sin;
-            let room = |a: &Arm| (if a.out > 0.0 { plans[a.road].path.len() - a.s } else { a.s }) * 0.45;
             let tan = (angle * 0.5).tan();
             let tangent = (radius / tan).min((room(arm) - corner).max(1.0)).min(room(other).max(1.0));
             let r = tangent * tan;
@@ -736,14 +848,34 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
         }
         let arm = &mut j.arms[i];
         arm.cut = cut;
-        arm.mouth = Some(if let [a, _] = through[..] {
-            let main = &arms[a];
+        arm.mouth = Some(if let [a, b] = through[..] {
+            let (main, back) = (&arms[a], &arms[b]);
             let mut normal = right(main.dir);
             if normal.dot(arm.dir) < 0.0 {
                 normal = -normal;
             }
-            let edge = plans[main.road].core(main.s + main.out * 0.5, side_of(main, normal));
-            Mouth::Line { normal, edge }
+            // Wahre Lage des Rands, auch wenn die Hauptstraße hier eine Kurve macht
+            let mut rim: Vec<Vec2> = (-MOUTH_SPAN..=MOUTH_SPAN).map(|x| {
+                let (arm, x) = if x >= 0 { (main, x as f32) } else { (back, -x as f32) };
+                let (p, s, side) = (&plans[arm.road], arm.s + arm.out * x, side_of(arm, normal));
+                let beyond = if p.path.closed { 0.0 } else { (s - s.clamp(0.0, p.path.len())) * arm.out };
+                let (c, d) = p.path.at(s);
+                let q = c + d * arm.out * beyond + right(d) * SIGN[side] * p.core(s, side) - j.pos;
+                Vec2::new(q.dot(main.dir), q.dot(normal))
+            }).collect();
+            // An Knicken der Spline kann der Rand ein Stück zurückspringen
+            let mut last = f32::MIN;
+            rim.retain(|q| q.x > last && { last = q.x; true });
+            let mut k = 0;
+            let edges = (-MOUTH_SPAN..=MOUTH_SPAN).map(|x| {
+                let x = x as f32;
+                while k + 2 < rim.len() && rim[k + 1].x < x {
+                    k += 1;
+                }
+                let (a, b) = (rim[k], rim[k + 1]);
+                a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x).max(1e-3)).clamp(0.0, 1.0)
+            });
+            Mouth::Line { normal, along: main.dir, edges: edges.collect() }
         } else {
             Mouth::Centre
         });

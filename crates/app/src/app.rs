@@ -254,6 +254,7 @@ impl BetterGeApp {
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
                 roads: crate::road_overlay::RoadViewState::new(),
+                height_preview: Default::default(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
@@ -1440,6 +1441,10 @@ impl BetterGeApp {
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");
+                let waiting = self.panels.viewport.roads.overview(&open.map).pending.len();
+                if waiting > 0 {
+                    tracing::warn!("Road Toolkit: Das Gelände von {waiting} Straße(n) ist noch nicht angepasst. Im Road Toolkit „Alle generieren“ klicken und erneut speichern.");
+                }
                 self.mod_desc = mod_project::descriptor(&target);
                 self.config.push_recent(&target);
                 self.persist();
@@ -1600,7 +1605,8 @@ impl BetterGeApp {
             }
         }
         let planes_changed = std::mem::take(&mut changes.planes_changed);
-        let heights_changed = std::mem::take(&mut changes.heights_changed);
+        let mut heights_changed = std::mem::take(&mut changes.heights_changed);
+        let next_heights = viewport.roads.preview_heights(&o.map, ctx);
         let mut weights_changed = std::mem::take(&mut changes.weights_changed);
         // Foliage-Layer umgebaut (Typ hinzugefügt/gelöscht, Kanäle, neue Density Map): Foliage aus dem Dokument neu laden
         let foliage_reset = changes.foliage_changed;
@@ -1737,6 +1743,15 @@ impl BetterGeApp {
                 tm.request_refs(&o.refs, &|s: &str| o.map.resolve_path(s));
             }
             self.materials_dirty = true;
+        }
+        // Road Toolkit: noch nicht generiertes Gelände als Vorschau anzeigen
+        if let (Some(source), Some(t)) = (o.map.shared_heightmap(), res.scene.terrain()) {
+            let current = t.heights.clone();
+            if let Some(grid) = self.panels.viewport.height_preview.sync(&source, &current, &next_heights, &mut heights_changed) {
+                o.terrain = None;
+                res.scene.set_terrain_heights(grid);
+                o.terrain = res.scene.shared_terrain();
+            }
         }
         // Terrain-Pinsel: geänderte Höhen und Weights hochladen
         if !heights_changed.is_empty() {
@@ -2824,7 +2839,15 @@ mod file_tests;
 /// Skript-Kontext (Map + Terrainhöhe) für die Dauer von `f`; `None` ohne geöffnete Map.
 fn with_script_context<R>(open: Option<&mut OpenMap>, f: impl FnOnce(Option<scripting::Context<'_>>) -> R) -> R {
     let Some(o) = open else { return f(None) };
-    let terrain = o.terrain.clone();
+    // Skripte sehen das echte Gelände, nicht die Vorschau des Road Toolkit
+    let terrain = o.terrain.clone().map(|t| match o.map.shared_heightmap() {
+        Some(h) if !std::sync::Arc::ptr_eq(&h, &t.heights) => {
+            let mut real = (*t).clone();
+            real.heights = h;
+            std::sync::Arc::new(real)
+        }
+        _ => t,
+    });
     let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
     let has_terrain = o.terrain.is_some();
     f(Some(scripting::Context { map: &mut o.map, terrain_height: has_terrain.then_some(&height as &dyn Fn(f32, f32) -> Option<f32>) }))

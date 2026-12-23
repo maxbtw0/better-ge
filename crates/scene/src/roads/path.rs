@@ -66,6 +66,16 @@ impl Path {
         Some(out)
     }
 
+    /// Gerade bis `p` am Anfang oder Ende anhängen. Der Spline-Parameter bleibt dort stehen.
+    pub(crate) fn extend_to(&mut self, p: Vec2, at_start: bool) {
+        let mut pts: Vec<(Vec3, f32)> = self.p.iter().zip(&self.y).zip(&self.t).map(|((p, &y), &t)| (Vec3::new(p.x, y, p.y), t)).collect();
+        let (at, from) = if at_start { (0, pts[0]) } else { (pts.len(), pts[pts.len() - 1]) };
+        pts.insert(at, (Vec3::new(p.x, from.0.y, p.y), from.1));
+        if let Some(path) = Self::from_points(pts, self.closed) {
+            *self = path;
+        }
+    }
+
     pub fn len(&self) -> f32 {
         self.s.last().copied().unwrap_or(0.0)
     }

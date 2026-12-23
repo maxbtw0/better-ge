@@ -1,6 +1,8 @@
 //! Road Toolkit im Viewport: Straßen und Kreuzungen anzeigen, Straßen zeichnen (mit Einrasten an vorhandenen),
 //! Abschnitte (Gehweg, Leitplanke, …) entlang der Straße ziehen und die Live-Vorschau.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Shape, Stroke};
@@ -81,6 +83,8 @@ pub struct RoadViewState {
     pending: Vec<NodeId>,
     last: Option<(Instant, Duration)>,
     cache: Option<(u64, RoadOverview)>,
+    /// Geländevorschau: Stand des Dokuments, neue Höhen, Zeitpunkt und Dauer der Berechnung.
+    ground: Option<(u64, Arc<HashMap<usize, u16>>, Instant, Duration)>,
 }
 
 /// Farbe eines Abschnitts im Viewport und im Fenster.
@@ -96,6 +100,10 @@ pub fn section_color(kind: &SectionKind) -> Color32 {
 /// Buchstabe einer Zufahrt, wie im Fenster.
 pub fn arm_letter(i: usize) -> char {
     (b'A' + (i % 26) as u8) as char
+}
+
+fn revision(map: &MapDocument) -> u64 {
+    map.scene_revision() ^ map.raster_revision().rotate_left(32)
 }
 
 fn drape(t: Option<&TerrainData>, p: Vec2, fallback: f32) -> Vec3 {
@@ -133,8 +141,49 @@ impl RoadViewState {
         *self = Self { toolkit_open: self.toolkit_open, live: self.live, template: std::mem::take(&mut self.template), ..Default::default() };
     }
 
+    /// Texel, deren Höhe „Generieren“ ändern würde. Leer ohne Vorschau.
+    pub fn preview_heights(&mut self, map: &MapDocument, ctx: &egui::Context) -> Arc<HashMap<usize, u16>> {
+        if !self.toolkit_open || !self.live {
+            self.ground = None;
+            return Arc::default();
+        }
+        let revision = revision(map);
+        match &self.ground {
+            Some(g) if g.0 == revision => {}
+            // Beim Ziehen nur so oft neu, dass es flüssig bleibt
+            Some(g) if map.in_transaction() && g.2.elapsed() < (g.3 * 3).max(Duration::from_millis(100)) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            _ => {
+                let start = Instant::now();
+                let heights = if self.overview(map).pending.is_empty() { HashMap::new() } else { map.road_ground_preview().heights };
+                self.ground = Some((revision, Arc::new(heights), Instant::now(), start.elapsed()));
+            }
+        }
+        self.ground.as_ref().map(|g| g.1.clone()).unwrap_or_default()
+    }
+
+    /// Hinweis, solange das Gelände noch auf „Generieren“ wartet.
+    pub fn pending_text(&mut self, map: &MapDocument) -> Option<String> {
+        let n = self.overview(map).pending.len();
+        let what = if self.live { "ist nur Vorschau" } else { "ist noch nicht angepasst" };
+        (n > 0).then(|| if n == 1 { format!("Gelände an 1 Straße {what}") } else { format!("Gelände an {n} Straßen {what}") })
+    }
+
+    /// Neue Straße zeichnen. Sie übernimmt die Einstellungen der gewählten Straße, die danach nicht mehr gewählt ist:
+    /// So zeigt das Fenster, was als Nächstes entsteht.
+    pub fn start_draw(&mut self, map: &mut MapDocument) {
+        if let Some(i) = self.selected(map) {
+            let road = self.overview(map).roads[i].road.road.clone();
+            self.template = Road { id: 0, sections: Vec::new(), ..road };
+        }
+        map.selection.clear();
+        self.section = None;
+        self.draw = Some(RoadDraw::default());
+    }
+
     pub fn overview(&mut self, map: &MapDocument) -> &RoadOverview {
-        let revision = map.scene_revision() ^ map.raster_revision().rotate_left(32);
+        let revision = revision(map);
         if self.cache.as_ref().is_none_or(|c| c.0 != revision) {
             self.cache = Some((revision, map.road_overview()));
         }
@@ -273,6 +322,15 @@ impl RoadViewState {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             if resp.clicked() {
                 self.junction = Some(j);
+                // Das Fenster zeigt nur Kreuzungen der gewählten Straße
+                let selected = self.selected(&o.map);
+                let overview = self.overview(&o.map);
+                let arms = overview.junctions.iter().find(|x| x.pos == j).map(|x| x.arms.as_slice()).unwrap_or_default();
+                if selected.is_some_and(|i| arms.iter().all(|a| a.road != i)) {
+                    if let Some(a) = arms.iter().find(|a| a.through).or(arms.first()) {
+                        o.map.selection.set([overview.roads[a.road].road.node]);
+                    }
+                }
             }
             return true;
         }

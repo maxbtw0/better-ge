@@ -2504,6 +2504,14 @@ impl SceneRenderer {
         self.cull_dirty = true;
     }
 
+    /// Andere Heightmap gleicher Größe anzeigen (Geländevorschau). Geänderte Bereiche danach mit
+    /// [`Self::update_terrain_heights`] hochladen.
+    pub fn set_terrain_heights(&mut self, heights: std::sync::Arc<std::sync::RwLock<::terrain::Grid<u16>>>) {
+        if let Some(t) = &mut self.terrain {
+            std::sync::Arc::make_mut(&mut t.data).heights = heights;
+        }
+    }
+
     /// Terrain-Pinsel: Höhen im Texel-Rechteck `[x, z, w, h]` ersetzen (GPU-Teilupload, LOD-Pyramide, betroffene
     /// Foliage-Zellen). Decal-Sichtbarkeit und Reihenfolge aktualisieren.
     pub fn update_terrain_heights(&mut self, queue: &wgpu::Queue, rect: [u32; 4]) {

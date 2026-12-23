@@ -440,4 +440,9 @@ X-Kreuzung, Kreisverkehr mit Feldweg, Gehweg, Leitplanke, Verkehrsinsel, Leitpfo
 Ergebnis 1 (2026-12-23, GE 10.0.14): lädt ohne grobe Fehler, Attribute werden angezeigt. Beim Speichern schrieb der GE
 die JSON-Anführungszeichen unmaskiert, die i3d war danach ungültiges XML → andere Schreibweise, Reparatur beim Laden.
 Mesh und Projektion waren doppelt zu sehen → `nonRenderable`. Weiße Linien fehlerhaft → Material und UV korrigiert.
-Nachtest offen: `make_t20 --regenerate` erneuert die Straßen einer vorhandenen T20-Map.
+
+Ergebnis 2 (2026-12-23): Linien ohne Texturfehler. Gemeldet: Straße sinkt mit jedem Generieren tiefer, Leitplanken- und
+Inseltexturen verzerrt, Loch bei einseitigem Rechtsabbieger, fehlender Rechtspfeil, Gehweg endet an Kreuzungen, Gruben und
+Spitzen neben Kreuzungen. Alles behoben, in Better GE geprüft.
+Nachtest im GE offen: `make_t20 --regenerate` setzt das Gelände der vorhandenen T20-Map auf T3 zurück und erneuert alle
+Straßen.

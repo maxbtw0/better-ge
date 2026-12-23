@@ -55,6 +55,7 @@ pub struct ViewportState {
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
     pub roads: crate::road_overlay::RoadViewState,
+    pub height_preview: crate::height_preview::HeightPreview,
     /// Placeable Toolkit: Areas im Viewport.
     pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
@@ -391,6 +392,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if st.placing && has_map && st.loading.is_none() {
         badge(inset.center_top(), Align2::CENTER_TOP, format!("Klicken: Auswahl hierhin setzen · {} bricht ab", keys.text(Command::GizmoCancel)));
     }
+    if let (Some(o), true) = (open.as_deref(), st.roads.toolkit_open && !st.placing && st.loading.is_none()) {
+        if let Some(text) = st.roads.pending_text(&o.map) {
+            badge(inset.center_bottom(), Align2::CENTER_BOTTOM, format!("{}  {text} · „Generieren“ im Road Toolkit übernimmt es", icons::WARNING));
+        }
+    }
     if let Some(loading) = &st.loading {
         badge(rect.center(), Align2::CENTER_CENTER, loading.clone());
         return false;
@@ -714,6 +720,7 @@ mod tests {
             settings_changed: false,
             fields: Default::default(),
             roads: Default::default(),
+            height_preview: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -796,6 +803,7 @@ mod tests {
             settings_changed: false,
             fields: Default::default(),
             roads: Default::default(),
+            height_preview: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -1009,6 +1017,57 @@ mod tests {
         assert_eq!((h.o.map.roads().len(), h.o.map.road_junctions().len()), (1, 0));
         assert!(h.o.map.undo());
         assert!(h.o.map.roads_root().is_none());
+    }
+
+    /// Bugreport: „Zeichnen“ bei gewählter Straße soll sofort eine neue Straße mit deren Einstellungen anlegen.
+    #[test]
+    fn drawing_starts_a_new_road_like_the_selected_one() {
+        let mut h = road_harness();
+        draw_road(&mut h, &[(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)]);
+        let first = h.o.map.roads()[0].clone();
+        assert_eq!(h.o.map.selection.nodes(), [first.node]);
+        let road = scene::roads::Road { width: 5.25, ..first.road.clone() };
+        h.o.map.set_road(first.node, &road).unwrap();
+        h.st.roads.start_draw(&mut h.o.map);
+        assert!(h.o.map.selection.is_empty());
+        for (x, z) in [(-40.0, -40.0), (40.0, -40.0)] {
+            let p = h.screen(Vec3::new(x, 0.0, z));
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, PointerButton::Primary, true);
+            h.button(p, PointerButton::Primary, false);
+        }
+        h.key(egui::Key::Enter);
+        let roads = h.o.map.roads();
+        assert_eq!((roads.len(), roads[1].road.width), (2, 5.25));
+        assert_eq!(h.o.map.selection.nodes(), [roads[1].node]);
+        assert_eq!(roads[0].road, road);
+    }
+
+    /// Das Gelände folgt in der Vorschau, in der Map ändert es sich erst mit „Generieren“.
+    #[test]
+    fn ground_is_only_previewed_until_generated() {
+        let mut h = road_harness();
+        let ctx = egui::Context::default();
+        h.o.map.edit_heights("Hang", [0, 0, 257, 257], |g, _| {
+            for (i, v) in g.data.iter_mut().enumerate() {
+                *v = (i / 257) as u16 * 30;
+            }
+        }).unwrap();
+        let node = h.o.map.create_road(&[Vec3::new(-60.0, 0.0, 0.0), Vec3::new(60.0, 0.0, 0.0)], &Default::default()).unwrap();
+        let before = h.o.map.heightmap().unwrap().data.clone();
+        let preview = h.st.roads.preview_heights(&h.o.map, &ctx);
+        assert!(preview.len() > 100);
+        assert!(h.st.roads.pending_text(&h.o.map).unwrap().contains("Vorschau"));
+        assert!(h.o.map.heightmap().unwrap().data == before);
+        // Ohne Live-Vorschau bleibt der Hinweis, das Gelände wird normal gezeigt
+        h.st.roads.live = false;
+        assert!(h.st.roads.preview_heights(&h.o.map, &ctx).is_empty() && h.st.roads.pending_text(&h.o.map).is_some());
+        h.st.roads.live = true;
+        h.o.map.generate_roads(Some(&[node]), true).unwrap();
+        assert!(h.st.roads.preview_heights(&h.o.map, &ctx).is_empty());
+        assert_eq!(h.st.roads.pending_text(&h.o.map), None);
+        let g = h.o.map.heightmap().unwrap();
+        assert!(preview.iter().all(|(&i, &v)| g.data[i].abs_diff(v) <= 3));
     }
 
     #[test]

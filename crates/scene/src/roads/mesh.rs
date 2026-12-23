@@ -3,9 +3,10 @@
 
 use glam::{Vec2, Vec3};
 
-use super::layout::{has_lines, stop_style, JunctionInfo, Layout, MedianUse, Mouth, Plan, OVERLAP, SIGN, STOP_DISTANCE};
+use super::layout::{has_lines, lane_offset, stop_style, JunctionInfo, Layout, MedianUse, Mouth, Plan, OVERLAP, SIGN, STOP_DISTANCE};
 use super::path::{right, Path};
-use super::{Control, LineStyle, Network, Paving, Road, RoadKind, SectionKind, Surface};
+use super::walk::Strip;
+use super::{Control, LineStyle, Network, Road, RoadKind, SectionKind, Surface};
 use crate::insert::Builder;
 
 /// Material eines Teilnetzes.
@@ -14,7 +15,8 @@ pub(crate) enum Mat {
     Surface(String),
     White,
     Yellow,
-    Paving,
+    /// Pflaster mit Bordstein ([`Network::paving`]).
+    Paving(String),
     Rail,
 }
 
@@ -117,13 +119,13 @@ fn paint_uv(p: [Vec3; 4]) -> [Vec2; 4] {
     let shift = (q[0].x * 0.37 + q[0].y * 0.61).rem_euclid(1.0) * (x1 - x0 - size.x * scale);
     local.map(|v| Vec2::new((x0 + shift + (v.x - lo.x) * scale) / 4096.0, (y0 + (v.y - lo.y) * scale) / 512.0))
 }
-/// Bänder in `mapEU/…/roads_diffuse`: Platten, Pflaster, Bordstein.
-const SLABS: [f32; 2] = [0.636, 0.745];
-const COBBLE: [f32; 2] = [0.757, 0.868];
-const KERB: [f32; 2] = [0.878, 0.922];
-const PAVING_REPEAT: f32 = 13.6;
-/// Sauberes Blech in `trafficGuardrail_diffuse`.
+/// Sauberes Blech in `trafficGuardrail_diffuse`: Zeilen und Spalten. Rechts davon liegen andere Bauteile.
 const METAL: [f32; 2] = [0.63, 0.72];
+const METAL_LENGTH: [f32; 2] = [0.02, 0.58];
+/// Länge eines Leitplanken-Elements (m).
+const RAIL_ELEMENT: f32 = 4.0;
+/// Kürzere Leitplanken bestünden nur aus den abgesenkten Enden (m).
+const RAIL_MIN: f32 = 5.0;
 const KERB_WIDTH: f32 = 0.15;
 /// Weicher Rand der Fahrbahn (m).
 const FADE: f32 = 0.25;
@@ -179,13 +181,15 @@ fn mouths(span: &Span, junctions: &[JunctionInfo]) -> Vec<MouthAt> {
     let ends = span.ends.iter().flatten();
     ends.filter_map(|&(n, a)| {
         let (j, arm) = (&junctions[n], &junctions[n].arms[a]);
-        arm.mouth.map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth })
+        arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth })
     })
     .collect()
 }
 
 /// Kreuzungsumfeld, in dem Punkte gegen die durchgehende Straße geprüft werden (m).
 const MOUTH_RANGE: f32 = 80.0;
+/// Umfeld, in dem die Fläche einer Einmündung feiner geteilt wird (m).
+const MOUTH_FINE: f32 = 40.0;
 
 pub(crate) fn point(p: &Plan, s: f32, lat: f32, up: f32) -> Vec3 {
     let (c, d) = p.path.at(s);
@@ -203,6 +207,18 @@ fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface) -> Buf {
     for span in spans(p, junctions, true) {
         let near = mouths(&span, junctions);
         let mut stations = p.stations(span.a, span.b, 1.5);
+        // Am Rand der durchgehenden Straße blendet der Belag auf einem halben Meter ein: dort dichtere Querschnitte
+        let crosses = |s: f32| near.iter().filter(|m| matches!(m.mouth, Mouth::Line { .. }) && (s - m.s).abs() < MOUTH_FINE).any(|m| {
+            let (l, r) = (p.reach(s, 0), p.reach(s, 1));
+            let d = (0..=8).map(|k| point(p, s, -l + (l + r) * k as f32 / 8.0, 0.0)).map(|q| m.mouth.distance(Vec2::new(q.x, q.z) - m.pos));
+            let (lo, hi) = d.fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            lo < 2.0 && hi > -2.0
+        });
+        stations = stations.windows(2).flat_map(|w| {
+            let n = if crosses((w[0] + w[1]) * 0.5) { ((w[1] - w[0]) / 0.4).ceil().max(1.0) as usize } else { 1 };
+            let (a, b) = (w[0], w[1]);
+            (0..n).map(move |k| a + (b - a) * k as f32 / n as f32)
+        }).chain(stations.last().copied()).collect();
         let open = [span.a <= 0.01 && !touches(p, junctions, 0.0), span.b >= p.path.len() - 0.01 && !touches(p, junctions, p.path.len())];
         if open[0] {
             stations.insert(1, (span.a + 0.5).min((stations[0] + stations[1]) * 0.5));
@@ -213,10 +229,22 @@ fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface) -> Buf {
         }
         let last = stations.len() - 1;
         let sections: Vec<Vec<Vec<(f32, f32, f32)>>> = stations.iter().map(|&s| bands(p, s, tex)).collect();
+        // An schrägen oder gekrümmten Rändern der durchgehenden Straße folgen nur genügend Spalten dem Rand
+        let fine: Vec<bool> = stations.iter().map(|&s| near.iter().any(|m| matches!(m.mouth, Mouth::Line { .. }) && (s - m.s).abs() < MOUTH_FINE)).collect();
         for band in 0..sections[0].len() {
+            let width = |r: &Vec<(f32, f32, f32)>| r.windows(2).map(|w| (w[1].0 - w[0].0).abs()).fold(0.0, f32::max);
+            let columns = stations.iter().enumerate().filter(|(i, _)| fine[*i]).map(|(i, _)| width(&sections[i][band])).fold(0.0, f32::max).ceil().clamp(1.0, 12.0) as usize;
+            let split = |r: &[(f32, f32, f32)]| -> Vec<(f32, f32, f32)> {
+                let mut out: Vec<_> = r.windows(2).flat_map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    (0..columns).map(move |k| k as f32 / columns as f32).map(move |f| (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f))
+                }).collect();
+                out.push(r[r.len() - 1]);
+                out
+            };
             out.rows(stations.iter().enumerate().map(|(i, &s)| {
                 let ended = (open[0] && i == 0) || (open[1] && i == last);
-                Some(sections[i][band].iter().map(|&(lat, across, alpha)| {
+                Some(split(&sections[i][band]).into_iter().map(|(lat, across, alpha)| {
                     let mut q = point(p, s, lat, 0.02);
                     let mut alpha = if ended { 0.0 } else { alpha };
                     for m in near.iter().filter(|m| (s - m.s).abs() < MOUTH_RANGE) {
@@ -379,7 +407,7 @@ impl Painter<'_> {
     /// Warte- oder Haltelinie quer über die ankommenden Fahrstreifen.
     fn stop_line(&mut self, control: Control, at: f32, out: f32, lat: [f32; 2]) {
         let Some(m) = self.mouths.iter().find(|m| (m.s - at).abs() < 0.01) else { return };
-        let (p, mouth, pos) = (self.p, m.mouth, m.pos);
+        let (p, mouth, pos) = (self.p, m.mouth.straight(self.p.half() + 2.0), m.pos);
         // Lage längs, an der ein Punkt mit seitlicher Lage `l` den Abstand `gap` zum Rand hat
         let place = |l: f32, gap: f32| {
             let (mut lo, mut hi) = (0.0f32, 60.0f32);
@@ -468,6 +496,16 @@ fn lines(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)>
                 _ => {}
             }
         }
+        for a in &p.arrows {
+            let (full0, full1) = (a.shape.s0.max(span.a), a.shape.s1.min(span.b));
+            let end = if a.toward > 0.0 { full1 } else { full0 };
+            for back in [7.0, 27.0] {
+                let s = end - a.toward * back;
+                if s - 3.0 > full0 && s + 3.0 < full1 {
+                    draw.arrow(s, lane_offset(p, s, a.toward, net.left_hand_traffic), a.toward, a.turn);
+                }
+            }
+        }
         for o in &p.outer {
             let (full0, full1) = (o.shape.s0.max(span.a), o.shape.s1.min(span.b));
             if full1 - full0 < 3.0 {
@@ -516,7 +554,7 @@ fn lines(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)>
             let inner = p.median(s) * 0.5 * if turning { -1.0 } else { 1.0 } + 0.1;
             [SIGN[near] * inner, SIGN[near] * (p.core(s, near) - margin)]
         };
-        let mouth = arm.mouth.map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth });
+        let mouth = arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth });
         draw.mouths = mouth.into_iter().filter(|m| !matches!(m.mouth, Mouth::Centre)).collect();
         draw.stop_line(control, arm.s, arm.out, lat);
     }
@@ -545,7 +583,7 @@ struct Face {
 }
 
 /// Zieht ein Profil entlang der Straße. `offset(s)` = seitliche Lage des Profilursprungs, `side` spiegelt.
-fn sweep(p: &Plan, stations: &[f32], side: usize, offset: &dyn Fn(f32) -> f32, rise: &dyn Fn(f32) -> f32, faces: &[Face], repeat: f32, out: &mut Buf) {
+fn sweep(p: &Plan, stations: &[f32], side: usize, offset: &dyn Fn(f32) -> f32, rise: &dyn Fn(f32) -> f32, faces: &[Face], along: &dyn Fn(f32) -> f32, out: &mut Buf) {
     for f in faces {
         out.rows(stations.iter().map(|&s| {
             let (_, d) = p.path.at(s);
@@ -553,7 +591,7 @@ fn sweep(p: &Plan, stations: &[f32], side: usize, offset: &dyn Fn(f32) -> f32, r
             let n = Vec3::new(r.x * f.normal[0], f.normal[1], r.y * f.normal[0]);
             let k = rise(s);
             let up = |y: f32| if y > 0.0 { y * k } else { y };
-            let v = |q: [f32; 2], across: f32| Vertex { p: point(p, s, SIGN[side] * (offset(s) + q[0]), up(q[1])), n, uv: Vec2::new(s / repeat, across), alpha: 1.0 };
+            let v = |q: [f32; 2], across: f32| Vertex { p: point(p, s, SIGN[side] * (offset(s) + q[0]), up(q[1])), n, uv: Vec2::new(along(s), across), alpha: 1.0 };
             Some(vec![v(f.a, f.band[0]), v(f.b, f.band[1])])
         }));
     }
@@ -581,29 +619,108 @@ fn stretches(p: &Plan, junctions: &[JunctionInfo], from: f32, to: f32, side: usi
     out
 }
 
-fn sidewalk(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, width: f32, height: f32, paving: Paving) -> Buf {
-    let mut out = Buf::default();
-    let top = if paving == Paving::Slabs { SLABS } else { COBBLE };
-    let (w, h) = (width.max(0.4), height.max(0.01));
-    let faces = [
-        Face { a: [0.0, -0.3], b: [0.0, h], normal: [-1.0, 0.0], band: KERB },
-        Face { a: [0.0, h], b: [KERB_WIDTH, h], normal: [0.0, 1.0], band: KERB },
-        Face { a: [KERB_WIDTH, h], b: [w, h + 0.02], normal: [0.0, 1.0], band: top },
-        Face { a: [w, h + 0.02], b: [w, -0.3], normal: [1.0, 0.0], band: KERB },
+/// Fahrbahnrand mit Gehweg dahinter.
+struct WalkRow {
+    p: Vec3,
+    /// Quer von der Fahrbahn weg.
+    side: Vec2,
+    width: f32,
+    height: f32,
+    along: f32,
+}
+
+/// Bildkoordinaten eines Belags: längs in Metern, quer als Anteil des Bilds.
+fn uv(tex: &Surface, along: f32, across: f32) -> Vec2 {
+    let u = along / tex.repeat.max(0.5);
+    if tex.horizontal { Vec2::new(u, across) } else { Vec2::new(across, u) }
+}
+
+fn walk_rows(rows: &[WalkRow], tex: &Surface, out: &mut Buf) {
+    let top = tex.road;
+    let kerb = tex.edge.unwrap_or([top[0], top[0] + (top[1] - top[0]) * 0.1]);
+    let edge = |r: &WalkRow| tex.edge_width.clamp(0.02, 1.0).min(r.width * 0.5);
+    // Je Fläche: Normale (quer, hoch), zwei Punkte (quer, hoch, Bildanteil)
+    type Line = [f32; 3];
+    type Profile = fn(&WalkRow, f32, [f32; 2], [f32; 2]) -> (Line, Line);
+    let faces: [([f32; 2], Profile); 4] = [
+        ([-1.0, 0.0], |r, _, k, _| ([0.0, -0.3, k[0]], [0.0, r.height, k[1]])),
+        ([0.0, 1.0], |r, e, k, _| ([0.0, r.height, k[0]], [e, r.height, k[1]])),
+        ([0.0, 1.0], |r, e, _, t| ([e, r.height, t[0]], [r.width, r.height + 0.02, t[1]])),
+        ([1.0, 0.0], |r, _, k, _| ([r.width, r.height + 0.02, k[0]], [r.width, -0.3, k[1]])),
     ];
+    for (normal, profile) in faces {
+        out.rows(rows.iter().map(|r| {
+            let (a, b) = profile(r, edge(r), kerb, top);
+            let side = Vec3::new(r.side.x, 0.0, r.side.y);
+            let v = |[x, y, across]: Line| Vertex { p: r.p + side * x + Vec3::Y * y, n: side * normal[0] + Vec3::Y * normal[1], uv: uv(tex, r.along, across), alpha: 1.0 };
+            Some(vec![v(a), v(b)])
+        }));
+    }
+}
+
+/// An freien Enden auf 2 cm abgesenkt.
+fn lowered(height: f32, distance: f32, ramp: f32) -> f32 {
+    (height * (distance / ramp).clamp(0.0, 1.0)).max(height.min(0.02))
+}
+
+fn sidewalk(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, width: f32, height: f32, tex: &Surface, out: &mut Buf) {
+    let (width, height) = (width.max(0.4), height.max(0.01));
     for &side in x.side.indices() {
         let offset = |s: f32| p.edge(s, side);
         for (a, b) in stretches(p, junctions, x.from, x.to, side, &offset) {
-            let ramp = 1.2f32.min((b - a) * 0.4);
-            let mut stations = p.stations(a, b, 2.0);
-            stations.extend([a + ramp, b - ramp]);
-            stations.sort_by(f32::total_cmp);
-            // An den Enden auf 2 cm abgesenkt
-            let rise = |s: f32| (0.02 / h).min(1.0).max(((s - a).min(b - s) / ramp).clamp(0.0, 1.0));
-            sweep(p, &stations, side, &offset, &rise, &faces, PAVING_REPEAT, &mut out);
+            let cuts = p.walk_cuts.iter().filter(|c| c.0 == side);
+            let mut parts = vec![(a, b)];
+            for &(_, c0, c1) in cuts.clone() {
+                parts = parts.into_iter().flat_map(|(x, y)| [(x, y.min(c0)), (x.max(c1), y)]).filter(|(x, y)| y - x > 0.05).collect();
+            }
+            for (a, b) in parts {
+                // Wo eine Ecke anschließt, läuft der Gehweg in voller Höhe weiter
+                let joined = |s: f32| cuts.clone().any(|c| (c.1 - s).abs() < 0.2 || (c.2 - s).abs() < 0.2);
+                let ramp = 1.2f32.min((b - a) * 0.4);
+                let mut stations = p.stations(a, b, 2.0);
+                stations.extend([a + ramp, b - ramp]);
+                stations.sort_by(f32::total_cmp);
+                let free = [!joined(a), !joined(b)];
+                let rows: Vec<WalkRow> = stations.iter().map(|&s| {
+                    let distance = (if free[0] { s - a } else { f32::MAX }).min(if free[1] { b - s } else { f32::MAX });
+                    WalkRow { p: point(p, s, SIGN[side] * offset(s), 0.0), side: right(p.path.at(s).1) * SIGN[side], width, height: lowered(height, distance, ramp), along: s }
+                }).collect();
+                walk_rows(&rows, tex, out);
+            }
         }
     }
-    out
+}
+
+/// Gehweg um eine Kreuzungsecke.
+fn corner_walk(w: &Strip, tex: &Surface, out: &mut Buf) {
+    let mut pts: Vec<(Vec2, f32)> = Vec::new();
+    for &q in &w.pts {
+        if pts.last().is_none_or(|l| l.0.distance(q.0) > 0.03) {
+            pts.push(q);
+        }
+    }
+    if pts.len() < 2 {
+        return;
+    }
+    let mut along = vec![0.0f32];
+    along.extend(pts.windows(2).scan(0.0, |s, w| {
+        *s += w[0].0.distance(w[1].0);
+        Some(*s)
+    }));
+    let (n, total) = (pts.len(), along[pts.len() - 1]);
+    let dir = |i: usize| (pts[(i + 1).min(n - 1)].0 - pts[i.saturating_sub(1)].0).normalize_or(Vec2::X);
+    let ramp = 1.2f32.min(total * 0.4);
+    let rows: Vec<WalkRow> = (0..n).map(|i| {
+        let (s, t) = (along[i], along[i] / total);
+        let mix = |v: [f32; 2]| v[0] + (v[1] - v[0]) * t;
+        // In einer engen Kurve darf die Innenkante nicht über ihren Mittelpunkt hinausreichen
+        let (k0, k1) = (i.saturating_sub(1), (i + 1).min(n - 1));
+        let turn = dir(k0).angle_to(dir(k1)) * w.sign;
+        let limit = if turn > 1e-3 { (along[k1] - along[k0]) / turn * 0.95 } else { f32::MAX };
+        let distance = (if w.open[0] { s } else { f32::MAX }).min(if w.open[1] { total - s } else { f32::MAX });
+        WalkRow { p: Vec3::new(pts[i].0.x, pts[i].1, pts[i].0.y), side: right(dir(i)) * w.sign, width: mix(w.width).min(limit).max(0.2), height: lowered(mix(w.height), distance, ramp), along: s }
+    }).collect();
+    walk_rows(&rows, tex, out);
 }
 
 /// Schutzplanke mit W-Profil und Pfosten; dazu ein einfacher Kollisionskörper.
@@ -623,20 +740,26 @@ fn guardrail(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, offset: f
     }
     for &side in x.side.indices() {
         let place = |s: f32| p.reach(s, side) + offset.max(0.0) + 0.1;
-        for (a, b) in stretches(p, junctions, x.from, x.to, side, &place) {
+        for (a, b) in stretches(p, junctions, x.from, x.to, side, &place).into_iter().filter(|(a, b)| b - a >= RAIL_MIN) {
             let drop = 3.0f32.min((b - a) * 0.3);
             let mut stations = p.stations(a, b, 1.0);
             stations.extend([a + drop, b - drop]);
+            stations.extend((1..((b - a) / RAIL_ELEMENT).ceil() as usize).map(|k| a + k as f32 * RAIL_ELEMENT));
             stations.sort_by(f32::total_cmp);
             // Enden bis in den Boden abgesenkt
             let rise = |s: f32| ((s - a).min(b - s) / drop).clamp(0.0, 1.0) * 1.05 - 0.05;
-            sweep(p, &stations, side, &place, &rise, &faces, 6.0, &mut out);
+            // Elemente abwechselnd vorwärts und rückwärts über das saubere Stück der Textur
+            let along = |s: f32| {
+                let t = ((s - a) / RAIL_ELEMENT).rem_euclid(2.0);
+                METAL_LENGTH[0] + (METAL_LENGTH[1] - METAL_LENGTH[0]) * if t > 1.0 { 2.0 - t } else { t }
+            };
+            sweep(p, &stations, side, &place, &rise, &faces, &along, &mut out);
             let boxes = [
                 Face { a: [-0.09, -0.2], b: [-0.09, 0.78], normal: [-1.0, 0.0], band: METAL },
                 Face { a: [-0.09, 0.78], b: [0.09, 0.78], normal: [0.0, 1.0], band: METAL },
                 Face { a: [0.09, 0.78], b: [0.09, -0.2], normal: [1.0, 0.0], band: METAL },
             ];
-            sweep(p, &p.stations(a, b, 3.0), side, &place, &rise, &boxes, 6.0, &mut hull);
+            sweep(p, &p.stations(a, b, 3.0), side, &place, &rise, &boxes, &|_| METAL_LENGTH[0], &mut hull);
             let n = ((b - a - 2.0 * drop) / 4.0).ceil().max(1.0) as usize;
             for k in 0..=n {
                 let s = a + drop + (b - a - 2.0 * drop) * k as f32 / n as f32;
@@ -659,10 +782,28 @@ fn post(p: &Plan, s: f32, lat: f32, out: &mut Buf) {
     out.quad([c - f - r + hi, c + f - r + hi, c + f + r + hi, c - f + r + hi], Vec3::Y, uv);
 }
 
-/// Erhöhte Mittelinseln.
-fn islands(p: &Plan, junctions: &[JunctionInfo]) -> Buf {
-    let mut out = Buf::default();
+/// Pflaster der Mittelinsel bei `s`: vom Abschnitt, der dort liegt.
+fn island_paving(p: &Plan, s: f32) -> String {
+    let t = p.path.t_at(s);
+    let own = p.road.sections.iter().filter_map(|x| match &x.kind {
+        SectionKind::Island { paving, .. } if t >= x.from.min(x.to) - 0.01 && t <= x.from.max(x.to) + 0.01 => Some(paving.clone()),
+        _ => None,
+    });
+    own.into_iter().next().unwrap_or_else(|| super::SLABS.into())
+}
+
+/// Erhöhte Mittelinseln je Pflaster.
+fn islands(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)> {
+    let mut all: Vec<(Mat, Buf)> = Vec::new();
     for m in p.medians.iter().filter(|m| m.usage == MedianUse::Raised) {
+        let tex = net.paving(&island_paving(p, (m.shape.s0 + m.shape.s1) * 0.5));
+        let (top, kerb) = (tex.road, tex.edge.unwrap_or(tex.road));
+        let mat = Mat::Paving(tex.name.clone());
+        let at = all.iter().position(|x| x.0 == mat).unwrap_or_else(|| {
+            all.push((mat, Buf::default()));
+            all.len() - 1
+        });
+        let out = &mut all[at].1;
         for span in spans(p, junctions, false) {
             let (a, b) = ((m.shape.s0 - m.shape.taper0).max(span.a), (m.shape.s1 + m.shape.taper1).min(span.b));
             let half = |s: f32| (m.shape.at(s) * 0.5 - 0.3).max(0.0);
@@ -671,23 +812,27 @@ fn islands(p: &Plan, junctions: &[JunctionInfo]) -> Buf {
                 continue;
             }
             let k = 0.12;
-            for side in 0..2 {
-                let faces = [Face { a: [0.0, -0.3], b: [0.0, k], normal: [1.0, 0.0], band: KERB }];
-                sweep(p, &stations, side, &half, &|_| 1.0, &faces, PAVING_REPEAT, &mut out);
+            for sign in SIGN {
+                out.rows(stations.iter().map(|&s| {
+                    let n = right(p.path.at(s).1) * sign;
+                    let v = |y: f32, across: f32| Vertex { p: point(p, s, sign * half(s), y), n: Vec3::new(n.x, 0.0, n.y), uv: uv(&tex, s, across), alpha: 1.0 };
+                    Some(vec![v(-0.3, kerb[0]), v(k, kerb[1])])
+                }));
             }
             out.rows(stations.iter().map(|&s| {
-                let v = |l: f32, across: f32| Vertex { p: point(p, s, l, k), n: Vec3::Y, uv: Vec2::new(s / PAVING_REPEAT, across), alpha: 1.0 };
-                Some(vec![v(-half(s), SLABS[0]), v(half(s), SLABS[1])])
+                let v = |l: f32, across: f32| Vertex { p: point(p, s, l, k), n: Vec3::Y, uv: uv(&tex, s, across), alpha: 1.0 };
+                Some(vec![v(-half(s), top[0]), v(half(s), top[1])])
             }));
             // Stirnseiten
             for (s, sign) in [(stations[0], -1.0), (*stations.last().unwrap(), 1.0)] {
                 let d = p.path.at(s).1 * sign;
                 let q = [(-half(s), -0.3), (half(s), -0.3), (half(s), k), (-half(s), k)].map(|(l, y)| point(p, s, l, y));
-                out.quad(q, Vec3::new(d.x, 0.0, d.y), [[0.0, KERB[0]], [0.1, KERB[0]], [0.1, KERB[1]], [0.0, KERB[1]]].map(Vec2::from));
+                let uvs = [(0.0, kerb[0]), (2.0 * half(s), kerb[0]), (2.0 * half(s), kerb[1]), (0.0, kerb[1])].map(|(x, v)| uv(&tex, x, v));
+                out.quad(q, Vec3::new(d.x, 0.0, d.y), uvs);
             }
         }
     }
-    out
+    all
 }
 
 /// Drehung um Y (Grad), die +Z auf `d` legt.
@@ -767,13 +912,19 @@ pub(crate) fn build_road(layout: &Layout, index: usize, net: &Network) -> RoadMe
     let tex = net.surface(&p.road.surface);
     push("surface".into(), PartKind::Surface, vec![(Mat::Surface(tex.name.clone()), surface(p, junctions, &tex))]);
     push("markings".into(), PartKind::Lines, lines(p, junctions, net));
-    push("islands".into(), PartKind::Solid, vec![(Mat::Paving, islands(p, junctions))]);
+    push("islands".into(), PartKind::Solid, islands(p, junctions, net));
     let mut instances = Vec::new();
     for (i, x) in p.road.sections.iter().enumerate() {
         let n = i + 1;
         match &x.kind {
             SectionKind::Sidewalk { width, height, paving } => {
-                push(format!("sidewalk{n:02}"), PartKind::Solid, vec![(Mat::Paving, sidewalk(p, junctions, x, *width, *height, *paving))]);
+                let tex = net.paving(paving);
+                let mut buf = Buf::default();
+                sidewalk(p, junctions, x, *width, *height, &tex, &mut buf);
+                for w in layout.walks.iter().filter(|w| w.road == index && w.section == i) {
+                    corner_walk(w, &tex, &mut buf);
+                }
+                push(format!("sidewalk{n:02}"), PartKind::Solid, vec![(Mat::Paving(tex.name.clone()), buf)]);
             }
             SectionKind::Guardrail { offset, model, .. } if model.is_empty() => {
                 let (rail, hull) = guardrail(p, junctions, x, *offset);
@@ -817,7 +968,7 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
     let edge = if marked { LineStyle::Solid } else { LineStyle::None };
     (road.lines.left, road.lines.right) = (edge, edge);
     let h = vec![j.height; path.p.len()];
-    let mut plan = Plan { road, path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![] };
+    let mut plan = Plan::plain(road, path, h);
     for arm in &j.arms {
         let p = &layout.plans[arm.road];
         let flare = p.flares.iter().filter(|f| (f.at - arm.s).abs() < 0.01 && f.out == arm.out).map(|f| f.full).fold(0.0, f32::max);
@@ -833,7 +984,8 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
     if !l.is_empty() {
         out.parts.push(Part { name: "markings".into(), kind: PartKind::Lines, subsets: l });
     }
-    out.parts.push(Part { name: "island".into(), kind: PartKind::Solid, subsets: vec![(Mat::Paving, centre_island(j, outer - width + 0.1))] });
+    let paving = net.paving(&j.settings.paving);
+    out.parts.push(Part { name: "island".into(), kind: PartKind::Solid, subsets: vec![(Mat::Paving(paving.name.clone()), centre_island(j, outer - width + 0.1, &paving))] });
     out
 }
 
@@ -848,32 +1000,43 @@ impl Quarter for f32 {
     }
 }
 
-fn centre_island(j: &JunctionInfo, radius: f32) -> Buf {
+fn centre_island(j: &JunctionInfo, radius: f32, tex: &Surface) -> Buf {
     let mut out = Buf::default();
-    let n = 48;
-    let kerb = 0.15;
-    let at = |k: usize, r: f32, y: f32| {
-        let q = j.pos + Vec2::from_angle(k as f32 / n as f32 * std::f32::consts::TAU) * r;
-        Vec3::new(q.x, j.height + y, q.y)
-    };
-    let step = radius * std::f32::consts::TAU / n as f32 / PAVING_REPEAT;
-    let ring = |r0: f32, y0: f32, r1: f32, y1: f32, band: [f32; 2], side: bool, out: &mut Buf| {
-        out.rows((0..=n).map(|k| {
-            let d = Vec2::from_angle(k as f32 / n as f32 * std::f32::consts::TAU);
+    let n = 96;
+    let kerb = tex.edge.unwrap_or(tex.road);
+    let angle = |k: usize| k as f32 / n as f32 * std::f32::consts::TAU;
+    let k = 0.15;
+    let mut ring = |r0: f32, y0: f32, r1: f32, y1: f32, side: bool| {
+        out.rows((0..=n).map(|i| {
+            let d = Vec2::from_angle(angle(i));
             let normal = if side { Vec3::new(d.x, 0.0, d.y) } else { Vec3::Y };
-            let u = k as f32 * step;
-            Some(vec![Vertex { p: at(k, r0, y0), n: normal, uv: Vec2::new(u, band[0]), alpha: 1.0 }, Vertex { p: at(k, r1, y1), n: normal, uv: Vec2::new(u, band[1]), alpha: 1.0 }])
+            let v = |r: f32, y: f32, across: f32| Vertex { p: Vec3::new(j.pos.x + d.x * r, j.height + y, j.pos.y + d.y * r), n: normal, uv: uv(tex, angle(i) * radius, across), alpha: 1.0 };
+            Some(vec![v(r0, y0, kerb[0]), v(r1, y1, kerb[1])])
         }));
     };
-    ring(radius, -0.3, radius, kerb, KERB, true, &mut out);
-    ring(radius, kerb, radius - 0.2, kerb, KERB, false, &mut out);
-    // Pflaster in Ringen, leicht gewölbt
-    let inner = (radius - 0.2).max(0.1);
-    let rings = (inner / 1.5).ceil().max(1.0) as usize;
-    let height = |f: f32| kerb + 0.25 * (1.0 - f * f);
-    for k in 0..rings {
-        let (a, b) = (1.0 - k as f32 / rings as f32, 1.0 - (k + 1) as f32 / rings as f32);
-        ring(inner * a, height(a), inner * b, height(b), COBBLE, false, &mut out);
+    let inner = (radius - KERB_WIDTH).max(0.1);
+    ring(radius, -0.3, radius, k, true);
+    ring(radius, k, inner, k, false);
+    // Pflaster in geraden Bahnen, leicht gewölbt: Ringe würden zur Mitte hin zusammenlaufen. Eine Bahn ist so breit
+    // wie das Band der Textur (quadratische Pixel).
+    let [t0, t1] = tex.road;
+    let lane = ((t1 - t0).abs() * tex.repeat).clamp(0.3, 50.0);
+    let count = (inner / lane).ceil() as i32;
+    let dome = |x: f32, y: f32| k + 0.25 * (1.0 - (x * x + y * y) / (inner * inner)).max(0.0);
+    // Dieselben Winkel wie der Bordstein, damit beide Ränder zusammenfallen
+    let columns: Vec<(f32, f32)> = (0..=n / 2).map(|i| (inner * angle(i).cos(), inner * angle(i).sin().max(0.0))).collect();
+    for b in -count..count {
+        // Höchstens 1 m breit, damit die Wölbung rund bleibt
+        let parts = lane.ceil() as i32;
+        for part in 0..parts {
+            let at = |f: i32| (b as f32 + f as f32 / parts as f32) * lane;
+            let (y0, y1) = (at(part), at(part + 1));
+            out.rows(columns.iter().map(|&(x, h)| {
+                let (a, c) = (y0.clamp(-h, h), y1.clamp(-h, h));
+                let v = |y: f32| Vertex { p: Vec3::new(j.pos.x + x, j.height + dome(x, y), j.pos.y + y), n: Vec3::Y, uv: uv(tex, x + inner, t0 + (t1 - t0) * (y / lane - b as f32)), alpha: 1.0 };
+                Some(vec![v(a), v(c)])
+            }));
+        }
     }
     out
 }

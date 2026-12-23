@@ -36,12 +36,22 @@ fn free_spot(map: &MapDocument) -> Vec2 {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Straßen einer schon vorhandenen (z. B. im GE gespeicherten) T20-Map neu erzeugen
+    // Straßen einer schon vorhandenen (z. B. im GE gespeicherten) T20-Map auf dem ursprünglichen Gelände neu erzeugen
     if std::env::args().any(|a| a == "--regenerate") {
         let file = Path::new("tests/T20_roads/mapUS.i3d");
+        std::fs::copy("tests/T3_localTerrain_cultivatedSquare/data/dem.png", "tests/T20_roads/data/dem.png")?;
         let mut map = MapDocument::open(file)?;
         map.load_heightmap()?;
-        println!("{} Straßen, {:?}", map.roads().len(), map.generate_roads(None, false)?);
+        let mut time = std::time::Instant::now();
+        let mut lap = |what: &str| println!("{what}: {:?}", std::mem::replace(&mut time, std::time::Instant::now()).elapsed());
+        println!("{} Straßen, {} warten", map.roads().len(), map.road_ground_preview().pending.len());
+        lap("Vorschau");
+        println!("{:?}", map.generate_roads(None, true)?);
+        lap("Generieren");
+        println!("noch einmal: {:?}", map.generate_roads(None, true)?.heights);
+        lap("Generieren ohne Änderung");
+        map.road_overview();
+        lap("Übersicht");
         map.save(file)?;
         return Ok(());
     }

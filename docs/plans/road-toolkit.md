@@ -12,6 +12,9 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 - Entscheidungen des Nutzers: Eine verschobene Straße springt beim Generieren an die Spline zurück. Hängt sie woanders
   im Scenegraph, bleibt sie unberührt und es entsteht eine neue. Das Gelände wird nur beim Generieren angepasst und nie
   zurückgesetzt.
+- **Gelände:** `splines/<name>.roadGround` merkt sich alle 2 m die ursprüngliche und die erzeugte Höhe. Darauf baut jedes
+  weitere Generieren auf, die Straße sinkt also nicht nach. Der vorangestellte Schlüssel zeigt, ob Generieren aussteht.
+  Bis dahin zeigt der Viewport die neuen Höhen nur als Vorschau (`height_preview.rs`), die Map bleibt unverändert.
 - Verkehrs-Splines liegen unter dem Node mit `onCreate = TrafficSystem.onCreate` (Präfix `roadToolkit_`), weil das
   Spiel sie nur dort liest **[verifiziert an mapUS]**. Fehlt der Node, entsteht er unter `gameplay`.
 
@@ -26,7 +29,9 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 - **Abschnitte:** Gehweg, Leitplanke, Leitpfosten, Verkehrsinsel. Beginn und Ende zählen in Edit Points der Spline und
   sind im Viewport ziehbar.
 - **Beläge:** Basegame-Beläge oder eigene. Im Editor zieht man auf dem Bild die Bänder für Fahrbahn, Seiten- und
-  Mittelstreifen. Eigene Beläge merkt sich zusätzlich `%APPDATA%/bettereditor/road_surfaces.json`.
+  Mittelstreifen. Eigene Beläge merkt sich zusätzlich `%APPDATA%/bettereditor/road_surfaces.json`. Pflaster für Gehwege,
+  Verkehrs- und Mittelinseln funktionieren genauso (`road_pavings.json`).
+- **Gehweg an Kreuzungen:** läuft um die Ecke in die andere Straße, je Kreuzung Länge und je Ecke abschaltbar (`walk.rs`).
 - **Leitpfosten:** Standardmodell aus `prefabs/leitpfosten/` neben der EXE oder im Einstellungsordner („Deutsche
   Straßen Leitpfosten“ von **SbSh**). Es wird in den Map-Ordner kopiert (`roads/leitpfosten/`). Das Prefab nennt keine
   Lizenz zur Weitergabe, deshalb liegt es weder im Repo noch im Installer. Modelle sind je Abschnitt austauschbar.
@@ -34,3 +39,4 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 ## Offen
 - GE-/Spieltest T20 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
 - Brücken und Tunnel.
+- In Kurven endet die Randlinie der Hauptstraße bis zu 3 m vor der Ausrundung der Einmündung.

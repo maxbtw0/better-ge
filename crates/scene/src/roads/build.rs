@@ -6,10 +6,11 @@ use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;
 use shapes::{Entity, Indices, Mesh, MeshKind, MeshTrailer, Spline, SplineKind, Subset};
 
-use super::ground::Ranges;
-use super::layout::{JunctionInfo, Layout, RoadInput};
+use super::ground::GroundPreview;
+use super::layout::{natural_heights, JunctionInfo, Layout, RoadInput};
 use super::mesh::{build_road, build_roundabout, Instances, Mat, Part, PartKind, RoadMesh};
 use super::path::Path;
+use super::profile::{plan_key, probe, Profile};
 use super::traffic::{Lane, Traffic};
 use super::{Network, Road, Surface, JUNCTION_MATCH};
 use crate::command::Command;
@@ -26,6 +27,8 @@ pub const ROADS_ATTRIBUTE: &str = "roadToolkit";
 pub const ROAD_ATTRIBUTE: &str = "road";
 /// Straßen-ID an der erzeugten Straße.
 pub const SOURCE_ATTRIBUTE: &str = "roadSource";
+/// Ursprüngliches Gelände unter der Straße und der zuletzt angewendete Stand, siehe [`super::profile`].
+pub const GROUND_ATTRIBUTE: &str = "roadGround";
 const JUNCTION_ATTRIBUTE: &str = "roadJunction";
 const SPLINES_GROUP: &str = "splines";
 const TRAFFIC_ONCREATE: &str = "TrafficSystem.onCreate";
@@ -33,8 +36,6 @@ const TRAFFIC_ONCREATE: &str = "TrafficSystem.onCreate";
 const TRAFFIC_XML: &str = "$data/maps/mapUS/config/trafficSystem.xml";
 /// Namensanfang erzeugter Verkehrs-Splines und -Gruppen.
 const TRAFFIC_PREFIX: &str = "roadToolkit_";
-/// So weit ab der gemeinsamen Kreuzung wird das Gelände einer mitgezogenen Nachbarstraße angepasst (m).
-const NEIGHBOUR_RANGE: f32 = 40.0;
 
 /// Eine Straße der Map.
 #[derive(Clone, Debug)]
@@ -58,6 +59,8 @@ pub struct RoadShape {
 pub struct RoadOverview {
     pub roads: Vec<RoadShape>,
     pub junctions: Vec<JunctionInfo>,
+    /// Straßen, für die erst „Generieren“ das Gelände anpasst.
+    pub pending: Vec<NodeId>,
 }
 
 /// Maße eines Leitplanken-Modells für [`super::SectionKind::Guardrail`]: Länge, Drehung und Versatz längs.
@@ -380,25 +383,63 @@ impl MapDocument {
         self.edit_road_points(node, "Straße verlängern", |eps| if at_start { eps.insert(0, local) } else { eps.push(local) }, |x| if at_start { x + 1.0 } else { x })
     }
 
-    fn road_layout(&self, roads: &[RoadRef], net: &Network) -> (Layout, Vec<usize>) {
+    /// Netz berechnen. `fresh`: gerade aufgenommene Stände statt der gespeicherten (Schlüssel = Index in `roads`).
+    fn road_layout(&self, roads: &[RoadRef], net: &Network, fresh: &HashMap<usize, Profile>) -> (Layout, Vec<usize>) {
         // Straßen ohne brauchbare Achse fallen heraus; `used` ordnet zurück
         let mut used = Vec::new();
         let mut inputs = Vec::new();
-        for (i, r) in roads.iter().enumerate() {
-            if let Some(path) = self.road_path(r.node) {
-                used.push(i);
-                inputs.push(RoadInput { road: r.road.clone(), path });
-            }
-        }
         let terrain = self.terrain_heights();
         let height = |p: Vec2| terrain.as_ref().and_then(|t| t.height(p));
+        let saved = self.ground_profiles(roads);
+        for (i, r) in roads.iter().enumerate() {
+            if let Some(path) = self.road_path(r.node) {
+                let natural = match (fresh.get(&i), &saved[i]) {
+                    (Some(f), _) => f.fresh(&path, &r.road),
+                    (None, Some(p)) if r.road.ground.level => p.naturals(&path, &r.road, &height),
+                    _ => Vec::new(),
+                };
+                used.push(i);
+                inputs.push(RoadInput { road: r.road.clone(), path, natural });
+            }
+        }
         (Layout::new(inputs, net, &height), used)
+    }
+
+    fn ground_profiles(&self, roads: &[RoadRef]) -> Vec<Option<Profile>> {
+        let nodes: Vec<NodeId> = roads.iter().map(|r| r.node).collect();
+        let attributes = self.user_attributes_of(&nodes);
+        attributes.into_iter().map(|a| Profile::parse(&a.into_iter().find(|a| a.name == GROUND_ATTRIBUTE)?.value)).collect()
+    }
+
+    /// Je Plan: Steht Generieren aus?
+    fn pending_plans(&self, roads: &[RoadRef], layout: &Layout, used: &[usize]) -> Vec<bool> {
+        let saved = self.ground_profiles(roads);
+        let has_terrain = self.terrain_node().is_some();
+        layout.plans.iter().zip(used).map(|(p, &i)| {
+            let key = plan_key(p);
+            has_terrain && !key.is_empty() && saved[i].as_ref().is_none_or(|s| s.key != key)
+        }).collect()
+    }
+
+    /// Was „Generieren“ am Gelände ändern würde.
+    pub fn road_ground_preview(&self) -> GroundPreview {
+        let refs = self.roads();
+        let (layout, used) = self.road_layout(&refs, &self.road_network(), &HashMap::new());
+        let pending = self.pending_plans(&refs, &layout, &used);
+        let nodes = used.iter().zip(&pending).filter(|(_, p)| **p).map(|(&i, _)| refs[i].node).collect();
+        let mut heights = if pending.contains(&true) { self.road_heights(&layout, &pending) } else { HashMap::new() };
+        if let Some(g) = self.heightmap() {
+            heights.retain(|&i, v| g.data[i] != *v);
+        }
+        GroundPreview { pending: nodes, heights }
     }
 
     /// Straßen mit Achse und Fahrbahnrändern samt erkannten Kreuzungen (für Fenster und Viewport).
     pub fn road_overview(&self) -> RoadOverview {
         let refs = self.roads();
-        let (layout, used) = self.road_layout(&refs, &self.road_network());
+        let (layout, used) = self.road_layout(&refs, &self.road_network(), &HashMap::new());
+        let waiting = self.pending_plans(&refs, &layout, &used);
+        let pending = used.iter().zip(waiting).filter(|(_, p)| *p).map(|(&i, _)| refs[i].node).collect();
         let mut junctions = layout.junctions;
         junctions.iter_mut().flat_map(|j| &mut j.arms).for_each(|a| a.road = used[a.road]);
         let mut shapes: HashMap<usize, (Path, Vec<[f32; 2]>)> = HashMap::new();
@@ -408,7 +449,7 @@ impl MapDocument {
         }
         let roads: Vec<RoadShape> = refs.into_iter().enumerate().map(|(i, r)| {
             let axis = shapes.remove(&i);
-            let mouths: Vec<_> = junctions.iter().flat_map(|j| j.arms.iter().filter(|a| a.road == i).filter_map(|a| Some((a, a.mouth?, j.pos)))).collect();
+            let mouths: Vec<_> = junctions.iter().flat_map(|j| j.arms.iter().filter(|a| a.road == i).filter_map(|a| Some((a, a.mouth.as_ref()?, j.pos)))).collect();
             let inside = axis.iter().flat_map(|(path, edges)| {
                 (0..path.p.len()).map(|k| {
                     [(0, -1.0), (1, 1.0)].map(|(side, sign)| {
@@ -422,7 +463,7 @@ impl MapDocument {
             }).collect();
             RoadShape { road: r, axis, inside }
         }).collect();
-        RoadOverview { roads, junctions }
+        RoadOverview { roads, junctions, pending }
     }
 
     /// Kreuzungen des Netzes; `road` der Zufahrten = Index in [`Self::roads`].
@@ -488,22 +529,20 @@ impl MapDocument {
                 self.set_user_attribute(node, name, "string", &text)?;
             }
         }
-        let (layout, used) = self.road_layout(&roads, &net);
-        let chosen: Vec<bool> = used.iter().map(|&i| targets.is_none_or(|t| t.contains(&roads[i].node))).collect();
-        let mut ranges: Ranges = layout.plans.iter().zip(&chosen).map(|(p, &c)| if c { vec![(0.0, p.path.len())] } else { vec![] }).collect();
-        for j in &layout.junctions {
-            if j.arms.iter().any(|a| chosen[a.road]) {
-                for a in j.arms.iter().filter(|a| !chosen[a.road]) {
-                    ranges[a.road].push((a.s - NEIGHBOUR_RANGE, a.s + NEIGHBOUR_RANGE));
-                }
-            }
-        }
-        let active: Vec<usize> = (0..layout.plans.len()).filter(|&i| !ranges[i].is_empty()).collect();
-        let mut report = GenerateReport { roads: active.len(), junctions: layout.junctions.iter().filter(|j| !j.is_joint()).count(), ..Default::default() };
+        let mut report = GenerateReport::default();
         if ground {
-            let g = self.shape_ground(&layout, &ranges)?;
+            let g = self.apply_ground(&roads, &net, targets)?;
             (report.heights, report.foliage, report.texture, report.notes) = (g.heights, g.foliage, g.texture, g.notes);
         }
+        let (layout, used) = self.road_layout(&roads, &net, &HashMap::new());
+        // Nachbarn an gemeinsamen Kreuzungen ziehen mit
+        let chosen: Vec<bool> = used.iter().map(|&i| targets.is_none_or(|t| t.contains(&roads[i].node))).collect();
+        let mut near = chosen.clone();
+        for j in layout.junctions.iter().filter(|j| j.arms.iter().any(|a| chosen[a.road])) {
+            j.arms.iter().for_each(|a| near[a.road] = true);
+        }
+        let active: Vec<usize> = (0..layout.plans.len()).filter(|&i| near[i]).collect();
+        (report.roads, report.junctions) = (active.len(), layout.junctions.iter().filter(|j| !j.is_joint()).count());
 
         // ---- Straßen
         let meshes: Vec<(usize, RoadMesh)> = active.par_iter().map(|&i| (i, build_road(&layout, i, &net))).collect();
@@ -528,7 +567,7 @@ impl MapDocument {
         for (n, j) in layout.junctions.iter().enumerate().filter(|(_, j)| j.is_roundabout()) {
             let group = old.iter().filter(|(g, p)| !kept.contains(g) && p.distance(j.pos) < JUNCTION_MATCH).min_by(|a, b| a.1.distance(j.pos).total_cmp(&b.1.distance(j.pos))).map(|o| o.0);
             kept.extend(group);
-            if j.arms.iter().any(|a| !ranges[a.road].is_empty()) {
+            if j.arms.iter().any(|a| near[a.road]) {
                 let mesh = build_roundabout(&layout, j, &net);
                 let key = format!("{} {}", number(j.pos.x), number(j.pos.y));
                 kept.insert(self.write_group(root, group, &format!("roundabout{:02}", n + 1), (JUNCTION_ATTRIBUTE, &key), &mesh, &net, &users)?);
@@ -556,6 +595,84 @@ impl MapDocument {
         if settings != net.junctions {
             net.junctions = settings;
             self.set_road_network(&net)?;
+        }
+        Ok(report)
+    }
+
+    /// Gelände, Foliage und Boden an `targets` anpassen und den Stand an den Splines festhalten.
+    fn apply_ground(&mut self, roads: &[RoadRef], net: &Network, targets: Option<&[NodeId]>) -> Result<super::ground::GroundReport> {
+        if self.terrain_node().is_some() && roads.iter().any(|r| r.road.ground.level) {
+            self.load_heightmap()?;
+        }
+        let none = HashMap::new();
+        let (layout, used) = self.road_layout(roads, net, &none);
+        let pending = self.pending_plans(roads, &layout, &used);
+        let mut active: Vec<bool> = used.iter().map(|&i| targets.is_none_or(|t| t.contains(&roads[i].node))).collect();
+        // Nachbarn, die sich durch die gemeinsame Kreuzung mit geändert haben
+        loop {
+            let more: Vec<usize> = layout.junctions.iter().filter(|j| j.arms.iter().any(|a| active[a.road])).flat_map(|j| &j.arms).map(|a| a.road).filter(|&r| pending[r] && !active[r]).collect();
+            if more.is_empty() {
+                break;
+            }
+            more.into_iter().for_each(|r| active[r] = true);
+        }
+        // Fertige Straßen formen das Gelände nicht noch einmal, außer jemand hat es inzwischen verändert
+        let disturbed = self.disturbed_roads(&layout);
+        let flat: Vec<bool> = (0..active.len()).map(|i| active[i] && (pending[i] || disturbed[i])).collect();
+
+        // Ursprüngliches Gelände aufnehmen, bevor es sich ändert
+        let mut profiles: HashMap<usize, Profile> = HashMap::new();
+        {
+            let terrain = self.terrain_heights();
+            let height = |p: Vec2| terrain.as_ref().and_then(|t| t.height(p));
+            let saved = self.ground_profiles(roads);
+            for (k, &i) in used.iter().enumerate() {
+                let p = &layout.plans[k];
+                if !flat[k] || !p.road.ground.level {
+                    continue;
+                }
+                let known = saved[i].as_ref().map(|s| s.naturals(&p.path, &p.road, &height)).unwrap_or_default();
+                let natural = natural_heights(&p.road, &p.path, &known, &height);
+                profiles.insert(i, Profile { key: String::new(), stations: Profile::along(&p.path, &natural) });
+            }
+            // Unberührte Stände: Eine Nachbarstraße darf ihr Gelände leicht ändern, ohne dass sie als bearbeitet gelten
+            for (&i, k) in used.iter().zip(0..).filter(|(_, k): &(&usize, usize)| !flat[*k]) {
+                if let Some(s) = saved[i].as_ref().filter(|_| flat.contains(&true)) {
+                    let width = layout.plans[k].road.width;
+                    if s.stations.iter().all(|s| probe(&height, s.p, width).is_some_and(|h| (h - s.after).abs() < 0.05)) {
+                        profiles.insert(i, s.clone());
+                    }
+                }
+            }
+        }
+        let (layout, _) = self.road_layout(roads, net, &profiles);
+        let report = self.shape_ground(&layout, &flat, &active)?;
+
+        // Stand festhalten: erst die Höhen danach, dann die Prüfsumme des Netzes, das sich daraus ergibt
+        let mut keys: HashMap<usize, String> = HashMap::new();
+        {
+            let terrain = self.terrain_heights();
+            let height = |p: Vec2| terrain.as_ref().and_then(|t| t.height(p));
+            for (i, p) in &mut profiles {
+                for s in &mut p.stations {
+                    s.after = probe(&height, s.p, roads[*i].road.width).unwrap_or(s.natural);
+                }
+            }
+            let (layout, _) = self.road_layout(roads, net, &profiles);
+            for (k, &i) in used.iter().enumerate().filter(|(k, _)| active[*k]) {
+                keys.insert(i, plan_key(&layout.plans[k]));
+            }
+        }
+        let saved = self.ground_profiles(roads);
+        for &i in &used {
+            let Some(mut next) = profiles.remove(&i).or_else(|| saved[i].clone()).or_else(|| keys.contains_key(&i).then(Profile::default)) else { continue };
+            if let Some(k) = keys.remove(&i) {
+                next.key = k;
+            }
+            let text = next.to_text();
+            if self.string_attribute(roads[i].node, GROUND_ATTRIBUTE).is_none_or(|t| t != text) {
+                self.set_user_attribute(roads[i].node, GROUND_ATTRIBUTE, "string", &text)?;
+            }
         }
         Ok(report)
     }
@@ -711,7 +828,11 @@ impl MapDocument {
             // Wie im Basegame ohne vertexPaintShader. Neuer Name, damit Maps mit dem alten Material wechseln
             Mat::White => ("road_lines_white_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/roadsSigns")),
             Mat::Yellow => ("road_markings_yellow_mat".into(), true, texture_set("mapUS/textures/buildings/infrastructure/roadSigns")),
-            Mat::Paving => ("road_paving_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/roads")),
+            Mat::Paving(name) => {
+                let own = net.pavings.iter().any(|p| &p.name == name);
+                let s = net.paving(name);
+                (if own { paving_material(name) } else { "road_paving_mat".into() }, false, [s.diffuse, s.normal, s.specular])
+            }
             Mat::Rail => ("road_guardrail_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/trafficGuardrail")),
         };
         // Vorhandenes Material behalten: Anpassungen im Material-Fenster sollen das Generieren überstehen
@@ -745,18 +866,27 @@ impl MapDocument {
         Ok(())
     }
 
-    /// Speichert einen eigenen Belag im Netz und zieht ein schon vorhandenes Material nach.
+    /// Speichert einen eigenen Straßenbelag im Netz und zieht ein schon vorhandenes Material nach.
     pub fn set_road_surface(&mut self, surface: &Surface) -> Result<()> {
-        self.with_transaction("Straßenbelag ändern", |m| {
+        self.store_surface("Straßenbelag ändern", surface, |n| &mut n.surfaces, surface_material(&surface.name))
+    }
+
+    /// Wie [`Self::set_road_surface`] für ein Pflaster (Gehwege, Inseln).
+    pub fn set_road_paving(&mut self, paving: &Surface) -> Result<()> {
+        self.store_surface("Pflaster ändern", paving, |n| &mut n.pavings, paving_material(&paving.name))
+    }
+
+    fn store_surface(&mut self, label: &str, surface: &Surface, list: fn(&mut Network) -> &mut Vec<Surface>, material: String) -> Result<()> {
+        self.with_transaction(label, |m| {
             let mut net = m.road_network();
-            match net.surfaces.iter_mut().find(|s| s.name == surface.name) {
+            let all = list(&mut net);
+            match all.iter_mut().find(|s| s.name == surface.name) {
                 Some(s) => *s = surface.clone(),
-                None => net.surfaces.push(surface.clone()),
+                None => all.push(surface.clone()),
             }
             m.set_road_network(&net)?;
-            let name = surface_material(&surface.name);
-            let material = m.materials().iter().find(|x| x.name == name).map(|x| x.node);
-            match material {
+            let node = m.materials().iter().find(|x| x.name == material).map(|x| x.node);
+            match node {
                 Some(node) => m.set_material_files(node, &[surface.diffuse.clone(), surface.normal.clone(), surface.specular.clone()]),
                 None => Ok(()),
             }
@@ -846,6 +976,10 @@ fn place((p, yaw): &(Vec3, f32), inverse: Mat4) -> (String, String) {
 
 fn surface_material(name: &str) -> String {
     format!("road_{}_mat", crate::ground_textures::sanitize_name(name))
+}
+
+fn paving_material(name: &str) -> String {
+    format!("road_paving_{}_mat", crate::ground_textures::sanitize_name(name))
 }
 
 fn texture_set(base: &str) -> [String; 3] {

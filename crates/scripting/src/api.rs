@@ -38,7 +38,8 @@
 //! | `getRoads()`, `deleteRoad(n)` | Generierungs-Splines des Road Toolkit; löscht Spline und erzeugte Straße |
 //! | `createRoad(points, kind="Main", lanes=2, settings=None)` | Straße durch Weltpunkte `[(x, y, z), …]`; `kind` = `Main`/`Side`/`Track`, `settings` überschreibt die Vorgaben |
 //! | `getRoadSettings(n)`, `setRoadSettings(n, settings)` | Einstellungen als dict (Breite, Belag, Linien, Abschnitte …); beim Setzen genügen die geänderten Einträge |
-//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge und Kreuzungseinstellungen als dict |
+//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge (`surfaces`), eigene Pflaster (`pavings`) und Kreuzungseinstellungen als dict |
+//! | `getPendingRoads()` | Straßen, deren Gelände noch nicht angepasst ist (`generateRoads` steht aus) |
 //! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
 //! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
@@ -778,6 +779,11 @@ fn get_roads() -> PyResult<Vec<usize>> {
     ctx(|c| Ok(c.map.roads().iter().map(|r| r.node.index()).collect()))
 }
 
+#[pyfunction(name = "getPendingRoads")]
+fn get_pending_roads() -> PyResult<Vec<usize>> {
+    ctx(|c| Ok(c.map.road_overview().pending.iter().map(|n| n.index()).collect()))
+}
+
 #[pyfunction(name = "createRoad")]
 #[pyo3(signature = (points, kind="Main", lanes=2, settings=None))]
 fn create_road(points: Vec<V3>, kind: &str, lanes: u8, settings: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
@@ -864,6 +870,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     }
     add!(
         get_roads,
+        get_pending_roads,
         create_road,
         get_road_settings,
         set_road_settings,

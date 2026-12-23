@@ -1,12 +1,13 @@
 //! Beläge des Road Toolkit: Auswahl mit Vorschau und Editor für eigene Texturen. Im Editor zieht man auf dem Bild,
 //! wo Fahrbahn, Seitenstreifen und Mittelstreifen liegen. Eigene Beläge liegen in der Map und zusätzlich in einer
-//! Bibliothek im Einstellungsordner, damit sie in der nächsten Map wieder da sind.
+//! Bibliothek im Einstellungsordner, damit sie in der nächsten Map wieder da sind. Pflaster für Gehwege und Inseln
+//! ([`Target::Paving`]) nutzen denselben Editor mit Bordstein statt Seitenstreifen.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Stroke};
 use egui_phosphor::regular as icons;
-use scene::roads::{builtin_surfaces, Network, Surface};
+use scene::roads::{builtin_pavings, builtin_surfaces, Network, Surface};
 use scene::MapDocument;
 
 use super::{number, LABEL};
@@ -16,9 +17,37 @@ use crate::theme::Theme;
 
 const IMAGE: f32 = 300.0;
 /// Farben der Bänder.
-const BANDS: [(&str, Color32); 3] = [
-    ("Fahrbahn", Color32::from_rgb(90, 160, 255)), ("Seitenstreifen", Color32::from_rgb(255, 190, 60)), ("Mittelstreifen", Color32::from_rgb(120, 220, 120)),
-];
+const COLORS: [Color32; 3] = [Color32::from_rgb(90, 160, 255), Color32::from_rgb(255, 190, 60), Color32::from_rgb(120, 220, 120)];
+
+/// Wofür ein Belag gedacht ist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Road,
+    Paving,
+}
+
+impl Target {
+    fn builtin(self) -> Vec<Surface> {
+        if self == Self::Road { builtin_surfaces() } else { builtin_pavings() }
+    }
+
+    fn own(self, net: &Network) -> &Vec<Surface> {
+        if self == Self::Road { &net.surfaces } else { &net.pavings }
+    }
+
+    fn own_mut(self, net: &mut Network) -> &mut Vec<Surface> {
+        if self == Self::Road { &mut net.surfaces } else { &mut net.pavings }
+    }
+
+    fn noun(self) -> &'static str {
+        if self == Self::Road { "Belag" } else { "Pflaster" }
+    }
+
+    fn bands(self) -> [&'static str; 3] {
+        if self == Self::Road { ["Fahrbahn", "Seitenstreifen", "Mittelstreifen"] } else { ["Fläche", "Bordstein", ""] }
+    }
+}
 
 struct Editor {
     surface: Surface,
@@ -29,6 +58,7 @@ struct Editor {
 
 #[derive(Default)]
 pub struct SurfaceState {
+    target: Target,
     editor: Option<Editor>,
     small: Thumbs,
     large: Thumbs,
@@ -44,8 +74,8 @@ fn load(p: &Path, size: u32) -> Option<Rgba> {
     Some((w, h, px))
 }
 
-fn library_file() -> Option<PathBuf> {
-    crate::config::config_dir().map(|d| d.join("road_surfaces.json"))
+fn library_file(target: Target) -> Option<PathBuf> {
+    crate::config::config_dir().map(|d| d.join(if target == Target::Road { "road_surfaces.json" } else { "road_pavings.json" }))
 }
 
 /// Dateinamen eines Belags umschreiben.
@@ -69,9 +99,14 @@ fn road_uv(s: &Surface) -> Rect {
 }
 
 impl SurfaceState {
+    pub fn pavings() -> Self {
+        Self { target: Target::Paving, ..Default::default() }
+    }
+
     fn library(&mut self) -> &mut Vec<Surface> {
+        let target = self.target;
         self.library.get_or_insert_with(|| {
-            let text = library_file().and_then(|p| std::fs::read_to_string(p).ok());
+            let text = library_file(target).and_then(|p| std::fs::read_to_string(p).ok());
             text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
         })
     }
@@ -82,19 +117,49 @@ impl SurfaceState {
         list.retain(|x| x.name != s.name);
         list.push(absolute);
         let text = serde_json::to_string_pretty(&*list).expect("reine Daten");
-        let Some(p) = library_file() else { return };
+        let Some(p) = library_file(self.target) else { return };
         let written = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&p, text));
         if let Err(e) = written {
             tracing::warn!("{}: {e}", p.display());
         }
     }
 
+    /// Auswahlliste mit Knöpfen zum Anlegen und Bearbeiten. `true` = der Editor wurde geöffnet.
+    pub fn row_ui(&mut self, ui: &mut egui::Ui, map: &MapDocument, net: &mut Network, name: &mut String, theme: &Theme) -> bool {
+        let (button, gap) = (34.0, ui.spacing().item_spacing.x);
+        let before = self.editor.is_some();
+        // Eigener Rahmen: Lange Namen kürzen, statt die Knöpfe hinauszuschieben
+        let width = (ui.available_width() - 2.0 * (button + gap)).max(40.0);
+        ui.allocate_ui(vec2(width, ui.spacing().interact_size.y), |ui| {
+            ui.set_max_width(width);
+            self.pick(ui, map, net, name, width, theme);
+        });
+        let size = [button, ui.spacing().interact_size.y];
+        let noun = self.target.noun();
+        if ui.add_sized(size, egui::Button::new(icons::PLUS)).on_hover_text(format!("{noun} aus einer eigenen Textur anlegen.")).clicked() {
+            self.create(net);
+        }
+        let own = self.target.own(net).iter().any(|s| s.name == *name);
+        let hint = if own { format!("{noun} bearbeiten: Textur wählen und festlegen, wo darauf die einzelnen Streifen liegen.") } else { format!("Kopie dieses mitgelieferten {noun}s bearbeiten.") };
+        if ui.add_sized(size, egui::Button::new(icons::PENCIL_SIMPLE)).on_hover_text(hint).clicked() {
+            let s = if self.target == Target::Road { net.surface(name) } else { net.paving(name) };
+            self.open(&s, net);
+        }
+        self.editor.is_some() && !before
+    }
+
     /// Auswahlliste. Ein Belag aus der Bibliothek kommt dabei in die Map.
     pub fn pick(&mut self, ui: &mut egui::Ui, map: &MapDocument, net: &mut Network, name: &mut String, width: f32, theme: &Theme) {
-        egui::ComboBox::from_id_salt("surface").width(width).selected_text(name.clone()).height(360.0).show_ui(ui, |ui| {
-            let own = net.surfaces.clone();
+        egui::ComboBox::from_id_salt("surface").width(width).truncate().selected_text(name.clone()).height(360.0).show_ui(ui, |ui| {
+            let target = self.target;
+            let create = format!("{}  {} anlegen…", icons::PLUS, if target == Target::Road { "Eigenen Belag" } else { "Eigenes Pflaster" });
+            if ui.selectable_label(false, create).clicked() {
+                self.create(net);
+                ui.close();
+            }
+            let own = target.own(net).clone();
             let library: Vec<Surface> = self.library().iter().filter(|s| !own.iter().any(|o| o.name == s.name)).cloned().collect();
-            let builtin: Vec<Surface> = builtin_surfaces().into_iter().filter(|s| !own.iter().any(|o| o.name == s.name)).collect();
+            let builtin: Vec<Surface> = target.builtin().into_iter().filter(|s| !own.iter().any(|o| o.name == s.name)).collect();
             for (title, list, add) in [("Eigene", own, false), ("Bibliothek", library, true), ("Basegame", builtin, false)] {
                 if list.is_empty() {
                     continue;
@@ -105,7 +170,7 @@ impl SurfaceState {
                         *name = s.name.clone();
                         if add {
                             let base = map.base_dir();
-                            net.surfaces.push(map_files(&s, |n| map.path_config().to_i3d_filename(&base, Path::new(n))));
+                            target.own_mut(net).push(map_files(&s, |n| map.path_config().to_i3d_filename(&base, Path::new(n))));
                         }
                         ui.close();
                     }
@@ -130,10 +195,21 @@ impl SurfaceState {
     /// Editor öffnen; mitgelieferte Beläge werden als Kopie bearbeitet.
     pub fn open(&mut self, s: &Surface, net: &Network) {
         let mut surface = s.clone();
-        if !net.surfaces.iter().any(|o| o.name == s.name) {
-            let taken = |n: &str| net.surfaces.iter().chain(&builtin_surfaces()).any(|o| o.name == n);
-            surface.name = (1..).map(|i| format!("Eigener Belag {i}")).find(|n| !taken(n)).expect("endlos");
+        if !self.target.own(net).iter().any(|o| o.name == s.name) {
+            surface.name = self.free_name(net);
         }
+        self.editor = Some(Editor { surface, grip: None, pos: None });
+    }
+
+    fn free_name(&self, net: &Network) -> String {
+        let taken = |n: &str| self.target.own(net).iter().chain(&self.target.builtin()).any(|o| o.name == n);
+        let first = if self.target == Target::Road { "Eigener Belag" } else { "Eigenes Pflaster" };
+        (1..).map(|i| format!("{first} {i}")).find(|n| !taken(n)).expect("endlos")
+    }
+
+    /// Leerer Belag, der die ganze Textur nutzt.
+    fn create(&mut self, net: &Network) {
+        let surface = Surface { name: self.free_name(net), repeat: if self.target == Target::Road { 16.0 } else { 2.0 }, ..Default::default() };
         self.editor = Some(Editor { surface, grip: None, pos: None });
     }
 
@@ -142,11 +218,11 @@ impl SurfaceState {
         let mut e = self.editor.take()?;
         let mut pos = e.pos;
         let mut done = None;
-        let (_, close) = dialog(ctx, "road_surface", "Straßenbelag", vec2(740.0, 540.0), &mut pos, Kind::Modal { dim: false }, theme, |ui| {
+        let (_, close) = dialog(ctx, if self.target == Target::Road { "road_surface" } else { "road_paving" }, if self.target == Target::Road { "Straßenbelag" } else { "Pflaster" }, vec2(740.0, 540.0), &mut pos, Kind::Modal { dim: false }, theme, |ui| {
             egui::Panel::bottom("road_surface_footer").frame(bar(theme)).show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let s = &e.surface;
-                    let ready = !s.name.trim().is_empty() && !s.diffuse.is_empty() && !builtin_surfaces().iter().any(|b| b.name == s.name);
+                    let ready = !s.name.trim().is_empty() && !s.diffuse.is_empty() && !self.target.builtin().iter().any(|b| b.name == s.name);
                     let ok = ui.add_enabled(ready, egui::Button::new("Übernehmen").fill(theme.accent.c()).min_size(vec2(FOOTER_BUTTON, 0.0)));
                     if ok.on_disabled_hover_text("Ein eigener Name und eine Diffuse-Textur sind nötig").clicked() {
                         done = Some(true);
@@ -219,7 +295,7 @@ impl SurfaceState {
         if near.is_some() || e.grip.is_some() {
             ui.ctx().set_cursor_icon(if horizontal { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
-        for (b, (name, color)) in bands.iter().zip(BANDS) {
+        for (b, (name, color)) in bands.iter().zip(self.target.bands().into_iter().zip(COLORS)) {
             let Some(b) = b else { continue };
             let (lo, hi) = (at(b[0].min(b[1])), at(b[0].max(b[1])));
             let area = if horizontal { Rect::from_min_max(pos2(rect.left(), lo), pos2(rect.right(), hi)) } else { Rect::from_min_max(pos2(lo, rect.top()), pos2(hi, rect.bottom())) };
@@ -255,16 +331,28 @@ impl SurfaceState {
                 ui.selectable_value(&mut s.horizontal, true, format!("{} Waagerecht", icons::ARROWS_HORIZONTAL));
                 ui.selectable_value(&mut s.horizontal, false, format!("{} Senkrecht", icons::ARROWS_VERTICAL));
             });
-            number(ui, true, "Wiederholung (m)", "So viele Meter Straße deckt das Bild einmal ab.", &mut s.repeat, 0.05, 0.5..=200.0);
+            number(ui, true, "Wiederholung (m)", "So viele Meter Weg deckt das Bild einmal ab.", &mut s.repeat, 0.05, 0.5..=200.0);
+            let road = self.target == Target::Road;
             let mut edge = s.edge.is_some();
-            if ui.checkbox(&mut edge, "Seitenstreifen aus der Textur").on_hover_text("Eigenes Band für die Ränder, z. B. ein ausgefranster Asphaltrand. Der erste Rand des Bands liegt außen.").changed() {
+            let (text, hint) = if road {
+                ("Seitenstreifen aus der Textur", "Eigenes Band für die Ränder, z. B. ein ausgefranster Asphaltrand. Der erste Rand des Bands liegt außen.")
+            } else {
+                ("Bordstein aus der Textur", "Eigenes Band für die Kante zur Fahrbahn. Aus: Die Kante bekommt den Rand der Fläche.")
+            };
+            if ui.checkbox(&mut edge, text).on_hover_text(hint).changed() {
+                if !road {
+                    s.edge_width = 0.15;
+                }
                 s.edge = edge.then_some([s.road[0], s.road[0] + (s.road[1] - s.road[0]) * 0.15]);
             }
-            number(ui, edge, "Seitenstreifen (m)", "Breite auf der Straße.", &mut s.edge_width, 0.02, 0.05..=10.0);
+            number(ui, edge, if road { "Seitenstreifen (m)" } else { "Bordstein (m)" }, if road { "Breite auf der Straße." } else { "Breite der Oberkante." }, &mut s.edge_width, 0.02, 0.05..=10.0);
             if edge && ui.button(format!("{} Innen und außen tauschen", icons::SWAP)).clicked() {
                 if let Some(b) = &mut s.edge {
                     b.swap(0, 1);
                 }
+            }
+            if !road {
+                return;
             }
             let mut centre = s.centre.is_some();
             if ui.checkbox(&mut centre, "Mittelstreifen aus der Textur").on_hover_text("Eigenes Band für die Mitte, z. B. eine Naht oder eine aufgemalte Linie.").changed() {

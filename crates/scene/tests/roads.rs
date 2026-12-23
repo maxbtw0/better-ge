@@ -100,11 +100,18 @@ fn triangles(map: &MapDocument, node: NodeId) -> Vec<[Vec3; 3]> {
 }
 
 fn covers(tris: &[[Vec3; 3]], q: Vec2) -> bool {
-    tris.iter().any(|t| {
-        let [a, b, c] = t.map(|v| Vec2::new(v.x, v.z));
-        let s = [(b - a).perp_dot(q - a), (c - b).perp_dot(q - b), (a - c).perp_dot(q - c)];
-        s.iter().all(|v| *v >= -1e-3) || s.iter().all(|v| *v <= 1e-3)
-    })
+    tris.iter().any(|t| opacity(t, &[1.0; 3], q).is_some())
+}
+
+/// Deckkraft des Dreiecks bei `q`, `None` außerhalb.
+fn opacity(t: &[Vec3; 3], alpha: &[f32; 3], q: Vec2) -> Option<f32> {
+    let [a, b, c] = t.map(|v| Vec2::new(v.x, v.z));
+    let area = (b - a).perp_dot(c - a);
+    if area.abs() < 1e-5 {
+        return None;
+    }
+    let w = [(c - b).perp_dot(q - b), (a - c).perp_dot(q - c), (b - a).perp_dot(q - a)].map(|v| v / area);
+    w.iter().all(|v| *v >= -1e-3).then(|| (0..3).map(|k| w[k] * alpha[k]).sum())
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn settings_survive_json_save_and_reload() {
     let (dir, mut map) = make_map("json");
     let mut road = traffic_road(RoadKind::Main);
     road.surface = "Größer & \"schöner\" 道".into();
-    road.sections.push(Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: Paving::Cobble }, side: Side::Left, from: 0.5, to: 1.5 });
+    road.sections.push(Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: COBBLE.into() }, side: Side::Left, from: 0.5, to: 1.5 });
     let node = map.create_road(&line(&[[0.0, 0.0], [50.0, 0.0], [90.0, 20.0]]), &road).unwrap();
     let mut net = Network { left_hand_traffic: true, ..Default::default() };
     net.surfaces.push(Surface { name: "Größer & \"schöner\" 道".into(), diffuse: "tex/a.png".into(), ..Default::default() });
@@ -383,10 +390,10 @@ fn sections_stay_within_their_range_and_skip_the_junction() {
     let t = |x: f32| path.t_at(x + 160.0);
     let rail = SectionKind::Guardrail { offset: 0.8, model: String::new(), length: 4.0, turn: 0.0, shift: 0.0 };
     road.sections = vec![
-        Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: Paving::Slabs }, side: Side::Right, from: t(-60.0), to: t(60.0) },
+        Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: SLABS.into() }, side: Side::Right, from: t(-60.0), to: t(60.0) },
         Section { kind: rail, side: Side::Left, from: t(-100.0), to: t(-50.0) },
         Section { kind: SectionKind::Posts { offset: 0.6, spacing: 25.0, closer_in_curves: true, model: "post/post.i3d".into() }, side: Side::Both, from: t(-150.0), to: t(150.0) },
-        Section { kind: SectionKind::Island { width: 2.5, taper: 15.0, raised: true }, side: Side::Both, from: t(80.0), to: t(140.0) },
+        Section { kind: SectionKind::Island { width: 2.5, taper: 15.0, raised: true, paving: SLABS.into() }, side: Side::Both, from: t(80.0), to: t(140.0) },
     ];
     map.set_road(main, &road).unwrap();
     map.generate_roads(None, true).unwrap();
@@ -440,7 +447,7 @@ fn ends_join_and_copies_get_their_own_road() {
 fn editing_points_keeps_sections_in_place() {
     let (_, mut map) = make_map("points");
     let mut road = Road::default();
-    road.sections.push(Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: Paving::Slabs }, side: Side::Left, from: 1.25, to: 1.75 });
+    road.sections.push(Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: SLABS.into() }, side: Side::Left, from: 1.25, to: 1.75 });
     let node = map.create_road(&line(&[[0.0, 0.0], [40.0, 0.0], [80.0, 0.0], [120.0, 0.0]]), &road).unwrap();
     let ends = |map: &MapDocument| {
         let (p, s) = (map.road_path(node).unwrap(), map.road(node).unwrap().sections[0].clone());
@@ -493,7 +500,7 @@ fn line_textures_are_not_stretched() {
     let (_dir, mut map) = make_map("line_texture");
     let (main, _) = t_junction(&mut map, 90.0);
     let mut road = map.road(main).unwrap();
-    road.sections.push(Section { kind: SectionKind::Island { width: 3.0, taper: 15.0, raised: false }, side: Side::Both, from: 0.1, to: 0.7 });
+    road.sections.push(Section { kind: SectionKind::Island { width: 3.0, taper: 15.0, raised: false, paving: SLABS.into() }, side: Side::Both, from: 0.1, to: 0.7 });
     map.set_road(main, &road).unwrap();
     let mut net = map.road_network();
     let j = map.road_junctions()[0].clone();
@@ -582,4 +589,457 @@ fn regenerating_hides_the_mesh_of_older_roads() {
     let node = part(&map, "road01", "surface").unwrap();
     assert_eq!(map.attr(node, "nonRenderable").as_deref(), Some("true"));
     assert_eq!(map.attr(node, "clipDistance").as_deref(), Some("700"), "eigene Werte bleiben");
+}
+
+/// Hügeliges Gelände: Eine Glättung verändert hier sichtbar die Höhe.
+fn make_hilly(name: &str) -> (PathBuf, MapDocument) {
+    let (dir, mut map) = make_map(name);
+    map.edit_heights("Hügel", [0, 0, 513, 513], |g, _| {
+        for y in 0..513 {
+            for x in 0..513 {
+                let h = 60.0 + 4.0 * (x as f32 * 0.09).sin() + 3.0 * (y as f32 * 0.07).cos();
+                g.data[y * 513 + x] = (h / 255.0 * 65535.0) as u16;
+            }
+        }
+    }).unwrap();
+    (dir, map)
+}
+
+fn heights(map: &MapDocument) -> Vec<u16> {
+    map.heightmap().unwrap().data.clone()
+}
+
+/// Bugreport: „Wenn ich 100 Mal auf Generieren klicke, habe ich auf einmal eine richtige Schneise an der Straße.“
+#[test]
+fn generating_again_leaves_the_terrain_alone() {
+    let (dir, mut map) = make_hilly("again");
+    let (main, _) = t_junction(&mut map, 70.0);
+    map.create_road(&line(&[[80.0, 3.0], [90.0, -60.0], [100.0, -150.0]]), &traffic_road(RoadKind::Side)).unwrap();
+    let mut j = map.road_junctions().into_iter().find(|j| j.pos.x > 40.0).unwrap().settings;
+    j.kind = JunctionKind::Roundabout;
+    let mut net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, true).unwrap();
+    let first = heights(&map);
+    for _ in 0..5 {
+        map.generate_roads(None, true).unwrap();
+        map.generate_roads(Some(&[main]), true).unwrap();
+    }
+    let worst = first.iter().zip(heights(&map)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    assert_eq!(worst, 0, "Gelände wandert um {:.2} m", f32::from(worst) / 257.0);
+    // Auch nach Speichern und Laden
+    map.save(dir.join("t.i3d")).unwrap();
+    let mut map = open(&dir.join("t.i3d"));
+    map.load_heightmap().unwrap();
+    map.generate_roads(None, true).unwrap();
+    assert!(heights(&map) == first);
+}
+
+/// Bugreport: Rechtsabbieger nur auf einer Seite rissen neben der Einmündung ein Loch in die Fahrbahn.
+#[test]
+fn one_sided_turn_lanes_leave_no_hole() {
+    // (Rechts auf Zufahrt mit Rechtsabbieger, Links gegenüber), beide Spline-Richtungen der Hauptstraße
+    for (flip, left) in [(false, false), (false, true), (true, false), (true, true)] {
+        for degrees in [60.0, 90.0, 120.0] {
+            let (_, mut map) = make_map("one_sided");
+            let x = if flip { -1.0 } else { 1.0 };
+            map.create_road(&line(&[[-160.0 * x, 0.0], [-50.0 * x, 0.0], [50.0 * x, 0.0], [160.0 * x, 0.0]]), &traffic_road(RoadKind::Main)).unwrap();
+            let d = Vec2::from_angle(f32::to_radians(degrees));
+            map.create_road(&line(&[d * 3.0, d * 40.0, d * 90.0].map(|v| v.to_array())), &traffic_road(RoadKind::Side)).unwrap();
+            let info = map.road_junctions().remove(0);
+            let mut s = info.settings.clone();
+            for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
+                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: left && info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0 });
+            }
+            let mut net = map.road_network();
+            net.set_junction(s);
+            map.set_road_network(&net).unwrap();
+            map.generate_roads(None, false).unwrap();
+            let mut all = triangles(&map, part(&map, "road01", "surface").unwrap());
+            all.extend(triangles(&map, part(&map, "road02", "surface").unwrap()));
+            // Quer über die Einmündung: von der Hauptstraße lückenlos in die Nebenstraße
+            for k in -5..=5 {
+                for z in 0..40 {
+                    let q = d.perp() * (k as f32 * 0.5) + d * (z as f32 * 0.5);
+                    assert!(covers(&all, q), "Loch bei {q} (flip {flip}, links {left}, {degrees}°)");
+                }
+            }
+        }
+    }
+}
+
+/// Bugreport: Die Leitplanke zog quer durch fremde Teile der Texturatlanten.
+#[test]
+fn guardrails_stay_on_clean_metal() {
+    let (_, mut map) = make_map("rail_texture");
+    let mut road = Road::default();
+    road.sections.push(Section { kind: SectionKind::guardrail(), side: Side::Right, from: 0.1, to: 1.9 });
+    map.create_road(&line(&[[-80.0, 0.0], [0.0, 0.0], [80.0, 20.0]]), &road).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let m = map.shape_entity(map.shape_id(part(&map, "road01", "guardrail01").unwrap()).unwrap()).unwrap().as_mesh().unwrap();
+    for uv in m.uvs[0].as_ref().unwrap() {
+        let (u, v) = (uv[0], 1.0 - uv[1]);
+        assert!((0.0..=0.6).contains(&u) && (0.49..=0.74).contains(&v), "UV {u} {v} liegt neben dem Blech");
+    }
+}
+
+/// Bugreport: Das Pflaster der Mittelinsel lief zur Mitte hin zusammen.
+#[test]
+fn centre_island_paving_is_not_distorted() {
+    let (_, mut map) = make_map("island_texture");
+    t_junction(&mut map, 90.0);
+    let mut j = map.road_junctions().remove(0).settings;
+    j.kind = JunctionKind::Roundabout;
+    let mut net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let node = part(&map, "roundabout01", "island").unwrap();
+    let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
+    let uvs = m.uvs[0].as_ref().unwrap();
+    let mut area = 0.0;
+    for t in m.indices.as_u32().chunks(3) {
+        let i = [t[0] as usize, t[1] as usize, t[2] as usize];
+        let p = i.map(|i| Vec3::from(m.positions[i]));
+        let uv = i.map(|i| Vec2::from(uvs[i]));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        // Nur die Pflasterfläche innerhalb des Bordsteins
+        if n.y < n.length() * 0.9 || n.length() < 1e-3 || p.iter().any(|v| Vec2::new(v.x, v.z).length() > 8.0) {
+            continue;
+        }
+        area += n.y * 0.5;
+        let density = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() / n.y;
+        assert!((density * 13.6 * 13.6 - 1.0).abs() < 0.15, "Dichte {density} bei {}", p[0]);
+    }
+    assert!(area > 100.0, "{area}");
+}
+
+/// Bugreport: Mit Links- und Rechtsabbieger an der T-Kreuzung fehlte der Pfeil nach rechts.
+#[test]
+fn both_lanes_of_the_stem_get_arrows() {
+    let arrows = |left: bool, right: bool| {
+        let (_, mut map) = make_map("arrows");
+        t_junction(&mut map, 90.0);
+        let mut j = map.road_junctions().remove(0).settings;
+        j.set_arm(ArmSettings { road: 2, forward: true, left, right, length: 35.0 });
+        let mut net = map.road_network();
+        net.set_junction(j);
+        map.set_road_network(&net).unwrap();
+        map.generate_roads(None, false).unwrap();
+        let tris = triangles(&map, part(&map, "road02", "markings").unwrap());
+        // Pfeilspitzen: Dreiecke mit 0,94 m Grundseite quer zur Pfeilrichtung, nach West (links... rechts) getrennt
+        let tip = |t: &[Vec3; 3]| {
+            let area = (t[1] - t[0]).cross(t[2] - t[0]).y * 0.5;
+            ((area - 0.94 * 0.6 * 0.5).abs() < 0.01).then(|| (t[0] + t[1] + t[2]) / 3.0)
+        };
+        tris.iter().filter_map(tip).map(|p| p.x).collect::<Vec<f32>>()
+    };
+    // Verkehr zur Kreuzung fährt nach −z: rechts ist Osten (+x)
+    let both = arrows(true, true);
+    assert!(both.iter().any(|x| *x < 0.0) && both.iter().any(|x| *x > 2.5), "{both:?}");
+    assert_eq!(both.len(), 4, "je Streifen zwei Pfeile: {both:?}");
+    assert!(arrows(false, false).is_empty());
+}
+
+/// Höhe der obersten Fläche bei `q`.
+fn walk_top(map: &MapDocument, node: NodeId, q: Vec2) -> Option<f32> {
+    let at = |t: &[Vec3; 3]| {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        (n.y.abs() > 1e-4).then(|| t[0].y - (n.x * (q.x - t[0].x) + n.z * (q.y - t[0].z)) / n.y)
+    };
+    triangles(map, node).iter().filter(|t| covers(&[**t], q)).filter_map(at).reduce(f32::max)
+}
+
+/// Gehweg an der Hauptstraße: läuft an der Einmündung um beide Ecken in die Nebenstraße.
+#[test]
+fn sidewalks_run_around_the_corner() {
+    let setup = |edit: &dyn Fn(&mut Junction), side_walk: bool| {
+        let (_, mut map) = make_map("walk_corner");
+        let (main, side) = t_junction(&mut map, 90.0);
+        let walk = |from: f32, to: f32, side: Side| Section { kind: SectionKind::sidewalk(), side, from, to };
+        let mut road = map.road(main).unwrap();
+        road.sections.push(walk(0.5, 2.5, Side::Right));
+        map.set_road(main, &road).unwrap();
+        if side_walk {
+            let mut road = map.road(side).unwrap();
+            road.sections.push(walk(0.0, 1.5, Side::Both));
+            map.set_road(side, &road).unwrap();
+        }
+        let mut j = map.road_junctions().remove(0).settings;
+        edit(&mut j);
+        let mut net = map.road_network();
+        net.set_junction(j);
+        map.set_road_network(&net).unwrap();
+        map.generate_roads(None, true).unwrap();
+        map
+    };
+    // Mitte der Eckbögen (Radius 8): 3 m halbe Nebenstraße, 3,75 m halbe Hauptstraße
+    let on_arc = |sign: f32, k: usize| {
+        let a = (k as f32 * 10.0).to_radians();
+        Vec2::new(sign * (11.0 - 7.1 * a.cos()), 11.75 - 7.1 * a.sin())
+    };
+    let map = setup(&|_| {}, false);
+    assert_eq!(map.road_junctions()[0].corners.len(), 2);
+    let node = part(&map, "road01", "sidewalk01").unwrap();
+    for sign in [-1.0, 1.0] {
+        for k in 0..=9 {
+            let q = on_arc(sign, k);
+            let top = walk_top(&map, node, q).unwrap_or_else(|| panic!("Lücke bei {q}"));
+            let ground = map.terrain_height_at(q.x, q.y).unwrap();
+            assert!((top - ground - 0.15).abs() < 0.09, "{q}: {top} über {ground}");
+        }
+        assert!(walk_top(&map, node, Vec2::new(sign * 3.9, 15.0)).is_some());
+        assert!(walk_top(&map, node, Vec2::new(sign * 3.9, 18.5)).is_none(), "nach 6 m zu Ende");
+    }
+    assert!((4..12).all(|z| walk_top(&map, node, Vec2::new(0.0, z as f32)).is_none()), "Einmündung bleibt frei");
+
+    let map = setup(&|j| j.walk_length = 20.0, false);
+    assert!(walk_top(&map, part(&map, "road01", "sidewalk01").unwrap(), Vec2::new(3.9, 28.0)).is_some());
+    let map = setup(&|j| j.walk = false, false);
+    assert!(walk_top(&map, part(&map, "road01", "sidewalk01").unwrap(), on_arc(1.0, 4)).is_none());
+    // Nur eine Ecke abgeschaltet
+    let key = setup(&|_| {}, false).road_junctions()[0].corners.iter().find(|c| c.key.contains(&(1, true))).unwrap().key;
+    let map = setup(&|j| j.walk_off = vec![[key[1], key[0]]], false);
+    let node = part(&map, "road01", "sidewalk01").unwrap();
+    assert!(walk_top(&map, node, on_arc(1.0, 4)).is_none() && walk_top(&map, node, on_arc(-1.0, 4)).is_some());
+
+    // Beide Straßen mit Gehweg: durchgehend in voller Höhe, ohne Rampe und ohne doppelte Fläche in der Ecke
+    let map = setup(&|_| {}, true);
+    let parts = [("road01", "sidewalk01"), ("road02", "sidewalk01")].map(|(r, p)| part(&map, r, p).unwrap());
+    for z in 5..40 {
+        let q = Vec2::new(3.9, 9.0 + z as f32);
+        let top = parts.iter().filter_map(|&n| walk_top(&map, n, q)).fold(f32::MIN, f32::max);
+        assert!((top - map.terrain_height_at(q.x, q.y).unwrap() - 0.15).abs() < 0.06, "{q}: {top} über {:?}", (-3..=3).map(|k| map.terrain_height_at(q.x, q.y + k as f32)).collect::<Vec<_>>());
+    }
+    assert!(walk_top(&map, parts[1], on_arc(1.0, 6)).is_none());
+}
+
+#[test]
+fn sidewalks_run_around_a_roundabout() {
+    let (_, mut map) = make_map("walk_ring");
+    let (main, _) = t_junction(&mut map, 90.0);
+    let mut road = map.road(main).unwrap();
+    road.sections.push(Section { kind: SectionKind::sidewalk(), side: Side::Left, from: 0.3, to: 2.7 });
+    map.set_road(main, &road).unwrap();
+    let mut j = map.road_junctions().remove(0).settings;
+    j.kind = JunctionKind::Roundabout;
+    let mut net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, true).unwrap();
+    let node = part(&map, "road01", "sidewalk01").unwrap();
+    // Nordseite (−z): am Außenrand des Rings (16 m) entlang
+    for k in -5..=5 {
+        let q = Vec2::from_angle((-90.0 + k as f32 * 8.0).to_radians()) * 16.9;
+        assert!(walk_top(&map, node, q).is_some(), "Lücke bei {q}");
+    }
+    assert!(walk_top(&map, node, Vec2::new(12.0, 12.0)).is_none(), "nur auf der Seite mit Gehweg");
+}
+
+/// Die Vorschau zeigt genau das, was „Generieren“ setzt, und ändert selbst nichts.
+#[test]
+fn ground_preview_matches_generating() {
+    let (_, mut map) = make_hilly("preview");
+    let (main, side) = t_junction(&mut map, 80.0);
+    let before = heights(&map);
+    let preview = map.road_ground_preview();
+    assert_eq!(preview.pending, vec![main, side]);
+    assert!(preview.heights.len() > 1000);
+    assert_eq!(map.road_overview().pending, preview.pending);
+    // Die Meshes der Live-Vorschau liegen schon auf der späteren Höhe
+    map.generate_roads(None, false).unwrap();
+    assert!(heights(&map) == before);
+    let node = part(&map, "road01", "surface").unwrap();
+    let mesh = triangles(&map, node);
+    map.generate_roads(None, true).unwrap();
+    let after = heights(&map);
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert!(preview.heights.get(&i).unwrap_or(a).abs_diff(*b) <= 3, "Texel {i}");
+    }
+    for (a, b) in mesh.iter().flatten().zip(triangles(&map, node).iter().flatten()) {
+        assert!(a.distance(*b) < 0.02);
+    }
+    assert_eq!(map.road_ground_preview(), GroundPreview::default());
+
+    // Nur was das Gelände betrifft, macht ein neues Generieren nötig
+    let mut road = map.road(main).unwrap();
+    road.lines.width = 0.2;
+    map.set_road(main, &road).unwrap();
+    assert!(map.road_ground_preview().pending.is_empty());
+    road.width = 9.0;
+    map.set_road(main, &road).unwrap();
+    assert!(map.road_ground_preview().pending.contains(&main));
+    map.generate_roads(Some(&[main]), true).unwrap();
+    assert_eq!(map.road_ground_preview(), GroundPreview::default(), "Nachbarn an der Kreuzung ziehen mit");
+}
+
+/// Glättung lässt sich nach dem Generieren noch ändern: Grundlage bleibt das ursprüngliche Gelände.
+#[test]
+fn settings_can_be_tried_out_repeatedly() {
+    let build = |steps: &[f32]| {
+        let (_, mut map) = make_hilly("try");
+        let node = map.create_road(&line(&[[-150.0, 0.0], [0.0, 5.0], [150.0, 0.0]]), &Road::default()).unwrap();
+        for &smoothing in steps {
+            let mut r = map.road(node).unwrap();
+            r.ground.smoothing = smoothing;
+            map.set_road(node, &r).unwrap();
+            map.generate_roads(None, true).unwrap();
+        }
+        [-120.0, -60.0, 0.0, 60.0, 120.0].map(|x| map.terrain_height_at(x, map.road_path(node).unwrap().project(Vec2::new(x, 0.0)).1).unwrap())
+    };
+    let (once, often) = (build(&[10.0]), build(&[10.0, 40.0, 5.0, 60.0, 10.0]));
+    assert!(once.iter().zip(&often).all(|(a, b)| (a - b).abs() < 0.03), "{once:?} {often:?}");
+}
+
+/// Wer das Gelände nach dem Generieren von Hand ändert, bekommt eine Straße, die dem neuen Gelände folgt.
+#[test]
+fn sculpted_terrain_is_followed() {
+    let (_, mut map) = make_map("sculpt");
+    let node = map.create_road(&line(&[[-150.0, 0.0], [0.0, 0.0], [150.0, 0.0]]), &Road::default()).unwrap();
+    map.generate_roads(None, true).unwrap();
+    let before = map.terrain_height_at(50.0, 0.0).unwrap();
+    map.edit_heights("Hügel", [256, 200, 100, 112], |g, [x, y, w, h]| {
+        for (i, j) in (y..y + h).flat_map(|j| (x..x + w).map(move |i| (i, j))) {
+            g.data[j * g.width + i] += 1285; // 5 m
+        }
+    }).unwrap();
+    assert_eq!(map.road_ground_preview().pending, vec![node]);
+    map.generate_roads(None, true).unwrap();
+    let now = map.terrain_height_at(50.0, 0.0).unwrap();
+    assert!((now - before - 5.0).abs() < 0.3, "{before} → {now}");
+    assert!(map.road_ground_preview().pending.is_empty());
+}
+
+/// Eigenes Pflaster für Gehweg und Mittelinsel.
+#[test]
+fn own_paving_gets_its_own_material() {
+    let (_, mut map) = make_map("paving");
+    let (main, _) = t_junction(&mut map, 90.0);
+    map.set_road_paving(&Surface { name: "Roter Klinker".into(), diffuse: "tex/klinker_diffuse.png".into(), road: [0.0, 1.0], repeat: 2.0, horizontal: false, ..Default::default() }).unwrap();
+    let mut road = map.road(main).unwrap();
+    road.sections.push(Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.12, paving: "Roter Klinker".into() }, side: Side::Left, from: 0.5, to: 2.0 });
+    map.set_road(main, &road).unwrap();
+    map.generate_roads(None, false).unwrap();
+    let texture = |map: &MapDocument| {
+        let id: u32 = map.attr(part(map, "road01", "sidewalk01").unwrap(), "materialIds").unwrap().parse().unwrap();
+        let m = map.materials().into_iter().find(|m| m.material_id == id).unwrap().clone();
+        let file: u32 = map.document().get(map.document().find(m.node, "Texture").unwrap(), "fileId").unwrap().parse().unwrap();
+        (m.name.clone(), map.file(file).unwrap().filename.clone())
+    };
+    assert_eq!(texture(&map).1, "tex/klinker_diffuse.png");
+    let name = texture(&map).0;
+    map.set_road_paving(&Surface { diffuse: "tex/neu_diffuse.png".into(), ..map.road_network().paving("Roter Klinker") }).unwrap();
+    assert_eq!(texture(&map), (name, "tex/neu_diffuse.png".into()));
+    // Namen der ersten Fassung
+    assert_eq!((map.road_network().paving("Slabs").name.as_str(), map.road_network().paving("Cobble").name.as_str()), (SLABS, COBBLE));
+}
+
+#[test]
+fn new_roads_carry_traffic_except_tracks() {
+    assert_eq!(RoadKind::ALL.map(|k| Road::preset(k, 2).traffic), [true, true, false]);
+}
+
+/// Bugreport (Bild): Buckel in der Fahrbahn an der Einmündung, wenn die durchgehende Straße Gefälle hat.
+#[test]
+fn mouths_follow_the_slope_of_the_through_road() {
+    for kind in [RoadKind::Main, RoadKind::Side] {
+        let (_, mut map) = make_map("mouth_slope");
+        // Durchgehende Straße den Hang hinauf (6 %), Einmündung quer dazu
+        map.create_road(&line(&[[0.0, -160.0], [0.0, -50.0], [0.0, 50.0], [0.0, 160.0]]), &Road::preset(RoadKind::Main, 2)).unwrap();
+        map.create_road(&line(&[[3.0, 0.0], [40.0, 0.0], [120.0, 0.0]]), &Road::preset(kind, 2)).unwrap();
+        map.generate_roads(None, true).unwrap();
+        let h = |x: f32, z: f32| map.terrain_height_at(x, z).unwrap();
+        for z in -20..=20 {
+            let row: Vec<f32> = (-3..=3).map(|x| h(x as f32, z as f32)).collect();
+            assert!(row.iter().all(|v| (v - row[3]).abs() < 0.06), "{kind:?}: Hauptstraße bei z={z} quer uneben: {row:?}");
+        }
+        for z in -9..=9i32 {
+            for x in 2..20i32 {
+                let step = (h(x as f32 + 1.0, z as f32) - h(x as f32, z as f32)).abs();
+                // Außerhalb der Ausrundung liegt Böschung
+                if x < 6 || z.abs() <= 3 {
+                    assert!(step < 0.16, "{kind:?}: Stufe von {step:.2} m bei {x}/{z}");
+                }
+            }
+        }
+    }
+}
+
+/// Bugreport (Bild): Gruben und Spitzen neben der Kreuzung. Das Ende der Nebenstraße formte auch die Gegenseite.
+#[test]
+fn ground_beside_a_junction_has_no_cliffs() {
+    for (degrees, both) in [(90.0, false), (65.0, true), (110.0, true)] {
+        let (_, mut map) = make_map("cliffs");
+        // 6 % Hang quer zur Hauptstraße, dazu Gehweg an der Hauptstraße
+        let (main, _) = t_junction(&mut map, degrees);
+        let mut road = map.road(main).unwrap();
+        road.sections.push(Section { kind: SectionKind::sidewalk(), side: Side::Both, from: 0.5, to: 2.5 });
+        map.set_road(main, &road).unwrap();
+        if both {
+            let mut j = map.road_junctions().remove(0).settings;
+            for (road, forward) in [(1, true), (1, false), (2, true)] {
+                j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 30.0 });
+            }
+            let mut net = map.road_network();
+            net.set_junction(j);
+            map.set_road_network(&net).unwrap();
+        }
+        map.generate_roads(None, true).unwrap();
+        let h = |x: i32, z: i32| map.terrain_height_at(x as f32, z as f32).unwrap();
+        for (x, z) in (-60..60).flat_map(|x| (-40..60).map(move |z| (x, z))) {
+            let step = (h(x + 1, z) - h(x, z)).abs().max((h(x, z + 1) - h(x, z)).abs());
+            // Eine Böschung im Winkel zwischen zwei Straßen darf steil sein (bis 27°), der Fehler waren Kanten von 1 m
+            assert!(step < 0.5, "Stufe von {step:.2} m bei {x}/{z} ({degrees}°, {both})");
+        }
+    }
+}
+
+/// Bugreport (Bild): In der Kurve klaffte zwischen Hauptstraße und Einmündung ein Spalt, und die Randlinie der
+/// Nebenstraße lief ein Stück in die Hauptstraße hinein.
+#[test]
+fn mouths_fit_a_curved_through_road() {
+    const RADIUS: f32 = 70.0;
+    for (bend, lanes) in [(1.0, true), (-1.0, true), (1.0, false), (-1.0, false)] {
+        let (_, mut map) = make_map("curved_mouth");
+        let centre = Vec2::new(0.0, RADIUS * bend);
+        let arc: Vec<[f32; 2]> = (-8..=8).map(|k| (centre - Vec2::from_angle(k as f32 * 0.15).perp() * RADIUS * bend).to_array()).collect();
+        let main = Road { sections: vec![], ..traffic_road(RoadKind::Main) };
+        let half = main.width * 0.5;
+        map.create_road(&line(&arc), &main).unwrap();
+        map.create_road(&line(&[[0.0, 3.0], [2.0, 40.0], [2.0, 60.0]]), &traffic_road(RoadKind::Side)).unwrap();
+        let info = map.road_junctions().remove(0);
+        if lanes {
+            let mut s = info.settings.clone();
+            for (i, a) in info.arms.iter().enumerate().filter(|(_, a)| a.through) {
+                s.set_arm(ArmSettings { road: a.road_id, forward: a.out > 0.0, left: info.has_turn(i, Turn::Left), right: info.has_turn(i, Turn::Right), length: 30.0 });
+            }
+            let mut net = map.road_network();
+            net.set_junction(s);
+            map.set_road_network(&net).unwrap();
+        }
+        map.generate_roads(None, false).unwrap();
+        // Deckkraft beider Beläge zusammen, die Ränder sind weich
+        let mut all = Vec::new();
+        for road in ["road01", "road02"] {
+            let node = part(&map, road, "surface").unwrap();
+            let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
+            let colors = m.colors.as_ref().unwrap();
+            let alpha: Vec<[f32; 3]> = m.indices.as_u32().chunks(3).map(|t| [0, 1, 2].map(|k| colors[t[k] as usize][3])).collect();
+            all.push(triangles(&map, node).into_iter().zip(alpha).collect::<Vec<_>>());
+        }
+        for x in -11..=11 {
+            for z in 0..60 {
+                let q = Vec2::new(x as f32 * 0.2, z as f32 * 0.2);
+                let clear: f32 = all.iter().map(|tris| 1.0 - tris.iter().filter_map(|(t, a)| opacity(t, a, q)).fold(0.0, f32::max)).product();
+                assert!(clear < 0.3, "Loch bei {q}: {clear:.2} durchsichtig (Bogen {bend}, Abbieger {lanes})");
+            }
+        }
+        if !lanes {
+            for v in triangles(&map, part(&map, "road02", "markings").unwrap()).iter().flatten() {
+                let off = (Vec2::new(v.x, v.z).distance(centre) - RADIUS).abs();
+                assert!(off > half - 0.4, "Linie der Nebenstraße {:.2} m in der Hauptstraße bei {v} (Bogen {bend})", half - off);
+            }
+        }
+    }
 }

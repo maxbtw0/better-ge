@@ -3,7 +3,8 @@
 //! Aufbau in der Szene:
 //! ```text
 //! map/roads                 UserAttribute roadToolkit = Netz-Einstellungen (JSON)
-//!   splines/road01          Generierungs-Spline, UserAttribute road = Einstellungen (JSON)
+//!   splines/road01          Generierungs-Spline, UserAttribute road = Einstellungen (JSON),
+//!                           roadGround = ursprüngliches Gelände und zuletzt angewendeter Stand
 //!   road01                  erzeugt, UserAttribute roadSource = Straßen-ID
 //!   junction01              erzeugt (nur Kreisverkehr), UserAttribute roadJunction
 //! ```
@@ -16,12 +17,16 @@ mod ground;
 mod layout;
 mod mesh;
 mod path;
+mod profile;
+mod walk;
 mod traffic;
 
 use serde::{Deserialize, Serialize};
 
-pub use build::{guardrail_model, GenerateReport, RoadOverview, RoadRef, RoadShape, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
+pub use build::{guardrail_model, GenerateReport, RoadOverview, RoadRef, RoadShape, GROUND_ATTRIBUTE, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
+pub use ground::GroundPreview;
 pub use layout::{Arm, JunctionInfo, Turn};
+pub use walk::WalkCorner;
 pub use path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,30 +142,32 @@ impl Side {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Paving {
-    #[default]
-    Slabs,
-    Cobble,
+/// Vorgaben für Gehweg und Mittelinsel des Kreisverkehrs, siehe [`builtin_pavings`].
+pub const SLABS: &str = "Platten";
+pub const COBBLE: &str = "Kopfsteinpflaster";
+
+fn slabs() -> String {
+    SLABS.into()
 }
 
 /// Was ein Abschnitt an die Straße setzt.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SectionKind {
-    Sidewalk { width: f32, height: f32, paving: Paving },
+    /// `paving`: Name eines Pflasters ([`Network::paving`]).
+    Sidewalk { width: f32, height: f32, paving: String },
     /// `model` leer = erzeugte Leitplanke, sonst Elemente der Länge `length` aneinander, um `turn` Grad gedreht.
     /// `shift`: Mitte des Modells längs vor seinem Ursprung (m).
     Guardrail { offset: f32, model: String, length: f32, turn: f32, #[serde(default)] shift: f32 },
     /// `model`: i3d wie in `<File filename>`; leer = keine Pfosten.
     Posts { offset: f32, spacing: f32, closer_in_curves: bool, model: String },
     /// Mittelinsel: Die Fahrbahn wird um `width` breiter. Erhöht (Bordstein) oder als Sperrfläche.
-    Island { width: f32, taper: f32, raised: bool },
+    Island { width: f32, taper: f32, raised: bool, #[serde(default = "slabs")] paving: String },
 }
 
 impl SectionKind {
     /// Übliche Werte; `Posts` ohne Modell, weil es von der Map abhängt.
     pub fn sidewalk() -> Self {
-        Self::Sidewalk { width: 1.8, height: 0.14, paving: Paving::Slabs }
+        Self::Sidewalk { width: 1.8, height: 0.14, paving: slabs() }
     }
 
     pub fn guardrail() -> Self {
@@ -172,7 +179,7 @@ impl SectionKind {
     }
 
     pub fn island() -> Self {
-        Self::Island { width: 2.5, taper: 20.0, raised: true }
+        Self::Island { width: 2.5, taper: 20.0, raised: true, paving: slabs() }
     }
 
     pub fn label(&self) -> &'static str {
@@ -290,7 +297,7 @@ impl Road {
             width,
             surface: surface.into(),
             lines,
-            traffic: false,
+            traffic: kind != RoadKind::Track,
             speed: match kind {
                 RoadKind::Main => 80.0,
                 RoadKind::Side => 50.0,
@@ -385,6 +392,25 @@ pub fn builtin_surfaces() -> Vec<Surface> {
     .collect()
 }
 
+/// Mitgelieferte Pflaster für Gehwege und Inseln: `road` = Fläche, `edge` = Bordstein.
+pub fn builtin_pavings() -> Vec<Surface> {
+    const BASE: &str = "$data/maps/mapEU/textures/buildings/infrastructure/roads";
+    [(SLABS, [0.636, 0.745]), (COBBLE, [0.757, 0.868])]
+        .into_iter()
+        .map(|(name, road)| Surface {
+            name: name.into(),
+            diffuse: format!("{BASE}_diffuse.png"),
+            normal: format!("{BASE}_normal.png"),
+            specular: format!("{BASE}_specular.png"),
+            road,
+            edge: Some([0.878, 0.922]),
+            edge_width: 0.15,
+            repeat: 13.6,
+            ..Default::default()
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JunctionKind {
     #[default]
@@ -439,11 +465,19 @@ pub struct Junction {
     pub ring_radius: f32,
     pub ring_width: f32,
     pub arms: Vec<ArmSettings>,
+    /// Gehwege um die Ecken führen.
+    pub walk: bool,
+    /// So weit läuft der Gehweg hinter der Ecke weiter, wenn die andere Straße selbst keinen hat (m).
+    pub walk_length: f32,
+    /// Ecken ohne Gehweg, als Paar der beiden Zufahrten (Straße, in Spline-Richtung).
+    pub walk_off: Vec<[(u32, bool); 2]>,
+    /// Pflaster der Mittelinsel im Kreisverkehr.
+    pub paving: String,
 }
 
 impl Default for Junction {
     fn default() -> Self {
-        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, arms: Vec::new() }
+        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), paving: COBBLE.into() }
     }
 }
 
@@ -466,12 +500,14 @@ pub struct Network {
     pub left_hand_traffic: bool,
     /// Eigene Beläge dieser Map.
     pub surfaces: Vec<Surface>,
+    /// Eigene Pflaster dieser Map (Gehwege, Inseln).
+    pub pavings: Vec<Surface>,
     pub junctions: Vec<Junction>,
 }
 
 impl Default for Network {
     fn default() -> Self {
-        Self { left_hand_traffic: false, surfaces: Vec::new(), junctions: Vec::new() }
+        Self { left_hand_traffic: false, surfaces: Vec::new(), pavings: Vec::new(), junctions: Vec::new() }
     }
 }
 
@@ -485,6 +521,17 @@ impl Network {
     pub fn surface(&self, name: &str) -> Surface {
         let own = self.surfaces.iter().find(|s| s.name == name).cloned();
         own.or_else(|| builtin_surfaces().into_iter().find(|s| s.name == name)).unwrap_or_else(|| builtin_surfaces().swap_remove(0))
+    }
+
+    /// Pflaster nach Name: eigene vor mitgelieferten. `Slabs` und `Cobble` stammen aus der ersten Fassung.
+    pub fn paving(&self, name: &str) -> Surface {
+        let name = match name {
+            "Slabs" => SLABS,
+            "Cobble" => COBBLE,
+            n => n,
+        };
+        let own = self.pavings.iter().find(|s| s.name == name).cloned();
+        own.or_else(|| builtin_pavings().into_iter().find(|s| s.name == name)).unwrap_or_else(|| builtin_pavings().swap_remove(0))
     }
 
     /// Index der Einstellungen zur Kreuzung an `pos`.
