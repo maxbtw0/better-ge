@@ -306,7 +306,7 @@ collisionFilterMask` (`collisionMask` = alter Einzelmasken-Name, wird beim Laden
 | Linear / Angular Damping | `linearDamping` / `angularDamping` | 0 / 0.01 | [V] / Name [V editor.exe] |
 | Dichte | `density` | 1 | [V] (Basegame meist 0.0001) |
 | Solver Iterations | `solverIterationCount` | 4 | Name [V editor.exe], nie in Dateien |
-| Masse / Schwerpunkt | – (berechnet) | – | [GE T12] Dichte × Mesh-Volumen mit Skalierung (Würfel 2×1×1, Dichte 2 → 4); ein dynamischer Compound zählt seine Kinder mit |
+| Masse / Schwerpunkt | – (berechnet) | – | [GE T12] Dichte × Mesh-Volumen mit Skalierung (Würfel 2×1×1, Dichte 2 → 4); ein dynamischer Compound zählt seine Kinder mit (je mit eigener Dichte [H]) |
 | – | `rollingFriction` | – | nur im Writer, nicht im Panel; bleibt unter „XML (roh)“ |
 
 **Filter-Regel** (`sdk/collisionMasks.txt`): A und B kollidieren, wenn `A.group & B.mask` **und** `B.group & A.mask`;

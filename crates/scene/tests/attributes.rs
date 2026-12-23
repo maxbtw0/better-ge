@@ -376,6 +376,49 @@ fn mass_from_mesh_volume() {
     assert_eq!(m.mesh_volume(node(&m, "plain")), None, "Shape ohne geladene Geometrie");
 }
 
+/// GE-Test T12: Static und Verbindung schließen sich aus; GE entfernt `compound` und macht aus den
+/// Verbindungskindern eigene statische Körper.
+#[test]
+fn static_type_dissolves_compound() {
+    let src = r#"<i3D name="t" version="1.6"><Scene>
+<Shape name="p" shapeId="1" dynamic="true" compound="true" nodeId="1"><Shape name="k" shapeId="1" compoundChild="true" nodeId="2"/><TransformGroup name="g" nodeId="3"><Shape name="k2" shapeId="1" compoundChild="true" nodeId="4"/></TransformGroup><Shape name="own" shapeId="1" kinematic="true" compound="true" nodeId="5"><Shape name="k3" shapeId="1" compoundChild="true" nodeId="6"/></Shape></Shape>
+</Scene></i3D>"#;
+    let mut m = open(src);
+    let p = node(&m, "p");
+    m.set_rigid_body(p, RigidBody::Kinematic).unwrap();
+    assert_eq!(m.attr(p, "compound").as_deref(), Some("true"), "Kinematic darf Verbindung sein");
+    m.set_rigid_body(p, RigidBody::Static).unwrap();
+    assert_eq!((m.attr(p, "static").as_deref(), m.attr(p, "compound")), (Some("true"), None));
+    for k in ["k", "k2"] {
+        let k = node(&m, k);
+        assert_eq!((m.attr(k, "static").as_deref(), m.attr(k, "compoundChild")), (Some("true"), None));
+    }
+    assert_eq!(m.attr(node(&m, "k3"), "compoundChild").as_deref(), Some("true"), "gehört zu einer anderen Verbindung");
+    assert!(m.undo() && m.undo());
+    assert_eq!(text(&m), src);
+}
+
+/// GE-Test T12: Die Masse einer Verbindung enthält die Verbindungskinder.
+#[test]
+fn compound_mass_includes_children() {
+    let mut m = open(&RB.replace("  <Scene>", "  <Files/>\n  <Materials/>\n  <Shapes externalShapesFile=\"t.i3d.shapes\"/>\n  <Scene>"));
+    let cube = |m: &mut MapDocument| m.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+    let (parent, child) = (cube(&mut m), cube(&mut m));
+    m.execute(Command::MoveNode { node: child, new_parent: Some(parent), index: None, keep_world: false }).unwrap();
+    let mut t = m.local_transform(child);
+    t.translation = scene::glam::Vec3::new(4.0, 0.0, 0.0);
+    m.execute(Command::SetTransform { node: child, transform: t }).unwrap();
+    m.set_rigid_body(parent, RigidBody::Dynamic).unwrap();
+    m.execute(Command::SetAttribute { node: parent, name: "compound".into(), value: Some("true".into()) }).unwrap();
+    assert!((m.rigid_body_mass(parent).unwrap().0 - 1.0).abs() < 1e-5, "Kind ohne compoundChild zählt nicht");
+    m.set_compound_child(child, true).unwrap();
+    let (mass, c) = m.rigid_body_mass(parent).unwrap();
+    assert!((mass - 2.0).abs() < 1e-5, "{mass}");
+    assert!((c[0] - 2.0).abs() < 1e-5 && c[1].abs() < 1e-5, "{c:?}");
+    m.execute(Command::SetAttribute { node: child, name: "density".into(), value: Some("3".into()) }).unwrap();
+    assert!((m.rigid_body_mass(parent).unwrap().0 - 4.0).abs() < 1e-5);
+}
+
 /// Kopierte Skins zeigen auf die mitkopierten Bones, auch bei Listen mit Kommas (wie im Basegame).
 #[test]
 fn copied_skins_follow_their_bones_in_both_list_styles() {

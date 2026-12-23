@@ -17,6 +17,7 @@ use crate::history;
 use crate::document::MapDocument;
 use crate::graph::NodeKind;
 use crate::math::fmt_g;
+use glam::Mat4;
 use crate::{NodeId, SceneError};
 
 /// Tab of GE's attribute panel.
@@ -126,7 +127,7 @@ pub const FIELDS: &[FieldSpec] = &[
     f("lockedgroup", "Gesperrte Gruppe", Tab::Transform, b(false), Applies::Any, true),
     f("clipDistance", "Clipdistanz", Tab::Transform, FieldKind::Num { default: Some(DEFAULT_CLIP_DISTANCE), int: false }, Applies::Any, true),
     f("minClipDistance", "Min Clip Distanz", Tab::Transform, FieldKind::Num { default: Some(0.0), int: false }, Applies::Any, false),
-    f("objectMask", "Objekt Maske (Hex)", Tab::Transform, FieldKind::Hex, Applies::Any, false),
+    f("objectMask", "Objekt Maske (Hex)", Tab::Transform, FieldKind::HexDefault { default: 0 }, Applies::Any, true),
     f("debugMarkerType", "Marker Typ", Tab::Transform, FieldKind::Text, Applies::Any, false),
     f("debugMarkerColor", "Marker Farbe", Tab::Transform, FieldKind::Text, Applies::Any, false),
     f("lodDistance", "LOD", Tab::Transform, FieldKind::Text, Applies::Group, true),
@@ -540,11 +541,16 @@ impl MapDocument {
     /// over all triangles. GE shows "Masse" = density × volume and "Schwerpunkt" [H: GE presumably uses the cooked
     /// convex hull for dynamic bodies; for closed meshes both agree]. `None` without mesh or for open/flat meshes.
     pub fn mesh_volume(&self, node: NodeId) -> Option<(f64, [f64; 3])> {
+        self.mesh_volume_in(node, Mat4::from_scale(self.local_transform(node).scale))
+    }
+
+    /// [`mesh_volume`](Self::mesh_volume) with the mesh transformed by `m`.
+    fn mesh_volume_in(&self, node: NodeId, m: Mat4) -> Option<(f64, [f64; 3])> {
         let mesh = self.mesh(node)?;
-        let s = self.local_transform(node).scale;
+        let m = m.as_dmat4();
         let p = |i: u32| -> Option<[f64; 3]> {
             let v = mesh.positions.get(i as usize)?;
-            Some([v[0] as f64 * s.x as f64, v[1] as f64 * s.y as f64, v[2] as f64 * s.z as f64])
+            Some(m.transform_point3(glam::DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64)).to_array())
         };
         let idx = mesh.indices.as_u32();
         let (mut vol, mut c) = (0.0f64, [0.0f64; 3]);
@@ -563,9 +569,54 @@ impl MapDocument {
         Some(((vol / 6.0).abs(), com))
     }
 
-    /// Set the rigid body type as one undo step (other flags removed).
+    /// Nodes with `compoundChild` that belong to the rigid body `node` (not those below another body with an own
+    /// type), each with its matrix relative to `node`, the scale of `node` included.
+    fn compound_children(&self, node: NodeId) -> Vec<(NodeId, Mat4)> {
+        let mut out = Vec::new();
+        let mut todo = vec![(node, Mat4::from_scale(self.local_transform(node).scale))];
+        while let Some((parent, m)) = todo.pop() {
+            for &c in self.children(parent).iter().rev() {
+                if self.rigid_body(c) != RigidBody::None {
+                    continue;
+                }
+                let m = m * self.local_matrix(c).unwrap_or(Mat4::IDENTITY);
+                if self.document().get_raw(c, "compoundChild") == Some("true") {
+                    out.push((c, m));
+                }
+                todo.push((c, m));
+            }
+        }
+        out
+    }
+
+    /// "Masse" and "Schwerpunkt" (local) of a rigid body: density × volume, for a `compound` including its compound
+    /// children (GE test T12). Children count with their own density [H]. `None` without any closed mesh.
+    pub fn rigid_body_mass(&self, node: NodeId) -> Option<(f64, [f64; 3])> {
+        let density = field("density").expect("field");
+        let part = |n: NodeId, m: Mat4| {
+            let (volume, center) = self.mesh_volume_in(n, m)?;
+            let FieldValue::Num(density) = self.field_value(n, density) else { return None };
+            Some((volume * density, center))
+        };
+        let own = part(node, Mat4::from_scale(self.local_transform(node).scale));
+        if self.document().get_raw(node, "compound") != Some("true") {
+            return own;
+        }
+        let children = self.compound_children(node).into_iter().filter_map(|(n, m)| part(n, m));
+        let (mut mass, mut c) = (0.0, [0.0; 3]);
+        for (m, center) in own.into_iter().chain(children) {
+            mass += m;
+            for k in 0..3 {
+                c[k] += m * center[k];
+            }
+        }
+        (mass > 0.0).then(|| (mass, c.map(|x| x / mass)))
+    }
+
+    /// Set the rigid body type as one undo step (other flags removed). A static body cannot be a compound: like GE
+    /// (test T12) `compound` is removed and the compound children become static bodies of their own.
     pub fn set_rigid_body(&mut self, node: NodeId, rb: RigidBody) -> Result<(), SceneError> {
-        let cmds: Vec<Command> = RigidBody::ALL
+        let mut cmds: Vec<Command> = RigidBody::ALL
             .iter()
             .filter_map(|r| r.attr())
             .filter_map(|a| {
@@ -579,6 +630,13 @@ impl MapDocument {
                 value: None,
             }))
             .collect();
+        if rb == RigidBody::Static && self.document().get_raw(node, "compound") == Some("true") {
+            cmds.push(Command::SetAttribute { node, name: "compound".into(), value: None });
+            for (node, _) in self.compound_children(node) {
+                cmds.push(Command::SetAttribute { node, name: "compoundChild".into(), value: None });
+                cmds.push(Command::SetAttribute { node, name: "static".into(), value: Some("true".into()) });
+            }
+        }
         self.execute_all("Rigid Body", cmds).map(|_| ())
     }
 

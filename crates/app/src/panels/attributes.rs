@@ -642,7 +642,7 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
     grid(ui, "attr-t-combined", |ui| {
         readonly(ui, "Clipdistanz", scene::math::fmt_g(c.clip_distance as f32), theme);
         readonly(ui, "Min Clip Distanz", scene::math::fmt_g(c.min_clip_distance as f32), theme);
-        readonly(ui, "Objekt Maske (Hex)", c.object_mask.map_or("Standard".into(), fmt_hex), theme);
+        readonly(ui, "Objekt Maske (Hex)", fmt_hex(c.object_mask.unwrap_or(0)), theme);
     });
     ui.label(RichText::new("[H] Minimum/Maximum/UND entlang der Vorfahren; nur Anzeige (Viewport nutzt eigene Werte, T6)").small().color(theme.text_weak.c()));
 }
@@ -684,7 +684,17 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
             }
         }
         ui.end_row();
-        field_row(ui, map, node, "compound");
+        // GE entfernt „Verbindung“ bei Static mit Warnung (T12); vorhandene Altlasten bleiben abwählbar
+        let blocked = |n| map.rigid_body(n) == RigidBody::Static && map.document().get_raw(n, "compound") != Some("true");
+        let any_static = edit_nodes(map, &node).iter().any(|&n| blocked(n));
+        let spec = attributes::field("compound").expect("field");
+        if any_static {
+            field_label(ui, spec);
+            ui.add_enabled(false, egui::Checkbox::new(&mut false, "")).on_disabled_hover_text("Nur bei Dynamic oder Kinematic: Ein statischer Körper kann keine Verbindung sein (GE würde sie entfernen).");
+            ui.end_row();
+        } else {
+            field_row(ui, map, node, "compound");
+        }
         // Verbindungskind: entfernt Typ und Verbindung (eigene Logik)
         let spec = attributes::field("compoundChild").expect("field");
         field_label(ui, spec);
@@ -759,15 +769,11 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
         for name in ["restitution", "staticFriction", "dynamicFriction", "linearDamping", "angularDamping", "density", "solverIterationCount"] {
             field_row(ui, map, node, name);
         }
-        let density = match map.field_value(node, attributes::field("density").expect("field")) {
-            FieldValue::Num(d) => d,
-            _ => 1.0,
-        };
-        let vol = map.mesh_volume(node);
-        readonly(ui, "Masse", vol.map_or("–".into(), |(v, _)| scene::math::fmt_g((v * density) as f32)), theme);
-        readonly(ui, "Schwerpunkt", vol.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
+        let mass = map.rigid_body_mass(node);
+        readonly(ui, "Masse", mass.map_or("–".into(), |(m, _)| scene::math::fmt_g(m as f32)), theme);
+        readonly(ui, "Schwerpunkt", mass.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
     });
-    ui.label(RichText::new("[H] Masse = Dichte × Mesh-Volumen (geschlossenes Mesh, mit Skalierung), Schwerpunkt lokal.").small().color(theme.text_weak.c()));
+    ui.label(RichText::new("Masse = Dichte × Volumen (geschlossenes Mesh, mit Skalierung), bei Verbindungen samt Verbindungskindern. Schwerpunkt lokal.").small().color(theme.text_weak.c()));
     mask_dialog(ui, st, map, node, flags);
 }
 
