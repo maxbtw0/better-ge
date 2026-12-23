@@ -122,13 +122,23 @@ fn barn_fence(xml: &mut Document, h: NodeId, paths: &PathConfig) -> Result<()> {
             };
             let section = add(xml, parent, "section", &[("segmentId", "SEGMENT")])?;
             let nodes = xml.children(old).collect::<Vec<_>>();
-            // Like in the base game, short pieces between walls and gates stay fixed.
-            if nodes.len() > 2 {
-                xml.set(section, "customizable", "true");
-            }
             for node in nodes {
                 xml.detach(node)?;
                 xml.append_child(section, node)?;
+            }
+        }
+        // The game lets the player place one section, the last one. Short pieces
+        // between walls and gates stay fixed.
+        if let Some(parent) = sections {
+            let long = xml
+                .children(parent)
+                .map(|n| (xml.children(n).count(), n))
+                .filter(|(count, _)| *count > 2)
+                .max_by_key(|(count, _)| *count);
+            if let Some((_, section)) = long {
+                xml.detach(section)?;
+                xml.append_child(parent, section)?;
+                xml.set(section, "customizable", "true");
             }
         }
         xml.remove(fences)?;
@@ -687,6 +697,17 @@ mod tests {
         let paths = PathConfig { data_dir: dir, ..Default::default() };
         let file = "$data/placeables/fences/cowFenceSingleton.xml";
         let mut x = Document::parse(&format!(
+            r#"<placeable type="cowHusbandry"><husbandry><fences><fence filename="{file}"><node node="a"/><node node="b"/><node node="c"/></fence><fence filename="{file}"><node node="d"/><node node="e"/></fence><fence filename="{file}"><node node="f"/><node node="g"/><node node="h"/><node node="i"/></fence></fences></husbandry></placeable>"#
+        ))?;
+        let h = x.find(x.root(), "husbandry").unwrap();
+        barn_fence(&mut x, h, &paths)?;
+        let custom = x
+            .iter_tag("section")
+            .map(|n| (x.children(n).count(), x.get_raw(n, "customizable")))
+            .collect::<Vec<_>>();
+        // The game accepts one such section and only as the last one.
+        assert_eq!(custom, [(3, None), (2, None), (4, Some("true"))]);
+        let mut x = Document::parse(&format!(
             r#"<placeable type="cowHusbandry"><husbandry><fences><fence filename="{file}"><node node="a"/><node node="b"/><node node="c"/></fence><fence filename="{file}"><node node="d"/><node node="e"/></fence></fences></husbandry></placeable>"#
         ))?;
         let h = x.find(x.root(), "husbandry").unwrap();
@@ -695,7 +716,7 @@ mod tests {
             .iter_tag("section")
             .map(|n| (x.children(n).count(), x.get_raw(n, "customizable")))
             .collect::<Vec<_>>();
-        assert_eq!(custom, [(3, Some("true")), (2, None)]);
+        assert_eq!(custom, [(2, None), (3, Some("true"))]);
         Ok(())
     }
 

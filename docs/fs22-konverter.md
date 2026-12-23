@@ -97,8 +97,13 @@ Fehlt ein Reifen- oder Leuchtenmodell in FS25, liegt das FS22-Original samt Text
   `plowShareHeight` verschieben. Bei Geräten, die nur die Pflugfunktion nutzen
   (z. B. Tiefenlockerer), fragt der Konverter nach.
 - Weidezäune an Ställen lassen sich beim Platzieren selbst setzen
-  (`customizable`). Kurze Zaunstücke mit zwei Knoten bleiben fest.
-- Blitzleuchten verwenden den Doppelblitz mit Pause aus FS25 (`multiBlink`).
+  (`customizable`). FS25 erlaubt das für einen Abschnitt je Stall, kurze Stücke
+  bleiben fest. Die Lauffläche der Tiere entsteht aus dem Zaun und dem
+  Stallboden. Fehlt der Stallboden im Modell, bleibt der Zaun fest.
+- Krane mit Baumautomatik schwenken in FS25 um die Y-Achse. Der Konverter
+  stellt Krane um, die sich in FS22 um die Z-Achse drehen.
+- Blitzleuchten verwenden den Doppelblitz mit Pause aus FS25 (`multiBlink`) und
+  eine eigene Lichttextur neben dem Modell (`*_lights.dds`).
   Der schnelle Takt aus FS22 wirkte in FS25 wie Dauerlicht.
 - Unterlenker passen sich nicht an die Gerätebreite an, solange links und rechts
   im Modell nicht getrennt sind. Das Protokoll nennt die Anzahl.

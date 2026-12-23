@@ -18,7 +18,10 @@ pub(super) fn missing_fuel_nodes(xml: &Document) -> Vec<i3dxml::NodeId> {
 pub(super) fn configuration_params(xml: &mut Document, meta: &Document) {
     for n in xml
         .iter()
-        .filter(|&n| xml.tag(n).ends_with("Configuration") && xml.get_raw(n, "params").is_some())
+        .filter(|&n| {
+            (xml.tag(n).ends_with("Configuration") || xml.tag(n) == "configurationSet")
+                && xml.get_raw(n, "params").is_some()
+        })
         .collect::<Vec<_>>()
     {
         let Some(name) = xml.get_raw(n, "name") else {
@@ -274,7 +277,7 @@ fn unique_save_ids(xml: &mut Document, log: &mut Vec<String>) {
 }
 
 /// FS25 splits number lists at every space and rejects the empty last entry.
-fn trim_numbers(xml: &mut Document) {
+pub(super) fn trim_numbers(xml: &mut Document) {
     for n in xml.iter().collect::<Vec<_>>() {
         let fixed = xml
             .attrs(n)

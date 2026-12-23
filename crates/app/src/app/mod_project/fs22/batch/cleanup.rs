@@ -1,0 +1,255 @@
+//! Small differences FS25 reports in its log, found with the converted ModHub mods.
+use super::*;
+use std::sync::{Arc, Mutex};
+
+/// Names the installed game uses itself.
+#[derive(Default)]
+pub(super) struct Known {
+    pub texts: BTreeSet<String>,
+    pub brands: BTreeSet<String>,
+    /// Specializations of each built-in vehicle and building type, with those of its parents.
+    pub types: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Known {
+    /// Read once per game folder. The lists of types and brands are part of
+    /// the SDK, texts count as known if any item of the game uses them.
+    pub(super) fn load(data: &Path) -> Arc<Self> {
+        static CACHE: Mutex<BTreeMap<PathBuf, Arc<Known>>> = Mutex::new(BTreeMap::new());
+        let mut cache = CACHE.lock().unwrap();
+        cache.entry(data.to_owned()).or_insert_with(|| Arc::new(Self::read(data))).clone()
+    }
+
+    fn read(data: &Path) -> Self {
+        let mut known = Self::default();
+        for dir in ["objects", "vehicles", "placeables", "handTools"] {
+            for file in super::super::super::files(&data.join(dir), "xml").unwrap_or_default() {
+                let text = fs::read_to_string(file).unwrap_or_default();
+                known.texts.extend(text.split("$l10n_").skip(1).map(|s| {
+                    let end = s.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(s.len());
+                    s[..end].to_owned()
+                }));
+            }
+        }
+        let sdk = data.with_file_name("sdk").join("xmlDoku");
+        if let Ok(doc) = super::read(&sdk.join("brands.xml")) {
+            known.brands = doc.iter_tag("brand").filter_map(|n| doc.get_raw(n, "name")).map(str::to_owned).collect();
+        }
+        for file in ["vehicleTypes.xml", "placeableTypes.xml"] {
+            let Ok(doc) = super::read(&sdk.join(file)) else { continue };
+            // Parents come first in these files.
+            for ty in doc.iter_tag("type") {
+                let Some(name) = doc.get_raw(ty, "name") else { continue };
+                let mut own = doc
+                    .get_raw(ty, "parent")
+                    .and_then(|p| known.types.get(p))
+                    .cloned()
+                    .unwrap_or_default();
+                own.extend(specializations(&doc, ty).into_iter().map(|(s, _)| s));
+                known.types.insert(name.to_owned(), own);
+            }
+        }
+        known
+    }
+}
+
+fn specializations(doc: &Document, ty: i3dxml::NodeId) -> Vec<(String, i3dxml::NodeId)> {
+    doc.children(ty)
+        .filter(|&n| doc.tag(n) == "specialization")
+        .filter_map(|n| Some((doc.get_raw(n, "name")?.to_owned(), n)))
+        .collect()
+}
+
+/// Everything the parents of a mod type bring along.
+fn parents(meta: &Document, known: &Known, ty: i3dxml::NodeId) -> BTreeSet<String> {
+    let mut all = BTreeSet::new();
+    let mut seen = BTreeSet::from([ty]);
+    let mut current = ty;
+    while let Some(parent) = meta.get_raw(current, "parent") {
+        let group = meta.parent(ty);
+        let next = meta
+            .iter_tag("type")
+            .find(|&t| meta.parent(t) == group && meta.get_raw(t, "name") == Some(parent));
+        let Some(next) = next.filter(|&n| seen.insert(n)) else {
+            all.extend(known.types.get(parent).into_iter().flatten().cloned());
+            break;
+        };
+        all.extend(specializations(meta, next).into_iter().map(|(s, _)| s));
+        current = next;
+    }
+    all
+}
+
+/// FS25 types already contain some specializations that mods added in FS22.
+pub(super) fn inherited(meta: &mut Document, known: &Known, log: &mut Vec<String>) -> Result<()> {
+    let mut doubled = vec![];
+    for ty in meta.iter_tag("type") {
+        let above = parents(meta, known, ty);
+        for (name, n) in specializations(meta, ty) {
+            if above.contains(&name) {
+                doubled.push((meta.get_raw(ty, "name").unwrap_or("?").to_owned(), name, n));
+            }
+        }
+    }
+    for (ty, name, n) in doubled {
+        meta.remove(n)?;
+        log.push(format!("Typ {ty} · {name} entfernt, in FS25 schon im Grundtyp enthalten"));
+    }
+    Ok(())
+}
+
+/// Barns with a fence the player places need the meadow of FS25.
+pub(super) fn meadow_types(meta: &mut Document, known: &Known, types: &BTreeSet<String>) -> Result<()> {
+    const NAME: &str = "husbandryMeadow";
+    for ty in meta.iter_tag("type").collect::<Vec<_>>() {
+        let barn = meta.parent(ty).is_some_and(|p| meta.tag(p) == "placeableTypes")
+            && meta.get_raw(ty, "name").is_some_and(|n| types.contains(n));
+        if barn
+            && !parents(meta, known, ty).contains(NAME)
+            && !specializations(meta, ty).iter().any(|(s, _)| s == NAME)
+        {
+            let n = meta.create_element_with("specialization", &[("name", NAME)]);
+            meta.append_child(ty, n)?;
+        }
+    }
+    Ok(())
+}
+
+/// FS25 drops texts of a mod whose name it uses itself. Maps old to new names.
+pub(super) fn texts(meta: &mut Document, known: &Known, log: &mut Vec<String>) -> BTreeMap<String, String> {
+    let mut renamed = BTreeMap::new();
+    for n in meta.iter_tag("text").collect::<Vec<_>>() {
+        let Some(key) = meta.get_raw(n, "name").filter(|k| known.texts.contains(*k)).map(str::to_owned) else {
+            continue;
+        };
+        let new = format!("{key}_mod");
+        meta.set(n, "name", &new);
+        log.push(format!("Text {key} gibt es auch in FS25, im Mod umbenannt in {new}"));
+        renamed.insert(key, new);
+    }
+    renamed
+}
+
+pub(super) fn config(
+    xml: &mut Document,
+    meta: &Document,
+    known: &Known,
+    renamed: &BTreeMap<String, String>,
+    log: &mut Vec<String>,
+) {
+    let new_name = |v: &str| Some(format!("$l10n_{}", renamed.get(v.trim().strip_prefix("$l10n_")?)?));
+    let shader = |v: &str| (v == "lightControl").then(|| "lightIds0".to_owned());
+    // Only shader values may leave a component open with "-".
+    let filled = |k: &str, v: &str| {
+        let parts = v.split_whitespace().collect::<Vec<_>>();
+        (matches!(k, "startRot" | "endRot" | "startTrans" | "endTrans") && parts.contains(&"-"))
+            .then(|| parts.iter().map(|p| if *p == "-" { "0" } else { p }).collect::<Vec<_>>().join(" "))
+    };
+    for n in xml.iter().collect::<Vec<_>>() {
+        let fixed = xml
+            .attrs(n)
+            .filter_map(|(k, v)| {
+                let new = new_name(v).or_else(|| filled(k, v)).or_else(|| {
+                    (k == "shaderParameter").then(|| shader(v)).flatten()
+                })?;
+                Some((k.to_owned(), new))
+            })
+            .collect::<Vec<_>>();
+        for (k, v) in fixed {
+            xml.set(n, &k, &v);
+        }
+        for id in xml.child_nodes(n).to_vec() {
+            if let Some(v) = xml.text(id).and_then(new_name) {
+                xml.set_text(id, &v);
+            }
+        }
+    }
+    vehicle_xml::trim_numbers(xml);
+    let Some(store) = xml.find(xml.root(), "storeData") else { return };
+    let value = |xml: &Document, tag: &str| {
+        let n = xml.find(store, tag)?;
+        xml.child_nodes(n).iter().find_map(|&id| Some((id, xml.text(id)?.trim().to_owned())))
+    };
+    if let Some((id, _)) = value(xml, "lifetime").filter(|(_, v)| v.parse::<f64>().is_ok_and(|v| v <= 0.0)) {
+        // The value the game falls back to.
+        xml.set_text(id, "600");
+    }
+    if let Some((id, brand)) = value(xml, "brand").filter(|(_, v)| !v.is_empty() && !known.brands.is_empty() && !known.brands.contains(&v.to_ascii_uppercase())) {
+        if !meta.iter_tag("brand").any(|b| meta.get_raw(b, "name").is_some_and(|b| b.eq_ignore_ascii_case(&brand))) {
+            log.push(format!("Marke {brand} ist weder im Mod noch in FS25 bekannt, LIZARD eingesetzt"));
+            xml.set_text(id, "LIZARD");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(v: &[&str]) -> BTreeSet<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn known() -> Known {
+        Known {
+            texts: set(&["configuration_weeder"]),
+            brands: set(&["LIZARD", "FENDT", "NONE"]),
+            types: BTreeMap::from([
+                ("woodHarvester".to_owned(), set(&["woodHarvester", "cylinderedFoldable"])),
+                ("cowHusbandryBarnMilk".to_owned(), set(&["solarPanels", "husbandryMilk"])),
+            ]),
+        }
+    }
+
+    #[test]
+    fn specializations_of_the_parent_are_not_repeated() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><vehicleTypes><type name="p" parent="woodHarvester"><specialization name="cylinderedFoldable"/><specialization name="own"/></type><type name="q" parent="p"><specialization name="own"/></type></vehicleTypes>
+            <placeableTypes><type name="s" parent="cowHusbandryBarnMilk"><specialization name="solarPanels"/></type><type name="t" parent="simplePlaceable"><specialization name="solarPanels"/></type></placeableTypes></modDesc>"#,
+        )?;
+        inherited(&mut meta, &known(), &mut vec![])?;
+        let left = meta
+            .iter_tag("specialization")
+            .map(|n| (meta.get_raw(meta.parent(n).unwrap(), "name").unwrap(), meta.get_raw(n, "name").unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(left, [("p", "own"), ("t", "solarPanels")]);
+        Ok(())
+    }
+
+    /// FS25 ignores texts whose name it uses itself and shows its own text.
+    #[test]
+    fn texts_with_a_name_of_the_game_are_renamed() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><l10n><text name="configuration_weeder"><de>Ohne Mulchegge</de></text><text name="own"><de>x</de></text></l10n></modDesc>"#,
+        )?;
+        let renamed = texts(&mut meta, &known(), &mut vec![]);
+        assert_eq!(renamed.len(), 1);
+        let mut xml = Document::parse(r#"<vehicle><designConfiguration name="$l10n_configuration_weeder"/><a name="$l10n_own"/><b>$l10n_configuration_weeder</b></vehicle>"#)?;
+        config(&mut xml, &meta, &known(), &renamed, &mut vec![]);
+        let key = &renamed["configuration_weeder"];
+        assert_ne!(key, "configuration_weeder");
+        assert!(meta.write().contains(&format!(r#"<text name="{key}">"#)));
+        assert_eq!(xml.write().matches(&format!("$l10n_{key}")).count(), 2);
+        assert!(xml.write().contains("$l10n_own"));
+        Ok(())
+    }
+
+    #[test]
+    fn values_the_game_rejects_are_replaced() -> Result<()> {
+        let meta = Document::parse(r#"<modDesc><brands><brand name="MINE"/></brands></modDesc>"#)?;
+        let convert = |s: &str| -> Result<String> {
+            let mut xml = Document::parse(s)?;
+            config(&mut xml, &meta, &known(), &BTreeMap::new(), &mut vec![]);
+            Ok(xml.write())
+        };
+        let store = |b: &str, l: &str| format!("<placeable><storeData><lifetime>{l}</lifetime><brand>{b}</brand></storeData></placeable>");
+        assert!(convert(&store("PROVITA", "0"))?.contains(&"<lifetime>600</lifetime><brand>LIZARD</brand>"));
+        assert!(convert(&store("MINE", "900"))?.contains(&"<lifetime>900</lifetime><brand>MINE</brand>"));
+        assert!(convert(r#"<placeable><colorConfiguration color="0.07 0.73 1 "/></placeable>"#)?.contains(r#""0.07 0.73 1""#));
+        assert!(convert(&store("None", "900"))?.contains("<brand>None</brand>"));
+        let part = convert(r#"<vehicle><part node="a" startRot="0 - 0" endRot="0 90 0"/><part node="b" shaderParameter="lightControl" shaderEndValues="0.4 - 0 0"/></vehicle>"#)?;
+        assert!(part.contains(r#"startRot="0 0 0""#), "{part}");
+        assert!(part.contains(r#"shaderParameter="lightIds0" shaderEndValues="0.4 - 0 0""#), "{part}");
+        Ok(())
+    }
+}

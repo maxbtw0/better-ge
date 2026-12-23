@@ -7,6 +7,8 @@ mod decisions;
 mod loops;
 mod replacements;
 mod upgrade;
+mod cleanup;
+mod rebuild;
 use replacements::{Choice, Question, Resolver};
 #[cfg(test)]
 mod tests;
@@ -388,6 +390,10 @@ impl Plan {
         meta.set(meta.root(), "descVersion", "100");
         super::placeable_types(&mut meta, &mut log);
         upgrade::vehicle_types(&mut meta, &mut log);
+        let known = cleanup::Known::load(&paths.data_dir);
+        cleanup::inherited(&mut meta, &known, &mut log)?;
+        let renamed = cleanup::texts(&mut meta, &known, &mut log);
+        let mut pastures = BTreeSet::new();
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
@@ -745,6 +751,7 @@ impl Plan {
                             upgrade::hoses(&mut config,&mut xml,paths,&mut log)?;
                             upgrade::plow_share(&mut config,&mut xml,paths,ask,&mut log)?;
                             upgrade::tree_arm(&mut config,&mut log)?;
+                            rebuild::crane_axis(&mut config,&mut xml,paths,&mut log)?;
                             upgrade::lower_links(&config,&mut log);
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
@@ -755,6 +762,7 @@ impl Plan {
                         if let Some(c) = catalog {
                             c.apply_rules(&mut config, &mut log);
                         }
+                        cleanup::config(&mut config, &meta, &known, &renamed, &mut log);
                     }
                     configs.push((entry, config, before));
                 }
@@ -885,6 +893,32 @@ impl Plan {
                     }) {
                         log.push("Prüfen – ColorMat-Materialien unverändert.".into());
                     }
+                    if kind == Kind::Building && !shared_binary {
+                        let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
+                        let list = configs.iter_mut().map(|(_, c, _)| c).collect();
+                        if let Some(bytes) = rebuild::pastures(list, &mut xml, paths, &current, &mut log)? {
+                            changes.insert(target.clone(), bytes);
+                        }
+                        for (_, config, _) in &mut configs {
+                            if !config.iter_tag("section").any(|n| config.get_raw(n, "customizable").is_some()) {
+                                continue;
+                            }
+                            if config.get_raw(config.root(), "type") == Some("chickenHusbandry") {
+                                let root = config.root();
+                                config.set(root, "type", "chickenHusbandryPasture");
+                            }
+                            pastures.extend(config.get_raw(config.root(), "type").map(str::to_owned));
+                        }
+                    }
+                    if pulses.contains_key(scene) && !shared_binary {
+                        let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
+                        let name = format!("{}_lights.dds", scene.file_stem().unwrap_or_default().to_string_lossy());
+                        if let Some((bytes, texture)) = rebuild::beacon_lights(&mut xml, &name, &current)? {
+                            changes.insert(target.clone(), bytes);
+                            changes.insert(scene.with_file_name(&name), texture);
+                            log.push(format!("Blitzleuchte {} nutzt den FS25-Lichtaufbau", scene.display()));
+                        }
+                    }
                     if kind == Kind::Vehicle {
                         let rel = target.as_path();
                         if !shared_binary {
@@ -1001,6 +1035,7 @@ impl Plan {
                 return Err(format!("Doppeltes Ausgabeziel – {}", path.display()).into());
             }
         }
+        cleanup::meadow_types(&mut meta, &known, &pastures)?;
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
             self.desc.strip_prefix(root)?.to_owned(),

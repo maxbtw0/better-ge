@@ -325,8 +325,8 @@ pub(super) fn plow_share(
         let side = width - start;
         let key = (end, [start, width].map(|p| p.to_array().map(f32::to_bits)));
         if let std::collections::btree_map::Entry::Vacant(slot) = created.entry(key) {
-            let parent = scene.parent(end).ok_or("Arbeitsfläche ohne Elternknoten")?;
-            let inverse = view.world_matrix(parent).unwrap_or_default().inverse();
+            // Versions with more bodies move this node, the furrow follows it.
+            let inverse = view.world_matrix(end).unwrap_or_default().inverse();
             // Base-game ploughs open 0.54 to 0.9 m across and 0.7 to 0.8 m along the
             // driving direction. Narrower areas miss the ground raster.
             let flat = side * Vec3::new(1.0, 1.0, 0.0);
@@ -345,7 +345,7 @@ pub(super) fn plow_share(
                 scene.set(node, "name", name);
                 scene.set(node, "translation", &format!("{:.4} {:.4} {:.4}", p.x, p.y, p.z));
                 scene.set(node, "nodeId", &next.to_string());
-                scene.append_child(parent, node)?;
+                scene.append_child(end, node)?;
                 nodes.push(node);
             }
             slot.insert(nodes);
@@ -580,6 +580,18 @@ mod tests {
         // The game's ploughs open 0.54 to 0.72 m across the driving direction.
         let across = (width - start) * Vec3::new(1.0, 1.0, 0.0);
         assert!((0.5..0.75).contains(&across.length()), "{across}");
+        // The four-furrow version of the Servo 25 moves the last node of the area.
+        let area = xml.find(areas[0], "area").unwrap();
+        let mut moved = scene.clone();
+        let end = view.node_by_index_path(&xml.get(area, "heightNode").unwrap()).unwrap();
+        moved.set(end, "translation", "1.3 0.84 -1.9");
+        let after = scene::MapDocument::from_document(moved, None, PathConfig::default());
+        let share = xml.find(areas[1], "area").unwrap();
+        for (key, old) in [("startNode", start), ("widthNode", width), ("heightNode", height)] {
+            let n = after.node_by_index_path(&xml.get(share, key).unwrap()).unwrap();
+            let way = after.world_matrix(n).unwrap().w_axis.truncate() - old;
+            assert!((way - Vec3::new(0.0, 0.28, -1.08)).length() < 1e-3, "{key} {way}");
+        }
         // A second run finds the furrow of the first.
         plow_share(&mut xml, &mut scene, &PathConfig::default(), None, &mut vec![])?;
         assert_eq!(xml.iter_tag("workArea").count(), 2);

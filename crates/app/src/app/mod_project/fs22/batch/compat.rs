@@ -538,9 +538,13 @@ pub(super) fn light(xml: &mut Document, path: &Path, data: &Path, log: &mut Vec<
     };
     if xml
         .children(xml.root())
-        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode") && !LIGHTS.contains(&xml.tag(n)))
-        || xml.iter_tag("defaultLight").count() != 1
-        || LIGHTS.iter().any(|t| xml.iter_tag(t).count() > 1)
+        .any(|n| !matches!(xml.tag(n), "filename" | "rootNode" | "rotationNode") && !LIGHTS.contains(&xml.tag(n)))
+        || xml
+            .iter_tag("defaultLight")
+            .map(|n| xml.get_raw(n, "lightTypes"))
+            .collect::<BTreeSet<_>>()
+            .len() != 1
+        || LIGHTS[1..].iter().any(|t| xml.iter_tag(t).count() > 1)
         || xml.iter().any(|n| {
             LIGHTS.contains(&xml.tag(n))
                 && (xml.children(n).next().is_some() || xml.get_raw(n, "shaderNode").is_some())
@@ -1022,4 +1026,30 @@ pub(super) fn material_refs(
         return Err("Materialslots nicht bytegleich lesbar".into());
     }
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The work light of the Rottne has two shapes and a joint in FS22.
+    #[test]
+    fn lamps_with_several_parts_take_the_fs25_definition() -> Result<()> {
+        let data = crate::references::tests::temp_dir("lamp_parts");
+        fs::write(
+            data.join("lamp.i3d"),
+            r#"<i3D><Scene><TransformGroup nodeId="1"><TransformGroup nodeId="2"><Shape nodeId="3"/></TransformGroup></TransformGroup></Scene></i3D>"#,
+        )?;
+        let model = "<filename>$data/lamp.i3d</filename><rootNode node=\"0\"/>";
+        fs::write(
+            data.join("lamp.xml"),
+            format!(r#"<light>{model}<staticLightCompound><node node="0|0"/><function name="WORK_LIGHT_BACK"/></staticLightCompound><rotationNode name="r" node="0|0"/></light>"#),
+        )?;
+        let mut xml = Document::parse(format!(
+            r#"<light>{model}<defaultLight node="0|0|0" lightTypes="1"/><defaultLight node="0|0|1" lightTypes="1"/><rotationNode name="r" node="0|0"/></light>"#
+        ))?;
+        light(&mut xml, Path::new("own/lamp.xml"), &data, &mut vec![])?;
+        assert!(xml.write().contains("staticLightCompound"), "{}", xml.write());
+        Ok(())
+    }
 }
