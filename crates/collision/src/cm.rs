@@ -5,10 +5,11 @@
 //!
 //! Vertices and margin come from Bullet's `btConvexHullComputer` with `shrink = 0.04`, `shrinkClamp = 0.2`
 //! (the margin is the shrink actually applied); mass properties from the unshrunk hull.
-//! Verified on mapUS: margin bit-identical 139/148, vertices 75/148 (GE additionally drops some
-//! near-collinear points, see `docs/format/collision.md`).
+//! GE thins the points before and after ([`crate::simplify`]). Verified on 7833 Basegame bodies: margin bit-identical
+//! for all, volume within 2e-6, vertices bit-identical for 95 % (`docs/format/collision.md`).
 
 use crate::hull::{self, ConvexHull};
+use crate::simplify;
 use crate::v3::V3;
 
 pub const MAGIC: [u8; 4] = *b"cm\x04\x00";
@@ -68,10 +69,15 @@ fn mass_properties(h: &ConvexHull) -> (f64, [f64; 3], [f64; 9]) {
 }
 
 pub fn cook(positions: &[V3]) -> ConvexMesh {
+    let positions = &simplify::drop_close_points(positions);
     let full = hull::compute(positions, 0.0, 0.0);
     let (vol, c, inertia) = mass_properties(&full);
     let shrunk = hull::compute(positions, SHRINK, SHRINK_CLAMP);
-    let (margin, vertices) = if shrunk.shift > 0.0 { (shrunk.shift, shrunk.vertices) } else { (FLAT_MARGIN, full.vertices) };
+    let (margin, vertices) = if shrunk.shift > 0.0 {
+        (shrunk.shift, simplify::drop_close_points(&simplify::drop_flat_vertices(&shrunk)))
+    } else {
+        (FLAT_MARGIN, full.vertices)
+    };
     let f = |x: f64| x as f32;
     ConvexMesh {
         margin,

@@ -134,5 +134,5 @@ fn cm_matches_mapus() {
     eprintln!("cm: {identical}/{total} identical, margin {margin_ok}, vertices {verts_ok}");
     eprintln!("   exact per field {field_exact:?}");
     eprintln!("   max err (vol rel, com abs m, inertia rel to trace) {:?}", max_rel.map(|x| format!("{x:.1e}")));
-    assert!(margin_ok >= 139 && verts_ok >= 75, "regression");
+    assert!(margin_ok == total && verts_ok >= 124, "regression");
 }

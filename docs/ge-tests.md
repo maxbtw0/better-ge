@@ -387,7 +387,7 @@ Für die Varianten `customParallax_terrainSampleVT` und `terrainSampleVT` des
 
 `cargo run --release -p scene --example make_t17` erzeugt `tests/T17_collision_cooking/`: mapUS, bei der alle
 849 Kollisions-Attachments entfernt und von Better GE neu gekocht wurden (701 `tm`, 148 `cm`). Die `tm` sind
-byte-identisch zu GE, die `cm` sind eigene Convex Hulls (teils mit einigen Punkten mehr als bei GE).
+byte-identisch zu GE, die `cm` sind eigene Convex Hulls (124 von 147 verschiedenen bitgleich, Stand T21).
 Wegen der Basegame-Verweise die Map **nicht speichern**.
 1. Lädt die Map? Erscheinen Warnungen „Mesh Cooking“ oder andere Fehler in der Konsole (bitte kopieren)?
    Erwartung: keine „Mesh Cooking“-Warnung.
@@ -463,3 +463,15 @@ Ergebnis 3 (2026-12-23, GE): „soweit positiv“. Gemeldet: sichtbarer Schnitt 
 Randlinien und Sperrflächen, unschöne Pfeile → Kreuzung als eigenes Objekt mit durchgehenden Linien, neue Pfeile,
 Zebrastreifen. Nachtest im GE offen, vor allem die drei Decal-Ebenen (Straße 1, Kreuzung 2, Linien 3).
 `make_t20 --regenerate [map.i3d]` erneuert die Straßen einer vorhandenen Map.
+
+## T21 – Vom GE gekochte Convex Hulls (GE 10.0.14, 2026-12-24)
+
+`cargo run --release -p scene --example make_t21 -- [punktlisten.txt]` erzeugt dynamische Körper ohne `cm`. Im GE öffnen,
+als `ge.i3d` im selben Ordner speichern, dann mit `dump_cm` (Crate `collision`) vergleichen.
+- **T21_convex_cooking**: 603 Körper mit `cm`, Messreihen mit wachsendem Überstand und Kopien von Basegame-Körpern.
+  Kopien kocht der GE bis auf 2 von 396 bitgleich zum Basegame. ✅
+- **T21b_convex_threshold** (`--only`): 480 Prismen mit fein abgestufter Kante. Die Ecke entfällt bis zu einem
+  Kreuzprodukt von 0,0099 und bleibt ab 0,0101. ✅ Grenze 0,01
+- **T21c_own_cm**: `cooked.i3d` mit `cm` von Better GE lädt ohne Meldung in der Konsole ✅, Speichervergleich offen.
+
+Regel und Trefferquoten: `docs/format/collision.md`.

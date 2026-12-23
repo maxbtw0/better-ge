@@ -1,12 +1,13 @@
 //! Erzeugt tests/T17_collision_cooking: mapUS mit ausschließlich selbst gekochten Kollisionsdaten.
 //! Alle `tm`/`cm`-Attachments werden entfernt und beim Speichern von `scene::cooking` neu berechnet.
 //! Erwartung im GE: keine Warnung „Mesh Cooking“, Kollisionen wie im Original.
-//! Aufruf (Repo-Root): cargo run --release -p scene --example make_t17
+//! Aufruf (Repo-Root): cargo run --release -p scene --example make_t17 [-- tests/<Ordner>]
 use scene::MapDocument;
 use shapes::{Entity, MeshTrailer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let out = std::path::Path::new("tests/T17_collision_cooking");
+    let arg = std::env::args().nth(1);
+    let out = std::path::Path::new(arg.as_deref().unwrap_or("tests/T17_collision_cooking"));
     if out.exists() {
         return Err(format!("{} existiert bereits – nicht überschreiben", out.display()).into());
     }

@@ -47,22 +47,34 @@ u32 0
   in f32 (162 879/162 879 Winkel). `normalize()` ist der skalare Pfad (`/ length`), nicht `rsqrt`.
 - Uninitialisiert (bei GE pro Lauf verschieden, Test T2): nur das zweite Byte jedes Info-Eintrags. Wir schreiben 0.
 
-## `cm` v4 – Convex Hull [H, teilweise V]
+## `cm` v4 – Convex Hull [V bis auf Rundung, s. u.]
 ```
 "cm" 04 00 · u32 numVertices
 f32 margin · f32 volume · f32[3] centerOfMass
 f32[9] inertia      // um den Shape-Ursprung, geteilt durch das Volumen, zeilenweise
 f32[3] vertices[numVertices]
 ```
-- **Vertices + Margin:** `btConvexHullComputer::compute(positions, shrink 0.04, shrinkClamp 0.2)`, Margin = tatsächlich
-  angewandter Shrink (= min(0.04, 0.2 · Abstand Schwerpunkt → nächste Fläche)). Vertices in Ausgabereihenfolge.
-  [V] Margin 140/148, Vertices 75/148 bitgleich.
-- **Massenwerte:** aus der unverkleinerten Hull (`shrink 0`), Dreiecksfächer pro Fläche. Abweichung ≤ 7e-7 relativ
-  (f32-Rundung), bitgleich 35–53/148 je Feld.
+Verglichen mit 7833 `cm` des Basegames, 147 aus mapUS und 1083 frisch vom GE 10.0.14 gekochten Körpern (Test T21).
+Frisch gekochte Kopien von 396 Basegame-Körpern sind bis auf 2 gleich den ausgelieferten, das Basegame ist also ein
+gültiger Maßstab.
+
+Ablauf:
+1. **Nahe Punkte weg** [V]: Mesh-Positionen der Reihe nach; ein Punkt mit d² < 0,001 (31,6 mm) zu einem schon behaltenen
+   entfällt. Damit stimmt die Margin bei allen 7833 (vorher 7569).
+2. **Massenwerte** [V] aus der Hull dieser Punkte (`shrink 0`), Dreiecksfächer pro Fläche. Volumen ≤ 2e-6 relativ.
+3. **Verkleinerte Hull** [V]: `btConvexHullComputer::compute(…, shrink 0.04, shrinkClamp 0.2)`, Margin = tatsächlich
+   angewandter Shrink (= min(0.04, 0.2 · Abstand Schwerpunkt → nächste Fläche)). Vertices in Ausgabereihenfolge.
+4. **Fast gerade Ecken weg**: Flächen mit Normalen-Skalarprodukt > 0,999 zu Gruppen zusammenfassen (wie Bullets
+   `initializePolyhedralFeatures`), je Gruppe den Umriss bilden (`GrahamScanConvexHull2D`, umlaufend geschlossen). Eine
+   Ecke zählt nur, wenn das Kreuzprodukt ihrer beiden Kanten > **0,01** ist [V, Messreihe T21b]. Punkte, die in keiner
+   Gruppe Ecke sind, entfallen: von hinten, ersetzt durch den letzten Punkt [V Reihenfolge].
+5. **Nahe Punkte weg** wie 1 [V].
+
+- **Rest (Schritt 4) [H]:** Welcher von mehreren fast gleichwertigen Punkten bleibt, hängt an der f32-Rundung. Bitgleich:
+  7479/7833 Basegame, 124/147 mapUS. Bei den übrigen weicht die Hülle im Median 1 mm ab, höchstens 4 cm (Punkte knapp
+  über/unter der Schwelle). Margin und Massenwerte sind auch dort gleich.
 - **Flache Hull** (Volumen 0): GE schreibt Margin `0.04 · 0.001`, Volumen 0, Schwerpunkt/Trägheit NaN, Vertices der
   unverkleinerten Hull [V tipCollisionShape]. Wird so übernommen.
-- **Offen:** GE dünnt danach weitere Punkte aus (fast kollineare/koplanare Punkte, Entfernen rückwärts per
-  „mit letztem Element tauschen“); Kriterium unklar („Abstand zur Hull der übrigen < Margin“ trifft 88/140).
-  6 Sonderfälle (sehr dünne Platten, Bälle) laufen bei GE über einen anderen Pfad (kleinere Margin, wenige Punkte,
-  Massenwerte der reduzierten Hull). Unsere Hull ist gültig und enthält höchstens zusätzliche Punkte.
-  Prüfung im GE: Test T17.
+- Fehlt ein `cm`, kocht der GE es beim Laden ohne Meldung in der Konsole und speichert es mit [V T21].
+- Eigene `cm` (T21c, 396 Körper) lädt der GE ohne Meldung in der Konsole. Ob er sie beim Speichern unverändert
+  übernimmt, ist noch offen.

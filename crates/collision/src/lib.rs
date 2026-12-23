@@ -11,6 +11,7 @@ pub mod cm;
 pub mod edge;
 pub mod hull;
 mod msvc_sort;
+pub mod simplify;
 pub mod tm;
 mod v3;
 pub mod weld;
