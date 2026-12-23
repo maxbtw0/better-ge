@@ -300,15 +300,15 @@ impl MapDocument {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Builder {
-    pos: Vec<Vec3>,
+pub(crate) struct Builder {
+    pub(crate) pos: Vec<Vec3>,
     nrm: Vec<Vec3>,
     uv: Vec<Vec2>,
-    idx: Vec<u32>,
+    pub(crate) idx: Vec<u32>,
 }
 
 impl Builder {
-    fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
+    pub(crate) fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
         self.pos.push(p);
         self.nrm.push(n.normalize_or_zero());
         self.uv.push(uv);
@@ -317,7 +317,7 @@ impl Builder {
 
     /// Dreieck; die Windung wird so gelegt, dass die Geometrienormale zu den Vertex-Normalen zeigt (CCW außen).
     /// Entartete Dreiecke (Pole) entfallen.
-    fn tri(&mut self, a: u32, b: u32, c: u32) {
+    pub(crate) fn tri(&mut self, a: u32, b: u32, c: u32) {
         let p = [a, b, c].map(|i| self.pos[i as usize]);
         let g = (p[1] - p[0]).cross(p[2] - p[0]);
         if g.length_squared() < 1e-12 {
@@ -374,6 +374,10 @@ impl Builder {
     }
 
     fn finish(self) -> PrimitiveMesh {
+        self.geometry()
+    }
+
+    pub(crate) fn geometry(&self) -> PrimitiveMesh {
         let n = self.pos.len();
         let mut tan = vec![Vec3::ZERO; n];
         let mut bit = vec![Vec3::ZERO; n];
@@ -409,7 +413,7 @@ impl Builder {
             normals: self.nrm.iter().map(|p| p.to_array()).collect(),
             uvs: self.uv.iter().map(|p| p.to_array()).collect(),
             tangents,
-            indices: self.idx,
+            indices: self.idx.clone(),
         }
     }
 }

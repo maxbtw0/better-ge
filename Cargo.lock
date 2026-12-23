@@ -3223,6 +3223,8 @@ dependencies = [
  "glam",
  "i3dxml",
  "rayon",
+ "serde",
+ "serde_json",
  "shapes",
  "terrain",
  "thiserror 2.0.21",

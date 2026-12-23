@@ -47,6 +47,7 @@ pub mod spline;
 pub mod terrain_edit;
 pub mod brush;
 pub mod placeable;
+pub mod roads;
 
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr, UserAttrEdit};
 pub use clipboard::SceneClipboard;

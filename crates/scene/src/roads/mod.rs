@@ -1,0 +1,491 @@
+//! Road Toolkit: Straßen aus Generierungs-Splines (Fahrbahn, Linien, Kreuzungen, Abschnitte, AI-Verkehr, Gelände).
+//!
+//! Aufbau in der Szene:
+//! ```text
+//! map/roads                 UserAttribute roadToolkit = Netz-Einstellungen (JSON)
+//!   splines/road01          Generierungs-Spline, UserAttribute road = Einstellungen (JSON)
+//!   road01                  erzeugt, UserAttribute roadSource = Straßen-ID
+//!   junction01              erzeugt (nur Kreisverkehr), UserAttribute roadJunction
+//! ```
+//! Erzeugt wird nur in direkte Kinder von `roads`. Eine woanders eingehängte Straße bleibt unberührt; beim nächsten
+//! Generieren entsteht an der Spline eine neue. Verkehrs-Splines liegen unter dem Node mit
+//! `onCreate = TrafficSystem.onCreate`, weil das Spiel sie nur dort liest [V mapUS, MapToolkitAI.lua].
+
+mod build;
+mod ground;
+mod layout;
+mod mesh;
+mod path;
+mod traffic;
+
+use serde::{Deserialize, Serialize};
+
+pub use build::{GenerateReport, RoadRef, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
+pub use layout::{Arm, JunctionInfo, Turn};
+pub use path::Path;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoadKind {
+    #[default]
+    Main,
+    Side,
+    /// Feldweg: keine Linien, kein Verkehr.
+    Track,
+}
+
+impl RoadKind {
+    pub const ALL: [RoadKind; 3] = [Self::Main, Self::Side, Self::Track];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Main => "Hauptstraße",
+            Self::Side => "Nebenstraße",
+            Self::Track => "Feldweg",
+        }
+    }
+
+    /// Vorrang an Kreuzungen (größer = läuft durch).
+    pub(crate) fn rank(self) -> u8 {
+        match self {
+            Self::Main => 2,
+            Self::Side => 1,
+            Self::Track => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineStyle {
+    #[default]
+    None,
+    Solid,
+    Dashed,
+}
+
+impl LineStyle {
+    pub const ALL: [LineStyle; 3] = [Self::None, Self::Solid, Self::Dashed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Keine",
+            Self::Solid => "Durchgezogen",
+            Self::Dashed => "Gestrichelt",
+        }
+    }
+}
+
+/// Fahrbahnmarkierung. Links/rechts in Richtung der Spline.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lines {
+    pub left: LineStyle,
+    pub right: LineStyle,
+    /// Mittellinie, linke und rechte Hälfte. Nur eine gesetzt = eine Linie genau in der Mitte.
+    pub centre_left: LineStyle,
+    pub centre_right: LineStyle,
+    pub yellow_centre: bool,
+    /// Strichbreite (m).
+    pub width: f32,
+    /// Abstand der Randlinie vom Fahrbahnrand (m).
+    pub inset: f32,
+    pub dash: f32,
+    pub gap: f32,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self {
+            left: LineStyle::Solid,
+            right: LineStyle::Solid,
+            centre_left: LineStyle::Dashed,
+            centre_right: LineStyle::None,
+            yellow_centre: false,
+            width: 0.15,
+            inset: 0.3,
+            dash: 4.0,
+            gap: 8.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    Left,
+    #[default]
+    Right,
+    Both,
+}
+
+impl Side {
+    pub const ALL: [Side; 3] = [Self::Left, Self::Right, Self::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Links",
+            Self::Right => "Rechts",
+            Self::Both => "Beide",
+        }
+    }
+
+    /// 0 = links, 1 = rechts.
+    pub(crate) fn indices(self) -> &'static [usize] {
+        match self {
+            Self::Left => &[0],
+            Self::Right => &[1],
+            Self::Both => &[0, 1],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Paving {
+    #[default]
+    Slabs,
+    Cobble,
+}
+
+/// Was ein Abschnitt an die Straße setzt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SectionKind {
+    Sidewalk { width: f32, height: f32, paving: Paving },
+    /// `model` leer = erzeugte Leitplanke, sonst Elemente der Länge `length` aneinander, um `turn` Grad gedreht.
+    Guardrail { offset: f32, model: String, length: f32, turn: f32 },
+    /// `model`: i3d wie in `<File filename>`; leer = keine Pfosten.
+    Posts { offset: f32, spacing: f32, closer_in_curves: bool, model: String },
+    /// Mittelinsel: Die Fahrbahn wird um `width` breiter. Erhöht (Bordstein) oder als Sperrfläche.
+    Island { width: f32, taper: f32, raised: bool },
+}
+
+impl SectionKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Sidewalk { .. } => "Gehweg",
+            Self::Guardrail { .. } => "Leitplanke",
+            Self::Posts { .. } => "Leitpfosten",
+            Self::Island { .. } => "Verkehrsinsel",
+        }
+    }
+}
+
+/// Teilstück einer Straße. `from`/`to` zählen in Edit Points der Spline (2,5 = Mitte zwischen Punkt 2 und 3): So
+/// bleibt der Abschnitt liegen, wenn anderswo Punkte verschoben oder am Ende angehängt werden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub kind: SectionKind,
+    pub side: Side,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// Wirkung aufs Gelände beim Generieren.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ground {
+    /// Gelände quer zur Straße waagerecht legen.
+    pub level: bool,
+    /// Höhenverlauf aus dem geglätteten Gelände; sonst genau aus der Höhe der Spline-Punkte.
+    pub follow_terrain: bool,
+    /// Glättung längs (m).
+    pub smoothing: f32,
+    /// Ebener Streifen neben der Fahrbahn (m).
+    pub shoulder: f32,
+    /// Breite der Böschung (m).
+    pub slope: f32,
+    pub clear_foliage: bool,
+    pub foliage_margin: f32,
+    /// Bodentextur unter der Straße (Name eines CombinedLayer oder Layer); leer = nicht ändern.
+    pub texture: String,
+    pub texture_margin: f32,
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Self {
+            level: true,
+            follow_terrain: true,
+            smoothing: 15.0,
+            shoulder: 1.0,
+            slope: 6.0,
+            clear_foliage: true,
+            foliage_margin: 0.5,
+            texture: String::new(),
+            texture_margin: 0.0,
+        }
+    }
+}
+
+/// Einstellungen einer Straße.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Road {
+    /// Eindeutig in der Map, 0 = noch nicht vergeben.
+    pub id: u32,
+    pub kind: RoadKind,
+    /// 1 oder 2.
+    pub lanes: u8,
+    pub one_way: bool,
+    /// Fahrbahnbreite (m).
+    pub width: f32,
+    /// Name eines [`Surface`].
+    pub surface: String,
+    pub lines: Lines,
+    pub traffic: bool,
+    /// km/h.
+    pub speed: f32,
+    pub ground: Ground,
+    pub sections: Vec<Section>,
+}
+
+impl Default for Road {
+    fn default() -> Self {
+        Road::preset(RoadKind::Main, 2)
+    }
+}
+
+impl Road {
+    /// Übliche Werte je Straßenart.
+    pub fn preset(kind: RoadKind, lanes: u8) -> Road {
+        let two = lanes >= 2;
+        let lines = match (kind, two) {
+            (RoadKind::Main, true) => Lines::default(),
+            (RoadKind::Main, false) => Lines { centre_left: LineStyle::None, ..Lines::default() },
+            (RoadKind::Side, true) => Lines { left: LineStyle::None, right: LineStyle::None, dash: 3.0, gap: 6.0, width: 0.12, ..Lines::default() },
+            _ => Lines { left: LineStyle::None, right: LineStyle::None, centre_left: LineStyle::None, ..Lines::default() },
+        };
+        let width = match (kind, two) {
+            (RoadKind::Main, true) => 7.5,
+            (RoadKind::Main, false) => 4.0,
+            (RoadKind::Side, true) => 6.0,
+            (RoadKind::Side, false) => 3.5,
+            (RoadKind::Track, _) => 3.5,
+        };
+        let surface = match kind {
+            RoadKind::Main => "Asphalt dunkel",
+            RoadKind::Side => "Asphalt hell",
+            RoadKind::Track => "Feldweg Erde",
+        };
+        Road {
+            id: 0,
+            kind,
+            lanes: if two { 2 } else { 1 },
+            one_way: false,
+            width,
+            surface: surface.into(),
+            lines,
+            traffic: false,
+            speed: match kind {
+                RoadKind::Main => 80.0,
+                RoadKind::Side => 50.0,
+                RoadKind::Track => 20.0,
+            },
+            ground: Ground::default(),
+            sections: Vec::new(),
+        }
+    }
+}
+
+/// Belag: Textur und die Bänder darauf. Bänder sind Anteile quer zur Fahrtrichtung (0 = oberer bzw. linker Bildrand).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surface {
+    pub name: String,
+    pub diffuse: String,
+    pub normal: String,
+    pub specular: String,
+    /// Fahrtrichtung waagerecht im Bild (sonst senkrecht).
+    pub horizontal: bool,
+    pub road: [f32; 2],
+    /// Seitenstreifen, von außen nach innen.
+    pub edge: Option<[f32; 2]>,
+    /// Breite des Seitenstreifens auf der Straße (m).
+    pub edge_width: f32,
+    /// Mittelstreifen (Naht oder aufgemalte Linie in der Textur).
+    pub centre: Option<[f32; 2]>,
+    pub centre_width: f32,
+    /// Länge einer Bildwiederholung (m).
+    pub repeat: f32,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            diffuse: String::new(),
+            normal: String::new(),
+            specular: String::new(),
+            horizontal: true,
+            road: [0.0, 1.0],
+            edge: None,
+            edge_width: 1.0,
+            centre: None,
+            centre_width: 0.3,
+            repeat: 16.0,
+        }
+    }
+}
+
+/// Mitgelieferte Beläge, alle aus dem Basegame (Bänder an den Texturen abgemessen).
+pub fn builtin_surfaces() -> Vec<Surface> {
+    let make = |name: &str, base: &str, road: [f32; 2], repeat: f32| Surface {
+        name: name.into(),
+        diffuse: format!("$data/maps/{base}_diffuse.png"),
+        normal: format!("$data/maps/{base}_normal.png"),
+        specular: format!("$data/maps/{base}_specular.png"),
+        road,
+        repeat,
+        ..Default::default()
+    };
+    const US: &str = "mapUS/textures/buildings/infrastructure";
+    const EU: &str = "mapEU/textures/buildings/infrastructure";
+    const AS: &str = "mapAS/textures/buildings/infrastructure";
+    vec![
+        make("Asphalt dunkel", &format!("{US}/mainRoad"), [0.005, 0.49], 16.0),
+        make("Asphalt rötlich", &format!("{US}/mainRoad"), [0.505, 0.99], 16.0),
+        Surface { edge: Some([0.62, 0.54]), edge_width: 0.8, ..make("Asphalt hell", &format!("{EU}/roads"), [0.0, 0.54], 15.0) },
+        make("Asphalt schwarz", &format!("{AS}/mainRoad"), [0.005, 0.49], 16.0),
+        make("Asphalt alt", &format!("{EU}/sideRoads"), [0.04, 0.96], 16.0),
+        make("Beton", &format!("{US}/mainRoadSecondary"), [0.505, 0.735], 16.0),
+        make("Kopfsteinpflaster", &format!("{AS}/villageRoad"), [0.255, 0.495], 14.0),
+        make("Natursteinpflaster", &format!("{AS}/villageRoad"), [0.505, 0.745], 14.0),
+        make("Schotterweg", &format!("{US}/gravelRoad"), [0.0, 1.0], 14.0),
+        make("Feldweg Erde", &format!("{EU}/dirtRoad01"), [0.0, 1.0], 14.0),
+        make("Feldweg Grasnarbe", &format!("{US}/dirtRoad"), [0.0, 1.0], 14.0),
+        Surface {
+            normal: format!("$data/maps/{EU}/dirtRoad_normal.png"),
+            specular: format!("$data/maps/{EU}/dirtRoad_specular.png"),
+            ..make("Feldweg Fahrspuren", &format!("{EU}/dirtRoad02"), [0.0, 1.0], 14.0)
+        },
+    ]
+    .into_iter()
+    .map(|mut s| {
+        if s.name == "Feldweg Erde" {
+            s.normal = format!("$data/maps/{EU}/dirtRoad_normal.png");
+            s.specular = format!("$data/maps/{EU}/dirtRoad_specular.png");
+        }
+        s
+    })
+    .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JunctionKind {
+    #[default]
+    Crossing,
+    Roundabout,
+}
+
+/// Vorfahrt der untergeordneten Zufahrten.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Control {
+    #[default]
+    GiveWay,
+    Stop,
+    /// Rechts vor links: keine Wartelinien.
+    Equal,
+}
+
+impl Control {
+    pub const ALL: [Control; 3] = [Self::GiveWay, Self::Stop, Self::Equal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GiveWay => "Vorfahrt achten",
+            Self::Stop => "Stopp",
+            Self::Equal => "Rechts vor links",
+        }
+    }
+}
+
+/// Abbiegestreifen einer Zufahrt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArmSettings {
+    pub road: u32,
+    /// Zufahrt liegt von der Kreuzung aus in Spline-Richtung.
+    pub forward: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Länge des Streifens ohne Verziehung (m).
+    pub length: f32,
+}
+
+/// Einstellungen einer Kreuzung, über ihre Lage wiedergefunden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Junction {
+    pub pos: [f32; 2],
+    pub kind: JunctionKind,
+    pub control: Control,
+    /// Eckausrundung (m).
+    pub radius: f32,
+    /// Außenradius des Kreisverkehrs (m).
+    pub ring_radius: f32,
+    pub ring_width: f32,
+    pub arms: Vec<ArmSettings>,
+}
+
+impl Default for Junction {
+    fn default() -> Self {
+        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, arms: Vec::new() }
+    }
+}
+
+impl Junction {
+    pub fn arm(&self, road: u32, forward: bool) -> ArmSettings {
+        let found = self.arms.iter().find(|a| a.road == road && a.forward == forward);
+        found.copied().unwrap_or(ArmSettings { road, forward, left: false, right: false, length: 30.0 })
+    }
+
+    pub fn set_arm(&mut self, arm: ArmSettings) {
+        self.arms.retain(|a| (a.road, a.forward) != (arm.road, arm.forward));
+        self.arms.push(arm);
+    }
+}
+
+/// Einstellungen des ganzen Netzes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Network {
+    pub left_hand_traffic: bool,
+    /// Eigene Beläge dieser Map.
+    pub surfaces: Vec<Surface>,
+    pub junctions: Vec<Junction>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self { left_hand_traffic: false, surfaces: Vec::new(), junctions: Vec::new() }
+    }
+}
+
+/// Größter Abstand, über den Kreuzungseinstellungen ihrer Kreuzung folgen (m).
+pub const JUNCTION_MATCH: f32 = 25.0;
+/// Fangabstand eines Straßenendes zum Rand einer anderen Straße (m).
+pub const SNAP: f32 = 3.0;
+
+impl Network {
+    /// Belag nach Name: eigene vor mitgelieferten.
+    pub fn surface(&self, name: &str) -> Surface {
+        let own = self.surfaces.iter().find(|s| s.name == name).cloned();
+        own.or_else(|| builtin_surfaces().into_iter().find(|s| s.name == name)).unwrap_or_else(|| builtin_surfaces().swap_remove(0))
+    }
+
+    /// Index der Einstellungen zur Kreuzung an `pos`.
+    pub fn junction_index(&self, pos: glam::Vec2) -> Option<usize> {
+        let distance = |j: &Junction| glam::Vec2::from(j.pos).distance(pos);
+        let best = (0..self.junctions.len()).min_by(|&a, &b| distance(&self.junctions[a]).total_cmp(&distance(&self.junctions[b])))?;
+        (distance(&self.junctions[best]) <= JUNCTION_MATCH).then_some(best)
+    }
+
+    pub fn junction_at(&self, pos: glam::Vec2) -> Junction {
+        let mut j = self.junction_index(pos).map(|i| self.junctions[i].clone()).unwrap_or_default();
+        j.pos = pos.into();
+        j
+    }
+
+    pub fn set_junction(&mut self, j: Junction) {
+        match self.junction_index(j.pos.into()) {
+            Some(i) => self.junctions[i] = j,
+            None => self.junctions.push(j),
+        }
+    }
+}
