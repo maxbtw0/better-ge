@@ -708,6 +708,7 @@ impl Plan {
                             placeable::simplify_fences(&mut config, &mut log)?;
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
+                            l10n.shop_name(&mut config, &paths.data_dir, &mut log);
                             vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut log);
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
@@ -724,6 +725,7 @@ impl Plan {
                             }
                         }
                         Kind::Vehicle => {
+                            l10n.shop_name(&mut config, &paths.data_dir, &mut log);
                             dependencies::hub_material(&mut config, root, &hub_colors, &legacy_colors, &mut log)?;
                             shared.apply(&mut config);
                             resolver.apply(&mut config,&mut log)?;

@@ -2460,3 +2460,28 @@ fn support_feet_upper_links_and_sounds() -> Result<()> {
     assert!(xml.find(n, "volume").is_some() && xml.find(n, "sourceRandomization").is_none());
     Ok(())
 }
+
+/// The Bonsilage pallet of the Pallet Truck pack borrowed its name from FS22.
+#[test]
+fn shop_names_from_the_old_game_become_plain_text() -> Result<()> {
+    let dir = temp_dir("old_shop_names");
+    fs::create_dir_all(dir.join("objects/pallet"))?;
+    fs::write(
+        dir.join("objects/pallet/pallet.xml"),
+        "<vehicle><storeData><name>$l10n_storeItem_known</name></storeData></vehicle>",
+    )?;
+    let meta = parse(r#"<modDesc><l10n><text name="storeItem_own"><en>Own</en></text></l10n></modDesc>"#);
+    let l10n = dependencies::L10n::load(&meta, &dir)?;
+    for (old, new) in [
+        ("$l10n_storeItem_bonsilage", "Bonsilage"),
+        ("$l10n_storeItem_bigBagSeeds", "Big Bag Seeds"),
+        ("$l10n_storeItem_known", "$l10n_storeItem_known"),
+        ("$l10n_storeItem_own", "$l10n_storeItem_own"),
+        ("PN 100", "PN 100"),
+    ] {
+        let mut xml = parse(&format!("<vehicle><storeData><name>{old}</name></storeData></vehicle>"));
+        l10n.shop_name(&mut xml, &dir, &mut vec![]);
+        assert!(xml.write().contains(&format!("<name>{new}</name>")), "{old}: {}", xml.write());
+    }
+    Ok(())
+}

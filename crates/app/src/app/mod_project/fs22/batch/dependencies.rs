@@ -70,6 +70,38 @@ impl L10n {
         Ok(l10n)
     }
 
+    /// Shop names FS22 supplied itself show up as "missing storeItem" in FS25.
+    /// The texts of the game are packed. A name counts as known if any FS25 item uses it.
+    pub(super) fn shop_name(&self, xml: &mut Document, data: &Path, log: &mut Vec<String>) {
+        let Some(name) = xml.find(xml.root(), "storeData").and_then(|s| xml.find(s, "name")) else {
+            return;
+        };
+        let Some((id, key)) = xml.child_nodes(name).iter().find_map(|&id| {
+            let key = xml.text(id)?.trim().strip_prefix("$l10n_")?;
+            key.starts_with("storeItem_").then(|| (id, key.to_owned()))
+        }) else {
+            return;
+        };
+        if self.keys.contains(&key) || shop_keys(data).contains(&key) {
+            return;
+        }
+        let mut text = String::new();
+        for c in key["storeItem_".len()..].chars() {
+            if text.is_empty() {
+                text.extend(c.to_uppercase());
+            } else if c == '_' {
+                text.push(' ');
+            } else {
+                if c.is_uppercase() && !text.ends_with(' ') {
+                    text.push(' ');
+                }
+                text.push(c);
+            }
+        }
+        log.push(format!("Shopname {key} fehlt in FS25, „{text}“ eingesetzt"));
+        xml.set_text(id, &text);
+    }
+
     fn add(&mut self, texts: Vec<(String, String)>) -> String {
         let key = (1..)
             .map(|i| format!("shopItem_convertedBuilding{i}"))
@@ -148,6 +180,29 @@ impl L10n {
         ));
         Ok(())
     }
+}
+
+/// Shop name keys of the installed FS25 items, read once and only when needed.
+fn shop_keys(data: &Path) -> std::sync::Arc<BTreeSet<String>> {
+    static CACHE: std::sync::Mutex<BTreeMap<PathBuf, std::sync::Arc<BTreeSet<String>>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap();
+    cache
+        .entry(data.to_owned())
+        .or_insert_with(|| {
+            let mut keys = BTreeSet::new();
+            for dir in ["objects", "vehicles", "placeables"] {
+                for file in super::super::super::files(&data.join(dir), "xml").unwrap_or_default() {
+                    let text = fs::read_to_string(file).unwrap_or_default();
+                    keys.extend(text.split("$l10n_").skip(1).filter_map(|s| {
+                        let end = s.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(s.len());
+                        s.starts_with("storeItem_").then(|| s[..end].to_owned())
+                    }));
+                }
+            }
+            std::sync::Arc::new(keys)
+        })
+        .clone()
 }
 
 pub(super) fn building(
