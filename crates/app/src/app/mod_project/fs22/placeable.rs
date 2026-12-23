@@ -86,6 +86,56 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
     Ok(())
 }
 
+fn barn_fence(xml: &mut Document, h: NodeId, paths: &PathConfig) -> Result<()> {
+    if let Some(fences) = xml.find(h, "fences") {
+        let mut sections = None;
+        let mut previous = None;
+        for old in xml.children(fences).collect::<Vec<_>>() {
+            if xml.tag(old) != "fence" {
+                return Err("Separates Zauntor im Stall. FS25 benötigt Start- und Endknoten für den Torabschnitt. Bitte manuell zuordnen.".into());
+            }
+            let name = xml.get_raw(old, "filename").unwrap_or("");
+            let target = match name.rsplit('/').next().unwrap_or("") {
+                "cowFenceSingleton.xml" => "cowFence/cowFence.xml",
+                "chickenNetFenceSingleton.xml" => "chickenNetFence/chickenNetFence.xml",
+                "sheepNetFenceSingleton.xml" => "sheepNetFence/sheepNetFence.xml",
+                "fencesFarmLevel01Singleton.xml" => "level01/fencesFarmLevel01.xml",
+                "fencesFarmLevel02Singleton.xml" => "level02/fencesFarmLevel02.xml",
+                "fencesFarmLevel03Singleton.xml" => "level03/fencesFarmLevel03.xml",
+                "fencesFarmLevel04Singleton.xml" => "level04/fencesFarmLevel04.xml",
+                "fencesFarmLevel05Singleton.xml" => "level05/fencesFarmLevel05.xml",
+                _ => return Err(format!("Unbekannter Stallzaun: {name}").into()),
+            };
+            let rel = format!("placeables/brandless/fences/husbandries/{target}");
+            if !paths.data_dir.join(&rel).is_file() || previous.is_some_and(|p| p != target) {
+                return Err("Fehlender oder gemischter Stallzaun. Bitte manuell prüfen.".into());
+            }
+            previous = Some(target);
+            let parent = match sections {
+                Some(id) => id,
+                None => {
+                    let fence = add(xml, h, "fence", &[("xmlFilename", &format!("$data/{rel}"))])?;
+                    let id = add(xml, fence, "sections", &[])?;
+                    sections = Some(id);
+                    id
+                }
+            };
+            let section = add(xml, parent, "section", &[("segmentId", "SEGMENT")])?;
+            let nodes = xml.children(old).collect::<Vec<_>>();
+            // Like in the base game, short pieces between walls and gates stay fixed.
+            if nodes.len() > 2 {
+                xml.set(section, "customizable", "true");
+            }
+            for node in nodes {
+                xml.detach(node)?;
+                xml.append_child(section, node)?;
+            }
+        }
+        xml.remove(fences)?;
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     xml: &mut Document,
     scene: &Document,
@@ -491,47 +541,7 @@ fn husbandry(
             }
         }
     }
-    if let Some(fences) = xml.find(h, "fences") {
-        let mut sections = None;
-        let mut previous = None;
-        for old in xml.children(fences).collect::<Vec<_>>() {
-            if xml.tag(old) != "fence" {
-                return Err("Separates Zauntor im Stall. FS25 benötigt Start- und Endknoten für den Torabschnitt. Bitte manuell zuordnen.".into());
-            }
-            let name = xml.get_raw(old, "filename").unwrap_or("");
-            let target = match name.rsplit('/').next().unwrap_or("") {
-                "cowFenceSingleton.xml" => "cowFence/cowFence.xml",
-                "chickenNetFenceSingleton.xml" => "chickenNetFence/chickenNetFence.xml",
-                "sheepNetFenceSingleton.xml" => "sheepNetFence/sheepNetFence.xml",
-                "fencesFarmLevel01Singleton.xml" => "level01/fencesFarmLevel01.xml",
-                "fencesFarmLevel02Singleton.xml" => "level02/fencesFarmLevel02.xml",
-                "fencesFarmLevel03Singleton.xml" => "level03/fencesFarmLevel03.xml",
-                "fencesFarmLevel04Singleton.xml" => "level04/fencesFarmLevel04.xml",
-                "fencesFarmLevel05Singleton.xml" => "level05/fencesFarmLevel05.xml",
-                _ => return Err(format!("Unbekannter Stallzaun: {name}").into()),
-            };
-            let rel = format!("placeables/brandless/fences/husbandries/{target}");
-            if !paths.data_dir.join(&rel).is_file() || previous.is_some_and(|p| p != target) {
-                return Err("Fehlender oder gemischter Stallzaun. Bitte manuell prüfen.".into());
-            }
-            previous = Some(target);
-            let parent = match sections {
-                Some(id) => id,
-                None => {
-                    let fence = add(xml, h, "fence", &[("xmlFilename", &format!("$data/{rel}"))])?;
-                    let id = add(xml, fence, "sections", &[])?;
-                    sections = Some(id);
-                    id
-                }
-            };
-            let section = add(xml, parent, "section", &[("segmentId", "SEGMENT")])?;
-            for node in xml.children(old).collect::<Vec<_>>() {
-                xml.detach(node)?;
-                xml.append_child(section, node)?;
-            }
-        }
-        xml.remove(fences)?;
-    }
+    barn_fence(xml, h, paths)?;
     Ok(())
 }
 
@@ -664,6 +674,28 @@ mod tests {
         assert_eq!(x.write().matches(r#"<fence filename="a.xml"/>"#).count(), 2);
         assert!(!x.write().contains("<gate"));
         assert_eq!(log.len(), 2);
+        Ok(())
+    }
+
+    /// FS25 lets the player place the long part of a pasture fence.
+    #[test]
+    fn pasture_fences_are_customizable() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("pasture_fence");
+        let fence = dir.join("placeables/brandless/fences/husbandries/cowFence");
+        std::fs::create_dir_all(&fence)?;
+        std::fs::write(fence.join("cowFence.xml"), "")?;
+        let paths = PathConfig { data_dir: dir, ..Default::default() };
+        let file = "$data/placeables/fences/cowFenceSingleton.xml";
+        let mut x = Document::parse(&format!(
+            r#"<placeable type="cowHusbandry"><husbandry><fences><fence filename="{file}"><node node="a"/><node node="b"/><node node="c"/></fence><fence filename="{file}"><node node="d"/><node node="e"/></fence></fences></husbandry></placeable>"#
+        ))?;
+        let h = x.find(x.root(), "husbandry").unwrap();
+        barn_fence(&mut x, h, &paths)?;
+        let custom = x
+            .iter_tag("section")
+            .map(|n| (x.children(n).count(), x.get_raw(n, "customizable")))
+            .collect::<Vec<_>>();
+        assert_eq!(custom, [(3, Some("true")), (2, None)]);
         Ok(())
     }
 

@@ -320,6 +320,22 @@ fn is_plain_path(rel: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
+/// Whether both games have this texture, but FS25 arranges it differently. All
+/// changed crop textures have a new atlas, others show it by their proportions.
+fn new_layout(rel: &str, new: &Path, old: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (fs::read(old), fs::read(new)) else {
+        return false;
+    };
+    let size = |b: &[u8]| {
+        let int = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as u64);
+        (b.get(..4)? == b"DDS ").then_some(())?;
+        Some((int(16)?, int(12)?))
+    };
+    a != b
+        && (rel.starts_with("foliage/")
+            || matches!((size(&a), size(&b)), (Some((w, h)), Some((x, y))) if w * y != x * h))
+}
+
 fn data_file(
     rel: &str,
     data: &Path,
@@ -330,7 +346,9 @@ fn data_file(
         return Err("Ungültiger $data-Pfad".into());
     }
     let target = data.join(rel);
-    if target.is_file() || (is_texture && texture(&target).is_some()) {
+    let current = if is_texture { texture(&target) } else { Some(target).filter(|p| p.is_file()) };
+    let changed = |new: &Path| is_texture && texture(&old.join(rel)).is_some_and(|p| new_layout(rel, new, &p));
+    if current.is_some_and(|p| !changed(&p)) {
         return Ok(None);
     }
     if !is_texture {
@@ -768,6 +786,46 @@ mod tests {
         let copies = resources(&mut xml, &base, &dir, &old, &old).unwrap();
         assert_eq!(copies.notes.len(), 1);
         assert!(!xml.write().contains("buildingShader") && !xml.write().contains("customShaderId"));
+    }
+
+    /// FS25 ships crop textures with the same names but another layout. FS22
+    /// models then show opaque rectangles.
+    #[test]
+    fn textures_with_a_new_layout_come_from_fs22() -> Result<()> {
+        let dir = temp_dir("fs22_layout").canonicalize()?;
+        let (old, data) = (dir.join("old"), dir.join("data"));
+        let dds = |w: u32, h: u32, fill: u8| {
+            let mut b = vec![0; 148];
+            b[..4].copy_from_slice(b"DDS ");
+            b[12..16].copy_from_slice(&h.to_le_bytes());
+            b[16..20].copy_from_slice(&w.to_le_bytes());
+            b[147] = fill;
+            b
+        };
+        for (name, before, now) in [
+            ("foliage/maize/maize_alpha", dds(8, 8, 1), dds(8, 8, 2)),
+            ("foliage/maize/same", dds(8, 8, 1), dds(8, 8, 1)),
+            ("shared/hub", dds(8, 8, 1), dds(16, 16, 2)),
+            ("maps/board", dds(8, 2, 1), dds(4, 16, 2)),
+        ] {
+            for (root, bytes) in [(&old, before), (&data, now)] {
+                let file = root.join(name).with_extension("dds");
+                fs::create_dir_all(file.parent().unwrap())?;
+                fs::write(file, bytes)?;
+            }
+        }
+        let mut xml = Document::parse(
+            r#"<i3D><Files><File filename="$data/foliage/maize/maize_alpha.png"/><File filename="$data/foliage/maize/same.png"/><File filename="$data/shared/hub.png"/><File filename="$data/maps/board.png"/></Files></i3D>"#,
+        )?;
+        resources(&mut xml, &dir, &dir, &data, &old)?;
+        let names = xml.iter_tag("File").map(|n| xml.get_raw(n, "filename").unwrap()).collect::<Vec<_>>();
+        assert_eq!(names, [
+            "extraTextures/foliage/maize/maize_alpha.dds",
+            "$data/foliage/maize/same.png",
+            "$data/shared/hub.png",
+            "extraTextures/maps/board.dds",
+        ]);
+        Ok(())
     }
 
     #[test]

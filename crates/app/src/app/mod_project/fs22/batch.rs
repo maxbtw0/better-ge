@@ -404,6 +404,7 @@ impl Plan {
             }
         }
         let mut changes = BTreeMap::new();
+        let mut pulses = BTreeMap::new();
         let mut extras = BTreeMap::new();
         let mut skip = BTreeSet::new();
         let mut remaining = super::super::files(root, "i3d")?
@@ -588,7 +589,7 @@ impl Plan {
                 "greenhousePlant" => dependencies::plant(&mut aux),
                 "beaconLight" => {
                     dependencies::beacon(&mut aux, &paths.data_dir, &mut log)?;
-                    upgrade::strobes(&mut aux, root, &mut log)?
+                    upgrade::strobes(&mut aux, root, &mut pulses, &mut log)?
                 }
                 "hub" => {
                     if let Some(color) = aux.find(aux.root(), "color1") {
@@ -671,6 +672,9 @@ impl Plan {
             };
             remaining.remove(&path);
             let mut xml = Document::load(&path)?;
+            if let Some(params) = pulses.get(scene) {
+                upgrade::pulse(&mut xml, params)?;
+            }
             let mut roles = placeable::Roles::new();
             let kind = entries.first().map_or_else(
                 || {

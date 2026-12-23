@@ -1,6 +1,7 @@
 //! Functions FS25 vehicles have by default and FS22 mods could not define, plus
 //! settings that moved to another place. Rules follow the FS25 SDK and schemas.
 use super::*;
+use i3dxml::NodeId;
 use scene::glam::Vec3;
 type Ask<'a> = Option<&'a std::sync::mpsc::Sender<Question>>;
 
@@ -58,7 +59,22 @@ pub(super) fn tree_arm(config: &mut Document, log: &mut Vec<String>) -> Result<(
         return Ok(());
     }
     for n in config.iter_tag("treeAutomaticArmControl").collect::<Vec<_>>() {
-        vehicle::rename(config, n, "automaticArmControlHarvester")?;
+        let direct = config.get_raw(n, "requiresEasyArmControl") == Some("false");
+        let arm = vehicle::rename(config, n, "automaticArmControlHarvester")?;
+        // Cranes without the easy control aim with the joint above the head
+        // (John Deere 1270G). Without it FS25 stops beside the tree.
+        let align = config.find(arm, "xAlignment").filter(|&a| {
+            direct && config.get_raw(a, "referenceNode").is_none() && config.get_raw(a, "offset").is_none()
+        });
+        let joint = config
+            .iter_tag("cutNode")
+            .find_map(|c| config.get_raw(c, "releasedComponentJoint2Index")?.parse::<usize>().ok())
+            .and_then(|i| config.iter_tag("joint").nth(i.checked_sub(1)?))
+            .and_then(|j| config.get_raw(j, "node").map(str::to_owned));
+        if let (Some(align), Some(joint)) = (align, joint) {
+            config.set(align, "referenceNode", &joint);
+            log.push(format!("Baumausrichtung zielt mit dem Kopfgelenk {joint}"));
+        }
         log.push("Automatische Baumausrichtung übernommen".into());
     }
     Ok(())
@@ -132,8 +148,14 @@ pub(super) fn hoses(
 }
 
 /// FS22 lets a lamp flash through its UVs alone. FS25 sets the light type of a
-/// beacon from `multiBlink` and shows it steady without that.
-pub(super) fn strobes(xml: &mut Document, root: &Path, log: &mut Vec<String>) -> Result<()> {
+/// beacon from `multiBlink` and shows it steady without that. The result maps
+/// the lamp scene to its pulse for [`pulse`].
+pub(super) fn strobes(
+    xml: &mut Document,
+    root: &Path,
+    pulses: &mut BTreeMap<PathBuf, String>,
+    log: &mut Vec<String>,
+) -> Result<()> {
     let Some(name) = xml
         .find(xml.root(), "filename")
         .and_then(|n| xml.element_text(n))
@@ -171,6 +193,57 @@ pub(super) fn strobes(xml: &mut Document, root: &Path, log: &mut Vec<String>) ->
         xml.set(n, "multiBlink", "true");
         xml.set(n, "multiBlinkParameters", &params);
         log.push(format!("Blitzleuchte {name} · Takt {params}"));
+        blink_variation(xml, n)?;
+        pulses.insert(file.strip_prefix(root.canonicalize()?).unwrap_or(&file).to_owned(), params);
+    }
+    Ok(())
+}
+
+/// Flashing lamps of the game and of working mods are `BLINK` variations.
+fn blink_variation(xml: &mut Document, lamp: NodeId) -> Result<()> {
+    let root = xml.root();
+    let parent = xml.parent(lamp).unwrap_or(root);
+    let variation = if xml.tag(parent) == "variation" {
+        parent
+    } else {
+        let group = xml.create_element("variations");
+        xml.append_child(root, group)?;
+        let variation = xml.create_element("variation");
+        xml.append_child(group, variation)?;
+        for n in xml.children(root).collect::<Vec<_>>() {
+            if matches!(xml.tag(n), "staticLight" | "realLight" | "device") {
+                xml.detach(n)?;
+                xml.append_child(variation, n)?;
+            }
+        }
+        variation
+    };
+    xml.set(variation, "name", "BLINK");
+    // The lamp hangs outside the rotating part.
+    xml.remove_attr(variation, "rootNode");
+    for n in xml.children(variation).collect::<Vec<_>>() {
+        match xml.tag(n) {
+            "rotator" => xml.remove(n)?,
+            "device" => {
+                xml.set(n, "mode", "DOUBLE_BLINK_TRIPLE_WAIT");
+                xml.set(n, "rpm", "100");
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Gives the FS22 material of a flashing lamp the same pulse as its XML.
+pub(super) fn pulse(scene: &mut Document, params: &str) -> Result<()> {
+    for m in scene.iter_tag("Material").collect::<Vec<_>>() {
+        if scene.get_raw(m, "customShaderVariation") != Some("staticLight") {
+            continue;
+        }
+        let offset = scene.children(m).find(|&n| scene.get_raw(n, "name") == Some("blinkOffset"));
+        let Some(n) = offset else { continue };
+        scene.set(n, "value", params);
+        scene.set(m, "customShaderVariation", "staticLight_multiBlink");
     }
     Ok(())
 }
@@ -254,10 +327,14 @@ pub(super) fn plow_share(
         if let std::collections::btree_map::Entry::Vacant(slot) = created.entry(key) {
             let parent = scene.parent(end).ok_or("Arbeitsfläche ohne Elternknoten")?;
             let inverse = view.world_matrix(parent).unwrap_or_default().inverse();
-            // Base-game ploughs use about half a body group in width and 0.8 m in length.
+            // Base-game ploughs open 0.54 to 0.9 m across and 0.7 to 0.8 m along the
+            // driving direction. Narrower areas miss the ground raster.
+            let flat = side * Vec3::new(1.0, 1.0, 0.0);
+            let across = flat.length().clamp(0.54, 0.8);
+            let edge = flat.normalize_or(Vec3::X) * across + Vec3::Z * side.z.clamp(-0.9 * across, 0.9 * across);
             let points = [
                 ("plowShareStart", height),
-                ("plowShareWidth", height + side.normalize_or_zero() * (side.length() * 0.5).clamp(0.5, 1.0)),
+                ("plowShareWidth", height + edge),
                 ("plowShareHeight", height - Vec3::Z * 0.8),
             ];
             let mut nodes = vec![];
@@ -419,17 +496,49 @@ mod tests {
                 format!(r#"<i3D><Materials><Material name="m" materialId="1" customShaderVariation="staticLight"><CustomParameter name="blinkOffset" value="0 0 5 0"/></Material></Materials><Shapes externalShapesFile="{name}.i3d.shapes"/><Scene><TransformGroup nodeId="1"><Shape shapeId="1" nodeId="2" materialIds="1"/></TransformGroup></Scene></i3D>"#),
             )?;
             let mut xml = parse(&format!(
-                r#"<beaconLight><filename>{name}.i3d</filename><rootNode node="0>"/><variations><variation name="ROTATE"><staticLight node="0>0" intensity="200"/></variation></variations></beaconLight>"#
+                r#"<beaconLight><filename>{name}.i3d</filename><rootNode node="0>"/><variations><variation name="ROTATE" rootNode="0>0|0"><staticLight node="0>0" intensity="200"/><rotator node="0>0|0"/></variation></variations></beaconLight>"#
             ));
-            strobes(&mut xml, &dir, &mut vec![])?;
+            let mut pulses = BTreeMap::new();
+            strobes(&mut xml, &dir, &mut pulses, &mut vec![])?;
+            assert_eq!(pulses.len(), usize::from(name == "flash"));
+            if let Some(params) = pulses.get(Path::new("flash.i3d")) {
+                let mut scene = Document::load(dir.join("flash.i3d"))?;
+                pulse(&mut scene, params)?;
+                let m = scene.iter_tag("Material").next().unwrap();
+                assert_eq!(scene.get_raw(m, "customShaderVariation"), Some("staticLight_multiBlink"));
+                assert!(scene.write().contains(r#"name="blinkOffset" value="2 5 50 0""#));
+            }
             let n = xml.iter_tag("staticLight").next().unwrap();
             assert_eq!(xml.get_raw(n, "multiBlink"), (name == "flash").then_some("true"));
-            // One pulse without a pause at 5 * 7 radians per second.
+            // Two short pulses and a long pause like the lamps of the game. The
+            // FS22 pulse is lit for more than half of the time.
             assert_eq!(
                 xml.get_raw(n, "multiBlinkParameters"),
-                (name == "flash").then_some("1 0 35 1.5708")
+                (name == "flash").then_some("2 5 50 0")
             );
+            let variation = xml.parent(n).unwrap();
+            assert_eq!(xml.get_raw(variation, "name"), Some(if name == "flash" { "BLINK" } else { "ROTATE" }));
+            assert_eq!(xml.iter_tag("rotator").count(), usize::from(name == "steady"));
         }
+        Ok(())
+    }
+
+    /// The Rottne grabbed beside the tree, the John Deere 1270G with the same
+    /// crane names the joint above the head.
+    #[test]
+    fn tree_control_aims_with_the_head() -> Result<()> {
+        let convert = |arm: &str, align: &str| -> Result<Option<String>> {
+            let mut xml = parse(&format!(
+                r#"<vehicle><base><components><joint node="a"/><joint node="hang"/></components></base><woodHarvester><cutNode node="c" releasedComponentJointIndex="1" releasedComponentJoint2Index="2"/></woodHarvester><treeAutomaticArmControl{arm}><xAlignment movingToolNode="y"{align}/></treeAutomaticArmControl></vehicle>"#
+            ));
+            tree_arm(&mut xml, &mut vec![])?;
+            let n = xml.iter_tag("xAlignment").next().unwrap();
+            Ok(xml.get_raw(n, "referenceNode").map(str::to_owned))
+        };
+        let direct = r#" requiresEasyArmControl="false""#;
+        assert_eq!(convert(direct, "")?.as_deref(), Some("hang"));
+        assert_eq!(convert(direct, r#" offset="0.1""#)?, None);
+        assert_eq!(convert("", "")?, None);
         Ok(())
     }
 
@@ -468,6 +577,9 @@ mod tests {
         assert!((start - scene::glam::Vec3::new(-0.84, 1.02, 0.18)).length() < 1e-3, "{start}");
         assert!((width - start).length() > 0.5 && (width - start).z < 0.0, "{width}");
         assert!((height - start - scene::glam::Vec3::new(0.0, 0.0, -0.8)).length() < 1e-3, "{height}");
+        // The game's ploughs open 0.54 to 0.72 m across the driving direction.
+        let across = (width - start) * Vec3::new(1.0, 1.0, 0.0);
+        assert!((0.5..0.75).contains(&across.length()), "{across}");
         // A second run finds the furrow of the first.
         plow_share(&mut xml, &mut scene, &PathConfig::default(), None, &mut vec![])?;
         assert_eq!(xml.iter_tag("workArea").count(), 2);

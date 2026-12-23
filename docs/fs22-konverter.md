@@ -82,6 +82,9 @@ Eigene Gebäudetypen übernimmt der Konverter, wenn sie nur eingebaute Spezialis
 Unbekannte Kollisionsmasken an Gebäuden leitet er aus den Objektbits ab. Das Protokoll nennt jede
 Ableitung mit „Prüfen – Kollision“. Verschiedene Zäune an einem Stall werden vereinheitlicht, einzelne Tore entfallen.
 
+Einige Texturen heißen in FS25 gleich, sind aber anders aufgeteilt, vor allem Feldpflanzen. FS22-Modelle zeigen damit
+falsche Ausschnitte oder undurchsichtige Rechtecke. Der Konverter legt dann die FS22-Fassung unter `extraTextures/` ab.
+
 Fehlt ein Reifen- oder Leuchtenmodell in FS25, liegt das FS22-Original samt Texturen unter `extraShared/` und
 `extraTextures/`. Listen mit Auftragsfahrzeugen entfallen, weil FS25 andere Auftragstypen verwendet.
 
@@ -93,6 +96,10 @@ Fehlt ein Reifen- oder Leuchtenmodell in FS25, liegt das FS22-Original samt Text
   berechnet und lässt sich an den Knoten `plowShareStart`, `plowShareWidth` und
   `plowShareHeight` verschieben. Bei Geräten, die nur die Pflugfunktion nutzen
   (z. B. Tiefenlockerer), fragt der Konverter nach.
+- Weidezäune an Ställen lassen sich beim Platzieren selbst setzen
+  (`customizable`). Kurze Zaunstücke mit zwei Knoten bleiben fest.
+- Blitzleuchten verwenden den Doppelblitz mit Pause aus FS25 (`multiBlink`).
+  Der schnelle Takt aus FS22 wirkte in FS25 wie Dauerlicht.
 - Unterlenker passen sich nicht an die Gerätebreite an, solange links und rechts
   im Modell nicht getrennt sind. Das Protokoll nennt die Anzahl.
 

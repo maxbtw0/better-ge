@@ -128,10 +128,11 @@ pub(in super::super) fn flash(doc: &Document, shape: NodeId, mesh: &Mesh) -> Opt
     if multi {
         return Some(format!("{} {} {} 0", xyz[0], xyz[1], round(xyz[2])));
     }
-    // sin(speed * t + offset) peaks together with the FS22 cosine.
-    let (hz, phase) = timing(xyz, None);
-    let offset = (phase * TAU + TAU / 4.).rem_euclid(TAU);
-    (hz > 0.).then(|| format!("1 0 {} {}", round(hz * TAU), round(offset)))
+    // The FS22 wave is lit for 60 % of the time. Two such lamps in one place, as
+    // on many trucks, look steady with the brightness of FS25. Its own lamps
+    // flash twice and pause, a faster FS22 lamp keeps the faster pulse.
+    let (hz, _) = timing(xyz, None);
+    (hz > 0.).then(|| format!("2 5 {} 0", (hz * 9.).round().clamp(30., 60.)))
 }
 
 pub(super) fn vehicle(
