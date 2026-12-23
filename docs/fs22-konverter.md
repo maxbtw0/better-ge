@@ -85,6 +85,17 @@ Ableitung mit „Prüfen – Kollision“. Verschiedene Zäune an einem Stall we
 Fehlt ein Reifen- oder Leuchtenmodell in FS25, liegt das FS22-Original samt Texturen unter `extraShared/` und
 `extraTextures/`. Listen mit Auftragsfahrzeugen entfallen, weil FS25 andere Auftragstypen verwendet.
 
+### In FS25 neue Funktionen
+
+- Eigene Fahrzeugtypen erhalten die Spezialisierungen, die laut FS25-SDK immer
+  zusammengehören: Reifenspuren, Lenkautomatik, KI-Modus und Baumautomatik.
+- Pflüge erhalten eine Pflugfurche. Ihre Lage wird aus der Arbeitsfläche
+  berechnet und lässt sich an den Knoten `plowShareStart`, `plowShareWidth` und
+  `plowShareHeight` verschieben. Bei Geräten, die nur die Pflugfunktion nutzen
+  (z. B. Tiefenlockerer), fragt der Konverter nach.
+- Unterlenker passen sich nicht an die Gerätebreite an, solange links und rechts
+  im Modell nicht getrennt sind. Das Protokoll nennt die Anzahl.
+
 ## Protokoll lesen
 
 Die Meldungen im Konvertierungsteil beschreiben unter anderem fehlende

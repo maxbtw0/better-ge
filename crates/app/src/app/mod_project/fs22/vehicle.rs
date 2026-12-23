@@ -6,6 +6,7 @@ use shapes::{Entity, Indices, Mesh, ShapesFile, Skin};
 use std::collections::{BTreeMap, HashMap};
 
 mod blink;
+pub(super) use blink::flash;
 pub(super) mod repair;
 
 pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut Vec<String>) -> Result<()> {
@@ -47,6 +48,8 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut 
             "134225922" | "134225920" if vehicle && !trigger => "FORK",
             "25178120" | "16789512" | "16781578" if vehicle && !trigger => "PALLET_FLOOR",
             "10494210" | "8397058" | "16781314" if vehicle && !trigger => "VEHICLE",
+            // Support feet and other solid parts of the body.
+            "8450" if vehicle && !trigger && xml.get_raw(n, "compoundChild") == Some("true") => "VEHICLE",
             "2109442" | "2105410" | "2105346" | "6303874" | "69218306" if vehicle => "VEHICLE",
             "4202626" | "8194" | "16777216" if vehicle && xml.get_raw(n, "compoundChild") == Some("true") => {
                 "VEHICLE"
@@ -726,6 +729,46 @@ pub(super) struct Slots {
     parts: BTreeMap<u32, &'static str>,
 }
 
+/// FS22 lifted decals off the body with a shader variation of its own. FS25
+/// only draws them on top without flickering if the shape has a decal layer.
+fn decal_layers(xml: &mut Document, log: &mut Vec<String>) {
+    let named = |s: &str| {
+        let s = s.to_ascii_lowercase();
+        ["decal", "sticker", "aufkleber", "naklej", "adesiv", "logo"].iter().any(|k| s.contains(k))
+    };
+    let files = xml
+        .iter_tag("File")
+        .filter(|&n| xml.get_raw(n, "filename").is_some_and(|s| named(s.rsplit(['/', '\\']).next().unwrap_or(s))))
+        .filter_map(|n| xml.get_raw(n, "fileId"))
+        .collect::<std::collections::BTreeSet<_>>();
+    // Whether the material is a decal for certain, or only if the shape says so.
+    let decals = xml
+        .iter_tag("Material")
+        .filter(|&m| xml.get_raw(m, "customShaderVariation").is_some_and(|v| v.starts_with("Decal")))
+        .filter_map(|m| {
+            let texture = xml.find(m, "Texture").and_then(|t| xml.get_raw(t, "fileId"));
+            let sure = xml.get_raw(m, "name").is_some_and(named) || texture.is_some_and(|t| files.contains(t));
+            Some((xml.get_raw(m, "materialId")?.parse::<u32>().ok()?, sure))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let shapes = xml
+        .iter_tag("Shape")
+        .filter(|&n| xml.get_raw(n, "decalLayer").is_none() && xml.get_raw(n, "nonRenderable") != Some("true"))
+        .filter(|&n| {
+            let shape = xml.get_raw(n, "name").is_some_and(named);
+            let ids = i3dxml::id_list(xml.get_raw(n, "materialIds").unwrap_or("")).collect::<Vec<_>>();
+            !ids.is_empty()
+                && ids.iter().all(|id| id.and_then(|id| decals.get(&id)).is_some_and(|&sure| sure || shape))
+        })
+        .collect::<Vec<_>>();
+    for &n in &shapes {
+        xml.set(n, "decalLayer", "1");
+    }
+    if !shapes.is_empty() {
+        log.push(format!("{} Decals ohne Ebene auf decalLayer 1 gesetzt", shapes.len()));
+    }
+}
+
 pub(super) fn materials(
     xml: &mut Document,
     binary: &Path,
@@ -736,6 +779,7 @@ pub(super) fn materials(
     log: &mut Vec<String>,
 ) -> Result<Option<Vec<u8>>> {
     blink::glow(xml, log)?;
+    decal_layers(xml, log);
     let source = xml.clone();
     let shader_ids = source
         .iter_tag("File")
@@ -1135,7 +1179,7 @@ impl Slots {
                     }
                 }
                 if let Some(color) = x.get_raw(n, "color").map(str::to_owned) {
-                    if color.split_whitespace().count() == 4 {
+                    if matches!(color.split_whitespace().count(), 4 | 5) {
                         x.set(
                             n,
                             "color",
@@ -1181,8 +1225,25 @@ impl Slots {
                     }
                     continue;
                 }
+                // The option names its own colour. Without one it takes the
+                // colour of the configuration.
+                let color = x.get_raw(m, "color").map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
                 for slot in targets {
                     configured.insert(slot.clone());
+                    if let Some(color) = &color {
+                        let raw = self.brand_colors.get(color).unwrap_or(color);
+                        let rgb = raw.split_whitespace().take(3).collect::<Vec<_>>();
+                        if rgb.len() == 3 && rgb.iter().all(|v| v.parse::<f32>().is_ok_and(f32::is_finite)) {
+                            let node = x.create_element_with("material", &[("materialSlotName", &slot)]);
+                            let scale = x.create_element_with("colorScale", &[("value", &rgb.join(" "))]);
+                            x.append_child(node, scale)?;
+                            x.append_child(parent, node)?;
+                        } else {
+                            set_color(x, parent, &slot, color)?;
+                        }
+                        count += 1;
+                        continue;
+                    }
                     let node = x.create_element_with(
                         "material",
                         &[
@@ -1410,6 +1471,52 @@ mod tests {
         assert_eq!(tile([-0.5, -0.5]), (Tile::Color(0), false));
         assert_eq!(tile([-0.5, 1.2]), (Tile::Detail(8), false));
         assert_eq!(tile([9.5, 0.5]), (Tile::Detail(7), false));
+    }
+    /// Brand switches of the wheel loaders name a colour per material.
+    #[test]
+    fn material_options_keep_their_color() -> Result<()> {
+        let mut slots = Slots::default();
+        slots.brand_colors.insert("MOD_YELLOW".into(), "0.799 0.337 0 1".into());
+        slots.by_shape.insert((1, 0), "body_color0".into());
+        slots.by_name.insert(("body".into(), 0), vec!["body_color0".into()]);
+        let option = |color: &str| format!(
+            r#"<designConfiguration><material name="body" shaderParameter="colorMat0" color="{color}" materialId="0"/></designConfiguration>"#
+        );
+        let mut x = Document::parse(&format!(
+            "<vehicle><designConfigurations>{}{}{}</designConfigurations></vehicle>",
+            option("CLAAS_GREEN1"), option("MOD_YELLOW"), option("0.1 0.2 0.3 0")
+        ))?;
+        slots.colors(&mut x, &mut Document::parse("<i3D><Scene/></i3D>")?, &mut vec![])?;
+        let found = x
+            .iter_tag("material")
+            .map(|n| {
+                let scale = x.find(n, "colorScale").and_then(|c| x.get_raw(c, "value"));
+                (x.get_raw(n, "materialTemplateName"), scale)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found, [
+            (Some("CLAAS_GREEN1"), None),
+            (None, Some("0.799 0.337 0")),
+            (None, Some("0.1 0.2 0.3")),
+        ]);
+        Ok(())
+    }
+    /// FS25 has no decal shader any more, the layer keeps them above the body.
+    #[test]
+    fn decals_get_a_layer() -> Result<()> {
+        let mut x = Document::parse(
+            r#"<i3D><Files><File fileId="1" filename="t/logo_decal_diffuse.dds"/></Files><Materials>
+            <Material name="bodyDecals_mat" materialId="1" customShaderVariation="Decal"/>
+            <Material name="glass" materialId="2" alphaBlending="true" customShaderVariation="Decal"/>
+            <Material name="m3" materialId="3" customShaderVariation="Decal_colorMask"><Texture fileId="1"/></Material>
+            <Material name="decalBody" materialId="4" customShaderVariation="colorMask"/></Materials>
+            <Scene><Shape name="a" materialIds="1"/><Shape name="b" materialIds="2"/><Shape name="c" materialIds="3"/>
+            <Shape name="d" materialIds="4"/><Shape name="e" materialIds="1" decalLayer="3"/><Shape name="f" materialIds="1,4"/></Scene></i3D>"#,
+        )?;
+        decal_layers(&mut x, &mut vec![]);
+        let layers = x.iter_tag("Shape").map(|n| x.get_raw(n, "decalLayer")).collect::<Vec<_>>();
+        assert_eq!(layers, [Some("1"), None, Some("1"), None, Some("3"), None]);
+        Ok(())
     }
     #[test]
     fn material_options_use_slots() -> Result<()> {

@@ -105,6 +105,35 @@ fn migrate(
     Ok(())
 }
 
+/// Pulse, pause, speed and offset for `multiBlinkParameters` if part of the
+/// lamp flashes. FS22 selected that with V coordinates below -1.
+pub(in super::super) fn flash(doc: &Document, shape: NodeId, mesh: &Mesh) -> Option<String> {
+    let uv = mesh.uvs[0].as_ref()?;
+    let flashes = |f: &[u32]| f.iter().map(|&i| uv[i as usize][1]).sum::<f32>() / 3.0 < -1.0;
+    if !mesh.indices_u32().chunks_exact(3).any(flashes) {
+        return None;
+    }
+    let id = doc.get_raw(shape, "materialIds")?.trim();
+    let m = doc.iter_tag("Material").find(|&m| doc.get_raw(m, "materialId") == Some(id))?;
+    let multi = match doc.get_raw(m, "customShaderVariation")? {
+        "staticLight" => false,
+        "staticLight_multiBlink" => true,
+        _ => return None,
+    };
+    let mut xyz = [0., 0., 1.];
+    if let Some(n) = param(doc, m, "blinkOffset") {
+        xyz.copy_from_slice(values(doc, n)?.get(..3)?);
+    }
+    let round = |v: f64| (v * 1e4).round() / 1e4;
+    if multi {
+        return Some(format!("{} {} {} 0", xyz[0], xyz[1], round(xyz[2])));
+    }
+    // sin(speed * t + offset) peaks together with the FS22 cosine.
+    let (hz, phase) = timing(xyz, None);
+    let offset = (phase * TAU + TAU / 4.).rem_euclid(TAU);
+    (hz > 0.).then(|| format!("1 0 {} {}", round(hz * TAU), round(offset)))
+}
+
 pub(super) fn vehicle(
     doc: &mut Document,
     m: NodeId,

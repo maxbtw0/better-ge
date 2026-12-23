@@ -6,6 +6,7 @@ mod dependencies;
 mod decisions;
 mod loops;
 mod replacements;
+mod upgrade;
 use replacements::{Choice, Question, Resolver};
 #[cfg(test)]
 mod tests;
@@ -386,6 +387,7 @@ impl Plan {
         ));
         meta.set(meta.root(), "descVersion", "100");
         super::placeable_types(&mut meta, &mut log);
+        upgrade::vehicle_types(&mut meta, &mut log);
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
@@ -584,7 +586,10 @@ impl Plan {
                     vehicle_xml::prepare(&mut aux, &meta, paths, old, &mut extras, &mut log)?
                 }
                 "greenhousePlant" => dependencies::plant(&mut aux),
-                "beaconLight" => dependencies::beacon(&mut aux, &paths.data_dir, &mut log)?,
+                "beaconLight" => {
+                    dependencies::beacon(&mut aux, &paths.data_dir, &mut log)?;
+                    upgrade::strobes(&mut aux, root, &mut log)?
+                }
                 "hub" => {
                     if let Some(color) = aux.find(aux.root(), "color1") {
                         if let Some(value) =
@@ -731,6 +736,10 @@ impl Plan {
                             vehicle_xml::locks(&mut config, root, paths, &mut log)?;
                             compat::links(&mut config,&mut xml,paths,&mut log)?;
                             compat::visible_links(&mut config,&mut xml,paths,&mut log)?;
+                            upgrade::hoses(&mut config,&mut xml,paths,&mut log)?;
+                            upgrade::plow_share(&mut config,&mut xml,paths,ask,&mut log)?;
+                            upgrade::tree_arm(&mut config,&mut log)?;
+                            upgrade::lower_links(&config,&mut log);
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
                         }
@@ -859,6 +868,9 @@ impl Plan {
                                     &mut xml,
                                     &legacy_colors,
                                 )?;
+                                for (_, config, _) in &mut configs {
+                                    upgrade::color_scales(config, &legacy_colors)?;
+                                }
                             }
                         }
                     } else if xml.iter_tag("Material").any(|n| {

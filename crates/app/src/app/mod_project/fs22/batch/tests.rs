@@ -494,7 +494,8 @@ fn mixer_masks_require_solid_compound_children() -> Result<()> {
         <Shape compoundChild="true" trigger="true" collisionMask="8450"/>
         <Shape collisionMask="8396802"/>
     </Scene></i3D>"#;
-    for (mixer, expected) in [(true, 3), (false, 0)] {
+    // Vehicles also stand on such parts (MeProZet PN100), only the others need the mixer.
+    for (mixer, expected) in [(true, 3), (false, 1)] {
         let mut doc = Document::parse(source)?;
         vehicle::filters(&mut doc, true, mixer, &mut vec![])?;
         assert_eq!(doc.write().matches("collisionFilterMask=\"0xfe3ffb83\"").count(), expected);
@@ -2414,5 +2415,48 @@ fn fs22_only_lamps_tyres_and_purchase_pallets() -> Result<()> {
     assert!(text("v.xml").contains("lizard/side1.xml"));
     assert!(text("multi.xml").contains("$data/objects/multiPurchaseItem/multiPurchaseItem.i3d"));
     assert!(!text("modDesc.xml").contains("missionVehicles") && !dest.join("missions.xml").exists());
+    Ok(())
+}
+
+/// Findings of the user and the FS25 log from 23.12.2026.
+#[test]
+fn support_feet_upper_links_and_sounds() -> Result<()> {
+    let mut scene = parse(
+        r#"<i3D><Scene><Shape name="body" dynamic="true" compound="true" collisionMask="2109442"><Shape name="support" compoundChild="true" collisionMask="8450"/></Shape></Scene></i3D>"#,
+    );
+    vehicle::filters(&mut scene, true, false, &mut vec![])?;
+    let foot = scene.iter_tag("Shape").nth(1).unwrap();
+    assert_eq!(scene.get_raw(foot, "collisionFilterGroup"), Some("0x10004"));
+
+    let dir = temp_dir("fourth_game_log");
+    fs::write(
+        dir.join("link.i3d"),
+        r#"<i3D><Scene><Shape name="upperLinkDeutz" nodeId="1"><TransformGroup name="upperLinkDeutzHead" nodeId="2"><TransformGroup name="referencePoint" nodeId="3"/></TransformGroup><Shape name="scalePart" nodeId="4"><TransformGroup name="scalePartRef" nodeId="5"/></Shape></Shape></Scene></i3D>"#,
+    )?;
+    let mut xml = parse(r#"<vehicle><topArm filename="link.i3d"/></vehicle>"#);
+    let mut changes = BTreeMap::new();
+    dependencies::arms(&mut xml, &dir.canonicalize()?, &mut changes, &mut vec![])?;
+    let arm = String::from_utf8(changes.remove(Path::new("link.xml")).expect("Oberlenker fehlt"))?;
+    assert!(arm.contains(r#"<translation node="0>0" referenceNode="0>0|0"/>"#), "{arm}");
+    assert!(xml.write().contains(r#"filename="link.xml""#));
+
+    // A template FS25 no longer has becomes a plain sound if its file is still there.
+    let (data, old) = (dir.join("data"), dir.join("old"));
+    for root in [&data, &old] {
+        fs::create_dir_all(root.join("sounds/tools"))?;
+    }
+    fs::write(data.join("sounds/tools/cut.ogg"), "")?;
+    fs::write(data.join("sounds/soundTemplates.xml"), "<soundTemplates/>")?;
+    fs::write(
+        old.join("sounds/soundTemplates.xml"),
+        r#"<soundTemplates><template name="treeCut" file="$data/sounds/tools/cut.wav" innerRadius="1.0"><volume indoor="0.4" outdoor="3.5"/><sourceRandomization file="$data/sounds/tools/gone.wav"/></template></soundTemplates>"#,
+    )?;
+    let mut xml = parse(r#"<vehicle><sound template="treeCut" linkNode="saw"/></vehicle>"#);
+    vehicle_xml::renamed_sounds(&mut xml, &data, &old, &mut vec![]);
+    let n = xml.iter_tag("sound").next().unwrap();
+    assert_eq!(xml.get_raw(n, "template"), None);
+    assert_eq!(xml.get_raw(n, "file"), Some("$data/sounds/tools/cut.wav"));
+    assert_eq!(xml.get_raw(n, "linkNode"), Some("saw"));
+    assert!(xml.find(n, "volume").is_some() && xml.find(n, "sourceRandomization").is_none());
     Ok(())
 }

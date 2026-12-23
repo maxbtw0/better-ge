@@ -428,7 +428,17 @@ pub(super) fn arms(
                     }
                     map.index_path(id)
                 };
-                let Some(path) = find(part) else {
+                // Some mods put a brand into the name. The head carries the reference point.
+                let head = || {
+                    let doc = map.document();
+                    let mut points = doc.iter().filter(|&id| doc.get_raw(id, "name") == Some("referencePoint"));
+                    let id = points.next().filter(|_| points.next().is_none())?;
+                    let parent = doc.parent(id)?;
+                    doc.get_raw(parent, "name").filter(|s| s.ends_with("Head"))?;
+                    map.index_path(parent)
+                };
+                let path = find(part).or_else(|| (part == "upperLinkHead").then(head).flatten());
+                let Some(path) = path else {
                     valid &= reference.is_none();
                     continue;
                 };

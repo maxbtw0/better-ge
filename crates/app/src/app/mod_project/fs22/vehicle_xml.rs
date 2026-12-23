@@ -114,6 +114,43 @@ fn sound_templates(data: &Path) -> Templates {
         .clone()
 }
 
+/// Writes a dropped template out in full if FS25 still ships its sound file.
+fn inline_sound(xml: &mut Document, n: NodeId, name: &str, data: &Path, old: &Path) -> bool {
+    let list = std::fs::read_to_string(old.join("sounds/soundTemplates.xml"))
+        .ok()
+        .and_then(|s| Document::parse(s.trim_start_matches('\u{feff}')).ok());
+    let Some(list) = list else { return false };
+    let exists = |t| {
+        list.get(t, "file").is_some_and(|f| {
+            f.strip_prefix("$data/").is_some_and(|f| {
+                let file = data.join(f);
+                file.is_file() || file.with_extension("ogg").is_file()
+            })
+        })
+    };
+    let template = list.iter_tag("template").find(|&t| list.get_raw(t, "name") == Some(name));
+    let Some(template) = template.filter(|&t| exists(t)) else {
+        return false;
+    };
+    for part in list.children(template) {
+        let known = xml.children(n).any(|c| xml.tag(c) == list.tag(part));
+        if known || list.tag(part) == "sourceRandomization" && !exists(part) {
+            continue;
+        }
+        let Ok(copy) = xml.copy_subtree(&list, part) else { return false };
+        if xml.append_child(n, copy).is_err() {
+            return false;
+        }
+    }
+    for (key, value) in list.attrs(template) {
+        if key != "name" && xml.get_raw(n, key).is_none() {
+            xml.set(n, key, value);
+        }
+    }
+    xml.remove_attr(n, "template");
+    true
+}
+
 /// FS25 spells most FS22 sound templates differently (SLURRY_01 → slurry01).
 /// Only names known to FS22 and unknown to FS25 are touched, in any element.
 pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &mut Vec<String>) {
@@ -156,6 +193,8 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
         if let Some(target) = target {
             xml.set(n, "template", &target);
             renamed.insert(name, target);
+        } else if xml.get_raw(n, "file").is_none() && inline_sound(xml, n, &name, data, old) {
+            renamed.insert(name, "eigene Tondatei aus FS25".into());
         }
     }
     for (from, to) in renamed {

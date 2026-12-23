@@ -2,7 +2,7 @@
 use super::*;
 type Ask<'a> = Option<&'a std::sync::mpsc::Sender<Question>>;
 
-fn select(ask: Ask, title: String, detail: String, options: Vec<String>) -> Result<Option<usize>> {
+pub(super) fn select(ask: Ask, title: String, detail: String, options: Vec<String>) -> Result<Option<usize>> {
     let Some(tx) = ask else { return Ok(None) };
     let (answer, rx) = std::sync::mpsc::channel();
     tx.send(Question::Select {
