@@ -375,7 +375,11 @@ pub(super) fn pasture(
             mesh.indices = (0..count as u32).collect();
             let id = shapes.entities.iter().filter_map(|e| e.id()).max().unwrap_or(0) + 1;
             let version = shapes.version;
-            shapes.entities.push(shapes::Entity::Mesh(mesh.to_mesh("navigationMeshShape", id, version)));
+            let mut mesh = mesh.to_mesh("navigationMeshShape", id, version);
+            mesh.tangents = None;
+            mesh.options |= shapes::opt::CPU_MESH;
+            mesh.sync_options();
+            shapes.entities.push(shapes::Entity::Mesh(mesh));
             bytes = Some(shapes.to_bytes()?);
             let node_id = scene
                 .iter()
@@ -401,6 +405,36 @@ pub(super) fn pasture(
     menu(config)?;
     log.push("Weidezaun lässt sich beim Platzieren selbst setzen, die Lauffläche der Tiere folgt dem Zaun".into());
     Ok(bytes)
+}
+
+/// FS25 only builds walking areas from shapes it can read on the CPU.
+pub(super) fn walking_shapes(
+    configs: &[&Document],
+    scene: &Document,
+    paths: &PathConfig,
+    binary: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let view = MapDocument::from_document(scene.clone(), None, paths.clone());
+    let ids = configs
+        .iter()
+        .filter_map(|c| {
+            let nav = c.iter_tag("navigation").next()?;
+            view.shape_id(placeable::resolve(c, &view, &c.get(nav, "shape")?).ok()?)
+        })
+        .collect::<BTreeSet<_>>();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let mut shapes = shapes::ShapesFile::from_bytes(binary)?;
+    let mut changed = false;
+    for e in &mut shapes.entities {
+        let shapes::Entity::Mesh(m) = e else { continue };
+        if ids.contains(&m.id) && m.options & shapes::opt::CPU_MESH == 0 {
+            m.options |= shapes::opt::CPU_MESH;
+            changed = true;
+        }
+    }
+    Ok(changed.then(|| shapes.to_bytes()).transpose()?)
 }
 
 /// Barns that share a scene also share its walking area. The first one builds
@@ -616,6 +650,8 @@ mod tests {
         let id = scene.get_raw(shape, "shapeId").unwrap().parse::<u32>()?;
         let out = shapes::ShapesFile::from_bytes(&bytes)?;
         let mesh = out.mesh(id).unwrap();
+        // CPU mesh with normals and one UV set, as in all barns of the game.
+        assert_eq!(mesh.options, 0x0100_0003);
         // The plane in the pasture is gone, the barn and the corner behind the
         // closing line of the fence stay walkable.
         assert!(mesh.positions.iter().all(|p| p[0] > -8.01), "{:?}", mesh.positions);

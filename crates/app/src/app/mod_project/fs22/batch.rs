@@ -899,6 +899,11 @@ impl Plan {
                         if let Some(bytes) = rebuild::pastures(list, &mut xml, paths, &current, &mut log)? {
                             changes.insert(target.clone(), bytes);
                         }
+                        let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
+                        let list = configs.iter().map(|(_, c, _)| c).collect::<Vec<_>>();
+                        if let Some(bytes) = rebuild::walking_shapes(&list, &xml, paths, &current)? {
+                            changes.insert(target.clone(), bytes);
+                        }
                         for (_, config, _) in &mut configs {
                             if !config.iter_tag("section").any(|n| config.get_raw(n, "customizable").is_some()) {
                                 continue;

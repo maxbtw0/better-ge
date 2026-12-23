@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(super) struct Known {
     pub texts: BTreeSet<String>,
+    /// Texts of these the game uses with values to fill in.
+    pub filled: BTreeSet<String>,
     pub brands: BTreeSet<String>,
     /// Specializations of each built-in vehicle and building type, with those of its parents.
     pub types: BTreeMap<String, BTreeSet<String>>,
@@ -25,10 +27,13 @@ impl Known {
         for dir in ["objects", "vehicles", "placeables", "handTools"] {
             for file in super::super::super::files(&data.join(dir), "xml").unwrap_or_default() {
                 let text = fs::read_to_string(file).unwrap_or_default();
-                known.texts.extend(text.split("$l10n_").skip(1).map(|s| {
-                    let end = s.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(s.len());
-                    s[..end].to_owned()
-                }));
+                for tag in text.split('<') {
+                    for s in tag.split("$l10n_").skip(1) {
+                        let end = s.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(s.len());
+                        known.texts.insert(s[..end].to_owned());
+                    }
+                    known.filled.extend(filled_text(tag).map(str::to_owned));
+                }
             }
         }
         let sdk = data.with_file_name("sdk").join("xmlDoku");
@@ -51,6 +56,12 @@ impl Known {
         }
         known
     }
+}
+
+/// Text of an element that gets values filled in. Texts can also be such a value.
+fn filled_text(tag: &str) -> Option<&str> {
+    let s = tag.split(" name=\"$l10n_").nth(1).filter(|_| tag.contains("params=\""))?;
+    s.split('"').next()
 }
 
 fn specializations(doc: &Document, ty: i3dxml::NodeId) -> Vec<(String, i3dxml::NodeId)> {
@@ -165,6 +176,25 @@ pub(super) fn config(
         }
     }
     vehicle_xml::trim_numbers(xml);
+    for n in xml.iter().filter(|&n| xml.get_raw(n, "params").is_some()).collect::<Vec<_>>() {
+        // The game itself never fills in values here, so its text has no place for them.
+        let plain = xml
+            .get_raw(n, "name")
+            .and_then(|v| v.strip_prefix("$l10n_"))
+            .is_some_and(|k| known.texts.contains(k) && !known.filled.contains(k));
+        if plain {
+            xml.remove_attr(n, "params");
+        }
+    }
+    let sheep = xml.iter_tag("animals").any(|n| xml.get_raw(n, "type") == Some("SHEEP"));
+    for n in xml.iter_tag("palletSpawner").filter(|_| sheep).collect::<Vec<_>>() {
+        let types = xml.get_raw(n, "fillTypes").unwrap_or("").to_owned();
+        let has = |t| types.split_whitespace().any(|v| v == t);
+        if has("WOOL") && !has("GOATMILK") {
+            xml.set(n, "fillTypes", &format!("{types} GOATMILK"));
+            log.push("Schafstall · Paletten für Ziegenmilch ergänzt, FS25 hält dort auch Ziegen".into());
+        }
+    }
     let Some(store) = xml.find(xml.root(), "storeData") else { return };
     let value = |xml: &Document, tag: &str| {
         let n = xml.find(store, tag)?;
@@ -192,7 +222,8 @@ mod tests {
 
     fn known() -> Known {
         Known {
-            texts: set(&["configuration_weeder"]),
+            texts: set(&["configuration_weeder", "configuration_extension", "configuration_lengthX"]),
+            filled: set(&["configuration_lengthX"]),
             brands: set(&["LIZARD", "FENDT", "NONE"]),
             types: BTreeMap::from([
                 ("woodHarvester".to_owned(), set(&["woodHarvester", "cylinderedFoldable"])),
@@ -235,6 +266,13 @@ mod tests {
     }
 
     #[test]
+    fn values_filled_into_texts_are_told_apart() {
+        assert_eq!(filled_text(r#"configurationSet name="$l10n_lengthX" params="3">"#), Some("lengthX"));
+        assert_eq!(filled_text(r#"configurationSet name="%s %s" params="4|$l10n_extension">"#), None);
+        assert_eq!(filled_text(r#"configurationSet name="$l10n_extension">"#), None);
+    }
+
+    #[test]
     fn values_the_game_rejects_are_replaced() -> Result<()> {
         let meta = Document::parse(r#"<modDesc><brands><brand name="MINE"/></brands></modDesc>"#)?;
         let convert = |s: &str| -> Result<String> {
@@ -247,6 +285,12 @@ mod tests {
         assert!(convert(&store("MINE", "900"))?.contains(&"<lifetime>900</lifetime><brand>MINE</brand>"));
         assert!(convert(r#"<placeable><colorConfiguration color="0.07 0.73 1 "/></placeable>"#)?.contains(r#""0.07 0.73 1""#));
         assert!(convert(&store("None", "900"))?.contains("<brand>None</brand>"));
+        // Sheep barns of FS25 also keep goats.
+        let barn = |animal: &str| format!(r#"<placeable><husbandry><animals type="{animal}"/><pallets><palletSpawner fillTypes="WOOL"/></pallets></husbandry></placeable>"#);
+        assert!(convert(&barn("SHEEP"))?.contains(r#"fillTypes="WOOL GOATMILK""#));
+        assert!(convert(&barn("RABBIT"))?.contains(r#"fillTypes="WOOL""#));
+        let sets = convert(r#"<vehicle><configurationSet name="$l10n_configuration_extension" params="1000"/><configurationSet name="$l10n_configuration_lengthX" params="3"/><configurationSet name="$l10n_unknown" params="4"/></vehicle>"#)?;
+        assert_eq!(sets.matches("params=").count(), 2, "{sets}");
         let part = convert(r#"<vehicle><part node="a" startRot="0 - 0" endRot="0 90 0"/><part node="b" shaderParameter="lightControl" shaderEndValues="0.4 - 0 0"/></vehicle>"#)?;
         assert!(part.contains(r#"startRot="0 0 0""#), "{part}");
         assert!(part.contains(r#"shaderParameter="lightIds0" shaderEndValues="0.4 - 0 0""#), "{part}");

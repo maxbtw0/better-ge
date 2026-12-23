@@ -98,7 +98,7 @@ Padding-Bytes sind 0. Indizes sind 0-basiert (die +1 im Community-Tool ist ein O
 | 0x080 | Tangents | V |
 | 0x100 | Single Blend Weights (Merge Groups) | V (Layout) |
 | 0x200 | Generic Value | V |
-| 0x01000000 | „CPU Mesh“; gesetzt bei allen 40 geprüften `shadowFocusBox`- und 99 Emitter-Meshes des Basegames, fehlt es, meldet FS25 „Must be a shape and cpu mesh“ | V (Statistik + Spiel-Log), Wirkung der Korrektur im Spiel offen |
+| 0x01000000 | „CPU Mesh“; gesetzt bei allen 40 geprüften `shadowFocusBox`- und 99 Emitter-Meshes des Basegames, fehlt es, meldet FS25 „Must be a shape and cpu mesh“; auch Laufflächen von Ställen (`navigation@shape`) brauchen es | V (Statistik + Spiel-Log), Wirkung der Korrektur im Spiel offen |
 | 0x40000000 | unbekannt, nur zusammen mit 0x80000000 (Merged Meshes der Fahrzeuge) | – |
 | 0x80000000 | noBindPose: Single-Blend-Vertices liegen bone-lokal | V (Geometrie, s. u.) |
 Verteilung mapUS: 0x83 (1964), 0x3 (860), 0x87 (116), 0x1000083 (23), …

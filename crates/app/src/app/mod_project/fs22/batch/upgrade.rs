@@ -486,14 +486,14 @@ mod tests {
     #[test]
     fn strobes_flash_again() -> Result<()> {
         let dir = temp_dir("strobes");
-        for (name, v) in [("flash", -1.5), ("steady", -0.5)] {
+        for (name, v, speed) in [("flash", -1.5, 5), ("steady", -0.5, 5), ("flash", -1.5, 3)] {
             let mut mesh = scene::Primitive::Cube.geometry().to_mesh("lamp", 1, 7);
             mesh.uvs[0] = Some(vec![[1.5, v]; mesh.positions.len()]);
             let file = shapes::ShapesFile { version: 7, seed: 1, entities: vec![shapes::Entity::Mesh(mesh)] };
             fs::write(dir.join(format!("{name}.i3d.shapes")), file.to_bytes()?)?;
             fs::write(
                 dir.join(format!("{name}.i3d")),
-                format!(r#"<i3D><Materials><Material name="m" materialId="1" customShaderVariation="staticLight"><CustomParameter name="blinkOffset" value="0 0 5 0"/></Material></Materials><Shapes externalShapesFile="{name}.i3d.shapes"/><Scene><TransformGroup nodeId="1"><Shape shapeId="1" nodeId="2" materialIds="1"/></TransformGroup></Scene></i3D>"#),
+                format!(r#"<i3D><Materials><Material name="m" materialId="1" customShaderVariation="staticLight"><CustomParameter name="blinkOffset" value="0 0 {speed} 0"/></Material></Materials><Shapes externalShapesFile="{name}.i3d.shapes"/><Scene><TransformGroup nodeId="1"><Shape shapeId="1" nodeId="2" materialIds="1"/></TransformGroup></Scene></i3D>"#),
             )?;
             let mut xml = parse(&format!(
                 r#"<beaconLight><filename>{name}.i3d</filename><rootNode node="0>"/><variations><variation name="ROTATE" rootNode="0>0|0"><staticLight node="0>0" intensity="200"/><rotator node="0>0|0"/></variation></variations></beaconLight>"#
@@ -511,7 +511,8 @@ mod tests {
             let n = xml.iter_tag("staticLight").next().unwrap();
             assert_eq!(xml.get_raw(n, "multiBlink"), (name == "flash").then_some("true"));
             // Two short pulses and a long pause like the lamps of the game. The
-            // FS22 pulse is lit for more than half of the time.
+            // FS22 pulse is lit for more than half of the time. Lamps with another
+            // FS22 speed keep in step, on the MAN two of them share one place.
             assert_eq!(
                 xml.get_raw(n, "multiBlinkParameters"),
                 (name == "flash").then_some("2 5 50 0")

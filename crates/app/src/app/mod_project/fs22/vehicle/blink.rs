@@ -130,9 +130,9 @@ pub(in super::super) fn flash(doc: &Document, shape: NodeId, mesh: &Mesh) -> Opt
     }
     // The FS22 wave is lit for 60 % of the time. Two such lamps in one place, as
     // on many trucks, look steady with the brightness of FS25. Its own lamps
-    // flash twice and pause, a faster FS22 lamp keeps the faster pulse.
+    // all flash twice and pause in the same step.
     let (hz, _) = timing(xyz, None);
-    (hz > 0.).then(|| format!("2 5 {} 0", (hz * 9.).round().clamp(30., 60.)))
+    (hz > 0.).then(|| "2 5 50 0".to_owned())
 }
 
 pub(super) fn vehicle(
