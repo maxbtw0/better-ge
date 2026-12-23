@@ -11,7 +11,7 @@ Code: `crates/scene` (Dokumentmodell). **[V]** = an mapUS/Roundtrip verifiziert 
   `NODE_TAGS` (TransformGroup, Shape, Light, Camera, ReferenceNode, TerrainTransformGroup, NavigationMesh, Dummy, Note,
   AudioSource, Particle, Spline) **oder** hat `nodeId`; Nicht-Nodes werden samt Teilbaum übersprungen.
 - `nodeId`-Werte sind eindeutig, aber nicht in Dokumentreihenfolge fortlaufend (mapUS 25181…260950); neue Nodes
-  bekommen `max(nodeId)+1`. [H] Ob GE beim Speichern neu nummeriert, ist offen.
+  bekommen `max(nodeId)+1`. [GE T12] Der GE nummeriert neu: `nodeId` 10–15 geladen, als 15–20 gespeichert.
 - `<Shape shapeId>` → Entity der `.i3d.shapes` (`<Shapes externalShapesFile>`, relativ zur i3d): alle 87.328
   Shape-Nodes auflösbar, davon 86.053 auf Meshes und 1.275 auf Splines; 4 `NavigationMesh shapeId` → NavMesh-Entities.
 - `materialIds` ist komma-separiert (`"136,137"`), [H] ein Eintrag pro Mesh-Subset in Subset-Reihenfolge. Alle
@@ -229,10 +229,10 @@ materialHolder terrainDecal renderedInViewports distanceBlending occluder`, Mask
 | Transform | Sichtbarkeit | `visibility` | true | [V] |
 | Transform | Clipdistanz | `clipDistance` | 1000000 | [V] (GE-Anzeige T6) |
 | Transform | Min Clip Distanz | `minClipDistance` | 0 | Name [V: editor.exe], kommt in keiner Datei vor, Standard [H] |
-| Transform | Objekt Maske (Hex) | `objectMask` | unbekannt („Standard“) | Name [V], Standard [H] (Werte: `0xff007f`, `0x8000`, `0xff03ff`, Light `0x83ff0000`) |
+| Transform | Objekt Maske (Hex) | `objectMask` | 0 | Name [V], Standard = Anzeige bei neuem Würfel, wird dann nicht geschrieben [GE T12] (Werte: `0xff007f`, `0x8000`, `0xff03ff`, Light `0x83ff0000`) |
 | Transform | Marker Typ / Marker Farbe | `debugMarkerType` / `debugMarkerColor` | – | Name [V: editor.exe], Werteformat [H] (nie in Dateien) |
 | Transform | LOD | `lodDistance` (+ `lodBlending="false"`) | – | [V] |
-| Transform | Rigid Body (Checkbox) | an = `static`/`dynamic`/`kinematic`=`true` **oder** `compoundChild`=`true`; an setzt `static` | aus | [V] Namen; Logik [H] (T12) |
+| Transform | Rigid Body (Checkbox) | an = `static`/`dynamic`/`kinematic`=`true` **oder** `compoundChild`=`true`; an setzt `static` | aus | [V] Namen; „an setzt `static`“ [GE T12] |
 | Transform | Joint | `joint` (+ `breakableJoint`, `jointBreakForce`, `rotMin/Max*`, `transMin/Max*`) | false | [V]; Detailfelder nur unter „XML (roh)“ |
 | Transform | Kombinierte Werte: Clipdistanz | Minimum über Node + Vorfahren (fehlend = 1000000) | – | [H] passt zum GE-Beispiel (eigene 1000000, Parent 110 → 110); Viewport wendet es nicht an (T6) |
 | Transform | Kombinierte Werte: Min Clip Distanz | Maximum über Node + Vorfahren | – | [H] |
@@ -294,19 +294,19 @@ collisionFilterMask` (`collisionMask` = alter Einzelmasken-Name, wird beim Laden
 | GE-Feld | XML | Standard | Status |
 |---|---|---|---|
 | Rigid Body Type | `static` / `dynamic` / `kinematic` | Static | [V] |
-| Verbindung | `compound` | false | [V] |
-| Verbindungskind | `compoundChild` | false | [V]; Kinder haben **nie** einen Typ-Flag (284/284) → Typ vom Compound [H] |
+| Verbindung | `compound` | false | [V]; nur mit dynamic/kinematic, bei static entfernt der GE das Flag [GE T12] |
+| Verbindungskind | `compoundChild` | false | [V]; Kinder haben **nie** einen Typ-Flag (284/284, [GE T12]). Im GE-Tab sind Typ und Haken gesperrt, angezeigt wird „Static“. Unter einem statischen Compound entfernt der GE das Flag und schreibt `static="true"`. Typ vom Compound [H] |
 | Kollision | `collision` | true | [V] (nur `false` geschrieben) |
 | Auslöser | `trigger` | false | [V] |
 | Voreinstellung | – (Gruppe+Maske = Preset aus `collisionMaskFlags.xml`) | – | [V] Presets |
-| Kollisionsfiltergruppe (Hex) | `collisionFilterGroup` | `ff` | Anzeige [V Screenshot]; „fehlt = ff“ [H]: fehlt an 48 % der Rigid Bodies, `0xff` nie explizit |
+| Kollisionsfiltergruppe (Hex) | `collisionFilterGroup` | `ff` | Anzeige [V Screenshot]; „fehlt = ff“ [GE T12]: fehlt an 48 % der Rigid Bodies, `0xff` nie explizit |
 | Kollisionsfiltermaske (Hex) | `collisionFilterMask` | `ff` | dito; fehlt an 5,6 %, dann immer auch die Gruppe |
 | Restitution | `restitution` | 0 | [V] |
 | Statische Reibung / Gleitreibung | `staticFriction` / `dynamicFriction` | 0.5 / 0.5 | [V] (Basegame: 1.3) |
 | Linear / Angular Damping | `linearDamping` / `angularDamping` | 0 / 0.01 | [V] / Name [V editor.exe] |
 | Dichte | `density` | 1 | [V] (Basegame meist 0.0001) |
 | Solver Iterations | `solverIterationCount` | 4 | Name [V editor.exe], nie in Dateien |
-| Masse / Schwerpunkt | – (berechnet) | – | [H] Dichte × Mesh-Volumen; GE-Würfel 1×1×1, Dichte 1 → 1 ✓ |
+| Masse / Schwerpunkt | – (berechnet) | – | [GE T12] Dichte × Mesh-Volumen mit Skalierung (Würfel 2×1×1, Dichte 2 → 4); ein dynamischer Compound zählt seine Kinder mit |
 | – | `rollingFriction` | – | nur im Writer, nicht im Panel; bleibt unter „XML (roh)“ |
 
 **Filter-Regel** (`sdk/collisionMasks.txt`): A und B kollidieren, wenn `A.group & B.mask` **und** `B.group & A.mask`;

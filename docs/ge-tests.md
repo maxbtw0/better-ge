@@ -196,14 +196,28 @@ Material `T11_hoodGreen` sind vorhanden. Beim Ändern von `colorScale` auf Rot f
 Am Merged Mesh sind dem Nutzer keine Probleme aufgefallen. Die Bewegungen von Kabine und Achsen wurden nicht einzeln
 bestätigt.
 
-## T12_rigid_body (offen)
+## T12_rigid_body ✅
 Kein Testordner nötig – im GE 10.0.14 in einer **neuen, leeren Szene** (nicht mapUS, keine `$data`-Pfade):
 1. Erstellen → Würfel, Rigid Body an, nichts ändern, speichern als `tests/T12_rigid_body/a.i3d`.
    Prüft: schreibt GE `collisionFilterGroup`/`collisionFilterMask` bei `ff` (Hypothese: nein) und `static="true"`?
 2. Zweiter Würfel: Typ Dynamic, Skalierung 2 1 1, Dichte 2 → Masse im Panel notieren (Better GE rechnet 4).
 3. Dritter Würfel als Kind des ersten: Verbindung am ersten an, beim Kind Verbindungskind an (geht der Haken? was
    zeigt der Typ?). Preset „STATIC_OBJECT“ am ersten. Speichern als `b.i3d`.
-Ergebnis: –
+
+Ergebnis (2026-12-23, GE 10.0.14, von Claude per Computersteuerung bedient):
+1. `a.i3d`: GE schreibt `static="true"`, aber weder `collisionFilterGroup` noch `collisionFilterMask`. Die Anzeige ist
+   dabei `ff`/`ff`, „fehlt = ff“ stimmt also. Alle Standardwerte im Tab stimmen mit Better GE überein.
+2. Masse 4 wie berechnet. Der GE aktualisiert das Feld erst, wenn der Node neu ausgewählt wird.
+3. **Static und Verbindung schließen sich aus:** „static shape 'cube' is marked COMPOUND. These are not compatible settings
+   and may cause a crash; COMPOUND flag will be removed“. Der Haken ist nach dem Neuauswählen weg.
+   „Verbindungskind“ blieb beim Kind gesperrt, auch unter einem dynamischen Compound (Kind Static, Kind Dynamic, Rigid
+   Body aus und wieder an).
+   STATIC_OBJECT = Gruppe `0x3e`, Maske `0xfffffbff`.
+4. Zusatztest `c_input.i3d` (von Hand: je ein Compound mit `compoundChild` für dynamic/kinematic/static), vom GE geladen
+   und als `c_ge.i3d` gespeichert: dynamic und kinematic bleiben erhalten, das Kind ohne Typ-Flag. Im Tab sind beim Kind
+   Typ (zeigt „Static“) und Verbindungskind (an) gesperrt. Beim statischen Compound entfernt der GE schon beim Laden
+   `compound` und `compoundChild`, das Kind bekommt `static="true"`.
+   Die Masse des dynamischen Compounds zählt das Kind mit (2 statt 1).
 
 ## T13_terrain_brushes (Terrain-Pinsel: Höhe, Textur, Foliage, Info)
 Erzeugt mit `cargo run --release -p scene --example make_t13` aus T3 (alle Pfade lokal → **Speichern ist sicher**,
