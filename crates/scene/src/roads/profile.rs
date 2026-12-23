@@ -41,6 +41,13 @@ pub(crate) fn probe(terrain: Terrain, p: Vec2, width: f32) -> Option<f32> {
     (n > 0).then(|| sum / n as f32)
 }
 
+impl Station {
+    /// Liegt das Gelände noch so, wie „Generieren“ es hinterlassen hat?
+    pub fn intact(&self, width: f32, islands: &[(Vec2, f32)], terrain: Terrain) -> bool {
+        islands.iter().any(|(c, r)| c.distance(self.p) < r + width * 0.3) || probe(terrain, self.p, width).is_some_and(|h| (h - self.after).abs() <= TOLERANCE)
+    }
+}
+
 impl Profile {
     pub fn parse(text: &str) -> Option<Profile> {
         let (key, rest) = text.split_once(';')?;
@@ -61,9 +68,10 @@ impl Profile {
         out
     }
 
-    /// Ursprüngliche Höhen an den Achspunkten; `None`, wo keine bekannt ist.
-    pub fn naturals(&self, path: &Path, road: &Road, terrain: Terrain) -> Vec<Option<f32>> {
-        let valid: Vec<bool> = self.stations.iter().map(|s| probe(terrain, s.p, road.width).is_some_and(|h| (h - s.after).abs() <= TOLERANCE)).collect();
+    /// Ursprüngliche Höhen an den Achspunkten; `None`, wo keine bekannt ist. Was jemand auf einer Mittelinsel
+    /// (`islands`: Mitte, Radius) am Gelände ändert, betrifft die Straße nicht.
+    pub fn naturals(&self, path: &Path, road: &Road, islands: &[(Vec2, f32)], terrain: Terrain) -> Vec<Option<f32>> {
+        let valid: Vec<bool> = self.stations.iter().map(|s| s.intact(road.width, islands, terrain)).collect();
         self.lookup(path, road.width * 0.5, &valid)
     }
 
@@ -106,6 +114,13 @@ impl Profile {
         });
         let raw = Profile { key: String::new(), stations: stations.collect() };
         Profile::parse(&raw.to_text()).map(|p| p.stations).unwrap_or_default()
+    }
+
+    /// Lage und ursprüngliche Höhe der ersten und letzten Station, wo das heutige Gelände nichts mehr über die Straße
+    /// sagt: auf einer freien Mittelinsel (`free`) oder nach einer Bearbeitung.
+    pub fn ends(&self, width: f32, free: &[(Vec2, f32)], terrain: Terrain) -> [Option<(Vec2, f32)>; 2] {
+        let stale = |s: &&Station| free.iter().any(|(c, r)| c.distance(s.p) < *r) || !s.intact(width, &[], terrain);
+        [self.stations.first(), self.stations.last()].map(|s| s.filter(stale).map(|s| (s.p, s.natural)))
     }
 
     /// Wie [`Self::naturals`] direkt nach [`Self::along`]: alle Stationen gelten.

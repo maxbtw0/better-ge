@@ -38,7 +38,7 @@
 //! | `getRoads()`, `deleteRoad(n)` | Generierungs-Splines des Road Toolkit; löscht Spline und erzeugte Straße |
 //! | `createRoad(points, kind="Main", lanes=2, settings=None)` | Straße durch Weltpunkte `[(x, y, z), …]`; `kind` = `Main`/`Side`/`Track`, `settings` überschreibt die Vorgaben |
 //! | `getRoadSettings(n)`, `setRoadSettings(n, settings)` | Einstellungen als dict (Breite, Belag, Linien, Abschnitte …); beim Setzen genügen die geänderten Einträge |
-//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge (`surfaces`), eigene Pflaster (`pavings`) und Kreuzungseinstellungen (Abbiege- und Zebrastreifen je Zufahrt in `arms`) als dict |
+//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge (`surfaces`), eigene Pflaster (`pavings`) und Kreuzungseinstellungen (Abbiege- und Zebrastreifen je Zufahrt in `arms`, Mittelinsel `island`: "Paved" oder "Free") als dict |
 //! | `getPendingRoads()` | Straßen, deren Gelände noch nicht angepasst ist (`generateRoads` steht aus) |
 //! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
 //! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |

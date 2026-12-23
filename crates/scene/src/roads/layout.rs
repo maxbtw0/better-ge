@@ -309,11 +309,16 @@ impl JunctionInfo {
     }
 
     pub(crate) fn ring_width(&self) -> f32 {
-        self.settings.ring_width.clamp(3.0, self.ring_radius() - 2.0)
+        self.settings.lane_width()
     }
 
     pub(crate) fn ring_radius(&self) -> f32 {
-        self.settings.ring_radius.max(8.0)
+        self.settings.outer_radius()
+    }
+
+    /// Radius der Mittelinsel, wenn sie frei bleibt.
+    pub(crate) fn free_island(&self) -> Option<f32> {
+        self.settings.free_island().filter(|_| self.is_roundabout()).map(|i| i.1)
     }
 
     /// Kurzname, z. B. „T-Kreuzung“.
@@ -447,6 +452,8 @@ pub(crate) struct RoadInput {
     pub path: Path,
     /// Ursprüngliches Gelände je Achspunkt, soweit bekannt.
     pub natural: Vec<Option<f32>>,
+    /// Bekannte Höhen an Anfang und Ende, falls die Straße bis in eine Kreuzungsmitte verlängert wird.
+    pub ends: [Option<(Vec2, f32)>; 2],
 }
 
 pub(crate) struct Layout {
@@ -556,7 +563,9 @@ fn reach_centres(roads: &mut [RoadInput], junctions: &[JunctionInfo]) -> bool {
             }
             r.path.extend_to(j.pos, a.out > 0.0);
             if !r.natural.is_empty() {
-                r.natural.insert(if a.out > 0.0 { 0 } else { r.natural.len() }, None);
+                // Auf einer bearbeiteten Mittelinsel sagt das heutige Gelände nichts über die Straße
+                let end = r.ends[(a.out < 0.0) as usize].filter(|e| j.is_roundabout() && e.0.distance(j.pos) < 0.05);
+                r.natural.insert(if a.out > 0.0 { 0 } else { r.natural.len() }, end.map(|e| e.1));
             }
             any = true;
         }
@@ -641,6 +650,7 @@ impl Layout {
         for j in out.junctions.iter().filter(|j| j.is_roundabout()) {
             for a in &j.arms {
                 out.plans[a.road].rings.extend([j.ring_radius(), j.walk, j.height]);
+                out.plans[a.road].rings.extend(j.free_island());
             }
         }
         out

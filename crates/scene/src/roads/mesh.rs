@@ -1193,6 +1193,9 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
     if !l.is_empty() {
         out.parts.push(Part { name: "markings".into(), kind: PartKind::Lines, subsets: l });
     }
+    if j.free_island().is_some() {
+        return out;
+    }
     let paving = net.paving(&j.settings.paving);
     out.parts.push(Part { name: "island".into(), kind: PartKind::Solid, subsets: vec![(Mat::Paving(paving.name.clone()), centre_island(j, outer - width + 0.1, &paving))] });
     out

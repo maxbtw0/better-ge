@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
 use scene::roads::{
-    ArmSettings, Control, JunctionKind, LineStyle, Network, Road, RoadKind, Section, SectionKind, Side, Turn,
+    ArmSettings, CentreIsland, Control, JunctionKind, LineStyle, Network, Road, RoadKind, Section, SectionKind, Side, Turn,
 };
 use scene::{MapDocument, NodeId};
 
@@ -647,7 +647,12 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
         }
         if ring {
             ui.label(RichText::new("Mittelinsel").strong());
-            paving_row(ui, st, o, net, &mut s.paving, PavingUse::Ring(s.pos), theme);
+            choice(ui, true, "Fläche", "„Frei“ lässt Platz für Eigenes: „Generieren“ ändert dort weder Gelände noch Foliage und Boden, nur am Rand läuft das Gelände an die Fahrbahn an.", &mut s.island, &[CentreIsland::Paved, CentreIsland::Free], |k| match k {
+                CentreIsland::Paved => "Gepflastert",
+                CentreIsland::Free => "Frei",
+            });
+            let paved = s.island == CentreIsland::Paved;
+            ui.add_enabled_ui(paved, |ui| paving_row(ui, st, o, net, &mut s.paving, PavingUse::Ring(s.pos), theme));
         }
         if s != old {
             net.set_junction(s);

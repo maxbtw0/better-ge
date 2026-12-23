@@ -27,6 +27,9 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   Linien bis zum Ende der Eckausrundungen. Die Splines laufen unverändert hindurch (Entscheidung des Nutzers), nur Belag
   und Linien der Straßen beginnen erst am Rand der Kreuzung. Dort blendet ihr Belag auf 2,5 m über. Ebenen:
   Straße 1, Kreuzung 2, Linien 3. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
+- **Mittelinsel:** gepflastert oder frei (`Junction.island`). Frei heißt: kein Mesh, und „Generieren“ lässt Gelände,
+  Foliage und Boden dort in Ruhe. Nur ein Streifen am Rand läuft an die Fahrbahn an. Straßenhöhen kommen dort aus
+  `roadGround`, nicht aus dem heutigen Gelände, sonst höbe ein selbst gebauter Hügel den Ring an.
 - **Kreuzungen:** Straßenende auf einer anderen Straße → T, zwei Straßen schneiden sich → X, beliebiger Winkel. Die
   höhere Straßenart läuft durch. Links-/Rechtsabbieger je Zufahrt, Bauart Kreisverkehr. Die Einstellungen finden ihre
   Kreuzung über die Lage (25 m) wieder.

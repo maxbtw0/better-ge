@@ -136,8 +136,18 @@ fn cover(p: &Plan, m: &RasterMap, margin: f32) -> HashMap<usize, Hit> {
     out
 }
 
-/// Kreisverkehre als Scheiben.
-fn discs(layout: &Layout, active: &Active, m: &RasterMap, margin: f32) -> HashMap<usize, Hit> {
+/// Wie [`cover`], aber ohne freie Mittelinseln: Dort hat keine Straße etwas zu ändern.
+fn cover_roads(layout: &Layout, index: usize, m: &RasterMap, margin: f32) -> HashMap<usize, Hit> {
+    let mut out = cover(&layout.plans[index], m, margin);
+    let free: Vec<(Vec2, f32)> = layout.junctions.iter().filter_map(|j| Some((j.pos, j.free_island()?))).collect();
+    if !free.is_empty() {
+        out.retain(|k, _| free.iter().all(|(c, r)| m.pos(k % m.width, k / m.width).distance(*c) >= *r));
+    }
+    out
+}
+
+/// Kreisverkehre als Scheiben, mit freier Mittelinsel als Ringe. Dazu, wie viel Platz die Böschung hat.
+fn discs(layout: &Layout, active: &Active, m: &RasterMap, margin: f32) -> HashMap<usize, (Hit, f32)> {
     let mut out = HashMap::new();
     for j in layout.junctions.iter().filter(|j| j.is_roundabout() && j.arms.iter().any(|a| active[a.road])) {
         let r = j.ring_radius() + j.walk;
@@ -147,8 +157,12 @@ fn discs(layout: &Layout, active: &Active, m: &RasterMap, margin: f32) -> HashMa
             for x in lo.x as usize..=(hi.x as usize).min(m.width - 1) {
                 let q = m.pos(x, y) - j.pos;
                 let (axis, normal) = (q.length(), q.normalize_or_zero());
-                if axis <= r + margin {
-                    out.insert(y * m.width + x, Hit { axis, outside: (axis - r).max(0.0), height: j.height, normal, edge: j.pos + normal * r });
+                if let Some(inner) = j.free_island().filter(|i| axis < *i) {
+                    if inner - axis <= margin {
+                        out.insert(y * m.width + x, (Hit { axis, outside: inner - axis, height: j.height, normal: -normal, edge: j.pos + normal * inner }, inner));
+                    }
+                } else if axis <= r + margin {
+                    out.insert(y * m.width + x, (Hit { axis, outside: (axis - r).max(0.0), height: j.height, normal, edge: j.pos + normal * r }, f32::MAX));
                 }
             }
         }
@@ -236,12 +250,12 @@ impl MapDocument {
             let g = &p.road.ground;
             if active[i] && g.level {
                 let (shoulder, slope) = (g.shoulder.clamp(0.0, 50.0).max(least), g.slope.clamp(0.0, 200.0));
-                for (k, hit) in cover(p, &m, shoulder + slope) {
+                for (k, hit) in cover_roads(layout, i, &m, shoulder + slope) {
                     cells.entry(k).or_default().push(Reach { road: Some(i), fixed: false, hit, shoulder, slope });
                 }
             } else {
                 let guide = mouths.0.iter().any(|x| x.1 == i && active[x.0]);
-                for (k, hit) in cover(p, &m, if guide { MOUTH_BLEND.max(m.cell) } else { m.cell }) {
+                for (k, hit) in cover_roads(layout, i, &m, if guide { MOUTH_BLEND.max(m.cell) } else { m.cell }) {
                     if hit.outside <= m.cell {
                         protected.insert(k, (i, hit.height));
                     }
@@ -251,11 +265,17 @@ impl MapDocument {
                 }
             }
         }
-        for (k, hit) in discs(layout, active, &m, 2.0 * m.cell + RING_SLOPE) {
+        for (k, (hit, room)) in discs(layout, active, &m, 2.0 * m.cell + RING_SLOPE) {
             if hit.outside <= 0.0 {
                 protected.remove(&k);
             }
-            cells.entry(k).or_default().push(Reach { road: None, fixed: false, hit, shoulder: 2.0 * m.cell, slope: RING_SLOPE });
+            // In einer freien Mittelinsel endet die Böschung spätestens in der Mitte
+            let shoulder = (2.0 * m.cell).min(room);
+            let slope = RING_SLOPE.min(room - shoulder);
+            if hit.outside > shoulder + slope {
+                continue;
+            }
+            cells.entry(k).or_default().push(Reach { road: None, fixed: false, hit, shoulder, slope });
         }
         // Höhe am Fuß der Böschung; liegt er auf einer anderen Straße, gilt deren Höhe
         let foot = |r: &Reach| {
@@ -314,7 +334,7 @@ impl MapDocument {
         let mut owner: HashMap<usize, (Option<usize>, f32)> = HashMap::new();
         for i in by_rank(layout) {
             let own = layout.plans[i].road.ground.level.then_some(i);
-            for (k, hit) in cover(&layout.plans[i], &m, 0.0) {
+            for (k, hit) in cover_roads(layout, i, &m, 0.0) {
                 let q = m.pos(k % grid.width, k / grid.width);
                 // Einmündungen gleichen sich der durchgehenden Straße an, dort sagt die eigene Höhe nichts
                 if hit.outside <= 0.0 && !mouths.0.iter().any(|x| x.0 == i && x.2.distance(q) < MOUTH_RANGE) {
@@ -366,9 +386,9 @@ impl MapDocument {
                 let (w, h) = self.plane(def.file_id).map(|p| (p.width(), p.height())).expect("geladen");
                 let m = RasterMap::texels(geo, w, h);
                 let mut texels: HashMap<usize, ()> = HashMap::new();
-                for (_, p) in layout.plans.iter().enumerate().filter(|(i, p)| active(*i) && p.road.ground.clear_foliage) {
+                for (i, p) in layout.plans.iter().enumerate().filter(|(i, p)| active(*i) && p.road.ground.clear_foliage) {
                     let margin = p.road.ground.foliage_margin.clamp(0.0, 50.0) + m.cell * 0.5;
-                    texels.extend(cover(p, &m, margin).into_keys().map(|k| (k, ())));
+                    texels.extend(cover_roads(layout, i, &m, margin).into_keys().map(|k| (k, ())));
                 }
                 texels.extend(discs(layout, ranges, &m, 0.5).into_keys().map(|k| (k, ())));
                 let bits = def.num_channels.max(1);
@@ -404,7 +424,7 @@ impl MapDocument {
                     continue;
                 }
                 let seed = ids[0] as u32 * 7919 + 17;
-                let hits = cover(p, &m, p.road.ground.texture_margin.clamp(0.0, 50.0));
+                let hits = cover_roads(layout, i, &m, p.road.ground.texture_margin.clamp(0.0, 50.0));
                 texels.extend(hits.into_keys().map(|k| (k, ids[variant(m.pos(k % w, k / w), ids.len(), seed)] as u8)));
             }
             for (rect, texels) in by_tile(w, texels) {

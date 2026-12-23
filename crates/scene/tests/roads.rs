@@ -332,6 +332,68 @@ fn roundabout_has_ring_and_connected_traffic() {
     assert!(group(&map, "roundabout01").is_none());
 }
 
+/// Wunsch: Die Mittelinsel soll sich auch frei lassen, um sie selbst zu bebauen. Was dort entsteht, bleibt beim Generieren.
+#[test]
+fn free_centre_island_belongs_to_the_user() {
+    let (_, mut map) = make_map("free_island");
+    t_junction(&mut map, 90.0);
+    let mut j = map.road_junctions().remove(0).settings;
+    (j.kind, j.island, j.ring_radius) = (JunctionKind::Roundabout, CentreIsland::Free, 24.0);
+    let mut net = map.road_network();
+    net.set_junction(j.clone());
+    map.set_road_network(&net).unwrap();
+    let plant = |map: &MapDocument, x: f32, z: f32| map.plane(4).unwrap().get(((x + 256.0) * 2.0) as usize, ((z + 256.0) * 2.0) as usize);
+    let height = |map: &MapDocument, x: f32, z: f32| map.terrain_height_at(x, z).unwrap();
+    let natural = height(&map, 0.0, 0.0);
+    map.generate_roads(None, true).unwrap();
+    let ring = group(&map, "roundabout01").expect("Kreisverkehr");
+    let parts = |map: &MapDocument, g| map.children(g).into_iter().map(|c| map.name(c).to_string()).collect::<Vec<_>>();
+    assert!(!parts(&map, ring).contains(&"island".to_string()), "{:?}", parts(&map, ring));
+    assert_ne!(plant(&map, 0.0, 0.0), 0, "Foliage in der Mitte bleibt");
+    assert_eq!(plant(&map, 0.0, 20.0), 0, "Foliage auf dem Ring ist weg");
+    assert!((height(&map, 0.0, 0.0) - natural).abs() < 0.01, "Gelände in der Mitte bleibt");
+    let level = height(&map, 0.0, 20.0);
+    for a in 0..24 {
+        let q = Vec2::from_angle(a as f32 * 0.2618);
+        for r in [17.5, 20.0, 23.0] {
+            assert!((height(&map, q.x * r, q.y * r) - level).abs() < 0.05, "Ring uneben bei {q} · {r}");
+        }
+    }
+
+    assert_eq!(map.generate_roads(None, true).unwrap().heights, 0, "zweites Generieren");
+    // Hügel in der Mitte: weder „verändert“ noch beim nächsten Generieren weg, auch wenn das Gelände neu geformt wird
+    map.edit_heights("Hügel", [250, 250, 13, 13], |g, _| {
+        for y in 252..=260 {
+            for x in 252..=260 {
+                g.data[y * 513 + x] += 1500;
+            }
+        }
+    }).unwrap();
+    let hill = height(&map, 0.0, 0.0);
+    assert!(hill > natural + 4.0);
+    assert!(map.road_ground_preview().pending.is_empty(), "wartet");
+    assert_eq!(map.generate_roads(None, true).unwrap().heights, 0);
+    assert_eq!(group(&map, "roundabout01"), Some(ring), "derselbe Kreisel");
+    for r in map.roads() {
+        let mut road = r.road.clone();
+        road.ground.shoulder += 1.0;
+        map.set_road(r.node, &road).unwrap();
+    }
+    assert!(map.generate_roads(None, true).unwrap().heights > 0);
+    assert!((height(&map, 0.0, 0.0) - hill).abs() < 0.01, "Hügel bleibt");
+    assert!((height(&map, 0.0, 20.0) - level).abs() < 0.05, "Ring bleibt auf seiner Höhe");
+    assert_ne!(plant(&map, 0.0, 0.0), 0);
+
+    // Wieder gepflastert: Mesh kommt zurück, das Gelände darunter wird eben
+    j.island = CentreIsland::Paved;
+    net = map.road_network();
+    net.set_junction(j);
+    map.set_road_network(&net).unwrap();
+    map.generate_roads(None, true).unwrap();
+    assert!(parts(&map, ring).contains(&"island".to_string()));
+    assert!((height(&map, 0.0, 0.0) - level).abs() < 0.05);
+}
+
 #[test]
 fn ground_is_level_across_and_free_of_foliage() {
     let (_, mut map) = make_map("ground");

@@ -390,6 +390,8 @@ impl MapDocument {
 
     /// Netz berechnen. `fresh`: gerade aufgenommene Stände statt der gespeicherten (Schlüssel = Index in `roads`).
     fn road_layout(&self, roads: &[RoadRef], net: &Network, fresh: &HashMap<usize, Profile>) -> (Layout, Vec<usize>) {
+        let islands = net.islands();
+        let free: Vec<(Vec2, f32)> = net.junctions.iter().filter_map(super::Junction::free_island).collect();
         // Straßen ohne brauchbare Achse fallen heraus; `used` ordnet zurück
         let mut used = Vec::new();
         let mut inputs = Vec::new();
@@ -400,11 +402,12 @@ impl MapDocument {
             if let Some(path) = self.road_path(r.node) {
                 let natural = match (fresh.get(&i), &saved[i]) {
                     (Some(f), _) => f.fresh(&path, &r.road),
-                    (None, Some(p)) if r.road.ground.level => p.naturals(&path, &r.road, &height),
+                    (None, Some(p)) if r.road.ground.level => p.naturals(&path, &r.road, &islands, &height),
                     _ => Vec::new(),
                 };
+                let ends = fresh.get(&i).or(saved[i].as_ref()).filter(|_| r.road.ground.level).map(|p| p.ends(r.road.width, &free, &height)).unwrap_or_default();
                 used.push(i);
-                inputs.push(RoadInput { road: r.road.clone(), path, natural });
+                inputs.push(RoadInput { road: r.road.clone(), path, natural, ends });
             }
         }
         (Layout::new(inputs, net, &height), used)
@@ -576,8 +579,8 @@ impl MapDocument {
             j.arms.iter().any(|a| near[a.road]).then(|| if j.is_roundabout() { build_roundabout(&layout, j, &net) } else { build_crossing(&layout, j, &net) })
         }).collect();
         for ((n, j), mesh) in real.into_iter().zip(meshes) {
-            // Nur dieselbe Bauart weiterverwenden: Der Kreisel heißt anders und hat eine Mittelinsel
-            let same = |g: NodeId| self.child_named(g, "island").is_some() == j.is_roundabout();
+            // Nur dieselbe Bauart weiterverwenden. Eine freie Mittelinsel hat kein Mesh, dann zählt der Name
+            let same = |g: NodeId| (self.child_named(g, "island").is_some() || self.name(g).starts_with("roundabout")) == j.is_roundabout();
             let group = old.iter().filter(|(g, p)| !kept.contains(g) && p.distance(j.pos) < JUNCTION_MATCH && same(*g)).min_by(|a, b| a.1.distance(j.pos).total_cmp(&b.1.distance(j.pos))).map(|o| o.0);
             kept.extend(group);
             if let Some(mesh) = mesh {
@@ -639,12 +642,13 @@ impl MapDocument {
             let terrain = self.terrain_heights();
             let height = |p: Vec2| terrain.as_ref().and_then(|t| t.height(p));
             let saved = self.ground_profiles(roads);
+            let islands = net.islands();
             for (k, &i) in used.iter().enumerate() {
                 let p = &layout.plans[k];
                 if !flat[k] || !p.road.ground.level {
                     continue;
                 }
-                let known = saved[i].as_ref().map(|s| s.naturals(&p.path, &p.road, &height)).unwrap_or_default();
+                let known = saved[i].as_ref().map(|s| s.naturals(&p.path, &p.road, &islands, &height)).unwrap_or_default();
                 let natural = natural_heights(&p.road, &p.path, &known, &height);
                 profiles.insert(i, Profile { key: String::new(), stations: Profile::along(&p.path, &natural) });
             }
@@ -652,7 +656,7 @@ impl MapDocument {
             for (&i, k) in used.iter().zip(0..).filter(|(_, k): &(&usize, usize)| !flat[*k]) {
                 if let Some(s) = saved[i].as_ref().filter(|_| flat.contains(&true)) {
                     let width = layout.plans[k].road.width;
-                    if s.stations.iter().all(|s| probe(&height, s.p, width).is_some_and(|h| (h - s.after).abs() < 0.05)) {
+                    if s.stations.iter().all(|s| s.intact(width, &islands, &height)) {
                         profiles.insert(i, s.clone());
                     }
                 }

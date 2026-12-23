@@ -419,6 +419,16 @@ pub enum JunctionKind {
     Roundabout,
 }
 
+/// Was in der Mitte eines Kreisverkehrs liegt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CentreIsland {
+    /// Bordstein und Pflaster ([`Junction::paving`]).
+    #[default]
+    Paved,
+    /// Nichts: Der Platz gehört dem Nutzer, „Generieren“ lässt Gelände, Foliage und Boden dort in Ruhe.
+    Free,
+}
+
 /// Vorfahrt der untergeordneten Zufahrten.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
@@ -486,17 +496,36 @@ pub struct Junction {
     pub walk_length: f32,
     /// Ecken ohne Gehweg, als Paar der beiden Zufahrten (Straße, in Spline-Richtung).
     pub walk_off: Vec<[(u32, bool); 2]>,
+    pub island: CentreIsland,
     /// Pflaster der Mittelinsel im Kreisverkehr.
     pub paving: String,
 }
 
 impl Default for Junction {
     fn default() -> Self {
-        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, guide: false, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), paving: COBBLE.into() }
+        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, guide: false, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), island: Default::default(), paving: COBBLE.into() }
     }
 }
 
 impl Junction {
+    /// Mitte und Radius der Mittelinsel, wenn sie frei bleibt.
+    pub(crate) fn free_island(&self) -> Option<(glam::Vec2, f32)> {
+        let free = self.kind == JunctionKind::Roundabout && self.island == CentreIsland::Free;
+        free.then(|| (self.pos.into(), self.island_radius()))
+    }
+
+    fn island_radius(&self) -> f32 {
+        self.outer_radius() - self.lane_width()
+    }
+
+    pub(crate) fn outer_radius(&self) -> f32 {
+        self.ring_radius.max(8.0)
+    }
+
+    pub(crate) fn lane_width(&self) -> f32 {
+        self.ring_width.clamp(3.0, self.outer_radius() - 2.0)
+    }
+
     pub fn arm(&self, road: u32, forward: bool) -> ArmSettings {
         let found = self.arms.iter().find(|a| a.road == road && a.forward == forward);
         found.copied().unwrap_or(ArmSettings { road, forward, ..Default::default() })
@@ -554,6 +583,11 @@ impl Network {
         let distance = |j: &Junction| glam::Vec2::from(j.pos).distance(pos);
         let best = (0..self.junctions.len()).min_by(|&a, &b| distance(&self.junctions[a]).total_cmp(&distance(&self.junctions[b])))?;
         (distance(&self.junctions[best]) <= JUNCTION_MATCH).then_some(best)
+    }
+
+    /// Mittelinseln aller Kreisverkehre: Mitte und Radius.
+    pub(crate) fn islands(&self) -> Vec<(glam::Vec2, f32)> {
+        self.junctions.iter().filter(|j| j.kind == JunctionKind::Roundabout).map(|j| (j.pos.into(), j.island_radius())).collect()
     }
 
     pub fn junction_at(&self, pos: glam::Vec2) -> Junction {
