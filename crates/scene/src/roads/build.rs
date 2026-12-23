@@ -45,6 +45,35 @@ pub struct RoadRef {
     pub road: Road,
 }
 
+/// Straße mit abgetasteter Achse; `axis`: Achse und Abstand zu linkem/rechtem Fahrbahnrand je Achspunkt.
+#[derive(Clone, Debug)]
+pub struct RoadShape {
+    pub road: RoadRef,
+    pub axis: Option<(Path, Vec<[f32; 2]>)>,
+    /// Je Achspunkt, ob linker/rechter Rand in der Fahrbahn einer durchgehenden Straße oder eines Kreisels liegt.
+    pub inside: Vec<[bool; 2]>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RoadOverview {
+    pub roads: Vec<RoadShape>,
+    pub junctions: Vec<JunctionInfo>,
+}
+
+/// Maße eines Leitplanken-Modells für [`super::SectionKind::Guardrail`]: Länge, Drehung und Versatz längs.
+pub fn guardrail_model(path: &std::path::Path, paths: &crate::PathConfig) -> Result<(f32, f32, f32)> {
+    let map = MapDocument::open_with(path, crate::OpenOptions { paths: paths.clone(), load_shapes: true })?;
+    let points = map.nodes().iter().flat_map(|&n| {
+        let world = map.world_matrix(n).unwrap_or_default();
+        let mesh = map.shape_id(n).and_then(|id| map.shape_entity(id)).and_then(|e| e.as_mesh());
+        mesh.into_iter().flat_map(move |m| m.positions.iter().map(move |&p| world.transform_point3(Vec3::from(p))))
+    });
+    let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid(format!("{}: kein Mesh", path.display())))?;
+    let (size, mid) = (hi - lo, (lo + hi) * 0.5);
+    // Längsachse des Modells auf die Fahrtrichtung: +Z ohne Drehung, +X mit −90°
+    Ok(if size.z >= size.x { (size.z, 0.0, mid.z) } else { (size.x, -90.0, mid.x) })
+}
+
 /// Ergebnis von [`MapDocument::generate_roads`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GenerateReport {
@@ -355,21 +384,70 @@ impl MapDocument {
         (Layout::new(inputs, net, &height), used)
     }
 
-    /// Kreuzungen des Netzes; `road` der Zufahrten = Index in [`Self::roads`].
-    pub fn road_junctions(&self) -> Vec<JunctionInfo> {
-        let roads = self.roads();
-        let (layout, used) = self.road_layout(&roads, &self.road_network());
-        let mut out = layout.junctions;
-        out.iter_mut().flat_map(|j| &mut j.arms).for_each(|a| a.road = used[a.road]);
-        out
+    /// Straßen mit Achse und Fahrbahnrändern samt erkannten Kreuzungen (für Fenster und Viewport).
+    pub fn road_overview(&self) -> RoadOverview {
+        let refs = self.roads();
+        let (layout, used) = self.road_layout(&refs, &self.road_network());
+        let mut junctions = layout.junctions;
+        junctions.iter_mut().flat_map(|j| &mut j.arms).for_each(|a| a.road = used[a.road]);
+        let mut shapes: HashMap<usize, (Path, Vec<[f32; 2]>)> = HashMap::new();
+        for (p, i) in layout.plans.into_iter().zip(used) {
+            let edges = p.path.s.iter().map(|&s| [p.edge(s, 0), p.edge(s, 1)]).collect();
+            shapes.insert(i, (p.path, edges));
+        }
+        let roads: Vec<RoadShape> = refs.into_iter().enumerate().map(|(i, r)| {
+            let axis = shapes.remove(&i);
+            let mouths: Vec<_> = junctions.iter().flat_map(|j| j.arms.iter().filter(|a| a.road == i).filter_map(|a| Some((a, a.mouth?, j.pos)))).collect();
+            let inside = axis.iter().flat_map(|(path, edges)| {
+                (0..path.p.len()).map(|k| {
+                    [(0, -1.0), (1, 1.0)].map(|(side, sign)| {
+                        let q = path.p[k] + super::path::right(path.dir[k]) * (sign * edges[k][side]);
+                        mouths.iter().any(|(a, m, pos)| {
+                            let d = (path.s[k] - a.s) * a.out;
+                            d > -0.5 && d < 2.0 * a.cut + 20.0 && m.distance(q - *pos) < 0.0
+                        })
+                    })
+                })
+            }).collect();
+            RoadShape { road: r, axis, inside }
+        }).collect();
+        RoadOverview { roads, junctions }
     }
 
-    /// Fahrbahnrand beiderseits der Achse je Achspunkt (Welt, für die Anzeige).
-    pub fn road_outlines(&self) -> Vec<(NodeId, Path, Vec<[f32; 2]>)> {
-        let roads = self.roads();
-        let (layout, used) = self.road_layout(&roads, &self.road_network());
-        let edges = |p: &super::layout::Plan| p.path.s.iter().map(|&s| [p.edge(s, 0), p.edge(s, 1)]).collect();
-        layout.plans.into_iter().zip(used).map(|(p, i)| (roads[i].node, p.path.clone(), edges(&p))).collect()
+    /// Kreuzungen des Netzes; `road` der Zufahrten = Index in [`Self::roads`].
+    pub fn road_junctions(&self) -> Vec<JunctionInfo> {
+        self.road_overview().junctions
+    }
+
+    /// Straße, zu der `node` gehört: ihre Generierungs-Spline oder ein Teil der erzeugten Straße.
+    pub fn road_of(&self, node: NodeId) -> Option<NodeId> {
+        let mut n = Some(node);
+        while let Some(x) = n.filter(|&x| self.is_node(x)) {
+            if self.road(x).is_some() {
+                return Some(x);
+            }
+            if let Some(id) = self.string_attribute(x, SOURCE_ATTRIBUTE).and_then(|v| v.parse().ok()) {
+                let id: u32 = id;
+                return self.roads().into_iter().find(|r| r.road.id == id).map(|r| r.node);
+            }
+            n = self.parent(x);
+        }
+        None
+    }
+
+    /// Löscht Spline und erzeugte Straße. Kreuzungen der Nachbarn entstehen beim nächsten Generieren neu.
+    pub fn delete_road(&mut self, node: NodeId) -> Result<()> {
+        let road = self.road(node).ok_or_else(|| SceneError::Invalid("keine Straße ausgewählt".into()))?;
+        self.with_transaction("Straße löschen", |m| {
+            if let Some(root) = m.roads_root() {
+                for (n, v) in m.generated(root, SOURCE_ATTRIBUTE) {
+                    if v == road.id.to_string() {
+                        m.delete_generated(n)?;
+                    }
+                }
+            }
+            m.delete_generated(node)
+        })
     }
 
     /// Erzeugt die Straßen zu `targets` (Generierungs-Splines, `None` = alle) samt direkt angeschlossener Nachbarn
@@ -449,7 +527,7 @@ impl MapDocument {
         report.traffic = self.write_traffic(&traffic)?;
 
         // Kreuzungseinstellungen folgen ihrer Kreuzung
-        let mut settings = Vec::new();
+        let mut settings: Vec<super::Junction> = Vec::new();
         for s in &net.junctions {
             let near = layout.junctions.iter().filter(|j| !j.is_joint()).min_by(|a, b| a.pos.distance(s.pos.into()).total_cmp(&b.pos.distance(s.pos.into())));
             let mut s = s.clone();

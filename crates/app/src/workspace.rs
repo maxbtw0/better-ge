@@ -17,6 +17,8 @@ pub enum Tab {
     Material,
     /// Werkzeug-Fenster (nicht Teil der Workspace-Presets).
     FieldToolkit,
+    /// Straßen aus Splines (Fahrbahn, Kreuzungen, Abschnitte, AI-Verkehr).
+    RoadToolkit,
     /// Terrain-Pinsel (Höhe, Textur, Foliage, Info, Mesh).
     TerrainBrushes,
     PythonConsole,
@@ -68,15 +70,15 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 12] = [
+    pub const MENU: [Tab; 13] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
+        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
-            Tab::FieldToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers => Some(WindowCategory::Map),
+            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers => Some(WindowCategory::Map),
             Tab::PlaceableToolkit => Some(WindowCategory::Building),
             _ => None,
         }
@@ -92,6 +94,7 @@ impl Tab {
             Tab::Material => "Material",
             Tab::MaterialList => "Materialliste",
             Tab::FieldToolkit => "Field Toolkit",
+            Tab::RoadToolkit => "Road Toolkit",
             Tab::PlaceableToolkit => "Placeable Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
             Tab::GroundTextures => "Ground Textures",
@@ -109,6 +112,7 @@ impl Tab {
             Tab::Material => icons::PALETTE,
             Tab::MaterialList => icons::SWATCHES,
             Tab::FieldToolkit => icons::PLANT,
+            Tab::RoadToolkit => icons::ROAD_HORIZON,
             Tab::PlaceableToolkit => icons::BARN,
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
             Tab::GroundTextures => icons::STACK,
@@ -663,7 +667,7 @@ mod tests {
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers], "Ground Textures unter Fenster → Map");
         assert!(WindowCategory::Vehicle.tabs().is_empty());
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();

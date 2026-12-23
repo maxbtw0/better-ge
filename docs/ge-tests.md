@@ -424,3 +424,15 @@ südlich davon (z ≈ −690).
 malen. T19b: Kreise mit reifem Weizen und reifen Zwiebeln sind zu sehen, die Map mit 12 Kanälen / 7 Typ-Kanälen
 funktioniert. Damit ist **verifiziert**: neuer FoliageType hinten angehängt, neue Einzeltyp-Density-Map und das
 Umschreiben auf mehr Typ-Kanäle („Limit erhöhen“) nimmt der GE an.
+
+## T20 – Road Toolkit (offen)
+
+`cargo run --release -p scene --example make_t20` erzeugt `tests/T20_roads/` aus T3 (alle Terrain-Dateien lokal, Speichern im
+Testordner ist erlaubt). Mitte bei Welt x −550, z −750: Hauptstraße mit Kurve, T-Kreuzung mit Abbiegestreifen, schräge
+X-Kreuzung, Kreisverkehr mit Feldweg, Gehweg, Leitplanke, Verkehrsinsel, Leitpfosten (falls `dist/prefabs/` vorhanden).
+1. Lädt die Map ohne Fehler und Warnungen (Konsole kopieren)?
+2. Sehen Fahrbahn, Linien und Übergänge an den Kreuzungen aus wie in Better GE (Deckkraft der Ränder, Reihenfolge der
+   Decals)?
+3. In GE speichern und in Better GE öffnen: Zeigt das Road Toolkit noch alle Straßen (JSON-Attribute erhalten)?
+4. Im Spiel: Fährt der Verkehr auf den neuen Straßen, biegt er ab und fährt er durch den Kreisel?
+5. Im Spiel: Mit Bodentextur Beton/Asphalt unter der Straße entstehen keine Reifenspuren?

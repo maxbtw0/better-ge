@@ -253,10 +253,12 @@ impl BetterGeApp {
                 gizmo_hover: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
+                roads: crate::road_overlay::RoadViewState::new(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
             field_toolkit: Default::default(),
+            road_toolkit: Default::default(),
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
@@ -1092,6 +1094,15 @@ impl BetterGeApp {
             }
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
+        let roads_open = self.layout.is_open(Tab::RoadToolkit);
+        let roads = &mut self.panels.viewport.roads;
+        if roads.toolkit_open != roads_open {
+            roads.toolkit_open = roads_open;
+            if !roads_open {
+                roads.draw = None;
+            }
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         let placeable_open = self.layout.is_open(Tab::PlaceableToolkit);
         let pv = &mut self.panels.viewport.placeables;
         if pv.toolkit_open != placeable_open {
@@ -1364,6 +1375,8 @@ impl BetterGeApp {
         }
         self.panels.field_toolkit.reset();
         self.panels.placeable_toolkit = Default::default();
+        self.panels.road_toolkit.reset();
+        self.panels.viewport.roads.reset();
         self.panels.viewport.fields.draw = None;
         self.panels.viewport.fields.invalidate();
         self.panels.viewport.brush.reset();
@@ -1560,6 +1573,7 @@ impl BetterGeApp {
         }
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
         if viewport.modal_transform.is_none() && !self.bench.as_ref().is_some_and(Bench::moving) && o.map.in_transaction() && !self.panels.material.holds_transaction() && !ctx.input(|i| i.pointer.any_down()) {
+            viewport.roads.flush(&mut o.map);
             o.map.commit_transaction();
         }
         if self.active_camera.sync(&mut o.map, &mut viewport.camera) {

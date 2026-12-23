@@ -261,3 +261,33 @@ except ValueError:
     pass";
     run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
 }
+
+#[test]
+fn road_api() {
+    let xml = r#"<i3D name="t" version="1.6"><Files></Files><Materials></Materials><Shapes></Shapes><Scene></Scene></i3D>"#;
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());
+    let src = "import betterGE as ge
+a = ge.createRoad([(-80, 0, 0), (0, 0, 0), (80, 0, 0)], settings={'width': 9, 'traffic': True, 'lines': {'centre_right': 'Solid'}})
+b = ge.createRoad([(0, 0, 4), (0, 0, 90)], 'Side')
+assert ge.getRoads() == [a, b]
+s = ge.getRoadSettings(a)
+assert s['width'] == 9 and s['lines']['centre_left'] == 'Dashed' and s['lines']['centre_right'] == 'Solid', s
+s['sections'].append({'kind': {'Island': {'width': 2, 'taper': 10, 'raised': True}}, 'side': 'Both', 'from': 0.2, 'to': 0.8})
+ge.setRoadSettings(a, {'sections': s['sections']})
+assert len(ge.getRoadSettings(a)['sections']) == 1 and ge.getRoadSettings(a)['width'] == 9
+kind, pos, arms = ge.getRoadJunctions()[0]
+assert kind == 'T-Kreuzung' and sorted(arms) == sorted([(a, True), (a, False), (b, True)]), (kind, arms)
+ge.setRoadNetwork({'junctions': [{'pos': pos, 'kind': 'Roundabout'}]})
+assert ge.getRoadJunctions()[0][0] == 'Kreisverkehr'
+roads, junctions, traffic = ge.generateRoads()
+assert (roads, junctions) == (2, 1) and traffic > 4
+ge.deleteRoad(b)
+assert ge.getRoads() == [a]
+for bad in ({'width': 'breit'}, {'kind': 'Autobahn'}):
+    try:
+        ge.setRoadSettings(a, bad)
+        raise AssertionError('kein Fehler')
+    except ValueError:
+        pass";
+    run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
+}

@@ -182,6 +182,16 @@ fn crossing_splines_make_an_x_junction() {
             let q = d * (k as f32 * 0.5);
             assert!(covers(&main, q) || covers(&side, q), "Loch bei {q} ({degrees}°)");
         }
+        // Eckausrundungen ragen weder auf die Gegenseite noch über den Bogen hinaus
+        let area = |t: &[[Vec3; 3]]| t.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).y * 0.5).sum::<f32>();
+        let radius = 8.0f32;
+        let angle = degrees.to_radians();
+        let sector = |a: f32| radius * radius / (a * 0.5).tan() - radius * radius * (std::f32::consts::PI - a) * 0.5;
+        let road = 6.0 * 2.0 * (120.0 - 3.75 / angle.sin());
+        let expected = road + 2.0 * (sector(angle) + sector(std::f32::consts::PI - angle));
+        let overlap = 2.0 * 45.0;
+        let got = area(&side);
+        assert!(got > expected - 5.0 && got < expected + overlap, "Fläche {got} statt {expected} ({degrees}°)");
         // Die Nebenstraße liegt nicht quer über der Hauptstraße
         assert!(!covers(&side, Vec2::ZERO));
         assert_eq!(traffic_groups(&map).len(), 1);
@@ -267,6 +277,19 @@ fn roundabout_has_ring_and_connected_traffic() {
     assert!(tris.iter().all(|t| (t[1] - t[0]).cross(t[2] - t[0]).y > -1e-4));
     let main = triangles(&map, part(&map, "road01", "surface").unwrap());
     assert!(!covers(&main, Vec2::ZERO), "Straße endet am Ring");
+    // Eckbogen (8 m) zwischen Straße und Ring (16 m): Mitte bei z = 11,75, innerhalb des Bogenkreises liegt nichts
+    let corner = Vec2::new((24.0f32 * 24.0 - 11.75 * 11.75).sqrt(), 11.75);
+    for k in 0..36 {
+        let q = corner + Vec2::from_angle(k as f32 * 0.1745) * 7.6;
+        if q.length() > 16.1 && q.x < corner.x && q.y > 3.75 {
+            assert!(!covers(&main, q), "Fahrbahn neben dem Eckbogen bei {q}");
+        }
+        let q = corner + (q - corner) * (8.4 / 7.6);
+        let toward_ring = (q - corner).dot(-corner) > 0.0;
+        if toward_ring && q.y * corner.x < q.x * corner.y && q.y > 3.9 && q.x < corner.x - 0.5 {
+            assert!(covers(&main, q) || covers(&tris, q), "Loch am Eckbogen bei {q}");
+        }
+    }
     assert!((map.terrain_height_at(0.0, 12.0).unwrap() - map.terrain_height_at(0.0, -12.0).unwrap()).abs() < 0.05);
     // Zurück zur Kreuzung entfernt den Ring
     j.kind = JunctionKind::Crossing;
@@ -358,7 +381,7 @@ fn sections_stay_within_their_range_and_skip_the_junction() {
     let mut road = map.road(main).unwrap();
     let path = map.road_path(main).unwrap();
     let t = |x: f32| path.t_at(x + 160.0);
-    let rail = SectionKind::Guardrail { offset: 0.8, model: String::new(), length: 4.0, turn: 0.0 };
+    let rail = SectionKind::Guardrail { offset: 0.8, model: String::new(), length: 4.0, turn: 0.0, shift: 0.0 };
     road.sections = vec![
         Section { kind: SectionKind::Sidewalk { width: 2.0, height: 0.15, paving: Paving::Slabs }, side: Side::Right, from: t(-60.0), to: t(60.0) },
         Section { kind: rail, side: Side::Left, from: t(-100.0), to: t(-50.0) },

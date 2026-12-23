@@ -204,7 +204,7 @@ fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface) -> Buf {
                         let r = m.mouth.clip(Vec2::new(q.x, q.z) - m.pos, m.dir);
                         (q.x, q.z) = (r.x + m.pos.x, r.y + m.pos.y);
                         if !matches!(m.mouth, Mouth::Centre) {
-                            alpha *= ((m.mouth.distance(r) + OVERLAP) / 0.4).clamp(0.0, 1.0);
+                            alpha *= ((m.mouth.distance(r) + OVERLAP) / 0.5).clamp(0.0, 1.0);
                         }
                     }
                     // Textur an der wahren Lage, damit abgeschnittene Punkte nichts verzerren
@@ -235,7 +235,10 @@ fn bands(p: &Plan, s: f32, tex: &Surface) -> Vec<Vec<(f32, f32, f32)>> {
     // Randband: außen durchsichtig
     let rim = |side: usize| -> Vec<(f32, f32, f32)> {
         let base = x[side] + flare[side];
+        // An Einmündungen läuft der Belag weiter, sonst läge der Randstreifen mitten auf der Fahrbahn
+        let open = p.gaps.iter().any(|g| g.side == side && s > g.s0 - 0.3 && s < g.s1 + 0.3);
         let at = |k: f32| match tex.edge {
+            Some(_) if open => inner[side] + (inner[1 - side] - inner[side]) * edge / total * (1.0 - k),
             Some([outer, inside]) => outer + (inside - outer) * k,
             None => [r0, r1][side] + (inner[side] - [r0, r1][side]) * k,
         };
@@ -709,7 +712,7 @@ fn posts(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, offset: f32, 
     out
 }
 
-fn rail_models(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, offset: f32, length: f32, turn: f32) -> Vec<(Vec3, f32)> {
+fn rail_models(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, offset: f32, [length, turn, shift]: [f32; 3]) -> Vec<(Vec3, f32)> {
     let mut out = Vec::new();
     let length = length.clamp(0.2, 100.0);
     for &side in x.side.indices() {
@@ -729,7 +732,8 @@ fn rail_models(p: &Plan, junctions: &[JunctionInfo], x: &super::Section, offset:
                 }
                 let end = point(p, hi, SIGN[side] * place(hi), 0.0);
                 let d = Vec2::new(end.x - start.x, end.z - start.z) * -SIGN[side];
-                out.push(((start + end) * 0.5, yaw(d) + turn));
+                let along = d.normalize_or_zero() * shift;
+                out.push(((start + end) * 0.5 - Vec3::new(along.x, 0.0, along.y), yaw(d) + turn));
                 s = hi;
             }
         }
@@ -762,8 +766,8 @@ pub(crate) fn build_road(layout: &Layout, index: usize, net: &Network) -> RoadMe
                 push(format!("guardrail{n:02}"), PartKind::Rail, vec![(Mat::Rail, rail)]);
                 push(format!("guardrail{n:02}Collision"), PartKind::RailCollision, vec![(Mat::Rail, hull)]);
             }
-            SectionKind::Guardrail { offset, model, length, turn } => {
-                instances.push(Instances { name: format!("guardrail{n:02}"), model: model.clone(), places: rail_models(p, junctions, x, *offset, *length, *turn) });
+            SectionKind::Guardrail { offset, model, length, turn, shift } => {
+                instances.push(Instances { name: format!("guardrail{n:02}"), model: model.clone(), places: rail_models(p, junctions, x, *offset, [*length, *turn, *shift]) });
             }
             SectionKind::Posts { offset, spacing, closer_in_curves, model } if !model.is_empty() => {
                 instances.push(Instances { name: format!("posts{n:02}"), model: model.clone(), places: posts(p, junctions, x, *offset, *spacing, *closer_in_curves) });
@@ -802,8 +806,8 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
     let mut plan = Plan { road, path, h, medians: vec![], outer: vec![], flares: vec![], gaps: vec![], nodes: vec![] };
     for arm in &j.arms {
         let p = &layout.plans[arm.road];
-        let ends = p.flares.iter().filter(|f| (f.at - arm.s).abs() < 0.01 && f.out == arm.out).map(|f| f.end() - (outer * outer - p.half() * p.half()).max(1.0).sqrt());
-        let half = p.half() + ends.fold(0.0, f32::max);
+        let flare = p.flares.iter().filter(|f| (f.at - arm.s).abs() < 0.01 && f.out == arm.out).map(|f| f.full).fold(0.0, f32::max);
+        let half = p.half() + flare;
         let (s, _) = plan.path.project(j.pos + arm.dir * r);
         let reach = (half / outer).min(1.5).asin_or_quarter() * r;
         plan.gaps.push(super::layout::Gap { s0: s - reach, s1: s + reach, side: 1 });
@@ -815,7 +819,7 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
     if !l.is_empty() {
         out.parts.push(Part { name: "markings".into(), kind: PartKind::Lines, subsets: l });
     }
-    out.parts.push(Part { name: "island".into(), kind: PartKind::Solid, subsets: vec![(Mat::Paving, centre_island(j, outer - width - 0.2))] });
+    out.parts.push(Part { name: "island".into(), kind: PartKind::Solid, subsets: vec![(Mat::Paving, centre_island(j, outer - width + 0.1))] });
     out
 }
 

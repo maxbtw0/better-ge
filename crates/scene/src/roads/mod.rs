@@ -20,7 +20,7 @@ mod traffic;
 
 use serde::{Deserialize, Serialize};
 
-pub use build::{GenerateReport, RoadRef, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
+pub use build::{guardrail_model, GenerateReport, RoadOverview, RoadRef, RoadShape, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
 pub use layout::{Arm, JunctionInfo, Turn};
 pub use path::Path;
 
@@ -149,7 +149,8 @@ pub enum Paving {
 pub enum SectionKind {
     Sidewalk { width: f32, height: f32, paving: Paving },
     /// `model` leer = erzeugte Leitplanke, sonst Elemente der Länge `length` aneinander, um `turn` Grad gedreht.
-    Guardrail { offset: f32, model: String, length: f32, turn: f32 },
+    /// `shift`: Mitte des Modells längs vor seinem Ursprung (m).
+    Guardrail { offset: f32, model: String, length: f32, turn: f32, #[serde(default)] shift: f32 },
     /// `model`: i3d wie in `<File filename>`; leer = keine Pfosten.
     Posts { offset: f32, spacing: f32, closer_in_curves: bool, model: String },
     /// Mittelinsel: Die Fahrbahn wird um `width` breiter. Erhöht (Bordstein) oder als Sperrfläche.
@@ -157,6 +158,23 @@ pub enum SectionKind {
 }
 
 impl SectionKind {
+    /// Übliche Werte; `Posts` ohne Modell, weil es von der Map abhängt.
+    pub fn sidewalk() -> Self {
+        Self::Sidewalk { width: 1.8, height: 0.14, paving: Paving::Slabs }
+    }
+
+    pub fn guardrail() -> Self {
+        Self::Guardrail { offset: 0.7, model: String::new(), length: 4.0, turn: 0.0, shift: 0.0 }
+    }
+
+    pub fn posts() -> Self {
+        Self::Posts { offset: 0.5, spacing: 50.0, closer_in_curves: true, model: String::new() }
+    }
+
+    pub fn island() -> Self {
+        Self::Island { width: 2.5, taper: 20.0, raised: true }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Sidewalk { .. } => "Gehweg",

@@ -36,7 +36,13 @@ pub fn group_frame(ui: &mut egui::Ui, theme: &Theme, gap: f32, title: &str, add:
 
 fn row_label(ui: &mut egui::Ui, width: f32, label: &str, hint: &str) {
     let size = [width, ui.spacing().interact_size.y];
-    let r = ui.add_sized(size, egui::Label::new(RichText::new(label).weak()).truncate());
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    let r = ui
+        .allocate_ui_with_layout(size.into(), left, |ui| {
+            ui.set_min_size(size.into());
+            ui.add(egui::Label::new(RichText::new(label).weak()).truncate())
+        })
+        .inner;
     if !hint.is_empty() {
         r.on_hover_text(hint);
     }

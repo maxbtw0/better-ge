@@ -54,6 +54,7 @@ pub struct ViewportState {
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
+    pub roads: crate::road_overlay::RoadViewState,
     /// Placeable Toolkit: Areas im Viewport.
     pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
@@ -214,13 +215,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             }
             _ => false,
         };
+    // Road Toolkit: Zeichnen, Abschnitte ziehen, Kreuzung wählen
+    let tool_consumed = tool_consumed
+        || match open.as_deref_mut() {
+            Some(o) if !modal_consumed && shortcuts_enabled && st.loading.is_none() => {
+                let blocked = st.navigating || st.placing || st.gizmo_drag.is_some() || st.splines.drag.is_some();
+                st.roads.input(ui, o, &view, &resp, tool_keys, blocked)
+            }
+            _ => false,
+        };
+    let drawing = st.fields.draw.is_some() || st.roads.draw.is_some();
     // ---- Strg+B: Auswahl an die angeklickte Stelle setzen (vor Gizmo und Picking)
     if let (Some(k), Some(o)) = (tool_keys, open.as_deref()) {
         if !modal_consumed && st.loading.is_none() && k.take(ui.ctx(), Command::PlaceAtClick) {
             st.placing = !o.map.selection.is_empty();
         }
     }
-    if st.fields.draw.is_some() || modal_consumed {
+    if drawing || modal_consumed {
         st.placing = false;
     }
     let tool_consumed = tool_consumed
@@ -248,7 +259,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     let spline_consumed = !modal_consumed && !tool_consumed
         && (st.splines.drag.is_some() || (!gizmo_consumed && st.gizmo_hover.is_none() && !st.navigating))
         && match open.as_deref_mut() {
-            Some(o) if shortcuts_enabled && st.loading.is_none() => st.splines.input(ui, o, &view, &resp, tool_keys),
+            Some(o) if shortcuts_enabled && st.loading.is_none() => st.splines.input(ui, o, &view, &resp, tool_keys, &mut st.roads),
             _ => false,
         };
     let gizmo_consumed = gizmo_consumed || spline_consumed;
@@ -409,6 +420,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if let Some(o) = open.as_deref_mut() {
         st.brush.prepare(o);
         st.fields.paint(&painter, o, &view);
+        st.roads.paint(&painter, o, &view, theme.accent.c());
         st.placeables.paint(&painter, o, &view);
         st.brush.paint(&painter, o, &view, theme.accent.c());
         st.splines.paint(&painter, &o.map, &view);
@@ -422,7 +434,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 transform.draw_guides(&painter, &view);
             }
             badge(inset.left_bottom(), Align2::LEFT_BOTTOM, format!("{} · {} übernehmen · {} abbrechen", transform.label(), keys.text(Command::ApplyTransform), keys.text(Command::GizmoCancel)));
-        } else if st.fields.draw.is_none() {
+        } else if !drawing {
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
@@ -466,7 +478,7 @@ fn modal_input(
         }
         return true;
     }
-    let allowed = shortcuts_enabled && st.blender_transforms && st.loading.is_none() && st.fields.draw.is_none() && ui.input(|i| i.focused);
+    let allowed = shortcuts_enabled && st.blender_transforms && st.loading.is_none() && st.fields.draw.is_none() && st.roads.draw.is_none() && ui.input(|i| i.focused);
     if !allowed {
         let cancelled = st.modal_transform.take().is_some();
         if cancelled {
@@ -701,6 +713,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            roads: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -782,6 +795,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            roads: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -941,6 +955,101 @@ mod tests {
         assert_eq!(h.o.map.selection.nodes(), [f.node]);
         assert!(h.o.map.undo());
         assert!(h.o.map.field_set().root.is_none(), "ein Undo-Schritt entfernt Feld und Wurzel");
+    }
+
+    /// Road Toolkit: 512 m ebenes Terrain, Werkzeug offen.
+    fn road_harness() -> Harness {
+        let mut h = Harness::new();
+        let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="data/dem.png"/></Files><Materials></Materials><Shapes></Shapes>
+<Scene><TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="2"/></Scene></i3D>"#;
+        let mut map = scene::MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), Some("D:/maps/t/t.i3d".into()), scene::PathConfig::with_game_dir("G:/game"));
+        map.attach_heightmap(terrain::Grid::new(257, 257));
+        h.o.terrain = Some(std::sync::Arc::new(render::terrain::TerrainData::new(257, 257, vec![0; 257 * 257], 255.0, 2.0, render::glam::Mat4::IDENTITY)));
+        h.o.map = map;
+        h.st.camera.look_at(Vec3::new(0.0, 160.0, 60.0), Vec3::ZERO);
+        h.st.roads = crate::road_overlay::RoadViewState::new();
+        h.st.roads.toolkit_open = true;
+        h.run(Vec::new());
+        h
+    }
+
+    fn draw_road(h: &mut Harness, points: &[(f32, f32)]) {
+        h.st.roads.draw = Some(Default::default());
+        for &(x, z) in points {
+            let p = h.screen(Vec3::new(x, 0.0, z));
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, PointerButton::Primary, true);
+            h.button(p, PointerButton::Primary, false);
+        }
+        h.key(egui::Key::Enter);
+        assert!(h.st.roads.draw.is_none());
+    }
+
+    #[test]
+    fn drawn_roads_snap_to_each_other_and_undo_in_one_step() {
+        let mut h = road_harness();
+        draw_road(&mut h, &[(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)]);
+        assert_eq!(h.o.map.roads().len(), 1);
+        // 5 m neben der Achse geklickt: rastet auf der Achse ein und bildet eine T-Kreuzung
+        draw_road(&mut h, &[(20.0, -5.0), (20.0, -40.0)]);
+        let j = h.o.map.road_junctions();
+        assert_eq!((j.len(), j[0].label()), (1, "T-Kreuzung"));
+        assert!(j[0].pos.distance(Vec2::new(20.0, 0.0)) < 1.0, "{}", j[0].pos);
+        let root = h.o.map.roads_root().unwrap();
+        assert_eq!(h.o.map.children(root).len(), 3, "Splines und zwei erzeugte Straßen (Live-Vorschau)");
+        // Klick auf den Kreuzungspunkt wählt sie, die Auswahl der Straße bleibt
+        let selected = h.o.map.selection.nodes().to_vec();
+        let p = h.screen(Vec3::new(j[0].pos.x, 0.0, j[0].pos.y));
+        h.run(vec![egui::Event::PointerMoved(p)]);
+        h.button(p, PointerButton::Primary, true);
+        h.button(p, PointerButton::Primary, false);
+        assert!(h.st.roads.junction.is_some_and(|q| q.distance(j[0].pos) < 0.1));
+        assert_eq!(h.o.map.selection.nodes(), selected);
+        assert!(h.o.map.undo());
+        assert_eq!((h.o.map.roads().len(), h.o.map.road_junctions().len()), (1, 0));
+        assert!(h.o.map.undo());
+        assert!(h.o.map.roads_root().is_none());
+    }
+
+    #[test]
+    fn road_sections_are_dragged_by_their_ends_and_as_a_whole() {
+        use scene::roads::{Section, SectionKind, Side};
+        let mut h = road_harness();
+        draw_road(&mut h, &[(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)]);
+        let node = h.o.map.roads()[0].node;
+        let path = h.o.map.road_path(node).unwrap();
+        let mut road = h.o.map.road(node).unwrap();
+        road.sections.push(Section { kind: SectionKind::sidewalk(), side: Side::Right, from: path.t_at(20.0), to: path.t_at(50.0) });
+        h.o.map.set_road(node, &road).unwrap();
+        let range = |h: &Harness| {
+            let x = &h.o.map.road(node).unwrap().sections[0];
+            [path.s_at(x.from), path.s_at(x.to)]
+        };
+        let drag = |h: &mut Harness, from: f32, to: f32| {
+            // Streifen 1 m neben dem Fahrbahnrand, rechts der Spline = +z
+            let at = |h: &Harness, s: f32| h.screen(Vec3::new(s - 60.0, 0.15, 4.75));
+            let (a, b) = (at(h, from), at(h, to));
+            h.press_and_move(a, b);
+            h.button(b, PointerButton::Primary, false);
+        };
+        let near = |r: [f32; 2], want: [f32; 2]| assert!((r[0] - want[0]).abs() < 1.0 && (r[1] - want[1]).abs() < 1.0, "{r:?} statt {want:?}");
+        drag(&mut h, 50.0, 90.0);
+        near(range(&h), [20.0, 90.0]);
+        assert_eq!(h.st.roads.section, Some(0));
+        let sidewalk = |h: &Harness| h.o.map.nodes().iter().any(|&n| h.o.map.name(n) == "sidewalk01");
+        assert!(sidewalk(&h), "Vorschau beim Loslassen");
+        drag(&mut h, 20.0, 40.0);
+        near(range(&h), [40.0, 90.0]);
+        drag(&mut h, 60.0, 45.0);
+        near(range(&h), [25.0, 75.0]);
+        // Anfang nicht hinter das Ende
+        drag(&mut h, 25.0, 110.0);
+        near(range(&h), [73.0, 75.0]);
+        for want in [[25.0, 75.0], [40.0, 90.0], [20.0, 90.0], [20.0, 50.0]] {
+            assert!(h.o.map.undo());
+            near(range(&h), want);
+        }
+        assert!(!sidewalk(&h));
     }
 
     /// Terrain-Pinsel: Harness mit 64-m-Terrain (Heightmap im Dokument und als CPU-Kopie), Höhen-Reiter aktiv.

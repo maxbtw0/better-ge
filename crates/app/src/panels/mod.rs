@@ -8,6 +8,7 @@ pub mod ground_textures;
 pub mod material;
 pub mod placeable_toolkit;
 pub mod python;
+pub mod road_toolkit;
 pub mod scenegraph;
 pub mod terrain_brush;
 pub mod viewport;
@@ -59,6 +60,7 @@ pub struct PanelState {
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
     pub field_toolkit: field_toolkit::FieldToolkitState,
+    pub road_toolkit: road_toolkit::RoadToolkitState,
     pub placeable_toolkit: placeable_toolkit::PlaceableToolkitState,
     pub ground_textures: ground_textures::GroundTexturesState,
     pub foliage_layers: foliage_layers::FoliageLayersState,
@@ -204,6 +206,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::FoliageLayers => foliage_layers::ui(ui, &mut st.foliage_layers, st.open.as_mut(), &st.theme),
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();
                 placeable_toolkit::ui(ui, &mut st.placeable_toolkit, &mut st.viewport.placeables, st.open.as_mut(), &st.theme, self.requests, dragging)

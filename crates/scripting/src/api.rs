@@ -35,6 +35,12 @@
 //! | `addFoliageType(name, xml, layer=None, size=2048, type_channels=0)` | FoliageType anlegen; `layer=None` = neue Density Map; Fehler beim Typ-Limit |
 //! | `removeFoliageType(name)`, `setFoliageChannels(layer, typeChannels, stateChannels)` | Typ löschen (Indizes rücken nach), Layer umbauen („Limit erhöhen“) |
 //! | `setGroundTextureFile(layer, slot, filename)` | `slot` = `diffuse`/`normal`/`height`/`displacement` eines `<Layer>` (`filename=None` entfernt) |
+//! | `getRoads()`, `deleteRoad(n)` | Generierungs-Splines des Road Toolkit; löscht Spline und erzeugte Straße |
+//! | `createRoad(points, kind="Main", lanes=2, settings=None)` | Straße durch Weltpunkte `[(x, y, z), …]`; `kind` = `Main`/`Side`/`Track`, `settings` überschreibt die Vorgaben |
+//! | `getRoadSettings(n)`, `setRoadSettings(n, settings)` | Einstellungen als dict (Breite, Belag, Linien, Abschnitte …); beim Setzen genügen die geänderten Einträge |
+//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge und Kreuzungseinstellungen als dict |
+//! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
+//! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
@@ -732,6 +738,116 @@ fn set_foliage_channels(layer: usize, type_channels: u32, state_channels: u32) -
     ctx(|c| c.map.set_foliage_channels(layer, type_channels, state_channels).map_err(err))
 }
 
+// ------------------------------------------------------------------ Straßen (Road Toolkit)
+
+/// Rust-Einstellungen als Python-Objekt.
+fn to_py<T: serde::Serialize>(py: Python<'_>, v: &T) -> PyResult<Py<PyAny>> {
+    let text = serde_json::to_string(v).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    Ok(py.import("json")?.call_method1("loads", (text,))?.unbind())
+}
+
+/// `base` mit den Einträgen aus dem Python-dict `changes` überschrieben (verschachtelt).
+fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: Option<&Bound<'_, PyAny>>) -> PyResult<T> {
+    fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+        match (a, b) {
+            (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                for (k, v) in b {
+                    merge(a.entry(k).or_insert(serde_json::Value::Null), v);
+                }
+            }
+            (a, b) => *a = b,
+        }
+    }
+    let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Straßen-Einstellungen: {e}"));
+    let mut value = serde_json::to_value(base).map_err(invalid)?;
+    if let Some(c) = changes {
+        let text: String = c.py().import("json")?.call_method1("dumps", (c,))?.extract()?;
+        merge(&mut value, serde_json::from_str(&text).map_err(invalid)?);
+    }
+    serde_json::from_value(value).map_err(invalid)
+}
+
+fn road_settings(c: &Context<'_>, n: usize) -> PyResult<(NodeId, scene::roads::Road)> {
+    let id = node(c, n)?;
+    let road = c.map.road(id).ok_or_else(|| PyValueError::new_err(format!("{n} ist keine Straßen-Spline")))?;
+    Ok((id, road))
+}
+
+#[pyfunction(name = "getRoads")]
+fn get_roads() -> PyResult<Vec<usize>> {
+    ctx(|c| Ok(c.map.roads().iter().map(|r| r.node.index()).collect()))
+}
+
+#[pyfunction(name = "createRoad")]
+#[pyo3(signature = (points, kind="Main", lanes=2, settings=None))]
+fn create_road(points: Vec<V3>, kind: &str, lanes: u8, settings: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
+    ctx(|c| {
+        let kind = match kind {
+            "Main" => scene::roads::RoadKind::Main,
+            "Side" => scene::roads::RoadKind::Side,
+            "Track" => scene::roads::RoadKind::Track,
+            _ => return Err(PyValueError::new_err("kind: Main, Side oder Track")),
+        };
+        let road = merged(&scene::roads::Road::preset(kind, lanes), settings.as_ref())?;
+        let points: Vec<Vec3> = points.into_iter().map(Vec3::from).collect();
+        c.map.create_road(&points, &road).map(|n| n.index()).map_err(err)
+    })
+}
+
+#[pyfunction(name = "getRoadSettings")]
+fn get_road_settings(py: Python<'_>, n: usize) -> PyResult<Py<PyAny>> {
+    ctx(|c| to_py(py, &road_settings(c, n)?.1))
+}
+
+#[pyfunction(name = "setRoadSettings")]
+fn set_road_settings(n: usize, settings: Bound<'_, PyAny>) -> PyResult<()> {
+    ctx(|c| {
+        let (id, road) = road_settings(c, n)?;
+        let new = scene::roads::Road { id: road.id, ..merged(&road, Some(&settings))? };
+        c.map.set_road(id, &new).map_err(err)
+    })
+}
+
+#[pyfunction(name = "getRoadNetwork")]
+fn get_road_network(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    ctx(|c| to_py(py, &c.map.road_network()))
+}
+
+#[pyfunction(name = "setRoadNetwork")]
+fn set_road_network(settings: Bound<'_, PyAny>) -> PyResult<()> {
+    ctx(|c| {
+        let new = merged(&c.map.road_network(), Some(&settings))?;
+        c.map.set_road_network(&new).map_err(err)
+    })
+}
+
+#[pyfunction(name = "getRoadJunctions")]
+fn get_road_junctions() -> PyResult<Vec<(String, (f32, f32), Vec<(usize, bool)>)>> {
+    ctx(|c| {
+        let roads = c.map.roads();
+        let arms = |j: &scene::roads::JunctionInfo| j.arms.iter().map(|a| (roads[a.road].node.index(), a.out > 0.0)).collect();
+        Ok(c.map.road_junctions().iter().map(|j| (j.label().to_string(), (j.pos.x, j.pos.y), arms(j))).collect())
+    })
+}
+
+#[pyfunction(name = "generateRoads")]
+#[pyo3(signature = (nodes=None, ground=true))]
+fn generate_roads(nodes: Option<Vec<usize>>, ground: bool) -> PyResult<(usize, usize, usize)> {
+    ctx(|c| {
+        let nodes = nodes.map(|n| n.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()).transpose()?;
+        let r = c.map.generate_roads(nodes.as_deref(), ground).map_err(err)?;
+        Ok((r.roads, r.junctions, r.traffic))
+    })
+}
+
+#[pyfunction(name = "deleteRoad")]
+fn delete_road(n: usize) -> PyResult<()> {
+    ctx(|c| {
+        let (id, _) = road_settings(c, n)?;
+        c.map.delete_road(id).map_err(err)
+    })
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -747,6 +863,15 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         )* };
     }
     add!(
+        get_roads,
+        create_road,
+        get_road_settings,
+        set_road_settings,
+        get_road_network,
+        set_road_network,
+        get_road_junctions,
+        generate_roads,
+        delete_road,
         get_selection,
         set_selection,
         sort_by_hierarchy,

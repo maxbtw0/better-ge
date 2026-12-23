@@ -9,7 +9,7 @@ use super::{Control, Junction, JunctionKind, LineStyle, Network, Road, RoadKind,
 /// Zwei Straßen mit mehr Höhenunterschied kreuzen sich nicht (Brücke, m).
 const LEVEL_GAP: f32 = 4.0;
 /// Überlappung einer Zufahrt mit der durchgehenden Straße (m).
-pub(crate) const OVERLAP: f32 = 0.6;
+pub(crate) const OVERLAP: f32 = 1.0;
 /// Länge des Höhenausgleichs vor Kreuzungen (m).
 const HEIGHT_BLEND: f32 = 25.0;
 /// Abstand der Wartelinie vom Rand der durchgehenden Straße (m).
@@ -83,27 +83,43 @@ pub(crate) struct Flare {
     pub at: f32,
     pub out: f32,
     pub side: usize,
-    corner: f32,
-    tangent: f32,
+    /// Hier beginnt der Bogen, davor gilt die normale Breite.
+    end: f32,
+    /// Ab hier zur Mitte hin liegt der Rand in der anderen Fahrbahn; volle Breite `full`.
+    bend: f32,
+    pub full: f32,
     radius: f32,
-    cos: f32,
 }
 
 impl Flare {
+    /// Bogen zwischen dem Rand der Zufahrt und einer Geraden im Winkel mit Kosinus `cos`.
+    fn line(arm: &Arm, side: usize, corner: f32, tangent: f32, radius: f32, cos: f32) -> Flare {
+        // Bei spitzem Winkel hängt der Bogen über: Er beginnt erst dort, wo er am weitesten zur Kreuzung reicht
+        let bend = corner + if cos > 0.0 { tangent - radius } else { tangent * cos };
+        Flare { at: arm.s, out: arm.out, side, end: corner + tangent, bend, full: radius * (1.0 + cos), radius }
+    }
+
+    /// Bogen zwischen dem Rand der Zufahrt (`half` neben der Achse) und einem Kreisel mit Außenradius `ring`.
+    fn ring(arm: &Arm, side: usize, half: f32, ring: f32, radius: f32) -> Flare {
+        let end = ((ring + radius).powi(2) - (half + radius).powi(2)).max(1.0).sqrt();
+        let k = ring / (ring + radius);
+        Flare { at: arm.s, out: arm.out, side, end, bend: end * k, full: (half + radius) * k - half, radius }
+    }
+
     fn at_distance(&self, d: f32) -> f32 {
-        let u = d - self.corner;
-        if u >= self.tangent || d < -1.0 {
+        // Vor der Mitte liegt die Zufahrt gegenüber, die nicht mit breiter werden darf
+        if d >= self.end || d < 0.05 {
             0.0
-        } else if u <= self.tangent * self.cos {
-            self.radius * (1.0 + self.cos)
+        } else if d <= self.bend {
+            self.full
         } else {
-            self.radius - (self.radius * self.radius - (self.tangent - u).powi(2)).max(0.0).sqrt()
+            self.radius - (self.radius * self.radius - (self.end - d).powi(2)).max(0.0).sqrt()
         }
     }
 
     /// Abstand von der Mitte, ab dem die Straße ihre normale Breite hat.
     pub fn end(&self) -> f32 {
-        self.corner + self.tangent
+        self.end
     }
 }
 
@@ -314,6 +330,7 @@ impl Plan {
         for f in &self.flares {
             let n = (f.end() / 0.4).ceil() as usize;
             out.extend((0..=n).map(|k| f.at + f.out * f.end() * k as f32 / n.max(1) as f32));
+            out.extend([f.bend, f.bend + 0.06].map(|d| f.at + f.out * d));
         }
         for g in &self.gaps {
             out.extend([g.s0, g.s1]);
@@ -666,10 +683,7 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
         for arm in &mut j.arms {
             for side in 0..2 {
                 let half = plans[arm.road].core(arm.s + arm.out * (ring + radius), side);
-                // Tangente an den Kreis statt an eine Gerade: Ecke dort, wo der Rand den Ring trifft
-                let corner = (ring * ring - half * half).max(1.0).sqrt();
-                let r = radius.min(ring * 0.6);
-                plans[arm.road].flares.push(Flare { at: arm.s, out: arm.out, side, corner, tangent: r, radius: r, cos: 0.0 });
+                plans[arm.road].flares.push(Flare::ring(arm, side, half, ring, radius));
             }
             arm.mouth = Some(Mouth::Circle { radius: ring });
             arm.cut = ring;
@@ -712,7 +726,7 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
             let tan = (angle * 0.5).tan();
             let tangent = (radius / tan).min((room(arm) - corner).max(1.0)).min(room(other).max(1.0));
             let r = tangent * tan;
-            plans[arm.road].flares.push(Flare { at: arm.s, out: arm.out, side, corner, tangent, radius: r, cos });
+            plans[arm.road].flares.push(Flare::line(arm, side, corner, tangent, r, cos));
             cut = cut.max((edge + STOP_DISTANCE) / sin);
             if other.through {
                 let along = corner * cos + half * sin + tangent;

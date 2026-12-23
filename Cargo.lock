@@ -3249,6 +3249,8 @@ dependencies = [
  "i3dxml",
  "pyo3",
  "scene",
+ "serde",
+ "serde_json",
  "shapes",
  "terrain",
 ]

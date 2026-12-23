@@ -17,6 +17,7 @@ use crate::gizmo::View;
 use crate::keybinds::{Command, Keybinds};
 use crate::panels::OpenMap;
 use crate::picking::Ray;
+use crate::road_overlay::{PointStep, RoadViewState};
 
 /// Fangradius der Punkte in Bildschirmpunkten.
 pub const PICK_PX: f32 = 8.0;
@@ -199,7 +200,7 @@ impl PointDrag {
 impl SplineViewState {
     /// Eingabe: Hover, Ziehen starten/aktualisieren/beenden. `true`, wenn die Maus einem Punkt gehört
     /// (kein Picking, kein Gizmo).
-    pub fn input(&mut self, ui: &egui::Ui, o: &mut OpenMap, view: &View, resp: &egui::Response, keys: Option<&Keybinds>) -> bool {
+    pub fn input(&mut self, ui: &egui::Ui, o: &mut OpenMap, view: &View, resp: &egui::Response, keys: Option<&Keybinds>, roads: &mut RoadViewState) -> bool {
         let (pointer, pressed, down, cancel, shift) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
@@ -219,14 +220,19 @@ impl SplineViewState {
                 d.cancelled = true;
             }
             if down && !d.cancelled {
-                if let Some(target) = pointer.and_then(|p| d.target(view, p)) {
-                    if let Err(e) = apply_drag(&mut o.map, d, target) {
-                        tracing::error!("Spline-Punkt verschieben: {e}");
+                if let Some(mut target) = pointer.and_then(|p| d.target(view, p)) {
+                    if !d.vertical {
+                        roads.point_step(&mut o.map, d.handle, PointStep::Target(&mut target));
+                    }
+                    match apply_drag(&mut o.map, d, target) {
+                        Ok(()) => roads.point_step(&mut o.map, d.handle, PointStep::Moved),
+                        Err(e) => tracing::error!("Spline-Punkt verschieben: {e}"),
                     }
                 }
             }
             if !down {
                 if !d.cancelled {
+                    roads.point_step(&mut o.map, d.handle, PointStep::Released);
                     o.map.commit_transaction();
                 }
                 self.drag = None;

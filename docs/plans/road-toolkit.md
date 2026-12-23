@@ -1,0 +1,34 @@
+# Road Toolkit
+
+Fenster → Map → Road Toolkit. Straßen entstehen aus einer Generierungs-Spline und bleiben darüber jederzeit
+bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crates/scene/src/roads/`, Viewport:
+`crates/app/src/road_overlay.rs`, Fenster: `crates/app/src/panels/road_toolkit.rs`.
+
+## Aufbau in der Szene
+- `map` → `roads` (wird angelegt, falls nötig). Einstellungen liegen als JSON (nur ASCII) in UserAttributes:
+  `roads.roadToolkit` = Netz (Linksverkehr, eigene Beläge, Kreuzungen), `roads/splines/<name>.road` = Straße.
+- Erzeugt wird in direkte Kinder von `roads` (`roadSource` = Straßen-ID, bei Kreiseln `roadJunction` = Mitte).
+- Entscheidungen des Nutzers: Eine verschobene Straße springt beim Generieren an die Spline zurück. Hängt sie woanders
+  im Scenegraph, bleibt sie unberührt und es entsteht eine neue. Das Gelände wird nur beim Generieren angepasst und nie
+  zurückgesetzt.
+- Verkehrs-Splines liegen unter dem Node mit `onCreate = TrafficSystem.onCreate` (Präfix `roadToolkit_`), weil das
+  Spiel sie nur dort liest **[verifiziert an mapUS]**. Fehlt der Node, entsteht er unter `gameplay`.
+
+## Bausteine
+- **Fahrbahn und Linien:** terrainDecal-Meshes wie im Basegame (`vertexPaintShader`, Variation
+  `alphaNoise_terrainFormat`, decalLayer 1 bzw. 2). Vorhandene Materialien `road_*_mat` werden wiederverwendet,
+  Anpassungen im Material-Fenster bleiben also erhalten.
+- **Kreuzungen:** Straßenende auf einer anderen Straße → T, zwei Straßen schneiden sich → X, beliebiger Winkel. Die
+  höhere Straßenart läuft durch. Links-/Rechtsabbieger je Zufahrt, Bauart Kreisverkehr. Die Einstellungen finden ihre
+  Kreuzung über die Lage (25 m) wieder.
+- **Abschnitte:** Gehweg, Leitplanke, Leitpfosten, Verkehrsinsel. Beginn und Ende zählen in Edit Points der Spline und
+  sind im Viewport ziehbar.
+- **Beläge:** Basegame-Beläge oder eigene. Im Editor zieht man auf dem Bild die Bänder für Fahrbahn, Seiten- und
+  Mittelstreifen. Eigene Beläge merkt sich zusätzlich `%APPDATA%/bettereditor/road_surfaces.json`.
+- **Leitpfosten:** Standardmodell aus `prefabs/leitpfosten/` neben der EXE oder im Einstellungsordner („Deutsche
+  Straßen Leitpfosten“ von **SbSh**). Es wird in den Map-Ordner kopiert (`roads/leitpfosten/`). Das Prefab nennt keine
+  Lizenz zur Weitergabe, deshalb liegt es weder im Repo noch im Installer. Modelle sind je Abschnitt austauschbar.
+
+## Offen
+- GE-/Spieltest T20 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
+- Brücken und Tunnel.
