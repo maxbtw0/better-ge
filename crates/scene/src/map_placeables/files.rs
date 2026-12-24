@@ -6,8 +6,8 @@ use i3dxml::Document;
 
 use super::err;
 use crate::document::MapDocument;
-use crate::history::{XmlDelta, XmlTarget};
 use crate::paths::{contains, mod_root, same_file};
+use crate::xml_files::{file_key, XmlFile};
 use crate::{PathConfig, SceneError};
 
 type Result<T> = std::result::Result<T, SceneError>;
@@ -23,8 +23,6 @@ pub enum MapFile {
 }
 
 impl MapFile {
-    pub const ALL: [MapFile; 3] = [MapFile::Placeables, MapFile::Map, MapFile::ModDesc];
-
     fn root_tag(self) -> &'static str {
         match self {
             MapFile::Placeables => "placeables",
@@ -34,40 +32,24 @@ impl MapFile {
     }
 }
 
-/// Eine geladene XML-Datei, verlustfrei.
-pub struct XmlFile {
-    pub path: PathBuf,
-    pub(crate) doc: Document,
-    pub dirty: bool,
-    /// Liegt im Spielordner und wird nie beschrieben.
-    pub read_only: bool,
-}
-
-impl XmlFile {
-    pub fn doc(&self) -> &Document {
-        &self.doc
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct MapFiles {
-    files: [Option<XmlFile>; 3],
-    searched: bool,
+    placeables: Option<XmlFile>,
+    map: Option<XmlFile>,
+    /// i3d, zu der gesucht wurde.
+    searched: Option<PathBuf>,
     /// Gefundene, aber nicht lesbare Dateien.
     pub errors: Vec<String>,
 }
 
 impl MapFiles {
-    pub fn get(&self, kind: MapFile) -> Option<&XmlFile> {
-        self.files[kind as usize].as_ref()
+    /// Ohne die `modDesc.xml`: die gehört zu [`crate::mod_data`].
+    pub fn iter(&self) -> impl Iterator<Item = &XmlFile> {
+        self.placeables.iter().chain(&self.map)
     }
 
-    pub fn get_mut(&mut self, kind: MapFile) -> Option<&mut XmlFile> {
-        self.files[kind as usize].as_mut()
-    }
-
-    pub fn is_dirty(&self) -> bool {
-        self.files.iter().flatten().any(|f| f.dirty)
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut XmlFile> {
+        self.placeables.iter_mut().chain(&mut self.map)
     }
 }
 
@@ -110,7 +92,16 @@ fn find_map_xml(i3d: &Path, paths: &PathConfig) -> Option<PathBuf> {
 impl MapDocument {
     /// Geladene Datei. Vorher [`load_map_files`](Self::load_map_files) aufrufen.
     pub fn map_file(&self, kind: MapFile) -> Option<&XmlFile> {
-        self.map_files.get(kind)
+        match kind {
+            MapFile::Placeables => self.map_files.placeables.as_ref(),
+            MapFile::Map => self.map_files.map.as_ref(),
+            MapFile::ModDesc => self.mod_data().map(|m| m.desc()),
+        }
+    }
+
+    /// Liegt die Datei im Spielordner? Dort wird nie geschrieben.
+    pub fn is_read_only(&self, file: &XmlFile) -> bool {
+        self.path_config().is_protected(&file.path)
     }
 
     /// Ordner, ab dem relative Pfade in den XMLs gelten.
@@ -118,49 +109,67 @@ impl MapDocument {
         self.path().and_then(crate::asset_catalog::project_dir).unwrap_or_default()
     }
 
-    /// Sucht und lädt Map-XML, `modDesc.xml` und `placeables.xml` der Map (nur beim ersten Aufruf).
+    /// Sucht und lädt Map-XML, `modDesc.xml` und `placeables.xml` der Map. Erneut erst, wenn die i3d in einem anderen
+    /// Ordner liegt und nichts ungespeichert ist.
     pub fn load_map_files(&mut self) {
         let Some(i3d) = self.path().map(Path::to_path_buf) else { return };
-        if std::mem::replace(&mut self.map_files.searched, true) {
+        let moved = self.map_files.searched.as_ref().is_none_or(|old| old.parent() != i3d.parent());
+        if !moved || self.map_files.iter().any(|f| f.dirty) {
             return;
         }
+        for file in [self.map_files.placeables.take(), self.map_files.map.take()].into_iter().flatten() {
+            self.drop_xml_history(&file_key(&file.path));
+        }
+        self.map_files = MapFiles { searched: Some(i3d.clone()), ..Default::default() };
         let paths = self.path_config().clone();
-        let map_xml = find_map_xml(&i3d, &paths);
-        let desc = mod_root(&i3d).map(|r| r.join("modDesc.xml"));
-        for (kind, path) in [(MapFile::Map, map_xml.clone()), (MapFile::ModDesc, desc)] {
-            if let Some(path) = path {
-                if let Err(e) = self.open_map_file(kind, &path) {
-                    self.map_files.errors.push(e.to_string());
-                }
+        // Dieselbe modDesc.xml wie im Fenster „Mod-Daten“; dessen ungespeicherter Stand bleibt
+        if self.mod_data().is_none_or(|m| Some(m.root()) != mod_root(&i3d).as_deref()) && !self.xml_files_dirty() {
+            if let Err(e) = self.open_mod_data() {
+                self.map_files.errors.push(e.to_string());
             }
+        }
+        let map_xml = find_map_xml(&i3d, &paths);
+        if let Some(path) = &map_xml {
+            self.try_open(MapFile::Map, path);
         }
         let beside = map_xml.iter().map(PathBuf::as_path).chain([i3d.as_path()]).filter_map(Path::parent);
         let candidates = beside.flat_map(|d| [d.join("config/placeables.xml"), d.join("placeables.xml")]);
         let named = self.registered_placeables().filter(|p| p.is_file());
         if let Some(path) = named.or_else(|| candidates.into_iter().find(|p| p.is_file())) {
-            if let Err(e) = self.open_map_file(MapFile::Placeables, &path) {
-                self.map_files.errors.push(e.to_string());
-            }
+            self.try_open(MapFile::Placeables, &path);
         }
     }
 
-    /// Datei laden und zuordnen. Undo-Schritte für die vorherige Datei verfallen.
+    fn try_open(&mut self, kind: MapFile, path: &Path) {
+        if let Err(e) = self.open_map_file(kind, path) {
+            self.map_files.errors.push(e.to_string());
+        }
+    }
+
+    /// `placeables.xml` oder Map-XML laden und zuordnen. Undo-Schritte für die vorherige Datei verfallen.
     pub fn open_map_file(&mut self, kind: MapFile, path: &Path) -> Result<()> {
-        let doc = crate::document::load_xml(path)?;
-        if doc.tag(doc.root()) != kind.root_tag() {
-            return Err(SceneError::Invalid(format!("{}: <{}> erwartet, <{}> gefunden", path.display(), kind.root_tag(), doc.tag(doc.root()))));
+        let file = XmlFile::load(path)?;
+        let tag = file.doc.tag(file.doc.root());
+        if tag != kind.root_tag() {
+            return Err(SceneError::Invalid(format!("{}: <{}> erwartet, <{tag}> gefunden", path.display(), kind.root_tag())));
         }
-        self.set_map_file(kind, path, doc, false);
-        Ok(())
+        self.set_map_file(kind, file)
     }
 
-    fn set_map_file(&mut self, kind: MapFile, path: &Path, mut doc: Document, dirty: bool) {
-        let unit = doc.detect_indent_unit().unwrap_or_else(|| "    ".into());
-        doc.set_indent_unit(&unit);
-        self.drop_xml_history(XmlTarget::Map(kind));
-        let read_only = self.path_config().is_protected(path);
-        self.map_files.files[kind as usize] = Some(XmlFile { path: path.to_path_buf(), doc, dirty, read_only });
+    fn set_map_file(&mut self, kind: MapFile, file: XmlFile) -> Result<()> {
+        let slot = match kind {
+            MapFile::Placeables => &mut self.map_files.placeables,
+            MapFile::Map => &mut self.map_files.map,
+            MapFile::ModDesc => return Err(err("Die modDesc.xml gehört zum Mod der i3d")),
+        };
+        if let Some(old) = slot.as_ref().filter(|f| f.dirty) {
+            return Err(err(format!("{} hat ungespeicherte Änderungen. Bitte zuerst die Map speichern", old.path.display())));
+        }
+        if let Some(old) = slot.replace(file) {
+            self.drop_xml_history(&file_key(&old.path));
+        }
         self.revision += 1;
+        Ok(())
     }
 
     /// `<map>` der modDesc zur geladenen Map-XML; nennt die modDesc nur eine Map, diese.
@@ -206,10 +215,10 @@ impl MapDocument {
         self.load_map_files();
         let i3d = self.path().ok_or_else(|| err("Bitte zuerst die Map speichern"))?;
         let old = self.map_file(MapFile::Placeables);
-        if old.is_some_and(|f| !f.read_only) {
+        if old.is_some_and(|f| !self.is_read_only(f)) {
             return Err(err("Die Map hat schon eine placeables.xml"));
         }
-        let beside = self.map_file(MapFile::Map).filter(|f| !f.read_only).map_or(i3d, |f| &f.path);
+        let beside = self.map_file(MapFile::Map).filter(|f| !self.is_read_only(f)).map_or(i3d, |f| &f.path);
         let dir = beside.parent().unwrap_or(Path::new(""));
         let config = dir.join("config");
         let path = if config.is_dir() { config } else { dir.to_path_buf() }.join("placeables.xml");
@@ -220,7 +229,7 @@ impl MapDocument {
             return Err(err(format!("{} gibt es schon", path.display())));
         }
         let doc = old.map_or_else(|| Document::from_xml_bytes(EMPTY.as_bytes()).expect("gültig"), |f| f.doc.clone());
-        self.set_map_file(MapFile::Placeables, &path, doc, true);
+        self.set_map_file(MapFile::Placeables, XmlFile::new(&path, doc))?;
         if self.placeables_registered() == Some(false) {
             self.register_placeables()?;
         }
@@ -229,41 +238,12 @@ impl MapDocument {
 
     /// Datei bearbeiten (ein Undo-Schritt bzw. Teil der offenen Transaktion). Bei einem Fehler bleibt sie unverändert.
     pub(super) fn edit_map_file<T>(&mut self, label: &str, kind: MapFile, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
-        let file = self.map_files.get_mut(kind).ok_or_else(|| match kind {
+        let path = self.map_file(kind).map(|f| f.path.clone()).ok_or_else(|| match kind {
             MapFile::Placeables => err("Die Map hat noch keine placeables.xml"),
             MapFile::Map => err("Keine Map-XML gefunden, deren <filename> auf diese i3d zeigt"),
             MapFile::ModDesc => err("Keine modDesc.xml gefunden"),
         })?;
-        if file.read_only {
-            return Err(SceneError::ProtectedPath(file.path.clone()));
-        }
-        let before = file.doc.clone();
-        match f(&mut file.doc) {
-            Ok(out) => {
-                if file.doc.write() != before.write() {
-                    file.dirty = true;
-                    let after = Box::new(file.doc.clone());
-                    self.record_xml_edit(label, XmlDelta { target: XmlTarget::Map(kind), before: Box::new(before), after });
-                }
-                Ok(out)
-            }
-            Err(e) => {
-                file.doc = before;
-                Err(e)
-            }
-        }
-    }
-
-    /// Geänderte Dateien schreiben, gibt ihre Pfade zurück.
-    pub fn save_map_files(&mut self) -> Result<Vec<PathBuf>> {
-        let paths = self.path_config().clone();
-        let mut saved = Vec::new();
-        for file in self.map_files.files.iter_mut().flatten().filter(|f| f.dirty) {
-            crate::document::save_xml(&file.doc, &file.path, &paths)?;
-            file.dirty = false;
-            saved.push(file.path.clone());
-        }
-        Ok(saved)
+        self.edit_xml_file(&path, label, None, f)
     }
 
     /// Pfad für die XML: `$data/…` oder relativ zum Mod-Ordner, andere Dateien findet das Spiel nicht.

@@ -217,31 +217,25 @@ pub(crate) struct Step {
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
     /// Änderungen an XML-Dateien (höchstens ein Eintrag je Datei: erster Vorher-, letzter Nachher-Stand).
     pub xml: Vec<XmlDelta>,
+    /// Kennung des Eingabefelds: weitere Änderungen darin gehören zum selben Schritt.
+    pub merge: Option<u64>,
     /// Animation auf der jeweils anderen Seite des Schritts (außen `None` = unverändert). Undo und Redo tauschen sie mit
     /// der aktuellen.
     pub animation: Option<Option<std::sync::Arc<anim::Animation>>>,
 }
 
-/// Bearbeitete XML-Datei neben der i3d.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum XmlTarget {
-    /// Gebäude-XML ([`crate::placeable`])
-    Placeable,
-    /// Datei der Map ([`crate::map_placeables`])
-    Map(crate::map_placeables::MapFile),
-}
-
 /// Eine XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
 #[derive(Clone)]
 pub(crate) struct XmlDelta {
-    pub target: XmlTarget,
+    /// [`crate::xml_files::file_key`]
+    pub file: String,
     pub before: Box<Document>,
     pub after: Box<Document>,
 }
 
 impl std::fmt::Debug for XmlDelta {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("XmlDelta")
+        write!(f, "XmlDelta({})", self.file)
     }
 }
 
@@ -290,6 +284,7 @@ impl History {
             meshes: Vec::new(),
             raster: Vec::new(),
             xml: Vec::new(),
+            merge: None,
             animation: None,
         }
     }

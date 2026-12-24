@@ -87,7 +87,7 @@ fn a_complete_map_has_no_findings_and_stays_untouched() {
     assert_eq!((entries.len(), entries[0].preplaced, entries[1].position), (2, true, Some(Vec3::new(1.0, 2.0, 3.0))));
     assert_eq!(m.map.complete_placeables().unwrap(), Completed::default());
     assert!(!m.map.is_modified());
-    assert_eq!(m.map.save_map_files().unwrap(), Vec::<PathBuf>::new());
+    assert_eq!(m.map.save_xml_files().unwrap(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn a_missing_file_is_created_and_saved() {
     assert_eq!(m.problems(), Vec::<String>::new());
     assert!(m.map.is_modified());
     let root = m.dir.join("mod");
-    assert_eq!(m.map.save_map_files().unwrap(), [root.join("map/config/placeables.xml"), root.join("modDesc.xml")]);
+    assert_eq!(m.map.save_xml_files().unwrap(), [root.join("map/config/placeables.xml"), root.join("modDesc.xml")]);
     assert_eq!(std::fs::read_to_string(root.join("modDesc.xml")).unwrap(), DESC);
     let saved = std::fs::read_to_string(root.join("map/config/placeables.xml")).unwrap();
     assert!(saved.contains("    <placeable isPreplaced=\"true\" uniqueId=\"preplaced_barn_1\"/>"), "{saved}");
@@ -233,7 +233,7 @@ fn boundary_round_trip_and_undo() {
     assert_eq!(m.text(MapFile::Map), MAP_XML);
     assert!(m.map.undo());
     assert_eq!(m.map.boundary().unwrap(), points);
-    assert_eq!(m.map.save_map_files().unwrap().len(), 1);
+    assert_eq!(m.map.save_xml_files().unwrap().len(), 1);
 }
 
 /// Dateien des Spiels werden gelesen, aber nie bearbeitet; in den Mod übernommen gehen sie.
@@ -251,7 +251,7 @@ fn game_files_are_read_only() {
     m.map.create_placeables_file().unwrap();
     m.map.duplicate_placeable(barn).unwrap();
     assert_eq!(m.problems(), Vec::<String>::new());
-    m.map.save_map_files().unwrap();
+    m.map.save_xml_files().unwrap();
     assert_eq!(std::fs::read_to_string(m.dir.join("game/data/maps/placeables.xml")).unwrap(), PLACEABLES);
     assert_eq!(std::fs::read_to_string(m.dir.join("mod/modDesc.xml")).unwrap(), DESC);
 }
@@ -274,4 +274,116 @@ fn basegame_files_round_trip() {
     let issues = map.check_placeables();
     println!("{:?}", t.elapsed());
     assert!(issues.is_empty(), "{issues:#?}");
+}
+
+const AUTHOR: &str = "    <author>Mia</author>\n";
+
+/// „Mod-Daten“: Autor eintragen.
+fn set_author(map: &mut MapDocument) {
+    map.edit_mod_desc("Autor", Some(1), |d| scene::mod_data::set_child_text(d, d.root(), "author", "Mia")).unwrap();
+}
+
+fn unregistered(name: &str) -> Mod {
+    Mod::with(name, |root| write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", "")))
+}
+
+fn save(m: &mut Mod) -> String {
+    m.map.save_xml_files().unwrap();
+    assert!(!m.map.xml_files_dirty());
+    std::fs::read_to_string(m.dir.join("mod/modDesc.xml")).unwrap()
+}
+
+/// Bug: „Mod-Daten“ und „Placeables der Map“ hielten je eine eigene modDesc.xml, die zuletzt gespeicherte gewann.
+#[test]
+fn both_windows_edit_the_same_mod_desc() {
+    for mod_data_first in [true, false] {
+        for opened_late in [true, false] {
+            let what = format!("Mod-Daten zuerst: {mod_data_first}, spät geöffnet: {opened_late}");
+            let mut m = unregistered(&format!("desc-{mod_data_first}-{opened_late}"));
+            if mod_data_first {
+                m.map.open_mod_data().unwrap();
+                if !opened_late {
+                    m.map.load_map_files();
+                }
+                set_author(&mut m.map);
+                m.map.load_map_files();
+                m.map.register_placeables().unwrap();
+            } else {
+                m.map.load_map_files();
+                if !opened_late && m.map.mod_data().is_none() {
+                    m.map.open_mod_data().unwrap();
+                }
+                m.map.register_placeables().unwrap();
+                if m.map.mod_data().is_none() {
+                    m.map.open_mod_data().unwrap();
+                }
+                set_author(&mut m.map);
+            }
+            let text = save(&mut m);
+            assert!(text.contains(AUTHOR.trim()) && text.contains("defaultPlaceablesXMLFilename"), "{what}\n{text}");
+            // Undo nimmt genau den letzten Schritt zurück, die andere Änderung bleibt
+            assert!(m.map.undo());
+            let text = save(&mut m);
+            assert_eq!((text.contains(AUTHOR.trim()), text.contains("defaultPlaceablesXMLFilename")), (mod_data_first, !mod_data_first), "{what}\n{text}");
+            assert!(m.map.redo());
+            let text = save(&mut m);
+            assert!(text.contains(AUTHOR.trim()) && text.contains("defaultPlaceablesXMLFilename"), "{what}\n{text}");
+            assert!(m.map.undo() && m.map.undo());
+            let text = save(&mut m);
+            assert!(!text.contains(AUTHOR.trim()) && !text.contains("defaultPlaceablesXMLFilename"), "{what}\n{text}");
+        }
+    }
+}
+
+/// Andere Programme und gescheitertes Speichern: Nichts geht verloren, und die Map bleibt ungespeichert.
+#[test]
+fn failed_saving_keeps_the_changes() {
+    let mut m = unregistered("fail");
+    m.map.load_map_files();
+    let barn = m.map.placed_nodes()[0].node;
+    m.map.duplicate_placeable(barn).unwrap();
+    m.map.register_placeables().unwrap();
+    let file = m.dir.join("mod/map/config/placeables.xml");
+    write(file.clone(), "<placeables/>");
+    assert!(m.map.save_xml_files().unwrap_err().to_string().contains("außerhalb"));
+    assert!(!std::fs::read_to_string(m.dir.join("mod/modDesc.xml")).unwrap().contains("defaultPlaceables"), "auch die anderen Dateien nicht halb gespeichert");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "<placeables/>");
+    assert_eq!(m.map.refresh_xml_files(), [file.clone()], "der Nutzer entscheidet");
+    assert!(m.map.is_modified());
+    m.map.resolve_xml_conflict(&file, false).unwrap();
+    // Schreibgeschützt: Fehler, danach geht es weiter
+    let lock = |on: bool| {
+        let mut p = std::fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&file, p).unwrap();
+    };
+    lock(true);
+    let failed = m.map.save_xml_files();
+    lock(false);
+    if failed.is_err() {
+        assert!(m.map.is_modified() && m.map.xml_files_dirty());
+        m.map.save_xml_files().unwrap();
+    }
+    assert!(!m.map.xml_files_dirty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap().matches("<placeable ").count(), 3);
+    // Fremde Änderung an der Map-XML ohne eigene: neu gelesen
+    let map_xml = m.dir.join("mod/map/map.xml");
+    write(map_xml, &MAP_XML.replace("<!-- Rest -->", "<placeableSystem><boundary><point translation=\"1 2\"/></boundary></placeableSystem>"));
+    assert!(m.map.refresh_xml_files().is_empty());
+    assert_eq!(m.map.boundary().unwrap(), [Vec2::new(1.0, 2.0)]);
+}
+
+#[test]
+fn unsaved_entries_are_not_replaced_by_another_file() {
+    let mut m = Mod::new("replace");
+    m.map.load_map_files();
+    let barn = m.map.placed_nodes()[0].node;
+    m.map.duplicate_placeable(barn).unwrap();
+    let other = m.dir.join("mod/other.xml");
+    write(other.clone(), "<placeables/>");
+    assert!(m.map.open_map_file(MapFile::Placeables, &other).is_err());
+    assert_eq!(m.map.placeable_entries().len(), 3);
+    m.map.save_xml_files().unwrap();
+    m.map.open_map_file(MapFile::Placeables, &other).unwrap();
+    assert!(m.map.placeable_entries().is_empty());
 }

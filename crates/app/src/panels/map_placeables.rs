@@ -52,6 +52,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MapPlaceablesState, open: Option<&mut Open
         return;
     };
     o.map.load_map_files();
+    if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+        o.map.refresh_xml_files();
+    }
     // Beim Ziehen im Viewport ändert sich die Map in jedem Bild
     let rev = o.map.content_revision();
     let busy = o.map.in_transaction() || ui.input(|i| i.pointer.any_down());
@@ -71,6 +74,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MapPlaceablesState, open: Option<&mut Open
         egui::Frame::new().inner_margin(8).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             header(ui, st, o);
+            super::mod_data::conflicts(ui, &mut o.map, &mut st.status, theme);
             group(ui, theme, "Gebäude setzen", |ui| choose(ui, st, o, theme));
             let title = format!("Gebäude der Map ({})", st.list.as_ref().map_or(0, |l| l.2.len()));
             group(ui, theme, &title, |ui| buildings(ui, st, o, theme, requests));
@@ -87,7 +91,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MapPlaceablesState, open: Option<&mut Open
 /// Quellenzeile: geladene `placeables.xml`.
 fn header(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
     ui.horizontal(|ui| {
-        let file = o.map.map_file(MapFile::Placeables).map(|f| (f.path.clone(), f.read_only));
+        let file = o.map.map_file(MapFile::Placeables).map(|f| (f.path.clone(), o.map.is_read_only(f)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button(icons::FOLDER_OPEN).on_hover_text("Andere placeables.xml laden").clicked() {
                 let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title("placeables.xml wählen");

@@ -1,0 +1,83 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testResult>
+    <metaData>
+        <version>0.9.25</version>
+    </metaData>
+    <results testrunOutcome="FAIL">
+        <dataCollectorResults outcome="FAIL" total="2" failed="1" succeeded="1">
+            <datacollectorinfo datacollector="StoreItemCollector" successful="False">
+                <storeiconmipmaps linkedIn="FS25_x/shop.xml">FS25_x/store.dds has 10 mips but only up to 3 are required</storeiconmipmaps>
+            </datacollectorinfo>
+        </dataCollectorResults>
+        <moduleResults outcome="FAIL" total="7" failed="5" succeeded="2">
+            <testGroup name="DXTCheck" passed="True">
+                <!--ohne Befund-->
+            </testGroup>
+            <testGroup name="I3DCheck" passed="False">
+                <invalidFileReferences>
+                    <!--Erklärung-->
+                    <invalidFileReference i3DFile="FS25_x/a b/c.i3d">
+                        <unresolvableReference path="textures/weg.dds" />
+                    </invalidFileReference>
+                </invalidFileReferences>
+            </testGroup>
+            <testGroup name="ModDescCheck" passed="False">
+                <invalidDescVersion>
+                    <error>descVersion '100' outside allowed range</error>
+                    <min>117</min>
+                    <max>117</max>
+                </invalidDescVersion>
+                <modIconMipmaps>
+                    <error>mod icon 'icon.dds' has 9 mips but 0 are required</error>
+                </modIconMipmaps>
+            </testGroup>
+            <descriptionExample name="DescBuilder">
+                <modDescriptionExample>
+                    <details>description de<description>Beispiel</description>
+                    </details>
+                </modDescriptionExample>
+            </descriptionExample>
+            <testGroup name="VehicleCheck" passed="False">
+                <missingExpectedElement>
+                    <elementName>base/size/@height</elementName>
+                    <vehiclexml>FS25_x/shop.xml</vehiclexml>
+                </missingExpectedElement>
+            </testGroup>
+            <testGroup name="SlotCheck" passed="True">
+                <infos>
+                    <slotUsage storeitem="FS25_x/shop.xml">3</slotUsage>
+                </infos>
+            </testGroup>
+            <testGroup name="EditorCheck" passed="False">
+                <editorPath>C:/GE/editor.exe</editorPath>
+                <faultyI3Ds>
+                    <faultyI3D file="Editor error">
+                        <editorError>Warning: Irgendwas</editorError>
+                    </faultyI3D>
+                    <faultyI3D file="FS25_x/a b/c.i3d">
+                        <editorError>Error: Missing dds file 'FS25_x/textures/weg.dds'</editorError>
+                        <editorError>Error: Missing dds file 'FS25_x/textures/weg.dds'</editorError>
+                    </faultyI3D>
+                </faultyI3Ds>
+                <details>i3d Infos<i3DInfo>
+                        <file>FS25_x/a b/c.i3d</file>
+                    </i3DInfo>
+                </details>
+            </testGroup>
+            <testGroup name="ShaderCheckEditor" passed="False">
+                <editorPath>C:/GE/editor.exe</editorPath>
+                <uncachedMaterialConfigurations num="1">
+                    <uncachedMaterialConfiguration>
+                        <shader file="C:/Spiel/data/shaders/vehicleShader.xml" hash="0123" variation="none" />
+                        <materialPropertiesUsedInTheMod properties="GLOSSMAP" />
+                        <list>
+                            <nearConfigurationInCache numberOfPropertiesToBeAdjusted="1" />
+                        </list>
+                        <details numI3Ds="1">Dateien<details file="FS25_x/a b/c.i3d" />
+                        </details>
+                    </uncachedMaterialConfiguration>
+                </uncachedMaterialConfigurations>
+            </testGroup>
+        </moduleResults>
+    </results>
+</testResult>

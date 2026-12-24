@@ -16,7 +16,7 @@ use crate::{Command, NodeId, SceneError};
 mod boundary;
 mod files;
 
-pub use files::{MapFile, XmlFile};
+pub use files::MapFile;
 pub(crate) use files::MapFiles;
 
 type Result<T> = std::result::Result<T, SceneError>;
@@ -282,7 +282,7 @@ impl MapDocument {
     fn ensure_placeables_file(&mut self) -> Result<()> {
         self.load_map_files();
         match self.map_file(MapFile::Placeables) {
-            Some(f) if f.read_only => Err(SceneError::ProtectedPath(f.path.clone())),
+            Some(f) if self.is_read_only(f) => Err(SceneError::ProtectedPath(f.path.clone())),
             Some(_) => Ok(()),
             None => self.create_placeables_file().map(|_| ()),
         }

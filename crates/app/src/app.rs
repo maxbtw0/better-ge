@@ -271,6 +271,7 @@ impl BetterGeApp {
             map_check: Default::default(),
             map_placeables: Default::default(),
             placeable_toolkit: Default::default(),
+            mod_data: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
             animation: Default::default(),
@@ -1120,6 +1121,7 @@ impl BetterGeApp {
     }
 
     fn process_requests(&mut self, ctx: &egui::Context) {
+        self.panels.mod_data.test.programs = self.config.test_programs();
         let toolkit_open = self.layout.is_open(Tab::FieldToolkit);
         let fields = &mut self.panels.viewport.fields;
         if fields.toolkit_open != toolkit_open {
@@ -1419,6 +1421,7 @@ impl BetterGeApp {
         self.panels.map_check.reset();
         self.panels.map_placeables.reset();
         self.panels.placeable_toolkit = Default::default();
+        self.panels.mod_data.reset();
         self.panels.animation = Default::default();
         self.panels.road_toolkit.reset();
         self.panels.viewport.roads.reset();
@@ -1487,7 +1490,13 @@ impl BetterGeApp {
                     None => msg,
                 })
             })
-            .and_then(|msg| Ok(open.map.save_map_files()?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display()))));
+            .and_then(|msg| {
+                let saved = open.map.save_xml_files();
+                if saved.is_err() {
+                    open.map.refresh_xml_files();
+                }
+                Ok(saved?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
+            });
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");

@@ -142,8 +142,10 @@ pub struct MapDocument {
     pub selection: Selection,
     /// Zugeordnete Placeable-XML (Gebäude-XML), Änderungen im gemeinsamen Undo-Verlauf.
     pub(crate) placeable: Option<crate::placeable::PlaceableXml>,
-    /// `placeables.xml`, Map-XML und `modDesc.xml`, ebenfalls im gemeinsamen Undo-Verlauf.
+    /// `placeables.xml` und Map-XML, ebenfalls im gemeinsamen Undo-Verlauf.
     pub(crate) map_files: crate::map_placeables::MapFiles,
+    /// `modDesc.xml` und Shop-XMLs des Mods, ebenfalls im Undo-Verlauf.
+    pub(crate) mod_data: Option<crate::mod_data::ModData>,
     /// Nodes mit Vorschau-Pose (nur im abgeleiteten Scenegraph, nie in der i3d).
     pub(crate) previewed: HashMap<NodeId, Transform>,
     preview_owner: Option<PreviewOwner>,
@@ -280,6 +282,7 @@ impl MapDocument {
             selection: Selection::new(),
             placeable: None,
             map_files: Default::default(),
+            mod_data: None,
             previewed: HashMap::new(),
             preview_owner: None,
             preview_keying: false,
@@ -948,7 +951,13 @@ impl MapDocument {
             self.apply_meshes(&e.meshes, false);
         }
         self.apply_rasters(&e.raster, undo);
-        self.apply_xml(&e.xml, undo);
+        for d in &e.xml {
+            self.put_xml_doc(&d.file, if undo { (*d.before).clone() } else { (*d.after).clone() });
+            self.revision += 1;
+        }
+        if !e.xml.is_empty() {
+            self.load_store_xmls();
+        }
     }
 
     /// Record a structural edit of the elements `slots` as (part of) one undo step.
@@ -968,30 +977,24 @@ impl MapDocument {
         self.record_step(label, |step| step.raster.push(crate::terrain_edit::RasterDelta::PlanePixels(delta)));
     }
 
-    pub(crate) fn record_xml_edit(&mut self, label: &str, delta: history::XmlDelta) {
+    pub(crate) fn record_xml_edit(&mut self, label: &str, merge: Option<u64>, delta: history::XmlDelta) {
         self.revision += 1;
-        self.record_step(label, |step| match step.xml.iter_mut().find(|d| d.target == delta.target) {
+        let add = |step: &mut history::Step| match step.xml.iter_mut().find(|d| d.file == delta.file) {
             Some(last) => last.after = delta.after,
             None => step.xml.push(delta),
-        });
-    }
-
-    fn apply_xml(&mut self, deltas: &[history::XmlDelta], undo: bool) {
-        for d in deltas {
-            let doc = if undo { &d.before } else { &d.after };
-            let (old, dirty) = match d.target {
-                history::XmlTarget::Placeable => match &mut self.placeable {
-                    Some(x) => (&mut x.doc, &mut x.dirty),
-                    None => continue,
-                },
-                history::XmlTarget::Map(kind) => match self.map_files.get_mut(kind) {
-                    Some(x) => (&mut x.doc, &mut x.dirty),
-                    None => continue,
-                },
-            };
-            *old = (**doc).clone();
-            *dirty = true;
-            self.revision += 1;
+        };
+        let same_field = merge.is_some()
+            && self.history.open.is_none()
+            && self.history.redo.is_empty()
+            && self.history.top_id() != self.history.saved_id
+            && self.history.undo.last().is_some_and(|e| e.merge == merge);
+        if same_field {
+            add(self.history.undo.last_mut().expect("geprüft"));
+        } else {
+            self.record_step(label, |step| {
+                add(step);
+                step.merge = merge;
+            });
         }
     }
 
@@ -1008,10 +1011,10 @@ impl MapDocument {
         self.history.top_id()
     }
 
-    /// XML-Schritte aus dem Verlauf entfernen (andere Datei zugeordnet).
-    pub(crate) fn drop_xml_history(&mut self, target: history::XmlTarget) {
+    /// Schritte zu einer XML aus dem Verlauf entfernen, weil sie neu gelesen oder geschlossen wurde.
+    pub(crate) fn drop_xml_history(&mut self, file: &str) {
         for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()).chain(self.history.open.iter_mut()) {
-            e.xml.retain(|d| d.target != target);
+            e.xml.retain(|d| d.file != file);
         }
     }
 
@@ -1506,7 +1509,7 @@ impl MapDocument {
             || !self.dirty_planes().is_empty()
             || self.dirty_rasters()
             || self.placeable.as_ref().is_some_and(|p| p.dirty)
-            || self.map_files.is_dirty()
+            || self.xml_files_dirty()
             || self.animation.is_dirty()
     }
 

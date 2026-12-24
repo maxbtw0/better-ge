@@ -108,6 +108,13 @@
 //! | `setMaterialAttribute(id, name, value)`, `setMaterialTexture(id, slot, filename)` | XML-Attribut; Slot `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, … (`None` entfernt) |
 //! | `setMaterialShader(id, filename, variation=None)`, `setMaterialParameter(id, name, value)`, `setMaterialCustomMap(id, name, filename)` | Shader, seine Parameter und Texturen |
 //! | `getInstanceParameters(n)`, `setInstanceParameter(n, name, value, subset=0)` | Shader-Parameter nur eines Shapes |
+//! | **Mod-Daten** | `modDesc.xml` und Shop-XMLs des Mods, zu dem die offene i3d gehört; geschrieben wird beim Speichern der Map |
+//! | `getModData()` | dict mit `name`, `path`, `descVersion`, `author`, `version`, `icon`, `multiplayer`, `title`/`description` je Sprache, `storeItems` (`xml`, `name`, `price`, `category`, `image`) und `maps` |
+//! | `setModValue(key, value)`, `setModText(kind, language, text)` | `author`, `version`, `descVersion`, `icon`, `multiplayer`; `title` oder `description` (`None` entfernt die Sprache) |
+//! | `addStoreItem(xml)`, `removeStoreItem(xml)`, `setStoreValue(xml, key, value, language="")` | Pfade ab dem Mod-Ordner; `name`, `price`, `category`, `image` |
+//! | `addModMap(id, configFilename="")`, `removeModMap(id)` | Map-Einträge |
+//! | `checkMod()` | fehlende Dateien, Groß-/Kleinschreibung, Pflichtangaben als `[("error"/"warning", Text, Datei), …]` |
+//! | `packMod(path, overwrite=False)` | gespeicherten Stand als ZIP packen, gibt die Zahl der Dateien zurück |
 //! | **Animationen** | Clips der `.i3d.anim`; Zeiten in **Millisekunden**, Winkel in Grad, Werte lokal. `set` ist nur bei gleichnamigen Clips nötig |
 //! | `getAnimationClips()` | `[(Set, Clip, Dauer), …]` |
 //! | `createAnimationClip(clip, duration, set="characterSet")`, `deleteAnimationClip(clip, set=None)`, `setAnimationClipDuration(clip, duration, set=None)` | Clip anlegen, löschen, Dauer ändern (Keyframes bleiben an ihren Zeiten) |
@@ -148,6 +155,7 @@ mod fields;
 mod animation;
 #[allow(non_snake_case)]
 mod materials;
+mod mod_data;
 mod meshes;
 mod placeables;
 mod objects;
@@ -1140,6 +1148,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     splines::register(&m)?;
     terrain::register(&m)?;
     materials::register(&m)?;
+    mod_data::register(&m)?;
     meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;

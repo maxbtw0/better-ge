@@ -10,6 +10,7 @@ pub mod ground_textures;
 pub mod map_check;
 pub mod map_placeables;
 pub mod material;
+pub mod mod_data;
 pub mod mesh_viewer;
 pub mod placeable_toolkit;
 pub mod python;
@@ -70,6 +71,7 @@ pub struct PanelState {
     pub ground_textures: ground_textures::GroundTexturesState,
     pub foliage_layers: foliage_layers::FoliageLayersState,
     pub asset_browser: asset_browser::AssetBrowserState,
+    pub mod_data: mod_data::ModDataState,
     pub animation: animation::AnimationState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
     pub map_check: map_check::MapCheckState,
@@ -218,6 +220,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::GroundTextures => ground_textures::ui(ui, &mut st.ground_textures, st.open.as_mut(), &st.theme),
             Tab::FoliageLayers => foliage_layers::ui(ui, &mut st.foliage_layers, st.open.as_mut(), &st.theme),
             Tab::AssetBrowser => asset_browser::ui(ui, &mut st.asset_browser, &mut st.viewport.asset_drop, st.open.as_mut(), &st.theme),
+            Tab::ModData => mod_data::ui(ui, &mut st.mod_data, st.open.as_mut().map(|o| &mut o.map), &st.theme),
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
