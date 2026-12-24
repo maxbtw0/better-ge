@@ -394,7 +394,12 @@ cube = ge.createObject("cube")
 assert ge.renderIcon(d + "/neu.dds").endswith("/neu.dds")
 ge.renderIcon(d + "/icon.png", cube, kind="mod", cameraY=-200, margin=12, size=256, background=(10, 20, 30))
 ge.renderIcon(d + "/alt.dds", [cube], overwrite=True, background=None)
-assert fails(ge.renderIcon, d + "/alt.dds") and fails(ge.renderIcon, d + "/a.jpg") and fails(ge.renderIcon, d + "/a.dds", 99999)
+try:
+    ge.renderIcon(d + "/alt.dds")
+    raise AssertionError("ohne Rückfrage überschrieben")
+except RuntimeError as e:
+    assert "gibt es schon" in str(e)
+assert fails(ge.renderIcon, d + "/a.jpg") and fails(ge.renderIcon, d + "/a.dds", 99999)
 assert fails(ge.renderIcon, d + "/a.dds", kind="quatsch") and fails(ge.renderIcon, d + "/a.dds", cameraZ=3)
 "#
         ),

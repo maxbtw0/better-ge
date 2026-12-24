@@ -170,9 +170,21 @@ impl IconImage {
         (b[2] > 0).then_some(b)
     }
 
-    /// Umriss in Clip-Koordinaten (y nach oben).
+    /// Umriss in Clip-Koordinaten (y nach oben), auf Bruchteile eines Pixels genau: Die äußerste Zeile zählt nur so weit,
+    /// wie sie gegenüber der nächsten gedeckt ist. Auf ganze Pixel gerundet spränge das Bild bei kleinsten Änderungen.
     fn window(&self) -> Option<Window> {
-        let b = self.bounds()?.map(|v| v as f32 / self.size as f32 * 2.0 - 1.0);
+        let b = self.bounds()?;
+        let column = |x: usize| (b[1]..b[3]).map(|y| self.pixels[y * self.size + x][3]).fold(0.0, f32::max);
+        let row = |y: usize| self.pixels[y * self.size + b[0]..y * self.size + b[2]].iter().map(|p| p[3]).fold(0.0, f32::max);
+        let free = |outer: f32, inner: f32| if inner > EMPTY { 1.0 - (outer / inner).min(1.0) } else { 0.0 };
+        let (wide, high) = (b[2] - b[0] > 1, b[3] - b[1] > 1);
+        let b = [
+            b[0] as f32 + if wide { free(column(b[0]), column(b[0] + 1)) } else { 0.0 },
+            b[1] as f32 + if high { free(row(b[1]), row(b[1] + 1)) } else { 0.0 },
+            b[2] as f32 - if wide { free(column(b[2] - 1), column(b[2] - 2)) } else { 0.0 },
+            b[3] as f32 - if high { free(row(b[3] - 1), row(b[3] - 2)) } else { 0.0 },
+        ];
+        let b = b.map(|v| v / self.size as f32 * 2.0 - 1.0);
         Some(Window { min: Vec2::new(b[0], -b[3]), max: Vec2::new(b[2], -b[1]) })
     }
 
@@ -367,6 +379,20 @@ mod tests {
         assert!(out.pixels.iter().all(|p| (p[3] - 1.0).abs() < 1e-6 && p[0] > 0.5));
         let b = IconImage::backdrop(64, [28, 42, 54]).to_rgba8();
         assert!(b[(32 * 64 + 32) * 4] > b[0], "Mitte heller als die Ecke");
+    }
+
+    /// Kleinste Verschiebungen dürfen das Icon nicht um ein ganzes Pixel springen lassen.
+    #[test]
+    fn outline_is_measured_in_fractions_of_a_pixel() {
+        let covered = |lo: f32, hi: f32, k: usize| ((k + 1) as f32).min(hi) - (k as f32).max(lo);
+        for (lo, hi) in [(10.0, 20.0), (10.25, 20.75), (9.9, 20.1)] {
+            let c = |k| covered(lo, hi, k).max(0.0);
+            let img = IconImage { size: 32, pixels: (0..32 * 32).map(|i| [0.0, 0.0, 0.0, 0.2 * c(i % 32) * c(i / 32)]).collect() };
+            let w = img.window().unwrap();
+            let px = |v: f32| (v + 1.0) * 16.0;
+            assert!((px(w.min.x) - lo).abs() < 1e-3 && (px(w.max.x) - hi).abs() < 1e-3, "{lo} {hi}: {w:?}");
+            assert!((px(-w.max.y) - lo).abs() < 1e-3 && (px(-w.min.y) - hi).abs() < 1e-3, "{lo} {hi}: {w:?}");
+        }
     }
 
     #[test]

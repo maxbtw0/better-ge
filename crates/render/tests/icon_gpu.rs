@@ -1,7 +1,7 @@
 //! Icons an selbst erzeugter Geometrie: Alpha, Ränder, Schatten, Einpassen, und dass die Szene danach unverändert ist.
 //! `cargo test -p render --test icon_gpu -- --ignored`
 
-use render::glam::{Mat4, Vec2, Vec3, Vec4};
+use render::glam::{Mat4, Vec2, Vec3};
 use render::icon::{IconImage, IconView};
 use render::{wgpu, GeometryBatch, IconTarget, LodRange, MeshId, MeshPart, SceneInstance, SceneRenderer};
 
@@ -41,6 +41,9 @@ fn gpu() -> Gpu {
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
     let mut scene = SceneRenderer::new(&device, &queue, Default::default());
     scene.set_geometry(&device, &queue, &cube());
+    // Roter Lack: daran sind dunkle Säume zu erkennen
+    let red = render::MaterialDesc { color: [0.6, 0.05, 0.05, 1.0], ..Default::default() };
+    scene.set_materials(&device, &queue, &[red]);
     let icon = IconTarget::new(&device, &scene);
     Gpu { device, queue, scene, icon }
 }
@@ -58,7 +61,6 @@ impl Gpu {
 
 fn block(center: Vec3, size: Vec3) -> SceneInstance {
     let mut i = SceneInstance::new(MeshId(0), Mat4::from_translation(center) * Mat4::from_scale(size));
-    i.color = Vec4::new(0.6, 0.05, 0.05, 1.0);
     i.casts_shadows = true;
     i.receive_shadows = true;
     i
@@ -157,8 +159,10 @@ fn automatic_height_puts_the_ground_under_the_lowest_point() {
     let v = IconView { ground: Some(7.0 - 2f32.sqrt()), ..Default::default() };
     let wanted = g.draw(&[tilted], &v, 512).unwrap();
     let auto = g.draw(&[tilted], &IconView { ground: None, ..v }, 512).unwrap();
-    let diff = wanted.pixels.iter().zip(&auto.pixels).map(|(a, b)| (a[3] - b[3]).abs()).sum::<f32>() / wanted.pixels.len() as f32;
-    assert!(diff < 0.002, "{diff}");
+    let diff = |other: &IconImage| wanted.pixels.iter().zip(&other.pixels).map(|(a, b)| (a[3] - b[3]).abs()).sum::<f32>() / wanted.pixels.len() as f32;
+    let low = g.draw(&[tilted], &IconView { ground: Some(7.0 - 2f32.sqrt() - 0.05), ..v }, 512).unwrap();
+    assert!(diff(&auto) < 0.002 && diff(&low) > 0.004, "{} {}", diff(&auto), diff(&low));
+    assert!(margins(&auto).iter().zip(margins(&wanted)).all(|(a, b)| a.abs_diff(b) <= 1));
     let wrong = g.draw(&[tilted], &IconView { ground: Some(4.0), ..v }, 512).unwrap();
     assert_ne!(margins(&wrong), margins(&wanted));
 }

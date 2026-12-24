@@ -5,6 +5,7 @@
 //! hochzuladen. Texturen, Materialien und Geometrie sind gemeinsam.
 
 use super::*;
+use glam::Vec2;
 use crate::icon::{compose_shader, fit, side_view, Framing, IconImage, IconView, Window};
 
 /// Kantenlänge der Probebilder zum Einpassen.
@@ -314,9 +315,17 @@ impl SceneRenderer {
             Some(y) => y,
             None => {
                 let (camera, [bottom, top]) = side_view(points, v.yaw);
-                let image = self.icon_pass(device, queue, icon, &camera, PROBE);
-                let row = image.bounds()?[3] as f32 / PROBE as f32;
-                top + (bottom - top) * row
+                let mut lowest = |w: &Window| {
+                    let camera = CameraParams { proj: w.crop() * camera.proj, ..camera };
+                    let row = self.icon_pass(device, queue, icon, &camera, PROBE).bounds()?[3] as f32 / PROBE as f32;
+                    Some(w.max.y + (w.min.y - w.max.y) * row)
+                };
+                // Erst grob, dann eine Nahaufnahme der Unterkante: Eine Zeile des ganzen Bilds wäre bei großen
+                // Objekten mehrere Zentimeter hoch.
+                let y = lowest(&Window::FULL)?;
+                let near = Window { min: Vec2::new(-1.0, y - 0.01), max: Vec2::new(1.0, y + 0.01) };
+                let y = lowest(&near).unwrap_or(y);
+                bottom + (top - bottom) * (y + 1.0) * 0.5
             }
         };
         let framing = Framing::new(v, points, ground);
@@ -390,7 +399,7 @@ impl SceneRenderer {
         queue.submit([encoder.finish()]);
         let slice = f.read.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r.is_ok())));
+        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r.is_ok()); });
         let mut pixels = Vec::with_capacity((size * size) as usize);
         let done = device.poll(wgpu::PollType::wait_indefinitely()).is_ok() && rx.try_recv() == Ok(true);
         if !done {
