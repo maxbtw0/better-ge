@@ -2903,7 +2903,7 @@ mod tests {
 }
 
 /// Verformte Skin-Vertices in die Geometrie-Arena schreiben (alle Teile des Meshes liegen zusammenhängend).
-fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
+pub(crate) fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
     let Some(sm) = table.shapes.get(&d.shape_id) else { return };
     let Some(src) = &sm.skin else { return };
     let ids: Vec<render::MeshId> = sm.parts.iter().flatten().copied().collect();

@@ -1,5 +1,6 @@
 //! Gemeinsamer Aufbau der konfigurierten Szene für Vehicle Toolkit und Icon-Export.
 mod config;
+mod pose;
 use crate::presets;
 pub use config::Config;
 use i3dxml::Document;
@@ -128,10 +129,8 @@ pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<s
     for n in xml.iter_tag("crawler").filter(|&n| config.active(n)) {
         let Some(name) = xml.get_raw(n, "filename") else { continue };
         let Some(links) = xml.get_raw(n, "linkWheelNodes") else { continue };
-        let mut points = links.split_whitespace().filter_map(|s| lookup(map, s)).filter_map(|id| map.world_matrix(id));
-        let (Some(a), Some(b)) = (points.next(), points.next()) else { continue };
-        let mut world = a;
-        world.w_axis = (a.w_axis + b.w_axis) * 0.5;
+        // Der Ursprung des Laufwerks sitzt auf dem ersten verknüpften Rad.
+        let Some(world) = links.split_whitespace().next().and_then(|s| lookup(map, s)).and_then(|n| map.world_matrix(n)) else { continue };
         let crawler = resolve(path, name);
         let doc = read(&crawler)?;
         let Some(file) = doc.find(doc.root(), "file") else { continue };

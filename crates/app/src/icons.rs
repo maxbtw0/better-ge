@@ -39,6 +39,16 @@ impl ShopCache {
             (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
             _ => true,
         });
+        // Klappstellung ändert nur die lokalen Transformationen, keine Materialien oder Geometrie.
+        if changed && self.file.as_ref() == file {
+            if let (Some(scene), Some(old), Some(next)) = (&mut self.ready, &self.config, file.and_then(|f| configs.get(&f.xml))) {
+                if std::sync::Arc::ptr_eq(&old.xml, &next.xml) && old.groups.iter().map(|g| g.selected).eq(next.groups.iter().map(|g| g.selected)) {
+                    scene.pose(next);
+                    self.config = Some(next.clone());
+                    return Ok(true);
+                }
+            }
+        }
         if self.file.as_ref() != file || changed {
             *self = Self::default();
             if let Some(file) = file.cloned() {
@@ -393,6 +403,7 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
         if let Some(f) = &st.shop {
             if let Some(previous) = st.configs.remove(&f.xml) {
                 if let Ok(mut next) = crate::vehicle::Config::load(&f.xml) {
+                    next.pose = previous.pose;
                     for (g, old) in next.groups.iter_mut().zip(&previous.groups) {
                         if g.tag == old.tag && g.labels == old.labels {
                             g.selected = old.selected;

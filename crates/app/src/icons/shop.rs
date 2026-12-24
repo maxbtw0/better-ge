@@ -12,6 +12,12 @@ pub struct Prepared {
     scene: SceneRenderer,
     target: IconTarget,
     instances: Vec<SceneInstance>,
+    map: MapDocument,
+    skin: crate::skinning::Skinning,
+    queue: Queue,
+    table: render_sync::MeshTable,
+    refs: RefLibrary,
+    hidden: std::collections::HashSet<NodeId>,
 }
 impl Prepared {
     pub fn load(file: &IconFile, config: &vehicle::Config, paths: PathConfig, device: &Device, queue: &Queue) -> Result<Self, String> {
@@ -23,15 +29,6 @@ impl Prepared {
         let mut refs = RefLibrary::new(paths.clone(), 0, Arc::new(|| {}));
         refs.request_map(&map);
         refs.load_blocking(&mut |b| scene.append_geometry(device, queue, b));
-        let mut sync = render_sync::RenderSync::extract_with(&map, &table, Some(&refs));
-        for node in hidden {
-            if let Some(&(start, count)) = sync.node_slots.get(&node) {
-                for instance in &mut sync.instances[start as usize..(start + count) as usize] {
-                    instance.visible = false;
-                }
-            }
-        }
-        let instances = sync.instances;
         let mut textures = TextureManager::new(scene.texture_caps(), 4096, Arc::new(|| {}));
         textures.request_map(&map);
         textures.request_refs(&refs, &|s| map.resolve_path(s));
@@ -47,7 +44,30 @@ impl Prepared {
             }
         }
         let target = IconTarget::new(device, &scene);
-        Ok(Self { scene, target, instances })
+        let skin = crate::skinning::Skinning::new(&map, &table);
+        map.take_changes();
+        let mut prepared = Self { scene, target, skin, queue: queue.clone(), instances: Vec::new(), map, table, refs, hidden };
+        prepared.pose(config);
+        Ok(prepared)
+    }
+
+    pub fn pose(&mut self, config: &vehicle::Config) {
+        config.pose_scene(&mut self.map);
+        let changes = self.map.take_changes();
+        for n in self.skin.affected(&self.map, &self.table, &changes, false) {
+            if let Some(d) = self.skin.deform(&self.map, &self.table, n) {
+                crate::app::upload_skin(&mut self.scene, &self.queue, &self.table, &d);
+            }
+        }
+        let mut sync = render_sync::RenderSync::extract_with(&self.map, &self.table, Some(&self.refs));
+        for &node in &self.hidden {
+            if let Some(&(start, count)) = sync.node_slots.get(&node) {
+                for instance in &mut sync.instances[start as usize..(start + count) as usize] {
+                    instance.visible = false;
+                }
+            }
+        }
+        self.instances = sync.instances;
     }
 
     pub fn render(&mut self, device: &Device, queue: &Queue, options: &IconOptions, size: u32) -> Option<IconImage> {
@@ -103,13 +123,21 @@ fn jaguar_effects_gpu() {
     let paths = PathConfig::default();
     let xml = paths.data_dir.join("vehicles/claas/jaguar990TT/jaguar990TT.xml");
     let file = IconFile { source: xml.with_extension("i3d"), xml, path: PathBuf::new(), kind: IconKind::Store };
-    let config = vehicle::Config::load(&file.xml).unwrap();
+    let mut config = vehicle::Config::load(&file.xml).unwrap();
     let mut map = MapDocument::open(&file.source).unwrap();
     let effects: Vec<_> = map.nodes().iter().copied().filter(|&n| effect_shape(&map, n)).collect();
     assert_eq!(effects.len(), 9);
     let hidden = vehicle::assemble(&mut map, &file.xml, &config).unwrap();
     assert!(effects.iter().all(|n| hidden.contains(n)));
-    assert!(map.nodes().iter().any(|&n| map.name(n) == "terraTrackLeft"));
+    for (side, front) in [("Left", "bigWheelFront"), ("Right", "bigWheelFront3")] {
+        let track = map.nodes().iter().copied().find(|&n| map.name(n) == format!("terraTrack{side}")).unwrap();
+        for (wheel, anchor) in [("bigWheelsBack2", "Back"), (front, "Front")] {
+            let actual = map.subtree(track).iter().copied().find(|&n| map.name(n) == wheel).unwrap();
+            let expected = map.nodes().iter().copied().find(|&n| map.name(n) == format!("wheel{anchor}{side}")).unwrap();
+            let error = (map.world_matrix(actual).unwrap().w_axis - map.world_matrix(expected).unwrap().w_axis).length();
+            assert!(error < 0.002, "{side} {wheel} um {error} m versetzt");
+        }
+    }
     drop(map);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
@@ -117,6 +145,15 @@ fn jaguar_effects_gpu() {
     render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
     let mut shop = Prepared::load(&file, &config, paths, &device, &queue).unwrap();
+    if let Some(path) = std::env::var_os("BETTERGE_ICON_PROOF") {
+        let path = PathBuf::from(path).with_file_name("icon-jaguar-folded.png");
+        let pixels = shop.render(&device, &queue, &IconOptions::preset(IconKind::Mod), 1024).unwrap().resize(512).over(&base_mod_icon(512).unwrap()).to_rgba8();
+        scene::icon::write_files(&[(path, encode::png(512, 512, &pixels).unwrap())], &PathConfig::default(), true).unwrap();
+    }
+    config.pose.pipe = 1.;
+    shop.pose(&config);
+    let raised = shop.map.nodes().iter().copied().find(|&n| shop.map.name(n) == "pipe03RotX").unwrap();
+    assert_eq!(shop.map.shown_transform(raised).rotation_deg.x, 22.);
     let image = shop.render(&device, &queue, &IconOptions::preset(IconKind::Mod), 1024).unwrap().resize(512);
     assert!(image.bounds().is_some());
     if let Some(path) = std::env::var_os("BETTERGE_ICON_PROOF") {

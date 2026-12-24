@@ -127,6 +127,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, th
             ui.spacing_mut().item_spacing.y = 8.0;
             group(ui, theme, "Vorschau", |ui| preview_group(ui, st, o, theme));
             group(ui, theme, "Motiv", |ui| subject_group(ui, st));
+            pose_group(ui,st,theme);
             group(ui, theme, "Kamera", |ui| {
                 let v = st.settings.options_mut();
                 number(ui, "Drehung Y (°)", "Wie CAMERA_Y_ROT im GIANTS Icon Generator. −226 zeigt das Objekt schräg von vorn, die Front im Bild links.", &mut v.camera_y, 0.5, -360.0..=360.0);
@@ -218,6 +219,45 @@ fn preview_group(ui: &mut egui::Ui, st: &IconsState, o: &OpenMap, theme: &Theme)
             );
         }
     });
+}
+
+fn pose_group(ui: &mut egui::Ui, st: &mut IconsState, theme: &Theme) {
+    let Some(config) = st.shop.as_ref().and_then(|f| st.configs.get_mut(&f.xml)) else { return };
+    let controls = config.controls();
+    if !controls.pipe && !controls.fold {
+        return;
+    }
+    let mut pose = config.pose;
+    let slider = |ui: &mut egui::Ui, label: &str, value: &mut f32| {
+        form_row(ui, LABEL, label, "0 % ist die Transportstellung, 100 % die Arbeitsstellung.", |ui| {
+            let mut percent = *value * 100.;
+            ui.spacing_mut().slider_width = (ui.available_width() - 66.).max(40.);
+            if ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed() {
+                *value = percent / 100.;
+            }
+        });
+    };
+    ui.add_enabled_ui(st.save.is_empty(), |ui| {
+        group(ui, theme, "Klappstellungen", |ui| {
+            if controls.fold {
+                slider(ui, "Ausklappen", &mut pose.fold);
+            }
+            if controls.pipe {
+                slider(ui, "Rohr ausklappen", &mut pose.pipe);
+            }
+            if let Some((lo, hi)) = controls.yaw {
+                ui.add_enabled_ui(pose.pipe > 0., |ui| {
+                    number(ui, "Rohr drehen (°)", "Schwenkbereich aus der Fahrzeug-XML.", &mut pose.yaw, 0.5, lo..=hi);
+                });
+            }
+        });
+    });
+    if pose != config.pose {
+        std::sync::Arc::make_mut(config).pose = pose;
+        st.last = None;
+        st.empty = false;
+        st.confirm = None;
+    }
 }
 
 fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {

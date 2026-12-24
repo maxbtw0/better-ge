@@ -116,6 +116,7 @@ pub fn vehicle_toolkit(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&Ope
                     st.scene_changed = true;
                 }
             });
+            pose_group(ui, st, theme);
             let Some(config) = st.configs.get_mut(&file.xml) else { return };
             ui.add_enabled_ui(idle, |ui| {
                 group(ui, theme, "Konfigurationen", |ui| {

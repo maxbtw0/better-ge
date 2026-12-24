@@ -20,6 +20,8 @@ impl Group {
         match self.tag.as_str() {
             "ackermannSteeringConfiguration" => "Lenkung",
             "differentialConfiguration" => "Differenzial",
+            "pipeConfiguration" => "Auswurfrohr",
+            "foldingConfiguration" => "Klappmechanik",
             "wheelConfiguration" => "Bereifung",
             "motorConfiguration" => "Motor",
             "rimColorConfiguration" => "Felgenfarbe",
@@ -41,6 +43,7 @@ impl Group {
 
 #[derive(Clone)]
 pub struct Config {
+    pub pose: super::pose::Pose,
     pub xml: Arc<Document>,
     pub groups: Vec<Group>,
     membership: HashMap<NodeId, (usize, usize)>,
@@ -94,7 +97,7 @@ impl Config {
             let title = doc.get(parent, "title").filter(|s| !s.starts_with("$l10n_")).map(|s| s.into_owned());
             groups.push(Group { title, tag: tag.to_owned(), nodes, labels, default, selected: default });
         }
-        Self { xml: Arc::new(doc), groups, membership }
+        Self { xml: Arc::new(doc), groups, membership, pose: Default::default() }
     }
 
     pub fn active(&self, mut n: NodeId) -> bool {
@@ -219,5 +222,46 @@ mod tests {
             .unwrap(),
         );
         assert!(c.wheels().is_err());
+    }
+
+    #[test]
+    fn folding_and_animated_pipe_move_independently() {
+        let mut c = Config::parse(
+            Document::parse(
+                r#"<vehicle>
+          <foldable><foldingParts turnOnFoldMaxLimit="0.1"><foldingPart animationName="arms"/></foldingParts></foldable>
+          <pipe><animation name="swing"/></pipe>
+          <animations>
+            <animation name="arms">
+              <part node="0>0" startTime="0" endTime="1" startRot="0 0 0" endRot="0 0 15"/>
+              <part node="0>0" startTime="4" endTime="6" startRot="0 0 15" endRot="0 0 150"/>
+            </animation>
+            <animation name="swing"><part node="0>1" startTime="0" endTime="6" startRot="0 0 0" endRot="0 -105 0"/></animation>
+          </animations></vehicle>"#,
+            )
+            .unwrap(),
+        );
+        let mut m = scene::MapDocument::from_document(
+            Document::parse(
+                r#"<i3D><Scene><TransformGroup nodeId="1"><TransformGroup nodeId="2"/><TransformGroup nodeId="3"/></TransformGroup></Scene></i3D>"#,
+            )
+            .unwrap(),
+            None,
+            Default::default(),
+        );
+        let n = m.children(m.roots()[0]);
+        c.pose_scene(&mut m);
+        assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 150.);
+        c.pose.fold = 0.5;
+        c.pose.pipe = 1.;
+        c.pose_scene(&mut m);
+        assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 15.);
+        assert_eq!(m.shown_transform(n[1]).rotation_deg.y, -105.);
+        c.pose.fold = 1.;
+        c.pose.pipe = 0.;
+        c.pose_scene(&mut m);
+        assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 0.);
+        assert_eq!(m.shown_transform(n[1]).rotation_deg.y, 0.);
+        assert_eq!(m.local_transform(n[0]).rotation_deg.z, 0.);
     }
 }

@@ -91,8 +91,25 @@ Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen 
 **Verifiziert am CLAAS Jaguar 990 TT** mit `jaguar_effects_gpu` sind neun Auswurfeffekte. Die Shop-Szene
 schließt die über `effectNode` und `i3dMapping` zugeordneten Geometrien vor dem Einpassen aus. Die direkte
 I3D-Ansicht im Icon-Fenster erkennt typische Shape-Namen wie `pipe01Effect03` und `pipe01EffectInside02`
-auch ohne XML (Heuristik). Der Viewport bleibt unverändert. Die Position eines Raupenlaufwerks wird aus der
-Mitte seiner beiden Radaufhängungen abgeleitet (Hypothese).
+auch ohne XML (Heuristik). Der Viewport bleibt unverändert. Beim Jaguar liegt der Ursprung des Laufwerks am
+ersten Rad in `linkWheelNodes`. Der Test vergleicht die Weltpositionen beider großen Räder auf beiden Seiten
+mit ihren Aufhängungen in der I3D (Abweichung unter 2 mm). Bei anderen Fahrzeugen ist die Übertragung dieser
+Regel eine Hypothese.
+
+### Klappstellungen
+
+Im Vehicle Toolkit und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
+sobald die gewählte Variante eine Klappanimation oder ein bewegliches Rohr hat. 0 % entspricht der
+Transportstellung, 100 % der Arbeitsstellung. Gerät und Rohr sind getrennt regelbar. Bei automatisch
+schwenkenden Rohren lässt sich die Richtung innerhalb der XML-Grenzen einstellen. Die Vorschau beginnt
+eingeklappt. Als Schwenkwinkel sind −90° vorgewählt. Der Export übernimmt die angezeigte Stellung.
+
+**Verifiziert an den XMLs und im Szenenmodell** mit `orbis_and_evion_fold_in_opposite_directions` sind
+die gegenläufigen Klappanimationen von ORBIS 900 und EVION 450 sowie die Rohrdrehung des EVION.
+Der GPU-Test des Jaguar prüft die Anhebung des langen Rohrs auf 22°. Für andere Fahrzeuge sind die
+Interpretation der Klapprichtung aus den Betriebsgrenzen, die lineare Interpolation der XML-Abschnitte
+und die Nachführung einfacher Teleskopzylinder Annäherungen (Hypothesen). Die Vorschau simuliert keine
+Spielphysik und führt keine Lua-Skripte aus.
 
 ### Grenzen der Shop-Vorschau
 
