@@ -238,3 +238,14 @@ fn fs_catcher(in: CatcherIn) -> GridOut {
     }
     return GridOut(vec4<f32>(0.0, 0.0, 0.0, a), depth);
 }
+
+// Was unter dem Boden liegt (Fundamente), verdeckt er wie im Spiel. Schreibt nur Tiefe.
+@fragment
+fn fs_ground_depth(in: CatcherIn) -> GridOut {
+    let t = (in.plane.x - in.origin.y) / in.ray.y;
+    if (in.ray.y == 0.0 || t <= 0.0 || in.origin.y <= in.plane.x) {
+        discard;
+    }
+    let clip = cam.view_proj * vec4<f32>(in.origin + in.ray * t, 1.0);
+    return GridOut(vec4<f32>(0.0), clamp(clip.z / clip.w, 0.0, 1.0));
+}

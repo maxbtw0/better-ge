@@ -43,3 +43,18 @@ Startet den GIANTS Editor und zeichnet dort. Aus Anleitung und gespeicherten Ein
 - 360-Grad-Bilder: 30 Bilder mit 4096 px, JPG, Y 22°, X −15°. Website: 200 px, Y 26°, X −4°.
 - „Automatic Height“ legt den niedrigsten Punkt des Fahrzeugs auf Höhe 0. „Advanced Bounding Box“ nimmt alle Shapes statt
   nur der Kollisionen für die Größe; wir messen immer am gezeichneten Bild und brauchen den Schalter nicht.
+
+## Better GE im Vergleich
+
+Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden Umriss eingepasst.
+
+- **Kamera:** `camera_y_rot = -226` ist bei uns 46° um die Hochachse (0 = genau von vorn). Damit deckt sich der Umriss von
+  `barn02` zu 98 % mit dem Original. GIANTS hat nicht jedes Bild so aufgenommen: `farmHouse01` passt erst bei etwa
+  −296° und Neigung 0° (96 %).
+- **Öffnungswinkel:** nicht bekannt und offenbar nicht einheitlich (Scheune 15–30°, Farmhaus etwa 45°). Unsere Vorgabe 30°
+  ist ein Mittelweg, **Hypothese**.
+- **Licht:** An `weight750`, `barn02` und `farmHouse01` passen Schattenlänge und Helligkeit übereinstimmend bei Licht 22° von
+  rechts, 35° hoch, Stärke 1,2 in unserem Renderer. Die Werte des GIANTS-Tools selbst sind nicht bekannt.
+- **Boden:** Bei `barn02` ist im Original nichts unter Höhe 0 zu sehen (Fundament). Unser Boden verdeckt es ebenso, außer
+  mit „Automatische Höhe“.
+- **Was fehlt:** Räder, Anbauteile und Lackfarben, die das Spiel erst aus der Fahrzeug-XML zusammensetzt.

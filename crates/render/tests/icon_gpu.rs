@@ -163,6 +163,12 @@ fn automatic_height_puts_the_ground_under_the_lowest_point() {
     let low = g.draw(&[tilted], &IconView { ground: Some(7.0 - 2f32.sqrt() - 0.05), ..v }, 512).unwrap();
     assert!(diff(&auto) < 0.002 && diff(&low) > 0.004, "{} {}", diff(&auto), diff(&low));
     assert!(margins(&auto).iter().zip(margins(&wanted)).all(|(a, b)| a.abs_diff(b) <= 1));
+    // Ein fester Boden verdeckt, was unter ihm liegt; die automatische Höhe zeigt immer alles.
+    let height = |i: &IconImage| i.bounds().map(|b| b[3] - b[1]).unwrap() as f32 / i.bounds().map(|b| b[2] - b[0]).unwrap() as f32;
+    let flat = IconView { shadow: None, elevation: 0.02, ..v };
+    let full = height(&g.draw(&[tilted], &IconView { ground: None, ..flat }, 512).unwrap());
+    let half = height(&g.draw(&[tilted], &IconView { ground: Some(7.0), ..flat }, 512).unwrap());
+    assert!((half / full - 0.5).abs() < 0.03, "{half} {full}");
     let wrong = g.draw(&[tilted], &IconView { ground: Some(4.0), ..v }, 512).unwrap();
     assert_ne!(margins(&wrong), margins(&wanted));
 }

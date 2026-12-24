@@ -36,6 +36,10 @@ pub struct IconsState {
     /// „Aktualisieren“ gedrückt.
     pub refresh: bool,
     pub was_ready: bool,
+    /// Der nächste Auftrag wurde einmal klein gezeichnet, seine Texturen werden in voller Schärfe geladen.
+    pub primed: bool,
+    /// Texturen sind für ein Icon in voller Schärfe geladen; ohne Fenster und Aufträge wieder freigeben.
+    pub holds_textures: bool,
     /// Einstellungen und Nodes der gezeigten Vorschau.
     pub last: Option<(IconOptions, Vec<NodeId>)>,
     pub preview: Option<egui::TextureHandle>,
@@ -107,7 +111,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, th
             });
             group(ui, theme, "Licht und Schatten", |ui| {
                 let v = st.settings.options_mut();
-                number(ui, "Helligkeit", "1 entspricht dem Tageslicht im Viewport.", &mut v.light, 0.01, 0.0..=10.0);
+                number(ui, "Helligkeit", "1 entspricht dem Tageslicht im Viewport, 1,2 den Shop-Bildern des Basegames.", &mut v.light, 0.01, 0.0..=10.0);
                 number(ui, "Licht von rechts (°)", "Relativ zur Kamera, damit die sichtbare Seite beim Drehen hell bleibt. Negativ: von links.", &mut v.light_side, 1.0, -180.0..=180.0);
                 number(ui, "Lichthöhe (°)", "Je tiefer das Licht, desto länger der Schatten.", &mut v.light_height, 0.5, 5.0..=90.0);
                 ui.checkbox(&mut v.shadows, "Schatten");
@@ -127,7 +131,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, th
                 });
                 ui.checkbox(&mut v.center, "In der Höhe zentrieren").on_hover_text("Üblich beim Mod-Icon. Shop-Bilder stehen am unteren Bildrand.");
                 ui.checkbox(&mut v.auto_height, "Automatische Höhe")
-                    .on_hover_text("Legt den Boden unter den tiefsten sichtbaren Punkt. Nötig, wenn der Schatten neben dem Objekt beginnt, weil es nicht auf seinem Ursprung steht.");
+                    .on_hover_text("Legt den Boden unter den tiefsten sichtbaren Punkt. Aus: Der Boden liegt auf der Höhe des Ursprungs und verdeckt alles darunter, bei Gebäuden das Fundament.");
             });
             group(ui, theme, "Ausgabe", |ui| output_group(ui, st, o, theme));
         });
@@ -195,6 +199,10 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
     choice(ui, "Objekt", "Ausgeblendetes, Kollisionen und Trigger erscheinen nie im Bild. LOD-Stufen: immer die nächste.", &mut st.only_selection, &[false, true], |s| {
         (if *s { "Auswahl" } else { "Ganze i3d" }).into()
     });
+    let preset = IconOptions::preset(st.settings.kind);
+    if ui.add_enabled(*st.settings.options() != preset, egui::Button::new("Einstellungen zurücksetzen")).on_hover_text("Vorgaben dieser Art").clicked() {
+        *st.settings.options_mut() = preset;
+    }
 }
 
 fn output_group(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &Theme) {
@@ -331,9 +339,22 @@ fn footer(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &Theme) {
     } else {
         "Fahrzeug-i3ds enthalten keine Räder und keine Farben aus der XML."
     };
-    st.status.show_in_footer(ui, theme, hint);
+    if protected || st.save.is_some() {
+        let color = if protected { theme.warn.c() } else { theme.text_weak.c() };
+        ui.add(egui::Label::new(RichText::new(hint).small().color(color)).truncate());
+    } else {
+        st.status.show_in_footer(ui, theme, hint);
+    }
+    // Schmal angedockt passen Option und Knöpfe nicht nebeneinander.
+    let narrow = ui.available_width() < 2.0 * FOOTER_BUTTON + 140.0;
+    let live = |ui: &mut egui::Ui, on: &mut bool| ui.checkbox(on, "Live-Vorschau").on_hover_text("Aus: nur mit „Aktualisieren“ neu zeichnen.");
+    if narrow {
+        live(ui, &mut st.settings.live);
+    }
     ui.horizontal(|ui| {
-        ui.checkbox(&mut st.settings.live, "Live-Vorschau").on_hover_text("Aus: nur mit „Aktualisieren“ neu zeichnen.");
+        if !narrow {
+            live(ui, &mut st.settings.live);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ready = !files.is_empty() && !protected && !st.empty && !needs_selection(st, o) && st.save.is_none() && !st.writer.busy();
             let why = if files.is_empty() { "DDS oder PNG ankreuzen" } else { "Zurzeit nicht möglich" };
@@ -346,9 +367,6 @@ fn footer(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &Theme) {
             }
             if ui.add_enabled(!st.settings.live, button("Aktualisieren")).clicked() {
                 st.refresh = true;
-            }
-            if ui.add(button("Zurücksetzen")).on_hover_text("Vorgaben dieser Art").clicked() {
-                *st.settings.options_mut() = IconOptions::preset(st.settings.kind);
             }
         });
     });

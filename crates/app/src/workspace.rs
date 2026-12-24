@@ -141,6 +141,7 @@ impl Tab {
         match self {
             Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
             Tab::MeshViewer => Some([1240.0, 800.0]),
+            Tab::Icons => Some([470.0, 960.0]),
             _ => None,
         }
     }

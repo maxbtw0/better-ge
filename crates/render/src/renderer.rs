@@ -1327,6 +1327,9 @@ pub struct SceneRenderer {
     icon_ground: Option<icon::Catcher>,
     /// Texturbedarf des zuletzt gezeichneten Icons je Material (gilt zusätzlich zu dem des Viewports).
     icon_need: Vec<f32>,
+    icon_need_changed: bool,
+    /// Letzter Bedarf des Viewports, damit der des Icons sofort gilt und nicht erst nach dem nächsten Durchlauf.
+    viewport_need: Option<Vec<f32>>,
     /// Projektion für die Schattenkaskaden, wenn die der Kamera nur einen Ausschnitt zeigt.
     cascade_proj: Option<Mat4>,
 }
@@ -2087,6 +2090,8 @@ impl SceneRenderer {
             demand_wake: None,
             icon_ground: None,
             icon_need: Vec::new(),
+            viewport_need: None,
+            icon_need_changed: false,
             cascade_proj: None,
         }
     }
@@ -2204,11 +2209,18 @@ impl SceneRenderer {
     pub fn set_texture_demand(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.demand_wake = wake;
         self.demand = Default::default();
+        (self.viewport_need, self.icon_need_changed) = (None, false);
     }
 
     /// Fertiger Texturbedarf: Texel pro UV-Einheit je Material (0 = von hier nicht zu sehen).
     pub fn take_texture_demand(&mut self) -> Option<Vec<f32>> {
-        let mut need = self.demand.take()?;
+        let fresh = self.demand.take();
+        if fresh.is_none() && !(self.icon_need_changed && self.viewport_need.is_some()) {
+            return None;
+        }
+        self.icon_need_changed = false;
+        self.viewport_need = fresh.or(self.viewport_need.take());
+        let mut need = self.viewport_need.clone()?;
         need.iter_mut().zip(&self.icon_need).for_each(|(n, &i)| *n = n.max(i));
         Some(need)
     }
@@ -3232,6 +3244,9 @@ impl SceneRenderer {
             }
         }
 
+        if let Some(c) = &self.icon_ground {
+            c.draw_depth(pass);
+        }
         for mp in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Impostor] {
             self.render_meshes(pass, mp);
         }
@@ -3266,7 +3281,7 @@ impl SceneRenderer {
             pass.draw(0..*count, 0..1);
         }
         if let Some(c) = &self.icon_ground {
-            c.draw(pass);
+            c.draw_shadow(pass);
         }
     }
 

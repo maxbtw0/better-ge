@@ -11,17 +11,29 @@ use crate::icon::{compose_shader, fit, side_view, Framing, IconImage, IconView, 
 /// Kantenlänge der Probebilder zum Einpassen.
 const PROBE: u32 = 512;
 
-/// Unsichtbarer Boden, auf dem nur der Schatten erscheint.
+/// Unsichtbarer Boden: Er verdeckt, was unter ihm liegt, und zeigt nur den Schatten.
 pub(super) struct Catcher {
-    pipeline: wgpu::RenderPipeline,
+    shadow: Option<wgpu::RenderPipeline>,
+    depth: Option<wgpu::RenderPipeline>,
+    /// `[Höhe, Deckkraft]` des Schattens, danach die des verdeckenden Bodens.
     plane: wgpu::Buffer,
 }
 
 impl Catcher {
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.plane.slice(..));
-        pass.draw(0..3, 0..1);
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &Option<wgpu::RenderPipeline>, plane: u32) {
+        if let Some(p) = pipeline {
+            pass.set_pipeline(p);
+            pass.set_vertex_buffer(0, self.plane.slice(..));
+            pass.draw(0..3, plane..plane + 1);
+        }
+    }
+
+    pub(super) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw(pass, &self.shadow, 0);
+    }
+
+    pub(super) fn draw_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw(pass, &self.depth, 1);
     }
 }
 
@@ -37,7 +49,8 @@ struct Frame {
 
 /// Eigene GPU-Ressourcen der Icon-Ausgabe, erst beim ersten Icon angelegt.
 pub struct IconTarget {
-    catcher: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    ground_depth: wgpu::RenderPipeline,
     plane: wgpu::Buffer,
     compose: wgpu::RenderPipeline,
     compose_layout: wgpu::BindGroupLayout,
@@ -56,7 +69,7 @@ impl IconTarget {
             bind_group_layouts: &[Some(&scene.frame_layout)],
             immediate_size: 0,
         });
-        let catcher = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let ground = |fragment: &str, write_depth: bool, write_mask| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("icon ground"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -68,7 +81,7 @@ impl IconTarget {
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: scene.config.depth_format,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(write_depth),
                 depth_compare: Some(wgpu::CompareFunction::Greater),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -76,8 +89,8 @@ impl IconTarget {
             multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_catcher"),
-                targets: &[Some(wgpu::ColorTargetState { format: scene.config.color_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                entry_point: Some(fragment),
+                targets: &[Some(wgpu::ColorTargetState { format: scene.config.color_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask })],
                 compilation_options: Default::default(),
             }),
             multiview_mask: None,
@@ -110,10 +123,11 @@ impl IconTarget {
             cache: None,
         });
         IconTarget {
-            catcher,
+            shadow: ground("fs_catcher", false, wgpu::ColorWrites::ALL),
+            ground_depth: ground("fs_ground_depth", true, wgpu::ColorWrites::empty()),
             plane: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("icon ground plane"),
-                size: 8,
+                size: 16,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -217,7 +231,7 @@ impl SceneRenderer {
         let changed = self.icon_need.len() != need.len() || self.icon_need.iter().zip(&need).any(|(a, b)| (a - b).abs() > 0.1 * a.max(*b));
         if changed {
             self.icon_need = need;
-            self.demand.invalidate();
+            self.icon_need_changed = true;
         }
     }
 
@@ -329,9 +343,15 @@ impl SceneRenderer {
             }
         };
         let framing = Framing::new(v, points, ground);
-        if let Some(strength) = v.shadow {
-            queue.write_buffer(&icon.plane, 0, bytemuck::bytes_of(&[ground, strength.clamp(0.0, 1.0)]));
-            self.icon_ground = Some(Catcher { pipeline: icon.catcher.clone(), plane: icon.plane.clone() });
+        // Etwas tiefer als der Schatten, sonst flimmern Flächen, die genau auf dem Boden liegen.
+        let below = ground - framing.far * 2e-4;
+        queue.write_buffer(&icon.plane, 0, bytemuck::bytes_of(&[ground, v.shadow.unwrap_or(0.0).clamp(0.0, 1.0), below, 0.0]));
+        self.icon_ground = Some(Catcher {
+            shadow: v.shadow.map(|_| icon.shadow.clone()),
+            depth: v.ground.map(|_| icon.ground_depth.clone()),
+            plane: icon.plane.clone(),
+        });
+        if v.shadow.is_some() {
             self.settings.sun_shadows = true;
             self.settings.shadows = ShadowSettings {
                 enabled: true,

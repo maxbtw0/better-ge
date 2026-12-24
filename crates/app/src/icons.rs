@@ -1,7 +1,7 @@
 //! Shop-Bilder und Mod-Icons zeichnen und speichern (Fenster „Icons“ und `ge.renderIcon`). Einstellungen und Zielpfade:
 //! [`scene::icon`], Bild: [`render::icon`], Bedienung: [`crate::panels::icons`].
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 use eframe::{egui, egui_wgpu};
@@ -20,6 +20,8 @@ use crate::viewport_render::ViewportResources;
 
 /// Kantenlänge, in der die Vorschau gerendert wird.
 const PREVIEW: u32 = 1024;
+/// Kantenlänge des Bilds, das nur den Texturbedarf anmeldet.
+const PRIME: u32 = 256;
 /// Abstand der Vorschaubilder in Sekunden, solange sich die Szene ohne Zutun des Nutzers ändert (Texturen laden).
 const PAUSE: f64 = 0.4;
 
@@ -177,6 +179,7 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     let (Some(o), Some(rs)) = (open, rs) else {
         st.jobs.clear();
         st.save = None;
+        st.primed = false;
         return;
     };
     // Zum Speichern muss alles geladen sein, sonst landeten Platzhalter im Icon.
@@ -184,28 +187,23 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     if work && !ready {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    if ready {
-        let size = |options: &IconOptions| options.render_size.max(options.size);
-        for job in std::mem::take(&mut st.jobs) {
-            let nodes: Vec<NodeId> = job.nodes.iter().copied().filter(|&n| o.map.is_node(n)).collect();
-            if nodes.len() < job.nodes.len() {
-                st.status.fail(format!("{}: Nodes gibt es nicht mehr", job.path.display()));
-                continue;
-            }
-            save(st, rs, o, &nodes, &job.options, &job.path, job.overwrite, size(&job.options), ctx);
+    if work {
+        if ready {
+            next_job(st, rs, o, ctx);
+            ctx.request_repaint();
         }
-        if let Some((path, overwrite)) = st.save.take() {
-            let options = st.settings.options().clone();
-            save(st, rs, o, &st.nodes(o), &options, &path, overwrite, size(&options), ctx);
-        }
+        // Die Vorschau würde den Texturbedarf des Auftrags überschreiben.
+        st.scene_changed = true;
+        st.was_ready = ready;
+        return;
     }
     if ready && !st.was_ready {
         st.scene_changed = true;
     }
     st.was_ready = ready;
     if !shown {
-        if st.preview.take().is_some() {
-            st.last = None;
+        if std::mem::take(&mut st.holds_textures) {
+            (st.preview, st.last) = (None, None);
             if let Some(res) = rs.renderer.write().callback_resources.get_mut::<ViewportResources>() {
                 res.scene.clear_icon();
             }
@@ -222,6 +220,7 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(st.next - now));
         return;
     }
+    st.holds_textures = true;
     (st.scene_changed, st.refresh, st.next) = (false, false, now + PAUSE);
     match draw(rs, o, &key.1, &key.0, PREVIEW.min(key.0.render_size)) {
         Ok(image) => {
@@ -241,15 +240,42 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     ctx.request_repaint();
 }
 
-#[allow(clippy::too_many_arguments)]
-fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, nodes: &[NodeId], options: &IconOptions, path: &Path, overwrite: bool, render_size: u32, ctx: &egui::Context) {
+/// Ein Schritt des vordersten Auftrags. Der erste zeichnet klein und meldet damit den Texturbedarf an; gespeichert wird,
+/// wenn danach alles geladen ist. Sonst hätte das Icon die groben Texturen, die dem Viewport reichen.
+fn next_job(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, ctx: &egui::Context) {
+    let (job, scripted) = match (st.jobs.first(), &st.save) {
+        (Some(job), _) => (job.clone(), true),
+        (None, Some((path, overwrite))) => (IconJob { path: path.clone(), nodes: st.nodes(o), options: st.settings.options().clone(), overwrite: *overwrite }, false),
+        (None, None) => return,
+    };
+    st.holds_textures = true;
+    let exists = job.nodes.iter().all(|&n| o.map.is_node(n));
+    if exists && !std::mem::replace(&mut st.primed, true) && draw(rs, o, &job.nodes, &job.options, PRIME).is_ok_and(|i| i.is_some()) {
+        return;
+    }
+    st.primed = false;
+    if scripted {
+        st.jobs.remove(0);
+    } else {
+        st.save = None;
+    }
+    if exists {
+        save(st, rs, o, job, ctx);
+    } else {
+        st.status.fail(format!("{}: Nodes gibt es nicht mehr", job.path.display()));
+    }
+}
+
+fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: IconJob, ctx: &egui::Context) {
+    let IconJob { path, nodes, options, overwrite } = &job;
+    let overwrite = *overwrite;
     let paths = o.map.path_config().clone();
     let files = IconJob::outputs(path, options);
     if let Some(e) = files.iter().find_map(|(p, _)| scene::icon::check_target(p, &paths, overwrite).err()) {
         st.status.fail(format!("Icon nicht gespeichert: {e}"));
         return;
     }
-    match draw(rs, o, nodes, options, render_size) {
+    match draw(rs, o, nodes, options, options.render_size.max(options.size)) {
         Ok(Some(image)) => st.writer.start(ctx, image, files, paths, overwrite),
         Ok(None) => st.status.fail(format!("{}: nichts Sichtbares zum Zeichnen", path.display())),
         Err(e) => st.status.fail(e),
