@@ -36,6 +36,8 @@ pub enum Tab {
     Animation,
     /// Mesh des ausgewählten Shapes: 3D- und UV-Ansicht, Tabellen, Prüfungen.
     MeshViewer,
+    /// Schwebende Objekte, Startpunkt, Verkehr und Rigid Bodies prüfen.
+    MapCheck,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -76,15 +78,15 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 16] = [
+    pub const MENU: [Tab; 17] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
+        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::MapCheck, Tab::PlaceableToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
-            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers => Some(WindowCategory::Map),
+            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::MapCheck => Some(WindowCategory::Map),
             Tab::PlaceableToolkit => Some(WindowCategory::Building),
             _ => None,
         }
@@ -108,6 +110,7 @@ impl Tab {
             Tab::AssetBrowser => "Asset Browser",
             Tab::Animation => "Animation",
             Tab::MeshViewer => "Mesh-Viewer",
+            Tab::MapCheck => "Map-Prüfung",
         }
     }
 
@@ -129,6 +132,7 @@ impl Tab {
             Tab::AssetBrowser => icons::PACKAGE,
             Tab::Animation => icons::FILM_STRIP,
             Tab::MeshViewer => icons::POLYGON,
+            Tab::MapCheck => icons::CHECK_CIRCLE,
         }
     }
 
@@ -708,7 +712,7 @@ mod tests {
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::MapCheck], "Ground Textures unter Fenster → Map");
         assert!(WindowCategory::Vehicle.tabs().is_empty());
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();

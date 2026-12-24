@@ -7,6 +7,7 @@ pub mod console;
 pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
+pub mod map_check;
 pub mod material;
 pub mod mesh_viewer;
 pub mod placeable_toolkit;
@@ -70,6 +71,7 @@ pub struct PanelState {
     pub asset_browser: asset_browser::AssetBrowserState,
     pub animation: animation::AnimationState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
+    pub map_check: map_check::MapCheckState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -153,6 +155,8 @@ pub enum PanelRequest {
     OpenMap,
     /// Kamera auf die Auswahl.
     FocusSelection,
+    /// Kamera auf eine Stelle der Map.
+    FocusPoint { at: [f32; 3], radius: f32 },
     PopOut(Tab),
     Redock(u64),
     /// Fenster öffnen bzw. nach vorne holen.
@@ -215,6 +219,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();

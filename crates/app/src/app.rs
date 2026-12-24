@@ -268,6 +268,7 @@ impl BetterGeApp {
             },
             field_toolkit: Default::default(),
             road_toolkit: Default::default(),
+            map_check: Default::default(),
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
@@ -1174,6 +1175,7 @@ impl BetterGeApp {
             match req {
                 PanelRequest::OpenMap => self.request(ctx, PendingAction::Open(None)),
                 PanelRequest::FocusSelection => self.focus_selection(),
+                PanelRequest::FocusPoint { at, radius } => self.panels.viewport.camera.focus(at.into(), radius),
                 PanelRequest::PopOut(tab) => {
                     let size = if tab == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] };
                     // Startposition in der Nähe des Mauszeigers (in Bildschirmkoordinaten).
@@ -1412,6 +1414,7 @@ impl BetterGeApp {
             }
         }
         self.panels.field_toolkit.reset();
+        self.panels.map_check.reset();
         self.panels.placeable_toolkit = Default::default();
         self.panels.animation = Default::default();
         self.panels.road_toolkit.reset();
