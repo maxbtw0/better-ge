@@ -498,4 +498,7 @@ soweit“. Gemeldet: Die Säcke wirken deutlich leichter als die Standard-Kalkpa
 Better GE bitgleich (6/6), am Kochen liegt es nicht. Das Spiel deckelt die Masse auf `maxMass` = 850 kg: Der Doppelsack
 hatte dadurch nur die halbe Masse je Sack → 1700 kg, Füllung 2000 l je Sack. Der einzelne Sack hatte rechnerisch schon
 dieselben 850 kg wie das Original, die Ursache dort ist offen (Kandidat: ein Quader bis zum Boden statt Körper + zwei
-Kufen). Nachtest offen.
+Kufen).
+
+**Nachtest (Nutzer, in-game, 2026-12-24):** Mit den neuen Werten „besser“. Aufgefallen war es beim Anfahren mit einem Fahrzeug:
+Der Sack flog ungewöhnlich weit. Nicht einzeln bestätigt: Verhalten des einzelnen Sacks gegenüber dem Original.
