@@ -179,8 +179,8 @@ fn encode_bc7_block(px: &[Px; 16]) -> [u8; 16] {
         return (1u128 << 6).to_le_bytes();
     }
     let opaque = px.iter().all(|p| p[3] == 255.0);
-    // Farbe durchsichtiger Pixel ist fast egal, aber nicht ganz: Das Spiel filtert zwischen Nachbarn.
-    let points: Vec<(Px, Px)> = px.iter().map(|p| (*p, [p[3] / 255.0 + 0.002; 3])).map(|(p, w)| (p, [w[0], w[1], w[2], 1.0])).collect();
+    // Sichtbarer Farbfehler = Fehler · Deckkraft. Die Farbe durchsichtiger Pixel entscheidet nur bei Gleichstand.
+    let points: Vec<(Px, Px)> = px.iter().map(|p| (*p, [(p[3] / 255.0).powi(2) + 1e-5; 3])).map(|(p, w)| (p, [w[0], w[1], w[2], 1.0])).collect();
     let all: &[[u32; 2]] = &[[0, 0], [1, 1], [0, 1], [1, 0]];
     // Volle Deckkraft (255) gibt es nur mit P-Bit 1.
     let six = fit(&points, &WEIGHTS4, if opaque { &all[1..2] } else { all }, quantize6);
@@ -364,15 +364,15 @@ mod tests {
     use super::*;
     use crate::{TexFormat, TextureData};
 
-    /// Runde, farbige Scheibe mit weichem Rand, Muster und halbdurchsichtigem „Schatten“.
+    /// Runde, farbige Scheibe mit weichem, einfarbigem Rand, Muster und halbdurchsichtigem „Schatten“.
     fn image(n: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for y in 0..n {
             for x in 0..n {
                 let (u, v) = (x as f32 / n as f32 - 0.5, y as f32 / n as f32 - 0.5);
                 let a = ((0.35 - u.hypot(v)) * n as f32 + 0.5).clamp(0.0, 1.0);
-                let stripe = if (x / 5 + y / 7) % 2 == 0 { [200.0, 30.0, 20.0] } else { [40.0, 90.0, 60.0 + 180.0 * (v + 0.5)] };
-                let shadow = if u < -0.2 && v > 0.1 { 51.0 } else { 0.0 };
+                let stripe = if u.hypot(v) > 0.28 || (x / 5 + y / 7) % 2 == 0 { [200.0, 30.0, 20.0] } else { [40.0, 90.0, 60.0 + 180.0 * (v + 0.5)] };
+                let shadow = if u < -0.4 && v > 0.1 { 51.0 } else { 0.0 };
                 let alpha = (255.0 * a).max(shadow);
                 out.extend(stripe.map(|c| if a > 0.0 { c as u8 } else { 0 }));
                 out.push(alpha as u8);
@@ -411,8 +411,8 @@ mod tests {
         assert_eq!(t.format, TexFormat::Bc7);
         assert!(psnr(&src, &px) > 32.0, "{} dB", psnr(&src, &px));
         for (a, b) in src.chunks_exact(4).zip(px.chunks_exact(4)) {
-            assert!((a[3] as i32 - b[3] as i32).abs() <= 16, "Alpha {a:?} → {b:?}");
-            // Deckend bleibt deckend, leer bleibt leer (in Blöcken ohne Übergang)
+            assert!((a[3] as i32 - b[3] as i32).abs() <= 9, "Alpha {a:?} → {b:?}");
+            // 16 Stufen über den ganzen Bereich: höchstens eine halbe Stufe daneben. Deckend bleibt deckend.
             assert!(a[3] != 255 || b[3] >= 250);
         }
         assert_eq!(&px[..4], [0; 4]);
