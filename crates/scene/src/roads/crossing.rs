@@ -166,13 +166,14 @@ fn split_at_folds(pts: &mut Vec<Vec2>, places: &mut Vec<Vec2>, tris: Vec<[usize;
     while let Some(t) = open.pop() {
         let y = t.map(|i| places[i].y);
         let (lo, hi) = (y.iter().copied().fold(f32::MAX, f32::min), y.iter().copied().fold(f32::MIN, f32::max));
-        let fold = (lo + 1e-3).ceil();
-        if fold > hi - 1e-3 {
+        // −1/1 = diesseits/jenseits des Knicks, 0 = darauf
+        let sides = |fold: f32| y.map(|v| if v < fold - 1e-3 { -1 } else if v > fold + 1e-3 { 1 } else { 0 });
+        // Nur teilen, wenn Ecken auf beiden Seiten liegen: Sonst entstünde dasselbe Dreieck endlos neu
+        let crossed = (lo.floor() as i32..=hi.ceil() as i32).map(|f| (f as f32, sides(f as f32))).find(|(_, s)| s.contains(&-1) && s.contains(&1));
+        let Some((fold, side)) = crossed else {
             out.push(t);
             continue;
-        }
-        // Eckpunkt, der allein auf seiner Seite liegt oder selbst auf dem Knick
-        let side = y.map(|v| if v < fold - 1e-3 { -1 } else if v > fold + 1e-3 { 1 } else { 0 });
+        };
         let mut cut = |a: usize, b: usize| {
             *cuts.entry((a.min(b), a.max(b), fold as i32)).or_insert_with(|| {
                 let f = (fold - places[a].y) / (places[b].y - places[a].y);
@@ -385,4 +386,34 @@ pub(crate) fn build_crossing(layout: &Layout, j: &JunctionInfo, net: &Network) -
         out.parts.push(Part { name: "markings".into(), kind: PartKind::Lines, subsets });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eine Ecke genau um die Toleranz neben dem Knick galt als „auf dem Knick“, der Knick aber als noch zu teilen:
+    /// Dasselbe Dreieck kam endlos wieder, bis der Speicher voll war.
+    #[test]
+    fn corners_at_the_fold_tolerance_do_not_split_forever() {
+        for fold in -8..=8 {
+            for edge in [fold as f32 - 1e-3, fold as f32 + 1e-3] {
+                for ulp in -4i32..=4 {
+                    let y = f32::from_bits((edge.to_bits() as i32 + ulp) as u32);
+                    for (b, c) in [(0.4, 0.6), (-0.4, -0.6), (-0.5, 0.5), (1.7, -1.2)] {
+                        let mut pts = vec![Vec2::ZERO, Vec2::X, Vec2::Y];
+                        let mut places = vec![Vec2::new(0.0, y), Vec2::new(1.0, fold as f32 + b), Vec2::new(0.0, fold as f32 + c)];
+                        let tris = split_at_folds(&mut pts, &mut places, vec![[0, 1, 2]]);
+                        let area: f32 = tris.iter().map(|t| (pts[t[1]] - pts[t[0]]).perp_dot(pts[t[2]] - pts[t[0]]) * 0.5).sum();
+                        assert!((area - 0.5).abs() < 1e-4, "Fläche {area} bei {y}");
+                        for t in &tris {
+                            let v = t.map(|i| places[i].y);
+                            let crossed = (-12..=12).any(|f| v.iter().any(|&v| v < f as f32 - 2e-3) && v.iter().any(|&v| v > f as f32 + 2e-3));
+                            assert!(!crossed, "Dreieck {v:?} liegt über einem Knick");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
