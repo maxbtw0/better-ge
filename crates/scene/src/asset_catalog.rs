@@ -22,6 +22,13 @@ pub const INSTALL_DIR: &str = "assets";
 
 const MAX_DEPTH: usize = 16;
 
+/// Woraus sich ein eigener Mod machen lässt (siehe [`crate::new_mod`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectKind {
+    Vehicle,
+    Building,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset {
     pub name: String,
@@ -35,6 +42,8 @@ pub struct Asset {
     pub image: Option<PathBuf>,
     /// Store-XML.
     pub xml: Option<PathBuf>,
+    /// Fahrzeug oder Gebäude des Basegames; sonst `None` (Paletten, Pflanzen, Props …).
+    pub kind: Option<ObjectKind>,
     /// Normalisierter Suchtext.
     search: String,
 }
@@ -55,7 +64,7 @@ impl Asset {
     }
 
     fn new(name: String, category: &str, group: &str, file: PathBuf) -> Asset {
-        Asset { name, category: category.into(), group: group.into(), file, node: None, image: None, xml: None, search: String::new() }
+        Asset { name, category: category.into(), group: group.into(), file, node: None, image: None, xml: None, kind: None, search: String::new() }
     }
 
     fn index(mut self, extra: &str) -> Asset {
@@ -280,6 +289,11 @@ fn read_item(xml: &Path, root: Option<&Path>, paths: &PathConfig, depth: usize) 
     Some(item)
 }
 
+/// Die i3d eines Fahrzeugs oder Gebäudes des Basegames, auch über `<parentFile>`.
+pub(crate) fn model_file(xml: &Path, paths: &PathConfig) -> Option<PathBuf> {
+    read_item(xml, None, paths, 0)?.file
+}
+
 fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
@@ -302,7 +316,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn file_key(path: &Path) -> String {
+pub(crate) fn file_key(path: &Path) -> String {
     lexical(path).to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
@@ -399,6 +413,12 @@ fn scan_basegame(paths: &PathConfig) -> Vec<Asset> {
             asset.node = item.node;
             asset.image = item.image;
             asset.xml = Some(xml.clone());
+            asset.kind = match asset.category.as_str() {
+                "Fahrzeuge und Geräte" => Some(ObjectKind::Vehicle),
+                "Landschaft" => None,
+                _ if item.root == "placeable" => Some(ObjectKind::Building),
+                _ => None,
+            };
             Some(asset.index(&key))
         })
         .collect();

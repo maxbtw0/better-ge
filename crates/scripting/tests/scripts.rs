@@ -320,3 +320,31 @@ print(ge.getType(new[0]), ge.getWorldTranslation(new[0]))
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Neuer Mod aus einem Basegame-Objekt, über die XML oder die i3d aus `getAssets`.
+#[test]
+fn mods_are_created_from_basegame_objects() {
+    let dir = std::env::temp_dir().join(format!("scripting-new-mod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.join("game/data/placeables/shed");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("shed.xml"), "<placeable><storeData/><base><filename>$data/placeables/shed/shed.i3d</filename></base></placeable>").unwrap();
+    std::fs::write(data.join("shed.i3d"), "<i3D><Scene/></i3D>").unwrap();
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(XML.as_bytes()).unwrap(), Some(dir.join("map.i3d")), PathConfig::with_game_dir(dir.join("game")));
+    let src = format!(
+        r#"import betterGE as ge
+folder = "{}"
+a = ge.createMod("$data/placeables/shed/shed.xml", folder)
+b = ge.createMod(ge.getAssets("shed")[0][3], folder, "FS25_zwei", title="Zwei", textures=False)
+print(a[len(folder):], b[len(folder):])
+try:
+    ge.createMod("$data/placeables/shed/shed.xml", folder)
+except RuntimeError:
+    print("schon da")
+"#,
+        dir.to_string_lossy().replace('\\', "/")
+    );
+    let out = run(&script(&src), Context { map: &mut map, terrain_height: None }).unwrap();
+    assert_eq!(out.lines, ["/FS25_shed/shed.i3d /FS25_zwei/shed.i3d", "schon da"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -52,6 +52,7 @@ mod keybinds;
 mod loader;
 mod logging;
 mod material_preview;
+mod new_mod;
 mod memstat;
 mod panels;
 mod picking;

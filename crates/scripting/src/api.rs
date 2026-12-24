@@ -45,6 +45,7 @@
 //! | `getAssets(search="", folder=None)` | Kaufobjekte und Karten-Props des Basegames bzw. die Assets eines Ordners (Prefabs, Asset-Ordner) als `(name, kategorie, gruppe, pfad)`; `search` versteht auch deutsche Begriffe |
 //! | `insertAsset(path, x, y, z, reference=True)` | Asset an einer Weltposition einfügen (`path` wie aus `getAssets` oder `$data/…`); Dateien von außerhalb des Mods werden neben die Map kopiert. Gibt die neuen Nodes zurück |
 //! | `saveAsset(path, nodes=None)` | Nodes (`None` = Auswahl) als eigene i3d speichern, außerhalb des Mods samt Texturen; gibt den Pfad zurück |
+//! | `createMod(path, folder, name=None, title="", author="", textures=True)` | Neuen Mod aus einem Fahrzeug oder Gebäude des Basegames anlegen (`path`: dessen XML oder die i3d aus `getAssets`); `textures=False` lässt die Texturen im Basegame. Gibt den Pfad der i3d im Mod zurück |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
@@ -900,6 +901,24 @@ fn save_asset(path: &str, nodes: Option<Vec<usize>>) -> PyResult<String> {
     })
 }
 
+#[pyfunction(name = "createMod")]
+#[pyo3(signature = (path, folder, name=None, title="", author="", textures=true))]
+fn create_mod(path: &str, folder: std::path::PathBuf, name: Option<String>, title: &str, author: &str, textures: bool) -> PyResult<String> {
+    ctx(|c| {
+        let paths = c.map.path_config();
+        let mut xml = c.map.resolve_path(path);
+        if path.to_lowercase().ends_with(".i3d") {
+            let list = scene::asset_catalog::basegame(paths);
+            let asset = list.iter().find(|a| a.kind.is_some() && scene::paths::same_file(&a.file, &xml));
+            xml = asset.and_then(|a| a.xml.clone()).ok_or_else(|| err(SceneError::Invalid(format!("Kein Fahrzeug oder Gebäude des Basisspiels: {path}"))))?;
+        }
+        let name = name.unwrap_or_else(|| scene::new_mod::suggested_name(&xml));
+        let spec = scene::new_mod::NewMod { xml, folder, name, title: title.into(), author: author.into(), textures };
+        let made = scene::new_mod::create(&spec, paths).map_err(err)?;
+        Ok(made.scene.to_string_lossy().replace('\\', "/"))
+    })
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -918,6 +937,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_assets,
         insert_asset,
         save_asset,
+        create_mod,
         get_roads,
         get_pending_roads,
         create_road,

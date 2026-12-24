@@ -120,6 +120,7 @@ pub struct BetterGeApp {
     allow_close: bool,
     error_dialog: Option<String>,
     conversion: Option<mod_project::Dialog>,
+    new_mod: Option<crate::new_mod::Dialog>,
     mod_desc: Option<PathBuf>,
     ui_script: Option<crate::ui_script::UiScript>,
     title: String,
@@ -295,6 +296,7 @@ impl BetterGeApp {
             allow_close: false,
             error_dialog: None,
             conversion: None,
+            new_mod: None,
             mod_desc: None,
             ui_script,
             title: String::new(),
@@ -495,7 +497,14 @@ impl BetterGeApp {
                 }
             }
         }
-        ui.add_enabled(false, egui::Button::new("Neuer Mod aus Spielinhalt…")).on_disabled_hover_text("Für später vorgesehen");
+        if ui
+            .add_enabled(!loading, egui::Button::new(format!("{} Neuer Mod aus Spielinhalt…", icons::PACKAGE)))
+            .on_hover_text("Fahrzeug oder Gebäude des Basisspiels als eigenen Mod anlegen")
+            .clicked()
+        {
+            ui.close();
+            self.new_mod = Some(crate::new_mod::Dialog::new(self.config.new_mod.clone(), &self.config.paths()));
+        }
         ui.separator();
         for (reference, label) in [(false, "Importieren…"), (true, "Importieren als Referenz…")] {
             if ui.add_enabled(has_map && !loading, egui::Button::new(label)).clicked() {
@@ -1026,7 +1035,7 @@ impl BetterGeApp {
             let requests = &mut self.requests;
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
-            let allow_edits = self.conversion.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
+            let allow_edits = self.conversion.is_none() && self.new_mod.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
             let close_place = ClosedPlace::Floating { pos: win.pos, size: win.size };
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 let here = TabLocation::OsWindow(win.id);
@@ -2230,6 +2239,18 @@ impl BetterGeApp {
             if let Some(p) = scene { self.request(ctx, PendingAction::Open(Some(p))); }
             return;
         }
+        if let Some(mut dialog) = self.new_mod.take() {
+            match dialog.show(ctx, &self.config.paths(), &self.panels.theme) {
+                None => self.new_mod = Some(dialog),
+                Some(crate::new_mod::Action::Close) => {}
+                Some(crate::new_mod::Action::Open(scene)) => {
+                    self.config.new_mod = dialog.settings;
+                    self.persist();
+                    self.request(ctx, PendingAction::Open(Some(scene)));
+                }
+            }
+            return;
+        }
         self.torn_view_menus(ctx);
         if let Some(o) = self.panels.open.as_mut() {
             self.panels.material.dialogs(ctx, &mut o.map, self.panels.textures.as_ref(), &self.panels.theme);
@@ -2537,7 +2558,7 @@ impl eframe::App for BetterGeApp {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
-                shortcuts_enabled: self.conversion.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
+                shortcuts_enabled: self.conversion.is_none() && self.new_mod.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
@@ -2569,7 +2590,7 @@ impl eframe::App for BetterGeApp {
             self.raise_new_os_windows(&ctx);
         }
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
-        if self.conversion.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
+        if self.conversion.is_none() && self.new_mod.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
             self.shortcuts(&ctx);
         }
         self.process_requests(&ctx);

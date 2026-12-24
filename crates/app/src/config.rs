@@ -117,6 +117,8 @@ pub struct AppConfig {
     pub brushes: crate::terrain_brush::BrushConfig,
     /// Asset Browser: eigener Asset-Ordner, Art des Einfügens.
     pub assets: crate::panels::asset_browser::AssetSettings,
+    /// Letzte Eingaben unter „Neuer Mod aus Spielinhalt“.
+    pub new_mod: crate::new_mod::NewModSettings,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -333,6 +335,7 @@ impl Default for AppConfig {
             blender_path: None,
             brushes: Default::default(),
             assets: Default::default(),
+            new_mod: Default::default(),
         }
     }
 }

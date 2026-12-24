@@ -5,6 +5,7 @@
 *.gdm
 *.grle
 *.dds
+!/crates/scene/src/new_mod_icon.dds
 /tests/
 samples/
 /Screenshot*.png
