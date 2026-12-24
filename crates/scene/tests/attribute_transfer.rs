@@ -53,6 +53,7 @@ fn default_groups_apply_to_many_targets_in_one_undo_step() {
     assert_eq!((r.targets, r.applied, r.kept_slots), (5, 4, 1), "Quelle zählt nicht mit, Referenz bleibt gesperrt");
     let skipped = [(Group::Visibility, 1), (Group::RigidBody, 2), (Group::Shape, 3), (Group::Material, 3), (Group::UserAttributes, 1)];
     assert_eq!(r.skipped, skipped);
+    assert!(r.to_string().starts_with("4 Objekt(e) übertragen, 1 ohne passenden Typ; übersprungen: Sichtbarkeit und Clipdistanz bei 1, Rigid Body bei 2,"), "{r}");
     let one = nodes[1];
     assert!(!m.own_visibility(one) && !m.own_visibility(nodes[3]));
     assert_eq!(m.attr(one, "clipDistance").as_deref(), Some("150"));

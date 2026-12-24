@@ -10,7 +10,9 @@ use crate::panels::widgets::{group, Message, FOOTER_BUTTON};
 use scene::attribute_transfer::{Group, Groups};
 use scene::NodeId;
 
-const SIZE: egui::Vec2 = egui::vec2(420.0, 386.0);
+const SIZE: egui::Vec2 = egui::vec2(420.0, 446.0);
+
+const HINT: &str = "Ziele im Viewport oder Scenegraph anklicken, Esc beendet.";
 
 fn pick_id() -> egui::Id {
     egui::Id::new("transfer-pick")
@@ -52,7 +54,8 @@ impl Tool {
         let name = map.name(self.source);
         match map.transfer_attributes(self.source, targets, self.groups) {
             Ok(r) if r.applied == 0 => self.message.fail(format!("Von „{name}“ passt nichts auf diese(s) {} Objekt(e)", r.targets)),
-            r => self.message.report("Attribute übertragen", r, |r| format!("„{name}“ auf {r}")),
+            Ok(r) => self.message.ok(format!("Attribute von „{name}“ auf {r}")),
+            Err(e) => self.message.fail(format!("Attribute übertragen: {e}")),
         }
     }
 
@@ -122,11 +125,9 @@ impl Tool {
                 ui.add_enabled(has, egui::Checkbox::new(self.groups.get_mut(g), g.label())).on_hover_text(hint(g)).on_disabled_hover_text("Die Quelle hat das nicht");
             }
         });
-        if self.message.0.is_some() {
-            self.message.show(ui, theme);
-        } else {
-            ui.label(RichText::new("Ziele im Viewport oder Scenegraph anklicken, Esc beendet.").small().color(theme.text_weak.c()));
-        }
+        // umbrechen statt kürzen: Am Ende steht, was übersprungen wurde
+        let (ok, text) = self.message.0.as_ref().map_or((true, HINT), |(ok, text)| (*ok, text));
+        ui.label(RichText::new(text).small().color(if ok { theme.text_weak.c() } else { theme.error.c() }));
     }
 }
 
@@ -230,13 +231,20 @@ mod tests {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx);
+        // längste Meldung: jede Gruppe übersprungen
+        t.message.ok(format!("Attribute von „Kugel“ auf {}", scene::attribute_transfer::TransferReport {
+            targets: 100, applied: 90, skipped: Group::ALL.map(|g| (g, 10)).to_vec(), kept_slots: 12,
+        }));
+        let mut visible = false;
         let mut run = |events: Vec<egui::Event>| {
             let (mut keep, screen) = (true, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
-            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| keep = t.show(ui.ctx(), &mut map, &theme));
+            let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| keep = t.show(ui.ctx(), &mut map, &theme));
+            visible = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Attribute von") && s.clip_rect.contains_rect(t.visual_bounding_rect())));
             keep
         };
         assert!((0..3).all(|_| run(vec![])));
         let key = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         assert!(!run(vec![key]));
+        assert!(visible, "Meldung ist abgeschnitten");
     }
 }

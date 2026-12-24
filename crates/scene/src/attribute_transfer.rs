@@ -107,13 +107,13 @@ pub struct TransferReport {
 
 impl std::fmt::Display for TransferReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} Objekt(e)", self.applied)?;
+        write!(f, "{} Objekt(e) übertragen", self.applied)?;
         let nothing = self.targets - self.applied;
         if nothing > 0 {
             write!(f, ", {nothing} ohne passenden Typ")?;
         }
-        for (g, n) in &self.skipped {
-            write!(f, "; {} bei {n} übersprungen", g.label())?;
+        for (i, (g, n)) in self.skipped.iter().enumerate() {
+            write!(f, "{} {} bei {n}", if i == 0 { "; übersprungen:" } else { "," }, g.label())?;
         }
         if self.kept_slots > 0 {
             write!(f, "; {} überzählige(r) Material-Slot(s) unverändert", self.kept_slots)?;
