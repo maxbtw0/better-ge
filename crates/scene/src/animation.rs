@@ -55,6 +55,69 @@ pub fn key_pose(t: &Transform) -> Pose {
     }
 }
 
+/// Ein Clip einer [`Animation`], nach Position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipRef {
+    pub set: usize,
+    pub clip: usize,
+}
+
+impl ClipRef {
+    /// Clip nach Name, auf Wunsch nur in einem Set.
+    pub fn find(a: &Animation, clip: &str, set: Option<&str>) -> Option<ClipRef> {
+        a.sets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| set.is_none_or(|name| s.name == name))
+            .find_map(|(i, s)| Some(ClipRef { set: i, clip: s.clips.iter().position(|c| c.name == clip)? }))
+    }
+
+    pub fn get(self, a: &Animation) -> Option<&Clip> {
+        a.sets.get(self.set)?.clips.get(self.clip)
+    }
+
+    fn get_mut(self, a: &mut Animation) -> Result<&mut Clip> {
+        let clip = a.sets.get_mut(self.set).and_then(|s| s.clips.get_mut(self.clip));
+        clip.ok_or_else(|| SceneError::Invalid("Clip gibt es nicht mehr".into()))
+    }
+}
+
+/// `name` oder `name2`, `name3` …, solange `taken` zutrifft.
+pub fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..).map(|i| if i == 1 { name.to_string() } else { format!("{name}{i}") }).find(|n| !taken(n)).expect("endlos")
+}
+
+/// Die Kanäle von `pose`, die auch `mask` hat.
+fn only(pose: Pose, mask: u32) -> Pose {
+    use anim::mask::{ROTATION, SCALE, TRANSLATION};
+    Pose {
+        translation: pose.translation.filter(|_| mask & TRANSLATION != 0),
+        rotation: pose.rotation.filter(|_| mask & ROTATION != 0),
+        scale: pose.scale.filter(|_| mask & SCALE != 0),
+    }
+}
+
+/// Passt die Keys einer Spur an, deren Node einen anderen Parent-Raum bekommt: neue lokale Matrix = `change` · alte.
+/// `rest`: Lage des Nodes davor.
+fn rebase(track: &mut anim::Track, rest: Transform, change: glam::Mat4) {
+    let moved_only = change.abs_diff_eq(glam::Mat4::from_translation(change.w_axis.truncate()), 1e-6);
+    let mut last: Option<[f32; 3]> = None;
+    for k in &mut track.keys {
+        let old = k.pose;
+        if moved_only {
+            // Winkel und Skalierung bleiben bitgenau
+            k.pose.translation = old.translation.map(|t| (Vec3::from(t) + change.w_axis.truncate()).to_array());
+            continue;
+        }
+        let new = key_pose(&Transform::from_matrix(&(change * posed(rest, &old).matrix())));
+        k.pose = only(new, old.mask());
+        if let Some(r) = &mut k.pose.rotation {
+            *r = anim::nearest_euler(*r, last.or(old.rotation).unwrap_or(*r));
+            last = Some(*r);
+        }
+    }
+}
+
 /// Geladene Animation eines Dokuments.
 #[derive(Debug, Default)]
 pub(crate) struct AnimationState {
@@ -151,6 +214,109 @@ impl MapDocument {
             doc.animation.current = Some(Arc::new(new));
             doc.record_animation_edit(label, before);
             Ok(out)
+        })
+    }
+
+    /// Setzt bei `time` (ms) einen Key für `node`, als ein Undo-Schritt. `pose` darf Kanäle enthalten, die die Spur noch
+    /// nicht hat: Die übrigen Keys bekommen dafür den Wert der i3d. Liefert den Index des Keys.
+    pub fn set_animation_key(&mut self, at: ClipRef, node: NodeId, time: f32, pose: Pose) -> Result<usize> {
+        let id = self.node_id_attr(node).ok_or_else(|| SceneError::Invalid(format!("„{}“ hat keine nodeId", self.name(node))))?;
+        let rest = key_pose(&self.local_transform(node));
+        self.edit_animation("Keyframe setzen", |a| {
+            let clip = at.get_mut(a)?;
+            let mut pose = pose;
+            if let Some(t) = clip.track_mut(id) {
+                if let Some(now) = t.sample(time) {
+                    t.add_channels(only(rest, pose.mask() & !now.mask()))?;
+                    pose.rotation = pose.rotation.map(|r| anim::nearest_euler(r, now.rotation.unwrap_or(r)));
+                }
+            }
+            Ok(clip.set_key(id, time, pose)?)
+        })
+    }
+
+    /// Ändert einen Clip als ein Undo-Schritt.
+    pub fn edit_clip<T>(&mut self, at: ClipRef, label: &str, f: impl FnOnce(&mut Clip) -> Result<T>) -> Result<T> {
+        self.edit_animation(label, |a| f(at.get_mut(a)?))
+    }
+
+    /// Neuer leerer Clip in dem Set namens `set` (wird bei Bedarf angelegt).
+    pub fn add_clip(&mut self, set: &str, name: &str, duration: f32) -> Result<ClipRef> {
+        if set.trim().is_empty() || name.trim().is_empty() {
+            return Err(SceneError::Invalid("Set und Clip brauchen einen Namen".into()));
+        }
+        self.edit_animation("Clip anlegen", |a| {
+            let i = a.sets.iter().position(|s| s.name == set).unwrap_or_else(|| {
+                a.sets.push(anim::AnimationSet { name: set.into(), clips: Vec::new() });
+                a.sets.len() - 1
+            });
+            let clips = &mut a.sets[i].clips;
+            if clips.iter().any(|c| c.name == name) {
+                return Err(SceneError::Invalid(format!("Clip „{name}“ gibt es schon")));
+            }
+            clips.push(Clip { name: name.into(), duration, tracks: Vec::new() });
+            Ok(ClipRef { set: i, clip: clips.len() - 1 })
+        })
+    }
+
+    /// Löscht einen Clip, mit dem letzten auch sein Set.
+    pub fn remove_clip(&mut self, at: ClipRef) -> Result<()> {
+        self.edit_animation("Clip löschen", |a| {
+            at.get_mut(a)?;
+            a.sets[at.set].clips.remove(at.clip);
+            if a.sets[at.set].clips.is_empty() {
+                a.sets.remove(at.set);
+            }
+            Ok(())
+        })
+    }
+
+    /// Übernimmt die Spuren kopierter Nodes aus `src` in eigene Sets. `ids`: alte → neue `nodeId`; `changes`: alte `nodeId`
+    /// und Änderung ihres Parent-Raums (siehe [`rebase`]). Eine nicht lesbare Animation in `src` wird übergangen, die
+    /// Nodes kommen dann wie bisher ohne sie an.
+    pub(crate) fn transfer_animation(&mut self, src: &MapDocument, ids: &HashMap<u32, u32>, changes: &HashMap<u32, glam::Mat4>) -> Result<()> {
+        let source = match src.animation.loaded {
+            true => src.animation.current.clone(),
+            false => src.load_animation().ok().flatten().map(Arc::new),
+        };
+        let Some(source) = source else { return Ok(()) };
+        let mut sets = source.sets.clone();
+        for clip in sets.iter_mut().flat_map(|s| &mut s.clips) {
+            clip.tracks.retain_mut(|t| {
+                let Some(&new) = ids.get(&t.node_id) else { return false };
+                if let (Some(&change), Some(n)) = (changes.get(&t.node_id), src.find_by_node_id(t.node_id)) {
+                    rebase(t, src.local_transform(n), change);
+                }
+                t.node_id = new;
+                true
+            });
+        }
+        for s in &mut sets {
+            s.clips.retain(|c| !c.tracks.is_empty());
+        }
+        sets.retain(|s| !s.clips.is_empty());
+        if sets.is_empty() {
+            return Ok(());
+        }
+        self.edit_animation("Animation übernehmen", |a| {
+            for mut s in sets {
+                s.name = unique_name(&s.name, |n| a.sets.iter().any(|o| o.name == n));
+                a.sets.push(s);
+            }
+            Ok(())
+        })
+    }
+
+    /// Verschiebt die Keys von `nodes` um `offset`, wenn die Nodes selbst so verschoben wurden.
+    pub(crate) fn shift_animation(&mut self, nodes: &[NodeId], offset: Vec3) -> Result<()> {
+        let ids: HashSet<u32> = nodes.iter().filter_map(|&n| self.node_id_attr(n)).collect();
+        if self.animation.current.is_none() {
+            return Ok(());
+        }
+        self.edit_animation("Animation verschieben", |a| {
+            let tracks = a.sets.iter_mut().flat_map(|s| &mut s.clips).flat_map(|c| &mut c.tracks);
+            tracks.filter(|t| ids.contains(&t.node_id)).for_each(|t| rebase(t, Transform::IDENTITY, glam::Mat4::from_translation(offset)));
+            Ok(())
         })
     }
 

@@ -5,7 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use scene::animation::anim::{Animation, AnimationSet, Clip, Key, Pose, Track};
-use scene::animation::{key_pose, posed};
+use scene::animation::{key_pose, posed, ClipRef};
 use scene::glam::Vec3;
 use scene::{MapDocument, OpenOptions, PathConfig, Transform};
 
@@ -391,4 +391,106 @@ fn the_last_started_preview_wins() {
     assert!(map.drive_preview(Placeable, false, &[]));
     assert!(!map.has_preview() && map.preview_owner().is_none());
     assert_eq!(x(&map, rad), 0.0);
+}
+
+/// Animierter Root und Kind, Keys mit allen Kanälen; der Clip steht zu Beginn in der Ruhelage.
+fn crane(s: &Setup) -> PathBuf {
+    let key = |time, t: [f32; 3], y: f32| Key { time, pose: Pose { translation: Some(t), rotation: Some([0.0, y.to_radians(), 0.0]), scale: None }, linear: 0 };
+    let tracks = vec![
+        Track { node_id: 3, keys: vec![key(0.0, [1.0, 0.0, 0.0], 0.0), key(100.0, [1.0, 5.0, 0.0], 40.0)] },
+        Track { node_id: 4, keys: vec![key(0.0, [0.0, 2.0, 0.0], 0.0), key(100.0, [0.0, 3.0, 0.0], 0.0)] },
+        Track { node_id: 5, keys: vec![key(0.0, [0.0; 3], 0.0)] },
+    ];
+    let a = Animation { sets: vec![AnimationSet { name: "kran".into(), clips: vec![Clip { name: "hoch".into(), duration: 100.0, tracks }] }], ..Default::default() };
+    s.write("a/kran.i3d.anim", &a.to_bytes());
+    s.write(
+        "a/kran.i3d",
+        br#"<i3D name="k" version="1.6"><Files/><Materials/><Scene><TransformGroup name="platz" translation="10 0 0" rotation="0 90 0" nodeId="1"><TransformGroup name="arm" translation="1 0 0" nodeId="3"><TransformGroup name="haken" translation="0 2 0" nodeId="4"/></TransformGroup><TransformGroup name="rest" nodeId="5"/></TransformGroup></Scene><Animation externalAnimFile="kran.i3d.anim"/></i3D>"#,
+    )
+}
+
+/// Weltmatrix eines Nodes zur Clip-Zeit.
+fn world_at(map: &mut MapDocument, clip: &str, time: f32, name: &str) -> scene::glam::Mat4 {
+    let a = map.open_animation().unwrap().unwrap().clone();
+    let clip = a.clip(clip).unwrap();
+    let binding = map.bind_clip(clip);
+    assert_eq!(binding.missing, [0u32; 0]);
+    map.set_preview_pose(&map.clip_pose(clip, &binding, time));
+    let m = map.world_matrix(map.find_by_name(name).unwrap()).unwrap();
+    map.clear_preview();
+    m
+}
+
+#[test]
+fn inserted_objects_bring_their_animation() {
+    let s = Setup::new("insert", NAME);
+    s.write("a/tor.i3d.anim", &door().to_bytes());
+    let file = crane(&s);
+    let mut map = s.open("a/tor.i3d");
+    let before = map.document().to_bytes().unwrap();
+    // Zweimal, damit die nodeIds sicher andere sind und die Set-Namen sich beißen
+    for _ in 0..2 {
+        map.import_i3d(&file, false).unwrap();
+    }
+    let a = map.open_animation().unwrap().unwrap().clone();
+    assert_eq!(a.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["tor", "kran", "kran2"]);
+    let clip = &a.sets[2].clips[0];
+    let binding = map.bind_clip(clip);
+    let names: Vec<_> = clip.tracks.iter().map(|t| map.name(binding.node(t.node_id).unwrap())).collect();
+    assert_eq!(names, ["arm", "haken", "rest"]);
+    assert_ne!(clip.tracks[0].node_id, a.sets[1].clips[0].tracks[0].node_id);
+    map.undo();
+    map.undo();
+    assert!(!map.can_undo() && !map.is_modified(), "Import ist ein Schritt samt Animation");
+    assert_eq!(map.document().to_bytes().unwrap(), before);
+    assert_eq!(**map.animation().unwrap(), door());
+}
+
+/// Nur ein Teil, aus einem gedrehten Parent herausgelöst und in den Ursprung gerückt: die Bewegung bleibt dieselbe.
+#[test]
+fn saved_assets_keep_moving_the_same_way() {
+    let s = Setup::new("asset", NAME);
+    let mut map = s.open(crane(&s).to_str().unwrap());
+    let arm = map.find_by_name("arm").unwrap();
+    let pivot = map.world_matrix(arm).unwrap().w_axis.truncate();
+    let file = map.save_asset(&[arm], &s.dir.join("lager/arm.i3d")).unwrap();
+    let mut asset = s.open(file.to_str().unwrap());
+    let a = asset.load_animation().unwrap().expect("Animation mitgespeichert");
+    assert_eq!(a.sets[0].clips[0].tracks.len(), 2, "nur die Spuren der gespeicherten Nodes");
+    for (time, name) in [(0.0, "arm"), (100.0, "arm"), (100.0, "haken")] {
+        let expected = scene::glam::Mat4::from_translation(-pivot) * world_at(&mut map, "hoch", time, name);
+        let got = world_at(&mut asset, "hoch", time, name);
+        assert!(got.abs_diff_eq(expected, 1e-4), "{name} bei {time}: {got:?} statt {expected:?}");
+    }
+
+    // Wieder eingefügt an einer Stelle: Clip beginnt dort
+    let mut dest = s.open("a/tor.i3d");
+    std::fs::write(s.dir.join("a/tor.i3d.anim"), door().to_bytes()).unwrap();
+    dest.insert_asset(&file, None, false, Vec3::new(5.0, 6.0, 7.0)).unwrap();
+    let at = world_at(&mut dest, "hoch", 0.0, "arm").w_axis.truncate();
+    assert!(at.abs_diff_eq(Vec3::new(5.0, 6.0, 7.0), 1e-4), "{at}");
+    assert!(!dest.is_node(arm) || dest.animation().unwrap().sets.len() == 2);
+}
+
+#[test]
+fn recorded_keys_add_missing_channels_at_rest() {
+    let (_s, mut map) = with_door("record");
+    map.open_animation().unwrap();
+    let at = ClipRef::find(map.animation().unwrap(), "auf", Some("tor")).unwrap();
+    assert_eq!(ClipRef::find(map.animation().unwrap(), "auf", Some("x")), None);
+    let tor = map.find_by_name("tor").unwrap();
+    // 730° ist dieselbe Lage wie 10° und bleibt neben 30° in deren Nähe
+    let t = Transform { translation: Vec3::ONE, rotation_deg: Vec3::new(0.0, 390.0, 0.0), scale: Vec3::splat(3.0) };
+    assert_eq!(map.set_animation_key(at, tor, 500.0, key_pose(&t)).unwrap(), 1);
+    let keys = &at.get(map.animation().unwrap()).unwrap().track(4).unwrap().keys;
+    assert_eq!(keys.iter().map(|k| k.pose.scale.unwrap()[0]).collect::<Vec<_>>(), [1.0, 3.0, 1.0]);
+    assert!((keys[1].pose.rotation.unwrap()[1].to_degrees() - 30.0).abs() < 1e-3);
+    assert!(map.undo() && !map.can_undo());
+
+    let new = map.add_clip("tor", "zu", 200.0).unwrap();
+    assert_eq!(new, ClipRef { set: 0, clip: 1 });
+    assert!(map.add_clip("tor", "zu", 200.0).is_err(), "Name vergeben");
+    map.remove_clip(new).unwrap();
+    map.remove_clip(at).unwrap();
+    assert!(map.animation().unwrap().sets.is_empty());
 }
