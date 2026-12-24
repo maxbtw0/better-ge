@@ -47,6 +47,7 @@ mod foliage_layers;
 pub mod foliage_edit;
 pub mod environment;
 pub mod fields;
+pub mod icon;
 pub mod insert;
 pub mod new_mod;
 pub mod mod_data;

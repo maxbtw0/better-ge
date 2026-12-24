@@ -13,6 +13,7 @@
 //! ```
 
 pub mod dds;
+pub mod encode;
 pub mod foliage_xml;
 mod format;
 mod png_load;
