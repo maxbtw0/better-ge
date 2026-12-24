@@ -3189,7 +3189,7 @@ impl SceneRenderer {
         // Transparentes Gitter zuletzt (Depth-Test an, Depth-Write aus).
         if self.settings.show_grid {
             pass.set_pipeline(&self.grid_pipeline);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..3, 0..1);
         }
     }
 }

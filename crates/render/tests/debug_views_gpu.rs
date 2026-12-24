@@ -30,21 +30,27 @@ fn frame(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Bl
 }
 
 fn frame_at(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Blitter, settings: RenderSettings, time: f32) -> Vec<u8> {
-    let (device, queue) = (&g.device, &g.queue);
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    r.settings = settings;
     let camera = render::CameraParams {
         view: Mat4::look_at_rh(Vec3::new(0.0, 3.0, 10.0), Vec3::new(0.0, 3.0, 0.0), Vec3::Y),
         proj: render::perspective_reverse_z(60f32.to_radians(), 1.0, 0.1),
         position: Vec3::new(0.0, 3.0, 10.0),
     };
-    r.prepare(device, queue, &camera, time);
+    frame_from(g, r, target, blitter, settings, time, &camera, [SIZE, SIZE])
+}
+
+/// Wie [`frame_at`] mit eigener Kamera und Bildgröße (Breite: Vielfaches von 64).
+#[allow(clippy::too_many_arguments)]
+fn frame_from(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: &Blitter, settings: RenderSettings, time: f32, camera: &render::CameraParams, [width, height]: [u32; 2]) -> Vec<u8> {
+    let (device, queue) = (&g.device, &g.queue);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    r.settings = settings;
+    r.prepare(device, queue, camera, time);
     let mut encoder = device.create_command_encoder(&Default::default());
     r.render_shadows(&mut encoder);
     r.render(device, &mut encoder, target);
     let out = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("blit out"),
-        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -72,14 +78,14 @@ fn frame_at(g: &Gpu, r: &mut SceneRenderer, target: &mut RenderTarget, blitter: 
     }
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
-        size: (SIZE * SIZE * 4) as u64,
+        size: (width * height * 4) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     encoder.copy_texture_to_buffer(
         out.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 4), rows_per_image: None } },
-        wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None } },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     queue.submit([encoder.finish()]);
     buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
@@ -356,4 +362,59 @@ fn decal_buffer_replaces_grows_and_removes_slots() {
     g.queue.submit([]);
     g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     assert!(pollster::block_on(scope.pop()).is_none());
+}
+
+/// Regression: Gitter und Weltachsen sprangen bei manchen Kameradrehungen an einer Kante mitten im Bild.
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn grid_axes_stay_on_their_projected_position_for_every_camera_rotation() {
+    const W: u32 = 1472;
+    const H: u32 = 696;
+    let g = gpu();
+    let aspect = W as f32 / H as f32;
+    let perspective = Mat4::perspective_rh(60f32.to_radians(), aspect, 1000.0, 0.01);
+    let ortho = Mat4::orthographic_rh(-2.0 * aspect, 2.0 * aspect, -2.0, 2.0, 1000.0, 0.01);
+    for sample_count in [1, 4] {
+        let mut r = SceneRenderer::new(&g.device, &g.queue, render::RendererConfig { sample_count, ..Default::default() });
+        let mut target = RenderTarget::new(&g.device, [W, H], sample_count);
+        let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
+        let settings = RenderSettings { show_axes: false, background: render::Background::Dark, ..Default::default() };
+        for (name, proj, away) in [("Perspektive", perspective, 0.0), ("Fern vom Ursprung", perspective, 1500.0), ("Orthografisch", ortho, 0.0)] {
+            let (mut checked, mut wrong) = (0, Vec::new());
+            for step in 0..24 {
+                let yaw = (step as f32 * 15.0 + 1.0).to_radians();
+                let target_pos = Vec3::new(away, 0.3, 0.0);
+                let eye = Vec3::new(away + 2.26 * yaw.sin(), 1.2, 2.26 * yaw.cos());
+                let camera = render::CameraParams { view: Mat4::look_at_rh(eye, target_pos, Vec3::Y), proj, position: eye };
+                let img = frame_from(&g, &mut r, &mut target, &blitter, settings, 1.0, &camera, [W, H]);
+                for i in -60..=60 {
+                    let t = i as f32 * 0.1 + 0.05;
+                    // X-Achse rot (Kanal 0), Z-Achse blau (Kanal 2).
+                    for (p, channel) in [(Vec3::X * (away + t), 0usize), (Vec3::Z * t, 2)] {
+                        let clip = camera.view_proj() * p.extend(1.0);
+                        let ndc = clip.truncate() / clip.w;
+                        // Ferne Linien blendet das Gitter absichtlich aus.
+                        if p.distance(eye) > 100.0 {
+                            continue;
+                        }
+                        if clip.w <= 0.0 || !(0.0..=1.0).contains(&ndc.z) || ndc.x.abs() > 0.98 || ndc.y.abs() > 0.98 {
+                            continue;
+                        }
+                        let x = ((ndc.x * 0.5 + 0.5) * W as f32) as u32;
+                        let y = ((0.5 - ndc.y * 0.5) * H as f32) as u32;
+                        let hit = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y))).any(|(x, y)| {
+                            let c = &img[((y * W + x) * 4) as usize..][..3];
+                            c[channel] as i32 - c[2 - channel] as i32 > 40
+                        });
+                        checked += 1;
+                        if !hit {
+                            wrong.push((step, p, x, y));
+                        }
+                    }
+                }
+            }
+            assert!(checked > 500, "{name}: nur {checked} Punkte im Bild");
+            assert!(wrong.is_empty(), "{name}, MSAA {sample_count}: {} von {checked} Achsenpunkten falsch, z. B. {:?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+        }
+    }
 }

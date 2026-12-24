@@ -81,40 +81,64 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 
 // ---------------------------------------------------------------- Bodengitter (prozedural, y = 0)
 
-const GRID_EXTENT: f32 = 4096.0;
+// Bildschirmfüllend: Jedes Pixel schneidet seinen Sehstrahl mit der Bodenebene. Ein großes Boden-Quad wäre hier
+// falsch, denn die GPU zerschneidet es dicht an der Kamera und interpoliert die Teile zu ungenau (Sprünge im Gitter).
+
+struct GridIn {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) origin: vec3<f32>,
+    @location(1) ray: vec3<f32>,
+};
 
 struct GridOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) world_pos: vec3<f32>,
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
 };
 
 @vertex
-fn vs_grid(@builtin(vertex_index) vi: u32) -> GridOut {
-    // Zwei Dreiecke, um die Kamera zentriert (in XZ), damit das Gitter "unendlich" wirkt.
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
-    );
-    let c = corners[vi];
-    let center = floor(cam.position.xz / 100.0) * 100.0;
-    let p = vec3<f32>(center.x + c.x * GRID_EXTENT, 0.0, center.y + c.y * GRID_EXTENT);
-    var out: GridOut;
-    out.clip = cam.view_proj * vec4<f32>(p, 1.0);
-    out.world_pos = p;
-    return out;
+fn vs_grid(@builtin(vertex_index) vertex: u32) -> GridIn {
+    let xy = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u)) * 2.0 - 1.0;
+    // Perspektive: alle Strahlen starten in der Kamera. Orthografisch: parallele Strahlen ab der Near-Ebene.
+    let near = cam.inv_view_proj * vec4<f32>(xy, 1.0, 1.0);
+    let orthographic = all(vec3<f32>(cam.view_proj[0].w, cam.view_proj[1].w, cam.view_proj[2].w) == vec3<f32>(0.0));
+    let origin = select(cam.position.xyz, near.xyz / near.w, orthographic);
+    let far = cam.inv_view_proj * vec4<f32>(xy, 0.0, 1.0);
+    return GridIn(vec4<f32>(xy, 0.0, 1.0), origin, far.xyz - origin * far.w);
 }
 
-fn grid_line(coord: vec2<f32>, spacing: f32) -> f32 {
+// Änderung des Bodentreffers `origin + ray * t` pro Pixel. Analytisch, weil Nachbarpixel über dem Horizont
+// keinen Treffer haben.
+fn grid_step(in: GridIn, t: f32, d_origin: vec3<f32>, d_ray: vec3<f32>) -> vec2<f32> {
+    let d = d_origin + d_ray * t;
+    return d.xz - in.ray.xz * (d.y / in.ray.y);
+}
+
+fn grid_line(coord: vec2<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
     let g = coord / spacing;
-    let w = fwidth(g);
+    let w = footprint / spacing;
     let d = abs(fract(g - 0.5) - 0.5) / max(w, vec2<f32>(1e-6));
     return 1.0 - min(min(d.x, d.y), 1.0);
 }
 
 @fragment
-fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
-    let xz = in.world_pos.xz;
-    let dist = distance(in.world_pos, cam.position.xyz);
+fn fs_grid(in: GridIn) -> GridOut {
+    let dx_origin = dpdx(in.origin);
+    let dy_origin = dpdy(in.origin);
+    let dx_ray = dpdx(in.ray);
+    let dy_ray = dpdy(in.ray);
+    let t = -in.origin.y / in.ray.y;
+    if (in.ray.y == 0.0 || t <= 0.0) {
+        discard;
+    }
+    let xz = in.origin.xz + in.ray.xz * t;
+    let world_pos = vec3<f32>(xz.x, 0.0, xz.y);
+    let clip = cam.view_proj * vec4<f32>(world_pos, 1.0);
+    let depth = clip.z / clip.w;
+    if (depth < 0.0 || depth > 1.0) {
+        discard;
+    }
+    let footprint = abs(grid_step(in, t, dx_origin, dx_ray)) + abs(grid_step(in, t, dy_origin, dy_ray));
+    let dist = distance(world_pos, cam.position.xyz);
     let height = max(abs(cam.position.y), 1.0);
 
     // Drei Ebenen: 1 m, 10 m, 100 m. Feine Linien blenden mit Entfernung/Höhe aus.
@@ -122,15 +146,15 @@ fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
     let mid_fade = clamp(1.0 - dist / (600.0 + height * 8.0), 0.0, 1.0);
     let far_fade = clamp(1.0 - dist / 3000.0, 0.0, 1.0);
 
-    var a = grid_line(xz, 1.0) * 0.18 * fine_fade;
-    a = max(a, grid_line(xz, 10.0) * 0.35 * mid_fade);
-    a = max(a, grid_line(xz, 100.0) * 0.5 * far_fade);
+    var a = grid_line(xz, footprint, 1.0) * 0.18 * fine_fade;
+    a = max(a, grid_line(xz, footprint, 10.0) * 0.35 * mid_fade);
+    a = max(a, grid_line(xz, footprint, 100.0) * 0.5 * far_fade);
     // Vor grauem Hintergrund (kein Himmel, helle Dunstfarbe) dunkle Linien.
     let grey = cam.view_pos.w == 0.0 && cam.sky.g > 0.2;
     var color = select(vec3<f32>(0.35, 0.36, 0.38), vec3<f32>(0.06, 0.06, 0.065), grey);
 
     // Weltachsen: X rot (z = 0), Z blau (x = 0).
-    let w = fwidth(xz) * 1.5;
+    let w = footprint * 1.5;
     let on_x = 1.0 - clamp(abs(xz.y) / max(w.y, 1e-6), 0.0, 1.0);
     let on_z = 1.0 - clamp(abs(xz.x) / max(w.x, 1e-6), 0.0, 1.0);
     if (on_x > 0.0) {
@@ -144,7 +168,7 @@ fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
     if (a <= 0.001) {
         discard;
     }
-    return vec4<f32>(post_tonemap(color), a);
+    return GridOut(vec4<f32>(post_tonemap(color), a), depth);
 }
 
 // ---------------------------------------------------------------- Linien (Achsenkreuz am Ursprung)
