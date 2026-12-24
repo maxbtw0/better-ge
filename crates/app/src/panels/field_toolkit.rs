@@ -468,7 +468,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     if cs.config.is_none() {
         ui.label(RichText::new(cs.error.clone().unwrap_or_else(|| "Keine Map-XML mit <fields filename=…> neben der i3d gefunden.".into())).weak());
         if ui.button("fields.xml wählen…").clicked() {
-            if let Some(p) = rfd::FileDialog::new().add_filter("fields.xml", &["xml"]).pick_file() {
+            if let Some(p) = crate::file_dialog::FileDialog::new().add_filter("fields.xml", &["xml"]).pick_file() {
                 match FieldsConfig::load(&p) {
                     Ok(c) => cs.config = Some(c),
                     Err(e) => cs.error = Some(e.to_string()),

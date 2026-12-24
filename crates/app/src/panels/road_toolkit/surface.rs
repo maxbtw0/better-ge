@@ -364,7 +364,7 @@ impl SurfaceState {
     }
 
     fn choose(&mut self, map: &MapDocument, s: &mut Surface, slot: usize) {
-        let mut d = rfd::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+        let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
         if let Some(dir) = self.dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
             d = crate::file_dialog::with_dir(d, &dir);
         }

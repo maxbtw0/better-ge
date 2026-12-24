@@ -1359,7 +1359,7 @@ pub fn shorten_path(path: &str, max: usize) -> String {
 
 /// Shader-XML wählen; startet im Shader-Ordner des Basisspiels (`$data/shaders`).
 fn pick_shader(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().add_filter("Shader", &["xml"]).set_title("Shader wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Shader", &["xml"]).set_title("Shader wählen");
     let shaders = map.path_config().data_dir.join("shaders");
     let dir = Some(shaders).filter(|p| p.is_dir()).or_else(|| current.and_then(Path::parent).filter(|p| p.is_dir()).map(Path::to_path_buf));
     if let Some(dir) = dir {
@@ -1541,7 +1541,7 @@ fn texture_start_dir(current: Option<&Path>, last: Option<&Path>, fallback: Opti
 
 /// `current`: zugewiesene Datei, `fallback`: Standarddatei des Shaders.
 fn pick_texture(st: &mut MaterialState, map: &MapDocument, current: Option<&Path>, fallback: Option<&Path>) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
     if let Some(dir) = texture_start_dir(current, st.texture_dir.as_deref(), fallback, map.path()) {
         d = crate::file_dialog::with_dir(d, &dir);
     }

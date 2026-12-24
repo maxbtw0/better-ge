@@ -459,7 +459,7 @@ fn type_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocume
 }
 
 fn pick_xml(map: &MapDocument) -> Option<std::path::PathBuf> {
-    let mut d = rfd::FileDialog::new().add_filter("Foliage-XML", &["xml"]).set_title("Foliage-XML wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Foliage-XML", &["xml"]).set_title("Foliage-XML wählen");
     let start = map.path_config().data_dir.join("foliage");
     if start.is_dir() {
         d = crate::file_dialog::with_dir(d, &start);

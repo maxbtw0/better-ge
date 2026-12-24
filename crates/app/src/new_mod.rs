@@ -99,7 +99,7 @@ impl Dialog {
 
     /// Fragt den Speicherort ab und legt den Mod dort an.
     fn choose_folder(&mut self, paths: &PathConfig) {
-        let picker = rfd::FileDialog::new().set_title(format!("Speicherort für {} wählen", self.name));
+        let picker = crate::file_dialog::FileDialog::new().set_title(format!("Speicherort für {} wählen", self.name));
         if let Some(folder) = crate::file_dialog::with_dir(picker, &self.settings.folder).pick_folder() {
             self.create_in(folder, paths);
         }

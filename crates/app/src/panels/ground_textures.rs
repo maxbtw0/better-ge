@@ -280,7 +280,7 @@ fn start_catalog(st: &mut GroundTexturesState, map: &MapDocument) {
 }
 
 fn add_from_files(st: &mut GroundTexturesState, map: &mut MapDocument) {
-    let mut d = rfd::FileDialog::new().add_filter("Diffuse-Textur", &["dds", "png"]).set_title("Diffuse der neuen Bodentextur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Diffuse-Textur", &["dds", "png"]).set_title("Diffuse der neuen Bodentextur wählen");
     if let Some(dir) = st.file_dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
         d = crate::file_dialog::with_dir(d, &dir);
     }
@@ -622,7 +622,7 @@ fn fmt(v: f32) -> String {
 }
 
 fn pick_texture(st: &mut GroundTexturesState, map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
     let start = current.and_then(Path::parent).filter(|d| d.is_dir()).map(Path::to_path_buf).or_else(|| st.file_dir.clone()).or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf));
     if let Some(dir) = start {
         d = crate::file_dialog::with_dir(d, &dir);
