@@ -79,12 +79,25 @@ fn strip_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 
 /// Standardskripte: Pfad relativ zu `scripts/` (Unterordner mit `/`) und Quelltext.
 const BUILTIN: &[(&str, &str)] = &[
+    ("Splines/export_spline.py", include_str!("../scripts/Splines/export_spline.py")),
+    ("Splines/fence_and_power_line.py", include_str!("../scripts/Splines/fence_and_power_line.py")),
+    ("Splines/paint_foliage_by_spline.py", include_str!("../scripts/Splines/paint_foliage_by_spline.py")),
+    ("Splines/paint_texture_by_spline.py", include_str!("../scripts/Splines/paint_texture_by_spline.py")),
+    ("Splines/parallel_spline.py", include_str!("../scripts/Splines/parallel_spline.py")),
+    ("Splines/place_objects_along_spline.py", include_str!("../scripts/Splines/place_objects_along_spline.py")),
+    ("Splines/terrain_height_by_spline.py", include_str!("../scripts/Splines/terrain_height_by_spline.py")),
     ("array_tool.py", include_str!("../scripts/array_tool.py")),
+    ("auto_normal_specular.py", include_str!("../scripts/auto_normal_specular.py")),
     ("check_clip_distances.py", include_str!("../scripts/check_clip_distances.py")),
+    ("copies_to_placeholders.py", include_str!("../scripts/copies_to_placeholders.py")),
+    ("create_fields_from_xml.py", include_str!("../scripts/create_fields_from_xml.py")),
     ("export_i3d_mapping.py", include_str!("../scripts/export_i3d_mapping.py")),
     ("make_visible.py", include_str!("../scripts/make_visible.py")),
     ("place_objects_on_terrain.py", include_str!("../scripts/place_objects_on_terrain.py")),
+    ("print_coordinates.py", include_str!("../scripts/print_coordinates.py")),
     ("random_rotation.py", include_str!("../scripts/random_rotation.py")),
+    ("rename_numbered.py", include_str!("../scripts/rename_numbered.py")),
+    ("scatter_foliage_by_info_layer.py", include_str!("../scripts/scatter_foliage_by_info_layer.py")),
     ("set_clip_distance.py", include_str!("../scripts/set_clip_distance.py")),
 ];
 
