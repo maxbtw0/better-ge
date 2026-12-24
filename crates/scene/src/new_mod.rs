@@ -22,7 +22,9 @@ use crate::{PathConfig, SceneError};
 type Result<T> = std::result::Result<T, SceneError>;
 
 pub const TEXTURE_DIR: &str = "textures";
-const ICON: (&str, &[u8]) = ("icon.dds", include_bytes!("new_mod_icon.dds"));
+/// Dieselben DDS-Daten dienen im Icon-Fenster als Hintergrund.
+pub const BASE_ICON: &[u8] = include_bytes!("new_mod_icon.dds");
+const ICON: (&str, &[u8]) = ("icon.dds", BASE_ICON);
 /// Wie beim FS22-Konverter, damit laufen die Mods nachweislich im Spiel.
 const DESC_VERSION: u32 = 100;
 

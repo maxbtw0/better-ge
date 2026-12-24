@@ -16,7 +16,7 @@ pub struct Prepared {
 impl Prepared {
     pub fn load(file: &IconFile, config: &vehicle::Config, paths: PathConfig, device: &Device, queue: &Queue) -> Result<Self, String> {
         let mut map = MapDocument::open_with(&file.source, scene::OpenOptions { paths: paths.clone(), ..Default::default() }).map_err(|e| e.to_string())?;
-        let hidden_refs = vehicle::assemble(&mut map, &file.xml, config)?;
+        let hidden = vehicle::assemble(&mut map, &file.xml, config)?;
         let mut scene = SceneRenderer::new(device, queue, Default::default());
         let (geometry, table) = render_sync::build_geometry(&map);
         scene.set_geometry(device, queue, &geometry);
@@ -24,7 +24,7 @@ impl Prepared {
         refs.request_map(&map);
         refs.load_blocking(&mut |b| scene.append_geometry(device, queue, b));
         let mut sync = render_sync::RenderSync::extract_with(&map, &table, Some(&refs));
-        for node in hidden_refs {
+        for node in hidden {
             if let Some(&(start, count)) = sync.node_slots.get(&node) {
                 for instance in &mut sync.instances[start as usize..(start + count) as usize] {
                     instance.visible = false;
@@ -94,4 +94,34 @@ fn tractor_shop_gpu() {
         scene::icon::write_files(&[(path, encode::png(512, 512, &second).unwrap())], &PathConfig::default(), true).unwrap();
     }
     assert!(red(&pixels) > red(&second) + 500, "Felgenfarbe nicht übernommen");
+}
+
+#[test]
+#[ignore = "benötigt FS25 und wgpu-Adapter"]
+fn jaguar_effects_gpu() {
+    use render::wgpu;
+    let paths = PathConfig::default();
+    let xml = paths.data_dir.join("vehicles/claas/jaguar990TT/jaguar990TT.xml");
+    let file = IconFile { source: xml.with_extension("i3d"), xml, path: PathBuf::new(), kind: IconKind::Store };
+    let config = vehicle::Config::load(&file.xml).unwrap();
+    let mut map = MapDocument::open(&file.source).unwrap();
+    let effects: Vec<_> = map.nodes().iter().copied().filter(|&n| effect_shape(&map, n)).collect();
+    assert_eq!(effects.len(), 9);
+    let hidden = vehicle::assemble(&mut map, &file.xml, &config).unwrap();
+    assert!(effects.iter().all(|n| hidden.contains(n)));
+    assert!(map.nodes().iter().any(|&n| map.name(n) == "terraTrackLeft"));
+    drop(map);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let mut desc = wgpu::DeviceDescriptor::default();
+    render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
+    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+    let mut shop = Prepared::load(&file, &config, paths, &device, &queue).unwrap();
+    let image = shop.render(&device, &queue, &IconOptions::preset(IconKind::Mod), 1024).unwrap().resize(512);
+    assert!(image.bounds().is_some());
+    if let Some(path) = std::env::var_os("BETTERGE_ICON_PROOF") {
+        let path = PathBuf::from(path).with_file_name("icon-jaguar.png");
+        let pixels = image.over(&base_mod_icon(512).unwrap()).to_rgba8();
+        scene::icon::write_files(&[(path, encode::png(512, 512, &pixels).unwrap())], &PathConfig::default(), true).unwrap();
+    }
 }

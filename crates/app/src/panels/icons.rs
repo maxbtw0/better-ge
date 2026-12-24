@@ -225,11 +225,12 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
     choice(ui, "Art", "Jede Art hat eigene Einstellungen.", &mut st.settings.kind, &IconKind::ALL, |k| k.label().into());
     if st.settings.kind != before {
         st.confirm = None;
-        st.shop = None;
+        st.batch = false;
         st.last = None;
+        st.empty = false;
     }
     let entries = shop_entries(st);
-    if st.settings.kind == IconKind::Store && (!entries.is_empty() || st.shop.is_some()) {
+    if !entries.is_empty() || st.shop.is_some() {
         let old = st.shop.clone();
         let mut xml = old.is_some();
         ui.checkbox(&mut xml, "Aus Shop-XML laden")
@@ -243,7 +244,7 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
                 let selected = config.groups.iter().filter(|g| g.selected != g.default).count();
                 ui.label(format!("Vehicle Toolkit · {selected} abweichende Einstellung(en)"));
             }
-            ui.add_enabled_ui(entries.len() > 1, |ui| {
+            ui.add_enabled_ui(st.settings.kind == IconKind::Store && entries.len() > 1, |ui| {
                 ui.checkbox(&mut st.batch, format!("Alle {} Shop-Einträge speichern", entries.len()));
             });
         } else {
@@ -265,16 +266,16 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
             &[false, true],
             |s| (if *s { "Auswahl" } else { "Ganze i3d" }).into(),
         );
-        if st.settings.kind == IconKind::Mod {
-            let opt = st.settings.options_mut();
-            form_row(ui, LABEL, "Beschriftung", "Weißer Text auf einem dunklen Streifen am unteren Rand.", |ui| {
-                ui.add(egui::TextEdit::singleline(&mut opt.caption).char_limit(64).desired_width(f32::INFINITY));
-            });
-            ui.add_enabled_ui(st.only_selection, |ui| {
-                ui.checkbox(&mut opt.grid, "Auswahl im Raster").on_hover_text("Jedes ausgewählte Objekt einzeln einpassen. Bis zu 36 Objekte.");
-            });
-        }
     });
+    if st.settings.kind == IconKind::Mod {
+        let opt = st.settings.options_mut();
+        form_row(ui, LABEL, "Beschriftung", "Weißer Text auf einem dunklen Streifen am unteren Rand.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut opt.caption).char_limit(64).desired_width(f32::INFINITY));
+        });
+        ui.add_enabled_ui(st.only_selection && st.shop.is_none(), |ui| {
+            ui.checkbox(&mut opt.grid, "Auswahl im Raster").on_hover_text("Jedes ausgewählte Objekt einzeln einpassen. Bis zu 36 Objekte.");
+        });
+    }
     let preset = IconOptions::preset(st.settings.kind);
     if ui.add_enabled(*st.settings.options() != preset, egui::Button::new("Einstellungen zurücksetzen")).on_hover_text("Vorgaben dieser Art").clicked() {
         *st.settings.options_mut() = preset;
@@ -298,9 +299,10 @@ fn output_group(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &The
     choice(ui, "Rendergröße (px)", "Wird danach verkleinert. Je größer, desto glatter die Kanten.", &mut v.render_size, &SIZES, sizes);
     choice(ui, "Bildgröße (px)", "Im Basegame 512. Die Vorschau zeigt höchstens 1024.", &mut v.size, &SIZES, sizes);
     v.render_size = v.render_size.max(v.size);
-    let kinds = [Backdrop::Transparent, color_of(&v.backdrop), image_of(&v.backdrop)];
+    let kinds = [Backdrop::Transparent, Backdrop::BaseMod, color_of(&v.backdrop), image_of(&v.backdrop)];
     choice(ui, "Hintergrund", "Shop-Bilder sind durchsichtig. Mod-Icons haben üblicherweise einen deckenden Hintergrund.", &mut v.backdrop, &kinds, |b| {
         match b {
+            Backdrop::BaseMod => "Basis-Mod-Icon",
             Backdrop::Transparent => "Durchsichtig",
             Backdrop::Color(_) => "Farbe",
             Backdrop::Image(_) => "Bild",
@@ -308,7 +310,7 @@ fn output_group(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &The
         .into()
     });
     match &mut v.backdrop {
-        Backdrop::Transparent => {}
+        Backdrop::Transparent | Backdrop::BaseMod => {}
         Backdrop::Color(c) => {
             form_row(ui, LABEL, "Farbe", "Zur Mitte hin etwas heller.", |ui| ui.color_edit_button_srgb(c));
         }
@@ -353,7 +355,7 @@ fn output_group(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &The
 fn color_of(b: &Backdrop) -> Backdrop {
     match b {
         Backdrop::Color(_) => b.clone(),
-        _ => IconOptions::preset(IconKind::Mod).backdrop,
+        _ => Backdrop::Color([30, 44, 56]),
     }
 }
 
@@ -394,7 +396,10 @@ fn proposals(st: &IconsState) -> impl Iterator<Item = IconFile> + '_ {
 
 fn target(st: &mut IconsState, o: &OpenMap) -> PathBuf {
     let kind = st.settings.kind;
-    let proposal = st.shop.as_ref().map(|f| f.path.clone()).or_else(|| proposals(st).next().map(|f| f.path));
+    let proposal = match (&st.shop, kind) {
+        (Some(shop), IconKind::Store) => Some(shop.path.clone()),
+        _ => proposals(st).next().map(|f| f.path),
+    };
     st.chosen().clone().or(proposal).unwrap_or_else(|| scene::icon::suggested_file(o.map.path(), kind))
 }
 

@@ -37,6 +37,8 @@ impl IconKind {
 /// Was hinter dem Objekt liegt.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Backdrop {
+    /// Originaler Hintergrund aus „Neuer Mod aus Spielinhalt“.
+    BaseMod,
     #[default]
     Transparent,
     /// Farbe (sRGB), zur Mitte hin etwas heller.
@@ -110,7 +112,7 @@ impl IconOptions {
             grid: false,
             backdrop: match kind {
                 IconKind::Store => Backdrop::Transparent,
-                IconKind::Mod => Backdrop::Color([30, 44, 56]),
+                IconKind::Mod => Backdrop::BaseMod,
             },
         }
     }

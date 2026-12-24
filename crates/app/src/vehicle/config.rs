@@ -173,6 +173,26 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn icon_excludes_mapped_discharge_effect_but_keeps_pipe() {
+        let config = Config::parse(
+            Document::parse(
+                r#"<vehicle><effects><effectNode effectNode="stream"/></effects><i3dMappings><i3dMapping id="stream" node="0>0"/></i3dMappings></vehicle>"#,
+            )
+            .unwrap(),
+        );
+        let mut map = scene::MapDocument::from_document(
+            Document::parse(r#"<i3D><Scene><TransformGroup name="pipe" nodeId="1"><Shape name="geometry" nodeId="2"/></TransformGroup></Scene></i3D>"#)
+                .unwrap(),
+            None,
+            Default::default(),
+        );
+        let pipe = map.roots()[0];
+        let stream = map.children(pipe)[0];
+        let hidden = crate::vehicle::assemble(&mut map, Path::new("vehicle.xml"), &config).unwrap();
+        assert!(hidden.contains(&stream) || !map.is_visible(stream));
+        assert!(!hidden.contains(&pipe) && map.is_visible(pipe));
+    }
+    #[test]
     fn switch_configuration_and_inherit_physics() {
         let mut c = Config::parse(
             Document::parse(

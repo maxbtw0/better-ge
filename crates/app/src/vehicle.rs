@@ -37,7 +37,7 @@ fn paint(map: &mut MapDocument, library: &presets::Library, name: &str, ids: Vec
 }
 
 pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<std::collections::HashSet<NodeId>, String> {
-    let mut hidden_refs = std::collections::HashSet::new();
+    let mut hidden = std::collections::HashSet::new();
     let xml = config.xml.as_ref();
     let paths = map.path_config().clone();
     let resolve = |path: &Path, s: &str| paths.resolve(path.parent().unwrap_or(Path::new("")), s);
@@ -52,13 +52,19 @@ pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<s
             if map.kind(node) == scene::NodeKind::ReferenceNode {
                 // Referenzen sind schreibgeschützt. Erst ihre gezeichneten Instanzen ausblenden.
                 if visible {
-                    hidden_refs.remove(&node);
+                    hidden.remove(&node);
                 } else {
-                    hidden_refs.insert(node);
+                    hidden.insert(node);
                 }
             } else {
                 map.execute(Command::SetVisibility { node, visible }).map_err(|e| e.to_string())?;
             }
+        }
+    }
+    // Effekte sind oft gewöhnliche Shapes mit einem auch für Bauteile benutzten Material.
+    for el in xml.iter_tag("effectNode") {
+        if let Some(node) = xml.get_raw(el, "effectNode").or_else(|| xml.get_raw(el, "node")).and_then(|id| lookup(map, id)) {
+            hidden.extend(map.subtree(node).iter().copied());
         }
     }
     let library = presets::Library::load(&paths.data_dir);
@@ -80,6 +86,10 @@ pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<s
             continue;
         };
         let left = attr("isLeft") != Some("false");
+        // Reine Physikräder haben keine eigene Geometrie, z. B. die Aufhängung eines Raupenlaufwerks.
+        if attr("filename").is_none() && attr("dimensions").is_none() {
+            continue;
+        }
         let Some(filename) = attr("filename").or_else(|| {
             let dim = attr("dimensions")?;
             let cat = catalog.as_ref()?;
@@ -115,6 +125,23 @@ pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<s
             }
         }
     }
+    for n in xml.iter_tag("crawler").filter(|&n| config.active(n)) {
+        let Some(name) = xml.get_raw(n, "filename") else { continue };
+        let Some(links) = xml.get_raw(n, "linkWheelNodes") else { continue };
+        let mut points = links.split_whitespace().filter_map(|s| lookup(map, s)).filter_map(|id| map.world_matrix(id));
+        let (Some(a), Some(b)) = (points.next(), points.next()) else { continue };
+        let mut world = a;
+        world.w_axis = (a.w_axis + b.w_axis) * 0.5;
+        let crawler = resolve(path, name);
+        let doc = read(&crawler)?;
+        let Some(file) = doc.find(doc.root(), "file") else { continue };
+        let Some(source) = doc.get_raw(file, "name") else { continue };
+        let side = if xml.get_raw(n, "isLeft") == Some("false") { "rightNode" } else { "leftNode" };
+        let Some(part) = doc.get_raw(file, side) else { continue };
+        for node in map.import_icon_part(&resolve(&crawler, source), Some(part)).map_err(|e| e.to_string())? {
+            map.execute(Command::SetTransform { node, transform: Transform::from_matrix(&world) }).map_err(|e| e.to_string())?;
+        }
+    }
     for tag in ["hub", "sharedLight", "sharedPart", "beaconLight"] {
         for n in xml.iter_tag(tag).filter(|&n| config.active(n)) {
             let Some(mut world) = xml.get_raw(n, "linkNode").and_then(|s| lookup(map, s)).and_then(|id| map.world_matrix(id)) else { continue };
@@ -140,5 +167,5 @@ pub fn assemble(map: &mut MapDocument, path: &Path, config: &Config) -> Result<s
             }
         }
     }
-    Ok(hidden_refs)
+    Ok(hidden)
 }

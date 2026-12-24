@@ -155,8 +155,18 @@ const PAUSE: f64 = 0.4;
 pub struct IconSettings {
     pub kind: IconKind,
     store: IconOptions,
+    #[serde(deserialize_with = "read_mod_options")]
     mod_icon: IconOptions,
     pub live: bool,
+}
+
+fn read_mod_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IconOptions, D::Error> {
+    let mut options = IconOptions::deserialize(d)?;
+    let legacy = IconOptions { backdrop: Backdrop::Color([30, 44, 56]), ..IconOptions::preset(IconKind::Mod) };
+    if options == legacy {
+        options.backdrop = Backdrop::BaseMod;
+    }
+    Ok(options)
 }
 
 impl Default for IconSettings {
@@ -249,13 +259,40 @@ fn view(o: &IconOptions, (ground, turn): (f32, f32)) -> IconView {
     }
 }
 
+fn base_mod_icon(size: usize) -> Result<IconImage, String> {
+    let dds = assets::dds::decode(scene::new_mod::BASE_ICON, 0).map_err(|e| e.to_string())?;
+    let rgba = dds.decode_level(0).map_err(|e| e.to_string())?;
+    Ok(IconImage::from_rgba8(dds.width as usize, dds.height as usize, &rgba).resize(size))
+}
+
+// Ohne Fahrzeug-XML fehlt die Zuordnung. Nur typische Namen von Effekt-Shapes erkennen,
+// kein Ausblenden ganzer Baugruppen und keine Änderung der Sichtbarkeit im Editor.
+fn effect_shape(map: &scene::MapDocument, node: NodeId) -> bool {
+    if map.kind(node) != scene::NodeKind::Shape {
+        return false;
+    }
+    let name = map.document().get_raw(node, "name").unwrap_or("").trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    ["effect", "effectinside", "effects", "particleemitter", "particlesystem"]
+        .iter()
+        .any(|suffix| name.get(name.len().saturating_sub(suffix.len())..).is_some_and(|s| s.eq_ignore_ascii_case(suffix)))
+}
+
 /// Instanzen der Nodes samt Kindern (`nodes` leer: alle).
 fn instances(o: &OpenMap, nodes: &[NodeId]) -> Vec<SceneInstance> {
     if nodes.is_empty() {
-        return o.sync.instances.clone();
+        let mut list = o.sync.instances.clone();
+        for (&node, &(start, count)) in &o.sync.node_slots {
+            if effect_shape(&o.map, node) {
+                for instance in &mut list[start as usize..(start + count) as usize] {
+                    instance.visible = false;
+                }
+            }
+        }
+        return list;
     }
     let mut seen = std::collections::HashSet::new();
-    let slots = nodes.iter().flat_map(|&n| o.map.subtree(n)).filter(|&n| seen.insert(n)).filter_map(|n| o.sync.node_slots.get(&n));
+    let slots =
+        nodes.iter().flat_map(|&n| o.map.subtree(n)).copied().filter(|&n| seen.insert(n) && !effect_shape(&o.map, n)).filter_map(|n| o.sync.node_slots.get(&n));
     slots.flat_map(|&(first, count)| &o.sync.instances[first as usize..(first + count) as usize]).copied().collect()
 }
 
@@ -271,6 +308,7 @@ fn draw(
     let options = options.clone().sanitized();
     let n = options.size as usize;
     let background = match &options.backdrop {
+        Backdrop::BaseMod => Some(base_mod_icon(n)?),
         Backdrop::Transparent => None,
         Backdrop::Color(c) => Some(IconImage::backdrop(n, *c)),
         Backdrop::Image(p) => {
@@ -515,6 +553,19 @@ fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: Icon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mod_icon_uses_assistant_dds() {
+        assert_eq!(IconOptions::preset(IconKind::Mod).backdrop, Backdrop::BaseMod);
+        let dds = assets::dds::decode(scene::new_mod::BASE_ICON, 0).unwrap();
+        let pixels = base_mod_icon(dds.width as usize).unwrap().to_rgba8();
+        assert_eq!(pixels, dds.decode_level(0).unwrap());
+        assert!(pixels.chunks_exact(4).all(|p| p[3] == 255));
+        if let Some(path) = std::env::var_os("BETTERGE_ICON_PROOF") {
+            let path = PathBuf::from(path).with_file_name("icon-base.png");
+            scene::icon::write_files(&[(path, encode::png(dds.width, dds.height, &pixels).unwrap())], &PathConfig::default(), true).unwrap();
+        }
+    }
 
     #[test]
     fn series_has_unique_views_and_targets() {

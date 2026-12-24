@@ -66,6 +66,9 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
 - **Aus Shop-XML laden** verwendet die gespeicherte I3D des Eintrags und eine eigene Szene im Speicher.
   „Aktualisieren“ liest die Dateien neu. Bei **Alle Shop-Einträge speichern** gilt für jedes Motiv der Bildpfad
   seiner XML. Bei gleichen Zielen einzeln speichern. Das Basegame bleibt schreibgeschützt.
+- Beim Wechsel zum **Mod-Icon** bleibt die Fahrzeugauswahl erhalten. Der Hintergrund **Basis-Mod-Icon** verwendet
+  dieselbe eingebettete DDS wie „Neuer Mod aus Spielinhalt“. Der Test `mod_icon_uses_assistant_dds` vergleicht
+  die dekodierten Pixel vor dem Überlagern des Motivs. Eigene Bilder, Farben und Transparenz bleiben wählbar.
 - **360°-Serie** zeichnet 2 bis 360 Bilder ab der eingestellten Drehung. Bei 30 Bildern beträgt der Schritt 12°.
   Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
   geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
@@ -84,6 +87,12 @@ Beide Fenster verwenden `vehicle::Config` und `vehicle::assemble`. **Verifiziert
 `icons::shop::tractor_shop_gpu` am Fendt Vario 700 sind grüner Lack sowie der Wechsel von roten auf schwarze
 Felgen. Der Test wechselt auch auf die mittlere Bereifung und prüft die Kopplung von Motor und Verbrauch.
 Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen sind durch Modultests abgedeckt.
+
+**Verifiziert am CLAAS Jaguar 990 TT** mit `jaguar_effects_gpu` sind neun Auswurfeffekte. Die Shop-Szene
+schließt die über `effectNode` und `i3dMapping` zugeordneten Geometrien vor dem Einpassen aus. Die direkte
+I3D-Ansicht im Icon-Fenster erkennt typische Shape-Namen wie `pipe01Effect03` und `pipe01EffectInside02`
+auch ohne XML (Heuristik). Der Viewport bleibt unverändert. Die Position eines Raupenlaufwerks wird aus der
+Mitte seiner beiden Radaufhängungen abgeleitet (Hypothese).
 
 ### Grenzen der Shop-Vorschau
 
