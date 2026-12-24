@@ -37,6 +37,10 @@ pub enum Request {
 }
 
 impl UiScript {
+    pub fn load(path: &std::path::Path) -> Result<UiScript, String> {
+        std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Self::parse(&t)).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     pub fn parse(text: &str) -> Result<UiScript, String> {
         let mut s = UiScript::default();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#')) {

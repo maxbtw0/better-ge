@@ -139,7 +139,7 @@ pub fn reveal() -> std::io::Result<PathBuf> {
     let dir = dir();
     std::fs::create_dir_all(&dir)?;
     #[cfg(windows)]
-    {
+    if !crate::background::blocked("Explorer") {
         let mut cmd = std::process::Command::new("explorer");
         match current() {
             Some(p) => cmd.arg(format!("/select,{}", p.display())),

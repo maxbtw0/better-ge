@@ -115,17 +115,16 @@ pub(super) fn begin(
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|v| *v < 91)
     {
-        let answer = rfd::MessageDialog::new()
-            .set_title("FS22-Mod erkannt")
-            .set_description(format!("descVersion {version} – als FS25-Mod konvertieren?\n\nJa – Inhalt und Konvertierungsvorschau anzeigen\nNein – ohne Konvertierung öffnen"))
-            .set_buttons(rfd::MessageButtons::YesNoCancel)
-            .show();
+        let answer = crate::file_dialog::ask(
+            "FS22-Mod erkannt",
+            format!("descVersion {version} – als FS25-Mod konvertieren?\n\nJa – Inhalt und Konvertierungsvorschau anzeigen\nNein – ohne Konvertierung öffnen"),
+        );
         match answer {
-            rfd::MessageDialogResult::Yes => {
+            Some(true) => {
                 *dialog = Some(Dialog::new(path, &desc)?);
                 return Ok(None);
             }
-            rfd::MessageDialogResult::No => {}
+            Some(false) => {}
             _ => return Ok(None),
         }
     }
@@ -135,7 +134,7 @@ pub(super) fn begin(
         1 => Ok(scenes.pop()),
         _ => {
             let selected = crate::file_dialog::with_dir(
-                rfd::FileDialog::new()
+                crate::file_dialog::FileDialog::new()
                     .set_title("Szene im Mod auswählen")
                     .add_filter("I3D", &["i3d"]),
                 root,
