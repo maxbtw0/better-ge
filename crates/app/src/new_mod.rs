@@ -94,10 +94,24 @@ impl Dialog {
         if let Err(e) = new_mod::check_name(&self.name) {
             return Some(e.into());
         }
-        if !self.settings.folder.is_dir() {
-            return Some("Den Speicherort gibt es nicht".into());
+        None
+    }
+
+    /// Fragt den Speicherort ab und legt den Mod dort an.
+    fn choose_folder(&mut self, paths: &PathConfig) {
+        let picker = rfd::FileDialog::new().set_title(format!("Speicherort für {} wählen", self.name));
+        if let Some(folder) = crate::file_dialog::with_dir(picker, &self.settings.folder).pick_folder() {
+            self.create_in(folder, paths);
         }
-        self.settings.folder.join(&self.name).exists().then(|| format!("Am Speicherort gibt es schon einen Ordner {}", self.name))
+    }
+
+    fn create_in(&mut self, folder: PathBuf, paths: &PathConfig) {
+        if folder.join(&self.name).exists() {
+            self.status.fail(format!("Am Speicherort gibt es schon einen Ordner {}", self.name));
+            return;
+        }
+        self.settings.folder = folder;
+        self.create(paths);
     }
 
     fn create(&mut self, paths: &PathConfig) {
@@ -219,16 +233,6 @@ impl Dialog {
             text(ui, "Titel", "Name in der Mod-Liste des Spiels", &mut self.title);
             text(ui, "Ordnername", "Kennung des Mods im Spiel. Spielstände merken sich diesen Namen, spätere Änderungen trennen die Verbindung.", &mut self.name);
             text(ui, "Autor", "", &mut self.settings.author);
-            widgets::form_row(ui, LABEL, "Speicherort", "Hier entsteht der Mod-Ordner", |ui| {
-                let label = format!("{} {}", icons::FOLDER_OPEN, self.settings.folder.display());
-                let button = egui::Button::new(label).truncate().min_size(vec2(ui.available_width(), 0.0));
-                if ui.add(button).on_hover_text(format!("{}\n\nAnderen Ordner wählen", self.settings.folder.display())).clicked() {
-                    let picker = rfd::FileDialog::new().set_title("Speicherort des Mods wählen");
-                    if let Some(dir) = crate::file_dialog::with_dir(picker, &self.settings.folder).pick_folder() {
-                        self.settings.folder = dir;
-                    }
-                }
-            });
             ui.checkbox(&mut self.settings.textures, "Texturen in den Mod kopieren")
                 .on_hover_text("Ein: Alle Texturen liegen im Ordner textures und lassen sich ändern. Aus: Der Mod bleibt klein und nutzt die Texturen des Basisspiels.");
         });
@@ -239,9 +243,9 @@ impl Dialog {
         let mut cancel = false;
         let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = theme.primary_button("Mod anlegen").min_size(vec2(FOOTER_BUTTON, 0.0));
+            let button = theme.primary_button("Mod anlegen …").min_size(vec2(FOOTER_BUTTON, 0.0));
             if ui.add_enabled(problem.is_none() && !self.running, button).clicked() {
-                self.create(paths);
+                self.choose_folder(paths);
             }
             cancel = ui.add_enabled(!self.running, egui::Button::new("Abbrechen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -279,4 +283,23 @@ fn row(ui: &mut egui::Ui, thumbs: &mut Thumbs, asset: &Asset, place: &str, selec
     let sub = if place.is_empty() { file.into_owned() } else { format!("{place} · {file}") };
     painter.text(egui::pos2(x, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, small, theme.text_weak.c());
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_mod_folder_is_reported_and_keeps_the_remembered_location() {
+        let base = std::env::temp_dir().join(format!("betterge-new-mod-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("FS25_test")).unwrap();
+        let settings = NewModSettings { folder: "bisher".into(), author: String::new(), textures: true };
+        let mut d = Dialog::new(settings.clone(), &PathConfig::default());
+        d.name = "FS25_test".into();
+        d.create_in(base.clone(), &PathConfig::default());
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(!d.running);
+        assert!(matches!(&d.status.0, Some((false, text)) if text.contains("FS25_test")));
+        assert_eq!(d.settings, settings);
+    }
 }
