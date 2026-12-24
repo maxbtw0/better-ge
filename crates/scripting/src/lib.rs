@@ -79,12 +79,14 @@ fn strip_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 
 /// Standardskripte: Pfad relativ zu `scripts/` (Unterordner mit `/`) und Quelltext.
 const BUILTIN: &[(&str, &str)] = &[
+    ("Splines/align_spline_to_collision.py", include_str!("../scripts/Splines/align_spline_to_collision.py")),
     ("Splines/export_spline.py", include_str!("../scripts/Splines/export_spline.py")),
     ("Splines/fence_and_power_line.py", include_str!("../scripts/Splines/fence_and_power_line.py")),
     ("Splines/paint_foliage_by_spline.py", include_str!("../scripts/Splines/paint_foliage_by_spline.py")),
     ("Splines/paint_texture_by_spline.py", include_str!("../scripts/Splines/paint_texture_by_spline.py")),
     ("Splines/parallel_spline.py", include_str!("../scripts/Splines/parallel_spline.py")),
     ("Splines/place_objects_along_spline.py", include_str!("../scripts/Splines/place_objects_along_spline.py")),
+    ("Splines/simplify_spline.py", include_str!("../scripts/Splines/simplify_spline.py")),
     ("Splines/terrain_height_by_spline.py", include_str!("../scripts/Splines/terrain_height_by_spline.py")),
     ("array_tool.py", include_str!("../scripts/array_tool.py")),
     ("auto_normal_specular.py", include_str!("../scripts/auto_normal_specular.py")),

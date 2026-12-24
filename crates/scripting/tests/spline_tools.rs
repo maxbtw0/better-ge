@@ -895,3 +895,70 @@ fn windows_have_groups_and_one_primary_action() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ------------------------------------------------------------------ vorhandene Splines ändern
+
+fn points(map: &MapDocument, name: &str) -> Vec<[f32; 3]> {
+    map.spline(id(map, name)).unwrap().points.clone()
+}
+
+#[test]
+fn splines_are_aligned_with_a_preview_that_can_be_discarded() {
+    const T: &str = "Spline an Kollision ausrichten";
+    let mut map = doc();
+    setup(&mut map, "
+ge.createSpline([(0, 1, 0), (10, 5, 0), (20, 10.05, 0), (300, 0, 0)], 'fahrspur', ge.findByName('parent'), linear=True)
+box = ge.createObject('cube', 'bruecke', None, (0, 0.5, 0)); ge.setRigidBody(box, 'static'); ge.setCollisionFilter(box, 0x2000, 0xff)");
+    let start = points(&map, "fahrspur");
+    let world = |map: &MapDocument| {
+        let n = id(map, "fahrspur");
+        points(map, "fahrspur").iter().map(|&p| map.world_matrix(n).unwrap().transform_point3(p.into())).collect::<Vec<Vec3>>()
+    };
+    select(&mut map, &["fahrspur"]);
+    open(&mut map, "Align Spline to Collision", HILL);
+    // Punkt 1 liegt schon auf der Brücke, 3 in der Toleranz, 4 außerhalb des Geländes
+    assert_eq!(status(T), "Vorschau: 0 von 4 Punkt(en) verschoben, 1 ohne Kollision im Suchbereich");
+    set(&mut map, T, "Toleranz (m)", 0.0, HILL);
+    set(&mut map, T, "Abstand (m)", 0.5, HILL);
+    let y: Vec<f32> = world(&map).iter().map(|p| (p.y * 1e3).round() / 1e3).collect();
+    assert_eq!(y, [1.5, 5.5, 10.5, 0.0]);
+    // Jede Änderung rechnet ab dem Original
+    set(&mut map, T, "Ausrichten an", 1.0, HILL);
+    let y: Vec<f32> = world(&map).iter().map(|p| (p.y * 1e3).round() / 1e3).collect();
+    assert_eq!(y, [1.5, 5.0, 10.05, 0.0]);
+    click(&mut map, T, "Schließen", 0, HILL);
+    assert_eq!(points(&map, "fahrspur"), start, "Vorschau ist bitgenau weg");
+
+    open(&mut map, "Align Spline to Collision", HILL);
+    set(&mut map, T, "Abstand (m)", 0.5, HILL);
+    click(&mut map, T, "Anwenden", 0, HILL);
+    let after = points(&map, "fahrspur");
+    click(&mut map, T, "Schließen", 0, HILL);
+    assert_eq!(points(&map, "fahrspur"), after);
+    assert_ne!(after, start);
+    while map.undo() {}
+    assert_eq!(points(&map, "fahrspur"), start);
+}
+
+#[test]
+fn closing_the_window_by_its_x_discards_the_simplified_preview() {
+    const T: &str = "Spline vereinfachen";
+    let mut map = doc();
+    setup(&mut map, "ge.createSpline([(i, 0, 0.02 * i * i) for i in range(101)], 'alt')");
+    let start = points(&map, "alt");
+    select(&mut map, &["alt"]);
+    open(&mut map, "Simplify Spline", None);
+    assert!(points(&map, "alt").len() < 30, "{}", status(T));
+    assert!(status(T).contains(" statt 101 Punkt(e)"), "{}", status(T));
+    // Von Hand bewegter Punkt während der Vorschau: Die Bearbeitung gilt, nicht das Original
+    let node = id(&map, "alt");
+    let mut moved = points(&map, "alt");
+    moved[1][1] += 3.0;
+    map.set_spline_points(node, moved.clone()).unwrap();
+    set(&mut map, T, "Abweichung (m)", 0.01, None);
+    let (window, _) = find(T, "Schließen", 0);
+    fire(&mut map, UiEvent::Closed { window }, None);
+    assert_eq!(points(&map, "alt"), moved);
+    while map.undo() {}
+    assert_eq!(points(&map, "alt"), start);
+}

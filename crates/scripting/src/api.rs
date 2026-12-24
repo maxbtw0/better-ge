@@ -63,6 +63,10 @@
 //! | `sampleSpline(n, spacing, start=0)`, `getNearestSplinePoint(n, x, y, z)` | `[(Position, Richtung), …]`; `(Abstand vom Anfang, Position)` |
 //! | `sampleSplineAt(n, distances)`, `getSplinePointDistances(n)` | `[(Position, Richtung), …]` an beliebigen Abständen; Abstand der Punkte aus `getSplinePoints` vom Anfang |
 //! | `getParallelSplinePoints(n, offset, spacing=5)` | Punkte daneben als `[(Punkte, geschlossen), …]`, `offset` in m nach rechts (negativ: links); Schleifen in zu engen Kurven sind entfernt, ohne Platz ist die Liste leer |
+//! | `alignSplinesToCollision(splines, mask=None, offset=0.01, threshold=0.1, up=2, down=5)` | Punkte auf die oberste Kollision legen, die höchstens `up` m darüber bzw. `down` m darunter liegt; `mask` = Bits oder Namen (`["TERRAIN", "ROAD"]` ohne Angabe). Gibt `(Punkte, verschoben, ohne Treffer)` zurück |
+//! | `simplifySplines(splines, tolerance=0.05, linear=None)` | Punkte entfernen, solange der Verlauf höchstens `tolerance` m abweicht; `linear`: in gerade Strecken bzw. Kurve umwandeln. Gibt `(vorher, nachher, Abweichung, übergangene Straßen)` zurück |
+//! | `getCollisionHeights(points, mask=None, up=2, down=5)` | Höhe der obersten Kollision je Weltpunkt oder `None`, auch aus Referenzdateien |
+//! | `getSplineState(n)`, `setSplineState(n, state)` | Inhalt einer Spline merken und bitgenau wiederherstellen |
 //! | **Gelände und Data Planes** | Punkte als `(x, z)` oder `(x, y, z)`; malende Funktionen geben die geänderten Texel zurück (überlappende Abdrücke zählen mehrfach) |
 //! | `getTerrainInfo()`, `getTerrainSlope(x, z)`, `getGroundTextureAt(x, z)` | Lage, Größe und Auflösung als dict; Neigung in Grad; stärkster Textur-Layer |
 //! | `sculptTerrain(points, radius, mode="raise", amount=1, height=None, limit=None, drops=50, …)` | je Punkt ein Abdruck: `raise`/`lower` um `amount` Meter, `smooth`, `flatten` auf Welthöhe `height` (`limit="raise"`/`"lower"`: nur anheben/absenken), `erode` |
