@@ -45,6 +45,7 @@ mod road_models;
 mod road_overlay;
 mod height_preview;
 mod icons;
+mod vehicle;
 mod placeable_overlay;
 mod marker_icons;
 mod spline_overlay;

@@ -1153,12 +1153,23 @@ pub fn material_desc(m: &Material, shader: Option<&ShaderRender>, tex: &TexLooku
     d
 }
 
+// Shop-Szenen besitzen einen kurzlebigen Texturmanager. Auch wartende Threads beenden.
+impl Drop for TextureManager {
+    fn drop(&mut self) {
+        let mut jobs = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.store(u64::MAX, Ordering::SeqCst);
+        jobs.clear();
+        self.queue.1.notify_all();
+    }
+}
+
 fn worker(q: Queue, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sync>, generation: Arc<AtomicU64>, bc: bool) {
     let (lock, cv) = &*q;
     loop {
         let job = {
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
+                if generation.load(Ordering::SeqCst) == u64::MAX { return; }
                 if let Some(j) = g.pop_front() {
                     break j;
                 }

@@ -98,6 +98,11 @@ impl MapDocument {
         result
     }
 
+    /// Importiert einen Bauteil direkt ins Dokument im Speicher, ohne Projektdateien anzulegen.
+    pub fn import_icon_part(&mut self, path: &Path, node: Option<&str>) -> Result<Vec<NodeId>> {
+        self.import_at(path, node, false, None, "Icon-Bauteil")
+    }
+
     fn import_at(&mut self, path: &Path, node: Option<&str>, reference: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
         let reference = reference && node.is_none();
         let mut source = Self::open_with(

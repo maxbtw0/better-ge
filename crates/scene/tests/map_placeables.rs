@@ -387,3 +387,21 @@ fn unsaved_entries_are_not_replaced_by_another_file() {
     m.map.open_map_file(MapFile::Placeables, &other).unwrap();
     assert!(m.map.placeable_entries().is_empty());
 }
+
+/// Undo zwischen den beiden Bearbeitungen nimmt nur die eigene zurück.
+#[test]
+fn undo_between_the_two_windows() {
+    for mod_data_first in [true, false] {
+        let mut m = unregistered(&format!("between-{mod_data_first}"));
+        m.map.load_map_files();
+        let edit = |map: &mut MapDocument, author: bool| if author { set_author(map) } else { map.register_placeables().unwrap() };
+        edit(&mut m.map, mod_data_first);
+        assert!(m.map.undo());
+        edit(&mut m.map, !mod_data_first);
+        let text = save(&mut m);
+        assert_eq!((text.contains("Mia"), text.contains("defaultPlaceablesXMLFilename")), (!mod_data_first, mod_data_first), "{text}");
+        edit(&mut m.map, mod_data_first);
+        let text = save(&mut m);
+        assert!(text.contains("Mia") && text.contains("defaultPlaceablesXMLFilename"), "{text}");
+    }
+}

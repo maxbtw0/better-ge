@@ -1284,6 +1284,7 @@ impl BetterGeApp {
 
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
+        self.panels.icons = crate::panels::icons::IconsState::new(self.panels.icons.settings.clone());
         let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
         self.arena_hint = arena;
         let mut terrain_cpu = None;
@@ -1477,28 +1478,7 @@ impl BetterGeApp {
             }
         };
         let saved = save_map(&mut open.map, &target, persp)
-            .and_then(|msg| match open.fields_config.save(open.map.path_config()) {
-                Ok(Some(p)) => Ok(format!("{msg} (+ {})", p.display())),
-                Ok(None) => Ok(msg),
-                Err(e) => Err(e),
-            })
-            .and_then(|msg| {
-                let (path, warnings) = open.map.save_placeable()?;
-                for w in warnings {
-                    tracing::warn!("{w}");
-                }
-                Ok(match path {
-                    Some(p) => format!("{msg} (+ {})", p.display()),
-                    None => msg,
-                })
-            })
-            .and_then(|msg| {
-                let saved = open.map.save_xml_files();
-                if saved.is_err() {
-                    open.map.refresh_xml_files();
-                }
-                Ok(saved?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
-            });
+            .and_then(|msg| save_xmls(&mut open.map, &mut open.fields_config, msg));
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");
@@ -2517,6 +2497,23 @@ pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Resu
     Ok(())
 }
 
+/// Geänderte XMLs neben der i3d speichern und an die Erfolgsmeldung `msg` hängen. Nach einem Fehler gilt die Map weiter
+/// als ungespeichert, das nächste Speichern holt den Rest nach.
+fn save_xmls(map: &mut MapDocument, fields: &mut crate::panels::field_toolkit::FieldConfigState, msg: String) -> Result<String, SceneError> {
+    let mut saved: Vec<PathBuf> = fields.save(map.path_config())?.into_iter().collect();
+    let (path, warnings) = map.save_placeable()?;
+    for w in warnings {
+        tracing::warn!("{w}");
+    }
+    saved.extend(path);
+    let xmls = map.save_xml_files();
+    if xmls.is_err() {
+        map.refresh_xml_files();
+    }
+    saved.extend(xmls?);
+    Ok(saved.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
+}
+
 /// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.
 pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3, scene::glam::Vec3)) -> Result<String, SceneError> {
     // Existing cameras already carry their own pose. Only synthesize a missing camera.
@@ -2908,7 +2905,7 @@ mod tests {
 }
 
 /// Verformte Skin-Vertices in die Geometrie-Arena schreiben (alle Teile des Meshes liegen zusammenhängend).
-fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
+pub(crate) fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
     let Some(sm) = table.shapes.get(&d.shape_id) else { return };
     let Some(src) = &sm.skin else { return };
     let ids: Vec<render::MeshId> = sm.parts.iter().flatten().copied().collect();

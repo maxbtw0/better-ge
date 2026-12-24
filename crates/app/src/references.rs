@@ -440,8 +440,7 @@ impl RefLibrary {
         }
     }
 
-    /// Lädt alle ausstehenden Dateien synchron im aufrufenden Thread (Tests), inkl. verschachtelter.
-    #[cfg(test)]
+    /// Lädt alle ausstehenden Dateien synchron im aufrufenden Thread (Shop-Icons, Tests), inkl. verschachtelter.
     pub fn load_blocking(&mut self, upload: &mut dyn FnMut(&GeometryBatch) -> Result<u32, String>) {
         loop {
             let pending: Vec<usize> = (0..self.files.len()).filter(|&i| matches!(self.files[i].state, RefState::Pending)).collect();

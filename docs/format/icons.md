@@ -57,5 +57,66 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   rechts, 35° hoch, Stärke 1,2 in unserem Renderer. Die Werte des GIANTS-Tools selbst sind nicht bekannt.
 - **Boden:** Bei `barn02` ist im Original nichts unter Höhe 0 zu sehen (Fundament). Unser Boden verdeckt es ebenso, außer
   mit „Automatische Höhe“.
-- **Was fehlt:** Räder, Anbauteile und Lackfarben, die das Spiel erst aus der Fahrzeug-XML zusammensetzt. Umgekehrt sind
-  Varianten, die das Spiel ausblendet, alle zugleich zu sehen (Solardach von `garage01`): vorher ausblenden.
+
+## Bedienung im Fenster „Icons“
+
+- **Ganze i3d** und **Auswahl** verwenden den aktuellen Editorstand samt Sichtbarkeit. Für ein Mod-Icon lassen sich
+  bis zu 36 ausgewählte Objekte einzeln ins Raster einpassen. Eine optionale Beschriftung sitzt auf einem dunklen
+  Streifen unten. Bei Bedarf das Motiv über „Verschiebung“ etwas höher setzen.
+- **Aus Shop-XML laden** verwendet die gespeicherte I3D des Eintrags und eine eigene Szene im Speicher.
+  „Aktualisieren“ liest die Dateien neu. Bei **Alle Shop-Einträge speichern** gilt für jedes Motiv der Bildpfad
+  seiner XML. Bei gleichen Zielen einzeln speichern. Das Basegame bleibt schreibgeschützt.
+- Beim Wechsel zum **Mod-Icon** bleibt die Fahrzeugauswahl erhalten. Der Hintergrund **Basis-Mod-Icon** verwendet
+  dieselbe eingebettete DDS wie „Neuer Mod aus Spielinhalt“. Der Test `mod_icon_uses_assistant_dds` vergleicht
+  die dekodierten Pixel vor dem Überlagern des Motivs. Eigene Bilder, Farben und Transparenz bleiben wählbar.
+- **360°-Serie** zeichnet 2 bis 360 Bilder ab der eingestellten Drehung. Bei 30 Bildern beträgt der Schritt 12°.
+  Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
+  geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
+
+## Fenster → Fahrzeug → Vehicle Toolkit
+
+1. Fahrzeug-I3D öffnen. Die passende Shop-XML wird aus den Einträgen des Projekts ausgewählt. Fehlt der
+   Shop-Eintrag, lässt sich die zur offenen I3D gehörende Datei über „Fahrzeug-XML wählen …“ laden.
+2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Das Toolkit zeigt Namen, sofern
+   vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
+3. „In Icons öffnen“ zeigt dasselbe Motiv mit derselben Kameradrehung. Einstellungen gelten pro XML bis zum
+   Dokumentwechsel. Die Vorschau verändert weder die XML noch die geöffnete Szene. Bei einem Stapel zählt
+   für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
+
+Beide Fenster verwenden `vehicle::Config` und `vehicle::assemble`. **Verifiziert im Renderer** mit
+`icons::shop::tractor_shop_gpu` am Fendt Vario 700 sind grüner Lack sowie der Wechsel von roten auf schwarze
+Felgen. Der Test wechselt auch auf die mittlere Bereifung und prüft die Kopplung von Motor und Verbrauch.
+Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen sind durch Modultests abgedeckt.
+
+**Verifiziert am CLAAS Jaguar 990 TT** mit `jaguar_effects_gpu` sind neun Auswurfeffekte. Die Shop-Szene
+schließt die über `effectNode` und `i3dMapping` zugeordneten Geometrien vor dem Einpassen aus. Die direkte
+I3D-Ansicht im Icon-Fenster erkennt typische Shape-Namen wie `pipe01Effect03` und `pipe01EffectInside02`
+auch ohne XML (Heuristik). Der Viewport bleibt unverändert. Beim Jaguar liegt der Ursprung des Laufwerks am
+ersten Rad in `linkWheelNodes`. Der Test vergleicht die Weltpositionen beider großen Räder auf beiden Seiten
+mit ihren Aufhängungen in der I3D (Abweichung unter 2 mm). Bei anderen Fahrzeugen ist die Übertragung dieser
+Regel eine Hypothese.
+
+### Klappstellungen
+
+Im Vehicle Toolkit und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
+sobald die gewählte Variante eine Klappanimation oder ein bewegliches Rohr hat. 0 % entspricht der
+Transportstellung, 100 % der Arbeitsstellung. Gerät und Rohr sind getrennt regelbar. Bei automatisch
+schwenkenden Rohren lässt sich die Richtung innerhalb der XML-Grenzen einstellen. Die Vorschau beginnt
+eingeklappt. Als Schwenkwinkel sind −90° vorgewählt. Der Export übernimmt die angezeigte Stellung.
+
+**Verifiziert an den XMLs und im Szenenmodell** mit `orbis_and_evion_fold_in_opposite_directions` sind
+die gegenläufigen Klappanimationen von ORBIS 900 und EVION 450 sowie die Rohrdrehung des EVION.
+Der GPU-Test des Jaguar prüft die Anhebung des langen Rohrs auf 22°. Für andere Fahrzeuge sind die
+Interpretation der Klapprichtung aus den Betriebsgrenzen, die lineare Interpolation der XML-Abschnitte
+und die Nachführung einfacher Teleskopzylinder Annäherungen (Hypothesen). Die Vorschau simuliert keine
+Spielphysik und führt keine Lua-Skripte aus.
+
+### Grenzen der Shop-Vorschau
+
+Die Standardauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
+Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei
+oder den ersten passenden Dimensionsnamen im Radkatalog. Er lädt Reifen, Felgen, Naben und verknüpfte Leuchten
+und verwendet bekannte Materialvorlagen für die Farbe. Das Spiel kann andere Reifenmarken, Sonderfelgen,
+Anbaupositionen und Lackierungen wählen. Explizite Verweise wie `consumerConfigurationIndex` werden bei der Auswahl
+übernommen. Reine Leistungsdaten ändern das Bild nicht. Skripte und dynamische Konfigurationsabhängigkeiten des Spiels werden
+nicht ausgeführt. Vor dem Überschreiben des Originals die Vorschau prüfen.
