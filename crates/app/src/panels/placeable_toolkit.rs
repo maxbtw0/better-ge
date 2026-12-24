@@ -3,18 +3,18 @@
 //! (Vorschau). Logik in `scene::placeable`, hier nur UI. Plan: `docs/plans/placeable-toolkit.md`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
 use render::glam::{Vec3, Vec4Swizzles};
-use scene::placeable::animated::{self, AnimatedObject, Capture, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
+use scene::placeable::animated::{self, AnimatedObject, Capture, ClipSource, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
 use scene::placeable::areas::{self, AreaKind};
 use scene::placeable::fill::{self, FillKind};
 use scene::placeable::markers::{marker_file, MARKER_ICONS};
 use scene::placeable::triggers::{Trigger, TriggerKind};
 use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
-use scene::{Command, MapDocument, NodeId, SceneError, Transform};
+use scene::{Command, MapDocument, NodeId, PreviewOwner, SceneError, Transform};
 
 use super::widgets::{self, Message};
 use super::{OpenMap, PanelRequest};
@@ -29,6 +29,12 @@ pub struct PlaceableToolkitState {
     cursor: HashMap<NodeId, f32>,
     /// Animated Object, dessen Pose im Viewport gezeigt wird.
     preview: Option<NodeId>,
+    /// Im letzten Bild lief eine Vorschau dieses Fensters.
+    previewing: bool,
+    /// Fremde i3ds für `<clip>`, solange die Vorschau läuft.
+    clip_sources: HashMap<PathBuf, Result<ClipSource, String>>,
+    /// Warum ein `<clip>` nicht abgespielt wird (Animated Object, Position).
+    clip_errors: HashMap<(NodeId, usize), String>,
     play: Option<Playback>,
     /// Sichtbarkeit beim Keyframe-Setzen mit aufnehmen.
     record_visibility: bool,
@@ -327,8 +333,13 @@ fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut Op
             ui.add_space(4.0);
             parts(ui, st, o, obj, theme, requests);
             if !obj.clips.is_empty() {
-                for c in &obj.clips {
-                    ui.label(RichText::new(format!("{} Clip „{}“ an {} ({}) – wird in der Vorschau nicht abgespielt", icons::FILM_STRIP, c.name, c.root_node, c.filename)).weak().small());
+                for (i, c) in obj.clips.iter().enumerate() {
+                    let file = if c.filename.is_empty() { "eigene i3d" } else { &c.filename };
+                    let text = format!("{} Clip „{}“ an {} ({file})", icons::FILM_STRIP, c.name, c.root_node);
+                    ui.add(egui::Label::new(RichText::new(&text).weak().small()).truncate()).on_hover_text(&text);
+                    if let Some(e) = st.clip_errors.get(&(obj.el, i)) {
+                        ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::WARNING)).color(theme.warn.c()).small()).truncate()).on_hover_text(e);
+                    }
                 }
             }
             ui.add_space(4.0);
@@ -440,7 +451,6 @@ fn transport(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap,
         if st.preview == Some(obj.el) && ui.button(format!("{} Vorschau beenden", icons::STOP)).on_hover_text("Nodes wieder so zeigen, wie sie in der i3d stehen").clicked() {
             st.preview = None;
             st.play = None;
-            o.map.clear_preview();
         }
     });
 }
@@ -980,10 +990,17 @@ fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap
         st.preview = None;
         st.play = None;
     }
+    let own_clip = |x: &PlaceableXml, el| animated::animated_objects(x.doc()).iter().any(|a| a.el == el && a.clips.iter().any(|c| c.filename.is_empty()));
+    if st.preview.is_some_and(|el| o.map.placeable().is_some_and(|x| own_clip(x, el))) {
+        // Fehler meldet unten der Clip, der sie braucht
+        let _ = o.map.open_animation();
+    }
+    if st.preview.is_none() {
+        st.clip_sources.clear();
+    }
     let Some(x) = o.map.placeable() else {
-        if o.map.has_preview() {
-            o.map.clear_preview();
-        }
+        o.map.drive_preview(PreviewOwner::Placeable, false, &[]);
+        st.previewing = false;
         return;
     };
     let objs = animated::animated_objects(x.doc());
@@ -1003,6 +1020,26 @@ fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap
                     ui.ctx().request_repaint();
                 }
                 poses.extend(animated::poses(&o.map, x, obj, t));
+                for (i, clip) in obj.clips.iter().enumerate() {
+                    let source = (!clip.filename.is_empty()).then(|| {
+                        let path = ClipSource::path(&o.map, x, &clip.filename);
+                        &*st.clip_sources.entry(path).or_insert_with_key(|p| ClipSource::load(p, o.map.path_config()).map_err(|e| e.to_string()))
+                    });
+                    let result = match source {
+                        Some(Err(e)) => Err(e.clone()),
+                        Some(Ok(s)) => animated::clip_poses(&o.map, x, clip, Some(s), t).map_err(|e| e.to_string()),
+                        None => animated::clip_poses(&o.map, x, clip, None, t).map_err(|e| e.to_string()),
+                    };
+                    match result {
+                        Ok(p) => {
+                            st.clip_errors.remove(&(el, i));
+                            poses.extend(p);
+                        }
+                        Err(e) => {
+                            st.clip_errors.insert((el, i), e);
+                        }
+                    }
+                }
             }
             None => {
                 st.preview = None;
@@ -1019,15 +1056,12 @@ fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap
             }
         }
     }
-    if poses.is_empty() {
-        if o.map.has_preview() {
-            o.map.clear_preview();
-        }
-        return;
+    if !o.map.drive_preview(PreviewOwner::Placeable, !st.previewing, &poses) {
+        // Das Animationsfenster hat übernommen
+        st.stop();
+        poses.clear();
     }
-    let stale: Vec<NodeId> = o.map.preview_nodes().into_iter().filter(|n| !poses.iter().any(|p| p.0 == *n)).collect();
-    o.map.clear_preview_of(&stale);
-    o.map.set_preview_pose(&poses);
+    st.previewing = !poses.is_empty();
 }
 
 #[cfg(test)]

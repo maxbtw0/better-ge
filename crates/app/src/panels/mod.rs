@@ -1,5 +1,6 @@
 //! Inhalte der Dock-Tabs und der `TabViewer` für egui_dock.
 
+pub mod animation;
 pub mod asset_browser;
 pub mod attributes;
 pub mod console;
@@ -66,6 +67,7 @@ pub struct PanelState {
     pub ground_textures: ground_textures::GroundTexturesState,
     pub foliage_layers: foliage_layers::FoliageLayersState,
     pub asset_browser: asset_browser::AssetBrowserState,
+    pub animation: animation::AnimationState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -210,6 +212,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();
                 placeable_toolkit::ui(ui, &mut st.placeable_toolkit, &mut st.viewport.placeables, st.open.as_mut(), &st.theme, self.requests, dragging)

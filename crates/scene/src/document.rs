@@ -145,6 +145,8 @@ pub struct MapDocument {
     /// Nodes mit Vorschau-Pose (nur im abgeleiteten Scenegraph, nie in der i3d).
     pub(crate) previewed: HashMap<NodeId, Transform>,
     preview_owner: Option<PreviewOwner>,
+    /// Ziehen im Viewport geht von der gezeigten Vorschau-Pose aus, weil daraus ein Keyframe wird.
+    pub preview_keying: bool,
     /// Geladene Animation (`.i3d.anim`), siehe [`crate::animation`].
     pub(crate) animation: crate::animation::AnimationState,
 }
@@ -277,6 +279,7 @@ impl MapDocument {
             placeable: None,
             previewed: HashMap::new(),
             preview_owner: None,
+            preview_keying: false,
             animation: Default::default(),
         }
     }

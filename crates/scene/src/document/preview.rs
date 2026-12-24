@@ -76,6 +76,7 @@ impl MapDocument {
         let nodes = self.preview_nodes();
         self.clear_preview_of(&nodes);
         self.preview_owner = None;
+        self.preview_keying = false;
     }
 
     /// Nodes mit Vorschau-Pose.
