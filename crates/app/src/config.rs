@@ -115,6 +115,8 @@ pub struct AppConfig {
     pub blender_path: Option<PathBuf>,
     /// Terrain-Pinsel: Einstellungen je Reiter und Voreinstellungen.
     pub brushes: crate::terrain_brush::BrushConfig,
+    /// Asset Browser: eigener Asset-Ordner, Art des Einfügens.
+    pub assets: crate::panels::asset_browser::AssetSettings,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -330,6 +332,7 @@ impl Default for AppConfig {
             fs22_dir: detect_fs22(Path::new(scene::paths::DEFAULT_GAME_DIR)),
             blender_path: None,
             brushes: Default::default(),
+            assets: Default::default(),
         }
     }
 }

@@ -42,6 +42,9 @@
 //! | `getPendingRoads()` | Straßen, deren Gelände noch nicht angepasst ist (`generateRoads` steht aus) |
 //! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
 //! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |
+//! | `getAssets(search="", folder=None)` | Kaufobjekte und Karten-Props des Basegames bzw. die Assets eines Ordners (Prefabs, Asset-Ordner) als `(name, kategorie, gruppe, pfad)`; `search` versteht auch deutsche Begriffe |
+//! | `insertAsset(path, x, y, z, reference=True)` | Asset an einer Weltposition einfügen (`path` wie aus `getAssets` oder `$data/…`); Dateien von außerhalb des Mods werden neben die Map kopiert. Gibt die neuen Nodes zurück |
+//! | `saveAsset(path, nodes=None)` | Nodes (`None` = Auswahl) als eigene i3d speichern, außerhalb des Mods samt Texturen; gibt den Pfad zurück |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
@@ -854,6 +857,49 @@ fn delete_road(n: usize) -> PyResult<()> {
     })
 }
 
+// ------------------------------------------------------------------ Assets
+
+#[pyfunction(name = "getAssets")]
+#[pyo3(signature = (search="", folder=None))]
+fn get_assets(search: &str, folder: Option<std::path::PathBuf>) -> PyResult<Vec<(String, String, String, String)>> {
+    ctx(|c| {
+        let paths = c.map.path_config();
+        let list = match folder {
+            Some(dir) => std::sync::Arc::new(scene::asset_catalog::folder(&dir, paths, c.map.path())),
+            None => scene::asset_catalog::basegame(paths),
+        };
+        Ok(list.iter().filter(|a| a.matches(search)).map(|a| (a.name.clone(), a.category.clone(), a.group.clone(), a.id())).collect())
+    })
+}
+
+#[pyfunction(name = "insertAsset")]
+#[pyo3(signature = (path, x, y, z, reference=true))]
+fn insert_asset(path: &str, x: f32, y: f32, z: f32, reference: bool) -> PyResult<Vec<usize>> {
+    ctx(|c| {
+        // `datei.i3d#1|0`: einzelner Node einer Sammeldatei
+        let (file, node) = match path.rsplit_once('#') {
+            Some((file, node)) if file.to_lowercase().ends_with(".i3d") => (file, Some(node)),
+            _ => (path, None),
+        };
+        let file = c.map.resolve_path(file);
+        let nodes = c.map.insert_asset(&file, node, reference, Vec3::new(x, y, z)).map_err(err)?;
+        Ok(nodes.iter().map(|n| n.index()).collect())
+    })
+}
+
+#[pyfunction(name = "saveAsset")]
+#[pyo3(signature = (path, nodes=None))]
+fn save_asset(path: &str, nodes: Option<Vec<usize>>) -> PyResult<String> {
+    ctx(|c| {
+        let nodes = match nodes {
+            Some(list) => list.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?,
+            None => c.map.selection.nodes().to_vec(),
+        };
+        let saved = c.map.save_asset(&nodes, &c.map.resolve_path(path)).map_err(err)?;
+        Ok(saved.to_string_lossy().replace('\\', "/"))
+    })
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -869,6 +915,9 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         )* };
     }
     add!(
+        get_assets,
+        insert_asset,
+        save_asset,
         get_roads,
         get_pending_roads,
         create_road,

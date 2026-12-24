@@ -136,6 +136,25 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Liegt `file` in `dir` (oder darunter)? Rein nach dem Namen.
+pub fn contains(dir: &Path, file: &Path) -> bool {
+    let full = |p: &Path| key(&lexical(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())));
+    is_within(&full(file), &full(dir))
+}
+
+/// Pfad von `file` relativ zu `base` (auch mit `../`), wenn beide in `root` liegen.
+pub fn relative_within(root: &Path, base: &Path, file: &Path) -> Option<String> {
+    if !contains(root, base) || !contains(root, file) {
+        return None;
+    }
+    let parts = |p: &Path| -> Vec<String> { lexical(p).to_string_lossy().replace('\\', "/").split('/').map(str::to_string).collect() };
+    let (base, file) = (parts(base), parts(file));
+    let same = |a: &str, b: &str| if cfg!(windows) { a.to_lowercase() == b.to_lowercase() } else { a == b };
+    let shared = base.iter().zip(&file).take_while(|(a, b)| same(a, b)).count();
+    let up = std::iter::repeat_n("..".to_string(), base.len() - shared);
+    Some(up.chain(file[shared..].iter().cloned()).collect::<Vec<_>>().join("/"))
+}
+
 /// Mod-Ordner einer Datei: der nächste Ordner darüber mit `modDesc.xml`.
 pub fn mod_root(file: &Path) -> Option<PathBuf> {
     file.ancestors().skip(1).find(|p| p.join("modDesc.xml").is_file()).map(Path::to_path_buf)

@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! click 330 15 | rclick 330 15 | dclick 330 15 | move 10 10 | drag 10 10 200 10 | scroll 400 300 -120
+//! press 10 10 (Taste halten, danach `move`) | release 200 10
 //! type fendt grün | key Escape | key ctrl+Z | wait 30 | shot bild.png | quit
 //! ```
 
@@ -80,6 +81,12 @@ impl UiScript {
                 (1..=10).for_each(|i| self.push(vec![Event::PointerMoved(a.lerp(b, i as f32 / 10.0))]));
                 self.push(vec![event(b, false)]);
                 self.idle(6);
+            }
+            "press" | "release" => {
+                let pos = pos(0)?;
+                self.push(vec![Event::PointerMoved(pos)]);
+                self.push(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: cmd == "press", modifiers: Modifiers::NONE }]);
+                self.idle(4);
             }
             "scroll" => {
                 let delta = egui::vec2(0.0, *nums.get(2)?);

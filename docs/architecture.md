@@ -118,7 +118,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
 crates/shapes    – i3d.shapes: Cipher, Container, Entities (Mesh, Spline, NavMesh, Tree roh)
 crates/i3dxml    – i3d-XML verlustfrei + kanonischer GE-Writer
 crates/terrain   – GDM, GRLE
-crates/scene     – Dokumentmodell, Befehle, Undo/Redo
+crates/scene     – Dokumentmodell, Befehle, Undo/Redo; Asset-Katalog (`asset_catalog`) und Übernehmen von Dateien (`asset_files`)
 crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX10, Masken), PNG, Mips, CPU-BC-Dekompression;
                    Shader-XMLs (`shader_xml`: Parser, Material-Auflösung, Shader-Familien, docs/format/shaders.md)
 crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending,

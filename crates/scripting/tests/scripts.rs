@@ -291,3 +291,32 @@ for bad in ({'width': 'breit'}, {'kind': 'Autobahn'}):
         pass";
     run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
 }
+
+/// Prefab speichern, im Ordner finden und wieder einfügen.
+#[test]
+fn assets_are_saved_listed_and_inserted() {
+    let dir = std::env::temp_dir().join(format!("scripting-assets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(XML.as_bytes()).unwrap(), Some(dir.join("map.i3d")), PathConfig::with_game_dir(dir.join("game")));
+    let src = format!(
+        r#"import betterGE as ge
+folder = "{}/prefabs"
+path = ge.saveAsset("prefabs/Deko/bench01.i3d", [ge.findByName("a")])
+found = ge.getAssets("bank", folder)
+print(len(found), found[0][:3], found[0][3] == path)
+print(ge.getAssets("traktor", folder), ge.getAssets())
+new = ge.insertAsset(path, 1, 2, 3)
+print(ge.getType(new[0]), ge.getWorldTranslation(new[0]), ge.getSelected() == new)
+new = ge.insertAsset("prefabs/Deko/bench01.i3d", 4, 5, 6, reference=False)
+print(ge.getType(new[0]), ge.getWorldTranslation(new[0]))
+"#,
+        dir.to_string_lossy().replace('\\', "/")
+    );
+    let out = run(&script(&src), Context { map: &mut map, terrain_height: None }).unwrap();
+    assert_eq!(
+        out.lines,
+        ["1 ('Bench 01', 'Deko', '') True", "[] []", "ReferenceNode (1.0, 2.0, 3.0) True", "TransformGroup (4.0, 5.0, 6.0)"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

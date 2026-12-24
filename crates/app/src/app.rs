@@ -242,6 +242,7 @@ impl BetterGeApp {
                 gizmo_drag: None,
                 splines: Default::default(),
                 placing: false,
+                asset_drop: Default::default(),
                 view: config.view,
                 icons: Default::default(),
                 blender_transforms: config.blender_transforms,
@@ -263,6 +264,7 @@ impl BetterGeApp {
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
+            asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -354,6 +356,7 @@ impl BetterGeApp {
         self.config.gizmo = v.gizmo;
         self.config.view = v.view;
         self.config.brushes = v.brush.cfg.clone();
+        self.config.assets = self.panels.asset_browser.settings.clone();
         self.config.current_layout = Some(self.layout.clone());
     }
 
@@ -1126,7 +1129,9 @@ impl BetterGeApp {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         let brush_changed = std::mem::take(&mut brush.changed) && !brush.in_stroke();
-        if std::mem::take(&mut self.panels.viewport.settings_changed) || brush_changed {
+        self.panels.viewport.asset_drop.end_frame();
+        let assets_changed = std::mem::take(&mut self.panels.asset_browser.settings_changed);
+        if std::mem::take(&mut self.panels.viewport.settings_changed) || brush_changed || assets_changed {
             self.persist();
         }
         if !self.requests.is_empty() {
@@ -1149,7 +1154,7 @@ impl BetterGeApp {
                         tracing::info!("\"{}\" in OS-Fenster {id} gelöst", tab.title());
                     }
                 }
-                PanelRequest::ShowTab(Tab::MaterialList) => self.layout.open_material_list(),
+                PanelRequest::ShowTab(tab @ (Tab::MaterialList | Tab::AssetBrowser)) => self.layout.open_beside_log(tab),
                 PanelRequest::ShowTab(tab) => self.layout.open_or_focus(tab),
                 PanelRequest::ShowMaterial { open } => self.layout.reveal_material(open),
                 PanelRequest::Redock(id) => {

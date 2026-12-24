@@ -1,5 +1,6 @@
 //! Inhalte der Dock-Tabs und der `TabViewer` für egui_dock.
 
+pub mod asset_browser;
 pub mod attributes;
 pub mod console;
 pub mod field_toolkit;
@@ -64,6 +65,7 @@ pub struct PanelState {
     pub placeable_toolkit: placeable_toolkit::PlaceableToolkitState,
     pub ground_textures: ground_textures::GroundTexturesState,
     pub foliage_layers: foliage_layers::FoliageLayersState,
+    pub asset_browser: asset_browser::AssetBrowserState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -204,6 +206,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::MaterialList => material::list::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
             Tab::GroundTextures => ground_textures::ui(ui, &mut st.ground_textures, st.open.as_mut(), &st.theme),
             Tab::FoliageLayers => foliage_layers::ui(ui, &mut st.foliage_layers, st.open.as_mut(), &st.theme),
+            Tab::AssetBrowser => asset_browser::ui(ui, &mut st.asset_browser, &mut st.viewport.asset_drop, st.open.as_mut(), &st.theme),
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),

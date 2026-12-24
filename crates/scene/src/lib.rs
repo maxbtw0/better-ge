@@ -21,6 +21,8 @@
 //! Design for bindings: no lifetimes in public core types, everything addressed by [`NodeId`]
 //! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
 
+pub mod asset_catalog;
+pub mod asset_files;
 pub mod attributes;
 pub mod collision;
 pub mod cooking;

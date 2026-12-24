@@ -27,6 +27,7 @@ fn workers() -> &'static rayon::ThreadPool {
 }
 
 mod actions;
+mod asset_preview;
 mod app;
 mod bench;
 mod blender_link;

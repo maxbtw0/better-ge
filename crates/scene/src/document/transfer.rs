@@ -67,7 +67,40 @@ fn section(xml: &mut Document, tag: &str) -> Result<NodeId> {
 
 impl MapDocument {
     pub fn import_i3d(&mut self, path: &Path, reference: bool) -> Result<Vec<NodeId>> {
-        let source = Self::open_with(
+        if self.in_transaction() {
+            return Err(SceneError::Invalid("Laufende Bearbeitung zuerst abschließen".into()));
+        }
+        self.import_at(path, None, reference, None, "I3D importieren")
+    }
+
+    /// Fügt ein Asset an der Weltposition `position` ein (ein Undo-Schritt, innerhalb einer
+    /// Transaktion Teil davon) und wählt es aus. `reference`: als
+    /// ReferenceNode, sonst als eigene Objekte. `node`: nur dieser Node der Datei (`1|0`), immer als eigenes Objekt.
+    /// Dateien außerhalb von Spiel und Mod werden vorher neben die Map kopiert ([`crate::asset_files::install`]).
+    pub fn insert_asset(&mut self, file: &Path, node: Option<&str>, reference: bool, position: Vec3) -> Result<Vec<NodeId>> {
+        const LABEL: &str = "Asset einfügen";
+        let inside = |dir: &Path| crate::paths::contains(dir, file);
+        let project = self.path().and_then(crate::asset_catalog::project_dir);
+        if inside(&self.paths.data_dir) || project.as_deref().is_some_and(inside) {
+            return self.import_at(file, node, reference, Some(position), LABEL);
+        }
+        if self.path().is_none() {
+            return Err(SceneError::Invalid("Bitte zuerst die Map speichern: Die Dateien des Assets werden neben die Map kopiert".into()));
+        }
+        let target = self.base_dir().join(crate::asset_catalog::INSTALL_DIR);
+        let installed = crate::asset_files::install(file, &target, &self.paths)?;
+        let keep_file = reference && node.is_none();
+        let result = self.import_at(&installed.file, node, reference, Some(position), LABEL);
+        if !keep_file {
+            // Geometrie und Szene stecken jetzt in der Map, gebraucht werden nur noch die Texturen.
+            installed.remove_scene();
+        }
+        result
+    }
+
+    fn import_at(&mut self, path: &Path, node: Option<&str>, reference: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
+        let reference = reference && node.is_none();
+        let mut source = Self::open_with(
             path,
             OpenOptions {
                 paths: self.paths.clone(),
@@ -77,7 +110,7 @@ impl MapDocument {
         if source.roots().is_empty() {
             return Err(SceneError::Invalid("Leere Szene".into()));
         }
-        let source = if reference {
+        if reference {
             let path = source.path().unwrap();
             if self.path().is_some_and(|p| same_file(p, path)) {
                 return Err(SceneError::Invalid("Selbstreferenz".into()));
@@ -90,11 +123,33 @@ impl MapDocument {
             xml.set(file, "filename", &path.to_string_lossy());
             let n = xml.find(xml.find(root, "Scene").unwrap(), "ReferenceNode").unwrap();
             xml.set(n, "name", &path.file_stem().unwrap_or_default().to_string_lossy());
-            Self::from_document(xml, None, self.paths.clone())
-        } else {
-            source
+            let source = Self::from_document(xml, None, self.paths.clone());
+            return self.transfer(&source, &source.roots(), false, position, label);
+        }
+        let roots = match node {
+            Some(node) => {
+                let n = source.node_at_path(node).ok_or_else(|| SceneError::Invalid(format!("Node {node} fehlt in {}", path.display())))?;
+                // Einzelne LOD-Stufen heißen nur „LOD0“, der Name des Objekts steht an der Gruppe darüber.
+                if let Some(group) = source.parent(n).filter(|_| source.name(n).starts_with("LOD")) {
+                    let name = source.name(group);
+                    source.execute(Command::Rename { node: n, name })?;
+                }
+                vec![n]
+            }
+            None => source.roots(),
         };
-        self.transfer(&source, &source.roots(), false)
+        self.transfer(&source, &roots, node.is_some(), position, label)
+    }
+
+    /// Node zu einem Indexpfad (`1|0` oder `1>0`).
+    fn node_at_path(&self, path: &str) -> Option<NodeId> {
+        let mut found = None;
+        for part in path.split(['|', '>']).filter(|p| !p.is_empty()) {
+            let index: usize = part.trim().parse().ok()?;
+            let list = found.map_or_else(|| self.roots(), |n| self.children(n));
+            found = Some(*list.get(index)?);
+        }
+        found
     }
 
     pub fn selection_document(&self, roots: &[NodeId], target: &Path) -> Result<Self> {
@@ -108,13 +163,75 @@ impl MapDocument {
 </i3D>
 "#).unwrap();
         let mut dest = Self::from_document(xml, Some(target.to_owned()), self.paths.clone());
-        dest.transfer(self, roots, true)?;
+        dest.transfer(self, roots, true, None, "I3D importieren")?;
         Ok(dest)
     }
 
-    fn transfer(&mut self, src: &Self, roots: &[NodeId], world: bool) -> Result<Vec<NodeId>> {
-        if roots.is_empty() || self.in_transaction() {
-            return Err(SceneError::Invalid("Keine Auswahl oder laufende Bearbeitung".into()));
+    /// Speichert `roots` als eigene i3d in `file`, mit dem Pivot im Ursprung statt an ihrer Stelle in der Map. Innerhalb des
+    /// Mods verweist die Datei auf die vorhandenen Texturen. Anderswo (Asset-Ordner) entsteht ein eigener Ordner mit
+    /// Kopien aller Dateien, damit das Asset in jeder Map funktioniert. Gibt die geschriebene i3d zurück.
+    pub fn save_asset(&self, roots: &[NodeId], file: &Path) -> Result<PathBuf> {
+        let roots = self.top_level(roots);
+        if self.paths.is_protected(file) {
+            return Err(SceneError::ProtectedPath(file.to_path_buf()));
+        }
+        if self.path().is_some_and(|p| same_file(p, file)) || self.files().iter().any(|f| same_file(&f.path, file)) {
+            return Err(SceneError::Invalid("Diese Datei gehört zur geöffneten Map. Bitte einen anderen Namen wählen".into()));
+        }
+        let inside = self.path().and_then(crate::asset_catalog::project_dir).is_some_and(|p| crate::paths::contains(&p, file));
+        let dir = file.parent().ok_or_else(|| SceneError::Invalid("Zielordner fehlt".into()))?;
+        if inside {
+            std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+            self.centered_document(&roots, file)?.save(file)?;
+            return Ok(file.to_path_buf());
+        }
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let temp = std::env::temp_dir().join(format!("betterGE-asset-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&temp).map_err(|e| io_err(&temp, e))?;
+        let draft = temp.join(file.file_name().unwrap_or_default());
+        let result = self
+            .centered_document(&roots, &draft)
+            .and_then(|mut doc| doc.save(&draft))
+            .and_then(|_| crate::asset_files::install(&draft, dir, &self.paths));
+        let _ = std::fs::remove_dir_all(&temp);
+        Ok(result?.file)
+    }
+
+    /// Kopie von `roots` mit dem Pivot im Ursprung: ein Objekt an seinem Pivot, mehrere mittig auf Höhe des tiefsten.
+    fn centered_document(&self, roots: &[NodeId], file: &Path) -> Result<Self> {
+        let points: Vec<Vec3> = roots.iter().filter_map(|&n| Some(self.world_matrix(n)?.w_axis.truncate())).collect();
+        let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid("Nichts ausgewählt".into()))?;
+        let pivot = Vec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
+        let mut doc = self.selection_document(roots, file)?;
+        let nodes = doc
+            .roots()
+            .into_iter()
+            .map(|n| {
+                let mut t = doc.local_transform(n);
+                t.translation -= pivot;
+                (n, t)
+            })
+            .collect();
+        doc.execute(Command::SetTransforms { nodes })?;
+        Ok(doc)
+    }
+
+    /// Dateiname für die i3d in `base`: auch andere Ordner desselben Mods relativ (`../placeables/x.i3d`), damit keine
+    /// absoluten Pfade in den Mod geraten.
+    fn portable_filename(&self, base: &Path, file: &Path, src: &Self) -> String {
+        let file = crate::paths::lexical(file);
+        let name = self.paths.to_i3d_filename(base, &file);
+        if name.starts_with("$data/") || !Path::new(&name).is_absolute() {
+            return name;
+        }
+        let project = crate::paths::mod_root(&base.join("x")).or_else(|| crate::asset_catalog::project_dir(src.path()?));
+        project.and_then(|root| crate::paths::relative_within(&root, base, &file)).unwrap_or(name)
+    }
+
+    /// `position`: Weltposition eines einzelnen Roots; mehrere werden gemeinsam dorthin verschoben.
+    fn transfer(&mut self, src: &Self, roots: &[NodeId], world: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
+        if roots.is_empty() {
+            return Err(SceneError::Invalid("Nichts ausgewählt".into()));
         }
         let mut clip = src.copy_subtrees(roots)?;
         let root = clip.xml.root();
@@ -139,12 +256,25 @@ impl MapDocument {
                 }
             }
         }
+        if let Some(position) = position {
+            let mut poses: Vec<Transform> = roots
+                .iter()
+                .map(|&n| if world { Transform::from_matrix(&src.world_matrix(n).unwrap()) } else { src.local_transform(n) })
+                .collect();
+            // Mehrere Roots sind um den Ursprung der Datei angeordnet, ein einzelner hat dort seinen Pivot.
+            let origin = if poses.len() == 1 { poses[0].translation } else { Vec3::ZERO };
+            for (pose, &copy) in poses.iter_mut().zip(&clip.roots) {
+                pose.translation += position - origin;
+                clip.xml.set(copy, "translation", &crate::math::fmt_vec3(pose.translation));
+            }
+        }
         let base = self.base_dir();
         let mut slots = Vec::new();
         for tag in ["Files", "Materials", "Shapes", "PerInstanceMaterialParameters"] {
             history::parent_slots(&self.doc, self.doc.find(self.doc.root(), tag).unwrap_or(self.doc.root()), &mut slots);
         }
-        let result = self.with_transaction("I3D importieren", |doc| {
+        let names: HashMap<u32, String> = files.keys().filter_map(|&id| Some((id, self.portable_filename(&base, &src.file(id)?.path, src)))).collect();
+        let result = self.with_transaction(label, |doc| {
             for (&old, &new) in &shapes {
                 let mut entity = src
                     .shape_entity(old)
@@ -187,9 +317,10 @@ impl MapDocument {
                     let name = if f.filename.starts_with("$data/") {
                         f.filename.clone()
                     } else if base.as_os_str().is_empty() {
-                        f.path.to_string_lossy().replace('\\', "/")
+                        // ohne Speicherort: `$data/…` oder absolut
+                        src.paths.to_i3d_filename(&src.paths.data_dir, &f.path)
                     } else {
-                        src.paths.to_i3d_filename(&base, &f.path)
+                        names[&old].clone()
                     };
                     xml.set(n, "filename", &name);
                     xml.append_child(parent, n)?;

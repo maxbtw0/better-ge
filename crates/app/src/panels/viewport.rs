@@ -64,6 +64,8 @@ pub struct ViewportState {
     pub splines: crate::spline_overlay::SplineViewState,
     /// Strg+B: der nächste Linksklick setzt die Auswahl an die getroffene Stelle.
     pub placing: bool,
+    /// Asset, das aus dem Asset Browser hierher gezogen wird.
+    pub asset_drop: super::asset_browser::AssetDrop,
     /// Ansicht-Menü: Anzeigen/Auswählbar, Framed Rotate, Egoperspektive, Lupe.
     pub view: crate::view_options::ViewOptions,
     /// Nodes mit Symbol/Lichtform (Ansicht → Anzeigen).
@@ -198,6 +200,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     // ---- Gizmo (vor dem Picking: Klicks auf Griffe ändern die Auswahl nicht)
     if let Some(o) = open.as_deref_mut() {
         o.last_view_ray = Some(view.ray(Vec2::new(rect.center().x, rect.center().y)));
+    }
+    if let Some(o) = open.as_deref_mut() {
+        let enabled = shortcuts_enabled && !modal_consumed && st.loading.is_none();
+        super::asset_browser::viewport_drop(ui, &mut st.asset_drop, o, &view, rect, st.camera.far, st.render_settings.use_view_distance, enabled);
     }
     // Field-Toolkit-Zeichenmodus hat Vorrang vor Gizmo und Picking
     let tool_keys = (shortcuts_enabled && !ui.ctx().text_edit_focused()).then_some(keys);
@@ -434,6 +440,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         if st.view.show.bounding_volumes {
             crate::view_overlay::paint_bounding_volumes(&painter, o, &view);
         }
+        super::asset_browser::paint_drop(ui, &st.asset_drop, &view, theme);
         if let Some(transform) = &st.modal_transform {
             transform.draw_group_crosses(&painter, &view, &o.map);
             if st.transform_guides {
@@ -725,6 +732,7 @@ mod tests {
             brush: Default::default(),
             splines: Default::default(),
             placing: false,
+            asset_drop: Default::default(),
             view: Default::default(),
             icons: Default::default(),
         };
@@ -808,6 +816,7 @@ mod tests {
             brush: Default::default(),
             splines: Default::default(),
             placing: false,
+            asset_drop: Default::default(),
             view: Default::default(),
             icons: Default::default(),
         }
@@ -1462,6 +1471,87 @@ mod tests {
         h.key(egui::Key::R);
         assert!(h.st.modal_transform.is_none());
         assert!(h.keys.take(&h.ctx, Command::GizmoScale));
+    }
+
+    /// Kachel im Asset Browser nehmen, über den Viewport ziehen und loslassen.
+    #[test]
+    fn dragging_a_tile_places_the_asset_under_the_mouse() {
+        use crate::panels::asset_browser::{self, AssetBrowserState, AssetSettings};
+        let dir = crate::references::tests::temp_dir("asset-drag");
+        let file = dir.join("maps/prefabs/tor.i3d");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"<i3D name="tor" version="1.6"><Scene><TransformGroup name="tor" nodeId="1"/></Scene></i3D>"#).unwrap();
+        let mut h = Harness::new();
+        let doc = i3dxml::Document::parse(GIZMO_MAP).unwrap();
+        h.o.map = scene::MapDocument::from_document(doc, Some(dir.join("maps/t.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        h.st.camera.look_at(Vec3::new(40.0, 30.0, 40.0), Vec3::new(40.0, 0.0, 0.0));
+        let mut browser = AssetBrowserState::with_settings(AssetSettings { folder: dir.join("maps/prefabs"), reference: true });
+        browser.show_folder();
+        let mut frame = |h: &mut Harness, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 700.0)));
+            let (st, o, theme, keys, rect) = (&mut h.st, &mut h.o, &h.theme, &h.keys, &mut h.rect);
+            let _ = h.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |root| {
+                egui::Panel::left("browser").exact_size(600.0).show(root, |ui| asset_browser::ui(ui, &mut browser, &mut st.asset_drop, Some(o), theme));
+                *rect = root.available_rect_before_wrap();
+                ui(root, st, theme, Some(o), keys, true);
+                st.asset_drop.end_frame();
+            });
+            browser.first_tile()
+        };
+        let start = std::time::Instant::now();
+        let tile = loop {
+            if let Some(rect) = frame(&mut h, Vec::new()) {
+                break rect.center();
+            }
+            assert!(start.elapsed().as_secs() < 10, "Kachel erscheint nicht");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut drag = |h: &mut Harness, to: egui::Pos2, cancel: bool| {
+            frame(h, vec![egui::Event::PointerMoved(tile)]);
+            frame(h, vec![button(tile, true)]);
+            for k in 1..=5 {
+                frame(h, vec![egui::Event::PointerMoved(tile + (to - tile) * (k as f32 / 5.0))]);
+            }
+            assert!(h.st.asset_drop.drag.is_some());
+            if cancel {
+                let event = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+                frame(h, vec![event(true), event(false)]);
+            }
+            frame(h, vec![button(to, false)]);
+            for _ in 0..3 {
+                frame(h, Vec::new());
+            }
+            assert!(h.st.asset_drop.drag.is_none());
+        };
+        let point = Vec3::new(45.0, 0.0, 5.0);
+        let to = h.screen(point);
+        assert!(h.rect.contains(to));
+
+        drag(&mut h, to, true);
+        drag(&mut h, tile + egui::vec2(0.0, 150.0), false);
+        assert!(!h.o.map.can_undo(), "Esc und Loslassen im Browser fügen nichts ein");
+
+        drag(&mut h, to, false);
+        let n = h.o.map.selection.nodes()[0];
+        assert_eq!((h.o.map.tag(n), h.o.map.name(n).as_str()), ("ReferenceNode", "tor"));
+        let at = h.o.map.world_matrix(n).unwrap().w_axis.truncate();
+        assert!((at - point).length() < 0.2, "{at}");
+        assert!(h.o.map.undo() && !h.o.map.can_undo(), "ein Undo-Schritt");
+
+        // Aus einem eigenen Fenster: liegt es über dem Viewport, landet nichts darunter.
+        h.run(Vec::new());
+        let to = h.screen(point);
+        for (covered, placed) in [(true, false), (false, true)] {
+            h.st.asset_drop.release_from_other_window(&file, to, covered);
+            (0..3).for_each(|_| {
+                h.run(Vec::new());
+                h.st.asset_drop.end_frame();
+            });
+            assert!(h.st.asset_drop.drag.is_none());
+            assert_eq!(h.o.map.can_undo(), placed);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

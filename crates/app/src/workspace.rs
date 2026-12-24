@@ -30,6 +30,8 @@ pub enum Tab {
     GroundTextures,
     /// Foliage-Layer (FoliageMultiLayer, FoliageTypes, Density Maps).
     FoliageLayers,
+    /// Kaufobjekte, Karten-Props, Prefabs und eigener Asset-Ordner.
+    AssetBrowser,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -70,8 +72,8 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 13] = [
-        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+    pub const MENU: [Tab; 14] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
         Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
@@ -99,6 +101,7 @@ impl Tab {
             Tab::TerrainBrushes => "Terrain Brushes",
             Tab::GroundTextures => "Ground Textures",
             Tab::FoliageLayers => "Foliage Layers",
+            Tab::AssetBrowser => "Asset Browser",
         }
     }
 
@@ -117,6 +120,7 @@ impl Tab {
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
             Tab::GroundTextures => icons::STACK,
             Tab::FoliageLayers => icons::FLOWER_TULIP,
+            Tab::AssetBrowser => icons::PACKAGE,
         }
     }
 
@@ -318,14 +322,22 @@ impl WorkspaceLayout {
         }
     }
 
-    /// Öffnet die Materialliste beim Log (breiter Bereich unten), sonst wie jedes Fenster.
-    pub fn open_material_list(&mut self) {
-        if !self.is_open(Tab::MaterialList) {
+    /// Öffnet ein breites Fenster (Materialliste, Asset Browser) beim Log unten, sonst wie jedes Fenster.
+    pub fn open_beside_log(&mut self, tab: Tab) {
+        if !self.is_open(tab) {
             if let Some(path) = self.dock.find_tab(&Tab::Console) {
                 self.dock.set_focused_node_and_surface(path.node_path());
+                // Der Log-Bereich ist für Kacheln zu flach. Eine vom Nutzer gewählte Höhe bleibt beim Wiederöffnen.
+                if tab == Tab::AssetBrowser && self.closed_place(tab).is_none() {
+                    if let Some(parent) = path.node.parent().filter(|p| path.node == p.right()) {
+                        if let Node::Vertical(split) = &mut self.dock[path.surface][parent] {
+                            split.fraction = split.fraction.min(0.6);
+                        }
+                    }
+                }
             }
         }
-        self.open_or_focus(Tab::MaterialList);
+        self.open_or_focus(tab);
     }
 
     /// Schließt einen Tab, egal wo er liegt, und merkt sich seinen Platz fürs Wiedereinblenden.
@@ -440,8 +452,8 @@ impl WorkspaceLayout {
     pub fn toggle(&mut self, tab: Tab) {
         if self.is_open(tab) {
             self.close(tab);
-        } else if tab == Tab::MaterialList {
-            self.open_material_list();
+        } else if matches!(tab, Tab::MaterialList | Tab::AssetBrowser) {
+            self.open_beside_log(tab);
         } else {
             self.open_or_focus(tab);
         }
@@ -657,9 +669,29 @@ mod tests {
     }
 
     #[test]
+    fn asset_browser_opens_beside_the_log_with_room_for_tiles() {
+        let mut l = Preset::Map.layout();
+        let fraction = |l: &WorkspaceLayout| match &l.dock.main_surface()[NodeIndex::root()] {
+            Node::Vertical(split) => split.fraction,
+            _ => panic!("Log liegt unten"),
+        };
+        l.toggle(Tab::AssetBrowser);
+        let node = |l: &WorkspaceLayout, tab| l.dock.find_tab(&tab).unwrap().node_path();
+        assert_eq!(node(&l, Tab::AssetBrowser), node(&l, Tab::Console));
+        assert_eq!(fraction(&l), 0.6);
+        // Danach gilt die Höhe des Nutzers
+        if let Node::Vertical(split) = &mut l.dock.main_surface_mut()[NodeIndex::root()] {
+            split.fraction = 0.8;
+        }
+        l.toggle(Tab::AssetBrowser);
+        l.toggle(Tab::AssetBrowser);
+        assert_eq!(fraction(&l), 0.8);
+    }
+
+    #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::Console, Tab::PythonConsole]);
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();
