@@ -8,6 +8,7 @@ pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
 pub mod material;
+pub mod mesh_viewer;
 pub mod placeable_toolkit;
 pub mod python;
 pub mod road_toolkit;
@@ -68,6 +69,7 @@ pub struct PanelState {
     pub foliage_layers: foliage_layers::FoliageLayersState,
     pub asset_browser: asset_browser::AssetBrowserState,
     pub animation: animation::AnimationState,
+    pub mesh_viewer: mesh_viewer::MeshViewerState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -206,6 +208,7 @@ impl TabViewer for EditorTabViewer<'_> {
             },
             Tab::Material => material::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
             Tab::MaterialList => material::list::ui(ui, &mut st.material, st.open.as_mut().map(|o| &mut o.map), st.textures.as_ref(), &st.theme, self.requests),
+            Tab::MeshViewer => mesh_viewer::ui(ui, &mut st.mesh_viewer, st.open.as_ref().map(|o| &o.map), &st.theme),
             Tab::GroundTextures => ground_textures::ui(ui, &mut st.ground_textures, st.open.as_mut(), &st.theme),
             Tab::FoliageLayers => foliage_layers::ui(ui, &mut st.foliage_layers, st.open.as_mut(), &st.theme),
             Tab::AssetBrowser => asset_browser::ui(ui, &mut st.asset_browser, &mut st.viewport.asset_drop, st.open.as_mut(), &st.theme),
