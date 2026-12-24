@@ -972,7 +972,7 @@ impl SettingsWindow {
         card(ui, theme, "Mods prüfen", |ui| {
             let small = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).small().color(theme.text_weak.c()));
             ui.label(RichText::new("TestRunner_public.exe").color(theme.text_strong.c()));
-            small(ui, "Prüfwerkzeug von GIANTS, kostenlos im GDN. Wird von Fenster → Mod-Daten → Mod prüfen benutzt.");
+            small(ui, "Prüfwerkzeug von GIANTS, kostenlos im GDN. Das Fenster Mod-Daten startet es mit „Mod prüfen“.");
             ui.push_id("test-runner", |ui| program_row(ui, &mut d.test_runner, "nicht eingerichtet", "Leeren", "TestRunner_public.exe wählen"));
             if d.test_runner.as_ref().is_some_and(|p| !p.is_file()) {
                 widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden");

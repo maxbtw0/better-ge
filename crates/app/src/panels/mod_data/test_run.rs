@@ -120,7 +120,7 @@ impl TestRun {
         let r = ui
             .add_enabled(ready, wide("Mod prüfen…").fill(theme.accent.c()))
             .on_hover_text("Prüft den gespeicherten Mod mit dem GIANTS TestRunner wie für den ModHub.")
-            .on_disabled_hover_text("Erst unter Bearbeiten → Einstellungen → Pfade die TestRunner_public.exe wählen (kostenloser Download im GDN).");
+            .on_disabled_hover_text("Erst in den Einstellungen unter „Pfade“ die TestRunner_public.exe wählen (kostenloser Download im GDN).");
         if r.clicked() {
             self.ask = true;
         }
@@ -137,6 +137,9 @@ impl TestRun {
                             failed = open_file(f).err();
                         }
                     }
+                }
+                if ui.button("Ordner").on_hover_text("Berichte und Log des Laufs").clicked() {
+                    failed = open_file(&r.dir).err();
                 }
             });
             if let Some(e) = &r.unreadable {

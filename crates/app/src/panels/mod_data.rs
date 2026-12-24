@@ -275,7 +275,7 @@ fn header(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} {}", icons::PACKAGE, m.name())).strong()).on_hover_text(m.root().display().to_string());
         if map.mod_data_dirty() {
-            ui.label(RichText::new("●").color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – werden mit Strg+S gespeichert");
+            ui.label(RichText::new(icons::FLOPPY_DISK).color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – werden mit Strg+S gespeichert");
         }
     });
     for p in st.conflicts.clone() {
@@ -647,7 +647,7 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
         if unsaved {
             ui.label(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.warn.c()));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        button_row(ui, |ui| {
             let go = ui.add(wide(if unsaved { "Trotzdem packen" } else { "Weiter" }).fill(theme.accent.c())).clicked();
             if ui.add(wide("Abbrechen")).clicked() {
                 st.ask = None;
@@ -675,7 +675,7 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
         return;
     }
     st.status.show_in_footer(ui, theme, "Änderungen kommen mit Strg+S in die Dateien.");
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    button_row(ui, |ui| {
         st.test.button(ui, theme);
         let r = ui.add(wide("Als ZIP packen…"));
         if r.on_hover_text("Packt den Mod-Ordner. Der Name der ZIP ist im Spiel der Name des Mods.").clicked() {
@@ -686,6 +686,12 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
             }
         }
     });
+}
+
+/// Rechtsbündige Knöpfe in genau einer Zeile. Ohne `horizontal` füllt das Layout die bisherige Höhe der Leiste, die dann
+/// nach einer Nachfrage nicht mehr schrumpft.
+fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add));
 }
 
 /// Ziel wählen und im Hintergrund packen. Eine vorhandene ZIP bestätigt der Nutzer im Dateidialog.
