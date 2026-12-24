@@ -18,6 +18,7 @@
 
 pub mod attr_order;
 pub mod canonical;
+mod content;
 mod doc;
 pub mod escape;
 mod ids;

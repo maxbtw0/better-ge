@@ -271,9 +271,9 @@ fn footer(ui: &mut egui::Ui, st: &mut AnimationState, map: &MapDocument, load_er
             .on_hover_text("Ihre Keyframes bleiben erhalten. Der GIANTS Editor überspringt beim Laden vermutlich das ganze Set.");
     }
     let hint = match (st.active, st.auto_key) {
-        (true, true) => "Vorschau läuft: Bewegungen im Viewport werden Keyframes, die i3d bleibt unverändert.",
-        (true, false) => "Vorschau läuft, die i3d bleibt unverändert.",
-        _ => "Zeitpunkt wählen oder abspielen, um die Bewegung im Viewport zu sehen.",
+        (true, true) => "Vorschau: Bewegen setzt Keyframes, die i3d bleibt.",
+        (true, false) => "Vorschau, die i3d bleibt unverändert.",
+        _ => "Zeitpunkt wählen oder abspielen startet die Vorschau.",
     };
     st.status.show_in_footer(ui, theme, hint);
     ui.horizontal(|ui| {
@@ -466,7 +466,7 @@ fn timeline_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocum
         None => vec![None; clip.tracks.len()],
     };
     let rows = clip.tracks.len();
-    egui::ScrollArea::vertical().id_salt("animation_rows").max_height(ROW * 12.0).auto_shrink([false, true]).show_rows(ui, ROW - ui.spacing().item_spacing.y, rows, |ui, range| {
+    egui::ScrollArea::vertical().id_salt("animation_rows").max_height(ROW * 12.0).min_scrolled_height(ROW * 12.0).auto_shrink([false, true]).show_rows(ui, ROW - ui.spacing().item_spacing.y, rows, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in range {
             let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
