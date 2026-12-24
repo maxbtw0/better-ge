@@ -289,6 +289,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                     } else {
                         o.map.selection.set([node]);
                     }
+                    crate::app::transfer::note_pick(ui.ctx(), node);
                     overlay_consumed = true;
                 }
             }
@@ -313,6 +314,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                     });
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
                 let toggle = ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers));
+                if let Some((node, _)) = hit {
+                    crate::app::transfer::note_pick(ui.ctx(), node);
+                }
                 match hit {
                     Some((node, _)) if toggle => o.map.selection.toggle(node),
                     Some((node, _)) => o.map.selection.set([node]),
