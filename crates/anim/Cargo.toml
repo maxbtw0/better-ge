@@ -1,0 +1,9 @@
+[package]
+name = "anim"
+description = "GIANTS i3d animations (.i3d.anim): lossless reader/writer, sampling, keyframe editing"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.30"

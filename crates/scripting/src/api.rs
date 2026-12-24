@@ -24,7 +24,7 @@
 //! | `getAttribute(n, name)`, `setAttribute(n, name, value)` | XML-Attribut (`value=None` entfernt) |
 //! | `getMaterialSlotName(n, subset=0)`, `setMaterialSlotName(n, name, subset=0)` | Material-Slot-Name eines Shape-Subsets (`.i3d.shapes`) |
 //! | `getTranslation(n)`, `getRotation(n)`, `getScale(n)` und die entsprechenden Setter | lokale Transformation (Rotation in Grad) |
-//! | `getWorldTranslation(n)` | Weltposition des Pivots |
+//! | `getWorldTranslation(n)`, `getWorldRotation(n)` | Weltposition des Pivots; Weltrotation in Grad |
 //! | `worldToLocal(n, x, y, z)`, `localToWorld(n, x, y, z)` | Punkte |
 //! | `worldDirectionToLocal(n, x, y, z)`, `localDirectionToWorld(n, x, y, z)` | Richtungen |
 //! | `hasTerrain()`, `getTerrainHeight(x, z)` | Terrainhöhe an Welt-x/z (`None` außerhalb) |
@@ -60,6 +60,8 @@
 //! | `isSplineClosed(n)`, `setSplineClosed(n, closed)`, `isSplineLinear(n)`, `setSplineLinear(n, linear)` | die Punkte auf der Kurve bleiben beim Umstellen liegen |
 //! | `getSplineLength(n)`, `getSplinePosition(n, distance)`, `getSplineDirection(n, distance)` | `distance` in **Metern** ab dem Anfang (nicht 0–1 wie im GE) |
 //! | `sampleSpline(n, spacing, start=0)`, `getNearestSplinePoint(n, x, y, z)` | `[(Position, Richtung), …]`; `(Abstand vom Anfang, Position)` |
+//! | `sampleSplineAt(n, distances)`, `getSplinePointDistances(n)` | `[(Position, Richtung), …]` an beliebigen Abständen; Abstand der Punkte aus `getSplinePoints` vom Anfang |
+//! | `getParallelSplinePoints(n, offset, spacing=5)` | Punkte daneben als `[(Punkte, geschlossen), …]`, `offset` in m nach rechts (negativ: links); Schleifen in zu engen Kurven sind entfernt, ohne Platz ist die Liste leer |
 //! | **Gelände und Data Planes** | Punkte als `(x, z)` oder `(x, y, z)`; malende Funktionen geben die geänderten Texel zurück (überlappende Abdrücke zählen mehrfach) |
 //! | `getTerrainInfo()`, `getTerrainSlope(x, z)`, `getGroundTextureAt(x, z)` | Lage, Größe und Auflösung als dict; Neigung in Grad; stärkster Textur-Layer |
 //! | `sculptTerrain(points, radius, mode="raise", amount=1, height=None, limit=None, drops=50, …)` | je Punkt ein Abdruck: `raise`/`lower` um `amount` Meter, `smooth`, `flatten` auf Welthöhe `height` (`limit="raise"`/`"lower"`: nur anheben/absenken), `erode` |
@@ -75,6 +77,16 @@
 //! | **Meshes** | nur lesend |
 //! | `getMeshInfo(n)` | Kennzahlen eines Mesh-Shapes als dict: `vertices`, `triangles`, `subsets` (mit Material), `uvSets`, `bones`, `boundsMin`/`boundsMax`, `collision`, `optionNames`, `checks` (Befunde mit Anzahl) … |
 //! | `getMeshChecks(n)` | Prüfungen des Mesh-Viewers: `problem` (`degenerateTriangle`, `missingUvs`, `uvOutside`, `unusedVertex`, …), `severity` (`hint`/`warning`/`error`), `text`, `element` (`vertex`/`triangle`), `items` (Nummern der Stellen) |
+//! | **Flächen** | Streifen entlang von Splines oder ganze Karte; jeder Texel wird genau einmal bearbeitet, auch in engen Kurven |
+//! | `shapeTerrainAlongSpline(splines, width, falloff=0, offset=0, limit=None)` | Gelände auf Splinehöhe + `offset`, je Seite über `falloff` m weich auslaufend; `limit="raise"`/`"lower"`: nur anheben/absenken |
+//! | `paintGroundTextureArea(name, …)`, `paintFoliageArea(name, state=1, …)`, `paintDataPlaneArea(plane, value, group=None, …)` | Fläche malen; `remove=True` entfernt |
+//! | Optionen: Streifen | `splines` (Node oder Liste, ohne = ganze Karte), `inner`/`outer` = Abstand von der Spline in m, `side` (`both`/`left`/`right`), `fray` = Rand um so viele Meter ausfransen |
+//! | Optionen: Zufall | `share=(von, bis)` zwischen 0 und 1 = Anteil der Fläche, `patch` = Fleckgröße in m (0 = einzelne Texel), `seed`; aneinandergrenzende `share` mit gleichem `seed` und `patch` überdecken sich nicht |
+//! | Optionen: Einschränkung | `onPlane`/`notOnPlane` = `[(plane, group, value), …]` (alle müssen bzw. keine darf gelten; ohne `group` heißt `value=None`: nicht 0), `slope`, `onTexture`, `onFoliage` wie beim Pinsel |
+//! | **Felder und Dateien** | |
+//! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
+//! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
+//! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -85,6 +97,8 @@
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
+//!
+//! `import betterGE_tools` stellt die Bausteine der mitgelieferten Skripte bereit (Vektoren, Quellen, Vorschau), siehe `tools.py`.
 
 use std::cell::Cell;
 
@@ -106,6 +120,8 @@ macro_rules! functions {
     };
 }
 
+mod areas;
+mod fields;
 #[allow(non_snake_case)]
 mod materials;
 mod meshes;
@@ -322,6 +338,18 @@ fn get_world_translation(n: usize) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, Some(n))?.w_axis.truncate())))
 }
 
+/// Weltrotation in Grad.
+#[pyfunction(name = "getWorldRotation")]
+fn get_world_rotation(n: usize) -> PyResult<V3> {
+    ctx(|c| {
+        let r = transform_of(frame(c, Some(n))?)?.rotation_deg;
+        // Dieselbe Drehung hat zwei Schreibweisen; ohne Kippen um 180° ist sie lesbarer
+        let wrap = |v: f32| (v + 180.0).rem_euclid(360.0) - 180.0;
+        let flipped = r.x.abs() > 90.0 && r.z.abs() > 90.0;
+        Ok(v3(if flipped { Vec3::new(wrap(r.x + 180.0), wrap(180.0 - r.y), wrap(r.z + 180.0)) } else { r }))
+    })
+}
+
 #[pyfunction(name = "worldToLocal")]
 fn world_to_local(n: Option<usize>, x: f32, y: f32, z: f32) -> PyResult<V3> {
     ctx(|c| Ok(v3(frame(c, n)?.inverse().transform_point3(Vec3::new(x, y, z)))))
@@ -425,15 +453,20 @@ enum OneOrMany {
     Many(Vec<usize>),
 }
 
+impl OneOrMany {
+    fn into_vec(self) -> Vec<usize> {
+        match self {
+            OneOrMany::One(n) => vec![n],
+            OneOrMany::Many(list) => list,
+        }
+    }
+}
+
 /// `n`: ein Node oder eine Liste. Viele Nodes in einem Aufruf zu löschen ist viel schneller als einzeln.
 #[pyfunction(name = "delete")]
 fn delete(n: OneOrMany) -> PyResult<()> {
     ctx(|c| {
-        let ids = match n {
-            OneOrMany::One(n) => vec![n],
-            OneOrMany::Many(list) => list,
-        };
-        let nodes = ids.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        let nodes = n.into_vec().into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
         if nodes.is_empty() {
             return Ok(());
         }
@@ -980,6 +1013,15 @@ fn create_mod(path: &str, folder: std::path::PathBuf, name: Option<String>, titl
     })
 }
 
+/// Hilfsmodul `betterGE_tools` der mitgelieferten Skripte (`tools.py`).
+fn register_tools(py: Python<'_>) -> PyResult<()> {
+    let m = PyModule::new(py, "betterGE_tools")?;
+    let builtins = py.import("builtins")?;
+    let code = builtins.call_method1("compile", (include_str!("tools.py"), "<betterGE_tools>", "exec"))?;
+    builtins.call_method1("exec", (code, m.dict()))?;
+    py.import("sys")?.getattr("modules")?.set_item("betterGE_tools", m)
+}
+
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
@@ -1030,6 +1072,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_scale,
         set_scale,
         get_world_translation,
+        get_world_rotation,
         world_to_local,
         local_to_world,
         world_direction_to_local,
@@ -1072,8 +1115,11 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     terrain::register(&m)?;
     materials::register(&m)?;
     meshes::register(&m)?;
+    areas::register(&m)?;
+    fields::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;
+    register_tools(py)?;
     Ok(())
 }

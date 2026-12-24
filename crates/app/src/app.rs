@@ -166,10 +166,10 @@ pub struct BetterGeApp {
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
         let crate::CliArgs { camera: start_camera, bench, bench_move, bench_edit, select, reloads, screenshot, ui_script, .. } = cli;
-        let ui_script = ui_script.and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| crate::ui_script::UiScript::parse(&t)) {
+        let ui_script = ui_script.and_then(|p| match crate::ui_script::UiScript::load(&p) {
             Ok(s) => Some(s),
             Err(e) => {
-                tracing::error!("--ui-script {}: {e}", p.display());
+                tracing::error!("--ui-script {e}");
                 None
             }
         });
@@ -583,8 +583,8 @@ impl BetterGeApp {
         });
     }
 
-    fn file_picker(&self) -> rfd::FileDialog {
-        let d = rfd::FileDialog::new();
+    fn file_picker(&self) -> crate::file_dialog::FileDialog {
+        let d = crate::file_dialog::FileDialog::new();
         if let Some(dir) = self.last_dir() {
             crate::file_dialog::with_dir(d, &dir)
         } else {
@@ -1031,7 +1031,7 @@ impl BetterGeApp {
                     if let Some(p) = win.pos {
                         b = b.with_position(p);
                     }
-                    b
+                    crate::background::window(b)
                 })
                 .clone()
                 .with_title(win.title());
@@ -1096,7 +1096,10 @@ impl BetterGeApp {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
                 return true;
             }
-            ctx.send_viewport_cmd_to(*vp, egui::ViewportCommand::Focus);
+            // winit erzwingt den Fokus sogar mit einem simulierten Alt-Tastendruck
+            if !crate::background::active() {
+                ctx.send_viewport_cmd_to(*vp, egui::ViewportCommand::Focus);
+            }
             false
         });
     }
@@ -1199,7 +1202,7 @@ impl BetterGeApp {
             PendingAction::New => self.new_map_pending = true,
             PendingAction::Open(Some(p)) => self.start_load(ctx, p),
             PendingAction::Open(None) => {
-                let mut d = rfd::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D öffnen");
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D öffnen");
                 if let Some(dir) = self.last_dir() {
                     d = crate::file_dialog::with_dir(d, &dir);
                 }
@@ -1427,7 +1430,7 @@ impl BetterGeApp {
         let target = match (ask, open.map.path()) {
             (false, Some(p)) => p.to_path_buf(),
             (_, cur) => {
-                let mut d = rfd::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D speichern unter");
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D speichern unter");
                 if let Some(c) = cur {
                     if let Some(dir) = c.parent() {
                         d = crate::file_dialog::with_dir(d, dir);

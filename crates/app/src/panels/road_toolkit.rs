@@ -516,7 +516,7 @@ fn model_row(ui: &mut egui::Ui, st: &mut RoadToolkitState, map: &MapDocument, mo
         let label = egui::Label::new(RichText::new(name).color(if model.is_empty() { theme.text_weak.c() } else { theme.text.c() })).truncate();
         ui.add_sized([w, h], label).on_hover_text(if model.is_empty() { none } else { model.as_str() });
         if ui.add_sized([34.0, h], egui::Button::new(icons::FOLDER_OPEN)).on_hover_text("i3d wählen").clicked() {
-            let mut d = rfd::FileDialog::new().add_filter("i3d", &["i3d"]).set_title("Modell wählen");
+            let mut d = crate::file_dialog::FileDialog::new().add_filter("i3d", &["i3d"]).set_title("Modell wählen");
             if let Some(dir) = st.model_dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
                 d = crate::file_dialog::with_dir(d, &dir);
             }
