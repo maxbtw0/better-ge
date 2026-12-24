@@ -149,6 +149,8 @@ pub struct MapDocument {
     pub preview_keying: bool,
     /// Geladene Animation (`.i3d.anim`), siehe [`crate::animation`].
     pub(crate) animation: crate::animation::AnimationState,
+    /// Uhrzeit, Jahreszeit und Wetter der Vorschau samt environment.xml (kein Teil von Undo), siehe [`crate::environment`].
+    pub(crate) environment: crate::environment::EnvironmentState,
 }
 
 impl std::fmt::Debug for MapDocument {
@@ -281,6 +283,7 @@ impl MapDocument {
             preview_owner: None,
             preview_keying: false,
             animation: Default::default(),
+            environment: Default::default(),
         }
     }
 
