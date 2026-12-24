@@ -221,6 +221,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
+            Tab::VehicleToolkit => icons::vehicle_toolkit(ui, &mut st.icons, st.open.as_ref(), &st.theme, self.requests),
             Tab::Icons => icons::ui(ui, &mut st.icons, st.open.as_mut(), &st.theme),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();

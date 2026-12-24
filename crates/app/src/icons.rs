@@ -8,13 +8,21 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub struct ShopCache {
     file: Option<IconFile>,
+    config: Option<std::sync::Arc<crate::vehicle::Config>>,
     loading: Option<Receiver<Result<shop::Prepared, String>>>,
     ready: Option<shop::Prepared>,
     error: Option<String>,
 }
 
 impl ShopCache {
-    fn prepare(&mut self, file: Option<&IconFile>, paths: &PathConfig, rs: &egui_wgpu::RenderState, ctx: &egui::Context) -> Result<bool, String> {
+    fn prepare(
+        &mut self,
+        file: Option<&IconFile>,
+        configs: &mut std::collections::HashMap<PathBuf, std::sync::Arc<crate::vehicle::Config>>,
+        paths: &PathConfig,
+        rs: &egui_wgpu::RenderState,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
         if let Some(rx) = &self.loading {
             match rx.try_recv() {
                 Ok(Ok(scene)) => self.ready = Some(scene),
@@ -27,15 +35,24 @@ impl ShopCache {
             }
             self.loading = None;
         }
-        if self.file.as_ref() != file {
+        let changed = file.is_some_and(|f| match (self.config.as_ref(), configs.get(&f.xml)) {
+            (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+            _ => true,
+        });
+        if self.file.as_ref() != file || changed {
             *self = Self::default();
             if let Some(file) = file.cloned() {
+                let config = match configs.entry(file.xml.clone()) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
+                    std::collections::hash_map::Entry::Vacant(e) => e.insert(std::sync::Arc::new(crate::vehicle::Config::load(&file.xml)?)).clone(),
+                };
+                self.config = Some(config.clone());
                 self.file = Some(file.clone());
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.loading = Some(rx);
                 let (device, queue, paths, ctx) = (rs.device.clone(), rs.queue.clone(), paths.clone(), ctx.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send(shop::Prepared::load(&file, paths, &device, &queue));
+                    let _ = tx.send(shop::Prepared::load(&file, &config, paths, &device, &queue));
                     ctx.request_repaint();
                 });
                 return Ok(false);
@@ -335,6 +352,18 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
         st.cache = ShopCache::default();
     }
     if st.refresh && !work && st.cache.loading.is_none() && st.cache.file.is_some() {
+        if let Some(f) = &st.shop {
+            if let Some(previous) = st.configs.remove(&f.xml) {
+                if let Ok(mut next) = crate::vehicle::Config::load(&f.xml) {
+                    for (g, old) in next.groups.iter_mut().zip(&previous.groups) {
+                        if g.tag == old.tag && g.labels == old.labels {
+                            g.selected = old.selected;
+                        }
+                    }
+                    st.configs.insert(f.xml.clone(), std::sync::Arc::new(next));
+                }
+            }
+        }
         st.cache = ShopCache::default();
         st.refresh = false;
         st.last = None;
@@ -342,7 +371,7 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     }
     if st.jobs.is_empty() && (work || shown) {
         let source = if work { st.save[0].1.as_ref() } else { st.shop.as_ref() };
-        match st.cache.prepare(source, o.map.path_config(), rs, ctx) {
+        match st.cache.prepare(source, &mut st.configs, o.map.path_config(), rs, ctx) {
             Ok(false) => {
                 st.preview = None;
                 st.last = None;

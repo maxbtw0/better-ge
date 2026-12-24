@@ -1,7 +1,9 @@
 //! Fenster „Icons“: Shop-Bild und Mod-Icon aus der offenen i3d, mit Vorschau. Gezeichnet und gespeichert wird in
 //! [`crate::icons`].
 
+mod vehicle_toolkit;
 use std::path::{Path, PathBuf};
+pub use vehicle_toolkit::vehicle_toolkit;
 
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
@@ -51,6 +53,8 @@ pub struct IconsState {
     pub save: Vec<(IconJob, Option<IconFile>)>,
     pub cache: crate::icons::ShopCache,
     pub shop: Option<IconFile>,
+    pub configs: std::collections::HashMap<PathBuf, std::sync::Arc<crate::vehicle::Config>>,
+    vehicle_started: bool,
     batch: bool,
     turntable: bool,
     frames: usize,
@@ -88,18 +92,15 @@ fn needs_selection(st: &IconsState, o: &OpenMap) -> bool {
     st.shop.is_none() && st.only_selection && o.map.selection.nodes().is_empty()
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, theme: &Theme) {
-    let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
-        return;
-    };
-    st.shown = true;
+fn sources(ui: &egui::Ui, st: &mut IconsState, o: &OpenMap) {
     let scene = o.map.path().map(Path::to_path_buf);
     if st.targets.scene != scene {
         st.targets = Targets { scene: scene.clone(), ..Default::default() };
         st.chosen = [None, None];
         st.save.clear();
         st.shop = None;
+        st.configs.clear();
+        st.vehicle_started = false;
         st.last = None;
         st.preview = None;
         st.empty = false;
@@ -111,6 +112,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, th
         }
     }
     st.targets.files.poll(ui.ctx());
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, theme: &Theme) {
+    let Some(o) = open else {
+        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        return;
+    };
+    st.shown = true;
+    sources(ui, st, o);
     egui::Panel::bottom("icons_footer").frame(bar(theme)).show(ui, |ui| footer(ui, st, o, theme));
     egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -219,16 +229,20 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
         st.last = None;
     }
     let entries = shop_entries(st);
-    if st.settings.kind == IconKind::Store && !entries.is_empty() {
+    if st.settings.kind == IconKind::Store && (!entries.is_empty() || st.shop.is_some()) {
         let old = st.shop.clone();
         let mut xml = old.is_some();
         ui.checkbox(&mut xml, "Aus Shop-XML laden")
-            .on_hover_text("Verwendet die gespeicherte I3D mit der Standardkonfiguration. Änderungen im Editor bleiben unberücksichtigt.");
+            .on_hover_text("Verwendet die gespeicherte I3D und die Auswahl aus dem Vehicle Toolkit. Änderungen im Editor bleiben unberücksichtigt.");
         if xml {
             let item = st.shop.get_or_insert_with(|| entries[0].clone());
             choice(ui, "Shop-XML", "Vorschau des gespeicherten Eintrags.", item, &entries, |f| {
                 f.xml.file_name().unwrap_or_default().to_string_lossy().into_owned()
             });
+            if let Some(config) = st.configs.get(&item.xml) {
+                let selected = config.groups.iter().filter(|g| g.selected != g.default).count();
+                ui.label(format!("Vehicle Toolkit · {selected} abweichende Einstellung(en)"));
+            }
             ui.add_enabled_ui(entries.len() > 1, |ui| {
                 ui.checkbox(&mut st.batch, format!("Alle {} Shop-Einträge speichern", entries.len()));
             });
@@ -380,7 +394,7 @@ fn proposals(st: &IconsState) -> impl Iterator<Item = IconFile> + '_ {
 
 fn target(st: &mut IconsState, o: &OpenMap) -> PathBuf {
     let kind = st.settings.kind;
-    let proposal = proposals(st).next().map(|f| f.path);
+    let proposal = st.shop.as_ref().map(|f| f.path.clone()).or_else(|| proposals(st).next().map(|f| f.path));
     st.chosen().clone().or(proposal).unwrap_or_else(|| scene::icon::suggested_file(o.map.path(), kind))
 }
 

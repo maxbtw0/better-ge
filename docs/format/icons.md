@@ -70,11 +70,27 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
   geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
 
+## Fenster → Fahrzeug → Vehicle Toolkit
+
+1. Fahrzeug-I3D öffnen. Die passende Shop-XML wird aus den Einträgen des Projekts ausgewählt. Fehlt der
+   Shop-Eintrag, lässt sich die zur offenen I3D gehörende Datei über „Fahrzeug-XML wählen …“ laden.
+2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Das Toolkit zeigt Namen, sofern
+   vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
+3. „In Icons öffnen“ zeigt dasselbe Motiv mit derselben Kameradrehung. Einstellungen gelten pro XML bis zum
+   Dokumentwechsel. Die Vorschau verändert weder die XML noch die geöffnete Szene. Bei einem Stapel zählt
+   für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
+
+Beide Fenster verwenden `vehicle::Config` und `vehicle::assemble`. **Verifiziert im Renderer** mit
+`icons::shop::tractor_shop_gpu` am Fendt Vario 700 sind grüner Lack sowie der Wechsel von roten auf schwarze
+Felgen. Der Test wechselt auch auf die mittlere Bereifung und prüft die Kopplung von Motor und Verbrauch.
+Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen sind durch Modultests abgedeckt.
+
 ### Grenzen der Shop-Vorschau
 
-Die Konfigurationsauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
+Die Standardauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
 Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei
 oder den ersten passenden Dimensionsnamen im Radkatalog. Er lädt Reifen, Felgen, Naben und verknüpfte Leuchten
 und verwendet bekannte Materialvorlagen für die Farbe. Das Spiel kann andere Reifenmarken, Sonderfelgen,
-Anbaupositionen und Lackierungen wählen. Skripte und dynamische Konfigurationsabhängigkeiten des Spiels werden
+Anbaupositionen und Lackierungen wählen. Explizite Verweise wie `consumerConfigurationIndex` werden bei der Auswahl
+übernommen. Reine Leistungsdaten ändern das Bild nicht. Skripte und dynamische Konfigurationsabhängigkeiten des Spiels werden
 nicht ausgeführt. Vor dem Überschreiben des Originals die Vorschau prüfen.
