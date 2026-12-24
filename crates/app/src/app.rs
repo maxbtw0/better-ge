@@ -269,7 +269,7 @@ impl BetterGeApp {
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
-            mesh_viewer: crate::panels::mesh_viewer::MeshViewerState { gpu: cc.wgpu_render_state.clone(), ..Default::default() },
+            mesh_viewer: crate::panels::mesh_viewer::MeshViewerState::new(cc.wgpu_render_state.clone()),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 

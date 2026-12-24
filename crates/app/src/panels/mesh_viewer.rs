@@ -162,7 +162,7 @@ impl View {
 #[derive(Default)]
 pub struct MeshViewerState {
     /// Fehlt ohne wgpu (dann nur Tabellen und Kennzahlen).
-    pub gpu: Option<RenderState>,
+    gpu: Option<RenderState>,
     /// (Node, Revision) der letzten Prüfung, ob sich etwas geändert hat.
     checked: Option<(NodeId, u64)>,
     error: Option<String>,
@@ -221,6 +221,10 @@ fn thousands(n: usize) -> String {
 }
 
 impl MeshViewerState {
+    pub fn new(gpu: Option<RenderState>) -> Self {
+        Self { gpu, ..Default::default() }
+    }
+
     /// Andere Map geöffnet: Ansichtseinstellungen bleiben.
     pub fn reset(&mut self) {
         let old = std::mem::take(self);
@@ -285,7 +289,8 @@ impl MeshViewerState {
             let element = self.selection.element;
             self.selection.set(element, Vec::new());
             self.selection_stamp += 1;
-            self.images = Thumbs { options: egui::TextureOptions::LINEAR_REPEAT, ..Default::default() };
+            self.images = Thumbs::default();
+            self.images.options = egui::TextureOptions::LINEAR_REPEAT;
             (self.fit_model, self.fit_uv) = (true, true);
         }
         let mesh = Arc::new(mesh.clone());
