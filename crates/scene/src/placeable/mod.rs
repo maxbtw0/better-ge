@@ -263,7 +263,7 @@ impl MapDocument {
 
     /// Placeable-XML zuordnen (ersetzt eine vorherige; deren Undo-Schritte für die XML verfallen).
     pub fn set_placeable(&mut self, xml: Option<PlaceableXml>) {
-        self.drop_xml_history();
+        self.drop_xml_history(crate::history::XmlTarget::Placeable);
         self.placeable = xml.map(|mut x| {
             x.resolve_ids(self);
             x
@@ -294,7 +294,7 @@ impl MapDocument {
         let after = changed.then(|| x.doc.clone());
         self.placeable = Some(x);
         if let Some(after) = after {
-            self.record_xml_edit(label, crate::history::XmlDelta { before: Box::new(before), after: Box::new(after) });
+            self.record_xml_edit(label, crate::history::XmlDelta { target: crate::history::XmlTarget::Placeable, before: Box::new(before), after: Box::new(after) });
         }
         r
     }

@@ -8,6 +8,7 @@ pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
 pub mod map_check;
+pub mod map_placeables;
 pub mod material;
 pub mod mesh_viewer;
 pub mod placeable_toolkit;
@@ -72,6 +73,7 @@ pub struct PanelState {
     pub animation: animation::AnimationState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
     pub map_check: map_check::MapCheckState,
+    pub map_placeables: map_placeables::MapPlaceablesState,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -220,6 +222,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
+            Tab::MapPlaceables => map_placeables::ui(ui, &mut st.map_placeables, st.open.as_mut(), &st.theme, self.requests),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();

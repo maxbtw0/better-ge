@@ -22,15 +22,18 @@ fn run(names: Option<Vec<String>>) -> PyResult<CheckReport> {
     ctx(|c| Ok(c.map.check(&kinds)))
 }
 
-fn to_dict(py: Python<'_>, f: &Finding) -> PyResult<Py<PyAny>> {
-    let d = pyo3::types::PyDict::new(py);
-    d.set_item("check", f.kind.key())?;
-    let severity = match f.severity {
+pub(super) fn severity(s: Severity) -> &'static str {
+    match s {
         Severity::Info => "info",
         Severity::Warning => "warning",
         Severity::Error => "error",
-    };
-    d.set_item("severity", severity)?;
+    }
+}
+
+fn to_dict(py: Python<'_>, f: &Finding) -> PyResult<Py<PyAny>> {
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("check", f.kind.key())?;
+    d.set_item("severity", severity(f.severity))?;
     d.set_item("node", f.node.map(|n| n.index()))?;
     d.set_item("text", &f.text)?;
     d.set_item("position", f.at.map(v3))?;

@@ -269,6 +269,7 @@ impl BetterGeApp {
             field_toolkit: Default::default(),
             road_toolkit: Default::default(),
             map_check: Default::default(),
+            map_placeables: Default::default(),
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
@@ -1139,6 +1140,7 @@ impl BetterGeApp {
         }
         let placeable_open = self.layout.is_open(Tab::PlaceableToolkit);
         let pv = &mut self.panels.viewport.placeables;
+        pv.map_window_open = self.layout.is_open(Tab::MapPlaceables);
         if pv.toolkit_open != placeable_open {
             pv.toolkit_open = placeable_open;
             if !placeable_open {
@@ -1415,6 +1417,7 @@ impl BetterGeApp {
         }
         self.panels.field_toolkit.reset();
         self.panels.map_check.reset();
+        self.panels.map_placeables.reset();
         self.panels.placeable_toolkit = Default::default();
         self.panels.animation = Default::default();
         self.panels.road_toolkit.reset();
@@ -1483,7 +1486,8 @@ impl BetterGeApp {
                     Some(p) => format!("{msg} (+ {})", p.display()),
                     None => msg,
                 })
-            });
+            })
+            .and_then(|msg| Ok(open.map.save_map_files()?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display()))));
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");

@@ -1,0 +1,277 @@
+//! Gesetzte Gebäude, `placeables.xml` und Baugrenze an einem kleinen Mod.
+
+use std::path::{Path, PathBuf};
+
+use glam::{Vec2, Vec3};
+use scene::map_placeables::{Completed, MapFile, Repair};
+use scene::{MapDocument, OpenOptions, PathConfig, PlacedCopies};
+
+const PLACEABLES: &str = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\" ?>\r
+<placeables version=\"2\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\r
+    <!-- Hof: Größe egal -->\r
+    <placeable isPreplaced=\"true\" uniqueId=\"preplaced_barn_1\"   boughtWithFarmlandOverwrite=\"true\">\r
+        <customImage filename=\"icon.png\"/> <!-- bleibt -->\r
+        <eigenes wert=\"ä\"/>\r
+    </placeable>\r
+    <placeable filename=\"data/placeables/shop.xml\" position=\"1 2 3\" rotation=\"0 90 0\"/>\r
+</placeables>\r
+";
+const MAP_XML: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<map width=\"2048\">\n    <filename>map/m.i3d</filename>\n    <!-- Rest -->\n    <fields filename=\"x.xml\"/>\n</map>\n";
+const DESC: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<modDesc descVersion=\"97\">\n    <maps>\n        <map id=\"m\" configFilename=\"map/map.xml\" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"/>\n    </maps>\n</modDesc>\n";
+const MAP: &str = r#"<i3D name="m" version="1.6"><Files/><Materials/><Scene>
+<TransformGroup name="preplaced_barn" translation="10 0 0" nodeId="1"><TransformGroup name="placeable" nodeId="2"/><TransformGroup name="props" nodeId="3"/><TransformGroup name="aiSplines" nodeId="4"/></TransformGroup>
+</Scene><UserAttributes><UserAttribute nodeId="1"><Attribute name="aiSplines" type="string" value="2"/><Attribute name="onCreate" type="scriptCallback" value="Placeable.onCreate"/><Attribute name="uniqueId" type="string" value="preplaced_barn_1"/><Attribute name="xmlFilename" type="string" value="buildings/barn.xml"/></UserAttribute></UserAttributes></i3D>"#;
+
+fn write(path: PathBuf, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+struct Mod {
+    dir: PathBuf,
+    map: MapDocument,
+}
+
+impl Mod {
+    fn new(name: &str) -> Mod {
+        Mod::with(name, |_| {})
+    }
+
+    fn with(name: &str, change: impl FnOnce(&Path)) -> Mod {
+        let dir = std::env::temp_dir().join(format!("betterge-placed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("mod");
+        write(root.join("modDesc.xml"), DESC);
+        write(root.join("map/map.xml"), MAP_XML);
+        write(root.join("map/m.i3d"), MAP);
+        write(root.join("map/config/placeables.xml"), PLACEABLES);
+        let building = |file: &str| format!("<placeable type=\"simplePlaceable\"><storeData><name>B</name></storeData><base><filename>{file}</filename></base></placeable>");
+        let i3d = |name: &str| format!(r#"<i3D name="{name}" version="1.6"><Files/><Materials/><Scene><TransformGroup name="{name}" nodeId="1"><TransformGroup name="door" translation="0 1 2" nodeId="2"/></TransformGroup></Scene></i3D>"#);
+        write(root.join("buildings/barn.xml"), &building("buildings/barn.i3d"));
+        write(root.join("buildings/barn.i3d"), &i3d("barn"));
+        write(dir.join("game/data/placeables/shop.xml"), &building("$data/placeables/shop.i3d"));
+        write(dir.join("game/data/placeables/shop.i3d"), &i3d("shop"));
+        write(dir.join("elsewhere/hut.xml"), &building("hut.i3d"));
+        write(dir.join("elsewhere/hut.i3d"), &i3d("hut"));
+        change(&root);
+        let opts = OpenOptions { paths: PathConfig::with_game_dir(dir.join("game")), load_shapes: false };
+        let map = MapDocument::open_with(root.join("map/m.i3d"), opts).unwrap();
+        Mod { dir, map }
+    }
+
+    fn text(&self, kind: MapFile) -> String {
+        self.map.map_file(kind).unwrap().doc().write()
+    }
+
+    fn problems(&mut self) -> Vec<String> {
+        self.map.check_placeables().into_iter().map(|i| i.text).collect()
+    }
+
+    fn attr(&self, node: scene::NodeId, name: &str) -> Option<String> {
+        self.map.user_attributes(node).into_iter().find(|a| a.name == name).map(|a| a.value)
+    }
+}
+
+impl Drop for Mod {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_complete_map_has_no_findings_and_stays_untouched() {
+    let mut m = Mod::new("clean");
+    assert_eq!(m.problems(), Vec::<String>::new());
+    assert_eq!(m.map.placed_nodes().len(), 1);
+    let entries = m.map.placeable_entries();
+    assert_eq!((entries.len(), entries[0].preplaced, entries[1].position), (2, true, Some(Vec3::new(1.0, 2.0, 3.0))));
+    assert_eq!(m.map.complete_placeables().unwrap(), Completed::default());
+    assert!(!m.map.is_modified());
+    assert_eq!(m.map.save_map_files().unwrap(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn building_as_reference_or_copy_with_entry() {
+    let mut m = Mod::new("place");
+    let shop = m.dir.join("game/data/placeables/shop.xml");
+    let node = m.map.place_placeable(&shop, Vec3::new(5.0, 1.0, -3.0), 90.0, true).unwrap();
+    assert_eq!(m.map.name(node), "preplaced_shop");
+    let groups = m.map.children(node);
+    assert_eq!(groups.iter().map(|&n| m.map.name(n)).collect::<Vec<_>>(), ["placeable", "props", "aiSplines"]);
+    let inner = m.map.children(groups[0])[0];
+    assert_eq!(m.map.tag(inner), "ReferenceNode");
+    let world = m.map.world_matrix(inner).unwrap();
+    assert!(world.w_axis.truncate().abs_diff_eq(Vec3::new(5.0, 1.0, -3.0), 1e-4), "{world}");
+    assert!(world.transform_vector3(Vec3::Z).abs_diff_eq(Vec3::X, 1e-4));
+    assert_eq!(m.attr(node, "xmlFilename").unwrap(), "$data/placeables/shop.xml");
+    let id = m.attr(node, "uniqueId").unwrap();
+    // Nur eine Zeile kommt dazu, alles andere bleibt
+    let line = format!("    <placeable isPreplaced=\"true\" uniqueId=\"{id}\"/>\r\n");
+    assert_eq!(m.text(MapFile::Placeables), PLACEABLES.replace("</placeables>", &format!("{line}</placeables>")));
+    assert_eq!(m.problems(), Vec::<String>::new());
+
+    // Eigenes Gebäude aus dem Mod, importiert
+    let barn = m.dir.join("mod/buildings/barn.xml");
+    let node = m.map.place_placeable(&barn, Vec3::new(0.0, 0.0, 20.0), 0.0, false).unwrap();
+    assert_eq!(m.attr(node, "xmlFilename").unwrap(), "buildings/barn.xml");
+    let inner = m.map.children(m.map.children(node)[0])[0];
+    assert_eq!((m.map.tag(inner), m.map.children(inner).len()), ("TransformGroup", 1));
+    assert_eq!(m.problems(), Vec::<String>::new());
+
+    // Je Gebäude ein Undo-Schritt für i3d und XML
+    assert!(m.map.undo());
+    assert_eq!((m.map.placed_nodes().len(), m.map.placeable_entries().len()), (2, 3));
+    assert!(m.map.undo());
+    assert_eq!(m.text(MapFile::Placeables), PLACEABLES);
+    assert!(m.map.redo());
+    assert_eq!((m.map.placed_nodes().len(), m.map.placeable_entries().len()), (2, 3));
+
+    let hut = m.dir.join("elsewhere/hut.xml");
+    assert!(m.map.place_placeable(&hut, Vec3::ZERO, 0.0, true).unwrap_err().to_string().contains("Mod"));
+    assert_eq!(m.map.placed_nodes().len(), 2);
+}
+
+#[test]
+fn duplicate_copies_the_settings_of_the_entry() {
+    let mut m = Mod::new("duplicate");
+    m.map.load_map_files();
+    let barn = m.map.placed_nodes()[0].node;
+    let copy = m.map.duplicate_placeable(barn).unwrap();
+    let id = m.attr(copy, "uniqueId").unwrap();
+    assert_ne!(id, "preplaced_barn_1");
+    assert!(id.starts_with("preplaced_barn_"), "{id}");
+    let text = m.text(MapFile::Placeables);
+    assert_eq!(text.matches("<eigenes wert=\"ä\"/>").count(), 2, "{text}");
+    assert_eq!(m.map.placeable_entries()[1].unique_id.as_deref(), Some(id.as_str()));
+    assert_eq!(m.problems(), Vec::<String>::new());
+    assert!(m.map.undo() && !m.map.can_undo());
+    assert_eq!(m.text(MapFile::Placeables), PLACEABLES);
+}
+
+#[test]
+fn missing_and_duplicate_ids_are_completed() {
+    let mut m = Mod::new("complete");
+    m.map.load_map_files();
+    let barn = m.map.placed_nodes()[0].node;
+    // Strg+D kopiert die uniqueId mit
+    let at = m.map.world_matrix(barn).unwrap();
+    let copy = m.map.insert_placed("Duplizieren", &[PlacedCopies { source: barn, parent: None, after: Some(barn), matrices: vec![at] }]).unwrap()[0][0];
+    let other = m.map.duplicate_placeable(barn).unwrap();
+    m.map.remove_user_attribute(other, "uniqueId").unwrap();
+    let issues = m.map.check_placeables();
+    assert_eq!(issues.iter().filter(|i| i.repair == Some(Repair::Complete)).count(), 2, "{issues:?}");
+    assert_eq!(issues.iter().filter(|i| i.repair == Some(Repair::RemoveEntry)).count(), 1);
+    assert_eq!(m.map.complete_placeables().unwrap(), Completed { ids: 2, entries: 2 });
+    assert_eq!(m.attr(barn, "uniqueId").as_deref(), Some("preplaced_barn_1"), "das Original behält seine ID");
+    assert_ne!(m.attr(copy, "uniqueId"), m.attr(other, "uniqueId"));
+    assert_eq!(m.map.remove_orphaned_entries().unwrap(), 1);
+    assert_eq!(m.problems(), Vec::<String>::new());
+}
+
+#[test]
+fn broken_entries_are_reported() {
+    let mut m = Mod::with("broken", |root| {
+        let xml = PLACEABLES
+            .replace("uniqueId=\"preplaced_barn_1\"", "uniqueId=\"weg\"")
+            .replace("</placeables>", "<placeable/><placeable filename=\"fehlt.xml\" position=\"0 0 0\"/><placeable filename=\"buildings/barn.xml\" uniqueId=\"weg\"/></placeables>");
+        write(root.join("map/config/placeables.xml"), &xml);
+        write(root.join("map/m.i3d"), &MAP.replace("value=\"2\"", "value=\"1\"").replace("nodeId=\"1\">", "scale=\"2 2 2\" nodeId=\"1\">").replace("buildings/barn.xml", "nix.xml"));
+        write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", ""));
+    });
+    let text = m.problems().join("\n");
+    for want in ["kein Eintrag", "nix.xml fehlt", "aiSplines „1“", "ist skaliert", "weg kommt mehrfach vor", "Zu weg gibt es kein Gebäude", "Eintrag 3 hat weder", "fehlt.xml fehlt", "keine gültige Position", "modDesc.xml nennt"] {
+        assert!(text.contains(want), "{want} fehlt in\n{text}");
+    }
+    m.map.register_placeables().unwrap();
+    assert_eq!(m.text(MapFile::ModDesc), DESC);
+}
+
+#[test]
+fn a_missing_file_is_created_and_saved() {
+    let mut m = Mod::with("create", |root| {
+        std::fs::remove_file(root.join("map/config/placeables.xml")).unwrap();
+        write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", ""));
+    });
+    assert_eq!(m.problems(), ["Die Map hat Gebäude, aber keine placeables.xml"]);
+    assert_eq!(m.map.complete_placeables().unwrap(), Completed { ids: 0, entries: 1 });
+    assert_eq!(m.problems(), Vec::<String>::new());
+    assert!(m.map.is_modified());
+    let root = m.dir.join("mod");
+    assert_eq!(m.map.save_map_files().unwrap(), [root.join("map/config/placeables.xml"), root.join("modDesc.xml")]);
+    assert_eq!(std::fs::read_to_string(root.join("modDesc.xml")).unwrap(), DESC);
+    let saved = std::fs::read_to_string(root.join("map/config/placeables.xml")).unwrap();
+    assert!(saved.contains("    <placeable isPreplaced=\"true\" uniqueId=\"preplaced_barn_1\"/>"), "{saved}");
+    let mut again = MapDocument::open_with(root.join("map/m.i3d"), OpenOptions { paths: m.map.path_config().clone(), load_shapes: false }).unwrap();
+    assert!(again.check_placeables().is_empty());
+}
+
+#[test]
+fn boundary_round_trip_and_undo() {
+    let mut m = Mod::new("boundary");
+    m.map.load_map_files();
+    assert_eq!(m.map.boundary(), None);
+    assert!(m.map.set_boundary(&[Vec2::ZERO, Vec2::X]).is_err());
+    let points = [Vec2::new(-10.0, -10.0), Vec2::new(10.5, -10.0), Vec2::new(0.0, 12.25)];
+    m.map.set_boundary(&points).unwrap();
+    let want = "    <placeableSystem>
+        <boundary>
+            <point translation=\"-10.000 -10.000\"/>
+            <point translation=\"10.500 -10.000\"/>
+            <point translation=\"0.000 12.250\"/>
+            <point translation=\"-10.000 -10.000\"/>
+        </boundary>
+    </placeableSystem>
+</map>";
+    assert_eq!(m.text(MapFile::Map), MAP_XML.replace("</map>", want));
+    assert_eq!(m.map.boundary().unwrap(), points);
+    // Fünf Punkte auf drei: überzählige verschwinden
+    m.map.set_boundary(&[points[0], points[1], points[2], Vec2::X, Vec2::Y]).unwrap();
+    assert_eq!(m.map.boundary().unwrap().len(), 5);
+    m.map.set_boundary(&points).unwrap();
+    assert_eq!(m.text(MapFile::Map), MAP_XML.replace("</map>", want));
+    m.map.set_boundary(&[]).unwrap();
+    assert_eq!(m.text(MapFile::Map), MAP_XML);
+    assert!(m.map.undo());
+    assert_eq!(m.map.boundary().unwrap(), points);
+    assert_eq!(m.map.save_map_files().unwrap().len(), 1);
+}
+
+/// Dateien des Spiels werden gelesen, aber nie bearbeitet; in den Mod übernommen gehen sie.
+#[test]
+fn game_files_are_read_only() {
+    let mut m = Mod::with("readonly", |root| {
+        write(root.join("../game/data/maps/placeables.xml"), PLACEABLES);
+        std::fs::remove_file(root.join("map/config/placeables.xml")).unwrap();
+        write(root.join("modDesc.xml"), &DESC.replace("\"map/config/placeables.xml\"", "\"$data/maps/placeables.xml\""));
+    });
+    assert_eq!(m.problems(), Vec::<String>::new());
+    let barn = m.map.placed_nodes()[0].node;
+    assert!(m.map.duplicate_placeable(barn).is_err());
+    assert_eq!(m.map.placed_nodes().len(), 1);
+    m.map.create_placeables_file().unwrap();
+    m.map.duplicate_placeable(barn).unwrap();
+    assert_eq!(m.problems(), Vec::<String>::new());
+    m.map.save_map_files().unwrap();
+    assert_eq!(std::fs::read_to_string(m.dir.join("game/data/maps/placeables.xml")).unwrap(), PLACEABLES);
+    assert_eq!(std::fs::read_to_string(m.dir.join("mod/modDesc.xml")).unwrap(), DESC);
+}
+
+/// `BETTERGE_MAP` = mapUS.i3d. Nur lesend.
+#[test]
+#[ignore = "braucht das Basegame"]
+fn basegame_files_round_trip() {
+    let maps = PathConfig::default().data_dir.join("maps");
+    for name in ["mapUS", "mapEU", "mapAS"] {
+        for file in [format!("config/placeables.xml"), format!("{name}.xml")] {
+            let bytes = std::fs::read(maps.join(name).join(&file)).unwrap();
+            assert_eq!(i3dxml::Document::from_xml_bytes(&bytes).unwrap().to_bytes().unwrap(), bytes, "{name}/{file}");
+        }
+    }
+    let mut map = MapDocument::open(std::env::var("BETTERGE_MAP").unwrap()).unwrap();
+    map.open_map_file(MapFile::Placeables, &maps.join("mapUS/config/placeables.xml")).unwrap();
+    assert_eq!((map.placed_nodes().len(), map.placeable_entries().len()), (149, 162));
+    let t = std::time::Instant::now();
+    let issues = map.check_placeables();
+    println!("{:?}", t.elapsed());
+    assert!(issues.is_empty(), "{issues:#?}");
+}

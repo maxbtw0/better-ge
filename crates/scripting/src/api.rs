@@ -93,6 +93,14 @@
 //! | `countTrees()` | Bäume je Art als dict, auch die in referenzierten i3ds |
 //! | `placeOnGround(nodes=None)` | schwebende Bäume, Decals und Parkplätze auf den Boden setzen (`None` = alle gefundenen), gibt die Anzahl zurück |
 //! | `getStartPoint()`, `createStartPoint(x, z)` | Startpunkt neuer Spielstände |
+//! | **Gebäude der Map** | Node, `uniqueId` und Eintrag in der `placeables.xml`; geschrieben wird mit der Map |
+//! | `getPlaceables()` | gesetzte Gebäude als dicts mit `node`, `name`, `uniqueId`, `xmlFilename` |
+//! | `placePlaceable(xml, x, y, z, yaw=0, reference=True)` | Gebäude aus seiner XML setzen (`yaw` in Grad), `reference=False` importiert die Objekte |
+//! | `duplicatePlaceable(node)` | Kopie an derselben Stelle mit neuer `uniqueId` und den Einstellungen des Eintrags |
+//! | `checkPlaceables()` | Befunde als `(severity, text, node)` |
+//! | `completePlaceables()`, `removeOrphanedPlaceables()` | fehlende IDs und Einträge ergänzen → `(ids, entries)`; Einträge ohne Gebäude löschen → Anzahl |
+//! | `getPlaceablesFile()` | Pfad der `placeables.xml` oder `None` |
+//! | `getBuildBoundary()`, `setBuildBoundary(points=None)` | Baugrenze als `[(x, z), …]` in der Map-XML, `None` = keine |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -141,6 +149,7 @@ mod animation;
 #[allow(non_snake_case)]
 mod materials;
 mod meshes;
+mod placeables;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1135,6 +1144,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     areas::register(&m)?;
     fields::register(&m)?;
     checks::register(&m)?;
+    placeables::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;

@@ -417,3 +417,35 @@ assert ge.placeOnGround() == 0
     assert!(map.undo() && map.start_point().is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn buildings_and_boundary_from_python() {
+    let (dir, mut map) = terrain_map("scripting-placed");
+    std::fs::write(dir.join("map.xml"), "<map>\n    <filename>t.i3d</filename>\n</map>\n").unwrap();
+    std::fs::write(dir.join("shed.i3d"), r#"<i3D name="shed" version="1.6"><Files/><Materials/><Scene><TransformGroup name="shed" nodeId="1"/></Scene></i3D>"#).unwrap();
+    std::fs::write(dir.join("shed.xml"), "<placeable><storeData/><base><filename>shed.i3d</filename></base></placeable>").unwrap();
+    exec(
+        &mut map,
+        "assert ge.getPlaceables() == [] and ge.getPlaceablesFile() is None and ge.getBuildBoundary() is None
+n = ge.placePlaceable('shed.xml', 3, 0, 4, yaw=90)
+assert near(ge.getWorldTranslation(n), (3, 0, 4)) and near(ge.getWorldRotation(n), (0, 90, 0), 0.01)
+c = ge.duplicatePlaceable(n)
+placed = ge.getPlaceables()
+assert [p['node'] for p in placed] == [n, c] and placed[0]['uniqueId'] != placed[1]['uniqueId']
+assert placed[1]['xmlFilename'] == 'shed.xml' and ge.getPlaceablesFile().endswith('/placeables.xml')
+assert ge.checkPlaceables() == [], ge.checkPlaceables()
+ge.delete(c)
+assert [f[0] for f in ge.checkPlaceables()] == ['error']
+assert ge.removeOrphanedPlaceables() == 1 and ge.completePlaceables() == (0, 0)
+ge.setBuildBoundary([(0, 0), (10, 0), (10, 10)])
+assert ge.getBuildBoundary() == [(0, 0), (10, 0), (10, 10)]
+try:
+    ge.setBuildBoundary([(0, 0)]); assert False
+except RuntimeError:
+    pass
+",
+    );
+    assert_eq!(map.save_map_files().unwrap().len(), 2);
+    assert!(map.undo() && map.placed_nodes().is_empty() && map.boundary().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

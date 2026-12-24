@@ -215,16 +215,26 @@ pub(crate) struct Step {
     pub meshes: Vec<MeshDelta>,
     /// Änderungen an Heightmap, Weights und Data Planes in ihrer Reihenfolge (Malen und Umbauten gemischt).
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
-    /// Änderungen an der Placeable-XML (höchstens ein Eintrag: erster Vorher-, letzter Nachher-Stand).
+    /// Änderungen an XML-Dateien (höchstens ein Eintrag je Datei: erster Vorher-, letzter Nachher-Stand).
     pub xml: Vec<XmlDelta>,
     /// Animation auf der jeweils anderen Seite des Schritts (außen `None` = unverändert). Undo und Redo tauschen sie mit
     /// der aktuellen.
     pub animation: Option<Option<std::sync::Arc<anim::Animation>>>,
 }
 
-/// Placeable-XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
+/// Bearbeitete XML-Datei neben der i3d.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum XmlTarget {
+    /// Gebäude-XML ([`crate::placeable`])
+    Placeable,
+    /// Datei der Map ([`crate::map_placeables`])
+    Map(crate::map_placeables::MapFile),
+}
+
+/// Eine XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
 #[derive(Clone)]
 pub(crate) struct XmlDelta {
+    pub target: XmlTarget,
     pub before: Box<Document>,
     pub after: Box<Document>,
 }
