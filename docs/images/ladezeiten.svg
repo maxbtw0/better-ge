@@ -1,20 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="218" viewBox="0 0 900 218" role="img" aria-labelledby="title desc">
-  <title id="title">Ladezeiten der Testmap T17b</title>
-  <desc id="desc">Better GE meldet 11,55 Sekunden, GIANTS Editor 10.0.14 meldet 23,76 Sekunden. Je ein Lauf mit den jeweiligen internen Timern.</desc>
-  <rect width="900" height="218" rx="14" fill="#171c22"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="384" viewBox="0 0 960 384" role="img" aria-labelledby="title desc">
+  <title id="title">Ladezeiten der Originaldateien aus FS25</title>
+  <desc id="desc">US-Map und Fendt 700 Vario. Better GE misst bis zur Ressourcenbereitschaft, der GIANTS Editor protokolliert die Haupt-I3D. Gleiche Skala in Sekunden.</desc>
+  <rect width="960" height="384" rx="16" fill="#171c22"/>
   <g font-family="Segoe UI, sans-serif" fill="#f3f6fa">
-    <text x="26" y="36" font-size="21" font-weight="bold">mapUS · T17b</text>
-    <text x="872" y="36" font-size="16" text-anchor="end" fill="#bac7d5">Ladezeit in Sekunden · kürzer ist besser</text>
+    <g font-size="21" font-weight="bold">
+      <text x="26" y="39">US-Map · mapUS</text>
+      <text x="26" y="198">Fendt 700 Vario</text>
+    </g>
+    <g fill="#b9c9d6" font-size="16">
+      <text x="930" y="38" text-anchor="end">Sekunden · gleiche Skala für beide Dateien</text>
+      <text x="26" y="354">Better GE misst bis zur Ressourcenbereitschaft. Der GIANTS Editor meldet die Zeit für die I3D-Datei.</text>
+    </g>
+    <g stroke="#384452">
+      <path d="M26 160 H934 M26 317 H934"/>
+      <path d="M253 54 V144 M253 212 V302"/>
+    </g>
     <g font-size="18">
-      <text x="26" y="91" font-weight="bold">Better GE</text>
-      <text x="26" y="147">GIANTS Editor 10.0.14</text>
-      <rect x="234" y="67" width="254.1" height="34" rx="5" fill="#53dbac"/>
-      <rect x="234" y="123" width="522.73" height="34" rx="5" fill="#90a5c1"/>
+      <text x="26" y="83">Better GE</text>
+      <text x="26" y="129">GIANTS Editor 10.0.14</text>
+      <text x="26" y="241">Better GE</text>
+      <text x="26" y="287">GIANTS Editor 10.0.14</text>
+      <g fill="#61deb5">
+        <rect x="253" y="60" width="274.85" height="31" rx="4"/>
+        <rect x="253" y="218" width="123.68" height="31" rx="4"/>
+      </g>
+      <g fill="#95aecb">
+        <rect x="253" y="106" width="586.05" height="31" rx="4"/>
+        <rect x="253" y="264" width="7.12" height="31" rx="2"/>
+      </g>
       <g font-weight="bold">
-        <text x="502" y="91" fill="#73eaca">11,55 s</text>
-        <text x="771" y="147">23,76 s</text>
+        <text x="541" y="83" fill="#76edc5">10,57 s</text>
+        <text x="852" y="129">22,54 s</text>
+        <text x="390" y="241" fill="#76edc5">4,76 s</text>
+        <text x="274" y="287">0,27 s</text>
       </g>
     </g>
-    <text x="26" y="195" font-size="16" fill="#bac7d5">Ein Durchlauf pro Editor · interne Messpunkte unterscheiden sich</text>
   </g>
 </svg>
