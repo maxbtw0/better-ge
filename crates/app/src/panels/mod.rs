@@ -10,6 +10,7 @@ pub mod ground_textures;
 pub mod material;
 pub mod mod_data;
 pub mod mesh_viewer;
+pub mod placeable_lights;
 pub mod placeable_toolkit;
 pub mod python;
 pub mod road_toolkit;

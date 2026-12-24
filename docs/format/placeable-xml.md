@@ -79,3 +79,38 @@ Quelle: Basegame FS25 `data/placeables/**` (488 Placeable-XMLs) und `shared/xml/
 - Die Trigger-Shapes in der i3d tragen `trigger="true"` (meist `nonRenderable="true"`).
 - FS25: `<triggerMarkers><triggerMarker node="markerMilk" filename="$data/shared/assets/marker/markerIconMilk.i3d"/>`
   setzt das schwebende Symbol über einem Trigger.
+
+## Lichter
+
+Ausgezählt an den 109 Basegame-Placeables mit `<lights>` (`shared/xml/schema/placeable.xsd`). Umsetzung:
+`crates/scene/src/placeable/lights.rs`. **Verifiziert** heißt hier: so im Basegame nachgelesen.
+
+```xml
+<lights>
+    <sharedLight filename="$data/shared/assets/lights/rudolfHormann/light150.xml" linkNode="lightNode01" groupIndex="1" color="1 0 0">
+        <rotationNode name="rotationNode01" rotation="0 0 -15"/>
+    </sharedLight>
+    <lightShape node="glow01" groupIndex="1" intensity="50"/>
+    <realLights>
+        <low><light node="realLightsLow" groupIndex="1"/></low>
+        <high><light node="realLightsHigh" groupIndex="1"/></high>
+    </realLights>
+    <group name="$l10n_action_placeableLightShed" triggerNode="lightTrigger">
+        <sounds><toggle template="lizardFloodLight" innerRadius="50" outerRadius="100" volumeScale="0.2"/></sounds>
+    </group>
+</lights>
+```
+
+- **Verifiziert**: `groupIndex` zählt `<group>` ab 1 und fehlt oft (Vorgabe 1). Die Reihenfolge der Elemente ist frei.
+- **Verifiziert**: Eine Gruppe hat `triggerNode` (56-mal), `activateTime`/`deactivateTime` (29-mal, meist 17:30 und 8:20) oder
+  `weatherRequiredFlags="NIGHT"` (44-mal).
+- **Verifiziert**: `low` und `high` stehen immer zusammen und verweisen in 9 von 10 Fällen auf eine TransformGroup unter
+  `lights/realLights`. Das Schema nennt sie „low/high performance profile“, die Sichtbarkeit folgt der Einstellung.
+- **Verifiziert**: übliche Lichter sind in `high` Spots (Farbe 0.85 0.85 1, `range` 10, `coneAngle` 130, `dropOff` 4) und schwache
+  Punktlichter (0.07 0.07 0.07, `range` 18), in `low` Punktlichter (0.2 0.2 0.2, `range` 18 oder 0.44 0.4 0.4, `range` 7), alle mit
+  `clipDistance` 75.
+- **Verifiziert**: Trigger tragen `trigger`, `static`, `nonRenderable`, `collisionFilterGroup` 0x20000000 und Maske 0x110000 (35 von 56).
+- Lampen-XML: `filename` (i3d), `rootNode@node`, `defaultLight@node`, `rotationNode@name/@node`. **Verifiziert** an der Lage der
+  Spots: Licht tritt entlang −Y des `defaultLight` aus (light150, light300, Röhren), Wandlampen leuchten schräg zwischen −Y und +Z.
+- **Hypothese**: Eine gesetzte `rotation` ersetzt die Drehung des `rotationNode` (Euler wie in der i3d, Grad).
+- **Hypothese**: `color` ersetzt die Farbe der Lampe und wirkt nicht auf die Real Lights.

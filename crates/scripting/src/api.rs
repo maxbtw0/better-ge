@@ -93,6 +93,11 @@
 //! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
 //! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
+//! | **Gebäude-Lichter** | `<lights>` der Gebäude-XML; ist keine zugeordnet, wird sie wie im Placeable Toolkit gesucht |
+//! | `getLights()` | dict mit `lamps`, `realLights`, `shapes`, `groups` und `problems` |
+//! | `addLightGroup(switch="trigger", trigger=None)` | Neue Gruppe (`trigger`/`time`/`night`); gibt ihre Nummer zurück |
+//! | `addLamps(nodes, filename=None, group=1, color=None)` | Lampe je Node (`$data/shared/assets/lights/…xml`); vorhandene wechseln Typ und Gruppe |
+//! | `createRealLights(group=1, settings=None)` | Spots und Punktlichter für die Lampen der Gruppe; `settings`: `direction` (`Down`/`Lamp`/`Forward`), `offset`, `high_color`, `high_range`, `cone`, `drop_off`, `low_color`, `low_range`, `low_below`, `fill`, `clip_distance`. Ein erneuter Aufruf ersetzt sie |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -141,6 +146,7 @@ macro_rules! functions {
 }
 
 mod areas;
+mod buildings;
 mod fields;
 #[allow(non_snake_case)]
 mod animation;
@@ -1142,6 +1148,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
+    buildings::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;
