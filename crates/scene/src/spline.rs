@@ -20,6 +20,7 @@ use shapes::SplineKind;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     kind: SplineKind,
+    closed: bool,
     /// Kubisch: B-Spline-Kontrollpunktfolge (Segment s nutzt `q[s..s + 4]`); linear: Polygonpunkte.
     q: Vec<Vec3>,
     /// Knoten (Segmentgrenze) jedes EP.
@@ -41,8 +42,9 @@ const GL5: [(f32, f32); 5] = [
 impl Curve {
     pub fn new(kind: SplineKind, closed: bool, cvs: &[Vec3]) -> Curve {
         let n = cvs.len();
+        let round = closed && n >= 3;
         if n == 0 {
-            return Curve { kind, q: Vec::new(), ep_knot: Vec::new() };
+            return Curve { kind, closed: round, q: Vec::new(), ep_knot: Vec::new() };
         }
         match kind {
             SplineKind::Linear => {
@@ -50,7 +52,7 @@ impl Curve {
                 if closed && n >= 3 {
                     q.push(cvs[0]);
                 }
-                Curve { kind, q, ep_knot: (0..n).collect() }
+                Curve { kind, closed: round, q, ep_knot: (0..n).collect() }
             }
             SplineKind::Cubic if closed && n >= 3 => {
                 let mut q = Vec::with_capacity(n + 3);
@@ -58,16 +60,16 @@ impl Curve {
                 q.extend_from_slice(cvs);
                 q.push(cvs[0]);
                 q.push(cvs[1]);
-                Curve { kind, q, ep_knot: (0..n).collect() }
+                Curve { kind, closed: round, q, ep_knot: (0..n).collect() }
             }
-            SplineKind::Cubic if n == 1 => Curve { kind, q: vec![cvs[0]], ep_knot: vec![0] },
+            SplineKind::Cubic if n == 1 => Curve { kind, closed: round, q: vec![cvs[0]], ep_knot: vec![0] },
             SplineKind::Cubic => {
                 // gespiegelte Phantompunkte 2·P0 − P1 und 2·Pn−1 − Pn−2 (GE-Test T10)
                 let mut q = Vec::with_capacity(n + 2);
                 q.push(2.0 * cvs[0] - cvs[1]);
                 q.extend_from_slice(cvs);
                 q.push(2.0 * cvs[n - 1] - cvs[n - 2]);
-                Curve { kind, q, ep_knot: (0..n).collect() }
+                Curve { kind, closed: round, q, ep_knot: (0..n).collect() }
             }
         }
     }
@@ -192,6 +194,52 @@ impl Curve {
     pub fn ep_distances(&self) -> Vec<f32> {
         let l = self.knot_lengths();
         self.ep_knot.iter().map(|&k| l[k.min(l.len() - 1)]).collect()
+    }
+
+    /// Punkt und Richtung (Länge 1) an jeder Bogenlänge ab dem Anfang. Offene Splines begrenzen auf ihre Enden,
+    /// geschlossene laufen rundherum weiter.
+    pub fn sample(&self, distances: &[f32]) -> Vec<(Vec3, Vec3)> {
+        let knots = self.knot_lengths();
+        let total = *knots.last().expect("nie leer");
+        let segs = self.segments();
+        if segs == 0 || total <= 0.0 {
+            return vec![(self.eval(0, 0.0), Vec3::ZERO); distances.len()];
+        }
+        let chords = if self.kind == SplineKind::Linear { 1 } else { GE_CHORDS };
+        let at = |&d: &f32| {
+            let d = if self.closed { d.rem_euclid(total) } else { d.clamp(0.0, total) };
+            let seg = knots.partition_point(|&l| l <= d).clamp(1, segs) - 1;
+            let (mut from, mut prev) = (knots[seg], self.eval(seg, 0.0));
+            for k in 1..=chords {
+                let next = self.eval(seg, k as f32 / chords as f32);
+                let len = prev.distance(next);
+                if d <= from + len || k == chords {
+                    let part = if len > 0.0 { ((d - from) / len).clamp(0.0, 1.0) } else { 0.0 };
+                    let t = (k as f32 - 1.0 + part) / chords as f32;
+                    let dir = self.derivative(seg, t).try_normalize().unwrap_or_else(|| (next - prev).normalize_or_zero());
+                    return (self.eval(seg, t), dir);
+                }
+                (from, prev) = (from + len, next);
+            }
+            unreachable!("letzte Sehne")
+        };
+        distances.iter().map(at).collect()
+    }
+
+    /// Nächster Kurvenpunkt zu `p` und seine Bogenlänge ab dem Anfang.
+    pub fn nearest(&self, p: Vec3) -> (f32, Vec3) {
+        let points = self.polyline(GE_CHORDS);
+        let (mut walked, mut best) = (0.0, (0.0, points.first().copied().unwrap_or(Vec3::ZERO)));
+        for w in points.windows(2) {
+            let d = w[1] - w[0];
+            let k = if d.length_squared() > 0.0 { ((p - w[0]).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let q = w[0] + d * k;
+            if q.distance_squared(p) < best.1.distance_squared(p) {
+                best = (walked + d.length() * k, q);
+            }
+            walked += d.length();
+        }
+        best
     }
 
     /// Gesamtlänge (bei geschlossenen Splines einmal rundherum).

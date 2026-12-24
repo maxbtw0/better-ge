@@ -199,7 +199,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Step {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.planes.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty()
+        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty()
     }
 }
 
@@ -209,13 +209,11 @@ pub(crate) struct Step {
     pub id: u64,
     pub label: String,
     pub deltas: Vec<Delta>,
-    /// Änderungen an Data Planes (GDM/GRLE).
-    pub planes: Vec<crate::planes::PlaneDelta>,
     /// Geänderte Spline-CVs (`.i3d.shapes`).
     pub splines: Vec<SplineDelta>,
     /// Ersetzte, angelegte oder entfernte Shapes-Entities (Meshes aus Blender, Einfügen).
     pub meshes: Vec<MeshDelta>,
-    /// Heightmap-/Weight-Änderungen (Terrain-Pinsel).
+    /// Änderungen an Heightmap, Weights und Data Planes in ihrer Reihenfolge (Malen und Umbauten gemischt).
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
     /// Änderungen an der Placeable-XML (höchstens ein Eintrag: erster Vorher-, letzter Nachher-Stand).
     pub xml: Vec<XmlDelta>,
@@ -275,7 +273,6 @@ impl History {
             id: self.next_id,
             label: label.into(),
             deltas: Vec::new(),
-            planes: Vec::new(),
             splines: Vec::new(),
             meshes: Vec::new(),
             raster: Vec::new(),

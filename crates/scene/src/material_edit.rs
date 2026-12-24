@@ -112,6 +112,17 @@ impl MapDocument {
         })
     }
 
+    /// Kopie eines Materials unter neuem Namen, direkt hinter dem Original. Liefert die neue materialId.
+    pub fn duplicate_material(&mut self, material_id: u32, name: &str) -> Result<u32> {
+        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(format!("materialId {material_id} fehlt")))?.node;
+        let new_id = self.next_material_id();
+        self.with_transaction("Material kopieren", |doc| {
+            let node = doc.copy_material(m, new_id)?;
+            doc.execute(Command::Rename { node, name: name.into() })?;
+            Ok(new_id)
+        })
+    }
+
     fn copy_material(&mut self, m: NodeId, new_id: u32) -> Result<NodeId> {
         fn copy(d: &mut i3dxml::Document, from: NodeId, parent: NodeId, index: usize) -> Result<NodeId> {
             let tag = d.tag(from).to_string();

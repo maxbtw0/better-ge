@@ -334,3 +334,44 @@ fn saving_keeps_untouched_fifth_weights() {
     assert_eq!(l4.data[t], 40, "unberührtes fünftes Gewicht bleibt");
     assert_eq!(l4.data[32 * 64 + 12], 255, "gemalter Texel");
 }
+
+/// Ein Skriptlauf mischt Malen und Umbauen der Foliage in einem Undo-Schritt.
+#[test]
+fn painting_around_a_foliage_rebuild_undoes_and_redoes_exactly() {
+    let mut map = open(&make_map("bettereditor_brush_rebuild"));
+    let stone = |value| PlanePaint { file_id: 5, first: 0, num: 3, value, remove_where: None };
+    let all = |m: &MapDocument| {
+        let p = m.plane(5).unwrap();
+        (0..p.height()).flat_map(|y| (0..p.width()).map(move |x| (x, y))).map(|(x, y)| p.get(x, y)).collect::<Vec<_>>()
+    };
+    map.load_plane(5).unwrap();
+    let before = all(&map);
+    map.with_transaction("Skript", |m| {
+        m.brush_plane(&dab(-5.0, 0.0, 4.0, 1.0, 1), &stone(2), PaintOp::Add, &PaintFilter::default())?;
+        m.set_foliage_channels(0, 0, 4)?;
+        m.brush_plane(&dab(5.0, 0.0, 4.0, 1.0, 1), &stone(3), PaintOp::Add, &PaintFilter::default())
+    })
+    .unwrap();
+    let after = all(&map);
+    assert_ne!(before, after);
+    assert!(map.undo());
+    assert!(all(&map) == before, "Undo");
+    assert!(map.redo());
+    assert!(all(&map) == after, "Redo");
+}
+
+#[test]
+fn polygons_fill_textures_and_planes_and_respect_filters() {
+    let mut map = open(&make_map("bettereditor_brush_polygon"));
+    let square = |a: f32, b: f32| [Vec2::new(a, a), Vec2::new(b, a), Vec2::new(b, b), Vec2::new(a, b)];
+    assert_eq!(map.fill_texture(&square(-5.0, 5.0), &[1, 2], PaintOp::Add, &PaintFilter::default()).unwrap(), 100);
+    assert!(matches!(map.texture_layer_at(0.0, 0.0), Some(1 | 2)));
+    let on_sand = PaintFilter { on_layers: Some(vec![1, 2]), ..Default::default() };
+    let farm = PlanePaint { file_id: 2, first: 0, num: 8, value: 7, remove_where: None };
+    // 0,25 m je Texel: nur die 10 m × 10 m Sand
+    assert_eq!(map.fill_plane(&square(-20.0, 20.0), &farm, PaintOp::Add, &on_sand).unwrap(), 1600);
+    assert_eq!(map.plane_value_at(2, 6.0, 0.0).unwrap(), Some(0));
+    assert_eq!(map.fill_plane(&square(500.0, 600.0), &farm, PaintOp::Add, &PaintFilter::default()).unwrap(), 0, "außerhalb");
+    assert!(map.undo() && map.undo() && !map.undo());
+    assert_eq!(map.texture_layer_at(0.0, 0.0), Some(0));
+}

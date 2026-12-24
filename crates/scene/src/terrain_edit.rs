@@ -70,6 +70,8 @@ pub(crate) enum RasterDelta {
     Weights { rect: [usize; 4], before: Vec<WeightTexel>, after: Vec<WeightTexel> },
     /// Layer eingefügt/gelöscht (`None` = noch keine Weights).
     WeightLayout { before: Option<Arc<WeightLayout>>, after: Option<Arc<WeightLayout>> },
+    /// Pixel einer Data Plane.
+    PlanePixels(crate::planes::PlaneDelta),
     /// Data Plane strukturell umgebaut oder angelegt/entfernt (`None` = nicht geladen bzw. nicht vorhanden).
     Plane { file_id: u32, before: Option<Arc<crate::foliage_edit::PlaneSnapshot>>, after: Option<Arc<crate::foliage_edit::PlaneSnapshot>> },
 }
@@ -396,6 +398,22 @@ impl MapDocument {
         self.commit_transaction();
     }
 
+    /// Alle Raster-Änderungen von `f` als ein Strich (Kachel-Undo) innerhalb der offenen Transaktion, sonst als eigener
+    /// Undo-Schritt `label`.
+    pub fn with_stroke<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.stroke.is_some() {
+            return f(self);
+        }
+        self.with_transaction(label, |m| {
+            m.stroke = Some(Stroke::default());
+            let r = f(m);
+            let (raster, planes) = m.take_stroke_deltas();
+            raster.into_iter().for_each(|d| m.record_raster_edit(label, d));
+            planes.into_iter().for_each(|d| m.record_plane_edit(label, d));
+            r
+        })
+    }
+
     pub fn in_stroke(&self) -> bool {
         self.stroke.is_some()
     }
@@ -469,6 +487,14 @@ impl MapDocument {
                     write_grid(&mut s.grid.write().unwrap(), *rect, if undo { before } else { after });
                     s.dirty = true;
                     self.changes.heights_changed.push(*rect);
+                }
+                RasterDelta::PlanePixels(d) => {
+                    if undo {
+                        d.undo(&mut self.planes);
+                    } else {
+                        d.redo(&mut self.planes);
+                    }
+                    self.changes.planes_changed.push((d.file_id, d.rect));
                 }
                 RasterDelta::WeightLayout { before, after } => {
                     self.set_weight_layout(if undo { before.as_deref() } else { after.as_deref() });

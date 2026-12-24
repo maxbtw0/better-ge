@@ -916,9 +916,14 @@ impl MapDocument {
             e.deltas.iter().for_each(|d| d.redo(&mut self.doc));
         }
         self.after_deltas(&e.deltas);
-        self.apply_planes(&e.planes, undo);
-        self.apply_splines(&e.splines, undo);
-        self.apply_meshes(&e.meshes, undo);
+        // `set_spline_points` legt nach einem Entity-Tausch kein eigenes Delta an: Spline-Deltas sind immer die älteren
+        if undo {
+            self.apply_meshes(&e.meshes, true);
+            self.apply_splines(&e.splines, true);
+        } else {
+            self.apply_splines(&e.splines, false);
+            self.apply_meshes(&e.meshes, false);
+        }
         self.apply_rasters(&e.raster, undo);
         self.apply_xml(&e.xml, undo);
     }
@@ -937,7 +942,7 @@ impl MapDocument {
 
     pub(crate) fn record_plane_edit(&mut self, label: &str, delta: crate::planes::PlaneDelta) {
         self.revision += 1;
-        self.record_step(label, |step| step.planes.push(delta));
+        self.record_step(label, |step| step.raster.push(crate::terrain_edit::RasterDelta::PlanePixels(delta)));
     }
 
     pub(crate) fn record_xml_edit(&mut self, label: &str, delta: history::XmlDelta) {
@@ -961,22 +966,6 @@ impl MapDocument {
     pub(crate) fn drop_xml_history(&mut self) {
         for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()).chain(self.history.open.iter_mut()) {
             e.xml.clear();
-        }
-    }
-
-    fn apply_planes(&mut self, deltas: &[crate::planes::PlaneDelta], undo: bool) {
-        if deltas.is_empty() {
-            return;
-        }
-        self.revision += 1;
-        let iter: Box<dyn Iterator<Item = &crate::planes::PlaneDelta>> = if undo { Box::new(deltas.iter().rev()) } else { Box::new(deltas.iter()) };
-        for d in iter {
-            if undo {
-                d.undo(&mut self.planes);
-            } else {
-                d.redo(&mut self.planes);
-            }
-            self.changes.planes_changed.push((d.file_id, d.rect));
         }
     }
 
@@ -1012,10 +1001,15 @@ impl MapDocument {
         self.changes.splines_changed.push(shape_id);
         let delta = history::SplineDelta { shape_id, before, after: points };
         match &mut self.history.open {
-            Some(tx) => match tx.splines.last_mut() {
-                Some(last) if last.shape_id == shape_id => last.after = delta.after,
-                _ => tx.splines.push(delta),
-            },
+            Some(tx) => {
+                // Entity im selben Schritt schon ersetzt oder angelegt: deren Nachher-Stand fortschreiben
+                let replaced = tx.meshes.iter_mut().rev().find(|m| m.shape_id == shape_id).and_then(|m| m.after.as_deref_mut());
+                match (replaced, tx.splines.last_mut()) {
+                    (Some(Entity::Spline(s)), _) => s.points = delta.after,
+                    (_, Some(last)) if last.shape_id == shape_id => last.after = delta.after,
+                    _ => tx.splines.push(delta),
+                }
+            }
             None => {
                 let mut e = self.history.new_entry("Spline bearbeiten");
                 e.splines.push(delta);
@@ -1358,7 +1352,7 @@ impl MapDocument {
         let (raster, planes) = self.take_stroke_deltas();
         if let Some(mut e) = self.history.open.take() {
             e.raster.extend(raster);
-            e.planes.extend(planes);
+            e.raster.extend(planes.into_iter().map(crate::terrain_edit::RasterDelta::PlanePixels));
             self.history.push(e);
         }
     }

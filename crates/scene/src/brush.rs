@@ -313,6 +313,21 @@ pub struct PlanePaint {
     pub remove_where: Option<BitsMatch>,
 }
 
+impl PlanePaint {
+    fn apply(&self, img: &mut PlaneImage, op: PaintOp, texels: impl Iterator<Item = (usize, usize)>) {
+        for (x, y) in texels {
+            match op {
+                PaintOp::Add => img.set_bits(x, y, self.first, self.num, self.value),
+                PaintOp::Remove => {
+                    if self.remove_where.is_none_or(|b| b.test(img.get(x, y))) {
+                        img.set_bits(x, y, self.first, self.num, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Stärkster Layer eines gepackten Texels (`None` = Standard-Layer).
 pub fn dominant_layer(t: &WeightTexel) -> Option<usize> {
     (t.1[0] > 0 && t.0[0] != FALLBACK_INDEX).then_some(t.0[0] as usize)
@@ -589,34 +604,26 @@ impl MapDocument {
         let mask = self.filter_mask(filter, &m, rect)?;
         let dab = *dab;
         let layers = layers.to_vec();
-        let variant_seed = layers[0] as u32 * 7919 + 17;
         self.edit_weights("Textur malen", rect, move |pw, r| {
-            for (x, y, pos) in dab.hits(&m, r, op, mask.as_deref()) {
-                let i = y * pw.width + x;
-                match op {
-                    PaintOp::Add => {
-                        let l = layers[variant(pos, layers.len(), variant_seed)] as u8;
-                        pw.indices[i] = [l, 0, 0, 0];
-                        pw.weights[i] = [255, 0, 0, 0];
-                    }
-                    PaintOp::Remove => {
-                        let (idx, wt) = (pw.indices[i], pw.weights[i]);
-                        let keep: Vec<(u8, u8)> = (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX && !layers.contains(&(idx[s] as usize))).map(|s| (idx[s], wt[s])).collect();
-                        if keep.len() == (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX).count() {
-                            continue;
-                        }
-                        let (mut ni, mut nw) = ([0u8; SLOTS], [0u8; SLOTS]);
-                        if keep.is_empty() {
-                            (ni[0], nw[0]) = (FALLBACK_INDEX, 255);
-                        }
-                        for (s, (l, v)) in keep.into_iter().enumerate() {
-                            (ni[s], nw[s]) = (l, v);
-                        }
-                        pw.indices[i] = ni;
-                        pw.weights[i] = nw;
-                    }
-                }
-            }
+            paint_weights(pw, &layers, op, dab.hits(&m, r, op, mask.as_deref()));
+        })
+    }
+
+    /// Textur im Polygon (Welt-x/z) malen: Texel, deren Mitte im Polygon liegt. Sonst wie [`Self::brush_texture`].
+    pub fn fill_texture(&mut self, polygon: &[Vec2], layers: &[usize], op: PaintOp, filter: &PaintFilter) -> Result<usize> {
+        if layers.is_empty() {
+            return Ok(0);
+        }
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let m = RasterMap::texels(geo, p.width, p.height);
+        let area = terrain::raster::polygon(&local_points(geo, polygon), geo.size, p.width);
+        let rect = [area.x0, area.y0, area.w, area.h];
+        let mask = self.filter_mask(filter, &m, rect)?;
+        let layers = layers.to_vec();
+        self.edit_weights("Textur malen", rect, move |pw, _| {
+            let texels = masked(&area, mask.as_deref()).filter(|&(_, y)| y < m.height).map(|(x, y)| (x, y, m.pos(x, y)));
+            paint_weights(pw, &layers, op, texels);
         })
     }
 
@@ -632,18 +639,65 @@ impl MapDocument {
         let paint = *paint;
         let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
         self.edit_plane(paint.file_id, label, rect, |img: &mut PlaneImage, r| {
-            for (x, y, _) in dab.hits(&m, r, op, mask.as_deref()) {
-                match op {
-                    PaintOp::Add => img.set_bits(x, y, paint.first, paint.num, paint.value),
-                    PaintOp::Remove => {
-                        if paint.remove_where.is_none_or(|b| b.test(img.get(x, y))) {
-                            img.set_bits(x, y, paint.first, paint.num, 0);
-                        }
-                    }
-                }
-            }
+            paint.apply(img, op, dab.hits(&m, r, op, mask.as_deref()).map(|(x, y, _)| (x, y)));
         })
     }
+
+    /// Data Plane im Polygon (Welt-x/z) malen, Flächenregel des GE wie bei den Feldern ([V] T8, `terrain::raster`).
+    pub fn fill_plane(&mut self, polygon: &[Vec2], paint: &PlanePaint, op: PaintOp, filter: &PaintFilter) -> Result<usize> {
+        self.load_plane(paint.file_id)?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+        let plane = &self.planes.loaded[&paint.file_id];
+        let (w, h) = (plane.image.width(), plane.image.height());
+        let info = plane.def.kind == crate::planes::PlaneKind::Info;
+        let grow = if info { terrain::raster::GROW_INFO_LAYER } else { terrain::raster::GROW_DENSITY_MAP };
+        let area = terrain::raster::polygon_ge(&local_points(geo, polygon), geo.size, w, grow);
+        let rect = [area.x0, area.y0, area.w, area.h];
+        let mask = self.filter_mask(filter, &RasterMap::texels(geo, w, h), rect)?;
+        let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
+        self.edit_plane(paint.file_id, label, rect, |img, _| paint.apply(img, op, masked(&area, mask.as_deref()).filter(|&(_, y)| y < h)))
+    }
+}
+
+/// Setzt oder entfernt `layers` an den Texeln (x, y, Weltposition), siehe [`MapDocument::brush_texture`].
+fn paint_weights(pw: &mut terrain::weights::PackedWeights, layers: &[usize], op: PaintOp, texels: impl Iterator<Item = (usize, usize, Vec2)>) {
+    let variant_seed = layers[0] as u32 * 7919 + 17;
+    for (x, y, pos) in texels {
+        let i = y * pw.width + x;
+        match op {
+            PaintOp::Add => {
+                let l = layers[variant(pos, layers.len(), variant_seed)] as u8;
+                pw.indices[i] = [l, 0, 0, 0];
+                pw.weights[i] = [255, 0, 0, 0];
+            }
+            PaintOp::Remove => {
+                let (idx, wt) = (pw.indices[i], pw.weights[i]);
+                let keep: Vec<(u8, u8)> = (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX && !layers.contains(&(idx[s] as usize))).map(|s| (idx[s], wt[s])).collect();
+                if keep.len() == (0..SLOTS).filter(|&s| wt[s] > 0 && idx[s] != FALLBACK_INDEX).count() {
+                    continue;
+                }
+                let (mut ni, mut nw) = ([0u8; SLOTS], [0u8; SLOTS]);
+                if keep.is_empty() {
+                    (ni[0], nw[0]) = (FALLBACK_INDEX, 255);
+                }
+                for (s, (l, v)) in keep.into_iter().enumerate() {
+                    (ni[s], nw[s]) = (l, v);
+                }
+                pw.indices[i] = ni;
+                pw.weights[i] = nw;
+            }
+        }
+    }
+}
+
+/// Polygon relativ zur Terrainmitte (`terrain::raster`).
+fn local_points(geo: TerrainGeo, polygon: &[Vec2]) -> Vec<(f32, f32)> {
+    polygon.iter().map(|p| (p.x - geo.origin.x, p.y - geo.origin.z)).collect()
+}
+
+/// Texel der Fläche, die auch die Maske (gleiches Rechteck) erlaubt.
+fn masked<'a>(area: &'a terrain::raster::Raster, mask: Option<&'a [bool]>) -> impl Iterator<Item = (usize, usize)> + 'a {
+    area.texels().filter(move |&(x, y)| mask.is_none_or(|m| m[(y - area.y0) * area.w + x - area.x0]))
 }
 
 /// Tropfen-Erosion auf `hgt` (Höhen in Texel-Einheiten, `w × h`), `spawn(i)` = Startpunkt des i-ten Tropfens.

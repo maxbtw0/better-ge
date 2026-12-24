@@ -62,7 +62,7 @@ pub use math::Transform;
 pub use paths::PathConfig;
 pub use render::{group_by_shape, ExtractOptions, LocalLight, RenderInstance, SceneLights, SunLight};
 pub use selection::Selection;
-pub use tables::{CustomMap, FileEntry, InstanceParameter, Material, MaterialTexture};
+pub use tables::{CustomMap, FileEntry, InstanceParameter, Material, MaterialTexture, MATERIAL_SLOT_ORDER};
 pub use terrain_layers::{join_layer_attributes, split_layer_attributes, LayerAttributeDef, LayerAttributeKind, CombinedLayer, CombinedOverlayLayer, DisplacementLayerDef, DistanceTexture, GroundDetailDef, OverlayLayer, TerrainLayer, TerrainLayers, DEFAULT_GROUND_CHANNELS};
 pub use foliage_layers::{max_types, FoliageMultiLayer, FoliageSystem, FoliageTypeRef};
 pub use fields::{Field, FieldPoint, FieldSet};
