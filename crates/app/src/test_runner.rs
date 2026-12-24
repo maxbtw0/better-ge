@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_run_is_quiet_and_its_report_is_read() {
-        let (root, p) = fake("ok", "echo ^<r^>^<module name=\"ModDescCheck\"^>^<error^>modDesc.xml kaputt^</error^>^</module^>^</r^> > \"%~4\\testResult_x.xml\"\r\necho fertig");
+        let (root, p) = fake("ok", "echo ^<testResult^>^<testGroup name=\"ModDescCheck\" passed=\"False\"^>^<title^>^<error^>'modDesc.xml' kaputt^</error^>^</title^>^</testGroup^>^</testResult^> > \"%~4\\testResult_x.xml\"\r\necho fertig");
         let status = Mutex::new(String::new());
         let r = run(&p, &root, true, &AtomicBool::new(false), &status).unwrap();
         assert_eq!((r.entries.len(), r.entries[0].module.as_str()), (1, "ModDescCheck"));

@@ -147,7 +147,7 @@ impl TestRun {
             } else if r.entries.is_empty() {
                 ui.label("Keine Fehler oder Warnungen im Bericht erkannt.");
             }
-            ui.label(RichText::new("Die Liste liest den Bericht nach bestem Wissen aus. Maßgeblich ist der Bericht selbst.").weak().small());
+            ui.label(RichText::new("Kurzfassung. Alle Angaben und Erklärungen stehen im Bericht.").weak().small());
             if r.without_editor {
                 ui.label(RichText::new("Ohne GIANTS Editor geprüft, also nicht vollständig.").weak().small());
             }

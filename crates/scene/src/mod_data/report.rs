@@ -1,9 +1,10 @@
 //! XML-Bericht des GIANTS TestRunner lesen.
 //!
-//! **Hypothese:** Vom Aufbau ist nur bekannt, was die Anleitung sagt: eine XML mit allen Fehlern je Modul und
-//! weiteren Angaben. Ein echter Bericht lag beim Schreiben nicht vor. Deshalb gilt hier alles als Meldung, was sich
-//! über Elementnamen oder Attribute als Fehler oder Warnung zu erkennen gibt. Wer die Liste zeigt, muss den Rohbericht mit
-//! anbieten und darf „nichts erkannt“ nicht als „fehlerfrei“ ausgeben.
+//! Aufbau an echten Berichten der Version 0.9.25 abgelesen (mit und ohne GIANTS Editor):
+//! `testResult/results` enthält `dataCollectorResults/datacollectorinfo[@datacollector, @successful]` und
+//! `moduleResults/testGroup[@name, @passed]`. In einer nicht bestandenen Gruppe steht je Problem ein Element, dessen Name
+//! die Art nennt, teils in einer Liste (`invalidFileReferences/invalidFileReference`). Die Arten sind nicht vollständig
+//! bekannt. Unbekannte erscheinen deshalb mit ihrem Elementnamen, und eine Gruppe ohne lesbares Problem wird trotzdem gemeldet.
 
 use std::path::{Path, PathBuf};
 
@@ -15,83 +16,61 @@ use crate::SceneError;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportEntry {
-    /// Prüfmodul, z. B. `I3DCheck` (leer = unbekannt).
+    /// Prüfmodul, z. B. `I3DCheck`.
     pub module: String,
     pub severity: Severity,
     pub text: String,
-    /// Im Text oder in einem Attribut genannte Datei, wenn es sie im Mod gibt.
+    /// Im Problem genannte Datei, wenn es sie im Mod gibt.
     pub file: Option<PathBuf>,
 }
 
-fn severity_word(word: &str) -> Option<Severity> {
-    match word.trim().to_lowercase().as_str() {
-        "error" | "errors" | "critical" | "fatal" => Some(Severity::Error),
-        "warning" | "warnings" | "warn" => Some(Severity::Warning),
-        _ => None,
-    }
+/// Beiwerk ohne eigene Meldung: Umgebung, Mengenangaben, lange Aufstellungen.
+const EXTRA: [&str; 4] = ["infos", "details", "editorPath", "list"];
+
+fn attr(doc: &Document, n: NodeId, name: &str) -> Option<String> {
+    doc.attrs(n).find(|(k, _)| *k == name).map(|(_, v)| i3dxml::unescape(v).into_owned())
 }
 
-const LEVEL_ATTRS: [&str; 5] = ["type", "level", "severity", "category", "kind"];
-
-fn attribute_severity(doc: &Document, n: NodeId) -> Option<Severity> {
-    doc.attrs(n).filter(|(k, _)| LEVEL_ATTRS.contains(&k.to_lowercase().as_str())).find_map(|(_, v)| severity_word(v))
+/// Eigener Text ohne Kommentare, eine Zeile.
+fn own_text(doc: &Document, n: NodeId) -> String {
+    let texts = doc.child_nodes(n).iter().filter_map(|&c| doc.text(c)).filter(|t| !t.starts_with("<!--"));
+    let plain = texts.map(|t| match t.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
+        Some(t) => t.to_string(),
+        None => i3dxml::unescape(t).into_owned(),
+    });
+    plain.collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Modulname eines Elements: `<module name="X">`, `<X …Check>` oder ein `module`-Attribut.
-fn module_name(doc: &Document, n: NodeId) -> Option<String> {
-    let tag = doc.tag(n);
-    let low = tag.to_lowercase();
-    let attr = |names: &[&str]| doc.attrs(n).find(|(k, v)| names.contains(&k.to_lowercase().as_str()) && !v.is_empty()).map(|(_, v)| i3dxml::unescape(v).into_owned());
-    if let Some(m) = attr(&["module", "modulename"]) {
-        return Some(m);
-    }
-    if matches!(low.as_str(), "module" | "test" | "check" | "group" | "testmodule") {
-        return attr(&["name", "title", "id"]);
-    }
-    let known = ["check", "builder", "files", "collector", "checkeditor"].iter().any(|s| low.ends_with(s) && low.len() > s.len());
-    known.then(|| attr(&["name", "title"]).unwrap_or_else(|| tag.to_string()))
-}
-
-/// Eigener Text samt Unterelementen und sprechenden Attributen, eine Zeile.
-fn full_text(doc: &Document, n: NodeId) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for e in doc.descendants(n) {
-        for (k, v) in doc.attrs(e) {
-            let k = k.to_lowercase();
-            if !v.trim().is_empty() && !LEVEL_ATTRS.contains(&k.as_str()) && !matches!(k.as_str(), "module" | "id" | "count") {
-                parts.push(i3dxml::unescape(v).trim().to_string());
-            }
+/// `invalidFileReference` → `invalid file reference`
+fn words(tag: &str) -> String {
+    let mut out = String::new();
+    let mut lower = false;
+    for c in tag.chars() {
+        if c.is_uppercase() && lower {
+            out.push(' ');
         }
-        let own = doc.child_nodes(e).iter().filter_map(|&c| doc.text(c)).filter(|t| !t.starts_with("<!--"));
-        for t in own {
-            let t = t.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")).map(str::to_string).unwrap_or_else(|| i3dxml::unescape(t).into_owned());
-            if !t.trim().is_empty() {
-                parts.push(t.trim().to_string());
-            }
+        lower = c.is_lowercase();
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+fn problems(doc: &Document, n: NodeId) -> Vec<NodeId> {
+    doc.children(n).filter(|&c| !EXTRA.contains(&doc.tag(c))).collect()
+}
+
+/// Attribute und Texte eines Problems samt Unterelementen, ohne Beiwerk und Prüfsummen.
+fn values(doc: &Document, n: NodeId, out: &mut Vec<String>) {
+    let attrs = doc.attrs(n).filter(|(k, _)| *k != "hash").map(|(_, v)| i3dxml::unescape(v).trim().to_string());
+    let found: Vec<String> = attrs.chain([own_text(doc, n)]).collect();
+    for v in found {
+        if !v.is_empty() && !out.contains(&v) {
+            out.push(v);
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    for p in parts {
-        let line = p.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !out.contains(&line) {
-            out.push(line);
-        }
+    for c in problems(doc, n) {
+        values(doc, c, out);
     }
-    out.join(" · ")
-}
-
-/// Erste im Text genannte Datei, die es im Mod gibt. Pfade dürfen Leerzeichen enthalten, wenn sie in Anführungszeichen stehen.
-fn find_file(text: &str, root: &Path) -> Option<PathBuf> {
-    let quoted = text.split(['"', '\'', '`', '„', '“', '·', '\n']);
-    let words = text.split(|c: char| c.is_whitespace() || "\"'`(),;[]<>„“".contains(c));
-    let name = root.file_name().unwrap_or_default().to_string_lossy().to_string();
-    quoted.chain(words).map(|w| w.trim().trim_end_matches(['.', ':'])).filter(|w| w.len() > 3 && w.contains('.') && w.len() < 400).find_map(|w| {
-        // `datei.xml:12` mit Zeilennummer
-        let plain = w.rsplit_once(':').filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map_or(w, |p| p.0);
-        let rel = plain.replace('\\', "/");
-        let inner = rel.strip_prefix(&format!("{name}/")).unwrap_or(&rel);
-        [root.join(&rel), root.join(inner)].into_iter().find(|p| p.is_file() && crate::paths::contains(root, p))
-    })
 }
 
 struct Reader<'a> {
@@ -101,49 +80,99 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Eigene Einstufung des Elements und ob es nur eine Liste davon ist (`<errors>`).
-    fn own_severity(&self, n: NodeId) -> (Option<Severity>, bool) {
-        if let Some(s) = attribute_severity(self.doc, n) {
-            return (Some(s), false);
-        }
-        let tag = self.doc.tag(n).to_lowercase();
-        (severity_word(&tag), tag.ends_with('s'))
+    /// Erste genannte Datei, die es im Mod gibt. Pfade beginnen mit dem Mod-Ordner, sind relativ dazu oder absolut.
+    fn file(&self, n: NodeId) -> Option<PathBuf> {
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let named = self.doc.descendants(n).flat_map(|e| {
+            let attrs = self.doc.attrs(e).map(|(_, v)| i3dxml::unescape(v).into_owned());
+            let text = own_text(self.doc, e);
+            // in Meldungen steht der Pfad in Hochkommas oder am Anfang
+            let parts: Vec<String> = text.split('\'').chain(text.split(" has ").take(1)).map(str::to_string).collect();
+            attrs.chain(parts).collect::<Vec<_>>()
+        });
+        named.map(|v| v.trim().replace('\\', "/")).filter(|v| v.contains('.')).find_map(|v| {
+            let inner = v.strip_prefix(&format!("{name}/")).unwrap_or(&v);
+            let path = self.root.join(inner);
+            (path.is_file() && crate::paths::contains(self.root, &path)).then_some(path)
+        })
     }
 
-    fn walk(&mut self, n: NodeId, module: &str, inherited: Option<Severity>) {
-        let module = module_name(self.doc, n).unwrap_or_else(|| module.to_string());
-        let (own, list) = self.own_severity(n);
-        let kids: Vec<NodeId> = self.doc.children(n).collect();
-        if list && !kids.is_empty() {
+    fn push(&mut self, module: &str, severity: Severity, text: String, file: Option<PathBuf>) {
+        let entry = ReportEntry { module: module.to_string(), severity, text, file };
+        // der Editor meldet dieselbe Datei mehrfach
+        if !self.out.contains(&entry) {
+            self.out.push(entry);
+        }
+    }
+
+    fn problem(&mut self, n: NodeId, module: &str, severity: Severity) {
+        let doc = self.doc;
+        let tag = doc.tag(n);
+        let kids = problems(doc, n);
+        if !kids.is_empty() && kids.iter().all(|&k| tag.strip_suffix('s') == Some(doc.tag(k))) {
             for k in kids {
-                self.walk(k, &module, own);
+                self.problem(k, module, severity);
             }
             return;
         }
-        let severity = own.or(inherited);
-        let nested = self.doc.descendants(n).skip(1).any(|d| self.own_severity(d).0.is_some());
-        if let Some(severity) = severity.filter(|_| !nested) {
-            let text = full_text(self.doc, n);
-            // `<error>0</error>` ist eine Anzahl
-            if !text.is_empty() && text.parse::<f64>().is_err() {
-                let entry = ReportEntry { file: find_file(&text, self.root), module, severity, text };
-                if !self.out.contains(&entry) {
-                    self.out.push(entry);
-                }
+        let file = self.file(n);
+        let messages: Vec<NodeId> = kids.iter().copied().filter(|&k| doc.tag(k) == "editorError").collect();
+        if !messages.is_empty() {
+            for m in messages {
+                let text = own_text(doc, m);
+                let warning = text.starts_with("Warning");
+                self.push(module, if warning { Severity::Warning } else { severity }, text, file.clone());
             }
             return;
         }
-        for k in kids {
-            self.walk(k, &module, None);
+        let (errors, rest): (Vec<NodeId>, Vec<NodeId>) = kids.into_iter().partition(|&k| doc.tag(k) == "error");
+        let mut parts: Vec<String> = errors.iter().map(|&e| own_text(doc, e)).filter(|t| !t.is_empty()).collect();
+        if parts.is_empty() {
+            values(doc, n, &mut parts);
+            let kind = words(tag);
+            parts = vec![if parts.is_empty() { kind } else { format!("{kind}: {}", parts.join(" · ")) }];
+        } else {
+            for r in rest {
+                let mut v = Vec::new();
+                values(doc, r, &mut v);
+                parts.push(format!("{}: {}", words(doc.tag(r)), v.join(" · ")));
+            }
+        }
+        self.push(module, severity, parts.join(" · "), file);
+    }
+
+    fn group(&mut self, n: NodeId, module: &str) {
+        // laut Bericht nur für Konsolen von Belang
+        let severity = if module == "ShaderCheckEditor" { Severity::Warning } else { Severity::Error };
+        let before = self.out.len();
+        for p in problems(self.doc, n) {
+            self.problem(p, module, severity);
+        }
+        if self.out.len() == before {
+            self.push(module, severity, "Nicht bestanden, Einzelheiten stehen im Bericht".into(), None);
         }
     }
 }
 
-/// Meldungen eines Berichts, nach Modul in Berichtsreihenfolge, darin Fehler zuerst. `root` = Mod-Ordner.
+/// Meldungen eines Berichts in Berichtsreihenfolge, je Modul Fehler zuerst. `root` = Mod-Ordner.
 pub fn read_report(path: &Path, root: &Path) -> Result<Vec<ReportEntry>> {
     let doc = crate::document::load_xml(path)?;
     let mut r = Reader { doc: &doc, root, out: Vec::new() };
-    r.walk(doc.root(), "", None);
+    let mut groups = 0;
+    for n in doc.descendants(doc.root()) {
+        let (name, passed) = match doc.tag(n) {
+            "testGroup" => ("name", "passed"),
+            "datacollectorinfo" => ("datacollector", "successful"),
+            _ => continue,
+        };
+        groups += 1;
+        if attr(&doc, n, passed).as_deref() != Some("True") {
+            r.group(n, &attr(&doc, n, name).unwrap_or_default());
+        }
+    }
+    if groups == 0 {
+        return Err(SceneError::Invalid("unbekannter Aufbau des Berichts".into()));
+    }
     let mut modules: Vec<String> = Vec::new();
     for e in &r.out {
         if !modules.contains(&e.module) {
@@ -168,56 +197,62 @@ pub fn find_reports(dir: &Path) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Severity::{Error, Warning};
 
-    fn read(name: &str, xml: &str) -> Vec<(String, Severity, String, Option<String>)> {
+    /// Selbst geschrieben, aufgebaut wie ein Bericht der Version 0.9.25.
+    const SAMPLE: &str = include_str!("test_report.xml");
+
+    fn read(name: &str, xml: &str) -> Result<Vec<(String, Severity, String, Option<String>)>> {
         let base = std::env::temp_dir().join(format!("bge-report-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("FS25_x");
         std::fs::create_dir_all(root.join("a b")).unwrap();
-        std::fs::write(root.join("modDesc.xml"), "x").unwrap();
-        std::fs::write(root.join("a b/c.i3d"), "x").unwrap();
-        let file = base.join("testResult_FS25_x.xml");
+        for f in ["modDesc.xml", "a b/c.i3d", "shop.xml", "store.dds", "icon.dds"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let file = base.join("testResult_FS25_x_FAIL.xml");
         std::fs::write(&file, xml).unwrap();
         std::fs::write(base.join("other.xml"), "<x/>").unwrap();
         assert_eq!(find_reports(&base).unwrap(), (Some(file.clone()), None));
         let rel = |p: PathBuf| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-        let out = read_report(&file, &root).unwrap().into_iter().map(|e| (e.module, e.severity, e.text, e.file.map(rel))).collect();
+        let out = read_report(&file, &root).map(|l| l.into_iter().map(|e| (e.module, e.severity, e.text, e.file.map(rel))).collect());
         std::fs::remove_dir_all(&base).unwrap();
         out
     }
 
-    use Severity::{Error, Warning};
-
-    /// Beide Formen sind ausgedacht, nicht vom TestRunner.
     #[test]
-    fn entries_are_found_by_element_names() {
-        let got = read(
-            "tags",
-            "<testResult version=\"0.9.25\" errors=\"2\"><module name=\"I3DCheck\" result=\"failed\"><warnings><warning>klein</warning></warnings><errors><entry>Fehler in \"a b/c.i3d\"</entry><entry>zwei</entry></errors></module><module name=\"SlotCheck\"><info>5 Slots</info><errors/></module></testResult>",
-        );
+    fn problems_of_failed_groups_are_listed() {
+        let got = read("sample", SAMPLE).unwrap();
+        let got: Vec<_> = got.iter().map(|(m, s, t, f)| (m.as_str(), *s, t.as_str(), f.as_deref())).collect();
         assert_eq!(
             got,
             [
-                ("I3DCheck".into(), Error, "Fehler in \"a b/c.i3d\"".into(), Some("a b/c.i3d".into())),
-                ("I3DCheck".into(), Error, "zwei".into(), None),
-                ("I3DCheck".to_string(), Warning, "klein".to_string(), None),
+                ("StoreItemCollector", Error, "storeiconmipmaps: FS25_x/shop.xml · FS25_x/store.dds has 10 mips but only up to 3 are required", Some("shop.xml")),
+                ("I3DCheck", Error, "invalid file reference: FS25_x/a b/c.i3d · textures/weg.dds", Some("a b/c.i3d")),
+                ("ModDescCheck", Error, "descVersion '100' outside allowed range · min: 117 · max: 117", None),
+                ("ModDescCheck", Error, "mod icon 'icon.dds' has 9 mips but 0 are required", Some("icon.dds")),
+                ("VehicleCheck", Error, "missing expected element: base/size/@height · FS25_x/shop.xml", Some("shop.xml")),
+                ("EditorCheck", Error, "Error: Missing dds file 'FS25_x/textures/weg.dds'", Some("a b/c.i3d")),
+                ("EditorCheck", Warning, "Warning: Irgendwas", None),
+                ("ShaderCheckEditor", Warning, "uncached material configuration: C:/Spiel/data/shaders/vehicleShader.xml · none · GLOSSMAP", Some("a b/c.i3d")),
             ]
         );
     }
 
     #[test]
-    fn entries_are_found_by_attributes() {
-        let got = read(
-            "attrs",
-            "<r><ModDescCheck><message level=\"ERROR\" file=\"FS25_x\\modDesc.xml\"><text><![CDATA[Titel <fehlt>]]></text></message><message level=\"info\">egal</message></ModDescCheck><entry module=\"MipMapCheck\" type=\"warning\" message=\"modDesc.xml:12: ohne Mipmaps\"/></r>",
-        );
-        assert_eq!(
-            got,
-            [
-                ("ModDescCheck".into(), Error, "FS25_x\\modDesc.xml · Titel <fehlt>".into(), Some("modDesc.xml".into())),
-                ("MipMapCheck".to_string(), Warning, "modDesc.xml:12: ohne Mipmaps".to_string(), Some("modDesc.xml".to_string())),
-            ]
-        );
-        assert_eq!(read("empty", "<r><summary errors=\"0\"/><error>0</error></r>"), []);
+    fn a_failed_group_is_never_dropped_and_an_unknown_layout_is_an_error() {
+        let got = read("bare", "<testResult><results><moduleResults><testGroup name=\"MapCheck\" passed=\"False\"><!--nichts--></testGroup><testGroup name=\"SlotCheck\" passed=\"True\"/></moduleResults></results></testResult>").unwrap();
+        assert_eq!(got, [("MapCheck".to_string(), Error, "Nicht bestanden, Einzelheiten stehen im Bericht".to_string(), None)]);
+        assert!(read("other", "<r><error>kaputt</error></r>").is_err());
+    }
+
+    /// `BGE_REPORT=<xml> BGE_MOD=<Ordner> cargo test -p scene --lib real_report -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_report() {
+        let var = |n: &str| PathBuf::from(std::env::var(n).unwrap());
+        for e in read_report(&var("BGE_REPORT"), &var("BGE_MOD")).unwrap() {
+            println!("{:?}", e);
+        }
     }
 }
