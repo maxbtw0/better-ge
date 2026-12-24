@@ -320,6 +320,41 @@ fn every_function_is_documented() {
 }
 
 #[test]
+fn animations_are_created_edited_and_undone_in_one_step() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "
+n = ge.findByName('group')
+assert ge.getAnimationClips() == []
+ge.createAnimationClip('auf', 1000)
+assert ge.getAnimationClips() == [('characterSet', 'auf', 1000.0)]
+ge.setKeyframe('auf', n, 0)
+ge.setKeyframe('auf', n, 1000, rotation=(0, 130, 0))
+assert ge.getAnimatedNodes('auf') == [n]
+keys = ge.getKeyframes('auf', n)
+assert [k['time'] for k in keys] == [0, 1000] and 'scale' not in keys[0]
+assert near(keys[1]['rotation'], (0, 130, 0)) and near(keys[1]['translation'], (100, 0, 0))
+(node, t, r, s), = ge.getAnimationPose('auf', 500)
+assert node == n and near(r, (0, 110, 0)) and near(ge.getRotation(n), (0, 90, 0))
+ge.moveKeyframe('auf', n, 1000, 400)
+assert [k['time'] for k in ge.getKeyframes('auf', n)] == [0, 400]
+assert fails(ge.moveKeyframe, 'auf', n, 5, 6) and fails(ge.getKeyframes, 'fehlt', n)
+ge.setKeyframe('auf', n, 200, scale=(2, 2, 2))
+assert [k['scale'][0] for k in ge.getKeyframes('auf', n)] == [1, 2, 1]
+ge.deleteKeyframe('auf', n, 200)
+ge.setAnimationClipDuration('auf', 400)
+assert len(ge.getKeyframes('auf', n)) == 2 and ge.getAnimationClips()[0][2] == 400
+ge.createAnimationClip('zu', 10)
+ge.deleteAnimationClip('zu')
+",
+    );
+    assert_eq!(map.animation().unwrap().sets[0].clips.len(), 1);
+    assert!(map.undo() && !map.can_undo());
+    assert!(map.animation().is_none() && !map.is_modified());
+}
+
+#[test]
 fn mesh_numbers_and_checks_are_readable() {
     let mut map = doc();
     exec(

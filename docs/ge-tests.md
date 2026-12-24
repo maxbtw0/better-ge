@@ -536,3 +536,31 @@ Materialkugeln aus T14a. Better GE nimmt alle Ansichten per `--ui-script` auf (`
   **Unterschied:** Ein laut Höhenlinien rund 7° geneigtes Feld zeigt der GE wie 28° (Normale etwa vierfach überhöht, Ursache
   offen). Better GE zeigt den echten Winkel: Rot = 45°.
 - Mip Levels: Terrain und Gebäude gleich. Bäume in rund 200 m sind im GE magenta, bei uns rot (vermutlich Impostor-UVs, offen).
+
+## T24 – Interpolation von `.i3d.anim` (offen)
+
+`cargo run -p scene --example make_t24` erzeugt `tests/T24_animation/T24_animation.i3d`: Set „T24“, Clip „test“ (4 s), sechs
+Würfel und Balken in einer Reihe (+X). Nicht im GE speichern. Clip im GE wählen, auf die Zeit stellen und die Werte des Nodes
+ablesen (Attribute). Zeigt der GE dort nur die Ruhelage, zählt der Abstand im Viewport: Neben Würfel 1 und 2 liegt je eine
+Platte auf y = 8.
+
+| Node | Keys | Zeit | Wert | gleichmäßig | weich an jedem Key | Spline durch die Keys |
+|---|---|---|---|---|---|---|
+| `1_heben_ohne_bits` | y 0, 8, 8, 0 bei 0, 1, 3, 4 s | 0,25 s | y | 2,0 | 1,25 | anders |
+| | | 2,0 s | y | 8,0 | 8,0 | über 8 (etwa 9 bis 9,3) |
+| `2_heben_linear` | gleich, mit Linear-Bits | 0,25 / 2,0 s | y | 2,0 / 8,0 | 1,25 / 8,0 | wie oben |
+| `6_drehen_0_90_90_0` | 0°, 90°, 90°, 0° bei 0, 1, 3, 4 s | 0,25 s | Winkel Y | 22,5° | 14,1° | anders |
+| | | 2,0 s | Winkel Y | 90° | 90° | über 90° (etwa 101° bis 105°) |
+
+| Node | Keys | Zeit | kurzer Weg | Euler-Winkel direkt |
+|---|---|---|---|---|
+| `3_drehen_-170_170` | −170° → 170° in 4 s | 1,0 s | −175° (geglättet −173°) | −85° (geglättet −117°) |
+| `4_drehen_-170_170_linear` | gleich, mit Linear-Bits | 1,0 s | −175° | −85° |
+| `5_drehen_0_360` | 0° → 360° in 4 s | 1,0 s | 0°, steht still | 90° (geglättet 56°) |
+
+Alle Winkel um Y. Der GE kann denselben Winkel als X = 180°, Z = 180° mit anderem Y anzeigen, dann nach der Lage im Viewport
+urteilen: Bei −175° liegt der Balken fast auf der X-Achse, bei −85° quer dazu.
+
+Fragen: Gibt es einen Unterschied zwischen 1 und 2 (Wirkung der Linear-Bits)? Meldet das Log beim Laden etwas zur Animation?
+Better GE zeigt überall „gleichmäßig“ und „kurzer Weg“. Das Ergebnis entscheidet die Hypothesen unter „Interpolation“ in
+[i3d-anim.md](format/i3d-anim.md).

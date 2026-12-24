@@ -199,7 +199,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Step {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty()
+        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty() && self.animation.is_none()
     }
 }
 
@@ -217,6 +217,9 @@ pub(crate) struct Step {
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
     /// Änderungen an der Placeable-XML (höchstens ein Eintrag: erster Vorher-, letzter Nachher-Stand).
     pub xml: Vec<XmlDelta>,
+    /// Animation auf der jeweils anderen Seite des Schritts (außen `None` = unverändert). Undo und Redo tauschen sie mit
+    /// der aktuellen.
+    pub animation: Option<Option<std::sync::Arc<anim::Animation>>>,
 }
 
 /// Placeable-XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
@@ -277,6 +280,7 @@ impl History {
             meshes: Vec::new(),
             raster: Vec::new(),
             xml: Vec::new(),
+            animation: None,
         }
     }
 

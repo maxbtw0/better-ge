@@ -213,6 +213,8 @@ impl MapDocument {
             })
             .collect();
         doc.execute(Command::SetTransforms { nodes })?;
+        let roots = doc.roots();
+        doc.shift_animation(&roots, -pivot)?;
         Ok(doc)
     }
 
@@ -249,7 +251,14 @@ impl MapDocument {
         rewrite(&mut clip.xml, root, FILE_KEYS, &files);
         rewrite(&mut clip.xml, root, &["materialIds", "materialId"], &materials);
         rewrite(&mut clip.xml, root, &["shapeId"], &shapes);
+        // Änderung des Parent-Raums je kopiertem Root: ihre Animation hält lokale Werte und muss mitziehen
+        let mut changes: HashMap<u32, Mat4> = HashMap::new();
         if world {
+            for &n in roots {
+                if let (Some(id), Some(p)) = (src.node_id_attr(n), src.parent(n).and_then(|p| src.world_matrix(p))) {
+                    changes.insert(id, p);
+                }
+            }
             for (&n, &copy) in roots.iter().zip(&clip.roots) {
                 if src.parent(n).is_some() {
                     write_transform(&mut clip.xml, copy, &Transform::from_matrix(&src.world_matrix(n).unwrap()));
@@ -263,9 +272,14 @@ impl MapDocument {
                 .collect();
             // Mehrere Roots sind um den Ursprung der Datei angeordnet, ein einzelner hat dort seinen Pivot.
             let origin = if poses.len() == 1 { poses[0].translation } else { Vec3::ZERO };
-            for (pose, &copy) in poses.iter_mut().zip(&clip.roots) {
+            let offset = Mat4::from_translation(position - origin);
+            for ((pose, &copy), &n) in poses.iter_mut().zip(&clip.roots).zip(roots) {
                 pose.translation += position - origin;
                 clip.xml.set(copy, "translation", &crate::math::fmt_vec3(pose.translation));
+                if let Some(id) = src.node_id_attr(n) {
+                    let change = changes.entry(id).or_insert(Mat4::IDENTITY);
+                    *change = offset * *change;
+                }
             }
         }
         let base = self.base_dir();
@@ -290,15 +304,16 @@ impl MapDocument {
             }
             let created = doc.insert_copies("Import", &clip, &vec![(None, None); roots.len()])?;
             let mut instances = Vec::new();
-            if let Some(params) = src.doc.find(src.doc.root(), "PerInstanceMaterialParameters") {
-                let mut ids = HashMap::new();
-                for (&a, &b) in roots.iter().zip(&created) {
-                    for (&old, &new) in src.subtree(a).iter().zip(doc.subtree(b)) {
-                        if let Some(id) = src.node_id_attr(old) {
-                            ids.insert(id, doc.node_id_attr(new).unwrap());
-                        }
+            let mut ids = HashMap::new();
+            for (&a, &b) in roots.iter().zip(&created) {
+                for (&old, &new) in src.subtree(a).iter().zip(doc.subtree(b)) {
+                    if let (Some(old), Some(new)) = (src.node_id_attr(old), doc.node_id_attr(new)) {
+                        ids.insert(old, new);
                     }
                 }
+            }
+            doc.transfer_animation(src, &ids, &changes)?;
+            if let Some(params) = src.doc.find(src.doc.root(), "PerInstanceMaterialParameters") {
                 for n in src.doc.children(params) {
                     if let Some(id) = src.node_id_attr(n).and_then(|id| ids.get(&id)) {
                         instances.push((n, *id));

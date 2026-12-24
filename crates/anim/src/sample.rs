@@ -56,14 +56,30 @@ fn quat(e: DVec3) -> DQuat {
 /// Kürzeste Drehung von `a` nach `b`, wieder als Euler-Winkel. Von den gleichwertigen Schreibweisen die nächste an `a`,
 /// damit die Kurven nicht springen.
 fn turn(a: DVec3, b: DVec3, s: f64) -> DVec3 {
+    nearest(euler(DMat3::from_quat(quat(a).slerp(quat(b), s))), a)
+}
+
+/// Schreibweise der Lage `e`, die am nächsten an `to` liegt.
+fn nearest(e: DVec3, to: DVec3) -> DVec3 {
     use std::f64::consts::{PI, TAU};
-    let e = euler(DMat3::from_quat(quat(a).slerp(quat(b), s)));
-    let near = |e: DVec3| e + ((a - e) / TAU).round() * TAU;
+    let near = |e: DVec3| e + ((to - e) / TAU).round() * TAU;
     let (one, two) = (near(e), near(DVec3::new(e.x + PI, PI - e.y, e.z + PI)));
-    if (two - a).length_squared() < (one - a).length_squared() - 1e-9 {
+    if (two - to).length_squared() < (one - to).length_squared() - 1e-9 {
         two
     } else {
         one
+    }
+}
+
+/// Dieselbe Lage wie `e` in der Schreibweise, die am nächsten an `to` liegt (Radiant). Für neue Keys neben vorhandenen,
+/// damit die Winkel nicht um ganze Umdrehungen springen.
+pub fn nearest_euler(e: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let near = nearest(wide(e), wide(to)).as_vec3().to_array();
+    // Rundungsreste vermeiden, wenn nichts zu ändern ist
+    if near.iter().zip(e).all(|(a, b)| (a - b).abs() < 1e-5) {
+        e
+    } else {
+        near
     }
 }
 

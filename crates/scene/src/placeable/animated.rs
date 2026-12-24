@@ -23,10 +23,15 @@
 //! pigBarn 0–1.2, das Basegame meist 0–1. Hypothese (Spieltest offen): zwischen Keyframes linear
 //! (Euler-Winkel komponentenweise), vor dem ersten/nach dem letzten Keyframe dessen Wert, Sichtbarkeit springt.
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anim::Animation;
 use glam::Vec3;
 use i3dxml::{Document, NodeId};
 
 use super::{fmt_num, fmt_vec, PlaceableXml};
+use crate::animation::posed;
 use crate::math::{parse_vec3, Transform};
 use crate::{MapDocument, SceneError};
 
@@ -84,7 +89,7 @@ pub struct Key {
     pub visibility: Option<bool>,
 }
 
-/// Externe i3d-Animation (`<clip>`), wird in der Vorschau nicht abgespielt.
+/// i3d-Animation (`<clip>`) aus der i3d des Gebäudes oder einer eigenen Datei, siehe [`clip_poses`].
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub el: NodeId,
@@ -266,6 +271,76 @@ pub fn poses(map: &MapDocument, x: &PlaceableXml, obj: &AnimatedObject, t: f32) 
             Some((n, tr, vis))
         })
         .collect()
+}
+
+/// i3d samt Animation, auf die ein `<clip filename>` verweist.
+pub struct ClipSource {
+    scene: MapDocument,
+    animation: Arc<Animation>,
+}
+
+impl ClipSource {
+    /// Datei zu `filename`: `$data/…` oder relativ zum Mod-Ordner der Gebäude-XML (ohne `modDesc.xml` zu deren Ordner).
+    pub fn path(map: &MapDocument, x: &PlaceableXml, filename: &str) -> PathBuf {
+        let folder = crate::paths::mod_root(&x.path).or_else(|| x.path.parent().map(Path::to_path_buf)).unwrap_or_default();
+        map.path_config().resolve(&folder, filename)
+    }
+
+    pub fn load(path: &Path, paths: &crate::PathConfig) -> Result<ClipSource> {
+        let mut scene = MapDocument::open_with(path, crate::OpenOptions { paths: paths.clone(), load_shapes: false })?;
+        let animation = scene.open_animation()?.cloned();
+        let animation = animation.ok_or_else(|| SceneError::Invalid(format!("{} hat keine Animation", path.display())))?;
+        Ok(ClipSource { scene, animation })
+    }
+}
+
+/// Weg von `from` zu `to`: Schritte nach oben, dann Kind-Positionen nach unten.
+fn way(map: &MapDocument, from: NodeId, to: NodeId) -> Option<(usize, Vec<usize>)> {
+    let up: Vec<NodeId> = std::iter::successors(Some(from), |&n| map.parent(n)).collect();
+    let mut down = Vec::new();
+    let mut n = to;
+    loop {
+        if let Some(i) = up.iter().position(|&u| u == n) {
+            down.reverse();
+            return Some((i, down));
+        }
+        let parent = map.parent(n)?;
+        down.push(map.children_iter(parent).position(|c| c == n)?);
+        n = parent;
+    }
+}
+
+fn walk(map: &MapDocument, from: NodeId, (up, down): &(usize, Vec<usize>)) -> Option<NodeId> {
+    let start = (0..*up).try_fold(from, |n, _| map.parent(n))?;
+    down.iter().try_fold(start, |n, &i| map.children_iter(n).nth(i))
+}
+
+/// Posen eines Clips bei `t` (0..1 der Animation; der Clip läuft dabei wie im Spiel einmal ganz durch).
+///
+/// Ohne `source` gehört der Clip zur i3d des Gebäudes (`map.open_animation()` vorher aufrufen). Sonst werden die Nodes der
+/// fremden i3d nach ihrer Lage im Baum übertragen, ausgehend vom Node der ersten Spur = `rootNode`. Das trifft bei
+/// allen Clips des Basegames, dass die Engine genauso zuordnet, ist Hypothese (`docs/format/i3d-anim.md`).
+pub fn clip_poses(map: &MapDocument, x: &PlaceableXml, clip: &Clip, source: Option<&ClipSource>, t: f32) -> Result<Vec<(NodeId, Transform, bool)>> {
+    let fail = |what: String| SceneError::Invalid(format!("Clip „{}“: {what}", clip.name));
+    let root = x.node(map, &clip.root_node).ok_or_else(|| fail(format!("rootNode „{}“ nicht gefunden", clip.root_node)))?;
+    let animation = match source {
+        Some(s) => &s.animation,
+        None => map.animation().ok_or_else(|| fail("die i3d hat keine Animation".into()))?,
+    };
+    let data = animation.clip(&clip.name).ok_or_else(|| fail("in der Animation nicht vorhanden".into()))?;
+    let time = t.clamp(0.0, 1.0) * data.duration;
+    let Some(s) = source else { return Ok(map.clip_pose(data, &map.bind_clip(data), time)) };
+    let binding = s.scene.bind_clip(data);
+    let first = data.tracks.first().and_then(|t| binding.node(t.node_id)).ok_or_else(|| fail("keine Spuren".into()))?;
+    let nodes = data.tracks.iter().filter_map(|t| {
+        let n = walk(map, root, &way(&s.scene, first, binding.node(t.node_id)?)?)?;
+        Some((n, posed(map.local_transform(n), &t.sample(time)?), map.own_visibility(n)))
+    });
+    let nodes: Vec<_> = nodes.collect();
+    if nodes.len() < data.tracks.len() {
+        return Err(fail(format!("{} von {} Nodes fehlen unter „{}“", data.tracks.len() - nodes.len(), data.tracks.len(), clip.root_node)));
+    }
+    Ok(nodes)
 }
 
 // --------------------------------------------------------------------------------------------- Bearbeiten

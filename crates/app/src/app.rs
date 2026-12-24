@@ -271,6 +271,7 @@ impl BetterGeApp {
             placeable_toolkit: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
+            animation: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
             mesh_viewer: crate::panels::mesh_viewer::MeshViewerState::new(cc.wgpu_render_state.clone()),
         };
@@ -1142,11 +1143,14 @@ impl BetterGeApp {
             if !placeable_open {
                 self.panels.placeable_toolkit.stop();
                 if let Some(o) = self.panels.open.as_mut() {
-                    o.map.clear_preview();
+                    o.map.drive_preview(scene::PreviewOwner::Placeable, false, &[]);
                 }
             }
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
+        let dragging = self.panels.viewport.gizmo_drag.is_some() || self.panels.viewport.modal_transform.is_some();
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        crate::panels::animation::tick(&mut self.panels.animation, self.panels.open.as_mut(), dragging, dt, ctx);
         let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
@@ -1409,6 +1413,7 @@ impl BetterGeApp {
         }
         self.panels.field_toolkit.reset();
         self.panels.placeable_toolkit = Default::default();
+        self.panels.animation = Default::default();
         self.panels.road_toolkit.reset();
         self.panels.viewport.roads.reset();
         self.panels.viewport.fields.draw = None;
@@ -1438,6 +1443,8 @@ impl BetterGeApp {
     /// Editor-Kamera wie GE. Gibt `true` bei Erfolg zurück.
     fn save(&mut self, ask: bool) -> bool {
         let Some(open) = self.panels.open.as_mut() else { return false };
+        self.panels.animation.stop();
+        open.map.drive_preview(scene::PreviewOwner::Animation, false, &[]);
         self.active_camera.sync(&mut open.map, &mut self.panels.viewport.camera);
         let persp = self.panels.viewport.camera.to_persp();
         let target = match (ask, open.map.path()) {

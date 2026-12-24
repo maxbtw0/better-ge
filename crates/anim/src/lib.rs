@@ -13,7 +13,7 @@ mod sample;
 
 pub use edit::EditError;
 pub use io::{Error, Result};
-pub use sample::wrap_time;
+pub use sample::{nearest_euler, wrap_time};
 
 /// Version, die der GE 10 schreibt.
 pub const VERSION: u32 = 10;

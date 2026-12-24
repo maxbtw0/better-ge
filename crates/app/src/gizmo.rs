@@ -738,6 +738,15 @@ pub fn targets(map: &scene::MapDocument) -> Vec<Target> {
         .collect()
 }
 
+/// [`targets`] beim Bewegen im Viewport: Nimmt das Animationsfenster auf, beginnt die Bewegung bei der gezeigten Pose.
+pub fn drag_targets(map: &scene::MapDocument) -> Vec<Target> {
+    let mut t = targets(map);
+    if map.preview_keying {
+        t.iter_mut().for_each(|t| t.start = map.shown_transform(t.node));
+    }
+    t
+}
+
 // ------------------------------------------------------------------ Zeichnen
 
 const COL_AXIS: [Color32; 3] = [Color32::from_rgb(232, 84, 84), Color32::from_rgb(110, 214, 96), Color32::from_rgb(96, 120, 246)];
