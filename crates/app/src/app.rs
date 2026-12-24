@@ -1105,6 +1105,7 @@ impl BetterGeApp {
     }
 
     fn process_requests(&mut self, ctx: &egui::Context) {
+        self.panels.mod_data.test.programs = self.config.test_programs();
         let toolkit_open = self.layout.is_open(Tab::FieldToolkit);
         let fields = &mut self.panels.viewport.fields;
         if fields.toolkit_open != toolkit_open {

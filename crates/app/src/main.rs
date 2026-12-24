@@ -76,6 +76,7 @@ mod terrain_decals;
 mod terrain_tex;
 mod texture_stream;
 mod textures;
+mod test_runner;
 mod theme;
 mod toolbar;
 mod viewport_render;

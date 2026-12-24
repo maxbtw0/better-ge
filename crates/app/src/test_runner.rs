@@ -146,6 +146,10 @@ fn log_line(dir: &Path) -> Option<String> {
 /// Prüflauf bis zum Ende (blockiert). `status` bekommt die jeweils letzte Ausgabezeile.
 pub fn run(p: &Programs, root: &Path, skip_gui: bool, cancel: &AtomicBool, status: &Mutex<String>) -> Result<Report, Failure> {
     let failed = |t: String| Failure::Failed(t);
+    // Der TestRunner öffnet den GIANTS Editor
+    if crate::background::blocked("TestRunner") {
+        return Err(failed("im Hintergrundmodus gesperrt".into()));
+    }
     if !p.runner.is_file() {
         return Err(failed(format!("TestRunner nicht gefunden: {}", p.runner.display())));
     }

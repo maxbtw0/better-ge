@@ -169,3 +169,49 @@ impl TestRun {
         self.report = Some((root, report));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scene::mod_data::report::ReportEntry;
+
+    /// Sichtbare Texte der Ergebnisliste.
+    fn shown(report: Report) -> String {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut run = TestRun::default();
+        run.set_report("C:/mods/FS25_x".into(), report);
+        let mut out = String::new();
+        for _ in 0..2 {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 900.0)));
+            let full = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| run.results(ui, &mut Message::default(), &theme));
+            let texts = full.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            });
+            out = texts.collect::<Vec<_>>().join("\n");
+        }
+        out
+    }
+
+    #[test]
+    fn results_are_grouped_and_an_unknown_report_is_not_called_clean() {
+        let entry = |module: &str, severity, text: &str| ReportEntry { module: module.into(), severity, text: text.into(), file: None };
+        let report = Report {
+            entries: vec![entry("I3DCheck", Severity::Error, "kaputt"), entry("I3DCheck", Severity::Warning, "naja"), entry("MipMapCheck", Severity::Warning, "klein")],
+            unreadable: None,
+            xml: Some("C:/r.xml".into()),
+            html: Some("C:/r.html".into()),
+            dir: "C:/".into(),
+            without_editor: true,
+        };
+        let text = shown(report.clone());
+        for t in ["TestRunner: FS25_x", "I3DCheck: 1 Fehler, 1 Warnung(en)", "kaputt", "MipMapCheck: 0 Fehler, 1 Warnung(en)", "Bericht öffnen", "Ohne GIANTS Editor"] {
+            assert!(text.contains(t), "{t} fehlt:\n{text}");
+        }
+        assert!(!text.contains("klein"), "Module ohne Fehler sind zugeklappt");
+        let text = shown(Report { entries: Vec::new(), unreadable: Some("Zeile 1".into()), ..report });
+        assert!(text.contains("Die Liste fehlt: Zeile 1") && !text.contains("Keine Fehler"), "{text}");
+    }
+}

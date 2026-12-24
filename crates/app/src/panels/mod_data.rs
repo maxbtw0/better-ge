@@ -1,5 +1,7 @@
 //! Mod-Daten (Fenster → Mod-Daten): `modDesc.xml` des offenen Mods mit Texten je Sprache, Shop-Einträgen und Maps, dazu
-//! eine schnelle Prüfung der Dateiverweise und das Packen als ZIP. Logik in `scene::mod_data`, hier nur UI.
+//! eine schnelle Prüfung der Dateiverweise, das Packen als ZIP und der GIANTS TestRunner. Logik in `scene::mod_data`, hier nur UI.
+
+mod test_run;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -78,6 +80,7 @@ pub struct ModDataState {
     ask: Option<Ask>,
     /// Außerhalb geänderte Dateien, zu denen es hier ungespeicherte Änderungen gibt.
     conflicts: Vec<PathBuf>,
+    pub test: test_run::TestRun,
     status: Message,
     thumbs: Thumbs,
 }
@@ -85,7 +88,7 @@ pub struct ModDataState {
 impl ModDataState {
     /// Andere Map geöffnet. Laufendes Packen geht weiter.
     pub fn reset(&mut self) {
-        *self = Self { packing: self.packing.take(), ..Default::default() };
+        *self = Self { packing: self.packing.take(), test: std::mem::take(&mut self.test), ..Default::default() };
     }
 
     /// Nach fehlgeschlagenem Speichern: Konflikte gleich zeigen.
@@ -100,6 +103,7 @@ impl ModDataState {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.test.poll(ctx, &mut self.status);
         if let Some(r) = self.checking.as_ref().and_then(Job::poll) {
             self.checking = None;
             match r {
@@ -261,6 +265,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument
             ui.push_id("store", |ui| store(ui, st, map, theme));
             ui.push_id("maps", |ui| maps(ui, st, map, theme));
             ui.push_id("check", |ui| check(ui, st, map, theme));
+            ui.push_id("test", |ui| st.test.results(ui, &mut st.status, theme));
         });
     });
 }
@@ -571,14 +576,14 @@ fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: 
     });
 }
 
-/// XML im Standardprogramm öffnen, alles andere im Explorer markieren (eine i3d würde sonst den GIANTS Editor starten).
+/// XML und HTML im Standardprogramm öffnen, alles andere im Explorer markieren (eine i3d würde sonst den GIANTS Editor starten).
 pub fn open_file(path: &Path) -> std::io::Result<()> {
     if crate::background::blocked("Datei im Explorer") {
         return Ok(());
     }
     let native = crate::file_dialog::native_dir(path);
     let mut cmd = std::process::Command::new("explorer");
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml") || e.eq_ignore_ascii_case("html")) {
         cmd.arg(native);
     } else {
         cmd.arg("/select,").arg(native);
@@ -666,9 +671,13 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
         });
         return;
     }
+    if st.test.footer(ui, map, theme) {
+        return;
+    }
     st.status.show_in_footer(ui, theme, "Änderungen kommen mit Strg+S in die Dateien.");
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let r = ui.add(wide("Als ZIP packen…").fill(theme.accent.c()));
+        st.test.button(ui, theme);
+        let r = ui.add(wide("Als ZIP packen…"));
         if r.on_hover_text("Packt den Mod-Ordner. Der Name der ZIP ist im Spiel der Name des Mods.").clicked() {
             if map.is_modified() {
                 st.ask = Some(Ask::Pack);

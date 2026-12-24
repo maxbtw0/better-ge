@@ -10,6 +10,7 @@
 pub mod check;
 mod fields;
 pub mod pack;
+pub mod report;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
