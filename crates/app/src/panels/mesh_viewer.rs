@@ -36,6 +36,10 @@ const SUBSET_COLORS: [[u8; 3]; 10] = [
 ];
 const NORMAL_COLOR: [f32; 4] = [0.35, 0.65, 1.0, 1.0];
 const TANGENT_COLOR: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
+/// Auswahl: hebt sich von allen Subset-Farben ab (die Akzentfarbe nicht immer), Punkte mit dunklem Rand.
+const SELECTION_COLOR: Color32 = Color32::from_rgb(255, 255, 50);
+const POINT: f32 = 7.0;
+const POINT_BORDER: f32 = 10.0;
 
 pub fn subset_color(s: usize) -> Color32 {
     let [r, g, b] = SUBSET_COLORS[s % SUBSET_COLORS.len()];
@@ -665,11 +669,9 @@ fn model(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &Arc<MeshData>, them
         draws.push(Draw::new(What::Segments(Segments::Tangents), TANGENT_COLOR));
     }
     // Auswahl: verdeckte Stellen schwach, sichtbare kräftig
-    let accent = theme.accent.c().lerp_to_gamma(Color32::WHITE, 0.25);
+    let ppp = ui.ctx().pixels_per_point();
     for (through, strength) in [(true, 0.35), (false, 1.0)] {
-        draws.push(Draw { through, ..Draw::new(What::SelectedTriangles, rgba(accent, 0.55 * strength)) });
-        draws.push(Draw { through, ..Draw::new(What::Segments(Segments::Selection), rgba(accent, strength)) });
-        draws.push(Draw { through, ..Draw::new(What::SelectedPoints { size: 7.0 * ui.ctx().pixels_per_point() }, rgba(accent, strength)) });
+        draws.extend(selection_draws(ppp).map(|(what, color, alpha)| Draw { through, ..Draw::new(what, rgba(color, alpha * strength)) }));
     }
     let frame = Frame { size: pixels, view_proj: st.camera.view_proj(size), eye: st.camera.eye(), clear: rgba(theme.bg_input.c(), 1.0), draws, uploads: 0 };
     let image = st.gpu.clone().and_then(|rs| {
@@ -690,6 +692,17 @@ fn model(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &Arc<MeshData>, them
         };
         ui.painter().text(r.rect.left_top() + vec2(8.0, 6.0), egui::Align2::LEFT_TOP, text, egui::TextStyle::Small.resolve(ui.style()), theme.text.c());
     }
+}
+
+/// Auswahl in beiden Ansichten: (was, Farbe, Deckkraft).
+fn selection_draws(ppp: f32) -> impl Iterator<Item = (What, Color32, f32)> {
+    [
+        (What::SelectedTriangles, SELECTION_COLOR, 0.55),
+        (What::Segments(Segments::Selection), SELECTION_COLOR, 1.0),
+        (What::SelectedPoints { size: POINT_BORDER * ppp }, Color32::BLACK, 1.0),
+        (What::SelectedPoints { size: POINT * ppp }, SELECTION_COLOR, 1.0),
+    ]
+    .into_iter()
 }
 
 /// Gezeigte Subsets; `None` = Mesh ohne Subsets.
@@ -871,10 +884,8 @@ fn uv(ui: &mut egui::Ui, st: &mut MeshViewerState, map: &MapDocument, data: &Arc
         draws.push(Draw { through: true, ..Draw::new(what, rgba(subset_color(s.unwrap_or(0)), 0.22)) });
     }
     draws.extend(edge_draws(data, &subsets, |s| rgba(subset_color(s), 0.9)).map(|d| Draw { through: true, ..d }));
-    let accent = theme.accent.c().lerp_to_gamma(Color32::WHITE, 0.25);
-    for (what, alpha) in [(What::SelectedTriangles, 0.5), (What::Segments(Segments::Selection), 1.0), (What::SelectedPoints { size: 7.0 * ui.ctx().pixels_per_point() }, 1.0)] {
-        draws.push(Draw { through: true, ..Draw::new(what, rgba(accent, alpha)) });
-    }
+    let ppp = ui.ctx().pixels_per_point();
+    draws.extend(selection_draws(ppp).map(|(what, color, alpha)| Draw { through: true, ..Draw::new(what, rgba(color, alpha)) }));
     let frame = Frame { size: pixels, view_proj: st.uv.view_proj(size), eye: Vec3::ZERO, clear: [0.0; 4], draws, uploads: 0 };
     let image = st.gpu.clone().and_then(|rs| {
         let v = &mut st.uv_image;
