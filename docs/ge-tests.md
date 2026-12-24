@@ -492,3 +492,10 @@ sind von Better GE gekocht. Vor dem Test nicht im GE speichern, er kocht sonst n
 4. Fehler oder Warnungen zur Mod im `log.txt`?
 
 Die Quader reichen bis zum Boden, Gabeln passen deshalb nicht unter die Säcke.
+
+**Zwischenstand (Nutzer, in-game, 2026-12-24):** Mod lädt, alle drei i3d ohne Fehler oder Warnungen im `log.txt`, „passt
+soweit“. Gemeldet: Die Säcke wirken deutlich leichter als die Standard-Kalkpalette. Die `cm` der Standardpalette kocht
+Better GE bitgleich (6/6), am Kochen liegt es nicht. Das Spiel deckelt die Masse auf `maxMass` = 850 kg: Der Doppelsack
+hatte dadurch nur die halbe Masse je Sack → 1700 kg, Füllung 2000 l je Sack. Der einzelne Sack hatte rechnerisch schon
+dieselben 850 kg wie das Original, die Ursache dort ist offen (Kandidat: ein Quader bis zum Boden statt Körper + zwei
+Kufen). Nachtest offen.

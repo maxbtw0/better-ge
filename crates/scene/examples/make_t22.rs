@@ -129,7 +129,14 @@ fn pallet(out: &Path, tmp: &Path, name: &str, double: bool) -> Result<()> {
     ] {
         x = swap(x, from, to)?;
     }
+    // Füllmenge wie der Standard-Kalk (dessen XML überschreibt die 1000 l der Grundpalette), je Sack 2000 l
+    let liters = if double { "4000" } else { "2000" };
+    x = swap(x, "capacity=\"1000\"", &format!("capacity=\"{liters}\""))?;
+    x = swap(x, "startFillLevel=\"1000\"", &format!("startFillLevel=\"{liters}\""))?;
     if double {
+        // Das Spiel deckelt die Gesamtmasse auf maxMass (Vehicle:updateMass): zwei Säcke, doppelte Masse
+        x = swap(x, "maxMass=\"850\"", "maxMass=\"1700\"")?;
+        x = swap(x, "mass=\"150\"", "mass=\"300\"")?;
         // Schwerpunkt aus den gekochten Daten statt aus der XML
         x = swap(x, "centerOfMass=\"0 0.1 0\" ", "")?;
         x = swap(x, "width=\"1.5\" length=\"1.2\"", "width=\"4.5\" length=\"1.2\"")?;
