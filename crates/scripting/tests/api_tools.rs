@@ -318,3 +318,27 @@ fn every_function_is_documented() {
     let missing: Vec<_> = missing.into_iter().filter(|n| !matches!(n.as_str(), "setTranslation" | "setRotation" | "setScale")).collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[test]
+fn attributes_are_transferred_between_nodes() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        r#"
+src = ge.createObject("cube", name="src", position=(5, 0, 0))
+a = ge.createObject("cube", name="a")
+light = ge.createObject("pointLight", name="light")
+ge.setProperty(src, "clipDistance", 80)
+ge.setRigidBody(src, "static")
+ge.setUserAttribute(src, "score", 3)
+skipped = ge.transferAttributes(src, [a, light])
+assert skipped == {"rigidBody": 1, "shape": 1, "material": 1}, skipped
+assert ge.getRigidBody(a) == "static" and ge.getProperty(light, "clipDistance") == 80
+assert ge.getUserAttributes(a) == ge.getUserAttributes(src)
+assert near(ge.getTranslation(a), (0, 0, 0))
+ge.transferAttributes(src, a, groups=["transform"])
+assert near(ge.getTranslation(a), (5, 0, 0))
+assert fails(ge.transferAttributes, src, a, groups=["quatsch"])
+"#,
+    );
+}

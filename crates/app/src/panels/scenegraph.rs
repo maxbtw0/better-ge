@@ -536,6 +536,7 @@ fn row_ui(
             keys.held(Gesture::ToggleSelection, i.modifiers),
             keys.held(Gesture::RangeSelection, i.modifiers),
         ));
+        crate::app::transfer::note_pick(ui.ctx(), n);
         let order = order.clone();
         let anchor = st.anchor;
         if !range {
