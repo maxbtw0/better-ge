@@ -40,6 +40,7 @@ mod selection;
 mod tables;
 mod material_edit;
 pub mod material_replace;
+pub mod mesh_info;
 mod terrain_layers;
 pub mod ground_textures;
 mod foliage_layers;
