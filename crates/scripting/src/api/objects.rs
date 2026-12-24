@@ -172,6 +172,29 @@ fn clear_visibility_condition(n: usize) -> PyResult<()> {
     })
 }
 
+/// `{Gruppe: übersprungene Ziele}`; `groups=None` = alle außer der Transformation.
+#[pyfunction(name = "transferAttributes")]
+#[pyo3(signature = (source, targets, groups=None))]
+fn transfer_attributes(source: usize, targets: OneOrMany, groups: Option<Vec<String>>) -> PyResult<std::collections::HashMap<&'static str, usize>> {
+    use scene::attribute_transfer::{Group, Groups};
+    let mut set = groups.as_ref().map_or_else(Groups::default, |_| Groups::NONE);
+    for name in groups.into_iter().flatten() {
+        let names = || Group::ALL.map(Group::key).join(", ");
+        let group = Group::ALL.into_iter().find(|g| g.key() == name).ok_or_else(|| PyValueError::new_err(format!("groups: {}", names())))?;
+        *set.get_mut(group) = true;
+    }
+    let targets = match targets {
+        OneOrMany::One(n) => vec![n],
+        OneOrMany::Many(v) => v,
+    };
+    ctx(|c| {
+        let source = node(c, source)?;
+        let targets = targets.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        let report = c.map.transfer_attributes(source, &targets, set).map_err(err)?;
+        Ok(report.skipped.into_iter().map(|(g, n)| (g.key(), n)).collect())
+    })
+}
+
 // ------------------------------------------------------------------ Physik
 
 const BODIES: [(&str, RigidBody); 4] =
@@ -294,5 +317,5 @@ fn remove_user_attribute(n: usize, name: &str) -> PyResult<()> {
 functions!(
     create_object, get_node_by_index_path, get_attributes, get_properties, get_property, set_property, clear_visibility_condition, get_rigid_body,
     set_rigid_body, get_collision_filter, set_collision_filter, get_mass, get_user_attributes, get_user_attribute_type, set_user_attribute,
-    remove_user_attribute,
+    remove_user_attribute, transfer_attributes,
 );

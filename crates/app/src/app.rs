@@ -26,6 +26,7 @@ use crate::APP_NAME;
 
 mod view_menu;
 mod replace;
+pub mod transfer;
 mod export;
 mod mod_project;
 pub(crate) mod window_drag;
@@ -109,6 +110,8 @@ pub struct BetterGeApp {
     cross_drag: Option<window_drag::CrossDrag>,
     save_dialog: Option<String>,
     replace: Option<replace::Dialog>,
+    /// Werkzeug „Attribute übertragen“ (solange eingeschaltet).
+    transfer: Option<transfer::Tool>,
     settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
@@ -290,6 +293,7 @@ impl BetterGeApp {
             save_dialog: None,
             script_window_pos: Default::default(),
             replace: None,
+            transfer: None,
             settings_window: None,
             show_controls_help: false,
             show_about: false,
@@ -427,6 +431,8 @@ impl BetterGeApp {
             redo: open.and_then(|o| o.map.redo_label()).map(str::to_string),
             gizmo: self.panels.viewport.gizmo,
             brush: self.panels.viewport.brush.active.then_some(self.panels.viewport.brush.cfg.tab),
+            has_selection: open.is_some_and(|o| !o.map.selection.is_empty()),
+            transfer: self.transfer.is_some(),
         };
         let Some(item) = crate::toolbar::show(ui, &self.config.toolbar.items, &tctx, &self.config.keybinds) else { return };
         use crate::toolbar::ToolbarItem as T;
@@ -441,6 +447,7 @@ impl BetterGeApp {
             }
             T::Undo => self.undo_redo(true),
             T::Redo => self.undo_redo(false),
+            T::TransferAttributes => self.toggle_transfer(),
             item if item.brush_tab().is_some() => {
                 let b = &mut self.panels.viewport.brush;
                 if !self.layout.is_open(Tab::TerrainBrushes) {
@@ -713,6 +720,11 @@ impl BetterGeApp {
                 }
                 ui.close();
             }
+        }
+        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Attribute übertragen…", icons::PAINT_ROLLER))).clicked() {
+            self.transfer = None;
+            self.toggle_transfer();
+            ui.close();
         }
         if ui.add_enabled(self.panels.open.is_some(), egui::Button::new("Ersetzen…")).clicked() {
             self.open_replace();
@@ -1415,6 +1427,7 @@ impl BetterGeApp {
         let skin = crate::skinning::Skinning::new(&map, &table);
         self.blender.reset();
         self.replace = None;
+        self.transfer = None;
         self.panels.open =
             Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
@@ -2628,6 +2641,9 @@ impl eframe::App for BetterGeApp {
             self.show_replace(&ctx);
             self.vertex_check.dialog(&ctx);
         }
+        let free = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none()
+            && self.conversion.is_none() && self.new_mod.is_none() && !self.panels.material.dialog_open();
+        self.run_transfer(&ctx, free);
         if self.confirm.is_none() && self.error_dialog.is_none() {
             self.show_settings(&ctx);
         }

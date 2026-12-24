@@ -54,6 +54,7 @@
 //! | `getRigidBody(n)`, `setRigidBody(n, kind)`, `getMass(n)` | `none`, `static`, `dynamic`, `kinematic`; `(Masse, Schwerpunkt)` oder `None` |
 //! | `getCollisionFilter(n)`, `setCollisionFilter(n, group, mask)` | Bitmasken |
 //! | `getUserAttributes(n)`, `getUserAttributeType(n, name)`, `setUserAttribute(n, name, value, type=None)`, `removeUserAttribute(n, name)` | Benutzerattribute; ohne `type` bleibt der bisherige Typ bzw. ergibt sich aus dem Wert |
+//! | `transferAttributes(source, targets, groups=None)` | Eigenschaften von `source` auf andere Nodes übernehmen; `groups` aus `visibility`, `rigidBody`, `shape`, `material`, `userAttributes`, `transform` (`None` = alle außer `transform`). Gibt je unpassender Gruppe die Zahl der übersprungenen Ziele zurück |
 //! | **Splines** | Punkte, Abstände und Längen in Weltkoordinaten (m) |
 //! | `createSpline(points, name="spline", parent=None, closed=False, linear=False, onCurve=True)` | Spline durch die Punkte; `onCurve=False`: Punkte sind Control Vertices |
 //! | `getSplinePoints(n, onCurve=True)`, `setSplinePoints(n, points, onCurve=True)`, `moveSplinePoint(n, index, x, y, z, onCurve=True)` | Punkte auf der Kurve bzw. Control Vertices; Einfügen und Löschen über die Liste |
