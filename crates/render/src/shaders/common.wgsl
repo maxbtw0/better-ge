@@ -452,6 +452,7 @@ struct DebugIn {
     id: u32,                // Draw-/Instanz-Id (DrawCalls)
     lod: u32,               // LOD-Stufe + 1, 0 = keine LOD-Gruppe (= LOD0)
     casts: bool,            // castsShadows
+    terrain: bool,
 };
 
 fn debug_in_default(world_pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> DebugIn {
@@ -479,6 +480,7 @@ fn debug_in_default(world_pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> De
     d.id = 0u;
     d.lod = 0u;
     d.casts = true;
+    d.terrain = false;
     return d;
 }
 
@@ -508,7 +510,6 @@ fn debug_triangle_color(area: f32) -> vec3<f32> {
 // Messungen im GE 10.0.14, siehe docs/ge-tests.md (T23).
 fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
     let sun = cam.sun_color.rgb * cam.sun_dir.w;
-    let shade = 0.45 + 0.55 * clamp(dot(d.normal, normalize(cam.sun_dir.xyz)), 0.0, 1.0) * mix(0.4, 1.0, d.shadow);
     let magenta = vec3<f32>(1.0, 0.0, 1.0);
     var c = d.albedo;
     switch v {
@@ -526,18 +527,11 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
         case 11u: { c = tonemap_aces(d.spec); }
         case 12u: { c = tonemap_aces(d.indirect); }
         case 13u: {
-            let k = shadow_cascade(d.world_pos);
-            var col = vec3<f32>(0.5);
-            if (k == 0) {
-                col = vec3<f32>(0.95, 0.2, 0.15);
-            } else if (k == 1) {
-                col = vec3<f32>(0.2, 0.85, 0.25);
-            } else if (k == 2) {
-                col = vec3<f32>(0.25, 0.4, 1.0);
-            } else if (k == 3) {
-                col = vec3<f32>(1.0, 0.9, 0.15);
-            }
-            c = dbg_raw(col * shade);
+            // Beleuchtetes Bild mal Stufenfarbe, dahinter ungefärbt. Der GE hat noch eine fünfte Stufe (Magenta).
+            // [V T23: Rot, Gelb, Blau, Magenta; H: Grün, die Stufe lag zwischen den Messpunkten]
+            var tint = array<vec3<f32>, 5>(vec3<f32>(1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 0.0),
+                vec3<f32>(0.0, 0.0, 1.0));
+            c = d.lit * tint[clamp(shadow_cascade(d.world_pos), -1, 3) + 1];
         }
         case 14u: {
             // Nur ohne Baryzentrik-Unterstützung der GPU (sonst overdraw.wgsl): Abstand zum Provoking Vertex als
@@ -565,9 +559,11 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
         // Tiefe entlang der Blickrichtung, 100 m = weiß
         case 18u: { c = vec3<f32>(clamp(-(cam.view * vec4<f32>(d.world_pos, 1.0)).z / 100.0, 0.0, 1.0)); }
         case 19u: {
+            // Der GE färbt nur das Terrain, alles andere bleibt beleuchtet. [V T3]
             // terrainShader.xml: 0° blau, 45° rot, dazu ein schwacher Verlauf je Höhenmeter
             let r = acos(clamp(normalize(d.geo_normal).y, -1.0, 1.0)) / 0.7853982;
-            c = clamp(vec3<f32>(r, 0.0, 1.0 - r) + 0.05 * fract(d.world_pos.y), vec3<f32>(0.0), vec3<f32>(1.0));
+            let slope = clamp(vec3<f32>(r, 0.0, 1.0 - r) + 0.05 * fract(d.world_pos.y), vec3<f32>(0.0), vec3<f32>(1.0));
+            c = select(d.lit, slope, d.terrain);
         }
         case 21u: { c = vec3<f32>(1.0); }
         case 22u: {

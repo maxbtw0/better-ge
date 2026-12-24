@@ -527,5 +527,12 @@ Materialkugeln aus T14a. Better GE nimmt alle Ansichten per `--ui-script` auf (`
   Flächen behalten im GE ihre Farbe, bei uns nicht.
 - Farben der Draw Calls sind in beiden Programmen zufällig.
 
-**Offen [H]:** Albedo, Metalness, Vertex Alpha und Shadow Splits sowie Terrain Slopes und Mip Levels auf Terrain sind im GE noch
-nicht nachgemessen. Die Regeln dafür folgen den gemessenen Ansichten bzw. `terrainShader.xml`.
+**Nachmessung (T23, T14a, T3 und `T23_splits.i3d` mit fünf Schattenstufen):**
+- Vertex Alpha und Albedo linear, Metalness roh: stimmt überein.
+- Shadow Splits: beleuchtetes Bild mal Stufenfarbe. Rot, Gelb, Blau, Magenta gemessen, dahinter und bei
+  `receiveShadows="false"` ungefärbt. Grün für die zweite Stufe ist [H], sie lag zwischen den Messpunkten. Better GE hat vier statt
+  fünf Stufen mit eigenen Grenzen und färbt auch Flächen ohne Schattenempfang.
+- Terrain Slopes färbt nur das Terrain, alles andere bleibt beleuchtet. Straßen-Decals sind im GE überdeckt, bei uns ausgeblendet.
+  **Unterschied:** Ein laut Höhenlinien rund 7° geneigtes Feld zeigt der GE wie 28° (Normale etwa vierfach überhöht, Ursache
+  offen). Better GE zeigt den echten Winkel: Rot = 45°.
+- Mip Levels: Terrain und Gebäude gleich. Bäume in rund 200 m sind im GE magenta, bei uns rot (vermutlich Impostor-UVs, offen).

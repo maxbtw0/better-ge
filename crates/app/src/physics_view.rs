@@ -1,15 +1,18 @@
 //! Ansicht → Anzeigen → Physik: Kollisionsformen als Linien. Gezeigt wird, womit das Spiel rechnet: das Dreiecksnetz
 //! statischer Körper bzw. die konvexe Hülle bei dynamischen und kinematischen Körpern und Triggern (`scene::cooking`).
-//! Inhalte von Referenzdateien fehlen, Kontaktpunkte und Räder gibt es erst in der laufenden Simulation.
+//! Referenzdateien zählen mit, sobald sie geladen sind. Kontaktpunkte und Räder gibt es erst in der laufenden Simulation.
 
 use std::collections::HashMap;
 
 use render::glam::{Mat4, Vec3};
 use scene::cooking::{collision_wire, CollisionNode, CollisionWire};
-use scene::{MapDocument, RigidBody};
+use scene::{MapDocument, NodeKind, RigidBody};
 
+use crate::references::RefLibrary;
 use crate::view_options::{PhysicsFlags, ShowFlags};
 
+/// Datei (`None` = Map), shapeId, konvex.
+type WireKey = (Option<usize>, u32, bool);
 type Line = ([f32; 3], [f32; 3], [f32; 4]);
 
 /// Umkreis um die Kamera (m).
@@ -32,9 +35,33 @@ pub struct PhysicsView {
     listed: Option<u64>,
     nodes: Vec<CollisionNode>,
     /// (shapeId, konvex) → Kanten, erst bei Bedarf.
-    wires: HashMap<(u32, bool), CollisionWire>,
-    /// Stand der hochgeladenen Linien: Revision, Auswahl, Kameraposition.
-    shown: Option<(u64, PhysicsFlags, Vec3)>,
+    wires: HashMap<WireKey, CollisionWire>,
+    /// Kollisionen je Referenzdatei samt verschachtelter Dateien, gültig für `files_revision`.
+    files: HashMap<usize, FileBodies>,
+    files_revision: u64,
+    /// Stand der hochgeladenen Linien: Revisionen von Map und Referenzen, Auswahl, Kameraposition.
+    shown: Option<([u64; 2], PhysicsFlags, Vec3)>,
+}
+
+#[derive(Default)]
+struct FileBodies {
+    bodies: Vec<Body>,
+    /// Größter Abstand eines Körpers von der Wurzel der Datei.
+    reach: f32,
+}
+
+/// Ein Körper mit Matrix und Bounding-Kugel, bei Referenzdateien relativ zu deren Wurzel.
+#[derive(Clone, Copy)]
+struct Body {
+    key: WireKey,
+    node: CollisionNode,
+    model: Mat4,
+    center: Vec3,
+    radius: f32,
+}
+
+fn max_scale(m: &Mat4) -> f32 {
+    m.x_axis.truncate().length().max(m.y_axis.truncate().length()).max(m.z_axis.truncate().length())
 }
 
 fn enabled(c: &CollisionNode, p: &PhysicsFlags) -> Option<[f32; 4]> {
@@ -52,17 +79,17 @@ impl PhysicsView {
     /// Nach dem Öffnen einer anderen Map.
     pub fn reset(&mut self) {
         // `shown` bleibt gesetzt, damit die Linien der alten Map verschwinden.
-        *self = Self { shown: self.shown.take().map(|(_, p, eye)| (u64::MAX, p, eye)), ..Self::default() };
+        *self = Self { shown: self.shown.take().map(|(_, p, eye)| ([u64::MAX; 2], p, eye)), ..Self::default() };
     }
 
     /// Linien neu bauen, wenn sich Map, Auswahl oder Kamera geändert haben (`None` = unverändert).
-    pub fn lines_if_changed(&mut self, map: &MapDocument, eye: Vec3, show: ShowFlags) -> Option<Vec<Line>> {
+    pub fn lines_if_changed(&mut self, map: &MapDocument, refs: &RefLibrary, eye: Vec3, show: ShowFlags) -> Option<Vec<Line>> {
         if !show.physics {
             return self.shown.take().map(|_| Vec::new());
         }
         // Der Tiefentest ändert die Linien nicht.
         let parts = PhysicsFlags { on_top: false, ..show.physics_parts };
-        let revision = map.scene_revision();
+        let revision = [map.scene_revision(), refs.tree_revision];
         if self.shown.is_some_and(|(r, p, e)| r == revision && p == parts && e.distance(eye) < STEP) {
             return None;
         }
@@ -70,30 +97,49 @@ impl PhysicsView {
         if self.listed != Some(map.node_revision()) {
             self.listed = Some(map.node_revision());
             self.nodes = map.collision_nodes();
-            // Meshes könnten ersetzt worden sein.
-            self.wires.clear();
+            // Meshes der Map könnten ersetzt worden sein.
+            self.wires.retain(|k, _| k.0.is_some());
         }
-        Some(self.build(map, eye, &parts))
+        if self.files_revision != refs.tree_revision {
+            self.files_revision = refs.tree_revision;
+            self.files.clear();
+        }
+        Some(self.build(map, refs, eye, &parts))
     }
 
-    fn build(&mut self, map: &MapDocument, eye: Vec3, parts: &PhysicsFlags) -> Vec<Line> {
-        let mut near: Vec<(f32, CollisionNode, Mat4, [f32; 4])> = self.nodes.iter().filter_map(|c| {
-            let color = enabled(c, parts)?;
-            let world = map.world_matrix(c.node)?;
-            let b = map.mesh(c.node)?.bounding_sphere.unwrap_or([0.0; 4]);
-            let radius = b[3] * world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
-            let d = world.transform_point3(Vec3::new(b[0], b[1], b[2])).distance(eye) - radius;
-            (d < RADIUS).then_some((d, *c, world, color))
-        }).collect();
+    fn build(&mut self, map: &MapDocument, refs: &RefLibrary, eye: Vec3, parts: &PhysicsFlags) -> Vec<Line> {
+        let mut near: Vec<(f32, Body, Mat4, [f32; 4])> = Vec::new();
+        let mut add = |b: &Body, world: Mat4| {
+            let Some(color) = enabled(&b.node, parts) else { return };
+            let d = world.transform_point3(b.center).distance(eye) - b.radius * max_scale(&world);
+            if d < RADIUS {
+                near.push((d, *b, world, color));
+            }
+        };
+        for c in &self.nodes {
+            let (Some(world), Some(mesh)) = (map.world_matrix(c.node), map.mesh(c.node)) else { continue };
+            let s = mesh.bounding_sphere.unwrap_or([0.0; 4]);
+            let key = (None, c.shape_id, c.convex());
+            add(&Body { key, node: *c, model: world, center: Vec3::new(s[0], s[1], s[2]), radius: s[3] }, world);
+        }
+        for n in map.nodes_of_kind(NodeKind::ReferenceNode) {
+            let (Some(world), Some(file)) = (map.world_matrix(n), refs.node_file(map, n)) else { continue };
+            let bodies = self.files.entry(file).or_insert_with(|| file_bodies(refs, file));
+            if world.w_axis.truncate().distance(eye) - bodies.reach * max_scale(&world) < RADIUS {
+                bodies.bodies.iter().for_each(|b| add(b, world * b.model));
+            }
+        }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<Line> = Vec::new();
-        for (_, c, world, color) in near {
-            let key = (c.shape_id, c.convex());
-            if !self.wires.contains_key(&key) {
-                let Some(mesh) = map.mesh(c.node) else { continue };
-                self.wires.insert(key, collision_wire(mesh, key.1));
-            }
-            let wire = &self.wires[&key];
+        for (_, body, world, color) in near {
+            let c = body.node;
+            let wire = self.wires.entry(body.key).or_insert_with(|| match body.key.0 {
+                None => map.mesh(c.node).map(|m| collision_wire(&m.positions, &m.absolute_indices(), body.key.2)),
+                Some(file) => refs.pick_mesh(file as u32, c.shape_id).map(|m| match &m.indices {
+                    shapes::Indices::U16(v) => collision_wire(&m.positions, &v.iter().map(|&i| i as u32).collect::<Vec<_>>(), body.key.2),
+                    shapes::Indices::U32(v) => collision_wire(&m.positions, v, body.key.2),
+                }),
+            }.unwrap_or_default());
             if out.len() + wire.edges.len() > MAX_LINES {
                 break;
             }
@@ -117,6 +163,33 @@ impl PhysicsView {
         }
         out
     }
+}
+
+/// Kollisionen einer Referenzdatei samt verschachtelter Dateien, relativ zu ihrer Wurzel.
+fn file_bodies(refs: &RefLibrary, file: usize) -> FileBodies {
+    let mut out = FileBodies::default();
+    // (Datei, Matrix, Dateien auf dem Weg hierher gegen Zyklen)
+    let mut stack = vec![(file, Mat4::IDENTITY, vec![file])];
+    while let Some((file, at, path)) = stack.pop() {
+        let Some(loaded) = refs.loaded(file) else { continue };
+        for c in &loaded.collisions {
+            let Some(mesh) = loaded.pick.get(&c.node.shape_id) else { continue };
+            let (lo, hi) = mesh.positions.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), &p| (lo.min(p.into()), hi.max(p.into())));
+            if lo.x > hi.x {
+                continue;
+            }
+            let model = at * c.model;
+            let (center, radius) = ((lo + hi) * 0.5, (hi - lo).length() * 0.5);
+            out.reach = out.reach.max(model.transform_point3(center).length() + radius * max_scale(&model));
+            out.bodies.push(Body { key: (Some(file), c.node.shape_id, c.node.convex()), node: c.node, model, center, radius });
+        }
+        for &(m, nested) in &loaded.nested {
+            if !path.contains(&nested) {
+                stack.push((nested, at * m, path.iter().copied().chain([nested]).collect()));
+            }
+        }
+    }
+    out
 }
 
 /// Welt-Hüllquader aus dem gedrehten lokalen Quader (so rechnet auch Bullet).
@@ -152,11 +225,12 @@ mod tests {
     #[test]
     fn collision_lines_follow_the_selected_parts() {
         let map = boxes();
+        let refs = RefLibrary::new(Default::default(), 0, std::sync::Arc::new(|| {}));
         let mut v = PhysicsView::default();
         let off = ShowFlags::default();
-        assert!(v.lines_if_changed(&map, Vec3::ZERO, off).is_none(), "aus: nichts zu tun");
+        assert!(v.lines_if_changed(&map, &refs, Vec3::ZERO, off).is_none(), "aus: nichts zu tun");
         let none = PhysicsFlags { statics: false, dynamics: false, kinematics: false, ..Default::default() };
-        let mut lines = |parts| v.lines_if_changed(&map, Vec3::ZERO, ShowFlags { physics: true, physics_parts: parts, ..off });
+        let mut lines = |parts| v.lines_if_changed(&map, &refs, Vec3::ZERO, ShowFlags { physics: true, physics_parts: parts, ..off });
         // statisch: 12 Kanten + 6 Diagonalen des Dreiecksnetzes; konvex: nur die 12 Kanten der Hülle
         for (parts, color, count) in [
             (PhysicsFlags { statics: true, ..none }, STATIC, 18),
@@ -172,7 +246,7 @@ mod tests {
         }
         let extra = lines(PhysicsFlags { dynamics: true, aabbs: true, frames: true, centers_of_mass: true, ..none }).unwrap();
         assert_eq!(extra.len(), 12 + 12 + 3 + 3);
-        assert!(v.lines_if_changed(&map, Vec3::X * 1000.0, ShowFlags { physics: true, ..off }).unwrap().is_empty(), "außer Reichweite");
-        assert_eq!(v.lines_if_changed(&map, Vec3::ZERO, off), Some(Vec::new()), "abschalten leert die Linien");
+        assert!(v.lines_if_changed(&map, &refs, Vec3::X * 1000.0, ShowFlags { physics: true, ..off }).unwrap().is_empty(), "außer Reichweite");
+        assert_eq!(v.lines_if_changed(&map, &refs, Vec3::ZERO, off), Some(Vec::new()), "abschalten leert die Linien");
     }
 }

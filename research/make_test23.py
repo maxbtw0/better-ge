@@ -120,6 +120,8 @@ def main():
     body = re.sub(r"\{id\}", number, "\n".join("    " + n for n in nodes))
     os.makedirs(OUT, exist_ok=True)
     container.save(container.ShapesFile(10, 7, shapes), OUT + "/T23.i3d.shapes")
+    # T23_splits.i3d: von Hand dieselbe Szene, Sonne mit shadowFarDistance=1000, numShadowMapSplits=5,
+    # shadowMapSplitDistancesParameter=0.9 (wie mapUS) für die Ansicht Shadow Splits
     open(OUT + "/T23.i3d", "w", encoding="latin-1", newline="\n").write(f'''<?xml version="1.0" encoding="iso-8859-1"?>
 
 <i3D name="T23" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd">

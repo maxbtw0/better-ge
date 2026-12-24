@@ -328,9 +328,13 @@ fn view_settings_render_without_validation_errors() {
     assert!(near(at(DebugView::TriangleDensity), [0, 255, 0], 2));
     let casters = at(DebugView::ShadowCasters);
     assert!(casters[1] > 100 && casters[0] == 0 && casters[2] == 0, "Schattenwerfer {casters:?}");
-    // Hangneigung: senkrechte Wand = rot, dazu höchstens 5 % Höhenlinien
-    let slope = at(DebugView::TerrainSlopes);
-    assert!(slope[0] > 250 && slope[1] <= 64 && slope[2] < 5, "Hang {slope:?}");
+    // Hangneigung nur auf dem Terrain (eben = blau), Meshes bleiben beleuchtet
+    let below = |v: DebugView| pixel(&images[v as usize], SIZE / 2, SIZE - 4);
+    assert!(near(below(DebugView::TerrainSlopes), [0, 0, 255], 2), "Hang {:?}", below(DebugView::TerrainSlopes));
+    assert_eq!(at(DebugView::TerrainSlopes), at(DebugView::ShadingRate));
+    // Nahe Schattenstufe: beleuchtetes Bild mal Rot
+    let split = at(DebugView::ShadowSplits);
+    assert!(split[0].abs_diff(at(DebugView::ShadingRate)[0]) <= 1 && split[1] == 0 && split[2] == 0, "Schattenstufe {split:?}");
     assert_ne!(at(DebugView::Standard), at(DebugView::Albedo));
 
     // Auswahl eingeblendet: Einfärbung ändert die Albedo-Ansicht

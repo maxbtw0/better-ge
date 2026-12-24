@@ -310,7 +310,7 @@ impl App {
         changed |= ui.checkbox(&mut sh.audio, "Audio Quelle").on_hover_text("Symbol und Reichweite (range) der Audioquellen.").changed();
         changed |= ui
             .checkbox(&mut sh.physics, "Physik")
-            .on_hover_text(format!("Kollisionsformen im Umkreis von {} m als Drahtgitter, wie sie das Spiel verwendet: Dreiecke bei statischen Körpern, sonst die konvexe Hülle. Inhalte von Referenzdateien fehlen noch.", crate::physics_view::RADIUS))
+            .on_hover_text(format!("Kollisionsformen im Umkreis von {} m als Drahtgitter, wie sie das Spiel verwendet: Dreiecke bei statischen Körpern, sonst die konvexe Hülle.", crate::physics_view::RADIUS))
             .changed();
         self.submenu(ui, "Physikalische Auswahl", ViewPart::Physics);
         let v = &mut self.panels.viewport;

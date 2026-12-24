@@ -3213,7 +3213,7 @@ impl SceneRenderer {
                 pass.set_pipeline(overlay);
                 pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
             }
-            if !self.settings.wireframe && self.settings.show_decals && debug.is_none() {
+            if !self.settings.wireframe && self.settings.show_decals && debug.is_none() && self.settings.debug_view != DebugView::TerrainSlopes {
                 self.decals.draw(pass, &self.material_bind_group);
             }
         }

@@ -827,6 +827,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         // Terrain: keine Glätte/Metalligkeit/Spiegelung, AO = 1, keine Vertexfarbe; Normal Map nicht einzeln abrufbar
         var d = debug_in_default(in.world_pos, n, albedo);
         d.geo_normal = n0;
+        d.terrain = true;
         d.shadow = sh;
         d.irr = ndl;
         d.anchor = in.anchor;

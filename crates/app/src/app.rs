@@ -1756,7 +1756,7 @@ impl BetterGeApp {
         }
         let show = self.panels.viewport.view.show;
         let eye = self.panels.viewport.camera.params(1.0).position;
-        if let Some(lines) = self.panels.viewport.physics.lines_if_changed(&o.map, eye, show) {
+        if let Some(lines) = self.panels.viewport.physics.lines_if_changed(&o.map, &o.refs, eye, show) {
             res.scene.set_overlay_lines(&rs.device, &lines);
             ctx.request_repaint();
         }

@@ -83,6 +83,14 @@ pub struct RefTreeNode {
     pub visible: bool,
 }
 
+/// Kollisionsform einer Referenzdatei (Geometrie: [`LoadedRef::pick`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefCollision {
+    pub node: scene::cooking::CollisionNode,
+    /// Weltmatrix innerhalb der Datei.
+    pub model: Mat4,
+}
+
 /// Ergebnis des Ladens einer Referenzdatei (Worker-Thread, ohne GPU).
 pub struct RefFileData {
     pub tree: Vec<RefTreeNode>,
@@ -96,6 +104,7 @@ pub struct RefFileData {
     pub pick: HashMap<u32, Arc<PickMesh>>,
     /// CPU-Geometrie der terrainDecal-Shapes (shapeId →).
     pub decal_meshes: HashMap<u32, Arc<crate::terrain_decals::DecalMesh>>,
+    pub collisions: Vec<RefCollision>,
     pub node_count: usize,
     pub triangles: usize,
 }
@@ -117,6 +126,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         .filter(|&&n| doc.kind(n) == NodeKind::ReferenceNode && doc.is_visible(n))
         .filter_map(|&n| Some((doc.world_matrix(n)?, doc.reference_file(n)?.path.clone())))
         .collect();
+    let collisions = doc.collision_nodes().into_iter().filter_map(|node| Some(RefCollision { node, model: doc.world_matrix(node.node)? })).collect();
     // Texturen, Custom-Maps und Shader-XMLs der Materialien
     let used: HashSet<u32> = doc.materials().iter().flat_map(|m| m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file)).collect();
     let files = doc.files().iter().filter(|f| used.contains(&f.file_id)).map(|f| (f.file_id, f.path.clone())).collect();
@@ -159,6 +169,7 @@ pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, Str
         files,
         pick,
         decal_meshes,
+        collisions,
         node_count: doc.node_count(),
     })
 }
@@ -235,6 +246,7 @@ pub struct LoadedRef {
     pub material_count: u32,
     pub pick: HashMap<u32, Arc<PickMesh>>,
     pub decal_meshes: HashMap<u32, Arc<crate::terrain_decals::DecalMesh>>,
+    pub collisions: Vec<RefCollision>,
     pub node_count: usize,
     pub triangles: usize,
     pub meshes: usize,
@@ -509,6 +521,7 @@ impl RefLibrary {
                         material_count: self.materials.len() as u32 - material_base,
                         pick: data.pick,
                         decal_meshes: data.decal_meshes,
+                        collisions: data.collisions,
                         node_count: data.node_count,
                         triangles: data.triangles,
                         meshes: data.geometry.meshes.len(),
@@ -847,6 +860,34 @@ pub(crate) mod tests {
         MapDocument::from_document(d, Some(dir.join("main.i3d")), PathConfig::default())
     }
 
+    /// Ansicht → Physik: unsichtbare Kollision einer Referenzdatei erscheint je ReferenceNode an dessen Stelle.
+    #[test]
+    fn collisions_of_reference_files_are_shown_at_every_node() {
+        use crate::view_options::ShowFlags;
+        let dir = temp_dir("ref_collisions");
+        let map = map_with_refs(&dir);
+        write_i3d(
+            &dir,
+            "prop",
+            "",
+            r#"<Material name="m" materialId="1"/>"#,
+            r#"<Shape name="col" shapeId="3" static="true" nonRenderable="true" translation="0 0 2" materialIds="1" nodeId="1"/>
+               <Shape name="visual" shapeId="3" materialIds="1" nodeId="2"/>"#,
+            vec![tri_mesh(3, "propShape")],
+        );
+        let mut view = crate::physics_view::PhysicsView::default();
+        let show = ShowFlags { physics: true, ..Default::default() };
+        let eye = render::glam::Vec3::new(100.0, 0.0, 0.0);
+        assert!(view.lines_if_changed(&map, &lib(), eye, show).unwrap().is_empty(), "noch nicht geladen");
+        let l = loaded_lib(&map);
+        let lines = view.lines_if_changed(&map, &l, eye, show).expect("geladene Dateien bauen die Linien neu");
+        assert_eq!(lines.len(), 2 * 3, "ein Dreieck je ReferenceNode");
+        // r1: 100 + 10, 2 m vor; r2 ist um 90° gedreht, dort zeigt lokales +Z nach +X: 100 - 10 + 2
+        let tip = |p: [f32; 3]| lines.iter().any(|l| [l.0, l.1].iter().any(|q| (0..3).all(|k| (q[k] - p[k]).abs() < 1e-3)));
+        assert!(tip([110.0, 1.0, 2.0]) && tip([92.0, 1.0, 0.0]), "{lines:?}");
+        assert!(view.lines_if_changed(&map, &l, eye, show).is_none());
+    }
+
     fn loaded_lib(map: &MapDocument) -> RefLibrary {
         let mut l = lib();
         l.request_map(map);
@@ -1043,6 +1084,13 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let load_s = t0.elapsed().as_secs_f32();
+        let mut physics = crate::physics_view::PhysicsView::default();
+        let show = crate::view_options::ShowFlags { physics: true, ..Default::default() };
+        for (label, x) in [("erstmals", 0.0), ("Kamera 30 m weiter", 30.0)] {
+            let t = Instant::now();
+            let lines = physics.lines_if_changed(&map, &l, render::glam::Vec3::new(x, 110.0, 0.0), show).unwrap().len();
+            eprintln!("Physik-Anzeige {label}: {lines} Linien in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        }
         let t = Instant::now();
         let rs = RenderSync::extract_with(&map, &table, Some(&l));
         let extract_ms = t.elapsed().as_secs_f64() * 1e3;

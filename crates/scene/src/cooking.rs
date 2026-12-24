@@ -105,9 +105,9 @@ pub struct CollisionWire {
 }
 
 /// Edges of the triangle mesh or of the convex hull GE collides with.
-pub fn collision_wire(mesh: &shapes::Mesh, convex: bool) -> CollisionWire {
+pub fn collision_wire(positions: &[[f32; 3]], indices: &[u32], convex: bool) -> CollisionWire {
     let mut out = CollisionWire::default();
-    if mesh.positions.is_empty() {
+    if positions.is_empty() {
         return out;
     }
     let mut seen = std::collections::HashSet::new();
@@ -119,15 +119,15 @@ pub fn collision_wire(mesh: &shapes::Mesh, convex: bool) -> CollisionWire {
         }
     };
     if convex {
-        let hull = collision::hull::compute(&mesh.positions, 0.0, 0.0);
+        let hull = collision::hull::compute(positions, 0.0, 0.0);
         for e in 0..hull.edges.len() {
             add(hull.vertices[hull.edge_source(e)], hull.vertices[hull.edges[e].target_vertex as usize]);
         }
-        let cooked = collision::cm::cook(&mesh.positions);
+        let cooked = collision::cm::cook(positions);
         out.center_of_mass = (cooked.volume > 0.0 && cooked.center_of_mass.iter().all(|v| v.is_finite())).then_some(cooked.center_of_mass);
     } else {
-        for t in mesh.absolute_indices().chunks_exact(3) {
-            let p = [t[0], t[1], t[2]].map(|i| mesh.positions.get(i as usize).copied());
+        for t in indices.chunks_exact(3) {
+            let p = [t[0], t[1], t[2]].map(|i| positions.get(i as usize).copied());
             if let [Some(a), Some(b), Some(c)] = p {
                 add(a, b);
                 add(b, c);
@@ -135,7 +135,7 @@ pub fn collision_wire(mesh: &shapes::Mesh, convex: bool) -> CollisionWire {
             }
         }
     }
-    (out.min, out.max) = mesh.positions.iter().fold((mesh.positions[0], mesh.positions[0]), |(mut lo, mut hi), p| {
+    (out.min, out.max) = positions.iter().fold((positions[0], positions[0]), |(mut lo, mut hi), p| {
         for k in 0..3 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
