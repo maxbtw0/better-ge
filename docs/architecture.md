@@ -90,6 +90,9 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   und undo-fähig. Bindings werden generiert (PyO3, eingebettetes CPython).
 - Performance: rechenintensive Operationen (Malen auf 4096²-Karten, Massen-Node-Operationen) sind Batch-Befehle im
   Rust-Kern; Skripte orchestrieren nur (Blender-Prinzip). Bulk-Daten als Buffer (numpy-kompatibel).
+- Funktionsübersicht: Kopf von `crates/scripting/src/api.rs`, Umsetzung nach Themen unter `src/api/` (Gelände und Data Planes,
+  Splines, Objekte und Eigenschaften, Materialien). `help(ge.sculptTerrain)` zeigt die Parameter in der Konsole.
+  Ein Aufruf wie `ge.paintFoliage(name, punkte, radius)` ist ein Strich: viele Punkte in einem Aufruf übergeben.
 - Das Log zeigt Editor-Meldungen. Unter **Fenster → Python-Konsole** öffnet sich eine eigene Sitzung mit `import betterGE as ge`. Enter führt die Eingabe aus, Umschalt+Enter fügt eine Zeile ein, Tab vervollständigt Namen und ↑/↓ durchsuchen den Verlauf. Jede erfolgreiche Eingabe mit Änderungen am Dokument bildet einen Undo-Schritt. Variablen bleiben auch beim Mapwechsel erhalten, Node-IDs müssen dann neu abgefragt werden.
 - Skriptfenster (Gegenstück zu `UIWindow`/`UIButton` im GE): `win = ge.Window("Titel", width=…, onClose=…)`, darin
   `label`, `button(text, onClick)`, `textArea`, `textField`, `checkbox`, `number`, `choice`, `separator` sowie die

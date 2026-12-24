@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 scene = { path = "../scene" }
 shapes = { path = "../shapes" }
+terrain = { path = "../terrain" }
 serde = "1"
 serde_json = "1"
 # Eingebettetes CPython. abi3: linkt gegen python3.dll, läuft mit jedem installierten Python >= 3.8.
@@ -14,4 +15,3 @@ pyo3 = { version = "0.27", features = ["auto-initialize", "abi3-py38"] }
 
 [dev-dependencies]
 i3dxml = { path = "../i3dxml" }
-terrain = { path = "../terrain" }

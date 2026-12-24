@@ -46,6 +46,40 @@
 //! | `insertAsset(path, x, y, z, reference=True)` | Asset an einer Weltposition einfügen (`path` wie aus `getAssets` oder `$data/…`); Dateien von außerhalb des Mods werden neben die Map kopiert. Gibt die neuen Nodes zurück |
 //! | `saveAsset(path, nodes=None)` | Nodes (`None` = Auswahl) als eigene i3d speichern, außerhalb des Mods samt Texturen; gibt den Pfad zurück |
 //! | `createMod(path, folder, name=None, title="", author="", textures=True)` | Neuen Mod aus einem Fahrzeug oder Gebäude des Basegames anlegen (`path`: dessen XML oder die i3d aus `getAssets`); `textures=False` lässt die Texturen im Basegame. Gibt den Pfad der i3d im Mod zurück |
+//! | **Objekte und Eigenschaften** | |
+//! | `createObject(kind, name=None, parent=None, position=None)` | Objekt anlegen, `position` in Weltkoordinaten; `kind`: `transformGroup`, `pointLight`, `spotLight`, `directionalLight`, `camera`, `audioSource`, `note`, `cube`, `plane`, `sphere`, `cylinder`, `cone`, `pyramid` |
+//! | `getNodeByIndexPath(path)`, `getAttributes(n)` | Umkehrung von `getIndexPath`; alle XML-Attribute als dict |
+//! | `getProperties(n)`, `getProperty(n, name)`, `setProperty(n, name, value)` | Felder des Attribut-Fensters mit passendem Typ (bool, Zahl, Bitmaske, Text, Farbe) und Standardwert, Namen wie in der i3d (`castsShadows`, `range`, …); Standardwert oder `None` entfernt das Attribut |
+//! | `clearVisibilityCondition(n)` | eigene Sichtbarkeitsbedingung entfernen („Parent verwenden“) |
+//! | `getRigidBody(n)`, `setRigidBody(n, kind)`, `getMass(n)` | `none`, `static`, `dynamic`, `kinematic`; `(Masse, Schwerpunkt)` oder `None` |
+//! | `getCollisionFilter(n)`, `setCollisionFilter(n, group, mask)` | Bitmasken |
+//! | `getUserAttributes(n)`, `getUserAttributeType(n, name)`, `setUserAttribute(n, name, value, type=None)`, `removeUserAttribute(n, name)` | Benutzerattribute; ohne `type` bleibt der bisherige Typ bzw. ergibt sich aus dem Wert |
+//! | **Splines** | Punkte, Abstände und Längen in Weltkoordinaten (m) |
+//! | `createSpline(points, name="spline", parent=None, closed=False, linear=False, onCurve=True)` | Spline durch die Punkte; `onCurve=False`: Punkte sind Control Vertices |
+//! | `getSplinePoints(n, onCurve=True)`, `setSplinePoints(n, points, onCurve=True)`, `moveSplinePoint(n, index, x, y, z, onCurve=True)` | Punkte auf der Kurve bzw. Control Vertices; Einfügen und Löschen über die Liste |
+//! | `isSplineClosed(n)`, `setSplineClosed(n, closed)`, `isSplineLinear(n)`, `setSplineLinear(n, linear)` | die Punkte auf der Kurve bleiben beim Umstellen liegen |
+//! | `getSplineLength(n)`, `getSplinePosition(n, distance)`, `getSplineDirection(n, distance)` | `distance` in **Metern** ab dem Anfang (nicht 0–1 wie im GE) |
+//! | `sampleSpline(n, spacing, start=0)`, `getNearestSplinePoint(n, x, y, z)` | `[(Position, Richtung), …]`; `(Abstand vom Anfang, Position)` |
+//! | **Gelände und Data Planes** | Punkte als `(x, z)` oder `(x, y, z)`; malende Funktionen geben die geänderten Texel zurück (überlappende Abdrücke zählen mehrfach) |
+//! | `getTerrainInfo()`, `getTerrainSlope(x, z)`, `getGroundTextureAt(x, z)` | Lage, Größe und Auflösung als dict; Neigung in Grad; stärkster Textur-Layer |
+//! | `sculptTerrain(points, radius, mode="raise", amount=1, height=None, limit=None, drops=50, …)` | je Punkt ein Abdruck: `raise`/`lower` um `amount` Meter, `smooth`, `flatten` auf Welthöhe `height` (`limit="raise"`/`"lower"`: nur anheben/absenken), `erode` |
+//! | `getTerrainHeights(x, y, width, height)`, `setTerrainHeights(x, y, rows)` | Welthöhen eines Heightmap-Ausschnitts (Texel) |
+//! | `paintGroundTexture(name, points, radius, …)`, `fillGroundTexture(name, polygon, …)` | Bodentextur aus `getGroundTextures` oder einzelner Layer |
+//! | `getFoliageAt(x, z)`, `paintFoliage(name, points, radius, state=1, …)`, `fillFoliage(name, polygon, state=1, …)` | `[(Typ, Zustand), …]`; `remove=True` entfernt nur diesen Typ |
+//! | `getDataPlanes()`, `getDataPlaneSize(plane)` | alle Info-Layer, Feldboden und Foliage mit Kanalgruppen; `plane` ist überall Name oder `id` daraus |
+//! | `getDataPlaneValue(plane, x, z, group=None)`, `setDataPlaneValue(plane, x, z, value, group=None)` | ein Pixel; `group` = Kanalgruppe (`"GroundType"`), sonst alle Kanäle |
+//! | `paintDataPlane(plane, value, points, radius, group=None, …)`, `fillDataPlane(plane, value, polygon, group=None, …)` | Werte malen; `remove=True` setzt nur Pixel mit diesem Wert auf 0 |
+//! | `getDataPlanePixels(plane, x, y, width, height, group=None)`, `setDataPlanePixels(plane, x, y, rows, group=None)` | Ausschnitt in Pixeln, zeilenweise |
+//! | gemeinsame Pinsel-Optionen | `strength`, `hardness` (0–1), `shape` (`round`/`square`), `connect=True` (Punkte zu einem Strich verbinden), `noise=(frequenz, beständigkeit, oktaven)`, `seed` |
+//! | gemeinsame Einschränkungen (nicht bei `sculptTerrain`) | `slope=(von, bis)` in Grad, `onTexture=name`, `onFoliage=name`; `remove=True` entfernt |
+//! | **Materialien** | |
+//! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
+//! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
+//! | `createMaterial(name, copyFrom=None)`, `replaceMaterial(old, new)`, `deleteMaterial(id)` | anlegen/kopieren, überall ersetzen, unbenutztes löschen |
+//! | `setMaterialAttribute(id, name, value)`, `setMaterialTexture(id, slot, filename)` | XML-Attribut; Slot `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, … (`None` entfernt) |
+//! | `setMaterialShader(id, filename, variation=None)`, `setMaterialParameter(id, name, value)`, `setMaterialCustomMap(id, name, filename)` | Shader, seine Parameter und Texturen |
+//! | `getInstanceParameters(n)`, `setInstanceParameter(n, name, value, subset=0)` | Shader-Parameter nur eines Shapes |
+//! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
 
@@ -58,6 +92,24 @@ use scene::glam::{Mat4, Vec3};
 use scene::{Command, NodeId, SceneError, Transform};
 
 use crate::Context;
+
+/// `register` eines Untermoduls: die genannten Funktionen in `betterGE` eintragen.
+macro_rules! functions {
+    ($($f:ident),* $(,)?) => {
+        pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            $( m.add_function(wrap_pyfunction!($f, m)?)?; )*
+            Ok(())
+        }
+    };
+}
+
+#[allow(non_snake_case)]
+mod materials;
+mod objects;
+#[allow(non_snake_case)]
+mod splines;
+#[allow(non_snake_case)]
+mod terrain;
 
 thread_local! {
     static CTX: Cell<*mut Context<'static>> = const { Cell::new(std::ptr::null_mut()) };
@@ -751,6 +803,12 @@ fn to_py<T: serde::Serialize>(py: Python<'_>, v: &T) -> PyResult<Py<PyAny>> {
     Ok(py.import("json")?.call_method1("loads", (text,))?.unbind())
 }
 
+/// Python-Wert (dict, Liste, Zahl, Text …) als JSON.
+fn from_py(v: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+    let text: String = v.py().import("json")?.call_method1("dumps", (v,))?.extract()?;
+    serde_json::from_str(&text).map_err(|e| PyValueError::new_err(format!("Ungültiger Wert: {e}")))
+}
+
 /// `base` mit den Einträgen aus dem Python-dict `changes` überschrieben (verschachtelt).
 fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: Option<&Bound<'_, PyAny>>) -> PyResult<T> {
     fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
@@ -766,8 +824,7 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: 
     let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Straßen-Einstellungen: {e}"));
     let mut value = serde_json::to_value(base).map_err(invalid)?;
     if let Some(c) = changes {
-        let text: String = c.py().import("json")?.call_method1("dumps", (c,))?.extract()?;
-        merge(&mut value, serde_json::from_str(&text).map_err(invalid)?);
+        merge(&mut value, from_py(c)?);
     }
     serde_json::from_value(value).map_err(invalid)
 }
@@ -1006,6 +1063,10 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         set_world_matrix,
         set_world_matrices,
     );
+    objects::register(&m)?;
+    splines::register(&m)?;
+    terrain::register(&m)?;
+    materials::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;

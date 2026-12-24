@@ -1,0 +1,181 @@
+//! Splines anlegen, auswerten und bearbeiten. Alle Punkte und Längen gelten in Weltkoordinaten.
+
+use scene::spline::{cvs_from_edit_points, move_edit_point, Curve};
+use scene::InsertKind;
+use shapes::{Entity, Spline, SplineKind};
+
+use super::*;
+
+fn spline(c: &Context<'_>, n: usize) -> PyResult<(NodeId, Spline, Mat4)> {
+    let id = node(c, n)?;
+    let s = c.map.spline(id).ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline", c.map.name(id))))?;
+    Ok((id, s.clone(), frame(c, Some(n))?))
+}
+
+fn curve(c: &Context<'_>, n: usize) -> PyResult<Curve> {
+    let (_, s, world) = spline(c, n)?;
+    Ok(Curve::of(&s, |p| world.transform_point3(p)))
+}
+
+/// Ersetzt die Control Vertices (Welt) und schreibt Art und Geschlossen-Bit aus `s`.
+fn store(c: &mut Context<'_>, mut s: Spline, world: Mat4, cvs: &[Vec3]) -> PyResult<()> {
+    let min = if s.is_closed() { 3 } else { 2 };
+    if cvs.len() < min || cvs.iter().any(|p| !p.is_finite()) {
+        return Err(PyValueError::new_err(format!("Spline braucht mindestens {min} endliche Punkte")));
+    }
+    if world.determinant().abs() < 1e-12 {
+        return Err(PyValueError::new_err("Die Spline ist auf 0 skaliert"));
+    }
+    let inverse = world.inverse();
+    s.points = cvs.iter().map(|&p| inverse.transform_point3(p).to_array()).collect();
+    c.map.set_shape_entity(s.id, Some(Entity::Spline(s))).map_err(err)
+}
+
+fn control_points(s: &Spline, points: Vec<V3>, on_curve: bool) -> Vec<Vec3> {
+    let points: Vec<Vec3> = points.into_iter().map(Vec3::from).collect();
+    if on_curve && s.kind == SplineKind::Cubic { cvs_from_edit_points(s.is_closed(), &points) } else { points }
+}
+
+/// Spline durch Weltpunkte anlegen; gibt den Node zurück. Der Pivot liegt im ersten Punkt.
+#[pyfunction(name = "createSpline")]
+#[pyo3(signature = (points, name="spline", parent=None, *, closed=false, linear=false, onCurve=true))]
+fn create_spline(points: Vec<V3>, name: &str, parent: Option<usize>, closed: bool, linear: bool, onCurve: bool) -> PyResult<usize> {
+    let first = *points.first().ok_or_else(|| PyValueError::new_err("Spline ohne Punkte"))?;
+    ctx(|c| {
+        let n = objects::insert(c, InsertKind::Spline, Some(name), parent, Some(first))?.index();
+        let (_, mut s, world) = spline(c, n)?;
+        s.kind = if linear { SplineKind::Linear } else { SplineKind::Cubic };
+        s.flags1 = closed as u32;
+        let cvs = control_points(&s, points, onCurve);
+        store(c, s, world, &cvs)?;
+        Ok(n)
+    })
+}
+
+/// Punkte auf der Kurve (`onCurve=True`, Edit Points) oder die Control Vertices.
+#[pyfunction(name = "getSplinePoints")]
+#[pyo3(signature = (n, onCurve=true))]
+fn get_spline_points(n: usize, onCurve: bool) -> PyResult<Vec<V3>> {
+    ctx(|c| {
+        let (_, s, world) = spline(c, n)?;
+        let points = if onCurve { curve(c, n)?.edit_points() } else { s.points.iter().map(|&p| world.transform_point3(p.into())).collect() };
+        Ok(points.into_iter().map(v3).collect())
+    })
+}
+
+/// Alle Punkte ersetzen, die Anzahl darf sich ändern.
+#[pyfunction(name = "setSplinePoints")]
+#[pyo3(signature = (n, points, onCurve=true))]
+fn set_spline_points(n: usize, points: Vec<V3>, onCurve: bool) -> PyResult<()> {
+    ctx(|c| {
+        let (_, s, world) = spline(c, n)?;
+        let cvs = control_points(&s, points, onCurve);
+        store(c, s, world, &cvs)
+    })
+}
+
+/// Einen Punkt verschieben; mit `onCurve=True` bleiben die übrigen Kurvenpunkte liegen.
+#[pyfunction(name = "moveSplinePoint")]
+#[pyo3(signature = (n, index, x, y, z, onCurve=true))]
+fn move_spline_point(n: usize, index: usize, x: f32, y: f32, z: f32, onCurve: bool) -> PyResult<()> {
+    ctx(|c| {
+        let (_, s, world) = spline(c, n)?;
+        let mut cvs: Vec<Vec3> = s.points.iter().map(|&p| world.transform_point3(p.into())).collect();
+        if index >= cvs.len() {
+            return Err(PyValueError::new_err(format!("Spline hat keinen Punkt {index}")));
+        }
+        let target = Vec3::new(x, y, z);
+        if onCurve {
+            cvs = move_edit_point(s.kind, s.is_closed(), &cvs, index, target);
+        } else {
+            cvs[index] = target;
+        }
+        store(c, s, world, &cvs)
+    })
+}
+
+#[pyfunction(name = "isSplineClosed")]
+fn is_spline_closed(n: usize) -> PyResult<bool> {
+    ctx(|c| Ok(spline(c, n)?.1.is_closed()))
+}
+
+#[pyfunction(name = "isSplineLinear")]
+fn is_spline_linear(n: usize) -> PyResult<bool> {
+    ctx(|c| Ok(spline(c, n)?.1.kind == SplineKind::Linear))
+}
+
+/// Punkte auf der Kurve behalten, Art bzw. Ende ändern.
+fn reshape(n: usize, change: impl FnOnce(&mut Spline)) -> PyResult<()> {
+    ctx(|c| {
+        let (_, mut s, world) = spline(c, n)?;
+        let old = s.clone();
+        let points = curve(c, n)?.edit_points();
+        change(&mut s);
+        if s == old {
+            return Ok(());
+        }
+        let cvs = control_points(&s, points.into_iter().map(v3).collect(), true);
+        store(c, s, world, &cvs)
+    })
+}
+
+/// Spline schließen oder öffnen; die Punkte auf der Kurve bleiben liegen.
+#[pyfunction(name = "setSplineClosed")]
+fn set_spline_closed(n: usize, closed: bool) -> PyResult<()> {
+    reshape(n, |s| s.flags1 = s.flags1 & !1 | closed as u32)
+}
+
+/// Gerade Strecken statt Kurve (oder zurück); die Punkte auf der Kurve bleiben liegen.
+#[pyfunction(name = "setSplineLinear")]
+fn set_spline_linear(n: usize, linear: bool) -> PyResult<()> {
+    reshape(n, |s| s.kind = if linear { SplineKind::Linear } else { SplineKind::Cubic })
+}
+
+/// Länge in Metern, gemessen wie im GIANTS Editor.
+#[pyfunction(name = "getSplineLength")]
+fn get_spline_length(n: usize) -> PyResult<f32> {
+    ctx(|c| Ok(curve(c, n)?.length()))
+}
+
+/// Position `distance` Meter nach dem Anfang.
+#[pyfunction(name = "getSplinePosition")]
+fn get_spline_position(n: usize, distance: f32) -> PyResult<V3> {
+    ctx(|c| Ok(v3(curve(c, n)?.sample(&[distance])[0].0)))
+}
+
+/// Richtung (Länge 1) `distance` Meter nach dem Anfang.
+#[pyfunction(name = "getSplineDirection")]
+fn get_spline_direction(n: usize, distance: f32) -> PyResult<V3> {
+    ctx(|c| Ok(v3(curve(c, n)?.sample(&[distance])[0].1)))
+}
+
+/// `[(Position, Richtung), …]` alle `spacing` Meter ab `start`.
+#[pyfunction(name = "sampleSpline")]
+#[pyo3(signature = (n, spacing, start=0.0))]
+fn sample_spline(n: usize, spacing: f32, start: f32) -> PyResult<Vec<(V3, V3)>> {
+    ctx(|c| {
+        let curve = curve(c, n)?;
+        let length = curve.length();
+        if !(spacing > 0.0 && start >= 0.0 && start.is_finite()) || length / spacing > 1e7 {
+            return Err(PyValueError::new_err("spacing muss größer als 0 sein, start mindestens 0"));
+        }
+        // geschlossen: das Ende ist wieder der Anfang
+        let end = if spline(c, n)?.1.is_closed() { length - spacing * 1e-3 } else { length + spacing * 1e-3 };
+        let distances: Vec<f32> = (0..).map(|i| start + i as f32 * spacing).take_while(|&d| d <= end).collect();
+        Ok(curve.sample(&distances).into_iter().map(|(p, d)| (v3(p), v3(d))).collect())
+    })
+}
+
+/// Nächster Punkt der Kurve als `(Abstand vom Anfang, Position)`.
+#[pyfunction(name = "getNearestSplinePoint")]
+fn get_nearest_spline_point(n: usize, x: f32, y: f32, z: f32) -> PyResult<(f32, V3)> {
+    ctx(|c| {
+        let (distance, p) = curve(c, n)?.nearest(Vec3::new(x, y, z));
+        Ok((distance, v3(p)))
+    })
+}
+
+functions!(
+    create_spline, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
+    get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point,
+);

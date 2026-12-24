@@ -1,0 +1,290 @@
+//! Python-API für Gelände, Data Planes, Splines, Eigenschaften und Materialien. Jeder Test prüft auch, dass ein
+//! Skriptlauf mit einem Undo vollständig zurückgeht.
+
+use std::path::PathBuf;
+
+use scene::{MapDocument, OpenOptions, PathConfig};
+use scripting::{run, Context, Script};
+use terrain::{Gdm, GdmHeader, Grid, Grle};
+
+const TERRAIN: &str = r#"<i3D name="t" version="1.6">
+  <Files>
+    <File fileId="1" filename="data/dem.png"/><File fileId="2" filename="data/infoLayer_farmlands.png"/>
+    <File fileId="5" filename="data/densityMap_fruits.png"/><File fileId="10" filename="data/grass_weight.png"/>
+    <File fileId="11" filename="data/sand01_weight.png"/><File fileId="12" filename="data/sand02_weight.png"/>
+  </Files>
+  <Scene>
+    <TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1">
+      <Layers>
+        <Layer name="grass" weightMapId="10"/><Layer name="sand01" weightMapId="11"/><Layer name="sand02" weightMapId="12"/>
+        <CombinedLayer name="SAND" layers="sand01;sand02"/>
+        <InfoLayer name="farmlands" fileId="2" numChannels="8"><Group name="Low" firstChannel="0" numChannels="3"><Option value="1" name="Eins"/></Group></InfoLayer>
+        <FoliageSystem cellSize="8">
+          <FoliageMultiLayer densityMapId="5" numChannels="6" numTypeIndexChannels="2"><FoliageType name="wheat"/><FoliageType name="oat"/></FoliageMultiLayer>
+        </FoliageSystem>
+      </Layers>
+    </TerrainTransformGroup>
+  </Scene>
+</i3D>"#;
+
+fn terrain_map(name: &str) -> (PathBuf, MapDocument) {
+    let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("t.i3d"), TERRAIN).unwrap();
+    terrain::png_io::save_heightmap(dir.join("data/dem.png"), &Grid::new(65, 65)).unwrap();
+    std::fs::write(dir.join("data/infoLayer_farmlands.grle"), Grle::new(256, 256).encode().unwrap()).unwrap();
+    std::fs::write(dir.join("data/densityMap_fruits.gdm"), Gdm::new(GdmHeader::new_fs25(256, 6, vec![], 0).unwrap()).encode()).unwrap();
+    let opts = OpenOptions { paths: PathConfig::with_data_dir("C:/nonexistent/data"), load_shapes: false };
+    let mut map = MapDocument::open_with(dir.join("t.i3d"), opts).unwrap();
+    let weights = [Some(Grid::filled(64, 64, 255u8)), Some(Grid::new(64, 64)), Some(Grid::new(64, 64))];
+    map.attach_terrain_weights(terrain::weights::pack_weights(&weights).unwrap());
+    (dir, map)
+}
+
+fn doc() -> MapDocument {
+    let xml = r#"<i3D name="t" version="1.6"><Files/><Materials/><Scene><TransformGroup name="group" translation="100 0 0" rotation="0 90 0" nodeId="1"/></Scene></i3D>"#;
+    MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default())
+}
+
+/// Führt `src` nach den Hilfsfunktionen aus.
+fn exec(map: &mut MapDocument, src: &str) {
+    const HELPERS: &str = "import betterGE as ge
+def near(a, b, eps=1e-3):
+    a, b = (a, b) if hasattr(a, '__len__') else ([a], [b])
+    return len(a) == len(b) and all(abs(x - y) <= eps for x, y in zip(a, b))
+def fails(f, *args, **kw):
+    try:
+        f(*args, **kw)
+    except ValueError:
+        return True
+    return False
+";
+    let script = Script::from_source(format!("{HELPERS}{src}"), "test", None);
+    run(&script, Context { map, terrain_height: None }).unwrap_or_else(|e| panic!("{}", e.message));
+}
+
+#[test]
+fn terrain_is_sculpted_painted_and_undone_in_one_step() {
+    let (dir, mut map) = terrain_map("scripting-terrain");
+    exec(
+        &mut map,
+        "info = ge.getTerrainInfo()
+assert (info['size'], info['width'], info['origin']) == (64, 65, [0, 0, 0]), info
+assert ge.sculptTerrain([(0, 0)], 10, amount=5) > 100
+assert near(ge.getTerrainHeights(32, 32, 1, 1)[0], [5], 0.02), ge.getTerrainHeights(32, 32, 1, 1)
+ge.sculptTerrain([(0, 0)], 10, 'lower', amount=2)
+assert near(ge.getTerrainHeights(32, 32, 1, 1)[0], [3], 0.02)
+ge.sculptTerrain([(-20, 0), (20, 0)], 3, 'flatten', height=8, hardness=1, connect=True)
+assert all(near(h, 8, 0.01) for h in ge.getTerrainHeights(12, 32, 41, 1)[0])
+ge.sculptTerrain([(0, 0)], 6, 'smooth')
+ge.sculptTerrain([(0, 0)], 6, 'erode', seed=3)
+assert ge.setTerrainHeights(0, 0, [[1, 2], [3, 4]]) == 4
+assert near(ge.getTerrainHeights(0, 0, 2, 2)[1], [3, 4], 0.01)
+assert ge.getTerrainSlope(-31.5, -31.5) > 30 and ge.getTerrainSlope(25, 25) == 0
+
+assert ge.paintGroundTexture('SAND', [(0, 5, 0)], 5) > 60
+assert ge.getGroundTextureAt(0, 0) in ('sand01', 'sand02') and ge.getGroundTextureAt(20, 20) == 'grass'
+assert ge.fillGroundTexture('grass', [(-30, -30), (30, -30), (30, 30), (-30, 30)], onTexture='SAND') > 60
+assert ge.getGroundTextureAt(0, 0) == 'grass'
+assert ge.paintGroundTexture('sand01', [(20, 20)], 4, slope=(10, 90)) == 0
+
+assert ge.paintFoliage('oat', [(10, 10)], 3, state=4) > 300
+assert ge.getFoliageAt(10, 10) == [('oat', 4)]
+assert ge.paintFoliage('wheat', [(10, 10)], 3, remove=True) == 0, 'entfernt nur Weizen'
+assert ge.fillFoliage('wheat', [(8, 8), (12, 8), (12, 12), (8, 12)], onFoliage='oat') > 200
+assert ge.getFoliageAt(10, 10) == [('wheat', 1)] and ge.getFoliageAt(0, 0) == []
+
+plane = [p for p in ge.getDataPlanes() if p['kind'] == 'info'][0]
+assert plane['name'] == 'farmlands' and plane['groups'][0]['options'] == [[1, 'Eins']], plane
+assert ge.getDataPlaneSize('farmlands') == (256, 256)
+assert ge.paintDataPlane('farmlands', 200, [(0, 0)], 2) > 150
+assert ge.getDataPlaneValue(plane['id'], 0, 0) == 200 and ge.getDataPlaneValue('farmlands', 0, 0, 'Low') == 200 % 8
+assert ge.setDataPlaneValue('farmlands', 0, 0, 1, group='Low') and ge.getDataPlaneValue('farmlands', 0, 0) == 201
+assert not ge.setDataPlaneValue('farmlands', 500, 0, 1)
+assert ge.fillDataPlane('farmlands', 9, [(20, 20), (24, 20), (24, 24), (20, 24)]) >= 256
+assert ge.fillDataPlane('farmlands', 8, [(20, 20), (24, 20), (24, 24), (20, 24)], remove=True) == 0
+assert ge.setDataPlanePixels('farmlands', 1, 2, [[1, 2, 3], [4, 5, 6]]) == 6
+assert ge.getDataPlanePixels('farmlands', 0, 2, 4, 2) == [[0, 1, 2, 3], [0, 4, 5, 6]]
+
+square = [(0, 0), (1, 0), (1, 1)]
+assert fails(ge.paintGroundTexture, 'gibtsnicht', [(0, 0)], 1) and fails(ge.paintFoliage, 'oat', [(0, 0)], 1, state=16)
+assert fails(ge.fillDataPlane, 'farmlands', 256, square) and fails(ge.fillDataPlane, 'farmlands', 1, square[:2])
+assert fails(ge.getDataPlanePixels, 'farmlands', 250, 0, 7, 1) and fails(ge.setTerrainHeights, 64, 64, [[1, 2]])
+assert fails(ge.sculptTerrain, [(0, 0)], 0) and fails(ge.sculptTerrain, [(0,)], 1) and fails(ge.sculptTerrain, [(0, 0)], 1, 'flatten')
+",
+    );
+    let fruits = map.plane(5).unwrap().get(168, 168);
+    assert_ne!(fruits, 0);
+    assert!(map.undo() && !map.can_undo(), "ein Skriptlauf = ein Schritt");
+    assert!(map.heightmap().unwrap().data.iter().all(|&v| v == 0));
+    for id in [2, 5] {
+        let p = map.plane(id).unwrap();
+        assert!((0..256).all(|y| (0..256).all(|x| p.get(x, y) == 0)), "Plane {id}");
+    }
+    assert_eq!(map.texture_layer_at(0.0, 0.0), Some(0));
+    assert!(map.redo());
+    assert_eq!(map.plane(5).unwrap().get(168, 168), fruits);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_exception_restores_the_terrain() {
+    let (dir, mut map) = terrain_map("scripting-terrain-error");
+    let script = Script::from_source("import betterGE as ge\nge.sculptTerrain([(0, 0)], 10)\nge.paintDataPlane('farmlands', 3, [(0, 0)], 5)\nraise Exception('x')".into(), "test", None);
+    assert!(run(&script, Context { map: &mut map, terrain_height: None }).is_err());
+    assert!(map.heightmap().unwrap().data.iter().all(|&v| v == 0));
+    assert_eq!(map.plane_value_at(2, 0.0, 0.0).unwrap(), Some(0));
+    assert!(!map.can_undo());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn splines_are_created_edited_and_evaluated_in_world_space() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "group = ge.findByName('group')
+points = [(0, 0, 0), (10, 1, 5), (25, 0, 0), (40, 2, -5)]
+ge.setSelection([group])
+s = ge.createSpline(points, 'weg', group)
+assert ge.getSelected() == [group] and ge.getParent(s) == group and ge.getName(s) == 'weg' and ge.getShapeType(s) == 'spline'
+assert all(near(a, b) for a, b in zip(ge.getSplinePoints(s), points)), ge.getSplinePoints(s)
+assert near(ge.getWorldTranslation(s), points[0])
+assert not near(ge.getSplinePoints(s, False)[1], points[1])
+length = ge.getSplineLength(s)
+assert 41 < length < 46, length
+assert near(ge.getSplinePosition(s, 0), points[0]) and near(ge.getSplinePosition(s, 999), points[-1])
+x, y, z = ge.getSplineDirection(s, 5)
+assert near(x * x + y * y + z * z, 1) and x > 0.5
+samples = ge.sampleSpline(s, 10)
+assert len(samples) == 5 and near(samples[2][0], ge.getSplinePosition(s, 20))
+distance, position = ge.getNearestSplinePoint(s, *points[1])
+assert near(position, points[1], 0.01) and near(ge.getSplinePosition(s, distance), position, 0.01)
+ge.moveSplinePoint(s, 1, 10, 1, 8)
+moved = ge.getSplinePoints(s)
+assert near(moved[1], (10, 1, 8)) and near(moved[2], points[2])
+ge.setSplineClosed(s, True)
+assert ge.isSplineClosed(s) and all(near(a, b) for a, b in zip(ge.getSplinePoints(s), moved))
+assert ge.getSplineLength(s) > 80 and near(ge.getSplinePosition(s, ge.getSplineLength(s) + 3), ge.getSplinePosition(s, 3), 0.01)
+ge.setSplineLinear(s, True)
+assert ge.isSplineLinear(s) and all(near(a, b) for a, b in zip(ge.getSplinePoints(s), moved))
+ge.setSplinePoints(s, [(0, 0, 0), (10, 0, 0), (10, 0, 10)])
+assert near(ge.getSplineLength(s), 20 + 200 ** 0.5) and len(ge.sampleSpline(s, 10)) == 4
+ge.setSplineClosed(s, False)
+assert near(ge.getSplineLength(s), 20) and len(ge.sampleSpline(s, 10)) == 3
+assert fails(ge.getSplineLength, group) and fails(ge.createSpline, [(0, 0, 0)]) and fails(ge.sampleSpline, s, 0)
+assert fails(ge.createSpline, points[:2], closed=True) and fails(ge.moveSplinePoint, s, 3, 0, 0, 0)
+ge.setSelection([])
+",
+    );
+    let s = map.find_nodes(|n| map.spline(n).is_some())[0];
+    let points = map.spline(s).unwrap().points.clone();
+    assert!(map.undo() && !map.can_undo());
+    assert!(map.find_by_name("weg").is_none());
+    assert!(map.redo());
+    let again = map.find_by_name("weg").unwrap();
+    assert_eq!(map.spline(again).unwrap().points, points);
+}
+
+#[test]
+fn objects_have_typed_properties_physics_and_user_attributes() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "group = ge.findByName('group')
+lamp = ge.createObject('pointLight', 'lampe', group, (5, 6, 7))
+cube = ge.createObject('cube')
+assert near(ge.getWorldTranslation(lamp), (5, 6, 7)) and ge.getParent(lamp) == group and ge.getType(cube) == 'Shape'
+assert ge.getNodeByIndexPath(ge.getIndexPath(lamp)) == lamp and ge.getNodeByIndexPath('9>') is None
+
+assert ge.getProperty(lamp, 'range') == 500 and ge.getProperty(lamp, 'color') == [1, 1, 1]
+ge.setProperty(lamp, 'range', 12.5); ge.setProperty(lamp, 'color', (1, 0.5, 0)); ge.setProperty(lamp, 'type', 'spot')
+assert ge.getAttribute(lamp, 'color') == '1 0.5 0' and ge.getAttribute(lamp, 'coneAngle') == '60'
+p = ge.getProperties(lamp)
+assert p['range'] == 12.5 and p['emitDiffuse'] is True and p['minuteOfDayStart'] is None and 'castsShadows' not in p, p
+ge.setProperty(lamp, 'depthMapResolution', 2048)
+assert ge.getAttributes(lamp)['depthMapResolution'] == '2048'
+ge.setProperty(cube, 'castsShadows', False); ge.setProperty(cube, 'decalLayer', 2); ge.setProperty(cube, 'objectMask', 0xff)
+assert ge.getAttribute(cube, 'castsShadows') == 'false' and ge.getAttribute(cube, 'objectMask') == '0xff'
+ge.setProperty(cube, 'decalLayer', 0)
+assert ge.getAttribute(cube, 'decalLayer') is None
+ge.setProperty(cube, 'minuteOfDayStart', 60); ge.clearVisibilityCondition(cube)
+assert ge.getProperty(cube, 'minuteOfDayStart') is None
+for name, bad in (('castsShadows', 1), ('decalLayer', 1.5), ('objectMask', -1), ('clipDistance', 'weit'), ('range', 5)):
+    assert fails(ge.setProperty, cube, name, bad), name
+assert fails(ge.setProperty, lamp, 'type', 'laser') and fails(ge.setProperty, lamp, 'color', (1, 2))
+
+assert ge.getRigidBody(cube) == 'none' and ge.getCollisionFilter(cube) == (0xff, 0xff)
+ge.setRigidBody(cube, 'dynamic'); ge.setCollisionFilter(cube, 0x10, 0x20); ge.setProperty(cube, 'density', 2)
+mass, center = ge.getMass(cube)
+assert ge.getRigidBody(cube) == 'dynamic' and ge.getCollisionFilter(cube) == (16, 32) and near(mass, 2) and near(center, (0, 0, 0))
+assert fails(ge.setRigidBody, lamp, 'static') and fails(ge.setRigidBody, cube, 'fest')
+
+ge.setUserAttribute(cube, 'anzahl', 3); ge.setUserAttribute(cube, 'offen', True); ge.setUserAttribute(cube, 'faktor', 1.5)
+ge.setUserAttribute(cube, 'onCreate', 'Mod.onCreate', 'scriptCallback')
+ge.setUserAttribute(cube, 'faktor', 2); ge.setUserAttribute(cube, 'onCreate', 'Mod.neu')
+assert ge.getUserAttributes(cube) == {'anzahl': 3, 'offen': True, 'faktor': 2.0, 'onCreate': 'Mod.neu'}, ge.getUserAttributes(cube)
+assert [ge.getUserAttributeType(cube, n) for n in ('anzahl', 'faktor', 'onCreate', 'x')] == ['integer', 'float', 'scriptCallback', None]
+ge.removeUserAttribute(cube, 'anzahl')
+assert 'anzahl' not in ge.getUserAttributes(cube)
+assert fails(ge.removeUserAttribute, cube, 'anzahl') and fails(ge.setUserAttribute, cube, 'offen', 'ja') and fails(ge.setUserAttribute, cube, 'n', 1, 'zahl')
+assert fails(ge.createObject, 'baum') and ge.getSelected() == []
+",
+    );
+    assert!(map.undo() && !map.can_undo());
+    assert!(map.find_by_name("lampe").is_none());
+}
+
+#[test]
+fn materials_are_created_edited_and_assigned() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "cube = ge.createObject('cube')
+[base] = ge.getNodeMaterials(cube)
+steel = ge.createMaterial('stahl')
+ge.setMaterialAttribute(steel, 'diffuseColor', '0.2 0.2 0.2 1')
+ge.setMaterialTexture(steel, 'Normalmap', 'tex/stahl_normal.png')
+ge.setMaterialShader(steel, '$data/shaders/vehicleShader.xml', 'secondUV')
+ge.setMaterialParameter(steel, 'scratches', '0.5 0 0 0')
+ge.setMaterialCustomMap(steel, 'detail', 'tex/detail.png')
+m = ge.getMaterial(steel)
+assert m['name'] == 'stahl' and m['textures'] == {'Normalmap': 'tex/stahl_normal.png'} and m['customMaps'] == {'detail': 'tex/detail.png'}, m
+assert m['shader'].endswith('vehicleShader.xml') and m['variation'] == 'secondUV' and m['parameters'] == {'scratches': '0.5 0 0 0'}
+ge.setNodeMaterial(cube, steel)
+assert ge.getNodeMaterials(cube) == [steel]
+copy = ge.createMaterial('kopie', steel)
+c = ge.getMaterial(copy)
+assert copy != steel and c['name'] == 'kopie' and c['parameters'] == m['parameters'] and c['textures'] == m['textures']
+ge.setInstanceParameter(cube, 'colorScale', '1 0.5 0')
+assert ge.getInstanceParameters(cube) == [(0, 'colorScale', '1 0.5 0')]
+ge.setInstanceParameter(cube, 'colorScale', None)
+assert ge.getInstanceParameters(cube) == []
+ge.deleteMaterial(base)
+assert ge.replaceMaterial(steel, copy) == 1 and ge.getNodeMaterials(cube) == [copy] and ge.getMaterials() == [(copy, 'kopie')]
+assert fails(ge.getMaterial, 999) and fails(ge.setMaterialTexture, copy, 'Farbe', 'x.png') and fails(ge.setMaterialAttribute, copy, 'materialId', '7')
+try:
+    ge.deleteMaterial(copy)
+    raise AssertionError('benutztes Material gelöscht')
+except RuntimeError:
+    pass
+",
+    );
+    assert!(map.undo() && !map.can_undo());
+    assert!(map.materials().is_empty());
+}
+
+/// Jede Funktion des Moduls steht in der Übersicht am Anfang von `api.rs`.
+#[test]
+fn every_function_is_documented() {
+    let docs: String = include_str!("../src/api.rs").lines().filter(|l| l.starts_with("//!")).collect::<Vec<_>>().join("\n");
+    let mut map = doc();
+    let script = Script::from_source("import betterGE as ge\nprint('\\n'.join(n for n in dir(ge) if '_' not in n and n[0].islower()))".into(), "test", None);
+    let names = run(&script, Context { map: &mut map, terrain_height: None }).unwrap().lines;
+    assert!(names.len() > 100);
+    let missing: Vec<_> = names.iter().filter(|n| !docs.contains(&format!("`{n}("))).collect();
+    // Gruppen nennen den Setter nur zusammen mit dem Getter
+    let missing: Vec<_> = missing.into_iter().filter(|n| !matches!(n.as_str(), "setTranslation" | "setRotation" | "setScale")).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
