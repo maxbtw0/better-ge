@@ -1256,7 +1256,6 @@ impl SettingsWindow {
 
 const FOOTER_PADDING: f32 = 12.0;
 
-/// Shader-Ordner des Basisspiels.
 /// Eingabe für ein Programm: Pfad, Durchsuchen, Zurücksetzen.
 fn program_row(ui: &mut egui::Ui, path: &mut Option<PathBuf>, empty: &str, reset: &str, title: &str) {
     ui.horizontal(|ui| {
@@ -1281,6 +1280,7 @@ fn program_row(ui: &mut egui::Ui, path: &mut Option<PathBuf>, empty: &str, reset
     });
 }
 
+/// Shader-Ordner des Basisspiels.
 pub fn shader_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("data").join("shaders")
 }

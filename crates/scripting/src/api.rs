@@ -54,6 +54,7 @@
 //! | `getRigidBody(n)`, `setRigidBody(n, kind)`, `getMass(n)` | `none`, `static`, `dynamic`, `kinematic`; `(Masse, Schwerpunkt)` oder `None` |
 //! | `getCollisionFilter(n)`, `setCollisionFilter(n, group, mask)` | Bitmasken |
 //! | `getUserAttributes(n)`, `getUserAttributeType(n, name)`, `setUserAttribute(n, name, value, type=None)`, `removeUserAttribute(n, name)` | Benutzerattribute; ohne `type` bleibt der bisherige Typ bzw. ergibt sich aus dem Wert |
+//! | `transferAttributes(source, targets, groups=None)` | Eigenschaften von `source` auf andere Nodes übernehmen; `groups` aus `visibility`, `rigidBody`, `shape`, `material`, `userAttributes`, `transform` (`None` = alle außer `transform`). Gibt je unpassender Gruppe die Zahl der übersprungenen Ziele zurück |
 //! | **Splines** | Punkte, Abstände und Längen in Weltkoordinaten (m) |
 //! | `createSpline(points, name="spline", parent=None, closed=False, linear=False, onCurve=True)` | Spline durch die Punkte; `onCurve=False`: Punkte sind Control Vertices |
 //! | `getSplinePoints(n, onCurve=True)`, `setSplinePoints(n, points, onCurve=True)`, `moveSplinePoint(n, index, x, y, z, onCurve=True)` | Punkte auf der Kurve bzw. Control Vertices; Einfügen und Löschen über die Liste |
@@ -74,6 +75,9 @@
 //! | `getDataPlanePixels(plane, x, y, width, height, group=None)`, `setDataPlanePixels(plane, x, y, rows, group=None)` | Ausschnitt in Pixeln, zeilenweise |
 //! | gemeinsame Pinsel-Optionen | `strength`, `hardness` (0–1), `shape` (`round`/`square`), `connect=True` (Punkte zu einem Strich verbinden), `noise=(frequenz, beständigkeit, oktaven)`, `seed` |
 //! | gemeinsame Einschränkungen (nicht bei `sculptTerrain`) | `slope=(von, bis)` in Grad, `onTexture=name`, `onFoliage=name`; `remove=True` entfernt |
+//! | **Meshes** | nur lesend |
+//! | `getMeshInfo(n)` | Kennzahlen eines Mesh-Shapes als dict: `vertices`, `triangles`, `subsets` (mit Material), `uvSets`, `bones`, `boundsMin`/`boundsMax`, `collision`, `optionNames`, `checks` (Befunde mit Anzahl) … |
+//! | `getMeshChecks(n)` | Prüfungen des Mesh-Viewers: `problem` (`degenerateTriangle`, `missingUvs`, `uvOutside`, `unusedVertex`, …), `severity` (`hint`/`warning`/`error`), `text`, `element` (`vertex`/`triangle`), `items` (Nummern der Stellen) |
 //! | **Flächen** | Streifen entlang von Splines oder ganze Karte; jeder Texel wird genau einmal bearbeitet, auch in engen Kurven |
 //! | `shapeTerrainAlongSpline(splines, width, falloff=0, offset=0, limit=None)` | Gelände auf Splinehöhe + `offset`, je Seite über `falloff` m weich auslaufend; `limit="raise"`/`"lower"`: nur anheben/absenken |
 //! | `paintGroundTextureArea(name, …)`, `paintFoliageArea(name, state=1, …)`, `paintDataPlaneArea(plane, value, group=None, …)` | Fläche malen; `remove=True` entfernt |
@@ -129,6 +133,7 @@ mod fields;
 #[allow(non_snake_case)]
 mod materials;
 mod mod_data;
+mod meshes;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1119,6 +1124,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     terrain::register(&m)?;
     materials::register(&m)?;
     mod_data::register(&m)?;
+    meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
     crate::ui::register(py, &m)?;

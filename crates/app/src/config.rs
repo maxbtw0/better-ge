@@ -108,6 +108,8 @@ pub struct AppConfig {
     pub gizmo: crate::gizmo::GizmoSettings,
     /// Werkzeugleiste unter der Menüleiste (Inhalt/Reihenfolge frei wählbar).
     pub toolbar: crate::toolbar::ToolbarConfig,
+    /// Gruppen von „Attribute übertragen“.
+    pub transfer: scene::attribute_transfer::Groups,
     /// Installationsordner des Basisspiels (`$data` = `<game_dir>/data`, Shader unter `data/shaders`).
     pub game_dir: PathBuf,
     pub fs22_dir: PathBuf,
@@ -339,6 +341,7 @@ impl Default for AppConfig {
             texture_budget_mb: 4096,
             gizmo: crate::gizmo::GizmoSettings::default(),
             toolbar: Default::default(),
+            transfer: Default::default(),
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
             fs22_dir: detect_fs22(Path::new(scene::paths::DEFAULT_GAME_DIR)),
             blender_path: None,
@@ -410,6 +413,7 @@ impl AppConfig {
             Err(e) => return Err(e.to_string()),
         };
         let mut c: Self = ron::from_str(&text).map_err(|e| e.to_string())?;
+        c.toolbar.add_new_items();
         if let Some(l) = &mut c.current_layout {
             l.sanitize();
         }

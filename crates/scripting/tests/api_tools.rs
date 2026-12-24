@@ -359,3 +359,45 @@ except RuntimeError:
     assert_eq!(std::fs::read_to_string(dir.join("modDesc.xml")).unwrap(), desc);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn mesh_numbers_and_checks_are_readable() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "cube = ge.createObject('cube')
+info = ge.getMeshInfo(cube)
+assert (info['vertices'], info['triangles'], len(info['subsets'])) == (24, 12, 1), info
+assert info['subsets'][0]['material']['name'] and info['uvSets'][0]['index'] == 0
+assert 'Normalen' in info['optionNames'] and info['rigidBody'] == 'none' and info['bones'] == []
+assert all(b > a for a, b in zip(info['boundsMin'], info['boundsMax']))
+checks = ge.getMeshChecks(cube)
+assert [c['count'] for c in info['checks']] == [len(c['items']) for c in checks]
+assert not [c for c in checks if c['severity'] != 'hint'], checks
+assert fails(ge.getMeshInfo, ge.findByName('group')) and fails(ge.getMeshChecks, 99999)",
+    );
+}
+
+#[test]
+fn attributes_are_transferred_between_nodes() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        r#"
+src = ge.createObject("cube", name="src", position=(5, 0, 0))
+a = ge.createObject("cube", name="a")
+light = ge.createObject("pointLight", name="light")
+ge.setProperty(src, "clipDistance", 80)
+ge.setRigidBody(src, "static")
+ge.setUserAttribute(src, "score", 3)
+skipped = ge.transferAttributes(src, [a, light])
+assert skipped == {"rigidBody": 1, "shape": 1, "material": 1}, skipped
+assert ge.getRigidBody(a) == "static" and ge.getProperty(light, "clipDistance") == 80
+assert ge.getUserAttributes(a) == ge.getUserAttributes(src)
+assert near(ge.getTranslation(a), (0, 0, 0))
+ge.transferAttributes(src, a, groups=["transform"])
+assert near(ge.getTranslation(a), (5, 0, 0))
+assert fails(ge.transferAttributes, src, a, groups=["quatsch"])
+"#,
+    );
+}

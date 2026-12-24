@@ -24,6 +24,7 @@
 pub mod animation;
 pub mod asset_catalog;
 pub mod asset_files;
+pub mod attribute_transfer;
 pub mod attributes;
 pub mod collision;
 pub mod cooking;
@@ -39,6 +40,7 @@ mod selection;
 mod tables;
 mod material_edit;
 pub mod material_replace;
+pub mod mesh_info;
 mod terrain_layers;
 pub mod ground_textures;
 mod foliage_layers;

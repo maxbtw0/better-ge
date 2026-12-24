@@ -133,12 +133,13 @@ pub struct Thumbs {
     map: HashMap<PathBuf, Option<Option<egui::TextureHandle>>>,
     tx: Sender<(PathBuf, Option<Rgba>)>,
     rx: Receiver<(PathBuf, Option<Rgba>)>,
+    pub options: egui::TextureOptions,
 }
 
 impl Default for Thumbs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Self { map: HashMap::new(), tx, rx }
+        Self { map: HashMap::new(), tx, rx, options: egui::TextureOptions::LINEAR }
     }
 }
 
@@ -148,7 +149,7 @@ impl Thumbs {
         while let Ok((path, image)) = self.rx.try_recv() {
             let texture = image.map(|(w, h, px)| {
                 let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
-                ctx.load_texture(format!("thumb-{}", path.display()), image, egui::TextureOptions::LINEAR)
+                ctx.load_texture(format!("thumb-{}", path.display()), image, self.options)
             });
             self.map.insert(path, Some(texture));
         }
