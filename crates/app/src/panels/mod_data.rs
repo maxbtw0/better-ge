@@ -164,7 +164,7 @@ fn text_row(ui: &mut egui::Ui, st: &mut ModDataState, label: &str, tip: &str, va
 /// Textfeld für einen Dateiverweis mit Auswahl; `ext` = erlaubte Endungen.
 fn file_row(ui: &mut egui::Ui, st: &mut ModDataState, map: &MapDocument, label: &str, tip: &str, value: &str, ext: &[&str]) -> Option<(String, u64)> {
     widgets::form_row(ui, LABEL_WIDTH, label, tip, |ui| {
-        let width = (ui.available_width() - 34.0).max(60.0);
+        let width = (ui.available_width() - 40.0).max(60.0);
         let typed = text_field(ui, st, label, value, 1, width).map(|(t, m)| (t.trim().to_string(), m));
         if ui.button(icons::FOLDER_OPEN).on_hover_text("Datei im Mod-Ordner wählen").clicked() {
             if let Some(v) = pick_file(st, map, label, ext) {
@@ -417,7 +417,7 @@ fn entry(ui: &mut egui::Ui, theme: &Theme, selected: bool, name: &str, info: &st
 
 /// Schaltflächen unter einer Liste. Gibt „Hinzufügen“ zurück, den Rest erledigt sie selbst.
 fn list_buttons(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, selected: Option<NodeId>, index: Option<usize>, count: usize, what: &str) -> bool {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let add = ui.add(button(icons::PLUS, "Hinzufügen…")).on_hover_text(format!("{what} mit einer XML aus dem Mod-Ordner anlegen")).clicked();
         let mut result = None;
         if ui.add_enabled(selected.is_some(), button(icons::TRASH, "Entfernen")).on_hover_text("Nimmt nur den Eintrag aus der modDesc.xml, die Dateien bleiben.").clicked() {
@@ -614,7 +614,7 @@ pub fn finding(ui: &mut egui::Ui, theme: &Theme, error: bool, text: &str, file: 
 fn check(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: &Theme) {
     let root = map.mod_data().map(|m| m.root().to_path_buf()).unwrap_or_default();
     group(ui, theme, "Dateiprüfung", |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let busy = st.checking.is_some();
             if ui.add_enabled(!busy, button(icons::ARROWS_CLOCKWISE, "Erneut prüfen")).on_hover_text("Prüft Mod-Namen, Pflichtangaben und alle Dateiverweise ab der modDesc.xml, auch mit ungespeicherten Änderungen.").clicked() {
                 st.check(ui.ctx(), map);
