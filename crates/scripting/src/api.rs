@@ -75,6 +75,9 @@
 //! | `getDataPlanePixels(plane, x, y, width, height, group=None)`, `setDataPlanePixels(plane, x, y, rows, group=None)` | Ausschnitt in Pixeln, zeilenweise |
 //! | gemeinsame Pinsel-Optionen | `strength`, `hardness` (0–1), `shape` (`round`/`square`), `connect=True` (Punkte zu einem Strich verbinden), `noise=(frequenz, beständigkeit, oktaven)`, `seed` |
 //! | gemeinsame Einschränkungen (nicht bei `sculptTerrain`) | `slope=(von, bis)` in Grad, `onTexture=name`, `onFoliage=name`; `remove=True` entfernt |
+//! | **Meshes** | nur lesend |
+//! | `getMeshInfo(n)` | Kennzahlen eines Mesh-Shapes als dict: `vertices`, `triangles`, `subsets` (mit Material), `uvSets`, `bones`, `boundsMin`/`boundsMax`, `collision`, `optionNames`, `checks` (Befunde mit Anzahl) … |
+//! | `getMeshChecks(n)` | Prüfungen des Mesh-Viewers: `problem` (`degenerateTriangle`, `missingUvs`, `uvOutside`, `unusedVertex`, …), `severity` (`hint`/`warning`/`error`), `text`, `element` (`vertex`/`triangle`), `items` (Nummern der Stellen) |
 //! | **Flächen** | Streifen entlang von Splines oder ganze Karte; jeder Texel wird genau einmal bearbeitet, auch in engen Kurven |
 //! | `shapeTerrainAlongSpline(splines, width, falloff=0, offset=0, limit=None)` | Gelände auf Splinehöhe + `offset`, je Seite über `falloff` m weich auslaufend; `limit="raise"`/`"lower"`: nur anheben/absenken |
 //! | `paintGroundTextureArea(name, …)`, `paintFoliageArea(name, state=1, …)`, `paintDataPlaneArea(plane, value, group=None, …)` | Fläche malen; `remove=True` entfernt |
@@ -131,6 +134,7 @@ mod fields;
 mod animation;
 #[allow(non_snake_case)]
 mod materials;
+mod meshes;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1121,6 +1125,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     splines::register(&m)?;
     terrain::register(&m)?;
     materials::register(&m)?;
+    meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
     crate::ui::register(py, &m)?;

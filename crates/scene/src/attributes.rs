@@ -320,8 +320,9 @@ impl FieldSpec {
 }
 
 /// GE's "Rigid Body" choice, stored as boolean flags `static` / `dynamic` / `kinematic` [V names].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RigidBody {
+    #[default]
     None,
     Static,
     Dynamic,
