@@ -396,6 +396,10 @@ Wegen der Basegame-Verweise die Map **nicht speichern**.
 3. Optional: Physiksimulation starten (falls im GE verfügbar) und prüfen, ob dynamische Objekte (Fußball,
    Verkehrskegel) normal liegen bleiben.
 
+**Ergebnis (GE 10.0.14, 2026-12-24, `T17b_collision_cooking` mit der neuen `cm`-Regel):** ✅ Lädt in 21 s, keine Meldung zu
+Kollision oder Mesh Cooking (`editor_log.txt`), nur zwei Foliage-Hinweise. Nicht gespeichert. Sichtvergleich und
+Physiksimulation (2, 3) nicht gemacht.
+
 ## T18 – Minimod mit neuer Kollision (verifiziert in-game)
 
 `cargo run --release -p scene --example make_t18` erzeugt `tests/T18_mod_collision/FS25_betterGE_gardenShed/`
@@ -472,6 +476,7 @@ als `ge.i3d` im selben Ordner speichern, dann mit `dump_cm` (Crate `collision`) 
   Kopien kocht der GE bis auf 2 von 396 bitgleich zum Basegame. ✅
 - **T21b_convex_threshold** (`--only`): 480 Prismen mit fein abgestufter Kante. Die Ecke entfällt bis zu einem
   Kreuzprodukt von 0,0099 und bleibt ab 0,0101. ✅ Grenze 0,01
-- **T21c_own_cm**: `cooked.i3d` mit `cm` von Better GE lädt ohne Meldung in der Konsole ✅, Speichervergleich offen.
+- **T21c_own_cm**: `cooked.i3d` mit `cm` von Better GE lädt ohne Meldung in der Konsole ✅. Beim Speichern schreibt
+  der GE seine eigenen Werte (392 von 393 bitgleich zu T21), er kocht also neu.
 
 Regel und Trefferquoten: `docs/format/collision.md`.

@@ -76,5 +76,6 @@ Ablauf:
 - **Flache Hull** (Volumen 0): GE schreibt Margin `0.04 · 0.001`, Volumen 0, Schwerpunkt/Trägheit NaN, Vertices der
   unverkleinerten Hull [V tipCollisionShape]. Wird so übernommen.
 - Fehlt ein `cm`, kocht der GE es beim Laden ohne Meldung in der Konsole und speichert es mit [V T21].
-- Eigene `cm` (T21c, 396 Körper) lädt der GE ohne Meldung in der Konsole. Ob er sie beim Speichern unverändert
-  übernimmt, ist noch offen.
+- Eigene `cm` (T21c) lädt der GE ohne Meldung. In der gespeicherten Datei stehen aber wieder seine eigenen Werte (392
+  von 393 bitgleich zu seinem Ergebnis ohne Vorgabe) [V]: Er kocht neu, statt die Daten zu übernehmen. Abweichungen in
+  Schritt 4 verschwinden also beim nächsten Speichern im GE.
