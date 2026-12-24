@@ -34,6 +34,8 @@ pub enum Tab {
     AssetBrowser,
     /// Clips der `.i3d.anim` abspielen und bearbeiten.
     Animation,
+    /// Shop-Bild und Mod-Icon zeichnen und speichern.
+    Icons,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -74,8 +76,8 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 15] = [
-        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+    pub const MENU: [Tab; 16] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
         Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
@@ -105,6 +107,7 @@ impl Tab {
             Tab::FoliageLayers => "Foliage Layers",
             Tab::AssetBrowser => "Asset Browser",
             Tab::Animation => "Animation",
+            Tab::Icons => "Icons",
         }
     }
 
@@ -125,6 +128,7 @@ impl Tab {
             Tab::FoliageLayers => icons::FLOWER_TULIP,
             Tab::AssetBrowser => icons::PACKAGE,
             Tab::Animation => icons::FILM_STRIP,
+            Tab::Icons => icons::IMAGE_SQUARE,
         }
     }
 
@@ -695,7 +699,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Console, Tab::PythonConsole]);
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();

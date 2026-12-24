@@ -1,0 +1,45 @@
+# Shop-Bilder und Mod-Icons
+
+Grundlage: alle 1277 `store_*.dds` des Basegames (FS25, Dezember 2026) sowie 54 Mod-Icons und 306 Shop-Bilder aus dem
+Mod-Ordner des Nutzers, ausgelesen über Header und dekodierte Pixel. **Verifiziert** = an diesen Dateien gemessen.
+
+## Dateiformat (verifiziert)
+
+| | Shop-Bild (`<storeData><image>`) | Mod-Icon (`<iconFilename>`) |
+|---|---|---|
+| Größe | 512×512 (1 Ausnahme: `store_empty` 256×256) | 256×256 (49 von 54), sonst 512×512 |
+| Kompression | BC7, DX10-Kopf, `DXGI_FORMAT` 98 (`BC7_UNORM`, nicht `_SRGB`) | DXT1 ohne Alpha (53 von 54) |
+| Mipmaps | keine (1243 von 1277), sonst 3, 4 oder 6 Stufen | keine (47 von 54) |
+| Alpha | ja, Farbe **nicht** vormultipliziert | nein, deckender Hintergrund |
+
+- Kopf der Basegame-Bilder: Flags `0x21007` (auch ohne weitere Stufen mit `MIPMAPCOUNT`), Pitch 0, Caps `0x1000`,
+  DX10: 98, 3, 0, 1, 0. DXT1-Icons: Flags meist `0xa1007`, Größe der Daten im Pitch-Feld.
+- Shop-Bilder in Mods: 77 % ebenfalls BC7, 22 % DXT5 (teils mit voller Mip-Kette). Beides wird im Spiel geladen.
+- XMLs nennen oft `.png`, im Mod liegt nur die `.dds` daneben (142 von 306 Shop-Bildern). Das Spiel ersetzt die Endung.
+- Durchsichtige Pixel sind Schwarz mit Alpha 0. Kantenpixel tragen die volle Objektfarbe, kein dunkler Saum.
+- Better GE schreibt genau diese Köpfe (Test `basegame_store_images_survive_recompression`: Kopf byte-gleich; Originale
+  dekodiert und neu komprimiert: Median 44 dB, schlechtestes Bild 37,6 dB).
+
+## Bildaufbau (verifiziert)
+
+| Median, 512 px | Fahrzeuge (611) | Gebäude (410) |
+|---|---|---|
+| Rand links / rechts samt Schatten | 35 / 30 px | 39 / 38 px |
+| Rand unten | 0 px (97 % höchstens 4 px) | 0 px (84 %) |
+| Breite des Inhalts samt Schatten | 87 % | 85 % |
+
+- Der Inhalt ist **samt Schatten** waagerecht zentriert (Gebäude: Abweichung im Median 1 px) und steht am unteren Rand.
+  14 % der Gebäude und 54 % der Kleinobjekte sind stattdessen senkrecht zentriert.
+- Bodenschatten: Schwarz mit Alpha 51 (20 %), fällt im Bild nach links, Licht also von rechts oben.
+- Fahrzeuge zeigen ihre Front im Bild nach links zum Betrachter.
+
+## GIANTS Icon Generator (10.0.5)
+
+Startet den GIANTS Editor und zeichnet dort. Aus Anleitung und gespeicherten Einstellungen
+(`Dokumente/My Games/FarmingSimulator2025/fsIconGenerator/config_*.ini`):
+
+- Shop-Bild und Mod-Icon: `render_res = 2048`, `final_icon_res = 512`, DDS, Schatten an, `camera_y_rot = -226`,
+  `camera_x_rot = -4`. Nur beim Mod-Icon `center_icon = True`.
+- 360-Grad-Bilder: 30 Bilder mit 4096 px, JPG, Y 22°, X −15°. Website: 200 px, Y 26°, X −4°.
+- „Automatic Height“ legt den niedrigsten Punkt des Fahrzeugs auf Höhe 0. „Advanced Bounding Box“ nimmt alle Shapes statt
+  nur der Kollisionen für die Größe; wir messen immer am gezeichneten Bild und brauchen den Schalter nicht.

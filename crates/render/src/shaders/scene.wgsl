@@ -205,3 +205,36 @@ fn vs_line_near(in: LineIn) -> LineOut {
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     return vec4<f32>(post_tonemap(in.color.rgb), in.color.a);
 }
+
+// ---------------------------------------------------------------- Schattenfänger für Icons (render::icon)
+
+struct CatcherIn {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) origin: vec3<f32>,
+    @location(1) ray: vec3<f32>,
+    @location(2) @interpolate(flat) plane: vec2<f32>, // Bodenhöhe, Deckkraft
+};
+
+@vertex
+fn vs_catcher(@builtin(vertex_index) vertex: u32, @location(0) plane: vec2<f32>) -> CatcherIn {
+    let xy = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u)) * 2.0 - 1.0;
+    let far = cam.inv_view_proj * vec4<f32>(xy, 0.0, 1.0);
+    return CatcherIn(vec4<f32>(xy, 0.0, 1.0), cam.position.xyz, far.xyz - cam.position.xyz * far.w, plane);
+}
+
+// Der Boden selbst ist unsichtbar, nur der Schatten darauf dunkelt ab.
+@fragment
+fn fs_catcher(in: CatcherIn) -> GridOut {
+    let t = (in.plane.x - in.origin.y) / in.ray.y;
+    if (in.ray.y == 0.0 || t <= 0.0) {
+        discard;
+    }
+    let world_pos = in.origin + in.ray * t;
+    let clip = cam.view_proj * vec4<f32>(world_pos, 1.0);
+    let depth = clip.z / clip.w;
+    let a = in.plane.y * (1.0 - sun_shadow(world_pos, vec3<f32>(0.0, 1.0, 0.0)));
+    if (depth < 0.0 || depth > 1.0 || a < 0.002) {
+        discard;
+    }
+    return GridOut(vec4<f32>(0.0, 0.0, 0.0, a), depth);
+}

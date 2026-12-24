@@ -108,6 +108,10 @@ impl RenderTarget {
         &self.resolved_view
     }
 
+    pub(crate) fn depth_view(&self) -> &wgpu::TextureView {
+        &self.depth_view
+    }
+
     /// Uniform-Puffer des Blits ([`BlitUniform`]).
     pub fn blit_params(&self) -> &wgpu::Buffer {
         &self.blit_params

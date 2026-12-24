@@ -17,6 +17,7 @@ pub mod foliage;
 pub mod foliage_gpu;
 mod decal_gpu;
 pub mod geometry;
+pub mod icon;
 pub mod lights;
 mod ies;
 pub mod material;
@@ -43,7 +44,7 @@ mod environment;
 pub mod gsl;
 pub mod gslc;
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};
-pub use renderer::{Background, GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, DebugView, Magnifier, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, SelectionStyle, DEFAULT_SELECTION_COLOR, DRAW_LISTS};
+pub use renderer::{Background, IconTarget, GROUND_PARALLAX_DISTANCE, draw_list_index, CullVariant, DebugView, Magnifier, MeshId, RenderSettings, RenderStats, RendererConfig, SceneInstance, SceneRenderer, SelectionStyle, DEFAULT_SELECTION_COLOR, DRAW_LISTS};
 pub use textures::{request_texture_features, TextureCaps, TextureId, TexturePool};
 pub use assets;
 

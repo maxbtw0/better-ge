@@ -121,6 +121,8 @@ pub struct AppConfig {
     pub assets: crate::panels::asset_browser::AssetSettings,
     /// Letzte Eingaben unter „Neuer Mod aus Spielinhalt“.
     pub new_mod: crate::new_mod::NewModSettings,
+    /// Fenster „Icons“.
+    pub icons: crate::icons::IconSettings,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -339,6 +341,7 @@ impl Default for AppConfig {
             brushes: Default::default(),
             assets: Default::default(),
             new_mod: Default::default(),
+            icons: Default::default(),
         }
     }
 }

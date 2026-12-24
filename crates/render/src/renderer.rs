@@ -1323,6 +1323,12 @@ pub struct SceneRenderer {
     pub viewport_height: u32,
     demand: DemandScan,
     demand_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Schattenfänger, nur während [`Self::render_icon`].
+    icon_ground: Option<icon::Catcher>,
+    /// Texturbedarf des zuletzt gezeichneten Icons je Material (gilt zusätzlich zu dem des Viewports).
+    icon_need: Vec<f32>,
+    /// Projektion für die Schattenkaskaden, wenn die der Kamera nur einen Ausschnitt zeigt.
+    cascade_proj: Option<Mat4>,
 }
 
 #[repr(C)]
@@ -1452,11 +1458,13 @@ struct MeshShaderInputs {
 }
 
 mod debug_passes;
+mod icon;
 mod pipelines;
 mod local_shadows;
 pub(crate) use local_shadows::LocalCasters;
 pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
 use pipelines::Program;
+pub use icon::IconTarget;
 use debug_passes::{DebugPasses, PassKind};
 
 pub(crate) struct MeshShaders {
@@ -2077,6 +2085,9 @@ impl SceneRenderer {
             viewport_height: 1,
             demand: Default::default(),
             demand_wake: None,
+            icon_ground: None,
+            icon_need: Vec::new(),
+            cascade_proj: None,
         }
     }
 
@@ -2197,7 +2208,9 @@ impl SceneRenderer {
 
     /// Fertiger Texturbedarf: Texel pro UV-Einheit je Material (0 = von hier nicht zu sehen).
     pub fn take_texture_demand(&mut self) -> Option<Vec<f32>> {
-        self.demand.take()
+        let mut need = self.demand.take()?;
+        need.iter_mut().zip(&self.icon_need).for_each(|(n, &i)| *n = n.max(i));
+        Some(need)
     }
 
     pub fn release_texture(&mut self, id: TextureId) {
@@ -2884,9 +2897,10 @@ impl SceneRenderer {
         self.shadow.foliage = sh.foliage && st.show_foliage;
         let sun = st.sun_direction.normalize_or(Vec3::Y);
         let wanted = shadows_on.then(|| {
-            let near = (-camera.proj.inverse().project_point3(glam::Vec3::Z).z).max(0.05);
+            let proj = self.cascade_proj.unwrap_or(camera.proj);
+            let near = (-proj.inverse().project_point3(glam::Vec3::Z).z).max(0.05);
             let s = ShadowSettings { resolution: self.shadow.resolution, ..sh };
-            crate::shadow::cascades(&camera.view, &camera.proj, near, sun, &s)
+            crate::shadow::cascades(&camera.view, &proj, near, sun, &s)
         });
         let shadow_key = shadows_on.then_some((sun, sh));
         if shadow_key != self.last_shadow || self.last_settings.is_some_and(|prev| prev.show_terrain != st.show_terrain) {
@@ -3250,6 +3264,9 @@ impl SceneRenderer {
             pass.set_pipeline(&self.overlay_line_pipelines[self.overlay_lines_on_top as usize]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..*count, 0..1);
+        }
+        if let Some(c) = &self.icon_ground {
+            c.draw(pass);
         }
     }
 
