@@ -269,6 +269,7 @@ impl BetterGeApp {
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
+            mesh_viewer: crate::panels::mesh_viewer::MeshViewerState { gpu: cc.wgpu_render_state.clone(), ..Default::default() },
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -1403,6 +1404,7 @@ impl BetterGeApp {
         self.panels.viewport.splines.reset();
         self.panels.viewport.physics.reset();
         self.vertex_check = Default::default();
+        self.panels.mesh_viewer.reset();
         self.decal_queue.clear();
         let skin = crate::skinning::Skinning::new(&map, &table);
         self.blender.reset();

@@ -72,6 +72,9 @@
 //! | `getDataPlanePixels(plane, x, y, width, height, group=None)`, `setDataPlanePixels(plane, x, y, rows, group=None)` | Ausschnitt in Pixeln, zeilenweise |
 //! | gemeinsame Pinsel-Optionen | `strength`, `hardness` (0–1), `shape` (`round`/`square`), `connect=True` (Punkte zu einem Strich verbinden), `noise=(frequenz, beständigkeit, oktaven)`, `seed` |
 //! | gemeinsame Einschränkungen (nicht bei `sculptTerrain`) | `slope=(von, bis)` in Grad, `onTexture=name`, `onFoliage=name`; `remove=True` entfernt |
+//! | **Meshes** | nur lesend |
+//! | `getMeshInfo(n)` | Kennzahlen eines Mesh-Shapes als dict: `vertices`, `triangles`, `subsets` (mit Material), `uvSets`, `bones`, `boundsMin`/`boundsMax`, `collision`, `optionNames`, `checks` (Befunde mit Anzahl) … |
+//! | `getMeshChecks(n)` | Prüfungen des Mesh-Viewers: `problem` (`degenerateTriangle`, `missingUvs`, `uvOutside`, `unusedVertex`, …), `severity` (`hint`/`warning`/`error`), `text`, `element` (`vertex`/`triangle`), `items` (Nummern der Stellen) |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -105,6 +108,7 @@ macro_rules! functions {
 
 #[allow(non_snake_case)]
 mod materials;
+mod meshes;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1067,6 +1071,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     splines::register(&m)?;
     terrain::register(&m)?;
     materials::register(&m)?;
+    meshes::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;

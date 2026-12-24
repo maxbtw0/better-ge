@@ -288,3 +288,21 @@ fn every_function_is_documented() {
     let missing: Vec<_> = missing.into_iter().filter(|n| !matches!(n.as_str(), "setTranslation" | "setRotation" | "setScale")).collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[test]
+fn mesh_numbers_and_checks_are_readable() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "cube = ge.createObject('cube')
+info = ge.getMeshInfo(cube)
+assert (info['vertices'], info['triangles'], len(info['subsets'])) == (24, 12, 1), info
+assert info['subsets'][0]['material']['name'] and info['uvSets'][0]['index'] == 0
+assert 'Normalen' in info['optionNames'] and info['rigidBody'] == 'none' and info['bones'] == []
+assert all(b > a for a, b in zip(info['boundsMin'], info['boundsMax']))
+checks = ge.getMeshChecks(cube)
+assert [c['count'] for c in info['checks']] == [len(c['items']) for c in checks]
+assert not [c for c in checks if c['severity'] != 'hint'], checks
+assert fails(ge.getMeshInfo, ge.findByName('group')) and fails(ge.getMeshChecks, 99999)",
+    );
+}
