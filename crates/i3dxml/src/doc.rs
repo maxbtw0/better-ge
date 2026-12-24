@@ -112,6 +112,8 @@ pub enum EditError {
     /// inserting would make a node its own ancestor
     Cycle,
     IndexOutOfRange,
+    /// the element holds other elements, not just text
+    HasChildren,
 }
 
 impl fmt::Display for EditError {
@@ -626,6 +628,25 @@ impl Document {
         self.nodes[id.index()].kind = Kind::Text(span);
     }
 
+    /// Replace a text node by raw markup (already escaped, or a whole CDATA section).
+    pub(crate) fn set_raw_text(&mut self, id: NodeId, raw: &str) {
+        let span = self.intern(raw);
+        self.nodes[id.index()].kind = Kind::Text(span);
+    }
+
+    /// Append raw markup as last child node.
+    pub(crate) fn push_raw_text(&mut self, parent: NodeId, raw: &str) {
+        let span = self.intern(raw);
+        let id = self.push(Some(parent), Kind::Text(span));
+        let el = self.el_mut(parent);
+        el.children.push(id);
+        el.selfclose = false;
+    }
+
+    pub(crate) fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
     pub fn tag(&self, id: NodeId) -> &str {
         self.s(self.el(id).tag)
     }
@@ -1046,7 +1067,7 @@ impl Document {
     }
 
     /// Line ending used near `id` (CRLF if its surrounding whitespace uses it).
-    fn eol_of(&self, id: NodeId) -> String {
+    pub(crate) fn eol_of(&self, id: NodeId) -> String {
         let mut cur = id.0;
         while cur != NONE {
             if let Kind::Element(e) = &self.nodes[cur as usize].kind {

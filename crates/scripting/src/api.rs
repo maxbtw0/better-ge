@@ -79,6 +79,13 @@
 //! | `setMaterialAttribute(id, name, value)`, `setMaterialTexture(id, slot, filename)` | XML-Attribut; Slot `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, … (`None` entfernt) |
 //! | `setMaterialShader(id, filename, variation=None)`, `setMaterialParameter(id, name, value)`, `setMaterialCustomMap(id, name, filename)` | Shader, seine Parameter und Texturen |
 //! | `getInstanceParameters(n)`, `setInstanceParameter(n, name, value, subset=0)` | Shader-Parameter nur eines Shapes |
+//! | **Mod-Daten** | `modDesc.xml` und Shop-XMLs des Mods, zu dem die offene i3d gehört; geschrieben wird beim Speichern der Map |
+//! | `getModData()` | dict mit `name`, `path`, `descVersion`, `author`, `version`, `icon`, `multiplayer`, `title`/`description` je Sprache, `storeItems` (`xml`, `name`, `price`, `category`, `image`) und `maps` |
+//! | `setModValue(key, value)`, `setModText(kind, language, text)` | `author`, `version`, `descVersion`, `icon`, `multiplayer`; `title` oder `description` (`None` entfernt die Sprache) |
+//! | `addStoreItem(xml)`, `removeStoreItem(xml)`, `setStoreValue(xml, key, value, language="")` | Pfade ab dem Mod-Ordner; `name`, `price`, `category`, `image` |
+//! | `addModMap(id, configFilename="")`, `removeModMap(id)` | Map-Einträge |
+//! | `checkMod()` | fehlende Dateien, Groß-/Kleinschreibung, Pflichtangaben als `[("error"/"warning", Text, Datei), …]` |
+//! | `packMod(path, overwrite=False)` | gespeicherten Stand als ZIP packen, gibt die Zahl der Dateien zurück |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -105,6 +112,7 @@ macro_rules! functions {
 
 #[allow(non_snake_case)]
 mod materials;
+mod mod_data;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1067,6 +1075,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     splines::register(&m)?;
     terrain::register(&m)?;
     materials::register(&m)?;
+    mod_data::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;

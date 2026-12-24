@@ -274,3 +274,29 @@ fn end_tags_may_contain_trailing_whitespace() {
     assert_eq!(doc.iter_tag("b").count(), 1);
     assert!(i3dxml::Document::parse("<a></b ></a>").is_err());
 }
+
+#[test]
+fn element_content_keeps_cdata_comments_and_spacing() {
+    let src = "<m>\r\n  <a>\r\n    alt &amp; neu\r\n  </a><!-- x --><b><![CDATA[eins\r\n<b>zwei</b>]]></b><c/><d><!-- nur Kommentar --></d>\r\n</m>";
+    let mut d = Document::from_xml_bytes(src.as_bytes()).unwrap();
+    let [a, b, c, e] = ["a", "b", "c", "d"].map(|t| first(&d, t));
+    assert_eq!(d.content(a).unwrap(), "alt & neu");
+    assert_eq!(d.content(b).unwrap(), "eins\n<b>zwei</b>");
+    assert_eq!((d.content(c).unwrap(), d.content(e).unwrap()), (String::new(), String::new()));
+    assert_eq!(d.content(d.root()), None);
+    assert!(d.set_content(d.root(), "x", false).is_err());
+    d.set_content(a, "\"A\" < B & C", false).unwrap();
+    d.set_content(b, "x\ny ]]> z", false).unwrap();
+    d.set_content(c, "Preis > 5", true).unwrap();
+    d.set_content(e, "da", false).unwrap();
+    assert_eq!(
+        d.write(),
+        "<m>\r\n  <a>\r\n    \"A\" &lt; B &amp; C\r\n  </a><!-- x --><b><![CDATA[x\r\ny ]]]]><![CDATA[> z]]></b><c><![CDATA[Preis > 5]]></c><d><!-- nur Kommentar -->da</d>\r\n</m>"
+    );
+    assert_eq!(d.content(b).unwrap(), "x\ny ]]> z");
+    // iso-8859-1: Zeichen außerhalb gehen nur als Zeichenverweis, also nicht in CDATA
+    let mut l = Document::from_xml_bytes(b"<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><m><![CDATA[a]]></m>").unwrap();
+    l.set_content(l.root(), "Łódź", true).unwrap();
+    let again = Document::from_xml_bytes(&l.to_bytes().unwrap()).unwrap();
+    assert_eq!(again.content(again.root()).unwrap(), "Łódź");
+}

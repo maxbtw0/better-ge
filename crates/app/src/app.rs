@@ -266,6 +266,7 @@ impl BetterGeApp {
             field_toolkit: Default::default(),
             road_toolkit: Default::default(),
             placeable_toolkit: Default::default(),
+            mod_data: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
@@ -1393,6 +1394,7 @@ impl BetterGeApp {
         }
         self.panels.field_toolkit.reset();
         self.panels.placeable_toolkit = Default::default();
+        self.panels.mod_data.reset();
         self.panels.road_toolkit.reset();
         self.panels.viewport.roads.reset();
         self.panels.viewport.fields.draw = None;
@@ -1455,6 +1457,13 @@ impl BetterGeApp {
                     Some(p) => format!("{msg} (+ {})", p.display()),
                     None => msg,
                 })
+            })
+            .and_then(|msg| {
+                let saved = open.map.save_mod_data();
+                if saved.is_err() {
+                    self.panels.mod_data.refresh(&mut open.map);
+                }
+                Ok(saved?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
             });
         match saved {
             Ok(msg) => {
