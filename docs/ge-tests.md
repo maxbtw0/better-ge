@@ -480,3 +480,15 @@ als `ge.i3d` im selben Ordner speichern, dann mit `dump_cm` (Crate `collision`) 
   der GE seine eigenen Werte (392 von 393 bitgleich zu T21), er kocht also neu.
 
 Regel und Trefferquoten: `docs/format/collision.md`.
+
+## T22 – Minimod mit beweglichen Kollisionen (offen, in-game)
+
+`cargo run --release -p scene --example make_t22` erzeugt `tests/T22_mod_dynamic/FS25_betterGE_dynamicTest/`. Alle `tm`/`cm`
+sind von Better GE gekocht. Vor dem Test nicht im GE speichern, er kocht sonst neu (T21c).
+1. **Einzelner Sack** (Dynamic, neuer Quader): fällt, liegt ruhig, lässt sich schieben und umkippen?
+2. **Doppelsack** (Verbindung): Der zweite Sack hat nur über sein Verbindungskind eine Kollision. Blockiert er, und bewegen
+   sich beide als ein Stück? Schwerpunkt kommt aus dem `cm`, nicht aus der XML.
+3. **Geräteschuppen** (Türen Kinematic, Trigger; `cm` bitgleich zum Basegame): Taste nur in der Nähe, Türen blockieren?
+4. Fehler oder Warnungen zur Mod im `log.txt`?
+
+Die Quader reichen bis zum Boden, Gabeln passen deshalb nicht unter die Säcke.
