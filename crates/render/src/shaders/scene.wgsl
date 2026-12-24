@@ -83,7 +83,9 @@ fn stars(ray: vec3f) -> f32 {
 // Himmel der Umgebungsvorschau: Umgebungsbild der Uhrzeit, davor Sterne, Mond, Sonne, Wolken und Höhennebel.
 fn preview_sky(ray: vec3f, cloud_uv: vec2f, footprint: f32) -> vec3f {
     let up = smoothstep(-0.02, 0.03, ray.y);
-    var c = sky_radiance(ray);
+    // Unter dem Horizont ohne Gelände: der verwischte Boden des Umgebungsbildes
+    let ground = sky_ambient(vec3f(0.0, -1.0, 0.0));
+    var c = mix(ground, sky_radiance(ray), smoothstep(-0.12, 0.0, ray.y));
     let sun = disc(ray, cam.sun_disc.xyz, 0.017);
     let moon = disc(ray, cam.moon_disc.xyz, 0.016);
     let low = smoothstep(0.0, 0.30, cam.sun_disc.y);
@@ -270,7 +272,7 @@ struct RainOut {
 };
 
 fn rain_radius(layer: u32) -> f32 {
-    return 2.5 * exp2(f32(layer) * 1.2);
+    return 4.0 * exp2(f32(layer) * 1.1);
 }
 
 @vertex
@@ -302,19 +304,19 @@ fn fs_rain(in: RainOut) -> @location(0) vec4f {
     let shift = cloud_hash(vec2<i32>(column, i32(in.layer) * 131 + 17));
     let v = (dot(ray, down) * r / reach + dot(cam.position.xyz, down) - time * speed) / height + shift * 37.0;
     let cell = vec2<i32>(column, i32(floor(v)) * 8 + i32(in.layer));
-    let present = step(cloud_hash(cell), cam.rain.w * 0.9);
+    let present = step(cloud_hash(cell), cam.rain.w * select(0.8, 0.45, flakes));
     var q = vec2f(fract(u), fract(v)) - vec2f(0.2 + 0.6 * cloud_hash(cell + vec2<i32>(311, 5)), 0.5);
     let px = pixel * columns * 0.16 / reach + 0.001;
     var a = 0.0;
     if (flakes) {
         q.x += 0.18 * sin(time * (1.0 + 2.0 * shift) + shift * 6.28) * min(cam.rain_kind.y * 3.0, 1.0);
-        let size = 0.05 + 0.05 * cloud_hash(cell + vec2<i32>(7, 77));
+        let size = 0.025 + 0.03 * cloud_hash(cell + vec2<i32>(7, 77));
         a = 0.85 * (1.0 - smoothstep(size * 0.4, size + px, length(q * vec2f(0.3 / height, 1.0))));
     } else {
         let half_length = clamp(speed / 60.0 / height * 2.5, 0.05, 0.45);
-        a = 0.32 * (1.0 - smoothstep(0.0, 0.035 + px, abs(q.x))) * (1.0 - smoothstep(half_length * 0.5, half_length, abs(q.y)));
+        a = 0.22 * (1.0 - smoothstep(0.0, 0.02 + px, abs(q.x))) * (1.0 - smoothstep(half_length * 0.5, half_length, abs(q.y)));
         // Unter Pixelbreite dünner statt breiter
-        a *= min(0.07 / (0.035 + px), 1.0);
+        a *= min(0.05 / (0.02 + px), 1.0);
     }
     // Entlang der Fallrichtung laufen die Spalten zusammen.
     a *= present * smoothstep(0.25, 0.6, reach);

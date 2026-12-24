@@ -1372,12 +1372,8 @@ impl BetterGeApp {
             map.attach_shared_heightmap(t.heights.clone());
         }
         self.active_camera = install_camera(&mut map, &mut self.panels.viewport.camera);
-        if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
-            let c = &mut self.panels.viewport.camera;
-            c.position = scene::glam::Vec3::new(x, y, z);
-            c.yaw = yaw.to_radians();
-            c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
-            c.roll = 0.0;
+        if let Some(c) = self.start_camera.take() {
+            self.place_camera(c);
         }
         self.panels.scenegraph.reset();
         self.panels.object_clipboard = None;
@@ -2046,6 +2042,14 @@ impl BetterGeApp {
         ctx.request_repaint();
     }
 
+    fn place_camera(&mut self, [x, y, z, yaw, pitch]: [f32; 5]) {
+        let c = &mut self.panels.viewport.camera;
+        c.position = scene::glam::Vec3::new(x, y, z);
+        c.yaw = yaw.to_radians();
+        c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
+        c.roll = 0.0;
+    }
+
     /// Eingabeskript (nur mit `--ui-script`): Bilder speichern, am Ende beenden.
     fn run_ui_script(&mut self, ctx: &egui::Context) {
         if self.ui_script.is_none() {
@@ -2069,6 +2073,7 @@ impl BetterGeApp {
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
             crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
             crate::ui_script::Request::Python(code) => self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)),
+            crate::ui_script::Request::Camera(c) => self.place_camera(c),
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -72,7 +72,7 @@ fn header(ui: &mut egui::Ui, env: &mut EnvironmentState, theme: &Theme) {
     );
     let (text, path) = match &env.source {
         Source::Map(p) => ("Werte aus der environment.xml der Map".to_string(), Some(p)),
-        Source::Basegame(p) => ("Die Map hat keine environment.xml. Es gelten die Werte von mapUS, speichern geht nicht.".to_string(), Some(p)),
+        Source::Basegame(p) => ("Werte aus dem Spielordner, nur lesbar. Zum Bearbeiten braucht der Mod eine eigene environment.xml.".to_string(), Some(p)),
         _ => ("Keine environment.xml gefunden. Es gelten eingebaute Werte.".to_string(), None),
     };
     let own = matches!(env.source, Source::Map(_));
@@ -81,8 +81,9 @@ fn header(ui: &mut egui::Ui, env: &mut EnvironmentState, theme: &Theme) {
     let mut hint: Vec<String> = path.map(|p| p.display().to_string()).into_iter().collect();
     hint.extend(env.problems.iter().cloned());
     r.on_hover_text(hint.join("\n"));
-    if own && !env.problems.is_empty() {
-        ui.label(RichText::new(format!("{} {} Problem(e) in der Datei", icons::WARNING, env.problems.len())).small().color(theme.warn.c()))
+    if let Some(first) = env.problems.first() {
+        let more = if env.problems.len() > 1 { format!(" (und {} weitere)", env.problems.len() - 1) } else { String::new() };
+        ui.add(egui::Label::new(RichText::new(format!("{} {first}{more}", icons::WARNING)).small().color(theme.warn.c())).wrap())
             .on_hover_text(env.problems.join("\n"));
     }
 }
@@ -143,13 +144,17 @@ fn time_group(ui: &mut egui::Ui, st: &mut EnvironmentPanel, env: &mut Environmen
 fn preset_combo(ui: &mut egui::Ui, id: &str, width: f32, names: &[String], none: bool, value: &mut String) -> bool {
     let before = value.clone();
     let text = if value.is_empty() { "keine" } else { value.as_str() }.to_string();
-    egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(text).show_ui(ui, |ui| {
-        if none {
-            ui.selectable_value(value, String::new(), "keine");
-        }
-        for n in names {
-            ui.selectable_value(value, n.clone(), n);
-        }
+    ui.scope(|ui| {
+        // Sonst macht ein langer Name das Feld breiter als seine Hälfte.
+        ui.set_max_width(width);
+        egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(text).show_ui(ui, |ui| {
+            if none {
+                ui.selectable_value(value, String::new(), "keine");
+            }
+            for n in names {
+                ui.selectable_value(value, n.clone(), n);
+            }
+        });
     });
     *value != before
 }

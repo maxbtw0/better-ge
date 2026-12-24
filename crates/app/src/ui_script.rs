@@ -6,6 +6,7 @@
 //! press 10 10 (Taste halten, danach `move`) | release 200 10
 //! type fendt grün | key Escape | key ctrl+Z | wait 30 | shot bild.png | quit
 //! view QuadOverdraw (Debug-Ansicht, Name wie in render::DebugView)
+//! camera 10 5 -20 90 -15 (x y z, Blickrichtung und Neigung in Grad wie bei --camera)
 //! py ge.setEnvironment(enabled=True, hour=6) (eine Zeile Python, Fehler stehen im Log)
 //! ```
 
@@ -20,6 +21,7 @@ enum Frame {
     Shot(PathBuf),
     View(render::DebugView),
     Python(String),
+    Camera([f32; 5]),
     Quit,
 }
 
@@ -36,6 +38,7 @@ pub enum Request {
     Screenshot,
     View(render::DebugView),
     Python(String),
+    Camera([f32; 5]),
     Quit,
 }
 
@@ -128,6 +131,10 @@ impl UiScript {
                 self.frames.push_back(Frame::Python(rest.into()));
                 self.idle(4);
             }
+            "camera" => {
+                self.frames.push_back(Frame::Camera(nums.try_into().ok()?));
+                self.idle(4);
+            }
             "quit" => self.frames.push_back(Frame::Quit),
             _ => return None,
         }
@@ -165,6 +172,10 @@ impl UiScript {
             Some(&Frame::View(view)) => {
                 self.frames.pop_front();
                 Request::View(view)
+            }
+            Some(&Frame::Camera(c)) => {
+                self.frames.pop_front();
+                Request::Camera(c)
             }
             Some(Frame::Python(code)) => {
                 let code = code.clone();

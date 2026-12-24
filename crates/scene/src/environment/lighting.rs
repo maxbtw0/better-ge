@@ -287,12 +287,12 @@ fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
-/// Mittlere Helligkeit einer Landschaft mit 20 % Rückstrahlung. Das Himmelslicht beträgt in den Umgebungsbildern von
+/// Mittlere Helligkeit einer Landschaft mit 14 % Rückstrahlung (Wald und Acker). Das Himmelslicht beträgt in den Umgebungsbildern von
 /// mapUS zu jeder Tageszeit rund 17 % des Hauptlichts über der Atmosphäre, unter Wolken bis zum Anderthalbfachen.
 /// Ersetzt die Messung am fertigen Bild, damit sich die Belichtung beim Schwenken nicht ändert. [H]
 fn scene_luminance(extraterrestrial: Vec3, light: Vec3, height: f32, cloud_light: f32) -> f32 {
     let sky = 0.17 * luminance(extraterrestrial) * (1.5 - 0.5 * cloud_light);
-    0.2 * (sky + luminance(light) * height.max(0.0))
+    0.14 * (sky + luminance(light) * height.max(0.0))
 }
 
 /// Belichtungsfaktor: die Szene auf die mittlere Helligkeit `key` bringen, höchstens um `min` bis `max` Blendenstufen. [H]
@@ -325,6 +325,19 @@ pub struct LightState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Übersicht zum Nachsehen: `cargo test -p scene --lib light_table -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "nur Ausgabe"]
+    fn light_table() {
+        let path = crate::PathConfig::default().data_dir.join("maps/mapUS/config/environment.xml");
+        let (l, _) = Lighting::read(&crate::document::load_xml(&path).unwrap(), |_| None);
+        for i in 0..48 {
+            let h = i as f32 / 2.0;
+            let s = l.at(h, 196, 40.6, 1.0);
+            println!("{h:4.1} Kurve {:5.2} Sonne {:5} Licht {:.4} Höhe {:5.2} Sonnenhöhe {:5.2} Belichtung {:7.2} {:?}", s.curve_hour, s.is_sun, luminance(s.color), s.light.y, s.sun.y, s.exposure, l.auto_exposure.at(s.curve_hour));
+        }
+    }
 
     #[test]
     fn curves_interpolate_and_jump() {

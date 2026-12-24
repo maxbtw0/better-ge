@@ -182,7 +182,7 @@ pub enum Source {
     Pending,
     /// Datei der Map.
     Map(PathBuf),
-    /// Ersatz aus dem Basegame, nicht speicherbar.
+    /// Datei im Spielordner, nur lesbar: die der Map oder ein Ersatz.
     Basegame(PathBuf),
     /// Eigene Standardwerte.
     Builtin,
@@ -454,7 +454,8 @@ impl MapDocument {
         match crate::fields::config::find_map_config(self, "environment") {
             Some((map_xml, path)) => match EnvironmentXml::load(&path) {
                 Ok(xml) => {
-                    st.source = Source::Map(path);
+                    // Eine Kopie einer Basegame-Map benutzt die geschützte Datei im Spielordner.
+                    st.source = if paths.is_protected(&path) { Source::Basegame(path) } else { Source::Map(path) };
                     st.set_xml(xml, &paths, &map_xml);
                 }
                 Err(e) => st.problems.push(e.to_string()),

@@ -327,10 +327,10 @@ fn specular_occlusion(ndv: f32, ao: f32, rough: f32) -> f32 {
     return clamp(pow(ndv + ao + 0.000001, rough * rough) - 1.0 + ao, 0.0, 1.0);
 }
 
-// Himmel aus dem Umgebungsbild der Uhrzeit. Am Horizont steht dort eine Baumreihe (bis 15° hoch), deshalb wird der
+// Himmel aus dem Umgebungsbild der Uhrzeit. Am Horizont steht dort eine Baumreihe (bis 18° hoch), deshalb wird der
 // Himmel darüber nach unten gezogen. `lod` verwischt.
 fn probe_sky(dir: vec3f, lod: f32) -> vec3f {
-    let y = 0.27 + 0.73 * clamp(dir.y, 0.0, 1.0);
+    let y = 0.33 + 0.67 * clamp(dir.y, 0.0, 1.0);
     let side = dir.xz / max(length(dir.xz), 1e-4) * sqrt(1.0 - y * y);
     return textureSampleLevel(env_map, env_smp, vec3f(side.x, y, side.y), lod).rgb;
 }
