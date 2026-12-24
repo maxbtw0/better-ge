@@ -6,6 +6,8 @@
 //! Lage der Raster (wie `fields::paint::sample`): Heightmap-Texel `px` liegt bei `x = min + px · unitsPerPixel`
 //! (Eckpunkte), Weight-/Plane-Texel haben ihr Zentrum bei `x = min + (px + 0,5) · Größe/n`.
 
+pub mod area;
+
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 use terrain::weights::{FALLBACK_INDEX, SLOTS};

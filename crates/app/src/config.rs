@@ -353,12 +353,12 @@ pub fn detect_fs22(game: &Path) -> PathBuf {
 
 /// Ordner der Einstellungen (`%APPDATA%/bettereditor`).
 pub fn config_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("bettereditor"))
+    crate::background::dir("config").or_else(|| dirs::config_dir().map(|d| d.join("bettereditor")))
 }
 
 /// Ordner für Logs, Absturzberichte usw. (`%LOCALAPPDATA%/betterGE/<name>`).
 pub fn local_dir(name: &str) -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("betterGE").join(name)
+    crate::background::dir("local").unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("betterGE")).join(name)
 }
 
 /// Pfad der Konfigurationsdatei. `BETTEREDITOR_CONFIG` überschreibt ihn (Tests/Benchmarks, ohne die

@@ -172,14 +172,35 @@ fn standard_scripts_are_complete_and_unique() {
         names,
         [
             "Array Tool",
+            "Auto Normal Specular",
             "Check Clip Distances",
+            "Copies to Placeholders",
+            "Create Fields from XML",
             "Export i3d Mapping",
             "Make Visible (incl. Children)",
             "Place Objects on Terrain",
+            "Print Coordinates",
             "Random Rotation",
+            "Rename Numbered",
+            "Scatter Foliage by Info Layer",
             "Set Clip Distance",
         ]
     );
+    let [splines] = &tree.folders[..] else { panic!("{:?}", tree.folders) };
+    assert_eq!(splines.name, "Splines");
+    assert_eq!(
+        splines.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        [
+            "Export Spline",
+            "Fence and Power Line",
+            "Paint Foliage and Info Layer by Spline",
+            "Paint Ground Texture by Spline",
+            "Parallel Spline",
+            "Place Objects along Spline",
+            "Terrain Height by Spline",
+        ]
+    );
+    assert!(splines.scripts.iter().all(|s| s.is_builtin() && !s.description.is_empty()));
     assert!(tree.scripts.iter().all(|s| s.is_builtin() && !s.description.is_empty()));
 }
 

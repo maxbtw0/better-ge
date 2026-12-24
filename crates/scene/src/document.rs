@@ -66,6 +66,8 @@ pub struct SaveReport {
     pub shapes: Option<PathBuf>,
     /// Shapes were re-encoded because they were modified (otherwise copied or untouched).
     pub shapes_encoded: bool,
+    /// An den neuen Ort kopierte Animationsdatei (`.anim`).
+    pub animation: Option<PathBuf>,
     /// Relative `<File>` references that do not exist relative to the new location (save-as to another
     /// directory does not copy terrain/textures).
     pub missing_relative_files: Vec<String>,
@@ -2206,6 +2208,7 @@ impl MapDocument {
                 return Err(SceneError::ProtectedPath(p.clone()));
             }
         }
+        let animation = self.animation_save_plan(&target, renamed)?;
         // Data Planes zuerst (prüft den Schreibschutz aller Ziele, bevor etwas geschrieben wird).
         let raster_plan = self.raster_save_plan(&new_base)?;
         let planes_written = self.save_planes(&new_base)?;
@@ -2215,16 +2218,20 @@ impl MapDocument {
         }
         // encode first, then write
         // Storage paths are not user edits. Keep the original link until both writes succeed.
-        let bytes = if let Some((el, name)) = &shape_link {
-            let old = self.doc.raw_node(*el);
-            self.doc.set(*el, "externalShapesFile", name);
-            let result = self.doc.to_bytes();
-            self.doc.restore_raw_node(*el, old);
-            result
-        } else {
-            self.doc.to_bytes()
+        let links: Vec<(NodeId, &str, String)> = shape_link
+            .into_iter()
+            .map(|(el, name)| (el, "externalShapesFile", name))
+            .chain(animation.link.into_iter().map(|(el, name)| (el, "externalAnimFile", name)))
+            .collect();
+        let old: Vec<_> = links.iter().map(|(el, ..)| (*el, self.doc.raw_node(*el))).collect();
+        for (el, attr, name) in &links {
+            self.doc.set(*el, attr, name);
         }
-        .map_err(|e| SceneError::Invalid(format!("encoding: {e}")))?;
+        let result = self.doc.to_bytes();
+        for (el, raw) in old {
+            self.doc.restore_raw_node(el, raw);
+        }
+        let bytes = result.map_err(|e| SceneError::Invalid(format!("encoding: {e}")))?;
         let shapes_bytes = match &shapes_plan {
             Some((_, true)) => Some(
                 self.shapes
@@ -2234,6 +2241,10 @@ impl MapDocument {
                     .map_err(|e| SceneError::Shapes { path: shapes_plan.as_ref().unwrap().0.clone(), source: e })?,
             ),
             _ => None,
+        };
+        let animation_bytes = match &animation.copy {
+            Some((from, _)) => Some(std::fs::read(from).map_err(|e| io_err(from, e))?),
+            None => None,
         };
         write_atomic(&target, &bytes)?;
         let mut report = SaveReport { i3d: target.clone(), planes: planes_written, rasters: rasters_written, cooked, ..Default::default() };
@@ -2256,14 +2267,21 @@ impl MapDocument {
         } else if let Some(r) = self.shapes_file_ref() {
             self.shapes_source = Some(self.paths.resolve(&new_base, &r));
         }
-        if let Some((el, name)) = shape_link {
-            self.doc.set(el, "externalShapesFile", &name);
+        if let Some(((_, to), bytes)) = animation.copy.zip(animation_bytes) {
+            write_atomic(&to, &bytes)?;
+            report.animation = Some(to);
+        }
+        for (el, attr, name) in links {
+            self.doc.set(el, attr, &name);
         }
         for f in &self.tables.files {
             let rel = !f.filename.starts_with("$data") && !Path::new(&f.filename).is_absolute();
             if rel && !new_base.join(&f.filename).exists() {
                 report.missing_relative_files.push(f.filename.clone());
             }
+        }
+        if let Some(name) = self.animation_file_missing(&new_base) {
+            report.missing_relative_files.push(name);
         }
         let moved = self.i3d_path.as_deref().is_none_or(|p| !same_file(p, &target));
         if !moved {

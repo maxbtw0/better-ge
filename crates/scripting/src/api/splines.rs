@@ -12,7 +12,7 @@ fn spline(c: &Context<'_>, n: usize) -> PyResult<(NodeId, Spline, Mat4)> {
     Ok((id, s.clone(), frame(c, Some(n))?))
 }
 
-fn curve(c: &Context<'_>, n: usize) -> PyResult<Curve> {
+pub(super) fn curve(c: &Context<'_>, n: usize) -> PyResult<Curve> {
     let (_, s, world) = spline(c, n)?;
     Ok(Curve::of(&s, |p| world.transform_point3(p)))
 }
@@ -166,6 +166,34 @@ fn sample_spline(n: usize, spacing: f32, start: f32) -> PyResult<Vec<(V3, V3)>> 
     })
 }
 
+/// `[(Position, Richtung), …]` an beliebigen Abständen vom Anfang, viel schneller als einzeln.
+#[pyfunction(name = "sampleSplineAt")]
+fn sample_spline_at(n: usize, distances: Vec<f32>) -> PyResult<Vec<(V3, V3)>> {
+    if distances.iter().any(|d| !d.is_finite()) {
+        return Err(PyValueError::new_err("Abstände müssen endliche Zahlen sein"));
+    }
+    ctx(|c| Ok(curve(c, n)?.sample(&distances).into_iter().map(|(p, d)| (v3(p), v3(d))).collect()))
+}
+
+/// Abstand jedes Punkts aus `getSplinePoints` vom Anfang.
+#[pyfunction(name = "getSplinePointDistances")]
+fn get_spline_point_distances(n: usize) -> PyResult<Vec<f32>> {
+    ctx(|c| Ok(curve(c, n)?.ep_distances()))
+}
+
+/// Punkte paralleler Splines als `[(Punkte, geschlossen), …]`, `offset` nach rechts (negativ: links).
+#[pyfunction(name = "getParallelSplinePoints")]
+#[pyo3(signature = (n, offset, spacing=5.0))]
+fn get_parallel_spline_points(n: usize, offset: f32, spacing: f32) -> PyResult<Vec<(Vec<V3>, bool)>> {
+    if !offset.is_finite() || spacing.is_nan() || spacing <= 0.0 {
+        return Err(PyValueError::new_err("offset muss endlich, spacing größer als 0 sein"));
+    }
+    ctx(|c| {
+        let parts = scene::brush::area::parallel(&curve(c, n)?, offset, spacing);
+        Ok(parts.into_iter().map(|(p, closed)| (p.into_iter().map(v3).collect(), closed)).collect())
+    })
+}
+
 /// Nächster Punkt der Kurve als `(Abstand vom Anfang, Position)`.
 #[pyfunction(name = "getNearestSplinePoint")]
 fn get_nearest_spline_point(n: usize, x: f32, y: f32, z: f32) -> PyResult<(f32, V3)> {
@@ -177,5 +205,6 @@ fn get_nearest_spline_point(n: usize, x: f32, y: f32, z: f32) -> PyResult<(f32, 
 
 functions!(
     create_spline, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
-    get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point,
+    get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point, sample_spline_at,
+    get_spline_point_distances, get_parallel_spline_points,
 );

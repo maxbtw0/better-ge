@@ -15,6 +15,7 @@ use scene::{MapDocument, NodeId, SceneError};
 
 use super::widgets::{self, group, Message, Thumb, Thumbs, FOOTER_BUTTON};
 use crate::dialog::bar;
+use crate::file_dialog::FileDialog;
 use crate::theme::Theme;
 
 const LABEL_WIDTH: f32 = 112.0;
@@ -175,7 +176,7 @@ fn file_row(ui: &mut egui::Ui, st: &mut ModDataState, map: &MapDocument, label: 
 /// Datei im Mod wählen; außerhalb ist nicht erlaubt, weil der Verweis sonst nur auf diesem PC gilt.
 fn pick_file(st: &mut ModDataState, map: &MapDocument, title: &str, ext: &[&str]) -> Option<String> {
     let m = map.mod_data()?;
-    let dialog = rfd::FileDialog::new().set_title(title).add_filter(ext.join(", "), ext);
+    let dialog = FileDialog::new().set_title(title).add_filter(ext.join(", "), ext);
     let file = crate::file_dialog::with_dir(dialog, m.root()).pick_file()?;
     let r = m.reference(&file);
     if r.is_none() {
@@ -572,6 +573,9 @@ fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: 
 
 /// XML im Standardprogramm öffnen, alles andere im Explorer markieren (eine i3d würde sonst den GIANTS Editor starten).
 pub fn open_file(path: &Path) -> std::io::Result<()> {
+    if crate::background::blocked("Datei im Explorer") {
+        return Ok(());
+    }
     let native = crate::file_dialog::native_dir(path);
     let mut cmd = std::process::Command::new("explorer");
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
@@ -678,7 +682,7 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
 /// Ziel wählen und im Hintergrund packen. Eine vorhandene ZIP bestätigt der Nutzer im Dateidialog.
 fn pack(ctx: &egui::Context, st: &mut ModDataState, map: &MapDocument) {
     let Some(m) = map.mod_data() else { return };
-    let dialog = rfd::FileDialog::new().set_title("Mod als ZIP speichern").add_filter("ZIP", &["zip"]).set_file_name(format!("{}.zip", m.name()));
+    let dialog = FileDialog::new().set_title("Mod als ZIP speichern").add_filter("ZIP", &["zip"]).set_file_name(format!("{}.zip", m.name()));
     let Some(target) = crate::file_dialog::with_dir(dialog, m.root().parent().unwrap_or(m.root())).save_file() else { return };
     if let Err(e) = scene::new_mod::check_name(&target.file_stem().unwrap_or_default().to_string_lossy()) {
         return st.status.fail(format!("ZIP nicht gepackt. {e}"));

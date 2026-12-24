@@ -187,6 +187,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "app"
 version = "0.1.0"
 dependencies = [
@@ -3219,6 +3226,7 @@ dependencies = [
 name = "scene"
 version = "0.1.0"
 dependencies = [
+ "anim",
  "collision",
  "glam",
  "i3dxml",

@@ -21,7 +21,7 @@ const EXTERNAL_DIR: &str = "files";
 pub struct Installed {
     /// Die i3d am Ziel.
     pub file: PathBuf,
-    /// Neu angelegte Szenen (`.i3d`, `.shapes`).
+    /// Neu angelegte Szenen (`.i3d`, `.shapes`, `.anim`).
     scenes: Vec<PathBuf>,
 }
 
@@ -98,6 +98,7 @@ impl Plan<'_> {
             .filter_map(|n| match doc.tag(n) {
                 "File" => Some((n, "filename")),
                 "Shapes" => Some((n, "externalShapesFile")),
+                "Animation" => Some((n, "externalAnimFile")),
                 _ => None,
             })
             .collect();
@@ -204,7 +205,7 @@ pub fn install(file: &Path, target_dir: &Path, paths: &PathConfig) -> Result<Ins
             Content::Copy(src) => std::fs::copy(src, &to).map(|_| ()).map_err(|e| io(src, e))?,
             Content::Bytes(b) => crate::write_atomic(&to, b)?,
         }
-        if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("i3d") || e.eq_ignore_ascii_case("shapes")) {
+        if to.extension().is_some_and(|e| ["i3d", "shapes", "anim"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
             scenes.push(to);
         }
     }

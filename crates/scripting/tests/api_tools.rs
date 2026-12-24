@@ -188,6 +188,36 @@ ge.setSelection([])
 }
 
 #[test]
+fn areas_check_their_options_and_leave_no_overlap() {
+    let (dir, mut map) = terrain_map("scripting-areas");
+    exec(
+        &mut map,
+        "s = ge.createSpline([(-20, 5, 0), (20, 5, 0)], linear=True)
+assert near([p[0] for p, _ in ge.sampleSplineAt(s, [0, 12.5, 99])], [-20, -7.5, 20]) and ge.getSplinePointDistances(s) == [0, 40]
+points, closed = ge.getParallelSplinePoints(s, -2)[0]
+assert not closed and all(near(a, b) for a, b in zip(points, [(-20, 5, -2), (20, 5, -2)])), points
+assert ge.shapeTerrainAlongSpline(s, 4, limit='lower') == 0 and ge.shapeTerrainAlongSpline([s], 4, 2) > 200
+# Aneinandergrenzende Anteile: jedes Pixel genau einmal
+band = dict(splines=s, outer=5, patch=1.5, seed=9)
+n = ge.paintDataPlaneArea('farmlands', 1, share=(0, 0.3), **band)
+assert n + ge.paintDataPlaneArea('farmlands', 2, share=(0.3, 1), **band) == 160 * 40, n
+assert ge.paintDataPlaneArea('farmlands', 4, onPlane=[('farmlands', None, 1)]) == n
+assert ge.paintDataPlaneArea('farmlands', 9, notOnPlane=[('farmlands', None, None)]) == 256 * 256 - 160 * 40
+assert ge.paintDataPlaneArea('farmlands', 9, remove=True, side='left', splines=s, inner=5, outer=6) == 160 * 4
+for bad in (dict(outer=0), dict(outer=3, side='oben'), dict(outer=3, breite=1), dict(outer=3, share=(1, 0)), dict(outer=3, onPlane=[('farmlands', 'Low', None)])):
+    assert fails(ge.paintDataPlaneArea, 'farmlands', 1, splines=s, **bad), bad
+assert fails(ge.shapeTerrainAlongSpline, s, -1) and fails(ge.shapeTerrainAlongSpline, s, 4, limit='x') and fails(ge.getParallelSplinePoints, s, 1, 0)
+f = ge.createField([(0, 0), (10, 0), (10, 10), (0, 10)], 'field77')
+assert ge.getFields() == [f] and ge.getName(f) == 'field77' and near(ge.getFieldPoints(f)[2], (10, 0, 10)) and fails(ge.getFieldPoints, s)
+assert ge.getMapPath().endswith('/t.i3d') and ge.resolvePath('data/dem.png') == ge.getMapPath()[:-5] + 'data/dem.png'
+",
+    );
+    assert!(map.undo() && !map.can_undo());
+    assert!(map.heightmap().unwrap().data.iter().all(|&v| v == 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn objects_have_typed_properties_physics_and_user_attributes() {
     let mut map = doc();
     exec(
