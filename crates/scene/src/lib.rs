@@ -21,6 +21,7 @@
 //! Design for bindings: no lifetimes in public core types, everything addressed by [`NodeId`]
 //! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
 
+pub mod animation;
 pub mod asset_catalog;
 pub mod asset_files;
 pub mod attribute_transfer;
@@ -53,6 +54,7 @@ pub mod brush;
 pub mod placeable;
 pub mod roads;
 
+pub use animation::ClipBinding;
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr, UserAttrEdit};
 pub use clipboard::SceneClipboard;
 pub use command::{ChangeSet, Command, CommandOutput};

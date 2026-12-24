@@ -10,7 +10,7 @@ Phase 0 (Formate) abgeschlossen, **Phase 1/2 (Rust-Backend + Editor-App)** in Ar
 Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python-API).
 
 ## Struktur
-- `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain` (Formate), `collision` (tm/cm-Cooking, Bullet-Port),
+- `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain`, `anim` (Formate), `collision` (tm/cm-Cooking, Bullet-Port),
   `scene` (Dokumentmodell, Undo, Cooking beim Speichern), `assets`
   (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `bridge` (Blender-Brücke + Add-on unter
   `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock).
@@ -24,6 +24,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   `cipher.py` (Stream-Cipher), `container.py` (Header/Entities, load/save), `parse.py` / `write.py` (Entity-Payloads),
   `roundtrip.py`, `scan.py`, `rebuild_test.py` (Verifikation).
 - `research/terrain/` – GRLE- und GDM-Codec (byte-identisch zum Basegame).
+- `research/anim/` – Leser/Schreiber für `.i3d.anim`, Prüfung mit `research/anim_check.py`.
 - `research/i3dxml/` – verlustfreier i3d-XML-Reader/Writer + kanonische GE-Formatregeln.
 - `research/*.py` – Analyse-/Verifikationsskripte (scan_all = Shapes-Sweep übers Basegame, terrain_roundtrip, gdm_roundtrip).
 - `samples/` – aus dem Basegame kopierte Referenzdateien (gitignored).

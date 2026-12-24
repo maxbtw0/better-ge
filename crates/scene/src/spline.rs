@@ -80,6 +80,14 @@ impl Curve {
         Curve::new(s.kind, s.is_closed(), &cvs)
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    pub fn is_linear(&self) -> bool {
+        self.kind == SplineKind::Linear
+    }
+
     pub fn segments(&self) -> usize {
         match self.kind {
             SplineKind::Linear => self.q.len().saturating_sub(1),
