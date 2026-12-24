@@ -490,3 +490,43 @@ except RuntimeError:
     assert!(map.undo() && map.placed_nodes().is_empty() && map.boundary().is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn icons_are_ordered_with_checked_options() {
+    let dir = std::env::temp_dir().join(format!("bettereditor-py-icon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("alt.dds"), b"x").unwrap();
+    let folder = dir.to_string_lossy().replace('\\', "/");
+    let mut map = doc();
+    exec(
+        &mut map,
+        &format!(
+            r#"
+d = "{folder}"
+cube = ge.createObject("cube")
+assert ge.renderIcon(d + "/neu.dds").endswith("/neu.dds")
+ge.renderIcon(d + "/icon.png", cube, kind="mod", cameraY=-200, margin=12, size=256, background=(10, 20, 30))
+ge.renderIcon(d + "/alt.dds", [cube], overwrite=True, background=None)
+try:
+    ge.renderIcon(d + "/alt.dds")
+    raise AssertionError("ohne Rückfrage überschrieben")
+except RuntimeError as e:
+    assert "gibt es schon" in str(e)
+assert fails(ge.renderIcon, d + "/a.jpg") and fails(ge.renderIcon, d + "/a.dds", 99999)
+assert fails(ge.renderIcon, d + "/a.dds", kind="quatsch") and fails(ge.renderIcon, d + "/a.dds", cameraZ=3)
+"#
+        ),
+    );
+    let jobs = scripting::take_icon_jobs();
+    assert_eq!(jobs.len(), 3);
+    assert!(jobs[0].nodes.is_empty() && jobs[0].options == scene::icon::IconOptions::default());
+    let o = &jobs[1].options;
+    assert_eq!((o.camera_y, o.margin, o.size, o.center, o.dds, o.png), (-200.0, 12.0, 256, true, false, true));
+    assert_eq!((o.backdrop.clone(), jobs[1].nodes.len()), (scene::icon::Backdrop::Color([10, 20, 30]), 1));
+    assert!(jobs[2].overwrite && scripting::take_icon_jobs().is_empty());
+    // Ein gescheitertes Skript bestellt nichts
+    let script = Script::from_source(format!("import betterGE as ge\nge.renderIcon('{folder}/x.dds')\nraise ValueError()"), "test", None);
+    assert!(run(&script, Context { map: &mut map, terrain_height: None }).is_err());
+    assert!(scripting::take_icon_jobs().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

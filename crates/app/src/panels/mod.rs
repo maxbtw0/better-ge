@@ -7,6 +7,7 @@ pub mod console;
 pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
+pub mod icons;
 pub mod map_check;
 pub mod map_placeables;
 pub mod material;
@@ -22,7 +23,7 @@ pub mod widgets;
 
 use eframe::egui;
 use egui_dock::{NodePath, TabViewer};
-use egui_phosphor::regular as icons;
+use egui_phosphor::regular as symbols;
 
 use crate::actions;
 use crate::keybinds::{Command, Keybinds};
@@ -73,6 +74,7 @@ pub struct PanelState {
     pub asset_browser: asset_browser::AssetBrowserState,
     pub mod_data: mod_data::ModDataState,
     pub animation: animation::AnimationState,
+    pub icons: icons::IconsState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
     pub map_check: map_check::MapCheckState,
     pub map_placeables: map_placeables::MapPlaceablesState,
@@ -227,6 +229,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
             Tab::MapPlaceables => map_placeables::ui(ui, &mut st.map_placeables, st.open.as_mut(), &st.theme, self.requests),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
+            Tab::Icons => icons::ui(ui, &mut st.icons, st.open.as_mut(), &st.theme),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();
                 placeable_toolkit::ui(ui, &mut st.placeable_toolkit, &mut st.viewport.placeables, st.open.as_mut(), &st.theme, self.requests, dragging)
@@ -239,7 +242,7 @@ impl TabViewer for EditorTabViewer<'_> {
             None => {
                 let r = ui.add_enabled(
                     self.multi_viewport,
-                    egui::Button::new(format!("{} In eigenes OS-Fenster lösen", icons::ARROW_SQUARE_OUT)),
+                    egui::Button::new(format!("{} In eigenes OS-Fenster lösen", symbols::ARROW_SQUARE_OUT)),
                 );
                 let r = if self.multi_viewport { r } else { r.on_disabled_hover_text("Backend unterstützt keine Multi-Viewports") };
                 if r.clicked() {
@@ -248,7 +251,7 @@ impl TabViewer for EditorTabViewer<'_> {
                 }
             }
             Some(id) => {
-                if ui.button(format!("{} Fenster wieder andocken", icons::ARROW_SQUARE_IN)).clicked() {
+                if ui.button(format!("{} Fenster wieder andocken", symbols::ARROW_SQUARE_IN)).clicked() {
                     self.requests.push(PanelRequest::Redock(id));
                     ui.close();
                 }

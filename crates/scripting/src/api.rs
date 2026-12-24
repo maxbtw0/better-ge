@@ -122,6 +122,10 @@
 //! | `setKeyframe(clip, n, time, translation=None, rotation=None, scale=None, set=None)` | setzen oder ändern; ohne Werte gilt die aktuelle Lage von `n` |
 //! | `moveKeyframe(clip, n, time, newTime, set=None)`, `deleteKeyframe(clip, n, time=None, set=None)` | verschieben, löschen (`time=None`: alle von `n`) |
 //! | `getAnimationPose(clip, time, set=None)` | `[(Node, Translation, Rotation, Skalierung), …]`, die Szene bleibt unverändert |
+//! | **Icons** | gezeichnet und gespeichert wird, sobald das Skript fertig ist; das Ergebnis steht im Log |
+//! | `renderIcon(path, nodes=None, kind="store", overwrite=False, …)` | Shop-Bild (`store`) oder Mod-Icon (`mod`) der Nodes samt Kindern bzw. der ganzen i3d; `path` endet auf `.dds` oder `.png`, relativ zur i3d. Gibt den vollen Pfad zurück |
+//! | Optionen zu `renderIcon` | `cameraY=-226`, `cameraX=-4`, `fov`, `light`, `lightSide`, `lightHeight`, `shadows`, `shadowStrength` (%), `center`, `autoHeight`, `margin` (%), `offset=(rechts, oben)` (%), `renderSize=2048`, `size=512`, `background` (`None` = durchsichtig, `(r, g, b)` oder Bilddatei) |
+//! | `getIconFiles()` | Icon-Dateien aus den XMLs des Mods zur offenen i3d als `[("store" oder "mod", Pfad), …]` |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -151,6 +155,8 @@ macro_rules! functions {
 mod areas;
 mod checks;
 mod fields;
+#[allow(non_snake_case)]
+pub(crate) mod icons;
 #[allow(non_snake_case)]
 mod animation;
 #[allow(non_snake_case)]
@@ -1154,6 +1160,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     fields::register(&m)?;
     checks::register(&m)?;
     placeables::register(&m)?;
+    icons::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;
