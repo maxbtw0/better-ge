@@ -33,17 +33,25 @@ impl TextureCaps {
 const BINDLESS_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 
+/// Fragment-Eingaben der Debug-Pipeline für die Dreiecksdichte.
+pub(crate) const DENSITY_VARYINGS: u32 = 18;
+
 /// Ergänzt einen Device-Deskriptor um die optionalen Features/Limits für Materialtexturen
 /// (nur was der Adapter kann). Für `egui_wgpu::WgpuSetupCreateNew::device_descriptor`.
 pub fn request_texture_features(adapter_features: wgpu::Features, adapter_limits: &wgpu::Limits, desc: &mut wgpu::DeviceDescriptor<'_>) {
     // INDIRECT_FIRST_INSTANCE: Shadow-Pässe zeichnen per multi_draw_indexed_indirect (sonst Einzel-Draws)
-    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE | wgpu::Features::PIPELINE_CACHE);
+    desc.required_features |= adapter_features & (wgpu::Features::TEXTURE_COMPRESSION_BC | BINDLESS_FEATURES | wgpu::Features::INDIRECT_FIRST_INSTANCE | wgpu::Features::PIPELINE_CACHE
+        // Debug-Ansichten Dreiecksdichte und Quad-Überzeichnung
+        | wgpu::Features::SHADER_BARYCENTRICS | wgpu::Features::PRIMITIVE_INDEX);
     // Geometrie-Arena (Map + ReferenceNodes) kann das WebGPU-Standardlimit von 256 MB pro Puffer übersteigen.
     desc.required_limits.max_buffer_size = desc.required_limits.max_buffer_size.max(adapter_limits.max_buffer_size);
     // Instanzdaten (192 Byte je Instanz): mapUS mit Referenzen ~720k Instanzen = 138 MB > Standardlimit 128 MB
     // pro Storage-Binding. DX12/Vulkan erlauben meist 2–4 GB.
     desc.required_limits.max_storage_buffer_binding_size =
         desc.required_limits.max_storage_buffer_binding_size.max(adapter_limits.max_storage_buffer_binding_size);
+    // Dreiecksdichte: 14 Werte des Mesh-Shaders + Baryzentrik (3) + Vorderseite (1)
+    desc.required_limits.max_inter_stage_shader_variables = desc.required_limits.max_inter_stage_shader_variables
+        .max(adapter_limits.max_inter_stage_shader_variables.min(DENSITY_VARYINGS));
     if adapter_features.contains(BINDLESS_FEATURES) {
         desc.required_limits.max_binding_array_elements_per_shader_stage =
             adapter_limits.max_binding_array_elements_per_shader_stage.min(MAX_TEXTURE_SLOTS.max(desc.required_limits.max_binding_array_elements_per_shader_stage));

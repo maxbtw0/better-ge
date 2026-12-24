@@ -5,6 +5,7 @@
 //! click 330 15 | rclick 330 15 | dclick 330 15 | move 10 10 | drag 10 10 200 10 | scroll 400 300 -120
 //! press 10 10 (Taste halten, danach `move`) | release 200 10
 //! type fendt grün | key Escape | key ctrl+Z | wait 30 | shot bild.png | quit
+//! view QuadOverdraw (Debug-Ansicht, Name wie in render::DebugView)
 //! ```
 
 use std::collections::VecDeque;
@@ -16,6 +17,7 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2};
 enum Frame {
     Events(Vec<Event>),
     Shot(PathBuf),
+    View(render::DebugView),
     Quit,
 }
 
@@ -30,6 +32,7 @@ pub struct UiScript {
 pub enum Request {
     None,
     Screenshot,
+    View(render::DebugView),
     Quit,
 }
 
@@ -109,6 +112,11 @@ impl UiScript {
             }
             "wait" => self.idle(*nums.first()? as usize),
             "shot" if !rest.is_empty() => self.frames.push_back(Frame::Shot(rest.into())),
+            "view" => {
+                let view = render::DebugView::ALL.into_iter().find(|v| format!("{v:?}") == rest)?;
+                self.frames.push_back(Frame::View(view));
+                self.idle(4);
+            }
             "quit" => self.frames.push_back(Frame::Quit),
             _ => return None,
         }
@@ -143,6 +151,10 @@ impl UiScript {
                 self.frames.pop_front();
                 Request::Screenshot
             }
+            Some(&Frame::View(view)) => {
+                self.frames.pop_front();
+                Request::View(view)
+            }
             Some(Frame::Quit) | None => Request::Quit,
             Some(Frame::Events(_)) => Request::None,
         }
@@ -167,5 +179,8 @@ mod tests {
         assert!(seen.iter().any(|e| matches!(e, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.command)));
         assert_eq!(s.waiting, Some("a.png".into()));
         assert!(UiScript::parse("click 10").is_err() && UiScript::parse("tanze").is_err());
+        let mut s = UiScript::parse("view QuadOverdraw").unwrap();
+        assert!(matches!(s.next(), Request::View(render::DebugView::QuadOverdraw)));
+        assert!(UiScript::parse("view Quatsch").is_err());
     }
 }

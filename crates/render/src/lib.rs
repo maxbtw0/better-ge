@@ -79,6 +79,22 @@ pub(crate) mod shaders {
 {}", mesh(bindless), include_str!("shaders/foliage.wgsl"))
     }
 
+    /// `base` (Mesh-, Terrain- oder Foliage-Shader) mit den Einstiegen `entries` der zählenden Debug-Ansichten.
+    /// `kind` = `renderer::debug_passes::PassKind`.
+    pub fn overdraw(base: &str, entries: &str, kind: u32) -> String {
+        let common = include_str!("shaders/overdraw.wgsl").replace("= 0u; // OVERDRAW_KIND", &format!("= {kind}u;"));
+        let (enable, common) = match kind {
+            0 => ("", common
+                .replace("// OVERDRAW_INPUT", "@builtin(barycentric_no_perspective) bary: vec3<f32>,")
+                .replace("// OVERDRAW_AREA", "let dx = dpdx(o.bary.xy);\n        let dy = dpdy(o.bary.xy);\n        area = 0.5 / max(abs(dx.x * dy.y - dx.y * dy.x), 1e-9);")),
+            1 => ("enable primitive_index;\n", common
+                .replace("// OVERDRAW_INPUT", "@builtin(primitive_index) prim: u32,")
+                .replace("// OVERDRAW_ID", "prim = o.prim;")),
+            _ => ("", common),
+        };
+        format!("{enable}{base}\n{common}\n{entries}")
+    }
+
     pub fn ocean(bindless: bool, msaa: bool) -> String {
         let depth = if msaa {
             "var water_depth: texture_depth_multisampled_2d;"
@@ -196,12 +212,31 @@ fn helper(in: I) -> u32 { return in.i; }
         let body = &src[src.find("fn debug_shade(").expect("debug_shade")..];
         for v in super::DebugView::ALL.iter().skip(1) {
             let n = *v as u32;
-            assert!(body.contains(&format!("case {n}u:")), "{v:?} ({n}) fehlt in debug_shade");
+            let found = body.lines().filter_map(|l| l.trim().strip_prefix("case ")?.split_once(':'))
+                .any(|(labels, _)| labels.split(',').any(|l| l.trim() == format!("{n}u")));
+            assert!(found, "{v:?} ({n}) fehlt in debug_shade");
         }
         let consts = src.lines().filter(|l| l.starts_with("const DBG_")).count();
         assert_eq!(consts, super::DebugView::ALL.len() - 1, "DBG_-Konstanten");
         assert!(src.contains("const DBG_TERRAIN_SLOPES: u32 = 19u;"));
         assert!(src.contains("const DBG_ALBEDO: u32 = 1u;"));
+    }
+
+    #[test]
+    fn overdraw_shaders_are_valid() {
+        let bindless = Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING;
+        for kind in 0..3 {
+            for b in [false, true] {
+                for (base, entries) in [
+                    (super::shaders::mesh(b), include_str!("shaders/overdraw_mesh.wgsl")),
+                    (super::shaders::terrain(b), include_str!("shaders/overdraw_terrain.wgsl")),
+                    (super::shaders::foliage(b), include_str!("shaders/overdraw_foliage.wgsl")),
+                ] {
+                    let caps = Capabilities::SHADER_BARYCENTRICS | Capabilities::PRIMITIVE_INDEX;
+                    validate_with(&super::shaders::overdraw(&base, entries, kind), if b { caps | bindless } else { caps });
+                }
+            }
+        }
     }
 
     #[test]

@@ -38,7 +38,7 @@ const GLOBALS: [(&str, &str, Ty); 19] = [
 ];
 
 /// Funktionen von `gsl_host.wgsl` für den Basisshader: GSL-Name, WGSL-Name, Parameter, Ergebnis.
-const FUNCTIONS: [(&str, &str, &[Ty], Ty); 26] = [
+const FUNCTIONS: [(&str, &str, &[Ty], Ty); 28] = [
     ("bgSkyReflection", "gsl_sky_reflection", &[F3, F3], F3),
     ("convertDepthToEyeZ", "gsl_eye_z", &[F1], F1),
     ("bgNormalize", "gsl_normalize", &[F3], F3),
@@ -59,6 +59,8 @@ const FUNCTIONS: [(&str, &str, &[Ty], Ty); 26] = [
     ("bgAmbientSpecular", "gsl_ambient_specular", &[F1], F3),
     ("bgFog", "gsl_fog", &[F3, F3, F1], F3),
     ("bgDebugValues", "gsl_debug_values", &[F3, F1, F1, F1], Ty::Void),
+    ("bgDebugExtra", "gsl_debug_extra", &[F1, F1, F1, F1, F1, F1], Ty::Void),
+    ("bgDebugCustom", "gsl_debug_custom", &[I1], BOOL),
     ("bgMaterialColor", "gsl_material_color", &[], F4),
     ("bgMaterialSpecular", "gsl_material_specular", &[], F3),
     ("bgNormalMaps", "gsl_normal_maps", &[], BOOL),

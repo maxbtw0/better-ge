@@ -22,6 +22,8 @@ pub struct RenderTarget {
     size: [u32; 2],
     sample_count: u32,
     msaa_color: Option<wgpu::TextureView>,
+    /// Die Einzelwerte der Kantenglättung nach dem Pass behalten (Quad-Überzeichnung liest sie im Blit).
+    pub(crate) keep_samples: bool,
     resolved: wgpu::Texture,
     resolved_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
@@ -39,7 +41,8 @@ pub struct BlitUniform {
     pub inv_proj: [[f32; 4]; 4],
     /// xy = Mittelpunkt der Pixel-Lupe (Pixel im Zielbild), z = Radius (Pixel), w = Vergrößerung.
     pub magnifier: [f32; 4],
-    /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv, z = Kontaktverschattung.
+    /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv, z = Kontaktverschattung (1 = im Bild, 2 = nur
+    /// die Verdeckung), w = Zählansicht (1 = Überzeichnung, 2 = Dreiecke je 2×2 Pixel).
     pub flags: [f32; 4],
 }
 
@@ -66,7 +69,7 @@ impl RenderTarget {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         );
         let msaa_color = (sample_count > 1).then(|| {
-            tex("viewport color msaa", HDR_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT)
+            tex("viewport color msaa", HDR_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
                 .create_view(&Default::default())
         });
         let depth = tex("viewport depth", DEPTH_FORMAT, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
@@ -74,6 +77,7 @@ impl RenderTarget {
             size,
             sample_count,
             msaa_color,
+            keep_samples: false,
             resolved_view: resolved.create_view(&Default::default()),
             resolved,
             depth_view: depth.create_view(&Default::default()),
@@ -146,7 +150,7 @@ impl RenderTarget {
                 resolve_target,
                 ops: wgpu::Operations {
                     load,
-                    store: if keep || resolve_target.is_none() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                    store: if keep || self.keep_samples || resolve_target.is_none() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -219,7 +223,7 @@ impl Blitter {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit.wgsl"),
             source: wgpu::ShaderSource::Wgsl(if msaa { Cow::Borrowed(code) } else {
-                Cow::Owned(code.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
+                Cow::Owned(code.replace("texture_depth_multisampled_2d", "texture_depth_2d").replace("texture_multisampled_2d", "texture_2d"))
             }),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -230,6 +234,16 @@ impl Blitter {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: msaa,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: msaa,
                     },
@@ -311,6 +325,10 @@ impl Blitter {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: target.blit_params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&target.depth_view) },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(target.msaa_color.as_ref().unwrap_or(&target.resolved_view)),
+                },
             ],
         })
     }

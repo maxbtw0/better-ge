@@ -182,6 +182,7 @@ impl BetterGeApp {
         config.theme().apply(ctx);
 
         let mut supports_wireframe = false;
+        let gpu_features = cc.wgpu_render_state.as_ref().map(|rs| rs.device.features()).unwrap_or_default();
         let mut textures = None;
         let gpu_health = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu_guard::install(&rs.device));
         let has_wgpu = match cc.wgpu_render_state.as_ref() {
@@ -237,6 +238,7 @@ impl BetterGeApp {
                 navigating: false,
                 show_polycount: config.show_polycount,
                 supports_wireframe,
+                gpu_features,
                 loading: None,
                 last_pick_ms: None,
                 gizmo: config.gizmo,
@@ -1996,6 +1998,7 @@ impl BetterGeApp {
         match s.next() {
             crate::ui_script::Request::None => {}
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
+            crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

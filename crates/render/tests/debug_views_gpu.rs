@@ -311,16 +311,26 @@ fn view_settings_render_without_validation_errors() {
     // Bildmitte = Dreieck (Standardmaterial: Farbe 0,3/0,3/0,29 linear, Glätte 0, Metall 0, AO 1)
     let at = |v: DebugView| center(&images[v as usize]);
     assert!(near(at(DebugView::VertexColor), [255, 0, 0], 2), "Vertexfarbe {:?}", at(DebugView::VertexColor));
-    assert!(near(at(DebugView::VertexAlpha), [128, 128, 128], 2), "Vertex-Alpha {:?}", at(DebugView::VertexAlpha));
+    assert!(near(at(DebugView::VertexAlpha), [188, 188, 188], 2), "Vertex-Alpha {:?}", at(DebugView::VertexAlpha));
     assert!(near(at(DebugView::Normals), [128, 128, 255], 3), "Normalen {:?}", at(DebugView::Normals));
     assert!(near(at(DebugView::TangentSpaceNormals), [128, 128, 255], 3), "Normal Map {:?}", at(DebugView::TangentSpaceNormals));
     assert!(near(at(DebugView::Albedo), [149, 149, 147], 3), "Albedo {:?}", at(DebugView::Albedo));
     assert!(near(at(DebugView::Smoothness), [0, 0, 0], 1));
     assert!(near(at(DebugView::Metalness), [0, 0, 0], 1));
-    assert!(near(at(DebugView::AmbientOcclusion), [255, 255, 255], 1));
-    // Hangneigung: senkrechte Wand = rot
+    assert!(near(at(DebugView::BakedAmbientOcclusion), [255, 255, 255], 1));
+    // Zählansichten: genau eine Schicht = erste Stufe der GE-Skala, Hintergrund schwarz
+    for (v, one) in [(DebugView::AlphaOverdraw, [0, 99, 198]), (DebugView::ZPassOverdraw, [0, 99, 198]), (DebugView::QuadOverdraw, [11, 99, 199])] {
+        if v.supported(g.device.features()) {
+            assert!(near(at(v), one, 2), "{v:?} {:?}", at(v));
+        }
+        assert_eq!(pixel(&images[v as usize], 2, 2), [0, 0, 0], "{v:?}: Hintergrund");
+    }
+    assert!(near(at(DebugView::TriangleDensity), [0, 255, 0], 2));
+    let casters = at(DebugView::ShadowCasters);
+    assert!(casters[1] > 100 && casters[0] == 0 && casters[2] == 0, "Schattenwerfer {casters:?}");
+    // Hangneigung: senkrechte Wand = rot, dazu höchstens 5 % Höhenlinien
     let slope = at(DebugView::TerrainSlopes);
-    assert!(slope[0] > 120 && slope[1] < 60, "Hang {slope:?}");
+    assert!(slope[0] > 250 && slope[1] <= 64 && slope[2] < 5, "Hang {slope:?}");
     assert_ne!(at(DebugView::Standard), at(DebugView::Albedo));
 
     // Auswahl eingeblendet: Einfärbung ändert die Albedo-Ansicht

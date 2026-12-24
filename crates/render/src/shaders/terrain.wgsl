@@ -833,13 +833,11 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         d.pixel_world = pixel_world;
         d.id = in.chunk.x;
         d.lod = in.chunk.y + 1u;
-        if (terr.layer_params.x > 0.5 && terr.detail_params.x > 0.5) {
-            // MipLevels: Farbkarte (Fernbild); die Detail-Layer haben je eigene Größen
-            let ext = (terr.dims.xy - 1.0) * terr.dims.w;
-            let size = vec2<f32>(textureDimensions(color_map));
-            let a = dlx / ext * size;
-            let b = dly / ext * size;
-            d.mip = 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12));
+        d.lit = c;
+        d.indirect = albedo * sky_ambient(n) * cam.material_options.w;
+        if (LAYER_TEXTURES && terr.layer_params.x > 0.5) {
+            // Der GE nimmt die erste Schicht des Dreiecks; hier eine übliche Kachelgröße von 2 m [H]
+            d.texel_level = debug_texel_level(dlx * 0.5, dly * 0.5);
         }
         c = debug_shade(debug_view(), d);
     }

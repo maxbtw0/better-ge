@@ -312,8 +312,12 @@ impl FoliageGpu {
         self.draw_with([&self.pipeline, &self.billboard_pipeline], pass, material_bg, vertices, indices, meshes);
     }
 
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
     /// `pipelines`: Meshes, Billboards. Gruppe 0 (Frame) ist bereits gesetzt.
-    fn draw_with(&self, pipelines: [&wgpu::RenderPipeline; 2], pass: &mut wgpu::RenderPass<'_>, material_bg: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, meshes: &[MeshRange]) {
+    pub fn draw_with(&self, pipelines: [&wgpu::RenderPipeline; 2], pass: &mut wgpu::RenderPass<'_>, material_bg: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, meshes: &[MeshRange]) {
         if self.draws.is_empty() {
             return;
         }

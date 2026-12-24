@@ -32,6 +32,7 @@ pub struct ViewportState {
     /// Overlay mit Instanz-/Dreieckszahlen.
     pub show_polycount: bool,
     pub supports_wireframe: bool,
+    pub gpu_features: render::wgpu::Features,
     /// Text, solange eine Map lädt.
     pub loading: Option<String>,
     /// Letzte Picking-Dauer in ms (Overlay).
@@ -713,6 +714,7 @@ mod tests {
             navigating: false,
             show_polycount: true,
             supports_wireframe: false,
+            gpu_features: Default::default(),
             loading: None,
             last_pick_ms: None,
             gizmo: GizmoSettings::default(),
@@ -797,6 +799,7 @@ mod tests {
             navigating: false,
             show_polycount: false,
             supports_wireframe: false,
+            gpu_features: Default::default(),
             loading: None,
             last_pick_ms: None,
             gizmo: GizmoSettings::default(),

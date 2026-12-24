@@ -44,57 +44,57 @@ impl ViewPart {
 
 const NOT_AVAILABLE: &str = "In Better GE nicht verfügbar: der Renderer hat diese Daten bzw. diesen Pass nicht.";
 
-/// Debug-Einträge wie im GE; `None` = nicht verfügbar.
-const DEBUG_MATERIAL: &[(&str, Option<DebugView>)] = &[
-    ("Albedo anzeigen", Some(DebugView::Albedo)),
-    ("Normals anzeigen", Some(DebugView::Normals)),
-    ("Tangent Space Normals anzeigen", Some(DebugView::TangentSpaceNormals)),
-    ("Smoothness anzeigen", Some(DebugView::Smoothness)),
-    ("Metalness anzeigen", Some(DebugView::Metalness)),
-    ("Ambient Occlusion anzeigen", Some(DebugView::AmbientOcclusion)),
-    ("Baked Ambient Occlusion anzeigen", None),
-    ("Screen Space Ambient Occlusion anzeigen", None),
-    ("Specular Occlusion anzeigen", None),
-    ("Nässe anzeigen", None),
-    ("Porosität visualisieren", None),
-    ("Vertex Color anzeigen", Some(DebugView::VertexColor)),
-    ("Vertex Alpha anzeigen", Some(DebugView::VertexAlpha)),
-    ("Visualisierung der Intensität des Klarlacks", None),
-    ("Visualisierung der Glätte des Klarlacks", None),
-    ("Visualisierung der Parallaxenhöhe", None),
-    ("Parallax Mapping hervorheben", None),
-    ("Alpha-Test/Blend hervorheben", Some(DebugView::AlphaTestBlend)),
-    ("Custom 1 anzeigen", None),
-    ("Custom 2 anzeigen", None),
+/// Debug-Einträge wie im GE.
+const DEBUG_MATERIAL: &[(&str, DebugView)] = &[
+    ("Albedo anzeigen", DebugView::Albedo),
+    ("Normals anzeigen", DebugView::Normals),
+    ("Tangent Space Normals anzeigen", DebugView::TangentSpaceNormals),
+    ("Smoothness anzeigen", DebugView::Smoothness),
+    ("Metalness anzeigen", DebugView::Metalness),
+    ("Ambient Occlusion anzeigen", DebugView::AmbientOcclusion),
+    ("Baked Ambient Occlusion anzeigen", DebugView::BakedAmbientOcclusion),
+    ("Screen Space Ambient Occlusion anzeigen", DebugView::ScreenSpaceAmbientOcclusion),
+    ("Specular Occlusion anzeigen", DebugView::SpecularOcclusion),
+    ("Nässe anzeigen", DebugView::Wetness),
+    ("Porosität visualisieren", DebugView::Porosity),
+    ("Vertex Color anzeigen", DebugView::VertexColor),
+    ("Vertex Alpha anzeigen", DebugView::VertexAlpha),
+    ("Visualisierung der Intensität des Klarlacks", DebugView::ClearCoatIntensity),
+    ("Visualisierung der Glätte des Klarlacks", DebugView::ClearCoatSmoothness),
+    ("Visualisierung der Parallaxenhöhe", DebugView::ParallaxHeight),
+    ("Parallax Mapping hervorheben", DebugView::Parallax),
+    ("Alpha-Test/Blend hervorheben", DebugView::AlphaTestBlend),
+    ("Custom 1 anzeigen", DebugView::Custom1),
+    ("Custom 2 anzeigen", DebugView::Custom2),
 ];
-const DEBUG_LIGHTING: &[(&str, Option<DebugView>)] = &[
-    ("Diffuse Lighting anzeigen", Some(DebugView::DiffuseLighting)),
-    ("Specular Lighting anzeigen", Some(DebugView::SpecularLighting)),
-    ("Indirect Lighting anzeigen", Some(DebugView::IndirectLighting)),
-    ("Light Grid anzeigen", None),
-    ("Shadow Splits anzeigen", Some(DebugView::ShadowSplits)),
-    ("Shadow Casters anzeigen", None),
+const DEBUG_LIGHTING: &[(&str, DebugView)] = &[
+    ("Diffuse Lighting anzeigen", DebugView::DiffuseLighting),
+    ("Specular Lighting anzeigen", DebugView::SpecularLighting),
+    ("Indirect Lighting anzeigen", DebugView::IndirectLighting),
+    ("Light Grid anzeigen", DebugView::LightGrid),
+    ("Shadow Splits anzeigen", DebugView::ShadowSplits),
+    ("Shadow Casters anzeigen", DebugView::ShadowCasters),
 ];
-const DEBUG_PERFORMANCE: &[(&str, Option<DebugView>)] = &[
-    ("Triangle Density anzeigen", Some(DebugView::TriangleDensity)),
-    ("Shading Rate anzeigen", None),
-    ("Mesh LOD visualisieren", Some(DebugView::MeshLod)),
-    ("Mip Levels anzeigen", Some(DebugView::MipLevels)),
-    ("Quad Overdraw anzeigen", None),
-    ("Alpha-Überzeichnung visualisieren", None),
-    ("Visualisierung der ZPass-Überzeichnung", None),
-    ("Zeichnungsaufrufe visualisieren", Some(DebugView::DrawCalls)),
-    ("Draw-Calls visualisieren", Some(DebugView::DrawCalls)),
+const DEBUG_PERFORMANCE: &[(&str, DebugView)] = &[
+    ("Triangle Density anzeigen", DebugView::TriangleDensity),
+    ("Shading Rate anzeigen", DebugView::ShadingRate),
+    ("Mesh LOD visualisieren", DebugView::MeshLod),
+    ("Mip Levels anzeigen", DebugView::MipLevels),
+    ("Quad Overdraw anzeigen", DebugView::QuadOverdraw),
+    ("Alpha-Überzeichnung visualisieren", DebugView::AlphaOverdraw),
+    ("Visualisierung der ZPass-Überzeichnung", DebugView::ZPassOverdraw),
+    ("Zeichnungsaufrufe visualisieren", DebugView::DrawCalls),
+    ("Draw-Calls visualisieren", DebugView::DrawCalls),
 ];
-const DEBUG_MISC: &[(&str, Option<DebugView>)] = &[
-    ("Depth anzeigen", Some(DebugView::Depth)),
-    ("Motion Vectors anzeigen", None),
-    ("Terrain Slopes anzeigen", Some(DebugView::TerrainSlopes)),
+const DEBUG_MISC: &[(&str, DebugView)] = &[
+    ("Depth anzeigen", DebugView::Depth),
+    ("Motion Vectors anzeigen", DebugView::MotionVectors),
+    ("Terrain Slopes anzeigen", DebugView::TerrainSlopes),
 ];
 
 /// Ob `view` in einer Debug-Gruppe liegt (für das Häkchen am Untermenü).
-fn group_contains(group: &[(&str, Option<DebugView>)], view: DebugView) -> bool {
-    group.iter().any(|(_, v)| *v == Some(view))
+fn group_contains(group: &[(&str, DebugView)], view: DebugView) -> bool {
+    group.iter().any(|(_, v)| *v == view)
 }
 
 /// Alles, was das Ansicht-Menü am Bild ändern kann.
@@ -198,19 +198,18 @@ impl App {
         }
     }
 
-    fn debug_group(&mut self, ui: &mut egui::Ui, group: &[(&str, Option<DebugView>)], torn: bool) {
+    fn debug_group(&mut self, ui: &mut egui::Ui, group: &[(&str, DebugView)], torn: bool) {
+        let features = self.panels.viewport.gpu_features;
         let v = &mut self.panels.viewport.render_settings;
         for (label, view) in group {
-            match view {
-                Some(view) => {
-                    if ui.radio(v.debug_view == *view, *label).clicked() {
-                        // erneuter Klick schaltet zurück auf Standard (wie ein Umschalter im GE)
-                        v.debug_view = if v.debug_view == *view { DebugView::Standard } else { *view };
-                        close(ui, torn);
-                    }
+            let supported = view.supported(features);
+            ui.add_enabled_ui(supported, |ui| {
+                if ui.radio(v.debug_view == *view, *label).on_disabled_hover_text("GPU unterstützt diese Ansicht nicht").clicked() {
+                    // erneuter Klick schaltet zurück auf Standard (wie ein Umschalter im GE)
+                    v.debug_view = if v.debug_view == *view { DebugView::Standard } else { *view };
+                    close(ui, torn);
                 }
-                None => unavailable(ui, label),
-            }
+            });
         }
     }
 
@@ -412,14 +411,8 @@ mod tests {
     #[test]
     fn every_available_debug_view_is_reachable_from_the_menu() {
         let all = [DEBUG_MATERIAL, DEBUG_LIGHTING, DEBUG_PERFORMANCE, DEBUG_MISC].concat();
-        for v in [
-            DebugView::Albedo, DebugView::Normals, DebugView::TangentSpaceNormals, DebugView::Smoothness, DebugView::Metalness,
-            DebugView::AmbientOcclusion, DebugView::VertexColor, DebugView::VertexAlpha, DebugView::AlphaTestBlend,
-            DebugView::DiffuseLighting, DebugView::SpecularLighting, DebugView::IndirectLighting, DebugView::ShadowSplits,
-            DebugView::TriangleDensity, DebugView::MipLevels, DebugView::DrawCalls, DebugView::MeshLod, DebugView::Depth,
-            DebugView::TerrainSlopes,
-        ] {
-            assert!(all.iter().any(|(_, x)| *x == Some(v)), "{v:?} fehlt im Menü");
+        for v in DebugView::ALL.into_iter().filter(|v| *v != DebugView::Standard) {
+            assert!(all.iter().any(|(_, x)| *x == v), "{v:?} fehlt im Menü");
         }
         // Einträge wie im GE (Screenshots 10.0.x)
         assert_eq!(DEBUG_MATERIAL.len(), 20);

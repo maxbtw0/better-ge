@@ -28,6 +28,10 @@ struct GslDebug {
     rough: f32,
     metal: f32,
     ao: f32,
+    wetness: f32,
+    porosity: f32,
+    coat: vec2f,
+    parallax: vec2f,
 };
 
 var<private> gsl_mat: u32;
@@ -394,7 +398,22 @@ fn gsl_begin_light(in: MeshOut, front: bool) {
 }
 
 fn gsl_debug_values(n: vec3f, rough: f32, metal: f32, ao: f32) {
-    gsl_dbg = GslDebug(n, rough, metal, ao);
+    gsl_dbg.n = n;
+    gsl_dbg.rough = rough;
+    gsl_dbg.metal = metal;
+    gsl_dbg.ao = ao;
+}
+
+fn gsl_debug_extra(wetness: f32, porosity: f32, coat: f32, coat_rough: f32, height: f32, parallax: f32) {
+    gsl_dbg.wetness = wetness;
+    gsl_dbg.porosity = porosity;
+    gsl_dbg.coat = vec2f(coat, 1.0 - coat_rough);
+    gsl_dbg.parallax = vec2f(height, parallax);
+}
+
+// Läuft gerade die Ansicht „Custom 1“ bzw. „Custom 2“?
+fn gsl_debug_custom(i: i32) -> bool {
+    return debug_custom() == u32(i);
 }
 
 // Auswahl und Debug-Ansichten; deckende Pässe schreiben Alpha 1.
@@ -409,6 +428,9 @@ fn gsl_end(in: MeshOut, front: bool, mode: u32, color: vec4f) -> vec4f {
     if tint_selected(gsl_selected) {
         c += selection_glow(max(dot(gsl_s.n, gsl_s.v), 0.0));
     }
+    if debug_view() == DBG_ALPHA_OVERDRAW {
+        return debug_overdraw(mode >= 2u);
+    }
     if debug_view() != 0u {
         let n0 = normalize(in.normal);
         let d = gsl_dbg;
@@ -418,7 +440,13 @@ fn gsl_end(in: MeshOut, front: bool, mode: u32, color: vec4f) -> vec4f {
         lit_mat.shader.x = 0u;
         let gloss = vec4f(1.0 - d.rough, d.ao, saturate(d.metal), 0.0);
         var dbg_in = material_debug_in(lit_mat, gsl_s.albedo, gloss, d.n, select(-n0, n0, front), vec3f(0.5, 0.5, 1.0),
-            in.world_pos, gsl_sun, tex_on, dpdx(in.uv), dpdy(in.uv));
+            in.world_pos, gsl_sun, tex_on, dpdx(in.uv), dpdy(in.uv), color.rgb / max(alpha, 0.01));
+        dbg_in.indirect = gsl_ambient_diffuse(d.ao) + gsl_ambient_specular(d.ao);
+        dbg_in.wetness = d.wetness;
+        dbg_in.porosity = d.porosity;
+        dbg_in.coat = d.coat;
+        dbg_in.parallax = d.parallax;
+        dbg_in.casts = debug_casts(in.debug_id);
         dbg_in.vertex_color = in.vertex_color;
         dbg_in.anchor = in.tri_anchor.xyz;
         dbg_in.pixel_world = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));

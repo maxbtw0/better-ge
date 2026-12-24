@@ -139,6 +139,12 @@ fn mesh_debug_id(gpu_index: u32, params_y: u32) -> u32 {
     return (gpu_index & 0x03ffffffu) | (((params_y >> 2u) & 63u) << 26u);
 }
 
+// castsShadows der Instanz (Instance.params.y Bit 8).
+fn debug_casts(debug_id: u32) -> bool {
+    let id = debug_id & 0x03ffffffu;
+    return id == 0u || (instances[id].params.y & 256u) != 0u; // 0 = Foliage und Decals
+}
+
 @vertex
 fn vs_mesh(input: MeshIn) -> MeshOut {
     let inst = instances[visible[input.instance]];
@@ -387,38 +393,27 @@ fn shade_lit(mat: Material, base: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, wor
     return c;
 }
 
-// Nur der spiegelnde Anteil von shade_lit (Sonne + Umgebungsreflexion), für die Debug-Ansicht SpecularLighting.
+// Nur die Spiegelung der Lichtquellen aus shade_lit, für Debug-Ansichten.
 fn lit_specular(mat: Material, albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32) -> vec3<f32> {
     let v = normalize(cam.position.xyz - world_pos);
     let l = normalize(cam.sun_dir.xyz);
     let rough = clamp(1.0 - pbr.x, 0.04, 1.0);
-    let metal = pbr.y;
     let sun = cam.sun_color.rgb * cam.sun_dir.w * shadow;
-    var c = brdf(n, v, l, albedo, rough, metal, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, metal, 0.0, true);
-    let ndv = max(dot(n, v), 0.0);
-    let f0 = mix(vec3<f32>(0.04), albedo, metal);
-    c += env_specular(f0, n, v, rough) * specular_occlusion(ndv, pbr.z, rough) * cam.material_options.w;
-    return c;
+    return brdf(n, v, l, albedo, rough, pbr.y, 0.0) * sun + local_lit(mat, n, v, world_pos, albedo, rough, pbr.y, 0.0, true);
 }
 
-// Mip-Stufe der Albedo-Textur aus den UV-Ableitungen und der echten Texturgröße (tex_size; ohne Binding-Array
-// eine angenommene Größe von 1024²). < -100 = keine Albedo-Textur.
-fn albedo_mip(mat: Material, ddx: vec2<f32>, ddy: vec2<f32>, tex_on: bool) -> f32 {
-    if (!tex_on || mat.textures.x == 0u) {
-        return -1000.0;
-    }
-    var size = tex_size(mat.textures.x);
-    if (mat.shader.w != 0u) {
-        size = size * 0.5; // 2×2-Jahreszeiten-Atlas: Ableitungen ×0,5
-    }
-    let a = ddx * size;
-    let b = ddy * size;
-    return 0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12));
+// Nur das Umgebungslicht aus shade_lit, für Debug-Ansichten.
+fn lit_indirect(albedo: vec3<f32>, pbr: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    let v = normalize(cam.position.xyz - world_pos);
+    let rough = clamp(1.0 - pbr.x, 0.04, 1.0);
+    let f0 = mix(vec3<f32>(0.04), albedo, pbr.y);
+    return (albedo * (1.0 - pbr.y) * sky_ambient(n) * pbr.z
+        + env_specular(f0, n, v, rough) * specular_occlusion(max(dot(n, v), 0.0), pbr.z, rough)) * cam.material_options.w;
 }
 
-// Debug-Eingaben einer beleuchteten Material-Oberfläche (Werte wie in shade_lit).
+// Debug-Eingaben einer beleuchteten Material-Oberfläche (Werte wie in shade_lit). `lit`: fertige Farbe.
 fn material_debug_in(mat: Material, albedo: vec3<f32>, gloss: vec4<f32>, n: vec3<f32>, geo_n: vec3<f32>, normal_map: vec3<f32>,
-    world_pos: vec3<f32>, shadow: f32, tex_on: bool, ddx: vec2<f32>, ddy: vec2<f32>) -> DebugIn {
+    world_pos: vec3<f32>, shadow: f32, tex_on: bool, ddx: vec2<f32>, ddy: vec2<f32>, lit: vec3<f32>) -> DebugIn {
     var d = debug_in_default(world_pos, n, albedo);
     let pbr = pbr_values(mat, gloss, tex_on);
     d.geo_normal = geo_n;
@@ -426,8 +421,13 @@ fn material_debug_in(mat: Material, albedo: vec3<f32>, gloss: vec4<f32>, n: vec3
     d.pbr = pbr;
     d.shadow = shadow;
     d.irr = diffuse_irr(mat, dot(n, normalize(cam.sun_dir.xyz)));
+    d.lit = lit;
     d.spec = lit_specular(mat, albedo, pbr, n, world_pos, shadow);
-    d.mip = albedo_mip(mat, ddx, ddy, tex_on);
+    d.indirect = lit_indirect(albedo, pbr, n, world_pos);
+    if (tex_on && mat.textures.x != 0u) {
+        // 2×2-Jahreszeiten-Atlas: Ableitungen ×0,5
+        d.texel_level = debug_texel_level(ddx, ddy) - f32(mat.shader.w != 0u);
+    }
     return d;
 }
 
@@ -543,14 +543,18 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
     if (tex_on && mat.textures.w != 0u) {
         c += sample_tex(mat.textures.w, in.uv, ddx, ddy).rgb * alpha;
     }
+    if (debug_view() == DBG_ALPHA_OVERDRAW) {
+        return debug_overdraw(mode >= 2u);
+    }
     if (debug_view() != 0u) {
-        var dbg_in = material_debug_in(lit_mat, diffuseColor, surf.gloss, n, select(-n0, n0, front), surf.normal.xyz, in.world_pos, sh, tex_on, ddx, ddy);
+        var dbg_in = material_debug_in(lit_mat, diffuseColor, surf.gloss, n, select(-n0, n0, front), surf.normal.xyz, in.world_pos, sh, tex_on, ddx, ddy, c / max(alpha, 0.01));
         dbg_in.vertex_color = in.vertex_color;
         dbg_in.anchor = in.tri_anchor.xyz;
         dbg_in.pixel_world = max(length(dpx), length(dpy));
         dbg_in.alpha_mode = mode;
         dbg_in.id = (in.debug_id & 0x03ffffffu) * 7919u + in.material;
         dbg_in.lod = in.debug_id >> 26u;
+        dbg_in.casts = debug_casts(in.debug_id);
         c = debug_shade(debug_view(), dbg_in);
         if (tint_selected(in.color.a > 1.5)) {
             c = mix(c, cam.selection.rgb, 0.45);
@@ -662,10 +666,11 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     if (debug_view() != 0u) {
         let nm = (s1.normal.xyz * w1 + s2.normal.xyz * w2 + s3.normal.xyz * w3);
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, n, select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
-            in.world_pos, 1.0, tex_on, ddx, ddy);
+            in.world_pos, 1.0, tex_on, ddx, ddy, c);
         dbg_in.alpha_mode = 1u;
         dbg_in.id = (in.frames.w & 0x03ffffffu) * 7919u + in.material;
         dbg_in.lod = in.frames.w >> 26u;
+        dbg_in.casts = debug_casts(in.frames.w);
         c = debug_shade(debug_view(), dbg_in);
         if (tint_selected(in.color.a > 1.5)) {
             c = mix(c, cam.selection.rgb, 0.45);
