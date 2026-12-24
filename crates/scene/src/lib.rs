@@ -48,6 +48,7 @@ pub mod foliage_edit;
 pub mod fields;
 pub mod insert;
 pub mod new_mod;
+pub mod mod_data;
 mod planes;
 pub mod spline;
 pub mod terrain_edit;

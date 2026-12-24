@@ -66,6 +66,8 @@ settings! {
     pub game_dir: PathBuf,
     pub fs22_dir: PathBuf,
     pub blender_path: Option<PathBuf>,
+    pub test_runner: Option<PathBuf>,
+    pub giants_editor: Option<PathBuf>,
     pub show_terrain: bool,
     pub hide_decal_meshes: bool,
     pub textures: bool,
@@ -967,6 +969,22 @@ impl SettingsWindow {
                 }
             }
         });
+        card(ui, theme, "Mods prüfen", |ui| {
+            let small = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).small().color(theme.text_weak.c()));
+            ui.label(RichText::new("TestRunner_public.exe").color(theme.text_strong.c()));
+            small(ui, "Prüfwerkzeug von GIANTS, kostenlos im GDN. Das Fenster Mod-Daten startet es mit „Mod prüfen“.");
+            ui.push_id("test-runner", |ui| program_row(ui, &mut d.test_runner, "nicht eingerichtet", "Leeren", "TestRunner_public.exe wählen"));
+            if d.test_runner.as_ref().is_some_and(|p| !p.is_file()) {
+                widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("GIANTS Editor für den TestRunner").color(theme.text_strong.c()));
+            small(ui, "Leer = automatisch der neueste installierte 10.0.x. Neuere Versionen wie 10.5.x gehören zu anderen Spielen.");
+            ui.push_id("giants-editor", |ui| program_row(ui, &mut d.giants_editor, "automatisch", "Automatisch", "editor.exe wählen"));
+            if d.giants_editor.as_ref().is_some_and(|p| !p.is_file()) {
+                widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden – es wird automatisch gesucht.");
+            }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -1237,6 +1255,30 @@ impl SettingsWindow {
 }
 
 const FOOTER_PADDING: f32 = 12.0;
+
+/// Eingabe für ein Programm: Pfad, Durchsuchen, Zurücksetzen.
+fn program_row(ui: &mut egui::Ui, path: &mut Option<PathBuf>, empty: &str, reset: &str, title: &str) {
+    ui.horizontal(|ui| {
+        let mut text = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - 230.0).max(160.0)).hint_text(empty);
+        if ui.add(edit).changed() {
+            let t = text.trim().trim_matches('"');
+            *path = (!t.is_empty()).then(|| PathBuf::from(t));
+        }
+        if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
+            let mut dialog = crate::file_dialog::FileDialog::new().set_title(title).add_filter("Programm", &["exe"]);
+            if let Some(dir) = path.as_ref().and_then(|p| p.parent()) {
+                dialog = crate::file_dialog::with_dir(dialog, dir);
+            }
+            if let Some(p) = dialog.pick_file() {
+                *path = Some(p);
+            }
+        }
+        if ui.add_enabled(path.is_some(), egui::Button::new(reset)).clicked() {
+            *path = None;
+        }
+    });
+}
 
 /// Shader-Ordner des Basisspiels.
 pub fn shader_dir(game_dir: &Path) -> PathBuf {
