@@ -7,7 +7,8 @@ Vorgekochte Physikdaten hängen an Shapes vom Typ 1 (`i3d-shapes.md`, Abschnitt 
 Status: [V] = byte-identisch gegen alle Attachments von mapUS (GE 10.0.14), [H] = Hypothese/teilweise.
 
 In-Game-Test T18 (Nutzer): Ein von Better GE gekochtes `tm` (Minimod Gartenhütte, Preset PLACEABLE_BUILDING) lädt
-ohne Fehler/Warnungen im `log.txt` und blockiert wie erwartet. `cm` ist in-game noch nicht geprüft.
+ohne Fehler/Warnungen im `log.txt` und blockiert wie erwartet. Test T22 (Nutzer): Paletten
+mit eigenen `cm` (Dynamic, Verbindung mit Verbindungskind) laden ohne Fehler und verhalten sich normal.
 
 ## Wann welches Attachment [V 849/849 mapUS]
 Pro Scene-Node `<Shape>`, effektiver Rigid-Body-Typ = eigener Typ (`static`/`dynamic`/`kinematic`), sonst bei

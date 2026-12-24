@@ -481,7 +481,7 @@ als `ge.i3d` im selben Ordner speichern, dann mit `dump_cm` (Crate `collision`) 
 
 Regel und Trefferquoten: `docs/format/collision.md`.
 
-## T22 – Minimod mit beweglichen Kollisionen (offen, in-game)
+## T22 – Minimod mit beweglichen Kollisionen (in-game geprüft)
 
 `cargo run --release -p scene --example make_t22` erzeugt `tests/T22_mod_dynamic/FS25_betterGE_dynamicTest/`. Alle `tm`/`cm`
 sind von Better GE gekocht. Vor dem Test nicht im GE speichern, er kocht sonst neu (T21c).
@@ -500,5 +500,7 @@ hatte dadurch nur die halbe Masse je Sack → 1700 kg, Füllung 2000 l je Sack. 
 dieselben 850 kg wie das Original, die Ursache dort ist offen (Kandidat: ein Quader bis zum Boden statt Körper + zwei
 Kufen).
 
-**Nachtest (Nutzer, in-game, 2026-12-24):** Mit den neuen Werten „besser“. Aufgefallen war es beim Anfahren mit einem Fahrzeug:
-Der Sack flog ungewöhnlich weit. Nicht einzeln bestätigt: Verhalten des einzelnen Sacks gegenüber dem Original.
+**Nachtest (Nutzer, in-game, 2026-12-24):** ✅ Beide Säcke passen jetzt. Vorher waren beide gleich stark zu leicht (flogen beim
+Anfahren weit weg). Beim einzelnen Sack wurde nur die Füllung geändert (1000 → 2000 l). Der 850-kg-Deckel erklärt das
+**nicht**: Nach `Vehicle:updateMass` (SDK-Skripte) wären beide Füllungen 850 kg schwer. Ursache ungeklärt [H: der Deckel
+greift im Spiel anders als im SDK-Skript]. Kollisionsdaten blieben zwischen beiden Tests gleich.
