@@ -751,14 +751,7 @@ impl SettingsWindow {
             });
         });
         card(ui, theme, "Placeable-Vorschau", |ui| {
-            for (i, (label, hint_text)) in [("Wind", "Windbewegung der Vegetation."), ("Schnee", "Schneebedeckung der Placeable-Shader."), ("Nässe", "Nässe der Placeable-Shader.")].into_iter().enumerate() {
-                if i > 0 {
-                    widgets::row_separator(ui, theme);
-                }
-                row(ui, theme, label, hint_text, |ui| ui.add(egui::Slider::new(&mut d.weather[i], 0.0..=1.0)));
-            }
-            widgets::row_separator(ui, theme);
-            row(ui, theme, "Diagnose", "Masken der Placeable-Shader sichtbar machen.", |ui| {
+            row(ui, theme, "Diagnose", "Masken der Placeable-Shader sichtbar machen. Wind, Schnee und Nässe stehen im Fenster „Umgebung“.", |ui| {
                 let labels = ["Aus", "Moosmaske", "Terrainmaske", "Vorheriges Bild der Animationstextur"];
                 egui::ComboBox::from_id_salt("placeable-diagnose")
                     .width(240.0)

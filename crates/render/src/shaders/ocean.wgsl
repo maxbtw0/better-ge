@@ -186,7 +186,7 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
     var color = mix(original, effect, clamp(mat.water_surface.w, 0.0, 1.0));
     if (in.selected != 0u && cam.selection.w > 0.5) {
-        color = mix(color, cam.selection.rgb, 0.4);
+        color = mix(color, cam.selection.rgb / cam.env.y, 0.4);
     }
     return vec4<f32>(color, 1.0);
 }

@@ -47,6 +47,7 @@ mod height_preview;
 mod placeable_overlay;
 mod marker_icons;
 mod spline_overlay;
+mod environment;
 mod file_dialog;
 mod foliage;
 mod foliage_icons;

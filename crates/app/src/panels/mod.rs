@@ -4,6 +4,7 @@ pub mod animation;
 pub mod asset_browser;
 pub mod attributes;
 pub mod console;
+pub mod environment;
 pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
@@ -70,6 +71,7 @@ pub struct PanelState {
     pub asset_browser: asset_browser::AssetBrowserState,
     pub animation: animation::AnimationState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
+    pub environment: environment::EnvironmentPanel,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -215,6 +217,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::Environment => environment::ui(ui, &mut st.environment, st.open.as_mut(), &st.theme),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::PlaceableToolkit => {
                 let dragging = st.viewport.gizmo_drag.is_some() || st.viewport.modal_transform.is_some();

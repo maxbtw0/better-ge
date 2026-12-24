@@ -96,6 +96,9 @@ pub struct AppConfig {
     pub terrain_detail: f32,
     /// Placeable-Vorschau: Wind, Schnee, Nässe, Diagnose (siehe `RenderSettings::weather`).
     pub weather: [f32; 4],
+    /// Uhrzeit, Jahreszeit und Wetter des Fensters „Umgebung“. Wind, Schnee und Nässe stehen für ältere Versionen
+    /// zusätzlich in `weather`; fehlt dieser Eintrag, gelten sie von dort ([`AppConfig::environment`]).
+    pub environment: Option<scene::environment::Preview>,
     /// Ansicht-Menü: Anzeigen/Auswählbar, Kameramodi, Lupe.
     pub view: crate::view_options::ViewOptions,
     /// Zuletzt gewähltes Qualitätsprofil (Ansicht → Profil).
@@ -243,6 +246,14 @@ impl AppConfig {
         rs.terrain_wireframe = self.view.show.terrain_wireframe && supports_wireframe;
     }
 
+    /// Umgebung für eine neu geöffnete Map.
+    pub fn environment(&self) -> scene::environment::Preview {
+        self.environment.clone().unwrap_or_else(|| {
+            let [wind, snow, wetness, _] = self.weather;
+            scene::environment::Preview { wind, snow, wetness, ..Default::default() }
+        })
+    }
+
     /// Gegenstück zu [`AppConfig::apply_to_render`] (Laufzeitzustand → Konfiguration).
     pub fn read_from_render(&mut self, rs: &render::RenderSettings) {
         self.show_grid = rs.show_grid;
@@ -326,6 +337,7 @@ impl Default for AppConfig {
             show_terrain: true,
             terrain_detail: 2.0,
             weather: [0.3, 0.0, 0.0, 0.0],
+            environment: None,
             view: Default::default(),
             quality_profile: Default::default(),
             texture_streaming: true,

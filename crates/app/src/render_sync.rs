@@ -15,6 +15,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use render::glam::{Mat4, Vec3, Vec4};
 use render::{world_sphere, GeometryBatch, LodRange, MeshId, MeshPart, SceneInstance};
+use scene::environment::{hides_node, ConditionMasks, DEFAULT_CONDITIONS};
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::references::RefLibrary;
@@ -261,7 +262,7 @@ struct NodeSig {
     reference: Option<String>,
     skin: Option<String>,
     water_mirror_group: bool,
-    condition_failed: bool,
+    masks: ConditionMasks,
 }
 
 impl NodeSig {
@@ -283,28 +284,46 @@ impl NodeSig {
             reference: g("referenceId"),
             skin: g("skinBindNodeIds"),
             water_mirror_group: is_water_mirror_group(map, n),
-            condition_failed: own_condition_failed(map, n),
+            masks: own_masks(map, n),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none() && !self.water_mirror_group && !self.condition_failed
+        self.shape_id.is_none() && self.clip.is_none() && self.lod.is_none() && self.reference.is_none() && !self.water_mirror_group && self.masks.is_empty()
     }
 }
 
-/// Wetter und Tageszeit der Ansicht: `SUN | DAY | SUMMER` (`shared/visibilityConditionFlags.xml`), wie die Tag-Vorschau
-/// des GIANTS Editors.
-const CURRENT_CONDITIONS: u32 = 1 | 1 << 5 | 1 << 8;
-
-/// `weatherRequiredMask`/`weatherPreventMask` der Node selbst passen nicht zu [`CURRENT_CONDITIONS`].
-fn own_condition_failed(map: &MapDocument, n: NodeId) -> bool {
-    let mask = |k: &str| map.document().get_raw(n, k).and_then(scene::attributes::parse_hex).unwrap_or(0);
-    mask("weatherRequiredMask") & !CURRENT_CONDITIONS != 0 || mask("weatherPreventMask") & CURRENT_CONDITIONS != 0
+/// Wirkung der Sichtbarkeitsmasken einer Node und ihrer übergeordneten Gruppen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Condition {
+    #[default]
+    Met,
+    /// Nur der Shader schaltet ab (Nachtbeleuchtung am Tag).
+    Off,
+    /// Nicht sichtbar (Schneehaufen im Sommer).
+    Hidden,
 }
 
-/// Bedingung der Node oder einer übergeordneten Gruppe nicht erfüllt.
-fn condition_failed(map: &MapDocument, n: NodeId) -> bool {
-    std::iter::successors(Some(n), |&n| map.parent(n)).any(|n| own_condition_failed(map, n))
+fn own_masks(map: &MapDocument, n: NodeId) -> ConditionMasks {
+    let mask = |k: &str| map.document().get_raw(n, k).and_then(scene::attributes::parse_hex).unwrap_or(0);
+    ConditionMasks { required: mask("weatherRequiredMask"), prevent: mask("weatherPreventMask") }
+}
+
+/// `conditions`: Bits der Umgebungsvorschau. Ohne sie gilt wie in der Tag-Vorschau des GIANTS Editors ein sonniger
+/// Sommertag, und nur der Shader reagiert.
+fn own_condition(map: &MapDocument, n: NodeId, conditions: Option<u32>) -> Condition {
+    let m = own_masks(map, n);
+    match conditions {
+        None if m.required & !DEFAULT_CONDITIONS != 0 || m.prevent & DEFAULT_CONDITIONS != 0 => Condition::Off,
+        Some(c) if hides_node(m.failing(c)) => Condition::Hidden,
+        Some(c) if m.failing(c) != 0 => Condition::Off,
+        _ => Condition::Met,
+    }
+}
+
+/// Schärfste Bedingung der Node und ihrer übergeordneten Gruppen.
+pub fn condition(map: &MapDocument, n: NodeId, conditions: Option<u32>) -> Condition {
+    std::iter::successors(Some(n), |&n| map.parent(n)).map(|n| own_condition(map, n, conditions)).max().unwrap_or_default()
 }
 
 fn is_water_mirror_group(map: &MapDocument, n: NodeId) -> bool {
@@ -336,13 +355,13 @@ fn lod_ranges(distances: &str) -> Vec<(f32, f32)> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Context {
     lod: LodSlot,
-    condition_failed: bool,
+    condition: Condition,
     /// Liegt direkt in einer `waterInMirror`-Gruppe.
     mirror: bool,
 }
 
 impl Context {
-    fn of(map: &MapDocument, n: NodeId) -> Context {
+    fn of(map: &MapDocument, n: NodeId, conditions: Option<u32>) -> Context {
         let mut lod = None;
         let mut child = n;
         while let Some(group) = map.parent(child).filter(|_| lod.is_none()) {
@@ -352,7 +371,7 @@ impl Context {
             }
             child = group;
         }
-        Context { lod, condition_failed: condition_failed(map, n), mirror: map.parent(n).is_some_and(|p| is_water_mirror_group(map, p)) }
+        Context { lod, condition: condition(map, n, conditions), mirror: map.parent(n).is_some_and(|p| is_water_mirror_group(map, p)) }
     }
 }
 
@@ -363,11 +382,12 @@ struct Lookup<'a> {
     refs: Option<&'a RefLibrary>,
     overrides: HashMap<(u32, u32), render::gsl::Overrides>,
     bones: HashMap<NodeId, Vec<Option<NodeId>>>,
+    conditions: Option<u32>,
 }
 
 impl<'a> Lookup<'a> {
     fn new(map: &'a MapDocument, table: &'a MeshTable, refs: Option<&'a RefLibrary>, nodes: &[NodeId]) -> Self {
-        Self { map, table, refs, overrides: instance_overrides(map, nodes), bones: map.skin_bones(nodes) }
+        Self { map, table, refs, overrides: instance_overrides(map, nodes), bones: map.skin_bones(nodes), conditions: None }
     }
 }
 
@@ -439,6 +459,8 @@ pub struct RenderSync {
     /// Slots eines Shape-Nodes (zusammenhängend).
     pub node_slots: HashMap<NodeId, (u32, u32)>,
     sigs: HashMap<NodeId, NodeSig>,
+    /// Bits der Umgebungsvorschau, siehe [`Self::set_conditions`].
+    conditions: Option<u32>,
     /// Umgebung der Knoten mit Slots beim Extrahieren.
     contexts: HashMap<NodeId, Context>,
     /// Knoten mit `skinBindNodeIds`.
@@ -534,10 +556,10 @@ impl RenderSync {
         for &n in nodes {
             // `lod` ist bei Kindern einer LOD-Gruppe schon gesetzt, sonst gilt der Bereich der Eltern.
             let mut context = contexts[n.index()];
-            context.condition_failed = own_condition_failed(map, n);
+            context.condition = own_condition(map, n, None);
             if let Some(p) = map.parent(n) {
                 context.lod = context.lod.or(contexts[p.index()].lod);
-                context.condition_failed |= contexts[p.index()].condition_failed;
+                context.condition = context.condition.max(contexts[p.index()].condition);
                 context.mirror = is_water_mirror_group(map, p);
             }
             contexts[n.index()] = context;
@@ -606,6 +628,7 @@ impl RenderSync {
             NodeKind::Shape => {}
             NodeKind::ReferenceNode => {
                 self.contexts.insert(n, context);
+                self.conditions = lookup.conditions;
                 let file = lookup.refs.and_then(|lib| lib.node_file(map, n));
                 // Solange noch Dateien laden, kann der Inhalt wachsen (siehe `queue_references`).
                 if file.is_none() || lookup.refs.is_none_or(|lib| lib.pending() != 0) {
@@ -660,13 +683,13 @@ impl RenderSync {
             let mut si = SceneInstance::new(mesh, model);
             si.color = color;
             si.overrides = node_id.and_then(|id| lookup.overrides.get(&(id, i as u32))).copied().unwrap_or_default();
-            if context.condition_failed {
+            if context.condition != Condition::Met {
                 si.overrides.fail_condition();
             }
             // Renderer-Material: Position in map.materials() + 1 (0 = Standardmaterial)
             si.material = mat.and_then(|m| map.material_position(m)).map_or(0, |p| p as u32 + 1);
             si.clip_distance = clip_distance;
-            si.visible = visible;
+            si.visible = visible && context.condition != Condition::Hidden;
             si.billboard = mat.is_some_and(|m| is_billboard_material(map, m));
             si.double_sided = inst.double_sided || si.billboard;
             si.lod = lod;
@@ -830,19 +853,19 @@ impl RenderSync {
         }
         let Some(world) = map.world_matrix(n) else { return };
         let visible = map.is_visible(n);
-        let failed = condition_failed(map, n);
+        let condition = condition(map, n, self.conditions);
         let mat_base = reference_material_base(map);
         for f in flat.iter() {
             let c = f.composed(&world);
             let mut si = SceneInstance::new(f.mesh, c.model);
             si.color = f.color;
             si.overrides = f.overrides;
-            if failed {
+            if condition != Condition::Met {
                 si.overrides.fail_condition();
             }
             si.material = f.material.map_or(0, |m| mat_base + m);
             si.clip_distance = f.clip_distance;
-            si.visible = visible;
+            si.visible = visible && condition != Condition::Hidden;
             si.double_sided = f.double_sided;
             si.billboard = f.billboard;
             si.lod = c.lod;
@@ -895,6 +918,39 @@ impl RenderSync {
         changed
     }
 
+    pub fn conditions(&self) -> Option<u32> {
+        self.conditions
+    }
+
+    /// Tageszeit, Jahreszeit und Wetter der Umgebungsvorschau (`None` = aus) auf die Sichtbarkeitsmasken anwenden.
+    /// Legt nichts neu an. Rückgabe: geänderte Slots.
+    pub fn set_conditions(&mut self, map: &MapDocument, conditions: Option<u32>) -> Vec<u32> {
+        if std::mem::replace(&mut self.conditions, conditions) == conditions {
+            return Vec::new();
+        }
+        // Nur Knoten mit Maske und was unter ihnen liegt
+        let mut nodes: Vec<NodeId> = self.sigs.iter().filter(|(&n, s)| !s.masks.is_empty() && map.is_node(n)).flat_map(|(&n, _)| map.subtree(n).to_vec()).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let mut changed = Vec::new();
+        for n in nodes {
+            let Some(context) = self.contexts.get_mut(&n) else { continue };
+            let now = condition(map, n, conditions);
+            if std::mem::replace(&mut context.condition, now) == now {
+                continue;
+            }
+            let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
+            let visible = map.is_visible(n) && now != Condition::Hidden;
+            for s in start..start + count {
+                let i = &mut self.instances[s as usize];
+                i.visible = visible && self.slot_bone[s as usize].is_none_or(|b| map.is_visible(b));
+                i.overrides.set_condition_failed(now != Condition::Met);
+                changed.push(s);
+            }
+        }
+        changed
+    }
+
     /// Anzahl der Slots, die zu ReferenceNodes gehören.
     pub fn reference_slots(&self) -> usize {
         self.slot_ref.iter().filter(|r| r.is_some()).count()
@@ -936,7 +992,7 @@ impl RenderSync {
         for (n, sig) in edited {
             let old = self.sigs.get(&n);
             stale.insert(n);
-            let group = |s: &NodeSig| (s.lod.clone(), s.water_mirror_group, s.condition_failed);
+            let group = |s: &NodeSig| (s.lod.clone(), s.water_mirror_group, s.masks);
             if old.map(group).unwrap_or_default() != group(&sig) {
                 moved.extend(map.subtree(n));
             }
@@ -966,7 +1022,7 @@ impl RenderSync {
         }
         moved.retain(|n| !stale.contains(n));
         let moved: Vec<NodeId> = moved.into_iter().collect();
-        stale.par_extend(moved.into_par_iter().with_min_len(256).filter(|&n| self.contexts.get(&n).is_some_and(|c| *c != Context::of(map, n))));
+        stale.par_extend(moved.into_par_iter().with_min_len(256).filter(|&n| self.contexts.get(&n).is_some_and(|c| *c != Context::of(map, n, self.conditions))));
         let mut stale: Vec<NodeId> = stale.into_iter().collect();
         stale.sort_unstable_by_key(|&n| map.scene_position(n));
         Some(stale)
@@ -1014,8 +1070,10 @@ impl RenderSync {
                 self.decal_meshes.remove(id);
             }
             stale.retain(|&n| map.is_node(n));
-            let lookup = Lookup::new(map, table, refs, &stale);
-            let work: Vec<_> = stale.par_iter().with_min_len(256).map(|&n| (n, Context::of(map, n))).collect();
+            let mut lookup = Lookup::new(map, table, refs, &stale);
+            lookup.conditions = self.conditions;
+            let conditions = self.conditions;
+            let work: Vec<_> = stale.par_iter().with_min_len(256).map(|&n| (n, Context::of(map, n, conditions))).collect();
             self.extract_nodes(&lookup, &work, &mut up);
             up.extracted = stale;
             self.selection_snapshot = None;
@@ -1041,7 +1099,7 @@ impl RenderSync {
             let Some(&(start, count)) = self.node_slots.get(&n) else { continue };
             let instance_parameters = instance_parameters.get_or_insert_with(|| instance_overrides(map, &changes.attributes_changed));
             let node_id = map.node_id_attr(n);
-            let failed = condition_failed(map, n);
+            let failed = condition(map, n, self.conditions) != Condition::Met;
             let ds = map.attr(n, "doubleSided").as_deref() == Some("true");
             for s in start..start + count {
                 if self.slot_ref[s as usize].is_some() {
@@ -1090,6 +1148,8 @@ impl RenderSync {
             (instances, spheres, first) = (rest, rest_spheres, end as usize);
         }
         let (slot_node, slot_bone, slot_local, slot_lod, slot_sphere) = (&self.slot_node, &self.slot_bone, &self.slot_local, &self.slot_lod, &self.slot_sphere);
+        let contexts = &self.contexts;
+        let hidden = |n: &NodeId| contexts.get(n).is_some_and(|c| c.condition == Condition::Hidden);
         // (Slot, Weltmatrix geändert)
         let changed: Vec<(u32, bool)> = parts
             .into_par_iter()
@@ -1099,7 +1159,7 @@ impl RenderSync {
                     let i = start + k;
                     let world = map.world_matrix(slot_node[i])?;
                     let driver = slot_bone[i].map_or(Some(world), |b| map.world_matrix(b))?;
-                    let visible = map.is_visible(slot_node[i]) && slot_bone[i].is_none_or(|b| map.is_visible(b));
+                    let visible = map.is_visible(slot_node[i]) && !hidden(&slot_node[i]) && slot_bone[i].is_none_or(|b| map.is_visible(b));
                     let model = driver * slot_local[i];
                     let moved = inst.model != model;
                     let mut changed = moved || inst.visible != visible;
@@ -1356,6 +1416,42 @@ pub(crate) mod tests {
         let changes = map_changes(&mut map);
         assert!(rs.apply_changes(&map, &changes).rebuild);
         assert!(!failed(&RenderSync::extract(&map, &table())));
+    }
+
+    /// Umgebungsvorschau: Nacht schaltet nur den Shader, Jahreszeit und Wetter blenden aus. Ausschalten stellt alles
+    /// wieder her, und eine Bearbeitung unter Vorschau ergibt dasselbe wie neues Anlegen.
+    #[test]
+    fn preview_conditions_switch_glow_and_visibility_in_place() {
+        const NIGHT: u32 = 1 | 1 << 6 | 1 << 8;
+        const WINTER: u32 = 1 << 3 | 1 << 5 | 1 << 10;
+        let state = |rs: &RenderSync| (rs.instances[0].visible, rs.instances[0].overrides.condition_failed());
+        for (attribute, night, winter) in [
+            ("weatherRequiredMask=\"0x40\"", (true, false), (true, true)),
+            ("weatherRequiredMask=\"0x400\"", (false, true), (true, false)),
+            ("weatherPreventMask=\"0x408\"", (true, false), (false, true)),
+        ] {
+            let map = doc(&XML.replacen("name=\"a\"", &format!("name=\"a\" {attribute}"), 1));
+            let mut rs = RenderSync::extract(&map, &table());
+            let before = rs.instances.clone();
+            assert!(!rs.set_conditions(&map, Some(NIGHT)).is_empty() || state(&rs) == state(&RenderSync::extract(&map, &table())));
+            assert_eq!(state(&rs), night, "{attribute} nachts");
+            assert!(rs.set_conditions(&map, Some(NIGHT)).is_empty());
+            rs.set_conditions(&map, Some(WINTER));
+            assert_eq!(state(&rs), winter, "{attribute} im Winter");
+            rs.set_conditions(&map, None);
+            assert_eq!(rs.instances, before, "{attribute} ohne Vorschau");
+        }
+        // Verschieben unter der Vorschau blendet nichts wieder ein
+        let mut map = doc(&XML.replacen("name=\"a\"", "name=\"a\" weatherRequiredMask=\"0x400\"", 1));
+        let mut rs = RenderSync::extract(&map, &table());
+        rs.set_conditions(&map, Some(NIGHT));
+        map.take_changes();
+        let n = map.find_by_name("a").unwrap();
+        map.execute(Command::SetVisibility { node: n, visible: false }).unwrap();
+        assert!(map.undo());
+        let changes = map_changes(&mut map);
+        assert!(!rs.apply_changes(&map, &changes).rebuild);
+        assert_eq!(state(&rs), (false, true));
     }
 
     #[test]

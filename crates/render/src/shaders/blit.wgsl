@@ -10,6 +10,8 @@ struct BlitParams {
     inv_proj: mat4x4f,
     magnifier: vec4<f32>, // xy = Mittelpunkt (Pixel im Quellbild), z = Radius (Pixel), w = Vergrößerung
     flags: vec4<f32>,     // x = Debug-Ansicht ohne Tonemapping, y = Lupe aktiv, z = Kontaktverschattung, w = Zählansicht
+    env: vec4f,           // Umgebungsvorschau: x = aktiv, y = Belichtungsfaktor, z = Grenze der Schatten, w = Beginn der Lichter
+    grading: array<vec4f, 12>, // je Schatten, Mitten, Lichter: Sättigung, Kontrast, Gamma, Verstärkung
 };
 
 @group(0) @binding(2) var<uniform> blit: BlitParams;
@@ -128,6 +130,23 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
+// Farbkorrektur nach `colorGrading.xml`. Aufbau und Namen der Werte wie bei der Unreal Engine: je Helligkeitsbereich
+// Sättigung, Kontrast um 18 % Grau, Gamma, Verstärkung. [H: dieselbe Reihenfolge im GE]
+fn grade_range(c: vec3f, i: u32) -> vec3f {
+    let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    var v = max(mix(vec3f(luma), c, blit.grading[i].rgb), vec3f(0.0));
+    v = pow(v / 0.18, blit.grading[i + 1u].rgb) * 0.18;
+    v = pow(v, 1.0 / max(blit.grading[i + 2u].rgb, vec3f(0.01)));
+    return v * blit.grading[i + 3u].rgb;
+}
+
+fn grade(c: vec3f) -> vec3f {
+    let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let shadows = 1.0 - smoothstep(0.0, max(blit.env.z, 1e-4), luma);
+    let highlights = smoothstep(min(blit.env.w, 0.999), 1.0, luma);
+    return grade_range(c, 0u) * shadows + grade_range(c, 4u) * (1.0 - shadows - highlights) + grade_range(c, 8u) * highlights;
+}
+
 // Anzeigefarbe (linear, 0..1) an `uv`. Beide Zugriffe (gefiltert und Texel der Lupe) laufen immer
 // (uniformer Kontrollfluss für textureSample), die Auswahl danach per select.
 fn display(uv: vec2<f32>) -> vec3<f32> {
@@ -151,6 +170,9 @@ fn display(uv: vec2<f32>) -> vec3<f32> {
         } else {
             c -= min(c*0.68, vec3f(0.16)) * ao;
         }
+    }
+    if (blit.env.x > 0.5) {
+        c = grade(max(c, vec3f(0.0)) * blit.env.y);
     }
     c = select(tonemap_aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
     if (blit.flags.w > 0.5) {

@@ -259,7 +259,10 @@ impl EnvironmentState {
         self.xml = Some(xml);
         let has = |b: &Blend, kind| b.parts().iter().all(|(id, _)| id.is_empty() || self.xml.as_ref().is_some_and(|x| x.presets(kind).iter().any(|p| p == id)));
         if self.preview.clouds.from.is_empty() || !has(&self.preview.clouds, PresetKind::Clouds) || !has(&self.preview.rain, PresetKind::Rain) {
+            // Der Wind gilt auch ohne Vorschau: Laden allein darf das Bild nicht ändern.
+            let wind = self.preview.wind;
             self.apply_presets();
+            self.preview.wind = wind;
         }
     }
 
@@ -436,6 +439,13 @@ impl MapDocument {
         &mut self.environment
     }
 
+    /// Wie [`Self::load_environment`], aber nur beim ersten Mal.
+    pub fn ensure_environment(&mut self) {
+        if self.environment.source == Source::Pending {
+            self.load_environment();
+        }
+    }
+
     /// Sucht und liest die `environment.xml` der Map (neu). Die gewählte Vorschau bleibt, ungespeicherte Änderungen der
     /// Voreinstellungen gehen verloren.
     pub fn load_environment(&mut self) {
@@ -561,7 +571,7 @@ mod tests {
         let env = map.environment();
         assert!(matches!(&env.source, Source::Map(p) if p.ends_with("maps/config/environment.xml")), "{:?}", env.source);
         assert_eq!((env.latitude(), env.preview.clouds.from.as_str(), env.preview.rain.from.as_str()), (10.0, "CLEAR", ""));
-        assert!((env.preview.wind - 0.1).abs() < 1e-5);
+        assert_eq!(env.preview.wind, 0.3, "Laden ändert den Wind nicht");
         assert!(env.problems.iter().any(|p| p.contains("autoExposure")) && !env.problems.iter().any(|p| p.contains("colorGrading")));
         assert_eq!(env.probes.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(0.0, 1), (0.0, 2), (6.1, 1)]);
         assert_eq!(env.view().light.grading.shadows_max, 0.01);
@@ -570,6 +580,7 @@ mod tests {
 
         let env = map.environment_mut();
         env.preview.enabled = true;
+        assert!(env.set_weather(Weather::Sun) && (env.preview.wind - 0.1).abs() < 1e-5);
         assert!(env.set_weather(Weather::Rain) && !env.set_weather(Weather::Snow));
         assert!(env.set_weather(Weather::Rain));
         assert_eq!((env.preview.clouds.from.as_str(), env.preview.rain.from.as_str(), env.preview.wetness), ("GREY", "WET", 1.0));
