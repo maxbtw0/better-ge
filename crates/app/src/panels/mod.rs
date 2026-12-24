@@ -4,6 +4,7 @@ pub mod animation;
 pub mod asset_browser;
 pub mod attributes;
 pub mod console;
+pub mod field_convert;
 pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;

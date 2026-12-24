@@ -180,6 +180,7 @@ pub fn ui(
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         section(ui, "list", format!("{} Felder", icons::LIST_BULLETS), true, |ui| list_section(ui, st, o, theme, requests, keys));
         section(ui, "create", format!("{} Neues Feld", icons::PLUS_CIRCLE), true, |ui| create_section(ui, st, view, o, keys));
+        section(ui, "convert", format!("{} Alte Felder umwandeln (FS19/FS22)", icons::ARROWS_CLOCKWISE), false, |ui| super::field_convert::ui(ui, &mut view.convert, &mut st.message, o));
         let tg = targets(st, o);
         section(ui, "shape", format!("{} Form & Punkte", icons::POLYGON), true, |ui| shape_section(ui, st, o, &tg));
         section(ui, "names", format!("{} Namen & Reihenfolge", icons::SORT_ASCENDING), false, |ui| names_section(ui, st, o, &tg));

@@ -92,6 +92,7 @@
 //! | **Felder und Dateien** | |
 //! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
+//! | `convertOldFields(nodes=None, tolerance=1.5, gap=1, islands=True, deleteOld=False)` | Felder aus FS19/FS22 (`fieldDimensions`) in Polygone umwandeln, ohne `nodes` alle; gibt die neuen Felder zurück |
 //! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
 //! | **Gebäude-Lichter** | `<lights>` der Gebäude-XML; ist keine zugeordnet, wird sie wie im Placeable Toolkit gesucht |
 //! | `getLights()` | dict mit `lamps`, `realLights`, `shapes`, `groups` und `problems` |

@@ -24,6 +24,8 @@ pub struct FieldViewState {
     pub draw: Option<DrawMode>,
     /// Zuletzt erzeugtes Feld (für die Meldung im Toolkit-Fenster).
     pub created: Option<scene::NodeId>,
+    /// Vorschau umgewandelter FS19/FS22-Felder.
+    pub convert: crate::panels::field_convert::ConvertState,
     cache: Option<Cache>,
 }
 
@@ -113,7 +115,7 @@ pub fn ray_terrain(t: &TerrainData, ray: &Ray) -> Option<Vec3> {
 }
 
 /// Polylinie a→b auf dem Terrain, alle ~`step` m ein Punkt (+ `lift` m).
-fn drape(t: Option<&TerrainData>, a: Vec3, b: Vec3, step: f32, lift: f32, out: &mut Vec<Vec3>) {
+pub fn drape(t: Option<&TerrainData>, a: Vec3, b: Vec3, step: f32, lift: f32, out: &mut Vec<Vec3>) {
     let len = Vec2::new(b.x - a.x, b.z - a.z).length();
     let n = ((len / step).ceil() as usize).clamp(1, 400);
     for i in 0..n {
@@ -237,6 +239,9 @@ impl FieldViewState {
 
     /// Zeichnet alle Overlays.
     pub fn paint(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
+        if self.toolkit_open {
+            self.convert.paint(painter, o, view);
+        }
         let active = self.draw.is_some() || (self.toolkit_open && (self.show_fields || self.show_farmlands));
         if !active {
             return;
