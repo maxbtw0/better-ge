@@ -194,11 +194,30 @@ pub enum DebugView {
     // Misc
     Depth = 18,
     TerrainSlopes = 19,
+    // Nachträglich ergänzt (Reihenfolge = Shader-Konstante, nicht Menü)
+    BakedAmbientOcclusion = 20,
+    ScreenSpaceAmbientOcclusion = 21,
+    SpecularOcclusion = 22,
+    Wetness = 23,
+    Porosity = 24,
+    ClearCoatIntensity = 25,
+    ClearCoatSmoothness = 26,
+    ParallaxHeight = 27,
+    Parallax = 28,
+    Custom1 = 29,
+    Custom2 = 30,
+    LightGrid = 31,
+    ShadowCasters = 32,
+    ShadingRate = 33,
+    QuadOverdraw = 34,
+    AlphaOverdraw = 35,
+    ZPassOverdraw = 36,
+    MotionVectors = 37,
 }
 
 impl DebugView {
     /// Alle Ansichten in Shader-Reihenfolge (Index = `as u32`).
-    pub const ALL: [DebugView; 20] = [
+    pub const ALL: [DebugView; 38] = [
         DebugView::Standard,
         DebugView::Albedo,
         DebugView::Normals,
@@ -219,7 +238,41 @@ impl DebugView {
         DebugView::MeshLod,
         DebugView::Depth,
         DebugView::TerrainSlopes,
+        DebugView::BakedAmbientOcclusion,
+        DebugView::ScreenSpaceAmbientOcclusion,
+        DebugView::SpecularOcclusion,
+        DebugView::Wetness,
+        DebugView::Porosity,
+        DebugView::ClearCoatIntensity,
+        DebugView::ClearCoatSmoothness,
+        DebugView::ParallaxHeight,
+        DebugView::Parallax,
+        DebugView::Custom1,
+        DebugView::Custom2,
+        DebugView::LightGrid,
+        DebugView::ShadowCasters,
+        DebugView::ShadingRate,
+        DebugView::QuadOverdraw,
+        DebugView::AlphaOverdraw,
+        DebugView::ZPassOverdraw,
+        DebugView::MotionVectors,
     ];
+
+    /// Ob die GPU die Ansicht darstellen kann (Dreiecksdichte hat ohne Zusatzpass eine Näherung).
+    pub fn supported(self, features: wgpu::Features) -> bool {
+        self != DebugView::QuadOverdraw || features.contains(wgpu::Features::PRIMITIVE_INDEX)
+    }
+
+    /// Der Blit wendet das Tonemapping an. Die AO-Ansichten brauchen es, weil der Blit ihnen erst die Verdeckung aus dem
+    /// Tiefenbild gibt; die Beleuchtungsansichten rechnen es selbst (`debug_shade`), alle übrigen zeigt der GE ohne.
+    pub fn tonemapped(self) -> bool {
+        matches!(self, DebugView::Standard | DebugView::AmbientOcclusion | DebugView::ScreenSpaceAmbientOcclusion)
+    }
+
+    /// Ansichten mit eigener Farbskala für Zähler, ohne Himmel, Gitter und Auswahl.
+    pub fn counts(self) -> bool {
+        matches!(self, DebugView::QuadOverdraw | DebugView::AlphaOverdraw | DebugView::ZPassOverdraw)
+    }
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -260,7 +313,12 @@ fn inverse_aces(y: Vec3) -> Vec3 {
 /// Blit-Parameter aus den Einstellungen: Debug-Ansicht (ohne Tonemapping) und Pixel-Lupe.
 pub(crate) fn blit_uniform(st: &RenderSettings) -> crate::target::BlitUniform {
     let mut u = crate::target::BlitUniform::default();
-    u.flags[0] = if st.debug_view != DebugView::Standard { 1.0 } else { 0.0 };
+    u.flags[0] = if st.debug_view.tonemapped() { 0.0 } else { 1.0 };
+    u.flags[3] = match st.debug_view {
+        DebugView::QuadOverdraw => 2.0,
+        v if v.counts() => 1.0,
+        _ => 0.0,
+    };
     if let Some(m) = st.magnifier {
         u.magnifier = [m.center[0], m.center[1], m.radius.max(0.0), m.zoom.max(1.0)];
         u.flags[1] = 1.0;
@@ -475,7 +533,7 @@ impl SceneInstance {
         c.w = self.color_alpha();
         let mut i = Instance::new(self.model, c);
         i.params[0] = self.material;
-        i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1) | (lod_code.min(63) << 2);
+        i.params[1] = self.billboard as u32 | ((self.uv0_as_uv1 as u32) << 1) | (lod_code.min(63) << 2) | ((self.casts_shadows as u32) << 8);
         i.params[2] = self.receive_shadows as u32;
         i.params[3] = self.overrides.mask;
         i.overrides = self.overrides.values;
@@ -1220,6 +1278,12 @@ pub struct SceneRenderer {
     axis_vertex_count: u32,
     /// Zusätzliche Linien (Splines) als LineList: Puffer und Vertexzahl.
     scene_lines: Option<(wgpu::Buffer, u32)>,
+    /// Kollisionen (Ansicht → Anzeigen → Physik): Puffer, Vertexzahl.
+    overlay_lines: Option<(wgpu::Buffer, u32)>,
+    /// mit, ohne Tiefentest
+    overlay_line_pipelines: [wgpu::RenderPipeline; 2],
+    /// `overlay_lines` durch alles hindurch zeigen.
+    pub overlay_lines_on_top: bool,
 
     terrain_layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
@@ -1234,6 +1298,8 @@ pub struct SceneRenderer {
     terrain_tex: TerrainTextures,
     /// lodBlendStart/-End (m): Übergang Detailtexturen → Farbkarte.
     terrain_lod_blend: (f32, f32),
+    /// Pipelines der gerade aktiven Debug-Ansicht, falls sie eigene braucht.
+    debug_passes: Option<DebugPasses>,
     /// Feldboden-Displacement: Sichtweite und Ausblendstrecke (m, GIANTS `DisplacementLayer`).
     ground_displacement: (f32, f32),
     /// Radius der Feinunterteilung bei der letzten Chunk-Auswahl.
@@ -1385,11 +1451,13 @@ struct MeshShaderInputs {
     shadow_layout: wgpu::BindGroupLayout,
 }
 
+mod debug_passes;
 mod pipelines;
 mod local_shadows;
 pub(crate) use local_shadows::LocalCasters;
 pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
 use pipelines::Program;
+use debug_passes::{DebugPasses, PassKind};
 
 pub(crate) struct MeshShaders {
     terrain: bool,
@@ -1802,12 +1870,12 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_line = |vs: &str, depth_stencil: Option<wgpu::DepthStencilState>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("line pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_line"),
+                entry_point: Some(vs),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<LineVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
@@ -1816,7 +1884,7 @@ impl SceneRenderer {
                 compilation_options: Default::default(),
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
-            depth_stencil: depth(true),
+            depth_stencil,
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1826,6 +1894,11 @@ impl SceneRenderer {
             }),
             multiview_mask: None,
             cache: None,
+        });
+        let line_pipeline = mk_line("vs_line", depth(true));
+        // Kollisionen: über dem Mesh, wahlweise ohne Tiefentest; schreiben selbst keine Tiefe
+        let overlay_line_pipelines = [wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always].map(|compare| {
+            mk_line("vs_line_near", depth(false).map(|d| wgpu::DepthStencilState { depth_compare: Some(compare), ..d }))
         });
 
         let mk_terrain = |polygon_mode: wgpu::PolygonMode, overlay: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1976,6 +2049,9 @@ impl SceneRenderer {
             axis_lines,
             axis_vertex_count: axis_data.len() as u32,
             scene_lines: None,
+            overlay_lines: None,
+            overlay_line_pipelines,
+            overlay_lines_on_top: false,
             terrain_layout,
             terrain_pipeline,
             terrain_shadow_pipeline,
@@ -1987,6 +2063,7 @@ impl SceneRenderer {
             terrain: None,
             terrain_tex: TerrainTextures::new(device, queue),
             terrain_lod_blend: (200.0, 300.0),
+            debug_passes: None,
             ground_displacement: (25.0, 5.0),
             last_fine: 0.0,
             eye: Vec3::ZERO,
@@ -2054,9 +2131,17 @@ impl SceneRenderer {
     /// Linien im Weltraum (tiefengetestet), z. B. Splines. `segments`: Paare von Endpunkten mit sRGB-Farbe
     /// (RGBA, wird gegen das Tonemapping kompensiert, damit sie wie angegeben erscheint). Leer = keine Linien.
     pub fn set_lines(&mut self, device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) {
+        self.scene_lines = Self::line_buffer(device, segments);
+    }
+
+    /// Wie [`set_lines`](Self::set_lines) für Linien, die auf Flächen der Szene liegen dürfen (Kollisionen).
+    pub fn set_overlay_lines(&mut self, device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) {
+        self.overlay_lines = Self::line_buffer(device, segments);
+    }
+
+    fn line_buffer(device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) -> Option<(wgpu::Buffer, u32)> {
         if segments.is_empty() {
-            self.scene_lines = None;
-            return;
+            return None;
         }
         let tone = |c: [f32; 4]| {
             let ch = |v: f32| srgb_to_linear(v.clamp(0.0, 1.0));
@@ -2074,7 +2159,7 @@ impl SceneRenderer {
             contents: bytemuck::cast_slice(&data),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        self.scene_lines = Some((buf, data.len() as u32));
+        Some((buf, data.len() as u32))
     }
 
     /// Fähigkeiten des Geräts für Materialtexturen.
@@ -2734,6 +2819,15 @@ impl SceneRenderer {
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams, time: f32) {
         self.eye = camera.position;
         self.pump_mesh_shaders(device, queue);
+        let wanted = PassKind::of(self.settings.debug_view, device).filter(|_| !self.settings.wireframe);
+        if self.debug_passes.as_ref().map(|p| p.kind) != wanted {
+            self.debug_passes = wanted.map(|kind| DebugPasses::new(device, self.config, self.pool.caps().bindless, kind, debug_passes::Layouts {
+                frame: &self.frame_layout,
+                material: &self.material_layout,
+                terrain: &self.terrain_layout,
+                foliage: self.foliage.layout(),
+            }));
+        }
         let mut u = CameraUniform::new(camera, self.settings.sun_direction, self.settings.sun_intensity);
         let st = &self.settings;
         let b = |v: bool| if v { 1.0 } else { 0.0 };
@@ -2755,9 +2849,14 @@ impl SceneRenderer {
         u.debug = [st.debug_view as u32 as f32, b(st.soft_shadows), (height * aspect).round(), height];
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         let mut blit = blit_uniform(st);
-        if st.debug_view == DebugView::Standard && !st.wireframe && st.shadows.enabled {
+        let contact = match st.debug_view {
+            DebugView::Standard if !st.wireframe && st.shadows.enabled => 1.0,
+            DebugView::AmbientOcclusion | DebugView::ScreenSpaceAmbientOcclusion => 2.0,
+            _ => 0.0,
+        };
+        if contact > 0.0 {
             blit.inv_proj = camera.proj.inverse().to_cols_array_2d();
-            blit.flags[2] = 1.0;
+            blit.flags[2] = contact;
         }
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit));
         let local = if st.wireframe { &[][..] } else { self.lights.as_slice() };
@@ -3066,12 +3165,14 @@ impl SceneRenderer {
     pub fn render(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
         // Blit-Parameter (in prepare geschrieben) ins Ziel, das der Blitter bindet
         encoder.copy_buffer_to_buffer(&self.blit_params, 0, target.blit_params(), 0, std::mem::size_of::<crate::target::BlitUniform>() as u64);
-        let water = self.stats.water_draws > 0;
+        let counts = self.settings.debug_view.counts();
+        target.keep_samples = self.settings.debug_view == DebugView::QuadOverdraw;
+        let water = self.stats.water_draws > 0 && !counts && self.debug_passes.is_none();
         if water {
             target.prepare_water_inputs(device, &self.water_input_layout);
         }
         {
-            let mut pass = target.begin_opaque_pass(encoder, self.settings.background_color(), water);
+            let mut pass = target.begin_opaque_pass(encoder, if counts { [0.0, 0.0, 0.0, 1.0] } else { self.settings.background_color() }, water);
             self.render_opaque(&mut pass);
             if !water {
                 if self.settings.wireframe {
@@ -3092,11 +3193,15 @@ impl SceneRenderer {
 
     fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
-        self.foliage.draw_depth(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+        let debug = self.debug_passes.as_ref();
+        let counts = self.settings.debug_view.counts();
+        if debug.is_none() {
+            self.foliage.draw_depth(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+        }
 
         if let Some(t) = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain && !t.chunk_list.is_empty()) {
             let wire = self.terrain_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
-            pass.set_pipeline(wire.unwrap_or(&self.terrain_pipeline));
+            pass.set_pipeline(debug.map(|d| &d.terrain).or(wire).unwrap_or(&self.terrain_pipeline));
             pass.set_bind_group(1, &t.bind_group, &[]);
             if self.pool.caps().bindless {
                 pass.set_bind_group(2, &self.material_bind_group, &[]);
@@ -3108,7 +3213,7 @@ impl SceneRenderer {
                 pass.set_pipeline(overlay);
                 pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
             }
-            if !self.settings.wireframe && self.settings.show_decals {
+            if !self.settings.wireframe && self.settings.show_decals && debug.is_none() && self.settings.debug_view != DebugView::TerrainSlopes {
                 self.decals.draw(pass, &self.material_bind_group);
             }
         }
@@ -3117,7 +3222,14 @@ impl SceneRenderer {
             self.render_meshes(pass, mp);
         }
 
-        self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+        if let Some(d) = debug {
+            self.foliage.draw_with([&d.foliage[0], &d.foliage[1]], pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+        } else {
+            self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+        }
+        if counts {
+            return;
+        }
 
         if self.settings.sky_visible() {
             pass.set_pipeline(&self.sky_pipeline);
@@ -3134,11 +3246,26 @@ impl SceneRenderer {
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..*count, 0..1);
         }
+        if let Some((buf, count)) = &self.overlay_lines {
+            pass.set_pipeline(&self.overlay_line_pipelines[self.overlay_lines_on_top as usize]);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
     }
 
     fn render_meshes(&self, pass: &mut wgpu::RenderPass<'_>, material_pass: MaterialPass) {
         for v in CullVariant::ALL {
             let k = draw_list_index(material_pass, v);
+            if let Some(d) = &self.debug_passes {
+                if let Some(pipeline) = &d.meshes[k] {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(1, &self.material_bind_group, &[]);
+                    for run in &self.mesh_runs[k] {
+                        self.draw_mesh_list(pass, k, run);
+                    }
+                }
+                continue;
+            }
             for run in &self.mesh_runs[k] {
                 let shaders = self.shaders.get(run.slot);
                 let wire = self.settings.wireframe && self.mesh_wire_pipeline.is_some();
@@ -3168,6 +3295,9 @@ impl SceneRenderer {
 
     fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.render_meshes(pass, MaterialPass::Blend);
+        if self.settings.debug_view.counts() {
+            return;
+        }
         let overlays = if self.settings.show_selection { selection_overlays(self.settings.selection_style, self.selection_wire_pipeline.is_some()) } else { Vec::new() };
         for (overlay, k) in overlays {
             if self.draws[k].is_empty() {

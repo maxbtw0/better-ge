@@ -182,6 +182,7 @@ impl BetterGeApp {
         config.theme().apply(ctx);
 
         let mut supports_wireframe = false;
+        let gpu_features = cc.wgpu_render_state.as_ref().map(|rs| rs.device.features()).unwrap_or_default();
         let mut textures = None;
         let gpu_health = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu_guard::install(&rs.device));
         let has_wgpu = match cc.wgpu_render_state.as_ref() {
@@ -237,6 +238,7 @@ impl BetterGeApp {
                 navigating: false,
                 show_polycount: config.show_polycount,
                 supports_wireframe,
+                gpu_features,
                 loading: None,
                 last_pick_ms: None,
                 gizmo: config.gizmo,
@@ -257,6 +259,7 @@ impl BetterGeApp {
                 fields: crate::field_overlay::FieldViewState::new(),
                 roads: crate::road_overlay::RoadViewState::new(),
                 height_preview: Default::default(),
+                physics: Default::default(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
@@ -1398,6 +1401,7 @@ impl BetterGeApp {
         self.panels.viewport.modal_transform = None;
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
+        self.panels.viewport.physics.reset();
         self.vertex_check = Default::default();
         self.decal_queue.clear();
         let skin = crate::skinning::Skinning::new(&map, &table);
@@ -1750,6 +1754,13 @@ impl BetterGeApp {
             res.scene.set_lines(&rs.device, &lines);
             ctx.request_repaint();
         }
+        let show = self.panels.viewport.view.show;
+        let eye = self.panels.viewport.camera.params(1.0).position;
+        if let Some(lines) = self.panels.viewport.physics.lines_if_changed(&o.map, &o.refs, eye, show) {
+            res.scene.set_overlay_lines(&rs.device, &lines);
+            ctx.request_repaint();
+        }
+        res.scene.overlay_lines_on_top = show.physics_parts.on_top;
         // Referenzdateien übernehmen (Geometrie an die Arena hängen, Budget pro Frame)
         let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
         if arrived > 0 {
@@ -1996,6 +2007,7 @@ impl BetterGeApp {
         match s.next() {
             crate::ui_script::Request::None => {}
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
+            crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

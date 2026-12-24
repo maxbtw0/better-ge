@@ -9,11 +9,50 @@
 struct BlitParams {
     inv_proj: mat4x4f,
     magnifier: vec4<f32>, // xy = Mittelpunkt (Pixel im Quellbild), z = Radius (Pixel), w = Vergrößerung
-    flags: vec4<f32>,     // x = Debug-Ansicht aktiv (ohne Tonemapping), y = Lupe aktiv
+    flags: vec4<f32>,     // x = Debug-Ansicht ohne Tonemapping, y = Lupe aktiv, z = Kontaktverschattung, w = Zählansicht
 };
 
 @group(0) @binding(2) var<uniform> blit: BlitParams;
 @group(0) @binding(3) var scene_depth: texture_depth_multisampled_2d;
+@group(0) @binding(4) var samples: texture_multisampled_2d<f32>;
+
+// Farbskala der Zählansichten (Anzeigewerte, im GE 10.0.14 gemessen): 1 bis 9 und mehr.
+fn count_color(n: u32) -> vec3<f32> {
+    var scale = array<vec3<f32>, 10>(vec3<f32>(0.0), vec3<f32>(0.0, 99.0, 198.0), vec3<f32>(98.0, 193.0, 250.0), vec3<f32>(0.0, 232.0, 178.0),
+        vec3<f32>(93.0, 253.0, 90.0), vec3<f32>(232.0, 232.0, 79.0), vec3<f32>(252.0, 163.0, 91.0), vec3<f32>(193.0, 91.0, 193.0),
+        vec3<f32>(219.0, 161.0, 219.0), vec3<f32>(251.0, 241.0, 238.0));
+    return scale[min(n, 9u)] / 255.0;
+}
+
+// Dreiecke je 2×2 Pixel: 1 blau, 2 grün, 3 gelb, 4 rot
+fn quad_color(n: u32) -> vec3<f32> {
+    var scale = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(11.0, 99.0, 199.0), vec3<f32>(0.0, 232.0, 182.0), vec3<f32>(232.0, 232.0, 79.0),
+        vec3<f32>(232.0, 78.0, 78.0));
+    return scale[min(n, 4u)] / 255.0;
+}
+
+// Zählansicht am Pixel `p` mit der Legende am unteren Rand (1 links, höchste Stufe rechts).
+fn counted(p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    let quads = blit.flags.w > 1.5;
+    let steps = select(9, 4, quads);
+    let bar = vec2<i32>(dims.x * 3 / 100, dims.x * 85 / 100);
+    if (dims.y > 200 && p.y >= dims.y - 32 && p.y < dims.y - 12 && p.x >= bar.x && p.x < bar.y) {
+        let n = u32((p.x - bar.x) * steps / (bar.y - bar.x)) + 1u;
+        return select(count_color(n), quad_color(n), quads);
+    }
+    if (!quads) {
+        return count_color(u32(max(textureLoad(src_tex, p, 0).r, 0.0) + 0.5));
+    }
+    let q = p - p % 2;
+    let last = dims - 1;
+    let a = textureLoad(samples, min(q, last), 0).rgb;
+    let b = textureLoad(samples, min(q + vec2<i32>(1, 0), last), 0).rgb;
+    let c = textureLoad(samples, min(q + vec2<i32>(0, 1), last), 0).rgb;
+    let d = textureLoad(samples, min(q + vec2<i32>(1, 1), last), 0).rgb;
+    let n = u32(a.x > 0.0) + u32(b.x > 0.0 && any(b != a)) + u32(c.x > 0.0 && any(c != a) && any(c != b))
+        + u32(d.x > 0.0 && any(d != a) && any(d != b) && any(d != c));
+    return quad_color(n);
+}
 
 fn view_point(pixel: vec2i, size: vec2f) -> vec3f {
     let z = textureLoad(scene_depth, pixel, 0);
@@ -85,6 +124,10 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
 // Anzeigefarbe (linear, 0..1) an `uv`. Beide Zugriffe (gefiltert und Texel der Lupe) laufen immer
 // (uniformer Kontrollfluss für textureSample), die Auswahl danach per select.
 fn display(uv: vec2<f32>) -> vec3<f32> {
@@ -103,9 +146,16 @@ fn display(uv: vec2<f32>) -> vec3<f32> {
     if (blit.flags.z > 0.5) {
         let pixel = select(clamp(vec2i(p),vec2i(0),vec2i(dims)-1),q,inside);
         let ao = contact_occlusion(pixel,size);
-        c -= min(c*0.68, vec3f(0.16)) * ao;
+        if (blit.flags.z > 1.5) {
+            c *= 1.0 - ao;
+        } else {
+            c -= min(c*0.68, vec3f(0.16)) * ao;
+        }
     }
     c = select(tonemap_aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
+    if (blit.flags.w > 0.5) {
+        c = srgb_to_linear(counted(select(clamp(vec2i(p),vec2i(0),vec2i(dims)-1),q,inside), vec2<i32>(dims)));
+    }
     // dünner heller Rand (1,5 px) mit dunkler Kontur nach außen
     let ring = 1.0 - smoothstep(0.75, 1.5, abs(dist - m.z));
     let outer = 1.0 - smoothstep(0.75, 1.5, abs(dist - m.z - 2.0));

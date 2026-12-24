@@ -430,8 +430,12 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     // Parallax: Formel aus vertexPaintShader.xml (PARALLAX_MAPPING_FS), ein Schritt statt Occlusion Mapping [H]
     float3 tangentSpaceViewDir = normalize(mul(worldToTangentSpaceMat, viewDir));
     float parallaxHeight = 0.5;
+    float bgParallax = 0.0;
+    float bgWetness = 0.0;
+    float bgPorosity = -1.0;
     @inject BEFORE_PARALLAX_MAPPING_FS
 #if defined(PARALLAX_MAP) && defined(HAS_GET_BUMP_HEIGHT_AT_FS)
+    bgParallax = 1.0;
     parallaxHeight = getBumpHeightAt(In, globals, instance, object, ALBEDO_MAP_TEXCOORDS, HEIGHT_MAP_LAYER);
     In.vs.defaultTexCoords += bgNormalMaps() * tangentSpaceViewDir.xy * (parallaxHeight * object.smp.cParallaxValue * 2 - object.smp.cParallaxValue);
 #endif
@@ -486,6 +490,8 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     float wetShininess = 0.2;
     @inject POST_WETNESS_FS
     @inject GET_ADJUSTED_WET_ROUGHNESS_FS
+    bgWetness = wetness;
+    bgPorosity = porosity;
     if (porosity < 0.0)
     {
         porosity = porosityAtZeroRoughness + roughness * porosityRoughnessSlope;
@@ -502,7 +508,7 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     float fresnelStrength = lerp(1.0, 0.3, roughness * roughness * (1.0 - metalness));
     @inject POST_MATERIAL_PROPERTIES_FS
     float clearCoat = 0.0;
-    float clearCoatRoughness = 1.0;
+    float clearCoatRoughness = 0.5;
     float3 clearCoatNormal = normal;
     @inject POST_CLEAR_COAT_FS
 
@@ -590,7 +596,23 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     oColor.xyz = bgFog(oColor.xyz, In.vs.worldPosition, 0.0);
 #endif
     bgDebugValues(normal, roughness, metalness, bakedAO);
+    bgDebugExtra(bgWetness, bgPorosity, clearCoat, clearCoatRoughness, parallaxHeight * bgParallax, bgParallax);
     @inject FINAL_POS_FS
+    // Ansicht -> Debug -> Custom 1/2: Der Code steht in den Shadern selbst hinter diesen Schaltern.
+#if defined(HAS_FINAL_POS_FS)
+    if (bgDebugCustom(1))
+    {
+#define DEBUG_SHOW_CUSTOM1
+        @inject FINAL_POS_FS
+#undef DEBUG_SHOW_CUSTOM1
+    }
+    if (bgDebugCustom(2))
+    {
+#define DEBUG_SHOW_CUSTOM2
+        @inject FINAL_POS_FS
+#undef DEBUG_SHOW_CUSTOM2
+    }
+#endif
     return oColor;
 }
 

@@ -504,3 +504,35 @@ Kufen).
 Anfahren weit weg). Beim einzelnen Sack wurde nur die Füllung geändert (1000 → 2000 l). Der 850-kg-Deckel erklärt das
 **nicht**: Nach `Vehicle:updateMass` (SDK-Skripte) wären beide Füllungen 850 kg schwer. Ursache ungeklärt [H: der Deckel
 greift im Spiel anders als im SDK-Skript]. Kollisionsdaten blieben zwischen beiden Tests gleich.
+
+## T23 – Debug-Ansichten (GE 10.0.14 gegen Better GE, 2026-12-24)
+
+`python research/make_test23.py` erzeugt `tests/T23_debug/T23.i3d` (8 Zeilen × 12 Flächen, Belegung im Skriptkopf). Dazu die
+Materialkugeln aus T14a. Better GE nimmt alle Ansichten per `--ui-script` auf (`view <Name>`, dann `shot`). Verglichen wurden
+31 Ansichten des GE.
+
+**Verifiziert** (Messwerte höchstens 3 Stufen auseinander, sofern nicht anders genannt):
+- Der GE zeigt Debug-Farben linear → sRGB ohne Tonemapping. Ausnahmen mit Tonemapping: AO, SSAO, Diffuse, Specular, Indirect.
+- Porosität ist ohne Shaderwert die Rauheit. Klarlack-Glätte ist ohne Klarlack 0,5. Nässe ist im GE überall 0.
+- Mip Levels, Mesh LOD, Tiefe (Blickachse / 100 m), Vertex Color, Parallax, Custom 1/2 (Code hinter `DEBUG_SHOW_CUSTOM1/2`)
+- Alpha-Überzeichnung: 9 Stufen, deckend zählt 1, jede durchsichtige Schicht 1 mehr. Quad Overdraw: Dreiecke je 2×2 Pixel.
+- Light Grid: Rot = Lichter / 10. Shadow Casters: grün wirft Schatten, blau nicht.
+- Shading Rate und Motion Vectors zeigen im Standbild das beleuchtete Bild.
+
+**Bewusste Unterschiede:**
+- Durchsichtige Flächen addiert der GE in einigen Ansichten, ohne sie abzudunkeln (sie leuchten). Better GE mischt normal.
+- Light Grid zählt je Pixel statt je Kachel.
+- ZPass-Überzeichnung hängt von der Zeichenreihenfolge ab. Better GE sortiert deckende Flächen nicht von vorn nach hinten.
+- Shadow Casters: Farbton gleich, Helligkeit weicht mit der Beleuchtung ab (bis Faktor 2,5 auf der Schattenseite). Emissive
+  Flächen behalten im GE ihre Farbe, bei uns nicht.
+- Farben der Draw Calls sind in beiden Programmen zufällig.
+
+**Nachmessung (T23, T14a, T3 und `T23_splits.i3d` mit fünf Schattenstufen):**
+- Vertex Alpha und Albedo linear, Metalness roh: stimmt überein.
+- Shadow Splits: beleuchtetes Bild mal Stufenfarbe. Rot, Gelb, Blau, Magenta gemessen, dahinter und bei
+  `receiveShadows="false"` ungefärbt. Grün für die zweite Stufe ist [H], sie lag zwischen den Messpunkten. Better GE hat vier statt
+  fünf Stufen mit eigenen Grenzen und färbt auch Flächen ohne Schattenempfang.
+- Terrain Slopes färbt nur das Terrain, alles andere bleibt beleuchtet. Straßen-Decals sind im GE überdeckt, bei uns ausgeblendet.
+  **Unterschied:** Ein laut Höhenlinien rund 7° geneigtes Feld zeigt der GE wie 28° (Normale etwa vierfach überhöht, Ursache
+  offen). Better GE zeigt den echten Winkel: Rot = 45°.
+- Mip Levels: Terrain und Gebäude gleich. Bäume in rund 200 m sind im GE magenta, bei uns rot (vermutlich Impostor-UVs, offen).

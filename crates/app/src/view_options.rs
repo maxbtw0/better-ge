@@ -24,6 +24,31 @@ pub struct ShowFlags {
     pub terrain_decals: bool,
     /// Bones der Skins als Symbol mit Linie zum Eltern-Bone.
     pub bones: bool,
+    /// Kollisionen nach `physics_parts` einblenden.
+    pub physics: bool,
+    pub physics_parts: PhysicsFlags,
+}
+
+/// Ansicht → Anzeigen → Physikalische Auswahl (Standard wie im GE 10.0.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhysicsFlags {
+    /// Achsen des Körpers.
+    pub frames: bool,
+    pub aabbs: bool,
+    pub centers_of_mass: bool,
+    pub statics: bool,
+    pub dynamics: bool,
+    pub kinematics: bool,
+    pub triggers: bool,
+    /// Durch alles hindurch zeigen.
+    pub on_top: bool,
+}
+
+impl Default for PhysicsFlags {
+    fn default() -> Self {
+        Self { frames: false, aabbs: false, centers_of_mass: false, statics: true, dynamics: true, kinematics: true, triggers: false, on_top: false }
+    }
 }
 
 impl Default for ShowFlags {
@@ -40,6 +65,8 @@ impl Default for ShowFlags {
             terrain_wireframe: false,
             terrain_decals: true,
             bones: true,
+            physics: false,
+            physics_parts: PhysicsFlags::default(),
         }
     }
 }

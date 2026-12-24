@@ -363,6 +363,36 @@ const DBG_DRAW_CALLS: u32 = 16u;
 const DBG_MESH_LOD: u32 = 17u;
 const DBG_DEPTH: u32 = 18u;
 const DBG_TERRAIN_SLOPES: u32 = 19u;
+const DBG_BAKED_AO: u32 = 20u;
+const DBG_SSAO: u32 = 21u;
+const DBG_SPECULAR_OCCLUSION: u32 = 22u;
+const DBG_WETNESS: u32 = 23u;
+const DBG_POROSITY: u32 = 24u;
+const DBG_COAT_INTENSITY: u32 = 25u;
+const DBG_COAT_SMOOTHNESS: u32 = 26u;
+const DBG_PARALLAX_HEIGHT: u32 = 27u;
+const DBG_PARALLAX: u32 = 28u;
+const DBG_CUSTOM_1: u32 = 29u;
+const DBG_CUSTOM_2: u32 = 30u;
+const DBG_LIGHT_GRID: u32 = 31u;
+const DBG_SHADOW_CASTERS: u32 = 32u;
+const DBG_SHADING_RATE: u32 = 33u;
+const DBG_QUAD_OVERDRAW: u32 = 34u;
+const DBG_ALPHA_OVERDRAW: u32 = 35u;
+const DBG_ZPASS_OVERDRAW: u32 = 36u;
+const DBG_MOTION_VECTORS: u32 = 37u;
+
+// Shader-Schnipsel „Custom 1/2“ der Basegame-Shader: 1, 2 oder 0 (andere Ansicht).
+fn debug_custom() -> u32 {
+    let v = debug_view();
+    return select(0u, v - DBG_CUSTOM_1 + 1u, v == DBG_CUSTOM_1 || v == DBG_CUSTOM_2);
+}
+
+// Überzeichnung (Alpha): deckende Flächen setzen den Zähler auf 1, durchsichtige zählen 1 dazu (vormultipliziertes
+// Alpha 0 = Addition). Die Farbskala legt der Blit darüber.
+fn debug_overdraw(blended: bool) -> vec4<f32> {
+    return vec4<f32>(1.0, 1.0, 1.0, select(1.0, 0.0, blended));
+}
 
 fn debug_view() -> u32 {
     return u32(max(cam.debug.x, 0.0) + 0.5);
@@ -380,15 +410,6 @@ fn post_tonemap(c: vec3<f32>) -> vec3<f32> {
 fn dbg_raw(v: vec3<f32>) -> vec3<f32> {
     let x = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
-}
-
-// Kategorie-Farben (Anzeigewerte): 0 grün, 1 gelbgrün, 2 gelb, 3 orange, 4 rot, 5 magenta, 6 violett, 7+ grau.
-fn dbg_palette(i: u32) -> vec3<f32> {
-    var p = array<vec3<f32>, 8>(
-        vec3<f32>(0.10, 0.80, 0.15), vec3<f32>(0.60, 0.90, 0.10), vec3<f32>(1.00, 0.90, 0.10), vec3<f32>(1.00, 0.55, 0.10),
-        vec3<f32>(0.95, 0.15, 0.10), vec3<f32>(0.90, 0.20, 0.85), vec3<f32>(0.50, 0.25, 0.95), vec3<f32>(0.60, 0.60, 0.60),
-    );
-    return p[min(i, 7u)];
 }
 
 // Verlauf grün (0) → gelb (0,5) → rot (1), Anzeigewerte.
@@ -419,11 +440,19 @@ struct DebugIn {
     pixel_world: f32,       // Weltgröße eines Bildpixels an dieser Stelle; 0 = Dreiecksdichte unbekannt
     shadow: f32,            // Sonnenlicht-Anteil (sun_shadow)
     irr: f32,               // diffuse Bestrahlung (N·L bzw. Regel der Shader-Familie)
-    spec: vec3<f32>,        // spiegelnder Anteil (Sonne + Umgebung), linear
-    mip: f32,               // Mip-Stufe der Albedo-Textur, < -100 = keine Textur
+    lit: vec3<f32>,         // fertig beleuchtete Farbe (linear, vor dem Tonemapping)
+    spec: vec3<f32>,        // Spiegelung der Lichtquellen, linear
+    indirect: vec3<f32>,    // Umgebungslicht samt Spiegelung, linear
+    porosity: f32,          // < 0 = vom Shader nicht gesetzt (der GE zeigt dann die Rauheit)
+    wetness: f32,
+    coat: vec2<f32>,        // Klarlack: Intensität, Glätte
+    parallax: vec2<f32>,    // Höhe, 1 = Parallax Mapping aktiv
+    texel_level: f32,       // siehe debug_texel_level, < -100 = keine Textur
     alpha_mode: u32,        // 0 deckend, 1 Alpha-Test, 2/3 Alpha-Blending/Decal
     id: u32,                // Draw-/Instanz-Id (DrawCalls)
     lod: u32,               // LOD-Stufe + 1, 0 = keine LOD-Gruppe (= LOD0)
+    casts: bool,            // castsShadows
+    terrain: bool,
 };
 
 fn debug_in_default(world_pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> DebugIn {
@@ -439,22 +468,49 @@ fn debug_in_default(world_pos: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> De
     d.pixel_world = 0.0;
     d.shadow = 1.0;
     d.irr = max(dot(n, normalize(cam.sun_dir.xyz)), 0.0);
+    d.lit = albedo;
     d.spec = vec3<f32>(0.0);
-    d.mip = -1000.0;
+    d.indirect = vec3<f32>(0.0);
+    d.porosity = -1.0;
+    d.wetness = 0.0;
+    d.coat = vec2<f32>(0.0, 0.5);
+    d.parallax = vec2<f32>(0.0);
+    d.texel_level = -1000.0;
     d.alpha_mode = 0u;
     d.id = 0u;
     d.lod = 0u;
+    d.casts = true;
+    d.terrain = false;
     return d;
 }
 
-// Farbe der Debug-Ansicht `v` (linear; der Blit kodiert ohne Tonemapping nur nach sRGB).
+// Texturauflösung am Bildschirm wie im GE: `numMips - LOD`, also unabhängig von der Texturgröße. 0 = passend,
+// negativ = Textur zu stark vergrößert, positiv = zu stark verkleinert. Es zählt die feinere Achse. [V T23]
+fn debug_texel_level(ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    return 0.5 * log2(max(min(dot(ddx, ddx), dot(ddy, ddy)), 1e-20)) + 9.25;
+}
+
+// Zahl der Punkt- und Spotlichter, deren Reichweite `p` erfasst.
+fn debug_light_count(p: vec3<f32>) -> f32 {
+    var n = 0.0;
+    let count = local_light_count();
+    for (var i = 0u; i < count; i = i + 1u) {
+        let li = local_lights.lights[i].pos_range;
+        n += f32(distance(li.xyz, p) < li.w);
+    }
+    return n;
+}
+
+// Verlauf nach Dreiecksfläche in Pixeln: grün ab 88, gelb bei 26, rot gegen 0. [V T23, Messpunkte 0,7 bis 180]
+fn debug_triangle_color(area: f32) -> vec3<f32> {
+    return vec3<f32>(pow(clamp((88.0 - area) / 62.0, 0.0, 1.0), 1.35), clamp(area / 26.0, 0.0, 1.0), 0.0);
+}
+
+// Farbe der Debug-Ansicht `v` (linear; der Blit kodiert ohne Tonemapping nur nach sRGB). Farben und Skalen nach
+// Messungen im GE 10.0.14, siehe docs/ge-tests.md (T23).
 fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
-    let l = normalize(cam.sun_dir.xyz);
     let sun = cam.sun_color.rgb * cam.sun_dir.w;
-    let indirect = sky_ambient(d.normal) * d.pbr.z;
-    // „leichte Beleuchtung“ für Kategorie-Ansichten, damit die Form erkennbar bleibt
-    let shade = 0.45 + 0.55 * clamp(dot(d.normal, l), 0.0, 1.0) * mix(0.4, 1.0, d.shadow);
-    let lum = dot(d.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let magenta = vec3<f32>(1.0, 0.0, 1.0);
     var c = d.albedo;
     switch v {
         case 1u: { c = d.albedo; }
@@ -462,69 +518,78 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
         case 3u: { c = dbg_raw(d.normal_map); }
         case 4u: { c = dbg_raw(vec3<f32>(d.pbr.x)); }
         case 5u: { c = dbg_raw(vec3<f32>(d.pbr.y)); }
-        case 6u: { c = dbg_raw(vec3<f32>(d.pbr.z)); }
-        case 7u: { c = dbg_raw(d.vertex_color.rgb); }
-        case 8u: { c = dbg_raw(vec3<f32>(d.vertex_color.a)); }
-        case 9u: {
-            // deckend grau, Alpha-Test grün, Alpha-Blending rot – über die Albedo gelegt
-            var tint = vec3<f32>(0.5, 0.5, 0.5);
-            if (d.alpha_mode == 1u) {
-                tint = vec3<f32>(0.2, 0.85, 0.25);
-            } else if (d.alpha_mode >= 2u) {
-                tint = vec3<f32>(0.95, 0.2, 0.15);
-            }
-            c = dbg_raw(tint * (0.55 + 0.45 * sqrt(clamp(lum, 0.0, 1.0))));
-        }
-        case 10u: { c = sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal) + indirect * cam.material_options.w; }
-        case 11u: { c = d.spec; }
-        case 12u: { c = indirect; }
+        // Die Verdeckung aus dem Tiefenbild (6, 21) rechnet der Blit dazu.
+        case 6u, 20u: { c = dbg_raw(vec3<f32>(d.pbr.z)); }
+        case 7u: { c = d.vertex_color.rgb; }
+        case 8u: { c = vec3<f32>(d.vertex_color.a); }
+        case 9u: { c = select(d.lit, magenta, d.alpha_mode >= 1u); }
+        case 10u: { c = tonemap_aces(sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal)); }
+        case 11u: { c = tonemap_aces(d.spec); }
+        case 12u: { c = tonemap_aces(d.indirect); }
         case 13u: {
-            let k = shadow_cascade(d.world_pos);
-            var col = vec3<f32>(0.5);
-            if (k == 0) {
-                col = vec3<f32>(0.95, 0.2, 0.15);
-            } else if (k == 1) {
-                col = vec3<f32>(0.2, 0.85, 0.25);
-            } else if (k == 2) {
-                col = vec3<f32>(0.25, 0.4, 1.0);
-            } else if (k == 3) {
-                col = vec3<f32>(1.0, 0.9, 0.15);
-            }
-            c = dbg_raw(col * shade);
+            // Beleuchtetes Bild mal Stufenfarbe, dahinter ungefärbt. Der GE hat noch eine fünfte Stufe (Magenta).
+            // [V T23: Rot, Gelb, Blau, Magenta; H: Grün, die Stufe lag zwischen den Messpunkten]
+            var tint = array<vec3<f32>, 5>(vec3<f32>(1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 0.0),
+                vec3<f32>(0.0, 0.0, 1.0));
+            c = d.lit * tint[clamp(shadow_cascade(d.world_pos), -1, 3) + 1];
         }
         case 14u: {
-            // Näherung: Abstand (in Pixeln) zum Provoking Vertex des eigenen Dreiecks. Kleine Dreiecke haben nur
-            // Pixel nahe ihrer Ecken → rot (≤ 1 px) über gelb (4 px) bis grün (≥ 16 px). Große Dreiecke zeigen
-            // nur an einer Ecke einen kleinen roten Punkt – das Bild entspricht damit eher einer Vertex-Dichte.
-            if (d.pixel_world <= 0.0) {
-                c = dbg_raw(vec3<f32>(0.5) * shade);
-            } else {
-                let px = distance(d.world_pos, d.anchor) / d.pixel_world;
-                c = dbg_raw(dbg_ramp(1.0 - log2(max(px, 1.0)) / 4.0) * shade);
-            }
+            // Nur ohne Baryzentrik-Unterstützung der GPU (sonst overdraw.wgsl): Abstand zum Provoking Vertex als
+            // Näherung für die Dreiecksgröße.
+            let px = distance(d.world_pos, d.anchor) / max(d.pixel_world, 1e-9);
+            c = dbg_raw(debug_triangle_color(select(px * px * 0.5, 1000.0, d.pixel_world <= 0.0)));
         }
         case 15u: {
-            // Mip-Stufe: 0 grün, 1 gelbgrün, 2 gelb, 3 orange, 4 rot, 5 magenta, 6 violett, 7+ grau;
-            // vergrößert (Textur zu klein, Mip < -0,5) cyan; ohne Textur neutral grau.
-            var col = vec3<f32>(0.5);
-            if (d.mip > -100.0) {
-                col = select(dbg_palette(u32(max(d.mip + 0.5, 0.0))), vec3<f32>(0.1, 0.8, 0.9), d.mip < -0.5);
+            var tint = vec4<f32>(1.0, 0.0, 0.0, 0.8);
+            if (d.texel_level > 7.5) {
+                tint = vec4<f32>(magenta, 0.8);
+            } else if (d.texel_level > 0.0) {
+                tint = vec4<f32>(0.0, 0.0, 1.0, 0.17 * min(d.texel_level, 4.0));
+            } else if (d.texel_level > -100.0) {
+                tint.a = 0.8 * min(-d.texel_level / 3.0, 1.0);
             }
-            c = dbg_raw(col * (0.6 + 0.4 * sqrt(clamp(lum, 0.0, 1.0))));
+            c = mix(d.lit, tint.rgb, tint.a);
         }
-        case 16u: { c = dbg_raw(dbg_hash_color(d.id) * shade); }
-        case 17u: { c = dbg_raw(dbg_palette(max(d.lod, 1u) - 1u) * shade); }
-        case 18u: {
-            // lineare Entfernung, logarithmisch bis 2000 m (nah = hell)
-            let dist = distance(d.world_pos, cam.position.xyz);
-            c = dbg_raw(vec3<f32>(1.0 - clamp(log2(1.0 + dist) / log2(2001.0), 0.0, 1.0)));
+        case 16u: { c = dbg_raw(dbg_hash_color(d.id)) * d.pbr.z; }
+        case 17u: {
+            var level = array<vec3<f32>, 5>(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 0.5, 0.0),
+                vec3<f32>(1.0, 1.0, 0.0), magenta);
+            c = mix(d.lit, level[min(max(d.lod, 1u) - 1u, 4u)], 0.5);
         }
+        // Tiefe entlang der Blickrichtung, 100 m = weiß
+        case 18u: { c = vec3<f32>(clamp(-(cam.view * vec4<f32>(d.world_pos, 1.0)).z / 100.0, 0.0, 1.0)); }
         case 19u: {
-            // Hangneigung: 0° grün → 22,5° gelb → 45° und steiler rot
-            let deg = degrees(acos(clamp(abs(normalize(d.geo_normal).y), 0.0, 1.0)));
-            c = dbg_raw(dbg_ramp(deg / 45.0) * shade);
+            // Der GE färbt nur das Terrain, alles andere bleibt beleuchtet. [V T3]
+            // terrainShader.xml: 0° blau, 45° rot, dazu ein schwacher Verlauf je Höhenmeter
+            let r = acos(clamp(normalize(d.geo_normal).y, -1.0, 1.0)) / 0.7853982;
+            let slope = clamp(vec3<f32>(r, 0.0, 1.0 - r) + 0.05 * fract(d.world_pos.y), vec3<f32>(0.0), vec3<f32>(1.0));
+            c = select(d.lit, slope, d.terrain);
         }
+        case 21u: { c = vec3<f32>(1.0); }
+        case 22u: {
+            let ndv = clamp(abs(dot(d.normal, normalize(cam.position.xyz - d.world_pos))) + 0.00001, 0.0, 1.0);
+            c = vec3<f32>(specular_occlusion(ndv, d.pbr.z, clamp(1.0 - d.pbr.x, 0.04, 1.0)));
+        }
+        case 23u: { c = vec3<f32>(d.wetness); }
+        case 24u: { c = vec3<f32>(select(d.porosity, 1.0 - d.pbr.x, d.porosity < 0.0)); }
+        // ab 0,5 (Schwelle zwischen 0,25 und 0,5 [H]) Cyan-Anteil, wohl „spiegelt im Bildraum“
+        case 25u: { c = vec3<f32>(d.coat.x, vec2<f32>(select(0.0, 1.0, d.coat.x >= 0.5))); }
+        case 26u: { c = vec3<f32>(d.coat.y); }
+        case 27u: { c = vec3<f32>(d.parallax.x); }
+        case 28u: { c = select(d.lit, magenta, d.parallax.y > 0.5); }
+        case 31u: { c = vec3<f32>(min(debug_light_count(d.world_pos) / 10.0, 1.0), 0.0, 0.0); }
+        case 32u: {
+            let irradiance = sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal) + sky_ambient(d.normal) * d.pbr.z * cam.material_options.w;
+            // Metalle haben keine diffuse Farbe und zeigen nur die getönte Spiegelung. [V T14a]
+            let reflected = d.indirect / max(d.albedo, vec3<f32>(0.05));
+            let lit = mix(irradiance, reflected, d.pbr.y) + d.spec;
+            c = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), d.casts) * dot(lit, vec3<f32>(1.0 / 3.0));
+        }
+        // Zählansichten: siehe debug_overdraw und overdraw.wgsl
+        case 34u, 35u, 36u: { c = vec3<f32>(1.0); }
+        // Custom ohne eigenen Code im Shader, Shading Rate (immer 1×1) und Bewegungsvektoren (Standbild): beleuchtetes Bild
+        case 29u, 30u, 33u, 37u: { c = d.lit; }
         default: {}
     }
-    return c;
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 }

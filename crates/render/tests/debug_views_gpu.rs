@@ -311,16 +311,30 @@ fn view_settings_render_without_validation_errors() {
     // Bildmitte = Dreieck (Standardmaterial: Farbe 0,3/0,3/0,29 linear, Glätte 0, Metall 0, AO 1)
     let at = |v: DebugView| center(&images[v as usize]);
     assert!(near(at(DebugView::VertexColor), [255, 0, 0], 2), "Vertexfarbe {:?}", at(DebugView::VertexColor));
-    assert!(near(at(DebugView::VertexAlpha), [128, 128, 128], 2), "Vertex-Alpha {:?}", at(DebugView::VertexAlpha));
+    assert!(near(at(DebugView::VertexAlpha), [188, 188, 188], 2), "Vertex-Alpha {:?}", at(DebugView::VertexAlpha));
     assert!(near(at(DebugView::Normals), [128, 128, 255], 3), "Normalen {:?}", at(DebugView::Normals));
     assert!(near(at(DebugView::TangentSpaceNormals), [128, 128, 255], 3), "Normal Map {:?}", at(DebugView::TangentSpaceNormals));
     assert!(near(at(DebugView::Albedo), [149, 149, 147], 3), "Albedo {:?}", at(DebugView::Albedo));
     assert!(near(at(DebugView::Smoothness), [0, 0, 0], 1));
     assert!(near(at(DebugView::Metalness), [0, 0, 0], 1));
-    assert!(near(at(DebugView::AmbientOcclusion), [255, 255, 255], 1));
-    // Hangneigung: senkrechte Wand = rot
-    let slope = at(DebugView::TerrainSlopes);
-    assert!(slope[0] > 120 && slope[1] < 60, "Hang {slope:?}");
+    assert!(near(at(DebugView::BakedAmbientOcclusion), [255, 255, 255], 1));
+    // Zählansichten: genau eine Schicht = erste Stufe der GE-Skala, Hintergrund schwarz
+    for (v, one) in [(DebugView::AlphaOverdraw, [0, 99, 198]), (DebugView::ZPassOverdraw, [0, 99, 198]), (DebugView::QuadOverdraw, [11, 99, 199])] {
+        if v.supported(g.device.features()) {
+            assert!(near(at(v), one, 2), "{v:?} {:?}", at(v));
+        }
+        assert_eq!(pixel(&images[v as usize], 2, 2), [0, 0, 0], "{v:?}: Hintergrund");
+    }
+    assert!(near(at(DebugView::TriangleDensity), [0, 255, 0], 2));
+    let casters = at(DebugView::ShadowCasters);
+    assert!(casters[1] > 100 && casters[0] == 0 && casters[2] == 0, "Schattenwerfer {casters:?}");
+    // Hangneigung nur auf dem Terrain (eben = blau), Meshes bleiben beleuchtet
+    let below = |v: DebugView| pixel(&images[v as usize], SIZE / 2, SIZE - 4);
+    assert!(near(below(DebugView::TerrainSlopes), [0, 0, 255], 2), "Hang {:?}", below(DebugView::TerrainSlopes));
+    assert_eq!(at(DebugView::TerrainSlopes), at(DebugView::ShadingRate));
+    // Nahe Schattenstufe: beleuchtetes Bild mal Rot
+    let split = at(DebugView::ShadowSplits);
+    assert!(split[0].abs_diff(at(DebugView::ShadingRate)[0]) <= 1 && split[1] == 0 && split[2] == 0, "Schattenstufe {split:?}");
     assert_ne!(at(DebugView::Standard), at(DebugView::Albedo));
 
     // Auswahl eingeblendet: Einfärbung ändert die Albedo-Ansicht

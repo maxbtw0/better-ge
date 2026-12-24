@@ -200,7 +200,7 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sh, 1.0, true);
     if (debug_view() != 0u) {
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, normalize(in.normal), select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
-            in.world_pos, sh, tex_on, ddx, ddy);
+            in.world_pos, sh, tex_on, ddx, ddy, c);
         dbg_in.alpha_mode = 1u;
         dbg_in.id = in.material;
         c = debug_shade(debug_view(), dbg_in);

@@ -38,9 +38,26 @@ impl CookStats {
     }
 }
 
-/// Required attachments per shapeId, derived from all `<Shape>` nodes below `scene`.
-pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32, CollisionNeed> {
-    let mut out: HashMap<u32, CollisionNeed> = HashMap::new();
+/// A `<Shape>` node that takes part in the physics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CollisionNode {
+    pub node: NodeId,
+    pub shape_id: u32,
+    /// Effective type (compound children inherit it), never `None`.
+    pub body: RigidBody,
+    pub trigger: bool,
+}
+
+impl CollisionNode {
+    /// GE uses a convex hull (`cm`) instead of the triangle mesh (`tm`).
+    pub fn convex(&self) -> bool {
+        self.body != RigidBody::Static || self.trigger
+    }
+}
+
+/// All collision shapes below `scene`, in document order.
+pub fn collision_nodes(doc: &Document, scene: Option<NodeId>) -> Vec<CollisionNode> {
+    let mut out = Vec::new();
     let Some(scene) = scene else { return out };
     let mut stack: Vec<(NodeId, Option<RigidBody>)> = doc.children(scene).map(|c| (c, None)).collect();
     stack.reverse();
@@ -49,14 +66,8 @@ pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32
         let compound_child = doc.get_raw(n, "compoundChild") == Some("true");
         let eff = own.or(if compound_child { Some(ancestor.unwrap_or(RigidBody::Static)) } else { None });
         if doc.tag(n) == "Shape" {
-            if let (Some(eff), Some(id)) = (eff, doc.get_raw(n, "shapeId").and_then(|v| v.trim().parse::<u32>().ok())) {
-                let trigger = doc.get_raw(n, "trigger") == Some("true");
-                let need = out.entry(id).or_default();
-                if eff == RigidBody::Static && !trigger {
-                    need.triangle_mesh = true;
-                } else {
-                    need.convex_hull = true;
-                }
+            if let (Some(body), Some(shape_id)) = (eff, doc.get_raw(n, "shapeId").and_then(|v| v.trim().parse::<u32>().ok())) {
+                out.push(CollisionNode { node: n, shape_id, body, trigger: doc.get_raw(n, "trigger") == Some("true") });
             }
         }
         let next = own.or(ancestor);
@@ -65,6 +76,72 @@ pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32
             stack.push((c, next));
         }
     }
+    out
+}
+
+/// Required attachments per shapeId, derived from all `<Shape>` nodes below `scene`.
+pub fn required_collisions(doc: &Document, scene: Option<NodeId>) -> HashMap<u32, CollisionNeed> {
+    let mut out: HashMap<u32, CollisionNeed> = HashMap::new();
+    for c in collision_nodes(doc, scene) {
+        let need = out.entry(c.shape_id).or_default();
+        if c.convex() {
+            need.convex_hull = true;
+        } else {
+            need.triangle_mesh = true;
+        }
+    }
+    out
+}
+
+/// Collision geometry for display, in shape space.
+#[derive(Clone, Debug, Default)]
+pub struct CollisionWire {
+    /// Unique edges.
+    pub edges: Vec<[[f32; 3]; 2]>,
+    /// Center of mass (convex hulls with volume only).
+    pub center_of_mass: Option<[f32; 3]>,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// Edges of the triangle mesh or of the convex hull GE collides with.
+pub fn collision_wire(positions: &[[f32; 3]], indices: &[u32], convex: bool) -> CollisionWire {
+    let mut out = CollisionWire::default();
+    if positions.is_empty() {
+        return out;
+    }
+    let mut seen = std::collections::HashSet::new();
+    // Vertices split for normals or UVs share their position, so compare positions. `+ 0.0` turns -0 into 0.
+    let mut add = |a: [f32; 3], b: [f32; 3]| {
+        let (ka, kb) = (a.map(|v| (v + 0.0).to_bits()), b.map(|v| (v + 0.0).to_bits()));
+        if ka != kb && seen.insert(if ka < kb { (ka, kb) } else { (kb, ka) }) {
+            out.edges.push([a, b]);
+        }
+    };
+    if convex {
+        let hull = collision::hull::compute(positions, 0.0, 0.0);
+        for e in 0..hull.edges.len() {
+            add(hull.vertices[hull.edge_source(e)], hull.vertices[hull.edges[e].target_vertex as usize]);
+        }
+        let cooked = collision::cm::cook(positions);
+        out.center_of_mass = (cooked.volume > 0.0 && cooked.center_of_mass.iter().all(|v| v.is_finite())).then_some(cooked.center_of_mass);
+    } else {
+        for t in indices.chunks_exact(3) {
+            let p = [t[0], t[1], t[2]].map(|i| positions.get(i as usize).copied());
+            if let [Some(a), Some(b), Some(c)] = p {
+                add(a, b);
+                add(b, c);
+                add(c, a);
+            }
+        }
+    }
+    (out.min, out.max) = positions.iter().fold((positions[0], positions[0]), |(mut lo, mut hi), p| {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+        (lo, hi)
+    });
     out
 }
 
