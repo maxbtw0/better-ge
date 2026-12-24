@@ -11,6 +11,7 @@ i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }
 collision = { path = "../collision" }
 terrain = { path = "../terrain" }
+anim = { path = "../anim" }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
