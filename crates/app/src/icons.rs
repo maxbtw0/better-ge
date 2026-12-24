@@ -1,7 +1,114 @@
 //! Shop-Bilder und Mod-Icons zeichnen und speichern (Fenster „Icons“ und `ge.renderIcon`). Einstellungen und Zielpfade:
 //! [`scene::icon`], Bild: [`render::icon`], Bedienung: [`crate::panels::icons`].
 
+mod shop;
+use scene::icon::IconFile;
 use std::path::PathBuf;
+
+#[derive(Default)]
+pub struct ShopCache {
+    file: Option<IconFile>,
+    loading: Option<Receiver<Result<shop::Prepared, String>>>,
+    ready: Option<shop::Prepared>,
+    error: Option<String>,
+}
+
+impl ShopCache {
+    fn prepare(&mut self, file: Option<&IconFile>, paths: &PathConfig, rs: &egui_wgpu::RenderState, ctx: &egui::Context) -> Result<bool, String> {
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Ok(Ok(scene)) => self.ready = Some(scene),
+                Ok(Err(e)) => self.error = Some(e),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.error = Some("Shop-Szene konnte nicht geladen werden".into()),
+                Err(_) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return Ok(false);
+                }
+            }
+            self.loading = None;
+        }
+        if self.file.as_ref() != file {
+            *self = Self::default();
+            if let Some(file) = file.cloned() {
+                self.file = Some(file.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.loading = Some(rx);
+                let (device, queue, paths, ctx) = (rs.device.clone(), rs.queue.clone(), paths.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(shop::Prepared::load(&file, paths, &device, &queue));
+                    ctx.request_repaint();
+                });
+                return Ok(false);
+            }
+        }
+        if let Some(e) = &self.error {
+            return Err(e.clone());
+        }
+        Ok(true)
+    }
+}
+
+fn caption(image: &mut IconImage, text: &str) {
+    use ab_glyph::{point, Font, FontRef, ScaleFont};
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let n = image.size;
+    let font = FontRef::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    let width = |size: f32| {
+        let f = font.as_scaled(size);
+        text.chars().map(|c| f.h_advance(f.glyph_id(c))).sum::<f32>()
+    };
+    let size = n as f32 * 0.12;
+    let f = font.as_scaled(size * (n as f32 * 0.92 / width(size)).min(1.0));
+    let mut x = (n as f32 - width(f.height())) * 0.5;
+    for p in &mut image.pixels[n * (n * 85 / 100)..] {
+        for c in &mut p[..3] {
+            *c *= 0.18;
+        }
+        p[3] = 0.82 + p[3] * 0.18;
+    }
+    for c in text.chars() {
+        let mut glyph = f.scaled_glyph(c);
+        glyph.position = point(x, n as f32 * 0.925 + (f.ascent() + f.descent()) * 0.5);
+        x += f.h_advance(glyph.id);
+        if let Some(g) = font.outline_glyph(glyph) {
+            let b = g.px_bounds();
+            g.draw(|x, y, a| {
+                let x = (x as i32 + b.min.x as i32) as usize;
+                let y = (y as i32 + b.min.y as i32) as usize;
+                if x < n && y < n {
+                    for v in &mut image.pixels[y * n + x] {
+                        *v += (1.0 - *v) * a;
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn grid(count: usize, n: usize, mut draw: impl FnMut(usize) -> Option<IconImage>) -> Option<IconImage> {
+    let cols = (count as f32).sqrt().ceil() as usize;
+    let rows = count.div_ceil(cols);
+    let side = n / cols;
+    let mut result = IconImage { size: n, pixels: vec![[0.0; 4]; n * n] };
+    let mut any = false;
+    for i in 0..count {
+        let Some(tile) = draw(i) else { continue };
+        any = true;
+        let tile = tile.resize(side);
+        let row = i / cols;
+        let x = (n - (count - row * cols).min(cols) * side) / 2 + i % cols * side;
+        let y = (n - rows * side) / 2 + row * side;
+        for (dy, src) in tile.pixels.chunks_exact(side).enumerate() {
+            let pos = (y + dy) * n + x;
+            result.pixels[pos..pos + side].copy_from_slice(src);
+        }
+    }
+    any.then_some(result)
+}
+
 use std::sync::mpsc::Receiver;
 
 use eframe::{egui, egui_wgpu};
@@ -136,7 +243,14 @@ fn instances(o: &OpenMap, nodes: &[NodeId]) -> Vec<SceneInstance> {
 }
 
 /// Fertiges Bild in Ausgabegröße. Fehler nur bei einem unlesbaren Hintergrundbild, `Ok(None)` ohne sichtbares Mesh.
-fn draw(rs: &egui_wgpu::RenderState, o: &OpenMap, nodes: &[NodeId], options: &IconOptions, render_size: u32) -> Result<Option<Rgba>, String> {
+fn draw(
+    shop: Option<&mut shop::Prepared>,
+    rs: &egui_wgpu::RenderState,
+    o: &OpenMap,
+    nodes: &[NodeId],
+    options: &IconOptions,
+    render_size: u32,
+) -> Result<Option<Rgba>, String> {
     let options = options.clone().sanitized();
     let n = options.size as usize;
     let background = match &options.backdrop {
@@ -147,18 +261,48 @@ fn draw(rs: &egui_wgpu::RenderState, o: &OpenMap, nodes: &[NodeId], options: &Ic
             Some(IconImage::from_rgba8(w as usize, h as usize, &px).resize(n))
         }
     };
-    let list = instances(o, nodes);
-    let mut r = rs.renderer.write();
-    let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return Ok(None) };
-    let ViewportResources { scene, icon, .. } = res;
-    let target = icon.get_or_insert_with(|| IconTarget::new(&rs.device, scene));
-    let base = o.map.icon_base(nodes);
-    let Some(image) = scene.render_icon(&rs.device, &rs.queue, target, &list, &view(&options, base), render_size) else { return Ok(None) };
-    let mut image = image.resize(n);
+
+    let image = if let Some(shop) = shop {
+        shop.render(&rs.device, &rs.queue, &options, render_size).map(|i| i.resize(n))
+    } else {
+        let mut r = rs.renderer.write();
+        let Some(res) = r.callback_resources.get_mut::<ViewportResources>() else { return Ok(None) };
+        let ViewportResources { scene, icon, .. } = res;
+        let target = icon.get_or_insert_with(|| IconTarget::new(&rs.device, scene));
+        let mut render =
+            |nodes: &[NodeId], size| scene.render_icon(&rs.device, &rs.queue, target, &instances(o, nodes), &view(&options, o.map.icon_base(nodes)), size);
+        if options.grid && nodes.len() > 1 {
+            if nodes.len() > 36 {
+                return Err("Für das Raster höchstens 36 Objekte auswählen.".into());
+            }
+            let size = (render_size / (nodes.len() as f32).sqrt().ceil() as u32).max(256);
+            grid(nodes.len(), n, |i| render(&nodes[i..=i], size))
+        } else {
+            render(nodes, render_size).map(|i| i.resize(n))
+        }
+    };
+    let Some(mut image) = image else { return Ok(None) };
     if let Some(b) = &background {
         image = image.over(b);
     }
+    caption(&mut image, &options.caption);
     Ok(Some((options.size, options.size, image.to_rgba8())))
+}
+
+pub fn series(path: &std::path::Path, nodes: Vec<NodeId>, options: &IconOptions, count: usize) -> Vec<IconJob> {
+    (0..count)
+        .map(|i| {
+            let mut options = options.clone();
+            let mut path = path.to_owned();
+            if count > 1 {
+                let mut stem = path.file_stem().unwrap_or_default().to_owned();
+                stem.push(format!("_{:03}.dds", i + 1));
+                path.set_file_name(stem);
+                options.camera_y = (options.camera_y - 360.0 * i as f32 / count as f32 + 180.0).rem_euclid(360.0) - 180.0;
+            }
+            IconJob { path, nodes: nodes.clone(), options, overwrite: false }
+        })
+        .collect()
 }
 
 fn names(files: &[PathBuf]) -> String {
@@ -173,22 +317,57 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     for (files, result) in st.writer.poll() {
         match result {
             Ok(()) => st.status.ok(format!("{} Datei(en) gespeichert: {}", files.len(), names(&files))),
-            Err(e) => st.status.fail(format!("Icon nicht gespeichert: {e}")),
+            Err(e) => {
+                st.save.clear();
+                st.status.fail(format!("Icon nicht gespeichert: {e}"));
+            }
         }
     }
     let (Some(o), Some(rs)) = (open, rs) else {
         st.jobs.clear();
-        st.save = None;
+        st.save.clear();
         st.primed = false;
         return;
     };
     // Zum Speichern muss alles geladen sein, sonst landeten Platzhalter im Icon.
-    let work = !st.jobs.is_empty() || st.save.is_some();
+    let work = !st.jobs.is_empty() || !st.save.is_empty();
+    if !shown && !work {
+        st.cache = ShopCache::default();
+    }
+    if st.refresh && !work && st.cache.loading.is_none() && st.cache.file.is_some() {
+        st.cache = ShopCache::default();
+        st.refresh = false;
+        st.last = None;
+        st.scene_changed = true;
+    }
+    if st.jobs.is_empty() && (work || shown) {
+        let source = if work { st.save[0].1.as_ref() } else { st.shop.as_ref() };
+        match st.cache.prepare(source, o.map.path_config(), rs, ctx) {
+            Ok(false) => {
+                st.preview = None;
+                st.last = None;
+                if !work {
+                    st.refresh = true;
+                }
+                return;
+            }
+            Err(e) => {
+                let failed = source.map(|f| f.xml.display().to_string()).unwrap_or_default();
+                st.save.clear();
+                st.status.fail(format!("{failed} – {e}"));
+                st.refresh = false;
+                st.empty = true;
+                return;
+            }
+            Ok(true) => {}
+        }
+    }
+    let ready = ready || (st.jobs.is_empty() && st.cache.ready.is_some());
     if work && !ready {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     if work {
-        if ready {
+        if ready && !st.writer.busy() {
             next_job(st, rs, o, ctx);
             ctx.request_repaint();
         }
@@ -210,6 +389,12 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
         }
         return;
     }
+    if st.shop.is_none() && st.only_selection && o.map.selection.nodes().is_empty() {
+        st.last = None;
+        st.preview = None;
+        st.empty = false;
+        return;
+    }
     let key = (st.settings.options().clone(), st.nodes(o));
     let edited = st.last.as_ref() != Some(&key);
     if !(edited && st.settings.live || st.scene_changed && st.settings.live || st.refresh) {
@@ -222,7 +407,9 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     }
     st.holds_textures = true;
     (st.scene_changed, st.refresh, st.next) = (false, false, now + PAUSE);
-    match draw(rs, o, &key.1, &key.0, PREVIEW.min(key.0.render_size)) {
+    let mut preview = key.0.clone();
+    preview.size = preview.size.min(PREVIEW);
+    match draw(st.cache.ready.as_mut(), rs, o, &key.1, &preview, PREVIEW.min(key.0.render_size)) {
         Ok(image) => {
             st.empty = image.is_none();
             st.preview = image.map(|(w, h, px)| {
@@ -243,30 +430,44 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
 /// Ein Schritt des vordersten Auftrags. Der erste zeichnet klein und meldet damit den Texturbedarf an; gespeichert wird,
 /// wenn danach alles geladen ist. Sonst hätte das Icon die groben Texturen, die dem Viewport reichen.
 fn next_job(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, ctx: &egui::Context) {
-    let (job, scripted) = match (st.jobs.first(), &st.save) {
+    let (job, scripted) = match (st.jobs.first(), st.save.first()) {
         (Some(job), _) => (job.clone(), true),
-        (None, Some((path, overwrite))) => (IconJob { path: path.clone(), nodes: st.nodes(o), options: st.settings.options().clone(), overwrite: *overwrite }, false),
+        (None, Some((job, _))) => (job.clone(), false),
         (None, None) => return,
     };
     st.holds_textures = true;
     let exists = job.nodes.iter().all(|&n| o.map.is_node(n));
-    if exists && !std::mem::replace(&mut st.primed, true) && draw(rs, o, &job.nodes, &job.options, PRIME).is_ok_and(|i| i.is_some()) {
+    let mut prime = job.options.clone();
+    prime.size = PRIME;
+    prime.backdrop = Backdrop::Transparent;
+    prime.caption.clear();
+    if exists
+        && (scripted || st.cache.ready.is_none())
+        && !std::mem::replace(&mut st.primed, true)
+        && draw(None, rs, o, &job.nodes, &prime, PRIME).is_ok_and(|i| i.is_some())
+    {
         return;
     }
     st.primed = false;
     if scripted {
         st.jobs.remove(0);
     } else {
-        st.save = None;
+        st.save.remove(0);
     }
     if exists {
-        save(st, rs, o, job, ctx);
+        save(st, rs, o, job, ctx, scripted);
+        if !scripted && !st.writer.busy() {
+            st.save.clear();
+        }
     } else {
+        if !scripted {
+            st.save.clear();
+        }
         st.status.fail(format!("{}: Nodes gibt es nicht mehr", job.path.display()));
     }
 }
 
-fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: IconJob, ctx: &egui::Context) {
+fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: IconJob, ctx: &egui::Context, scripted: bool) {
     let IconJob { path, nodes, options, overwrite } = &job;
     let overwrite = *overwrite;
     let paths = o.map.path_config().clone();
@@ -275,7 +476,7 @@ fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: Icon
         st.status.fail(format!("Icon nicht gespeichert: {e}"));
         return;
     }
-    match draw(rs, o, nodes, options, options.render_size.max(options.size)) {
+    match draw(if scripted { None } else { st.cache.ready.as_mut() }, rs, o, nodes, options, options.render_size.max(options.size)) {
         Ok(Some(image)) => st.writer.start(ctx, image, files, paths, overwrite),
         Ok(None) => st.status.fail(format!("{}: nichts Sichtbares zum Zeichnen", path.display())),
         Err(e) => st.status.fail(e),
@@ -285,6 +486,24 @@ fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: Icon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_has_unique_views_and_targets() {
+        let jobs = series(std::path::Path::new("x.v1.png"), vec![], &IconOptions::default(), 30);
+        assert_eq!(jobs[29].path, PathBuf::from("x.v1_030.dds"));
+        let angles: std::collections::HashSet<_> = jobs.iter().map(|j| j.options.camera_y.round() as i32).collect();
+        assert_eq!(angles.len(), 30);
+    }
+
+    #[test]
+    fn separate_tiles_and_caption() {
+        let mut img = grid(3, 256, |i| Some(IconImage::backdrop(128, [if i == 0 { 255 } else { 0 }, 0, 0]))).unwrap();
+        assert!(img.pixels[64 * 256 + 64][0] > 0.5);
+        assert_eq!(img.pixels[64 * 256 + 192][0], 0.0);
+        assert_eq!(img.pixels[160 * 256][3], 0.0);
+        caption(&mut img, "Grüne Äcker");
+        assert!(img.pixels[220 * 256..].iter().any(|p| p[1] > 0.8));
+    }
 
     #[test]
     fn opaque_icons_become_dxt1_and_transparent_ones_bc7() {

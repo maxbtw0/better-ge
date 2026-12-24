@@ -74,6 +74,8 @@ pub struct IconOptions {
     pub size: u32,
     pub dds: bool,
     pub png: bool,
+    pub caption: String,
+    pub grid: bool,
     pub backdrop: Backdrop,
 }
 
@@ -104,6 +106,8 @@ impl IconOptions {
             size: 512,
             dds: true,
             png: false,
+            caption: String::new(),
+            grid: false,
             backdrop: match kind {
                 IconKind::Store => Backdrop::Transparent,
                 IconKind::Mod => Backdrop::Color([30, 44, 56]),
@@ -138,6 +142,7 @@ impl IconOptions {
 /// Datei, die eine XML des Mods als Icon nennt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconFile {
+    pub source: PathBuf,
     pub kind: IconKind,
     /// Zieldatei; bei `.png` in der XML die `.dds`, die das Spiel stattdessen liest.
     pub path: PathBuf,
@@ -148,13 +153,21 @@ pub struct IconFile {
 /// Wo die Icons zur i3d `scene` hingehören: Shop-XMLs im Mod, die genau diese i3d verkaufen, danach das Mod-Icon.
 /// Ohne Mod gilt der Ordner der i3d. Liest alle XMLs des Ordners, bei großen Mods im Hintergrund aufrufen.
 pub fn icon_files(scene: &Path, paths: &PathConfig) -> Vec<IconFile> {
+    project_icons(scene, paths).into_iter().filter(|f| f.kind == IconKind::Mod || same_file(&f.source, scene)).collect()
+}
+
+/// Auch die anderen Shop-Motive des Projekts für den Stapel.
+pub fn project_icons(scene: &Path, paths: &PathConfig) -> Vec<IconFile> {
     let Some(dir) = crate::asset_catalog::project_dir(scene) else { return Vec::new() };
     let mut out: Vec<IconFile> = Vec::new();
     for a in crate::asset_catalog::folder(&dir, paths, None) {
         let (Some(image), Some(xml)) = (a.image, a.xml) else { continue };
         let path = on_disk(&image);
-        if same_file(&a.file, scene) && !crate::paths::contains(&paths.data_dir, &path) && !out.iter().any(|f| f.path == path) {
-            out.push(IconFile { kind: IconKind::Store, path, xml });
+        if crate::paths::contains(&dir, &path)
+            && (!crate::paths::contains(&paths.data_dir, &path) || crate::paths::contains(&paths.data_dir, scene))
+            && !out.iter().any(|f| f.path == path && f.source == a.file)
+        {
+            out.push(IconFile { source: a.file, kind: IconKind::Store, path, xml });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -168,7 +181,12 @@ fn mod_icon(root: &Path) -> Option<IconFile> {
     let doc = Document::from_xml_bytes(&std::fs::read(&xml).ok()?).ok()?;
     let name = doc.find(doc.root(), "iconFilename").and_then(|n| doc.element_text(n))?;
     let name = name.trim();
-    (!name.is_empty() && !name.starts_with('$')).then(|| IconFile { kind: IconKind::Mod, path: on_disk(&lexical(&root.join(name))), xml })
+    (!name.is_empty() && !name.starts_with('$')).then(|| IconFile {
+        source: root.to_owned(),
+        kind: IconKind::Mod,
+        path: on_disk(&lexical(&root.join(name))),
+        xml,
+    })
 }
 
 /// XMLs nennen oft `.png`, geladen wird die `.dds` daneben.
@@ -261,15 +279,21 @@ mod tests {
         write(&i3d, "<i3D/>");
         write(&dir.join("vehicles/other.i3d"), "<i3D/>");
         write(&dir.join("modDesc.xml"), "<modDesc><iconFilename>icon_plow.png</iconFilename></modDesc>");
-        let xml = |file: &str, image: &str| format!("<vehicle><storeData><name>a</name><image>{image}</image></storeData><base><filename>{file}</filename></base></vehicle>");
+        let xml = |file: &str, image: &str| {
+            format!("<vehicle><storeData><name>a</name><image>{image}</image></storeData><base><filename>{file}</filename></base></vehicle>")
+        };
         write(&dir.join("plow.xml"), &xml("vehicles/plow/plow.i3d", "icons/store_plow.png"));
         write(&dir.join("plow2.xml"), &xml("vehicles/plow/plow.i3d", "icons/store_plow2.dds"));
         write(&dir.join("empty.xml"), &xml("vehicles/plow/plow.i3d", "$data/store/store_empty.png"));
         write(&dir.join("other.xml"), &xml("vehicles/other.i3d", "store_other.dds"));
         let paths = PathConfig::default();
+        assert_eq!(project_icons(&i3d, &paths).len(), 4);
         let found = icon_files(&i3d, &paths);
         let short: Vec<_> = found.iter().map(|f| (f.kind, f.path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))).collect();
-        assert_eq!(short, [(IconKind::Store, "icons/store_plow.dds".into()), (IconKind::Store, "icons/store_plow2.dds".into()), (IconKind::Mod, "icon_plow.dds".into())]);
+        assert_eq!(
+            short,
+            [(IconKind::Store, "icons/store_plow.dds".into()), (IconKind::Store, "icons/store_plow2.dds".into()), (IconKind::Mod, "icon_plow.dds".into())]
+        );
         assert!(found[0].xml.ends_with("plow.xml"));
         assert_eq!(suggested_file(Some(&i3d), IconKind::Store), dir.join("vehicles/plow/store_plow.dds"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -298,7 +322,9 @@ mod tests {
         assert_eq!((o.margin, o.size, o.render_size, o.camera_x), (7.0, 3000, 3000, -89.0));
         assert_eq!(IconOptions::default().yaw(), 46.0);
         assert!(IconOptions::preset(IconKind::Mod).center && !IconOptions::default().center);
-        let names = |o: &IconOptions| IconJob::outputs(Path::new("x/store_a.dds"), o).into_iter().map(|(p, _)| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
+        let names = |o: &IconOptions| {
+            IconJob::outputs(Path::new("x/store_a.dds"), o).into_iter().map(|(p, _)| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>()
+        };
         assert_eq!(names(&IconOptions { png: true, ..Default::default() }), ["x/store_a.dds", "x/store_a.png"]);
     }
 }

@@ -1280,6 +1280,7 @@ impl BetterGeApp {
 
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
+        self.panels.icons = crate::panels::icons::IconsState::new(self.panels.icons.settings.clone());
         let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
         self.arena_hint = arena;
         let mut terrain_cpu = None;

@@ -57,5 +57,24 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   rechts, 35° hoch, Stärke 1,2 in unserem Renderer. Die Werte des GIANTS-Tools selbst sind nicht bekannt.
 - **Boden:** Bei `barn02` ist im Original nichts unter Höhe 0 zu sehen (Fundament). Unser Boden verdeckt es ebenso, außer
   mit „Automatische Höhe“.
-- **Was fehlt:** Räder, Anbauteile und Lackfarben, die das Spiel erst aus der Fahrzeug-XML zusammensetzt. Umgekehrt sind
-  Varianten, die das Spiel ausblendet, alle zugleich zu sehen (Solardach von `garage01`): vorher ausblenden.
+
+## Bedienung im Fenster „Icons“
+
+- **Ganze i3d** und **Auswahl** verwenden den aktuellen Editorstand samt Sichtbarkeit. Für ein Mod-Icon lassen sich
+  bis zu 36 ausgewählte Objekte einzeln ins Raster einpassen. Eine optionale Beschriftung sitzt auf einem dunklen
+  Streifen unten. Bei Bedarf das Motiv über „Verschiebung“ etwas höher setzen.
+- **Aus Shop-XML laden** verwendet die gespeicherte I3D des Eintrags und eine eigene Szene im Speicher.
+  „Aktualisieren“ liest die Dateien neu. Bei **Alle Shop-Einträge speichern** gilt für jedes Motiv der Bildpfad
+  seiner XML. Bei gleichen Zielen einzeln speichern. Das Basegame bleibt schreibgeschützt.
+- **360°-Serie** zeichnet 2 bis 360 Bilder ab der eingestellten Drehung. Bei 30 Bildern beträgt der Schritt 12°.
+  Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
+  geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
+
+### Grenzen der Shop-Vorschau
+
+Die Konfigurationsauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
+Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei
+oder den ersten passenden Dimensionsnamen im Radkatalog. Er lädt Reifen, Felgen, Naben und verknüpfte Leuchten
+und verwendet bekannte Materialvorlagen für die Farbe. Das Spiel kann andere Reifenmarken, Sonderfelgen,
+Anbaupositionen und Lackierungen wählen. Skripte und dynamische Konfigurationsabhängigkeiten des Spiels werden
+nicht ausgeführt. Vor dem Überschreiben des Originals die Vorschau prüfen.
