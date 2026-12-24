@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::*;
 
-fn ground_points(points: Vec<Vec<f32>>) -> PyResult<Vec<Vec2>> {
+pub(super) fn ground_points(points: Vec<Vec<f32>>) -> PyResult<Vec<Vec2>> {
     let point = |p: Vec<f32>| match p[..] {
         [x, z] | [x, _, z] if x.is_finite() && z.is_finite() => Ok(Vec2::new(x, z)),
         _ => Err(PyValueError::new_err("Punkte als (x, z) oder (x, y, z) angeben")),
@@ -68,12 +68,12 @@ impl Pen {
     }
 }
 
-fn op(remove: bool) -> PaintOp {
+pub(super) fn op(remove: bool) -> PaintOp {
     if remove { PaintOp::Remove } else { PaintOp::Add }
 }
 
 /// Layer-Indizes einer Bodentextur (Name aus `getGroundTextures` oder eines einzelnen Layers).
-fn texture_layers(c: &Context<'_>, name: &str) -> PyResult<Vec<usize>> {
+pub(super) fn texture_layers(c: &Context<'_>, name: &str) -> PyResult<Vec<usize>> {
     let (l, groups) = ground_textures(c)?;
     let group = groups.into_iter().find(|g| g.name.eq_ignore_ascii_case(name)).map(|g| g.layers);
     let found = group.or_else(|| l.layers.iter().position(|x| x.name.eq_ignore_ascii_case(name)).map(|i| vec![i]));
@@ -81,14 +81,14 @@ fn texture_layers(c: &Context<'_>, name: &str) -> PyResult<Vec<usize>> {
 }
 
 /// Ein FoliageType in seiner Density Map.
-struct Foliage {
+pub(super) struct Foliage {
     def: PlaneDef,
     /// Position + 1.
     index: u32,
 }
 
 impl Foliage {
-    fn find(c: &Context<'_>, name: &str) -> PyResult<Foliage> {
+    pub(super) fn find(c: &Context<'_>, name: &str) -> PyResult<Foliage> {
         let defs = c.map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Foliage);
         let found = defs.filter_map(|def| {
             let i = def.foliage_types.iter().position(|t| t.eq_ignore_ascii_case(name))?;
@@ -109,7 +109,7 @@ impl Foliage {
         (self.type_bits() > 0).then(|| BitsMatch { first: 0, num: self.type_bits(), value: self.index })
     }
 
-    fn paint(&self, state: u32) -> PyResult<PlanePaint> {
+    pub(super) fn paint(&self, state: u32) -> PyResult<PlanePaint> {
         let max = ::terrain::grid::bit_mask(self.state_bits());
         if state == 0 || state > max {
             return Err(PyValueError::new_err(format!("state liegt zwischen 1 und {max}")));
@@ -120,7 +120,7 @@ impl Foliage {
 }
 
 /// Wo gemalt werden darf: Neigung (Grad), Bodentextur, Foliage.
-fn filter(c: &mut Context<'_>, slope: Option<(f32, f32)>, texture: Option<&str>, foliage: Option<&str>) -> PyResult<PaintFilter> {
+pub(super) fn filter(c: &mut Context<'_>, slope: Option<(f32, f32)>, texture: Option<&str>, foliage: Option<&str>) -> PyResult<PaintFilter> {
     if slope.is_some() {
         c.map.load_heightmap().map_err(err)?;
     }
@@ -349,7 +349,7 @@ fn fill_foliage(
 // ------------------------------------------------------------------ Data Planes
 
 /// Data Plane (Name oder Datei-Id) und Kanäle (`group=None` = alle).
-fn plane_bits(c: &Context<'_>, plane: &Bound<'_, PyAny>, group: Option<&str>) -> PyResult<(PlaneDef, u32, u32)> {
+pub(super) fn plane_bits(c: &Context<'_>, plane: &Bound<'_, PyAny>, group: Option<&str>) -> PyResult<(PlaneDef, u32, u32)> {
     let defs = c.map.plane_defs();
     let found = match plane.extract::<u32>() {
         Ok(id) => defs.into_iter().find(|d| d.file_id == id),
@@ -366,7 +366,7 @@ fn plane_bits(c: &Context<'_>, plane: &Bound<'_, PyAny>, group: Option<&str>) ->
     Ok((def, first, num))
 }
 
-fn check_value(value: u32, num: u32) -> PyResult<()> {
+pub(super) fn check_value(value: u32, num: u32) -> PyResult<()> {
     let max = ::terrain::grid::bit_mask(num);
     if value > max {
         return Err(PyValueError::new_err(format!("Wert {value} passt nicht in {num} Kanäle (höchstens {max})")));
@@ -444,7 +444,7 @@ fn paint_data_plane(
     })
 }
 
-fn plane_paint(c: &Context<'_>, plane: &Bound<'_, PyAny>, value: u32, group: Option<&str>) -> PyResult<PlanePaint> {
+pub(super) fn plane_paint(c: &Context<'_>, plane: &Bound<'_, PyAny>, value: u32, group: Option<&str>) -> PyResult<PlanePaint> {
     let (def, first, num) = plane_bits(c, plane, group)?;
     check_value(value, num)?;
     Ok(PlanePaint { file_id: def.file_id, first, num, value, remove_where: Some(BitsMatch { first, num, value }) })
