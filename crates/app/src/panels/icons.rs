@@ -1,0 +1,373 @@
+//! Fenster „Icons“: Shop-Bild und Mod-Icon aus der offenen i3d, mit Vorschau. Gezeichnet und gespeichert wird in
+//! [`crate::icons`].
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, vec2, RichText};
+use egui_phosphor::regular as icons;
+use scene::icon::{Backdrop, IconFile, IconJob, IconKind, IconOptions, SIZES};
+use scene::NodeId;
+
+use super::widgets::{form_row, group, Background, Message, FOOTER_BUTTON};
+use super::OpenMap;
+use crate::dialog::bar;
+use crate::icons::{IconSettings, Writer};
+use crate::theme::Theme;
+
+/// Gemeinsame Beschriftungsspalte.
+const LABEL: f32 = 128.0;
+
+/// Woher die Vorschläge für das Ziel stammen; ändert sich mit der offenen i3d.
+#[derive(Default)]
+struct Targets {
+    scene: Option<PathBuf>,
+    files: Background<Vec<IconFile>>,
+}
+
+#[derive(Default)]
+pub struct IconsState {
+    pub settings: IconSettings,
+    /// Nur die Auswahl zeichnen.
+    pub only_selection: bool,
+    /// Fenster wurde in diesem Bild gezeichnet.
+    pub shown: bool,
+    /// Szene, Materialien oder Texturen haben sich seit der Vorschau geändert.
+    pub scene_changed: bool,
+    /// „Aktualisieren“ gedrückt.
+    pub refresh: bool,
+    pub was_ready: bool,
+    /// Der nächste Auftrag wurde einmal klein gezeichnet, seine Texturen werden in voller Schärfe geladen.
+    pub primed: bool,
+    /// Texturen sind für ein Icon in voller Schärfe geladen; ohne Fenster und Aufträge wieder freigeben.
+    pub holds_textures: bool,
+    /// Einstellungen und Nodes der gezeigten Vorschau.
+    pub last: Option<(IconOptions, Vec<NodeId>)>,
+    pub preview: Option<egui::TextureHandle>,
+    /// Nichts Sichtbares zu zeichnen.
+    pub empty: bool,
+    /// Frühester Zeitpunkt der nächsten Vorschau ohne Zutun des Nutzers.
+    pub next: f64,
+    /// Speichern bestellt: Pfad, vorhandene Dateien überschreiben.
+    pub save: Option<(PathBuf, bool)>,
+    pub jobs: Vec<IconJob>,
+    pub writer: Writer,
+    pub status: Message,
+    targets: Targets,
+    /// Selbst gewähltes Ziel je Art; `None` = Vorschlag.
+    chosen: [Option<PathBuf>; 2],
+    /// Rückfrage: Diese Dateien gibt es schon.
+    confirm: Option<PathBuf>,
+}
+
+impl IconsState {
+    pub fn new(settings: IconSettings) -> Self {
+        Self { settings, ..Default::default() }
+    }
+
+    /// Zu zeichnende Nodes, leer = ganze i3d.
+    pub fn nodes(&self, o: &OpenMap) -> Vec<NodeId> {
+        if self.only_selection { o.map.top_level(o.map.selection.nodes()) } else { Vec::new() }
+    }
+
+    fn chosen(&mut self) -> &mut Option<PathBuf> {
+        &mut self.chosen[(self.settings.kind == IconKind::Mod) as usize]
+    }
+}
+
+/// Ganze Datei oder Auswahl? Eine Map als Ganzes ergibt kein Icon.
+fn needs_selection(st: &IconsState, o: &OpenMap) -> bool {
+    st.only_selection && o.map.selection.nodes().is_empty()
+}
+
+pub fn ui(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&mut OpenMap>, theme: &Theme) {
+    let Some(o) = open else {
+        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        return;
+    };
+    st.shown = true;
+    let scene = o.map.path().map(Path::to_path_buf);
+    if st.targets.scene != scene {
+        st.targets = Targets { scene: scene.clone(), ..Default::default() };
+        st.chosen = [None, None];
+        st.confirm = None;
+        st.only_selection = o.map.terrain_node().is_some();
+        if let Some(p) = scene {
+            let paths = o.map.path_config().clone();
+            st.targets.files.start("icon-targets", move || scene::icon::icon_files(&p, &paths));
+        }
+    }
+    st.targets.files.poll(ui.ctx());
+    egui::Panel::bottom("icons_footer").frame(bar(theme)).show(ui, |ui| footer(ui, st, o, theme));
+    egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            group(ui, theme, "Vorschau", |ui| preview_group(ui, st, o, theme));
+            group(ui, theme, "Motiv", |ui| subject_group(ui, st));
+            group(ui, theme, "Kamera", |ui| {
+                let v = st.settings.options_mut();
+                number(ui, "Drehung Y (°)", "Wie CAMERA_Y_ROT im GIANTS Icon Generator. −226 zeigt das Objekt schräg von vorn, die Front im Bild links.", &mut v.camera_y, 0.5, -360.0..=360.0);
+                number(ui, "Neigung X (°)", "Wie CAMERA_X_ROT. Negative Werte blicken von oben.", &mut v.camera_x, 0.2, -89.0..=89.0);
+                number(ui, "Öffnungswinkel (°)", "Kleine Werte wirken wie ein Teleobjektiv, große betonen, was vorne liegt. Die Größe im Bild bleibt gleich.", &mut v.fov, 0.2, 2.0..=100.0);
+            });
+            group(ui, theme, "Licht und Schatten", |ui| {
+                let v = st.settings.options_mut();
+                number(ui, "Helligkeit", "1 entspricht dem Tageslicht im Viewport, 1,2 den Shop-Bildern des Basegames.", &mut v.light, 0.01, 0.0..=10.0);
+                number(ui, "Licht von rechts (°)", "Relativ zur Kamera, damit die sichtbare Seite beim Drehen hell bleibt. Negativ: von links.", &mut v.light_side, 1.0, -180.0..=180.0);
+                number(ui, "Lichthöhe (°)", "Je tiefer das Licht, desto länger der Schatten.", &mut v.light_height, 0.5, 5.0..=90.0);
+                ui.checkbox(&mut v.shadows, "Schatten");
+                let on = v.shadows;
+                ui.add_enabled_ui(on, |ui| {
+                    number(ui, "Bodenschatten (%)", "Deckkraft unter dem Objekt. Im Basegame 20 %.", &mut v.shadow_strength, 0.5, 0.0..=100.0);
+                });
+            });
+            group(ui, theme, "Lage im Bild", |ui| {
+                let v = st.settings.options_mut();
+                number(ui, "Rand (%)", "Freier Platz links, rechts und oben. Der Schatten zählt mit.", &mut v.margin, 0.1, 0.0..=45.0);
+                form_row(ui, LABEL, "Verschiebung (%)", "Nach rechts und nach oben, in Anteilen der Bildbreite.", |ui| {
+                    let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                    for (v, prefix) in v.offset.iter_mut().zip(["X ", "Y "]) {
+                        ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(v).prefix(prefix).speed(0.1).range(-100.0..=100.0).max_decimals(1));
+                    }
+                });
+                ui.checkbox(&mut v.center, "In der Höhe zentrieren").on_hover_text("Üblich beim Mod-Icon. Shop-Bilder stehen am unteren Bildrand.");
+                ui.checkbox(&mut v.auto_height, "Automatische Höhe")
+                    .on_hover_text("Legt den Boden unter den tiefsten sichtbaren Punkt. Aus: Der Boden liegt auf der Höhe des Ursprungs und verdeckt alles darunter, bei Gebäuden das Fundament.");
+            });
+            group(ui, theme, "Ausgabe", |ui| output_group(ui, st, o, theme));
+        });
+    });
+}
+
+fn number(ui: &mut egui::Ui, label: &str, hint: &str, v: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>) {
+    form_row(ui, LABEL, label, hint, |ui| {
+        let size = [ui.available_width(), ui.spacing().interact_size.y];
+        ui.add_sized(size, egui::DragValue::new(v).speed(speed).range(range).max_decimals(2)).on_hover_text(hint);
+    });
+}
+
+fn choice<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, hint: &str, v: &mut T, all: &[T], name: impl Fn(&T) -> String) {
+    form_row(ui, LABEL, label, hint, |ui| {
+        egui::ComboBox::from_id_salt(("icons", label)).width(ui.available_width()).truncate().selected_text(name(v)).show_ui(ui, |ui| {
+            for x in all {
+                ui.selectable_value(v, x.clone(), name(x));
+            }
+        });
+    });
+}
+
+/// Schachbrett hinter durchsichtigen Bildern.
+fn checkerboard(ui: &egui::Ui, rect: egui::Rect) {
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(150));
+    let n = (rect.width() / 12.0).ceil() as i32;
+    for y in 0..n {
+        for x in (y % 2..n).step_by(2) {
+            let min = rect.min + vec2(x as f32, y as f32) * 12.0;
+            painter.rect_filled(egui::Rect::from_min_size(min, vec2(12.0, 12.0)), 0.0, egui::Color32::from_gray(176));
+        }
+    }
+}
+
+fn preview_group(ui: &mut egui::Ui, st: &IconsState, o: &OpenMap, theme: &Theme) {
+    let side = ui.available_width().min(360.0);
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+        let text = if needs_selection(st, o) {
+            Some("Objekte im Viewport oder Scenegraph auswählen")
+        } else if st.empty {
+            Some("Nichts Sichtbares zum Zeichnen")
+        } else {
+            st.preview.is_none().then_some("Vorschau wird gezeichnet …")
+        };
+        if let (None, Some(t)) = (text, &st.preview) {
+            checkerboard(ui, rect);
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(t.id(), rect, uv, egui::Color32::WHITE);
+        } else {
+            ui.painter().rect_filled(rect, theme.compact_radius(), theme.bg_input.c());
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text.unwrap_or_default(), egui::FontId::proportional(theme.font_size), theme.text_weak.c());
+        }
+    });
+}
+
+fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
+    let before = st.settings.kind;
+    choice(ui, "Art", "Jede Art hat eigene Einstellungen.", &mut st.settings.kind, &IconKind::ALL, |k| k.label().into());
+    if st.settings.kind != before {
+        st.confirm = None;
+    }
+    choice(ui, "Objekt", "Ausgeblendetes, Kollisionen und Trigger erscheinen nie im Bild. LOD-Stufen: immer die nächste.", &mut st.only_selection, &[false, true], |s| {
+        (if *s { "Auswahl" } else { "Ganze i3d" }).into()
+    });
+    let preset = IconOptions::preset(st.settings.kind);
+    if ui.add_enabled(*st.settings.options() != preset, egui::Button::new("Einstellungen zurücksetzen")).on_hover_text("Vorgaben dieser Art").clicked() {
+        *st.settings.options_mut() = preset;
+    }
+}
+
+fn output_group(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &Theme) {
+    let sizes = |n: &u32| format!("{n} × {n}");
+    let v = st.settings.options_mut();
+    choice(ui, "Rendergröße (px)", "Wird danach verkleinert. Je größer, desto glatter die Kanten.", &mut v.render_size, &SIZES, sizes);
+    choice(ui, "Bildgröße (px)", "Im Basegame 512. Die Vorschau zeigt höchstens 1024.", &mut v.size, &SIZES, sizes);
+    v.render_size = v.render_size.max(v.size);
+    let kinds = [Backdrop::Transparent, color_of(&v.backdrop), image_of(&v.backdrop)];
+    choice(ui, "Hintergrund", "Shop-Bilder sind durchsichtig. Mod-Icons haben üblicherweise einen deckenden Hintergrund.", &mut v.backdrop, &kinds, |b| {
+        match b {
+            Backdrop::Transparent => "Durchsichtig",
+            Backdrop::Color(_) => "Farbe",
+            Backdrop::Image(_) => "Bild",
+        }
+        .into()
+    });
+    match &mut v.backdrop {
+        Backdrop::Transparent => {}
+        Backdrop::Color(c) => {
+            form_row(ui, LABEL, "Farbe", "Zur Mitte hin etwas heller.", |ui| ui.color_edit_button_srgb(c));
+        }
+        Backdrop::Image(p) => {
+            let picked = file_row(ui, "Bilddatei", "PNG oder DDS, wird auf das Icon gestreckt.", p, "Kein Bild gewählt", theme, || {
+                let d = crate::file_dialog::FileDialog::new().add_filter("Bild", &["png", "dds"]).set_title("Hintergrundbild wählen");
+                d.pick_file()
+            });
+            if let Some(f) = picked {
+                *p = f;
+            }
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut v.dds, "DDS").on_hover_text("Format des Spiels: durchsichtig BC7, deckend DXT1.");
+        ui.checkbox(&mut v.png, "PNG").on_hover_text("Zum Weiterbearbeiten, liegt neben der DDS. Das Spiel liest nur die DDS.");
+    });
+    let target = target(st, o);
+    let from_xml = st.chosen().is_none() && proposals(st).next().is_some();
+    let hint = if from_xml { "Aus der XML des Mods." } else { "Keine XML nennt dieses Icon. Den Pfad danach in Shop-XML bzw. modDesc.xml eintragen." };
+    let picked = file_row(ui, "Datei", hint, &target, "", theme, || pick_target(&target));
+    if picked.is_some() {
+        *st.chosen() = picked;
+        st.confirm = None;
+    }
+    let others: Vec<PathBuf> = proposals(st).map(|f| f.path.clone()).collect();
+    if others.len() > 1 {
+        let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut current = target.clone();
+        choice(ui, "Shop-Eintrag", "Mehrere Shop-XMLs verkaufen diese i3d. Jeder Eintrag hat sein eigenes Bild.", &mut current, &others, name);
+        if current != target {
+            *st.chosen() = Some(current);
+            st.confirm = None;
+        }
+    }
+}
+
+fn color_of(b: &Backdrop) -> Backdrop {
+    match b {
+        Backdrop::Color(_) => b.clone(),
+        _ => IconOptions::preset(IconKind::Mod).backdrop,
+    }
+}
+
+fn image_of(b: &Backdrop) -> Backdrop {
+    match b {
+        Backdrop::Image(_) => b.clone(),
+        _ => Backdrop::Image(PathBuf::new()),
+    }
+}
+
+/// Zeile mit Dateiname und Auswahlknopf.
+fn file_row(ui: &mut egui::Ui, label: &str, hint: &str, path: &Path, none: &str, theme: &Theme, pick: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    form_row(ui, LABEL, label, hint, |ui| {
+        let h = ui.spacing().interact_size.y;
+        let name = path.file_name().map_or(none.to_string(), |n| n.to_string_lossy().into_owned());
+        let color = if path.as_os_str().is_empty() { theme.text_weak.c() } else { theme.text.c() };
+        let w = ui.available_width() - 34.0 - ui.spacing().item_spacing.x;
+        ui.add_sized([w, h], egui::Label::new(RichText::new(name).color(color)).truncate()).on_hover_text(format!("{}\n{hint}", path.display()));
+        ui.add_sized([34.0, h], egui::Button::new(icons::FOLDER_OPEN)).on_hover_text("Datei wählen").clicked().then(pick)?
+    })
+}
+
+fn proposals(st: &IconsState) -> impl Iterator<Item = IconFile> {
+    let kind = st.settings.kind;
+    st.targets.files.get().into_iter().flat_map(|f| f.as_ref().clone()).filter(move |f| f.kind == kind)
+}
+
+fn target(st: &mut IconsState, o: &OpenMap) -> PathBuf {
+    let kind = st.settings.kind;
+    let proposal = proposals(st).next().map(|f| f.path);
+    st.chosen().clone().or(proposal).unwrap_or_else(|| scene::icon::suggested_file(o.map.path(), kind))
+}
+
+fn pick_target(current: &Path) -> Option<PathBuf> {
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("DDS", &["dds"]).add_filter("PNG", &["png"]).set_title("Icon speichern unter");
+    if let Some(dir) = current.parent() {
+        d = crate::file_dialog::with_dir(d, dir);
+    }
+    if let Some(name) = current.file_name() {
+        d = d.set_file_name(name.to_string_lossy());
+    }
+    d.save_file()
+}
+
+fn footer(ui: &mut egui::Ui, st: &mut IconsState, o: &OpenMap, theme: &Theme) {
+    let target = target(st, o);
+    let files = IconJob::outputs(&target, st.settings.options());
+    let protected = o.map.path_config().is_protected(&target);
+    let button = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(FOOTER_BUTTON, 0.0));
+    let primary = |text: &str| theme.primary_button(text).min_size(vec2(FOOTER_BUTTON, 0.0));
+    if st.confirm.as_ref().is_some_and(|p| *p != target) {
+        st.confirm = None;
+    }
+    if st.confirm.is_some() {
+        let old: Vec<String> = files.iter().filter(|f| f.0.exists()).map(|f| f.0.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+        ui.label(RichText::new(format!("{} {} gibt es schon. Überschreiben?", icons::WARNING, old.join(" und "))).small().color(theme.warn.c()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(primary("Überschreiben")).clicked() {
+                st.save = Some((target, true));
+                st.confirm = None;
+            }
+            if ui.add(button("Abbrechen")).clicked() {
+                st.confirm = None;
+            }
+        });
+        return;
+    }
+    let hint = if protected {
+        "Ziel liegt im Basegame und ist schreibgeschützt: andere Datei wählen."
+    } else if st.save.is_some() {
+        "Wartet, bis alle Texturen geladen sind …"
+    } else if st.writer.busy() {
+        "Wird gespeichert …"
+    } else {
+        "Fahrzeug-i3ds enthalten keine Räder und keine Farben aus der XML."
+    };
+    if protected || st.save.is_some() {
+        let color = if protected { theme.warn.c() } else { theme.text_weak.c() };
+        ui.add(egui::Label::new(RichText::new(hint).small().color(color)).truncate());
+    } else {
+        st.status.show_in_footer(ui, theme, hint);
+    }
+    // Schmal angedockt passen Option und Knöpfe nicht nebeneinander.
+    let narrow = ui.available_width() < 2.0 * FOOTER_BUTTON + 140.0;
+    let live = |ui: &mut egui::Ui, on: &mut bool| ui.checkbox(on, "Live-Vorschau").on_hover_text("Aus: nur mit „Aktualisieren“ neu zeichnen.");
+    if narrow {
+        live(ui, &mut st.settings.live);
+    }
+    ui.horizontal(|ui| {
+        if !narrow {
+            live(ui, &mut st.settings.live);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ready = !files.is_empty() && !protected && !st.empty && !needs_selection(st, o) && st.save.is_none() && !st.writer.busy();
+            let why = if files.is_empty() { "DDS oder PNG ankreuzen" } else { "Zurzeit nicht möglich" };
+            if ui.add_enabled(ready, primary("Speichern")).on_hover_text(target.display().to_string()).on_disabled_hover_text(why).clicked() {
+                if files.iter().any(|f| f.0.exists()) {
+                    st.confirm = Some(target);
+                } else {
+                    st.save = Some((target, false));
+                }
+            }
+            if ui.add_enabled(!st.settings.live, button("Aktualisieren")).clicked() {
+                st.refresh = true;
+            }
+        });
+    });
+}

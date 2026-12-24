@@ -11,6 +11,8 @@ use render::{Blitter, CameraParams, RenderSettings, RenderStats, RenderTarget, R
 /// GPU-Ressourcen des Viewports; liegen in `egui_wgpu::Renderer::callback_resources`.
 pub struct ViewportResources {
     pub scene: SceneRenderer,
+    /// Zielbilder für Shop-Bilder und Mod-Icons, erst bei Bedarf.
+    pub icon: Option<render::IconTarget>,
     pub first_map_frame: Option<std::time::Instant>,
     target: RenderTarget,
     blitter: Blitter,
@@ -39,7 +41,7 @@ impl ViewportResources {
         // eframe zeichnet egui ohne MSAA und ohne Tiefenpuffer (NativeOptions-Standard).
         let blitter = Blitter::new(&rs.device, rs.target_format, 1, &target);
         let blit_bind_group = blitter.bind_group(&rs.device, &target);
-        Self { first_map_frame: None, scene, bound_generation: target.generation(), target, blitter, blit_bind_group }
+        Self { first_map_frame: None, icon: None, scene, bound_generation: target.generation(), target, blitter, blit_bind_group }
     }
 }
 
