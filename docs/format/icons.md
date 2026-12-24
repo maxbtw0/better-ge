@@ -57,4 +57,5 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   rechts, 35° hoch, Stärke 1,2 in unserem Renderer. Die Werte des GIANTS-Tools selbst sind nicht bekannt.
 - **Boden:** Bei `barn02` ist im Original nichts unter Höhe 0 zu sehen (Fundament). Unser Boden verdeckt es ebenso, außer
   mit „Automatische Höhe“.
-- **Was fehlt:** Räder, Anbauteile und Lackfarben, die das Spiel erst aus der Fahrzeug-XML zusammensetzt.
+- **Was fehlt:** Räder, Anbauteile und Lackfarben, die das Spiel erst aus der Fahrzeug-XML zusammensetzt. Umgekehrt sind
+  Varianten, die das Spiel ausblendet, alle zugleich zu sehen (Solardach von `garage01`): vorher ausblenden.
