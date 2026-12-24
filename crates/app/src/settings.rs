@@ -893,7 +893,7 @@ impl SettingsWindow {
                     d.game_dir = PathBuf::from(text.trim());
                 }
                 if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("Basegame-Ordner wählen"), &d.game_dir);
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("Basegame-Ordner wählen"), &d.game_dir);
                     if let Some(p) = dialog.pick_folder() {
                         d.game_dir = normalize_game_dir(&p);
                     }
@@ -919,7 +919,7 @@ impl SettingsWindow {
                     d.fs22_dir = PathBuf::from(text.trim());
                 }
                 if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("LS22-Spielordner oder data wählen"), &d.fs22_dir);
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("LS22-Spielordner oder data wählen"), &d.fs22_dir);
                     if let Some(p) = dialog.pick_folder() {
                         d.fs22_dir = normalize_game_dir(&p);
                     }
@@ -952,7 +952,7 @@ impl SettingsWindow {
                 }
                 if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
                     let start = d.blender_path.clone().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("C:/Program Files"));
-                    let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("blender.exe wählen").add_filter("Blender", &["exe"]), &start);
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("blender.exe wählen").add_filter("Blender", &["exe"]), &start);
                     if let Some(p) = dialog.pick_file() {
                         d.blender_path = Some(p);
                     }

@@ -108,6 +108,9 @@ impl BlenderLink {
                     .into_iter()
                     .next()
                     .ok_or_else(|| "Keine Blender-Installation gefunden (Einstellungen → Allgemein → Blender)".to_string())?;
+                if crate::background::blocked("Blender") {
+                    return Err("Blender startet im Hintergrundmodus nicht".to_string());
+                }
                 bridge::blender::launch(&inst.exe, &boot, &dir).map_err(|e| e.to_string())?;
                 Ok(format!("Blender {} gestartet ({})", inst.version_string(), inst.exe.display()))
             })();

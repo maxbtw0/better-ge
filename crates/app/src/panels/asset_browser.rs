@@ -481,7 +481,7 @@ fn header(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&OpenMap>)
             }
         }
         if st.source == Source::Folder && ui.button(format!("{} Ordner wählen…", icons::FOLDER)).on_hover_text(st.settings.folder.display().to_string()).clicked() {
-            let dialog = crate::file_dialog::with_dir(rfd::FileDialog::new().set_title("Asset-Ordner wählen"), &st.settings.folder);
+            let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("Asset-Ordner wählen"), &st.settings.folder);
             if let Some(dir) = dialog.pick_folder() {
                 st.settings.folder = dir;
                 st.settings_changed = true;
@@ -493,6 +493,9 @@ fn header(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&OpenMap>)
 
 fn open_folder(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if crate::background::blocked("Explorer") {
+        return Ok(());
+    }
     std::process::Command::new("explorer").arg(crate::file_dialog::native_dir(dir)).spawn().map(|_| ())
 }
 
@@ -721,7 +724,7 @@ fn save_selection(st: &mut AssetBrowserState, o: &OpenMap) {
         return;
     }
     let name: String = map.name(first).chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let dialog = rfd::FileDialog::new().set_title("Auswahl als Asset speichern").add_filter("I3D", &["i3d"]).set_file_name(format!("{name}.i3d"));
+    let dialog = crate::file_dialog::FileDialog::new().set_title("Auswahl als Asset speichern").add_filter("I3D", &["i3d"]).set_file_name(format!("{name}.i3d"));
     let Some(file) = crate::file_dialog::with_dir(dialog, &dir).save_file() else { return };
     match map.save_asset(&nodes, &file) {
         Ok(saved) => {

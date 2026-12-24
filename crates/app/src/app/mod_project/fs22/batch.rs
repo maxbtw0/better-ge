@@ -1404,7 +1404,7 @@ impl Dialog {
                     if ui.button("Zurück").clicked(){self.log=None;}
                 }else if ui.add_enabled(!self.catalog.busy() && self.plan.errors.is_empty(),egui::Button::new("Alle konvertieren …")).clicked(){
                     let name=suggested_name(&self.source.file_stem().unwrap_or_default().to_string_lossy());
-                    let dialog=rfd::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name);
+                    let dialog=crate::file_dialog::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name);
                     if let Some(dest)=crate::file_dialog::with_dir(dialog,self.source.parent().unwrap()).save_file(){
                         self.dest=Some(dest.clone());
                         let plan=self.plan.clone();
@@ -1422,7 +1422,7 @@ impl Dialog {
                 }
                 if ui.button("Kopieren").clicked(){ui.ctx().copy_text(self.log.clone().unwrap_or_else(||self.plan.preview()));}
                 if ui.button("Protokoll speichern …").clicked(){
-                    if let Some(p)=rfd::FileDialog::new().set_file_name("Konvertierung.log").save_file(){
+                    if let Some(p)=crate::file_dialog::FileDialog::new().set_file_name("Konvertierung.log").save_file(){
                         let report=self.log.clone().unwrap_or_else(||self.plan.preview());
                         let protected=paths.is_protected(&p)||PathConfig::with_data_dir(old).is_protected(&p);
                         if protected || fs::File::create_new(&p).and_then(|mut f|f.write_all(report.as_bytes())).is_err(){

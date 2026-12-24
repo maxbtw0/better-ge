@@ -6,7 +6,10 @@
 //! `--screenshot datei.png`: mit `--bench`, Bild des Fensters am Ende speichern;
 //! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
 //! `--select name`: Node nach dem Laden auswählen;
-//! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`)
+//! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`;
+//! `--background`: nur mit `--ui-script` oder `--bench`. Prüfläufe, ohne dem Nutzer Fokus, Bildschirm, Taskleiste,
+//! Zwischenablage oder Einstellungen anzurühren, siehe `background`. Aus der Shell direkt starten, nicht über
+//! `Start-Process`: das öffnet für den Debug-Build ein Konsolenfenster)
 //!
 //! Repaint-Strategie: **reaktiv** (egui zeichnet nur bei Eingaben/Ereignissen). Während einer
 //! Kamerabewegung (Taste gehalten, Maus gezogen, Mausrad) fordert der Viewport pro Frame einen
@@ -28,6 +31,7 @@ fn workers() -> &'static rayon::ThreadPool {
 
 mod actions;
 mod asset_preview;
+mod background;
 mod app;
 mod bench;
 mod blender_link;
@@ -111,6 +115,8 @@ pub struct CliArgs {
     pub select: Option<String>,
     /// Eingaben nach dem Laden abspielen (Prüfung der Oberfläche).
     pub ui_script: Option<PathBuf>,
+    /// Ohne Fokus und Fenster auf dem Bildschirm laufen (siehe [`background`]).
+    pub background: bool,
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
@@ -119,6 +125,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--backend" => out.backend = it.next().and_then(|b| config::GpuBackend::parse(&b)),
+            "--background" => out.background = true,
             "--no-vsync" => out.no_vsync = true,
             "--camera" => {
                 let v: Vec<f32> = it.next().unwrap_or_default().split(',').filter_map(|p| p.trim().parse().ok()).collect();
@@ -140,6 +147,29 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
 
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
+    if parse_args(std::env::args().skip(1)).background {
+        if let Err(e) = background_start() {
+            eprintln!("--background: {e}");
+            std::process::exit(2);
+        }
+    }
+    let result = run(started);
+    background::cleanup();
+    result
+}
+
+/// Der Lauf muss sich selbst beenden, sonst bliebe ein unsichtbarer Prozess zurück.
+fn background_start() -> Result<(), String> {
+    let cli = parse_args(std::env::args().skip(1));
+    if let Some(p) = &cli.ui_script {
+        ui_script::UiScript::load(p)?;
+    } else if cli.bench.is_none() {
+        return Err("nur zusammen mit --ui-script oder --bench".into());
+    }
+    background::init()
+}
+
+fn run(started: std::time::Instant) -> eframe::Result {
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
     crash::install(logs.clone());
@@ -186,11 +216,13 @@ fn main() -> eframe::Result {
     };
 
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title(APP_NAME)
-            .with_app_id("bettereditor")
-            .with_inner_size([1600.0, 950.0])
-            .with_min_inner_size([800.0, 500.0]),
+        viewport: background::window(
+            eframe::egui::ViewportBuilder::default()
+                .with_title(APP_NAME)
+                .with_app_id("bettereditor")
+                .with_inner_size([1600.0, 950.0])
+                .with_min_inner_size([800.0, 500.0]),
+        ),
         renderer: eframe::Renderer::Wgpu,
         // Kein MSAA/Tiefenpuffer für egui – der Viewport rendert offscreen mit eigenem MSAA + Reverse-Z.
         multisampling: 0,
@@ -204,6 +236,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
+            background::guard(&cc.egui_ctx);
             Ok(Box::new(app::BetterGeApp::new(cc, logs, cfg, cli, load_job, started)))
         }),
     )
@@ -223,6 +256,7 @@ mod tests {
         assert_eq!(c.camera, Some([1.0, 2.0, 3.0, 90.0, -45.0]));
         assert_eq!(parse_args(["--bench".into(), "5".into()]).bench, Some(5.0));
         assert_eq!(parse_args(["--reloads".into(), "3".into()]).reloads, 3);
+        assert!(parse_args(["--background".into(), "--bench".into(), "1".into()]).background);
         assert_eq!(parse_args(Vec::<String>::new()), CliArgs::default());
     }
 }

@@ -16,7 +16,9 @@ pub fn open_user_dir() -> std::io::Result<PathBuf> {
     let dir = user_dir().ok_or_else(|| std::io::Error::other("EXE-Pfad unbekannt"))?;
     std::fs::create_dir_all(&dir)?;
     #[cfg(windows)]
-    std::process::Command::new("explorer").arg(&dir).spawn()?;
+    if !crate::background::blocked("Explorer") {
+        std::process::Command::new("explorer").arg(&dir).spawn()?;
+    }
     Ok(dir)
 }
 

@@ -35,6 +35,10 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   `import betterGE as ge` und Aufrufe wie `ge.getSelected()`.
 - Nach jeder Änderung am Editor eine Release-EXE mit `cargo build --release -p app` bauen,
   als `dist/betterGE.exe` bereitstellen und im Abschluss verlinken.
+- Better GE automatisch nur mit `--background` starten (zusammen mit `--ui-script datei` oder `--bench s`), damit der
+  Nutzer weiterarbeiten kann: kein Fokus, keine Fenster auf dem Bildschirm, keine Dialoge, Einstellungen bleiben unberührt
+  (`crates/app/src/background.rs`). Direkt aus der Shell starten, nicht mit `Start-Process` (öffnet ein Konsolenfenster).
+  Dateidialoge immer über `crate::file_dialog::FileDialog`, fremde Programme erst nach `crate::background::blocked(…)`.
 - Jede abgeschlossene Änderung direkt **committen** (ohne Rückfrage; Nachbesserungen folgen als weitere Commits).
   Fremde, nicht committete Änderungen im Arbeitsbaum als eigenen Commit davon trennen.
 - Vom Nutzer gemeldete Bugs: zuerst roter Regressionstest, dann Fix.

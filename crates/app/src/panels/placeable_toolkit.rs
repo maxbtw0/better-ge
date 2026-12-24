@@ -193,7 +193,7 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
     ui.horizontal_wrapped(|ui| {
         let dir = o.map.path().and_then(Path::parent).map(Path::to_path_buf);
         if ui.button(format!("{} Wählen…", icons::FOLDER_OPEN)).on_hover_text("Placeable-XML (Gebäude-XML) manuell zuordnen").clicked() {
-            let mut d = rfd::FileDialog::new().add_filter("XML", &["xml"]).set_title("Gebäude-XML wählen");
+            let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title("Gebäude-XML wählen");
             if let Some(dir) = &dir {
                 d = crate::file_dialog::with_dir(d, dir);
             }
@@ -205,7 +205,7 @@ fn header(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, th
         }
         if ui.button(format!("{} Neu…", icons::FILE_PLUS)).on_hover_text("Neue, leere Placeable-XML anlegen (wird mit Strg+S geschrieben)").clicked() {
             if let Some(i3d) = o.map.path().map(Path::to_path_buf) {
-                let mut d = rfd::FileDialog::new().add_filter("XML", &["xml"]).set_title("Neue Gebäude-XML");
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title("Neue Gebäude-XML");
                 if let Some(dir) = &dir {
                     d = crate::file_dialog::with_dir(d, dir);
                 }
