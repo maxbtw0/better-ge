@@ -2068,6 +2068,7 @@ impl BetterGeApp {
             crate::ui_script::Request::None => {}
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
             crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
+            crate::ui_script::Request::Python(code) => self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)),
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

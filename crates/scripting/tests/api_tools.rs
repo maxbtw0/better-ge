@@ -395,3 +395,41 @@ assert fails(ge.transferAttributes, src, a, groups=["quatsch"])
 "#,
     );
 }
+
+#[test]
+fn environment_is_previewed_and_saved_without_changing_the_map() {
+    let dir = std::env::temp_dir().join(format!("betterGE_api_environment_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("modDesc.xml"), "<modDesc/>").unwrap();
+    std::fs::write(dir.join("map.xml"), "<map><environment filename=\"environment.xml\"/></map>").unwrap();
+    let presets = "<clouds><presets><preset id=\"A\"><cloudType densityScale=\"0.01\"/></preset><preset id=\"B\"/></presets></clouds><rain><presets><preset id=\"R\" typeId=\"RAIN\"/></presets></rain>";
+    std::fs::write(dir.join("environment.xml"), format!("<environment><weather>{presets}</weather></environment>")).unwrap();
+    std::fs::write(dir.join("map.i3d"), "<i3D name=\"t\" version=\"1.6\"><Scene/></i3D>").unwrap();
+    let mut map = MapDocument::open(dir.join("map.i3d")).unwrap();
+    exec(
+        &mut map,
+        "
+e = ge.getEnvironment()
+assert not e['enabled'] and e['source'] == 'map' and e['clouds'][0] == 'A', e
+ge.setEnvironment(enabled=True, hour=19.5, month=1, day=10, weather='RAIN', clouds=('A', 'B', 0.25), rain='R', wind=0.5)
+e = ge.getEnvironment()
+assert (e['enabled'], e['hour'], e['month'], e['day'], e['season'], e['weather']) == (True, 19.5, 1, 10, 'winter', 'RAIN'), e
+assert e['clouds'] == ('A', 'B', 0.25) and e['rain'][0] == 'R' and e['wetness'] == 1 and e['wind'] == 0.5, e
+assert fails(ge.setEnvironment, hour=25) and fails(ge.setEnvironment, month=2, day=30) and fails(ge.setEnvironment, weather='FOO')
+assert fails(ge.setEnvironment, hour=3, clouds='FEHLT') and ge.getEnvironment()['hour'] == 19.5
+ge.setEnvironment(rain='')
+assert ge.getEnvironment()['rain'][0] == ''
+assert ge.getEnvironmentPresets('clouds') == ['A', 'B'] and fails(ge.getEnvironmentPresets, 'foo')
+key = 'densityScale'
+ge.setEnvironmentPreset('clouds', 'A', key, 0.03)
+assert near(ge.getEnvironmentPreset('clouds', 'A')[key], 0.03)
+ge.revertEnvironment()
+assert near(ge.getEnvironmentPreset('clouds', 'A')[key], 0.01)
+ge.setEnvironmentPreset('clouds', 'A', key, 0.02)
+assert ge.saveEnvironment().endswith('environment.xml')
+",
+    );
+    assert!(!map.is_modified() && !map.can_undo());
+    assert!(std::fs::read_to_string(dir.join("environment.xml")).unwrap().contains("densityScale=\"0.02\""));
+    std::fs::remove_dir_all(&dir).ok();
+}

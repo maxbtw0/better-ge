@@ -102,6 +102,11 @@
 //! | `setKeyframe(clip, n, time, translation=None, rotation=None, scale=None, set=None)` | setzen oder ändern; ohne Werte gilt die aktuelle Lage von `n` |
 //! | `moveKeyframe(clip, n, time, newTime, set=None)`, `deleteKeyframe(clip, n, time=None, set=None)` | verschieben, löschen (`time=None`: alle von `n`) |
 //! | `getAnimationPose(clip, time, set=None)` | `[(Node, Translation, Rotation, Skalierung), …]`, die Szene bleibt unverändert |
+//! | **Umgebung** | Uhrzeit, Jahreszeit und Wetter der Ansicht (Fenster „Umgebung“). Die Map bleibt unverändert |
+//! | `getEnvironment()` | dict mit `enabled`, `hour`, `month`, `day`, `season`, `weather`, `clouds`, `rain`, `fog`, `wind`, `windDirection`, `snow`, `wetness`, `latitude`, `source`, `filename`, `problems` |
+//! | `setEnvironment(enabled=None, hour=None, month=None, day=None, weather=None, clouds=None, rain=None, fog=None, wind=None, windDirection=None, snow=None, wetness=None)` | nur genannte Werte; `weather` = `SUN`, `CLOUDY`, `RAIN`, `HAIL`, `SNOW`; `clouds`/`rain` = Name oder `(von, nach, Anteil)`, `rain=""` = trocken |
+//! | `getEnvironmentPresets(kind)`, `getEnvironmentPreset(kind, name)`, `setEnvironmentPreset(kind, name, key, value)` | Voreinstellungen der `environment.xml`, `kind` = `"clouds"` oder `"rain"` |
+//! | `saveEnvironment()`, `revertEnvironment()` | geänderte Voreinstellungen in die Datei der Map schreiben bzw. verwerfen |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -132,6 +137,8 @@ mod areas;
 mod fields;
 #[allow(non_snake_case)]
 mod animation;
+#[allow(non_snake_case)]
+mod environment;
 #[allow(non_snake_case)]
 mod materials;
 mod meshes;
@@ -1121,6 +1128,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         set_world_matrices,
     );
     animation::register(&m)?;
+    environment::register(&m)?;
     objects::register(&m)?;
     splines::register(&m)?;
     terrain::register(&m)?;

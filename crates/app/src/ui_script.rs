@@ -6,6 +6,7 @@
 //! press 10 10 (Taste halten, danach `move`) | release 200 10
 //! type fendt grün | key Escape | key ctrl+Z | wait 30 | shot bild.png | quit
 //! view QuadOverdraw (Debug-Ansicht, Name wie in render::DebugView)
+//! py ge.setEnvironment(enabled=True, hour=6) (eine Zeile Python, Fehler stehen im Log)
 //! ```
 
 use std::collections::VecDeque;
@@ -18,6 +19,7 @@ enum Frame {
     Events(Vec<Event>),
     Shot(PathBuf),
     View(render::DebugView),
+    Python(String),
     Quit,
 }
 
@@ -33,6 +35,7 @@ pub enum Request {
     None,
     Screenshot,
     View(render::DebugView),
+    Python(String),
     Quit,
 }
 
@@ -121,6 +124,10 @@ impl UiScript {
                 self.frames.push_back(Frame::View(view));
                 self.idle(4);
             }
+            "py" if !rest.is_empty() => {
+                self.frames.push_back(Frame::Python(rest.into()));
+                self.idle(4);
+            }
             "quit" => self.frames.push_back(Frame::Quit),
             _ => return None,
         }
@@ -159,6 +166,11 @@ impl UiScript {
                 self.frames.pop_front();
                 Request::View(view)
             }
+            Some(Frame::Python(code)) => {
+                let code = code.clone();
+                self.frames.pop_front();
+                Request::Python(code)
+            }
             Some(Frame::Quit) | None => Request::Quit,
             Some(Frame::Events(_)) => Request::None,
         }
@@ -186,5 +198,7 @@ mod tests {
         let mut s = UiScript::parse("view QuadOverdraw").unwrap();
         assert!(matches!(s.next(), Request::View(render::DebugView::QuadOverdraw)));
         assert!(UiScript::parse("view Quatsch").is_err());
+        let mut s = UiScript::parse("py ge.setEnvironment(hour=6)").unwrap();
+        assert!(matches!(s.next(), Request::Python(c) if c == "ge.setEnvironment(hour=6)"));
     }
 }
