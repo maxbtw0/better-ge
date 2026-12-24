@@ -264,7 +264,12 @@ impl MapDocument {
     /// Placeable-XML zuordnen (ersetzt eine vorherige; deren Undo-Schritte für die XML verfallen).
     pub fn set_placeable(&mut self, xml: Option<PlaceableXml>) {
         self.drop_xml_history();
+        if let Some(mut old) = self.placeable.take() {
+            old.sync_mappings(self);
+            self.mod_keeps_placeable(&old);
+        }
         self.placeable = xml.map(|mut x| {
+            self.placeable_takes_mod_xml(&mut x);
             x.resolve_ids(self);
             x
         });

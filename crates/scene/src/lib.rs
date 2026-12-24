@@ -49,6 +49,7 @@ pub mod fields;
 pub mod icon;
 pub mod insert;
 pub mod new_mod;
+pub mod mod_data;
 mod planes;
 pub mod spline;
 pub mod terrain_edit;

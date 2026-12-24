@@ -142,6 +142,8 @@ pub struct MapDocument {
     pub selection: Selection,
     /// Zugeordnete Placeable-XML (Gebäude-XML), Änderungen im gemeinsamen Undo-Verlauf.
     pub(crate) placeable: Option<crate::placeable::PlaceableXml>,
+    /// `modDesc.xml` und Shop-XMLs des Mods, ebenfalls im Undo-Verlauf.
+    pub(crate) mod_data: Option<crate::mod_data::ModData>,
     /// Nodes mit Vorschau-Pose (nur im abgeleiteten Scenegraph, nie in der i3d).
     pub(crate) previewed: HashMap<NodeId, Transform>,
     preview_owner: Option<PreviewOwner>,
@@ -277,6 +279,7 @@ impl MapDocument {
             timings: *timings,
             selection: Selection::new(),
             placeable: None,
+            mod_data: None,
             previewed: HashMap::new(),
             preview_owner: None,
             preview_keying: false,
@@ -946,6 +949,13 @@ impl MapDocument {
         }
         self.apply_rasters(&e.raster, undo);
         self.apply_xml(&e.xml, undo);
+        for d in &e.mod_xml {
+            self.put_mod_doc(&d.file, if undo { (*d.before).clone() } else { (*d.after).clone() });
+            self.revision += 1;
+        }
+        if !e.mod_xml.is_empty() {
+            self.load_store_xmls();
+        }
     }
 
     /// Record a structural edit of the elements `slots` as (part of) one undo step.
@@ -979,6 +989,35 @@ impl MapDocument {
             x.doc = if undo { (*d.before).clone() } else { (*d.after).clone() };
             x.dirty = true;
             self.revision += 1;
+        }
+    }
+
+    /// `merge`: Eingabefeld, dessen aufeinanderfolgende Änderungen ein Schritt sind (nie über ein Speichern hinweg).
+    pub(crate) fn record_mod_edit(&mut self, label: &str, merge: Option<u64>, delta: history::ModDelta) {
+        self.revision += 1;
+        let add = |step: &mut history::Step| match step.mod_xml.iter_mut().find(|d| d.file == delta.file) {
+            Some(last) => last.after = delta.after,
+            None => step.mod_xml.push(delta),
+        };
+        let same_field = merge.is_some()
+            && self.history.open.is_none()
+            && self.history.redo.is_empty()
+            && self.history.top_id() != self.history.saved_id
+            && self.history.undo.last().is_some_and(|e| e.merge == merge);
+        if same_field {
+            add(self.history.undo.last_mut().expect("geprüft"));
+        } else {
+            self.record_step(label, |step| {
+                add(step);
+                step.merge = merge;
+            });
+        }
+    }
+
+    /// Schritte zu einer XML des Mods (`None` = zu allen) aus dem Verlauf entfernen, weil die Datei neu gelesen wurde.
+    pub(crate) fn drop_mod_history(&mut self, file: Option<&str>) {
+        for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()).chain(self.history.open.iter_mut()) {
+            e.mod_xml.retain(|d| file.is_some_and(|f| d.file != f));
         }
     }
 
@@ -1493,6 +1532,7 @@ impl MapDocument {
             || !self.dirty_planes().is_empty()
             || self.dirty_rasters()
             || self.placeable.as_ref().is_some_and(|p| p.dirty)
+            || self.mod_data_dirty()
             || self.animation.is_dirty()
     }
 

@@ -32,6 +32,8 @@ pub enum Tab {
     FoliageLayers,
     /// Kaufobjekte, Karten-Props, Prefabs und eigener Asset-Ordner.
     AssetBrowser,
+    /// `modDesc.xml` und Shop-Einträge des offenen Mods.
+    ModData,
     /// Clips der `.i3d.anim` abspielen und bearbeiten.
     Animation,
     /// Shop-Bild und Mod-Icon zeichnen und speichern.
@@ -78,8 +80,8 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 17] = [
-        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+    pub const MENU: [Tab; 18] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
         Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
@@ -108,6 +110,7 @@ impl Tab {
             Tab::GroundTextures => "Ground Textures",
             Tab::FoliageLayers => "Foliage Layers",
             Tab::AssetBrowser => "Asset Browser",
+            Tab::ModData => "Mod-Daten",
             Tab::Animation => "Animation",
             Tab::Icons => "Icons",
             Tab::MeshViewer => "Mesh-Viewer",
@@ -130,6 +133,7 @@ impl Tab {
             Tab::GroundTextures => icons::STACK,
             Tab::FoliageLayers => icons::FLOWER_TULIP,
             Tab::AssetBrowser => icons::PACKAGE,
+            Tab::ModData => icons::IDENTIFICATION_CARD,
             Tab::Animation => icons::FILM_STRIP,
             Tab::Icons => icons::IMAGE_SQUARE,
             Tab::MeshViewer => icons::POLYGON,
@@ -705,7 +709,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole]);
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();

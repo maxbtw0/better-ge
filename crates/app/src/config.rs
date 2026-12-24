@@ -115,6 +115,10 @@ pub struct AppConfig {
     pub fs22_dir: PathBuf,
     /// Fester Pfad zu `blender.exe` (`None` = neueste gefundene Installation).
     pub blender_path: Option<PathBuf>,
+    /// GIANTS TestRunner (`TestRunner_public.exe`, vom Nutzer im GDN geladen).
+    pub test_runner: Option<PathBuf>,
+    /// `editor.exe` für den TestRunner (`None` = neuester GIANTS Editor 10.0.x).
+    pub giants_editor: Option<PathBuf>,
     /// Terrain-Pinsel: Einstellungen je Reiter und Voreinstellungen.
     pub brushes: crate::terrain_brush::BrushConfig,
     /// Asset Browser: eigener Asset-Ordner, Art des Einfügens.
@@ -200,6 +204,11 @@ impl AppConfig {
     /// Aus der gespeicherten Darstellung abgeleitete Palette.
     pub fn theme(&self) -> Theme {
         self.appearance.theme()
+    }
+
+    /// Programme für „Mod prüfen“.
+    pub fn test_programs(&self) -> crate::test_runner::Programs {
+        crate::test_runner::Programs { runner: self.test_runner.clone().unwrap_or_default(), editor: self.giants_editor.clone(), game_dir: self.game_dir.clone() }
     }
 
     /// `$data`-Auflösung und Schreibschutz aus dem Basegame-Pfad.
@@ -338,6 +347,8 @@ impl Default for AppConfig {
             game_dir: PathBuf::from(scene::paths::DEFAULT_GAME_DIR),
             fs22_dir: detect_fs22(Path::new(scene::paths::DEFAULT_GAME_DIR)),
             blender_path: None,
+            test_runner: None,
+            giants_editor: None,
             brushes: Default::default(),
             assets: Default::default(),
             new_mod: Default::default(),

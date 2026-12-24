@@ -320,6 +320,47 @@ fn every_function_is_documented() {
 }
 
 #[test]
+fn mod_data_is_edited_checked_packed_and_undone() {
+    let base = std::env::temp_dir().join(format!("scripting-mod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join("FS25_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let desc = "<modDesc descVersion=\"100\">\n    <author>A</author>\n    <version>1.0.0.0</version>\n    <title><en>T</en></title>\n    <description><en>D</en></description>\n    <iconFilename>icon.dds</iconFilename>\n</modDesc>\n";
+    std::fs::write(dir.join("modDesc.xml"), desc).unwrap();
+    std::fs::write(dir.join("icon.dds"), "x").unwrap();
+    std::fs::write(dir.join("a.xml"), "<placeable><storeData><name>N</name><price>5</price></storeData></placeable>").unwrap();
+    std::fs::write(dir.join("a.i3d"), "<i3D name=\"a\" version=\"1.6\"><Scene/></i3D>").unwrap();
+    let opts = OpenOptions { paths: PathConfig::with_data_dir("C:/nonexistent/data"), load_shapes: false };
+    let mut map = MapDocument::open_with(dir.join("a.i3d"), opts).unwrap();
+    exec(
+        &mut map,
+        "
+ge.setModValue('author', 'Max')
+ge.setModValue('multiplayer', True)
+ge.setModText('title', 'de', 'Titel')
+ge.addStoreItem('a.xml')
+ge.setStoreValue('a.xml', 'price', 1200)
+ge.addModMap('TestMap', 'fehlt.xml')
+m = ge.getModData()
+assert (m['name'], m['author'], m['multiplayer'], m['title']) == ('FS25_test', 'Max', True, {'en': 'T', 'de': 'Titel'}), m
+assert m['storeItems'][0]['price'] == '1200' and m['maps'][0]['configFilename'] == 'fehlt.xml', m
+assert [f[:2] for f in ge.checkMod()] == [('error', 'Datei fehlt: fehlt.xml')], ge.checkMod()
+assert fails(ge.setModValue, 'x', 1) and fails(ge.setStoreValue, 'b.xml', 'price', 1)
+zip = m['path'] + '.zip'
+assert ge.packMod(zip) == 4
+try:
+    ge.packMod(zip)
+    assert False
+except RuntimeError:
+    pass
+",
+    );
+    assert!(map.undo() && !map.can_undo() && !map.mod_data_dirty());
+    assert_eq!(std::fs::read_to_string(dir.join("modDesc.xml")).unwrap(), desc);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn animations_are_created_edited_and_undone_in_one_step() {
     let mut map = doc();
     exec(

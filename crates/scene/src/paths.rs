@@ -176,7 +176,7 @@ pub fn lexical(p: &Path) -> PathBuf {
 }
 
 /// Comparable string: `/` separators, no `\\?\` prefix, no trailing slash, lowercase on Windows.
-fn key(p: &Path) -> String {
+pub(crate) fn key(p: &Path) -> String {
     let mut s = p.to_string_lossy().replace('\\', "/");
     for pre in ["//?/UNC/", "//?/"] {
         if let Some(r) = s.strip_prefix(pre) {
