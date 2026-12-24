@@ -1,11 +1,12 @@
 //! Animation einer i3d (`<Animation externalAnimFile="…"/>`): laden, einem Clip die Nodes zuordnen, Pose zur Zeit t.
 //!
-//! Die Animation gehört (noch) nicht zum Dokumentzustand: [`MapDocument::load_animation`] liest sie frisch von der
-//! Platte, Bearbeiten und Undo hält der Aufrufer. Beim Speichern unter neuem Namen oder in einem anderen Ordner nimmt
-//! [`MapDocument::save_with`] die Datei unverändert mit. Format: `docs/format/i3d-anim.md`.
+//! [`MapDocument::open_animation`] lädt sie beim ersten Bedarf, [`MapDocument::edit_animation`] ändert sie im gemeinsamen
+//! Undo-Verlauf. [`MapDocument::save_with`] schreibt die geänderte Fassung und nimmt eine unveränderte Datei beim Speichern
+//! unter neuem Namen oder in einem anderen Ordner mit. Format: `docs/format/i3d-anim.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anim::{Animation, Clip, Pose};
 use glam::Vec3;
@@ -54,12 +55,43 @@ pub fn key_pose(t: &Transform) -> Pose {
     }
 }
 
+/// Geladene Animation eines Dokuments.
+#[derive(Debug, Default)]
+pub(crate) struct AnimationState {
+    /// Schon versucht zu laden; vorher sind die übrigen Felder leer.
+    loaded: bool,
+    pub(crate) current: Option<Arc<Animation>>,
+    /// Stand der Datei. Undo stellt denselben `Arc` wieder her, daran erkennt [`is_dirty`](Self::is_dirty) ihn.
+    saved: Option<Arc<Animation>>,
+}
+
+impl AnimationState {
+    pub(crate) fn is_dirty(&self) -> bool {
+        match (&self.current, &self.saved) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn mark_saved(&mut self) {
+        self.saved = self.current.clone();
+    }
+}
+
 /// Was beim Speichern mit der `.anim` passiert.
+#[derive(Default)]
 pub(crate) struct SavePlan {
     /// Neuer Verweis im `<Animation>`-Element.
     pub link: Option<(NodeId, String)>,
-    /// Quelle und Ziel.
-    pub copy: Option<(PathBuf, PathBuf)>,
+    /// Ziel und fertiger Inhalt.
+    pub write: Option<(PathBuf, Vec<u8>)>,
+}
+
+impl From<anim::EditError> for SceneError {
+    fn from(e: anim::EditError) -> Self {
+        SceneError::Invalid(e.to_string())
+    }
 }
 
 impl MapDocument {
@@ -75,7 +107,7 @@ impl MapDocument {
         self.animation_link().map(|(_, name)| self.resolve_path(&name))
     }
 
-    /// Liest die Animation der i3d. `None`, wenn sie keine hat. Animationen direkt in der i3d (`<AnimationSets>`)
+    /// Liest die Animation der i3d von der Platte, ohne ungespeicherte Änderungen. `None`, wenn sie keine hat. Animationen direkt in der i3d (`<AnimationSets>`)
     /// werden nicht gelesen, bleiben beim Speichern aber erhalten.
     pub fn load_animation(&self) -> Result<Option<Animation>> {
         let Some(path) = self.animation_path() else { return Ok(None) };
@@ -84,6 +116,70 @@ impl MapDocument {
             Err(anim::Error::Io(source)) => Err(SceneError::Io { path, source }),
             Err(e) => Err(SceneError::Invalid(format!("{}: {e}", path.display()))),
         }
+    }
+
+    /// Lädt die Animation der i3d, falls noch nicht geschehen, danach gilt [`animation`](Self::animation). Ein Fehler
+    /// (Datei fehlt oder ist nicht lesbar) kommt bei jedem Aufruf erneut, Bearbeiten ist dann gesperrt.
+    pub fn open_animation(&mut self) -> Result<Option<&Arc<Animation>>> {
+        if !self.animation.loaded {
+            let a = self.load_animation()?.map(Arc::new);
+            self.animation = AnimationState { loaded: true, current: a.clone(), saved: a };
+        }
+        Ok(self.animation.current.as_ref())
+    }
+
+    /// Animation samt ungespeicherten Änderungen. `None` ohne Animation und vor [`open_animation`](Self::open_animation).
+    /// Jede Änderung ergibt einen neuen `Arc`.
+    pub fn animation(&self) -> Option<&Arc<Animation>> {
+        self.animation.current.as_ref()
+    }
+
+    /// Ändert die Animation als (Teil von) einem Undo-Schritt. Ohne Animation beginnt `f` mit einer leeren, und die i3d
+    /// bekommt den Verweis auf die Datei. Bei einem Fehler oder einem Ergebnis, das sich nicht speichern ließe, bleibt
+    /// alles unverändert.
+    pub fn edit_animation<T>(&mut self, label: &str, f: impl FnOnce(&mut Animation) -> Result<T>) -> Result<T> {
+        self.open_animation()?;
+        let before = self.animation.current.clone();
+        let mut new = before.as_deref().cloned().unwrap_or_default();
+        let out = f(&mut new)?;
+        new.check().map_err(SceneError::Invalid)?;
+        if before.as_deref().map_or(new.sets.is_empty(), |b| *b == new) {
+            return Ok(out);
+        }
+        self.with_transaction(label, |doc| {
+            doc.ensure_animation_link(label)?;
+            doc.animation.current = Some(Arc::new(new));
+            doc.record_animation_edit(label, before);
+            Ok(out)
+        })
+    }
+
+    fn ensure_animation_link(&mut self, label: &str) -> Result<()> {
+        if self.animation_link().is_some() {
+            return Ok(());
+        }
+        let name = self.path().and_then(Path::file_name).map_or_else(|| "animation.i3d.anim".into(), |f| format!("{}.anim", f.to_string_lossy()));
+        let d = self.document();
+        let root = d.root();
+        if let Some(el) = d.find(root, "Animation") {
+            if d.children(el).next().is_some() {
+                return Err(SceneError::Invalid("Die Animation steht direkt in der i3d, das wird noch nicht unterstützt".into()));
+            }
+            return self.edit_structure(label, vec![el], |d| {
+                d.set(el, "externalAnimFile", &name);
+                Ok(())
+            });
+        }
+        // Reihenfolge des GE: Scene, ProceduralPlacement, Animation, UserAttributes
+        let before = d.children(root).filter(|&c| matches!(d.tag(c), "Scene" | "ProceduralPlacement")).last();
+        let index = d.children(root).position(|c| Some(c) == before).map_or_else(|| d.children(root).count(), |i| i + 1);
+        let mut slots = Vec::new();
+        crate::history::parent_slots(d, root, &mut slots);
+        self.edit_structure(label, slots, |d| {
+            let el = d.create_element_with("Animation", &[("externalAnimFile", &name)]);
+            d.insert_child(root, index, el)?;
+            Ok(())
+        })
     }
 
     /// Ordnet den Spuren die Szenen-Nodes zu. Einmal je Clip, nicht je Bild; nach Strukturänderungen erneut.
@@ -120,35 +216,41 @@ impl MapDocument {
         (relative && !base.join(&name).is_file()).then_some(name)
     }
 
-    /// Relativ verwiesene Animationen ziehen mit um. Eine umbenannte Szene bekommt wie bei den Shapes eine eigene
-    /// Datei, damit spätere Änderungen nicht das Original treffen.
+    /// Plan fürs Speichern nach `target`, noch bevor etwas geschrieben wird. Relativ verwiesene Animationen ziehen mit um.
+    /// Eine umbenannte Szene bekommt wie bei den Shapes eine eigene Datei, damit spätere Änderungen nicht das Original
+    /// treffen, ebenso eine geänderte Animation aus dem Basegame.
     pub(crate) fn animation_save_plan(&self, target: &Path, renamed: bool) -> Result<SavePlan> {
-        let mut plan = SavePlan { link: None, copy: None };
+        let mut plan = SavePlan::default();
         let Some((el, name)) = self.animation_link() else { return Ok(plan) };
-        if self.path().is_none() || name.starts_with('$') || Path::new(&name).is_absolute() {
-            return Ok(plan);
-        }
-        let source = self.resolve_path(&name);
-        if !source.is_file() {
-            return Ok(plan); // fehlt schon in der Vorlage
-        }
+        let paths = self.path_config();
         let base = target.parent().unwrap_or(Path::new(""));
-        let mut dest = self.path_config().resolve(base, &name);
-        if same_file(&source, &dest) && !renamed {
-            return Ok(plan);
+        let relative = !name.starts_with('$') && !Path::new(&name).is_absolute();
+        let source = self.path().map(|_| self.resolve_path(&name)).filter(|p| p.is_file());
+        // Auch eine unveränderte Animation, deren Datei inzwischen weg ist, liegt noch im Speicher
+        let current = self.animation.current.as_ref().filter(|_| self.animation.is_dirty() || source.is_none());
+        if current.is_none() && (!relative || source.is_none()) {
+            return Ok(plan); // bleibt verwiesen bzw. fehlt schon in der Vorlage
         }
+        let mut dest = paths.resolve(base, &name);
+        let stays = source.as_ref().is_some_and(|s| same_file(s, &dest));
         // `../x.anim` soll nicht außerhalb des gewählten Ordners landen
-        if renamed || !crate::paths::contains(base, &dest) {
+        let outside = relative && !stays && !crate::paths::contains(base, &dest);
+        if renamed || outside || self.path().is_none() || paths.is_protected(&dest) {
             let own = format!("{}.anim", target.file_name().unwrap_or_default().to_string_lossy());
             dest = base.join(&own);
             plan.link = Some((el, own));
         }
-        if self.path_config().is_protected(&dest) {
+        if paths.is_protected(&dest) {
             return Err(SceneError::ProtectedPath(dest));
         }
-        if !same_file(&source, &dest) {
-            plan.copy = Some((source, dest));
-        }
+        plan.write = match (current, source) {
+            (Some(a), _) => Some((dest, a.to_bytes())),
+            (None, Some(s)) if !same_file(&s, &dest) => {
+                let bytes = std::fs::read(&s).map_err(|source| SceneError::Io { path: s, source })?;
+                Some((dest, bytes))
+            }
+            _ => None,
+        };
         Ok(plan)
     }
 }

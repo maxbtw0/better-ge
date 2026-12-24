@@ -226,3 +226,169 @@ fn basegame_animations_fit_their_scenes() {
         }
     }
 }
+
+/// `tor.i3d` samt [`door`] als Datei.
+fn with_door(tag: &str) -> (Setup, MapDocument) {
+    let s = Setup::new(tag, NAME);
+    s.write("a/tor.i3d.anim", &door().to_bytes());
+    let map = s.open("a/tor.i3d");
+    (s, map)
+}
+
+fn set_duration(map: &mut MapDocument, ms: f32) {
+    map.edit_animation("Dauer", |a| {
+        a.sets[0].clips[0].duration = ms;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn duration(map: &MapDocument) -> f32 {
+    map.animation().unwrap().sets[0].clips[0].duration
+}
+
+#[test]
+fn animation_edits_share_the_undo_history() {
+    let (_s, mut map) = with_door("undo");
+    assert!(map.animation().is_none(), "erst bei Bedarf geladen");
+    assert_eq!(**map.open_animation().unwrap().unwrap(), door());
+    assert!(!map.is_modified());
+
+    set_duration(&mut map, 500.0);
+    let tor = map.find_by_name("tor").unwrap();
+    map.execute(scene::Command::Rename { node: tor, name: "x".into() }).unwrap();
+    assert!(map.is_modified());
+    map.undo();
+    assert_eq!((duration(&map), map.name(tor).as_str()), (500.0, "tor"));
+    assert_eq!(map.undo_label(), Some("Dauer"));
+    map.undo();
+    assert_eq!(duration(&map), 1000.0);
+    assert!(!map.is_modified(), "zurück beim Stand der Datei");
+    map.redo();
+    assert_eq!(duration(&map), 500.0);
+    assert!(map.is_modified());
+
+    // Ziehen: viele Änderungen, ein Schritt; Abbrechen stellt den Anfang wieder her
+    map.begin_transaction("Ziehen");
+    (1..5).for_each(|i| set_duration(&mut map, i as f32));
+    map.commit_transaction();
+    map.undo();
+    assert_eq!(duration(&map), 500.0);
+    map.begin_transaction("Ziehen");
+    set_duration(&mut map, 7.0);
+    set_duration(&mut map, 8.0);
+    map.cancel_transaction();
+    assert_eq!(duration(&map), 500.0);
+}
+
+#[test]
+fn refused_edits_change_nothing() {
+    let (_s, mut map) = with_door("refused");
+    // Fehler aus der Bearbeitung und ein Ergebnis, das niemand mehr lesen könnte
+    let failed = map.edit_animation("x", |a| {
+        a.sets.clear();
+        Err::<(), _>(scene::SceneError::Invalid("nein".into()))
+    });
+    assert!(failed.is_err());
+    let broken = map.edit_animation("x", |a| {
+        a.sets[0].clips[0].tracks[0].keys.swap(0, 1);
+        Ok(())
+    });
+    assert!(broken.is_err());
+    assert_eq!(**map.animation().unwrap(), door());
+    map.edit_animation("x", |_| Ok(())).unwrap();
+    assert!(!map.can_undo() && !map.is_modified(), "ohne Änderung kein Schritt");
+}
+
+#[test]
+fn saving_writes_the_edited_animation() {
+    let (s, mut map) = with_door("save-edit");
+    set_duration(&mut map, 500.0);
+    let report = map.save(s.dir.join("a/tor.i3d")).unwrap();
+    assert!(report.animation.is_some() && !map.is_modified());
+    let written = |file: &str| Animation::from_bytes(&s.read(file)).unwrap().sets[0].clips[0].duration;
+    assert_eq!(written("a/tor.i3d.anim"), 500.0);
+    // Unverändert: nicht noch einmal schreiben
+    assert_eq!(map.save(s.dir.join("a/tor.i3d")).unwrap().animation, None);
+    map.undo();
+    assert!(map.is_modified(), "Undo hinter das Speichern zurück");
+
+    // Speichern unter: neue Fassung im neuen Ordner, das Original bleibt
+    set_duration(&mut map, 250.0);
+    map.save(s.dir.join("b/neu.i3d")).unwrap();
+    assert_eq!((written("b/neu.i3d.anim"), written("a/tor.i3d.anim")), (250.0, 500.0));
+    assert_eq!(link(&map), "neu.i3d.anim");
+}
+
+#[test]
+fn edited_basegame_animations_are_saved_beside_the_scene() {
+    let s = Setup::new("data-edit", "$data/tor.i3d.anim");
+    s.write("game/data/tor.i3d.anim", &door().to_bytes());
+    let mut map = s.open("a/tor.i3d");
+    set_duration(&mut map, 500.0);
+    map.save(s.dir.join("a/tor.i3d")).unwrap();
+    assert_eq!(s.read("game/data/tor.i3d.anim"), door().to_bytes(), "Basegame unberührt");
+    assert_eq!(link(&map), NAME);
+    assert_eq!(Animation::from_bytes(&s.read("a/tor.i3d.anim")).unwrap().sets[0].clips[0].duration, 500.0);
+    // Szene selbst im Basegame: abgelehnt, bevor etwas geschrieben ist
+    set_duration(&mut map, 100.0);
+    assert!(matches!(map.save(s.dir.join("game/data/tor.i3d")), Err(scene::SceneError::ProtectedPath(_))));
+    assert!(map.is_modified());
+}
+
+#[test]
+fn a_first_animation_adds_the_link_to_the_scene() {
+    let s = Setup::new("first", NAME);
+    s.write("a/ohne.i3d", br#"<i3D name="x"><Files/><Materials/><Scene><TransformGroup name="tor" nodeId="4"/></Scene><UserAttributes/></i3D>"#);
+    let mut map = s.open("a/ohne.i3d");
+    let before = map.document().to_bytes().unwrap();
+    map.edit_animation("Neu", |a| {
+        *a = door();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(link(&map), "ohne.i3d.anim");
+    assert!(map.undo() && !map.can_undo(), "ein Schritt");
+    assert_eq!(map.document().to_bytes().unwrap(), before);
+    assert!(map.animation().is_none() && !map.is_modified());
+    map.redo();
+    map.save(s.dir.join("a/ohne.i3d")).unwrap();
+    let again = s.open("a/ohne.i3d");
+    assert_eq!(again.load_animation().unwrap(), Some(door()));
+    let d = again.document();
+    let tags: Vec<_> = d.children(d.root()).map(|c| d.tag(c).to_string()).collect();
+    assert_eq!(tags, ["Files", "Materials", "Scene", "Animation", "UserAttributes"]);
+}
+
+#[test]
+fn an_unsaved_scene_can_have_an_animation() {
+    let s = Setup::new("unsaved", NAME);
+    let xml = i3dxml::Document::parse(r#"<i3D name="x"><Files/><Materials/><Scene/></i3D>"#).unwrap();
+    let mut map = MapDocument::from_document(xml, None, PathConfig::with_game_dir(s.dir.join("game")));
+    map.edit_animation("Neu", |a| {
+        *a = door();
+        Ok(())
+    })
+    .unwrap();
+    map.save(s.dir.join("n/neu.i3d")).unwrap();
+    assert_eq!(s.open("n/neu.i3d").load_animation().unwrap(), Some(door()));
+    assert_eq!(link(&map), "neu.i3d.anim");
+}
+
+#[test]
+fn the_last_started_preview_wins() {
+    use scene::PreviewOwner::{Animation as Anim, Placeable};
+    let (_s, mut map) = with_door("owner");
+    let (tor, rad) = (map.find_by_name("tor").unwrap(), map.find_by_name("rad").unwrap());
+    let pose = |n| [(n, Transform { translation: Vec3::splat(9.0), ..Transform::IDENTITY }, true)];
+    let x = |map: &MapDocument, n| map.world_matrix(n).unwrap().w_axis.x;
+    assert!(map.drive_preview(Anim, true, &pose(tor)));
+    assert!(map.drive_preview(Placeable, false, &[]), "ein untätiges Fenster");
+    assert_eq!(x(&map, tor), 9.0, "löscht fremde Vorschauen nicht");
+    assert!(map.drive_preview(Placeable, true, &pose(rad)));
+    assert_eq!((x(&map, tor), x(&map, rad)), (1.0, 9.0));
+    assert!(!map.drive_preview(Anim, false, &pose(tor)), "abgelöst");
+    assert!(map.drive_preview(Placeable, false, &[]));
+    assert!(!map.has_preview() && map.preview_owner().is_none());
+    assert_eq!(x(&map, rad), 0.0);
+}

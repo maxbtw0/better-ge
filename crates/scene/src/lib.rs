@@ -57,7 +57,7 @@ pub use animation::ClipBinding;
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr, UserAttrEdit};
 pub use clipboard::SceneClipboard;
 pub use command::{ChangeSet, Command, CommandOutput};
-pub use document::{write_atomic, ReplaceKeep, LoadTimings, MapDocument, NewNode, NewParent, OpenOptions, PlacedCopies, SaveOptions, SaveReport};
+pub use document::{write_atomic, PreviewOwner, ReplaceKeep, LoadTimings, MapDocument, NewNode, NewParent, OpenOptions, PlacedCopies, SaveOptions, SaveReport};
 pub use graph::{NodeKind, NODE_TAGS};
 pub use i3dxml::NodeId;
 pub use math::Transform;

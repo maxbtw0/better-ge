@@ -4,6 +4,7 @@ mod transfer;
 mod replace;
 mod preview;
 pub use replace::ReplaceKeep;
+pub use preview::PreviewOwner;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ pub struct SaveReport {
     pub shapes: Option<PathBuf>,
     /// Shapes were re-encoded because they were modified (otherwise copied or untouched).
     pub shapes_encoded: bool,
-    /// An den neuen Ort kopierte Animationsdatei (`.anim`).
+    /// Geschriebene oder an den neuen Ort kopierte Animationsdatei (`.anim`).
     pub animation: Option<PathBuf>,
     /// Relative `<File>` references that do not exist relative to the new location (save-as to another
     /// directory does not copy terrain/textures).
@@ -142,7 +143,10 @@ pub struct MapDocument {
     /// Zugeordnete Placeable-XML (Gebäude-XML), Änderungen im gemeinsamen Undo-Verlauf.
     pub(crate) placeable: Option<crate::placeable::PlaceableXml>,
     /// Nodes mit Vorschau-Pose (nur im abgeleiteten Scenegraph, nie in der i3d).
-    pub(crate) previewed: HashSet<NodeId>,
+    pub(crate) previewed: HashMap<NodeId, Transform>,
+    preview_owner: Option<PreviewOwner>,
+    /// Geladene Animation (`.i3d.anim`), siehe [`crate::animation`].
+    pub(crate) animation: crate::animation::AnimationState,
 }
 
 impl std::fmt::Debug for MapDocument {
@@ -271,7 +275,9 @@ impl MapDocument {
             timings: *timings,
             selection: Selection::new(),
             placeable: None,
-            previewed: HashSet::new(),
+            previewed: HashMap::new(),
+            preview_owner: None,
+            animation: Default::default(),
         }
     }
 
@@ -916,7 +922,11 @@ impl MapDocument {
     }
 
     /// Take a step back (`undo`) or do it again.
-    fn apply_step(&mut self, e: &history::Step, undo: bool) {
+    fn apply_step(&mut self, e: &mut history::Step, undo: bool) {
+        if let Some(other) = &mut e.animation {
+            std::mem::swap(&mut self.animation.current, other);
+            self.revision += 1;
+        }
         if undo {
             e.deltas.iter().rev().for_each(|d| d.undo(&mut self.doc));
         } else {
@@ -967,6 +977,19 @@ impl MapDocument {
             x.dirty = true;
             self.revision += 1;
         }
+    }
+
+    /// `before`: Animation vor der Bearbeitung.
+    pub(crate) fn record_animation_edit(&mut self, label: &str, before: Option<std::sync::Arc<anim::Animation>>) {
+        self.revision += 1;
+        self.record_step(label, |step| {
+            step.animation.get_or_insert(before);
+        });
+    }
+
+    /// Kennung des letzten Undo-Schritts. Gleich geblieben heißt: Seitdem kam kein Schritt dazu.
+    pub fn undo_id(&self) -> u64 {
+        self.history.top_id()
     }
 
     /// XML-Schritte aus dem Verlauf entfernen (andere XML zugeordnet).
@@ -1402,8 +1425,8 @@ impl MapDocument {
     /// Undo everything done in the open transaction and drop it.
     pub fn cancel_transaction(&mut self) {
         self.cancel_stroke();
-        if let Some(e) = self.history.open.take() {
-            self.apply_step(&e, true);
+        if let Some(mut e) = self.history.open.take() {
+            self.apply_step(&mut e, true);
         }
     }
 
@@ -1435,16 +1458,16 @@ impl MapDocument {
     /// Undo the last step (commits an open transaction first). Returns `false` if nothing to undo.
     pub fn undo(&mut self) -> bool {
         self.commit_transaction();
-        let Some(e) = self.history.undo.pop() else { return false };
-        self.apply_step(&e, true);
+        let Some(mut e) = self.history.undo.pop() else { return false };
+        self.apply_step(&mut e, true);
         self.history.redo.push(e);
         true
     }
 
     pub fn redo(&mut self) -> bool {
         self.commit_transaction();
-        let Some(e) = self.history.redo.pop() else { return false };
-        self.apply_step(&e, false);
+        let Some(mut e) = self.history.redo.pop() else { return false };
+        self.apply_step(&mut e, false);
         self.history.undo.push(e);
         true
     }
@@ -1467,6 +1490,7 @@ impl MapDocument {
             || !self.dirty_planes().is_empty()
             || self.dirty_rasters()
             || self.placeable.as_ref().is_some_and(|p| p.dirty)
+            || self.animation.is_dirty()
     }
 
     /// Pending change events since the last call.
@@ -2202,10 +2226,10 @@ impl MapDocument {
             ),
             _ => None,
         };
-        let animation_bytes = match &animation.copy {
-            Some((from, _)) => Some(std::fs::read(from).map_err(|e| io_err(from, e))?),
-            None => None,
-        };
+        // Vor der i3d, damit deren Verweis nie ins Leere zeigt
+        if let Some((to, bytes)) = &animation.write {
+            write_atomic(to, bytes)?;
+        }
         write_atomic(&target, &bytes)?;
         let mut report = SaveReport { i3d: target.clone(), planes: planes_written, rasters: rasters_written, cooked, ..Default::default() };
         if let Some((p, encode)) = shapes_plan {
@@ -2227,10 +2251,8 @@ impl MapDocument {
         } else if let Some(r) = self.shapes_file_ref() {
             self.shapes_source = Some(self.paths.resolve(&new_base, &r));
         }
-        if let Some(((_, to), bytes)) = animation.copy.zip(animation_bytes) {
-            write_atomic(&to, &bytes)?;
-            report.animation = Some(to);
-        }
+        report.animation = animation.write.map(|(to, _)| to);
+        self.animation.mark_saved();
         for (el, attr, name) in links {
             self.doc.set(el, attr, &name);
         }
