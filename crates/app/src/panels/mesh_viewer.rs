@@ -416,8 +416,9 @@ fn info(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &Th
         ui.spacing_mut().item_spacing.y = 6.0;
         let i = &data.info;
         group(ui, theme, "Mesh", |ui| numbers(ui, i));
-        group(ui, theme, &format!("Subsets ({})", i.subsets.len()), |ui| subsets(ui, st, data, theme));
+        // vor den Subsets, sonst schieben Fahrzeuge mit vielen Subsets sie aus dem Bild
         group(ui, theme, "Prüfungen", |ui| checks(ui, st, data, theme));
+        group(ui, theme, &format!("Subsets ({})", i.subsets.len()), |ui| subsets(ui, st, data, theme));
         if !i.bones.is_empty() {
             group(ui, theme, &format!("Bones ({})", i.bones.len()), |ui| {
                 let row = ui.text_style_height(&egui::TextStyle::Body);
@@ -654,7 +655,7 @@ fn model(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &Arc<MeshData>, them
         }
     }
     if st.wire || st.shading == Shading::Wireframe {
-        let color = if st.shading == Shading::Wireframe { rgba(theme.text.c(), 0.8) } else { [0.0, 0.0, 0.0, 0.55] };
+        let color = if st.shading == Shading::Wireframe { rgba(theme.text.c(), if data.info.triangles > 20_000 { 0.3 } else { 0.8 }) } else { [0.0, 0.0, 0.0, 0.55] };
         draws.extend(edge_draws(data, &subsets, |_| color));
     }
     if st.normals && data.info.normals {
@@ -748,7 +749,7 @@ fn upload_model(st: &mut MeshViewerState, rs: &RenderState, data: &MeshData) {
         v.colors = Some(st.shading);
         v.uploads += 1;
     }
-    let length = (Vec3::from(data.info.bounds_max) - Vec3::from(data.info.bounds_min)).length() * 0.02;
+    let length = data.stroke_length();
     let strokes = |directions: &[[f32; 3]]| -> Vec<[f32; 3]> {
         data.positions.iter().zip(directions).flat_map(|(p, d)| [*p, (Vec3::from(*p) + Vec3::from(*d).normalize_or_zero() * length).to_array()]).collect()
     };
@@ -869,7 +870,7 @@ fn uv(ui: &mut egui::Ui, st: &mut MeshViewerState, map: &MapDocument, data: &Arc
         let what = What::Fill { first: range.start, count: range.len() as u32 };
         draws.push(Draw { through: true, ..Draw::new(what, rgba(subset_color(s.unwrap_or(0)), 0.22)) });
     }
-    draws.extend(edge_draws(data, &subsets, |s| if textured { [1.0, 1.0, 1.0, 0.75] } else { rgba(subset_color(s), 0.9) }).map(|d| Draw { through: true, ..d }));
+    draws.extend(edge_draws(data, &subsets, |s| rgba(subset_color(s), 0.9)).map(|d| Draw { through: true, ..d }));
     let accent = theme.accent.c().lerp_to_gamma(Color32::WHITE, 0.25);
     for (what, alpha) in [(What::SelectedTriangles, 0.5), (What::Segments(Segments::Selection), 1.0), (What::SelectedPoints { size: 7.0 * ui.ctx().pixels_per_point() }, 1.0)] {
         draws.push(Draw { through: true, ..Draw::new(what, rgba(accent, alpha)) });

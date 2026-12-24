@@ -111,6 +111,18 @@ impl MeshData {
         self.indices.chunks_exact(3).flat_map(tri).collect()
     }
 
+    /// Länge der Normalen- und Tangentenstriche: etwa eine Kante, damit dichte Meshes nicht darunter verschwinden.
+    pub fn stroke_length(&self) -> f32 {
+        let size = (Vec3::from(self.info.bounds_max) - Vec3::from(self.info.bounds_min)).length();
+        // höchstens rund 1000 Kanten, gleichmäßig verteilt
+        let step = (self.edges.len() / 2 / 1000).max(1);
+        let edge = |e: &[u32]| Vec3::from(self.positions[e[0] as usize]).distance(Vec3::from(self.positions[e[1] as usize]));
+        let mut lengths: Vec<f32> = self.edges.chunks_exact(2).step_by(step).map(edge).filter(|l| l.is_finite()).collect();
+        lengths.sort_by(f32::total_cmp);
+        let median = lengths.get(lengths.len() / 2).copied().unwrap_or(size);
+        median.clamp(size * 0.0005, size * 0.03)
+    }
+
     pub fn uvs(&self, set: usize) -> Option<&[[f32; 2]]> {
         self.mesh.uvs.get(set)?.as_deref()
     }
@@ -448,6 +460,8 @@ pub mod tests {
         // 2 Quadrate je Hälfte: 7 Außen-/Innenkanten + 2 Diagonalen
         assert!(d.edge_ranges.iter().all(|r| r.len() == 18), "{:?}", d.edge_ranges);
         assert_eq!(d.area(0), Some(0.5));
+        assert!((d.stroke_length() - 8f32.sqrt() * 0.03).abs() < 1e-5, "begrenzt");
+        assert!((data(grid(100)).stroke_length() - 1.0).abs() < 1e-5, "eine Kante");
         let mut broken = grid(3);
         broken.indices = Indices::U16(vec![0, 3, 1, 1, 3, 99]);
         let d = data(broken);
