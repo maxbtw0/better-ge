@@ -59,6 +59,7 @@ mod logging;
 mod material_preview;
 mod new_mod;
 mod memstat;
+mod mesh_data;
 mod panels;
 mod physics_view;
 mod picking;

@@ -36,6 +36,8 @@ pub enum Tab {
     Animation,
     /// Shop-Bild und Mod-Icon zeichnen und speichern.
     Icons,
+    /// Mesh des ausgewählten Shapes: 3D- und UV-Ansicht, Tabellen, Prüfungen.
+    MeshViewer,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -76,8 +78,8 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 16] = [
-        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+    pub const MENU: [Tab; 17] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
         Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
     ];
 
@@ -108,6 +110,7 @@ impl Tab {
             Tab::AssetBrowser => "Asset Browser",
             Tab::Animation => "Animation",
             Tab::Icons => "Icons",
+            Tab::MeshViewer => "Mesh-Viewer",
         }
     }
 
@@ -129,6 +132,7 @@ impl Tab {
             Tab::AssetBrowser => icons::PACKAGE,
             Tab::Animation => icons::FILM_STRIP,
             Tab::Icons => icons::IMAGE_SQUARE,
+            Tab::MeshViewer => icons::POLYGON,
         }
     }
 
@@ -136,6 +140,7 @@ impl Tab {
     pub fn floating_size(self) -> Option<[f32; 2]> {
         match self {
             Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
+            Tab::MeshViewer => Some([1240.0, 800.0]),
             _ => None,
         }
     }
@@ -699,7 +704,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole]);
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::Icons, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();

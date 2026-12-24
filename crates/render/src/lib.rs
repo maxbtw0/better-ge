@@ -23,6 +23,7 @@ mod ies;
 pub mod material;
 pub mod math;
 pub mod mesh;
+pub mod mesh_view;
 pub mod renderer;
 pub mod shader_disk;
 pub mod shadow;
