@@ -251,7 +251,7 @@ fn boundary(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
         Some(points) => {
             let mut edited = points.clone();
             let mut remove = None;
-            egui::ScrollArea::vertical().id_salt("map_placeables_boundary").max_height(4.0 * 24.0).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("map_placeables_boundary").max_height(4.0 * 28.0).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, p) in edited.iter_mut().enumerate() {
                     form_row(ui, LABEL, &format!("Punkt {}", i + 1), "", |ui| {
                         let w = (ui.available_width() - 32.0 - 2.0 * ui.spacing().item_spacing.x) / 2.0;
