@@ -23,6 +23,7 @@
 
 pub mod asset_catalog;
 pub mod asset_files;
+pub mod attribute_transfer;
 pub mod attributes;
 pub mod collision;
 pub mod cooking;

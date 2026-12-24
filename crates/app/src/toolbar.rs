@@ -24,6 +24,7 @@ pub enum ToolbarItem {
     GizmoScale,
     GizmoSpace,
     Snap,
+    TransferAttributes,
     PaintTerrain,
     PaintTexture,
     PaintFoliage,
@@ -35,8 +36,8 @@ use ToolbarItem::*;
 
 impl ToolbarItem {
     /// Alle Einträge außer dem Trenner (der beliebig oft vorkommen darf).
-    pub const ALL: [ToolbarItem; 17] = [
-        New, Open, Save, SaveAs, Undo, Redo, GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoSpace, Snap, PaintTerrain,
+    pub const ALL: [ToolbarItem; 18] = [
+        New, Open, Save, SaveAs, Undo, Redo, GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoSpace, Snap, TransferAttributes, PaintTerrain,
         PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement,
     ];
 
@@ -55,6 +56,7 @@ impl ToolbarItem {
             GizmoScale => "Skalieren",
             GizmoSpace => "Achsen: Objekt/Welt",
             Snap => "Raster",
+            TransferAttributes => "Attribute übertragen",
             PaintTerrain => "Terrain formen",
             PaintTexture => "Bodentextur malen",
             PaintFoliage => "Foliage malen",
@@ -78,6 +80,7 @@ impl ToolbarItem {
             GizmoScale => icons::ARROWS_OUT,
             GizmoSpace => icons::GLOBE,
             Snap => icons::MAGNET,
+            TransferAttributes => icons::PAINT_ROLLER,
             PaintTerrain => icons::MOUNTAINS,
             PaintTexture => icons::PAINT_BRUSH,
             PaintFoliage => icons::PLANT,
@@ -132,7 +135,14 @@ impl ToolbarItem {
 pub struct ToolbarConfig {
     pub visible: bool,
     pub items: Vec<ToolbarItem>,
+    /// Stand der mitgelieferten Einträge ([`ADDED`]); fehlt in älteren Einstellungen.
+    #[serde(default)]
+    pub version: u32,
 }
+
+/// Später hinzugekommene Einträge: ab welchem Stand, und hinter welchem Eintrag sie in vorhandene Leisten kommen.
+const ADDED: [(u32, ToolbarItem, ToolbarItem); 1] = [(1, TransferAttributes, Snap)];
+const VERSION: u32 = 1;
 
 impl Default for ToolbarConfig {
     fn default() -> Self {
@@ -140,13 +150,26 @@ impl Default for ToolbarConfig {
             visible: true,
             items: vec![
                 New, Open, Save, SaveAs, Separator, Undo, Redo, Separator, GizmoAll, GizmoMove, GizmoRotate, GizmoScale,
-                GizmoSpace, Snap, Separator, PaintTerrain, PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement,
+                GizmoSpace, Snap, TransferAttributes, Separator, PaintTerrain, PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement,
             ],
+            version: VERSION,
         }
     }
 }
 
 impl ToolbarConfig {
+    /// Ergänzt eine gespeicherte Leiste einmalig um neue Einträge. Danach wieder entfernte kommen nicht zurück, eine
+    /// geleerte Leiste bleibt leer.
+    pub fn add_new_items(&mut self) {
+        for (version, item, after) in ADDED {
+            if self.version < version && !self.items.is_empty() && !self.items.contains(&item) {
+                let at = self.items.iter().position(|&i| i == after).map_or(self.items.len(), |i| i + 1);
+                self.items.insert(at, item);
+            }
+        }
+        self.version = self.version.max(VERSION);
+    }
+
     /// Einträge, die noch nicht in der Leiste sind (Trenner ist immer verfügbar).
     pub fn available(&self) -> Vec<ToolbarItem> {
         std::iter::once(Separator).chain(ToolbarItem::ALL.into_iter().filter(|i| !self.items.contains(i))).collect()
@@ -186,6 +209,9 @@ pub struct ToolbarContext {
     pub gizmo: GizmoSettings,
     /// Aktiver Pinsel-Reiter (Malmodus an).
     pub brush: Option<crate::terrain_brush::BrushTab>,
+    pub has_selection: bool,
+    /// „Attribute übertragen“ ist eingeschaltet.
+    pub transfer: bool,
 }
 
 impl ToolbarContext {
@@ -198,6 +224,7 @@ impl ToolbarContext {
             Redo => self.redo.is_some(),
             GizmoAll | GizmoMove | GizmoRotate | GizmoScale | GizmoSpace | Snap => self.has_map,
             PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer => self.has_map && !self.loading,
+            TransferAttributes => self.has_map && (self.has_selection || self.transfer),
             PaintPlacement => false,
         }
     }
@@ -205,6 +232,7 @@ impl ToolbarContext {
     pub fn selected(&self, item: ToolbarItem) -> bool {
         match item {
             Snap => self.gizmo.snap.enabled,
+            TransferAttributes => self.transfer,
             _ if item.brush_tab().is_some() => item.brush_tab() == self.brush,
             _ => item.gizmo_mode().is_some_and(|m| m == self.gizmo.mode),
         }
@@ -224,6 +252,8 @@ impl ToolbarContext {
                 crate::gizmo::fmt_num(self.gizmo.snap.rotate_deg),
                 crate::gizmo::fmt_num(self.gizmo.snap.scale),
             ),
+            TransferAttributes if self.transfer => "Attribute übertragen: Ziele anklicken, Esc beendet".into(),
+            TransferAttributes => "Attribute des ausgewählten Objekts auf andere übertragen".into(),
             _ => item.label().into(),
         };
         if let Some(c) = item.command() {
@@ -239,6 +269,8 @@ impl ToolbarContext {
             "Map wird geladen"
         } else if matches!(item, Undo | Redo) && self.has_map {
             "nichts zu tun"
+        } else if item == TransferAttributes && self.has_map {
+            "zuerst die Quelle auswählen"
         } else {
             "keine Map geöffnet"
         };
@@ -309,8 +341,36 @@ mod tests {
     }
 
     #[test]
+    fn saved_bars_get_new_items_once() {
+        // Leiste aus einer Version ohne `version` und ohne den neuen Eintrag
+        let mut c: ToolbarConfig = ron::from_str("(visible: true, items: [Open, Snap, Save])").unwrap();
+        c.add_new_items();
+        assert_eq!(c.items, [Open, Snap, TransferAttributes, Save]);
+        c.remove(2);
+        let mut c: ToolbarConfig = ron::from_str(&ron::to_string(&c).unwrap()).unwrap();
+        c.add_new_items();
+        assert_eq!(c.items, [Open, Snap, Save], "vom Nutzer entfernt");
+        let mut c: ToolbarConfig = ron::from_str("(items: [Save])").unwrap();
+        c.add_new_items();
+        assert_eq!(c.items, [Save, TransferAttributes]);
+        let mut c: ToolbarConfig = ron::from_str("(items: [])").unwrap();
+        c.add_new_items();
+        assert!(c.items.is_empty());
+    }
+
+    #[test]
+    fn transfer_needs_a_source_and_stays_switchable() {
+        let mut ctx = ToolbarContext { has_map: true, ..Default::default() };
+        assert!(!ctx.enabled(TransferAttributes));
+        ctx.has_selection = true;
+        assert!(ctx.enabled(TransferAttributes) && !ctx.selected(TransferAttributes));
+        (ctx.has_selection, ctx.transfer) = (false, true);
+        assert!(ctx.enabled(TransferAttributes) && ctx.selected(TransferAttributes));
+    }
+
+    #[test]
     fn customizing_adds_moves_and_removes() {
-        let mut c = ToolbarConfig { visible: true, items: vec![Open, Save] };
+        let mut c = ToolbarConfig { items: vec![Open, Save], ..Default::default() };
         c.add(Save);
         c.add(Separator);
         c.add(Separator);
