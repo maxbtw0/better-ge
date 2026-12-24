@@ -228,6 +228,12 @@ impl std::fmt::Display for RunError {
     }
 }
 
+/// Icons, die Skripte seit dem letzten Aufruf mit `ge.renderIcon` bestellt haben. Der Editor zeichnet sie, sobald die
+/// Szene samt Texturen auf dem neuen Stand ist.
+pub fn take_icon_jobs() -> Vec<scene::icon::IconJob> {
+    api::icons::take_jobs()
+}
+
 /// Führt ein Skript als einen Undo-Schritt (Bezeichnung = Skriptname) aus. Bei einer Exception wird alles
 /// zurückgerollt. `SystemExit` beendet das Skript regulär.
 pub fn run(script: &Script, ctx: Context<'_>) -> Result<RunOutput, RunError> {
@@ -335,6 +341,7 @@ fn transaction(ctx: Context<'_>, name: &str, run: impl FnOnce() -> Result<RunOut
             map.commit_transaction();
         } else {
             map.cancel_transaction();
+            api::icons::take_jobs();
         }
     }
     result

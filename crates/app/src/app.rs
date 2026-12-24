@@ -274,6 +274,7 @@ impl BetterGeApp {
             foliage_layers: Default::default(),
             animation: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
+            icons: crate::panels::icons::IconsState::new(config.icons.clone()),
             mesh_viewer: crate::panels::mesh_viewer::MeshViewerState::new(cc.wgpu_render_state.clone()),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
@@ -369,6 +370,7 @@ impl BetterGeApp {
         self.config.view = v.view;
         self.config.brushes = v.brush.cfg.clone();
         self.config.assets = self.panels.asset_browser.settings.clone();
+        self.config.icons = self.panels.icons.settings.clone();
         self.config.current_layout = Some(self.layout.clone());
     }
 
@@ -1278,6 +1280,7 @@ impl BetterGeApp {
 
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
+        self.panels.icons = crate::panels::icons::IconsState::new(self.panels.icons.settings.clone());
         let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
         self.arena_hint = arena;
         let mut terrain_cpu = None;
@@ -1970,6 +1973,7 @@ impl BetterGeApp {
         if o.terrain_tex.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        self.panels.icons.scene_changed |= self.materials_dirty || rebuild || appended || !slots.is_empty();
         if std::mem::take(&mut self.materials_dirty) {
             if let Some(tm) = &mut self.panels.textures {
                 tm.sync_materials(&o.map, &o.refs, &mut res.scene, &rs.device, &rs.queue);
@@ -2664,6 +2668,8 @@ impl eframe::App for BetterGeApp {
         }
         let sync_start = std::time::Instant::now();
         self.sync_render(&ctx, frame);
+        let ready = self.panels.open.is_some() && self.load_job.is_none() && self.bench_ready();
+        crate::icons::update(&mut self.panels.icons, self.panels.open.as_ref(), frame.wgpu_render_state(), &ctx, ready);
         let sync_time = sync_start.elapsed();
         // Auch ohne geöffnetes Dokument vorbereiten. Aktive Anforderungen wurden zuerst eingereiht.
         if let (Some(preload), Some(rs)) = (&mut self.preload, &self.render_state) {
@@ -2897,7 +2903,7 @@ mod tests {
 }
 
 /// Verformte Skin-Vertices in die Geometrie-Arena schreiben (alle Teile des Meshes liegen zusammenhängend).
-fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
+pub(crate) fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, table: &crate::render_sync::MeshTable, d: &crate::skinning::Deformed) {
     let Some(sm) = table.shapes.get(&d.shape_id) else { return };
     let Some(src) = &sm.skin else { return };
     let ids: Vec<render::MeshId> = sm.parts.iter().flatten().copied().collect();

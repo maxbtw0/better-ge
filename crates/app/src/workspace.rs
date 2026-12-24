@@ -26,6 +26,7 @@ pub enum Tab {
     MaterialList,
     /// Gebäude-XML: Animated Objects, Areas, Füllstände.
     PlaceableToolkit,
+    VehicleToolkit,
     /// Bodentexturen des Terrains (Layer, CombinedLayer, Weight-Maps).
     GroundTextures,
     /// Foliage-Layer (FoliageMultiLayer, FoliageTypes, Density Maps).
@@ -36,6 +37,8 @@ pub enum Tab {
     ModData,
     /// Clips der `.i3d.anim` abspielen und bearbeiten.
     Animation,
+    /// Shop-Bild und Mod-Icon zeichnen und speichern.
+    Icons,
     /// Mesh des ausgewählten Shapes: 3D- und UV-Ansicht, Tabellen, Prüfungen.
     MeshViewer,
 }
@@ -78,15 +81,16 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 17] = [
-        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit,
+    pub const MENU: [Tab; 19] = [
+        Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
+        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::PlaceableToolkit, Tab::VehicleToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
             Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers => Some(WindowCategory::Map),
+            Tab::VehicleToolkit => Some(WindowCategory::Vehicle),
             Tab::PlaceableToolkit => Some(WindowCategory::Building),
             _ => None,
         }
@@ -103,6 +107,7 @@ impl Tab {
             Tab::MaterialList => "Materialliste",
             Tab::FieldToolkit => "Field Toolkit",
             Tab::RoadToolkit => "Road Toolkit",
+            Tab::VehicleToolkit => "Vehicle Toolkit",
             Tab::PlaceableToolkit => "Placeable Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
             Tab::GroundTextures => "Ground Textures",
@@ -110,6 +115,7 @@ impl Tab {
             Tab::AssetBrowser => "Asset Browser",
             Tab::ModData => "Mod-Daten",
             Tab::Animation => "Animation",
+            Tab::Icons => "Icons",
             Tab::MeshViewer => "Mesh-Viewer",
         }
     }
@@ -125,6 +131,7 @@ impl Tab {
             Tab::MaterialList => icons::SWATCHES,
             Tab::FieldToolkit => icons::PLANT,
             Tab::RoadToolkit => icons::ROAD_HORIZON,
+            Tab::VehicleToolkit => icons::TRACTOR,
             Tab::PlaceableToolkit => icons::BARN,
             Tab::TerrainBrushes => icons::PAINT_BRUSH,
             Tab::GroundTextures => icons::STACK,
@@ -132,6 +139,7 @@ impl Tab {
             Tab::AssetBrowser => icons::PACKAGE,
             Tab::ModData => icons::IDENTIFICATION_CARD,
             Tab::Animation => icons::FILM_STRIP,
+            Tab::Icons => icons::IMAGE_SQUARE,
             Tab::MeshViewer => icons::POLYGON,
         }
     }
@@ -141,6 +149,8 @@ impl Tab {
         match self {
             Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
             Tab::MeshViewer => Some([1240.0, 800.0]),
+            Tab::VehicleToolkit => Some([470.0, 800.0]),
+            Tab::Icons => Some([470.0, 960.0]),
             _ => None,
         }
     }
@@ -704,7 +714,7 @@ mod tests {
     #[test]
     fn window_menu_categories() {
         let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
-        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Console, Tab::PythonConsole]);
+        assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole]);
         assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();
@@ -713,7 +723,7 @@ mod tests {
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers], "Ground Textures unter Fenster → Map");
-        assert!(WindowCategory::Vehicle.tabs().is_empty());
+        assert_eq!(WindowCategory::Vehicle.tabs(), vec![Tab::VehicleToolkit]);
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();
         l.toggle(Tab::TerrainBrushes);
