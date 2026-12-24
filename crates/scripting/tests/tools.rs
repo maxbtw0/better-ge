@@ -198,6 +198,7 @@ fn standard_scripts_are_complete_and_unique() {
             "Paint Ground Texture by Spline",
             "Parallel Spline",
             "Place Objects along Spline",
+            "River from Spline",
             "Simplify Spline",
             "Terrain Height by Spline",
         ]

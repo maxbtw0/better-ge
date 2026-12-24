@@ -307,9 +307,38 @@ fn simplify_splines(splines: OneOrMany, tolerance: f32, linear: Option<bool>) ->
     })
 }
 
+/// Fluss entlang der Spline erzeugen oder ändern; nicht genannte Einstellungen bleiben. Gibt die Gruppe zurück.
+#[pyfunction(name = "setRiver")]
+#[pyo3(signature = (n, settings=None))]
+fn set_river(n: usize, settings: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        let new = merged(&c.map.river(id).unwrap_or_default(), settings.as_ref())?;
+        c.map.set_river(id, &new, c.terrain_height).map(|r| r.node.index()).map_err(err)
+    })
+}
+
+/// Einstellungen des Flusses an der Spline oder `None`.
+#[pyfunction(name = "getRiver")]
+fn get_river(py: Python<'_>, n: usize) -> PyResult<Option<Py<PyAny>>> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        c.map.river(id).map(|r| to_py(py, &r)).transpose()
+    })
+}
+
+/// Fluss samt Meshes entfernen, die Spline bleibt.
+#[pyfunction(name = "deleteRiver")]
+fn delete_river(n: usize) -> PyResult<()> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        c.map.delete_river(id).map_err(err)
+    })
+}
+
 functions!(
     create_spline, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
     get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point, sample_spline_at,
     get_spline_point_distances, get_parallel_spline_points, get_spline_state, set_spline_state, get_collision_heights,
-    align_splines_to_collision, simplify_splines,
+    align_splines_to_collision, simplify_splines, set_river, get_river, delete_river,
 );

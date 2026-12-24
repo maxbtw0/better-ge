@@ -962,3 +962,45 @@ fn closing_the_window_by_its_x_discards_the_simplified_preview() {
     while map.undo() {}
     assert_eq!(points(&map, "alt"), start);
 }
+
+#[test]
+fn river_window_previews_replaces_and_restores() {
+    const T: &str = "Fluss aus Spline";
+    let mut map = doc();
+    setup(&mut map, "ge.createSpline([(0, 2, 0), (150, 2, 0)], 'bach', linear=True)");
+    let start = map.document().write();
+    let surface = |map: &MapDocument| {
+        let n = map.children(id(map, "waterSimulation"))[0];
+        let (lo, hi) = scene::math::bounds3(map.mesh(n).unwrap().positions.iter().map(|&p| map.world_matrix(n).unwrap().transform_point3(p.into()))).unwrap();
+        ((hi.z - lo.z).round(), lo.y)
+    };
+    select(&mut map, &["bach"]);
+    open(&mut map, "River from Spline", HILL);
+    assert_eq!(status(T), "Vorschau: Fluss, 150 m");
+    assert_eq!(surface(&map), (10.0, 2.0));
+    assert!(!enabled(T, "Glätten über (m)") && enabled(T, "Wellengröße (m)"));
+    set(&mut map, T, "Breite (m)", 24.0, HILL);
+    set(&mut map, T, "Strömung", 0.0, HILL);
+    assert!(!enabled(T, "Wellengröße (m)"));
+    assert_eq!(surface(&map), (24.0, 2.0));
+    click(&mut map, T, "Schließen", 0, HILL);
+    let strip = |t: String| t.split("<Shapes").next().unwrap().to_string();
+    assert!(map.find_by_name("rivers").is_none() && map.materials().is_empty(), "Vorschau entfernt");
+
+    select(&mut map, &["bach"]);
+    open(&mut map, "River from Spline", HILL);
+    set(&mut map, T, "Breite (m)", 6.0, HILL);
+    click(&mut map, T, "Anwenden", 0, HILL);
+    click(&mut map, T, "Schließen", 0, HILL);
+    assert_eq!(surface(&map), (6.0, 2.0));
+
+    // Vorhandener Fluss: Einstellungen erscheinen wieder, Verwerfen stellt ihn her
+    open(&mut map, "River from Spline", HILL);
+    set(&mut map, T, "Höhenversatz (m)", 1.0, HILL);
+    assert_eq!(surface(&map), (6.0, 3.0));
+    click(&mut map, T, "Schließen", 0, HILL);
+    assert_eq!(surface(&map), (6.0, 2.0));
+    exec(&mut map, "assert ge.getRiver(ge.findByName('bach'))['width'] == 6.0\nge.deleteRiver(ge.findByName('bach'))");
+    while map.undo() {}
+    assert_eq!(strip(map.document().write()), strip(start));
+}

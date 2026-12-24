@@ -86,6 +86,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Splines/paint_texture_by_spline.py", include_str!("../scripts/Splines/paint_texture_by_spline.py")),
     ("Splines/parallel_spline.py", include_str!("../scripts/Splines/parallel_spline.py")),
     ("Splines/place_objects_along_spline.py", include_str!("../scripts/Splines/place_objects_along_spline.py")),
+    ("Splines/river_from_spline.py", include_str!("../scripts/Splines/river_from_spline.py")),
     ("Splines/simplify_spline.py", include_str!("../scripts/Splines/simplify_spline.py")),
     ("Splines/terrain_height_by_spline.py", include_str!("../scripts/Splines/terrain_height_by_spline.py")),
     ("array_tool.py", include_str!("../scripts/array_tool.py")),
