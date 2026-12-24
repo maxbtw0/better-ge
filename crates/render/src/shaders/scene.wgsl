@@ -191,6 +191,16 @@ fn vs_line(in: LineIn) -> LineOut {
     return out;
 }
 
+// Kollisionslinien liegen oft genau auf dem sichtbaren Mesh: 0,2 % näher an die Kamera (Reverse-Z: größer = näher)
+@vertex
+fn vs_line_near(in: LineIn) -> LineOut {
+    var out: LineOut;
+    out.clip = cam.view_proj * vec4<f32>(in.position, 1.0);
+    out.color = in.color;
+    out.clip.z = min(out.clip.z * 1.002, out.clip.w);
+    return out;
+}
+
 @fragment
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     return vec4<f32>(post_tonemap(in.color.rgb), in.color.a);

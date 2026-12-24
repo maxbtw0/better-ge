@@ -16,6 +16,7 @@ pub enum ViewPart {
     Main,
     Camera,
     Show,
+    Physics,
     Pick,
     Profile,
     Debug,
@@ -31,6 +32,7 @@ impl ViewPart {
             ViewPart::Main => "Ansicht",
             ViewPart::Camera => "Kamera",
             ViewPart::Show => "Anzeigen",
+            ViewPart::Physics => "Physikalische Auswahl",
             ViewPart::Pick => "Auswählbar",
             ViewPart::Profile => "Profil",
             ViewPart::Debug => "Debug",
@@ -159,6 +161,7 @@ impl App {
             ViewPart::Main => changed |= self.view_main(ui, torn),
             ViewPart::Camera => self.view_camera(ui, torn),
             ViewPart::Show => changed |= self.view_show(ui),
+            ViewPart::Physics => changed |= self.view_physics(ui),
             ViewPart::Pick => changed |= self.view_pick(ui),
             ViewPart::Profile => changed |= self.view_profile(ui, torn),
             ViewPart::Debug => {
@@ -305,8 +308,13 @@ impl App {
         let mut changed = false;
         changed |= ui.checkbox(&mut sh.lights, "Lichter").on_hover_text("Lichtform: Punktlicht = Kugel (range), Spot = Kegel (coneAngle), Richtungslicht = Pfeile.").changed();
         changed |= ui.checkbox(&mut sh.audio, "Audio Quelle").on_hover_text("Symbol und Reichweite (range) der Audioquellen.").changed();
-        unavailable(ui, "Physik");
-        ui.add_enabled_ui(false, |ui| ui.menu_button("Physikalische Auswahl", |_| {})).response.on_disabled_hover_text(NOT_AVAILABLE);
+        changed |= ui
+            .checkbox(&mut sh.physics, "Physik")
+            .on_hover_text(format!("Kollisionsformen im Umkreis von {} m als Drahtgitter, wie sie das Spiel verwendet: Dreiecke bei statischen Körpern, sonst die konvexe Hülle. Inhalte von Referenzdateien fehlen noch.", crate::physics_view::RADIUS))
+            .changed();
+        self.submenu(ui, "Physikalische Auswahl", ViewPart::Physics);
+        let v = &mut self.panels.viewport;
+        let sh = &mut v.view.show;
         changed |= ui.checkbox(&mut sh.bounding_volumes, "Form BVs").on_hover_text("Bounding-Kugeln der ausgewählten Shapes.").changed();
         changed |= ui.checkbox(&mut sh.cameras, "Kameras").changed();
         changed |= ui.checkbox(&mut sh.bones, "Bones").on_hover_text("Gelenke der Skins als Knochen-Symbol mit Linie zum Eltern-Bone.").changed();
@@ -325,6 +333,45 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut sh.terrain_decals, "Terrain-Decals").changed();
         changed
+    }
+
+    fn view_physics(&mut self, ui: &mut egui::Ui) -> bool {
+        let sh = &mut self.panels.viewport.view.show;
+        let before = *sh;
+        let p = &mut sh.physics_parts;
+        let mut all = None;
+        ui.horizontal(|ui| {
+            if ui.button("Alle aktivieren").clicked() {
+                all = Some(true);
+            }
+            if ui.button("Alle deaktivieren").clicked() {
+                all = Some(false);
+            }
+        });
+        if let Some(on) = all {
+            *p = crate::view_options::PhysicsFlags { frames: on, aabbs: on, centers_of_mass: on, statics: on, dynamics: on, kinematics: on, triggers: on, on_top: p.on_top };
+        }
+        ui.separator();
+        ui.checkbox(&mut p.frames, "Frames").on_hover_text("Lokale Achsen der Körper (X rot, Y grün, Z blau).");
+        ui.checkbox(&mut p.aabbs, "Aabbs").on_hover_text("Achsenparallele Hüllquader.");
+        ui.checkbox(&mut p.centers_of_mass, "Massenmittelpunkt").on_hover_text("Schwerpunkt der konvexen Hülle.");
+        ui.separator();
+        for (on, label, color) in [
+            (&mut p.statics, "Statisch", crate::physics_view::STATIC),
+            (&mut p.dynamics, "Dynamisch", crate::physics_view::DYNAMIC),
+            (&mut p.kinematics, "Kinematisch", crate::physics_view::KINEMATIC),
+            (&mut p.triggers, "Trigger", crate::physics_view::TRIGGER),
+        ] {
+            ui.horizontal(|ui| {
+                ui.checkbox(on, format!("Kollisionsgeometrie {label}"));
+                ui.label(RichText::new(icons::SQUARE).color(egui::Rgba::from_rgb(color[0], color[1], color[2])));
+            });
+        }
+        ui.separator();
+        ui.checkbox(&mut p.on_top, "Tiefentest deaktivieren").on_hover_text("Verdeckte Kollisionen durch alles hindurch zeigen.");
+        // Etwas auszuwählen, ohne dass etwas erscheint, wäre verwirrend.
+        sh.physics |= before.physics_parts != sh.physics_parts && all != Some(false);
+        before != *sh
     }
 
     fn view_pick(&mut self, ui: &mut egui::Ui) -> bool {

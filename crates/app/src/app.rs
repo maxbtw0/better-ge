@@ -259,6 +259,7 @@ impl BetterGeApp {
                 fields: crate::field_overlay::FieldViewState::new(),
                 roads: crate::road_overlay::RoadViewState::new(),
                 height_preview: Default::default(),
+                physics: Default::default(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
@@ -1400,6 +1401,7 @@ impl BetterGeApp {
         self.panels.viewport.modal_transform = None;
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
+        self.panels.viewport.physics.reset();
         self.vertex_check = Default::default();
         self.decal_queue.clear();
         let skin = crate::skinning::Skinning::new(&map, &table);
@@ -1752,6 +1754,13 @@ impl BetterGeApp {
             res.scene.set_lines(&rs.device, &lines);
             ctx.request_repaint();
         }
+        let show = self.panels.viewport.view.show;
+        let eye = self.panels.viewport.camera.params(1.0).position;
+        if let Some(lines) = self.panels.viewport.physics.lines_if_changed(&o.map, eye, show) {
+            res.scene.set_overlay_lines(&rs.device, &lines);
+            ctx.request_repaint();
+        }
+        res.scene.overlay_lines_on_top = show.physics_parts.on_top;
         // Referenzdateien übernehmen (Geometrie an die Arena hängen, Budget pro Frame)
         let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
         if arrived > 0 {

@@ -662,6 +662,11 @@ impl MapDocument {
     }
 
     /// Loaded mesh of a `Shape` node.
+    /// Shapes mit Physik (Starrkörper, Verbindungskinder, Trigger) in Dokumentreihenfolge.
+    pub fn collision_nodes(&self) -> Vec<crate::cooking::CollisionNode> {
+        crate::cooking::collision_nodes(&self.doc, self.graph.scene)
+    }
+
     pub fn mesh(&self, id: NodeId) -> Option<&shapes::Mesh> {
         self.shape_entity(self.shape_id(id)?)?.as_mesh()
     }

@@ -1278,6 +1278,12 @@ pub struct SceneRenderer {
     axis_vertex_count: u32,
     /// Zusätzliche Linien (Splines) als LineList: Puffer und Vertexzahl.
     scene_lines: Option<(wgpu::Buffer, u32)>,
+    /// Kollisionen (Ansicht → Anzeigen → Physik): Puffer, Vertexzahl.
+    overlay_lines: Option<(wgpu::Buffer, u32)>,
+    /// mit, ohne Tiefentest
+    overlay_line_pipelines: [wgpu::RenderPipeline; 2],
+    /// `overlay_lines` durch alles hindurch zeigen.
+    pub overlay_lines_on_top: bool,
 
     terrain_layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
@@ -1864,12 +1870,12 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_line = |vs: &str, depth_stencil: Option<wgpu::DepthStencilState>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("line pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_line"),
+                entry_point: Some(vs),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<LineVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
@@ -1878,7 +1884,7 @@ impl SceneRenderer {
                 compilation_options: Default::default(),
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
-            depth_stencil: depth(true),
+            depth_stencil,
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -1888,6 +1894,11 @@ impl SceneRenderer {
             }),
             multiview_mask: None,
             cache: None,
+        });
+        let line_pipeline = mk_line("vs_line", depth(true));
+        // Kollisionen: über dem Mesh, wahlweise ohne Tiefentest; schreiben selbst keine Tiefe
+        let overlay_line_pipelines = [wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always].map(|compare| {
+            mk_line("vs_line_near", depth(false).map(|d| wgpu::DepthStencilState { depth_compare: Some(compare), ..d }))
         });
 
         let mk_terrain = |polygon_mode: wgpu::PolygonMode, overlay: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2038,6 +2049,9 @@ impl SceneRenderer {
             axis_lines,
             axis_vertex_count: axis_data.len() as u32,
             scene_lines: None,
+            overlay_lines: None,
+            overlay_line_pipelines,
+            overlay_lines_on_top: false,
             terrain_layout,
             terrain_pipeline,
             terrain_shadow_pipeline,
@@ -2117,9 +2131,17 @@ impl SceneRenderer {
     /// Linien im Weltraum (tiefengetestet), z. B. Splines. `segments`: Paare von Endpunkten mit sRGB-Farbe
     /// (RGBA, wird gegen das Tonemapping kompensiert, damit sie wie angegeben erscheint). Leer = keine Linien.
     pub fn set_lines(&mut self, device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) {
+        self.scene_lines = Self::line_buffer(device, segments);
+    }
+
+    /// Wie [`set_lines`](Self::set_lines) für Linien, die auf Flächen der Szene liegen dürfen (Kollisionen).
+    pub fn set_overlay_lines(&mut self, device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) {
+        self.overlay_lines = Self::line_buffer(device, segments);
+    }
+
+    fn line_buffer(device: &wgpu::Device, segments: &[([f32; 3], [f32; 3], [f32; 4])]) -> Option<(wgpu::Buffer, u32)> {
         if segments.is_empty() {
-            self.scene_lines = None;
-            return;
+            return None;
         }
         let tone = |c: [f32; 4]| {
             let ch = |v: f32| srgb_to_linear(v.clamp(0.0, 1.0));
@@ -2137,7 +2159,7 @@ impl SceneRenderer {
             contents: bytemuck::cast_slice(&data),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        self.scene_lines = Some((buf, data.len() as u32));
+        Some((buf, data.len() as u32))
     }
 
     /// Fähigkeiten des Geräts für Materialtexturen.
@@ -3221,6 +3243,11 @@ impl SceneRenderer {
         }
         if let Some((buf, count)) = &self.scene_lines {
             pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
+        if let Some((buf, count)) = &self.overlay_lines {
+            pass.set_pipeline(&self.overlay_line_pipelines[self.overlay_lines_on_top as usize]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..*count, 0..1);
         }

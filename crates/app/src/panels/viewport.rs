@@ -57,6 +57,7 @@ pub struct ViewportState {
     pub fields: crate::field_overlay::FieldViewState,
     pub roads: crate::road_overlay::RoadViewState,
     pub height_preview: crate::height_preview::HeightPreview,
+    pub physics: crate::physics_view::PhysicsView,
     /// Placeable Toolkit: Areas im Viewport.
     pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
@@ -730,6 +731,7 @@ mod tests {
             fields: Default::default(),
             roads: Default::default(),
             height_preview: Default::default(),
+            physics: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -815,6 +817,7 @@ mod tests {
             fields: Default::default(),
             roads: Default::default(),
             height_preview: Default::default(),
+            physics: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),

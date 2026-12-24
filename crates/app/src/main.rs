@@ -55,6 +55,7 @@ mod material_preview;
 mod new_mod;
 mod memstat;
 mod panels;
+mod physics_view;
 mod picking;
 mod placement;
 mod presets;
