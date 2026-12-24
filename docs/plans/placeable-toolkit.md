@@ -44,7 +44,6 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
   Interpolation, Sichtbarkeits-Keyframes, Füllebenen-Höhe. Keyframe-Zeiten > 1 werden auf den größten
   Keyframe skaliert (Bavarian Cowshed Door05/06, Bugmeldung 2026-12-19).
 - Lichter: Lichtergruppen (`<lights><group>`), `sharedLight`, `realLights` an/aus schalten.
-- `<clip>` (externe i3d-Animationen) in der Vorschau abspielen.
 - Sounds im Editor anhören (Templates liegen im verschlüsselten `dataS.gar`, Liste der Namen aus dem Basegame).
 - AI-Obstacles (`<ai><obstacles>` mit `animatedObject index`), Hotspots.
 - Marker: Pulsieren und Punktlicht der Marker-i3d, Klick auf das Symbol im Viewport wählt den Node.

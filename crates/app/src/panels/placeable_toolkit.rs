@@ -327,7 +327,7 @@ fn animated_object(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut Op
             });
             ui.add_space(4.0);
             timeline(ui, st, o, obj, theme);
-            transport(ui, st, o, obj);
+            transport(ui, st, obj);
             ui.add_space(2.0);
             keyframe_row(ui, st, o, obj);
             ui.add_space(4.0);
@@ -412,7 +412,7 @@ fn timeline(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, 
     resp.on_hover_text("Klicken/Ziehen: Zeitpunkt wählen (zeigt die Pose im Viewport) · rastet an Keyframes ein");
 }
 
-fn transport(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, obj: &AnimatedObject) {
+fn transport(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, obj: &AnimatedObject) {
     let cursor = st.cursor.get(&obj.el).copied().unwrap_or(0.0);
     let playing = st.play.is_some_and(|p| p.obj == obj.el);
     ui.horizontal_wrapped(|ui| {
@@ -1144,6 +1144,47 @@ mod tests {
             self.o.map.selection.set([n]);
             self.frame(Vec::new());
         }
+    }
+
+    /// `<clip>` aus einer eigenen i3d läuft mit, ohne die i3d des Gebäudes zu ändern.
+    #[test]
+    fn clips_play_in_the_preview() {
+        use scene::animation::anim::{Animation, AnimationSet, Clip, Key, Pose, Track};
+        let dir = std::env::temp_dir().join(format!("be-ptk-clip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gate = r#"<i3D name="g" version="1.6"><Files/><Scene><TransformGroup name="g" nodeId="9"/></Scene><Animation externalAnimFile="gate.i3d.anim"/></i3D>"#;
+        std::fs::write(dir.join("gate.i3d"), gate).unwrap();
+        let key = |time, x| Key { time, pose: Pose { translation: Some([x, 0.0, 0.0]), ..Default::default() }, linear: 0 };
+        let clip = Clip { name: "auf".into(), duration: 500.0, tracks: vec![Track { node_id: 9, keys: vec![key(0.0, 0.0), key(500.0, 4.0)] }] };
+        std::fs::write(dir.join("gate.i3d.anim"), Animation { sets: vec![AnimationSet { name: "s".into(), clips: vec![clip] }], ..Default::default() }.to_bytes()).unwrap();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.apply(&ctx);
+        let mut h = Harness { ctx, theme, st: Default::default(), view: Default::default(), o: open_map(&dir), time: 0.0, out: None };
+        let objects = "<animatedObjects><animatedObject saveId=\"x\"><animation duration=\"1\"><clip name=\"auf\" rootNode=\"0>0\" filename=\"gate.i3d\"/><clip name=\"auf\" rootNode=\"0>0\"/></animation></animatedObject></animatedObjects>";
+        std::fs::write(dir.join("shed.xml"), XML.replace("    <i3dMappings>", &format!("    {objects}\n    <i3dMappings>"))).unwrap();
+        h.view.toolkit_open = true;
+        h.frame(Vec::new());
+        let before = h.o.map.document().write();
+        h.click(&format!("{} Öffnen", icons::PLAY));
+        for _ in 0..15 {
+            h.frame(Vec::new());
+        }
+        let door = h.o.map.find_by_name("door01").unwrap();
+        assert_eq!(h.o.map.world_matrix(door).unwrap().w_axis.x, 4.0);
+        let errors: Vec<_> = h.st.clip_errors.iter().map(|(k, e)| (k.1, e.contains("keine Animation"))).collect();
+        assert_eq!(errors, [(1, true)], "der Clip ohne Datei nennt den Grund");
+
+        // Das Animationsfenster übernimmt, das Toolkit gibt nach
+        let shed = h.o.map.find_by_name("shed").unwrap();
+        assert!(h.o.map.drive_preview(PreviewOwner::Animation, true, &[(shed, Transform::IDENTITY, true)]));
+        h.frame(Vec::new());
+        assert_eq!(h.o.map.preview_owner(), Some(PreviewOwner::Animation));
+        assert!(h.st.preview.is_none());
+        assert_eq!(h.o.map.world_matrix(door).unwrap().w_axis.x, 0.0);
+        assert_eq!(h.o.map.document().write(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Ablauf wie beschrieben: Tor wählen → neues Animated Object → Torseite wählen → Keyframe 1 → drehen →

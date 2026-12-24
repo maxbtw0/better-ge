@@ -536,3 +536,18 @@ Materialkugeln aus T14a. Better GE nimmt alle Ansichten per `--ui-script` auf (`
   **Unterschied:** Ein laut Höhenlinien rund 7° geneigtes Feld zeigt der GE wie 28° (Normale etwa vierfach überhöht, Ursache
   offen). Better GE zeigt den echten Winkel: Rot = 45°.
 - Mip Levels: Terrain und Gebäude gleich. Bäume in rund 200 m sind im GE magenta, bei uns rot (vermutlich Impostor-UVs, offen).
+
+## T24 – Interpolation von `.i3d.anim` (offen)
+
+`cargo run -p scene --example make_t24` erzeugt `tests/T24_animation/`: Clip „test“ (4 s) im Set „T24“ mit sechs Würfeln in
+einer Reihe (+X). Clip im GE abspielen, am besten langsam:
+
+1. Würfel 1 steigt in 1 s, hält 2 s und sinkt. Steigt er gleichmäßig und stoppt hart, bremst er weich ab, oder fährt er
+   beim Halten über die Platte daneben hinaus?
+2. Würfel 2 ist gleich, nur mit gesetzten Linear-Bits. Unterschied zu Würfel 1?
+3. Balken 3 und 4 (mit Linear-Bits) drehen von −170° nach 170°: kurz über 20° oder fast ganz herum?
+4. Balken 5 dreht von 0° nach 360° mit nur zwei Keys: steht er still oder macht er eine Umdrehung?
+5. Balken 6 dreht auf 90°, hält 2 s und dreht zurück: schwingt er beim Halten über?
+
+Better GE zeigt: überall gleichmäßig mit hartem Stopp, 3 und 4 kurz über 20°, 5 steht still.
+Entscheidet die Hypothesen unter „Interpolation“ in [i3d-anim.md](format/i3d-anim.md).

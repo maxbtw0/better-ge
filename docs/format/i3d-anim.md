@@ -40,6 +40,9 @@ Gegenstück. Better GE erhält die Bits, wertet sie aber nicht aus.
 - Fehlt ein Node in der i3d, überspringt der GE laut Meldungstext das ganze Set („Animation set … skipped“) **[H]**.
 - Das Set gehört im Spiel zu einem Node (`getAnimCharacterSet(node)`); in den Placeable-XMLs steht dort (`rootNode`) der
   Node der ersten Spur **[H]**.
+- **`<clip filename>` einer Placeable-XML** überträgt die Animation einer anderen i3d auf `rootNode`. Better GE geht vom Node
+  der ersten Spur aus und folgt der Lage im Baum (Kind-Positionen), nicht Namen oder `nodeId`s. So finden alle Placeable-Clips
+  des Basegames ihre Nodes, die Ruhelagen passen auf 2 cm (`research/anim_clips.py`). Dass die Engine so zuordnet: **[H]**.
 
 ## Bedeutung
 - **Zeit und Dauer in Millisekunden [V]:** Key-Abstände sind Vielfache von 33,3 ms (30 Bilder/s); Fahrzeug-XMLs geben
@@ -82,4 +85,6 @@ behält sie beim Speichern aber.
 Ein relativ verwiesenes `.anim` wird in einen neuen Ordner mitkopiert. Eine umbenannte Szene bekommt eine eigene Kopie
 `<name>.i3d.anim`, der Verweis wird angepasst. `$data`-Verweise bleiben. Better GE vergibt vorhandenen Nodes beim Speichern
 keine neuen `nodeId`s, die Zuordnung bleibt gültig. Der GE nummeriert dagegen neu und schreibt die `.anim` selbst **[H]**.
-Beim Einfügen einer i3d als eigene Objekte und beim Speichern einer Auswahl als Asset geht die Animation verloren.
+Geänderte Animationen schreibt Better GE zusammen mit der i3d. Kommt das Original aus dem Basegame, entsteht eine eigene Datei
+neben der i3d. Beim Einfügen einer i3d als eigene Objekte und beim Speichern einer Auswahl als Asset ziehen die Spuren der
+kopierten Nodes mit (`nodeId`s umgeschrieben, Werte an den neuen Parent angepasst). Set-Namen bekommen dabei bei Bedarf eine Nummer.
