@@ -79,6 +79,13 @@
 //! | `setMaterialAttribute(id, name, value)`, `setMaterialTexture(id, slot, filename)` | XML-Attribut; Slot `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, … (`None` entfernt) |
 //! | `setMaterialShader(id, filename, variation=None)`, `setMaterialParameter(id, name, value)`, `setMaterialCustomMap(id, name, filename)` | Shader, seine Parameter und Texturen |
 //! | `getInstanceParameters(n)`, `setInstanceParameter(n, name, value, subset=0)` | Shader-Parameter nur eines Shapes |
+//! | **Animationen** | Clips der `.i3d.anim`; Zeiten in **Millisekunden**, Winkel in Grad, Werte lokal. `set` ist nur bei gleichnamigen Clips nötig |
+//! | `getAnimationClips()` | `[(Set, Clip, Dauer), …]` |
+//! | `createAnimationClip(clip, duration, set="characterSet")`, `deleteAnimationClip(clip, set=None)`, `setAnimationClipDuration(clip, duration, set=None)` | Clip anlegen, löschen, Dauer ändern (Keyframes bleiben an ihren Zeiten) |
+//! | `getAnimatedNodes(clip, set=None)`, `getKeyframes(clip, n, set=None)` | Nodes mit Keyframes; Keyframes als dicts mit `time`, `translation`, `rotation`, `scale` (nur animierte Werte) |
+//! | `setKeyframe(clip, n, time, translation=None, rotation=None, scale=None, set=None)` | setzen oder ändern; ohne Werte gilt die aktuelle Lage von `n` |
+//! | `moveKeyframe(clip, n, time, newTime, set=None)`, `deleteKeyframe(clip, n, time=None, set=None)` | verschieben, löschen (`time=None`: alle von `n`) |
+//! | `getAnimationPose(clip, time, set=None)` | `[(Node, Translation, Rotation, Skalierung), …]`, die Szene bleibt unverändert |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -103,6 +110,8 @@ macro_rules! functions {
     };
 }
 
+#[allow(non_snake_case)]
+mod animation;
 #[allow(non_snake_case)]
 mod materials;
 mod objects;
@@ -1063,6 +1072,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         set_world_matrix,
         set_world_matrices,
     );
+    animation::register(&m)?;
     objects::register(&m)?;
     splines::register(&m)?;
     terrain::register(&m)?;
