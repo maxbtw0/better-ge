@@ -88,6 +88,11 @@
 //! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
 //! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
+//! | **Map-Prüfung** | rechnet sofort, bei großen Maps einige Sekunden |
+//! | `checkMap(checks=None)` | Befunde als dicts mit `check`, `severity` (`info`/`warning`/`error`), `node`, `text`, `position`, `offset` (m über dem Boden); `checks` aus `trees`, `decals`, `startPoint`, `trafficSplines`, `parkedCars`, `rigidBodies` |
+//! | `countTrees()` | Bäume je Art als dict, auch die in referenzierten i3ds |
+//! | `placeOnGround(nodes=None)` | schwebende Bäume, Decals und Parkplätze auf den Boden setzen (`None` = alle gefundenen), gibt die Anzahl zurück |
+//! | `getStartPoint()`, `createStartPoint(x, z)` | Startpunkt neuer Spielstände |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -129,6 +134,7 @@ macro_rules! functions {
 }
 
 mod areas;
+mod checks;
 mod fields;
 #[allow(non_snake_case)]
 mod animation;
@@ -1128,6 +1134,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
+    checks::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
     modules.set_item("betterGE", m)?;

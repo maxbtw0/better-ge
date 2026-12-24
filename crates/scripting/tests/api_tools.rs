@@ -395,3 +395,25 @@ assert fails(ge.transferAttributes, src, a, groups=["quatsch"])
 "#,
     );
 }
+
+#[test]
+fn map_check_from_python() {
+    let (dir, mut map) = terrain_map("scripting-check");
+    exec(
+        &mut map,
+        "found = ge.checkMap()
+assert [(f['check'], f['severity'], f['node']) for f in found] == [('startPoint', 'error', None)], found
+assert ge.getStartPoint() is None and ge.countTrees() == {}
+n = ge.createStartPoint(5, -5)
+assert ge.getStartPoint() == n and near(ge.getWorldTranslation(n), (5, 0, -5))
+assert ge.checkMap(['startPoint']) == []
+assert fails(ge.checkMap, ['quatsch'])
+a = ge.createTransformGroup('dyn'); b = ge.createTransformGroup('body', a)
+ge.setRigidBody(a, 'dynamic'); ge.setRigidBody(b, 'static')
+assert [f['node'] for f in ge.checkMap(['rigidBodies'])] == [b]
+assert ge.placeOnGround() == 0
+",
+    );
+    assert!(map.undo() && map.start_point().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

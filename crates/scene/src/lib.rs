@@ -39,6 +39,7 @@ mod render;
 mod selection;
 mod tables;
 mod material_edit;
+pub mod map_check;
 pub mod material_replace;
 pub mod mesh_info;
 mod terrain_layers;
