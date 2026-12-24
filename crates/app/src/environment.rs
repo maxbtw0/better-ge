@@ -17,7 +17,7 @@ use crate::viewport_render::ViewportResources;
 
 /// Beim Abspielen folgt das Schlaglicht der Sonne in Schritten dieser Größe (Grad): Jeder Schritt zeichnet alle
 /// Schatten neu.
-const LIGHT_STEP: f32 = 0.5;
+const LIGHT_STEP: f32 = 1.0;
 
 #[derive(Default)]
 pub struct EnvironmentPreview {
