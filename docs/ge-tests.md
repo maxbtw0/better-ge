@@ -539,15 +539,28 @@ Materialkugeln aus T14a. Better GE nimmt alle Ansichten per `--ui-script` auf (`
 
 ## T24 – Interpolation von `.i3d.anim` (offen)
 
-`cargo run -p scene --example make_t24` erzeugt `tests/T24_animation/`: Clip „test“ (4 s) im Set „T24“ mit sechs Würfeln in
-einer Reihe (+X). Clip im GE abspielen, am besten langsam:
+`cargo run -p scene --example make_t24` erzeugt `tests/T24_animation/T24_animation.i3d`: Set „T24“, Clip „test“ (4 s), sechs
+Würfel und Balken in einer Reihe (+X). Nicht im GE speichern. Clip im GE wählen, auf die Zeit stellen und die Werte des Nodes
+ablesen (Attribute). Zeigt der GE dort nur die Ruhelage, zählt der Abstand im Viewport: Neben Würfel 1 und 2 liegt je eine
+Platte auf y = 8.
 
-1. Würfel 1 steigt in 1 s, hält 2 s und sinkt. Steigt er gleichmäßig und stoppt hart, bremst er weich ab, oder fährt er
-   beim Halten über die Platte daneben hinaus?
-2. Würfel 2 ist gleich, nur mit gesetzten Linear-Bits. Unterschied zu Würfel 1?
-3. Balken 3 und 4 (mit Linear-Bits) drehen von −170° nach 170°: kurz über 20° oder fast ganz herum?
-4. Balken 5 dreht von 0° nach 360° mit nur zwei Keys: steht er still oder macht er eine Umdrehung?
-5. Balken 6 dreht auf 90°, hält 2 s und dreht zurück: schwingt er beim Halten über?
+| Node | Keys | Zeit | Wert | gleichmäßig | weich an jedem Key | Spline durch die Keys |
+|---|---|---|---|---|---|---|
+| `1_heben_ohne_bits` | y 0, 8, 8, 0 bei 0, 1, 3, 4 s | 0,25 s | y | 2,0 | 1,25 | anders |
+| | | 2,0 s | y | 8,0 | 8,0 | über 8 (etwa 9 bis 9,3) |
+| `2_heben_linear` | gleich, mit Linear-Bits | 0,25 / 2,0 s | y | 2,0 / 8,0 | 1,25 / 8,0 | wie oben |
+| `6_drehen_0_90_90_0` | 0°, 90°, 90°, 0° bei 0, 1, 3, 4 s | 0,25 s | Winkel Y | 22,5° | 14,1° | anders |
+| | | 2,0 s | Winkel Y | 90° | 90° | über 90° (etwa 101° bis 105°) |
 
-Better GE zeigt: überall gleichmäßig mit hartem Stopp, 3 und 4 kurz über 20°, 5 steht still.
-Entscheidet die Hypothesen unter „Interpolation“ in [i3d-anim.md](format/i3d-anim.md).
+| Node | Keys | Zeit | kurzer Weg | Euler-Winkel direkt |
+|---|---|---|---|---|
+| `3_drehen_-170_170` | −170° → 170° in 4 s | 1,0 s | −175° (geglättet −173°) | −85° (geglättet −117°) |
+| `4_drehen_-170_170_linear` | gleich, mit Linear-Bits | 1,0 s | −175° | −85° |
+| `5_drehen_0_360` | 0° → 360° in 4 s | 1,0 s | 0°, steht still | 90° (geglättet 56°) |
+
+Alle Winkel um Y. Der GE kann denselben Winkel als X = 180°, Z = 180° mit anderem Y anzeigen, dann nach der Lage im Viewport
+urteilen: Bei −175° liegt der Balken fast auf der X-Achse, bei −85° quer dazu.
+
+Fragen: Gibt es einen Unterschied zwischen 1 und 2 (Wirkung der Linear-Bits)? Meldet das Log beim Laden etwas zur Animation?
+Better GE zeigt überall „gleichmäßig“ und „kurzer Weg“. Das Ergebnis entscheidet die Hypothesen unter „Interpolation“ in
+[i3d-anim.md](format/i3d-anim.md).
