@@ -26,7 +26,7 @@ Quelle: Basegame FS25 `data/placeables/**` (488 Placeable-XMLs) und `shared/xml/
             <keyFrame time="0.2" rotation="0 0 0"/>  <!-- time: Anteil an duration -->
             <keyFrame time="1.0" rotation="0 150 0"/>
         </part>
-        <clip rootNode="…" name="…" filename="….i3d"/> <!-- externe i3d-Animation -->
+        <clip rootNode="…" name="…" filename="….i3d"/> <!-- i3d-Animation, siehe i3d-anim.md; ohne filename aus der i3d des Gebäudes -->
     </animation>
     <controls triggerNode="triggerDoor01" posAction="ACTIVATE_HANDTOOL" posText="action_openDoor" negText="action_closeDoor"/>
     <sounds>

@@ -529,7 +529,7 @@ fn modal_input(
         let Some(frame) = gizmo::GizmoFrame::new(&pivot, gizmo::GizmoSpace::Local, view) else {
             return false;
         };
-        let targets = gizmo::targets(&o.map);
+        let targets = gizmo::drag_targets(&o.map);
         if targets.is_empty() || targets.iter().any(|target| !target.parent_world.inverse().is_finite()) {
             return false;
         }
@@ -656,7 +656,7 @@ fn gizmo_input(
     };
     st.gizmo_hover = gizmo::hit_test(&frame, view, st.gizmo.mode, p);
     if let (true, Some(handle)) = (pressed, st.gizmo_hover) {
-        let targets = gizmo::targets(&o.map);
+        let targets = gizmo::drag_targets(&o.map);
         if !targets.is_empty() {
             o.map.begin_transaction("Transformieren");
             st.gizmo_drag = Some(DragState::new(handle, frame, targets, view, p));

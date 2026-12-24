@@ -577,3 +577,58 @@ fn umlauts_stay_utf8() {
     let text = String::from_utf8(std::fs::read(&path).unwrap()).expect("gültiges UTF-8");
     assert_eq!(text, XML.replace("type=\"silo\"", "type=\"Größe €\""));
 }
+
+/// `<clip>` aus einer fremden i3d: Nodes heißen anders und haben andere nodeIds, die Lage im Baum entscheidet.
+#[test]
+fn clips_play_on_the_same_place_in_the_tree() {
+    use anim::{Animation, AnimationSet, Clip, Key, Pose, Track};
+    let dir = scratch("clip");
+    std::fs::write(
+        dir.join("gate.i3d"),
+        r#"<i3D name="g" version="1.6"><Files/><Materials/><Scene><TransformGroup name="g" nodeId="1"><TransformGroup name="a" nodeId="2"/><TransformGroup name="b" nodeId="3"/></TransformGroup></Scene><Animation externalAnimFile="gate.i3d.anim"/></i3D>"#,
+    )
+    .unwrap();
+    let key = |time, x| Key { time, pose: Pose { translation: Some([x, 0.0, 0.0]), ..Default::default() }, linear: 0 };
+    let tracks = vec![Track { node_id: 2, keys: vec![key(0.0, 1.0), key(800.0, 9.0)] }, Track { node_id: 3, keys: vec![key(0.0, 0.0), key(800.0, 4.0)] }];
+    let a = Animation { sets: vec![AnimationSet { name: "s".into(), clips: vec![Clip { name: "c".into(), duration: 800.0, tracks }] }], ..Default::default() };
+    std::fs::write(dir.join("gate.i3d.anim"), a.to_bytes()).unwrap();
+    let xml = XML
+        .replace("    <i3dMappings>", "    <animatedObjects><animatedObject saveId=\"x\"><animation duration=\"2\"><clip rootNode=\"0>1|0\" name=\"c\" filename=\"gate.i3d\"/><clip rootNode=\"0>\" name=\"c\" filename=\"gate.i3d\"/><clip rootNode=\"0>1|0\" name=\"c\"/></animation></animatedObject></animatedObjects>\n    <i3dMappings>");
+    std::fs::write(dir.join("shed.xml"), xml).unwrap();
+    std::fs::write(dir.join("shed.i3d"), I3D).unwrap();
+    let mut m = MapDocument::open_with(dir.join("shed.i3d"), crate::OpenOptions { paths: PathConfig::with_game_dir(dir.join("game")), load_shapes: false }).unwrap();
+    m.open_placeable(&dir.join("shed.xml"), XmlSource::User).unwrap();
+    m.open_animation().unwrap();
+    let x = m.placeable().unwrap();
+    let clips = animated::animated_objects(x.doc())[0].clips.clone();
+    let source = animated::ClipSource::load(&animated::ClipSource::path(&m, x, &clips[0].filename), m.path_config()).unwrap();
+    let poses = animated::clip_poses(&m, x, &clips[0], Some(&source), 0.5).unwrap();
+    let got: Vec<_> = poses.iter().map(|p| (m.name(p.0), p.1.translation.x)).collect();
+    assert_eq!(got, [("door01".to_string(), 5.0), ("doorTrigger01".to_string(), 2.0)]);
+    let missing = animated::clip_poses(&m, x, &clips[1], Some(&source), 0.5).unwrap_err().to_string();
+    assert!(missing.contains("1 von 2"), "{missing}");
+    assert!(animated::clip_poses(&m, x, &clips[2], None, 0.5).unwrap_err().to_string().contains("keine Animation"));
+}
+
+/// Alle Placeable-Clips des Basegames finden ihre Nodes.
+#[test]
+#[ignore = "braucht das Basegame"]
+fn basegame_clips_find_their_nodes() {
+    let paths = PathConfig::default();
+    let mut count = 0;
+    for f in ["agi/sentinelGarage/sentinelGarage", "rudolfHormann/garageSmall/garageSmall", "rudolfHormann/garageBigStorageService/garageBigStorageService", "rudolfHormann/garageContractor/garageContractor", "meridian/archwall/archwall", "brandless/constructibles/farmBuildingsConstructable02/farmBuildingsConstructable02"] {
+        let file = paths.data_dir.join("placeables").join(f);
+        let mut m = MapDocument::open_with(file.with_extension("i3d"), crate::OpenOptions { paths: paths.clone(), load_shapes: false }).unwrap();
+        m.open_placeable(&file.with_extension("xml"), XmlSource::User).unwrap();
+        m.open_animation().unwrap();
+        let x = m.placeable().unwrap();
+        for clip in animated::animated_objects(x.doc()).iter().flat_map(|o| &o.clips) {
+            let source = (!clip.filename.is_empty()).then(|| animated::ClipSource::load(&animated::ClipSource::path(&m, x, &clip.filename), &paths).unwrap());
+            for t in [0.0, 0.5, 1.0] {
+                assert!(animated::clip_poses(&m, x, clip, source.as_ref(), t).unwrap().len() >= 3, "{f} {}", clip.root_node);
+            }
+            count += 1;
+        }
+    }
+    assert!(count >= 17, "{count}");
+}

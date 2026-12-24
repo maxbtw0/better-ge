@@ -199,7 +199,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Step {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty() && self.mod_xml.is_empty()
+        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty() && self.mod_xml.is_empty() && self.animation.is_none()
     }
 }
 
@@ -221,6 +221,9 @@ pub(crate) struct Step {
     pub mod_xml: Vec<ModDelta>,
     /// Kennung des Eingabefelds: weitere Änderungen darin gehören zum selben Schritt.
     pub merge: Option<u64>,
+    /// Animation auf der jeweils anderen Seite des Schritts (außen `None` = unverändert). Undo und Redo tauschen sie mit
+    /// der aktuellen.
+    pub animation: Option<Option<std::sync::Arc<anim::Animation>>>,
 }
 
 /// Eine XML des Mods vor und nach einer Bearbeitung.
@@ -297,6 +300,7 @@ impl History {
             xml: Vec::new(),
             mod_xml: Vec::new(),
             merge: None,
+            animation: None,
         }
     }
 

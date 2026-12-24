@@ -102,6 +102,13 @@
 //! | `addModMap(id, configFilename="")`, `removeModMap(id)` | Map-Einträge |
 //! | `checkMod()` | fehlende Dateien, Groß-/Kleinschreibung, Pflichtangaben als `[("error"/"warning", Text, Datei), …]` |
 //! | `packMod(path, overwrite=False)` | gespeicherten Stand als ZIP packen, gibt die Zahl der Dateien zurück |
+//! | **Animationen** | Clips der `.i3d.anim`; Zeiten in **Millisekunden**, Winkel in Grad, Werte lokal. `set` ist nur bei gleichnamigen Clips nötig |
+//! | `getAnimationClips()` | `[(Set, Clip, Dauer), …]` |
+//! | `createAnimationClip(clip, duration, set="characterSet")`, `deleteAnimationClip(clip, set=None)`, `setAnimationClipDuration(clip, duration, set=None)` | Clip anlegen, löschen, Dauer ändern (Keyframes bleiben an ihren Zeiten) |
+//! | `getAnimatedNodes(clip, set=None)`, `getKeyframes(clip, n, set=None)` | Nodes mit Keyframes; Keyframes als dicts mit `time`, `translation`, `rotation`, `scale` (nur animierte Werte) |
+//! | `setKeyframe(clip, n, time, translation=None, rotation=None, scale=None, set=None)` | setzen oder ändern; ohne Werte gilt die aktuelle Lage von `n` |
+//! | `moveKeyframe(clip, n, time, newTime, set=None)`, `deleteKeyframe(clip, n, time=None, set=None)` | verschieben, löschen (`time=None`: alle von `n`) |
+//! | `getAnimationPose(clip, time, set=None)` | `[(Node, Translation, Rotation, Skalierung), …]`, die Szene bleibt unverändert |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |
@@ -130,6 +137,8 @@ macro_rules! functions {
 
 mod areas;
 mod fields;
+#[allow(non_snake_case)]
+mod animation;
 #[allow(non_snake_case)]
 mod materials;
 mod mod_data;
@@ -1119,6 +1128,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         set_world_matrix,
         set_world_matrices,
     );
+    animation::register(&m)?;
     objects::register(&m)?;
     splines::register(&m)?;
     terrain::register(&m)?;

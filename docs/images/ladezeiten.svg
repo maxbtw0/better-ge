@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="384" viewBox="0 0 960 384" role="img" aria-labelledby="title desc">
+  <title id="title">Ladezeiten der Originaldateien aus FS25</title>
+  <desc id="desc">US-Map und Fendt 700 Vario. Better GE misst bis zur Ressourcenbereitschaft, der GIANTS Editor protokolliert die Haupt-I3D. Gleiche Skala in Sekunden.</desc>
+  <rect width="960" height="384" rx="16" fill="#171c22"/>
+  <g font-family="Segoe UI, sans-serif" fill="#f3f6fa">
+    <g font-size="21" font-weight="bold">
+      <text x="26" y="39">US-Map · mapUS</text>
+      <text x="26" y="198">Fendt 700 Vario</text>
+    </g>
+    <g fill="#b9c9d6" font-size="16">
+      <text x="930" y="38" text-anchor="end">Sekunden · gleiche Skala für beide Dateien</text>
+      <text x="26" y="354">Better GE misst bis zur Ressourcenbereitschaft. Der GIANTS Editor meldet die Zeit für die I3D-Datei.</text>
+    </g>
+    <g stroke="#384452">
+      <path d="M26 160 H934 M26 317 H934"/>
+      <path d="M253 54 V144 M253 212 V302"/>
+    </g>
+    <g font-size="18">
+      <text x="26" y="83">Better GE</text>
+      <text x="26" y="129">GIANTS Editor 10.0.14</text>
+      <text x="26" y="241">Better GE</text>
+      <text x="26" y="287">GIANTS Editor 10.0.14</text>
+      <g fill="#61deb5">
+        <rect x="253" y="60" width="274.85" height="31" rx="4"/>
+        <rect x="253" y="218" width="123.68" height="31" rx="4"/>
+      </g>
+      <g fill="#95aecb">
+        <rect x="253" y="106" width="586.05" height="31" rx="4"/>
+        <rect x="253" y="264" width="7.12" height="31" rx="2"/>
+      </g>
+      <g font-weight="bold">
+        <text x="541" y="83" fill="#76edc5">10,57 s</text>
+        <text x="852" y="129">22,54 s</text>
+        <text x="390" y="241" fill="#76edc5">4,76 s</text>
+        <text x="274" y="287">0,27 s</text>
+      </g>
+    </g>
+  </g>
+</svg>

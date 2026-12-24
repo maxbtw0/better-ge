@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{mask, Clip, Key, Pose, Track};
+use crate::{mask, Animation, Clip, Key, Pose, Track};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditError {
@@ -44,6 +44,32 @@ fn overlay(base: Pose, top: &Pose) -> Pose {
         translation: top.translation.or(base.translation),
         rotation: top.rotation.or(base.rotation),
         scale: top.scale.or(base.scale),
+    }
+}
+
+impl Animation {
+    /// Prüft die Regeln des Formats: Zeiten endlich und streng steigend, gleiche Kanäle je Spur, eine Spur je Node,
+    /// nur bekannte Linear-Bits. Was hier durchgeht, lässt sich schreiben und wieder lesen.
+    pub fn check(&self) -> std::result::Result<(), String> {
+        for clip in self.sets.iter().flat_map(|s| &s.clips) {
+            let fail = |what: String| Err(format!("Clip „{}“: {what}", clip.name));
+            if !(clip.duration.is_finite() && clip.duration >= 0.0) {
+                return fail("ungültige Dauer".into());
+            }
+            let mut nodes = std::collections::HashSet::new();
+            for t in &clip.tracks {
+                if !nodes.insert(t.node_id) {
+                    return fail(format!("zwei Spuren für Node {}", t.node_id));
+                }
+                if t.keys.iter().any(|k| !k.time.is_finite() || finite(&k.pose).is_err() || k.linear & !mask::LINEAR != 0) {
+                    return fail(format!("ungültiger Keyframe an Node {}", t.node_id));
+                }
+                if t.keys.windows(2).any(|w| w[0].time >= w[1].time || w[0].pose.mask() != w[1].pose.mask()) {
+                    return fail(format!("Zeiten oder Kanäle an Node {} passen nicht zusammen", t.node_id));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
