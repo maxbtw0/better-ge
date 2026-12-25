@@ -612,7 +612,7 @@ python research/navmesh/make_terrain.py tests/T26_navmesh/terrain   # Terrain mi
 **Rückweg:** Ein in Better GE erzeugtes und gespeichertes Navigationsmesh (22 Polygone) lädt der GE ohne Warnung und speichert
 Vertices, Polygone und Kopfdaten unverändert ✅.
 
-**Testmod (offen, Nutzer):** `cargo run --release -p scene --example make_t26` erzeugt `tests/T26_navmesh/FS25_betterGE_navMeshTest/`:
+**Testmod:** `cargo run --release -p scene --example make_t26` erzeugt `tests/T26_navmesh/FS25_betterGE_navMeshTest/`:
 zwei Schweineställe mit einem orangen Block in der Mitte der Rückwand und einem blauen in der Ecke (ohne Kollision).
 1. **Navmesh 1** (Maske 2, nur Boden): Schweine laufen, auch durch die Blöcke hindurch?
 2. **Navmesh 2** (Maske fe, Boden und Blöcke): Schweine laufen um die Blöcke herum?
@@ -621,3 +621,5 @@ zwei Schweineställe mit einem orangen Block in der Mitte der Rückwand und eine
 Selbst probieren: `navigationMesh_1.i3d` öffnen, Navigationsmesh auswählen, Vorlage „Schwein“, Maske setzen, „Aktualisieren“, speichern. Boden = Bit 1,
 Mittelblock = Bit 2, Eckblock = Bit 3, also 2, 6, a oder e (oder `fe`). Mindestfläche 8 m², sonst entstehen je nach Wert Inseln auf den Blöcken.
 Das Navigationsmesh muss der erste Node der Datei bleiben, das Spiel nimmt ihn über den Index 0.
+
+**Ergebnis (Nutzer, in-game, 2026-12-25):** ✅ „passt soweit ingame“.
