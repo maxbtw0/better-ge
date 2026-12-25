@@ -216,10 +216,13 @@ impl BetterGeApp {
 
         // Bildschirmfotos eines Skripts zeigen nur das Hauptfenster: Fenster dort andocken statt frei öffnen.
         let multi_viewport = !ctx.embed_viewports() && ui_script.is_none();
-        let layout = config
+        let mut layout = config
             .current_layout
             .clone()
             .unwrap_or_else(|| Self::layout_by_name(&config, &config.active_workspace).unwrap_or_else(|| Preset::Map.layout()));
+        if ui_script.is_some() && crate::background::active() {
+            layout.os_windows.iter().map(|w| w.id).collect::<Vec<_>>().into_iter().for_each(|id| layout.redock(id));
+        }
 
         let panels = PanelState {
             theme: config.theme(),
@@ -477,18 +480,15 @@ impl BetterGeApp {
             T::TransferAttributes => self.toggle_transfer(),
             item if item.brush_tab().is_some() => {
                 let tab = item.brush_tab().expect("geprüft");
-                let was_open = self.layout.is_open(tab.window());
-                if !was_open && tab == crate::terrain_brush::BrushTab::Placement {
-                    self.toggle_tab(ui.ctx(), tab.window());
-                } else if !was_open {
-                    self.layout.open_or_focus(tab.window());
-                }
+                let was_open = self.layout.is_open(Tab::TerrainBrushes);
                 let b = &mut self.panels.viewport.brush;
-                if !was_open {
-                    b.active = false;
-                }
+                b.active &= was_open;
                 b.window_open = true;
                 b.toggle_tab(tab);
+                // Mit dem Pinsel kommen seine Einstellungen nach vorn, auch wenn der Tab hinter einem anderen liegt.
+                if b.active {
+                    self.show_tab(ui.ctx(), Tab::TerrainBrushes);
+                }
             }
             item => {
                 if crate::toolbar::apply_gizmo(item, &mut self.panels.viewport.gizmo) {
@@ -896,6 +896,17 @@ impl BetterGeApp {
     /// Fenster ein-/ausblenden. Ein geschlossenes Fenster erscheint dort wieder, wo es zuletzt war (angedockt oder als
     /// eigenes OS-Fenster). Beim ersten Öffnen erscheinen große Werkzeugfenster (z. B. Ground Textures) als freies
     /// Fenster mittig über dem Editor, alle anderen angedockt.
+    /// Öffnet ein Fenster an seinem gewohnten Platz oder holt es nach vorn, auch wenn es frei hinter dem Editor liegt.
+    fn show_tab(&mut self, ctx: &egui::Context, tab: Tab) {
+        if !self.layout.is_open(tab) && tab.floating_size().is_some() {
+            return self.toggle_tab(ctx, tab);
+        }
+        self.layout.open_or_focus(tab);
+        if let Some(w) = self.layout.os_windows.iter().find(|w| w.dock.find_tab(&tab).is_some()) {
+            self.os_raise.push((w.viewport_id(), ctx.input(|i| i.time)));
+        }
+    }
+
     fn toggle_tab(&mut self, ctx: &egui::Context, tab: Tab) {
         if !self.multi_viewport || self.layout.is_open(tab) {
             self.layout.toggle(tab);
@@ -1211,7 +1222,7 @@ impl BetterGeApp {
         }
         let window_open = self.layout.is_open(Tab::VehicleToolkit);
         self.materials_dirty |= crate::vehicle::live::tick(&mut self.panels.icons, self.panels.open.as_mut(), self.panels.textures.as_mut(), window_open, dragging, ctx);
-        let brushes_open = self.layout.is_open(self.panels.viewport.brush.cfg.tab.window());
+        let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
             brush.window_open = brushes_open;
@@ -1248,7 +1259,7 @@ impl BetterGeApp {
                     }
                 }
                 PanelRequest::ShowTab(tab @ (Tab::MaterialList | Tab::AssetBrowser)) => self.layout.open_beside_log(tab),
-                PanelRequest::ShowTab(tab) => self.layout.open_or_focus(tab),
+                PanelRequest::ShowTab(tab) => self.show_tab(ctx, tab),
                 PanelRequest::ShowMaterial { open } => self.layout.reveal_material(open),
                 PanelRequest::Redock(id) => {
                     self.layout.redock(id);

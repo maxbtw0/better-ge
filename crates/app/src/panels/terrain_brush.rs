@@ -1,13 +1,14 @@
-//! Fenster „Terrain Brushes“ (Kategorie Map): Pinsel für Höhe, Textur, Foliage, Info-Layer und Meshes.
+//! Fenster „Terrain Brushes“ (Kategorie Map): Pinsel für Höhe, Textur, Foliage, Info-Layer und prozedurale Platzierung.
 //! Aufbau angelehnt an das GE-Fenster „Terrain Bearbeitung“ (Abschnitte Pinsel, Modellieren, Rauschen, Erodieren,
-//! Textur/Foliage/Info/Mesh). Der Abschnitt „Pinsel“ ist in allen Reitern derselbe (gemeinsame Werte), nur die Höhe
+//! Textur/Foliage/Info). Der Abschnitt „Pinsel“ ist in allen Reitern derselbe (gemeinsame Werte), nur die Höhe
 //! ergänzt die Deckkraft je Maustaste. Zustand und Viewport-Werkzeug: [`crate::terrain_brush`].
 
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::PlaneKind;
 
-use super::{widgets, OpenMap};
+use super::procedural::ProceduralPanel;
+use super::{widgets, OpenMap, PanelRequest};
 use crate::keybinds::{Command, Keybinds};
 use crate::terrain_brush::{foliage_target, info_group, BrushState, BrushTab, ButtonOp, FoliageRemove, LimitCfg, LimitOptions, NoiseSettings, PenShape};
 use crate::theme::Theme;
@@ -16,11 +17,11 @@ const LABEL_WIDTH: f32 = 110.0;
 /// Größte Breite von Auswahlfeldern; in schmalen Fenstern füllen sie den Platz neben der Beschriftung.
 const COMBO_WIDTH: f32 = 200.0;
 
-fn section(ui: &mut egui::Ui, id: &str, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn section(ui: &mut egui::Ui, id: &str, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
     widgets::section(ui, ("terrain_brush", id), title, open, |ui| widgets::grid(ui, ("terrain_brush_grid", id), add));
 }
 
-fn row(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn row(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
     widgets::grid_row(ui, LABEL_WIDTH, label, hint, add);
 }
 
@@ -31,7 +32,7 @@ fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, 
 }
 
 /// Auswahlfeld, das nie breiter als das Fenster wird (`reserve` = Platz für weitere Elemente der Zeile).
-fn combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, text: String, reserve: f32, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, text: String, reserve: f32, add: impl FnOnce(&mut egui::Ui)) {
     let width = (ui.available_width() - reserve).clamp(60.0, COMBO_WIDTH);
     // `width` ist nur die Mindestbreite; lange Namen kürzt egui erst an der verfügbaren Breite
     ui.scope(|ui| {
@@ -52,7 +53,9 @@ fn combo_str(ui: &mut egui::Ui, id: &str, value: &mut String, empty: &str, items
     });
 }
 
-pub fn ui(ui: &mut egui::Ui, st: &mut BrushState, open: Option<&mut OpenMap>, theme: &Theme, keys: &Keybinds) {
+pub fn ui(
+    ui: &mut egui::Ui, st: &mut BrushState, procedural: &mut ProceduralPanel, open: Option<&mut OpenMap>, theme: &Theme, keys: &Keybinds, requests: &mut Vec<PanelRequest>,
+) {
     let before = st.cfg.clone();
     let Some(o) = open else {
         ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
@@ -60,13 +63,6 @@ pub fn ui(ui: &mut egui::Ui, st: &mut BrushState, open: Option<&mut OpenMap>, th
     };
     header(ui, st, o, theme, keys);
     ui.separator();
-    if st.cfg.tab == BrushTab::Placement {
-        ui.label(RichText::new("Gerade ist der Pinsel der prozeduralen Platzierung gewählt. Ein Klick auf einen Reiter wechselt zurück.").weak());
-        if st.cfg != before {
-            st.changed = true;
-        }
-        return;
-    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let tab = st.cfg.tab;
         brush_section(ui, st, tab);
@@ -75,8 +71,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut BrushState, open: Option<&mut OpenMap>, th
             BrushTab::Texture => texture_section(ui, st, o),
             BrushTab::Foliage => foliage_section(ui, st, o),
             BrushTab::Info => info_section(ui, st, o, keys),
-            BrushTab::Mesh => mesh_section(ui, st, o, keys),
-            BrushTab::Placement => {}
+            BrushTab::Placement => super::procedural_brush::sections(ui, procedural, st, o, theme, requests),
         }
         if tab.has_noise() {
             noise_section(ui, &mut st.cfg.brush_mut(tab).noise);
@@ -441,60 +436,16 @@ fn info_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &
     });
 }
 
-fn mesh_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &Keybinds) {
-    st.mesh_templates.retain(|&n| o.map.is_node(n));
-    let templates: Vec<String> = st.mesh_templates.iter().map(|&n| o.map.name(n).to_string()).collect();
-    let sel = o.map.top_level(o.map.selection.nodes());
-    let mut take = false;
-    let m = &mut st.cfg.mesh_opts;
-    section(ui, "mesh", "Mesh", true, |ui| {
-        row(ui, "Vorlagen", "Diese Objekte werden zufällig kopiert", |ui| {
-            if templates.is_empty() {
-                ui.label(RichText::new("keine").weak());
-            } else {
-                ui.label(templates.join(", "));
-            }
-        });
-        row(ui, "", "", |ui| {
-            if ui.add_enabled(!sel.is_empty(), egui::Button::new(format!("{} Aus Auswahl übernehmen", icons::ARROW_FAT_LINE_DOWN))).on_hover_text(format!("auch {} im Viewport", keys.text(Command::BrushPick))).clicked() {
-                take = true;
-            }
-        });
-        row(ui, "Zielgruppe", "TransformGroup, unter die gemalt wird (wird beim ersten Strich angelegt); Entfernen löscht nur deren Kinder", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut m.target).desired_width(ui.available_width().min(160.0)));
-        });
-        row(ui, "Max. Distanz", "Abstand zu anderen Objekten der Gruppe: je Objekt zufällig zwischen Min. und Max.", |ui| {
-            ui.add(egui::DragValue::new(&mut m.max_dist).range(0.0..=1000.0).speed(0.1).suffix(" m"));
-        });
-        row(ui, "Min. Distanz", "", |ui| {
-            ui.add(egui::DragValue::new(&mut m.min_dist).range(0.0..=1000.0).speed(0.1).suffix(" m"));
-        });
-        row(ui, "Neigungslimit", "Nur zwischen diesen Neigungen (Grad)", |ui| {
-            ui.add(egui::DragValue::new(&mut m.slope_start).range(0.0..=90.0).suffix("°"));
-            ui.label("bis");
-            ui.add(egui::DragValue::new(&mut m.slope_end).range(0.0..=90.0).suffix("°"));
-        });
-        row(ui, "Skalierung", "Zufällige gleichmäßige Skalierung", |ui| {
-            ui.add(egui::DragValue::new(&mut m.scale_min).range(0.01..=100.0).speed(0.01));
-            ui.label("bis");
-            ui.add(egui::DragValue::new(&mut m.scale_max).range(0.01..=100.0).speed(0.01));
-        });
-        row(ui, "Am Gelände", "Am Gelände ausrichten", |ui| {
-            ui.checkbox(&mut m.align_to_terrain, "");
-        });
-        row(ui, "Zufällige Drehung", "Zufällige Y-Rotation", |ui| {
-            ui.checkbox(&mut m.random_y, "");
-        });
-    });
-    if take {
-        st.mesh_templates = sel;
-        st.message.0 = Some((true, format!("{} Vorlage(n) übernommen", st.mesh_templates.len())));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_with_the_removed_mesh_tab_still_load() {
+        let text = "(tab: Mesh, mesh_opts: (min_dist: 9.0, target: \"meshBrush\"), presets: [(name: \"a\", tab: Mesh)])";
+        let c: crate::terrain_brush::BrushConfig = ron::from_str(text).unwrap();
+        assert_eq!((c.tab, c.presets[0].tab), (BrushTab::Placement, BrushTab::Placement));
+    }
 
     /// Jeder Reiter zeichnet ohne Map, mit Map ohne Terrain und nach Klicks auf die Reiter (kein Absturz).
     #[test]
@@ -507,12 +458,12 @@ mod tests {
         let mut o = open_map(xml);
         for tab in BrushTab::ALL {
             st.cfg.tab = tab;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, None, &theme, &keys));
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, Some(&mut o), &theme, &keys));
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, &mut Default::default(), None, &theme, &keys, &mut Vec::new()));
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, &mut Default::default(), Some(&mut o), &theme, &keys, &mut Vec::new()));
         }
         assert!(!st.changed, "nur Zeichnen ändert nichts");
         st.cfg.pen.size = 3.0;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, Some(&mut o), &theme, &keys));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::ui(ui, &mut st, &mut Default::default(), Some(&mut o), &theme, &keys, &mut Vec::new()));
     }
 
     const MAP: &str = r#"<i3D name="t"><Files><File fileId="1" filename="dem.png"/><File fileId="2" filename="farm.png"/><File fileId="3" filename="env.png"/><File fileId="4" filename="nav.png"/><File fileId="5" filename="fruits.png"/></Files>
@@ -539,7 +490,7 @@ mod tests {
         // mehrere Bilder: Grid-Spalten stehen erst nach dem ersten fest
         for _ in 0..3 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1400.0))), ..Default::default() };
-            out = ctx.run_ui(input, |root| super::ui(root, st, Some(o), &Theme::default(), &Keybinds::default()));
+            out = ctx.run_ui(input, |root| super::ui(root, st, &mut Default::default(), Some(o), &Theme::default(), &Keybinds::default(), &mut Vec::new()));
         }
         fn collect(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
             match s {

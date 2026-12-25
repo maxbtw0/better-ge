@@ -1,5 +1,5 @@
-//! Prozedurale Platzierung als Pinsel: Preset frei malen oder Masken malen, die Regeln füllen. Das Fenster dazu ist
-//! [`crate::panels::procedural`], Platzierung und Regeln liegen in [`scene::procedural`].
+//! Prozedurale Platzierung als Pinsel: Preset frei malen oder Masken malen, die Regeln füllen. Bedient wird er in den
+//! Terrain Brushes, Presets und Regeln legt das Fenster [`crate::panels::procedural`] fest. Platzierung und Regeln liegen in [`scene::procedural`].
 //!
 //! Eingabe, Pinselkreis und Undo pro Strich übernimmt [`crate::terrain_brush`] (Reiter `Placement`).
 
@@ -26,14 +26,14 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Free => "Frei malen",
-            Mode::Masks => "Mit Masken",
+            Mode::Free => "Frei",
+            Mode::Masks => "Auf Maske",
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Mode::Free => "Ein Preset direkt auf die Map malen. Es entsteht keine Maske.",
+            Mode::Free => "Eine Zusammenstellung direkt auf die Map malen. Es entsteht keine Maske.",
             Mode::Masks => "Wie im GIANTS Editor: Eine Maske legt fest, wo platziert wird. Regeln füllen sie und lassen sich jederzeit neu ausführen.",
         }
     }
@@ -140,6 +140,10 @@ pub struct ProceduralState {
     /// Was die Blockmaske sperrt.
     pub block_bits: u32,
     pub rule: usize,
+    /// Im Fenster ist eine Regel der Map gewählt, sonst ein Preset.
+    pub editing_rule: bool,
+    /// Frei gemalte Regel der Map (Name), sonst das gewählte Preset.
+    pub free_rule: Option<String>,
     cache: RuleCache,
     /// Nur während eines Strichs.
     trees: Option<TreeIndex>,
@@ -173,6 +177,13 @@ impl ProceduralState {
             Some(MaskTarget::Mask(n)) if masks.iter().any(|m| &m.name == n) => self.target.clone(),
             _ => masks.into_iter().next().map(|m| MaskTarget::Mask(m.name)),
         }
+    }
+
+    /// Was der Pinsel beim freien Malen platziert.
+    pub fn free_preset(&mut self, cfg: &ProceduralConfig, map: &MapDocument) -> Option<Preset> {
+        let name = self.free_rule.clone();
+        let rule = name.and_then(|n| self.rules(map).iter().find(|r| r.editable() && r.preset.name == n).map(|r| r.preset.clone()));
+        rule.or_else(|| cfg.preset().cloned())
     }
 
     pub fn stroke_label(mode: Mode) -> &'static str {
@@ -210,9 +221,9 @@ impl ProceduralState {
     }
 
     fn free(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument, area: &Area<'_>, add: bool) -> Result<(), String> {
-        let preset = cfg.preset().ok_or("kein Preset gewählt")?;
+        let preset = &self.free_preset(cfg, map).ok_or("Kein Preset gewählt")?;
         if preset.items.is_empty() {
-            return Err("Das Preset ist leer – rechts im Katalog Bäume, Foliage oder Texturen anklicken".into());
+            return Err("Die Zusammenstellung ist leer – „Regeln bearbeiten“ öffnet den Katalog".into());
         }
         let o = cfg.options();
         let trees = self.trees.get_or_insert_with(|| map.tree_index(&o, &[preset]));
@@ -222,7 +233,7 @@ impl ProceduralState {
     }
 
     fn masks(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument, area: &Area<'_>, add: bool) -> Result<(), String> {
-        let name = match self.mask_target(map).ok_or("Zuerst links eine Maske anlegen")? {
+        let name = match self.mask_target(map).ok_or("Zuerst im Fenster „Prozedurale Platzierung“ eine Maske anlegen")? {
             MaskTarget::Block => {
                 if self.block_bits == 0 {
                     return Err("Unter „Sperren“ ankreuzen, was gesperrt werden soll".into());

@@ -5,18 +5,18 @@ Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es 
 1:1-Kopie. Die prozedurale Platzierung hat ein eigenes Fenster (`crates/app/src/panels/procedural.rs`).
 
 ## Bedienung
-- **Reiter:** Höhe, Textur, Foliage, Info, Mesh. Ein Werkzeugleisten-Knopf öffnet das Fenster mit seinem Reiter und schaltet
+- **Reiter:** Höhe, Textur, Foliage, Info, Prozedural. Ein Werkzeugleisten-Knopf öffnet das Fenster mit seinem Reiter und schaltet
   den Malmodus ein; ein zweiter Klick schaltet ihn aus. Im Fenster: Schalter „Pinsel aktiv“. Schließen des Fensters beendet
   den Malmodus. Ohne Malmodus wählt ein Klick im Viewport wie gewohnt aus.
 - **Maustasten:** LMT/MMT/RMT haben je eine Operation (GE-Standard: Hinzufügen / Glätten bzw. – / Entfernen). Bei gedrückter
   **Alt**-Taste gehören alle Tasten der Kamera; die Operation „Kamera“ lässt eine Taste dauerhaft navigieren.
 - **Strg+Mausrad** ändert die Pinselgröße, **Strg+R** übernimmt den Wert unter dem Pinsel (Tastenkürzel einstellbar):
   Höhe → „Ersetzen“-Höhe, Textur → Layer (bevorzugt sein CombinedLayer), Foliage → FoliageType **mit Wachstumszustand**,
-  Info → Wert, Mesh → Vorlagen aus der Auswahl.
+  Info → Wert.
 - **Ein Strich = ein Undo-Schritt** (`MapDocument::begin_stroke`/`end_stroke`), Speichern mit Strg+S.
 - **Abschnitt „Pinsel“** ist in allen Reitern gleich und teilt sich Größe, Härte und Pinselart (Vorgabe des Nutzers,
   2026-12-15). Nur die Höhe hat zusätzlich die Deckkraft je Maustaste und eigene Tastenbelegungen; Textur, Foliage, Info
-  und Mesh malen immer mit voller Deckkraft und teilen sich Tasten und Rauschen.
+  und Prozedural malen immer mit voller Deckkraft und teilen sich Tasten und Rauschen.
 - **Voreinstellungen** gelten in allen Reitern: Größe/Härte/Art immer, Tasten/Deckkraft/Rauschen nur in derselben Art von
   Reiter (Höhe bzw. Malen). Gespeichert in `config.ron`.
 - **Info:** Gruppe und Wertnamen kommen wie im GE aus der i3d (farmlands → „Lands“ → „Farmland 1“ …); ohne Auswahl gilt die
@@ -30,7 +30,7 @@ Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es 
 | Textur | Hinzufügen, Entfernen; Limit-To: Neigung, nur auf Textur, nur bei Foliage (+ Zustand) | Weight-Maps (je `<Layer>`) |
 | Foliage | Hinzufügen (Typ + Zustand), Entfernen (wählbar: alles im MultiLayer = Standard, nur dieser Typ, nur Typ + Zustand); Limit-To wie Textur | FoliageMultiLayer-GDM |
 | Info | Hinzufügen (Wert in Gruppe/Kanälen), Entfernen (nur dieser Wert oder jeder) | InfoLayer-GRLE |
-| Mesh | Hinzufügen (Kopien der Vorlagen, Abstand min–max, Neigung, Skalierung, Y-Drehung, am Gelände ausrichten), Entfernen (Kinder der Zielgruppe) | Szenengraph |
+| Prozedural | Hinzufügen/Entfernen, frei oder auf eine Maske. Was platziert wird, legt das Fenster „Prozedurale Platzierung“ fest | Szenengraph, Density Maps, Weights, Masken |
 
 Stärke je Abdruck = Deckkraft · Falloff (Härte, Rund/Quadratisch) · Rauschen (fBm: Saat, Beständigkeit, Frequenz in 1/m,
 Oktaven; optional nur auf Hinzufügen/Ersetzen), skaliert mit der Zeit seit dem letzten Abdruck. Eigene Festlegungen [H]:

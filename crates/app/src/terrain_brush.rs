@@ -1,16 +1,16 @@
-//! Terrain-Pinsel im Viewport (Fenster „Terrain Brushes“, Reiter Höhe/Textur/Foliage/Info/Mesh).
+//! Terrain-Pinsel im Viewport (Fenster „Terrain Brushes“, Reiter Höhe/Textur/Foliage/Info/Prozedural).
 //!
 //! Bedienung wie im GE: linke/mittlere/rechte Maustaste haben je eine Operation (LMT/MMT/RMT), gedrückte Alt-Taste
 //! oder „Kamera“ als Operation überlässt die Taste der Kamera. Strg+R übernimmt den Wert unter dem Pinsel
 //! (Höhe, Textur, Foliage mit Wachstumszustand, Info-Wert), Strg+Mausrad ändert die Größe. Ein Strich ist ein
 //! Undo-Schritt. Die Operationen liegen in [`scene::brush`], das Fenster in [`crate::panels::terrain_brush`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Pos2, Stroke};
-use render::glam::{Mat4, Quat, Vec2, Vec3};
+use render::glam::{Vec2, Vec3};
 use scene::brush::{self as sb, BitsMatch, PaintFilter, PaintOp, PlaneCondition, PlanePaint};
-use scene::{Command as SceneCommand, NodeId, PlaneKind};
+use scene::PlaneKind;
 use serde::{Deserialize, Serialize};
 
 use crate::gizmo::View;
@@ -25,14 +25,14 @@ pub enum BrushTab {
     Texture,
     Foliage,
     Info,
-    Mesh,
-    /// Eigenes Fenster „Prozedurale Platzierung“ ([`crate::procedural`]).
+    /// Prozedurale Platzierung ([`crate::procedural`]). Was platziert wird, legt ein eigenes Fenster fest.
+    /// Der frühere Reiter „Mesh“ steht noch in gespeicherten Einstellungen.
+    #[serde(alias = "Mesh")]
     Placement,
 }
 
 impl BrushTab {
-    /// Reiter im Fenster „Terrain Brushes“.
-    pub const ALL: [BrushTab; 5] = [BrushTab::Height, BrushTab::Texture, BrushTab::Foliage, BrushTab::Info, BrushTab::Mesh];
+    pub const ALL: [BrushTab; 5] = [BrushTab::Height, BrushTab::Texture, BrushTab::Foliage, BrushTab::Info, BrushTab::Placement];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,16 +40,7 @@ impl BrushTab {
             BrushTab::Texture => "Textur",
             BrushTab::Foliage => "Foliage",
             BrushTab::Info => "Info",
-            BrushTab::Mesh => "Mesh",
-            BrushTab::Placement => "Prozedurale Platzierung",
-        }
-    }
-
-    /// Fenster, zu dem der Pinsel gehört; ohne dieses Fenster malt er nicht.
-    pub fn window(self) -> crate::workspace::Tab {
-        match self {
-            BrushTab::Placement => crate::workspace::Tab::Placement,
-            _ => crate::workspace::Tab::TerrainBrushes,
+            BrushTab::Placement => "Prozedural",
         }
     }
 
@@ -65,7 +56,6 @@ impl BrushTab {
             BrushTab::Texture => "Textur malen",
             BrushTab::Foliage => "Foliage malen",
             BrushTab::Info => "Info-Layer malen",
-            BrushTab::Mesh => "Meshes malen",
             BrushTab::Placement => "Prozedurale Platzierung",
         }
     }
@@ -343,28 +333,6 @@ impl Default for InfoOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MeshOptions {
-    /// Abstand zu anderen Objekten der Zielgruppe (m), je Objekt zufällig zwischen min und max.
-    pub min_dist: f32,
-    pub max_dist: f32,
-    pub slope_start: f32,
-    pub slope_end: f32,
-    pub scale_min: f32,
-    pub scale_max: f32,
-    pub align_to_terrain: bool,
-    pub random_y: bool,
-    /// Name der TransformGroup, unter die gemalt wird (wird bei Bedarf angelegt).
-    pub target: String,
-}
-
-impl Default for MeshOptions {
-    fn default() -> Self {
-        Self { min_dist: 9.0, max_dist: 16.0, slope_start: 0.0, slope_end: 90.0, scale_min: 0.9, scale_max: 1.2, align_to_terrain: false, random_y: true, target: "meshBrush".into() }
-    }
-}
-
 /// Voreinstellung: die Pinselspitze gilt in jedem Reiter, Tasten/Deckkraft/Rauschen nur in der Art von Reiter
 /// (Höhe bzw. Malen), in der sie gespeichert wurde.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -383,13 +351,12 @@ pub struct BrushConfig {
     pub tab: BrushTab,
     pub pen: PenSettings,
     pub height: BrushSettings,
-    /// Textur, Foliage, Info und Mesh.
+    /// Textur, Foliage, Info und Prozedural.
     pub paint: BrushSettings,
     pub height_opts: HeightOptions,
     pub texture_opts: TextureOptions,
     pub foliage_opts: FoliageOptions,
     pub info_opts: InfoOptions,
-    pub mesh_opts: MeshOptions,
     pub presets: Vec<BrushPreset>,
     pub procedural: crate::procedural::ProceduralConfig,
 }
@@ -405,7 +372,6 @@ impl Default for BrushConfig {
             texture_opts: TextureOptions::default(),
             foliage_opts: FoliageOptions::default(),
             info_opts: InfoOptions::default(),
-            mesh_opts: MeshOptions::default(),
             presets: Vec::new(),
             procedural: Default::default(),
         }
@@ -450,9 +416,6 @@ struct ActiveStroke {
     last_time: f64,
     /// Fehler schon gemeldet (nicht jedes Bild).
     reported: bool,
-    /// Mesh: Positionen der Objekte in der Zielgruppe und deren Mindestabstand.
-    placed: Vec<(Vec2, f32)>,
-    target: Option<NodeId>,
 }
 
 /// Laufzeitzustand (Teil des Viewport-Zustands).
@@ -470,8 +433,6 @@ pub struct BrushState {
     /// Einstellungen geändert → Konfiguration speichern.
     pub changed: bool,
     pub message: crate::panels::widgets::Message,
-    /// Mesh: Vorlagen (aus der Auswahl übernommen).
-    pub mesh_templates: Vec<NodeId>,
     /// Zustandsnamen je FoliageType (aus den Foliage-XMLs).
     state_names: HashMap<String, Vec<String>>,
     /// Fenster: gewählte Voreinstellung, Name einer neuen.
@@ -582,11 +543,7 @@ impl BrushState {
                     };
                     o.map.begin_stroke(label);
                     self.procedural.begin();
-                    let mut s = ActiveStroke { button, tab, last: p, last_time: now, reported: false, placed: Vec::new(), target: None };
-                    if tab == BrushTab::Mesh {
-                        self.mesh_begin(o, &mut s);
-                    }
-                    self.stroke = Some(s);
+                    self.stroke = Some(ActiveStroke { button, tab, last: p, last_time: now, reported: false });
                     // erster Abdruck sofort
                     self.apply(o, p, p, 1.0 / 30.0);
                 }
@@ -727,7 +684,6 @@ impl BrushState {
                 let paint = PlanePaint { file_id, first, num, value, remove_where: (!i.remove_any).then_some(BitsMatch { first, num, value }) };
                 o.map.brush_plane(dab, &paint, paint_op, &PaintFilter::default()).map(|_| ()).map_err(err)
             }
-            BrushTab::Mesh => self.mesh_dab(o, dab, add),
             BrushTab::Placement => unreachable!("rechnet ganze Züge, siehe apply"),
         }
     }
@@ -798,13 +754,6 @@ impl BrushState {
                     Some(format!("Info-Wert {v} übernommen"))
                 })
             }
-            BrushTab::Mesh => {
-                let sel: Vec<NodeId> = o.map.top_level(o.map.selection.nodes());
-                (!sel.is_empty()).then(|| {
-                    self.mesh_templates = sel;
-                    format!("{} Vorlage(n) aus der Auswahl übernommen", self.mesh_templates.len())
-                })
-            }
             BrushTab::Placement => None,
         };
         match msg {
@@ -843,7 +792,6 @@ impl BrushState {
     pub fn reset(&mut self) {
         self.stroke = None;
         self.hover = None;
-        self.mesh_templates.clear();
         self.state_names.clear();
         self.message.0 = None;
         self.info_failed = None;
@@ -875,112 +823,6 @@ impl BrushState {
             self.message.0 = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
             self.info_failed = Some(file_id);
         }
-    }
-
-    // ------------------------------------------------------------------ Mesh
-
-    fn mesh_begin(&mut self, o: &mut OpenMap, s: &mut ActiveStroke) {
-        let name = self.cfg.mesh_opts.target.trim().to_string();
-        let name = if name.is_empty() { "meshBrush".to_string() } else { name };
-        let target = o.map.find_by_name(&name);
-        s.target = target;
-        if let Some(t) = target {
-            let (lo, hi) = (self.cfg.mesh_opts.min_dist, self.cfg.mesh_opts.max_dist.max(self.cfg.mesh_opts.min_dist));
-            s.placed = o
-                .map
-                .children(t)
-                .into_iter()
-                .filter_map(|c| o.map.world_matrix(c))
-                .map(|m| (Vec2::new(m.w_axis.x, m.w_axis.z), (lo + hi) * 0.5))
-                .collect();
-        }
-    }
-
-    fn mesh_dab(&mut self, o: &mut OpenMap, dab: &sb::Dab, add: bool) -> Result<(), String> {
-        let m = self.cfg.mesh_opts.clone();
-        let s = self.stroke.as_mut().expect("Strich");
-        let b = dab.brush;
-        if !add {
-            let Some(t) = s.target else { return Ok(()) };
-            // Kopien liegen genau an ihrem gemerkten Platz (Zentimeter)
-            let place = |p: Vec2| (p * 100.0).round().as_ivec2();
-            let mut removed = HashSet::new();
-            let mut hit = Vec::new();
-            for c in o.map.children(t) {
-                let Some(w) = o.map.world_matrix(c) else { continue };
-                let p = Vec2::new(w.w_axis.x, w.w_axis.z);
-                let f = b.falloff(p);
-                if f > 0.0 && sb::hash01(c.index() as i64, 7, dab.seed) < sb::rate(b.opacity * f, dab.dt) {
-                    hit.push(c);
-                    removed.insert(place(p));
-                }
-            }
-            if !hit.is_empty() {
-                s.placed.retain(|q| !removed.contains(&place(q.0)));
-                o.map.execute(SceneCommand::DeleteNodes { nodes: hit }).map_err(|e| e.to_string())?;
-            }
-            return Ok(());
-        }
-        self.mesh_templates.retain(|&n| o.map.is_node(n));
-        if self.mesh_templates.is_empty() {
-            return Err("keine Vorlagen – Objekte auswählen und „Aus Auswahl übernehmen“ (oder Strg+R)".into());
-        }
-        let s = self.stroke.as_mut().expect("Strich");
-        let target = match s.target.filter(|&t| o.map.is_node(t)) {
-            Some(t) => t,
-            None => {
-                let name = if m.target.trim().is_empty() { "meshBrush".to_string() } else { m.target.trim().to_string() };
-                let out = o
-                    .map
-                    .execute(SceneCommand::CreateNode { parent: None, index: None, tag: "TransformGroup".into(), attrs: vec![("name".into(), name)] })
-                    .map_err(|e| e.to_string())?;
-                let t = out.created.ok_or("Zielgruppe nicht angelegt")?;
-                s.target = Some(t);
-                t
-            }
-        };
-        let mut copies: Vec<scene::PlacedCopies> = Vec::new();
-        let (lo, hi) = (m.min_dist.max(0.0), m.max_dist.max(m.min_dist));
-        let area = std::f32::consts::PI * b.radius * b.radius;
-        let cell = (lo * lo).max(0.25);
-        let attempts = ((area / cell) * sb::rate(b.opacity, dab.dt)).ceil().clamp(0.0, 64.0) as u32;
-        for k in 0..attempts {
-            let r1 = sb::hash01(k as i64, 1, dab.seed);
-            let r2 = sb::hash01(k as i64, 2, dab.seed);
-            let a = r1 * std::f32::consts::TAU;
-            let p = b.center + Vec2::new(a.cos(), a.sin()) * r2.sqrt() * b.radius;
-            if sb::hash01(k as i64, 3, dab.seed) >= b.falloff(p) {
-                continue;
-            }
-            let spacing = lo + (hi - lo) * sb::hash01(k as i64, 4, dab.seed);
-            // Abstand: Mittel der Wunschabstände beider Objekte
-            if s.placed.iter().any(|&(q, d)| q.distance(p) < (spacing + d) * 0.5) {
-                continue;
-            }
-            let Some(y) = o.map.terrain_height_at(p.x, p.y) else { continue };
-            let slope = o.map.terrain_slope_at(p.x, p.y).unwrap_or(0.0);
-            if slope < m.slope_start || slope > m.slope_end {
-                continue;
-            }
-            let template = self.mesh_templates[(sb::hash01(k as i64, 5, dab.seed) * self.mesh_templates.len() as f32) as usize % self.mesh_templates.len()];
-            let yaw = if m.random_y { sb::hash01(k as i64, 6, dab.seed) * std::f32::consts::TAU } else { 0.0 };
-            let mut rot = Quat::from_rotation_y(yaw);
-            if m.align_to_terrain {
-                let n = terrain_normal(&o.map, p);
-                rot = Quat::from_rotation_arc(Vec3::Y, n) * rot;
-            }
-            let sc = m.scale_min + (m.scale_max - m.scale_min) * sb::hash01(k as i64, 8, dab.seed);
-            let world = Mat4::from_scale_rotation_translation(Vec3::splat(sc), rot, Vec3::new(p.x, y, p.y));
-            match copies.iter_mut().find(|c| c.source == template) {
-                Some(c) => c.matrices.push(world),
-                None => copies.push(scene::PlacedCopies { source: template, parent: Some(target), after: None, matrices: vec![world] }),
-            }
-            s.placed.push((p, spacing));
-        }
-        if !copies.is_empty() {
-            o.map.insert_placed("Meshes malen", &copies).map_err(|e| e.to_string())?;
-        }
-        Ok(())
     }
 
     // ------------------------------------------------------------------ Zeichnen
@@ -1032,13 +874,6 @@ impl BrushState {
             painter.circle_filled(q, 2.5, accent);
         }
     }
-}
-
-/// Normale des Terrains an x/z.
-fn terrain_normal(map: &scene::MapDocument, p: Vec2) -> Vec3 {
-    let d = 1.0;
-    let h = |dx: f32, dz: f32| map.terrain_height_at(p.x + dx, p.y + dz).unwrap_or(0.0);
-    Vec3::new(h(-d, 0.0) - h(d, 0.0), 2.0 * d, h(0.0, -d) - h(0.0, d)).normalize_or(Vec3::Y)
 }
 
 /// Layer-Indizes eines CombinedLayers bzw. Layers.

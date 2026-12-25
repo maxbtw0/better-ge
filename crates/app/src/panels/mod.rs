@@ -18,6 +18,7 @@ pub mod mesh_viewer;
 pub mod placeable_lights;
 pub mod placeable_toolkit;
 pub mod procedural;
+mod procedural_brush;
 pub mod python;
 pub mod road_toolkit;
 pub mod scenegraph;
@@ -230,8 +231,8 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::FoliageLayers => foliage_layers::ui(ui, &mut st.foliage_layers, st.open.as_mut(), &st.theme),
             Tab::AssetBrowser => asset_browser::ui(ui, &mut st.asset_browser, &mut st.viewport.asset_drop, st.open.as_mut(), &st.theme),
             Tab::ModData => mod_data::ui(ui, &mut st.mod_data, st.open.as_mut().map(|o| &mut o.map), &st.theme),
-            Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
-            Tab::Placement => procedural::ui(ui, &mut st.procedural, &mut st.viewport.brush, st.open.as_mut(), &st.theme),
+            Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, &mut st.procedural, st.open.as_mut(), &st.theme, self.keys, self.requests),
+            Tab::Placement => procedural::ui(ui, &mut st.procedural, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.requests),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
