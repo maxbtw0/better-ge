@@ -136,7 +136,7 @@ fn mask_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
             ui.checkbox(&mut c.clear_erased, "Platziertes entfernen");
         });
     }
-    row(ui, "Maske zeigen", "Gewählte Maske im Viewport einfärben", |ui| {
+    row(ui, "Maske zeigen", "Gewählte Maske auf der ganzen Map einfärben, solange der Pinsel aktiv ist", |ui| {
         ui.checkbox(&mut c.show_mask, "");
     });
 }

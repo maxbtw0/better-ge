@@ -226,6 +226,12 @@ pub(crate) struct TerrainTextures {
     disp_texture: Option<wgpu::Texture>,
     pub disp_sampler: wgpu::Sampler,
     pub has_displacement: bool,
+    /// Werte-Einfärbung: Farbindex je Texel (R8Uint) und 256 Farben.
+    pub overlay_view: wgpu::TextureView,
+    overlay_texture: Option<wgpu::Texture>,
+    pub overlay_size: Option<(u32, u32)>,
+    overlay_palette: wgpu::Texture,
+    pub overlay_palette_view: wgpu::TextureView,
     pub dirty: bool,
 }
 
@@ -275,7 +281,13 @@ impl TerrainTextures {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let overlay_palette = tex2d(device, "terrain overlay palette", 256, 1, 1, wgpu::TextureFormat::Rgba8UnormSrgb);
         Self {
+            overlay_view: dummy(device, queue, wgpu::TextureFormat::Rgba8Uint, [0; 4]),
+            overlay_texture: None,
+            overlay_size: None,
+            overlay_palette_view: overlay_palette.create_view(&Default::default()),
+            overlay_palette,
             index_view: dummy(device, queue, wgpu::TextureFormat::Rgba8Uint, [0; 4]),
             weight_view: dummy(device, queue, wgpu::TextureFormat::Rgba8Unorm, [0; 4]),
             color_view: dummy(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, [255; 4]),
@@ -391,6 +403,43 @@ impl TerrainTextures {
         true
     }
 
+    pub fn set_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: Option<(u32, u32, &[u8])>) {
+        match map {
+            Some((w, h, data)) => {
+                let t = tex2d(device, "terrain overlay", w, h, 1, wgpu::TextureFormat::R8Uint);
+                self.overlay_view = t.create_view(&Default::default());
+                self.overlay_texture = Some(t);
+                self.overlay_size = Some((w, h));
+                assert!(self.update_overlay(queue, [0, 0, w, h], data), "Größe der Einfärbung");
+            }
+            None => {
+                self.overlay_view = dummy(device, queue, wgpu::TextureFormat::Rgba8Uint, [0; 4]);
+                self.overlay_texture = None;
+                self.overlay_size = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Rechteck `[x, y, w, h]` der Einfärbung ersetzen. `false` ohne Einfärbung oder außerhalb.
+    pub fn update_overlay(&self, queue: &wgpu::Queue, [x, y, w, h]: [u32; 4], data: &[u8]) -> bool {
+        let (Some(texture), Some((tw, th))) = (&self.overlay_texture, self.overlay_size) else { return false };
+        if w == 0 || h == 0 || x + w > tw || y + h > th || data.len() != w as usize * h as usize {
+            return false;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        true
+    }
+
+    pub fn set_overlay_palette(&self, queue: &wgpu::Queue, palette: &[[u8; 4]; 256]) {
+        write_level(queue, &self.overlay_palette, 0, 256, 1, bytemuck::cast_slice(palette));
+    }
+
     /// Overlay-Layer und Wert-Tabellen des Feldbodens.
     pub fn set_ground_layers(&mut self, queue: &wgpu::Queue, layers: &[GroundLayerDesc], tables: &GroundTables) {
         let gpu: Vec<GpuTerrainLayer> = layers.iter().take(MAX_GROUND_LAYERS).map(GroundLayerDesc::gpu).collect();
@@ -426,6 +475,7 @@ impl TerrainTextures {
         self.noise = None;
         self.set_ground_map(device, queue, None);
         self.set_displacement(device, queue, None);
+        self.set_overlay(device, queue, None);
         self.ground_layer_count = 0;
         self.dirty = true;
     }

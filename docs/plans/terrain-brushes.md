@@ -5,6 +5,8 @@ Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es 
 1:1-Kopie. Die prozedurale Platzierung hat ein eigenes Fenster (`crates/app/src/panels/procedural.rs`).
 
 ## Bedienung
+- **Einfärbung:** Info-Layer, Masken (Prozedural, nur bei aktivem Pinsel) und Farmlands (Field Toolkit) färben das ganze
+  Terrain im Shader ein, aus einem Farbindex je Texel und 256 Farben (`crates/app/src/plane_overlay.rs`).
 - **Reiter:** Höhe, Textur, Foliage, Info, Prozedural. Ein Werkzeugleisten-Knopf öffnet das Fenster mit seinem Reiter und schaltet
   den Malmodus ein; ein zweiter Klick schaltet ihn aus. Im Fenster: Schalter „Pinsel aktiv“. Schließen des Fensters beendet
   den Malmodus. Ohne Malmodus wählt ein Klick im Viewport wie gewohnt aus.

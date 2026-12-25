@@ -6,11 +6,12 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke};
 use render::glam::{Vec2, Vec3};
 use render::terrain::TerrainData;
 use scene::fields::geom;
-use scene::fields::paint::{sample, TerrainFrame, FARMLAND_LAYER};
+use scene::fields::paint::{TerrainFrame, FARMLAND_LAYER};
 
 use crate::gizmo::View;
 use crate::panels::OpenMap;
 use crate::picking::Ray;
+use crate::plane_overlay::{rgba, PlaneOverlay};
 
 /// Darstellungs- und Werkzeugzustand (Teil des Viewport-Zustands).
 #[derive(Default)]
@@ -237,21 +238,24 @@ impl FieldViewState {
         })
     }
 
+    /// Einfärbung der Farmlands auf dem ganzen Terrain.
+    pub fn overlay(&self, map: &scene::MapDocument) -> Option<PlaneOverlay> {
+        let def = map.plane_def_by_name(FARMLAND_LAYER).filter(|_| self.show_farmlands && self.toolkit_open)?;
+        Some(PlaneOverlay::new(def.file_id, 0, def.num_channels, |id| (id > 0).then(|| rgba(farmland_color(id), 0.4))))
+    }
+
     /// Zeichnet alle Overlays.
     pub fn paint(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
         if self.toolkit_open {
             self.convert.paint(painter, o, view);
         }
-        let active = self.draw.is_some() || (self.toolkit_open && (self.show_fields || self.show_farmlands));
+        let active = self.draw.is_some() || self.fields_visible();
         if !active {
             return;
         }
         self.rebuild(o);
         let cache = self.cache.as_ref().expect("gebaut");
         let proj = |p: Vec3| view.project(p).map(|q| Pos2::new(q.x, q.y));
-        if self.show_farmlands && self.toolkit_open {
-            paint_farmlands(painter, o, view, cache.frame);
-        }
         if self.show_fields && (self.toolkit_open || self.draw.is_some()) {
             for f in &cache.fields {
                 // Fläche
@@ -340,49 +344,6 @@ fn paint_draw(painter: &egui::Painter, d: &DrawMode, t: Option<&TerrainData>, vi
             painter.text(q, Align2::CENTER_CENTER, format!("{ha:.2} ha"), FontId::proportional(14.0), Color32::WHITE);
         }
     }
-}
-
-/// Farmland-IDs als farbige Zellen (4 m) im Umkreis von 120 m um die Kamera (GE: 2 m / 100 m).
-fn paint_farmlands(painter: &egui::Painter, o: &OpenMap, view: &View, frame: Option<TerrainFrame>) {
-    let (Some(frame), Some(def)) = (frame, o.map.plane_def_by_name(FARMLAND_LAYER)) else { return };
-    let Some(img) = o.map.plane(def.file_id) else { return };
-    let t = o.terrain.as_deref();
-    paint_terrain_cells(painter, view, view.eye, 4.0, 30, |x, z| h(t, x, z, 0.0) + 0.15, |p| {
-        sample(img, frame, p.x, p.y).filter(|&id| id > 0).map(|id| farmland_color(id).gamma_multiply(0.30))
-    });
-}
-
-/// Färbt Zellen der Kantenlänge `cell` (m) im Umkreis von `radius` Zellen um `center` ein. `color`: Farbe am
-/// Mittelpunkt (x, z) der Zelle, `None` = frei.
-pub fn paint_terrain_cells(
-    painter: &egui::Painter, view: &View, center: Vec3, cell: f32, radius: i32,
-    height: impl Fn(f32, f32) -> f32, color: impl Fn(Vec2) -> Option<Color32>,
-) {
-    let (cx, cz) = ((center.x / cell).floor() as i32, (center.z / cell).floor() as i32);
-    let mut mesh = egui::Mesh::default();
-    let mut corners = std::collections::HashMap::new();
-    let mut corner = |i: i32, j: i32| -> Option<Pos2> {
-        *corners.entry((i, j)).or_insert_with(|| {
-            let (x, z) = (i as f32 * cell, j as f32 * cell);
-            view.project(Vec3::new(x, height(x, z), z)).map(|q| Pos2::new(q.x, q.y))
-        })
-    };
-    for j in cz - radius..cz + radius {
-        for i in cx - radius..cx + radius {
-            if (i - cx) * (i - cx) + (j - cz) * (j - cz) > radius * radius {
-                continue;
-            }
-            let Some(color) = color(Vec2::new((i as f32 + 0.5) * cell, (j as f32 + 0.5) * cell)) else { continue };
-            let (Some(a), Some(b), Some(c), Some(d)) = (corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)) else { continue };
-            let base = mesh.vertices.len() as u32;
-            for p in [a, b, c, d] {
-                mesh.colored_vertex(p, color);
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
 }
 
 /// Eingaben im Zeichenmodus. `true` = Klick gehört dem Werkzeug (kein Picking/Gizmo).

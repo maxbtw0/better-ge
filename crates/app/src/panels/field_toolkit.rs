@@ -650,7 +650,7 @@ fn display_section(ui: &mut egui::Ui, view: &mut FieldViewState, o: &mut OpenMap
             ui.checkbox(&mut view.show_fields, "anzeigen");
             ui.add_enabled(view.show_fields, egui::Checkbox::new(&mut view.show_safety_frame, "3-m-Sicherheitsrand"));
         });
-        row(ui, "Farmlands", "Farmland-IDs als Farbflächen im Umkreis von 120 m um die Kamera", |ui| {
+        row(ui, "Farmlands", "Farmland-IDs als Farbflächen auf der ganzen Map", |ui| {
             if ui.checkbox(&mut view.show_farmlands, "anzeigen").changed() && view.show_farmlands {
                 if let Some(d) = o.map.plane_def_by_name(FARMLAND_LAYER) {
                     if let Err(e) = o.map.load_plane(d.file_id) {

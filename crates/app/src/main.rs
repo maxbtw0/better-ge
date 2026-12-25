@@ -70,6 +70,7 @@ mod navmesh_view;
 mod surface_overlay;
 mod picking;
 mod placement;
+mod plane_overlay;
 mod presets;
 mod references;
 mod render_sync;

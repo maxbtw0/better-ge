@@ -271,6 +271,7 @@ impl BetterGeApp {
                 gizmo_hover: None,
                 settings_changed: false,
                 fields: crate::field_overlay::FieldViewState::new(),
+                plane_overlay: Default::default(),
                 roads: crate::road_overlay::RoadViewState::new(),
                 height_preview: Default::default(),
                 physics: Default::default(),
@@ -1910,6 +1911,12 @@ impl BetterGeApp {
             ctx.request_repaint();
         }
         res.scene.overlay_lines_on_top = show.physics_parts.on_top;
+        // Masken, Info-Layer und Farmlands färben das ganze Terrain ein
+        let vp = &mut self.panels.viewport;
+        let overlay = vp.brush.overlay(&o.map).or_else(|| vp.fields.overlay(&o.map));
+        if vp.plane_overlay.sync(&mut res.scene, &rs.device, &rs.queue, &o.map, overlay, &planes_changed) {
+            ctx.request_repaint();
+        }
         // Referenzdateien übernehmen (Geometrie an die Arena hängen, Budget pro Frame)
         let arrived = o.refs.pump(&mut |b| res.scene.append_geometry(&rs.device, &rs.queue, b), 96 << 20);
         if arrived > 0 {

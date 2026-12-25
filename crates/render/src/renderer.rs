@@ -1229,6 +1229,8 @@ struct TerrainUniform {
     ground_params2: [f32; 4],
     /// Position der Hauptkamera (Welt; Displacement-Ausblendung auch im Shadow-Pass), Pflugschar-Anteil
     ground_params3: [f32; 4],
+    /// Werte-Einfärbung: Breite, Höhe, aktiv
+    overlay_params: [f32; 4],
 }
 
 /// Der Szenen-Renderer. Unabhängig von egui: arbeitet nur mit wgpu-Device/Queue/RenderPass.
@@ -1712,6 +1714,8 @@ impl SceneRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                fragment_texture_entry(14, wgpu::TextureSampleType::Uint),
+                fragment_texture_entry(15, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
 
@@ -2753,6 +2757,8 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 11, resource: tex.ground_meta.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&tex.disp_view) },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&tex.disp_sampler) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&tex.overlay_view) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&tex.overlay_palette_view) },
             ],
         })
     }
@@ -2797,6 +2803,7 @@ impl SceneRenderer {
             // GIANTS: Distanz-/LOD-Texturen mit defaultTexCoords · 16 [V terrainShader.xml]
             ground_params2: [16.0, self.displacement_factor(), self.ground_displacement.0, self.ground_displacement.1.max(0.01)],
             ground_params3: [self.eye.x, self.eye.y, self.eye.z, b(st.plow_share)],
+            overlay_params: tt.overlay_size.map_or([1.0, 1.0, 0.0, 0.0], |(w, h)| [w as f32, h as f32, 1.0, 0.0]),
         };
         queue.write_buffer(&t.uniform, 0, bytemuck::bytes_of(&u));
     }
@@ -2840,6 +2847,26 @@ impl SceneRenderer {
     /// Overlay-Layer und Wert-Tabellen des Feldbodens.
     pub fn set_terrain_ground_layers(&mut self, queue: &wgpu::Queue, layers: &[crate::terrain_textures::GroundLayerDesc], tables: &crate::terrain_textures::GroundTables) {
         self.terrain_tex.set_ground_layers(queue, layers, tables);
+    }
+
+    /// Färbt das ganze Terrain nach den Werten einer Data Plane ein (`None` = aus): Größe und ein Farbindex je Texel.
+    pub fn set_terrain_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: Option<(u32, u32, &[u8])>) {
+        self.terrain_tex.set_overlay(device, queue, map);
+    }
+
+    /// Größe der hochgeladenen Einfärbung.
+    pub fn terrain_overlay_size(&self) -> Option<(u32, u32)> {
+        self.terrain_tex.overlay_size
+    }
+
+    /// Geändertes Rechteck `[x, y, w, h]` der Einfärbung.
+    pub fn update_terrain_overlay(&self, queue: &wgpu::Queue, rect: [u32; 4], data: &[u8]) -> bool {
+        self.terrain_tex.update_overlay(queue, rect, data)
+    }
+
+    /// Farben der Einfärbung (sRGB, Alpha = Deckkraft) je Farbindex.
+    pub fn set_terrain_overlay_palette(&self, queue: &wgpu::Queue, palette: &[[u8; 4]; 256]) {
+        self.terrain_tex.set_overlay_palette(queue, palette);
     }
 
     /// Noise-Map des Terrains (GIANTS `noiseMap`, dirtValue); `None` = keine Variation.

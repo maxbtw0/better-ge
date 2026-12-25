@@ -211,6 +211,33 @@ fn offscreen_ridge_shades_the_valley_until_flattened() {
 
 #[test]
 #[ignore = "benötigt wgpu-Adapter"]
+fn value_overlay_tints_the_whole_terrain_and_follows_edits() {
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());
+    r.set_terrain(&g.device, &g.queue, Some(render::TerrainData::new(257, 257, vec![0; 257 * 257], 1.0, 1.0, Mat4::IDENTITY)));
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], r.config().sample_count);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
+    let settings = RenderSettings { show_grid: false, show_axes: false, ..Default::default() };
+    let mut palette = [[0u8; 4]; 256];
+    palette[7] = [255, 0, 0, 255];
+    // nah (unterer Bildrand) und fern (knapp unter dem Horizont)
+    let mut red = |r: &mut SceneRenderer| {
+        let image = frame(&g, r, &mut target, &blitter, settings);
+        [SIZE - 2, SIZE / 2 + 3].map(|y| { let p = pixel(&image, SIZE / 2, y); p[0] > 100 && p[1] < 60 })
+    };
+    assert_eq!(red(&mut r), [false; 2]);
+    r.set_terrain_overlay_palette(&g.queue, &palette);
+    r.set_terrain_overlay(&g.device, &g.queue, Some((64, 64, &[7; 64 * 64])));
+    assert_eq!(red(&mut r), [true; 2]);
+    // nur die Hälfte bei der Kamera (Z > 0) leeren
+    assert!(r.update_terrain_overlay(&g.queue, [0, 32, 64, 32], &[0; 64 * 32]));
+    assert_eq!(red(&mut r), [false, true]);
+    r.set_terrain_overlay(&g.device, &g.queue, None);
+    assert_eq!(red(&mut r), [false; 2]);
+}
+
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
 fn still_camera_animates_water_with_and_without_flow_map() {
     let g = gpu();
     let mut r = SceneRenderer::new(&g.device, &g.queue, Default::default());

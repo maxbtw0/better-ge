@@ -57,6 +57,8 @@ pub struct ViewportState {
     pub settings_changed: bool,
     /// Field Toolkit: Overlay und Zeichenmodus.
     pub fields: crate::field_overlay::FieldViewState,
+    /// Hochgeladene Einfärbung des Terrains (Masken, Info-Layer, Farmlands).
+    pub plane_overlay: crate::plane_overlay::Uploaded,
     pub roads: crate::road_overlay::RoadViewState,
     pub height_preview: crate::height_preview::HeightPreview,
     pub physics: crate::physics_view::PhysicsView,
@@ -456,7 +458,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     }
 
     if let Some(o) = open.as_deref_mut() {
-        st.brush.prepare(o);
+        if st.brush.prepare(o) {
+            ui.ctx().request_repaint();
+        }
         st.fields.paint(&painter, o, &view);
         st.roads.paint(&painter, o, &view, theme.accent.c());
         st.placeables.paint(&painter, o, &view);
@@ -755,6 +759,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            plane_overlay: Default::default(),
             roads: Default::default(),
             height_preview: Default::default(),
             physics: Default::default(),
@@ -846,6 +851,7 @@ mod tests {
             gizmo_hover: None,
             settings_changed: false,
             fields: Default::default(),
+            plane_overlay: Default::default(),
             roads: Default::default(),
             height_preview: Default::default(),
             physics: Default::default(),
@@ -1283,17 +1289,24 @@ mod tests {
         h.st.camera.look_at(Vec3::new(0.0, 60.0, 200.0), Vec3::new(0.0, 0.0, 0.0));
         h.st.brush.cfg.tab = crate::terrain_brush::BrushTab::Info;
         h.st.brush.cfg.info_opts.layer = "farmlands".into();
-        let rect = h.rect;
-        let visible = |h: &mut Harness| {
-            h.run(Vec::new()).shapes.iter().map(|s| match &s.shape {
-                egui::Shape::Mesh(m) => m.vertices.iter().filter(|v| rect.contains(v.pos)).count(),
-                _ => 0,
-            }).sum::<usize>()
+        let shown = |h: &mut Harness| {
+            h.run(Vec::new());
+            h.st.brush.overlay(&h.o.map).filter(|w| h.o.map.plane(w.file_id).is_some())
         };
-        assert!(visible(&mut h) > 1000, "Info-Layer sichtbar: {}", visible(&mut h));
+        let farmlands = shown(&mut h).expect("Info-Layer sichtbar");
+        assert!(farmlands.palette[3][3] > 0 && farmlands.palette[0][3] == 0);
         assert!(!h.o.map.can_undo() && h.o.map.dirty_planes().is_empty(), "Anzeigen ändert nichts");
         h.st.brush.cfg.info_opts.show = false;
-        assert_eq!(visible(&mut h), 0);
+        assert!(shown(&mut h).is_none());
+
+        // Die Maske der prozeduralen Platzierung gibt es nur, solange der Pinsel an ist
+        h.o.map.add_placement_mask("Wald").unwrap();
+        h.st.brush.cfg.tab = crate::terrain_brush::BrushTab::Placement;
+        h.st.brush.cfg.procedural.mode = crate::procedural::Mode::Masks;
+        h.st.brush.active = true;
+        assert!(shown(&mut h).is_some());
+        h.st.brush.active = false;
+        assert!(shown(&mut h).is_none());
     }
 
     /// „Entfernen“ im Foliage-Reiter: alles im MultiLayer (Standard), nur der Typ oder nur Typ + Zustand.

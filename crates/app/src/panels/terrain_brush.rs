@@ -427,7 +427,7 @@ fn info_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &
         row(ui, "Entfernen", "An: löscht jeden Wert. Aus: löscht nur den gewählten Wert.", |ui| {
             ui.checkbox(&mut i.remove_any, "jeden Wert löschen");
         });
-        row(ui, "Anzeigen", "Werte rund um den Pinsel im Viewport einfärben (gewählter Wert kräftiger)", |ui| {
+        row(ui, "Anzeigen", "Werte auf der ganzen Map einfärben (gewählter Wert kräftiger)", |ui| {
             ui.checkbox(&mut i.show, "im Viewport einfärben");
         });
         row(ui, "", "", |ui| {

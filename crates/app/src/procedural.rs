@@ -3,14 +3,14 @@
 //!
 //! Eingabe, Pinselkreis und Undo pro Strich übernimmt [`crate::terrain_brush`] (Reiter `Placement`).
 
-use eframe::egui::{self, Color32};
-use render::glam::{Vec2, Vec3};
+use eframe::egui::Color32;
+use render::glam::Vec2;
 use scene::procedural::{self as pp, Area, PlaceOptions, PlaceStats, Preset, Rule, Source, TreeIndex};
 use scene::{MapDocument, SceneError};
 use serde::{Deserialize, Serialize};
 
-use crate::gizmo::View;
 use crate::panels::OpenMap;
+use crate::plane_overlay::{rgba, PlaneOverlay};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
@@ -294,16 +294,17 @@ impl ProceduralState {
         map.with_stroke("Platzierungsregeln ausführen", |m| m.run_placement_rules(&rules, &o, None, true, &mut trees, Some(&mut python))).map_err(text)
     }
 
-    /// Angezeigte Maske laden.
-    pub fn prepare(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument) -> Result<(), String> {
-        let Some(id) = self.shown_mask(cfg, map) else { return Ok(()) };
+    /// Angezeigte Maske laden. `true`: neu geladen.
+    pub fn prepare(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument) -> Result<bool, String> {
+        let Some(id) = self.shown_mask(cfg, map) else { return Ok(false) };
         if map.plane(id).is_some() || self.mask_failed == Some(id) {
-            return Ok(());
+            return Ok(false);
         }
         map.load_plane(id).map_err(|e| {
             self.mask_failed = Some(id);
             format!("Maske lässt sich nicht laden: {e}")
-        })
+        })?;
+        Ok(true)
     }
 
     fn shown_mask(&self, cfg: &ProceduralConfig, map: &MapDocument) -> Option<u32> {
@@ -316,15 +317,15 @@ impl ProceduralState {
         }
     }
 
-    /// Färbt die gewählte Maske rund um den Pinsel ein: grün, gesperrte Stellen rot.
-    pub fn paint(&self, cfg: &ProceduralConfig, painter: &egui::Painter, o: &OpenMap, view: &View, hover: Option<Vec3>) {
-        let Some(id) = self.shown_mask(cfg, &o.map) else { return };
+    /// Einfärbung der gewählten Maske: grün, gesperrte Stellen rot.
+    pub fn overlay(&self, cfg: &ProceduralConfig, map: &MapDocument) -> Option<PlaneOverlay> {
+        let id = self.shown_mask(cfg, map)?;
         let block = self.target == Some(MaskTarget::Block);
         let bits = if self.block_bits == 0 { 7 } else { self.block_bits };
-        crate::terrain_brush::paint_plane(painter, o, view, id, hover, |v| {
+        Some(PlaneOverlay::new(id, 0, 8, |v| {
             let (on, color) = if block { ((v & bits) as f32 / bits as f32, Color32::from_rgb(225, 70, 60)) } else { (v as f32 / 255.0, Color32::from_rgb(70, 200, 90)) };
-            (on > 0.0).then(|| color.gamma_multiply(0.15 + 0.3 * on))
-        });
+            (on > 0.0).then(|| rgba(color, 0.2 + 0.4 * on))
+        }))
     }
 }
 

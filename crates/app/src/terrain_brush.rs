@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::gizmo::View;
 use crate::keybinds::{Command, Keybinds};
 use crate::panels::OpenMap;
+use crate::plane_overlay::{rgba, PlaneOverlay};
 
 /// Reiter des Pinsel-Fensters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -804,39 +805,49 @@ impl BrushState {
     }
 
     /// Vor dem Zeichnen: den angezeigten Info-Layer laden, damit er sofort nach dem Auswählen sichtbar ist.
-    pub fn prepare(&mut self, o: &mut OpenMap) {
-        if self.window_open && self.cfg.tab == BrushTab::Placement {
-            if let Err(e) = self.procedural.prepare(&self.cfg.procedural, &mut o.map) {
+    /// `true`: neu geladen, das Bild ändert sich.
+    pub fn prepare(&mut self, o: &mut OpenMap) -> bool {
+        if self.window_open && self.active && self.cfg.tab == BrushTab::Placement {
+            return self.procedural.prepare(&self.cfg.procedural, &mut o.map).unwrap_or_else(|e| {
                 self.message.fail(e);
-            }
+                false
+            });
         }
         if !self.shows_info() {
-            return;
+            return false;
         }
         let i = &self.cfg.info_opts;
-        let Some((file_id, ..)) = info_target(&o.map, &i.layer, &i.group) else { return };
+        let Some((file_id, ..)) = info_target(&o.map, &i.layer, &i.group) else { return false };
         if o.map.plane(file_id).is_some() || self.info_failed == Some(file_id) {
-            return;
+            return false;
         }
         if let Err(e) = o.map.load_plane(file_id) {
             tracing::error!("Info-Layer „{}“ laden: {e}", i.layer);
             self.message.0 = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
             self.info_failed = Some(file_id);
+            return false;
         }
+        true
     }
 
     // ------------------------------------------------------------------ Zeichnen
 
-    /// Pinselkreis (bzw. Quadrat) auf dem Terrain und das Info-Overlay.
+    /// Was auf dem ganzen Terrain eingefärbt wird: der Info-Layer oder, solange der Pinsel an ist, die Maske.
+    pub fn overlay(&self, map: &scene::MapDocument) -> Option<PlaneOverlay> {
+        if self.window_open && self.active && self.cfg.tab == BrushTab::Placement {
+            return self.procedural.overlay(&self.cfg.procedural, map);
+        }
+        let i = &self.cfg.info_opts;
+        let (fid, first, num) = info_target(map, &i.layer, &i.group).filter(|_| self.shows_info())?;
+        Some(PlaneOverlay::new(fid, first, num, |v| {
+            (v > 0).then(|| rgba(crate::field_overlay::farmland_color(v), if v == i.value { 0.6 } else { 0.3 }))
+        }))
+    }
+
+    /// Pinselkreis (bzw. Quadrat) auf dem Terrain.
     pub fn paint(&self, painter: &egui::Painter, o: &OpenMap, view: &View, accent: Color32) {
         if !self.window_open {
             return;
-        }
-        if self.shows_info() {
-            paint_info(painter, o, view, &self.cfg.info_opts, self.hover);
-        }
-        if self.cfg.tab == BrushTab::Placement {
-            self.procedural.paint(&self.cfg.procedural, painter, o, view, self.hover);
         }
         if !self.active {
             return;
@@ -932,35 +943,4 @@ pub fn info_target(map: &scene::MapDocument, layer: &str, group: &str) -> Option
         Some(g) => Some((d.file_id, g.first_channel, g.num_channels.max(1))),
         None => Some((d.file_id, 0, d.num_channels.max(1))),
     }
-}
-
-/// Info-Layer-Werte rund um den Pinsel (ohne Pinsel auf dem Terrain: um die Bildmitte) einfärben.
-fn paint_info(painter: &egui::Painter, o: &OpenMap, view: &View, opts: &InfoOptions, hover: Option<Vec3>) {
-    let Some((fid, first, num)) = info_target(&o.map, &opts.layer, &opts.group) else { return };
-    paint_plane(painter, o, view, fid, hover, |v| {
-        let v = (v >> first) & terrain::grid::bit_mask(num);
-        let alpha = if v == opts.value { 0.45 } else { 0.22 };
-        (v > 0).then(|| crate::field_overlay::farmland_color(v).gamma_multiply(alpha))
-    });
-}
-
-/// Färbt eine geladene Data Plane rund um den Pinsel nach ihren Werten ein.
-pub fn paint_plane(painter: &egui::Painter, o: &OpenMap, view: &View, fid: u32, hover: Option<Vec3>, color: impl Fn(u32) -> Option<Color32>) {
-    let (Some(img), Some(geo)) = (o.map.plane(fid), o.map.terrain_geo()) else { return };
-    let m = sb::RasterMap::texels(geo, img.width(), img.height());
-    let t = o.terrain.as_deref();
-    let center = hover
-        .or_else(|| crate::field_overlay::ray_terrain(t?, &view.ray(view.rect_min + view.size * 0.5)))
-        .unwrap_or(view.eye);
-    const R: i32 = 48;
-    // Aus der Ferne gröbere Zellen, damit die Fläche im Bild nicht winzig wird
-    let mut cell = (m.cell * 2.0).max(1.0);
-    while cell * R as f32 * 2.0 < center.distance(view.eye) {
-        cell *= 2.0;
-    }
-    let height = |x, z| t.and_then(|t| t.height_at_world(x, z)).unwrap_or(center.y) + 0.12;
-    crate::field_overlay::paint_terrain_cells(painter, view, center, cell, R, height, |p| {
-        let (px, py) = m.texel(p)?;
-        color(img.get(px, py))
-    });
 }

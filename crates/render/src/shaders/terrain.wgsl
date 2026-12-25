@@ -28,6 +28,8 @@ struct TerrainParams {
     ground_params2: vec4<f32>,
     // xyz = Hauptkamera (Welt; im Shadow-Pass ist cam die Lichtkamera), w = Pflugschar-Anteil (customLayer)
     ground_params3: vec4<f32>,
+    // x/y = Größe der Werte-Einfärbung (Texel), z = aktiv (1)
+    overlay_params: vec4<f32>,
 };
 
 struct TerrainLayer {
@@ -54,6 +56,9 @@ struct TerrainLayer {
 // Displacement-Maps der Overlays (Ebene = Overlay-Index, 0,5 = neutral), nur Vertex-Shader
 @group(1) @binding(12) var ground_disp: texture_2d_array<f32>;
 @group(1) @binding(13) var disp_sampler: sampler;
+// Werte-Einfärbung (Masken, Info-Layer, Farmlands): Farbindex je Texel und 256 Farben mit Deckkraft
+@group(1) @binding(14) var overlay_index: texture_2d<u32>;
+@group(1) @binding(15) var overlay_palette: texture_2d<f32>;
 
 const GM_SPRAYS: u32 = 16u;
 const GM_DIST: u32 = 24u;
@@ -804,6 +809,29 @@ fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) ->
     return TerrainSample(albedo,n);
 }
 
+// Farbe (vormultipliziert) der Werte-Einfärbung. Aus der Ferne über den Pixel gemittelt, sonst flimmern feine Masken.
+fn value_overlay(lp: vec2f, dlx: vec2f, dly: vec2f) -> vec4f {
+    let size = terr.overlay_params.xy;
+    let ext = (terr.dims.xy - 1.0) * terr.dims.w;
+    let scale = size / ext;
+    let p = (lp + ext * 0.5) * scale;
+    let footprint = max(length(dlx * scale), length(dly * scale));
+    let n = clamp(i32(ceil(footprint)), 1, 4);
+    var sum = vec4f(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let o = (vec2f(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            let q = p + (dlx * o.x + dly * o.y) * scale;
+            if (any(q < vec2f(0.0)) || any(q >= size)) {
+                continue;
+            }
+            let c = textureLoad(overlay_palette, vec2i(i32(textureLoad(overlay_index, vec2i(q), 0).r), 0), 0);
+            sum += vec4f(c.rgb * c.a, c.a);
+        }
+    }
+    return sum / f32(n * n);
+}
+
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let n0 = normalize(in.normal);
@@ -848,6 +876,10 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         c = debug_shade(debug_view(), d);
     }
     c = distance_fog(c, in.world_pos);
+    if (terr.overlay_params.z > 0.5) {
+        let o = value_overlay(lp, dlx, dly);
+        c = c * (1.0 - o.a) + o.rgb;
+    }
     return vec4<f32>(c, 1.0);
 }
 
