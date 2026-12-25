@@ -156,6 +156,18 @@ fn real_lights_hang_below_their_lamps_and_are_replaced() {
     assert!((tilted.y + 30f32.to_radians().cos()).abs() < 1e-3, "{tilted}");
     assert_eq!(read(&m).real.len(), 2);
 
+    // Nach einem Undo gelten wieder die Werte der Lichter
+    let wide = RealLightSettings { high_range: 14.0, cone: 90.0, low_below: 1.25, low_color: [0.1, 0.2, 0.3], ..settings };
+    m.generate_real_lights(1, &wide, pose).unwrap();
+    let mut shown = RealLightSettings { direction: SpotDirection::Lamp, ..Default::default() };
+    m.read_real_lights(1, &mut shown);
+    assert_eq!(shown, wide);
+    m.undo();
+    m.read_real_lights(1, &mut shown);
+    assert_eq!(shown, settings);
+    m.read_real_lights(2, &mut shown);
+    assert_eq!(shown, settings);
+
     for _ in 0..3 {
         assert!(m.undo());
     }

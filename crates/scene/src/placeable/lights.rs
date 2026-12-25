@@ -699,6 +699,33 @@ impl MapDocument {
         })
     }
 
+    /// Werte der erzeugten Lichter einer Gruppe nach `o` übernehmen, etwa nach einem Undo. Richtung und Abstand des
+    /// Spots stehen nicht in der i3d und bleiben.
+    pub fn read_real_lights(&self, group: usize, o: &mut RealLightSettings) {
+        let Some(x) = self.placeable() else { return };
+        let own: Vec<NodeId> = lights(x.doc()).real.iter().filter(|r| r.group == group).filter_map(|r| x.node(self, &r.node)).flat_map(|n| self.children(n)).collect();
+        let first = |prefix: &str| own.iter().copied().find(|&n| self.tag(n) == "Light" && is_generated(&self.name(n)) && self.name(n).starts_with(prefix));
+        let number = |n: NodeId, name: &str, out: &mut f32| {
+            if let Some(v) = self.attr(n, name).and_then(|v| v.trim().parse().ok()) {
+                *out = v;
+            }
+        };
+        let color = |n: NodeId| self.attr(n, "color").and_then(|v| vector(&v)).map(|c| c.to_array());
+        let height = |n: NodeId| self.world_matrix(n).map(|m| m.w_axis.y);
+        let (Some(spot), Some(point)) = (first(HIGH), first(LOW)) else { return };
+        o.high_color = color(spot).unwrap_or(o.high_color);
+        o.low_color = color(point).unwrap_or(o.low_color);
+        number(spot, "range", &mut o.high_range);
+        number(spot, "coneAngle", &mut o.cone);
+        number(spot, "dropOff", &mut o.drop_off);
+        number(spot, "clipDistance", &mut o.clip_distance);
+        number(point, "range", &mut o.low_range);
+        if let (Some(a), Some(b)) = (height(spot), height(point)) {
+            o.low_below = ((a - b) * 1000.0).round() / 1000.0;
+        }
+        o.fill = first(FILL).and_then(color);
+    }
+
     /// Unsichtbarer Trigger-Würfel (2 m) am Node `at` als Schalter der Gruppe. Ein Undo-Schritt, wählt ihn aus.
     pub fn create_light_trigger(&mut self, group: NodeId, at: NodeId) -> Result<NodeId> {
         let world = self.world_matrix(at).ok_or(SceneError::NotASceneNode(at))?;

@@ -28,6 +28,8 @@ pub struct LightsState {
     /// Gruppe für neue Lampen und Real Lights (ab 1).
     group: usize,
     settings: RealLightSettings,
+    /// Revision und Gruppe, zu denen `settings` zuletzt aus der Karte gelesen wurde.
+    read: Option<(u64, usize)>,
     types: Option<Vec<LampType>>,
     models: RefCell<HashMap<String, Result<LampModel, String>>>,
     /// Lampen in Weltlage bis zur nächsten Änderung.
@@ -49,6 +51,7 @@ impl Default for LightsState {
             lamp_type: lights::DEFAULT_LAMP.into(),
             group: 1,
             settings: RealLightSettings::default(),
+            read: None,
             types: None,
             models: Default::default(),
             placed: Default::default(),
@@ -327,7 +330,12 @@ fn group(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
                     msg.report("Trigger", o.map.create_light_trigger(g.el, at), |_| "angelegt und ausgewählt".into());
                 }
             }
-            node_link_w(ui, o, g.trigger.as_deref().unwrap_or("–"), requests, f32::INFINITY);
+            match &g.trigger {
+                Some(t) => node_link_w(ui, o, t, requests, f32::INFINITY),
+                None => {
+                    ui.label(RichText::new("keiner").weak());
+                }
+            }
         });
         widgets::form_row(ui, LABEL_W, "Geräusch", "Klicken beim Schalten (soundTemplate)", |ui| {
             let w = ui.available_width();
@@ -370,6 +378,11 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
             st.group = g;
         }
     });
+    let now = (o.map.revision(), st.group);
+    if st.read != Some(now) {
+        st.read = Some(now);
+        o.map.read_real_lights(st.group, &mut st.settings);
+    }
     let mut s = st.settings;
     let mut events = DragEvents::default();
     let mut merge = |r: &egui::Response| {
