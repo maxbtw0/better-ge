@@ -7,6 +7,12 @@ geschrieben, Test `basegame_files_roundtrip`), die Umgebungsbilder von mapUS und
 Code: `crates/scene/src/environment/` (Werte), `crates/render/src/day.rs` (Darstellung), `crates/app/src/environment.rs`
 (Verbindung), Fenster „Umgebung“.
 
+Kein Wert ist bisher mit einem Bild aus dem GE verglichen (offen unter D in [aufgaben.md](../aufgaben.md)). Alles mit [H] beruht auf
+Schlüssen aus Dateien und Skripten.
+
+Icons (Fenster „Icons“) benutzen die Vorschau nicht: Licht, Umgebungsbild, Nässe, Schnee und Sichtbarkeitsmasken bleiben fest
+(Tests `the_environment_preview_does_not_change_icons`, `preview_conditions_switch_glow_and_visibility_in_place`).
+
 Fundort: `<environment filename="…"/>` in der Map-XML [V]. Fehlt die Datei, gelten in der Vorschau die Werte von mapUS.
 
 ## Zeit und Sonne

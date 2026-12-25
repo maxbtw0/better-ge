@@ -951,6 +951,24 @@ impl RenderSync {
         changed
     }
 
+    /// Kopie der Instanzen von `n` so, wie sie ohne Umgebungsvorschau wären: Icons hängen nicht von Uhrzeit und Wetter ab.
+    pub fn without_preview(&self, map: &MapDocument, n: NodeId) -> Vec<SceneInstance> {
+        let Some(&(start, count)) = self.node_slots.get(&n) else { return Vec::new() };
+        let mut out = self.instances[start as usize..(start + count) as usize].to_vec();
+        let shown = self.contexts.get(&n).map(|c| c.condition);
+        if self.conditions.is_some() {
+            let now = condition(map, n, None);
+            if shown.is_some_and(|s| s != now) {
+                let visible = map.is_visible(n) && now != Condition::Hidden;
+                for (i, bone) in out.iter_mut().zip(&self.slot_bone[start as usize..]) {
+                    i.visible = visible && bone.is_none_or(|b| map.is_visible(b));
+                    i.overrides.set_condition_failed(now != Condition::Met);
+                }
+            }
+        }
+        out
+    }
+
     /// Anzahl der Slots, die zu ReferenceNodes gehören.
     pub fn reference_slots(&self) -> usize {
         self.slot_ref.iter().filter(|r| r.is_some()).count()
@@ -1436,7 +1454,10 @@ pub(crate) mod tests {
             assert!(!rs.set_conditions(&map, Some(NIGHT)).is_empty() || state(&rs) == state(&RenderSync::extract(&map, &table())));
             assert_eq!(state(&rs), night, "{attribute} nachts");
             assert!(rs.set_conditions(&map, Some(NIGHT)).is_empty());
+            let a = map.find_by_name("a").unwrap();
+            assert_eq!(rs.without_preview(&map, a), before[..rs.node_slots[&a].1 as usize], "{attribute}: Icon nachts");
             rs.set_conditions(&map, Some(WINTER));
+            assert_eq!(rs.without_preview(&map, a), before[..rs.node_slots[&a].1 as usize], "{attribute}: Icon im Winter");
             assert_eq!(state(&rs), winter, "{attribute} im Winter");
             rs.set_conditions(&map, None);
             assert_eq!(rs.instances, before, "{attribute} ohne Vorschau");
