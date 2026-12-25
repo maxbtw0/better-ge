@@ -69,15 +69,19 @@ pub struct NavMesh {
 impl NavMesh {
     /// Begehbare Fläche in m² (Grundriss).
     pub fn area(&self) -> f32 {
-        let tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])).abs() * 0.5;
-        self.polys
-            .iter()
-            .map(|p| {
-                let v = |i: usize| self.vertices[p.vertices[i] as usize];
-                (2..p.vertices.len()).map(|i| tri(v(0), v(i - 1), v(i))).sum::<f32>()
-            })
-            .sum()
+        area(&self.vertices, self.polys.iter().map(|p| p.vertices.as_slice()))
     }
+}
+
+/// Grundfläche konvexer Polygone.
+pub fn area<'a>(vertices: &[[f32; 3]], polys: impl Iterator<Item = &'a [u16]>) -> f32 {
+    let tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])).abs() * 0.5;
+    polys
+        .map(|p| {
+            let v = |i: usize| vertices[p[i] as usize];
+            (2..p.len()).map(|i| tri(v(0), v(i - 1), v(i))).sum::<f32>()
+        })
+        .sum()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

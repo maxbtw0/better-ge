@@ -27,13 +27,15 @@ pub enum AttrTab {
     Camera,
     Form,
     Light,
+    NavMesh,
     RigidBody,
     Visibility,
     User,
 }
 
 impl AttrTab {
-    const ALL: [AttrTab; 7] = [AttrTab::Transform, AttrTab::RigidBody, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::Visibility, AttrTab::User];
+    const ALL: [AttrTab; 8] =
+        [AttrTab::Transform, AttrTab::RigidBody, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::NavMesh, AttrTab::Visibility, AttrTab::User];
 
     fn label(self) -> &'static str {
         match self {
@@ -41,6 +43,7 @@ impl AttrTab {
             AttrTab::Camera => "Kamera",
             AttrTab::Form => "Form",
             AttrTab::Light => "Licht",
+            AttrTab::NavMesh => "Nav Mesh",
             AttrTab::RigidBody => "Rigid Body",
             AttrTab::Visibility => "Sichtbarkeit Bedingungen",
             AttrTab::User => "Benutzerattribute",
@@ -209,13 +212,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
         return;
     }
     if is_node {
-        let all = |k| edit_nodes(map, &node).iter().all(|&n| map.kind(n) == k);
-        let (cameras, lights) = (all(NodeKind::Camera), all(NodeKind::Light));
+        let kind = map.kind(node);
+        let kind = edit_nodes(map, &node).iter().all(|&n| map.kind(n) == kind).then_some(kind);
         let rigid = map.is_rigid_body(node);
-        st.tab = visible_tab(st.tab, cameras, lights, rigid);
+        st.tab = visible_tab(st.tab, kind, rigid);
         ui.horizontal_wrapped(|ui| {
             for t in AttrTab::ALL {
-                if visible_tab(t, cameras, lights, rigid) != t {
+                if visible_tab(t, kind, rigid) != t {
                     continue;
                 }
                 ui.selectable_value(&mut st.tab, t, t.label());
@@ -232,6 +235,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Camera => camera_tab(ui, map, node),
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
                     AttrTab::Light => light_tab(ui, map, node, st.shadow_view),
+                    AttrTab::NavMesh => nav_mesh_tab(ui, map, node, theme),
                     AttrTab::RigidBody => rigid_only(map, node, |map| rigid_body_tab(ui, st, map, node, theme)),
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
@@ -243,15 +247,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
     });
 }
 
-/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ statt „Form“ (wie GE);
-/// „Rigid Body“ nur, solange der primäre Knoten ein Rigid Body ist.
-pub fn visible_tab(tab: AttrTab, cameras: bool, lights: bool, rigid: bool) -> AttrTab {
+/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ und Navigationsmeshes „Nav Mesh“ statt
+/// „Form“ (wie GE); „Rigid Body“ nur, solange der primäre Knoten ein Rigid Body ist. `kind` ist die gemeinsame Art der Auswahl.
+pub fn visible_tab(tab: AttrTab, kind: Option<NodeKind>, rigid: bool) -> AttrTab {
+    let own = match kind {
+        Some(NodeKind::Camera) => AttrTab::Camera,
+        Some(NodeKind::Light) => AttrTab::Light,
+        Some(NodeKind::NavigationMesh) => AttrTab::NavMesh,
+        _ => AttrTab::Form,
+    };
     match tab {
         AttrTab::RigidBody if !rigid => AttrTab::Transform,
-        AttrTab::Camera if !cameras => AttrTab::Transform,
-        AttrTab::Light if !lights => AttrTab::Transform,
-        AttrTab::Form if cameras => AttrTab::Camera,
-        AttrTab::Form if lights => AttrTab::Light,
+        AttrTab::Form => own,
+        AttrTab::Camera | AttrTab::Light | AttrTab::NavMesh if tab != own => AttrTab::Transform,
         t => t,
     }
 }
@@ -915,6 +923,21 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     }
 }
 
+fn nav_mesh_tab(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, theme: &Theme) {
+    let Some(mesh) = map.navmesh(node).filter(|m| !m.polys.is_empty()) else {
+        ui.label("Leer: Dieses Navigationsmesh hat keine Polygone.");
+        ui.label(RichText::new("Unter Einfügen → Navigations Mesh… mit „Aktualisieren“ neu berechnen.").small().color(theme.text_weak.c()));
+        return;
+    };
+    grid(ui, "attr-navmesh", |ui| {
+        readonly(ui, "Eckpunkte", mesh.vertices.len().to_string(), theme);
+        readonly(ui, "Nodes (Polygone)", mesh.polys.len().to_string(), theme);
+        readonly(ui, "Gitter Zellengröße (m)", scene::math::fmt_g(mesh.cell_size), theme);
+        readonly(ui, "Gitter Zellenhöhe (m)", scene::math::fmt_g(mesh.cell_height), theme);
+        readonly(ui, "Fläche (m²)", format!("{:.1}", scene::navmesh::area(mesh)), theme);
+    });
+}
+
 const NAV_MESH_MASK: &str = "buildNavMeshMask";
 
 fn nav_mesh_mask_row(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId) {
@@ -1220,15 +1243,17 @@ mod tests {
 
 #[cfg(test)]
 mod light_tab_tests {
-    use super::{visible_tab, AttrTab};
+    use super::{visible_tab, AttrTab, NodeKind};
 
     #[test]
     fn lights_show_the_light_tab_instead_of_form() {
-        assert_eq!(visible_tab(AttrTab::Form, false, true, false), AttrTab::Light);
-        assert_eq!(visible_tab(AttrTab::Light, false, false, false), AttrTab::Transform);
-        assert_eq!(visible_tab(AttrTab::Light, false, true, false), AttrTab::Light);
-        assert_eq!(visible_tab(AttrTab::Form, true, false, false), AttrTab::Camera);
-        assert_eq!(visible_tab(AttrTab::Form, false, false, false), AttrTab::Form);
+        assert_eq!(visible_tab(AttrTab::Form, Some(NodeKind::Light), false), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Light, None, false), AttrTab::Transform);
+        assert_eq!(visible_tab(AttrTab::Light, Some(NodeKind::Light), false), AttrTab::Light);
+        assert_eq!(visible_tab(AttrTab::Form, Some(NodeKind::Camera), false), AttrTab::Camera);
+        assert_eq!(visible_tab(AttrTab::Form, None, false), AttrTab::Form);
+        assert_eq!(visible_tab(AttrTab::Form, Some(NodeKind::NavigationMesh), false), AttrTab::NavMesh);
+        assert_eq!(visible_tab(AttrTab::NavMesh, Some(NodeKind::Shape), false), AttrTab::Transform);
     }
 }
 
@@ -1239,8 +1264,8 @@ mod rigid_body_tests {
 
     #[test]
     fn rigid_tab_only_for_rigid_bodies() {
-        assert_eq!(visible_tab(AttrTab::RigidBody, false, false, false), AttrTab::Transform);
-        assert_eq!(visible_tab(AttrTab::RigidBody, false, false, true), AttrTab::RigidBody);
+        assert_eq!(visible_tab(AttrTab::RigidBody, None, false), AttrTab::Transform);
+        assert_eq!(visible_tab(AttrTab::RigidBody, None, true), AttrTab::RigidBody);
     }
 
     #[test]

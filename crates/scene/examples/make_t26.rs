@@ -71,12 +71,7 @@ fn navigation(out: &Path, name: &str, mask: u32) -> Result<()> {
     map.execute(Command::Rename { node: floor, name: "floor".into() })?;
     set(&mut map, floor, "buildNavMeshMask", "0x2")?;
     add_obstacles(&mut map, None, true)?;
-    let area = |m: &shapes::NavMesh| {
-        let p = |i: u16| m.vertices[i as usize];
-        let ring = |v: &[u16]| (0..v.len()).map(|i| (p(v[i]), p(v[(i + 1) % v.len()]))).map(|(a, b)| a[0] * b[2] - b[0] * a[2]).sum::<f32>().abs() / 2.0;
-        m.polys.iter().map(|p| ring(&p.vertices)).sum::<f32>()
-    };
-    let original = area(map.navmesh(target).ok_or("Original fehlt")?);
+    let original = scene::navmesh::area(map.navmesh(target).ok_or("Original fehlt")?);
     // Schwein wie im Spiel. Bereiche ab 8 m², damit die Oberseiten der Blöcke wegfallen, der Boden aber bleibt
     let params = Animal::find("PIG").ok_or("Vorlage")?.params(Params { min_region_size: 8.0, ..Params::default() });
     let mesh = map.navmesh_geometry(&Sources { mask, terrain: None, roots: vec![] }, Some(target))?.build(&params)?;

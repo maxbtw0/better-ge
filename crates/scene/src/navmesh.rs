@@ -120,6 +120,11 @@ impl Animal {
     }
 }
 
+/// Begehbare Fläche in m², im lokalen Maß des Nodes.
+pub fn area(mesh: &shapes::NavMesh) -> f32 {
+    navmesh::area(&mesh.vertices, mesh.polys.iter().map(|p| p.vertices.as_slice()))
+}
+
 impl MapDocument {
     /// Navigationsmesh-Entity eines Nodes.
     pub fn navmesh(&self, node: NodeId) -> Option<&shapes::NavMesh> {
