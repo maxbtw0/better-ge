@@ -382,7 +382,7 @@ fn get_data_planes(py: Python<'_>) -> PyResult<Py<PyAny>> {
         let plane = |d: &PlaneDef| {
             json!({
                 "id": d.file_id, "name": d.name, "file": d.disk_filename(), "channels": d.num_channels, "typeChannels": d.type_index_channels,
-                "kind": match d.kind { PlaneKind::Info => "info", PlaneKind::Detail => "detail", PlaneKind::Foliage => "foliage" },
+                "kind": match d.kind { PlaneKind::Info => "info", PlaneKind::Detail => "detail", PlaneKind::Foliage => "foliage", PlaneKind::Mask => "mask" },
                 "groups": d.groups.iter().map(group).collect::<Vec<_>>(), "foliageTypes": d.foliage_types,
             })
         };

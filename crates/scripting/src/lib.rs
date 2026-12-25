@@ -253,6 +253,17 @@ pub fn run(script: &Script, ctx: Context<'_>) -> Result<RunOutput, RunError> {
     })
 }
 
+/// Führt das Python-Skript einer Platzierungsregel aus (`rule.python`, relativ zur Map), auch aus einem laufenden Skript
+/// heraus. Das Skript bekommt Maske und Zusammenstellung über `ge.getPlacementRule()`.
+pub fn run_placement_rule(ctx: Context<'_>, rule: &scene::procedural::Rule, options: &scene::procedural::PlaceOptions) -> Result<RunOutput, RunError> {
+    let file = rule.python.as_deref().unwrap_or_default();
+    let path = ctx.map.resolve_path(file);
+    let error = |e: String| RunError { message: e, lines: Vec::new() };
+    let source = std::fs::read_to_string(&path).map_err(|e| error(format!("{} lässt sich nicht lesen: {e}", path.display())))?;
+    let script = Script { name: rule.preset.name.clone(), ..Script::from_source(source, file, Some(path)) };
+    api::procedural::with_rule(rule, options, || run(&script, ctx))
+}
+
 /// Eine Sitzung behält Python-Variablen, aber keine Referenz auf das geöffnete Dokument.
 #[derive(Default)]
 pub struct Console {
@@ -348,7 +359,23 @@ fn transaction(ctx: Context<'_>, name: &str, run: impl FnOnce() -> Result<RunOut
 fn exec(run: impl FnOnce(Python<'_>, &Bound<'_, PyModule>) -> PyResult<()>) -> Result<RunOutput, RunError> {
     // sys.stdout und sys.stderr sind prozessweit, auch wenn Python den GIL freigibt.
     static OUTPUT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    thread_local!(static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            RUNNING.set(false);
+        }
+    }
+    if RUNNING.get() {
+        // Skript im Skript (`ge.runPlacementRules`): `print` landet in der Ausgabe des äußeren.
+        return Python::attach(|py| match run(py, &py.import("builtins").map_err(|e| py_error(py, e, Vec::new()))?) {
+            Err(e) if !e.is_instance_of::<pyo3::exceptions::PySystemExit>(py) => Err(py_error(py, e, Vec::new())),
+            _ => Ok(RunOutput::default()),
+        });
+    }
     let _guard = OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    RUNNING.set(true);
+    let _done = Done;
     Python::attach(|py| capture(py, || run(py, &py.import("builtins")?)))
 }
 

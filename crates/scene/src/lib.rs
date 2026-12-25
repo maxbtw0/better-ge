@@ -65,6 +65,7 @@ pub mod spline_tools;
 pub mod terrain_edit;
 pub mod brush;
 pub mod placeable;
+pub mod procedural;
 pub mod river;
 pub mod roads;
 

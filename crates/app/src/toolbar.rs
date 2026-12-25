@@ -116,7 +116,7 @@ impl ToolbarItem {
         }
     }
 
-    /// Reiter des Pinsel-Fensters (`None`: kein Pinsel bzw. noch nicht umgesetzt).
+    /// Pinsel hinter dem Eintrag.
     pub fn brush_tab(self) -> Option<crate::terrain_brush::BrushTab> {
         use crate::terrain_brush::BrushTab;
         match self {
@@ -124,6 +124,7 @@ impl ToolbarItem {
             PaintTexture => Some(BrushTab::Texture),
             PaintFoliage => Some(BrushTab::Foliage),
             PaintInfoLayer => Some(BrushTab::Info),
+            PaintPlacement => Some(BrushTab::Placement),
             _ => None,
         }
     }
@@ -223,9 +224,8 @@ impl ToolbarContext {
             Undo => self.undo.is_some(),
             Redo => self.redo.is_some(),
             GizmoAll | GizmoMove | GizmoRotate | GizmoScale | GizmoSpace | Snap => self.has_map,
-            PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer => self.has_map && !self.loading,
+            PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer | PaintPlacement => self.has_map && !self.loading,
             TransferAttributes => self.has_map && (self.has_selection || self.transfer),
-            PaintPlacement => false,
         }
     }
 
@@ -263,9 +263,7 @@ impl ToolbarContext {
     }
 
     fn disabled_tooltip(&self, item: ToolbarItem) -> String {
-        let why = if item == PaintPlacement {
-            "kommt später"
-        } else if self.loading {
+        let why = if self.loading {
             "Map wird geladen"
         } else if matches!(item, Undo | Redo) && self.has_map {
             "nichts zu tun"
@@ -400,7 +398,7 @@ mod tests {
         ctx.undo = Some("Löschen".into());
         assert!(ctx.enabled(Undo) && !ctx.enabled(Redo));
         assert!(ctx.enabled(PaintTerrain) && ctx.enabled(PaintFoliage), "Pinsel mit Map");
-        assert!(!ctx.enabled(PaintPlacement), "Prozedurale Platzierung folgt später");
+        assert!(ctx.enabled(PaintPlacement));
         ctx.brush = Some(crate::terrain_brush::BrushTab::Foliage);
         assert!(ctx.selected(PaintFoliage) && !ctx.selected(PaintTerrain));
         ctx.loading = true;

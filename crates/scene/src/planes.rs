@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
-use terrain::{Gdm, GdmChunkCache, Grle};
+use terrain::{Gdm, GdmChunkCache, Grid, Grle};
 
 use crate::document::MapDocument;
 use crate::NodeId;
@@ -22,6 +22,8 @@ pub enum PlaneKind {
     Foliage,
     /// `<InfoLayer>` → GRLE.
     Info,
+    /// Maske der prozeduralen Platzierung (`<Mask>`, Blockmaske) → PNG, 8 Bit grau.
+    Mask,
 }
 
 /// Eine Kanalgruppe (`<Group name firstChannel numChannels>` mit `<Option value name>`).
@@ -53,7 +55,11 @@ pub struct PlaneDef {
 impl PlaneDef {
     /// Dateiendung auf der Platte (`.png` in der i3d → `.gdm`/`.grle`) [V mapUS].
     pub fn disk_filename(&self) -> String {
-        let ext = if self.kind == PlaneKind::Info { "grle" } else { "gdm" };
+        let ext = match self.kind {
+            PlaneKind::Info => "grle",
+            PlaneKind::Mask => return self.filename.clone(),
+            _ => "gdm",
+        };
         Path::new(&self.filename).with_extension(ext).to_string_lossy().replace('\\', "/")
     }
 
@@ -67,6 +73,7 @@ impl PlaneDef {
 pub enum PlaneImage {
     Gdm(Gdm),
     Grle(Grle),
+    Gray(Grid<u8>),
 }
 
 impl PlaneImage {
@@ -74,24 +81,28 @@ impl PlaneImage {
         match self {
             PlaneImage::Gdm(g) => g.size(),
             PlaneImage::Grle(g) => g.header.width,
+            PlaneImage::Gray(g) => g.width,
         }
     }
     pub fn height(&self) -> usize {
         match self {
             PlaneImage::Gdm(g) => g.size(),
             PlaneImage::Grle(g) => g.header.height,
+            PlaneImage::Gray(g) => g.height,
         }
     }
     pub fn get(&self, x: usize, y: usize) -> u32 {
         match self {
             PlaneImage::Gdm(g) => g.get(x, y),
             PlaneImage::Grle(g) => g.get(x, y) as u32,
+            PlaneImage::Gray(g) => g.data[y * g.width + x] as u32,
         }
     }
     pub fn set(&mut self, x: usize, y: usize, v: u32) {
         match self {
             PlaneImage::Gdm(g) => g.set(x, y, v),
             PlaneImage::Grle(g) => g.set(x, y, v as u8),
+            PlaneImage::Gray(g) => g.data[y * g.width + x] = v as u8,
         }
     }
     pub fn get_bits(&self, x: usize, y: usize, first: u32, num: u32) -> u32 {
@@ -236,7 +247,8 @@ impl MapDocument {
         if missing.is_empty() {
             return Ok(());
         }
-        let (defs, base) = (self.plane_defs(), self.base_dir());
+        let (mut defs, base) = (self.plane_defs(), self.base_dir());
+        defs.extend(self.mask_defs());
         let read = |&file_id: &u32| {
             let def = defs.iter().find(|d| d.file_id == file_id).ok_or_else(|| SceneError::Invalid(format!("keine Data Plane mit fileId {file_id}")))?;
             let path = self.plane_path(&base, def);
@@ -244,6 +256,7 @@ impl MapDocument {
             let bad = |e: terrain::Error| SceneError::Invalid(format!("{}: {e}", path.display()));
             let (image, cache) = match def.kind {
                 PlaneKind::Info => (PlaneImage::Grle(Grle::decode(&bytes).map_err(bad)?), None),
+                PlaneKind::Mask => (PlaneImage::Gray(terrain::png_io::read_weight(std::io::Cursor::new(&bytes[..])).map_err(bad)?), None),
                 _ => {
                     let (g, c) = Gdm::decode_with_cache(&bytes).map_err(bad)?;
                     (PlaneImage::Gdm(g), Some(c))
@@ -325,6 +338,11 @@ impl MapDocument {
                 (PlaneImage::Gdm(g), Some(c)) => g.encode_with_cache(c),
                 (PlaneImage::Gdm(g), None) => g.encode(),
                 (PlaneImage::Grle(g), _) => g.encode().map_err(|e| SceneError::Invalid(format!("{}: {e}", target.display())))?,
+                (PlaneImage::Gray(g), _) => {
+                    let mut bytes = Vec::new();
+                    terrain::png_io::write_weight(&mut bytes, g).map_err(|e| SceneError::Invalid(format!("{}: {e}", target.display())))?;
+                    bytes
+                }
             };
             if let Some(dir) = target.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;

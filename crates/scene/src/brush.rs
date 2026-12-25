@@ -457,7 +457,7 @@ impl MapDocument {
     }
 
     /// Maske „darf malen“ je Texel von `rect` in `m` (lädt die Plane der Bedingung).
-    fn filter_mask(&mut self, f: &PaintFilter, m: &RasterMap, rect: [usize; 4]) -> Result<Option<Vec<bool>>> {
+    pub(crate) fn filter_mask(&mut self, f: &PaintFilter, m: &RasterMap, rect: [usize; 4]) -> Result<Option<Vec<bool>>> {
         if f.is_empty() {
             return Ok(None);
         }

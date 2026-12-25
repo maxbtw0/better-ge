@@ -639,3 +639,26 @@ python research/navmesh/run_ge.py tests/T27_ge_create/better_ge 50
 - Manipulator mit allen Attributen erhalten ✅ (mit 8-Bit-PNG dagegen gelöscht)
 
 **Offen:** Wo der GE eine mit Einfg neu eingefügte Reihe genau hinlegt.
+
+## T28 – Prozedurale Platzierung (GE 10.0.14, 2026-12-25)
+
+`tests/T28_procedural/procedural.i3d`: mapUS-Terrain ohne Gebäude, Bäume und Bewuchs, alle beschreibbaren Pfade lokal. Vier
+Masken mit Regeln um x −700, z −650: Mischwald, Wiese, Sperrtest (vier Felder: frei, Textur, Foliage, Bäume gesperrt) und
+eine Regel mit eigenem Python-Skript (`placementScripts/baumreihen.py`). Format:
+[i3d-scene.md](format/i3d-scene.md) (Prozedurale Platzierung). Die Basegame-Regel `GEN_Roads` fehlt absichtlich, sie
+schreibt PNGs ins Spiel.
+
+```
+cargo run --release -p scene --example make_t28
+python research/navmesh/run_ge.py tests/T28_procedural/ge 60
+```
+
+**Rückweg** (im GE geladen und gespeichert, `ge/nav.i3d`):
+- lädt ohne Fehler im Log, Masken, Typen, Objekte, Regeln und platzierte Bäume bleiben erhalten ✅
+- eigene Attribute an `<Rule>` verwirft der GE, zusätzliche Skript-Argumente behält er ✅ → Better GE nutzt Argumente
+- Regel mit Python-Verweis und leerer Objektliste bleibt erhalten ✅
+
+**Offen (im GE anzusehen):**
+1. Pinsel → „Prozedurale Platzierung“ → „Ausführen von Regeln“: füllt der GE Wald und Wiese mit denselben Arten?
+2. Sperrtest-Felder (z −540, von x −760 nach −640): fehlen dort nacheinander nichts, Textur, Foliage, Bäume? Das bestätigt
+   die Bits der Blockmaske.

@@ -79,6 +79,7 @@ mod script_windows;
 mod scripts;
 mod skinning;
 mod settings;
+mod procedural;
 mod terrain_brush;
 mod terrain_decals;
 mod terrain_tex;

@@ -26,9 +26,12 @@ pub enum BrushTab {
     Foliage,
     Info,
     Mesh,
+    /// Eigenes Fenster „Prozedurale Platzierung“ ([`crate::procedural`]).
+    Placement,
 }
 
 impl BrushTab {
+    /// Reiter im Fenster „Terrain Brushes“.
     pub const ALL: [BrushTab; 5] = [BrushTab::Height, BrushTab::Texture, BrushTab::Foliage, BrushTab::Info, BrushTab::Mesh];
 
     pub fn label(self) -> &'static str {
@@ -38,6 +41,15 @@ impl BrushTab {
             BrushTab::Foliage => "Foliage",
             BrushTab::Info => "Info",
             BrushTab::Mesh => "Mesh",
+            BrushTab::Placement => "Prozedurale Platzierung",
+        }
+    }
+
+    /// Fenster, zu dem der Pinsel gehört; ohne dieses Fenster malt er nicht.
+    pub fn window(self) -> crate::workspace::Tab {
+        match self {
+            BrushTab::Placement => crate::workspace::Tab::Placement,
+            _ => crate::workspace::Tab::TerrainBrushes,
         }
     }
 
@@ -54,6 +66,7 @@ impl BrushTab {
             BrushTab::Foliage => "Foliage malen",
             BrushTab::Info => "Info-Layer malen",
             BrushTab::Mesh => "Meshes malen",
+            BrushTab::Placement => "Prozedurale Platzierung",
         }
     }
 }
@@ -378,6 +391,7 @@ pub struct BrushConfig {
     pub info_opts: InfoOptions,
     pub mesh_opts: MeshOptions,
     pub presets: Vec<BrushPreset>,
+    pub procedural: crate::procedural::ProceduralConfig,
 }
 
 impl Default for BrushConfig {
@@ -393,6 +407,7 @@ impl Default for BrushConfig {
             info_opts: InfoOptions::default(),
             mesh_opts: MeshOptions::default(),
             presets: Vec::new(),
+            procedural: Default::default(),
         }
     }
 }
@@ -464,6 +479,7 @@ pub struct BrushState {
     pub preset_new: Option<String>,
     /// Info-Layer (fileId), der sich nicht laden ließ – nicht in jedem Bild erneut versuchen.
     info_failed: Option<u32>,
+    pub procedural: crate::procedural::ProceduralState,
 }
 
 /// Was die Maustasten im Malmodus tun (für die Kameranavigation): `true` = Taste gehört dem Pinsel.
@@ -560,7 +576,12 @@ impl BrushState {
             if let Some(button) = (0..3).find(|&k| pressed[k] && b.buttons[k] != ButtonOp::Camera) {
                 if let Some(h) = self.hover {
                     let p = Vec2::new(h.x, h.z);
-                    o.map.begin_stroke(tab.stroke_label());
+                    let label = match tab {
+                        BrushTab::Placement => crate::procedural::ProceduralState::stroke_label(self.cfg.procedural.mode),
+                        _ => tab.stroke_label(),
+                    };
+                    o.map.begin_stroke(label);
+                    self.procedural.begin();
                     let mut s = ActiveStroke { button, tab, last: p, last_time: now, reported: false, placed: Vec::new(), target: None };
                     if tab == BrushTab::Mesh {
                         self.mesh_begin(o, &mut s);
@@ -596,8 +617,12 @@ impl BrushState {
 
     /// Strich abschließen (ein Undo-Schritt).
     pub fn finish(&mut self, o: &mut OpenMap) {
-        if self.stroke.take().is_some() {
+        if let Some(s) = self.stroke.take() {
             o.map.end_stroke();
+            // Eine Fehlermeldung des Strichs bleibt stehen.
+            if let (BrushTab::Placement, false, Some(result)) = (s.tab, s.reported, self.procedural.end()) {
+                self.message.0 = Some(result);
+            }
         }
     }
 
@@ -608,7 +633,8 @@ impl BrushState {
         let b = self.cfg.brush(tab).clone();
         let pen = self.cfg.pen.clone();
         let spacing = (pen.size * 0.25).max(0.1);
-        let n = ((to - from).length() / spacing).ceil().max(1.0) as usize;
+        // Die Platzierung rechnet den ganzen Zug auf einmal.
+        let n = if tab == BrushTab::Placement { 1.0 } else { (to - from).length() / spacing }.ceil().max(1.0) as usize;
         let op = b.buttons[button];
         for k in 1..=n {
             let c = if n == 1 { to } else { from.lerp(to, k as f32 / n as f32) };
@@ -631,7 +657,10 @@ impl BrushState {
                     only_add: b.noise.only_add,
                 }),
             };
-            let r = self.dab(o, tab, op, &dab);
+            let r = match tab {
+                BrushTab::Placement => self.procedural.dab(&self.cfg.procedural, o, dab.brush, from, to, op != ButtonOp::Remove),
+                _ => self.dab(o, tab, op, &dab),
+            };
             if let Err(e) = r {
                 let s = self.stroke.as_mut().expect("Strich");
                 if !s.reported {
@@ -699,6 +728,7 @@ impl BrushState {
                 o.map.brush_plane(dab, &paint, paint_op, &PaintFilter::default()).map(|_| ()).map_err(err)
             }
             BrushTab::Mesh => self.mesh_dab(o, dab, add),
+            BrushTab::Placement => unreachable!("rechnet ganze Züge, siehe apply"),
         }
     }
 
@@ -775,6 +805,7 @@ impl BrushState {
                     format!("{} Vorlage(n) aus der Auswahl übernommen", self.mesh_templates.len())
                 })
             }
+            BrushTab::Placement => None,
         };
         match msg {
             Some(m) => {
@@ -816,6 +847,7 @@ impl BrushState {
         self.state_names.clear();
         self.message.0 = None;
         self.info_failed = None;
+        self.procedural.reset();
     }
 
     /// Der gewählte Info-Layer wird im Viewport eingefärbt.
@@ -825,6 +857,11 @@ impl BrushState {
 
     /// Vor dem Zeichnen: den angezeigten Info-Layer laden, damit er sofort nach dem Auswählen sichtbar ist.
     pub fn prepare(&mut self, o: &mut OpenMap) {
+        if self.window_open && self.cfg.tab == BrushTab::Placement {
+            if let Err(e) = self.procedural.prepare(&self.cfg.procedural, &mut o.map) {
+                self.message.fail(e);
+            }
+        }
         if !self.shows_info() {
             return;
         }
@@ -956,6 +993,9 @@ impl BrushState {
         if self.shows_info() {
             paint_info(painter, o, view, &self.cfg.info_opts, self.hover);
         }
+        if self.cfg.tab == BrushTab::Placement {
+            self.procedural.paint(&self.cfg.procedural, painter, o, view, self.hover);
+        }
         if !self.active {
             return;
         }
@@ -1062,6 +1102,15 @@ pub fn info_target(map: &scene::MapDocument, layer: &str, group: &str) -> Option
 /// Info-Layer-Werte rund um den Pinsel (ohne Pinsel auf dem Terrain: um die Bildmitte) einfärben.
 fn paint_info(painter: &egui::Painter, o: &OpenMap, view: &View, opts: &InfoOptions, hover: Option<Vec3>) {
     let Some((fid, first, num)) = info_target(&o.map, &opts.layer, &opts.group) else { return };
+    paint_plane(painter, o, view, fid, hover, |v| {
+        let v = (v >> first) & terrain::grid::bit_mask(num);
+        let alpha = if v == opts.value { 0.45 } else { 0.22 };
+        (v > 0).then(|| crate::field_overlay::farmland_color(v).gamma_multiply(alpha))
+    });
+}
+
+/// Färbt eine geladene Data Plane rund um den Pinsel nach ihren Werten ein.
+pub fn paint_plane(painter: &egui::Painter, o: &OpenMap, view: &View, fid: u32, hover: Option<Vec3>, color: impl Fn(u32) -> Option<Color32>) {
     let (Some(img), Some(geo)) = (o.map.plane(fid), o.map.terrain_geo()) else { return };
     let m = sb::RasterMap::texels(geo, img.width(), img.height());
     let t = o.terrain.as_deref();
@@ -1077,8 +1126,6 @@ fn paint_info(painter: &egui::Painter, o: &OpenMap, view: &View, opts: &InfoOpti
     let height = |x, z| t.and_then(|t| t.height_at_world(x, z)).unwrap_or(center.y) + 0.12;
     crate::field_overlay::paint_terrain_cells(painter, view, center, cell, R, height, |p| {
         let (px, py) = m.texel(p)?;
-        let v = img.get_bits(px, py, first, num);
-        let alpha = if v == opts.value { 0.45 } else { 0.22 };
-        (v > 0).then(|| crate::field_overlay::farmland_color(v).gamma_multiply(alpha))
+        color(img.get(px, py))
     });
 }

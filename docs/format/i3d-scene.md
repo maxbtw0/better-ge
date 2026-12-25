@@ -332,6 +332,23 @@ Fehler (T2). Zusatz „(Scale: x,y,z)“, wenn die Kollision nicht Skalierung 1 
   Stempel und Spline-Oberflächen ohne messbare Wirkung, Glätten verschob das ganze Terrain um 2 Pixel. Better GE wendet
   ihn deshalb nicht an.
 
+### Prozedurale Platzierung (GE 10.0.14, T28)
+Code: `crates/scene/src/procedural/`.
+- `<ProceduralPlacementMasks blockMaskFileId>` steht im Terrain nach `<Layers>`, je Maske `<Mask name fileId/>` [V mapUS].
+  Masken sind 8-Bit-Graustufen-PNGs. Bits der Blockmaske: 1 Textur, 2 Foliage, 4 Mesh [H].
+- `<ProceduralPlacement>` steht nach `<Scene>` [V]: `<Types>` (Mindestabstand je Typenpaar), `<Objects>`
+  (`reference` mit `fileId`, `terrainFoliage` mit `foliageTypeName` und `channels` = Typindex | Zustand << Typbits),
+  `<Rules>` in Ausführungsreihenfolge. Texturen nennt die Regel direkt über den Namen des (Combined)Layers.
+- Der GE wählt je Texel ein Objekt der ganzen Regel. Ein Preset mit Bäumen, Foliage und Texturen wird deshalb zu bis zu
+  drei `<Rule>`s (`…_Texture`, `…_Foliage`, `…_Trees`).
+- Beim Speichern verwirft der GE unbekannte Attribute an `<Rule>`, behält aber zusätzliche `<Arg>` im `<Script>` [V T28].
+  Dort stehen `betterGEGroup`, `betterGEDensity`, `betterGEPatch` und `betterGESeed`. Für das Lua-Skript sind sie
+  unbenutzte Variablen, der GE platziert also immer mit voller Dichte.
+- Eigene Python-Regeln: `betterGEPython` = Pfad relativ zur Map (`placementScripts/*.py`). `Script` bleibt
+  `scatterInMask.lua`, damit der GE die Regel ohne Fehler lädt und erhält [V T28]; dort läuft die normale Verteilung.
+- `scaleMin`/`scaleMax` lässt der GE bei Foliage und Texturen weg, `fileId`s nummeriert er neu [V T28].
+- Platzierte i3ds: `<ReferenceNode>` in der TransformGroup `procGenGroup` [V mapAS, mapEU].
+
 ## Undo/Redo-Mechanik (Implementierung)
 Jede Änderung speichert die Arena-Slots, die sie berührt (Element, Text-/Whitespace-Knoten des Elternelements,
 Teilbaum), vor und nach der Änderung (`i3dxml::RawNode`). Undo/Redo schreiben diese Slots zurück → das Dokument ist

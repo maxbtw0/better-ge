@@ -95,6 +95,16 @@
 //! | Optionen: Streifen | `splines` (Node oder Liste, ohne = ganze Karte), `inner`/`outer` = Abstand von der Spline in m, `side` (`both`/`left`/`right`), `fray` = Rand um so viele Meter ausfransen |
 //! | Optionen: Zufall | `share=(von, bis)` zwischen 0 und 1 = Anteil der Fläche, `patch` = Fleckgröße in m (0 = einzelne Texel), `seed`; aneinandergrenzende `share` mit gleichem `seed` und `patch` überdecken sich nicht |
 //! | Optionen: Einschränkung | `onPlane`/`notOnPlane` = `[(plane, group, value), …]` (alle müssen bzw. keine darf gelten; ohne `group` heißt `value=None`: nicht 0), `slope`, `onTexture`, `onFoliage` wie beim Pinsel |
+//! | **Prozedurale Platzierung** | `preset` = Liste von Einträgen oder dict mit `items`, `name`, `density` und `patch` (je dict mit `trees`/`foliage`/`textures`; Prozent bzw. Fleckgröße in m), `slope=(von, bis)`, `seed`. Eintrag: `{"file": "$data/…i3d", "percent": 60, "spacing": 6, "scale": (0.9, 1.1)}`, `{"foliage": name, "state": 1, "percent": 40}` oder `{"texture": name, "percent": 30}` (auch CombinedLayer); Anteile gelten je Art |
+//! | `placeProcedural(preset, points, radius, hardness=1, connect=False, target=None, fields=False, replaceFoliage=True, remove=False)` | ohne Maske verteilen; Bäume kommen in die TransformGroup `target` (`procGenGroup`), `fields=True` platziert auch auf Feldern, `remove=True` entfernt. Gibt dict mit `trees`, `removedTrees`, `foliage`, `textures`, `skipped` zurück |
+//! | `getPlacementTrees()` | Bäume des Basegames als dicts mit `file`, `label`, `species` |
+//! | `getPlacementMasks()`, `createPlacementMask(name)`, `deletePlacementMask(name)`, `paintPlacementMask(name, points, radius, remove=False, hardness=1, connect=False)` | Masken wie im GE; Löschen nimmt auch ihre Regeln mit |
+//! | `getPlacementRules()`, `createPlacementRule(mask, preset=None, python=None)`, `setPlacementRule(index, mask=None, preset=None, enabled=None, python=None)`, `deletePlacementRule(index)` | Regeln in Ausführungsreihenfolge, `index` ab 0; `python` = eigenes Skript neben der Map (`""` entfernt es) |
+//! | `runPlacementRules(clear=True, target=None, fields=False)` | alle eingeschalteten Regeln ausführen; `clear` räumt vorher in ihren Masken auf |
+//! | `scatterInMask(preset, mask, target=None, fields=None)` | Maske nach Prozenten füllen, ganz ohne Regel; Ergebnis wie bei `placeProcedural` |
+//! | `placeTreesAt(preset, points, target=None)` | an jeden Punkt genau ein Baum bzw. Objekt, die Art nach Prozenten gewählt; Dichte, Abstand und Sperren gelten hier nicht. Gibt die Anzahl zurück |
+//! | `getPlacementMaskAt(mask, x, z)`, `getPlacementMaskPoints(mask, spacing, jitter=1, seed=1)` | Stärke 0–1; zufällig verstreute `[(x, z), …]` in der Maske, je Rasterzelle der Größe `spacing` höchstens ein Punkt (`jitter=0`: gerades Raster) |
+//! | `getPlacementRule()` | nur im Python-Skript einer Regel: dict mit `name`, `mask`, `preset` (Zusammenstellung aus dem Fenster) und `target`. Was in die TransformGroup `target` kommt, räumt der nächste Lauf wieder weg |
 //! | **Felder und Dateien** | |
 //! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
@@ -194,6 +204,8 @@ mod meshes;
 mod navmeshes;
 mod placeables;
 mod objects;
+#[allow(non_snake_case)]
+pub(crate) mod procedural;
 #[allow(non_snake_case)]
 mod splines;
 #[allow(non_snake_case)]
@@ -1188,6 +1200,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     meshes::register(&m)?;
     navmeshes::register(&m)?;
     areas::register(&m)?;
+    procedural::register(&m)?;
     fields::register(&m)?;
     checks::register(&m)?;
     placeables::register(&m)?;

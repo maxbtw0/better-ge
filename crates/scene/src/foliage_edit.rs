@@ -209,7 +209,7 @@ impl MapDocument {
                 terrain::GdmImage::U16(g) => g.data.par_chunks(BLOCK).map(|b| count(&mut b.iter().map(|&v| v as u32))).collect(),
                 terrain::GdmImage::U32(g) => g.data.par_chunks(BLOCK).map(|b| count(&mut b.iter().copied())).collect(),
             },
-            PlaneImage::Grle(_) => Vec::new(),
+            PlaneImage::Grle(_) | PlaneImage::Gray(_) => Vec::new(),
         };
         Ok((1..=types).map(|t| blocks.iter().map(|b| b[t]).sum()).collect())
     }

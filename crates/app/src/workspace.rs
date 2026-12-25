@@ -48,6 +48,8 @@ pub enum Tab {
     MapPlaceables,
     /// Uhrzeit, Jahreszeit und Wetter der Ansicht, Voreinstellungen der environment.xml.
     Environment,
+    /// Bäume, Foliage und Texturen nach Prozentanteilen malen, frei oder mit Masken.
+    Placement,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -88,15 +90,15 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 22] = [
+    pub const MENU: [Tab; 23] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::PlaceableToolkit, Tab::MapPlaceables, Tab::VehicleToolkit,
+        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::Placement, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::PlaceableToolkit, Tab::MapPlaceables, Tab::VehicleToolkit,
     ];
 
     /// Kategorien im Menü „Fenster“ (leer = Standardfenster oben im Menü). Ein Fenster kann unter mehreren stehen.
     pub fn categories(self) -> &'static [WindowCategory] {
         match self {
-            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::Environment | Tab::MapCheck => &[WindowCategory::Map],
+            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::Placement | Tab::GroundTextures | Tab::FoliageLayers | Tab::Environment | Tab::MapCheck => &[WindowCategory::Map],
             Tab::VehicleToolkit => &[WindowCategory::Vehicle],
             Tab::PlaceableToolkit => &[WindowCategory::Building],
             Tab::MapPlaceables => &[WindowCategory::Map, WindowCategory::Building],
@@ -128,6 +130,7 @@ impl Tab {
             Tab::MapCheck => "Map-Prüfung",
             Tab::MapPlaceables => "Placeables der Map",
             Tab::Environment => "Umgebung",
+            Tab::Placement => "Prozedurale Platzierung",
         }
     }
 
@@ -155,6 +158,7 @@ impl Tab {
             Tab::MapCheck => icons::CHECK_CIRCLE,
             Tab::MapPlaceables => icons::BUILDINGS,
             Tab::Environment => icons::CLOUD_SUN,
+            Tab::Placement => icons::TREE_EVERGREEN,
         }
     }
 
@@ -162,6 +166,7 @@ impl Tab {
     pub fn floating_size(self) -> Option<[f32; 2]> {
         match self {
             Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
+            Tab::Placement => Some([1180.0, 800.0]),
             Tab::MeshViewer => Some([1240.0, 800.0]),
             Tab::VehicleToolkit => Some([470.0, 680.0]),
             Tab::Icons => Some([470.0, 960.0]),
@@ -743,7 +748,7 @@ mod tests {
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::MapPlaceables], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::Placement, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::MapPlaceables], "Ground Textures unter Fenster → Map");
         assert_eq!(WindowCategory::Vehicle.tabs(), vec![Tab::VehicleToolkit]);
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit, Tab::MapPlaceables], "Placeable Toolkit unter Fenster → Gebäude, Placeables der Map unter beiden");
         assert_eq!(Tab::VehicleToolkit.title(), "Config-Preview");

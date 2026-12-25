@@ -60,6 +60,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut BrushState, open: Option<&mut OpenMap>, th
     };
     header(ui, st, o, theme, keys);
     ui.separator();
+    if st.cfg.tab == BrushTab::Placement {
+        ui.label(RichText::new("Gerade ist der Pinsel der prozeduralen Platzierung gewählt. Ein Klick auf einen Reiter wechselt zurück.").weak());
+        if st.cfg != before {
+            st.changed = true;
+        }
+        return;
+    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let tab = st.cfg.tab;
         brush_section(ui, st, tab);
@@ -69,6 +76,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut BrushState, open: Option<&mut OpenMap>, th
             BrushTab::Foliage => foliage_section(ui, st, o),
             BrushTab::Info => info_section(ui, st, o, keys),
             BrushTab::Mesh => mesh_section(ui, st, o, keys),
+            BrushTab::Placement => {}
         }
         if tab.has_noise() {
             noise_section(ui, &mut st.cfg.brush_mut(tab).noise);

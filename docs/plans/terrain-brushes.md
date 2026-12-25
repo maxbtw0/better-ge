@@ -2,7 +2,7 @@
 
 Stand 2026-12-14. Fenster → Map → **Terrain Brushes** bzw. die Pinsel-Knöpfe der Werkzeugleiste (Terrain formen, Bodentextur,
 Foliage, Info-Layer). Angelehnt an das GE-Fenster „Terrain Bearbeitung“; es geht um das Arbeitsgefühl, nicht um eine
-1:1-Kopie. Die prozedurale Platzierung wird anders gelöst und ist noch nicht enthalten.
+1:1-Kopie. Die prozedurale Platzierung hat ein eigenes Fenster (`crates/app/src/panels/procedural.rs`).
 
 ## Bedienung
 - **Reiter:** Höhe, Textur, Foliage, Info, Mesh. Ein Werkzeugleisten-Knopf öffnet das Fenster mit seinem Reiter und schaltet
@@ -53,5 +53,5 @@ Index-Karte, `docs/format/terrain.md`); bei CombinedLayern wählt ein Rauschmust
 
 ## Offen
 - GE-Test T13 laut Nutzer ohne Probleme; offen ist der Pixelvergleich nach einem GE-Speichern (`docs/ge-tests.md`).
-- Prozedurale Platzierung (eigener Ansatz), Anzeige „Verarbeitete Höhe“, Foliage-Kanal-Checkboxen wie im GE.
+- Anzeige „Verarbeitete Höhe“, Foliage-Kanal-Checkboxen wie im GE.
 - Raten und Erosionsparameter gegen das GE-Gefühl abstimmen (Nutzer-Feedback).

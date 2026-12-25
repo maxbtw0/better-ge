@@ -214,7 +214,8 @@ impl BetterGeApp {
             }
         };
 
-        let multi_viewport = !ctx.embed_viewports();
+        // Bildschirmfotos eines Skripts zeigen nur das Hauptfenster: Fenster dort andocken statt frei öffnen.
+        let multi_viewport = !ctx.embed_viewports() && ui_script.is_none();
         let layout = config
             .current_layout
             .clone()
@@ -285,6 +286,7 @@ impl BetterGeApp {
             mod_data: Default::default(),
             ground_textures: Default::default(),
             foliage_layers: Default::default(),
+            procedural: Default::default(),
             animation: Default::default(),
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
             icons: crate::panels::icons::IconsState::new(config.icons.clone()),
@@ -474,13 +476,19 @@ impl BetterGeApp {
             T::Redo => self.undo_redo(false),
             T::TransferAttributes => self.toggle_transfer(),
             item if item.brush_tab().is_some() => {
+                let tab = item.brush_tab().expect("geprüft");
+                let was_open = self.layout.is_open(tab.window());
+                if !was_open && tab == crate::terrain_brush::BrushTab::Placement {
+                    self.toggle_tab(ui.ctx(), tab.window());
+                } else if !was_open {
+                    self.layout.open_or_focus(tab.window());
+                }
                 let b = &mut self.panels.viewport.brush;
-                if !self.layout.is_open(Tab::TerrainBrushes) {
-                    self.layout.open_or_focus(Tab::TerrainBrushes);
-                    b.window_open = true;
+                if !was_open {
                     b.active = false;
                 }
-                b.toggle_tab(item.brush_tab().expect("geprüft"));
+                b.window_open = true;
+                b.toggle_tab(tab);
             }
             item => {
                 if crate::toolbar::apply_gizmo(item, &mut self.panels.viewport.gizmo) {
@@ -1203,7 +1211,7 @@ impl BetterGeApp {
         }
         let window_open = self.layout.is_open(Tab::VehicleToolkit);
         self.materials_dirty |= crate::vehicle::live::tick(&mut self.panels.icons, self.panels.open.as_mut(), self.panels.textures.as_mut(), window_open, dragging, ctx);
-        let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
+        let brushes_open = self.layout.is_open(self.panels.viewport.brush.cfg.tab.window());
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
             brush.window_open = brushes_open;
@@ -1479,6 +1487,7 @@ impl BetterGeApp {
         self.panels.material.reset();
         self.panels.ground_textures.reset();
         self.panels.foliage_layers.reset();
+        self.panels.procedural.reset();
         if let Some(rs) = frame.wgpu_render_state() {
             let mut r = rs.renderer.write();
             if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
@@ -2285,6 +2294,7 @@ impl BetterGeApp {
         self.panels.material.reset();
         self.panels.ground_textures.reset();
         self.panels.foliage_layers.reset();
+        self.panels.procedural.reset();
         self.apply_streaming();
         let Some(tm) = &mut self.panels.textures else { return };
         if let Some(rs) = &self.render_state {

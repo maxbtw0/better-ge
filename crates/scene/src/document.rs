@@ -1819,6 +1819,16 @@ impl MapDocument {
         Ok(FileRef { id: self.next_file_id(), create: Some((files, name.to_string())) })
     }
 
+    /// `fileId` von `filename`; trägt die Datei bei Bedarf in `<Files>` ein.
+    pub(crate) fn ensure_file(&mut self, filename: &str) -> Result<u32> {
+        let mut slots = Vec::new();
+        let file = self.file_ref(filename, &mut slots)?;
+        if !file.is_new() {
+            return Ok(file.id);
+        }
+        self.edit_structure("Datei eintragen", slots, |d| file.write(d))
+    }
+
     pub(crate) fn next_file_id(&self) -> u32 {
         self.tables.files.iter().map(|f| f.file_id).max().map_or(1, |m| m + 1)
     }

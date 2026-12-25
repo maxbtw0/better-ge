@@ -140,6 +140,69 @@ fn an_exception_restores_the_terrain() {
 }
 
 #[test]
+fn procedural_placement_with_and_without_masks() {
+    let (dir, mut map) = terrain_map("scripting-procedural");
+    std::fs::write(dir.join("baum.i3d"), "<i3D><Scene><TransformGroup name=\"b\" nodeId=\"1\"/></Scene></i3D>").unwrap();
+    let script = "import betterGE as ge
+rule = ge.getPlacementRule()
+ge.scatterInMask(rule['preset'], rule['mask'])
+group = ge.findByName(rule['target'])
+for x, z in ge.getPlacementMaskPoints(rule['mask'], 3):
+    assert ge.getPlacementMaskAt(rule['mask'], x, z) > 0
+    n = ge.createTransformGroup('stein', group)
+    ge.setTranslation(n, x, 0, z)
+print('fertig')
+";
+    std::fs::write(dir.join("scatter.py"), script).unwrap();
+    std::fs::write(dir.join("kaputt.py"), "raise Exception('absichtlich')").unwrap();
+    exec(
+        &mut map,
+        "items = [{'file': 'baum.i3d', 'spacing': 4, 'scale': (0.9, 1.1)}, {'foliage': 'wheat', 'state': 3, 'percent': 3}, {'foliage': 'oat', 'percent': 1}, {'texture': 'SAND'}]
+r = ge.placeProcedural(items, [(0, 0)], 20)
+assert r['trees'] > 20 and r['foliage'] > 1000 and r['textures'] > 500 and r['skipped'] == [], r
+assert ge.placeProcedural(items, [(0, 0)], 20)['trees'] == 0
+g = ge.findByName('procGenGroup')
+assert len(ge.getChildren(g)) == r['trees'] and ge.getFoliageAt(0, 0)[0][0] in ('wheat', 'oat')
+assert ge.placeProcedural(items, [(0, 0)], 25, remove=True)['removedTrees'] == r['trees'] and ge.getFoliageAt(0, 0) == []
+n = ge.placeTreesAt(items, [(x, 5) for x in range(-20, 21, 4)], target='Reihe')
+row = ge.getChildren(ge.findByName('Reihe'))
+assert n == len(row) == 11 and sorted(round(ge.getWorldTranslation(t)[0]) for t in row) == list(range(-20, 21, 4))
+ge.createPlacementMask('Wald')
+assert ge.getPlacementMasks() == ['Wald'] and ge.paintPlacementMask('Wald', [(-10, 0), (10, 0)], 5, connect=True) > 200
+assert ge.createPlacementRule('Wald', {'name': 'Mix', 'items': items, 'density': {'foliage': 50}, 'slope': (0, 30)}) == 0
+rule = ge.getPlacementRules()[0]
+assert rule['mask'] == 'Wald' and rule['enabled'] and near(rule['preset']['density']['foliage'], 50), rule
+assert sorted(round(i['percent']) for i in rule['preset']['items']) == [25, 75, 100, 100], rule
+a = ge.runPlacementRules()
+b = ge.runPlacementRules()
+assert a['trees'] > 3 and b['trees'] == b['removedTrees'] == a['trees'], (a, b)
+ge.setPlacementRule(0, enabled=False)
+assert ge.runPlacementRules()['trees'] == 0
+assert fails(ge.placeProcedural, [], [(0, 0)], 5) and fails(ge.placeProcedural, [{'percent': 3}], [(0, 0)], 5) and fails(ge.createPlacementRule, 'nix', items)
+# eigenes Skript als Regel: bekommt Maske und Zusammenstellung
+ge.setPlacementRule(0, enabled=True, python='scatter.py')
+assert ge.getPlacementRules()[0]['python'] == 'scatter.py'
+c = ge.runPlacementRules()
+names = [ge.getName(n) for n in ge.getChildren(g)]
+assert c['trees'] == b['trees'] + names.count('stein') and names.count('stein') > 10, (b, c)
+assert ge.runPlacementRules()['trees'] == c['trees'] and len(ge.getChildren(g)) == len(names)
+assert ge.createPlacementRule('Wald', python='kaputt.py') == 1
+try:
+    ge.runPlacementRules()
+    assert False
+except RuntimeError as e:
+    assert 'kaputt' in str(e) and 'absichtlich' in str(e), e
+ge.deletePlacementRule(1)
+ge.setPlacementRule(0, python='')
+assert ge.getPlacementRules()[0]['python'] is None
+ge.deletePlacementMask('Wald')
+assert ge.getPlacementRules() == []",
+    );
+    assert!(map.undo() && !map.can_undo(), "ein Undo-Schritt");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn spline_surfaces_and_height_manipulators() {
     let xml = r#"<i3D name="t" version="1.6"><Files/><Materials/><Shapes/><Scene><TransformGroup name="group" translation="100 0 0" rotation="0 90 0" nodeId="1"/></Scene></i3D>"#;
     let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());

@@ -40,7 +40,7 @@ const NUMBER_ATTRS: [(&str, &str, f32, f64, (f64, f64), &str); 8] = [
     ("firmnessWet", "Festigkeit nass", 1.0, 0.005, (0.0, 1.0), "firmnessWet: Tragfähigkeit bei Nässe."),
 ];
 
-fn load_thumb(p: &Path) -> Option<Rgba> {
+pub(super) fn load_thumb(p: &Path) -> Option<Rgba> {
     let (w, h, mut px) = render::assets::load_rgba(p, THUMB).ok()?;
     // Alpha der Diffuse ist die Blend-Höhe, nicht Transparenz
     px.chunks_exact_mut(4).for_each(|c| c[3] = 255);
