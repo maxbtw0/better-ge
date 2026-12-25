@@ -25,6 +25,8 @@ pub struct PlaceableViewState {
     pub show_marker_icons: bool,
     /// Geladene Marker-Symbole.
     pub icons: crate::marker_icons::MarkerIcons,
+    /// Lampen der XML.
+    pub lights: crate::panels::placeable_lights::LightsState,
     /// Trigger der XML (Revision der Map, Liste) und lokale Mesh-Boxen je Node.
     cache: Option<(u64, Vec<Trigger>)>,
     boxes: HashMap<NodeId, Option<(Vec3, Vec3)>>,
@@ -40,6 +42,7 @@ impl Default for PlaceableViewState {
             hidden_triggers: HashSet::new(),
             show_marker_icons: true,
             icons: Default::default(),
+            lights: Default::default(),
             cache: None,
             boxes: HashMap::new(),
         }
@@ -67,6 +70,7 @@ impl PlaceableViewState {
         if !self.toolkit_open {
             return;
         }
+        self.lights.paint(painter, o, view);
         if self.show_marker_icons {
             self.paint_marker_icons(painter, o, view);
         }

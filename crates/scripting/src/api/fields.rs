@@ -45,6 +45,31 @@ fn create_field(points: Vec<Vec<f32>>, name: Option<&str>, simplify: f32) -> PyR
     })
 }
 
+/// Felder aus FS19/FS22 (`fieldDimensions`) in Polygone umwandeln; ohne `nodes` alle der Karte. Gibt die neuen zurück.
+#[pyfunction(name = "convertOldFields")]
+#[pyo3(signature = (nodes=None, tolerance=1.5, gap=1.0, islands=true, deleteOld=false))]
+#[allow(non_snake_case)]
+fn convert_old_fields(nodes: Option<OneOrMany>, tolerance: f32, gap: f32, islands: bool, deleteOld: bool) -> PyResult<Vec<usize>> {
+    ctx(|c| {
+        let within = match nodes {
+            // Eine leere Liste heißt keine Felder, nicht alle
+            Some(n) => match n.into_vec() {
+                n if n.is_empty() => return Ok(Vec::new()),
+                n => n.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?,
+            },
+            None => Vec::new(),
+        };
+        let options = scene::fields::convert::ConvertOptions { tolerance, gap, islands, delete_old: deleteOld };
+        let terrain = c.terrain_height;
+        let height = |x: f32, z: f32| terrain.and_then(|h| h(x, z));
+        let selected = c.map.selection.nodes().to_vec();
+        let r = c.map.convert_legacy_fields(&within, &options, &height).map_err(err)?;
+        let alive: Vec<_> = selected.into_iter().filter(|&n| c.map.is_node(n)).collect();
+        c.map.selection.set(alive);
+        Ok(r.fields.iter().map(|n| n.index()).collect())
+    })
+}
+
 /// Feldboden im Polygon der Felder malen (`value`: 2 = gegrubbert, 0 = kein Feld); gibt die geänderten Pixel zurück.
 #[pyfunction(name = "paintFieldGround")]
 #[pyo3(signature = (fields, value=2))]
@@ -67,4 +92,4 @@ fn resolve_path(filename: &str) -> PyResult<String> {
     ctx(|c| Ok(c.map.resolve_path(filename).to_string_lossy().replace('\\', "/")))
 }
 
-functions!(get_fields, get_field_points, create_field, paint_field_ground, get_map_path, resolve_path);
+functions!(get_fields, get_field_points, create_field, convert_old_fields, paint_field_ground, get_map_path, resolve_path);

@@ -15,6 +15,7 @@ pub mod animated;
 pub mod areas;
 pub mod fill;
 mod find;
+pub mod lights;
 pub mod markers;
 pub mod triggers;
 
@@ -318,3 +319,5 @@ impl MapDocument {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod light_tests;

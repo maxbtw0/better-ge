@@ -63,6 +63,11 @@
 //! | `sampleSpline(n, spacing, start=0)`, `getNearestSplinePoint(n, x, y, z)` | `[(Position, Richtung), …]`; `(Abstand vom Anfang, Position)` |
 //! | `sampleSplineAt(n, distances)`, `getSplinePointDistances(n)` | `[(Position, Richtung), …]` an beliebigen Abständen; Abstand der Punkte aus `getSplinePoints` vom Anfang |
 //! | `getParallelSplinePoints(n, offset, spacing=5)` | Punkte daneben als `[(Punkte, geschlossen), …]`, `offset` in m nach rechts (negativ: links); Schleifen in zu engen Kurven sind entfernt, ohne Platz ist die Liste leer |
+//! | `alignSplinesToCollision(splines, mask=None, offset=0.01, threshold=0.1, up=2, down=5)` | Punkte auf die oberste Kollision legen, die höchstens `up` m darüber bzw. `down` m darunter liegt; `mask` = Bits oder Namen (`["TERRAIN", "ROAD"]` ohne Angabe). Gibt `(Punkte, verschoben, ohne Treffer)` zurück |
+//! | `simplifySplines(splines, tolerance=0.05, linear=None)` | Punkte entfernen, solange der Verlauf höchstens `tolerance` m abweicht; `linear`: in gerade Strecken bzw. Kurve umwandeln. Gibt `(vorher, nachher, Abweichung, übergangene Straßen)` zurück |
+//! | `getCollisionHeights(points, mask=None, up=2, down=5)` | Höhe der obersten Kollision je Weltpunkt oder `None`, auch aus Referenzdateien |
+//! | `setRiver(n, settings=None)`, `getRiver(n)`, `deleteRiver(n)` | Fluss entlang einer Spline als Wasserfläche mit Simulations- und Spiegelteil. Einstellungen als dict: `width`, `step`, `on_terrain`, `offset`, `smoothing`, `water` (`River`/`Pond`/`Creek`), `flow`, `speed`, `reverse`, `waves`; ein vorhandener Fluss wird ersetzt |
+//! | `getSplineState(n)`, `setSplineState(n, state)` | Inhalt einer Spline merken und bitgenau wiederherstellen |
 //! | **Gelände und Data Planes** | Punkte als `(x, z)` oder `(x, y, z)`; malende Funktionen geben die geänderten Texel zurück (überlappende Abdrücke zählen mehrfach) |
 //! | `getTerrainInfo()`, `getTerrainSlope(x, z)`, `getGroundTextureAt(x, z)` | Lage, Größe und Auflösung als dict; Neigung in Grad; stärkster Textur-Layer |
 //! | `sculptTerrain(points, radius, mode="raise", amount=1, height=None, limit=None, drops=50, …)` | je Punkt ein Abdruck: `raise`/`lower` um `amount` Meter, `smooth`, `flatten` auf Welthöhe `height` (`limit="raise"`/`"lower"`: nur anheben/absenken), `erode` |
@@ -87,7 +92,13 @@
 //! | **Felder und Dateien** | |
 //! | `getFields()`, `getFieldPoints(n)` | Felder des Field Toolkit; Eckpunkte in Weltkoordinaten |
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
+//! | `convertOldFields(nodes=None, tolerance=1.5, gap=1, islands=True, deleteOld=False)` | Felder aus FS19/FS22 (`fieldDimensions`) in Polygone umwandeln, ohne `nodes` alle; gibt die neuen Felder zurück |
 //! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
+//! | **Gebäude-Lichter** | `<lights>` der Gebäude-XML; ist keine zugeordnet, wird sie wie im Placeable Toolkit gesucht |
+//! | `getLights()` | dict mit `lamps`, `realLights`, `shapes`, `groups` und `problems` |
+//! | `addLightGroup(switch="trigger", trigger=None)` | Neue Gruppe (`trigger`/`time`/`night`); gibt ihre Nummer zurück |
+//! | `addLamps(nodes, filename=None, group=1, color=None)` | Lampe je Node (`$data/shared/assets/lights/…xml`); vorhandene wechseln Typ und Gruppe |
+//! | `createRealLights(group=1, settings=None)` | Spots und Punktlichter für die Lampen der Gruppe; `settings`: `direction` (`Down`/`Lamp`/`Forward`), `offset`, `high_color`, `high_range`, `cone`, `drop_off`, `low_color`, `low_range`, `low_below`, `fill`, `clip_distance`. Ein erneuter Aufruf ersetzt sie |
 //! | **Materialien** | |
 //! | `getMaterials()`, `getMaterial(id)` | `[(Id, Name), …]`; dict mit Attributen, Texturen, Shader und Parametern |
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
@@ -145,6 +156,7 @@ macro_rules! functions {
 }
 
 mod areas;
+mod buildings;
 mod fields;
 #[allow(non_snake_case)]
 pub(crate) mod icons;
@@ -889,7 +901,7 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: 
             (a, b) => *a = b,
         }
     }
-    let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Straßen-Einstellungen: {e}"));
+    let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Einstellungen: {e}"));
     let mut value = serde_json::to_value(base).map_err(invalid)?;
     if let Some(c) = changes {
         merge(&mut value, from_py(c)?);
@@ -1151,6 +1163,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
+    buildings::register(&m)?;
     icons::register(&m)?;
     crate::ui::register(py, &m)?;
     modules.set_item("bettereditor", &m)?;
