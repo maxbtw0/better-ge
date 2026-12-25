@@ -118,6 +118,9 @@ pub struct MapDocument {
     shapes_source: Option<PathBuf>,
     shapes_index: HashMap<u32, usize>,
     shapes_dirty: bool,
+    /// Spline-Oberflächen mit abgeleitetem Mesh, Stand `surfaces_revision` (siehe [`crate::spline_surface`]).
+    pub(crate) surfaces: Vec<crate::spline_surface::Derived>,
+    pub(crate) surfaces_revision: Option<u64>,
     graph: SceneGraph,
     tables: Tables,
     history: History,
@@ -258,7 +261,7 @@ impl MapDocument {
             .map(|s| doc.descendants(s).filter_map(|e| doc.get_raw(e, "nodeId")?.parse::<u32>().ok()).max())
             .unwrap_or_default()
             .unwrap_or(0);
-        MapDocument {
+        let mut map = MapDocument {
             doc,
             i3d_path: path,
             paths,
@@ -266,6 +269,8 @@ impl MapDocument {
             shapes_source: None,
             shapes_index,
             shapes_dirty: false,
+            surfaces: Vec::new(),
+            surfaces_revision: None,
             graph,
             tables,
             history: History::default(),
@@ -290,7 +295,10 @@ impl MapDocument {
             preview_keying: false,
             animation: Default::default(),
             environment: Default::default(),
-        }
+        };
+        map.sync_surfaces();
+        map.changes = ChangeSet::default();
+        map
     }
 
     // ------------------------------------------------------------------ general
@@ -375,7 +383,8 @@ impl MapDocument {
     pub fn next_shape_id(&self) -> u32 {
         let used = self.scene_elements().filter_map(|e| self.doc.get_raw(e, "shapeId")?.trim().parse::<u32>().ok()).max().unwrap_or(0);
         let in_file = self.shapes.as_ref().and_then(|s| s.entities.iter().filter_map(Entity::id).max()).unwrap_or(0);
-        in_file.max(used) + 1
+        let surfaces = self.surfaces.iter().map(|s| s.id).max().unwrap_or(0);
+        in_file.max(used).max(surfaces) + 1
     }
 
     /// Version der Shapes-Datei (neue Maps: [`crate::insert::DEFAULT_SHAPES_VERSION`]).
@@ -431,6 +440,14 @@ impl MapDocument {
     /// Undo-fähig: in einer offenen Transaktion Teil von deren Schritt, sonst ein eigener Schritt.
     /// Die Id der neuen Entity muss `shape_id` sein.
     pub fn set_shape_entity(&mut self, shape_id: u32, entity: Option<Entity>) -> Result<()> {
+        if self.derived_surface(shape_id).is_some() {
+            return Err(SceneError::Invalid(format!("shapeId {shape_id} ist eine Spline-Oberfläche, ihr Mesh lässt sich nicht ersetzen")));
+        }
+        self.replace_shape_entity(shape_id, entity)
+    }
+
+    /// [`Self::set_shape_entity`] ohne Schutz der Spline-Oberflächen.
+    pub(crate) fn replace_shape_entity(&mut self, shape_id: u32, entity: Option<Entity>) -> Result<()> {
         if let Some(e) = &entity {
             if e.id() != Some(shape_id) {
                 return Err(SceneError::Invalid(format!("Entity-Id {:?} passt nicht zu shapeId {shape_id}", e.id())));
@@ -503,8 +520,11 @@ impl MapDocument {
         }
     }
 
-    /// Entity with the given shapeId.
+    /// Entity with the given shapeId; for a spline surface its derived mesh.
     pub fn shape_entity(&self, shape_id: u32) -> Option<&Entity> {
+        if let Some(s) = self.derived_surface(shape_id) {
+            return Some(&s.mesh);
+        }
         let shapes = self.shapes.as_ref()?;
         if self.shapes_index.is_empty() && !shapes.entities.is_empty() {
             return shapes.get(shape_id); // index invalidated by shapes_mut
@@ -1479,6 +1499,7 @@ impl MapDocument {
         self.cancel_stroke();
         if let Some(mut e) = self.history.open.take() {
             self.apply_step(&mut e, true);
+            self.sync_surfaces();
         }
     }
 
@@ -1513,6 +1534,7 @@ impl MapDocument {
         let Some(mut e) = self.history.undo.pop() else { return false };
         self.apply_step(&mut e, true);
         self.history.redo.push(e);
+        self.sync_surfaces();
         true
     }
 
@@ -1521,6 +1543,7 @@ impl MapDocument {
         let Some(mut e) = self.history.redo.pop() else { return false };
         self.apply_step(&mut e, false);
         self.history.undo.push(e);
+        self.sync_surfaces();
         true
     }
 
@@ -1548,6 +1571,7 @@ impl MapDocument {
 
     /// Pending change events since the last call.
     pub fn take_changes(&mut self) -> ChangeSet {
+        self.sync_surfaces();
         let mut c = std::mem::take(&mut self.changes);
         // resolve add/remove by final state
         c.added.retain(|&n| self.graph.pos(n).is_some());

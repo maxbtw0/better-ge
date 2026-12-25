@@ -24,6 +24,7 @@ pub const NODE_TAGS: &[&str] = &[
     "NavigationMesh",
     "Dummy",
     "Note",
+    "PPHeightManipulator",
     "AudioSource",
     "Particle",
     "Spline",
@@ -42,6 +43,7 @@ pub enum NodeKind {
     Dummy,
     Note,
     AudioSource,
+    HeightManipulator,
     Other,
 }
 
@@ -58,6 +60,7 @@ impl NodeKind {
             "Dummy" => NodeKind::Dummy,
             "Note" => NodeKind::Note,
             "AudioSource" => NodeKind::AudioSource,
+            "PPHeightManipulator" => NodeKind::HeightManipulator,
             _ => NodeKind::Other,
         }
     }

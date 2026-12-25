@@ -236,7 +236,7 @@ impl MapDocument {
 
     /// Dateiname für die i3d in `base`: auch andere Ordner desselben Mods relativ (`../placeables/x.i3d`), damit keine
     /// absoluten Pfade in den Mod geraten.
-    fn portable_filename(&self, base: &Path, file: &Path, src: &Self) -> String {
+    pub(crate) fn portable_filename(&self, base: &Path, file: &Path, src: &Self) -> String {
         let file = crate::paths::lexical(file);
         let name = self.paths.to_i3d_filename(base, &file);
         if name.starts_with("$data/") || !Path::new(&name).is_absolute() {
@@ -306,6 +306,10 @@ impl MapDocument {
         let names: HashMap<u32, String> = files.keys().filter_map(|&id| Some((id, self.portable_filename(&base, &src.file(id)?.path, src)))).collect();
         let result = self.with_transaction(label, |doc| {
             for (&old, &new) in &shapes {
+                if let Some(s) = src.derived_surface(old) {
+                    doc.create_surface(new, &s.surface)?;
+                    continue;
+                }
                 let mut entity = src
                     .shape_entity(old)
                     .cloned()

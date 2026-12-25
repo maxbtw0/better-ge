@@ -47,6 +47,7 @@ pub mod etype {
     pub const TREE_SHAPE: i32 = 4;
     pub const TREE_ATTACHMENTS: i32 = 5;
     pub const SPLINE_LINEAR: i32 = 6;
+    pub const NURB_SURFACE: i32 = 7;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -762,6 +763,46 @@ impl NavMesh {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Spline surface (type 7)
+// ---------------------------------------------------------------------------------------------
+
+/// Spline surface of the GE; the tessellation lives in `scene::spline_surface`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NurbSurface {
+    pub name: String,
+    pub id: u32,
+    pub num_u: u32,
+    pub num_v: u32,
+    /// Control vertices, u first.
+    pub points: Vec<[f32; 3]>,
+}
+
+impl NurbSurface {
+    pub fn parse(data: &[u8], _version: u8) -> Result<Self> {
+        let mut r = Reader::new(data);
+        let (name, id) = read_part_header(&mut r)?;
+        let (num_u, num_v) = (r.u32()?, r.u32()?);
+        let count = u64::from(num_u) * u64::from(num_v);
+        if count * 12 != r.left() as u64 {
+            return Err(Error::invalid(format!("surface {num_u} x {num_v} does not fit {} bytes", r.left())));
+        }
+        Ok(Self { name, id, num_u, num_v, points: r.vec_f32n::<3>(count as usize)? })
+    }
+
+    pub fn write(&self, _version: u8) -> Result<Vec<u8>> {
+        if u64::from(self.num_u) * u64::from(self.num_v) != self.points.len() as u64 {
+            return Err(Error::invalid("surface: point count does not match the grid"));
+        }
+        let mut w = Writer::with_capacity(32 + self.name.len() + self.points.len() * 12);
+        write_part_header(&mut w, &self.name, self.id)?;
+        w.u32(self.num_u);
+        w.u32(self.num_v);
+        w.f32n(&self.points);
+        Ok(w.b)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Unknown types + Entity enum
 // ---------------------------------------------------------------------------------------------
 
@@ -782,6 +823,7 @@ pub enum Entity {
     Mesh(Mesh),
     Spline(Spline),
     NavMesh(NavMesh),
+    Surface(NurbSurface),
     /// Unknown type with readable part header.
     Unknown(UnknownEntity),
     /// Not parsed at all (unknown type without readable header, or lenient fallback after a parse error).
@@ -799,6 +841,7 @@ impl Entity {
             etype::SPLINE_CUBIC => Spline::parse(&raw.data, SplineKind::Cubic, version).map(Entity::Spline),
             etype::SPLINE_LINEAR => Spline::parse(&raw.data, SplineKind::Linear, version).map(Entity::Spline),
             etype::NAVMESH => NavMesh::parse(&raw.data, version).map(Entity::NavMesh),
+            etype::NURB_SURFACE => NurbSurface::parse(&raw.data, version).map(Entity::Surface),
             _ => {
                 let mut r = Reader::new(&raw.data);
                 Ok(match read_part_header(&mut r) {
@@ -815,6 +858,7 @@ impl Entity {
             Entity::Mesh(m) => (m.entity_type(), m.write(version)?),
             Entity::Spline(s) => (s.kind.entity_type(), s.write(version)?),
             Entity::NavMesh(n) => (etype::NAVMESH, n.write(version)?),
+            Entity::Surface(s) => (etype::NURB_SURFACE, s.write(version)?),
             Entity::Unknown(u) => {
                 let mut w = Writer::with_capacity(16 + u.name.len() + u.data.len());
                 write_part_header(&mut w, &u.name, u.id)?;
@@ -831,6 +875,7 @@ impl Entity {
             Entity::Mesh(m) => m.entity_type(),
             Entity::Spline(s) => s.kind.entity_type(),
             Entity::NavMesh(_) => etype::NAVMESH,
+            Entity::Surface(_) => etype::NURB_SURFACE,
             Entity::Unknown(u) => u.entity_type,
             Entity::Raw(r) => r.entity_type,
         }
@@ -842,6 +887,7 @@ impl Entity {
             Entity::Mesh(m) => Some(m.id),
             Entity::Spline(s) => Some(s.id),
             Entity::NavMesh(n) => Some(n.id),
+            Entity::Surface(s) => Some(s.id),
             Entity::Unknown(u) => Some(u.id),
             Entity::Raw(_) => None,
         }
@@ -852,6 +898,7 @@ impl Entity {
             Entity::Mesh(m) => Some(&m.name),
             Entity::Spline(s) => Some(&s.name),
             Entity::NavMesh(n) => Some(&n.name),
+            Entity::Surface(s) => Some(&s.name),
             Entity::Unknown(u) => Some(&u.name),
             Entity::Raw(_) => None,
         }
@@ -874,5 +921,24 @@ impl Entity {
             Entity::NavMesh(n) => Some(n),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entity geschrieben vom GE 10.0.14 (T27, Raster 4 × 3).
+    #[test]
+    fn surface_roundtrip_matches_the_ge() {
+        const GE: &str = "1500000073706c696e655375726661636547656f6d6574727900000001000000040000000300000000000000000000000000000000000040cdcccc3f0000000000008040cdcc4c40000000000000c040cdcc4c3f00000000000000009a9919400000404000000040000000000000404000008040cdcccc3f000040400000c040cdcc4c400000404000000000cdcc4c3f0000c040000000409a9919400000c04000008040000000000000c0400000c040cdcccc3f0000c040";
+        let data: Vec<u8> = (0..GE.len()).step_by(2).map(|i| u8::from_str_radix(&GE[i..i + 2], 16).unwrap()).collect();
+        let raw = RawEntity { entity_type: etype::NURB_SURFACE, data };
+        let Entity::Surface(s) = Entity::parse(&raw, 10).unwrap() else { panic!("Typ") };
+        assert_eq!((s.name.as_str(), s.id, s.num_u, s.num_v), ("splineSurfaceGeometry", 1, 4, 3));
+        assert_eq!((s.points[1], s.points[11]), ([2.0, 1.6, 0.0], [6.0, 1.6, 6.0]));
+        assert_eq!(Entity::Surface(s).to_raw(10).unwrap(), raw);
+        let short = RawEntity { data: raw.data[..raw.data.len() - 4].to_vec(), ..raw };
+        assert!(Entity::parse(&short, 10).is_err());
     }
 }

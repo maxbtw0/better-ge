@@ -47,7 +47,8 @@
 //! | `saveAsset(path, nodes=None)` | Nodes (`None` = Auswahl) als eigene i3d speichern, außerhalb des Mods samt Texturen; gibt den Pfad zurück |
 //! | `createMod(path, folder, name=None, title="", author="", textures=True)` | Neuen Mod aus einem Fahrzeug oder Gebäude des Basegames anlegen (`path`: dessen XML oder die i3d aus `getAssets`); `textures=False` lässt die Texturen im Basegame. Gibt den Pfad der i3d im Mod zurück |
 //! | **Objekte und Eigenschaften** | |
-//! | `createObject(kind, name=None, parent=None, position=None)` | Objekt anlegen, `position` in Weltkoordinaten; `kind`: `transformGroup`, `pointLight`, `spotLight`, `directionalLight`, `camera`, `audioSource`, `note`, `cube`, `plane`, `sphere`, `cylinder`, `cone`, `pyramid` |
+//! | `createObject(kind, name=None, parent=None, position=None)` | Objekt anlegen, `position` in Weltkoordinaten; `kind`: `transformGroup`, `pointLight`, `spotLight`, `directionalLight`, `camera`, `audioSource`, `note`, `splineSurface`, `cube`, `plane`, `sphere`, `cylinder`, `cone`, `pyramid` |
+//! | `createHeightManipulator(path, name=None, parent=None, position=None)`, `setHeightManipulatorFile(n, path)` | PP-Höhenmanipulator mit einer Höhen-Map (PNG mit 16-Bit-Graustufen, 1 Pixel = 1 m); Typ, Modus und Rauschen über `setAttribute`/`setProperty` |
 //! | `groupNodes(nodes, name="Group")` | Nodes in einer neuen TransformGroup zusammenfassen und diese auswählen, die Weltlage bleibt |
 //! | `freezeTransforms(nodes, translation=True, rotation=True, scale=True, keepInstances=True)` | Transformation zurücksetzen und ins Mesh einrechnen, das Aussehen bleibt; gibt `[(Node, Grund), …]` der übersprungenen zurück |
 //! | `getNodeByIndexPath(path)`, `getAttributes(n)` | Umkehrung von `getIndexPath`; alle XML-Attribute als dict |
@@ -60,6 +61,7 @@
 //! | **Splines** | Punkte, Abstände und Längen in Weltkoordinaten (m) |
 //! | `createSpline(points, name="spline", parent=None, closed=False, linear=False, onCurve=True)` | Spline durch die Punkte; `onCurve=False`: Punkte sind Control Vertices |
 //! | `getSplinePoints(n, onCurve=True)`, `setSplinePoints(n, points, onCurve=True)`, `moveSplinePoint(n, index, x, y, z, onCurve=True)` | Punkte auf der Kurve bzw. Control Vertices; Einfügen und Löschen über die Liste |
+//! | `getSplineSurface(n)`, `setSplineSurface(n, numU, numV, points)` | Kontrollpunkte einer Spline-Oberfläche als `(numU, numV, Punkte)`, U läuft zuerst; mindestens 3 × 3 (anlegen mit `createObject("splineSurface")`) |
 //! | `isSplineClosed(n)`, `setSplineClosed(n, closed)`, `isSplineLinear(n)`, `setSplineLinear(n, linear)` | die Punkte auf der Kurve bleiben beim Umstellen liegen |
 //! | `getSplineLength(n)`, `getSplinePosition(n, distance)`, `getSplineDirection(n, distance)` | `distance` in **Metern** ab dem Anfang (nicht 0–1 wie im GE) |
 //! | `sampleSpline(n, spacing, start=0)`, `getNearestSplinePoint(n, x, y, z)` | `[(Position, Richtung), …]`; `(Abstand vom Anfang, Position)` |

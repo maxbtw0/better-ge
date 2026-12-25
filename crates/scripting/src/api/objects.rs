@@ -15,6 +15,7 @@ const KINDS: &[(&str, InsertKind)] = &[
     ("camera", InsertKind::Camera),
     ("audioSource", InsertKind::AudioSource),
     ("note", InsertKind::Note),
+    ("splineSurface", InsertKind::SplineSurface),
     ("cube", InsertKind::Primitive(Primitive::Cube)),
     ("plane", InsertKind::Primitive(Primitive::Plane)),
     ("sphere", InsertKind::Primitive(Primitive::Sphere)),
@@ -33,6 +34,11 @@ pub(super) fn insert(c: &mut Context<'_>, kind: InsertKind, name: Option<&str>, 
     let selected = c.map.selection.nodes().to_vec();
     let id = c.map.insert_object(kind).map_err(err)?;
     c.map.selection.set(selected);
+    place(c, id, name, parent, position)
+}
+
+/// Neuen Node benennen, an die Weltposition setzen und einhängen.
+fn place(c: &mut Context<'_>, id: NodeId, name: Option<&str>, parent: Option<NodeId>, position: Vec3) -> PyResult<NodeId> {
     let mut run = |cmd| c.map.execute(cmd).map(|_| ()).map_err(err);
     if let Some(name) = name {
         run(Command::Rename { node: id, name: name.into() })?;
@@ -53,6 +59,42 @@ fn create_object(kind: &str, name: Option<&str>, parent: Option<usize>, position
     let names = || KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", ");
     let kind = KINDS.iter().find(|k| k.0 == kind).ok_or_else(|| PyValueError::new_err(format!("kind: {}", names())))?.1;
     ctx(|c| Ok(insert(c, kind, name, parent, position)?.index()))
+}
+
+/// PP-Höhenmanipulator mit einer Höhen-Map (PNG, 16-Bit-Graustufen) anlegen.
+#[pyfunction(name = "createHeightManipulator")]
+#[pyo3(signature = (path, name=None, parent=None, position=None))]
+fn create_height_manipulator(path: std::path::PathBuf, name: Option<&str>, parent: Option<usize>, position: Option<V3>) -> PyResult<usize> {
+    ctx(|c| {
+        let parent = parent.map(|p| node(c, p)).transpose()?;
+        let position = Vec3::from(position.unwrap_or_default());
+        if !position.is_finite() {
+            return Err(PyValueError::new_err("Position muss aus endlichen Zahlen bestehen"));
+        }
+        let path = height_map_file(c, &path)?;
+        let selected = c.map.selection.nodes().to_vec();
+        let id = c.map.insert_height_manipulator(&path).map_err(err)?;
+        c.map.selection.set(selected);
+        Ok(place(c, id, name, parent, position)?.index())
+    })
+}
+
+fn height_map_file(c: &Context<'_>, path: &std::path::Path) -> PyResult<std::path::PathBuf> {
+    let file = c.map.resolve_path(&path.to_string_lossy());
+    if file.is_file() { Ok(file) } else { Err(PyValueError::new_err(format!("Datei nicht gefunden: {}", file.display()))) }
+}
+
+/// Höhen-Map eines Höhenmanipulators tauschen.
+#[pyfunction(name = "setHeightManipulatorFile")]
+fn set_height_manipulator_file(n: usize, path: std::path::PathBuf) -> PyResult<()> {
+    ctx(|c| {
+        let id = node(c, n)?;
+        if c.map.kind(id) != scene::NodeKind::HeightManipulator {
+            return Err(PyValueError::new_err(format!("{} ist kein Höhenmanipulator", c.map.name(id))));
+        }
+        let path = height_map_file(c, &path)?;
+        c.map.set_height_map(id, &path).map_err(err)
+    })
 }
 
 /// Nodes in einer neuen TransformGroup zusammenfassen und diese auswählen; die Weltlage bleibt.
@@ -338,7 +380,7 @@ fn remove_user_attribute(n: usize, name: &str) -> PyResult<()> {
 }
 
 functions!(
-    create_object, group_nodes, freeze_transforms, get_node_by_index_path, get_attributes, get_properties, get_property, set_property, clear_visibility_condition, get_rigid_body,
+    create_object, create_height_manipulator, set_height_manipulator_file, group_nodes, freeze_transforms, get_node_by_index_path, get_attributes, get_properties, get_property, set_property, clear_visibility_condition, get_rigid_body,
     set_rigid_body, get_collision_filter, set_collision_filter, get_mass, get_user_attributes, get_user_attribute_type, set_user_attribute,
     remove_user_attribute, transfer_attributes,
 );

@@ -177,7 +177,7 @@ impl P<'_> {
 mod tests {
     #[test]
     fn loads() {
-        assert_eq!(super::table().order.len(), 63);
+        assert_eq!(super::table().order.len(), 64);
         assert_eq!(super::rank("Shape", "name"), Some(0));
         assert_eq!(super::rank("Shape", "rotation"), Some(3));
         assert_eq!(super::order("File").unwrap(), ["fileId", "filename"]);

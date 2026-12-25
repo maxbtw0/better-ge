@@ -56,7 +56,7 @@ pub struct PointDrag {
     /// Versatz Punkt − Treffpunkt beim Greifen.
     grab: Vec3,
     vertical: bool,
-    world_inv: Mat4,
+    pub(crate) world_inv: Mat4,
     pub cancelled: bool,
 }
 
@@ -184,7 +184,18 @@ fn drag_plane(view: &View, ray: &Ray) -> Vec3 {
 }
 
 impl PointDrag {
-    fn target(&self, view: &View, mouse: Vec2) -> Option<Vec3> {
+    /// Greift den Punkt `start` (Welt) an der Mausposition `mouse`.
+    pub(crate) fn begin(handle: PointHandle, start: Vec3, vertical: bool, view: &View, mouse: Vec2, world: Mat4) -> PointDrag {
+        let ray = view.ray(mouse);
+        let grab = if vertical {
+            closest_on_vertical(start, &ray).map_or(Vec3::ZERO, |q| Vec3::new(0.0, start.y - q.y, 0.0))
+        } else {
+            ray.plane(start, drag_plane(view, &ray)).map_or(Vec3::ZERO, |q| start - q)
+        };
+        PointDrag { handle, start, grab, vertical, world_inv: world.inverse(), cancelled: false }
+    }
+
+    pub(crate) fn target(&self, view: &View, mouse: Vec2) -> Option<Vec3> {
         let ray = view.ray(mouse);
         if self.vertical {
             return closest_on_vertical(self.start, &ray).map(|p| Vec3::new(self.start.x, p.y + self.grab.y, self.start.z));
@@ -252,16 +263,8 @@ impl SplineViewState {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         if pressed {
             let sv = views.iter().find(|v| v.node == h.node).expect("aus views");
-            let start = sv.point(h);
-            let vertical = shift;
-            let grab = if vertical {
-                closest_on_vertical(start, &view.ray(p)).map_or(Vec3::ZERO, |q| Vec3::new(0.0, start.y - q.y, 0.0))
-            } else {
-                let ray = view.ray(p);
-                ray.plane(start, drag_plane(view, &ray)).map_or(Vec3::ZERO, |q| start - q)
-            };
             o.map.begin_transaction("Spline-Punkt verschieben");
-            self.drag = Some(PointDrag { handle: h, start, grab, vertical, world_inv: sv.world.inverse(), cancelled: false });
+            self.drag = Some(PointDrag::begin(h, sv.point(h), shift, view, p, sv.world));
         }
         true
     }
@@ -391,11 +394,11 @@ fn apply_drag(map: &mut MapDocument, d: &PointDrag, target_world: Vec3) -> Resul
     map.set_spline_points(d.handle.node, new.iter().map(|v| v.to_array()).collect())
 }
 
-fn pos(v: Vec2) -> Pos2 {
+pub(crate) fn pos(v: Vec2) -> Pos2 {
     Pos2::new(v.x, v.y)
 }
 
-fn outlined_text(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+pub(crate) fn outlined_text(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
     let font = FontId::proportional(size);
     for o in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, 1.0), egui::vec2(1.0, -1.0), egui::vec2(-1.0, -1.0)] {
         painter.text(at + o, align, text, font.clone(), Color32::from_black_alpha(170));

@@ -623,3 +623,19 @@ Mittelblock = Bit 2, Eckblock = Bit 3, also 2, 6, a oder e (oder `fe`). Mindestf
 Das Navigationsmesh muss der erste Node der Datei bleiben, das Spiel nimmt ihn über den Index 0.
 
 **Ergebnis (Nutzer, in-game, 2026-12-25):** ✅ „passt soweit ingame“.
+
+## T27 – Spline-Oberfläche und PP-Höhenmanipulator (GE 10.0.14, 2026-12-25)
+
+Im GE angelegt, gespeichert und vermessen (`research/ge_create/`, `tests/T27_ge_create/`, `tests/T27_probe/`). Regeln:
+[i3d-shapes.md](format/i3d-shapes.md) (Typ 7), [i3d-scene.md](format/i3d-scene.md) (Tab „Höhenmanipulator“).
+
+```
+cargo run --release -p scene --example make_t27
+python research/navmesh/run_ge.py tests/T27_ge_create/better_ge 50
+```
+
+**Rückweg** (4 × 3-Oberfläche, Manipulator und Würfel aus Better GE, im GE geladen und gespeichert):
+- alle 3185 Vertices der Oberfläche liegen gleich (< 0,01 mm) ✅, ihre Entity ist danach bytegleich ✅
+- Manipulator mit allen Attributen erhalten ✅ (mit 8-Bit-PNG dagegen gelöscht)
+
+**Offen:** Wo der GE eine mit Einfg neu eingefügte Reihe genau hinlegt.

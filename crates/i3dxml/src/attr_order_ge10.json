@@ -426,6 +426,24 @@
    "nodeId",
    "shapeId"
   ],
+  "PPHeightManipulator": [
+   "name",
+   "translation",
+   "rotation",
+   "scale",
+   "visibility",
+   "clipDistance",
+   "nodeId",
+   "fileId",
+   "type",
+   "mode",
+   "noiseSeed",
+   "noiseFrequency",
+   "noisePersistence",
+   "noiseOctave",
+   "falloff",
+   "falloffEdge"
+  ],
   "Note": [
    "name",
    "translation",

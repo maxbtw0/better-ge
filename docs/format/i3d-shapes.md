@@ -46,6 +46,7 @@ Mods byte-identisch, höchster Index = Vertexzahl − 1]. Beim Speichern in v10 
 | 4 | Tree-Shape LOD0: Mesh wie Typ 1, statt Attachments Baumdaten (roh) | 0 (Basegame: 115) |
 | 5 | Tree-Attachments (Äste/Blätter): Mesh ohne Bounding Sphere, statt Attachments Baumdaten (roh) | 0 (Basegame: 115) |
 | 6 | Spline linear | 150 |
+| 7 | Spline-Oberfläche (NurbSurface) | 0 |
 
 Jede Payload beginnt mit dem Part-Header [V]:
 ```
@@ -164,3 +165,15 @@ u32 numVerts · u32 numPolys · u32 numPolyVerts (= Summe aller Polygon-Eckenzah
 f32[3] verts[numVerts]
 Poly[numPolys]: u32 n · u16 vertexIdx[n] · u16 neighbourPoly[n]   // pro Kante Nachbar-Polygon, 0xFFFF = Rand
 ```
+
+## 6b. Spline-Oberfläche (Typ 7) [V, GE 10.0.14, v10]
+```
+PartHeader · u32 numU · u32 numV · f32[3] cv[numU * numV]   // zeilenweise, u läuft zuerst
+```
+- Gibt es keine externe Shapes-Datei, steht dasselbe als `<NurbSurface name shapeId numU numV>` mit `<cv p="x y z"/>` im
+  `<Shapes>`-Block der i3d. Der GE liest beides; mit externer Datei schreibt er beim Speichern Typ 7. Better GE ebenso.
+- Trotz des Namens eine **Bézier-Fläche** vom Grad `numU − 1` × `numV − 1` [V, Vertices < 0,1 mm]. Der GE unterteilt u in
+  `16 · numV` und v in `16 · numU` Schritte. Umsetzung `scene::spline_surface`.
+- Mindestens 3 CVs je Richtung (GE-Meldung). Entf löscht die Spalte (U), Shift+Entf die Zeile (V) des gewählten CV [V].
+  Einfg und Shift+Einfg fügen eine ein; Lage der neuen Reihe (Mitte zum nächsten CV) [H].
+

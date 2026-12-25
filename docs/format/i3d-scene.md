@@ -318,6 +318,20 @@ Racing mit anderen Bits und wird übersprungen), sonst eingebaute Tabelle (= GE 
 Daten) die Physikdaten (`tm` Triangle-Mesh für static/kinematic, `cm` Convex Hull für dynamic) – reine Info, kein
 Fehler (T2). Zusatz „(Scale: x,y,z)“, wenn die Kollision nicht Skalierung 1 hat.
 
+### Tab „Höhenmanipulator“ (`<PPHeightManipulator>`, GE 10.0.14, T27) [V]
+```xml
+<PPHeightManipulator name="ppHeightManipulator" nodeId="12" fileId="2" type="0" mode="2" noiseSeed="1" noiseFrequency="0.25"
+                     noisePersistence="0.6" noiseOctave="8" falloff="0" falloffEdge="0"/>
+```
+- `type`: 0 Stempel, 1 Rauschen, 2 Glätten. `mode`: 0 Minimum, 1 Maximum, 2 Ersetzen.
+- Die Höhen-Map muss ein PNG mit **16-Bit-Graustufen** sein. Bei jedem anderen Bild meldet der GE „Format must be 16bpc GRAY“,
+  lädt den Node nicht, und er fehlt nach dem Speichern.
+- 1 Pixel = 1 m, Pixel `i` liegt bei `i − (Breite − 1) / 2` (ganzzahlig), Höhe = Wert / 256 (m, ganzzahlig), Wert 0 = Loch.
+- Größe X/Z = Pixel · Skalierung. Der GE zeigt für Y nur die halbe Höhe, Better GE die tatsächliche.
+- Wirkung aufs Terrain hat der Node im GE nur über dessen prozedurales Platzieren (`unprocessedHeightMapFileId`): Rauschen wirkte,
+  Stempel und Spline-Oberflächen ohne messbare Wirkung, Glätten verschob das ganze Terrain um 2 Pixel. Better GE wendet
+  ihn deshalb nicht an.
+
 ## Undo/Redo-Mechanik (Implementierung)
 Jede Änderung speichert die Arena-Slots, die sie berührt (Element, Text-/Whitespace-Knoten des Elternelements,
 Teilbaum), vor und nach der Änderung (`i3dxml::RawNode`). Undo/Redo schreiben diese Slots zurück → das Dokument ist

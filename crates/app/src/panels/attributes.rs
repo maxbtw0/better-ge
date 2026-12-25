@@ -13,6 +13,7 @@ use scene::attributes::{self, fmt_hex, FieldKind, FieldSpec, FieldValue, USER_AT
 use scene::collision::CollisionFlags;
 use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody};
 
+use crate::surface_overlay::Cv;
 use crate::references::{RefLibrary, RefState};
 use crate::camera::{CameraField, FAR, FOV, HEIGHT, NEAR};
 use crate::scene_model::kind_icon;
@@ -28,14 +29,24 @@ pub enum AttrTab {
     Form,
     Light,
     NavMesh,
+    HeightManipulator,
     RigidBody,
     Visibility,
     User,
 }
 
 impl AttrTab {
-    const ALL: [AttrTab; 8] =
-        [AttrTab::Transform, AttrTab::RigidBody, AttrTab::Camera, AttrTab::Form, AttrTab::Light, AttrTab::NavMesh, AttrTab::Visibility, AttrTab::User];
+    const ALL: [AttrTab; 9] = [
+        AttrTab::Transform,
+        AttrTab::RigidBody,
+        AttrTab::Camera,
+        AttrTab::Form,
+        AttrTab::Light,
+        AttrTab::NavMesh,
+        AttrTab::HeightManipulator,
+        AttrTab::Visibility,
+        AttrTab::User,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -44,6 +55,7 @@ impl AttrTab {
             AttrTab::Form => "Form",
             AttrTab::Light => "Licht",
             AttrTab::NavMesh => "Nav Mesh",
+            AttrTab::HeightManipulator => "Höhenmanipulator",
             AttrTab::RigidBody => "Rigid Body",
             AttrTab::Visibility => "Sichtbarkeit Bedingungen",
             AttrTab::User => "Benutzerattribute",
@@ -54,6 +66,8 @@ impl AttrTab {
 #[derive(Default)]
 pub struct AttributesState {
     pub shadow_view: (f32, f32),
+    /// Im Viewport gewählter CV einer Spline-Oberfläche.
+    pub surface_cv: Option<Cv>,
     pub tab: AttrTab,
     new_name: String,
     new_value: String,
@@ -236,6 +250,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
                     AttrTab::Form => form_tab(ui, st, map, node, theme),
                     AttrTab::Light => light_tab(ui, map, node, st.shadow_view),
                     AttrTab::NavMesh => nav_mesh_tab(ui, map, node, theme),
+                    AttrTab::HeightManipulator => height_manipulator_tab(ui, map, node, theme),
                     AttrTab::RigidBody => rigid_only(map, node, |map| rigid_body_tab(ui, st, map, node, theme)),
                     AttrTab::Visibility => visibility_tab(ui, map, node, theme),
                     AttrTab::User => user_tab(ui, st, map, node, theme),
@@ -247,19 +262,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
     });
 }
 
-/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“ und Navigationsmeshes „Nav Mesh“ statt
+/// Tab, der für die Auswahl angezeigt wird: Kameras haben „Kamera“, Lichter „Licht“, Navigationsmeshes „Nav Mesh“ und Höhenmanipulatoren ihren eigenen statt
 /// „Form“ (wie GE); „Rigid Body“ nur, solange der primäre Knoten ein Rigid Body ist. `kind` ist die gemeinsame Art der Auswahl.
 pub fn visible_tab(tab: AttrTab, kind: Option<NodeKind>, rigid: bool) -> AttrTab {
     let own = match kind {
         Some(NodeKind::Camera) => AttrTab::Camera,
         Some(NodeKind::Light) => AttrTab::Light,
         Some(NodeKind::NavigationMesh) => AttrTab::NavMesh,
+        Some(NodeKind::HeightManipulator) => AttrTab::HeightManipulator,
         _ => AttrTab::Form,
     };
     match tab {
         AttrTab::RigidBody if !rigid => AttrTab::Transform,
         AttrTab::Form => own,
-        AttrTab::Camera | AttrTab::Light | AttrTab::NavMesh if tab != own => AttrTab::Transform,
+        AttrTab::Camera | AttrTab::Light | AttrTab::NavMesh | AttrTab::HeightManipulator if tab != own => AttrTab::Transform,
         t => t,
     }
 }
@@ -888,6 +904,7 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
             readonly(ui, "Spline Punkte", points.to_string(), theme);
             readonly(ui, "Spline Länge", format!("{len:.2} m"), theme);
         }
+        surface_rows(ui, st.surface_cv, map, node, theme);
         readonly(ui, "Instanzen", instances.to_string(), theme);
         readonly(ui, "Skinning", yes(skin.is_some()), theme);
         if skin.is_some() {
@@ -936,6 +953,111 @@ fn nav_mesh_tab(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, theme: &Them
         readonly(ui, "Gitter Zellenhöhe (m)", scene::math::fmt_g(mesh.cell_height), theme);
         readonly(ui, "Fläche (m²)", format!("{:.1}", scene::navmesh::area(mesh)), theme);
     });
+}
+
+/// Kontrollpunkte einer Spline-Oberfläche; Spalten und Zeilen beziehen sich auf den im Viewport gewählten Punkt.
+fn surface_rows(ui: &mut egui::Ui, cv: Option<Cv>, map: &mut MapDocument, node: NodeId, theme: &Theme) {
+    use scene::spline_surface::{Axis, MIN_POINTS};
+    let Some((u, v)) = map.spline_surface(node).map(|s| (s.num_u, s.num_v)) else { return };
+    readonly(ui, "Kontrollpunkte (U × V)", format!("{u} × {v}"), theme);
+    let cv = crate::surface_overlay::valid(map, cv).filter(|c| c.node == node);
+    for (axis, count, label, keys) in [(Axis::U, u, "Spalte (U)", ["Einfg", "Entf"]), (Axis::V, v, "Zeile (V)", ["Shift+Einfg", "Shift+Entf"])] {
+        ui.label(label);
+        ui.horizontal(|ui| {
+            for (insert, text, key) in [(true, "Einfügen", keys[0]), (false, "Löschen", keys[1])] {
+                let why = if cv.is_none() { "Zuerst im Viewport einen Kontrollpunkt anklicken" } else { "Mindestens drei Punkte je Richtung" };
+                let enabled = cv.is_some() && (insert || count > MIN_POINTS);
+                let tip = if insert { format!("Mittig hinter dem gewählten Punkt ({key})") } else { format!("Mit dem gewählten Punkt ({key})") };
+                if ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+                    crate::surface_overlay::edit_line(map, cv.expect("aktiv nur mit Punkt"), axis, insert);
+                }
+            }
+        });
+        ui.end_row();
+    }
+}
+
+/// Auswahlfeld für ein Attribut, das die i3d als Nummer speichert.
+fn number_choice(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str, label: &str, options: [&str; 3]) {
+    ui.label(label).on_hover_text(format!("XML: {name}"));
+    let value = |n: NodeId| map.document().get_raw(n, name).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+    let current = value(node);
+    let mixed = mixed(map, node, &current, value);
+    let mut selected = (!mixed).then_some(current);
+    let text = selected.map_or("Unterschiedlich", |i| options.get(i).copied().unwrap_or("?"));
+    egui::ComboBox::from_id_salt(("choice", name)).width(120.0).selected_text(text).show_ui(ui, |ui| {
+        for (i, o) in options.into_iter().enumerate() {
+            ui.selectable_value(&mut selected, Some(i), o);
+        }
+    });
+    if let Some(i) = selected.filter(|&i| mixed || i != current) {
+        set_attr(map, node, name, Some(i.to_string()));
+    }
+    ui.end_row();
+}
+
+fn height_manipulator_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: &Theme) {
+    let file = crate::height_manipulator::file(map, node).map(|f| (f.filename.clone(), f.path.clone()));
+    let heights = crate::height_manipulator::height_map(map, node);
+    grid(ui, "attr-height-manipulator", |ui| {
+        ui.spacing_mut().interact_size.x = 90.0;
+        readonly(ui, "Höhen Map", file.as_ref().map_or("–", |f| f.0.as_str()), theme);
+        ui.label("");
+        if ui.button("Datei laden…").clicked() {
+            let mut d = crate::file_dialog::FileDialog::new().add_filter("Höhen-Map (PNG, 16-Bit-Graustufen)", &["png"]).set_title("Höhen-Map wählen");
+            let current = file.as_ref().and_then(|f| f.1.parent()).filter(|p| p.is_dir()).map(|p| p.to_path_buf());
+            if let Some(dir) = current.or_else(|| Some(map.path()?.parent()?.to_path_buf())) {
+                d = crate::file_dialog::with_dir(d, &dir);
+            }
+            if let Some(p) = d.pick_file() {
+                edit_each(map, node, "Höhen-Map", |map, n| map.set_height_map(n, &p));
+            }
+        }
+        ui.end_row();
+        let problem = match &heights {
+            None => Some("Datei fehlt oder ist kein lesbares Bild"),
+            Some(h) if !h.valid => Some("Kein PNG mit 16-Bit-Graustufen: Der GIANTS Editor löscht den Manipulator beim Laden"),
+            Some(_) => None,
+        };
+        if let Some(problem) = problem {
+            ui.label("");
+            ui.label(RichText::new(problem).color(theme.error.c()));
+            ui.end_row();
+        }
+        number_choice(ui, map, node, "type", "Typ", ["Stempel", "Rauschen", "Glätten"]);
+        number_choice(ui, map, node, "mode", "Modus", ["Minimum", "Maximum", "Ersetzen"]);
+        for f in attributes::fields_for(attributes::Tab::HeightManipulator, NodeKind::HeightManipulator) {
+            field_row(ui, map, node, f.name);
+        }
+    });
+    section(ui, "Größe", theme);
+    let Some(heights) = heights else {
+        ui.label(RichText::new("Erst mit einer lesbaren Höhen-Map bekannt").small().color(theme.text_weak.c()));
+        return;
+    };
+    // 1 Pixel ist bei Skalierung 1 ein Meter breit
+    let base = [heights.size[0] as f32, heights.max, heights.size[1] as f32];
+    let scale = map.local_transform(node).scale;
+    let nodes = edit_nodes(map, &node).into_owned();
+    let mut ev = DragEvents::default();
+    let mut axes = [None; 9];
+    grid(ui, "attr-height-size", |ui| {
+        for (i, label) in ["X (m)", "Y (m)", "Z (m)"].into_iter().enumerate() {
+            ui.label(label).on_hover_text("Ändert die Skalierung: Ein Pixel der Höhen-Map ist bei Skalierung 1 einen Meter breit");
+            let mut size = f64::from(base[i] * scale[i]);
+            let mixed = nodes.iter().any(|&n| map.local_transform(n).scale[i] != scale[i]);
+            ui.add_enabled_ui(base[i] > 0.0, |ui| {
+                let e = numeric_edit(ui, ui.id().with(("size", i)), &mut size, mixed, 0.5, 1, 3);
+                ev.started |= e.started;
+                ev.changed |= e.changed;
+                ev.stopped |= e.stopped;
+                let value = size as f32 / base[i];
+                axes[6 + i] = (e.changed && value.is_finite() && value != 0.0).then_some(value);
+            });
+            ui.end_row();
+        }
+    });
+    apply_transform_edit(map, node, axes, ev);
 }
 
 const NAV_MESH_MASK: &str = "buildNavMeshMask";

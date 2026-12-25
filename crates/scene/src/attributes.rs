@@ -28,6 +28,8 @@ pub enum Tab {
     Shape,
     /// "Licht" (only for `<Light>`, replaces "Form").
     Light,
+    /// "Höhenmanipulator" (only for `<PPHeightManipulator>`).
+    HeightManipulator,
     /// "Sichtbarkeit Bedingungen".
     Visibility,
     /// "Rigid Body" (only shown while the node is a rigid body).
@@ -64,6 +66,7 @@ pub enum Applies {
     /// TransformGroup-like nodes with physics/LOD (TransformGroup, Shape).
     Group,
     Light,
+    HeightManipulator,
 }
 
 impl Applies {
@@ -73,6 +76,7 @@ impl Applies {
             Applies::Shape => kind == NodeKind::Shape,
             Applies::Group => matches!(kind, NodeKind::Shape | NodeKind::TransformGroup),
             Applies::Light => kind == NodeKind::Light,
+            Applies::HeightManipulator => kind == NodeKind::HeightManipulator,
         }
     }
 }
@@ -197,6 +201,13 @@ pub const FIELDS: &[FieldSpec] = &[
     f("softShadowsLightDistance", "Weiche Schatten Lichtabstand", Tab::Light, light_num(15.0), Applies::Light, true),
     f("softShadowsDepthBiasFactor", "Weiche Schatten Tiefenverzerrungsfaktor", Tab::Light, light_num(1.0), Applies::Light, true),
     f("softShadowsMaxPenumbraSize", "Weiche Schatten Maximale Größe des Halbschattens", Tab::Light, light_num(0.5), Applies::Light, true),
+    // ---- Höhenmanipulator (T27)
+    f("noiseSeed", "Rauschen Startwert", Tab::HeightManipulator, FieldKind::NumAlways { default: 1.0, int: true }, Applies::HeightManipulator, true),
+    f("noiseFrequency", "Rauschen Frequenz", Tab::HeightManipulator, light_num(0.25), Applies::HeightManipulator, true),
+    f("noisePersistence", "Rauschen Persistenz", Tab::HeightManipulator, light_num(0.6), Applies::HeightManipulator, true),
+    f("noiseOctave", "Rauschen Oktaven", Tab::HeightManipulator, FieldKind::NumAlways { default: 8.0, int: true }, Applies::HeightManipulator, true),
+    f("falloff", "Randabfall", Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
+    f("falloffEdge", "Randabfall Kantengewicht", Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
 ];
 
 /// Attributes GE writes only for one light type (`coneAngle`/`dropOff` on spots, the split parameters on directional

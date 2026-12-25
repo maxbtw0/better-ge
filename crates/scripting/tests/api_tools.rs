@@ -140,6 +140,36 @@ fn an_exception_restores_the_terrain() {
 }
 
 #[test]
+fn spline_surfaces_and_height_manipulators() {
+    let xml = r#"<i3D name="t" version="1.6"><Files/><Materials/><Shapes/><Scene><TransformGroup name="group" translation="100 0 0" rotation="0 90 0" nodeId="1"/></Scene></i3D>"#;
+    let mut map = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());
+    let png = std::env::temp_dir().join(format!("betterge_api_height_{}.png", std::process::id()));
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x08\0\0\0\x08\x10\0\0\0\0").unwrap();
+    let src = format!(
+        "png = {:?}
+group = ge.findByName('group')
+s = ge.createObject('splineSurface', 'dach', group, (10, 5, 20))
+assert ge.getShapeType(s) == 'mesh' and ge.getParent(s) == group
+u, v, p = ge.getSplineSurface(s)
+assert (u, v) == (3, 3) and near(p[0], (10, 5, 20))
+p = [(x, 5 + x * z, z) for z in range(4) for x in range(5)]
+ge.setSplineSurface(s, 5, 4, p)
+u, v, q = ge.getSplineSurface(s)
+assert (u, v) == (5, 4) and all(near(a, b) for a, b in zip(p, q))
+assert fails(ge.setSplineSurface, s, 2, 4, p[:8]) and fails(ge.setSplineSurface, s, 5, 4, p[1:]) and fails(ge.getSplineSurface, group)
+h = ge.createHeightManipulator(png, 'hügel', group, (1, 2, 3))
+assert ge.getName(h) == 'hügel' and near(ge.getWorldTranslation(h), (1, 2, 3)) and ge.getSelected() == []
+assert ge.getAttribute(h, 'type') == '0' and ge.getProperty(h, 'noiseOctave') == 8
+ge.setHeightManipulatorFile(h, png)
+assert fails(ge.createHeightManipulator, 'gibtsnicht.png') and fails(ge.setHeightManipulatorFile, group, png)
+",
+        png.to_string_lossy().replace('\\', "/")
+    );
+    exec(&mut map, &src);
+    let _ = std::fs::remove_file(&png);
+}
+
+#[test]
 fn splines_are_created_edited_and_evaluated_in_world_space() {
     let mut map = doc();
     exec(

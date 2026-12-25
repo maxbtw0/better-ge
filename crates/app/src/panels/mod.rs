@@ -215,6 +215,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
                 Some(o) => {
+                    st.attributes.surface_cv = st.viewport.surfaces.selected;
                     st.attributes.shadow_view = (st.viewport.camera.near, st.viewport.render_settings.shadows.distance);
                     attributes::ui(ui, &mut st.attributes, Some(&mut o.map), Some(&o.refs), &st.theme)
                 }

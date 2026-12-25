@@ -822,6 +822,10 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             );
             let current = map.shape_entity(base.shape_id).and_then(|e| e.as_mesh());
             let changed = (res.changed || slots_changed || channels_added) && !merge::same_mesh(&mesh, &base.mesh);
+            if changed && map.is_surface_shape(base.shape_id) {
+                warnings.push(format!("{}: Spline-Oberflächen werden nur in Better GE bearbeitet, Mesh nicht übernommen", raw.info.name));
+                continue;
+            }
             if (changed || ctx.applied(uid, "@mesh")) && !same_entity(current, &mesh) {
                 let s = &res.stats;
                 let mut parts = Vec::new();
@@ -1138,7 +1142,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 // Terrain gibt es nicht
                 let copyable = match NodeKind::from_tag(tag) {
                     NodeKind::Shape => info.is_some() || src.as_ref().is_some_and(|s| data.is_none() && s.shape_id.is_some()),
-                    NodeKind::NavigationMesh | NodeKind::Other => src.is_some(),
+                    NodeKind::NavigationMesh | NodeKind::HeightManipulator | NodeKind::Other => src.is_some(),
                     NodeKind::TerrainTransformGroup => false,
                     _ => true,
                 };

@@ -158,6 +158,7 @@ fn schema() -> Vec<FieldOut> {
                     Tab::Light => "Licht",
                     Tab::Visibility => "Sichtbarkeit",
                     Tab::RigidBody => "Rigid Body",
+                    Tab::HeightManipulator => "Höhenmanipulator",
                 }
                 .into(),
                 kind: kind.into(),
@@ -168,6 +169,7 @@ fn schema() -> Vec<FieldOut> {
                     Applies::Shape => "Shape",
                     Applies::Group => "Group",
                     Applies::Light => "Light",
+                    Applies::HeightManipulator => "HeightManipulator",
                 }
                 .into(),
             }

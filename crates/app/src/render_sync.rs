@@ -96,6 +96,8 @@ fn merged_layout(mesh: &shapes::Mesh, indices: &[u32], ranges: &[MeshPart]) -> (
 #[derive(Clone, Debug, Default)]
 pub struct MeshTable {
     pub shapes: HashMap<u32, ShapeMeshes>,
+    /// CV-Raster der hochgeladenen Spline-Oberflächen. Bei gleichem Raster bleiben die Dreiecke gleich.
+    pub surface_grids: HashMap<u32, (usize, usize)>,
     /// Statistik der Subset-Indexierung: Indizes absolut (bezogen auf das ganze Mesh) bzw. relativ zu
     /// `firstVertex`.
     pub subsets_absolute: usize,
@@ -106,12 +108,13 @@ pub struct MeshTable {
 pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
     let mut batch = GeometryBatch::default();
     let mut table = MeshTable::default();
-    let Some(shapes) = map.shapes() else { return (batch, table) };
-    batch.vertices.reserve_exact(shapes.meshes().map(|m| m.positions.len()).sum());
-    batch.indices.reserve_exact(shapes.meshes().map(|m| m.indices.len()).sum());
-    for mesh in shapes.meshes() {
+    let meshes = || map.shapes().into_iter().flat_map(|s| s.meshes()).chain(map.surface_meshes());
+    batch.vertices.reserve_exact(meshes().map(|m| m.positions.len()).sum());
+    batch.indices.reserve_exact(meshes().map(|m| m.indices.len()).sum());
+    for mesh in meshes() {
         push_mesh(&mut batch, &mut table, mesh);
     }
+    table.surface_grids = map.surface_grids().collect();
     (batch, table)
 }
 
@@ -142,12 +145,31 @@ pub fn build_geometry_for(map: &MapDocument, ids: &[u32]) -> (GeometryBatch, Mes
     for mesh in ids.iter().filter_map(|&id| map.shape_entity(id)?.as_mesh()) {
         push_mesh(&mut batch, &mut table, mesh);
     }
+    table.surface_grids = map.surface_grids().filter(|g| ids.contains(&g.0)).collect();
     (batch, table)
+}
+
+/// Spline-Oberfläche, deren CVs sich bei gleichem Raster geändert haben: Beim Ziehen werden ihre Vertices
+/// überschrieben, sonst wüchse die Geometrie-Arena mit jedem Bild.
+pub struct SurfaceUpdate {
+    pub part: MeshId,
+    pub vertices: Vec<render::Vertex>,
+    pub sphere: Vec4,
+}
+
+pub fn surface_update(map: &MapDocument, table: &MeshTable, id: u32) -> Option<SurfaceUpdate> {
+    let old = table.shapes.get(&id)?;
+    let &[Some(part)] = old.parts.as_slice() else { return None };
+    let (batch, new) = build_geometry_for(map, &[id]);
+    let grid = new.surface_grids.get(&id)?;
+    (table.surface_grids.get(&id) == Some(grid)).then(|| SurfaceUpdate { part, vertices: batch.vertices, sphere: new.shapes[&id].sphere })
 }
 
 impl MeshTable {
     /// Übernimmt die Einträge eines an die Arena angehängten Batches (seine MeshIds beginnen dort bei `base`).
     pub fn merge_appended(&mut self, other: MeshTable, base: u32) {
+        self.surface_grids.retain(|id, _| !other.shapes.contains_key(id));
+        self.surface_grids.extend(other.surface_grids);
         for (id, mut s) in other.shapes {
             for p in s.parts.iter_mut().flatten() {
                 p.0 += base;
@@ -1384,6 +1406,33 @@ pub(crate) mod tests {
     }
 
     /// Blender-Brücke: Ein ersetztes Mesh (gleiche shapeId) wird neu hochgeladen; Undo meldet es erneut.
+    /// Gleiches Raster → Vertices überschreiben, anderes Raster oder andere Geometrie → neu hochladen.
+    #[test]
+    fn surface_vertices_are_reused_only_for_the_same_grid() {
+        use scene::spline_surface::Axis;
+        let xml = r#"<i3D name="t" version="1.6"><Files/><Materials/><Shapes/><Scene/></i3D>"#;
+        let mut map = MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), None, scene::PathConfig::default());
+        let n = map.insert_object(scene::InsertKind::SplineSurface).unwrap();
+        let (batch, mut table) = build_geometry(&map);
+        let mut s = map.spline_surface(n).unwrap().clone();
+        s.points[4].y = 8.0;
+        map.set_spline_surface(n, &s).unwrap();
+        let up = surface_update(&map, &table, 1).expect("gleiches Raster");
+        assert_eq!((up.part, up.vertices.len()), (table.shapes[&1].parts[0].unwrap(), batch.vertices.len()));
+        assert!(up.sphere.w > table.shapes[&1].sphere.w);
+        s.insert_line(Axis::U, 0);
+        map.set_spline_surface(n, &s).unwrap();
+        assert!(surface_update(&map, &table, 1).is_none(), "4 × 3");
+        table.merge_appended(build_geometry_for(&map, &[1]).1, 1);
+        assert!(surface_update(&map, &table, 1).is_some());
+        // die shapeId wird nach dem Rückgängigmachen von einem anderen Mesh belegt
+        while map.undo() {}
+        let cube = map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+        assert_eq!(map.shape_id(cube), Some(1));
+        table.merge_appended(build_geometry_for(&map, &[1]).1, 2);
+        assert!(table.surface_grids.is_empty() && surface_update(&map, &table, 1).is_none());
+    }
+
     #[test]
     fn replaced_mesh_is_reported_for_upload() {
         let mut map = doc(XML);

@@ -29,7 +29,7 @@ use std::path::Path;
 
 pub use container::{RawEntity, RawShapesFile};
 pub use entity::{
-    etype, opt, uv_density, Attachment, Entity, Indices, Mesh, MeshKind, MeshTrailer, NavMesh, NavPoly, Skin, Spline, SplineKind,
+    etype, opt, uv_density, Attachment, Entity, Indices, Mesh, MeshKind, MeshTrailer, NavMesh, NavPoly, NurbSurface, Skin, Spline, SplineKind,
     Subset, UnknownEntity,
 };
 pub use error::{Error, Result};

@@ -60,6 +60,7 @@ pub mod mod_data;
 pub mod xml_files;
 mod planes;
 pub mod spline;
+pub mod spline_surface;
 pub mod spline_tools;
 pub mod terrain_edit;
 pub mod brush;

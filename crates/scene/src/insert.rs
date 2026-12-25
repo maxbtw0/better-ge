@@ -88,6 +88,7 @@ pub enum InsertKind {
     Camera,
     AudioSource,
     Spline,
+    SplineSurface,
     Note,
     Primitive(Primitive),
 }
@@ -103,6 +104,7 @@ impl InsertKind {
             Self::Camera => "Kamera",
             Self::AudioSource => "Audioquelle",
             Self::Spline => "Spline",
+            Self::SplineSurface => "Spline Oberfläche",
             Self::Note => "Note",
             Self::Primitive(p) => p.label(),
         }
@@ -139,6 +141,18 @@ pub fn light_attrs(kind: &'static str) -> Vec<(&'static str, &'static str)> {
     }
     a
 }
+
+/// Attribute eines neuen `<PPHeightManipulator>` (GE 10.0.14, T27).
+const HEIGHT_MANIPULATOR_ATTRS: &[(&str, &str)] = &[
+    ("type", "0"),
+    ("mode", "2"),
+    ("noiseSeed", "1"),
+    ("noiseFrequency", "0.25"),
+    ("noisePersistence", "0.6"),
+    ("noiseOctave", "8"),
+    ("falloff", "0"),
+    ("falloffEdge", "0"),
+];
 
 /// Erzeugtes Dreiecksnetz eines Körpers.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -196,6 +210,15 @@ impl PrimitiveMesh {
 // MapDocument
 // ---------------------------------------------------------------------------------------------
 
+/// PNG mit 16-Bit-Graustufen? Nur solche Höhen-Maps lädt der GE („Format must be 16bpc GRAY“), sonst verwirft er den
+/// ganzen Höhenmanipulator (T27).
+pub fn is_height_map(file: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 26];
+    let read = std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
+    read.is_ok() && head.starts_with(b"\x89PNG") && head[24] == 16 && head[25] == 0
+}
+
 impl MapDocument {
     /// Legt ein Objekt am Ursprung (oberste Szenenebene) an und wählt es aus. Ein Undo-Schritt.
     pub fn insert_object(&mut self, kind: InsertKind) -> Result<NodeId> {
@@ -237,6 +260,22 @@ impl MapDocument {
                     vec![("shapeId", &id), ("castsShadows", "false"), ("receiveShadows", "false"), ("distanceBlending", "false")],
                 )
             }
+            InsertKind::SplineSurface => {
+                let id = m.next_shape_id();
+                m.create_surface(id, &crate::spline_surface::SplineSurface::new_default())?;
+                let mat = m.plain_material("UnnamedMaterial", [1.0; 4])?.to_string();
+                m.create_top(
+                    "Shape",
+                    "splineSurface",
+                    vec![
+                        ("shapeId", &id.to_string()),
+                        ("castsShadows", "false"),
+                        ("receiveShadows", "false"),
+                        ("distanceBlending", "false"),
+                        ("materialIds", &mat),
+                    ],
+                )
+            }
             InsertKind::Primitive(p) => {
                 let version = m.shapes().map_or(DEFAULT_SHAPES_VERSION, |s| s.version);
                 let geo = p.geometry();
@@ -254,6 +293,27 @@ impl MapDocument {
         Ok(node)
     }
 
+    /// PP-Höhenmanipulator am Ursprung mit der Höhenkarte `file` (PNG oder DDS), Standardwerte wie GE 10.0.14 (T27).
+    pub fn insert_height_manipulator(&mut self, file: &std::path::Path) -> Result<NodeId> {
+        let node = self.with_transaction("PP Höhenmanipulator einfügen", |m| {
+            let node = m.create_top("PPHeightManipulator", "ppHeightManipulator", HEIGHT_MANIPULATOR_ATTRS.to_vec())?;
+            m.set_height_map(node, file)?;
+            Ok::<_, SceneError>(node)
+        })?;
+        self.selection.set([node]);
+        Ok(node)
+    }
+
+    /// Andere Höhen-Map für einen Höhenmanipulator; Dateien im Mod werden relativ eingetragen.
+    pub fn set_height_map(&mut self, node: NodeId, file: &std::path::Path) -> Result<()> {
+        if !is_height_map(file) {
+            let msg = format!("{} ist kein PNG mit 16-Bit-Graustufen. Andere Bilder lädt der GIANTS Editor nicht und löscht dann den Höhenmanipulator.", file.display());
+            return Err(SceneError::Invalid(msg));
+        }
+        let filename = self.portable_filename(&self.base_dir(), file, self);
+        self.execute(Command::SetFileRef { node, attr: "fileId".into(), filename: Some(filename) }).map(|_| ())
+    }
+
     fn create_top(&mut self, tag: &str, name: &str, attrs: Vec<(&str, &str)>) -> Result<NodeId> {
         let mut all = vec![("name".to_string(), name.to_string())];
         all.extend(attrs.into_iter().map(|(k, v)| (k.to_string(), v.to_string())));
@@ -263,9 +323,13 @@ impl MapDocument {
 
     /// materialId des Standardmaterials (`lambert1`, mittelgrau, ohne Texturen/Shader), falls vorhanden.
     pub fn find_default_material(&self) -> Option<u32> {
+        self.find_plain_material(DEFAULT_MATERIAL_NAME, DEFAULT_MATERIAL_COLOR)
+    }
+
+    fn find_plain_material(&self, name: &str, color: [f32; 4]) -> Option<u32> {
         let plain = |m: &&crate::Material| {
-            m.name == DEFAULT_MATERIAL_NAME
-                && m.diffuse_color == Some(DEFAULT_MATERIAL_COLOR)
+            m.name == name
+                && m.diffuse_color == Some(color)
                 && m.diffuse_file.is_none()
                 && m.normal_file.is_none()
                 && m.custom_shader_file.is_none()
@@ -275,7 +339,12 @@ impl MapDocument {
 
     /// [`Self::find_default_material`]; legt es bei Bedarf an.
     fn default_material(&mut self) -> Result<u32> {
-        if let Some(id) = self.find_default_material() {
+        self.plain_material(DEFAULT_MATERIAL_NAME, DEFAULT_MATERIAL_COLOR)
+    }
+
+    /// Einfarbiges Material ohne Texturen und Shader; ein gleiches wird wiederverwendet.
+    fn plain_material(&mut self, name: &str, color: [f32; 4]) -> Result<u32> {
+        if let Some(id) = self.find_plain_material(name, color) {
             return Ok(id);
         }
         let doc = self.document();
@@ -286,9 +355,9 @@ impl MapDocument {
             index: None,
             tag: "Material".into(),
             attrs: vec![
-                ("name".into(), DEFAULT_MATERIAL_NAME.into()),
+                ("name".into(), name.into()),
                 ("materialId".into(), id.to_string()),
-                ("diffuseColor".into(), DEFAULT_DIFFUSE_COLOR.into()),
+                ("diffuseColor".into(), color.map(crate::math::fmt_g).join(" ")),
             ],
         })?;
         Ok(id)
@@ -535,6 +604,34 @@ mod tests {
             let text = m.document().write();
             assert!(text.contains(expected), "{kind:?}:\n{text}");
         }
+    }
+
+    /// Text aus `T27_ge_create.i3d` (GE 10.0.14), Dateiname relativ.
+    #[test]
+    fn height_manipulator_like_the_ge() {
+        let mut m = map();
+        let dir = std::env::temp_dir().join(format!("betterge_insert_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("height8.png");
+        let header = |depth, color| [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x08\0\0\0\x08"[..], &[depth, color, 0, 0, 0]].concat();
+        for wrong in [header(8, 0), header(16, 2), Vec::new()] {
+            std::fs::write(&file, wrong).unwrap();
+            assert!(m.insert_height_manipulator(&file).is_err());
+            assert!(!m.can_undo() && m.selection.is_empty(), "nichts angelegt");
+        }
+        let mut m = map();
+        std::fs::write(&file, header(16, 0)).unwrap();
+        let n = m.insert_height_manipulator(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(m.kind(n), crate::NodeKind::HeightManipulator);
+        let id = m.attr(n, "fileId").unwrap();
+        assert!(m.file(id.parse().unwrap()).unwrap().filename.ends_with("height8.png"));
+        let expected = format!(r#"<PPHeightManipulator name="ppHeightManipulator" nodeId="8" fileId="{id}" type="0" mode="2" noiseSeed="1" noiseFrequency="0.25" noisePersistence="0.6" noiseOctave="8" falloff="0" falloffEdge="0"/>"#);
+        let text = m.document().write();
+        assert!(text.contains(&expected), "{text}");
+        assert_eq!(m.selection.nodes(), [n]);
+        assert!(m.undo());
+        assert!(!m.document().write().contains("height8"), "ein Undo-Schritt samt Datei");
     }
 
     #[test]

@@ -385,6 +385,7 @@ impl MapDocument {
         let entity = self.shape_entity(id).ok_or_else(|| format!("shapeId {id} von „{name}“ fehlt in der Shapes-Datei"))?;
         entity.as_mesh().ok_or_else(|| match entity {
             shapes::Entity::Spline(_) => format!("„{name}“ ist eine Spline, kein Mesh"),
+            shapes::Entity::Surface(_) => format!("„{name}“ ist eine Spline-Oberfläche, kein Mesh"),
             shapes::Entity::NavMesh(_) => format!("„{name}“ ist ein NavMesh, kein Mesh"),
             _ => format!("„{name}“ hat einen unbekannten Shape-Typ"),
         })

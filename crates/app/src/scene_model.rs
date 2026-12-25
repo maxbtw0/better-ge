@@ -18,6 +18,7 @@ pub fn kind_icon(kind: NodeKind) -> &'static str {
         NodeKind::Dummy => icons::CIRCLE_DASHED,
         NodeKind::Note => icons::NOTE,
         NodeKind::AudioSource => icons::SPEAKER_HIGH,
+        NodeKind::HeightManipulator => icons::WAVES,
         NodeKind::Other => icons::QUESTION,
     }
 }

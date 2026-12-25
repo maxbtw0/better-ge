@@ -2,6 +2,7 @@
 
 use scene::ground_probe::Probe;
 use scene::spline::{cvs_from_edit_points, move_edit_point, Curve};
+use scene::spline_surface::MIN_POINTS;
 use scene::spline_tools::{AlignOptions, SimplifyKind};
 use scene::InsertKind;
 use shapes::{Entity, Spline, SplineKind};
@@ -93,6 +94,37 @@ fn move_spline_point(n: usize, index: usize, x: f32, y: f32, z: f32, onCurve: bo
             cvs[index] = target;
         }
         store(c, s, world, &cvs)
+    })
+}
+
+/// Kontrollpunkte (Welt) einer Spline-Oberfläche als `(numU, numV, Punkte)`, U läuft zuerst.
+#[pyfunction(name = "getSplineSurface")]
+fn get_spline_surface(n: usize) -> PyResult<(usize, usize, Vec<V3>)> {
+    ctx(|c| {
+        let id = node(c, n)?;
+        let world = frame(c, Some(n))?;
+        let s = c.map.spline_surface(id).ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline-Oberfläche", c.map.name(id))))?;
+        Ok((s.num_u, s.num_v, s.points.iter().map(|&p| v3(world.transform_point3(p))).collect()))
+    })
+}
+
+/// Raster und Kontrollpunkte (Welt) einer Spline-Oberfläche ersetzen.
+#[pyfunction(name = "setSplineSurface")]
+fn set_spline_surface(n: usize, numU: usize, numV: usize, points: Vec<V3>) -> PyResult<()> {
+    ctx(|c| {
+        let id = node(c, n)?;
+        let world = frame(c, Some(n))?;
+        let mut s = c.map.spline_surface(id).cloned().ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline-Oberfläche", c.map.name(id))))?;
+        if world.determinant().abs() < 1e-12 {
+            return Err(PyValueError::new_err("Die Oberfläche ist auf 0 skaliert"));
+        }
+        let inverse = world.inverse();
+        (s.num_u, s.num_v) = (numU, numV);
+        s.points = points.into_iter().map(|p| inverse.transform_point3(p.into())).collect();
+        if numU < MIN_POINTS || numV < MIN_POINTS || !s.is_valid() {
+            return Err(PyValueError::new_err(format!("Eine Spline-Oberfläche braucht numU × numV endliche Punkte, mindestens {MIN_POINTS} × {MIN_POINTS}")));
+        }
+        c.map.set_spline_surface(id, &s).map_err(err)
     })
 }
 
@@ -337,7 +369,7 @@ fn delete_river(n: usize) -> PyResult<()> {
 }
 
 functions!(
-    create_spline, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
+    create_spline, get_spline_surface, set_spline_surface, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
     get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point, sample_spline_at,
     get_spline_point_distances, get_parallel_spline_points, get_spline_state, set_spline_state, get_collision_heights,
     align_splines_to_collision, simplify_splines, set_river, get_river, delete_river,

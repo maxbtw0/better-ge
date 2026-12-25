@@ -37,7 +37,7 @@ def node_tag(ob):
 
 def applies(field, tag):
     a = field["applies"]
-    return a == "Any" or (a == "Shape" and tag == "Shape") or (a == "Group" and tag in ("Shape", "TransformGroup")) or (a == "Light" and tag == "Light")
+    return a == "Any" or (a == "Shape" and tag == "Shape") or (a == "Group" and tag in ("Shape", "TransformGroup")) or (a == "Light" and tag == "Light") or (a == "HeightManipulator" and tag == "PPHeightManipulator")
 
 
 def shader_def(man, filename):

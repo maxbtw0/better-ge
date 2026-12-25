@@ -115,6 +115,9 @@ impl MapDocument {
         if self.attr(node, "joint").is_some_and(|v| v != "false") {
             return Some("ist ein Gelenk, seine Lage zählt");
         }
+        if self.spline_surface(node).is_some() {
+            return Some("Spline-Oberfläche");
+        }
         match self.kind(node) {
             NodeKind::TransformGroup => None,
             NodeKind::Shape => match self.shape_id(node).and_then(|id| self.shape_entity(id)) {

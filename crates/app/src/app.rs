@@ -271,6 +271,8 @@ impl BetterGeApp {
                 height_preview: Default::default(),
                 physics: Default::default(),
                 navmeshes: Default::default(),
+                manipulators: Default::default(),
+                surfaces: Default::default(),
                 overlay_lines: Default::default(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
@@ -654,9 +656,6 @@ impl BetterGeApp {
         use scene::{InsertKind, Primitive};
         let has_map = self.panels.open.is_some();
         let mut pick = None;
-        let unsupported = |ui: &mut egui::Ui, label: &str| {
-            ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text("Noch nicht unterstützt");
-        };
         for kind in [InsertKind::TransformGroup, InsertKind::Camera, InsertKind::AudioSource, InsertKind::Spline] {
             if ui.add_enabled(has_map, egui::Button::new(kind.label())).clicked() {
                 pick = Some(kind);
@@ -671,7 +670,9 @@ impl BetterGeApp {
                 }
             });
         });
-        unsupported(ui, "Spline Oberfläche");
+        if ui.add_enabled(has_map, egui::Button::new(InsertKind::SplineSurface.label())).clicked() {
+            pick = Some(InsertKind::SplineSurface);
+        }
         if ui.add_enabled(has_map, egui::Button::new("Navigations Mesh…")).clicked() {
             self.navmesh.open = true;
             ui.close();
@@ -679,7 +680,10 @@ impl BetterGeApp {
         if ui.add_enabled(has_map, egui::Button::new(InsertKind::Note.label())).clicked() {
             pick = Some(InsertKind::Note);
         }
-        unsupported(ui, "PP Höhenmanipulator");
+        if ui.add_enabled(has_map, egui::Button::new("PP Höhenmanipulator…")).clicked() {
+            ui.close();
+            self.insert_height_manipulator();
+        }
         ui.add_enabled_ui(has_map, |ui| {
             ui.menu_button("Geometrische Körper", |ui| {
                 for p in Primitive::ALL {
@@ -692,6 +696,16 @@ impl BetterGeApp {
         if let Some(kind) = pick {
             ui.close();
             self.insert_object(kind);
+        }
+    }
+
+    /// Wie im GE zuerst die Höhen-Map wählen, dann den Manipulator am Ursprung anlegen.
+    fn insert_height_manipulator(&mut self) {
+        let Some(file) = self.file_picker().add_filter("Höhen-Map (PNG, 16-Bit-Graustufen)", &["png"]).set_title("Höhen-Map wählen").pick_file() else { return };
+        let Some(o) = self.panels.open.as_mut() else { return };
+        match o.map.insert_height_manipulator(&file) {
+            Ok(_) => tracing::info!(success = true, "PP Höhenmanipulator am Ursprung eingefügt"),
+            Err(e) => tracing::error!("PP Höhenmanipulator einfügen: {e}"),
         }
     }
 
@@ -1487,6 +1501,8 @@ impl BetterGeApp {
         self.panels.viewport.splines.reset();
         self.panels.viewport.physics.reset();
         self.panels.viewport.navmeshes.reset();
+        self.panels.viewport.manipulators.reset();
+        self.panels.viewport.surfaces = Default::default();
         self.vertex_check = Default::default();
         self.panels.mesh_viewer.reset();
         self.decal_queue.clear();
@@ -1605,6 +1621,11 @@ impl BetterGeApp {
         if file(&self.config.keybinds, Command::New) && self.load_job.is_none() {
             self.request(ctx, PendingAction::New);
         }
+        if !focused && !self.panels.viewport.navigating {
+            if let Some(o) = self.panels.open.as_mut() {
+                self.panels.viewport.surfaces.shortcuts(ctx, &mut o.map, &self.config.keybinds);
+            }
+        }
         self.panels.object_shortcuts(ctx, &self.config.keybinds);
         if focused {
             return; // Textfeld hat den Fokus (eigenes Undo, Entf, F2 …)
@@ -1683,6 +1704,19 @@ impl BetterGeApp {
         let mut changes = o.map.take_changes();
         // Menü „Einfügen“ und Blender-Brücke: Meshes neuer Körper und ersetzte Meshes an die Geometrie-Arena hängen,
         // bevor neu extrahiert wird (die alte Geometrie bleibt bis zum nächsten Laden ungenutzt in der Arena)
+        let mut surface_slots = Vec::new();
+        if changes.meshes_changed.iter().any(|&id| o.map.is_surface_shape(id)) {
+            if let Some(rs) = frame.wgpu_render_state() {
+                let mut r = rs.renderer.write();
+                if let Some(res) = r.callback_resources.get_mut::<ViewportResources>() {
+                    changes.meshes_changed.retain(|&id| {
+                        let Some(slots) = overwrite_surface(&mut res.scene, &rs.queue, o, id) else { return true };
+                        surface_slots.extend(slots);
+                        false
+                    });
+                }
+            }
+        }
         let replaced = crate::render_sync::replaced_meshes(&o.map, &changes.meshes_changed);
         let mut new_meshes = crate::render_sync::missing_meshes(&o.map, &o.table, &changes.added);
         new_meshes.extend(&replaced);
@@ -1773,6 +1807,7 @@ impl BetterGeApp {
                 }
             }
         }
+        slots.extend(surface_slots);
         // Config-Preview: Bauteile hängen an Nodes, deren eigener Inhalt gleich bleibt.
         if o.refs.take_attached_dirty() {
             o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
@@ -1842,13 +1877,15 @@ impl BetterGeApp {
         }
         let show = self.panels.viewport.view.show;
         let eye = self.panels.viewport.camera.params(1.0).position;
-        // Kollisionen und Navigationsmeshes teilen sich einen Linienpuffer
+        // Kollisionen, Navigationsmeshes und Höhenmanipulatoren teilen sich einen Linienpuffer
         let physics = self.panels.viewport.physics.lines_if_changed(&o.map, &o.refs, eye, show);
         let navmeshes = self.panels.viewport.navmeshes.lines_if_changed(&o.map, show.nav_meshes);
-        if physics.is_some() || navmeshes.is_some() {
+        let manipulators = self.panels.viewport.manipulators.lines_if_changed(&o.map);
+        if physics.is_some() || navmeshes.is_some() || manipulators.is_some() {
             let lines = &mut self.panels.viewport.overlay_lines;
             lines[0] = physics.unwrap_or_else(|| std::mem::take(&mut lines[0]));
             lines[1] = navmeshes.unwrap_or_else(|| std::mem::take(&mut lines[1]));
+            lines[2] = manipulators.unwrap_or_else(|| std::mem::take(&mut lines[2]));
             res.scene.set_overlay_lines(&rs.device, &lines.concat());
             ctx.request_repaint();
         }
@@ -2997,6 +3034,22 @@ mod tests {
         assert_eq!(fmt_speed(30.0), "30");
         assert_eq!(fmt_speed(0.5), "0.5");
     }
+}
+
+/// Geänderte CVs einer Spline-Oberfläche ohne neue Geometrie übernehmen; gibt die betroffenen Slots zurück.
+fn overwrite_surface(scene: &mut render::SceneRenderer, queue: &render::wgpu::Queue, o: &mut OpenMap, id: u32) -> Option<Vec<u32>> {
+    let up = crate::render_sync::surface_update(&o.map, &o.table, id)?;
+    let nodes = o.map.find_nodes(|n| o.map.shape_id(n) == Some(id));
+    // Decals projizieren die Geometrie und werden immer neu aufgebaut
+    if nodes.iter().any(|&n| o.map.attr(n, "terrainDecal").as_deref() == Some("true")) {
+        return None;
+    }
+    let first = scene.mesh_base_vertex(up.part)?;
+    if !scene.write_vertices(queue, first, &up.vertices, &[up.part], up.sphere) {
+        return None;
+    }
+    o.table.shapes.get_mut(&id)?.sphere = up.sphere;
+    Some(nodes.into_iter().flat_map(|n| o.sync.set_skinned(n, None, up.sphere)).collect())
 }
 
 /// Verformte Skin-Vertices in die Geometrie-Arena schreiben (alle Teile des Meshes liegen zusammenhängend).

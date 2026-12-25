@@ -61,14 +61,17 @@ pub struct ViewportState {
     pub height_preview: crate::height_preview::HeightPreview,
     pub physics: crate::physics_view::PhysicsView,
     pub navmeshes: crate::navmesh_view::NavMeshView,
-    /// Zuletzt hochgeladene Linien: Kollisionen, Navigationsmeshes.
-    pub overlay_lines: [Vec<crate::spline_overlay::LineSegment>; 2],
+    pub manipulators: crate::height_manipulator::ManipulatorView,
+    /// Zuletzt hochgeladene Linien: Kollisionen, Navigationsmeshes, Höhenmanipulatoren.
+    pub overlay_lines: [Vec<crate::spline_overlay::LineSegment>; 3],
     /// Placeable Toolkit: Areas im Viewport.
     pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
     pub brush: crate::terrain_brush::BrushState,
     /// Splines: GPU-Linien, Overlay und Punkt-Ziehen.
     pub splines: crate::spline_overlay::SplineViewState,
+    /// Spline-Oberflächen: Kontrollnetz und CV-Bearbeitung.
+    pub surfaces: crate::surface_overlay::SurfaceViewState,
     /// Strg+B: der nächste Linksklick setzt die Auswahl an die getroffene Stelle.
     pub placing: bool,
     /// Asset, das aus dem Asset Browser hierher gezogen wird.
@@ -257,6 +260,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     if tool_consumed {
         ui.ctx().request_repaint();
     }
+    // ---- CVs der Spline-Oberflächen vor dem Gizmo: Der erste liegt genau auf dessen Mittelpunkt
+    let surface_consumed = (st.surfaces.dragging() || (!modal_consumed && !tool_consumed && st.gizmo_drag.is_none() && !st.navigating))
+        && match open.as_deref_mut() {
+            Some(o) if shortcuts_enabled && st.loading.is_none() => st.surfaces.input(ui, &mut o.map, &view, &resp, tool_keys),
+            _ => false,
+        };
+    let tool_consumed = tool_consumed || surface_consumed;
     let gizmo_consumed = modal_consumed || tool_consumed
         || match open.as_deref_mut() {
             Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
@@ -318,6 +328,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                             .filter(|&(_, distance)| distance * cos <= st.camera.far - st.camera.near)
                     });
                 st.last_pick_ms = Some(t.elapsed().as_secs_f32() * 1e3);
+                // Höhenmanipulatoren haben kein Mesh; der vordere Treffer gewinnt
+                let hit = match (hit, pick.meshes.then(|| crate::height_manipulator::pick(&o.map, &ray)).flatten()) {
+                    (Some(h), Some(m)) if h.1 <= m.1 => Some(h),
+                    (h, m) => m.or(h),
+                };
                 let toggle = ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers));
                 if let Some((node, _)) = hit {
                     crate::app::transfer::note_pick(ui.ctx(), node);
@@ -447,6 +462,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         st.placeables.paint(&painter, o, &view);
         st.brush.paint(&painter, o, &view, theme.accent.c());
         st.splines.paint(&painter, &o.map, &view);
+        st.surfaces.paint(&painter, &o.map, &view);
         crate::view_overlay::paint(&painter, &mut st.icons, &o.map, &view, st.view.show, theme.accent_text());
         if st.view.show.bounding_volumes {
             crate::view_overlay::paint_bounding_volumes(&painter, o, &view);
@@ -743,6 +759,8 @@ mod tests {
             height_preview: Default::default(),
             physics: Default::default(),
             navmeshes: Default::default(),
+            manipulators: Default::default(),
+            surfaces: Default::default(),
             overlay_lines: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
@@ -832,6 +850,8 @@ mod tests {
             height_preview: Default::default(),
             physics: Default::default(),
             navmeshes: Default::default(),
+            manipulators: Default::default(),
+            surfaces: Default::default(),
             overlay_lines: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
