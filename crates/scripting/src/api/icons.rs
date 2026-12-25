@@ -17,6 +17,9 @@ pub struct ConfigPreview {
     pub xml: Option<PathBuf>,
     /// (Gruppe wie `wheelConfiguration`, Variante ab 1)
     pub configs: Vec<(String, usize)>,
+    /// Reifenhersteller und -modell, z. B. `TRELLEBORG` und `TM900`.
+    pub brand: Option<String>,
+    pub tire: Option<String>,
     /// Stellungen von 0 (Transport) bis 1 (Arbeit).
     pub fold: Option<f32>,
     pub pipe: Option<f32>,
@@ -38,8 +41,9 @@ pub(crate) fn take_preview() -> Option<ConfigPreview> {
 
 /// Fahrzeugkonfiguration am offenen Modell zeigen, die i3d bleibt unverändert.
 #[pyfunction]
-#[pyo3(signature = (enabled=true, xml=None, configs=None, *, fold=None, pipe=None))]
-fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
+#[pyo3(signature = (enabled=true, xml=None, configs=None, *, brand=None, tire=None, fold=None, pipe=None))]
+#[allow(clippy::too_many_arguments)]
+fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, brand: Option<String>, tire: Option<String>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
     ctx(|c| {
         let xml = xml.map(|x| c.map.resolve_path(x));
         if let Some(x) = xml.as_ref().filter(|x| !x.is_file()) {
@@ -52,7 +56,7 @@ fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::colle
         if configs.iter().any(|c| c.1 == 0) {
             return Err(PyValueError::new_err("Varianten zählen ab 1"));
         }
-        PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, fold, pipe }));
+        PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, brand, tire, fold, pipe }));
         Ok(())
     })
 }

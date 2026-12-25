@@ -5,6 +5,9 @@
 //! Werte wie GIANTS: Eine Brand Color erbt Klarlack, Glätte usw. ihrer Vorlage (Fendt Vario 700: `calibratedPaint` +
 //! `FENDT_GREY2` = 0.1 / 0.2 / 0.85); Parameter, die weder Vorlage noch Farbe nennen, fehlen im Material.
 
+mod finish;
+pub use finish::{paint, slots, Finish};
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +22,7 @@ pub const SURFACE: [&str; 5] = ["smoothnessScale", "metalnessScale", "clearCoatI
 /// Standardtexturen für fehlende Diffuse, Normal und Gloss Map (wie in den Basegame-Fahrzeugen).
 pub const BASE_MAPS: [(&str, &str); 3] =
     [("Texture", "$data/shared/white_diffuse.png"), ("Normalmap", "$data/shared/default_normal.png"), ("Glossmap", "$data/shared/default_vmask.png")];
-const DETAIL_MAPS: [&str; 3] = ["detailDiffuse", "detailNormal", "detailSpecular"];
+pub const DETAIL_MAPS: [&str; 3] = ["detailDiffuse", "detailNormal", "detailSpecular"];
 
 /// Vorlage der Detail Library.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +62,11 @@ fn param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
 pub fn param_color(params: &[(String, String)]) -> Option<[f32; 3]> {
     let f = parse_floats(param(params, "colorScale")?);
     Some([0, 1, 2].map(|i| f.get(i).copied().unwrap_or(1.0)))
+}
+
+/// Wert einer Farbe oder Vorlage: eigene Angabe vor der geerbten.
+fn inherited<'a>(brand: Option<&'a Brand>, template: Option<&'a Template>, name: &str) -> Option<&'a str> {
+    brand.and_then(|b| param(&b.params, name)).or_else(|| template.and_then(|t| param(&t.params, name)))
 }
 
 /// Kategorien in Anzeigereihenfolge (deutsche Namen der GIANTS-Kategorien).
@@ -453,12 +461,6 @@ impl Current {
 /// Hat das Material den vehicleShader (auch als Mod-Kopie)?
 pub fn has_vehicle_shader(map: &MapDocument, m: &Material) -> bool {
     m.custom_shader_file.and_then(|f| map.file(f)).is_some_and(|f| is_vehicle_file(&f.filename))
-}
-
-/// `colorScale`, mit dem eine Konfiguration Material mit vehicleShader färbt (Brand Color vor Vorlage).
-pub fn paint_color(library: &Library, name: &str) -> Option<String> {
-    let color = |params| param(params, "colorScale").map(str::to_string);
-    library.brand(name).and_then(|b| color(&b.params)).or_else(|| library.template(name).and_then(|t| color(&t.params)))
 }
 
 /// Was ein Preset übernimmt.

@@ -614,13 +614,14 @@ fn config_preview_is_requested_with_checked_values() {
     exec(
         &mut map,
         r#"
-ge.setConfigPreview(configs={"wheelConfiguration": 2}, fold=0.5)
+ge.setConfigPreview(configs={"wheelConfiguration": 2}, brand="TRELLEBORG", tire="TM900", fold=0.5)
 assert fails(ge.setConfigPreview, True, "fehlt.xml") and fails(ge.setConfigPreview, fold=2)
 assert fails(ge.setConfigPreview, configs={"wheelConfiguration": 0})
 "#,
     );
     let p = scripting::take_config_preview().unwrap();
     assert!(p.enabled && p.xml.is_none() && scripting::take_config_preview().is_none());
+    assert_eq!((p.brand.as_deref(), p.tire.as_deref()), (Some("TRELLEBORG"), Some("TM900")));
     assert_eq!((p.configs, p.fold, p.pipe), (vec![("wheelConfiguration".to_string(), 2)], Some(0.5), None));
 }
 

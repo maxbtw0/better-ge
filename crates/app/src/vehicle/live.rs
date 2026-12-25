@@ -1,12 +1,12 @@
 //! Config-Preview: zeigt die gewählte Konfiguration direkt am offenen Modell.
 //!
 //! Alles liegt nur in der Anzeige, die i3d bleibt unverändert: Sichtbarkeit und Klappstellung als Vorschau-Pose
-//! ([`scene::PreviewOwner::Vehicle`]), Räder und Anbauteile als [`RefLibrary::attach`], Lack als Farbe der Materialtabelle.
+//! ([`scene::PreviewOwner::Vehicle`]), Räder und Anbauteile als [`RefLibrary::attach`], Lack als [`presets::Finish`] in der Materialtabelle.
 //! Ausgeschaltet gilt wieder genau der Stand der i3d.
 use super::{Config, Plan};
 use crate::panels::{icons::IconsState, OpenMap};
 use crate::presets;
-use crate::references::{Attachment, RefLibrary, RefPart};
+use crate::references::{Attachment, Paints, RefLibrary, RefPart};
 use crate::textures::TextureManager;
 use eframe::egui;
 use scene::{MapDocument, NodeId, PreviewOwner};
@@ -28,40 +28,34 @@ struct Shown {
     scene: u64,
 }
 
-/// Farben und Bauteile eines Plans in Anzeigeform.
+/// Lack und Bauteile eines Plans in Anzeigeform.
 struct Look {
     visibility: HashMap<NodeId, bool>,
-    tints: HashMap<u32, String>,
+    tints: HashMap<u32, presets::Finish>,
     attached: HashMap<NodeId, Vec<Attachment>>,
-    part_tints: HashMap<usize, String>,
+    part_paints: HashMap<usize, Paints>,
 }
 
 impl Look {
     fn new(map: &MapDocument, refs: &mut RefLibrary, plan: Plan) -> Look {
-        let library = presets::Library::load(&map.path_config().data_dir);
-        let mut tints = HashMap::new();
-        for (slot, name) in &plan.paints {
-            let Some(color) = presets::paint_color(&library, name) else { continue };
-            for m in map.materials().iter().filter(|m| m.name == *slot && presets::has_vehicle_shader(map, m)) {
-                tints.insert(m.material_id, color.clone());
-            }
-        }
+        let tints = presets::slots(map)
+            .into_iter()
+            .filter_map(|(slot, m)| Some((m.material_id, presets::Finish::of_slot(&plan.paints, &slot, presets::has_vehicle_shader(map, &m))?)))
+            .collect();
         let mut attached: HashMap<NodeId, Vec<Attachment>> = HashMap::new();
-        let mut part_tints = HashMap::new();
+        let mut part_paints = HashMap::new();
         for p in plan.parts {
             let file = refs.request_part(&p.file, Some(RefPart { node: p.node, origin: p.origin }));
             attached.entry(p.link).or_default().push((file, p.local));
-            if let Some(color) = p.paint.and_then(|name| presets::paint_color(&library, &name)) {
-                part_tints.insert(file, color);
-            }
+            part_paints.insert(file, p.paints);
         }
         let mut visibility = plan.visibility;
         visibility.extend(plan.effects.into_iter().map(|n| (n, false)));
-        Look { visibility, tints, attached, part_tints }
+        Look { visibility, tints, attached, part_paints }
     }
 
     fn apply(self, o: &mut OpenMap, textures: Option<&mut TextureManager>) -> HashMap<NodeId, bool> {
-        let changed = o.refs.attach(self.attached, self.part_tints);
+        let changed = o.refs.attach(self.attached, self.part_paints);
         if let Some(tm) = textures {
             if tm.tints != self.tints {
                 tm.tints = self.tints;
@@ -71,10 +65,6 @@ impl Look {
         }
         self.visibility
     }
-}
-
-fn same_groups(a: &Config, b: &Config) -> bool {
-    Arc::ptr_eq(&a.xml, &b.xml) && a.groups.iter().map(|g| g.selected).eq(b.groups.iter().map(|g| g.selected))
 }
 
 /// Je Bild vor dem Abgleich mit dem Renderer. `dragging`: Der Nutzer bewegt gerade etwas. `true`: Materialtabelle
@@ -96,7 +86,7 @@ pub fn tick(st: &mut IconsState, open: Option<&mut OpenMap>, textures: Option<&m
             return false;
         }
         o.map.drive_preview(PreviewOwner::Vehicle, false, &[]);
-        Look { visibility: HashMap::new(), tints: HashMap::new(), attached: HashMap::new(), part_tints: HashMap::new() }.apply(o, textures);
+        Look { visibility: HashMap::new(), tints: HashMap::new(), attached: HashMap::new(), part_paints: HashMap::new() }.apply(o, textures);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         return true;
     };
@@ -105,7 +95,7 @@ pub fn tick(st: &mut IconsState, open: Option<&mut OpenMap>, textures: Option<&m
     }
     let old = live.shown.take();
     let revision = o.map.node_revision();
-    let same = old.as_ref().is_some_and(|s| s.revision == revision && same_groups(&s.config, config));
+    let same = old.as_ref().is_some_and(|s| s.revision == revision && s.config.same_choice(config));
     if old.as_ref().is_some_and(|s| same && s.config.pose == config.pose && o.map.scene_revision() == s.scene) {
         live.shown = old;
         return false;

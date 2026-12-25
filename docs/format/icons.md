@@ -77,8 +77,10 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
 
 1. Fahrzeug-I3D öffnen. Die passende Shop-XML wird aus den Einträgen des Projekts ausgewählt. Fehlt der
    Shop-Eintrag, lässt sich die zur offenen I3D gehörende Datei über „Fahrzeug-XML wählen …“ laden.
-2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Das Fenster zeigt Namen, sofern
-   vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
+2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Die Reihenfolge folgt dem Shop im Spiel:
+   Motor, Bereifung, Reifenhersteller, Reifenmodell, übrige Ausstattung, unten die Farben. Gruppen mit nur einer
+   Variante und solche, die das Spiel nicht anbietet (z. B. Verbrauch, Lenkung), fehlen. Das Fenster zeigt Namen,
+   sofern vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
 3. **„Live-Vorschau am Modell“** (Haken oben) zeigt die Auswahl direkt im Viewport: Sichtbarkeiten, Klappstellung, Lack,
    Räder und Anbauteile. Räder folgen ihrem Node, ein Klick auf ein Rad wählt ihn aus. Ohne Haken, mit geschlossenem
    Fenster oder sobald eine andere Vorschau (Animation, Placeable Toolkit) startet, gilt wieder der Stand der I3D.
@@ -86,11 +88,10 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
 4. „In Icons öffnen“ zeichnet dieselbe Auswahl als Shop-Bild aus den gespeicherten Dateien. Einstellungen gelten pro
    XML bis zum Dokumentwechsel. Bei einem Stapel zählt für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
 
-Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, fold=0.5, pipe=1)`.
+Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, brand="TRELLEBORG", tire="TM900", fold=0.5, pipe=1)`.
 
 Beide Wege verwenden `vehicle::Config` und denselben `vehicle::Plan`: Der Icon-Export baut ihn mit `vehicle::assemble` in
-eine eigene Szene ein, die Live-Vorschau (`vehicle::live`) legt ihn nur über die Anzeige. Sie färbt nur Materialien mit
-vehicleShader. **Verifiziert im Renderer** mit
+eine eigene Szene ein, die Live-Vorschau (`vehicle::live`) legt ihn nur über die Anzeige. **Verifiziert im Renderer** mit
 `icons::shop::tractor_shop_gpu` am Fendt Vario 700 sind grüner Lack sowie der Wechsel von roten auf schwarze
 Felgen. Der Test wechselt auch auf die mittlere Bereifung und prüft die Kopplung von Motor und Verbrauch.
 Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen sind durch Modultests abgedeckt.
@@ -102,6 +103,22 @@ auch ohne XML (Heuristik). Der Viewport bleibt unverändert. Beim Jaguar liegt d
 ersten Rad in `linkWheelNodes`. Der Test vergleicht die Weltpositionen beider großen Räder auf beiden Seiten
 mit ihren Aufhängungen in der I3D (Abweichung unter 2 mm). Bei anderen Fahrzeugen ist die Übertragung dieser
 Regel eine Hypothese.
+
+### Lack und Reifen
+
+- `materialSlotName` meint den Slotnamen aus der `.i3d.shapes`, nicht den Namen des Materials: Beim Vario 700 heißt der
+  Slot `mainGrid_mat`, das Material `vario700Grid_mainGrid_mat`. Ohne Slotnamen gilt der Materialname.
+- `materialTemplateName` setzt Farbe, Glätte, Metall, Klarlack, Porosität und die drei Detail-Texturen. Fehlende Werte
+  kommen aus der Elternvorlage, sonst gelten Glätte und Metall 1, der Rest 0. `materialTemplateUseColorOnly` übernimmt nur
+  die Farbe. **Verifiziert im Renderer** am Vario 700: „Design Line“ (silberner Auspuff, hellerer Grill), „Black Beauty“
+  und die Schriftzüge 720 bis 728 je Motor.
+- Farbgruppen (`baseColor`, `designColor`, `rimColor`) lackieren die Slots ihrer `<material>`-Elemente mit der gewählten
+  Farbe. Felgen und Naben folgen `rimMaterial`, `hubMaterial` usw. unter `<wheels>`. Durch Modultests abgedeckt.
+- Reifen (**Hypothese**, die Auswahlregel des Spiels liegt nicht offen): Zur Wahl stehen Modelle der `tireCategories`, die
+  alle `dimensions` haben. `tireCombination` schränkt nur den genannten Hersteller ein, `names="-"` sperrt ihn. Hat kein
+  Modell eines Herstellers alle Größen, ergänzen andere Modelle die fehlenden. `numDynamicConfigurations` wird nicht
+  angewendet, das Fenster kann also mehr Modelle zeigen als das Spiel. `basegame_wheel_configurations_have_tires` findet
+  für alle 635 Bereifungen des Basegames mit Dimensionen mindestens einen Reifen.
 
 ### Klappstellungen
 
@@ -120,11 +137,13 @@ Spielphysik und führt keine Lua-Skripte aus.
 
 ### Grenzen der Vorschau
 
-Zwillingsräder (`additionalWheel` samt `connector`) werden noch nicht gezeigt.
+Zwillingsräder (`additionalWheel`) und Radgewichte werden gezeigt, die Verbindungsringe dazwischen (`connector`) nicht. Die
+Standardfarben des Spiels (`useDefaultColors`) stehen nur im Spielcode und fehlen in der Auswahl. Vorlagen, die ein Mod
+selbst mitbringt, kennt die Vorschau nicht.
 
 Die Standardauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
 Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei
-oder den ersten passenden Dimensionsnamen im Radkatalog. Er lädt Reifen, Felgen, Naben und verknüpfte Leuchten
+oder den gewählten Reifen aus dem Radkatalog. Er lädt Reifen, Felgen, Naben und verknüpfte Leuchten
 und verwendet bekannte Materialvorlagen für die Farbe. Das Spiel kann andere Reifenmarken, Sonderfelgen,
 Anbaupositionen und Lackierungen wählen. Explizite Verweise wie `consumerConfigurationIndex` werden bei der Auswahl
 übernommen. Reine Leistungsdaten ändern das Bild nicht. Skripte und dynamische Konfigurationsabhängigkeiten des Spiels werden

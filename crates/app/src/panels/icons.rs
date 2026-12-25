@@ -59,6 +59,8 @@ pub struct IconsState {
     pub live: crate::vehicle::live::Live,
     /// Auftrag aus `ge.setConfigPreview`, wartet auf die Suche nach Shop-Einträgen.
     pub request: Option<scripting::ConfigPreview>,
+    /// Radkatalog des Basegames, `None` = noch nicht geladen.
+    catalog: Option<std::sync::Arc<crate::vehicle::Catalog>>,
     /// XML, die sich nicht laden ließ.
     broken: Option<PathBuf>,
     batch: bool,

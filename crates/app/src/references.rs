@@ -22,6 +22,7 @@ use render::glam::{Mat4, Vec4};
 use render::{GeometryBatch, LodRange, MeshId};
 use scene::{MapDocument, Material, NodeId, NodeKind, OpenOptions, PathConfig};
 
+use crate::presets::Finish;
 use crate::render_sync::{build_geometry, RenderSync};
 
 /// Normalisierter Schlüssel einer Datei: lexikalisch aufgelöste `.`/`..`, `/` als Trenner, unter Windows
@@ -98,7 +99,8 @@ pub struct RefFileData {
     pub templates: Vec<Template>,
     /// Verschachtelte ReferenceNodes: Matrix relativ zur Datei-Wurzel und aufgelöster Pfad (nur sichtbare).
     pub nested: Vec<(Mat4, PathBuf)>,
-    pub materials: Vec<Material>,
+    /// (Slot, Material)
+    pub materials: Vec<(String, Material)>,
     /// fileId → Pfad (für Texturen der Materialien).
     pub files: HashMap<u32, PathBuf>,
     pub pick: HashMap<u32, Arc<PickMesh>>,
@@ -188,7 +190,7 @@ fn prepare(mut doc: MapDocument) -> Result<RefFileData, String> {
         geometry,
         templates,
         nested,
-        materials: doc.materials().to_vec(),
+        materials: crate::presets::slots(&doc),
         files,
         pick,
         decal_meshes,
@@ -287,24 +289,31 @@ pub struct RefFile {
 pub struct RefMaterial {
     pub material: Material,
     pub files: Arc<HashMap<u32, PathBuf>>,
-    /// `colorScale` der Config-Preview, siehe [`tinted`].
-    pub tint: Option<String>,
+    /// Name des Material-Slots, ohne Slot des Materials.
+    pub slot: String,
+    /// Lack der Config-Preview, siehe [`tinted`].
+    pub tint: Option<Finish>,
 }
 
 impl RefMaterial {
-    fn paintable(&self) -> bool {
-        self.material.custom_shader_file.and_then(|f| self.files.get(&f)).is_some_and(|f| crate::presets::is_vehicle_file(&f.to_string_lossy()))
+    fn paint(&self, paints: Option<&Paints>) -> Option<Finish> {
+        let vehicle = self.material.custom_shader_file.and_then(|f| self.files.get(&f)).is_some_and(|f| crate::presets::is_vehicle_file(&f.to_string_lossy()));
+        Finish::of_slot(paints?, &self.slot, vehicle)
+    }
+
+    /// Datei eines Materials aus [`tinted`].
+    pub fn file(&self, id: u32, data: &dyn Fn(&str) -> PathBuf) -> Option<PathBuf> {
+        self.tint.as_ref().and_then(|t| t.file(id)).map(data).or_else(|| self.files.get(&id).cloned())
     }
 }
 
-/// Material mit der Farbe der Config-Preview statt der eigenen.
-pub fn tinted<'a>(m: &'a Material, tint: Option<&String>) -> std::borrow::Cow<'a, Material> {
-    let Some(color) = tint else { return std::borrow::Cow::Borrowed(m) };
-    let mut m = m.clone();
-    m.custom_parameters.retain(|(k, _)| k != "colorScale");
-    m.custom_parameters.push(("colorScale".into(), color.clone()));
-    std::borrow::Cow::Owned(m)
+/// Material im Lack der Config-Preview statt im eigenen.
+pub fn tinted<'a>(m: &'a Material, tint: Option<&Finish>) -> std::borrow::Cow<'a, Material> {
+    tint.map_or(std::borrow::Cow::Borrowed(m), |f| std::borrow::Cow::Owned(f.on(m)))
 }
+
+/// Lack je Material-Slot, der spätere Eintrag gewinnt.
+pub type Paints = Vec<(String, Finish)>;
 
 /// Bauteil der Config-Preview: Datei der Bibliothek und Lage relativ zu seinem Node.
 pub type Attachment = (usize, Mat4);
@@ -370,7 +379,7 @@ pub struct RefLibrary {
     warned_cycles: HashSet<(usize, usize)>,
     attached: HashMap<NodeId, Vec<Attachment>>,
     /// Farbe je Datei der Bauteile.
-    tints: HashMap<usize, String>,
+    tints: HashMap<usize, Paints>,
     /// Instanzen der Bauteile sind neu anzulegen.
     attached_dirty: bool,
     pub tree_revision: u64,
@@ -465,9 +474,9 @@ impl RefLibrary {
         i
     }
 
-    /// Zeigt genau diese Bauteile an Nodes der Map (Config-Preview), die i3d bleibt unverändert. `tints`: Farbe je
-    /// Datei. Rückgabe: Materialien (Index in [`Self::materials`]) mit geänderter Farbe.
-    pub fn attach(&mut self, attached: HashMap<NodeId, Vec<Attachment>>, tints: HashMap<usize, String>) -> Vec<usize> {
+    /// Zeigt genau diese Bauteile an Nodes der Map (Config-Preview), die i3d bleibt unverändert. `tints`: Lack je
+    /// Datei. Rückgabe: Materialien (Index in [`Self::materials`]) mit geändertem Lack.
+    pub fn attach(&mut self, attached: HashMap<NodeId, Vec<Attachment>>, tints: HashMap<usize, Paints>) -> Vec<usize> {
         if self.attached != attached {
             self.attached = attached;
             self.attached_dirty = true;
@@ -478,9 +487,9 @@ impl RefLibrary {
             let RefState::Loaded(l) = &f.state else { continue };
             for m in l.material_base as usize..(l.material_base + l.material_count) as usize {
                 let rm = &mut self.materials[m];
-                let tint = self.tints.get(&i).filter(|_| rm.paintable());
-                if rm.tint.as_ref() != tint {
-                    rm.tint = tint.cloned();
+                let tint = rm.paint(self.tints.get(&i));
+                if rm.tint != tint {
+                    rm.tint = tint;
                     changed.push(m);
                 }
             }
@@ -616,9 +625,9 @@ impl RefLibrary {
                     let nested = data.nested.iter().map(|(m, p)| (*m, self.request(p))).collect();
                     let material_base = self.materials.len() as u32;
                     let files = Arc::new(data.files);
-                    self.materials.extend(data.materials.into_iter().map(|material| {
-                        let mut rm = RefMaterial { material, files: files.clone(), tint: None };
-                        rm.tint = self.tints.get(&i).filter(|_| rm.paintable()).cloned();
+                    self.materials.extend(data.materials.into_iter().map(|(slot, material)| {
+                        let mut rm = RefMaterial { material, files: files.clone(), slot, tint: None };
+                        rm.tint = rm.paint(self.tints.get(&i));
                         rm
                     }));
                     RefState::Loaded(Box::new(LoadedRef {

@@ -1,0 +1,226 @@
+use super::*;
+use crate::references::tests::{temp_dir, tri_mesh, write_i3d};
+use scene::PathConfig;
+
+/// Datenordner mit den Vorlagen `chrome` (samt Detail-Texturen) und den Farben `GRILL` und `RED`.
+pub(crate) fn data_dir(tag: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    std::fs::create_dir_all(dir.join("shared/detailLibrary")).unwrap();
+    std::fs::create_dir_all(dir.join("shared/wheels")).unwrap();
+    std::fs::write(
+        dir.join("shared/detailLibrary/materialTemplates.xml"),
+        r#"<templates>
+  <template name="chrome" category="metallic/chrome" colorScale="0.9 0.9 0.9" smoothnessScale="0.8" detailDiffuse="$data/chrome_diffuse.png" detailNormal="$data/chrome_normal.png" detailSpecular="$data/chrome_specular.png"/>
+  <template name="calibratedPaint" category="calibrated" clearCoatIntensity="0.1" detailDiffuse="$data/paint_diffuse.png" detailNormal="$data/paint_normal.png" detailSpecular="$data/paint_specular.png"/>
+</templates>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("shared/brandMaterialTemplates.xml"),
+        r#"<templates parentTemplateDefault="calibratedPaint">
+  <template name="GRILL" colorScale="0.3 0.3 0.3" parentTemplate="chrome"/>
+  <template name="RED" colorScale="0.6 0 0"/>
+</templates>"#,
+    )
+    .unwrap();
+    dir
+}
+
+/// Fahrzeug mit einem Mesh, dessen Material-Slot anders heißt als das Material.
+pub(crate) fn vehicle(dir: &Path, slot: &str) -> PathBuf {
+    let mut mesh = tri_mesh(1, "grid");
+    mesh.material_slots = Some(vec![slot.to_string()]);
+    write_i3d(
+        dir,
+        "vehicle",
+        r#"<File fileId="1" filename="$data/shaders/vehicleShader.xml"/>"#,
+        r#"<Material name="vario700_grid" materialId="1" customShaderId="1"><CustomParameter name="colorScale" value="0 0 0"/></Material>"#,
+        r#"<Shape name="grid" shapeId="1" materialIds="1" nodeId="1"/>"#,
+        vec![mesh],
+    )
+}
+
+fn assembled(tag: &str, xml: &str, choose: &[(usize, usize)]) -> MapDocument {
+    let dir = data_dir(tag);
+    let source = vehicle(&dir, "mainGrid_mat");
+    let path = dir.join("vehicle.xml");
+    std::fs::write(&path, xml).unwrap();
+    let mut config = Config::load(&path).unwrap();
+    for &(group, i) in choose {
+        config.select(group, i);
+    }
+    let mut map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&dir), load_shapes: true }).unwrap();
+    assemble(&mut map, &path, &config).unwrap();
+    map
+}
+
+fn value(map: &MapDocument, name: &str) -> Option<String> {
+    map.materials()[0].custom_parameters.iter().find(|p| p.0 == name).map(|p| p.1.clone())
+}
+
+fn detail(map: &MapDocument, name: &str) -> Option<String> {
+    let m = map.materials()[0].custom_maps.iter().find(|m| m.name == name)?;
+    map.file(m.file_id).map(|f| f.filename.clone())
+}
+
+const DESIGN: &str = r#"<vehicle><designConfigurations title="Design Line"><designConfiguration/>
+  <designConfiguration><material materialSlotName="mainGrid_mat" materialTemplateName="GRILL"/></designConfiguration>
+  <designConfiguration><material materialSlotName="mainGrid_mat" materialTemplateName="GRILL" materialTemplateUseColorOnly="true"/></designConfiguration>
+</designConfigurations></vehicle>"#;
+
+/// Fendt Vario 700: „Design Line“ blieb ohne Wirkung, weil der Slot mit dem Materialnamen verglichen wurde.
+#[test]
+fn design_configuration_finds_the_material_slot_and_applies_the_whole_template() {
+    let map = assembled("design-off", DESIGN, &[]);
+    assert_eq!(value(&map, "colorScale").as_deref(), Some("0 0 0"));
+    let map = assembled("design-on", DESIGN, &[(0, 1)]);
+    assert_eq!(value(&map, "colorScale").as_deref(), Some("0.3 0.3 0.3"));
+    assert_eq!(value(&map, "smoothnessScale").as_deref(), Some("0.8"));
+    assert_eq!(value(&map, "clearCoatIntensity").as_deref(), Some("0"));
+    assert_eq!(detail(&map, "detailDiffuse").as_deref(), Some("$data/chrome_diffuse.png"));
+    let map = assembled("design-color", DESIGN, &[(0, 2)]);
+    assert_eq!(value(&map, "colorScale").as_deref(), Some("0.3 0.3 0.3"));
+    assert_eq!((value(&map, "smoothnessScale"), detail(&map, "detailDiffuse")), (None, None));
+}
+
+#[test]
+fn color_group_paints_its_slots_with_the_selected_color() {
+    let xml = r#"<vehicle><baseColorConfigurations><baseColorConfiguration materialTemplateName="GRILL"/><baseColorConfiguration color="RED"/>
+      <material materialSlotName="mainGrid_mat"/></baseColorConfigurations></vehicle>"#;
+    let map = assembled("color-0", xml, &[]);
+    assert_eq!((value(&map, "colorScale").as_deref(), value(&map, "smoothnessScale").as_deref()), (Some("0.3 0.3 0.3"), Some("0.8")));
+    let map = assembled("color-1", xml, &[(0, 1)]);
+    assert_eq!((value(&map, "colorScale").as_deref(), value(&map, "smoothnessScale")), (Some("0.6 0 0"), None));
+}
+
+fn config(xml: &str) -> Config {
+    Config::parse(Document::parse(xml).unwrap())
+}
+
+const WHEELS: &str = r#"<vehicle><designConfigurations><designConfiguration/><designConfiguration/></designConfigurations>
+  <rimColorConfigurations><rimColorConfiguration/><rimColorConfiguration/></rimColorConfigurations>
+  <wheels><wheelConfigurations tireCategories="TRACTOR">
+    <tireCombination brand="TRELLEBORG" names="TM800 TM900"/>
+    <wheelConfiguration saveId="A"><wheels><wheel dimensions="600_70R30"/><wheel dimensions="650_85R38"/></wheels></wheelConfiguration>
+    <wheelConfiguration><tireCombination brand="BKT" names="-"/><wheels baseConfig="A"><wheel/><wheel/></wheels></wheelConfiguration>
+  </wheelConfigurations></wheels>
+  <motorConfigurations><motorConfiguration name="720"/><motorConfiguration name="722"/></motorConfigurations>
+  <consumerConfigurations><consumerConfiguration/><consumerConfiguration/></consumerConfigurations></vehicle>"#;
+
+fn catalog(dir: &str) -> PathBuf {
+    let data = data_dir(dir);
+    let tire = |path: &str, category: &str| format!(r#"<wheel category="{category}" filename="$data/shared/wheels/tires/{path}.xml"/>"#);
+    let all = [
+        ("trelleborg/TM900/600_70R30", "TRACTOR"),
+        ("trelleborg/TM900/650_85R38", "TRACTOR"),
+        ("trelleborg/TM800/650_85R38", "TRACTOR"),
+        ("trelleborg/TM1000/600_70R30", "TRACTOR"),
+        ("trelleborg/TM1000/650_85R38", "TRACTOR"),
+        ("bkt/front/600_70R30", "TRACTOR"),
+        ("bkt/rear/650_85R38", "TRACTOR"),
+        ("mitas/truck/600_70R30", "TRUCK"),
+        ("mitas/truck/650_85R38", "TRUCK"),
+    ];
+    let text = all.map(|(p, c)| tire(p, c)).concat();
+    std::fs::write(data.join("shared/wheels/wheels.xml"), format!("<wheels>{text}</wheels>")).unwrap();
+    data
+}
+
+#[test]
+fn tires_follow_category_list_and_sizes() {
+    let catalog = Catalog::load(&catalog("tires")).unwrap();
+    let mut c = config(WHEELS);
+    let names = |c: &Config| c.tires(&catalog).into_iter().map(|t| format!("{} {}", t.brand, t.name)).collect::<Vec<_>>();
+    // TM800 fehlt vorn, TM1000 steht nicht in der Liste, BKT hat nur zusammen beide Größen, MITAS ist ein LKW-Reifen
+    assert_eq!(names(&c), ["BKT front", "BKT rear", "TRELLEBORG TM900"]);
+    c.tire = Some(("TRELLEBORG".into(), "TM900".into()));
+    assert_eq!(c.tire_index(&c.tires(&catalog)), 2);
+    let g = c.groups.iter().position(|g| g.tag == "wheelConfiguration").unwrap();
+    c.select(g, 1);
+    assert_eq!(names(&c), ["TRELLEBORG TM900"], "Variante sperrt BKT");
+}
+
+#[test]
+fn menu_is_ordered_like_the_shop() {
+    let c = config(WHEELS);
+    let tags: Vec<_> = menu::Section::ALL.iter().flat_map(|&s| c.menu(s)).map(|g| c.groups[g].tag.as_str()).collect();
+    assert_eq!(tags, ["motorConfiguration", "wheelConfiguration", "designConfiguration", "rimColorConfiguration"]);
+}
+
+#[test]
+fn fixed_brands_switch_to_the_same_variant() {
+    let mut c = config(
+        r#"<vehicle><wheelConfigurations><wheelConfiguration name="A" brand="BKT"/><wheelConfiguration name="B" brand="BKT"/>
+        <wheelConfiguration name="A" brand="NOKIAN"/><wheelConfiguration name="B" brand="NOKIAN"/></wheelConfigurations></vehicle>"#,
+    );
+    c.select(0, 1);
+    assert!(c.select_brand(0, "nokian") && c.groups[0].selected == 3);
+    assert!(!c.select_brand(0, "MITAS") && c.groups[0].selected == 3);
+}
+
+#[test]
+fn twin_wheels_weights_and_rim_offset_are_placed() {
+    let dir = data_dir("twin");
+    let source = vehicle(&dir, "paint");
+    std::fs::write(
+        dir.join("wheel.xml"),
+        r#"<wheel><default><physics width="0.6"/><tire filename="t.i3d" node="0"/><innerRim filename="i.i3d" node="0"/></default>
+        <configurations><configuration id="dual"><innerRim filename="-"/></configuration>
+        <configuration id="weight"><additional filename="w.i3d" node="0" offset="0.05" scale="2 1 1"/></configuration></configurations></wheel>"#,
+    )
+    .unwrap();
+    let xml = dir.join("vehicle.xml");
+    std::fs::write(
+        &xml,
+        r#"<vehicle><wheels><rimMaterial materialTemplateName="RED"/><wheel filename="wheel.xml" configId="weight" rimOffset="0.1" isLeft="false">
+        <physics driveNode="0>"/><additionalWheel configId="dual" offset="0.2"/></wheel></wheels></vehicle>"#,
+    )
+    .unwrap();
+    let map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&dir), load_shapes: true }).unwrap();
+    let plan = Plan::new(&map, &xml, &Config::load(&xml).unwrap()).unwrap();
+    let found: Vec<_> = plan.parts.iter().map(|p| (p.file.file_stem().unwrap().to_str().unwrap(), p.local.w_axis.x)).collect();
+    let expected = [("t", -0.1), ("i", 0.0), ("w", -0.05), ("t", -0.9)];
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    assert!(found.iter().zip(expected).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-5), "{found:?}");
+    let rim = plan.parts[1].paints.iter().find(|p| p.0 == "rim_inner_mat").unwrap();
+    assert_eq!(rim.1.color(), Some("0.6 0 0"));
+}
+
+/// Jede Bereifung des Basegames mit Dimensionen muss wählbare Reifen liefern.
+#[test]
+#[ignore = "benötigt FS25"]
+fn basegame_wheel_configurations_have_tires() {
+    let data = PathConfig::default().data_dir;
+    let catalog = Catalog::load(&data).unwrap();
+    let mut dirs = vec![data.join("vehicles")];
+    let (mut checked, mut missing) = (0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "xml") {
+                continue;
+            }
+            let Ok(mut c) = Config::load(&path) else { continue };
+            for g in (0..c.groups.len()).filter(|&g| c.groups[g].tag == "wheelConfiguration").collect::<Vec<_>>() {
+                for i in 0..c.groups[g].labels.len() {
+                    c.groups[g].selected = i;
+                    let open = |w: &Vec<NodeId>| {
+                        let has = |key| w.iter().any(|&n| c.xml.get_raw(n, key).is_some());
+                        !has("filename") && has("dimensions")
+                    };
+                    if c.enabled(g) && c.wheels().unwrap().iter().any(open) {
+                        checked += 1;
+                        if c.tires(&catalog).is_empty() {
+                            missing.push(format!("{} {}", path.file_name().unwrap().to_string_lossy(), c.groups[g].labels[i]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{checked} Bereifungen geprüft");
+    assert!(checked > 100 && missing.is_empty(), "{checked} geprüft, ohne Reifen: {missing:#?}");
+}

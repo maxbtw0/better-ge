@@ -1,6 +1,7 @@
 //! Fenster „Config-Preview“: Konfigurationen eines Fahrzeugs direkt am offenen Modell zeigen ([`crate::vehicle::live`]).
 //! „Icons“ verwendet dieselbe XML und Auswahl.
 use super::*;
+use crate::vehicle::{menu::Section, Catalog, Config};
 use crate::{panels::PanelRequest, workspace::Tab};
 use std::sync::Arc;
 
@@ -58,6 +59,28 @@ fn manual(st: &mut IconsState, o: &OpenMap, xml: PathBuf) -> Result<(), String> 
     Ok(())
 }
 
+/// Radkatalog einmal laden. Ohne Basegame bleibt er leer.
+fn catalog(st: &mut IconsState, o: &OpenMap) -> Arc<Catalog> {
+    let load = || Arc::new(Catalog::load(&o.map.path_config().data_dir).inspect_err(|e| tracing::warn!("Radkatalog: {e}")).unwrap_or_default());
+    st.catalog.get_or_insert_with(load).clone()
+}
+
+/// Reifen nach Hersteller und Modell wählen, ohne Modell das erste des Herstellers.
+fn choose_tire(config: &mut Config, catalog: &Catalog, brand: Option<String>, tire: Option<String>) -> Result<(), String> {
+    let tires = config.tires(catalog);
+    if tires.is_empty() {
+        let g = config.groups.iter().position(|g| g.tag == "wheelConfiguration").ok_or("Das Fahrzeug hat keine Bereifung zur Auswahl")?;
+        let brand = brand.filter(|_| tire.is_none()).ok_or("Diese Bereifung gibt das Reifenmodell fest vor")?;
+        return if config.select_brand(g, &brand) { Ok(()) } else { Err(format!("Reifenhersteller {brand} gibt es hier nicht")) };
+    }
+    let brand = brand.unwrap_or_else(|| tires[config.tire_index(&tires)].brand.clone());
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let found = tires.iter().find(|t| same(&t.brand, &brand) && tire.as_ref().is_none_or(|n| same(&t.name, n)));
+    let t = found.ok_or_else(|| format!("Reifen {brand} {} gibt es für diese Bereifung nicht", tire.unwrap_or_default()))?;
+    config.tire = Some((t.brand.clone(), t.name.clone()));
+    Ok(())
+}
+
 /// Auftrag eines Skripts ausführen.
 fn run_request(st: &mut IconsState, o: &OpenMap, entries: &[IconFile]) -> Result<(), String> {
     let Some(r) = st.request.take() else { return Ok(()) };
@@ -68,6 +91,7 @@ fn run_request(st: &mut IconsState, o: &OpenMap, entries: &[IconFile]) -> Result
         }
         load(st);
     }
+    let catalog = catalog(st, o);
     let config = st.shop.as_ref().and_then(|f| st.configs.get_mut(&f.xml)).ok_or("Keine Fahrzeug-XML zur offenen I3D")?;
     let config = Arc::make_mut(config);
     for (tag, number) in r.configs {
@@ -77,6 +101,9 @@ fn run_request(st: &mut IconsState, o: &OpenMap, entries: &[IconFile]) -> Result
             return Err(format!("{tag} hat nur {count} Variante(n)"));
         }
         config.select(i, number - 1);
+    }
+    if r.brand.is_some() || r.tire.is_some() {
+        choose_tire(config, &catalog, r.brand, r.tire)?;
     }
     config.pose.fold = r.fold.unwrap_or(config.pose.fold);
     config.pose.pipe = r.pipe.unwrap_or(config.pose.pipe);
@@ -172,47 +199,114 @@ pub fn vehicle_toolkit(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&Ope
             let Some(file) = st.shop.clone() else { return };
             st.vehicle_started = true;
             pose_group(ui, st, theme);
+            let catalog = catalog(st, o);
             let Some(config) = st.configs.get_mut(&file.xml) else { return };
-            ui.add_enabled_ui(idle, |ui| {
-                group(ui, theme, "Konfigurationen", |ui| {
-                    if config.groups.is_empty() {
-                        ui.label("Diese XML enthält keine Konfigurationsgruppen.");
+            let changed = ui.add_enabled_ui(idle, |ui| configurations(ui, theme, config, &catalog)).inner;
+            if changed {
+                st.last = None;
+                st.empty = false;
+                st.confirm = None;
+            }
+        });
+    });
+}
+
+/// Alle Gruppen in der Reihenfolge des Shops. `true` nach einer Änderung.
+fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, catalog: &Catalog) -> bool {
+    let mut changed = false;
+    let mut empty = true;
+    for section in Section::ALL {
+        let groups = config.menu(section);
+        let tires = if section == Section::Drive { config.tires(catalog) } else { Vec::new() };
+        if groups.is_empty() && tires.is_empty() {
+            continue;
+        }
+        empty = false;
+        group(ui, theme, section.title(), |ui| {
+            for i in groups {
+                let g = &config.groups[i];
+                // Feste Bereifung: erst der Hersteller, dann nur seine Varianten
+                let brands: Vec<String> = if g.tag == "wheelConfiguration" { config.brands(i).into_iter().map(str::to_owned).collect() } else { Vec::new() };
+                let brand = brands.get(g.selected).cloned().unwrap_or_default();
+                let variants: Vec<usize> = (0..g.labels.len()).filter(|&j| brands.is_empty() || brands[j] == brand).collect();
+                let names: Vec<&str> = variants.iter().map(|&j| g.labels[j].as_str()).collect();
+                let current = variants.iter().position(|&j| j == g.selected).unwrap_or(0);
+                let picked = stepper(ui, (i, "variant"), &g.label(), &g.tag, config.enabled(i), current, &names).map(|j| variants[j]);
+                if !brands.is_empty() {
+                    let all = distinct(brands.iter().map(String::as_str));
+                    let current = all.iter().position(|b| *b == brand).unwrap_or(0);
+                    if let Some(j) = stepper(ui, (i, "brand"), "Reifenhersteller", "Zeigt nur die Bereifungen dieses Herstellers.", config.enabled(i), current, &all) {
+                        changed |= Arc::make_mut(config).select_brand(i, all[j]);
                     }
-                    for i in 0..config.groups.len() {
-                        let g = &config.groups[i];
-                        let mut selected = g.selected;
-                        let count = g.labels.len();
-                        ui.push_id(i, |ui| {
-                            ui.add_enabled_ui(config.enabled(i) && count > 1, |ui| {
-                                form_row(ui, LABEL, g.label(), &g.tag, |ui| {
-                                    let arrow = [26.0, ui.spacing().interact_size.y];
-                                    if ui.add_sized(arrow, egui::Button::new(icons::CARET_LEFT)).clicked() {
-                                        selected = (selected + count - 1) % count;
-                                    }
-                                    // Rechten Pfeil zuerst setzen: Das Auswahlfeld kürzt lange Namen erst auf die Restbreite.
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.add_sized(arrow, egui::Button::new(icons::CARET_RIGHT)).clicked() {
-                                            selected = (selected + 1) % count;
-                                        }
-                                        let w = ui.available_width().max(32.0);
-                                        egui::ComboBox::from_id_salt("variants").width(w).truncate().selected_text(&g.labels[selected]).show_ui(ui, |ui| {
-                                            for (j, name) in g.labels.iter().enumerate() {
-                                                ui.selectable_value(&mut selected, j, name);
-                                            }
-                                        });
-                                    });
-                                });
-                            });
-                        });
-                        if selected != g.selected {
-                            Arc::make_mut(config).select(i, selected);
-                            st.last = None;
-                            st.empty = false;
-                            st.confirm = None;
+                }
+                if let Some(j) = picked {
+                    Arc::make_mut(config).select(i, j);
+                    changed = true;
+                }
+            }
+            if tires.is_empty() {
+                return;
+            }
+            let current = &tires[config.tire_index(&tires)];
+            let brands = distinct(tires.iter().map(|t| t.brand.as_str()));
+            let models: Vec<&str> = tires.iter().filter(|t| t.brand == current.brand).map(|t| t.name.as_str()).collect();
+            let place = |list: &[&str], s: &str| list.iter().position(|x| *x == s).unwrap_or(0);
+            let brand = stepper(ui, "tire_brand", "Reifenhersteller", "Hersteller mit passenden Reifen für diese Bereifung.", true, place(&brands, &current.brand), &brands);
+            let model = stepper(ui, "tire_model", "Reifenmodell", "Alle Modelle, die die XML zulässt. Das Spiel bietet davon oft nur das erste an.", true, place(&models, &current.name), &models);
+            let next = match (brand, model) {
+                (Some(b), _) => tires.iter().find(|t| t.brand == brands[b]),
+                (_, Some(m)) => tires.iter().find(|t| t.brand == current.brand && t.name == models[m]),
+                _ => None,
+            };
+            if let Some(t) = next {
+                Arc::make_mut(config).tire = Some((t.brand.clone(), t.name.clone()));
+                changed = true;
+            }
+        });
+    }
+    if empty {
+        ui.label("Diese XML bietet keine Konfigurationen zur Auswahl.");
+    }
+    changed
+}
+
+fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for n in names {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Auswahlfeld mit Pfeilen für die vorige und nächste Variante. Liefert eine neue Wahl.
+fn stepper(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, label: &str, hint: &str, enabled: bool, current: usize, names: &[&str]) -> Option<usize> {
+    let count = names.len();
+    let mut selected = current;
+    ui.push_id(id, |ui| {
+        ui.add_enabled_ui(enabled && count > 1, |ui| {
+            form_row(ui, LABEL, label, hint, |ui| {
+                let arrow = [26.0, ui.spacing().interact_size.y];
+                if ui.add_sized(arrow, egui::Button::new(icons::CARET_LEFT)).clicked() {
+                    selected = (current + count - 1) % count;
+                }
+                // Rechten Pfeil zuerst setzen: Das Auswahlfeld kürzt lange Namen erst auf die Restbreite.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_sized(arrow, egui::Button::new(icons::CARET_RIGHT)).clicked() {
+                        selected = (current + 1) % count;
+                    }
+                    let w = ui.available_width().max(32.0);
+                    let shown = egui::ComboBox::from_id_salt("variants").width(w).truncate().selected_text(names[current]).show_ui(ui, |ui| {
+                        for (j, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut selected, j, *name);
                         }
-                    }
+                    });
+                    // Lange Namen sind im Feld gekürzt
+                    shown.response.on_hover_text(names[current]);
                 });
             });
         });
     });
+    (selected != current).then_some(selected)
 }

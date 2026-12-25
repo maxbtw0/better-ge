@@ -215,7 +215,7 @@ const PLAN_INTERVAL: f64 = 0.15;
 pub struct TextureManager {
     cache: MaterialCache,
     /// Farben der Config-Preview (materialId → `colorScale`). Danach [`Self::request_map`] aufrufen.
-    pub tints: HashMap<u32, String>,
+    pub tints: HashMap<u32, crate::presets::Finish>,
     pending: usize,
     caps: TextureCaps,
     opts: LoadOptions,
@@ -310,7 +310,6 @@ impl TextureManager {
     /// `true`, wenn sich dabei Shader oder Texturen geändert haben, nicht nur Werte.
     pub fn request_map(&mut self, map: &MapDocument) -> bool {
         let data = |s: &str| map.resolve_path(s);
-        let map_file = |fid: u32| map.file(fid).map(|f| (f.filename.clone(), f.path.clone()));
         let base = crate::render_sync::reference_material_base(map) as usize;
         if self.cache.sources.len() != base {
             self.cache = MaterialCache::new(base);
@@ -318,9 +317,16 @@ impl TextureManager {
         let mut structural = false;
         let mut keys = Vec::new();
         for slot in 1..base {
+            let tint = map.materials().get(slot - 1).and_then(|m| self.tints.get(&m.material_id));
+            let map_file = |id: u32| match tint.and_then(|t| t.file(id)) {
+                Some(name) => Some((name.to_string(), data(name))),
+                None => map.file(id).map(|f| (f.filename.clone(), f.path.clone())),
+            };
+            let path = |id: u32| map_file(id).map(|f| f.1);
             let source = map.materials().get(slot - 1).map(|m| {
-                let ids = m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file);
-                (tinted(m, self.tints.get(&m.material_id)), ids.map(|id| map.file(id).map(|f| f.path.clone())).collect::<Vec<_>>())
+                let m = tinted(m, tint);
+                let files = m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file).map(path).collect::<Vec<_>>();
+                (m, files)
             });
             let old = &self.cache.sources[slot];
             if old.as_ref().map(|(m, files)| (m, files)) == source.as_ref().map(|(m, files)| (&**m, files)) {
@@ -337,7 +343,7 @@ impl TextureManager {
             match source {
                 Some((m, files)) => {
                     let sr = self.shaders.material_shader(&m, &map_file).map(|ms| self.shaders.render(&ms, &data));
-                    self.cache.set(slot, &m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
+                    self.cache.set(slot, &m, sr, path, &mut keys);
                     self.cache.sources[slot] = Some((m.into_owned(), files));
                 }
                 None => {
@@ -360,7 +366,7 @@ impl TextureManager {
         let mut keys = Vec::new();
         for rm in &refs.materials[self.cache.refs..] {
             let (m, sr) = self.ref_material(rm, data);
-            self.cache.add(&m, sr, |id| rm.files.get(&id).cloned(), &mut keys);
+            self.cache.add(&m, sr, |id| rm.file(id, data), &mut keys);
         }
         self.cache.refs = refs.materials.len();
         self.links_dirty = true;
@@ -369,13 +375,13 @@ impl TextureManager {
     }
 
     fn ref_material<'a>(&self, rm: &'a crate::references::RefMaterial, data: &dyn Fn(&str) -> PathBuf) -> (std::borrow::Cow<'a, Material>, Option<ShaderRender>) {
-        let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
+        let file = |fid: u32| rm.file(fid, data).map(|p| (p.to_string_lossy().into_owned(), p));
         let m = tinted(&rm.material, rm.tint.as_ref());
         let sr = self.shaders.material_shader(&m, &file).map(|ms| self.shaders.render(&ms, data));
         (m, sr)
     }
 
-    /// Geänderte Farben von Bauteilen übernehmen, siehe [`RefLibrary::attach`].
+    /// Geänderten Lack von Bauteilen übernehmen, siehe [`RefLibrary::attach`].
     pub fn retint_refs(&mut self, refs: &RefLibrary, changed: &[usize], data: &dyn Fn(&str) -> PathBuf) {
         let mut keys = Vec::new();
         let base = self.cache.sources.len();
@@ -383,7 +389,7 @@ impl TextureManager {
         for &i in changed.iter().filter(|&&i| i < known) {
             let rm = &refs.materials[i];
             let (m, sr) = self.ref_material(rm, data);
-            self.cache.set(base + i, &m, sr, |id| rm.files.get(&id).cloned(), &mut keys);
+            self.cache.set(base + i, &m, sr, |id| rm.file(id, data), &mut keys);
         }
         self.request_keys(keys);
     }
@@ -692,14 +698,18 @@ impl TextureManager {
                     self.cache.descs[i] = MaterialDesc { color: DEFAULT_COLOR, ..Default::default() };
                     continue;
                 };
-                material_desc(&tinted(m, self.tints.get(&m.material_id)), shader, &|src, srgb| match src {
-                    TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
+                let tint = self.tints.get(&m.material_id);
+                material_desc(&tinted(m, tint), shader, &|src, srgb| match src {
+                    TexSource::File(fid) => match tint.and_then(|t| t.file(*fid)) {
+                        Some(name) => self.loaded(&map.resolve_path(name), srgb),
+                        None => self.loaded(&map.file(*fid)?.path, srgb),
+                    },
                     TexSource::Path(p) => self.loaded(p, srgb),
                 })
             } else {
                 let rm = &refs.materials[i - base];
                 material_desc(&tinted(&rm.material, rm.tint.as_ref()), shader, &|src, srgb| match src {
-                    TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
+                    TexSource::File(fid) => self.loaded(&rm.file(*fid, &|s| map.resolve_path(s))?, srgb),
                     TexSource::Path(p) => self.loaded(p, srgb),
                 })
             };

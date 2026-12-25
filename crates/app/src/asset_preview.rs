@@ -136,12 +136,12 @@ pub fn render(path: &Path, paths: &PathConfig) -> Option<Rgba> {
     for &part in &model.parts {
         let file = &model.files[part.0];
         let material = (file.templates[part.1].inst.material as usize).checked_sub(1).and_then(|i| file.materials.get(i));
-        let base = material.and_then(|m| m.diffuse_color).map_or([0.75; 3], |c| [c[0], c[1], c[2]].map(|v| v.clamp(0.0, 1.0).powf(1.0 / 2.2)));
-        let texture = material.and_then(|m| m.diffuse_file).and_then(|id| file.files.get(&id)).and_then(|p| {
+        let base = material.and_then(|(_, m)| m.diffuse_color).map_or([0.75; 3], |c| [c[0], c[1], c[2]].map(|v| v.clamp(0.0, 1.0).powf(1.0 / 2.2)));
+        let texture = material.and_then(|(_, m)| m.diffuse_file).and_then(|id| file.files.get(&id)).and_then(|p| {
             textures.entry(p.clone()).or_insert_with(|| assets::load_rgba(p, 256).ok()).as_ref()
         });
         // Durchscheinendes Glas würde das Innere verdecken
-        if material.is_some_and(|m| m.alpha_blending) && texture.is_none() {
+        if material.is_some_and(|(_, m)| m.alpha_blending) && texture.is_none() {
             continue;
         }
         for tri in model.triangles(part).filter(finite) {
