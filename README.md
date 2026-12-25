@@ -80,7 +80,7 @@ else:
 
 Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erscheinen unter **Skripte → Nutzerskripte**. Unterordner werden zu Untermenüs. Änderungen an der Szene fasst Better GE pro Skriptlauf zu einem Undo-Schritt zusammen.
 
-Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Felder aus XML erzeugen](crates/scripting/scripts/create_fields_from_xml.py) oder [Vegetation anhand eines Info-Layers platzieren](crates/scripting/scripts/scatter_foliage_by_info_layer.py).
+Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Zäune und Stromleitungen spannen](crates/scripting/scripts/Splines/fence_and_power_line.py) oder [entlang einer Spline malen](crates/scripting/scripts/Splines/paint_by_spline.py).
 
 [API im Quellcode](crates/scripting/src/api.rs) · [Funktionen nach Themen](crates/scripting/src/api) · [Alle Standardskripte](crates/scripting/scripts)
 

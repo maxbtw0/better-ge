@@ -1,7 +1,7 @@
-# Name: Check Clip Distances
-# Description: Sucht sichtbare Shapes, deren Clipdistanz für ihre Größe zu hoch ist, und passt sie auf Wunsch an
+# Name: Clip Distances
+# Description: Setzt Clipdistanzen fest für die Auswahl oder sucht und korrigiert zu hohe Werte
 #
-# Nachbau von GIANTS Editor scripts/map/checkClipDistances.lua (Marius Hofmann). Statt der Variablen oben im
+# Oben: fester Wert für die Auswahl, auf Wunsch samt Kindern. Unten: Suche nach zu hohen Werten, Nachbau von GIANTS Editor scripts/map/checkClipDistances.lua (Marius Hofmann). Statt der Variablen oben im
 # Lua-Skript gibt es ein Fenster:
 # - Faktor (BOUNDING_BOX_DIAMETER_TO_CD_FACTOR, Standard 55): erwartete Clipdistanz = Durchmesser der
 #   Bounding-Sphere × Faktor, auf 10 m aufgerundet (mindestens 10 m). Beispiel: 3 m Durchmesser → 170 m.
@@ -18,8 +18,9 @@
 import math
 
 import betterGE as ge
+import betterGE_tools as tools
 
-TITLE = "Check Clip Distances"
+TITLE = "Clip Distances"
 
 
 def round_to_step(value, step):
@@ -85,39 +86,61 @@ def check(roots, factor, log_ignored):
     return found, lines
 
 
+def set_fixed(distance, children):
+    """Fester Wert für die Auswahl; gibt die Meldung zurück."""
+    nodes = ge.getSelected()
+    if not nodes:
+        return "Bitte mindestens ein Objekt auswählen."
+    if children:
+        nodes = [c for n in tools.top_level(nodes) for c in tools.subtree(n)]
+    changed = 0
+    for node in nodes:
+        before = ge.getAttribute(node, "clipDistance")
+        ge.setClipDistance(node, distance)
+        changed += ge.getAttribute(node, "clipDistance") != before
+    return f"Clipdistanz {distance:g} m: {changed} von {len(nodes)} Node(s) geändert"
+
+
 def main():
-    win = ge.Window(TITLE, width=900, height=560)
-    opts = win.row()
+    win = ge.Window(TITLE, width=900, height=620)
+    row = win.group("Festen Wert setzen").row()
+    dist = row.number("Clipdistanz (m)", 600, min=0, max=1000000, decimals=1,
+                      tooltip="1000000 ist der Standard und entfernt das Attribut")
+    children = row.checkbox("Auch für alle Kinder", True)
+    row.button("Auf Auswahl setzen", lambda: report(set_fixed(dist.getValue(), children.getValue())))
+    opts = win.group("Zu hohe Clipdistanzen suchen").row()
     factor = opts.number("Faktor", 55, min=1, max=10000, decimals=1,
                          tooltip="Erwartete Clipdistanz = Bounding-Sphere-Durchmesser × Faktor (auf 10 m aufgerundet)")
     only_sel = opts.checkbox("Nur Auswahl", False, tooltip="Nur die ausgewählten Objekte samt Kindern prüfen")
     log_ignored = opts.checkbox("Ignorierte protokollieren", False)
-    text = win.textArea("", readOnly=True)
-    bar = win.footer()
+    info = win.label("„Prüfen“ ändert nichts, „Anpassen“ setzt die vorgeschlagenen Werte")
+    text = win.textArea("", readOnly=True)  # füllt das Fenster
     last = []
+
+    def report(message):
+        info.setValue(message)
+        print(message)
 
     def run(update):
         roots = ge.sortByHierarchy(ge.getSelected()) if only_sel.getValue() else ge.getRootNodes()
         if not roots:
-            print("Nichts zu prüfen (keine Auswahl).")
+            report("Nichts zu prüfen (keine Auswahl).")
             return
         found, lines = check(roots, factor.getValue(), log_ignored.getValue())
         last[:] = [n for n, _ in found]
         if update:
             for node, cd in found:
                 ge.setClipDistance(node, cd)
-            head = f"{len(found)} Clipdistanz(en) angepasst."
-        else:
-            head = ("Trockenlauf: es wurde nichts geändert. „Anpassen“ setzt die vorgeschlagenen Werte.\n"
-                    f"{len(found)} Shape(s) mit zu hoher Clipdistanz.")
-        text.setValue(head + "\n\n" + "\n".join(lines))
-        print(head.splitlines()[-1])
+        text.setValue("\n".join(lines))
+        report(f"{len(found)} Clipdistanz(en) angepasst." if update else f"{len(found)} Shape(s) mit zu hoher Clipdistanz.")
 
     def select_found():
         nodes = [n for n in last if ge.isNode(n)]
         ge.setSelection(nodes)
-        print(f"{len(nodes)} Shape(s) ausgewählt")
+        report(f"{len(nodes)} Shape(s) ausgewählt")
 
+    bar = win.footer()
+    bar.button("Schließen", win.close)
     bar.button("Kopieren", lambda: ge.setClipboard(text.getValue()))
     bar.button("Gefundene auswählen", select_found)
     bar.button("Prüfen", lambda: run(False), tooltip="Trockenlauf, ändert nichts")

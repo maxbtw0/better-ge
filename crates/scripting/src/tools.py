@@ -12,9 +12,6 @@ import random
 
 import betterGE as ge
 
-# Bleibt bis zum Beenden des Editors erhalten, z. B. für Regeln eines Fensters.
-session = {}
-
 
 # ------------------------------------------------------------------ Vektoren und Matrizen
 
@@ -441,11 +438,13 @@ class LayerPicker:
     def __init__(self, box, onChange=None):
         self.changed = lambda: None
         self.planes = [p for p in ge.getDataPlanes() if p["kind"] == "info"]
-        self.plane_box = box.choice("Info-Layer", [p["name"] for p in self.planes] or ["–"], onChange=self._plane)
-        self.group_box = box.choice("Kanalgruppe", [self.ALL], onChange=self._group,
+        row = box.row()
+        self.plane_box = row.choice("Info-Layer", [p["name"] for p in self.planes] or ["–"], onChange=self._plane)
+        self.group_box = row.choice("Kanalgruppe", [self.ALL], onChange=self._group,
                                     tooltip="Teil der Kanäle mit eigener Bedeutung, wie in der Map definiert")
-        self.named = box.choice("Vorgabe", ["–"], onChange=self._named, tooltip="Benannte Werte der Kanalgruppe")
-        self.value_box = box.number("Wert", 1, min=0, max=2 ** 31, decimals=0, onChange=self._value)
+        row = box.row()
+        self.named = row.choice("Vorgabe", ["–"], onChange=self._named, tooltip="Benannte Werte der Kanalgruppe")
+        self.value_box = row.number("Wert", 1, min=0, max=2 ** 31, decimals=0, onChange=self._value)
         self._plane()
         self.changed = onChange or self.changed
 

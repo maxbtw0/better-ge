@@ -1,5 +1,5 @@
 //! Skriptordner (Standard-/Nutzerskripte mit Unterordnern), die API-Erweiterungen und die mitgelieferten
-//! Werkzeuge (Array Tool, Check/Set Clip Distance, Make Visible, Random Rotation).
+//! Werkzeuge (Array Tool, Clip Distances, Random Rotation).
 //! Der Fensterzustand ist prozessweit: jedes Werkzeug-Fenster wird nur in einem Test geöffnet.
 
 use scene::glam::Vec3;
@@ -172,18 +172,11 @@ fn standard_scripts_are_complete_and_unique() {
         names,
         [
             "Array Tool",
-            "Auto Normal Specular",
-            "Check Clip Distances",
-            "Copies to Placeholders",
-            "Create Fields from XML",
+            "Clip Distances",
             "Export i3d Mapping",
-            "Make Visible (incl. Children)",
             "Place Objects on Terrain",
-            "Print Coordinates",
             "Random Rotation",
             "Rename Numbered",
-            "Scatter Foliage by Info Layer",
-            "Set Clip Distance",
         ]
     );
     let [splines] = &tree.folders[..] else { panic!("{:?}", tree.folders) };
@@ -192,10 +185,8 @@ fn standard_scripts_are_complete_and_unique() {
         splines.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         [
             "Align Spline to Collision",
-            "Export Spline",
             "Fence and Power Line",
-            "Paint Foliage and Info Layer by Spline",
-            "Paint Ground Texture by Spline",
+            "Paint by Spline",
             "Parallel Spline",
             "Place Objects along Spline",
             "River from Spline",
@@ -331,45 +322,6 @@ fn number_widget_live_flag_reaches_the_model() {
 // ------------------------------------------------------------------ Werkzeuge
 
 #[test]
-fn make_visible_includes_all_children() {
-    let mut map = doc();
-    let before = map.document().to_bytes().unwrap();
-    map.selection.set(vec![id(&map, "root"), id(&map, "hidden")]);
-    let out = run_ok(&mut map, &builtin("Make Visible (incl. Children)"), None);
-    assert_eq!(out, ["2 von 4 Node(s) sichtbar gemacht (Auswahl samt Hierarchie)"]);
-    for n in ["root", "hidden", "deep", "clip"] {
-        assert!(map.own_visibility(id(&map, n)), "{n}");
-    }
-    assert!(!map.own_visibility(id(&map, "other")), "nicht ausgewählt");
-    assert!(map.undo());
-    assert_eq!(map.document().to_bytes().unwrap(), before);
-    map.selection.clear();
-    assert_eq!(run_ok(&mut map, &builtin("Make Visible (incl. Children)"), None), ["Keine Objekte ausgewählt."]);
-}
-
-#[test]
-fn set_clip_distance_with_and_without_children() {
-    let mut map = doc();
-    run_ok(&mut map, &builtin("Set Clip Distance"), None);
-    const T: &str = "Set Clip Distance";
-    map.selection.set(vec![id(&map, "root")]);
-    assert_eq!(click(&mut map, T, "Setzen"), ["Clipdistanz 600 m: 4 von 4 Node(s) geändert"]);
-    for n in ["root", "hidden", "deep", "clip"] {
-        assert_eq!(map.attr(id(&map, n), "clipDistance").as_deref(), Some("600"), "{n}");
-    }
-    assert_eq!(map.undo_label(), Some(T));
-    assert!(map.undo());
-    set(&mut map, T, "Auch für alle Kinder", 0.0, None);
-    set(&mut map, T, "Clipdistanz (m)", 250.0, None);
-    assert_eq!(click(&mut map, T, "Setzen"), ["Clipdistanz 250 m: 1 von 1 Node(s) geändert"]);
-    assert_eq!(map.attr(id(&map, "root"), "clipDistance").as_deref(), Some("250"));
-    assert_eq!(map.attr(id(&map, "clip"), "clipDistance").as_deref(), Some("50"));
-    set(&mut map, T, "Clipdistanz (m)", 1_000_000.0, None);
-    click(&mut map, T, "Setzen");
-    assert_eq!(map.attr(id(&map, "root"), "clipDistance"), None, "Standard entfernt das Attribut");
-}
-
-#[test]
 fn random_rotation_only_changes_chosen_axes_on_the_grid() {
     let mut map = doc();
     run_ok(&mut map, &builtin("Random Rotation"), None);
@@ -397,7 +349,7 @@ fn random_rotation_only_changes_chosen_axes_on_the_grid() {
 }
 
 #[test]
-fn check_clip_distances_reports_and_updates() {
+fn clip_distances_are_checked_and_set() {
     let mut map = doc();
     // Würfel: Bounding-Sphere-Radius √3/2 → 1,73 m × 55 = 95 → 100 m.
     for name in ["big", "ok", "hiddenShape", "lodShape", "nonRender", "minClip"] {
@@ -416,8 +368,8 @@ fn check_clip_distances_reports_and_updates() {
     map.execute(scene::Command::MoveNode { node: id(&map, "lodShape"), new_parent: Some(lod), index: None, keep_world: true }).unwrap();
     map.clear_history();
 
-    run_ok(&mut map, &builtin("Check Clip Distances"), None);
-    const T: &str = "Check Clip Distances";
+    run_ok(&mut map, &builtin("Clip Distances"), None);
+    const T: &str = "Clip Distances";
     assert_eq!(click(&mut map, T, "Prüfen"), ["1 Shape(s) mit zu hoher Clipdistanz."]);
     assert!(!map.can_undo(), "Trockenlauf ändert nichts");
     let text = with_windows(|ws| {
@@ -450,6 +402,24 @@ fn check_clip_distances_reports_and_updates() {
     assert_eq!(map.attr(id(&map, "ok"), "clipDistance").as_deref(), Some("80"));
     assert!(map.undo());
     assert_eq!(map.attr(id(&map, "big"), "clipDistance"), None);
+
+    // Fester Wert für die Auswahl, mit und ohne Kinder
+    let mut map = doc();
+    map.selection.set(vec![id(&map, "root")]);
+    assert_eq!(click(&mut map, T, "Auf Auswahl setzen"), ["Clipdistanz 600 m: 4 von 4 Node(s) geändert"]);
+    for n in ["root", "hidden", "deep", "clip"] {
+        assert_eq!(map.attr(id(&map, n), "clipDistance").as_deref(), Some("600"), "{n}");
+    }
+    assert_eq!(map.undo_label(), Some(T));
+    assert!(map.undo());
+    set(&mut map, T, "Auch für alle Kinder", 0.0, None);
+    set(&mut map, T, "Clipdistanz (m)", 250.0, None);
+    assert_eq!(click(&mut map, T, "Auf Auswahl setzen"), ["Clipdistanz 250 m: 1 von 1 Node(s) geändert"]);
+    assert_eq!(map.attr(id(&map, "root"), "clipDistance").as_deref(), Some("250"));
+    assert_eq!(map.attr(id(&map, "clip"), "clipDistance").as_deref(), Some("50"));
+    set(&mut map, T, "Clipdistanz (m)", 1_000_000.0, None);
+    click(&mut map, T, "Auf Auswahl setzen");
+    assert_eq!(map.attr(id(&map, "root"), "clipDistance"), None, "Standard entfernt das Attribut");
 }
 
 /// Höhe 0,5·x (nur |x|, |z| ≤ 100).

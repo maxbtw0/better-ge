@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use scene::glam::{Mat4, Vec3};
 use scene::{MapDocument, NodeId, OpenOptions, PathConfig};
-use scripting::ui::{dispatch, take_clipboard, with_windows, UiEvent, WidgetKind};
+use scripting::ui::{dispatch, with_windows, UiEvent, WidgetKind};
 use scripting::{builtin_scripts, run, Context, Script};
 use terrain::{Gdm, GdmHeader, Grid, Grle};
 
@@ -493,7 +493,7 @@ ge.createSpline([(500, 9, 20), (600, 9, 20)], 'fern', linear=True)");
 
 #[test]
 fn textures_are_painted_in_the_middle_and_on_the_edges() {
-    const T: &str = "Bodentextur an Spline";
+    const T: &str = "An Spline malen";
     let (dir, mut map) = terrain_map("texture");
     // Kehre mit 4 m Radius
     setup(&mut map, "
@@ -501,7 +501,7 @@ import math
 bend = [(10 + 4 * math.sin(a * math.pi / 6), 0, 4 - 4 * math.cos(a * math.pi / 6)) for a in range(1, 6)]
 ge.createSpline([(-20, 0, 0), (-5, 0, 0), (10, 0, 0)] + bend + [(10, 0, 8), (-5, 0, 8), (-20, 0, 8)], 'kehre', ge.findByName('parent'))");
     select(&mut map, &["kehre"]);
-    open(&mut map, "Paint Ground Texture by Spline", None);
+    open(&mut map, "Paint by Spline", None);
     let layer = |map: &MapDocument, x: f32, z: f32| map.texture_layer_at(x, z).unwrap();
     let layers = |map: &MapDocument| -> Vec<usize> { (0..64 * 64).map(|i| layer(map, i as f32 % 64.0 - 31.5, (i / 64) as f32 - 31.5)).collect() };
     let curve = {
@@ -511,10 +511,13 @@ ge.createSpline([(-20, 0, 0), (-5, 0, 0), (10, 0, 0)] + bend + [(10, 0, 8), (-5,
     };
     // Mitte sand (6 m), Ränder mud (2 m), kein Ausfransen
     set_nth(&mut map, T, "Textur", 0, 1.0, None);
+    set(&mut map, T, "Breite (m)", 6.0, None);
+    assert!(!enabled(T, "Breite je Seite (m)") && !enabled(T, "Zustand") && !enabled(T, "Dichte (%)"));
+    set(&mut map, T, "Ränder malen", 1.0, None);
     set_nth(&mut map, T, "Textur", 1, 2.0, None);
-    set(&mut map, T, "Ausfransen (± m)", 0.0, None);
+    assert!(enabled(T, "Breite je Seite (m)"));
     assert!(!enabled(T, "Anteil (%)"));
-    click(&mut map, T, "Malen", 0, None);
+    click(&mut map, T, "Ausführen", 0, None);
     for i in 0..64 * 64 {
         let (x, z) = ((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5);
         // Vor dem Anfang und hinter dem Ende ist der Streifen gerade abgeschnitten
@@ -532,31 +535,36 @@ ge.createSpline([(-20, 0, 0), (-5, 0, 0), (10, 0, 0)] + bend + [(10, 0, 8), (-5,
     set_nth(&mut map, T, "Beimischung", 0, 3.0, None);
     set_nth(&mut map, T, "Anteil (%)", 0, 40.0, None);
     set(&mut map, T, "Fleckgröße (m)", 0.0, None);
-    click(&mut map, T, "Malen", 0, None);
+    click(&mut map, T, "Ausführen", 0, None);
     let mixed = layers(&map);
     let n = |l: usize| mixed.iter().filter(|&&x| x == l).count() as f32;
     let share = n(2) / (n(1) + n(2));
     assert!((share - 0.4).abs() < 0.07 && n(1) + n(2) > 300.0, "{share}");
     assert!(map.undo());
-    click(&mut map, T, "Malen", 0, None);
+    click(&mut map, T, "Ausführen", 0, None);
     assert_eq!(layers(&map), mixed);
     assert!(map.undo());
     set(&mut map, T, "Startwert", 77.0, None);
-    click(&mut map, T, "Malen", 0, None);
+    click(&mut map, T, "Ausführen", 0, None);
     assert_ne!(layers(&map), mixed);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn foliage_and_info_layers_are_painted_and_removed() {
-    const T: &str = "Foliage und Info-Layer an Spline";
+    const T: &str = "An Spline malen (Foliage)";
     let (dir, mut map) = terrain_map("foliage");
     setup(&mut map, "
 ge.createSpline([(-20, 0, 0), (20, 0, 0)], 'weg', ge.findByName('parent'), linear=True)
 ge.paintDataPlane('terrainDetail', 2, [(15, 0)], 3, 'GroundType')
 ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
     select(&mut map, &["weg"]);
-    open(&mut map, "Paint Foliage and Info Layer by Spline", None);
+    let mut script = builtin_scripts().into_iter().find(|s| s.name == "Paint by Spline").unwrap();
+    // Ein anderer Test benutzt den echten Titel gleichzeitig
+    script.source = script.source.replace("An Spline malen", T);
+    run(&script, Context { map: &mut map, terrain_height: None }).unwrap();
+    set(&mut map, T, "Aktion", 1.0, None);
+    assert!(!enabled(T, "Textur") && enabled(T, "Zustand"));
     let foliage = |map: &mut MapDocument, x: f32, z: f32| map.plane_value_at(5, x, z).unwrap().unwrap();
     let (bush, fern) = (3 | 5 << 2, 2 | 4 << 2);
 
@@ -570,12 +578,12 @@ ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
     }
     // Typ löschen trifft nur Farn
     set(&mut map, T, "Breite (m)", 8.0, None);
-    set(&mut map, T, "Aktion", 1.0, None);
+    set(&mut map, T, "Aktion", 2.0, None);
     assert!(!enabled(T, "Zustand"));
     click(&mut map, T, "Ausführen", 0, None);
     assert_eq!((foliage(&mut map, 0.1, 0.9), foliage(&mut map, 0.1, 3.1)), (0, bush));
     // Alles löschen, nur rechts (+Z)
-    set(&mut map, T, "Aktion", 2.0, None);
+    set(&mut map, T, "Aktion", 3.0, None);
     set(&mut map, T, "Seite", 2.0, None);
     click(&mut map, T, "Ausführen", 0, None);
     assert_eq!((foliage(&mut map, 0.1, 3.1), foliage(&mut map, 0.1, -3.1)), (0, bush));
@@ -584,16 +592,16 @@ ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
 
     // Info-Layer: Vorgabe setzt den Wert, die übrigen Kanäle bleiben
     exec(&mut map, "ge.setDataPlaneValue('plants', 0.1, 1.1, 0x81)");
-    set(&mut map, T, "Aktion", 3.0, None);
+    set(&mut map, T, "Aktion", 4.0, None);
     set(&mut map, T, "Vorgabe", 1.0, None);
     click(&mut map, T, "Ausführen", 0, None);
     assert_eq!((map.plane_value_at(2, 0.1, 1.1).unwrap(), map.plane_value_at(2, 0.1, -1.1).unwrap()), (Some(0x82), Some(0)));
-    set(&mut map, T, "Aktion", 4.0, None);
+    set(&mut map, T, "Aktion", 5.0, None);
     click(&mut map, T, "Ausführen", 0, None);
     assert_eq!(map.plane_value_at(2, 0.1, 1.1).unwrap(), Some(0x80));
 
     // Dichte
-    set(&mut map, T, "Aktion", 0.0, None);
+    set(&mut map, T, "Aktion", 1.0, None);
     set(&mut map, T, "Seite", 0.0, None);
     set(&mut map, T, "Mitte aussparen (m)", 0.0, None);
     set(&mut map, T, "Dichte (%)", 50.0, None);
@@ -604,99 +612,7 @@ ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn vegetation_is_scattered_by_info_layer_value() {
-    const T: &str = "Vegetation nach Info-Layer";
-    let (dir, mut map) = terrain_map("scatter");
-    setup(&mut map, "
-ge.fillDataPlane('plants', 1, [(-30, -30), (0, -30), (0, 30), (-30, 30)], 'Kind')
-ge.fillDataPlane('plants', 2, [(0, -30), (30, -30), (30, 30), (0, 30)], 'Kind')
-ge.paintDataPlane('terrainDetail', 2, [(-15, 0)], 3, 'GroundType')");
-    open(&mut map, "Scatter Foliage by Info Layer", None);
-    // Wert 1: Textur sand und Wiese; Wert 2: nur Mischung Farn : Busch = 3 : 1 auf 40 %
-    set(&mut map, T, "Bodentextur", 2.0, None);
-    set(&mut map, T, "Grundbewuchs", 1.0, None);
-    set(&mut map, T, "Zustand", 7.0, None);
-    set(&mut map, T, "Vorgabe", 1.0, None);
-    assert!(!enabled(T, "Zustand"), "neuer Wert, leere Regel");
-    set_nth(&mut map, T, "", 0, 2.0, None);
-    set_nth(&mut map, T, "Gewicht", 0, 3.0, None);
-    set_nth(&mut map, T, "", 1, 3.0, None);
-    set(&mut map, T, "Dichte (%)", 40.0, None);
-    set(&mut map, T, "Fleckgröße (m)", 0.0, None);
-    assert_eq!(status(T), "Regeln für Wert 1, 2");
-    set(&mut map, T, "Wert", 1.0, None);
-    assert!(enabled(T, "Zustand"), "Regel für Wert 1 ist wieder da");
-    let lines = click(&mut map, T, "Alle Regeln", 0, None);
-    assert!(lines[0].starts_with("2 Regel(n) angewendet"), "{lines:?}");
-
-    let mut count = [[0usize; 4]; 2];
-    for i in 0..200 * 200 {
-        let (x, z) = (-29.8 + (i % 200) as f32 * 0.3, -29.8 + (i / 200) as f32 * 0.3);
-        let v = map.plane_value_at(5, x, z).unwrap().unwrap();
-        if x.abs() > 0.5 && Vec3::new(x + 15.0, 0.0, z).length() > 3.5 {
-            count[(x > 0.0) as usize][(v & 3) as usize] += 1;
-        }
-    }
-    assert_eq!((count[0][0], count[0][2], count[0][3]), (0, 0, 0), "Wiese überall: {count:?}");
-    let total: usize = count[1].iter().sum();
-    let share = |k: usize| count[1][k] as f32 / total as f32;
-    assert!(count[1][1] == 0 && (share(2) - 0.3).abs() < 0.03 && (share(3) - 0.1).abs() < 0.02, "{count:?}");
-    assert_eq!(map.plane_value_at(5, -15.0, 0.1).unwrap(), Some(0), "Feld ausgespart");
-    assert_eq!((map.texture_layer_at(-25.0, 10.0), map.texture_layer_at(25.0, 10.0)), (Some(1), Some(0)));
-    assert!(map.undo() && !map.can_undo(), "ein Durchgang = ein Schritt");
-    assert_eq!(map.plane_value_at(5, -25.0, 10.0).unwrap(), Some(0));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-// ------------------------------------------------------------------ Export und kleinere Skripte
-
-#[test]
-fn splines_are_exported_in_all_formats() {
-    const T: &str = "Spline exportieren";
-    let mut map = doc();
-    let dir = std::env::temp_dir().join(format!("betterge-export-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    setup(&mut map, "
-p = ge.findByName('parent')
-ge.createSpline([(1, 2, 3), (1, 2, 13.5)], 'weg/1', p, linear=True)
-ge.createSpline([(0, 0, 0), (4, 0, 0), (4, 0, 3)], 'ring', closed=True, linear=True)");
-    open(&mut map, "Export Spline", HILL);
-    map.selection.clear();
-    assert_eq!(click(&mut map, T, "Speichern", 0, HILL), ["Keine Spline ausgewählt."]);
-    let n = map.find_by_name("weg/1").unwrap();
-    map.selection.set(vec![n]);
-    set(&mut map, T, "Abstand (m)", 5.0, HILL);
-    set(&mut map, T, "Spalten", 1.0, HILL);
-    click(&mut map, T, "Kopieren", 0, HILL);
-    assert_eq!(take_clipboard().unwrap(), "3, 1, 2\n8, 1, 2\n13, 1, 2\n13.5, 1, 2\n", "Ende immer dabei, Reihenfolge Z X Y");
-
-    type_text(&mut map, T, "Ordner", "relativ");
-    click(&mut map, T, "Speichern", 0, HILL);
-    assert_eq!(status(T), "Bitte einen vollständigen Ordnerpfad angeben");
-    type_text(&mut map, T, "Ordner", &dir.to_string_lossy());
-    let all = vec![n, id(&map, "ring")];
-    map.selection.set(all);
-    set(&mut map, T, "Format", 1.0, HILL);
-    set(&mut map, T, "Punkte", 1.0, HILL);
-    set(&mut map, T, "Höhe", 1.0, HILL);
-    click(&mut map, T, "Speichern", 0, HILL);
-    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-    assert_eq!(read("ring.obj"), "# Better GE\no ring\nv 0 0 0\nv 4 2 0\nv 4 2 3\nl 1 2\nl 2 3\nl 3 1\n", "Terrainhöhe und geschlossener Ring");
-    assert!(read("weg_1.obj").contains("v 1 0.5 13.5"));
-    click(&mut map, T, "Speichern", 0, HILL);
-    assert!(status(T).starts_with("2 Datei(en) gibt es schon"), "{}", status(T));
-
-    set(&mut map, T, "Format", 2.0, HILL);
-    set(&mut map, T, "Höhe", 0.0, HILL);
-    click(&mut map, T, "Speichern", 0, HILL);
-    let xml = i3dxml::Document::from_bytes(read("weg_1.xml").as_bytes()).unwrap();
-    let points = xml.find(xml.root(), "Points").unwrap();
-    let v: Vec<_> = xml.children(points).filter(|&n| xml.tag(n) == "v").map(|n| (xml.get(n, "z").unwrap().to_string(), xml.get(n, "dz").unwrap().to_string())).collect();
-    assert_eq!(v, [("3".into(), "1".into()), ("13.5".into(), "1".into())]);
-    assert!(!map.can_undo(), "Export ändert die Map nicht");
-    std::fs::remove_dir_all(dir).unwrap();
-}
+// ------------------------------------------------------------------ kleinere Skripte
 
 #[test]
 fn nodes_are_renamed_with_numbers() {
@@ -729,147 +645,6 @@ ge.createTransformGroup('w', b)");
     assert_eq!(map.name(b), "lampe_9_L", "Auswahlreihenfolge");
     map.selection.clear();
     assert_eq!(click(&mut map, T, "Umbenennen", 0, None), ["Nichts zum Umbenennen ausgewählt"]);
-}
-
-#[test]
-fn copies_land_on_their_placeholders() {
-    const T: &str = "Kopien an Platzhalter";
-    let mut map = doc();
-    setup(&mut map, "
-g = ge.createTransformGroup('orte', ge.findByName('parent'))
-for i in range(3):
-    c = ge.createTransformGroup(f'ort{i}', g); ge.setTranslation(c, i, 1, 0); ge.setRotation(c, 0, 30 * i, 0)
-lampe = ge.createObject('cube', 'lampe', None, (50, 0, 0)); ge.setScale(lampe, 1, 3, 1)");
-    let start = map.document().write();
-    select(&mut map, &["orte", "lampe"]);
-    open(&mut map, "Copies to Placeholders", None);
-    assert_eq!(status(T), "Vorschau: 3 Kopie(n) von „lampe“");
-    for i in 0..3 {
-        let place = map.world_matrix(id(&map, &format!("ort{i}"))).unwrap();
-        let copy = map.world_matrix(id(&map, &format!("lampe_00{}", i + 1))).unwrap();
-        assert!(close(at(&place), at(&copy)), "{copy}");
-        assert!(close(place.z_axis.truncate().normalize(), copy.z_axis.truncate()), "Drehung: {copy}");
-        assert!((copy.y_axis.length() - 3.0).abs() < 1e-3, "eigene Größe: {copy}");
-    }
-    set(&mut map, T, "Größe des Platzhalters übernehmen", 1.0, None);
-    assert!((map.world_matrix(id(&map, "lampe_001")).unwrap().y_axis.length() - 6.0).abs() < 1e-3);
-    set(&mut map, T, "Ablegen", 2.0, None);
-    assert_eq!(map.parent(id(&map, "lampe_002")), Some(id(&map, "ort1")));
-    set(&mut map, T, "Ablegen", 1.0, None);
-    assert_eq!(map.children(id(&map, "lampe_copies")).len(), 3);
-    assert_eq!(map.children(id(&map, "ort1")).len(), 0, "alte Vorschau ist weg");
-    assert_eq!(click(&mut map, T, "Anwenden", 0, None), ["3 Kopie(n) angelegt."]);
-    while map.undo() {}
-    assert_eq!(map.document().write(), start);
-}
-
-#[test]
-fn coordinates_are_printed_as_list_or_segments() {
-    const T: &str = "Koordinaten ausgeben";
-    let mut map = doc();
-    setup(&mut map, "
-g = ge.createTransformGroup('zaun', ge.findByName('parent'))
-for i in range(3): ge.setTranslation(ge.createTransformGroup(f'p{i}', g), i, 0, 0.5)
-ge.setRotation(ge.findByName('p1'), 0, 45, 0)");
-    let text = || with_windows(|ws| {
-        let w = ws.iter().find(|w| w.title == T).unwrap();
-        w.widgets.iter().find_map(|x| if let WidgetKind::TextArea { value, .. } = &x.kind { Some(value.clone()) } else { None }).unwrap()
-    });
-    select(&mut map, &["p1"]);
-    open(&mut map, "Print Coordinates", None);
-    assert_eq!(text(), "Name: p1 | Position: (1.000, 0.000, 0.500) | Rotation: (0.0°, 45.0°, 0.0°)");
-    set(&mut map, T, "Raum", 1.0, None);
-    assert_eq!(text(), "Name: p1 | Position: (6.000, 3.000, -4.000) | Rotation: (0.0°, 135.0°, 0.0°)");
-    set(&mut map, T, "Raum", 0.0, None);
-    select(&mut map, &["zaun"]);
-    set(&mut map, T, "Objekte", 1.0, None);
-    set(&mut map, T, "Format", 1.0, None);
-    assert_eq!(
-        text(),
-        "<segment start=\"0.000000 0.000000 0.500000\" end=\"1.000000 0.000000 0.500000\" id=\"SEGMENT\"/>\n<segment start=\"1.000000 0.000000 0.500000\" end=\"2.000000 0.000000 0.500000\" id=\"SEGMENT\"/>"
-    );
-    set(&mut map, T, "Letzten Punkt mit dem ersten verbinden", 1.0, None);
-    type_text(&mut map, T, "id", "a&b");
-    assert_eq!(text().lines().last().unwrap(), "<segment start=\"2.000000 0.000000 0.500000\" end=\"0.000000 0.000000 0.500000\" id=\"a&amp;b\"/>");
-    assert!(!map.can_undo());
-}
-
-#[test]
-fn fields_are_created_from_xml() {
-    const T: &str = "Felder aus XML anlegen";
-    let (dir, mut map) = terrain_map("fields");
-    let flat: Height = Some(&|x: f32, z: f32| (x.abs() <= 32.0 && z.abs() <= 32.0).then_some(4.0));
-    let file = dir.join("felder.xml");
-    let c = |p: &[(f32, f32)]| p.iter().map(|p| format!("<coordinate X=\"{}\" Y=\"{}\"/>", p.0, p.1)).collect::<String>();
-    let square = [(-5.0, -5.0), (0.0, -5.01), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
-    let xml = format!(
-        "<?xml version='1.0' encoding='utf-8'?><Fields><Field ID=\"1\" X=\"10\" Y=\"-10\">{}</Field>\
-         <Field ID=\"12\" X=\"-15\" Y=\"15\"><Loop ID=\"1\">{}</Loop><Loop ID=\"2\">{}</Loop></Field>\
-         <Field ID=\"3\" X=\"900\" Y=\"0\">{}</Field><Field ID=\"4\" X=\"0\" Y=\"0\"><coordinate X=\"1\" Y=\"1\"/></Field></Fields>",
-        c(&square), c(&[(-1.0, -1.0), (1.0, -1.0), (0.0, 1.0)]), c(&square), c(&square)
-    );
-    std::fs::write(&file, xml).unwrap();
-    open(&mut map, "Create Fields from XML", flat);
-    assert!(click(&mut map, T, "Felder anlegen", 0, flat)[0].starts_with("Datei nicht gefunden"));
-    type_text(&mut map, T, "XML-Datei", &file.to_string_lossy());
-    set(&mut map, T, "Feldboden malen", 1.0, flat);
-    let lines = click(&mut map, T, "Felder anlegen", 0, flat);
-    assert!(lines[0].starts_with("2 Feld(er) angelegt, ") && lines[0].ends_with("1 außerhalb des Terrains, 1 ohne brauchbares Polygon, 1 Aussparung(en) nicht übernommen"), "{lines:?}");
-    let set1 = map.field_set();
-    let names: Vec<_> = set1.fields.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(names, ["field01", "field12"]);
-    let f = &set1.fields[0];
-    assert_eq!(f.points.len(), 4, "überflüssige Ecke entfernt");
-    assert!(f.points.iter().all(|p| (p.world.x - 10.0).abs() == 5.0 && (p.world.z + 10.0).abs() == 5.0 && p.world.y == 4.0), "{f:?}");
-    assert!((set1.fields[1].area_ha() - 0.01).abs() < 1e-4, "größte Schleife");
-    assert_eq!((map.plane_value_at(6, 10.0, -10.0).unwrap(), map.plane_value_at(6, 0.0, 0.0).unwrap()), (Some(2), Some(0)));
-    assert!(click(&mut map, T, "Felder anlegen", 0, flat)[0].starts_with("0 Feld(er) angelegt, 2 gab es schon"));
-    assert!(map.undo() && !map.can_undo(), "ein Durchgang = ein Schritt");
-    assert!(map.fields_root().is_none());
-    assert_eq!(map.plane_value_at(6, 10.0, -10.0).unwrap(), Some(0));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn normal_and_specular_maps_are_found_next_to_the_diffuse() {
-    const T: &str = "Normal- und Specular-Maps zuweisen";
-    let (dir, mut map) = terrain_map("maps");
-    std::fs::create_dir_all(dir.join("tex")).unwrap();
-    for f in ["wood_diffuse.dds", "Wood_Normal.dds", "wood_specular.png", "stone.dds", "stone_normal.dds", "eigen_normal.dds"] {
-        std::fs::write(dir.join("tex").join(f), "").unwrap();
-    }
-    setup(&mut map, "
-def material(name, **maps):
-    m = ge.createMaterial(name)
-    for slot, f in maps.items(): ge.setMaterialTexture(m, slot, f)
-    return m
-cube = ge.createObject('cube', 'haus')
-ge.setNodeMaterial(cube, material('wood', Texture='tex/wood_diffuse.dds', Normalmap='tex/fehlt.dds'))
-material('stone', Texture='tex/stone.dds', Normalmap='tex/eigen_normal.dds')
-material('spiel', Texture='$data/shared/x_diffuse.dds')");
-    let textures = |map: &MapDocument, name: &str| {
-        let m = map.materials().iter().find(|m| m.name == name).unwrap();
-        m.textures.iter().map(|t| (t.slot.clone(), map.file(t.file_id).unwrap().filename.clone())).filter(|t| t.0 != "Texture").collect::<Vec<_>>()
-    };
-    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-    select(&mut map, &["haus"]);
-    open(&mut map, "Auto Normal Specular", None);
-    click(&mut map, T, "Prüfen", 0, None);
-    assert!(!map.can_undo());
-    assert_eq!(click(&mut map, T, "Zuweisen", 0, None), ["1 Material(ien): 1 Normal- und 1 Specular-Map(s) zugewiesen, 0 ohne Datei, 0 übersprungen"]);
-    let wood = [pair("Normalmap", "tex/Wood_Normal.dds"), pair("Glossmap", "tex/wood_specular.png")];
-    let found = textures(&map, "wood");
-    assert!(found.len() == 2 && wood.iter().all(|w| found.contains(w)), "Schreibweise der Festplatte: {found:?}");
-    assert!(map.undo() && !map.can_undo());
-
-    set(&mut map, T, "Materialien", 1.0, None);
-    click(&mut map, T, "Zuweisen", 0, None);
-    assert_eq!(textures(&map, "stone"), [pair("Normalmap", "tex/eigen_normal.dds")], "gültige Map bleibt");
-    assert!(textures(&map, "spiel").is_empty());
-    set(&mut map, T, "Auch vorhandene Maps ersetzen", 1.0, None);
-    click(&mut map, T, "Zuweisen", 0, None);
-    assert_eq!(textures(&map, "stone"), [pair("Normalmap", "tex/stone_normal.dds")]);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Jedes mitgelieferte Fenster folgt dem Fenster-Stil: Inhalt in Gruppen, Fußleiste mit genau einer Hauptaktion
