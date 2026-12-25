@@ -6,6 +6,7 @@ use std::{collections::HashSet, sync::Arc};
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke};
 use egui_phosphor::regular as icons;
 use rayon::prelude::*;
+use scene::attribute_transfer::Group;
 use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::actions::{self, DropTarget};
@@ -90,7 +91,18 @@ pub struct ScenegraphState {
     pub request_rename: bool,
     /// Vom Kontextmenü: Auswahl fokussieren (die App bewegt die Kamera).
     pub request_focus: bool,
+    /// Im Rechtsklickmenü gewählt, führt die App aus.
+    pub request: Option<Request>,
     bones: crate::scene_model::BoneCache,
+}
+
+/// Wunsch aus dem Rechtsklickmenü, der ein Fenster oder einen Modus der App öffnet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    /// „Transformation zurücksetzen“ für die Auswahl.
+    Freeze,
+    CopyMaterial(NodeId),
+    CopyAttributes(NodeId),
 }
 
 impl ScenegraphState {
@@ -483,6 +495,11 @@ fn row_ui(
         if !*focused {
             r.request_focus();
             *focused = true;
+            // Alles markiert: Tippen ersetzt den alten Namen
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), r.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), r.id);
         }
         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         if esc {
@@ -597,6 +614,13 @@ fn row_ui(
             pending.push(Box::new(move |m, _| run(actions::toggle_visibility(m, n))));
             ui.close();
         }
+        if row.has_children && kind != NodeKind::ReferenceNode && ui.button(format!("{} Mit Kindern einblenden", icons::EYE)).on_hover_text("Macht die Auswahl und alles darunter sichtbar").clicked() {
+            pending.push(Box::new(|m, _| match actions::show_with_children(m, &m.selection.nodes().to_vec()) {
+                Ok(n) => tracing::info!(success = true, "{n} Objekt(e) eingeblendet"),
+                Err(e) => tracing::error!("Einblenden: {e}"),
+            }));
+            ui.close();
+        }
         if ui.button(format!("{} Fokussieren\tF", icons::CROSSHAIR)).clicked() {
             st.request_focus = true;
             ui.close();
@@ -605,11 +629,32 @@ fn row_ui(
             st.set_subtree_expanded(map, n, true);
             ui.close();
         }
+        ui.separator();
+        if ui.button(format!("{} Gruppieren", icons::FOLDER_PLUS)).on_hover_text("Legt die Auswahl in eine neue Transform Group").clicked() {
+            pending.push(Box::new(|m, st| match m.group_nodes(&m.selection.nodes().to_vec(), "Group") {
+                Ok(_) => st.request_rename = true,
+                Err(e) => tracing::error!("Gruppieren: {e}"),
+            }));
+            ui.close();
+        }
         if map.parent(n).is_some() && ui.button("Auf oberste Ebene verschieben").clicked() {
             pending.push(Box::new(move |m, _| {
                 let nodes = m.selection.nodes().to_vec();
                 run(actions::move_nodes(m, &nodes, DropTarget::Into(None)));
             }));
+            ui.close();
+        }
+        if ui.button(format!("{} Transformation zurücksetzen…", icons::ARROW_COUNTER_CLOCKWISE)).on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus").clicked() {
+            st.request = Some(Request::Freeze);
+            ui.close();
+        }
+        if ui.add_enabled(map.transferable(n, Group::Material), egui::Button::new(format!("{} Material kopieren", icons::PALETTE)))
+            .on_hover_text("Danach das Objekt anklicken, das die Materialien bekommt").on_disabled_hover_text("Das Objekt hat kein Material").clicked() {
+            st.request = Some(Request::CopyMaterial(n));
+            ui.close();
+        }
+        if ui.button(format!("{} Attribute kopieren", icons::PAINT_ROLLER)).on_hover_text("Danach das Zielobjekt anklicken. Es gelten die Gruppen aus „Attribute übertragen“").clicked() {
+            st.request = Some(Request::CopyAttributes(n));
             ui.close();
         }
         ui.separator();

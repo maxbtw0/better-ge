@@ -105,6 +105,18 @@ fn set_material_texture(material: u32, slot: String, filename: Option<String>) -
     edit(material, |material| Command::SetMaterialTexture { material, slot, filename })
 }
 
+/// Normal und Gloss Map passend zur Diffuse Map setzen, sonst die Standardtexturen; gibt die gesetzten als dict zurück.
+#[pyfunction(name = "autocompleteMaterial")]
+fn autocomplete_material(material: u32) -> PyResult<std::collections::HashMap<&'static str, String>> {
+    ctx(|c| {
+        let m = self::material(c, material)?.clone();
+        let maps = c.map.complete_maps(material).map_err(err)?;
+        let commands: Vec<Command> = maps.iter().flat_map(|x| scene::texture_commands(&m, x.slot, Some(x.filename.clone()))).collect();
+        c.map.execute_all("Autocomplete", commands).map_err(err)?;
+        Ok(maps.into_iter().map(|x| (x.slot, x.filename)).collect())
+    })
+}
+
 /// Shader-XML setzen (`None` entfernt ihn), auf Wunsch samt Variation.
 #[pyfunction(name = "setMaterialShader")]
 #[pyo3(signature = (material, filename, variation=None))]
@@ -164,6 +176,6 @@ fn delete_material(material: u32) -> PyResult<()> {
 }
 
 functions!(
-    get_materials, get_material, get_node_materials, set_node_material, create_material, set_material_attribute, set_material_texture, set_material_shader,
+    get_materials, get_material, get_node_materials, set_node_material, create_material, set_material_attribute, set_material_texture, autocomplete_material, set_material_shader,
     set_material_parameter, set_material_custom_map, get_instance_parameters, set_instance_parameter, replace_material, delete_material,
 );

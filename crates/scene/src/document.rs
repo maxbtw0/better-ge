@@ -1285,6 +1285,36 @@ impl MapDocument {
         })
     }
 
+    /// Fasst Nodes in einer neuen TransformGroup zusammen und wählt sie aus, ein Undo-Schritt. Die Gruppe entsteht beim
+    /// ersten Node, bei verschiedenen Elternteilen unter dem nächsten gemeinsamen. In der Welt bleibt alles, wo es war.
+    pub fn group_nodes(&mut self, nodes: &[NodeId], name: &str) -> Result<NodeId> {
+        let camera = self.persp_camera();
+        let chosen: HashSet<NodeId> = self.top_level(nodes).into_iter().filter(|&n| Some(n) != camera && self.kind(n) != NodeKind::TerrainTransformGroup).collect();
+        let nodes: Vec<NodeId> = self.graph.order.iter().copied().filter(|n| chosen.contains(n)).collect();
+        let Some(&first) = nodes.first() else {
+            return Err(SceneError::Invalid("Nichts zum Gruppieren ausgewählt".into()));
+        };
+        let above = |n| std::iter::successors(self.parent(n), |&p| self.parent(p)).collect::<Vec<_>>();
+        let mut common = above(first);
+        for &n in &nodes[1..] {
+            let other: HashSet<NodeId> = above(n).into_iter().collect();
+            common.retain(|p| other.contains(p));
+        }
+        let parent = common.first().copied();
+        let branch = std::iter::successors(Some(first), |&n| self.parent(n)).find(|&n| self.parent(n) == parent).unwrap_or(first);
+        let siblings = parent.map_or_else(|| self.roots(), |p| self.children(p));
+        let index = siblings.iter().position(|&n| n == branch);
+        let group = self.with_transaction("Gruppieren", |m| {
+            let attrs = vec![("name".into(), name.into())];
+            let out = m.execute(Command::CreateNode { parent, index, tag: "TransformGroup".into(), attrs })?;
+            let group = out.created.expect("CreateNode legt einen Node an");
+            m.move_scene_nodes(&nodes, Some(group), None)?;
+            Ok::<_, SceneError>(group)
+        })?;
+        self.selection.set([group]);
+        Ok(group)
+    }
+
     /// Move a block of scene nodes to one parent, preserving each node's original world transform.
     /// The index counts scene children of the destination after excluding all moved nodes.
     pub fn move_scene_nodes(&mut self, nodes: &[NodeId], parent: Option<NodeId>, index: Option<usize>) -> Result<usize> {

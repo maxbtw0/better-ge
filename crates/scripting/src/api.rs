@@ -48,6 +48,8 @@
 //! | `createMod(path, folder, name=None, title="", author="", textures=True)` | Neuen Mod aus einem Fahrzeug oder Gebäude des Basegames anlegen (`path`: dessen XML oder die i3d aus `getAssets`); `textures=False` lässt die Texturen im Basegame. Gibt den Pfad der i3d im Mod zurück |
 //! | **Objekte und Eigenschaften** | |
 //! | `createObject(kind, name=None, parent=None, position=None)` | Objekt anlegen, `position` in Weltkoordinaten; `kind`: `transformGroup`, `pointLight`, `spotLight`, `directionalLight`, `camera`, `audioSource`, `note`, `cube`, `plane`, `sphere`, `cylinder`, `cone`, `pyramid` |
+//! | `groupNodes(nodes, name="Group")` | Nodes in einer neuen TransformGroup zusammenfassen und diese auswählen, die Weltlage bleibt |
+//! | `freezeTransforms(nodes, translation=True, rotation=True, scale=True, keepInstances=True)` | Transformation zurücksetzen und ins Mesh einrechnen, das Aussehen bleibt; gibt `[(Node, Grund), …]` der übersprungenen zurück |
 //! | `getNodeByIndexPath(path)`, `getAttributes(n)` | Umkehrung von `getIndexPath`; alle XML-Attribute als dict |
 //! | `getProperties(n)`, `getProperty(n, name)`, `setProperty(n, name, value)` | Felder des Attribut-Fensters mit passendem Typ (bool, Zahl, Bitmaske, Text, Farbe) und Standardwert, Namen wie in der i3d (`castsShadows`, `range`, …); Standardwert oder `None` entfernt das Attribut |
 //! | `clearVisibilityCondition(n)` | eigene Sichtbarkeitsbedingung entfernen („Parent verwenden“) |
@@ -117,6 +119,7 @@
 //! | `getNodeMaterials(n)`, `setNodeMaterial(n, material, subset=0)` | Material je Subset |
 //! | `createMaterial(name, copyFrom=None)`, `replaceMaterial(old, new)`, `deleteMaterial(id)` | anlegen/kopieren, überall ersetzen, unbenutztes löschen |
 //! | `setMaterialAttribute(id, name, value)`, `setMaterialTexture(id, slot, filename)` | XML-Attribut; Slot `Texture`, `Normalmap`, `Glossmap`, `Emissivemap`, … (`None` entfernt) |
+//! | `autocompleteMaterial(id)` | sucht zur Diffuse Map die passende Normal und Specular Map im selben Ordner, sonst Standardtextur; gibt die gesetzten als dict zurück |
 //! | `setMaterialShader(id, filename, variation=None)`, `setMaterialParameter(id, name, value)`, `setMaterialCustomMap(id, name, filename)` | Shader, seine Parameter und Texturen |
 //! | `getInstanceParameters(n)`, `setInstanceParameter(n, name, value, subset=0)` | Shader-Parameter nur eines Shapes |
 //! | **Mod-Daten** | `modDesc.xml` und Shop-XMLs des Mods, zu dem die offene i3d gehört; geschrieben wird beim Speichern der Map |

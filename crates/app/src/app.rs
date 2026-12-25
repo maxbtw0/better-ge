@@ -27,6 +27,7 @@ use crate::APP_NAME;
 mod view_menu;
 mod replace;
 pub mod transfer;
+mod freeze;
 mod export;
 mod mod_project;
 pub(crate) mod window_drag;
@@ -112,6 +113,8 @@ pub struct BetterGeApp {
     replace: Option<replace::Dialog>,
     /// Werkzeug „Attribute übertragen“ (solange eingeschaltet).
     transfer: Option<transfer::Tool>,
+    quick_copy: Option<transfer::Quick>,
+    freeze: freeze::Dialog,
     settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
@@ -302,6 +305,8 @@ impl BetterGeApp {
             script_window_pos: Default::default(),
             replace: None,
             transfer: None,
+            quick_copy: None,
+            freeze: Default::default(),
             settings_window: None,
             show_controls_help: false,
             show_about: false,
@@ -1470,6 +1475,8 @@ impl BetterGeApp {
         self.blender.reset();
         self.replace = None;
         self.transfer = None;
+        self.quick_copy = None;
+        self.freeze.open = false;
         self.panels.open =
             Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
@@ -2698,6 +2705,7 @@ impl eframe::App for BetterGeApp {
         }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
             self.show_replace(&ctx);
+            self.run_menu_request(&ctx);
             self.vertex_check.dialog(&ctx);
         }
         let free = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none()

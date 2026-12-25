@@ -142,8 +142,85 @@ fn hint(g: Group) -> &'static str {
     }
 }
 
+/// Schnellkopie aus dem Rechtsklickmenü: Der nächste Klick auf ein Objekt überträgt und beendet sie.
+pub(super) struct Quick {
+    source: NodeId,
+    groups: Groups,
+    what: &'static str,
+    /// Die Maustaste, mit der das Menü bedient wurde, ist losgelassen.
+    armed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Cancel,
+    Copy(NodeId),
+}
+
+impl Quick {
+    /// `clicked`: linke Maustaste in diesem Frame irgendwo losgelassen, `picked`: dabei getroffenes Objekt.
+    fn step(&mut self, picked: Option<NodeId>, clicked: bool, escape: bool) -> Step {
+        if !std::mem::replace(&mut self.armed, true) {
+            return Step::Wait;
+        }
+        match picked {
+            _ if escape => Step::Cancel,
+            Some(n) if n != self.source => Step::Copy(n),
+            Some(_) => Step::Cancel,
+            None if clicked => Step::Cancel,
+            None => Step::Wait,
+        }
+    }
+}
+
 impl BetterGeApp {
+    pub(super) fn start_quick_copy(&mut self, source: NodeId, material: bool) {
+        self.transfer = None;
+        let (what, groups) = if material { ("Material", Groups { material: true, ..Groups::NONE }) } else { ("Attribute", self.config.transfer) };
+        if groups == Groups::NONE {
+            tracing::error!("Attribute kopieren: In „Attribute übertragen“ ist keine Gruppe angekreuzt");
+            return;
+        }
+        self.quick_copy = Some(Quick { source, groups, what, armed: false });
+    }
+
+    fn run_quick_copy(&mut self, ctx: &egui::Context, picked: Option<NodeId>) {
+        let (Some(q), Some(o)) = (&mut self.quick_copy, &mut self.panels.open) else { return };
+        if !o.map.is_node(q.source) {
+            self.quick_copy = None;
+            return;
+        }
+        let keys = &self.config.keybinds;
+        let windows = || self.layout.os_windows.iter().map(|w| w.viewport_id());
+        let escape = keys.take(ctx, Command::GizmoCancel) || windows().any(|w| ctx.input_for(w, |i| i.events.iter().any(|e| keys.matches(e, Command::GizmoCancel))));
+        let released = |i: &egui::InputState| i.pointer.button_released(egui::PointerButton::Primary);
+        let clicked = ctx.input(released) || windows().any(|w| ctx.input_for(w, released));
+        let name = o.map.name(q.source);
+        match q.step(picked, clicked, escape) {
+            Step::Wait => {
+                let text = format!("{} von „{name}“ kopieren: Zielobjekt anklicken · {} oder Klick daneben bricht ab", q.what, keys.text(Command::GizmoCancel));
+                let theme = &self.panels.theme;
+                egui::Area::new(egui::Id::new("quick-copy")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_TOP, [0.0, 84.0]).interactable(false).show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5, theme.accent.c())).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("{}  {text}", egui_phosphor::regular::COPY)).color(theme.text_strong.c())).extend());
+                    });
+                });
+                return;
+            }
+            Step::Cancel => tracing::info!("{} kopieren abgebrochen", q.what),
+            Step::Copy(target) => match o.map.transfer_attributes(q.source, &[target], q.groups) {
+                Ok(r) if r.applied == 0 => tracing::error!("{} von „{name}“ passt nicht auf „{}“", q.what, o.map.name(target)),
+                Ok(_) => tracing::info!(success = true, "{} von „{name}“ auf „{}“ kopiert", q.what, o.map.name(target)),
+                Err(e) => tracing::error!("{} kopieren: {e}", q.what),
+            },
+        }
+        self.quick_copy = None;
+        ctx.request_repaint();
+    }
+
     pub(super) fn toggle_transfer(&mut self) {
+        self.quick_copy = None;
         if self.transfer.take().is_some() {
             return;
         }
@@ -160,6 +237,7 @@ impl BetterGeApp {
     /// Nach den Panels aufrufen; `enabled`: kein Dialog offen.
     pub(super) fn run_transfer(&mut self, ctx: &egui::Context, enabled: bool) {
         let picked = ctx.data_mut(|d| d.remove_temp::<Option<NodeId>>(pick_id())).flatten();
+        self.run_quick_copy(ctx, picked);
         let (Some(t), Some(o)) = (&mut self.transfer, &mut self.panels.open) else { return };
         if !o.map.is_node(t.source) {
             tracing::info!("Attribute übertragen beendet: Die Quelle gibt es nicht mehr");
@@ -223,6 +301,21 @@ mod tests {
         map.selection.set([s]);
         t.follow(&mut map, Some(s));
         assert!(!clip(&map, b));
+    }
+
+    #[test]
+    fn quick_copy_takes_one_click_or_is_cancelled() {
+        let (_, [s, a, ..], _) = setup();
+        let start = || Quick { source: s, groups: Groups::default(), what: "Attribute", armed: false };
+        let mut q = start();
+        assert_eq!(q.step(None, true, false), Step::Wait, "Klick auf den Menüeintrag");
+        assert_eq!(q.step(None, false, false), Step::Wait);
+        assert_eq!(q.step(Some(a), true, false), Step::Copy(a));
+        for (picked, clicked, escape) in [(None, true, false), (Some(s), true, false), (None, false, true)] {
+            let mut q = start();
+            q.step(None, true, false);
+            assert_eq!(q.step(picked, clicked, escape), Step::Cancel);
+        }
     }
 
     #[test]

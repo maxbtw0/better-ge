@@ -55,6 +55,29 @@ fn create_object(kind: &str, name: Option<&str>, parent: Option<usize>, position
     ctx(|c| Ok(insert(c, kind, name, parent, position)?.index()))
 }
 
+/// Nodes in einer neuen TransformGroup zusammenfassen und diese auswählen; die Weltlage bleibt.
+#[pyfunction(name = "groupNodes")]
+#[pyo3(signature = (nodes, name="Group"))]
+fn group_nodes(nodes: Vec<usize>, name: &str) -> PyResult<usize> {
+    ctx(|c| {
+        let nodes = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        Ok(c.map.group_nodes(&nodes, name).map_err(err)?.index())
+    })
+}
+
+/// Transformation zurücksetzen, ohne dass sich in der Welt etwas ändert; gibt `[(Node, Grund), …]` der übersprungenen zurück.
+#[pyfunction(name = "freezeTransforms")]
+#[pyo3(signature = (nodes, translation=true, rotation=true, scale=true, keepInstances=true))]
+#[allow(non_snake_case)]
+fn freeze_transforms(nodes: Vec<usize>, translation: bool, rotation: bool, scale: bool, keepInstances: bool) -> PyResult<Vec<(usize, &'static str)>> {
+    ctx(|c| {
+        let nodes = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
+        let options = scene::freeze::FreezeOptions { translation, rotation, scale, keep_instances: keepInstances };
+        let report = c.map.freeze_transforms(&nodes, options).map_err(err)?;
+        Ok(report.skipped.into_iter().map(|(n, reason)| (n.index(), reason)).collect())
+    })
+}
+
 /// Node zum GE-Indexpfad `0>2|1` oder `None`.
 #[pyfunction(name = "getNodeByIndexPath")]
 fn get_node_by_index_path(path: &str) -> PyResult<Option<usize>> {
@@ -315,7 +338,7 @@ fn remove_user_attribute(n: usize, name: &str) -> PyResult<()> {
 }
 
 functions!(
-    create_object, get_node_by_index_path, get_attributes, get_properties, get_property, set_property, clear_visibility_condition, get_rigid_body,
+    create_object, group_nodes, freeze_transforms, get_node_by_index_path, get_attributes, get_properties, get_property, set_property, clear_visibility_condition, get_rigid_body,
     set_rigid_body, get_collision_filter, set_collision_filter, get_mass, get_user_attributes, get_user_attribute_type, set_user_attribute,
     remove_user_attribute, transfer_attributes,
 );

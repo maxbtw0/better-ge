@@ -55,6 +55,15 @@ pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
     Ok(())
 }
 
+/// Blendet die Nodes samt allen Kindern ein. Gibt die Zahl der bisher ausgeblendeten zurück.
+pub fn show_with_children(map: &mut MapDocument, nodes: &[NodeId]) -> Result<usize, SceneError> {
+    let hidden: Vec<NodeId> = map.top_level(nodes).into_iter().flat_map(|n| map.subtree(n)).copied().filter(|&n| !map.own_visibility(n)).collect();
+    if !hidden.is_empty() {
+        map.execute_all("Mit Kindern einblenden", hidden.iter().map(|&node| Command::SetVisibility { node, visible: true }))?;
+    }
+    Ok(hidden.len())
+}
+
 /// Sichtbarkeit eines Nodes umschalten.
 pub fn toggle_visibility(map: &mut MapDocument, node: NodeId) -> Result<(), SceneError> {
     let visible = !map.own_visibility(node);
@@ -163,6 +172,23 @@ mod tests {
     }
 
     #[test]
+    fn showing_includes_all_children() {
+        let mut map = doc(XML);
+        let [root, lod, l0] = ["root", "lod", "LOD0"].map(|name| map.find_by_name(name).unwrap());
+        let shown = show_with_children(&mut map, &[root]).unwrap();
+        map.clear_history();
+        for node in [root, l0] {
+            map.execute(Command::SetVisibility { node, visible: false }).unwrap();
+        }
+        map.clear_history();
+        // Kind und Elternteil dürfen beide ausgewählt sein
+        assert_eq!(show_with_children(&mut map, &[lod, root]).unwrap(), 2, "{shown}");
+        assert!(map.is_visible(root) && map.is_visible(l0));
+        assert!(map.undo() && !map.can_undo());
+        assert!(!map.own_visibility(root) && !map.own_visibility(l0));
+    }
+
+    #[test]
     fn delete_rename_visibility_are_undoable_steps() {
         let mut map = doc(XML);
         let lod = map.find_by_name("lod").unwrap();
@@ -184,6 +210,27 @@ mod tests {
         assert_eq!(map.document().to_bytes().unwrap(), before, "byte-identisch zurück");
         assert!(map.redo());
         assert!(map.find_by_name("lod").is_none(), "Redo löscht wieder");
+    }
+
+    #[test]
+    fn grouping_keeps_order_place_and_world() {
+        let mut map = doc(XML);
+        let [root, lod, l0, a] = ["root", "lod", "LOD0", "a"].map(|name| map.find_by_name(name).unwrap());
+        let before = map.document().to_bytes().unwrap();
+        let world: Vec<_> = [lod, l0, a].map(|n| map.world_matrix(n).unwrap()).into();
+        // verschiedene Elternteile: unter dem gemeinsamen, an der Stelle des ersten
+        let group = map.group_nodes(&[a, l0], "Group").unwrap();
+        assert_eq!(names(&map, &map.children(root)), ["Group", "lod", "col", "unknownMesh"]);
+        assert_eq!(map.children(group), [a, l0]);
+        for (n, w) in [lod, l0, a].into_iter().zip(&world) {
+            assert!(map.world_matrix(n).unwrap().abs_diff_eq(*w, 1e-5));
+        }
+        assert_eq!(map.selection.nodes(), [group]);
+        assert!(map.undo() && !map.can_undo());
+        assert_eq!(map.document().to_bytes().unwrap(), before);
+        let outer = map.group_nodes(&[root, a], "Group").unwrap();
+        assert_eq!((map.children(outer), map.parent(outer)), (vec![root], None));
+        assert!(map.group_nodes(&[], "Group").is_err());
     }
 
     #[test]

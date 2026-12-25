@@ -27,7 +27,7 @@ use render::assets::shader_xml::{parse_floats, ResolvedParameter, ShaderXml};
 use crate::theme::Theme;
 
 /// Standard-Diffuse-Farbe, wenn eine Diffuse Map entfernt wird (GE schreibt meist `0.5 0.5 0.5 1`).
-pub use scene::insert::DEFAULT_DIFFUSE_COLOR;
+pub use scene::texture_commands;
 /// Shading Rates (GE-Auswahl; `1x1` = Attribut fehlt).
 pub const SHADING_RATES: [&str; 7] = ["1x1", "1x2", "2x1", "2x2", "2x4", "4x2", "4x4"];
 
@@ -318,30 +318,6 @@ fn run<T>(r: Result<T, scene::SceneError>) {
 const SLOTS: [(&str, &str, bool); 4] =
     [("Texture", "Diffuse Map", true), ("Glossmap", "Gloss Map", false), ("Normalmap", "Normal Map", false), ("Emissivemap", "Emissive Map", true)];
 
-/// Befehle zum Zuweisen/Entfernen einer Textur inkl. der GE-Exklusivität: `diffuseColor` nur ohne Diffuse Map,
-/// `specularColor` nur ohne Gloss Map (an allen Basegame-i3ds beobachtet).
-pub fn texture_commands(m: &Material, slot: &str, filename: Option<String>) -> Vec<Command> {
-    let node = m.node;
-    let assign = filename.is_some();
-    let mut cmds = vec![Command::SetMaterialTexture { material: node, slot: slot.into(), filename }];
-    match (slot, assign) {
-        ("Texture", true) if m.diffuse_color.is_some() => {
-            cmds.push(Command::SetAttribute { node, name: "diffuseColor".into(), value: None });
-        }
-        ("Texture", false) if m.diffuse_color.is_none() => {
-            cmds.push(Command::SetAttribute { node, name: "diffuseColor".into(), value: Some(DEFAULT_DIFFUSE_COLOR.into()) });
-        }
-        ("Glossmap", true) if m.specular_color.is_some() => {
-            cmds.push(Command::SetAttribute { node, name: "specularColor".into(), value: None });
-        }
-        ("Glossmap", false) if m.specular_color.is_none() => {
-            cmds.push(Command::SetAttribute { node, name: "specularColor".into(), value: Some(fmt_floats(&DEFAULT_SPECULAR)) });
-        }
-        _ => {}
-    }
-    cmds
-}
-
 pub fn fmt_floats(v: &[f32]) -> String {
     v.iter().map(|&f| fmt_g(f)).collect::<Vec<_>>().join(" ")
 }
@@ -471,6 +447,13 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
             let only = if st.shared { None } else { owner };
             st.preseter = Some(preseter::Preseter::new(vec![m.material_id], only));
         }
+        let complete = ui
+            .add_enabled(m.diffuse_file.is_some(), egui::Button::new(format!("{} Autocomplete", icons::MAGIC_WAND)))
+            .on_hover_text(COMPLETE_HINT)
+            .on_disabled_hover_text("Zuerst eine Diffuse Map zuweisen");
+        if complete.clicked() {
+            autocomplete(st, map, m);
+        }
         if ui.button(icons::BOOKMARK_SIMPLE).on_hover_text("Als eigenes Preset speichern").clicked() {
             st.save_own(map, m);
         }
@@ -506,6 +489,30 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
                 st.note = None;
             }
         }
+    }
+}
+
+const COMPLETE_HINT: &str = "Sucht zur gesetzten Diffuse Map automatisch die passende Normal und Specular Map im selben Ordner, z. B. wood_normal und \
+    wood_specular zu wood_diffuse. Findet sich keine, wird die Standardtextur des Spiels gesetzt. Eigene Maps, die schon zugewiesen sind, bleiben.";
+
+/// Normal und Gloss Map zur Diffuse Map ergänzen, ein Undo-Schritt.
+fn autocomplete(st: &mut MaterialState, map: &mut MapDocument, m: &Material) {
+    let maps = match map.complete_maps(m.material_id) {
+        Ok(maps) => maps,
+        Err(e) => return tracing::error!("Autocomplete: {e}"),
+    };
+    let text = if maps.is_empty() {
+        "Normal und Specular Map sind schon gesetzt".into()
+    } else {
+        let label = |slot| if slot == "Normalmap" { "Normal" } else { "Specular" };
+        let list: Vec<String> = maps.iter().map(|c| format!("{}: {}", label(c.slot), if c.fallback { "Standard" } else { c.filename.rsplit(['/', '\\']).next().unwrap_or_default() })).collect();
+        list.join(" · ")
+    };
+    let changed = !maps.is_empty();
+    edit_now(st, map, m, "Autocomplete", maps.into_iter().flat_map(|c| texture_commands(m, c.slot, Some(c.filename))));
+    tracing::info!(success = true, "Autocomplete „{}“: {text}", m.name);
+    if changed {
+        st.note = Some((map.revision(), text));
     }
 }
 

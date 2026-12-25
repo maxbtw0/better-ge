@@ -305,6 +305,35 @@ except RuntimeError:
     assert!(map.materials().is_empty());
 }
 
+#[test]
+fn nodes_are_grouped_and_frozen() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        "a = ge.createObject('cube', 'a', position=(4, 0, 0))
+b = ge.createObject('cube', 'b', position=(9, 0, 0))
+ge.setRotation(a, 0, 30, 0)
+box = ge.getBoundingBox(b)
+g = ge.groupNodes([b, a])
+assert ge.getName(g) == 'Group' and ge.getChildren(g) == [a, b] and ge.getSelected() == [g]
+assert ge.freezeTransforms([a, b], translation=False) == []
+assert ge.getRotation(a) == (0, 0, 0) and ge.getTranslation(a) == (4, 0, 0) and ge.getBoundingBox(b) == box
+lamp = ge.createObject('pointLight', position=(1, 0, 0))
+assert [n for n, _ in ge.freezeTransforms([lamp])] == [lamp]
+m = ge.createMaterial('m')
+try:
+    ge.autocompleteMaterial(m)
+    raise AssertionError('ohne Diffuse Map')
+except RuntimeError:
+    pass
+ge.setMaterialTexture(m, 'Texture', 'fehlt/holz_diffuse.png')
+assert ge.autocompleteMaterial(m) == {'Normalmap': '$data/shared/default_normal.png', 'Glossmap': '$data/shared/default_specular.png'}
+assert ge.autocompleteMaterial(m) == {}
+",
+    );
+    assert!(map.undo() && !map.can_undo());
+}
+
 /// Jede Funktion des Moduls steht in der Übersicht am Anfang von `api.rs`.
 #[test]
 fn every_function_is_documented() {
