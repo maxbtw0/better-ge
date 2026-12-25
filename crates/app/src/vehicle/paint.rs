@@ -5,14 +5,15 @@ use crate::references::Paints;
 use i3dxml::Document;
 use scene::math::parse_floats;
 use scene::{NodeId, PathConfig};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Painter<'a> {
     config: &'a Config,
     xml: &'a Document,
     library: Library,
     paths: &'a PathConfig,
-    pub path: &'a Path,
+    /// Mod-Ordner des Fahrzeugs, ohne `modDesc.xml` der Ordner seiner XML.
+    root: PathBuf,
 }
 
 fn flag(xml: &Document, n: NodeId, key: &str) -> bool {
@@ -21,11 +22,23 @@ fn flag(xml: &Document, n: NodeId, key: &str) -> bool {
 
 impl<'a> Painter<'a> {
     pub fn new(config: &'a Config, paths: &'a PathConfig, path: &'a Path) -> Self {
-        Self { config, xml: &config.xml, library: Library::load(&paths.data_dir), paths, path }
+        let root = scene::paths::mod_root(path).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+        Self { config, xml: &config.xml, library: Library::load(&paths.data_dir), paths, root }
     }
 
     pub fn paths(&self) -> &PathConfig {
         self.paths
+    }
+
+    /// Datei `name` aus der Fahrzeug-XML oder einer von ihr genannten XML `from`. Das Spiel sucht alle ab dem
+    /// Mod-Ordner; nur wenn dort nichts liegt, gilt der Ordner von `from`.
+    pub fn file(&self, from: &Path, name: &str) -> PathBuf {
+        let file = self.paths.resolve(&self.root, name);
+        if file.exists() {
+            return file;
+        }
+        let beside = self.paths.resolve(from.parent().unwrap_or(Path::new("")), name);
+        if beside.exists() { beside } else { file }
     }
 
     /// Farbe aus einem Vorlagennamen oder drei Zahlen.
@@ -68,7 +81,7 @@ impl<'a> Painter<'a> {
         for (tag, slots) in [("detail", DETAIL_MAPS), ("textures", ["Texture", "Normalmap", "Glossmap"])] {
             for (slot, key) in slots.into_iter().zip(["diffuse", "normal", "specular"]) {
                 if let Some(file) = child(tag, key) {
-                    let local = || self.paths.resolve(self.path.parent().unwrap_or(Path::new("")), file).to_string_lossy().into_owned();
+                    let local = || self.paths.resolve(&self.root, file).to_string_lossy().into_owned();
                     f.set_map(slot, if file.starts_with('$') { file.to_owned() } else { local() });
                 }
             }

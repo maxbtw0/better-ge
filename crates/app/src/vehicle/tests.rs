@@ -186,6 +186,42 @@ fn twin_wheels_weights_and_rim_offset_are_placed() {
     assert_eq!(rim.1.color(), Some("0.6 0 0"));
 }
 
+/// FS25_Fendt700VarioSeries: Die Fahrzeug-XML liegt in `i3d/`, ihre Pfade gelten aber ab dem Mod-Ordner. Auch die
+/// Felgen an einem Reifen aus dem Basegame gehören zum Mod.
+#[test]
+fn mod_files_are_found_from_the_mod_folder() {
+    let data = data_dir("mod-root-data");
+    std::fs::write(data.join("tire.xml"), r#"<wheel><default><physics width="0.6"/><tire filename="$data/tire.i3d" node="0"/><outerRim filename="$data/rim.i3d" nodeLeft="3|0" nodeRight="3|1"/></default></wheel>"#).unwrap();
+    let root = temp_dir("mod-root");
+    for dir in ["i3d", "shared"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("modDesc.xml"), "<modDesc/>").unwrap();
+    std::fs::write(root.join("shared/hub.xml"), r#"<hub><filename>shared/hub.i3d</filename><nodes left="0" right="1"/></hub>"#).unwrap();
+    std::fs::write(root.join("shared/crawler.xml"), r#"<crawler><file name="shared/crawler.i3d" leftNode="0" rightNode="1"/></crawler>"#).unwrap();
+    for file in ["hub.i3d", "rim.i3d", "crawler.i3d", "logo.dds"] {
+        std::fs::write(root.join("shared").join(file), "").unwrap();
+    }
+    let source = vehicle(&root.join("i3d"), "paint");
+    let xml = root.join("i3d/vehicle.xml");
+    std::fs::write(
+        &xml,
+        r#"<vehicle><wheels><wheel filename="$data/tire.xml"><physics driveNode="0>"/><outerRim filename="shared/rim.i3d" node="1|1|0"/></wheel>
+        <hubs><hub linkNode="0>" filename="shared/hub.xml" isLeft="true"/></hubs></wheels>
+        <crawlers><crawler filename="shared/crawler.xml" linkWheelNodes="0>" isLeft="true"/></crawlers>
+        <designConfigurations><designConfiguration><material materialSlotName="paint"><textures diffuse="shared/logo.dds"/></material></designConfiguration></designConfigurations></vehicle>"#,
+    )
+    .unwrap();
+    let map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&data), load_shapes: true }).unwrap();
+    let plan = Plan::new(&map, &xml, &Config::load(&xml).unwrap()).unwrap();
+    let files: Vec<_> = plan.parts.iter().map(|p| p.file.clone()).collect();
+    assert_eq!(files, [data.join("tire.i3d"), root.join("shared/rim.i3d"), root.join("shared/crawler.i3d"), root.join("shared/hub.i3d")]);
+    assert_eq!(plan.parts[1].node.as_deref(), Some("1|1|0"), "Node des Fahrzeugs geht vor nodeLeft der Rad-XML");
+    let mut map = map;
+    presets::paint(&mut map, &plan.paints, 0).unwrap();
+    assert!(map.files().iter().any(|f| Path::new(&f.filename) == root.join("shared/logo.dds")), "{:?}", plan.paints);
+}
+
 /// Jede Bereifung des Basegames mit Dimensionen muss wählbare Reifen liefern.
 #[test]
 #[ignore = "benötigt FS25"]

@@ -51,7 +51,6 @@ impl Plan {
         let mut plan = Plan::default();
         let xml = config.xml.as_ref();
         let paths = map.path_config();
-        let resolve = |path: &Path, s: &str| paths.resolve(path.parent().unwrap_or(Path::new("")), s);
         let mappings: HashMap<_, _> = xml.iter_tag("i3dMapping").filter_map(|n| Some((xml.get_raw(n, "id")?, xml.get_raw(n, "node")?))).collect();
         let lookup = |s: &str| map.node_by_index_path(mappings.get(s).copied().unwrap_or(s));
         // Erst inaktive Varianten ausschalten, dann die aktive anwenden.
@@ -65,26 +64,26 @@ impl Plan {
         // Effekte sind oft gewöhnliche Shapes mit einem auch für Bauteile benutzten Material.
         plan.effects.extend(xml.iter_tag("effectNode").filter_map(|el| xml.get_raw(el, "effectNode").or_else(|| xml.get_raw(el, "node")).and_then(lookup)));
         let painter = paint::Painter::new(config, paths, path);
-        plan.parts = wheels::parts(config, &painter, lookup)?;
+        plan.parts = wheels::parts(config, &painter, path, lookup)?;
         for n in xml.iter_tag("crawler").filter(|&n| config.active(n)) {
             let Some(name) = xml.get_raw(n, "filename") else { continue };
             let Some(links) = xml.get_raw(n, "linkWheelNodes") else { continue };
             // Der Ursprung des Laufwerks sitzt auf dem ersten verknüpften Rad.
             let Some(link) = links.split_whitespace().next().and_then(lookup) else { continue };
-            let crawler = resolve(path, name);
+            let crawler = painter.file(path, name);
             let doc = read(&crawler)?;
             let Some(file) = doc.find(doc.root(), "file") else { continue };
             let Some(source) = doc.get_raw(file, "name") else { continue };
             let side = if xml.get_raw(n, "isLeft") == Some("false") { "rightNode" } else { "leftNode" };
             let Some(part) = doc.get_raw(file, side) else { continue };
-            plan.parts.push(Part { link, local: Mat4::IDENTITY, file: resolve(&crawler, source), node: Some(part.to_owned()), origin: true, paints: Vec::new() });
+            plan.parts.push(Part { link, local: Mat4::IDENTITY, file: painter.file(&crawler, source), node: Some(part.to_owned()), origin: true, paints: Vec::new() });
         }
         for tag in ["hub", "sharedLight", "sharedPart", "beaconLight"] {
             for n in xml.iter_tag(tag).filter(|&n| config.active(n)) {
                 let Some(link) = xml.get_raw(n, "linkNode").and_then(lookup) else { continue };
                 let mut local = Mat4::IDENTITY;
                 let Some(s) = xml.get_raw(n, "filename") else { continue };
-                let path = resolve(path, s);
+                let path = painter.file(path, s);
                 if let Some(scale) = xml.get_raw(n, "scale") {
                     let dims: Vec<f32> = scale.split_whitespace().filter_map(|s| s.parse().ok()).collect();
                     if dims.len() == 3 {
@@ -109,7 +108,7 @@ impl Plan {
                         .find(doc.root(), "nodes")
                         .and_then(|el| doc.get_raw(el, side))
                         .or_else(|| doc.find(doc.root(), "rootNode").and_then(|el| doc.get_raw(el, "node")));
-                    add(resolve(&path, name.trim()), part);
+                    add(painter.file(&path, name.trim()), part);
                 }
             }
         }

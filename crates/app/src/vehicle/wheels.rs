@@ -5,7 +5,7 @@ use i3dxml::Document;
 use render::glam::{Mat4, Vec3};
 use scene::NodeId;
 use std::f32::consts::PI;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Ein Reifen in einer Größe aus dem Radkatalog.
 struct Tire {
@@ -167,7 +167,9 @@ impl Wheel<'_> {
                 let attr = |key| nodes.iter().find_map(|&(d, n)| d.get_raw(n, key));
                 let numbers = |key| attr(key).map(scene::math::parse_floats).unwrap_or_default();
                 let Some(file) = attr("filename").filter(|s| *s != "-") else { continue };
-                let node = attr(if self.left { "nodeLeft" } else { "nodeRight" }).or_else(|| attr("node"));
+                // Je Quelle: `node` des Fahrzeugs geht vor `nodeLeft` der Rad-XML.
+                let side_node = if self.left { "nodeLeft" } else { "nodeRight" };
+                let node = nodes.iter().find_map(|&(d, n)| d.get_raw(n, side_node).or_else(|| d.get_raw(n, "node")));
                 let mut offset = attr("offset").and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 if matches!(tag, "tire" | "outerRim") {
                     offset += self.offset;
@@ -195,18 +197,14 @@ impl Wheel<'_> {
                         }
                     }
                 }
-                out.push(Part { link, local, file: resolve(painter, self.path, file), node: node.map(str::to_owned), origin: false, paints });
+                out.push(Part { link, local, file: painter.file(self.path, file), node: node.map(str::to_owned), origin: false, paints });
             }
         }
     }
 }
 
-fn resolve(painter: &Painter, base: &Path, file: &str) -> PathBuf {
-    painter.paths().resolve(base.parent().unwrap_or(Path::new("")), file)
-}
-
 /// Bauteile aller Räder der gewählten Bereifung samt Zwillingsrädern.
-pub(super) fn parts(config: &Config, painter: &Painter, lookup: impl Fn(&str) -> Option<NodeId>) -> Result<Vec<Part>, String> {
+pub(super) fn parts(config: &Config, painter: &Painter, path: &Path, lookup: impl Fn(&str) -> Option<NodeId>) -> Result<Vec<Part>, String> {
     let xml: &Document = &config.xml;
     let wheels = config.wheels()?;
     let attr = |chain: &[NodeId], key| chain.iter().find_map(|&n| xml.get_raw(n, key));
@@ -234,7 +232,7 @@ pub(super) fn parts(config: &Config, painter: &Painter, lookup: impl Fn(&str) ->
             (!c.is_empty()).then_some(c)
         });
         for (k, chain) in std::iter::once(chain.clone()).chain(twins).enumerate() {
-            let path = resolve(painter, painter.path, attr(&chain, "filename").unwrap_or(filename));
+            let path = painter.file(path, attr(&chain, "filename").unwrap_or(filename));
             let doc = read(&path)?;
             let mut sources: Vec<(&Document, NodeId)> = chain.iter().map(|&n| (xml, n)).collect();
             let variant = attr(&chain, "configId").and_then(|id| doc.iter_tag("configuration").find(|&x| doc.get_raw(x, "id") == Some(id)));
