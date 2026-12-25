@@ -771,8 +771,7 @@ impl BetterGeApp {
             }
         }
         if ui.add_enabled(has_sel, egui::Button::new(format!("{} Attribute übertragen…", icons::PAINT_ROLLER))).clicked() {
-            self.transfer = None;
-            self.toggle_transfer();
+            self.open_transfer(None);
             ui.close();
         }
         if ui.add_enabled(self.panels.open.is_some(), egui::Button::new("Ersetzen…")).clicked() {

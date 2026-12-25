@@ -82,8 +82,8 @@ impl BetterGeApp {
                 self.freeze.message = Message::default();
                 self.freeze.open = true;
             }
-            Some(Request::CopyMaterial(n)) => self.start_quick_copy(n, true),
-            Some(Request::CopyAttributes(n)) => self.start_quick_copy(n, false),
+            Some(Request::CopyMaterial(n)) => self.start_material_copy(n),
+            Some(Request::TransferAttributes(n)) => self.open_transfer(Some(n)),
             None => {}
         }
         if let (true, Some(o)) = (self.freeze.open, &mut self.panels.open) {

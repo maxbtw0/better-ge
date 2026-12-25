@@ -1,4 +1,4 @@
-//! Werkzeug „Attribute übertragen“ (Werkzeugleiste, Bearbeiten-Menü): Quelle auswählen, einschalten, Ziele anklicken.
+//! Werkzeug „Attribute übertragen“ (Werkzeugleiste, Bearbeiten-Menü, Rechtsklick im Scenegraph): Quelle auswählen, einschalten, Ziele anklicken.
 //!
 //! Solange das Fenster offen ist, überträgt jeder Klick auf ein Objekt im Viewport oder Scenegraph. Bei einer
 //! Mehrfachauswahl (Strg/Umschalt) bekommen die neu hinzugekommenen Objekte die Attribute, in einem Undo-Schritt.
@@ -33,8 +33,9 @@ pub(super) struct Tool {
 }
 
 impl Tool {
-    fn new(map: &MapDocument, groups: Groups) -> Option<Self> {
-        let source = map.selection.primary().filter(|&n| map.is_node(n))?;
+    /// `source`: `None` = aktives Objekt.
+    fn new(map: &MapDocument, source: Option<NodeId>, groups: Groups) -> Option<Self> {
+        let source = source.or_else(|| map.selection.primary()).filter(|&n| map.is_node(n))?;
         Some(Self { source, groups, last: map.selection.nodes().to_vec(), message: Message::default(), pos: None })
     }
 
@@ -142,11 +143,9 @@ fn hint(g: Group) -> &'static str {
     }
 }
 
-/// Schnellkopie aus dem Rechtsklickmenü: Der nächste Klick auf ein Objekt überträgt und beendet sie.
+/// „Material kopieren“ aus dem Rechtsklickmenü: Der nächste Klick auf ein Objekt überträgt und beendet es.
 pub(super) struct Quick {
     source: NodeId,
-    groups: Groups,
-    what: &'static str,
     /// Die Maustaste, mit der das Menü bedient wurde, ist losgelassen.
     armed: bool,
 }
@@ -175,14 +174,9 @@ impl Quick {
 }
 
 impl BetterGeApp {
-    pub(super) fn start_quick_copy(&mut self, source: NodeId, material: bool) {
+    pub(super) fn start_material_copy(&mut self, source: NodeId) {
         self.transfer = None;
-        let (what, groups) = if material { ("Material", Groups { material: true, ..Groups::NONE }) } else { ("Attribute", self.config.transfer) };
-        if groups == Groups::NONE {
-            tracing::error!("Attribute kopieren: In „Attribute übertragen“ ist keine Gruppe angekreuzt");
-            return;
-        }
-        self.quick_copy = Some(Quick { source, groups, what, armed: false });
+        self.quick_copy = Some(Quick { source, armed: false });
     }
 
     fn run_quick_copy(&mut self, ctx: &egui::Context, picked: Option<NodeId>) {
@@ -199,7 +193,7 @@ impl BetterGeApp {
         let name = o.map.name(q.source);
         match q.step(picked, clicked, escape) {
             Step::Wait => {
-                let text = format!("{} von „{name}“ kopieren: Zielobjekt anklicken · {} oder Klick daneben bricht ab", q.what, keys.text(Command::GizmoCancel));
+                let text = format!("Material von „{name}“ kopieren: Zielobjekt anklicken · {} oder Klick daneben bricht ab", keys.text(Command::GizmoCancel));
                 let theme = &self.panels.theme;
                 egui::Area::new(egui::Id::new("quick-copy")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_TOP, [0.0, 84.0]).interactable(false).show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5, theme.accent.c())).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
@@ -208,11 +202,11 @@ impl BetterGeApp {
                 });
                 return;
             }
-            Step::Cancel => tracing::info!("{} kopieren abgebrochen", q.what),
-            Step::Copy(target) => match o.map.transfer_attributes(q.source, &[target], q.groups) {
-                Ok(r) if r.applied == 0 => tracing::error!("{} von „{name}“ passt nicht auf „{}“", q.what, o.map.name(target)),
-                Ok(_) => tracing::info!(success = true, "{} von „{name}“ auf „{}“ kopiert", q.what, o.map.name(target)),
-                Err(e) => tracing::error!("{} kopieren: {e}", q.what),
+            Step::Cancel => tracing::info!("Material kopieren abgebrochen"),
+            Step::Copy(target) => match o.map.transfer_attributes(q.source, &[target], Groups { material: true, ..Groups::NONE }) {
+                Ok(r) if r.applied == 0 => tracing::error!("Material von „{name}“ passt nicht auf „{}“", o.map.name(target)),
+                Ok(_) => tracing::info!(success = true, "Material von „{name}“ auf „{}“ kopiert", o.map.name(target)),
+                Err(e) => tracing::error!("Material kopieren: {e}"),
             },
         }
         self.quick_copy = None;
@@ -220,12 +214,16 @@ impl BetterGeApp {
     }
 
     pub(super) fn toggle_transfer(&mut self) {
-        self.quick_copy = None;
-        if self.transfer.take().is_some() {
-            return;
+        if self.transfer.take().is_none() {
+            self.open_transfer(None);
         }
+    }
+
+    /// Öffnet das Werkzeug mit `source` (`None` = aktives Objekt) als Quelle.
+    pub(super) fn open_transfer(&mut self, source: Option<NodeId>) {
+        self.quick_copy = None;
         let Some(o) = &self.panels.open else { return };
-        self.transfer = Tool::new(&o.map, self.config.transfer);
+        self.transfer = Tool::new(&o.map, source, self.config.transfer);
         // oben rechts im Viewport, dort verdeckt es weder Scenegraph noch Bildmitte
         let viewport = self.layout.dock.find_tab(&Tab::Viewport).and_then(|p| self.layout.dock.leaf(p.node_path()).ok()).map(|l| l.rect);
         if let (Some(t), Some(r)) = (&mut self.transfer, viewport) {
@@ -270,7 +268,7 @@ mod tests {
         let mut map = MapDocument::from_document(i3dxml::Document::parse(XML).unwrap(), None, Default::default());
         let nodes = ["s", "a", "b", "c"].map(|n| map.find_by_name(n).unwrap());
         map.selection.set([nodes[0]]);
-        let tool = Tool::new(&map, Groups::default()).unwrap();
+        let tool = Tool::new(&map, None, Groups::default()).unwrap();
         (map, nodes, tool)
     }
 
@@ -303,10 +301,18 @@ mod tests {
         assert!(!clip(&map, b));
     }
 
+    /// Rechtsklick im Scenegraph: Quelle ist das angeklickte Objekt, auch wenn ein anderes aktiv ist.
+    #[test]
+    fn context_menu_uses_the_clicked_object_as_source() {
+        let (map, [s, a, ..], t) = setup();
+        assert_eq!(t.source, s);
+        assert_eq!(Tool::new(&map, Some(a), Groups::default()).unwrap().source, a);
+    }
+
     #[test]
     fn quick_copy_takes_one_click_or_is_cancelled() {
         let (_, [s, a, ..], _) = setup();
-        let start = || Quick { source: s, groups: Groups::default(), what: "Attribute", armed: false };
+        let start = || Quick { source: s, armed: false };
         let mut q = start();
         assert_eq!(q.step(None, true, false), Step::Wait, "Klick auf den Menüeintrag");
         assert_eq!(q.step(None, false, false), Step::Wait);

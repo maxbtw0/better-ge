@@ -101,7 +101,8 @@ pub enum Request {
     /// „Freeze Transformations“ für die Auswahl.
     Freeze,
     CopyMaterial(NodeId),
-    CopyAttributes(NodeId),
+    /// Fenster „Attribute übertragen“ mit diesem Objekt als Quelle.
+    TransferAttributes(NodeId),
 }
 
 impl ScenegraphState {
@@ -640,8 +641,8 @@ fn row_ui(
             st.request = Some(Request::CopyMaterial(n));
             ui.close();
         }
-        if ui.button(format!("{} Attribute kopieren", icons::PAINT_ROLLER)).on_hover_text("Danach das Zielobjekt anklicken. Es gelten die Gruppen aus „Attribute übertragen“").clicked() {
-            st.request = Some(Request::CopyAttributes(n));
+        if ui.button(format!("{} Attribute übertragen…", icons::PAINT_ROLLER)).on_hover_text("Öffnet das Werkzeug aus der Werkzeugleiste mit diesem Objekt als Quelle").clicked() {
+            st.request = Some(Request::TransferAttributes(n));
             ui.close();
         }
         ui.separator();
