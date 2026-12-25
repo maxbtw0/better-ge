@@ -155,6 +155,7 @@ PartHeader · u32 flags1 (bit0 = geschlossen) · u32 numPoints · f32[3] points[
   Linear: Polygon durch die CVs. GE misst Längen per Sehnenzug (~32 Sehnen/Segment, [H]). Umsetzung `scene::spline`.
 
 ## 6. NavigationMesh (Typ 3) [V] – identisch in v7/v9/v10, Recast-artig
+Erzeugung: [navmesh.md](navmesh.md)
 ```
 PartHeader
 f32 cellSize (0.15) · f32 cellHeight (0.2)

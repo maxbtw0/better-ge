@@ -10,6 +10,7 @@ rayon = "1.12.0"
 i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }
 collision = { path = "../collision" }
+navmesh = { path = "../navmesh" }
 terrain = { path = "../terrain" }
 anim = { path = "../anim" }
 glam = "0.30"

@@ -664,3 +664,26 @@ assert fails(ge.renderIcon, d + "/a.dds", kind="quatsch") and fails(ge.renderIco
     assert!(scripting::take_icon_jobs().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nav_meshes() {
+    let mut map = MapDocument::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene/tests/navmesh/objects.i3d")).unwrap();
+    let before = map.node_count();
+    exec(
+        &mut map,
+        r#"
+n = ge.createNavMesh("stall", mask=1, minRegionSize=0)
+assert ge.getType(n) == "NavigationMesh" and ge.getName(n) == "stall"
+mesh, vorbild = ge.getNavMesh(n), ge.getNavMesh(ge.findByName("m1"))
+assert mesh == vorbild and len(mesh["polygons"]) == 9
+one = ge.createNavMesh(target=n, nodes=[ge.findByName("mask1")])
+assert one == n and len(ge.getNavMesh(n)["polygons"]) == 1 and ge.getNavMesh(n)["neighbours"] == [[None] * 4]
+assert ge.getNavMesh(ge.findByName("mask1")) is None
+assert fails(ge.createNavMesh, zelle=1) and fails(ge.createNavMesh, nodes=[])
+assert fails(ge.createNavMesh, target=ge.findByName("mask1"))
+"#,
+    );
+    assert_eq!(map.node_count(), before + 1);
+    assert!(map.undo());
+    assert_eq!(map.node_count(), before);
+}

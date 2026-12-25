@@ -24,6 +24,8 @@ pub struct ShowFlags {
     pub terrain_decals: bool,
     /// Bones der Skins als Symbol mit Linie zum Eltern-Bone.
     pub bones: bool,
+    /// Alle Navigationsmeshes, sonst nur die ausgewählten.
+    pub nav_meshes: bool,
     /// Kollisionen nach `physics_parts` einblenden.
     pub physics: bool,
     pub physics_parts: PhysicsFlags,
@@ -65,6 +67,7 @@ impl Default for ShowFlags {
             terrain_wireframe: false,
             terrain_decals: true,
             bones: true,
+            nav_meshes: false,
             physics: false,
             physics_parts: PhysicsFlags::default(),
         }

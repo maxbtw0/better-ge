@@ -318,7 +318,7 @@ impl App {
         changed |= ui.checkbox(&mut sh.bounding_volumes, "Form BVs").on_hover_text("Bounding-Kugeln der ausgewählten Shapes.").changed();
         changed |= ui.checkbox(&mut sh.cameras, "Kameras").changed();
         changed |= ui.checkbox(&mut sh.bones, "Bones").on_hover_text("Gelenke der Skins als Knochen-Symbol mit Linie zum Eltern-Bone.").changed();
-        unavailable(ui, "Navigation Meshes");
+        changed |= ui.checkbox(&mut sh.nav_meshes, "Navigation Meshes").on_hover_text("Polygone aller Navigationsmeshes. Das ausgewählte ist immer zu sehen.").changed();
         unavailable(ui, "Dynamik");
         changed |= ui.checkbox(&mut sh.selected, "Ausgewählt").on_hover_text("Auswahl im Viewport hervorheben.").changed();
         unavailable(ui, "Occluders");

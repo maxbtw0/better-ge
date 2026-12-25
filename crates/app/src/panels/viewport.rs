@@ -60,6 +60,9 @@ pub struct ViewportState {
     pub roads: crate::road_overlay::RoadViewState,
     pub height_preview: crate::height_preview::HeightPreview,
     pub physics: crate::physics_view::PhysicsView,
+    pub navmeshes: crate::navmesh_view::NavMeshView,
+    /// Zuletzt hochgeladene Linien: Kollisionen, Navigationsmeshes.
+    pub overlay_lines: [Vec<crate::spline_overlay::LineSegment>; 2],
     /// Placeable Toolkit: Areas im Viewport.
     pub placeables: crate::placeable_overlay::PlaceableViewState,
     /// Terrain-Pinsel (Fenster „Terrain Brushes“): Einstellungen, Malmodus, Strich.
@@ -739,6 +742,8 @@ mod tests {
             roads: Default::default(),
             height_preview: Default::default(),
             physics: Default::default(),
+            navmeshes: Default::default(),
+            overlay_lines: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),
@@ -826,6 +831,8 @@ mod tests {
             roads: Default::default(),
             height_preview: Default::default(),
             physics: Default::default(),
+            navmeshes: Default::default(),
+            overlay_lines: Default::default(),
             placeables: Default::default(),
             brush: Default::default(),
             splines: Default::default(),

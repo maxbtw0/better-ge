@@ -28,6 +28,7 @@ mod view_menu;
 mod replace;
 pub mod transfer;
 mod freeze;
+mod navmesh;
 mod export;
 mod mod_project;
 pub(crate) mod window_drag;
@@ -115,6 +116,7 @@ pub struct BetterGeApp {
     transfer: Option<transfer::Tool>,
     quick_copy: Option<transfer::Quick>,
     freeze: freeze::Dialog,
+    navmesh: navmesh::Dialog,
     settings_window: Option<SettingsWindow>,
     show_controls_help: bool,
     show_about: bool,
@@ -268,6 +270,8 @@ impl BetterGeApp {
                 roads: crate::road_overlay::RoadViewState::new(),
                 height_preview: Default::default(),
                 physics: Default::default(),
+                navmeshes: Default::default(),
+                overlay_lines: Default::default(),
                 placeables: Default::default(),
                 brush: crate::terrain_brush::BrushState::with_config(config.brushes.clone()),
             },
@@ -307,6 +311,7 @@ impl BetterGeApp {
             transfer: None,
             quick_copy: None,
             freeze: Default::default(),
+            navmesh: Default::default(),
             settings_window: None,
             show_controls_help: false,
             show_about: false,
@@ -667,7 +672,10 @@ impl BetterGeApp {
             });
         });
         unsupported(ui, "Spline Oberfläche");
-        unsupported(ui, "Navigations Mesh…");
+        if ui.add_enabled(has_map, egui::Button::new("Navigations Mesh…")).clicked() {
+            self.navmesh.open = true;
+            ui.close();
+        }
         if ui.add_enabled(has_map, egui::Button::new(InsertKind::Note.label())).clicked() {
             pick = Some(InsertKind::Note);
         }
@@ -1478,6 +1486,7 @@ impl BetterGeApp {
         self.panels.viewport.modal_click = None;
         self.panels.viewport.splines.reset();
         self.panels.viewport.physics.reset();
+        self.panels.viewport.navmeshes.reset();
         self.vertex_check = Default::default();
         self.panels.mesh_viewer.reset();
         self.decal_queue.clear();
@@ -1487,6 +1496,7 @@ impl BetterGeApp {
         self.transfer = None;
         self.quick_copy = None;
         self.freeze.open = false;
+        self.navmesh.close();
         self.panels.open =
             Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
@@ -1832,8 +1842,14 @@ impl BetterGeApp {
         }
         let show = self.panels.viewport.view.show;
         let eye = self.panels.viewport.camera.params(1.0).position;
-        if let Some(lines) = self.panels.viewport.physics.lines_if_changed(&o.map, &o.refs, eye, show) {
-            res.scene.set_overlay_lines(&rs.device, &lines);
+        // Kollisionen und Navigationsmeshes teilen sich einen Linienpuffer
+        let physics = self.panels.viewport.physics.lines_if_changed(&o.map, &o.refs, eye, show);
+        let navmeshes = self.panels.viewport.navmeshes.lines_if_changed(&o.map, show.nav_meshes);
+        if physics.is_some() || navmeshes.is_some() {
+            let lines = &mut self.panels.viewport.overlay_lines;
+            lines[0] = physics.unwrap_or_else(|| std::mem::take(&mut lines[0]));
+            lines[1] = navmeshes.unwrap_or_else(|| std::mem::take(&mut lines[1]));
+            res.scene.set_overlay_lines(&rs.device, &lines.concat());
             ctx.request_repaint();
         }
         res.scene.overlay_lines_on_top = show.physics_parts.on_top;
@@ -2728,6 +2744,7 @@ impl eframe::App for BetterGeApp {
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
             self.show_replace(&ctx);
             self.run_menu_request(&ctx);
+            self.show_navmesh(&ctx);
             self.vertex_check.dialog(&ctx);
         }
         let free = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none()

@@ -85,6 +85,8 @@
 //! | **Meshes** | nur lesend |
 //! | `getMeshInfo(n)` | Kennzahlen eines Mesh-Shapes als dict: `vertices`, `triangles`, `subsets` (mit Material), `uvSets`, `bones`, `boundsMin`/`boundsMax`, `collision`, `optionNames`, `checks` (Befunde mit Anzahl) … |
 //! | `getMeshChecks(n)` | Prüfungen des Mesh-Viewers: `problem` (`degenerateTriangle`, `missingUvs`, `uvOutside`, `unusedVertex`, …), `severity` (`hint`/`warning`/`error`), `text`, `element` (`vertex`/`triangle`), `items` (Nummern der Stellen) |
+//! | `createNavMesh(name="NavMesh", target=None, **options)` | Navigationsmesh wie im GE erzeugen, `target` ersetzt ein vorhandenes. Optionen: `cellSize` 0.3, `cellHeight` 0.2, `agentHeight` 2, `agentRadius` 0.3, `maxClimb` 0.9, `maxSlope` 45 (Grad), `minRegionSize` 25 und `mergeRegionSize` 20 (m²), `maxEdgeLength` 12, `maxEdgeError` 1.3 (Zellen), `mask` 0xff (`buildNavMeshMask` der Shapes), `nodes` (nur diese samt Kindern), `terrain` True, `terrainStep` 1/2/4/8, `infoLayer` und `infoChannels` (Terrain nur, wo eines der Bits gesetzt ist) |
+//! | `getNavMesh(n)` | dict mit `vertices` (Welt), `polygons`, `neighbours` (`None` = Rand), `cellSize`, `cellHeight` |
 //! | **Flächen** | Streifen entlang von Splines oder ganze Karte; jeder Texel wird genau einmal bearbeitet, auch in engen Kurven |
 //! | `shapeTerrainAlongSpline(splines, width, falloff=0, offset=0, limit=None)` | Gelände auf Splinehöhe + `offset`, je Seite über `falloff` m weich auslaufend; `limit="raise"`/`"lower"`: nur anheben/absenken |
 //! | `paintGroundTextureArea(name, …)`, `paintFoliageArea(name, state=1, …)`, `paintDataPlaneArea(plane, value, group=None, …)` | Fläche malen; `remove=True` entfernt |
@@ -187,6 +189,7 @@ mod environment;
 mod materials;
 mod mod_data;
 mod meshes;
+mod navmeshes;
 mod placeables;
 mod objects;
 #[allow(non_snake_case)]
@@ -1181,6 +1184,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     materials::register(&m)?;
     mod_data::register(&m)?;
     meshes::register(&m)?;
+    navmeshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
     checks::register(&m)?;

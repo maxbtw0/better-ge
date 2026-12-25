@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+
+<i3D name="nav" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd">
+  <Asset>
+    <Export program="GIANTS Editor 64bit" version="10.0.14"/>
+  </Asset>
+
+  <Files>
+    <File fileId="1" filename="dem.png"/>
+    <File fileId="2" filename="weight.png"/>
+    <File fileId="3" filename="diffuse.png"/>
+    <File fileId="4" filename="normal.png"/>
+    <File fileId="5" filename="height.png"/>
+    <File fileId="6" filename="info.grle"/>
+    <File fileId="8" filename="displacement.png"/>
+    <File fileId="7" filename="$data/shaders/terrainShader.xml"/>
+  </Files>
+
+  <Materials>
+    <Material name="grey" materialId="1" diffuseColor="0.5 0.5 0.5 1"/>
+    <Material name="terrain" materialId="2" customShaderId="7"/>
+  </Materials>
+
+  <Shapes externalShapesFile="terrain_source.i3d.shapes">
+  </Shapes>
+
+  <Scene>
+    <TerrainTransformGroup name="terrain" static="true" collisionFilterGroup="0x100" collisionFilterMask="0xfffff9c3" nodeId="1" heightMapId="1" patchSize="65" maxLODDistance="750" heightScale="255" unitsPerPixel="1" lodBlendStart="200" lodBlendEnd="300" lodTextureSize="2048" materialId="2">
+      <OccluderLods>
+        <OccluderLod occLodLevel="0" occFaceCount="100" occMaxHausdorffDistance="7" occMaxHausdorffDistanceExtra="9" occMinHorizontalDistance="1" />
+      </OccluderLods>
+      <Layers>
+        <LayerAttributes>
+          <LayerAttribute name="color" type="float_linearRGB" />
+          <LayerAttribute name="softness" type="float" minValue="0" maxValue="1" />
+          <LayerAttribute name="materialId" type="enum" enumValues="field:0;dirt:1;grass:2;sand:3;sound:4;leaves:5;gravel:6;asphalt:7;" />
+          <LayerAttribute name="aiDriveCost" type="float" minValue="-1" maxValue="100" />
+        </LayerAttributes>
+        <Layer name="grass01" detailMapId="3" normalMapId="4" heightMapId="5" displacementMapId="8" weightMapId="2" unitSize="2" displacementMaxHeight="0.25" attributes="0.155 0.082 0.037 0.5 2 8"/>
+        <InfoLayer name="infoLayer" fileId="6" numChannels="2" runtime="true">
+          <Group name="nav" firstChannel="0" numChannels="2">
+            <Option value="1" name="a"/>
+          </Group>
+        </InfoLayer>
+      </Layers>
+    </TerrainTransformGroup>
+    <Shape name="box" shapeId="1" nodeId="2" castsShadows="true" receiveShadows="true" materialIds="1" buildNavMeshMask="0x1"/>
+  </Scene>
+
+</i3D>

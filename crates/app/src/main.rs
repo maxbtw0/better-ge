@@ -64,6 +64,7 @@ mod memstat;
 mod mesh_data;
 mod panels;
 mod physics_view;
+mod navmesh_view;
 mod picking;
 mod placement;
 mod presets;

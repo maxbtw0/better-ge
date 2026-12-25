@@ -592,3 +592,24 @@ Im GE prüfen:
 **Ergebnis (Nutzer, 2026-12-25):** Gegenprobe (Punkt 5) bestanden. `2_ungleich_skaliert` sieht nach dem Freeze im GE aus wie das von
 Better GE umgerechnete, im Attribute-Fenster unterscheidet sich nur die ID. Noch ohne Rückmeldung: Log beim Laden (1), die übrigen
 Paare (2, 3) und die Kollisionsanzeige (4).
+
+## T26 – Navigationsmesh (automatisch, GE 10.0.14, 2026-12-25)
+
+Der GE läuft ohne Bedienung: `editor.exe szene.i3d -noVersionSelection -supressChangelog -runScriptCode "source('…')"`. Die Szene
+muss als Erstes stehen, das Fenster darf nicht minimiert sein, und im Temp-Ordner fragt der GE nach. Gespeichert wird über den
+Menübefehl als Fensternachricht. Die Einstellungen kommen aus einer Kopie (`-configXML`).
+
+```
+python research/navmesh/make_scene.py tests/T26_navmesh/full        # 15 Szenen × 17 Parametersätze
+python research/navmesh/run_ge.py tests/T26_navmesh/full 50
+cargo test -p navmesh --test ge -- --ignored --nocapture            # Vergleich
+python research/navmesh/make_terrain.py tests/T26_navmesh/terrain   # Terrain mit Info-Layer
+```
+
+**Ergebnis:** 255/255 bitgleich ✅, Objekte und Terrain ebenso ✅ (`crates/scene/tests/navmesh_ge.rs`). Regeln:
+[navmesh.md](format/navmesh.md).
+
+**Rückweg:** Ein in Better GE erzeugtes und gespeichertes Navigationsmesh (22 Polygone) lädt der GE ohne Warnung und speichert
+Vertices, Polygone und Kopfdaten unverändert ✅.
+
+**Offen (Nutzer):** Tiere laufen im Spiel auf einem mit Better GE erzeugten Navigationsmesh.
