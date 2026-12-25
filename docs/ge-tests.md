@@ -565,7 +565,7 @@ Fragen: Gibt es einen Unterschied zwischen 1 und 2 (Wirkung der Linear-Bits)? Me
 Better GE zeigt überall „gleichmäßig“ und „kurzer Weg“. Das Ergebnis entscheidet die Hypothesen unter „Interpolation“ in
 [i3d-anim.md](format/i3d-anim.md).
 
-## T25 – Freeze Transformations (offen)
+## T25 – Freeze Transformations (Gegenprobe ✅, Kollision offen)
 
 `cargo run -p scene --example make_t25` erzeugt `tests/T25_freeze/T25_freeze.i3d`: sieben Paare nebeneinander (+X). In der Gruppe
 `vorher` (hinten, z = 0) stehen die Originale, in `nachher` (vorn, z = 6) dieselben Objekte nach „Freeze Transformations“ mit
@@ -588,3 +588,7 @@ Im GE prüfen:
 4. Kollisionsanzeige einschalten: Liegt die Kollision vorn genau auf dem Objekt wie hinten?
 5. Gegenprobe: hinten `2_ungleich_skaliert` wählen, im GE selbst „Freeze Transformations“ mit Rotate und Scale ausführen und mit dem
    vorderen vergleichen. Danach nicht speichern.
+
+**Ergebnis (Nutzer, 2026-12-25):** Gegenprobe (Punkt 5) bestanden. `2_ungleich_skaliert` sieht nach dem Freeze im GE aus wie das von
+Better GE umgerechnete, im Attribute-Fenster unterscheidet sich nur die ID. Noch ohne Rückmeldung: Log beim Laden (1), die übrigen
+Paare (2, 3) und die Kollisionsanzeige (4).
