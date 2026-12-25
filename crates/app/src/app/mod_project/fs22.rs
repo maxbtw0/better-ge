@@ -383,10 +383,18 @@ fn resources(
         }
     }
     for id in xml.iter_tag("File").collect::<Vec<_>>() {
-        let name = xml
+        let mut name = xml
             .get(id, "filename")
             .ok_or("Dateipfad fehlt")?
             .replace('\\', "/");
+        // FS22 only warned about typos like ".ddds".
+        if let Some(rel) = name.strip_prefix("$data/").filter(|r| r.to_ascii_lowercase().ends_with(".ddds")) {
+            let fixed = Path::new(rel).with_extension("dds");
+            if is_plain_path(rel) && [data, old].iter().any(|d| !d.join(rel).is_file() && d.join(&fixed).is_file()) {
+                name = format!("$data/{}", fixed.to_string_lossy().replace('\\', "/"));
+                xml.set(id, "filename", &name);
+            }
+        }
         let path = Path::new(&name);
         let file = path.file_name().ok_or("Dateiname fehlt")?;
         if shaders
@@ -539,6 +547,14 @@ fn resources(
                 }
             }
             xml.remove(id)?;
+            continue;
+        }
+        if is_texture
+            && is_plain_path(rel)
+            && old.is_dir()
+            && [data, old].iter().all(|d| texture(&d.join(rel)).is_none())
+        {
+            plan.notes.push(format!("Fehler – Textur {name} fehlt in beiden Spielen"));
             continue;
         }
         let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {

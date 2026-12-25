@@ -7,6 +7,7 @@
 //! type fendt grün | key Escape | key ctrl+Z | wait 30 | shot bild.png | quit
 //! view QuadOverdraw (Debug-Ansicht, Name wie in render::DebugView)
 //! camera 10 5 -20 90 -15 (x y z, Blickrichtung und Neigung in Grad wie bei --camera)
+//! convert C:/mod/modDesc.xml (Konverter mit diesem FS22-Mod öffnen)
 //! py ge.setEnvironment(enabled=True, hour=6) (eine Zeile Python, Fehler stehen im Log)
 //! ```
 
@@ -21,6 +22,7 @@ enum Frame {
     Shot(PathBuf),
     View(render::DebugView),
     Python(String),
+    Convert(PathBuf),
     Camera([f32; 5]),
     Quit,
 }
@@ -38,6 +40,7 @@ pub enum Request {
     Screenshot,
     View(render::DebugView),
     Python(String),
+    Convert(PathBuf),
     Camera([f32; 5]),
     Quit,
 }
@@ -131,6 +134,10 @@ impl UiScript {
                 self.frames.push_back(Frame::Python(rest.into()));
                 self.idle(4);
             }
+            "convert" if !rest.is_empty() => {
+                self.frames.push_back(Frame::Convert(rest.into()));
+                self.idle(4);
+            }
             "camera" => {
                 self.frames.push_back(Frame::Camera(nums.try_into().ok()?));
                 self.idle(4);
@@ -181,6 +188,11 @@ impl UiScript {
                 let code = code.clone();
                 self.frames.pop_front();
                 Request::Python(code)
+            }
+            Some(Frame::Convert(path)) => {
+                let path = path.clone();
+                self.frames.pop_front();
+                Request::Convert(path)
             }
             Some(Frame::Quit) | None => Request::Quit,
             Some(Frame::Events(_)) => Request::None,

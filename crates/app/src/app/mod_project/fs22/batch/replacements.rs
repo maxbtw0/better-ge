@@ -19,22 +19,85 @@ pub(super) fn reset_choices() -> Result<()> {
     Ok(())
 }
 
-pub(super) enum Question {
-    File(FileQuestion),
-    Select {
-        title: String,
-        detail: String,
-        options: Vec<String>,
-        answer: std::sync::mpsc::Sender<Option<usize>>,
-    },
+/// One way to answer a question, in plain words and with the exact consequence below.
+#[derive(Clone)]
+pub(super) struct Answer {
+    pub label: String,
+    pub detail: String,
 }
 
-pub(super) struct FileQuestion {
-    pub path: String,
-    pub original: Option<String>,
-    pub alternative: Option<String>,
-    pub reason: Option<String>,
-    pub answer: std::sync::mpsc::Sender<(Choice, bool)>,
+impl Answer {
+    pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { label: label.into(), detail: detail.into() }
+    }
+}
+
+pub(super) struct Question {
+    pub title: String,
+    pub detail: String,
+    pub answers: Vec<Answer>,
+    /// Preselected, and what the automatic mode takes.
+    pub recommended: usize,
+    /// The answer can be stored for other mods.
+    pub storable: bool,
+    /// Chosen answer and whether to store it.
+    pub reply: std::sync::mpsc::Sender<(usize, bool)>,
+}
+
+/// Puts questions to the user, or answers them with the recommendation.
+pub(super) struct Asker {
+    tx: std::sync::mpsc::Sender<Question>,
+    /// Can be switched on while questions are still open.
+    pub auto: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    decided: std::sync::Mutex<Vec<String>>,
+}
+
+impl Asker {
+    pub fn new(tx: std::sync::mpsc::Sender<Question>, auto: bool) -> Self {
+        Self { tx, auto: std::sync::Arc::new(auto.into()), decided: Default::default() }
+    }
+
+    pub fn ask(
+        &self,
+        title: String,
+        detail: String,
+        answers: Vec<Answer>,
+        recommended: usize,
+        storable: bool,
+    ) -> Result<(usize, bool)> {
+        if self.auto.load(std::sync::atomic::Ordering::Relaxed) {
+            // Replaced files have their own lines in the log.
+            if !storable {
+                self.decided.lock().unwrap().push(format!(
+                    "Automatisch entschieden – {title} → {} · {}",
+                    answers[recommended].label,
+                    detail.replace('\n', " · ")
+                ));
+            }
+            return Ok((recommended, false));
+        }
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx
+            .send(Question { title, detail, answers, recommended, storable, reply })
+            .map_err(|_| CANCELLED)?;
+        Ok(rx.recv().map_err(|_| CANCELLED)?)
+    }
+
+    pub fn decisions(&self) -> Vec<String> {
+        std::mem::take(&mut self.decided.lock().unwrap())
+    }
+}
+
+pub(super) const CANCELLED: &str = "Konvertierung abgebrochen, es wurde nichts geschrieben.";
+
+/// What is missing, by file type.
+fn missing_title(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "gls" | "ogg" | "wav" => "Ein Sound fehlt in FS25",
+        "dds" | "png" | "jpg" | "tga" => "Eine Textur fehlt in FS25",
+        "i3d" => "Ein Modell fehlt in FS25",
+        _ => "Eine Datei fehlt in FS25",
+    }
 }
 
 pub(super) struct Resolver<'a> {
@@ -42,7 +105,7 @@ pub(super) struct Resolver<'a> {
     pub paths: &'a PathConfig,
     pub old: &'a Path,
     pub root: &'a Path,
-    ask: Option<&'a std::sync::mpsc::Sender<Question>>,
+    ask: Option<&'a Asker>,
     default: Choice,
     decided: BTreeMap<DecisionKey, Choice>,
     saved: BTreeMap<DecisionKey, Choice>,
@@ -56,7 +119,7 @@ impl<'a> Resolver<'a> {
         paths: &'a PathConfig,
         old: &'a Path,
         root: &'a Path,
-        ask: Option<&'a std::sync::mpsc::Sender<Question>>,
+        ask: Option<&'a Asker>,
         default: Choice,
     ) -> Self {
         Self {
@@ -102,17 +165,23 @@ impl<'a> Resolver<'a> {
         } else if let Some(&answer) = self.saved.get(&key) {
             log.push(format!("Gespeicherte Auswahl für {path} verwendet"));
             answer
-        } else if let Some(tx) = self.ask {
-            let (answer, rx) = std::sync::mpsc::channel();
-            tx.send(Question::File(FileQuestion {
-                path: path.into(),
-                original: original.clone(),
-                alternative: alternative.clone(),
-                reason: reason.clone(),
-                answer,
-            }))
-            .map_err(|_| "Dialog geschlossen")?;
-            let (answer, remember) = rx.recv().map_err(|_| "Konvertierung abgebrochen")?;
+        } else if let Some(asker) = self.ask {
+            // The original looks and sounds like in FS22, so it comes first.
+            let mut answers = vec![];
+            let mut choices = vec![];
+            if let Some(file) = &original {
+                answers.push(Answer::new("Original aus FS22 übernehmen", format!("Wie im FS22-Mod. Kopie im Mod: {file}")));
+                choices.push(Choice::Copy);
+            }
+            if let Some(file) = &alternative {
+                answers.push(Answer::new("Ersatz aus FS25 verwenden", file.clone()));
+                choices.push(Choice::Substitute);
+            }
+            answers.push(Answer::new("Nichts ändern", "Die Datei fehlt weiterhin, FS25 kann einen Fehler melden."));
+            choices.push(Choice::Keep);
+            let detail = std::iter::once(path).chain(reason.as_deref()).collect::<Vec<_>>().join("\n");
+            let (i, remember) = asker.ask(missing_title(path).into(), detail, answers, 0, true)?;
+            let answer = choices[i];
             if remember {
                 self.saved.insert(key.clone(), answer);
                 let save = || -> Result<()> {
@@ -501,12 +570,12 @@ mod tests {
         let paths = PathConfig::default();
         let (tx, rx) = std::sync::mpsc::channel::<Question>();
         let response = std::thread::spawn(move || {
-            let Question::File(q) = rx.recv().unwrap() else { panic!() };
-            q.answer
-                .send((Choice::Substitute, true))
-                .unwrap()
+            let q = rx.recv().unwrap();
+            assert_eq!(q.answers[0].label, "Ersatz aus FS25 verwenden");
+            q.reply.send((0, true)).unwrap()
         });
-        let mut r = Resolver::new(&paths, &dir, &dir, Some(&tx), Choice::Keep);
+        let asker = Asker::new(tx, false);
+        let mut r = Resolver::new(&paths, &dir, &dir, Some(&asker), Choice::Keep);
         r.load_preferences(Some(file.clone()));
         r.choose(
             "$data/example.xml",

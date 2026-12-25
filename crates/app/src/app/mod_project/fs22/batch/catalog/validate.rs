@@ -60,6 +60,8 @@ struct Check<'a> {
     local: BTreeSet<String>,
     index: Option<&'a Catalog>,
     materials: BTreeSet<String>,
+    /// Own shop categories of the mod in capitals.
+    categories: BTreeSet<String>,
     out: Findings,
 }
 impl Check<'_> {
@@ -189,9 +191,12 @@ impl Check<'_> {
                     if tag == "category" {
                         if doc.parent(n).is_some_and(|p| doc.tag(p) == "storeData")
                             && self.index.is_some_and(|c| {
-                                c.groups
-                                    .get("Shop-Kategorien")
-                                    .is_some_and(|g| !g.contains(&v))
+                                c.groups.get("Shop-Kategorien").is_some_and(|g| {
+                                    !g.contains(&v)
+                                        && !v.split_whitespace().all(|w| {
+                                            g.contains(w) || self.categories.contains(&w.to_ascii_uppercase())
+                                        })
+                                })
                             })
                         {
                             self.out
@@ -375,6 +380,9 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
             .flatten()
             .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
             .collect(),
+        categories: read(&root.join("modDesc.xml"))
+            .map(|m| m.iter_tag("storeCategory").filter_map(|n| m.get_raw(n, "name")).map(str::to_ascii_uppercase).collect())
+            .unwrap_or_default(),
         out: Default::default(),
     };
     for path in relative {

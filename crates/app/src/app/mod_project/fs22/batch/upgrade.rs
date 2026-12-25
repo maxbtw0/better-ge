@@ -3,7 +3,7 @@
 use super::*;
 use i3dxml::NodeId;
 use scene::glam::Vec3;
-type Ask<'a> = Option<&'a std::sync::mpsc::Sender<Question>>;
+type Ask<'a> = Option<&'a Asker>;
 
 /// In the SDK list `vehicleTypes.xml` every road vehicle with the first
 /// specialization also has the others. Missing tireTracks stop the game loop.
@@ -306,7 +306,9 @@ pub(super) fn plow_share(
             "Das Gerät nutzt die Pflugfunktion, sieht aber nicht eindeutig wie ein Pflug aus \
              (z. B. Tiefenlockerer). FS25-Pflüge hinterlassen hinter dem letzten Körper eine offene Furche."
                 .into(),
-            vec!["Furche hinter dem letzten Körper ergänzen".into()],
+            vec![Answer::new("Furche ergänzen", "Richtig für Pflüge. Die Furche liegt hinter dem letzten Körper.")],
+            Answer::new("Keine Furche", "Richtig für Tiefenlockerer und ähnliche Geräte."),
+            None,
         )?;
         if yes.is_none() {
             log.push("Prüfen – Gerät nutzt die Pflugfunktion, Pflugfurche nicht ergänzt (Bauform nicht eindeutig)".into());

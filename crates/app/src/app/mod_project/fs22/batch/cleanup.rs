@@ -9,6 +9,8 @@ pub(super) struct Known {
     /// Texts of these the game uses with values to fill in.
     pub filled: BTreeSet<String>,
     pub brands: BTreeSet<String>,
+    /// Shop categories in capitals.
+    pub categories: BTreeSet<String>,
     /// Specializations of each built-in vehicle and building type, with those of its parents.
     pub types: BTreeMap<String, BTreeSet<String>>,
 }
@@ -39,6 +41,9 @@ impl Known {
         let sdk = data.with_file_name("sdk").join("xmlDoku");
         if let Ok(doc) = super::read(&sdk.join("brands.xml")) {
             known.brands = doc.iter_tag("brand").filter_map(|n| doc.get_raw(n, "name")).map(str::to_owned).collect();
+        }
+        if let Ok(doc) = super::read(&sdk.join("storeCategories.xml")) {
+            known.categories = doc.iter_tag("category").filter_map(|n| doc.get_raw(n, "name")).map(str::to_ascii_uppercase).collect();
         }
         for file in ["vehicleTypes.xml", "placeableTypes.xml"] {
             let Ok(doc) = super::read(&sdk.join(file)) else { continue };
@@ -225,6 +230,7 @@ mod tests {
             texts: set(&["configuration_weeder", "configuration_extension", "configuration_lengthX"]),
             filled: set(&["configuration_lengthX"]),
             brands: set(&["LIZARD", "FENDT", "NONE"]),
+            categories: set(&["TRACTORSM"]),
             types: BTreeMap::from([
                 ("woodHarvester".to_owned(), set(&["woodHarvester", "cylinderedFoldable"])),
                 ("cowHusbandryBarnMilk".to_owned(), set(&["solarPanels", "husbandryMilk"])),

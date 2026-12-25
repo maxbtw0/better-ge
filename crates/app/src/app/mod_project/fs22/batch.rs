@@ -4,12 +4,15 @@ mod catalog;
 mod compat;
 mod dependencies;
 mod decisions;
+mod dialog;
+pub(crate) use dialog::Dialog;
 mod loops;
 mod replacements;
 mod upgrade;
 mod cleanup;
 mod rebuild;
-use replacements::{Choice, Question, Resolver};
+mod scripts;
+use replacements::{Answer, Asker, Choice, Question, Resolver};
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +40,7 @@ struct Entry {
     kind: Kind,
     class: String,
 }
+#[derive(Clone)]
 pub(super) struct Plan {
     desc: PathBuf,
     jobs: BTreeMap<PathBuf, Vec<Entry>>,
@@ -45,8 +49,10 @@ pub(super) struct Plan {
     /// Shop entries for several pallets at once, on an FS22 base-game scene.
     purchases: Vec<PathBuf>,
     notes: Vec<String>,
-    /// Lua files, reported as errors without stopping the conversion.
-    scripts: Vec<String>,
+    /// Own Lua files. They do not stop the conversion.
+    scripts: Vec<scripts::Script>,
+    /// Leave the FS22 code active instead of taking it out of the modDesc.
+    keep_scripts: bool,
     errors: Vec<String>,
 }
 
@@ -107,7 +113,7 @@ impl Plan {
     pub(super) fn scan(desc: &Path) -> Result<Self> {
         let desc = desc.canonicalize()?;
         let root = desc.parent().unwrap();
-        let meta = read(&desc)?;
+        let mut meta = read(&desc)?;
         let mut plan = Self {
             desc: desc.clone(),
             jobs: BTreeMap::new(),
@@ -115,15 +121,12 @@ impl Plan {
             external: BTreeMap::new(),
             purchases: vec![],
             notes: vec![],
-            scripts: vec![],
+            scripts: scripts::list(&meta, root)?,
+            keep_scripts: false,
             errors: vec![],
         };
-        for file in super::super::files(root, "lua")? {
-            let rel = file.strip_prefix(root)?.display().to_string();
-            plan.scripts.push(format!(
-                "Lua-Skript gefunden, wird nicht konvertiert – {rel} · FS22-Code unverändert kopiert, kann in FS25 abstürzen oder das Laden blockieren"
-            ));
-        }
+        // Buildings are judged by the types that remain without the scripts.
+        scripts::disable(&mut meta, |_| true, &mut vec![])?;
         let mut wanted = BTreeSet::new();
         for n in meta.iter() {
             let key = match meta.tag(n) {
@@ -304,9 +307,29 @@ impl Plan {
     }
 
     fn preview(&self) -> String {
-        let mut lines = vec![self.overview(self.scripts.len())];
-        lines.extend(self.scripts.iter().map(|s| format!("Fehler – {s}")));
+        let mut lines = vec![self.overview(self.active_scripts().count())];
+        lines.extend(self.script_lines());
         lines.join("\n")
+    }
+
+    fn active_scripts(&self) -> impl Iterator<Item = &scripts::Script> {
+        self.scripts.iter().filter(|s| self.keep_scripts && !s.replaced)
+    }
+
+    fn script_lines(&self) -> Vec<String> {
+        self.scripts
+            .iter()
+            .map(|s| {
+                let (level, state) = if s.replaced {
+                    ("Hinweis", "durch FS25-Eintrag ersetzt")
+                } else if self.keep_scripts {
+                    ("Fehler", "FS22-Code unverändert aktiv, kann in FS25 abstürzen oder das Laden blockieren")
+                } else {
+                    ("Prüfen", "nicht konvertiert und abgeschaltet, die Funktion fehlt im Spiel")
+                };
+                format!("{level} – Lua-Skript {} · {} · {state}", s.path, s.role)
+            })
+            .collect()
     }
 
     fn overview(&self, conversion_errors: usize) -> String {
@@ -347,7 +370,7 @@ impl Plan {
         paths: &PathConfig,
         old: &Path,
         materials: bool,
-        ask: Option<&std::sync::mpsc::Sender<Question>>,
+        ask: Option<&Asker>,
         default: Choice,
         catalog: Option<&catalog::Catalog>,
     ) -> Result<String> {
@@ -381,18 +404,21 @@ impl Plan {
             self.overview(errors)
         );
         let mut log = vec![header(0)];
-        log.extend(self.scripts.iter().map(|s| format!("Fehler – {s}")));
+        log.extend(self.script_lines());
         let mut meta = read(&self.desc)?;
         log.push(format!(
             "\nmodDesc.xml – descVersion {} → 100",
             meta.get_raw(meta.root(), "descVersion").unwrap_or("?")
         ));
         meta.set(meta.root(), "descVersion", "100");
+        let replaced = self.scripts.iter().filter(|s| s.replaced).map(|s| s.path.to_ascii_lowercase()).collect::<Vec<_>>();
+        scripts::disable(&mut meta, |f| !self.keep_scripts || replaced.iter().any(|r| r == f), &mut log)?;
         super::placeable_types(&mut meta, &mut log);
         upgrade::vehicle_types(&mut meta, &mut log);
         let known = cleanup::Known::load(&paths.data_dir);
         cleanup::inherited(&mut meta, &known, &mut log)?;
         let renamed = cleanup::texts(&mut meta, &known, &mut log);
+        let categories = scripts::categories(&mut meta, root, &known, &renamed, &mut log)?;
         let mut pastures = BTreeSet::new();
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
@@ -763,6 +789,7 @@ impl Plan {
                             c.apply_rules(&mut config, &mut log);
                         }
                         cleanup::config(&mut config, &meta, &known, &renamed, &mut log);
+                        scripts::rename_categories(&mut config, &categories);
                     }
                     configs.push((entry, config, before));
                 }
@@ -1040,6 +1067,11 @@ impl Plan {
                 return Err(format!("Doppeltes Ausgabeziel – {}", path.display()).into());
             }
         }
+        let decisions = ask.map(Asker::decisions).unwrap_or_default();
+        if !decisions.is_empty() {
+            log.push(String::new());
+            log.extend(decisions);
+        }
         cleanup::meadow_types(&mut meta, &known, &pastures)?;
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
@@ -1116,321 +1148,4 @@ fn copy(src: &Path, target: &Path) -> std::io::Result<()> {
         &mut fs::File::create_new(target)?,
     )?;
     Ok(())
-}
-
-pub(crate) struct Dialog {
-    catalog: catalog::Panel,
-    old_data: Option<PathBuf>,
-    source: PathBuf,
-    plan: std::sync::Arc<Plan>,
-    materials: bool,
-    log: Option<String>,
-    dest: Option<PathBuf>,
-    selected: PathBuf,
-    questions: Option<std::sync::mpsc::Receiver<Question>>,
-    question: Option<Question>,
-    remember: bool,
-    preference_status: String,
-    worker: Option<std::thread::JoinHandle<std::result::Result<String, String>>>,
-}
-
-impl Dialog {
-    pub(crate) fn new(input: &Path, desc: &Path) -> Result<Self> {
-        let source = if input == desc {
-            desc.parent().unwrap()
-        } else {
-            input
-        };
-        let plan = Plan::scan(desc)?;
-        let selected = plan.first().unwrap_or_default();
-        Ok(Self {
-            catalog: Default::default(),
-            old_data: None,
-            source: source.into(),
-            plan: plan.into(),
-            materials: true,
-            log: None,
-            dest: None,
-            selected,
-            questions: None,
-            question: None,
-            remember: false,
-            preference_status: String::new(),
-            worker: None,
-        })
-    }
-
-    pub(crate) fn show(
-        &mut self,
-        ctx: &egui::Context,
-        paths: &PathConfig,
-        fs22_dir: &Path,
-    ) -> (bool, Option<PathBuf>) {
-        let mut close = false;
-        let mut open = None;
-        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            let result = self
-                .worker
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err("Konvertierung abgebrochen.".into()));
-            self.log = Some(match result {
-                Ok(report) => report,
-                Err(e) => {
-                    self.dest = None;
-                    format!("Fehler – {e}")
-                }
-            });
-        }
-        if self.question.is_none() {
-            self.question = self.questions.as_ref().and_then(|rx| rx.try_recv().ok());
-        }
-        let busy = self.worker.is_some();
-        let done = self.dest.is_some() && !busy;
-        let modal = egui::Modal::new(egui::Id::new("fs22-pack")).show(ctx, |ui| {
-            let old = self
-                .old_data
-                .get_or_insert_with(|| {
-                    if fs22_dir.as_os_str().is_empty() {
-                        crate::config::detect_fs22(
-                            paths.data_dir.parent().unwrap_or(&paths.data_dir),
-                        )
-                    } else {
-                        fs22_dir.to_owned()
-                    }
-                    .join("data")
-                })
-                .clone();
-            self.body(ui, paths, &old, busy, done, &mut close, &mut open)
-        });
-        (
-            close || (!busy && self.worker.is_none() && modal.should_close()),
-            open,
-        )
-    }
-
-    fn body(
-        &mut self,
-        ui: &mut egui::Ui,
-        paths: &PathConfig,
-        old: &Path,
-        busy: bool,
-        done: bool,
-        close: &mut bool,
-        open: &mut Option<PathBuf>,
-    ) {
-        ui.set_width(690.0f32.min(ui.ctx().content_rect().width() * 0.9));
-        if let Some(Question::Select { title, detail, options, answer }) = &self.question {
-            ui.heading(title);
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                ui.label(detail);
-            });
-            let mut selected = None;
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                for (i, label) in options.iter().enumerate() {
-                    if ui.button(label).clicked() {
-                        selected = Some(i);
-                    }
-                }
-            });
-            ui.label("Die Auswahl gilt nur für diese Konvertierung.");
-            ui.separator();
-            if selected.is_some() || ui.button("Offenlassen").clicked() {
-                let _ = answer.send(selected);
-                self.question = None;
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
-        if let Some(Question::File(q)) = &self.question {
-            ui.heading("Datei fehlt in FS25");
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("Originalpfad");
-                ui.monospace(&q.path);
-                if let Some(reason) = &q.reason {
-                    ui.label(reason);
-                }
-            });
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                if let Some(original) = &q.original {
-                    ui.strong("FS22-Original in den Mod kopieren");
-                    ui.monospace(original);
-                }
-                if let Some(alt) = &q.alternative {
-                    ui.strong("FS25-Ersatz");
-                    ui.monospace(alt);
-                }
-            });
-            ui.label("Die Entscheidung gilt für alle gleichen Verweise in diesem Mod. Beim Beibehalten kann FS25 einen Ladefehler melden.");
-            ui.separator();
-            ui.checkbox(
-                &mut self.remember,
-                "Auch in künftigen Mods bei denselben Auswahlmöglichkeiten verwenden",
-            );
-            let mut answer = None;
-            ui.horizontal(|ui| {
-                if ui.button("Originalpfad behalten").clicked() {
-                    answer = Some(Choice::Keep);
-                }
-                if q.alternative.is_some()
-                    && ui
-                        .add(egui::Button::new("FS25-Ersatz verwenden").fill(
-                            if q.original.is_none() {
-                                ui.visuals().selection.bg_fill
-                            } else {
-                                ui.visuals().widgets.inactive.bg_fill
-                            },
-                        ))
-                        .clicked()
-                {
-                    answer = Some(Choice::Substitute);
-                }
-                if q.original.is_some()
-                    && ui
-                        .add(
-                            egui::Button::new("FS22-Original kopieren")
-                                .fill(ui.visuals().selection.bg_fill),
-                        )
-                        .clicked()
-                {
-                    answer = Some(Choice::Copy);
-                }
-            });
-            if let Some(value) = answer {
-                let _ = q.answer.send((value, self.remember));
-                self.remember = false;
-                self.question = None;
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
-        ui.heading(if self.log.is_some() {
-            "Konvertierungsprotokoll"
-        } else {
-            "FS22 → FS25 · Mod konvertieren"
-        });
-        ui.label(self.source.display().to_string());
-        ui.separator();
-        if self.log.is_none() {
-            ui.label(self.plan.summary(self.plan.scripts.len()));
-            if !busy {
-                self.catalog.ui(ui, &paths.data_dir, old);
-                ui.horizontal(|ui| {
-                    if ui
-                        .small_button("Gespeicherte Dateiauswahl zurücksetzen")
-                        .clicked()
-                    {
-                        self.preference_status = match replacements::reset_choices() {
-                            Ok(()) => "Auswahl zurückgesetzt".into(),
-                            Err(e) => e.to_string(),
-                        };
-                    }
-                    ui.small(&self.preference_status);
-                });
-            }
-        }
-        egui::ScrollArea::vertical()
-            .max_height(ui.ctx().content_rect().height() * 0.48)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                if let Some(log) = &self.log {
-                    // Errors stand out from the rest of the long log.
-                    let mut job = egui::text::LayoutJob::default();
-                    let font = egui::TextStyle::Monospace.resolve(ui.style());
-                    for line in log.split_inclusive('\n') {
-                        let color = if line.starts_with("Fehler – ") {
-                            ui.visuals().error_fg_color
-                        } else {
-                            ui.visuals().text_color()
-                        };
-                        job.append(line, 0.0, egui::TextFormat::simple(font.clone(), color));
-                    }
-                    ui.label(job);
-                } else {
-                    for error in self.plan.errors.iter().chain(&self.plan.scripts) {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    for note in &self.plan.notes {
-                        ui.colored_label(ui.visuals().warn_fg_color, note);
-                    }
-                    for (scene, entries) in &self.plan.jobs {
-                        ui.separator();
-                        ui.strong(format!("{} · {}", entries[0].kind.label(), scene.display()));
-                        for item in entries {
-                            ui.label(format!("{}   ({})", item.path.display(), item.class));
-                        }
-                    }
-                }
-            });
-        ui.separator();
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Konvertierung läuft …");
-            });
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(150));
-            return;
-        }
-        if self.log.is_none() {
-            ui.checkbox(
-                &mut self.materials,
-                "Vehicle-Shader und ColorMat-Bereiche umwandeln (experimentell)",
-            );
-            ui.label("Alle Szenen werden in eine neue Kopie übernommen. Karten und Fahrzeuge benötigen weitere Prüfung. Terrain bleibt unverändert. Lua-Skripte werden nicht konvertiert.");
-        }
-        if done {
-            egui::ComboBox::from_label("Danach öffnen")
-                .selected_text(self.selected.display().to_string())
-                .show_ui(ui, |ui| {
-                    for path in self.plan.jobs.keys() {
-                        ui.selectable_value(
-                            &mut self.selected,
-                            path.clone(),
-                            path.display().to_string(),
-                        );
-                    }
-                });
-        }
-        ui.horizontal_wrapped(|ui|{
-                if done {
-                    if ui.button("Szene öffnen").clicked(){*open=Some(self.dest.as_ref().unwrap().join(&self.selected));*close=true;}
-                }else if self.log.is_some(){
-                    if ui.button("Zurück").clicked(){self.log=None;}
-                }else if ui.add_enabled(!self.catalog.busy() && self.plan.errors.is_empty(),egui::Button::new("Alle konvertieren …")).clicked(){
-                    let name=suggested_name(&self.source.file_stem().unwrap_or_default().to_string_lossy());
-                    let dialog=crate::file_dialog::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name);
-                    if let Some(dest)=crate::file_dialog::with_dir(dialog,self.source.parent().unwrap()).save_file(){
-                        self.dest=Some(dest.clone());
-                        let plan=self.plan.clone();
-                        let paths=paths.clone();
-                        let materials=self.materials;
-                        let catalog=self.catalog.index();
-                        ui.ctx().request_repaint();
-                        let old=old.to_owned();
-                        let (tx,rx)=std::sync::mpsc::channel();
-                        self.questions=Some(rx);
-                        self.worker=Some(std::thread::spawn(move||{
-                            plan.convert_to(&dest,&paths,&old,materials,Some(&tx),Choice::Keep,catalog.as_deref()).map_err(|e|e.to_string())
-                        }));
-                    }
-                }
-                if ui.button("Kopieren").clicked(){ui.ctx().copy_text(self.log.clone().unwrap_or_else(||self.plan.preview()));}
-                if ui.button("Protokoll speichern …").clicked(){
-                    if let Some(p)=crate::file_dialog::FileDialog::new().set_file_name("Konvertierung.log").save_file(){
-                        let report=self.log.clone().unwrap_or_else(||self.plan.preview());
-                        let protected=paths.is_protected(&p)||PathConfig::with_data_dir(old).is_protected(&p);
-                        if protected || fs::File::create_new(&p).and_then(|mut f|f.write_all(report.as_bytes())).is_err(){
-                            self.log=Some(format!("{report}\nBitte einen neuen Dateinamen außerhalb der Spielordner wählen."));
-                        }
-                    }
-                }
-                if ui.button(if done{"Schließen"}else{"Abbrechen"}).clicked(){*close=true;}
-            });
-    }
 }

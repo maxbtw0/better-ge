@@ -1720,29 +1720,21 @@ fn tractor_original_sound_copy() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel::<Question>();
     let replies = std::thread::spawn(move || {
         for q in rx {
-            let Question::File(q) = q else { panic!() };
-            println!(
-                "{} {:?} {:?} {:?}",
-                q.path, q.original, q.alternative, q.reason
-            );
-            let choice = if q.original.is_some() {
-                Choice::Copy
-            } else {
-                Choice::Substitute
-            };
-            q.answer.send((choice, false)).unwrap();
+            println!("{} {}", q.title, q.detail);
+            q.reply.send((q.recommended, false)).unwrap();
         }
     });
+    let asker = Asker::new(tx, false);
     let report = plan.convert_to(
         &dest,
         &paths,
         &old_data(&paths),
         true,
-        Some(&tx),
+        Some(&asker),
         Choice::Keep,
         None,
     )?;
-    drop(tx);
+    drop(asker);
     replies.join().unwrap();
     let prefix = "extraSounds/vehicles/johnDeere/series7810/sounds/";
     let config = read(&dest.join("johndeere7030premium.xml"))?.write();
@@ -2236,7 +2228,7 @@ fn vehicle_xml_findings_from_the_second_game_log() -> Result<()> {
 
 /// Scripts are copied, but the log has to say clearly that nobody converted them.
 #[test]
-fn lua_scripts_are_reported_as_errors() -> Result<()> {
+fn lua_scripts_are_reported() -> Result<()> {
     let dir = temp_dir("lua_error");
     let desc = shed_mod(&dir, "")?;
     let root = desc.parent().unwrap();
@@ -2256,17 +2248,41 @@ fn lua_scripts_are_reported_as_errors() -> Result<()> {
     )?;
     fs::write(root.join("hoses/holder.i3d"), "<i3D><Scene/></i3D>")?;
     let paths = PathConfig::default();
-    let plan = Plan::scan(&desc)?;
+    let mut plan = Plan::scan(&desc)?;
+    let preview = plan.preview();
+    assert!(preview.contains("0 Fehler") && preview.contains("Extra.lua") && preview.contains("abgeschaltet"), "{preview}");
+    plan.keep_scripts = true;
     assert!(plan.preview().contains("1 Fehler"), "{}", plan.preview());
     let dest = dir.join("FS25_Shed");
     let report = plan.write(&dest, &paths, &old_data(&paths), false)?;
     let line = report.lines().find(|l| l.contains("Extra.lua")).unwrap();
-    assert!(line.starts_with("Fehler – ") && line.contains("nicht konvertiert"), "{line}");
+    assert!(line.starts_with("Fehler – ") && line.contains("unverändert aktiv"), "{line}");
     let summary = report.lines().find(|l| l.contains("XML-Einträge")).unwrap();
     assert!(!summary.contains(" · 0 Fehler"), "{summary}");
     assert_eq!(fs::read_to_string(dest.join("scripts/Extra.lua"))?, "print('x')");
     // Scenes used only by the hose definitions are converted as well.
     assert!(!report.contains("Zusätzliche I3D unverändert"), "{report}");
+    Ok(())
+}
+
+/// IHC 1455 of 25.12.2026: a typo in the original mod stopped the whole conversion.
+#[test]
+fn broken_texture_references_do_not_stop_the_mod() -> Result<()> {
+    let dir = temp_dir("texture_typo");
+    let desc = shed_mod(&dir, "")?;
+    let (data, old) = (dir.join("FS25/data"), dir.join("FS22/data"));
+    fs::create_dir_all(data.join("shared"))?;
+    fs::create_dir_all(&old)?;
+    fs::write(data.join("shared/clear_diffuse.dds"), "")?;
+    fs::write(
+        desc.with_file_name("shed.i3d"),
+        r#"<i3D><Files><File fileId="1" filename="$data/shared/clear_diffuse.ddds"/><File fileId="2" filename="$data/shared/nowhere.png"/></Files><Materials><Material name="a" materialId="3"><Texture fileId="1"/></Material><Material name="b" materialId="4"><Texture fileId="2"/></Material></Materials><Scene/></i3D>"#,
+    )?;
+    let dest = dir.join("FS25_Shed");
+    let report = Plan::scan(&desc)?.write(&dest, &PathConfig::with_data_dir(&data), &old, false)?;
+    let scene = fs::read_to_string(dest.join("shed.i3d"))?;
+    assert!(scene.contains(r#""$data/shared/clear_diffuse.dds""#), "{scene}");
+    assert!(report.contains("nowhere.png fehlt"), "{report}");
     Ok(())
 }
 

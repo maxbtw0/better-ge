@@ -2098,6 +2098,10 @@ impl BetterGeApp {
             crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
             crate::ui_script::Request::Python(code) => self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)),
             crate::ui_script::Request::Camera(c) => self.place_camera(c),
+            crate::ui_script::Request::Convert(path) => match mod_project::Dialog::new(&path, &path) {
+                Ok(d) => self.conversion = Some(d),
+                Err(e) => tracing::error!("convert {}: {e}", path.display()),
+            },
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2336,7 +2340,7 @@ impl BetterGeApp {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(dialog) = &mut self.conversion {
-            let (close, scene) = dialog.show(ctx, &self.config.paths(), &self.config.fs22_dir);
+            let (close, scene) = dialog.show(ctx, &self.config.paths(), &self.config.fs22_dir, &self.panels.theme);
             if close { self.conversion = None; }
             if let Some(p) = scene { self.request(ctx, PendingAction::Open(Some(p))); }
             return;

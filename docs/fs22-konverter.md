@@ -4,16 +4,48 @@ Der Katalog startet erst nach der Bestätigung der Konvertierung. Wer direkt ein
 I3D öffnet oder beim Öffnen eines Mods „Nein“ wählt, lädt weder den Katalog noch
 die Vergleichsregeln.
 
+## Bedienung
+
+Die Startseite zeigt den Inhalt des Mods, eigene Lua-Skripte und die Art der
+Entscheidung. Katalog, Vergleich und Materialoption stehen unter **Erweitert**.
+
+- **Automatisch entscheiden** nimmt bei fehlenden Dateien das FS22-Original,
+  sonst den FS25-Ersatz. Mehrfach belegte I3D-IDs löst die Automatik nur auf,
+  wenn genau ein Ziel existiert oder den gesuchten Namen trägt. Unklare Stellen
+  bleiben offen. Das Protokoll nennt jede Entscheidung.
+- **Selbst entscheiden** fragt einzeln nach. Die Empfehlung ist vorausgewählt,
+  Enter übernimmt sie. **Rest automatisch** beendet die Fragen.
+- **Abbrechen** schreibt keinen Mod.
+
+### Eigene Lua-Skripte
+
+FS22-Skripte werden nicht konvertiert. Der Konverter nimmt sie standardmäßig aus
+der modDesc: Skriptdateien, eigene Spezialisierungen und eigene Klassen. Die
+Fahrzeug- und Gebäudetypen behalten ihre eingebauten Funktionen, der Mod soll so
+im Spiel erscheinen. Es fehlen nur die Zusatzfunktionen. Die Dateien bleiben im
+Mod. Mit dem Häkchen auf der Startseite lassen sich die Skripte aktiv lassen.
+
+### Eigene Shop-Kategorien
+
+FS25 liest eigene Kategorien aus `modDesc.storeCategories.storeCategory` (steht
+in `modDesc.xsd`). Einträge des FS22-Skripts `AddStoreCategory.lua`
+(`newStoreCategory`) werden dorthin übernommen, das Skript entfällt. Kategorien
+mit Fahrzeugen zum Selberfahren kommen in den Bereich `DRIVABLES`, andere in
+`MISC` oder `OBJECTS`. Namen, die mit einer Ziffer beginnen, erhalten den Vorsatz
+`category_`, auch in den Fahrzeugen. Einen eigenen Shop-**Bereich** (`storeType`
+wie im LSFM Farm Equipment Pack) kennt das Schema nicht, dafür braucht ein Mod
+weiterhin ein Skript. Status im Spiel: **Hypothese**, Test steht aus.
+
 ## Vergleich und Regeln
 
 1. In den Einstellungen die Spielordner von FS25 und FS22 prüfen.
-2. Im Konvertierungsdialog **Mit FS22 vergleichen** wählen. Dieser Schritt ist
+2. Im Konvertierungsdialog unter **Erweitert** **Mit FS22 vergleichen** wählen. Dieser Schritt ist
    optional. Er liest beide Installationen und speichert die abgeleiteten Regeln
    im Benutzer-Cache. Der nächste Mod kann sie ohne erneuten Vergleich verwenden.
 3. Die Zusammenfassung aufklappen. Die erste Zahl einer Zuordnung zählt die
    Belege für dieses Ziel, die zweite alle vergleichbaren Beobachtungen. Die
    Beispiele nennen die betreffenden XML-Dateien.
-4. **Alle konvertieren** schreibt einen neuen Mod-Ordner. Die Prüfung läuft
+4. **Konvertieren** schreibt einen neuen Mod-Ordner. Die Prüfung läuft
    vor der Freigabe des fertigen Ordners. Das Protokoll liegt daneben.
 
 Fest hinterlegte Zuordnungen haben Vorrang. Neue Regeln für Soundvorlagen,
@@ -42,7 +74,7 @@ pro Quellpfad zusammen. Er prüft für bekannte Alternativen den Anschluss
 Shop-Empfehlung eines FS25-Referenzfahrzeugs. Breite und Preis stehen im Dialog.
 Vorhandene Empfehlungen werden nicht doppelt angeboten. Die Passform am
 Fahrzeug und die tatsächliche Verfügbarkeit im Spiel bleiben zu testen.
-**Nur diese Shop-Empfehlung entfernen** löscht den Verweis in den genannten
+**Shop-Empfehlung entfernen** löscht den Verweis in den genannten
 Shop-Einträgen. Das Fahrzeug und seine Anbaupunkte bleiben erhalten.
 
 Bei mehrfach belegten I3D-IDs zeigt der Dialog die Zielpfade, die Knotennamen
@@ -50,7 +82,7 @@ und direkte XML-Verwendungen. Nur aufgelöste Ziele sind auswählbar. Die Wahl
 gilt für die angezeigte XML-Datei. Gleiche IDs mit identischem Ziel fasst der
 Konverter automatisch zusammen. **Offenlassen** bewahrt die unterschiedlichen
 Ziele bzw. den fehlenden Shop-Pfad. Diese Entscheidungen werden nicht für
-andere Mods gespeichert. Der automatische Testlauf lässt sie offen.
+andere Mods gespeichert. Testläufe ohne Dialog lassen sie offen.
 
 Bei zwei `attachable`-Blöcken mit direkten Knotenpfaden prüft der Konverter
 die Anhängepunkte und oberen Referenzknoten beider Blöcke. Sind die Pfade nur
@@ -64,7 +96,7 @@ Fehlende Dekorationen unter `$data/maps/textures/shared/props/` kann der
 Konverter aus der FS22-Installation übernehmen. Dazu prüft er die von den
 Gebäuden verwendeten Knoten der jeweiligen I3D. Bei Übernahme liegen Szene
 und Shapes unter `extraMaps/`, fehlende Texturen unter `extraTextures/`.
-Die Auswahl **Originalpfad behalten** lässt den fehlenden Verweis stehen.
+Die Auswahl **Nichts ändern** lässt den fehlenden Verweis stehen.
 
 Die frühere Shop-Kategorie `animals` umfasst mehrere Funktionen. Für Mischwagen
 verwendet der Konverter `forageMixers`, für Stroheinstreuer `strawBlowers`.

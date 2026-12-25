@@ -375,7 +375,19 @@ impl Panel {
         }));
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, data: &Path, old: &Path) {
+    /// What the panel is reading right now.
+    pub fn progress(&self) -> Option<String> {
+        self.busy().then(|| {
+            format!(
+                "{} … {} Einträge geprüft",
+                if self.comparing.is_some() { "FS22 und FS25 werden verglichen" } else { "FS25-Katalog wird geladen" },
+                self.progress.count.load(Ordering::Relaxed)
+            )
+        })
+    }
+
+    /// Loads the catalog on the first call and collects finished work.
+    pub fn poll(&mut self, data: &Path, old: &Path) {
         if self.work.is_none() && self.status.is_empty() {
             self.start(data.to_owned(), old.to_owned(), false);
         }
@@ -415,21 +427,14 @@ impl Panel {
                 Arc::make_mut(index).rules = report.rules.clone();
             }
         }
-        if self.busy() {
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, data: &Path, old: &Path) {
+        if let Some(text) = self.progress() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!(
-                    "{} … {} Einträge geprüft",
-                    if self.comparing.is_some() {
-                        "FS22 und FS25 werden verglichen"
-                    } else {
-                        "FS25-Katalog wird geladen"
-                    },
-                    self.progress.count.load(Ordering::Relaxed)
-                ));
+                ui.label(text);
             });
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(150));
             return;
         }
         ui.horizontal_wrapped(|ui| {

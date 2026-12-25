@@ -1,18 +1,21 @@
 //! Explicit, mod-local choices. Headless runs leave ambiguous references intact.
 use super::*;
-type Ask<'a> = Option<&'a std::sync::mpsc::Sender<Question>>;
+type Ask<'a> = Option<&'a Asker>;
 
-pub(super) fn select(ask: Ask, title: String, detail: String, options: Vec<String>) -> Result<Option<usize>> {
-    let Some(tx) = ask else { return Ok(None) };
-    let (answer, rx) = std::sync::mpsc::channel();
-    tx.send(Question::Select {
-        title,
-        detail,
-        options,
-        answer,
-    })
-    .map_err(|_| "Dialog geschlossen")?;
-    Ok(rx.recv().map_err(|_| "Konvertierung abgebrochen")?)
+/// `None` leaves everything as it is. `skip` describes that answer, it is always the last one.
+pub(super) fn select(
+    ask: Ask,
+    title: String,
+    detail: String,
+    mut answers: Vec<Answer>,
+    skip: Answer,
+    recommended: Option<usize>,
+) -> Result<Option<usize>> {
+    let Some(asker) = ask else { return Ok(None) };
+    let last = answers.len();
+    answers.push(skip);
+    let (i, _) = asker.ask(title, detail, answers, recommended.unwrap_or(last), false)?;
+    Ok((i < last).then_some(i))
 }
 
 fn uses(doc: &Document, id: &str) -> String {
@@ -129,15 +132,17 @@ pub(super) fn attachable(
         summary.join(" · ")
     ));
     if let [(i, block)] = invalid.as_slice() {
-        let label = format!(
-            "Block {} mit allen enthaltenen Einstellungen entfernen",
-            i + 1
+        let answer = Answer::new(
+            format!("Fehlerhaften Block {} entfernen", i + 1),
+            "Der andere Block passt zum Modell. Alle Einstellungen in diesem Block entfallen.",
         );
         if select(
             ask,
             "Doppelte Anhängevorrichtung".into(),
             summary.join("\n"),
-            vec![label],
+            vec![answer],
+            Answer::new("Beide Blöcke behalten", "Das Anhängen kann im Spiel fehlschlagen."),
+            Some(0),
         )?
         .is_some()
         {
@@ -195,19 +200,22 @@ pub(super) fn mappings(
         }
         let labels = options
             .iter()
-            .map(|p| {
-                format!(
-                    "{} · {}",
-                    p,
-                    scene.name(scene.node_by_index_path(p).unwrap())
-                )
-            })
-            .collect();
+            .map(|p| Answer::new(scene.name(scene.node_by_index_path(p).unwrap()), format!("Pfad {p}")))
+            .collect::<Vec<_>>();
+        // Only clear cases: one target exists at all, or one carries the name.
+        let mut same = (0..labels.len()).filter(|&i| labels[i].label.eq_ignore_ascii_case(&id));
+        let recommended = match (labels.len(), same.next(), same.next()) {
+            (1, ..) => Some(0),
+            (_, Some(i), None) => Some(i),
+            _ => None,
+        };
         if let Some(i) = select(
             ask,
-            format!("Mapping wählen · {id}"),
-            format!("{}\n{detail}", file.display()),
+            format!("Welches Teil ist „{id}“?"),
+            format!("Der Name ist in {} mehrfach vergeben.\n{detail}", file.display()),
             labels,
+            Answer::new("Offenlassen", "Beide Einträge bleiben wie im FS22-Mod."),
+            recommended,
         )? {
             let chosen = &options[i];
             for (node, entries) in &group {
@@ -350,7 +358,7 @@ pub(super) fn shop_choices(
                     .is_none_or(|used| used.is_disjoint(&files))
                 {
                     if let Some(label) = header(&paths.data_dir, target, category, reference) {
-                        labels.push(label);
+                        labels.push(Answer::new("Durch FS25-Schneidwerk ersetzen", label));
                         targets.push(path);
                     }
                 }
@@ -368,10 +376,11 @@ pub(super) fn shop_choices(
         log.push(format!(
             "Shop-Kombination · {} · {}",
             detail.replace('\n', " · "),
-            labels.join(", ")
+            labels.iter().map(|a| a.detail.as_str()).collect::<Vec<_>>().join(", ")
         ));
-        labels.push("Nur diese Shop-Empfehlung entfernen".into());
-        if let Some(i) = select(ask, "Shop-Kombination fehlt".into(), detail, labels)? {
+        labels.push(Answer::new("Shop-Empfehlung entfernen", "Fahrzeug und Anbaupunkte bleiben unverändert."));
+        let skip = Answer::new("Offenlassen", "Der Verweis auf das fehlende Gerät bleibt stehen.");
+        if let Some(i) = select(ask, "Empfohlenes Schneidwerk fehlt in FS25".into(), detail, labels, skip, Some(0))? {
             let target = targets.get(i).cloned();
             if let Some(t) = &target {
                 existing.entry(t.clone()).or_default().extend(files);
@@ -420,21 +429,40 @@ mod tests {
         assert_eq!(doc.iter_tag("i3dMapping").count(), 2);
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let Question::Select { detail, answer, .. } = rx.recv().unwrap() else {
-                panic!()
-            };
+            let Question { detail, reply, recommended, .. } = rx.recv().unwrap();
             assert!(
                 detail.contains("0>0 (left)")
                     && detail.contains("0>1 (right)")
                     && detail.contains("vehicle/hose@node"),
                 "{detail}"
             );
-            answer.send(Some(1)).unwrap();
+            assert_eq!(recommended, 2);
+            reply.send((1, false)).unwrap();
         });
-        mappings(&mut doc, &scene, path, &paths, Some(&tx), &mut vec![])?;
+        mappings(&mut doc, &scene, path, &paths, Some(&Asker::new(tx, false)), &mut vec![])?;
         worker.join().unwrap();
         assert_eq!(doc.iter_tag("i3dMapping").count(), 1);
         assert!(doc.write().contains("0>1") && doc.write().contains("node=\"arm\""));
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_mode_only_settles_clear_cases() -> Result<()> {
+        let scene = Document::parse(
+            r#"<i3D><Scene><TransformGroup name="root" nodeId="1"><TransformGroup name="arm" nodeId="2"/><TransformGroup name="right" nodeId="3"/></TransformGroup></Scene></i3D>"#,
+        )?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asker = Asker::new(tx, true);
+        for (id, left) in [("arm", 1), ("other", 2)] {
+            let mut doc = Document::parse(&format!(
+                r#"<vehicle><i3dMappings><i3dMapping id="{id}" node="0>1"/><i3dMapping id="{id}" node="0>0"/></i3dMappings></vehicle>"#
+            ))?;
+            mappings(&mut doc, &scene, Path::new("a.xml"), &PathConfig::default(), Some(&asker), &mut vec![])?;
+            assert_eq!(doc.iter_tag("i3dMapping").count(), left);
+            assert!(doc.write().contains(r#"node="0>0""#));
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(asker.decisions().len(), 2);
         Ok(())
     }
 
@@ -453,13 +481,12 @@ mod tests {
         assert_eq!(doc.iter_tag("attachable").count(), 2);
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let Question::Select { detail, answer, .. } = rx.recv().unwrap() else {
-                panic!()
-            };
+            let Question { detail, reply, recommended, .. } = rx.recv().unwrap();
             assert!(detail.contains("brakeForce") && detail.contains("0>1"));
-            answer.send(Some(0)).unwrap();
+            assert_eq!(recommended, 0);
+            reply.send((0, false)).unwrap();
         });
-        attachable(&mut doc, &scene, file, &paths, Some(&tx), &mut vec![])?;
+        attachable(&mut doc, &scene, file, &paths, Some(&Asker::new(tx, false)), &mut vec![])?;
         worker.join().unwrap();
         assert_eq!(doc.iter_tag("attachable").count(), 1);
         assert!(doc.write().contains("0>0"));
