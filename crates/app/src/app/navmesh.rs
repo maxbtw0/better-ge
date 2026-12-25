@@ -4,12 +4,14 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use super::*;
 use crate::dialog::{bar, dialog, Kind};
+use crate::mask_dialog::MaskDialog;
 use crate::panels::widgets::{form_row, group, Message, FOOTER_BUTTON};
 use crate::theme::Theme;
-use scene::navmesh::{Cull, Geometry, Params, Sources, TerrainSource};
+use scene::navmesh::{Animal, ANIMALS, BASEGAME_MASK, Cull, Geometry, Params, Sources, TerrainSource};
 use scene::{NodeId, NodeKind, PlaneKind};
 
 const LABEL: f32 = 190.0;
+const GE_PRESET: &str = "GIANTS Editor";
 /// Schrittweite und Beschriftung wie im GE.
 const DETAIL: [(usize, &str); 4] = [(1, "100 %"), (2, "50 %"), (4, "25 %"), (8, "12,5 %")];
 
@@ -37,6 +39,14 @@ pub(super) struct Dialog {
     message: Message,
     pos: Option<egui::Pos2>,
     job: Option<Job>,
+    /// Offene Bit-Auswahl und ihr Feld.
+    bits: Option<(Field, MaskDialog)>,
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Mask,
+    Channels,
 }
 
 impl Default for Dialog {
@@ -54,6 +64,7 @@ impl Default for Dialog {
             message: Message::default(),
             pos: None,
             job: None,
+            bits: None,
         }
     }
 }
@@ -65,12 +76,24 @@ fn number(ui: &mut egui::Ui, label: &str, hint: &str, v: &mut f32, range: std::o
     });
 }
 
-fn hex(ui: &mut egui::Ui, label: &str, hint: &str, text: &mut String) {
-    let valid = scene::attributes::parse_hex_input(text).is_some();
+/// Hex-Feld mit „…“ für die Bit-Auswahl, liefert den Wert beim Klick darauf.
+fn hex(ui: &mut egui::Ui, label: &str, hint: &str, text: &mut String) -> Option<u32> {
+    let value = scene::attributes::parse_hex_input(text);
     form_row(ui, LABEL, label, hint, |ui| {
-        let color = (!valid).then(|| ui.visuals().error_fg_color);
-        ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY).text_color_opt(color));
-    });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let pick = ui.button("…").on_hover_text("Bits einzeln setzen").clicked();
+            let color = value.is_none().then(|| ui.visuals().error_fg_color);
+            ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY).text_color_opt(color));
+            pick.then(|| value.unwrap_or(0))
+        })
+        .inner
+    })
+}
+
+/// Bits, die ein Info-Layer hat. Ohne Layer in der Map alle.
+fn layer_bits(map: &MapDocument, layer: &str) -> u32 {
+    let def = map.plane_defs().into_iter().find(|d| d.kind == PlaneKind::Info && d.name == layer);
+    def.map_or(u32::MAX, |d| 1u32.checked_shl(d.num_channels).map_or(u32::MAX, |b| b - 1))
 }
 
 /// Einziges ausgewähltes Navigationsmesh, das „Aktualisieren“ ersetzt.
@@ -88,6 +111,7 @@ impl Dialog {
     pub fn close(&mut self) {
         self.open = false;
         self.job = None;
+        self.bits = None;
         self.message = Message::default();
     }
 
@@ -149,9 +173,21 @@ impl Dialog {
     }
 
     fn show(&mut self, ctx: &egui::Context, map: &mut MapDocument, theme: &Theme) {
+        // Vor dem Fenster, damit Escape nur die Bit-Auswahl schließt
+        if let Some((field, bits)) = &mut self.bits {
+            if let Some(result) = bits.show(ctx, None, theme) {
+                if let Some(v) = result {
+                    *match field {
+                        Field::Mask => &mut self.mask,
+                        Field::Channels => &mut self.channels,
+                    } = format!("{v:x}");
+                }
+                self.bits = None;
+            }
+        }
         let (mut close, mut create, mut update) = (false, false, false);
         let mut pos = self.pos.take();
-        let size = egui::vec2(460.0, 796.0) * (theme.font_size / 13.0).max(1.0);
+        let size = egui::vec2(460.0, 832.0) * (theme.font_size / 13.0).max(1.0);
         let target = selected_navmesh(map);
         let has_terrain = map.terrain_node().is_some();
         let (_, dismissed) = dialog(ctx, "navmesh", "Navigations Mesh erstellen", size, &mut pos, Kind::Floating, theme, |ui| {
@@ -190,7 +226,38 @@ impl Dialog {
         self.open &= !(close || dismissed);
     }
 
+    fn apply(&mut self, animal: Option<&Animal>) {
+        self.params = match animal {
+            Some(a) => a.params(self.params),
+            None => Params::default(),
+        };
+        self.mask = format!("{:x}", if animal.is_some() { BASEGAME_MASK } else { 0xff });
+    }
+
+    fn presets(&mut self, ui: &mut egui::Ui) {
+        let label = match ANIMALS.iter().find(|a| a.params(self.params) == self.params) {
+            Some(a) => a.label,
+            None if self.params == Params::default() => GE_PRESET,
+            None => "Eigene",
+        };
+        let hint = "Größe der Tierart aus der animals.xml des Spiels, dazu Zellgröße, Kantenfehler und Maske (fe) wie bei den Ställen des Basegames. Die Bereichsgrößen bleiben.";
+        form_row(ui, LABEL + 11.0, "Vorlage", hint, |ui| {
+            let width = ui.available_width() - 11.0;
+            egui::ComboBox::from_id_salt("navmesh-preset").width(width).selected_text(label).show_ui(ui, |ui| {
+                if ui.selectable_label(label == GE_PRESET, GE_PRESET).clicked() {
+                    self.apply(None);
+                }
+                for a in &ANIMALS {
+                    if ui.selectable_label(label == a.label, a.label).clicked() {
+                        self.apply(Some(a));
+                    }
+                }
+            });
+        });
+    }
+
     fn form(&mut self, ui: &mut egui::Ui, map: &MapDocument, theme: &Theme, has_terrain: bool) {
+        self.presets(ui);
         let p = &mut self.params;
         group(ui, theme, "Rasterung", |ui| {
             number(ui, "Zellgröße (m)", "Kleiner folgt den Wänden genauer, kostet aber Zeit und Polygone. Die Ställe des Basegames nutzen 0,15.", &mut p.cell_size, 0.02..=10.0, 0.01);
@@ -209,7 +276,9 @@ impl Dialog {
             number(ui, "Max. Kantenfehler (Zellen)", "Abweichung, die beim Begradigen der Ränder erlaubt ist", &mut p.max_edge_error, 0.0..=100.0, 0.05);
         });
         group(ui, theme, "Quellen", |ui| {
-            hex(ui, "Maske (Hex)", "Shapes, deren „Build Nav Mesh Mask“ eines dieser Bits hat. Es zählen nur die unteren acht Bits.", &mut self.mask);
+            if let Some(v) = hex(ui, "Maske (Hex)", "Shapes, deren „Build Nav Mesh Mask“ eines dieser Bits hat. Es zählen nur die unteren acht Bits.", &mut self.mask) {
+                self.bits = Some((Field::Mask, MaskDialog::nav_mesh(v)));
+            }
             ui.checkbox(&mut self.selected_only, "Nur ausgewählte Objekte")
                 .on_hover_text("Auswahl samt Kindern, ohne Terrain. Die Maske gilt weiterhin. Zum Aktualisieren das Navigationsmesh dazu auswählen.");
             ui.add_enabled_ui(has_terrain && !self.selected_only, |ui| {
@@ -233,7 +302,9 @@ impl Dialog {
                                 }
                             });
                         });
-                        hex(ui, "Kanäle (Hex)", "Mindestens eines dieser Bits muss gesetzt sein", &mut self.channels);
+                        if let Some(v) = hex(ui, "Kanäle (Hex)", "Mindestens eines dieser Bits muss gesetzt sein", &mut self.channels) {
+                            self.bits = Some((Field::Channels, MaskDialog::new("Info-Layer-Kanäle", v, layer_bits(map, &self.layer))));
+                        }
                     });
                 });
             });
@@ -265,6 +336,22 @@ mod tests {
     }
 
     #[test]
+    fn animal_presets_keep_the_region_settings() {
+        let mut d = Dialog::default();
+        d.params.min_region_size = 3.0;
+        d.apply(Animal::find("cow"));
+        assert_eq!((d.params.agent_radius, d.params.cell_size, d.params.min_region_size), (0.9, 0.15, 3.0));
+        assert_eq!(d.mask, "fe");
+        d.apply(None);
+        assert_eq!((d.params, d.mask.as_str()), (Params::default(), "ff"));
+        // Jede Vorlage ist an ihren Werten erkennbar
+        for a in &ANIMALS {
+            d.apply(Some(a));
+            assert_eq!(ANIMALS.iter().filter(|b| b.params(d.params) == d.params).count(), 1, "{}", a.key);
+        }
+    }
+
+    #[test]
     fn create_then_update_the_selected_navmesh() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../scene/tests/navmesh/objects.i3d");
         let mut map = MapDocument::open(path).unwrap();
@@ -285,6 +372,7 @@ mod tests {
         assert!(ok && text.contains("aktualisiert: 1 Polygone"), "{text}");
         assert_eq!(map.navmesh(n).unwrap().polys.len(), 1);
 
+        assert_eq!(layer_bits(&map, "fehlt"), u32::MAX);
         d.mask = "zz".into();
         assert!(d.sources(&map).is_none(), "ungültige Maske");
         d.mask = "80".into();

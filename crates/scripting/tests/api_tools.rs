@@ -672,14 +672,16 @@ fn nav_meshes() {
     exec(
         &mut map,
         r#"
-n = ge.createNavMesh("stall", mask=1, minRegionSize=0)
+n = ge.createNavMesh("stall", mask=1, minRegionSize=0, maxEdgeError=1.3)
 assert ge.getType(n) == "NavigationMesh" and ge.getName(n) == "stall"
 mesh, vorbild = ge.getNavMesh(n), ge.getNavMesh(ge.findByName("m1"))
 assert mesh == vorbild and len(mesh["polygons"]) == 9
 one = ge.createNavMesh(target=n, nodes=[ge.findByName("mask1")])
 assert one == n and len(ge.getNavMesh(n)["polygons"]) == 1 and ge.getNavMesh(n)["neighbours"] == [[None] * 4]
+ge.createNavMesh(target=n, animal="pig", mask=0xff, minRegionSize=0)
+assert abs(ge.getNavMesh(n)["cellSize"] - 0.15) < 1e-6
 assert ge.getNavMesh(ge.findByName("mask1")) is None
-assert fails(ge.createNavMesh, zelle=1) and fails(ge.createNavMesh, nodes=[])
+assert fails(ge.createNavMesh, animal="DRAGON") and fails(ge.createNavMesh, zelle=1) and fails(ge.createNavMesh, nodes=[])
 assert fails(ge.createNavMesh, target=ge.findByName("mask1"))
 "#,
     );

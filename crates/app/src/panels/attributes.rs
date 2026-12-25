@@ -16,6 +16,7 @@ use scene::{Command, MapDocument, NodeId, NodeKind, RigidBody};
 use crate::references::{RefLibrary, RefState};
 use crate::camera::{CameraField, FAR, FOV, HEIGHT, NEAR};
 use crate::scene_model::kind_icon;
+use crate::mask_dialog::MaskDialog;
 use crate::theme::Theme;
 
 /// Tab des Attribute-Panels.
@@ -59,15 +60,7 @@ pub struct AttributesState {
     /// (shapeId, Knotenanzahl) → Anzahl Shapes mit dieser shapeId.
     instances: Option<(String, usize, usize)>,
     /// Offener Bit-Dialog („…“ neben Kollisionsfiltergruppe/-maske).
-    mask_dialog: Option<MaskDialog>,
-}
-
-/// Bit-Dialog wie im GE: 32 Checkboxen mit Namen, Bin/Hex/Dez, Alle entfernen/einstellen.
-struct MaskDialog {
-    /// `collisionFilterGroup` oder `collisionFilterMask`.
-    attr: &'static str,
-    title: &'static str,
-    value: u32,
+    mask_dialog: Option<(&'static str, MaskDialog)>,
 }
 
 /// Bit-Namen und Presets: `shared/collisionMaskFlags.xml` des neuesten installierten Farming-GE, sonst die
@@ -325,6 +318,28 @@ fn field_label(ui: &mut egui::Ui, spec: &FieldSpec) {
     ui.label(spec.label).on_hover_text(tip(spec));
 }
 
+fn hex_field(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, spec: &'static FieldSpec, cur: FieldValue, mixed: bool) {
+    let id = ui.id().with(("field", node, spec.name));
+    let text = match cur {
+        // GE zeigt die Masken ohne 0x (`ff`)
+        FieldValue::Hex(v) if matches!(spec.kind, FieldKind::HexDefault { .. }) => format!("{v:x}"),
+        FieldValue::Hex(v) => fmt_hex(v),
+        _ => String::new(),
+    };
+    if let Some(nv) = edit_text(ui, id, &text, 120.0, if mixed { "Unterschiedlich" } else { "Standard" }, mixed) {
+        let t = nv.trim();
+        let val = if t.is_empty() {
+            Some(FieldValue::Unset)
+        } else {
+            attributes::parse_hex_input(t).map(FieldValue::Hex)
+        };
+        match val {
+            Some(v) => set_attr(map, node, spec.name, spec.format(&v)),
+            None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
+        }
+    }
+}
+
 /// Zeile für ein einfaches Feld (Checkbox, Zahl, Hex, Text).
 fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str) {
     let Some(spec) = attributes::field(name) else { return };
@@ -334,8 +349,6 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
     let mixed = mixed(map, node, &cur, |n| map.field_value(n, spec));
     let hint = if mixed {
         "Unterschiedlich"
-    } else if matches!(spec.kind, FieldKind::Hex | FieldKind::HexDefault { .. }) {
-        "Standard"
     } else {
         "–"
     };
@@ -366,26 +379,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
                 }
             }
         }
-        FieldKind::Hex | FieldKind::HexDefault { .. } => {
-            let text = match cur {
-                // GE zeigt die Masken ohne 0x (`ff`)
-                FieldValue::Hex(v) if matches!(spec.kind, FieldKind::HexDefault { .. }) => format!("{v:x}"),
-                FieldValue::Hex(v) => fmt_hex(v),
-                _ => String::new(),
-            };
-            if let Some(nv) = edit_text(ui, id, &text, 120.0, hint, mixed) {
-                let t = nv.trim();
-                let val = if t.is_empty() {
-                    Some(FieldValue::Unset)
-                } else {
-                    attributes::parse_hex_input(t).map(FieldValue::Hex)
-                };
-                match val {
-                    Some(v) => set_attr(map, node, spec.name, spec.format(&v)),
-                    None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
-                }
-            }
-        }
+        FieldKind::Hex | FieldKind::HexDefault { .. } => hex_field(ui, map, node, spec, cur, mixed),
         FieldKind::Text => {
             let text = match cur {
                 FieldValue::Text(t) => t,
@@ -757,7 +751,7 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
                     }
                 }
                 if ui.button("…").on_hover_text("Bits einzeln setzen").clicked() {
-                    st.mask_dialog = Some(MaskDialog { attr: spec.name, title, value });
+                    st.mask_dialog = Some((spec.name, MaskDialog::new(title, value, u32::MAX)));
                 }
             });
             ui.end_row();
@@ -774,7 +768,7 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
         readonly(ui, "Schwerpunkt", mass.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
     });
     ui.label(RichText::new("Masse = Dichte × Volumen (geschlossenes Mesh, mit Skalierung), bei Verbindungen samt Verbindungskindern. Schwerpunkt lokal.").small().color(theme.text_weak.c()));
-    mask_dialog(ui, st, map, node, flags);
+    mask_dialog(ui, st, map, node, Some(flags), theme);
 }
 
 /// GE-Beschriftung der Typen (englisch wie im GE-Dropdown).
@@ -792,68 +786,16 @@ pub fn bit_label(flags: &CollisionFlags, bit: u32) -> String {
     flags.flag(bit).map_or(bit.to_string(), |f| format!("{bit}: {}", f.name))
 }
 
-fn mask_dialog(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, flags: &CollisionFlags) {
-    let Some(dlg) = st.mask_dialog.as_mut() else { return };
-    let mut open = true;
-    let mut result: Option<bool> = None;
-    egui::Window::new(dlg.title).id(egui::Id::new("collision-mask-dialog")).collapsible(false).resizable(false).open(&mut open).show(ui.ctx(), |ui| {
-        egui::Grid::new("mask-bits").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
-            for row in 0..8u32 {
-                for col in 0..4u32 {
-                    let bit = col * 8 + row;
-                    let mut on = dlg.value & (1 << bit) != 0;
-                    let r = ui.checkbox(&mut on, bit_label(flags, bit));
-                    let r = match flags.flag(bit) {
-                        Some(f) if !f.desc.is_empty() => r.on_hover_text(&f.desc),
-                        _ => r,
-                    };
-                    if r.changed() {
-                        dlg.value ^= 1 << bit;
-                    }
-                }
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
-        egui::Grid::new("mask-num").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-            let v = dlg.value;
-            for (label, text, radix) in [("Bit Mask (Bin)", format!("{v:032b}"), 2), ("Bit Mask (Hex)", format!("{v:x}"), 16), ("Bit Mask (Dec)", v.to_string(), 10)] {
-                ui.label(label);
-                if let Some(nv) = commit_edit(ui, ui.id().with(("mask-num", label, v)), &text, 260.0) {
-                    let t = nv.trim();
-                    match if radix == 16 { attributes::parse_hex_input(t) } else { u32::from_str_radix(t, radix).ok() } {
-                        Some(n) => dlg.value = n,
-                        None => tracing::warn!("{label}: ungültig: {t:?}"),
-                    }
-                }
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Alle entfernen").clicked() {
-                dlg.value = 0;
-            }
-            if ui.button("Alle einstellen").clicked() {
-                dlg.value = u32::MAX;
-            }
-            ui.add_space(16.0);
-            if ui.button("OK").clicked() {
-                result = Some(true);
-            }
-            if ui.button("Abbrechen").clicked() {
-                result = Some(false);
-            }
-        });
-    });
-    if result == Some(true) {
-        let (attr, value) = (dlg.attr, dlg.value);
-        let spec = attributes::field(attr).expect("filter field");
-        set_attr(map, node, attr, spec.format(&FieldValue::Hex(value)));
+fn mask_dialog(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, names: Option<&CollisionFlags>, theme: &Theme) {
+    let Some((attr, dlg)) = st.mask_dialog.as_mut() else { return };
+    let Some(result) = dlg.show(ui.ctx(), names, theme) else { return };
+    if let Some(value) = result {
+        let spec = attributes::field(attr).expect("mask field");
+        // Ohne Bits entfällt die Navmesh-Maske, beim Kollisionsfilter ist 0 ein eigener Wert
+        let value = if value == 0 && names.is_none() { FieldValue::Unset } else { FieldValue::Hex(value) };
+        set_attr(map, node, attr, spec.format(&value));
     }
-    if !open || result.is_some() {
-        st.mask_dialog = None;
-    }
+    st.mask_dialog = None;
 }
 
 fn camera_number(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, field: CameraField) {
@@ -951,9 +893,11 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
             readonly(ui, "CPU Mesh", yes(m.cpu), theme);
             readonly(ui, "Tangents", yes(m.tangents), theme);
         }
-        for name in ["doubleSided", "materialHolder", "buildNavMeshMask", "decalLayer"] {
+        for name in ["doubleSided", "materialHolder"] {
             field_row(ui, map, node, name);
         }
+        nav_mesh_mask_row(ui, st, map, node);
+        field_row(ui, map, node, "decalLayer");
         readonly(ui, "Materialien", materials.to_string(), theme);
         if let Some(m) = &mesh {
             readonly(ui, "Draw Calls", m.draw_calls.to_string(), theme);
@@ -966,6 +910,26 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
             readonly(ui, "Vertex Kompressionsbereich", m.vtx_compression.map_or("–".into(), scene::math::fmt_g), theme);
         }
     });
+    if st.mask_dialog.as_ref().is_some_and(|d| d.0 == NAV_MESH_MASK) {
+        mask_dialog(ui, st, map, node, None, theme);
+    }
+}
+
+const NAV_MESH_MASK: &str = "buildNavMeshMask";
+
+fn nav_mesh_mask_row(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId) {
+    let Some(spec) = attributes::field(NAV_MESH_MASK) else { return };
+    field_label(ui, spec);
+    let cur = map.field_value(node, spec);
+    let mixed = mixed(map, node, &cur, |n| map.field_value(n, spec));
+    ui.horizontal(|ui| {
+        let value = if let FieldValue::Hex(v) = cur { v } else { 0 };
+        hex_field(ui, map, node, spec, cur, mixed);
+        if ui.button("…").on_hover_text("Bits einzeln setzen").clicked() {
+            st.mask_dialog = Some((spec.name, MaskDialog::nav_mesh(value)));
+        }
+    });
+    ui.end_row();
 }
 
 fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, (near, distance): (f32, f32)) {

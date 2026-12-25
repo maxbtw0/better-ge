@@ -74,6 +74,52 @@ impl Geometry {
     }
 }
 
+/// Maske aller Navmesh-Shapes im Basegame. Die Bits haben im Spiel keine Namen, es zählt nur das UND.
+pub const BASEGAME_MASK: u32 = 0xfe;
+
+/// Agent-Werte einer Tierart, `navMeshAgent` aus der animals.xml des Spiels (`sdk/xmlDoku/character`, 1.26). Ohne die
+/// Neigung: Die fertigen Navmeshes des Basegames sind mit mindestens 35° erzeugt, mit den 15 bis 35° von dort fielen Rampen weg.
+pub struct Animal {
+    /// `type` in der animals.xml.
+    pub key: &'static str,
+    pub label: &'static str,
+    height: f32,
+    radius: f32,
+    max_climb: f32,
+}
+
+const fn animal(key: &'static str, label: &'static str, height: f32, radius: f32, max_climb: f32) -> Animal {
+    Animal { key, label, height, radius, max_climb }
+}
+
+pub const ANIMALS: [Animal; 5] = [
+    animal("COW", "Kuh", 1.6, 0.9, 1.0),
+    animal("PIG", "Schwein", 1.0, 0.6, 0.8),
+    animal("SHEEP", "Schaf und Ziege", 1.4, 0.75, 1.3),
+    animal("HORSE", "Pferd", 2.0, 1.0, 1.5),
+    animal("CHICKEN", "Huhn", 0.6, 0.2, 2.0),
+];
+
+impl Animal {
+    pub fn find(key: &str) -> Option<&'static Animal> {
+        ANIMALS.iter().find(|a| a.key.eq_ignore_ascii_case(key))
+    }
+
+    /// `base` mit den Agent-Werten der Tierart, dazu Rasterung und Kantentreue der Basegame-Navmeshes.
+    pub fn params(&self, base: Params) -> Params {
+        Params {
+            cell_size: 0.15,
+            cell_height: 0.2,
+            agent_height: self.height,
+            agent_radius: self.radius,
+            agent_max_climb: self.max_climb,
+            agent_max_slope: 45.0,
+            max_edge_error: 0.1,
+            ..base
+        }
+    }
+}
+
 impl MapDocument {
     /// Navigationsmesh-Entity eines Nodes.
     pub fn navmesh(&self, node: NodeId) -> Option<&shapes::NavMesh> {

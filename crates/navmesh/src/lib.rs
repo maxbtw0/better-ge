@@ -46,7 +46,7 @@ impl Default for Params {
             min_region_size: 25.0,
             merge_region_size: 20.0,
             max_edge_length: 12.0,
-            max_edge_error: 1.3,
+            max_edge_error: 1.5,
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Navigationsmeshes erzeugen und auslesen.
 
 use pyo3::types::PyDict;
-use scene::navmesh::{Cull, Params, Sources, TerrainSource};
+use scene::navmesh::{Animal, ANIMALS, BASEGAME_MASK, Cull, Params, Sources, TerrainSource};
 use serde_json::json;
 
 use super::*;
@@ -13,6 +13,13 @@ fn create_nav_mesh(name: &str, target: Option<usize>, options: Option<Bound<'_, 
     let (mut p, mut s) = (Params::default(), Sources::default());
     let (mut terrain, mut detail, mut layer, mut channels) = (true, 1usize, None::<String>, 1u32);
     let mut nodes: Option<Vec<usize>> = None;
+    // Zuerst, damit einzelne Optionen die Vorlage überschreiben
+    if let Some(key) = options.as_ref().map(|o| o.get_item("animal")).transpose()?.flatten() {
+        let key: String = key.extract()?;
+        let known = || ANIMALS.map(|a| a.key).join(", ");
+        p = Animal::find(&key).ok_or_else(|| PyValueError::new_err(format!("animal: {}", known())))?.params(p);
+        s.mask = BASEGAME_MASK;
+    }
     for (key, v) in options.iter().flat_map(|o| o.iter()) {
         let key: String = key.extract()?;
         let slot = match key.as_str() {
@@ -28,6 +35,7 @@ fn create_nav_mesh(name: &str, target: Option<usize>, options: Option<Bound<'_, 
             "maxEdgeError" => &mut p.max_edge_error,
             other => {
                 match other {
+                    "animal" => {}
                     "mask" => s.mask = v.extract()?,
                     "nodes" => nodes = v.extract()?,
                     "terrain" => terrain = v.extract()?,
