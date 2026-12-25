@@ -813,7 +813,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let pixel_world = max(length(dpdx(in.world_pos)), length(dpdy(in.world_pos)));
     let surface = terrain_sample(in.world_pos,n0,lp,dlx,dly);
     let n = surface.normal;
-    let albedo = surface.color;
+    var albedo = snow_covered(surface.color, n0.y);
+    let wet = select(0.0, cam.weather.z * (1.0 - clamp(cam.weather.y, 0.0, 1.0)), env_on());
+    albedo *= 1.0 - 0.4 * wet;
     let l = normalize(cam.sun_dir.xyz);
     let ndl = max(dot(n, l), 0.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w;
@@ -823,6 +825,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         sh = min(sh, displacement_shadow(lp, dfade));
     }
     var c = albedo * (sun * ndl * sh + local_diffuse(in.world_pos, n) + sky_ambient(n) * cam.material_options.w);
+    if (wet > 0.0) {
+        c += env_specular(vec3f(0.02), n, normalize(cam.position.xyz - in.world_pos), 0.35) * wet;
+    }
     if (debug_view() != 0u) {
         // Terrain: keine Glätte/Metalligkeit/Spiegelung, AO = 1, keine Vertexfarbe; Normal Map nicht einzeln abrufbar
         var d = debug_in_default(in.world_pos, n, albedo);

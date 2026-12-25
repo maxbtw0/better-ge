@@ -188,6 +188,11 @@ impl FieldsConfig {
 /// Map-XML (enthält `<fields filename>`) und aufgelöster Pfad der fields.xml – gesucht im Ordner der i3d und bis
 /// zu zwei Ebenen darüber; relative Pfade gelten ab dem Mod-Ordner (mit `modDesc.xml`) bzw. dem Map-XML-Ordner.
 pub fn find_fields_config(map: &MapDocument) -> Option<(PathBuf, PathBuf)> {
+    find_map_config(map, "fields")
+}
+
+/// Wie [`find_fields_config`] für das Element `tag` der Map-XML (`<environment filename>` usw.).
+pub fn find_map_config(map: &MapDocument, tag: &str) -> Option<(PathBuf, PathBuf)> {
     let i3d = map.path()?;
     let mut dir = i3d.parent()?.to_path_buf();
     for _ in 0..3 {
@@ -203,7 +208,7 @@ pub fn find_fields_config(map: &MapDocument) -> Option<(PathBuf, PathBuf)> {
                 if doc.tag(doc.root()) != "map" {
                     continue;
                 }
-                let Some(f) = doc.find(doc.root(), "fields") else { continue };
+                let Some(f) = doc.find(doc.root(), tag) else { continue };
                 let Some(name) = doc.get(f, "filename") else { continue };
                 return Some((x.clone(), resolve_config_path(map.path_config(), &x, &name)));
             }
@@ -213,7 +218,7 @@ pub fn find_fields_config(map: &MapDocument) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn resolve_config_path(paths: &PathConfig, map_xml: &Path, name: &str) -> PathBuf {
+pub(crate) fn resolve_config_path(paths: &PathConfig, map_xml: &Path, name: &str) -> PathBuf {
     if name.starts_with("$data") || Path::new(name).is_absolute() {
         return paths.resolve(Path::new(""), name);
     }

@@ -432,3 +432,49 @@ fn grid_axes_stay_on_their_projected_position_for_every_camera_rotation() {
         }
     }
 }
+
+/// Einfarbiges Umgebungsbild als BC6H (Modus 11, beide Endpunkte gleich; `level` = 10-Bit-Wert je Kanal).
+fn plain_probe(level: u32) -> render::assets::dds::CubeMap {
+    let l = level as u128 & 1023;
+    let block = 3 | l << 5 | l << 15 | l << 25 | l << 35 | l << 45 | l << 55;
+    let mips = (0..6).map(|m| {
+        let n = (256usize >> m).div_ceil(4);
+        block.to_le_bytes().repeat(n * n)
+    });
+    render::assets::dds::CubeMap { size: 256, faces: vec![mips.collect(); 6] }
+}
+
+/// Umgebungsvorschau: ohne sie bleibt das Bild gleich, auch nachdem sie an war; Umgebungsbild, Belichtung und Regen wirken.
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn day_preview_changes_the_image_and_leaves_no_trace() {
+    use render::day::DayPreview;
+    let g = gpu();
+    let mut r = SceneRenderer::new(&g.device, &g.queue, render::RendererConfig { sample_count: 4, ..Default::default() });
+    let mut target = RenderTarget::new(&g.device, [SIZE, SIZE], 4);
+    let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
+    let off = RenderSettings { show_axes: false, ..Default::default() };
+    let before = frame(&g, &mut r, &mut target, &blitter, off);
+    r.blend_day_probes(&g.device, &g.queue, &[(7, 1.0)]);
+    assert!(!r.has_day_probe(7));
+
+    r.add_day_probe(&g.device, &g.queue, 1, &plain_probe(300)).unwrap();
+    r.add_day_probe(&g.device, &g.queue, 2, &plain_probe(420)).unwrap();
+    let night = |exposure| DayPreview { exposure, sun: (Vec3::NEG_Y, 0.0), clear_sky: 0.0, ..Default::default() };
+    let sky = |r: &mut SceneRenderer, target: &mut RenderTarget, mix: &[(u64, f32)], day| {
+        r.blend_day_probes(&g.device, &g.queue, mix);
+        pixel(&frame(&g, r, target, &blitter, RenderSettings { day: Some(day), ..off }), 32, 4)[1] as i32
+    };
+    let dark = sky(&mut r, &mut target, &[(1, 1.0)], night(1.0));
+    let mixed = sky(&mut r, &mut target, &[(1, 0.5), (2, 0.5)], night(1.0));
+    let bright = sky(&mut r, &mut target, &[(2, 1.0)], night(1.0));
+    assert!(dark < mixed && mixed < bright, "{dark} {mixed} {bright}");
+    assert!(sky(&mut r, &mut target, &[(1, 1.0)], night(4.0)) > dark + 10);
+    let rain = DayPreview { rain: (Vec3::new(0.0, -9.0, 0.0), 1.0), ..night(4.0) };
+    let wet = frame(&g, &mut r, &mut target, &blitter, RenderSettings { day: Some(rain), ..off });
+    let dry = frame(&g, &mut r, &mut target, &blitter, RenderSettings { day: Some(night(4.0)), ..off });
+    assert!(wet.iter().zip(&dry).filter(|(a, b)| a != b).count() > 100, "Regen sichtbar");
+
+    r.blend_day_probes(&g.device, &g.queue, &[]);
+    assert!(before == frame(&g, &mut r, &mut target, &blitter, off), "Vorschau aus: gleiches Bild wie zuvor");
+}

@@ -41,6 +41,7 @@ pub use math::{perspective_reverse_z, CameraParams, CameraUniform, DrawCommand, 
 pub use mesh::{MeshData, MeshError, OwnedMesh};
 pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
+pub mod day;
 mod environment;
 pub mod gsl;
 pub mod gslc;
@@ -239,6 +240,11 @@ fn helper(in: I) -> u32 { return in.i; }
                 }
             }
         }
+    }
+
+    #[test]
+    fn day_blend_shader_is_valid() {
+        validate(include_str!("shaders/day_blend.wgsl"));
     }
 
     #[test]

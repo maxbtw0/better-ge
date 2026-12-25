@@ -216,3 +216,44 @@ fn the_scene_is_untouched() {
     assert!(g.scene.update_instances(&[1], &moved));
     assert!(before != shot(&mut g));
 }
+
+/// Einfarbiges Umgebungsbild als BC6H (Modus 11, beide Endpunkte gleich).
+fn plain_probe(level: u128) -> render::assets::dds::CubeMap {
+    let block = (0..6).fold(3u128, |b, k| b | level << (5 + 10 * k));
+    let mips = (0..6).map(|m| {
+        let n = (256usize >> m).div_ceil(4);
+        block.to_le_bytes().repeat(n * n)
+    });
+    render::assets::dds::CubeMap { size: 256, faces: vec![mips.collect(); 6] }
+}
+
+/// Uhrzeit, Wetter, Nebel, Belichtung und Farbstimmung der Umgebungsvorschau ändern ein Icon nicht, und sie gelten danach weiter.
+#[test]
+#[ignore = "benötigt wgpu-Adapter"]
+fn the_environment_preview_does_not_change_icons() {
+    let mut g = gpu();
+    let scene = [block(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(2.0))];
+    g.scene.set_scene_instances(&scene);
+    let v = IconView { shadow: Some(0.5), ..Default::default() };
+    let plain = g.draw(&scene, &v, 256).unwrap();
+
+    g.scene.add_day_probe(&g.device, &g.queue, 1, &plain_probe(420)).unwrap();
+    g.scene.blend_day_probes(&g.device, &g.queue, &[(1, 1.0)]);
+    let day = render::day::DayPreview {
+        exposure: 6.0,
+        grading: [[0.4, 1.6, 0.7, 1.0]; 12],
+        season: 2.0,
+        clear_sky: 0.0,
+        fog: (0.05, 200.0),
+        sun: (Vec3::NEG_Y, 0.0),
+        rain: (Vec3::new(0.0, -9.0, 0.0), 1.0),
+        ..Default::default()
+    };
+    g.scene.settings.day = Some(day);
+    g.scene.settings.weather = [1.0, 1.0, 1.0, 0.0];
+    g.scene.settings.sun_color = Vec3::new(0.1, 0.1, 0.4);
+    let settings = g.scene.settings;
+    let shown = g.draw(&scene, &v, 256).unwrap();
+    assert!(plain.pixels == shown.pixels, "Umgebungsvorschau färbt das Icon");
+    assert_eq!(g.scene.settings, settings);
+}

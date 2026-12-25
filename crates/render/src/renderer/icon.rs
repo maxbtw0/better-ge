@@ -201,6 +201,7 @@ fn aligned(size: u32, max: u32) -> u32 {
 /// Was beim Zeichnen des Icons von der Szene beiseitegelegt wird.
 struct Saved {
     settings: RenderSettings,
+    day_probes: bool,
     lights: std::sync::Arc<Vec<crate::lights::LocalLight>>,
     lines: [Option<(wgpu::Buffer, u32)>; 2],
     viewport_height: u32,
@@ -275,9 +276,12 @@ impl SceneRenderer {
     fn swap_in(&mut self, device: &wgpu::Device, icon: &mut IconTarget) -> Saved {
         icon.swap(self);
         self.cull_dirty = true;
+        // Spiegelungen und Umgebungslicht immer vom Standardbild, nicht von der Uhrzeit der Umgebungsvorschau
+        let day_probes = std::mem::take(&mut self.day_probes);
         self.rebind_frame(device);
         Saved {
             settings: self.settings,
+            day_probes,
             lights: std::mem::take(&mut self.lights),
             lines: [self.scene_lines.take(), self.overlay_lines.take()],
             viewport_height: self.viewport_height,
@@ -290,6 +294,7 @@ impl SceneRenderer {
     fn swap_back(&mut self, device: &wgpu::Device, icon: &mut IconTarget, s: Saved) {
         icon.swap(self);
         self.settings = s.settings;
+        self.day_probes = s.day_probes;
         self.lights = s.lights;
         let [scene, overlay] = s.lines;
         (self.scene_lines, self.overlay_lines) = (scene, overlay);

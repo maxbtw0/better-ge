@@ -174,7 +174,11 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let beta = 0.0703125 / fog;
     let optical_depth = depth * max(mat.water_fog_depth.z, 0.0) / max(mat.water_fog_depth.x, 0.01);
     let transmission = exp(-beta * optical_depth);
-    let scattering = fog * mat.water_fog_depth.w * (1.0 - transmission);
+    var scattering = fog * mat.water_fog_depth.w * (1.0 - transmission);
+    if (env_on()) {
+        // Die Wasserfarbe ist für volles Tageslicht (Beleuchtung 1) angegeben.
+        scattering *= sky_ambient(vec3f(0.0, 1.0, 0.0)) + cam.sun_color.rgb * cam.sun_dir.w * max(cam.sun_dir.y, 0.0);
+    }
     let underwater = mix(floor_color, floor_color * transmission + scattering, clamp(depth * mat.water_fog_depth.y, 0.0, 1.0));
     let fresnel = 0.0204 + 0.9796 * pow(1.0 - clamp(dot(view, normal), 0.0, 1.0), 5.0);
     let shore = clamp(distance_in_water * mat.water_surface.z, 0.0, 1.0);
@@ -186,7 +190,7 @@ fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
     var color = mix(original, effect, clamp(mat.water_surface.w, 0.0, 1.0));
     if (in.selected != 0u && cam.selection.w > 0.5) {
-        color = mix(color, cam.selection.rgb, 0.4);
+        color = mix(color, cam.selection.rgb / cam.env.y, 0.4);
     }
     return vec4<f32>(color, 1.0);
 }

@@ -133,6 +133,7 @@ pub struct BetterGeApp {
     force_instance_upload: bool,
     /// terrainDecal-Projektionen neu aufbauen (Darstellungsoption geändert).
     decals_dirty: bool,
+    environment: crate::environment::EnvironmentPreview,
     /// Einzelne Projektionen, die nach einer Bewegung neu aufs Terrain gelegt werden.
     decal_queue: crate::terrain_decals::DecalQueue,
     /// Kamera aus der Kommandozeile (wird nach dem ersten Laden statt `persp` gesetzt).
@@ -234,6 +235,7 @@ impl BetterGeApp {
                     rs
                 },
                 scene_lights: Default::default(),
+                light_conditions: None,
                 light_nodes: Default::default(),
                 has_wgpu,
                 stats: Default::default(),
@@ -276,6 +278,7 @@ impl BetterGeApp {
             asset_browser: crate::panels::asset_browser::AssetBrowserState::with_settings(config.assets.clone()),
             icons: crate::panels::icons::IconsState::new(config.icons.clone()),
             mesh_viewer: crate::panels::mesh_viewer::MeshViewerState::new(cc.wgpu_render_state.clone()),
+            environment: Default::default(),
         };
         tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
 
@@ -315,6 +318,7 @@ impl BetterGeApp {
             vertex_check: Default::default(),
             force_instance_upload: false,
             decals_dirty: false,
+            environment: Default::default(),
             decal_queue: Default::default(),
             start_camera,
             active_camera: Default::default(),
@@ -365,6 +369,9 @@ impl BetterGeApp {
         self.config.transform_guides = v.transform_guides;
         self.config.camera = v.camera;
         self.config.read_from_render(&v.render_settings);
+        if let Some(o) = &self.panels.open {
+            self.config.environment = Some(o.map.environment().preview.clone());
+        }
         self.config.show_polycount = v.show_polycount;
         self.config.gizmo = v.gizmo;
         self.config.view = v.view;
@@ -1155,6 +1162,7 @@ impl BetterGeApp {
         let dragging = self.panels.viewport.gizmo_drag.is_some() || self.panels.viewport.modal_transform.is_some();
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         crate::panels::animation::tick(&mut self.panels.animation, self.panels.open.as_mut(), dragging, dt, ctx);
+        self.panels.environment.tick(self.panels.open.as_mut(), dt, ctx);
         let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
@@ -1204,13 +1212,36 @@ impl BetterGeApp {
 
     // ------------------------------------------------------------------ Datei
 
+    /// Bearbeitete Voreinstellungen der environment.xml. Sie gehören nicht zur Map und kommen nur auf Verlangen in die Datei.
+    fn environment_dirty(&self) -> bool {
+        self.panels.open.as_ref().is_some_and(|o| o.map.environment().is_dirty() && o.map.environment().can_save())
+    }
+
+    fn save_environment(&mut self) -> bool {
+        if !self.environment_dirty() {
+            return true;
+        }
+        let Some(o) = self.panels.open.as_mut() else { return true };
+        match o.map.save_environment() {
+            Ok(p) => {
+                tracing::info!(success = true, "Umgebung gespeichert: {}", p.display());
+                true
+            }
+            Err(e) => {
+                tracing::error!("Umgebung nicht gespeichert: {e}");
+                self.error_dialog = Some(e.to_string());
+                false
+            }
+        }
+    }
+
     fn is_modified(&self) -> bool {
         self.panels.open.as_ref().is_some_and(|o| o.map.is_modified() || o.fields_config.is_dirty())
     }
 
     /// Führt eine Aktion aus – bei ungespeicherten Änderungen erst nach Rückfrage.
     fn request(&mut self, ctx: &egui::Context, action: PendingAction) {
-        if self.is_modified() {
+        if self.is_modified() || self.environment_dirty() {
             self.confirm = Some(action);
         } else {
             self.perform(ctx, action);
@@ -1281,8 +1312,9 @@ impl BetterGeApp {
     /// Setzt eine geladene (oder neue, `path = None`) Map ein.
     fn install(&mut self, frame: &eframe::Frame, loaded: LoadedMap, path: Option<&Path>) {
         self.panels.icons = crate::panels::icons::IconsState::new(self.panels.icons.settings.clone());
-        let LoadedMap { map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
+        let LoadedMap { mut map, geometry, table, mut sync, terrain, timings, initial_decals, arena } = loaded;
         self.arena_hint = arena;
+        map.environment_mut().preview = self.config.environment();
         let mut terrain_cpu = None;
         let t = std::time::Instant::now();
         let terrain_state = sync.terrain.and_then(|n| Some((map.world_matrix(n)?, map.is_visible(n))));
@@ -1345,12 +1377,8 @@ impl BetterGeApp {
             map.attach_shared_heightmap(t.heights.clone());
         }
         self.active_camera = install_camera(&mut map, &mut self.panels.viewport.camera);
-        if let Some([x, y, z, yaw, pitch]) = self.start_camera.take() {
-            let c = &mut self.panels.viewport.camera;
-            c.position = scene::glam::Vec3::new(x, y, z);
-            c.yaw = yaw.to_radians();
-            c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
-            c.roll = 0.0;
+        if let Some(c) = self.start_camera.take() {
+            self.place_camera(c);
         }
         self.panels.scenegraph.reset();
         self.panels.object_clipboard = None;
@@ -1948,6 +1976,9 @@ impl BetterGeApp {
             let projected = res.scene.terrain().is_some();
             slots.extend(o.sync.apply_decal_visibility(projected, self.config.hide_decal_meshes));
         }
+        let environment = self.environment.update(o, &mut self.panels.viewport, rs, res, self.panels.environment.playing);
+        self.decals_dirty |= environment.iter().any(|&s| o.sync.slot_decal[s as usize].is_some());
+        slots.extend(environment);
         let highlighted = o.sync.sync_selection(&o.map);
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
@@ -2025,6 +2056,14 @@ impl BetterGeApp {
         ctx.request_repaint();
     }
 
+    fn place_camera(&mut self, [x, y, z, yaw, pitch]: [f32; 5]) {
+        let c = &mut self.panels.viewport.camera;
+        c.position = scene::glam::Vec3::new(x, y, z);
+        c.yaw = yaw.to_radians();
+        c.pitch = pitch.to_radians().clamp(-1.55, 1.55);
+        c.roll = 0.0;
+    }
+
     /// Eingabeskript (nur mit `--ui-script`): Bilder speichern, am Ende beenden.
     fn run_ui_script(&mut self, ctx: &egui::Context) {
         if self.ui_script.is_none() {
@@ -2047,6 +2086,8 @@ impl BetterGeApp {
             crate::ui_script::Request::None => {}
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
             crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
+            crate::ui_script::Request::Python(code) => self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)),
+            crate::ui_script::Request::Camera(c) => self.place_camera(c),
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2331,7 +2372,7 @@ impl BetterGeApp {
             match choice {
                 Some(0) => {
                     self.confirm = None;
-                    if self.save(false) {
+                    if (!self.is_modified() || self.save(false)) && self.save_environment() {
                         self.perform(ctx, action);
                     }
                 }
@@ -2572,7 +2613,7 @@ impl eframe::App for BetterGeApp {
         }
 
         // Schließen: bei ungespeicherten Änderungen nachfragen
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_modified() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (self.is_modified() || self.environment_dirty()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.settings_window = None;
             self.confirm = Some(PendingAction::Close);
@@ -2713,8 +2754,15 @@ impl eframe::App for BetterGeApp {
 }
 
 /// Lichter der Szene in den Viewport übernehmen (siehe [`apply_lighting`]).
-fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::MapDocument) {
-    let lights = map.scene_lights();
+pub fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene::MapDocument) {
+    let mut lights = map.scene_lights();
+    let environment = map.environment();
+    let now = environment.preview.enabled.then(|| environment.conditions());
+    vp.light_conditions = now;
+    if now.is_some() {
+        // Straßenlaternen brennen nur nachts. Ohne Vorschau bleiben wie bisher alle Lichter an.
+        lights.local.retain(|l| crate::render_sync::condition(map, l.node, now) == crate::render_sync::Condition::Met);
+    }
     let mut nodes = std::collections::HashSet::new();
     for &n in &lights.nodes {
         let mut cur = Some(n);
