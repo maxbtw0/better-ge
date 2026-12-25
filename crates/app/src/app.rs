@@ -24,6 +24,9 @@ use crate::viewport_render::{self, ViewportResources};
 use crate::workspace::{ClosedPlace, Preset, Tab, TabLocation, WorkspaceLayout};
 use crate::APP_NAME;
 
+/// Name des eingebauten Skripts hinter „Auf Terrain setzen“.
+const PLACE_ON_TERRAIN: &str = "Place Objects on Terrain";
+
 mod view_menu;
 mod replace;
 pub mod transfer;
@@ -121,6 +124,7 @@ pub struct BetterGeApp {
     show_controls_help: bool,
     show_about: bool,
     scripts: crate::scripts::ScriptList,
+    toolbar_icons: crate::toolbar_icons::IconCache,
     load_job: Option<LoadJob>,
     /// Rückfrage wegen ungespeicherter Änderungen.
     confirm: Option<PendingAction>,
@@ -325,6 +329,7 @@ impl BetterGeApp {
             show_controls_help: false,
             show_about: false,
             scripts: crate::scripts::ScriptList::default(),
+            toolbar_icons: Default::default(),
             load_started: Some(started),
             load_job,
             confirm: None,
@@ -463,18 +468,25 @@ impl BetterGeApp {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        // Skripte nur einlesen, wenn welche angeheftet sind.
+        let pinned = self.config.toolbar.items.iter().any(|i| matches!(i, crate::toolbar::ToolbarItem::Script(_)));
+        let scripts = if pinned { self.script_entries() } else { Vec::new() };
         let open = self.panels.open.as_ref();
+        let v = &self.panels.viewport;
         let tctx = crate::toolbar::ToolbarContext {
             loading: self.load_job.is_some(),
             has_map: open.is_some(),
             undo: open.and_then(|o| o.map.undo_label()).map(str::to_string),
             redo: open.and_then(|o| o.map.redo_label()).map(str::to_string),
-            gizmo: self.panels.viewport.gizmo,
-            brush: self.panels.viewport.brush.active.then_some(self.panels.viewport.brush.cfg.tab),
+            gizmo: v.gizmo,
+            brush: v.brush.active.then_some(v.brush.cfg.tab),
             has_selection: open.is_some_and(|o| !o.map.selection.is_empty()),
             transfer: self.transfer.is_some(),
+            wireframe: v.render_settings.wireframe,
+            supports_wireframe: v.supports_wireframe,
+            collisions: v.view.show.physics,
         };
-        let Some(item) = crate::toolbar::show(ui, &self.config.toolbar.items, &tctx, &self.config.keybinds) else { return };
+        let Some(item) = crate::toolbar::show(ui, &self.config.toolbar, &tctx, &self.config.keybinds, &scripts, &mut self.toolbar_icons) else { return };
         use crate::toolbar::ToolbarItem as T;
         match item {
             T::New => self.request(ui.ctx(), PendingAction::New),
@@ -488,6 +500,33 @@ impl BetterGeApp {
             T::Undo => self.undo_redo(true),
             T::Redo => self.undo_redo(false),
             T::TransferAttributes => self.toggle_transfer(),
+            T::Duplicate => self.panels.edit_objects(ui.ctx(), ObjectEdit::Duplicate),
+            T::Group => self.group_selection(),
+            T::PlaceOnTerrain => {
+                let script = scripting::builtin_scripts().into_iter().find(|s| s.name == PLACE_ON_TERRAIN);
+                self.run_script(&script.expect("eingebautes Skript"));
+            }
+            T::Script(key) => {
+                if let Some(entry) = scripts.iter().find(|s| s.key == key) {
+                    self.run_script(&entry.script);
+                }
+            }
+            T::Blender => {
+                let selection = self.panels.open.as_ref().is_some_and(|o| !o.map.selection.is_empty());
+                self.open_in_blender(ui.ctx(), selection);
+            }
+            T::Wireframe => {
+                let s = &mut self.panels.viewport.render_settings;
+                s.wireframe = !s.wireframe;
+                ui.ctx().request_repaint();
+                self.persist();
+            }
+            T::Collisions => {
+                let show = &mut self.panels.viewport.view.show;
+                show.physics = !show.physics;
+                ui.ctx().request_repaint();
+                self.persist();
+            }
             item if item.brush_tab().is_some() => {
                 let tab = item.brush_tab().expect("geprüft");
                 let was_open = self.layout.is_open(Tab::TerrainBrushes);
@@ -501,10 +540,24 @@ impl BetterGeApp {
                 }
             }
             item => {
-                if crate::toolbar::apply_gizmo(item, &mut self.panels.viewport.gizmo) {
+                if crate::toolbar::apply_gizmo(&item, &mut self.panels.viewport.gizmo) {
                     self.persist();
                 }
             }
+        }
+    }
+
+    fn script_entries(&mut self) -> Vec<crate::toolbar_icons::ScriptEntry> {
+        let (standard, user) = self.scripts.get();
+        crate::toolbar_icons::script_entries(standard, user)
+    }
+
+    /// Legt die Auswahl in eine neue Transform Group und startet das Umbenennen.
+    fn group_selection(&mut self) {
+        let Some(open) = &mut self.panels.open else { return };
+        match open.map.group_nodes(&open.map.selection.nodes().to_vec(), "Group") {
+            Ok(_) => self.panels.scenegraph.request_rename = true,
+            Err(e) => tracing::error!("Gruppieren: {e}"),
         }
     }
 
@@ -809,6 +862,8 @@ impl BetterGeApp {
         if ui.button(format!("{} Einstellungen…", icons::GEAR)).clicked() {
             self.sync_config();
             let mut window = SettingsWindow::new(&self.config);
+            window.scripts = self.script_entries();
+            self.toolbar_icons = Default::default();
             if let Some(o) = &self.panels.open {
                 window.terrain_layers = o.terrain_tex.layers.as_ref().map(|l| l.layers.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
                 window.auto_layer = window.terrain_layers.get(o.terrain_tex.fallback_index("")).cloned();
@@ -825,13 +880,7 @@ impl BetterGeApp {
         let group = ui
             .add_enabled(has_nodes, egui::Button::new(format!("{} Gruppieren", icons::FOLDER_PLUS)))
             .on_hover_text("Legt die Auswahl in eine neue Transform Group");
-        if group.clicked() {
-            match map.group_nodes(&map.selection.nodes().to_vec(), "Group") {
-                Ok(_) => self.panels.scenegraph.request_rename = true,
-                Err(e) => tracing::error!("Gruppieren: {e}"),
-            }
-            ui.close();
-        }
+        let grouped = group.clicked();
         let visible = !has_nodes || map.selection.nodes().iter().any(|&n| map.is_node(n) && map.own_visibility(n));
         let button = egui::Button::new(format!("{} {}", icons::EYE, if visible { "Ausblenden" } else { "Einblenden" }));
         let button = if visible { button.shortcut_text(self.config.keybinds.text(Command::Hide)) } else { button };
@@ -857,6 +906,10 @@ impl BetterGeApp {
             .on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus");
         if freeze.clicked() {
             self.panels.scenegraph.request = Some(crate::panels::scenegraph::Request::Freeze);
+            ui.close();
+        }
+        if grouped {
+            self.group_selection();
             ui.close();
         }
     }

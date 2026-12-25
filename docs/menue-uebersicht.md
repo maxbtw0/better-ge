@@ -113,7 +113,11 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 
 **Werkzeugleiste (Standard):** Neue I3D, Öffnen, Speichern, Speichern unter · Rückgängig, Wiederholen ·
 Transformieren (alles, Verschieben, Drehen, Skalieren), Achsen Objekt/Welt, Raster, Attribute übertragen ·
-Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung
+Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung · Duplizieren, Gruppieren,
+Auf Terrain setzen · Wireframe, Kollisionen, In Blender öffnen
+
+Unter Einstellungen → Werkzeugleiste lassen sich außerdem Skripte anheften und je Eintrag ein Icon wählen
+(mitgelieferte Symbole oder eigene PNGs aus dem Ordner `icons` neben der EXE).
 
 **Rechtsklick im Scenegraph:** Umbenennen, Aus-/Einblenden, Mit Kindern einblenden, Fokussieren,
 Alles aufklappen · Duplizieren, Kopieren, Einfügen · Gruppieren, Auf oberste Ebene verschieben, Freeze Transformations…, Material kopieren,

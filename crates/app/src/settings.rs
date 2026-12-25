@@ -12,6 +12,7 @@ use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
 use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ViewportBackground, ACCENTS, FONT_SIZES};
 use crate::gizmo::{GizmoMode, GizmoSettings, GizmoSpace};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
+use crate::toolbar_icons::{self, Icon, IconCache, ScriptEntry, FILE, SYMBOL, SYMBOLS};
 use crate::view_options::{ProfileValues, QualityProfile};
 
 mod keyboard;
@@ -191,7 +192,7 @@ impl Page {
             Page::Scene => "Materialien, Terrain, Feldboden, Foliage und die Vorschau der Placeable-Shader.",
             Page::Graphics => "Renderer, Qualitätsprofil, Schatten, Texturen und Bildwiederholung.",
             Page::Paths => "Wo das Basisspiel installiert ist. Daraus ergeben sich `$data` und der Shader-Ordner.",
-            Page::Toolbar => "Inhalt und Reihenfolge der Leiste unter dem Menü.",
+            Page::Toolbar => "Inhalt, Reihenfolge und Icons der Leiste unter dem Menü. Skripte lassen sich als Buttons anheften.",
             Page::Keybinds => "Kürzel anklicken und die neue Taste oder Kombination drücken.",
         }
     }
@@ -224,6 +225,9 @@ pub struct SettingsWindow {
     /// Terrain-Layer der offenen Map (für „Standard-Layer ohne Gewicht“) und der automatisch gewählte.
     pub terrain_layers: Vec<String>,
     pub auto_layer: Option<String>,
+    /// Skripte, die sich an die Werkzeugleiste heften lassen.
+    pub scripts: Vec<ScriptEntry>,
+    icons: IconCache,
     /// Vom Inhalt ausgelöste Aktion (z. B. Neu laden).
     pending: Option<Action>,
 }
@@ -246,6 +250,8 @@ impl SettingsWindow {
             save_error: None,
             terrain_layers: Vec::new(),
             auto_layer: None,
+            scripts: Vec::new(),
+            icons: IconCache::default(),
             pending: None,
         }
     }
@@ -981,23 +987,91 @@ impl SettingsWindow {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        let tb = &mut self.draft.toolbar;
+        let Self { draft, scripts, icons: cache, .. } = self;
+        let tb = &mut draft.toolbar;
         card(ui, theme, "Anzeige", |ui| {
             toggle_row(ui, theme, &mut tb.visible, "Werkzeugleiste anzeigen", "Nicht mögliche Aktionen werden in der Leiste ausgegraut.");
         });
-        let (mut shift, mut remove, mut add) = (None, None, None);
-        let item_row = |ui: &mut egui::Ui, item: ToolbarItem| {
-            if item == ToolbarItem::Separator {
-                ui.label(RichText::new("──── Trenner").color(theme.text_weak.c()));
-            } else {
-                ui.label(RichText::new(item.icon()).size(theme.font_size + 3.0).color(theme.accent_text()));
-                ui.label(item.label());
+        card(ui, theme, "Eigene Icons", |ui| {
+            ui.label(RichText::new("PNG-Dateien (am besten quadratisch, z. B. 64 × 64) in den Icon-Ordner legen und dann beim Eintrag über den Icon-Button wählen.").small().color(theme.text_weak.c()));
+            ui.horizontal(|ui| {
+                if ui.button(format!("{} Icon-Ordner öffnen", icons::FOLDER_OPEN)).clicked() {
+                    match toolbar_icons::open_user_dir() {
+                        Ok(dir) => tracing::info!("Icon-Ordner: {}", dir.display()),
+                        Err(e) => tracing::error!("Icon-Ordner: {e}"),
+                    }
+                }
+                if ui.button(format!("{} Neu einlesen", icons::ARROWS_CLOCKWISE)).on_hover_text("Nach dem Ändern einer Datei").clicked() {
+                    *cache = IconCache::default();
+                }
+            });
+        });
+        let (mut shift, mut remove, mut add, mut choose) = (None, None, None, None);
+        // Icon-Button (öffnet die Auswahl) und Beschriftung eines Eintrags.
+        let mut item_row = |ui: &mut egui::Ui, tb: &ToolbarConfig, item: &ToolbarItem, choose: &mut Option<(String, Option<String>)>| {
+            if *item == ToolbarItem::Separator {
+                ui.label(RichText::new(format!("{}  Trenner", icons::LINE_VERTICAL)).color(theme.text_weak.c()));
+                return;
             }
+            let size = theme.font_size + 3.0;
+            let button = match cache.resolve(ui.ctx(), tb, item) {
+                Icon::Glyph(glyph) => egui::Button::new(RichText::new(glyph).size(size).color(theme.accent_text())),
+                Icon::Image(texture) => egui::Button::image(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(size, size))),
+            };
+            let picker = egui::containers::menu::MenuButton::from_button(button.min_size(egui::vec2(28.0, 0.0))).ui(ui, |ui| {
+                ui.set_max_width(300.0);
+                let key = item.key();
+                if ui.button("Standardsymbol").clicked() {
+                    *choose = Some((key.clone(), None));
+                    ui.close();
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    for (name, glyph) in SYMBOLS {
+                        if ui.button(RichText::new(*glyph).size(size)).on_hover_text(*name).clicked() {
+                            *choose = Some((key.clone(), Some(format!("{SYMBOL}{name}"))));
+                            ui.close();
+                        }
+                    }
+                });
+                let files = toolbar_icons::user_dir().map(|d| toolbar_icons::files_in(&d)).unwrap_or_default();
+                if !files.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        for file in files {
+                            let reference = format!("{FILE}{file}");
+                            let image = cache.resolve_in(ui.ctx(), toolbar_icons::user_dir().as_deref(), Some(&reference));
+                            let button = match &image {
+                                Some(Icon::Image(t)) => egui::Button::image_and_text(egui::Image::new(t).fit_to_exact_size(egui::vec2(size, size)), file.as_str()),
+                                _ => egui::Button::new(file.as_str()),
+                            };
+                            if ui.add(button).clicked() {
+                                *choose = Some((key.clone(), Some(reference)));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+            picker.0.on_hover_text("Icon wählen");
+            match item {
+                ToolbarItem::Script(key) => match scripts.iter().find(|s| s.key == *key) {
+                    Some(s) => ui.label(&s.script.name).on_hover_text(&s.script.description),
+                    None => ui.label(RichText::new(format!("{key} (nicht gefunden)")).color(theme.text_weak.c())),
+                },
+                item => ui.label(item.label()),
+            };
+        };
+        let plus_row = |ui: &mut egui::Ui| {
+            ui.set_min_height(ui.spacing().interact_size.y + 4.0);
+            let clicked = ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked();
+            ui.add_space(4.0);
+            clicked
         };
         ui.columns(2, |cols| {
             let count = tb.items.len();
             card(&mut cols[0], theme, "In der Leiste", |ui| {
-                for (i, &item) in tb.items.iter().enumerate() {
+                for (i, item) in tb.items.iter().enumerate() {
                     ui.push_id(("toolbar-item", i), |ui| {
                         ui.horizontal(|ui| {
                             ui.set_min_height(ui.spacing().interact_size.y + 4.0);
@@ -1011,7 +1085,7 @@ impl SettingsWindow {
                                 shift = Some((i, 1));
                             }
                             ui.add_space(4.0);
-                            item_row(ui, item);
+                            item_row(ui, tb, item, &mut choose);
                         });
                     });
                 }
@@ -1021,18 +1095,34 @@ impl SettingsWindow {
             });
             card(&mut cols[1], theme, "Verfügbar", |ui| {
                 for item in tb.available() {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(ui.spacing().interact_size.y + 4.0);
-                        if ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked() {
-                            add = Some(item);
-                        }
-                        ui.add_space(4.0);
-                        item_row(ui, item);
+                    ui.push_id(("toolbar-available", item.key()), |ui| {
+                        ui.horizontal(|ui| {
+                            if plus_row(ui) {
+                                add = Some(item.clone());
+                            }
+                            item_row(ui, tb, &item, &mut choose);
+                        });
                     });
                 }
                 ui.add_space(8.0);
                 if ui.add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
                     *tb = ToolbarConfig::default();
+                }
+            });
+            card(&mut cols[1], theme, "Skripte", |ui| {
+                for entry in scripts.iter() {
+                    let item = ToolbarItem::Script(entry.key.clone());
+                    if tb.items.contains(&item) {
+                        continue;
+                    }
+                    ui.push_id(("toolbar-script", &entry.key), |ui| {
+                        ui.horizontal(|ui| {
+                            if plus_row(ui) {
+                                add = Some(item.clone());
+                            }
+                            ui.label(&entry.script.name).on_hover_text(&entry.script.description);
+                        });
+                    });
                 }
             });
         });
@@ -1044,6 +1134,12 @@ impl SettingsWindow {
         }
         if let Some(item) = add {
             tb.add(item);
+        }
+        if let Some((key, reference)) = choose {
+            match reference {
+                Some(reference) => tb.icons.insert(key, reference),
+                None => tb.icons.remove(&key),
+            };
         }
     }
 

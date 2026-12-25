@@ -70,6 +70,7 @@ Section "${APP}" SecApp
   RMDir /r "$INSTDIR\${PYDIR}"
   File /r "${STAGE}\*.*"
   CreateDirectory "$INSTDIR\scripts"
+  CreateDirectory "$INSTDIR\icons"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\betterGE.exe"
 
@@ -90,7 +91,7 @@ Section "Desktop-Verknüpfung" SecDesktop
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\betterGE.exe"
 SectionEnd
 
-; Entfernt nur Installiertes. Eigene Skripte (scripts\) und Einstellungen (%APPDATA%\bettereditor) bleiben.
+; Entfernt nur Installiertes. Eigene Skripte (scripts\), Icons (icons\) und Einstellungen (%APPDATA%\bettereditor) bleiben.
 Section "Uninstall"
   !insertmacro CheckNotRunning
   Delete "$INSTDIR\betterGE.exe"
@@ -104,6 +105,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\${PYDIR}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\scripts"
+  RMDir "$INSTDIR\icons"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"

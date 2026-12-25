@@ -89,6 +89,7 @@ mod textures;
 mod test_runner;
 mod theme;
 mod toolbar;
+mod toolbar_icons;
 mod viewport_render;
 mod view_options;
 mod ui_script;
