@@ -84,6 +84,7 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 - Weiche Schatten umschalten
 
 ### Skripte
+- Script Editor öffnen
 - Standardskripte ▸
   - Splines ▸ Align Spline to Collision, Fence and Power Line, Paint by Spline, Parallel Spline,
     Place Objects along Spline, River from Spline, Simplify Spline, Terrain Height by Spline
@@ -94,7 +95,7 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 
 ### Fenster
 - Viewport, Scenegraph, Attributes, Material, Materialliste, Mesh-Viewer, Asset Browser, Animation,
-  Mod-Daten, Icons, Log, Python-Konsole
+  Mod-Daten, Icons, Log, Python-Konsole, Script Editor
 - Map ▸ Field Toolkit, Road Toolkit, Terrain Brushes, Prozedurale Platzierung, Ground Textures,
   Foliage Layers, Umgebung, Map-Prüfung, Placeables der Map
 - Fahrzeug ▸ Config-Preview

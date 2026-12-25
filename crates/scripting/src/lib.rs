@@ -15,6 +15,7 @@
 //! Die EXE linkt gegen `python3.dll` (stabile ABI, jedes Python >= 3.8): Python muss installiert und im PATH sein.
 
 mod api;
+pub mod editor;
 pub mod ui;
 
 use std::path::{Path, PathBuf};

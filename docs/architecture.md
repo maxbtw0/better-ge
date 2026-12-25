@@ -94,6 +94,10 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   Splines, Objekte und Eigenschaften, Materialien). `help(ge.sculptTerrain)` zeigt die Parameter in der Konsole.
   Ein Aufruf wie `ge.paintFoliage(name, punkte, radius)` ist ein Strich: viele Punkte in einem Aufruf übergeben.
 - Das Log zeigt Editor-Meldungen. Unter **Fenster → Python-Konsole** öffnet sich eine eigene Sitzung mit `import betterGE as ge`. Enter führt die Eingabe aus, Umschalt+Enter fügt eine Zeile ein, Tab vervollständigt Namen und ↑/↓ durchsuchen den Verlauf. Jede erfolgreiche Eingabe mit Änderungen am Dokument bildet einen Undo-Schritt. Variablen bleiben auch beim Mapwechsel erhalten, Node-IDs müssen dann neu abgefragt werden.
+- **Script Editor** (Fenster und Menü „Skripte“): `crates/app/src/panels/script_editor.rs`, Tipphilfen und Einfärbung in
+  `script_editor/code.rs`. Syntaxprüfung und Vervollständigung laufen über das eingebettete Python
+  (`crates/scripting/src/editor.py`), ohne den bearbeiteten Code auszuführen: importiert werden nur `betterGE` und die
+  Standardbibliothek. Standardskripte sind nur lesbar und lassen sich als eigenes Skript kopieren.
 - Skriptfenster (Gegenstück zu `UIWindow`/`UIButton` im GE): `win = ge.Window("Titel", width=…, onClose=…)`, darin
   `label`, `button(text, onClick)`, `textArea`, `textField`, `checkbox`, `number`, `choice`, `separator` sowie die
   Container `row()`, `column()`, `group(titel)` und `footer()` (Fußleiste, Buttons rechts; `button(..., primary=True)`

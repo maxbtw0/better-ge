@@ -78,7 +78,7 @@ else:
     print("Kein passendes Fendt-Material gefunden")
 ```
 
-Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erscheinen unter **Skripte → Nutzerskripte**. Unterordner werden zu Untermenüs. Änderungen an der Szene fasst Better GE pro Skriptlauf zu einem Undo-Schritt zusammen.
+Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erscheinen unter **Skripte → Nutzerskripte**. Unterordner werden zu Untermenüs. Bearbeiten kannst du sie direkt im **Script Editor** (**Skripte → Script Editor öffnen**) mit Syntaxprüfung und Vervollständigung. Änderungen an der Szene fasst Better GE pro Skriptlauf zu einem Undo-Schritt zusammen.
 
 Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Zäune und Stromleitungen spannen](crates/scripting/scripts/Splines/fence_and_power_line.py) oder [entlang einer Spline malen](crates/scripting/scripts/Splines/paint_by_spline.py).
 

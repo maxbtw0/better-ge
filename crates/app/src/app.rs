@@ -234,6 +234,7 @@ impl BetterGeApp {
             textures,
             console: ConsoleState::new(logs),
             python: Default::default(),
+            script_editor: Default::default(),
             viewport: ViewportState {
                 camera: EditorCamera::default(),
                 nav: NavSettings { scheme: config.nav_scheme, speed: config.nav_speed, ..Default::default() },
@@ -866,6 +867,11 @@ impl BetterGeApp {
         let (standard, user) = self.scripts.get();
         let (standard, user) = (standard.clone(), user.clone());
         let mut run = None;
+        if ui.button(format!("{} Script Editor öffnen", icons::CODE)).on_hover_text("Skripte ansehen, schreiben und ausführen").clicked() {
+            self.show_tab(ui.ctx(), Tab::ScriptEditor);
+            ui.close();
+        }
+        ui.separator();
         ui.menu_button(format!("{} {}", icons::FOLDER, standard.name), |ui| script_folder_menu(ui, &standard, has_map, &mut run));
         ui.menu_button(format!("{} {}", icons::FOLDER, user.name), |ui| {
             if user.is_empty() {
@@ -901,11 +907,13 @@ impl BetterGeApp {
         }
     }
 
-    fn run_script(&mut self, script: &scripting::Script) {
+    /// `false` bei einem Fehler (steht im Log).
+    fn run_script(&mut self, script: &scripting::Script) -> bool {
         if self.panels.open.is_none() {
-            return;
+            return false;
         }
         let result = with_script_context(self.panels.open.as_mut(), |ctx| scripting::run(script, ctx.expect("Map offen")));
+        let ok = result.is_ok();
         match result {
             Ok(out) => {
                 for l in &out.lines {
@@ -920,6 +928,7 @@ impl BetterGeApp {
                 tracing::error!("Skript „{}“ fehlgeschlagen (rückgängig gemacht): {}", script.name, e.message);
             }
         }
+        ok
     }
 
     /// Fenster der Python-Skripte zeichnen und ihre Callbacks ausführen.
@@ -2228,7 +2237,7 @@ impl BetterGeApp {
             crate::ui_script::Request::None => {}
             crate::ui_script::Request::Screenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
             crate::ui_script::Request::View(view) => self.panels.viewport.render_settings.debug_view = view,
-            crate::ui_script::Request::Python(code) => self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)),
+            crate::ui_script::Request::Python(code) => { self.run_script(&scripting::Script::from_source(format!("import betterGE as ge\n{code}"), "ui-script", None)); }
             crate::ui_script::Request::Camera(c) => self.place_camera(c),
             crate::ui_script::Request::Convert(path) => match mod_project::Dialog::new(&path, &path) {
                 Ok(d) => self.conversion = Some(d),
@@ -2497,12 +2506,20 @@ impl BetterGeApp {
         if let Some(action) = self.confirm.clone() {
             let name = self.panels.open.as_ref().and_then(|o| o.map.path()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
             let mut choice = None;
+            let map_dirty = self.is_modified() || self.environment_dirty();
+            // Skripte bleiben beim Wechsel der Map offen, nur beim Beenden gehen sie verloren.
+            let scripts = if action == PendingAction::Close { self.panels.script_editor.unsaved() } else { 0 };
             egui::Window::new(format!("{} Ungespeicherte Änderungen", icons::WARNING))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(format!("„{}“ wurde geändert. Änderungen speichern?", name.unwrap_or_else(|| "Map".into())));
+                    if map_dirty {
+                        ui.label(format!("„{}“ wurde geändert. Änderungen speichern?", name.unwrap_or_else(|| "Map".into())));
+                    }
+                    if scripts > 0 {
+                        ui.label(format!("{scripts} Skript(e) im Script Editor geändert. Änderungen speichern?"));
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button(format!("{} Speichern", icons::FLOPPY_DISK)).clicked() {
@@ -2519,7 +2536,10 @@ impl BetterGeApp {
             match choice {
                 Some(0) => {
                     self.confirm = None;
-                    if (!self.is_modified() || self.save(false)) && self.save_environment() {
+                    let saved = if scripts > 0 { self.panels.script_editor.save_all() } else { Ok(()) };
+                    if let Err(e) = saved {
+                        self.error_dialog = Some(e);
+                    } else if (!self.is_modified() || self.save(false)) && self.save_environment() {
                         self.perform(ctx, action);
                     }
                 }
@@ -2777,7 +2797,7 @@ impl eframe::App for BetterGeApp {
         }
 
         // Schließen: bei ungespeicherten Änderungen nachfragen
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (self.is_modified() || self.environment_dirty()) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (self.is_modified() || self.environment_dirty() || self.panels.script_editor.unsaved() > 0) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.settings_window = None;
             self.confirm = Some(PendingAction::Close);
@@ -2850,6 +2870,12 @@ impl eframe::App for BetterGeApp {
             self.shortcuts(&ctx);
         }
         self.process_requests(&ctx);
+        if let Some(script) = self.panels.script_editor.run.take() {
+            let ok = self.run_script(&script);
+            let status = &mut self.panels.script_editor.status;
+            // Das Log hat die Einzelheiten schon.
+            status.0 = Some(if ok { (true, "Ausgeführt".into()) } else { (false, "Fehlgeschlagen und rückgängig gemacht, Einzelheiten im Log".into()) });
+        }
         self.dialogs(&ctx);
         self.script_windows(&ctx);
         if let Some(o) = self.panels.open.as_mut() {

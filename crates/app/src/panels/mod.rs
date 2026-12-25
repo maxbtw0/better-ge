@@ -22,6 +22,7 @@ mod procedural_brush;
 pub mod python;
 pub mod road_toolkit;
 pub mod scenegraph;
+pub mod script_editor;
 pub mod terrain_brush;
 pub mod viewport;
 pub mod widgets;
@@ -69,6 +70,7 @@ pub struct PanelState {
     pub attributes: attributes::AttributesState,
     pub material: material::MaterialState,
     pub python: python::State,
+    pub script_editor: script_editor::ScriptEditorState,
     pub console: console::ConsoleState,
     pub viewport: viewport::ViewportState,
     pub field_toolkit: field_toolkit::FieldToolkitState,
@@ -218,6 +220,7 @@ impl TabViewer for EditorTabViewer<'_> {
                 scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| (&mut o.map, &o.refs)), &st.theme, self.keys)
             }
             Tab::PythonConsole => python::ui(ui, &mut st.python, st.open.as_mut(), &st.theme),
+            Tab::ScriptEditor => script_editor::ui(ui, &mut st.script_editor, st.open.is_some(), &st.theme, self.keys),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {
                 Some(o) => {
