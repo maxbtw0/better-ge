@@ -44,7 +44,7 @@ impl ToolbarItem {
     pub fn label(self) -> &'static str {
         match self {
             Separator => "Trenner",
-            New => "Neue Map",
+            New => "Neue I3D",
             Open => "Öffnen",
             Save => "Speichern",
             SaveAs => "Speichern unter",

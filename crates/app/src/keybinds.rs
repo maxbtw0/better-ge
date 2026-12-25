@@ -164,7 +164,7 @@ impl Command {
         const CTRL_SHIFT: Modifiers = CTRL.plus(Modifiers::SHIFT);
         const NONE: Modifiers = Modifiers::NONE;
         match self {
-            New => ("Neue Map", CTRL, N, Editor),
+            New => ("Neue I3D", CTRL, N, Editor),
             Open => ("Öffnen", CTRL, O, Editor),
             Save => ("Speichern", CTRL, S, Editor),
             SaveAs => ("Speichern unter", CTRL_SHIFT, S, Editor),

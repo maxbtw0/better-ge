@@ -36,7 +36,7 @@ pub(crate) mod window_drag;
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PendingAction {
-    /// Neue, leere Map.
+    /// Neue, leere I3D.
     New,
     /// Datei öffnen (`None` = Dateidialog).
     Open(Option<PathBuf>),
@@ -510,7 +510,7 @@ impl BetterGeApp {
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let loading = self.load_job.is_some();
         let has_map = self.panels.open.is_some();
-        if ui.add_enabled(!loading, egui::Button::new(format!("{} Neu", icons::FILE_PLUS)).shortcut_text(self.config.keybinds.text(Command::New))).clicked() {
+        if ui.add_enabled(!loading, egui::Button::new(format!("{} Neue I3D", icons::FILE_PLUS)).shortcut_text(self.config.keybinds.text(Command::New))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::New);
         }
@@ -1461,7 +1461,7 @@ impl BetterGeApp {
         tracing::info!(
             success = true,
             "Map geladen: {} – {} Nodes, {} Meshes ({:.2} Mio. Dreiecke), {} Instanzen",
-            path.map_or_else(|| "Neue Map".into(), |p| p.display().to_string()),
+            path.map_or_else(|| "Neue I3D".into(), |p| p.display().to_string()),
             map.node_count(),
             geometry.meshes.len(),
             geometry.triangle_count() as f64 / 1e6,
@@ -2773,7 +2773,7 @@ impl eframe::App for BetterGeApp {
         // Even without a file, expose the active camera in the scene graph and attributes.
         if self.load_job.is_none() && (std::mem::take(&mut self.new_map_pending) || self.panels.open.is_none()) {
             self.install(frame, crate::loader::new_map(self.config.paths()), None);
-            tracing::info!(success = true, "Neue Map angelegt – Speicherort wird beim ersten Speichern gewählt");
+            tracing::info!(success = true, "Neue I3D angelegt – Speicherort wird beim ersten Speichern gewählt");
         }
 
         // Schließen: bei ungespeicherten Änderungen nachfragen

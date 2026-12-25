@@ -6,7 +6,7 @@ Stand 25.12.2026, aus dem Quellcode gelesen (nicht am laufenden Programm durchge
 ## Menüleiste
 
 ### Datei
-- Neu
+- Neue I3D
 - Öffnen…
 - Erneut laden
 - Speichern
@@ -110,7 +110,7 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 
 ## Außerhalb der Menüleiste
 
-**Werkzeugleiste (Standard):** Neue Map, Öffnen, Speichern, Speichern unter · Rückgängig, Wiederholen ·
+**Werkzeugleiste (Standard):** Neue I3D, Öffnen, Speichern, Speichern unter · Rückgängig, Wiederholen ·
 Transformieren (alles, Verschieben, Drehen, Skalieren), Achsen Objekt/Welt, Raster, Attribute übertragen ·
 Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung
 
