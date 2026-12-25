@@ -52,12 +52,13 @@ Du kannst aus derselben Blender-Sitzung mehrfach senden. Die Materialvorschau in
 - **Asset Browser** · Durchsuche Basisspiel, Mod und eigene Ordner mit Vorschaubildern. Ziehe Modelle direkt in die Map und speichere ganze Objektgruppen als wiederverwendbare Prefabs.
 - **Terrain und Vegetation** · Forme das Gelände, male Bodentexturen und Vegetation oder passe den Boden entlang einer Spline an. So folgt beispielsweise ein Feldweg dem Gelände und bekommt einen passenden Grünstreifen.
 - **Field Toolkit** · Zeichne Feldgrenzen, bearbeite Punkte und lege die Startfrucht fest. Die Feldansicht lässt sich für die Arbeit an der restlichen Map ausblenden.
+- **Map-Prüfung** · Findet schwebende Bäume und Decals, einen fehlenden Startpunkt, Fehler an Verkehrs-Splines und Parkplätzen sowie ungültige Rigid Bodies. Ein Klick zeigt die Stelle.
 
 ### Gebäude und platzierbare Objekte
 
 Das **Placeable Toolkit** verbindet die Gebäude-I3D mit der zugehörigen XML. Nimm die Bewegung eines Hallentors als Keyframes auf, weise Trigger und Sounds zu und spiele die Animation direkt im Editor ab. Aus ausgewählten Punkten kannst du Bereiche zum Freiräumen und Einebnen sowie Innenbereiche anlegen.
 
-Ein Modell aus dem Asset Browser allein ist noch kein funktionsfähiges Placeable. Für die Platzierung im Spiel brauchst du zusätzlich den passenden Eintrag in der `placeables.xml`.
+Ein Modell aus dem Asset Browser allein ist noch kein funktionsfähiges Placeable. Das Fenster **Placeables der Map** setzt ein Gebäude mit `uniqueId` und dem passenden Eintrag in der `placeables.xml`, prüft alle Einträge und bearbeitet die Baugrenze.
 
 ## Python-API
 

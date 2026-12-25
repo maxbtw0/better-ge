@@ -15,6 +15,8 @@ use crate::panels::OpenMap;
 pub struct PlaceableViewState {
     /// Placeable Toolkit ist offen.
     pub toolkit_open: bool,
+    /// „Placeables der Map“ ist offen: Baugrenze zeigen.
+    pub map_window_open: bool,
     pub show_areas: bool,
     /// Ausgeblendete Flächentypen.
     pub hidden: HashSet<AreaKind>,
@@ -36,6 +38,7 @@ impl Default for PlaceableViewState {
     fn default() -> Self {
         Self {
             toolkit_open: false,
+            map_window_open: false,
             show_areas: true,
             hidden: HashSet::new(),
             show_triggers: true,
@@ -67,6 +70,9 @@ impl PlaceableViewState {
     }
 
     pub fn paint(&mut self, painter: &egui::Painter, o: &OpenMap, view: &View) {
+        if self.map_window_open {
+            crate::panels::map_placeables::paint_boundary(painter, o, view);
+        }
         if !self.toolkit_open {
             return;
         }

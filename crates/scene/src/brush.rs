@@ -370,7 +370,13 @@ pub struct TerrainHeights<'a> {
     grid: std::sync::RwLockReadGuard<'a, terrain::Grid<u16>>,
 }
 
-impl TerrainHeights<'_> {
+impl<'a> TerrainHeights<'a> {
+    /// Für Hintergrundarbeit ohne das Dokument (`grid` aus [`MapDocument::shared_heightmap`]).
+    pub(crate) fn of(geo: TerrainGeo, grid: &'a std::sync::RwLock<terrain::Grid<u16>>) -> Self {
+        let grid = grid.read().unwrap_or_else(|e| e.into_inner());
+        TerrainHeights { geo, map: RasterMap::heights(geo, grid.width, grid.height), grid }
+    }
+
     /// Welthöhe an x/z, bilinear.
     pub fn height(&self, p: Vec2) -> Option<f32> {
         let (geo, g) = (&self.geo, &*self.grid);

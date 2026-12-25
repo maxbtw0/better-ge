@@ -270,6 +270,8 @@ impl BetterGeApp {
             },
             field_toolkit: Default::default(),
             road_toolkit: Default::default(),
+            map_check: Default::default(),
+            map_placeables: Default::default(),
             placeable_toolkit: Default::default(),
             mod_data: Default::default(),
             ground_textures: Default::default(),
@@ -1149,6 +1151,7 @@ impl BetterGeApp {
         }
         let placeable_open = self.layout.is_open(Tab::PlaceableToolkit);
         let pv = &mut self.panels.viewport.placeables;
+        pv.map_window_open = self.layout.is_open(Tab::MapPlaceables);
         if pv.toolkit_open != placeable_open {
             pv.toolkit_open = placeable_open;
             if !placeable_open {
@@ -1186,6 +1189,7 @@ impl BetterGeApp {
             match req {
                 PanelRequest::OpenMap => self.request(ctx, PendingAction::Open(None)),
                 PanelRequest::FocusSelection => self.focus_selection(),
+                PanelRequest::FocusPoint { at, radius } => self.panels.viewport.camera.focus(at.into(), radius),
                 PanelRequest::PopOut(tab) => {
                     let size = if tab == Tab::Viewport { [960.0, 640.0] } else { [480.0, 520.0] };
                     // Startposition in der Nähe des Mauszeigers (in Bildschirmkoordinaten).
@@ -1445,6 +1449,8 @@ impl BetterGeApp {
             }
         }
         self.panels.field_toolkit.reset();
+        self.panels.map_check.reset();
+        self.panels.map_placeables.reset();
         self.panels.placeable_toolkit = Default::default();
         self.panels.mod_data.reset();
         self.panels.animation = Default::default();
@@ -1500,28 +1506,7 @@ impl BetterGeApp {
             }
         };
         let saved = save_map(&mut open.map, &target, persp)
-            .and_then(|msg| match open.fields_config.save(open.map.path_config()) {
-                Ok(Some(p)) => Ok(format!("{msg} (+ {})", p.display())),
-                Ok(None) => Ok(msg),
-                Err(e) => Err(e),
-            })
-            .and_then(|msg| {
-                let (path, warnings) = open.map.save_placeable()?;
-                for w in warnings {
-                    tracing::warn!("{w}");
-                }
-                Ok(match path {
-                    Some(p) => format!("{msg} (+ {})", p.display()),
-                    None => msg,
-                })
-            })
-            .and_then(|msg| {
-                let saved = open.map.save_mod_data();
-                if saved.is_err() {
-                    self.panels.mod_data.refresh(&mut open.map);
-                }
-                Ok(saved?.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
-            });
+            .and_then(|msg| save_xmls(&mut open.map, &mut open.fields_config, msg));
         match saved {
             Ok(msg) => {
                 tracing::info!(success = true, "{msg}");
@@ -2551,6 +2536,23 @@ pub(crate) fn create_camera(map: &mut MapDocument, camera: EditorCamera) -> Resu
         map.selection.set([n]);
     }
     Ok(())
+}
+
+/// Geänderte XMLs neben der i3d speichern und an die Erfolgsmeldung `msg` hängen. Nach einem Fehler gilt die Map weiter
+/// als ungespeichert, das nächste Speichern holt den Rest nach.
+fn save_xmls(map: &mut MapDocument, fields: &mut crate::panels::field_toolkit::FieldConfigState, msg: String) -> Result<String, SceneError> {
+    let mut saved: Vec<PathBuf> = fields.save(map.path_config())?.into_iter().collect();
+    let (path, warnings) = map.save_placeable()?;
+    for w in warnings {
+        tracing::warn!("{w}");
+    }
+    saved.extend(path);
+    let xmls = map.save_xml_files();
+    if xmls.is_err() {
+        map.refresh_xml_files();
+    }
+    saved.extend(xmls?);
+    Ok(saved.iter().fold(msg, |msg, p| format!("{msg} (+ {})", p.display())))
 }
 
 /// Speichert und liefert eine Erfolgsmeldung (für Konsole). `persp` = Editor-Kamera.

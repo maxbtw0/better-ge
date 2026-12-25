@@ -180,3 +180,29 @@ fn map_us_import_terrain() {
     let data = crate::loader::load_terrain(&dst.map).unwrap().unwrap();
     assert_eq!((data.width, data.height), (2049, 2049));
 }
+
+/// Scheitert nach der i3d eine XML, erfährt der Nutzer es, und die Map bleibt ungespeichert.
+#[test]
+fn a_failed_xml_keeps_the_map_unsaved() {
+    let dir = temp_dir("failed_xml");
+    let desc = dir.join("modDesc.xml");
+    fs::write(&desc, "<modDesc>\n    <author>A</author>\n</modDesc>\n").unwrap();
+    let mut map = crate::loader::new_map(Default::default()).map;
+    let file = dir.join("map.i3d");
+    map.save(&file).unwrap();
+    let mut map = MapDocument::open(&file).unwrap();
+    map.load_map_files();
+    map.edit_mod_desc("Autor", None, |d| scene::mod_data::set_child_text(d, d.root(), "author", "B")).unwrap();
+    let foreign = "<modDesc>\n    <author>C</author>\n</modDesc>\n";
+    fs::write(&desc, foreign).unwrap();
+    let persp = Default::default();
+    let mut fields = Default::default();
+    let save = |map: &mut MapDocument, fields: &mut _| save_map(map, &file, persp).and_then(|msg| save_xmls(map, fields, msg));
+    assert!(save(&mut map, &mut fields).unwrap_err().to_string().contains("modDesc.xml"));
+    assert!(map.is_modified() && map.xml_conflicts() == [desc.clone()]);
+    assert_eq!(fs::read_to_string(&desc).unwrap(), foreign);
+    map.resolve_xml_conflict(&desc, false).unwrap();
+    assert!(save(&mut map, &mut fields).unwrap().contains("modDesc.xml"));
+    assert!(!map.is_modified());
+    assert!(fs::read_to_string(&desc).unwrap().contains("<author>B</author>"));
+}

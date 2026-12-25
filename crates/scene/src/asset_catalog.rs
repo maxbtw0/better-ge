@@ -294,6 +294,12 @@ pub(crate) fn model_file(xml: &Path, paths: &PathConfig) -> Option<PathBuf> {
     read_item(xml, None, paths, 0)?.file
 }
 
+/// Die i3d zu einer Gebäude-XML des Spiels oder eines Mods.
+pub(crate) fn placeable_i3d(xml: &Path, paths: &PathConfig) -> Option<PathBuf> {
+    let item = read_item(xml, mod_root(xml).as_deref(), paths, 0)?;
+    item.file.filter(|_| item.root == "placeable")
+}
+
 fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }

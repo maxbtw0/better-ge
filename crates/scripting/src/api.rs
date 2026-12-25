@@ -94,6 +94,19 @@
 //! | `createField(points, name=None, simplify=0)`, `paintFieldGround(fields, value=2)` | Feld aus Weltpunkten auf dem Terrain (`simplify` = Fläche in m², unter der eine Ecke wegfällt); Feldboden im Polygon malen |
 //! | `convertOldFields(nodes=None, tolerance=1.5, gap=1, islands=True, deleteOld=False)` | Felder aus FS19/FS22 (`fieldDimensions`) in Polygone umwandeln, ohne `nodes` alle; gibt die neuen Felder zurück |
 //! | `getMapPath()`, `resolvePath(filename)` | Pfad der geöffneten i3d; Dateiname aus der i3d als absoluter Pfad |
+//! | **Map-Prüfung** | rechnet sofort, bei großen Maps einige Sekunden |
+//! | `checkMap(checks=None)` | Befunde als dicts mit `check`, `severity` (`info`/`warning`/`error`), `node`, `text`, `position`, `offset` (m über dem Boden); `checks` aus `trees`, `decals`, `startPoint`, `trafficSplines`, `parkedCars`, `rigidBodies` |
+//! | `countTrees()` | Bäume je Art als dict, auch die in referenzierten i3ds |
+//! | `placeOnGround(nodes=None)` | schwebende Bäume, Decals und Parkplätze auf den Boden setzen (`None` = alle gefundenen), gibt die Anzahl zurück |
+//! | `getStartPoint()`, `createStartPoint(x, z)` | Startpunkt neuer Spielstände |
+//! | **Gebäude der Map** | Node, `uniqueId` und Eintrag in der `placeables.xml`; geschrieben wird mit der Map |
+//! | `getPlaceables()` | gesetzte Gebäude als dicts mit `node`, `name`, `uniqueId`, `xmlFilename` |
+//! | `placePlaceable(xml, x, y, z, yaw=0, reference=True)` | Gebäude aus seiner XML setzen (`yaw` in Grad), `reference=False` importiert die Objekte |
+//! | `duplicatePlaceable(node)` | Kopie an derselben Stelle mit neuer `uniqueId` und den Einstellungen des Eintrags |
+//! | `checkPlaceables()` | Befunde als `(severity, text, node)` |
+//! | `completePlaceables()`, `removeOrphanedPlaceables()` | fehlende IDs und Einträge ergänzen → `(ids, entries)`; Einträge ohne Gebäude löschen → Anzahl |
+//! | `getPlaceablesFile()` | Pfad der `placeables.xml` oder `None` |
+//! | `getBuildBoundary()`, `setBuildBoundary(points=None)` | Baugrenze als `[(x, z), …]` in der Map-XML, `None` = keine |
 //! | **Gebäude-Lichter** | `<lights>` der Gebäude-XML; ist keine zugeordnet, wird sie wie im Placeable Toolkit gesucht |
 //! | `getLights()` | dict mit `lamps`, `realLights`, `shapes`, `groups` und `problems` |
 //! | `addLightGroup(switch="trigger", trigger=None)` | Neue Gruppe (`trigger`/`time`/`night`); gibt ihre Nummer zurück |
@@ -157,6 +170,7 @@ macro_rules! functions {
 
 mod areas;
 mod buildings;
+mod checks;
 mod fields;
 #[allow(non_snake_case)]
 pub(crate) mod icons;
@@ -168,6 +182,7 @@ mod environment;
 mod materials;
 mod mod_data;
 mod meshes;
+mod placeables;
 mod objects;
 #[allow(non_snake_case)]
 mod splines;
@@ -1163,6 +1178,8 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     meshes::register(&m)?;
     areas::register(&m)?;
     fields::register(&m)?;
+    checks::register(&m)?;
+    placeables::register(&m)?;
     buildings::register(&m)?;
     icons::register(&m)?;
     crate::ui::register(py, &m)?;

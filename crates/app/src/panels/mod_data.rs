@@ -78,8 +78,6 @@ pub struct ModDataState {
     findings: Option<Vec<Finding>>,
     packing: Option<Job<Result<PackReport, SceneError>>>,
     ask: Option<Ask>,
-    /// Außerhalb geänderte Dateien, zu denen es hier ungespeicherte Änderungen gibt.
-    conflicts: Vec<PathBuf>,
     pub test: test_run::TestRun,
     status: Message,
     thumbs: Thumbs,
@@ -91,14 +89,9 @@ impl ModDataState {
         *self = Self { packing: self.packing.take(), test: std::mem::take(&mut self.test), ..Default::default() };
     }
 
-    /// Nach fehlgeschlagenem Speichern: Konflikte gleich zeigen.
-    pub fn refresh(&mut self, map: &mut MapDocument) {
-        self.conflicts = map.refresh_mod_data();
-    }
-
     fn check(&mut self, ctx: &egui::Context, map: &MapDocument) {
         let Some(m) = map.mod_data() else { return };
-        let (root, unsaved) = (m.root().to_path_buf(), map.unsaved_mod_xmls());
+        let (root, unsaved) = (m.root().to_path_buf(), map.unsaved_xml_files());
         self.checking = Job::spawn("mod-check", ctx, move |_, _, _| md::check::check(&root, &unsaved));
     }
 
@@ -235,6 +228,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument
                 Ok((_, errors)) => errors.into_iter().for_each(|e| st.status.fail(e)),
                 Err(e) => st.status.fail(e.to_string()),
             }
+        } else {
+            // Von „Placeables der Map“ schon geladen
+            map.load_store_xmls().into_iter().for_each(|e| st.status.fail(e));
         }
         st.opened_for = Some(path);
         st.findings = None;
@@ -251,7 +247,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument
     }
     // Nach dem Wechsel aus einem anderen Programm fremde Änderungen übernehmen
     if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
-        st.refresh(map);
+        map.refresh_xml_files();
     }
     st.poll(ui.ctx());
 
@@ -270,27 +266,35 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument
     });
 }
 
-fn header(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: &Theme) {
-    let Some(m) = map.mod_data() else { return };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} {}", icons::PACKAGE, m.name())).strong()).on_hover_text(m.root().display().to_string());
-        if map.mod_data_dirty() {
-            ui.label(RichText::new(icons::FLOPPY_DISK).color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – werden mit Strg+S gespeichert");
-        }
-    });
-    for p in st.conflicts.clone() {
+/// Dateien, die ein anderes Programm geändert hat, obwohl es hier ungespeicherte Änderungen gibt. `true`: entschieden.
+pub(super) fn conflicts(ui: &mut egui::Ui, map: &mut MapDocument, status: &mut Message, theme: &Theme) -> bool {
+    let mut done = false;
+    for p in map.xml_conflicts() {
         let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         ui.label(RichText::new(format!("{} {name} wurde außerhalb geändert, hier gibt es ungespeicherte Änderungen.", icons::WARNING)).color(theme.warn.c()));
         ui.horizontal(|ui| {
             let disk = ui.button("Datei neu laden").on_hover_text("Verwirft die eigenen Änderungen an dieser Datei.").clicked();
             let own = ui.button("Eigenen Stand behalten").on_hover_text("Das nächste Speichern ersetzt die Datei.").clicked();
             if disk || own {
-                let r = map.resolve_mod_conflict(&p, disk);
-                st.status.report(&name, r, |_| if disk { "neu geladen".into() } else { "eigener Stand bleibt".into() });
-                st.edit = None;
-                st.refresh(map);
+                let r = map.resolve_xml_conflict(&p, disk);
+                status.report(&name, r, |_| if disk { "neu geladen".into() } else { "eigener Stand bleibt".into() });
+                done = true;
             }
         });
+    }
+    done
+}
+
+fn header(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: &Theme) {
+    let Some(m) = map.mod_data() else { return };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} {}", icons::PACKAGE, m.name())).strong()).on_hover_text(m.root().display().to_string());
+        if map.xml_files_dirty() {
+            ui.label(RichText::new(icons::FLOPPY_DISK).color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – werden mit Strg+S gespeichert");
+        }
+    });
+    if conflicts(ui, map, &mut st.status, theme) {
+        st.edit = None;
     }
     ui.add_space(4.0);
 }
@@ -754,12 +758,12 @@ mod tests {
             frame(&mut st, &mut map, vec![egui::Event::Text(text.into())]);
         }
         let typed = author(&map);
-        assert!(typed.contains("M.") && typed != "Max" && map.mod_data_dirty(), "{typed}");
+        assert!(typed.contains("M.") && typed != "Max" && map.xml_files_dirty(), "{typed}");
         frame(&mut st, &mut map, vec![tab(true), tab(false)]);
         frame(&mut st, &mut map, Vec::new());
         assert!(map.undo());
         assert_eq!((author(&map).as_str(), map.can_undo(), map.is_modified()), ("Max", false, false));
-        map.save_mod_data().unwrap();
+        map.save_xml_files().unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("modDesc.xml")).unwrap(), desc);
         let _ = std::fs::remove_dir_all(&base);
     }

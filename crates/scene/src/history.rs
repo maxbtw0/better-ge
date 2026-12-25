@@ -199,7 +199,7 @@ pub(crate) fn subtree_slots(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 
 impl Step {
     pub fn is_empty(&self) -> bool {
-        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty() && self.mod_xml.is_empty() && self.animation.is_none()
+        self.deltas.is_empty() && self.splines.is_empty() && self.meshes.is_empty() && self.raster.is_empty() && self.xml.is_empty() && self.animation.is_none()
     }
 }
 
@@ -215,10 +215,8 @@ pub(crate) struct Step {
     pub meshes: Vec<MeshDelta>,
     /// Änderungen an Heightmap, Weights und Data Planes in ihrer Reihenfolge (Malen und Umbauten gemischt).
     pub raster: Vec<crate::terrain_edit::RasterDelta>,
-    /// Änderungen an der Placeable-XML (höchstens ein Eintrag: erster Vorher-, letzter Nachher-Stand).
+    /// Änderungen an XML-Dateien (höchstens ein Eintrag je Datei: erster Vorher-, letzter Nachher-Stand).
     pub xml: Vec<XmlDelta>,
-    /// Änderungen an `modDesc.xml` und Shop-XMLs, höchstens ein Eintrag je Datei.
-    pub mod_xml: Vec<ModDelta>,
     /// Kennung des Eingabefelds: weitere Änderungen darin gehören zum selben Schritt.
     pub merge: Option<u64>,
     /// Animation auf der jeweils anderen Seite des Schritts (außen `None` = unverändert). Undo und Redo tauschen sie mit
@@ -226,30 +224,18 @@ pub(crate) struct Step {
     pub animation: Option<Option<std::sync::Arc<anim::Animation>>>,
 }
 
-/// Eine XML des Mods vor und nach einer Bearbeitung.
-#[derive(Clone)]
-pub(crate) struct ModDelta {
-    pub file: String,
-    pub before: Box<Document>,
-    pub after: Box<Document>,
-}
-
-impl std::fmt::Debug for ModDelta {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ModDelta({})", self.file)
-    }
-}
-
-/// Placeable-XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
+/// Eine XML vor und nach einer Bearbeitung (ganze Dokumente, die Dateien sind klein).
 #[derive(Clone)]
 pub(crate) struct XmlDelta {
+    /// [`crate::xml_files::file_key`]
+    pub file: String,
     pub before: Box<Document>,
     pub after: Box<Document>,
 }
 
 impl std::fmt::Debug for XmlDelta {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("XmlDelta")
+        write!(f, "XmlDelta({})", self.file)
     }
 }
 
@@ -298,7 +284,6 @@ impl History {
             meshes: Vec::new(),
             raster: Vec::new(),
             xml: Vec::new(),
-            mod_xml: Vec::new(),
             merge: None,
             animation: None,
         }

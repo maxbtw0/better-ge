@@ -10,6 +10,8 @@ pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
 pub mod icons;
+pub mod map_check;
+pub mod map_placeables;
 pub mod material;
 pub mod mod_data;
 pub mod mesh_viewer;
@@ -77,6 +79,8 @@ pub struct PanelState {
     pub animation: animation::AnimationState,
     pub icons: icons::IconsState,
     pub mesh_viewer: mesh_viewer::MeshViewerState,
+    pub map_check: map_check::MapCheckState,
+    pub map_placeables: map_placeables::MapPlaceablesState,
     pub environment: environment::EnvironmentPanel,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
@@ -161,6 +165,8 @@ pub enum PanelRequest {
     OpenMap,
     /// Kamera auf die Auswahl.
     FocusSelection,
+    /// Kamera auf eine Stelle der Map.
+    FocusPoint { at: [f32; 3], radius: f32 },
     PopOut(Tab),
     Redock(u64),
     /// Fenster öffnen bzw. nach vorne holen.
@@ -224,6 +230,8 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::TerrainBrushes => terrain_brush::ui(ui, &mut st.viewport.brush, st.open.as_mut(), &st.theme, self.keys),
             Tab::FieldToolkit => field_toolkit::ui(ui, &mut st.field_toolkit, &mut st.viewport.fields, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
+            Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
+            Tab::MapPlaceables => map_placeables::ui(ui, &mut st.map_placeables, st.open.as_mut(), &st.theme, self.requests),
             Tab::Environment => environment::ui(ui, &mut st.environment, st.open.as_mut(), &st.theme),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::VehicleToolkit => icons::vehicle_toolkit(ui, &mut st.icons, st.open.as_ref(), &st.theme, self.requests),

@@ -153,7 +153,7 @@ fn remove_mod_map(id: &str) -> PyResult<()> {
 #[pyfunction(name = "checkMod")]
 fn check_mod() -> PyResult<Vec<(&'static str, String, Option<String>)>> {
     with_mod(|c| {
-        let found = md::check::check(c.map.mod_data().expect("geladen").root(), &c.map.unsaved_mod_xmls()).map_err(err)?;
+        let found = md::check::check(c.map.mod_data().expect("geladen").root(), &c.map.unsaved_xml_files()).map_err(err)?;
         let level = |s| if s == md::check::Severity::Error { "error" } else { "warning" };
         Ok(found.into_iter().map(|f| (level(f.severity), f.text, f.file.map(|p| p.to_string_lossy().into_owned()))).collect())
     })

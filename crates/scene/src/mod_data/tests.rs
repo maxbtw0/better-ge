@@ -76,22 +76,22 @@ fn edits_touch_only_their_text_and_undo_restores_every_byte() {
     map.edit_mod_desc("Sprache", None, |d| set_localized(d, d.root(), "title", "fr", Some("Hangar"))).unwrap();
     let item = map.store_items().remove(0);
     map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "2500")).unwrap();
-    assert!(map.is_modified() && map.mod_data_dirty());
+    assert!(map.is_modified() && map.xml_files_dirty());
     assert_eq!(t.read("modDesc.xml"), DESC, "erst Speichern schreibt");
-    assert_eq!(map.save_mod_data().unwrap().len(), 2);
+    assert_eq!(map.save_xml_files().unwrap().len(), 2);
     let expected = DESC
         .replace("Jörg &amp; Co", "Max &amp; Mia")
         .replace("A <b>shed</b>\r\n- nice", "Line 1\r\nLine <2>")
         .replace("<de>Schuppen</de>\r\n", "<de>Schuppen</de>\r\n\t\t<fr>Hangar</fr>\r\n");
     assert_eq!(t.read("modDesc.xml"), expected);
     assert_eq!(t.read("shed.xml"), SHED.replace("1000", "2500"));
-    assert!(!map.mod_data_dirty());
+    assert!(!map.xml_files_dirty());
     while map.undo() {}
-    assert!(map.mod_data_dirty());
-    map.save_mod_data().unwrap();
+    assert!(map.xml_files_dirty());
+    map.save_xml_files().unwrap();
     assert_eq!((t.read("modDesc.xml"), t.read("shed.xml")), (DESC.to_string(), SHED.to_string()));
     while map.redo() {}
-    map.save_mod_data().unwrap();
+    map.save_xml_files().unwrap();
     assert_eq!(t.read("modDesc.xml"), expected);
 }
 
@@ -151,7 +151,7 @@ fn a_store_xml_open_in_the_placeable_toolkit_has_one_state() {
     map.open_placeable(&t.0.join("shed.xml"), XmlSource::User).unwrap();
     assert_eq!((price(&map).as_str(), map.placeable().unwrap().is_dirty()), ("2", true));
     map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "3")).unwrap();
-    assert!(map.save_mod_data().unwrap().is_empty(), "gehört jetzt zur Placeable-XML");
+    assert!(map.save_xml_files().unwrap().is_empty(), "gehört jetzt zur Placeable-XML");
     map.save_placeable().unwrap();
     assert!(t.read("shed.xml").contains("<price>3</price>"));
     map.undo();
@@ -162,7 +162,7 @@ fn a_store_xml_open_in_the_placeable_toolkit_has_one_state() {
     map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "4")).unwrap();
     map.set_placeable(Some(PlaceableXml::new_empty(&t.0.join("neu.xml"), "shed.i3d")));
     assert_eq!(price(&map), "4");
-    map.save_mod_data().unwrap();
+    map.save_xml_files().unwrap();
     assert!(t.read("shed.xml").contains("<price>4</price>"));
 }
 
@@ -172,20 +172,20 @@ fn changes_by_other_programs_are_never_overwritten_silently() {
     let mut map = t.open();
     let other = DESC.replace("Jörg &amp; Co", "Fremd");
     t.write("modDesc.xml", &other);
-    assert!(map.refresh_mod_data().is_empty(), "ohne eigene Änderung einfach neu lesen");
+    assert!(map.refresh_xml_files().is_empty(), "ohne eigene Änderung einfach neu lesen");
     assert_eq!(map.mod_desc().unwrap().write(), other);
     map.edit_mod_desc("Version", None, |d| set_child_text(d, d.root(), "version", "2.0.0.0")).unwrap();
     t.write("modDesc.xml", DESC);
     let desc = t.0.join("modDesc.xml");
-    assert_eq!(map.refresh_mod_data(), [desc.clone()]);
-    assert!(map.save_mod_data().is_err());
+    assert_eq!(map.refresh_xml_files(), [desc.clone()]);
+    assert!(map.save_xml_files().is_err());
     assert_eq!(t.read("modDesc.xml"), DESC, "nicht überschrieben");
-    map.resolve_mod_conflict(&desc, false).unwrap();
-    map.save_mod_data().unwrap();
+    map.resolve_xml_conflict(&desc, false).unwrap();
+    map.save_xml_files().unwrap();
     assert_eq!(t.read("modDesc.xml"), other.replace("1.0.0.0", "2.0.0.0"));
     map.edit_mod_desc("Version", None, |d| set_child_text(d, d.root(), "version", "3.0.0.0")).unwrap();
     t.write("modDesc.xml", DESC);
-    map.resolve_mod_conflict(&desc, true).unwrap();
+    map.resolve_xml_conflict(&desc, true).unwrap();
     assert_eq!(map.mod_desc().unwrap().write(), DESC);
 }
 
@@ -202,7 +202,7 @@ fn check_finds_missing_files_wrong_case_and_bad_names() {
         set_child_text(d, d.root(), "author", "")
     })
     .unwrap();
-    let found = check(&t.0, &map.unsaved_mod_xmls()).unwrap();
+    let found = check(&t.0, &map.unsaved_xml_files()).unwrap();
     let has = |s: Severity, text: &str, file: Option<&str>| {
         assert!(found.iter().any(|f| f.severity == s && f.text.contains(text) && f.file == file.map(|n| t.0.join(n))), "{text}: {found:?}")
     };
@@ -254,13 +254,13 @@ fn real_mods_survive_reading_and_editing() {
     for e in fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().join("modDesc.xml").is_file()) {
         mods += 1;
         let root = e.path();
-        let desc = ModXml::load(&root.join("modDesc.xml")).unwrap();
+        let desc = XmlFile::load(&root.join("modDesc.xml")).unwrap();
         let list = desc.doc.iter_tag("storeItem").map(|n| attribute(&desc.doc, n, "xmlFilename")).collect::<Vec<_>>();
         let files = std::iter::once(root.join("modDesc.xml")).chain(list.iter().map(|x| root.join(x)).filter(|p| p.is_file()));
         for p in files {
             xmls += 1;
-            let x = ModXml::load(&p).unwrap();
-            assert_eq!(x.doc.to_bytes().unwrap(), x.disk, "{}", p.display());
+            let x = XmlFile::load(&p).unwrap();
+            assert_eq!(Some(x.doc.to_bytes().unwrap()), x.disk, "{}", p.display());
             // Text ändern und zurück: jedes Byte wieder wie vorher
             for n in x.doc.iter().filter(|&n| matches!(x.doc.tag(n), "author" | "de" | "en" | "price" | "category" | "image" | "name")).collect::<Vec<_>>() {
                 let Some(old) = x.doc.content(n).filter(|t| !t.is_empty()) else { continue };
@@ -269,7 +269,7 @@ fn real_mods_survive_reading_and_editing() {
                 let again = Document::from_xml_bytes(&d.to_bytes().unwrap()).unwrap();
                 assert!(again.iter().any(|m| again.content(m).as_deref() == Some("neu <&>\nzwei")), "{}", p.display());
                 d.set_content(n, &old, false).unwrap();
-                if d.to_bytes().unwrap() != x.disk {
+                if Some(d.to_bytes().unwrap()) != x.disk {
                     println!("  Schreibweise geändert in {}: <{}>", p.display(), x.doc.tag(n));
                 }
             }
