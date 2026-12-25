@@ -45,6 +45,8 @@ pub enum Tab {
     MapCheck,
     /// Gebäude auf der Map: `placeables.xml`, `uniqueId`, Baugrenze.
     MapPlaceables,
+    /// Uhrzeit, Jahreszeit und Wetter der Ansicht, Voreinstellungen der environment.xml.
+    Environment,
 }
 
 /// Kategorie im Menü „Fenster“ (Standardfenster haben keine).
@@ -85,15 +87,15 @@ impl Tab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Tab; 5] = [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::Console];
     /// Einträge im Menü „Fenster“ (Presets + Werkzeug-Fenster wie das Field Toolkit).
-    pub const MENU: [Tab; 21] = [
+    pub const MENU: [Tab; 22] = [
         Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole, Tab::FieldToolkit,
-        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::MapCheck, Tab::PlaceableToolkit, Tab::MapPlaceables, Tab::VehicleToolkit,
+        Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::PlaceableToolkit, Tab::MapPlaceables, Tab::VehicleToolkit,
     ];
 
     /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
     pub fn category(self) -> Option<WindowCategory> {
         match self {
-            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::MapCheck => Some(WindowCategory::Map),
+            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::Environment | Tab::MapCheck => Some(WindowCategory::Map),
             Tab::VehicleToolkit => Some(WindowCategory::Vehicle),
             Tab::PlaceableToolkit | Tab::MapPlaceables => Some(WindowCategory::Building),
             _ => None,
@@ -123,6 +125,7 @@ impl Tab {
             Tab::MeshViewer => "Mesh-Viewer",
             Tab::MapCheck => "Map-Prüfung",
             Tab::MapPlaceables => "Placeables der Map",
+            Tab::Environment => "Umgebung",
         }
     }
 
@@ -149,6 +152,7 @@ impl Tab {
             Tab::MeshViewer => icons::POLYGON,
             Tab::MapCheck => icons::CHECK_CIRCLE,
             Tab::MapPlaceables => icons::BUILDINGS,
+            Tab::Environment => icons::CLOUD_SUN,
         }
     }
 
@@ -355,8 +359,12 @@ impl WorkspaceLayout {
 
     /// Öffnet ein breites Fenster (Materialliste, Asset Browser) beim Log unten, sonst wie jedes Fenster.
     pub fn open_beside_log(&mut self, tab: Tab) {
+        self.open_beside(tab, Tab::Console);
+    }
+
+    fn open_beside(&mut self, tab: Tab, neighbour: Tab) {
         if !self.is_open(tab) {
-            if let Some(path) = self.dock.find_tab(&Tab::Console) {
+            if let Some(path) = self.dock.find_tab(&neighbour) {
                 self.dock.set_focused_node_and_surface(path.node_path());
                 // Der Log-Bereich ist für Kacheln zu flach. Eine vom Nutzer gewählte Höhe bleibt beim Wiederöffnen.
                 if tab == Tab::AssetBrowser && self.closed_place(tab).is_none() {
@@ -485,6 +493,9 @@ impl WorkspaceLayout {
             self.close(tab);
         } else if matches!(tab, Tab::MaterialList | Tab::AssetBrowser) {
             self.open_beside_log(tab);
+        } else if tab == Tab::Environment {
+            // Hohes, schmales Formular: rechts neben die Attribute statt in die zuletzt benutzte Leiste
+            self.open_beside(tab, Tab::Attributes);
         } else {
             self.open_or_focus(tab);
         }
@@ -730,7 +741,7 @@ mod tests {
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::MapCheck], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck], "Ground Textures unter Fenster → Map");
         assert_eq!(WindowCategory::Vehicle.tabs(), vec![Tab::VehicleToolkit]);
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit, Tab::MapPlaceables], "Placeable Toolkit unter Fenster → Gebäude");
         let mut l = Preset::Map.layout();

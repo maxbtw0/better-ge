@@ -32,10 +32,8 @@ Nur lesen, nichts ins Repo kopieren (GIANTS-Copyright). Basegame-Gegenstück: `�
 - mapUS: `weatherRequiredMask="0x40"` (nur nachts) an **3.110** Nodes – v. a. `LOD*`/`glass`/`emissiveShape`-Shapes,
   `light`/`realLights*`/`illum`-Gruppen, Spotlights. Häufigste Prevent-Masken: 0x408 (Schnee|Winter) 977×,
   0x400 (Winter) 903×, 0x608 (Herbst|Winter|Schnee) 764×.
-- **Empfehlung:** Sichtbarkeitsfilter im Renderer mit einer „aktuellen Maske“ (Standard Sommertag:
-  `DAY|SUN|SUMMER`): Node unsichtbar, wenn `required & ~aktuell ≠ 0` oder `prevent & aktuell ≠ 0` [H: Engine-Regel,
-  naheliegend aus den Namen]. `render_sync.rs` wertet die Masken für `instance.visibility` aus (Nachtbeleuchtung bleibt
-  am Tag aus, verifiziert an T14c), blendet Nodes aber nicht aus. Umschalter Tag/Nacht/Jahreszeit im Ansicht-Menü wäre billig.
+- Auswertung in Better GE: [environment.md](../format/environment.md). Ohne Umgebungsvorschau gilt ein sonniger Sommertag, und nur
+  das Leuchten der Shader reagiert (verifiziert an T14c).
 
 ### Objekt-Masken (`shared/objectMaskFlags.xml`) [V]
 `7 SHAPE_VIS_MIRROR · 8 SHAPE_VIS_WATER_REFL_VERYHIGH · 9 SHAPE_VIS_WATER_REFL · 15 SHAPE_VIS_MIRROR_ONLY ·
@@ -60,9 +58,8 @@ Bit-Namen + Beschreibungen (0 DEFAULT, 1 STATIC_OBJECT, 2 CAMERA_BLOCKING, … 8
 Licht kommt aus der Map-`environment.xml` (`environment.lighting.*`, Kurven mit `key`-Elementen). Pflicht-Elemente:
 `sunRotation, moonBrightnessScale, moonSizeScale, sunIsPrimary, sunBrightnessScale, sunSizeScale, asymmetryFactor,
 primaryExtraterrestrialColor, secondaryExtraterrestrialColor, primaryDynamicLightingScale, lightScatteringRotation,
-autoExposure, colorGrading`. Die Sonne ist der Node `sun` unter der Scene-Wurzel. Die Auswertung (`Lighting.lua`,
-`Daylight.lua`) liegt im Basegame (`dataS.gar`, verschlüsselt) → für einen GE-nahen Look müssten wir die Kurven
-selbst interpolieren (Zeitpunkt wählbar wie im GE-Toolkit).
+autoExposure, colorGrading`. Die Sonne ist der Node `sun` unter der Scene-Wurzel. Die Auswertung liegt verschlüsselt im Basegame,
+unser Nachbau: [environment.md](../format/environment.md).
 
 ### Weitere Skripte
 - `map/mapToolkit/` (seit 10.0.12): `MapToolkit.lua` (Fenster mit Tabs + Validierungsliste), Plugins **Field**

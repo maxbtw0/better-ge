@@ -35,6 +35,19 @@ impl Environment {
         Ok(Self::create(device, queue, wgpu::TextureFormat::Bc6hRgbUfloat, cube.size, &cube.faces, 4, 16))
     }
 
+    /// Fertige Cube-Map (6 Schichten) als Umgebungsbild.
+    pub fn from_texture(device: &wgpu::Device, texture: &wgpu::Texture) -> Self {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("environment sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        Self { view, sampler }
+    }
+
     fn create(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, size: u32, faces: &[Vec<Vec<u8>>], block: u32, block_bytes: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("environment map"),
@@ -62,15 +75,7 @@ impl Environment {
                 );
             }
         }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("environment sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        Self { view, sampler }
+        Self::from_texture(device, &texture)
     }
 }
 

@@ -68,6 +68,8 @@ pub struct CameraUniform {
     pub weather: [f32; 4],
     /// x = Debug-Ansicht ([`crate::DebugView`] als Zahl, 0 = Standard), y = weiche Schatten (1/0), zw = Viewport in Pixeln.
     pub debug: [f32; 4],
+    /// Umgebungsvorschau, neutral ohne sie.
+    pub day: crate::day::DayUniform,
 }
 
 impl CameraUniform {
@@ -85,19 +87,20 @@ impl CameraUniform {
             sky: [0.0; 4],
             weather: [0.0; 4],
             debug: [0.0, 1.0, 0.0, 0.0],
+            day: Default::default(),
             selection: [1.0, 0.45, 0.05, 1.0],
         };
-        uniform.set_sky(true);
+        uniform.set_sky(true, uniform.sun_dir[1]);
         uniform
     }
 
-    pub fn set_sky(&mut self, enabled: bool) {
+    /// `elevation`: Höhe der Sonne (y ihrer Richtung).
+    pub fn set_sky(&mut self, enabled: bool, elevation: f32) {
         self.view_pos[3] = if enabled { 1.0 } else { 0.0 };
         if !enabled {
             self.sky = [0.047, 0.049, 0.056, 1.0];
             return;
         }
-        let elevation = self.sun_dir[1];
         let smooth = |lo: f32, hi: f32| {
             let t = ((elevation - lo) / (hi - lo)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
@@ -255,7 +258,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Instance>(), 192);
         assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
         assert_eq!(std::mem::size_of::<Vertex>(), 72);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 9 * 16);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3 * 64 + 16 * 16);
         assert_eq!(std::mem::size_of::<DrawCommand>(), 20);
     }
 

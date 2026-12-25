@@ -4,6 +4,7 @@ pub mod animation;
 pub mod asset_browser;
 pub mod attributes;
 pub mod console;
+pub mod environment;
 pub mod field_toolkit;
 pub mod foliage_layers;
 pub mod ground_textures;
@@ -78,6 +79,7 @@ pub struct PanelState {
     pub mesh_viewer: mesh_viewer::MeshViewerState,
     pub map_check: map_check::MapCheckState,
     pub map_placeables: map_placeables::MapPlaceablesState,
+    pub environment: environment::EnvironmentPanel,
     /// Materialtexturen (nur mit wgpu).
     pub textures: Option<crate::textures::TextureManager>,
 }
@@ -228,6 +230,7 @@ impl TabViewer for EditorTabViewer<'_> {
             Tab::RoadToolkit => road_toolkit::ui(ui, &mut st.road_toolkit, &mut st.viewport.roads, st.open.as_mut(), &st.theme, self.requests, self.keys),
             Tab::MapCheck => map_check::ui(ui, &mut st.map_check, st.open.as_mut(), &st.theme, self.requests),
             Tab::MapPlaceables => map_placeables::ui(ui, &mut st.map_placeables, st.open.as_mut(), &st.theme, self.requests),
+            Tab::Environment => environment::ui(ui, &mut st.environment, st.open.as_mut(), &st.theme),
             Tab::Animation => animation::ui(ui, &mut st.animation, st.open.as_mut(), &st.theme, self.requests),
             Tab::VehicleToolkit => icons::vehicle_toolkit(ui, &mut st.icons, st.open.as_ref(), &st.theme, self.requests),
             Tab::Icons => icons::ui(ui, &mut st.icons, st.open.as_mut(), &st.theme),

@@ -291,7 +291,11 @@ fn effect_shape(map: &scene::MapDocument, node: NodeId) -> bool {
 fn instances(o: &OpenMap, nodes: &[NodeId]) -> Vec<SceneInstance> {
     if nodes.is_empty() {
         let mut list = o.sync.instances.clone();
+        let preview = o.sync.conditions().is_some();
         for (&node, &(start, count)) in &o.sync.node_slots {
+            if preview {
+                list[start as usize..(start + count) as usize].copy_from_slice(&o.sync.without_preview(&o.map, node));
+            }
             if effect_shape(&o.map, node) {
                 for instance in &mut list[start as usize..(start + count) as usize] {
                     instance.visible = false;
@@ -301,9 +305,8 @@ fn instances(o: &OpenMap, nodes: &[NodeId]) -> Vec<SceneInstance> {
         return list;
     }
     let mut seen = std::collections::HashSet::new();
-    let slots =
-        nodes.iter().flat_map(|&n| o.map.subtree(n)).copied().filter(|&n| seen.insert(n) && !effect_shape(&o.map, n)).filter_map(|n| o.sync.node_slots.get(&n));
-    slots.flat_map(|&(first, count)| &o.sync.instances[first as usize..(first + count) as usize]).copied().collect()
+    let shown = nodes.iter().flat_map(|&n| o.map.subtree(n)).copied().filter(|&n| seen.insert(n) && !effect_shape(&o.map, n));
+    shown.flat_map(|n| o.sync.without_preview(&o.map, n)).collect()
 }
 
 /// Fertiges Bild in Ausgabegröße. Fehler nur bei einem unlesbaren Hintergrundbild, `Ok(None)` ohne sichtbares Mesh.

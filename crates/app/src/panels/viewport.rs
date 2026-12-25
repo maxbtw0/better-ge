@@ -19,6 +19,8 @@ pub struct ViewportState {
     pub render_settings: RenderSettings,
     /// Auswahl ohne Markierung zeigen (Vorschau des Preseters).
     pub hide_selection: bool,
+    /// Bedingungen der Umgebungsvorschau, nach denen `scene_lights` gefiltert ist.
+    pub light_conditions: Option<u32>,
     /// Punkt-/Spotlichter der Szene (aus `apply_lights`).
     pub scene_lights: std::sync::Arc<Vec<render::LocalLight>>,
     /// Lichter und ihre Vorfahren: Änderungen an diesen Knoten berechnen die Beleuchtung neu.
@@ -712,6 +714,7 @@ mod tests {
             render_settings: RenderSettings::default(),
             hide_selection: false,
             scene_lights: Default::default(),
+            light_conditions: None,
             light_nodes: Default::default(),
             has_wgpu: true,
             stats: RenderStats::default(),
@@ -798,6 +801,7 @@ mod tests {
             render_settings: RenderSettings::default(),
             hide_selection: false,
             scene_lights: Default::default(),
+            light_conditions: None,
             light_nodes: Default::default(),
             has_wgpu: true,
             stats: RenderStats::default(),
