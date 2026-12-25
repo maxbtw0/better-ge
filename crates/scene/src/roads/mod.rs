@@ -25,6 +25,7 @@ mod traffic;
 use serde::{Deserialize, Serialize};
 
 pub use build::{guardrail_model, GenerateReport, RoadOverview, RoadRef, RoadShape, GROUND_ATTRIBUTE, ROADS_ATTRIBUTE, ROAD_ATTRIBUTE, SOURCE_ATTRIBUTE};
+pub(crate) use build::{from_json, pairs, to_json, triple};
 pub use ground::GroundPreview;
 pub use layout::{Arm, JunctionInfo, Turn};
 pub use walk::WalkCorner;

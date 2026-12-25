@@ -405,3 +405,62 @@ fn undo_between_the_two_windows() {
         assert!(text.contains("Mia") && text.contains("defaultPlaceablesXMLFilename"), "{text}");
     }
 }
+
+/// Undo und Redo über Gebäude-XML, Map-Dateien und Mod-Daten hinweg: Jeder Schritt trifft genau seine Dateien.
+#[test]
+fn undo_across_building_and_map_files() {
+    let mut m = Mod::with("across", |root| write(root.join("modDesc.xml"), &DESC.replace("</modDesc>", "    <storeItems>\n        <storeItem xmlFilename=\"buildings/barn.xml\"/>\n    </storeItems>\n</modDesc>")));
+    let barn = m.dir.join("mod/buildings/barn.xml");
+    m.map.load_map_files();
+    m.map.open_placeable(&barn, scene::XmlSource::Base).unwrap();
+    let props = m.map.find_by_name("props").unwrap();
+    let state = |m: &Mod| [m.map.placeable().unwrap().doc().write(), m.text(MapFile::Placeables), m.text(MapFile::Map), m.text(MapFile::ModDesc), m.map.document().write()];
+    let steps: [&dyn Fn(&mut MapDocument); 7] = [
+        &|map| map.edit_placeable("Gruppe", |x, _| x.add_light_group()).map(drop).unwrap(),
+        &|map| map.set_boundary(&[Vec2::ZERO, Vec2::X, Vec2::Y]).unwrap(),
+        &|map| map.edit_placeable("Lampe", |x, map| x.add_lamps(map, &[props], "lamp.xml", 1)).map(drop).unwrap(),
+        &set_author,
+        // Nodes und Gebäude-XML in einem Schritt
+        &|map| map.generate_real_lights(1, &Default::default(), |_| glam::Mat4::IDENTITY).map(drop).unwrap(),
+        // dieselbe XML aus dem Fenster „Mod-Daten“
+        &|map| map.edit_mod_xml(&barn, "Name", None, |d| {
+            let store = d.find(d.root(), "storeData").unwrap();
+            scene::mod_data::set_child_text(d, store, "name", "Halle")
+        }).unwrap(),
+        &|map| map.duplicate_placeable(map.find_by_name("preplaced_barn").unwrap()).map(drop).unwrap(),
+    ];
+    let mut states = vec![state(&m)];
+    for step in steps {
+        step(&mut m.map);
+        states.push(state(&m));
+    }
+    assert!(states.windows(2).all(|w| w[0] != w[1]));
+    for _ in 0..2 {
+        for (i, s) in states.iter().enumerate().rev().skip(1) {
+            assert!(m.map.undo());
+            assert!(state(&m) == *s, "Undo auf Stand {i}");
+        }
+        assert!(!m.map.can_undo());
+        for (i, s) in states.iter().enumerate().skip(1) {
+            assert!(m.map.redo());
+            assert!(state(&m) == *s, "Redo auf Stand {i}");
+        }
+    }
+    // Ein Fehler in einer Transaktion nimmt Nodes, Gebäude-XML und Map-Dateien zurück
+    let r: Result<(), scene::SceneError> = m.map.with_transaction("Fehler", |map| {
+        steps[0](map);
+        map.set_boundary(&[])?;
+        map.insert_object(scene::InsertKind::TransformGroup)?;
+        Err(scene::SceneError::Invalid("Abbruch".into()))
+    });
+    assert!(r.is_err() && state(&m) == *states.last().unwrap());
+    // Undo über das Speichern hinweg: Der alte Stand ist wieder ungespeichert und kommt in beide Dateien
+    m.map.save_placeable().unwrap();
+    m.map.save_xml_files().unwrap();
+    while m.map.undo() {}
+    assert!(m.map.is_modified());
+    m.map.save_placeable().unwrap();
+    m.map.save_xml_files().unwrap();
+    let read = |p: &str| std::fs::read_to_string(m.dir.join("mod").join(p)).unwrap();
+    assert!(!read("buildings/barn.xml").contains("light") && !read("map/map.xml").contains("oundary") && !read("modDesc.xml").contains("Mia"));
+}

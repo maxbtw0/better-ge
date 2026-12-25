@@ -191,12 +191,15 @@ fn standard_scripts_are_complete_and_unique() {
     assert_eq!(
         splines.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         [
+            "Align Spline to Collision",
             "Export Spline",
             "Fence and Power Line",
             "Paint Foliage and Info Layer by Spline",
             "Paint Ground Texture by Spline",
             "Parallel Spline",
             "Place Objects along Spline",
+            "River from Spline",
+            "Simplify Spline",
             "Terrain Height by Spline",
         ]
     );

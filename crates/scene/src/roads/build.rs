@@ -92,7 +92,7 @@ pub struct GenerateReport {
 
 /// JSON für ein User Attribute: nur ASCII (die i3d ist ISO-8859-1) und ohne `"`, `&`, `<`, `>`, weil der GE Attributwerte
 /// unmaskiert speichert und die i3d sonst kein gültiges XML mehr ist. Zeichenketten stehen deshalb in `'…'`.
-fn to_json<T: serde::Serialize>(v: &T) -> String {
+pub(crate) fn to_json<T: serde::Serialize>(v: &T) -> String {
     let text = serde_json::to_string(v).expect("reine Daten");
     let mut out = String::with_capacity(text.len());
     let mut units = [0u16; 2];
@@ -112,7 +112,7 @@ fn to_json<T: serde::Serialize>(v: &T) -> String {
 }
 
 /// Gegenstück zu [`to_json`]; liest auch die erste Fassung mit `"`.
-fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+pub(crate) fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     if text.contains('"') { serde_json::from_str(text) } else { serde_json::from_str(&text.replace('\'', "\"")) }.ok()
 }
 
@@ -121,11 +121,11 @@ fn number(v: f32) -> String {
     if v == 0.0 { "0".into() } else { v.to_string() }
 }
 
-fn triple(v: Vec3) -> String {
+pub(crate) fn triple(v: Vec3) -> String {
     format!("{} {} {}", number(v.x), number(v.y), number(v.z))
 }
 
-fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
@@ -201,15 +201,15 @@ fn is_part_name(name: &str) -> bool {
 }
 
 impl MapDocument {
-    fn child_named(&self, parent: NodeId, name: &str) -> Option<NodeId> {
+    pub(crate) fn child_named(&self, parent: NodeId, name: &str) -> Option<NodeId> {
         self.children_iter(parent).find(|&c| self.name(c).eq_ignore_ascii_case(name))
     }
 
-    fn string_attribute(&self, node: NodeId, name: &str) -> Option<String> {
+    pub(crate) fn string_attribute(&self, node: NodeId, name: &str) -> Option<String> {
         self.user_attributes(node).into_iter().find(|a| a.name == name).map(|a| a.value)
     }
 
-    fn create_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId> {
+    pub(crate) fn create_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId> {
         let out = self.execute(Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs: pairs(&[("name", name)]) })?;
         out.created.ok_or_else(|| SceneError::Invalid(format!("{name} wurde nicht erstellt")))
     }
@@ -695,14 +695,14 @@ impl MapDocument {
     }
 
     /// Direkte Kinder von `root` mit Benutzerattribut `name`.
-    fn generated(&self, root: NodeId, name: &str) -> Vec<(NodeId, String)> {
+    pub(crate) fn generated(&self, root: NodeId, name: &str) -> Vec<(NodeId, String)> {
         let children = self.children(root);
         let attributes = self.user_attributes_of(&children);
         children.into_iter().zip(attributes).filter_map(|(n, a)| Some((n, a.into_iter().find(|a| a.name == name)?.value))).collect()
     }
 
     /// Wie viele Nodes jede shapeId benutzen.
-    fn shape_users(&self) -> HashMap<u32, usize> {
+    pub(crate) fn shape_users(&self) -> HashMap<u32, usize> {
         let mut out = HashMap::new();
         for &n in self.nodes() {
             if let Some(id) = self.shape_id(n) {
@@ -713,7 +713,7 @@ impl MapDocument {
     }
 
     /// Löscht einen erzeugten Teilbaum samt Meshes, die sonst niemand benutzt.
-    fn delete_generated(&mut self, node: NodeId) -> Result<()> {
+    pub(crate) fn delete_generated(&mut self, node: NodeId) -> Result<()> {
         let users = self.shape_users();
         let mut own: HashMap<u32, usize> = HashMap::new();
         for id in self.subtree(node).iter().filter_map(|&n| self.shape_id(n)) {

@@ -492,6 +492,56 @@ except RuntimeError:
 }
 
 #[test]
+fn old_fields_and_building_lights_are_scriptable() {
+    let mut map = doc();
+    let before = map.document().write();
+    exec(
+        &mut map,
+        "
+old = ge.createTransformGroup('field03')
+dims = ge.createTransformGroup('fieldDimensions', old)
+for x, z, w, l in ((0, 0, 100, 40), (0, 40, 30, 60)):
+    c = ge.createTransformGroup('c', dims); ge.setTranslation(c, x + w, 0, z)
+    for dx, dz in ((-w, 0), (-w, l)):
+        ge.setTranslation(ge.createTransformGroup('p', c), dx, 0, dz)
+assert ge.convertOldFields([]) == []
+fields = ge.convertOldFields(old)
+assert [ge.getName(f) for f in fields] == ['field03'] and len(ge.getFieldPoints(fields[0])) == 6
+assert ge.isNode(old)
+ge.convertOldFields(deleteOld=True)
+assert not ge.isNode(old)
+",
+    );
+    assert!(map.undo());
+    assert_eq!(map.document().write(), before);
+
+    let dir = std::env::temp_dir().join(format!("scripting-lights-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.i3d"), r#"<i3D name="a" version="1.6"><Files/><Materials/><Scene><TransformGroup name="a" nodeId="1"><TransformGroup name="lamp" translation="0 5 0" nodeId="2"/></TransformGroup></Scene></i3D>"#).unwrap();
+    std::fs::write(dir.join("a.xml"), "<placeable><base><filename>a.i3d</filename></base></placeable>").unwrap();
+    std::fs::write(dir.join("lamp.xml"), r#"<light><filename>lamp.i3d</filename><defaultLight node="0"/></light>"#).unwrap();
+    std::fs::write(dir.join("lamp.i3d"), r#"<i3D name="lamp" version="1.6"><Scene><TransformGroup name="lamp" nodeId="1"/></Scene></i3D>"#).unwrap();
+    let mut map = MapDocument::open_with(dir.join("a.i3d"), OpenOptions { paths: PathConfig::default(), load_shapes: false }).unwrap();
+    exec(
+        &mut map,
+        "
+lamp = ge.findByName('lamp')
+assert ge.addLightGroup('night') == 1
+assert ge.addLamps(lamp, 'lamp.xml', color=(1, 0, 0)) == (1, 0)
+assert ge.createRealLights(1, {'direction': 'Lamp', 'high_range': 12, 'fill': None}) == 1
+l = ge.getLights()
+assert l['lamps'][0]['node'] == lamp and near(l['lamps'][0]['color'], (1, 0, 0)), l
+assert [r['high'] for r in l['realLights']] == [False, True] and l['groups'][0]['switch'] == 'night' and l['problems'] == [], l
+spot = ge.findByName('realLightsHigh01')
+assert near(ge.getWorldTranslation(spot), (0, 4.9, 0)) and ge.getAttribute(spot, 'range') == '12'
+assert fails(ge.addLightGroup, 'x')
+",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn environment_is_previewed_and_saved_without_changing_the_map() {
     let dir = std::env::temp_dir().join(format!("betterGE_api_environment_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

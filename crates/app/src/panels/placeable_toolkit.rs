@@ -88,7 +88,7 @@ fn node_link(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<Pan
 }
 
 /// Wie [`node_link`], höchstens `max_w` breit.
-fn node_link_w(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<PanelRequest>, max_w: f32) {
+pub(super) fn node_link_w(ui: &mut egui::Ui, o: &mut OpenMap, r: &str, requests: &mut Vec<PanelRequest>, max_w: f32) {
     let w = ui.available_width().min(max_w).max(0.0);
     ui.scope(|ui| {
         ui.set_max_width(w);
@@ -150,7 +150,7 @@ pub fn ui(
         section(ui, "markers", format!("{} Trigger-Symbole (Marker)", icons::MAP_PIN), true, |ui| markers_section(ui, st, view, o, requests));
         section(ui, "fill", format!("{} Füllstände", icons::DROP_HALF), false, |ui| fill_section(ui, st, o, requests));
         section(ui, "lights", format!("{} Lichter", icons::LIGHTBULB), false, |ui| {
-            ui.label(RichText::new("Folgt: Lichtergruppen an/aus schalten und Lichter zuordnen.").weak());
+            super::placeable_lights::ui(ui, &mut view.lights, &mut st.message, o, theme, requests);
         });
     });
     update_preview(ui, st, o, gizmo_active);

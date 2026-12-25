@@ -4,6 +4,7 @@
 # - Auswahl: `selected_splines()`, `selected_objects()`, `names(nodes)`
 # - `Preview`: Vorschau aus Kopien oder Splines, die bei reinen Lageänderungen nur verschoben wird
 # - `LiveTool`: Fenster mit Live-Vorschau und der üblichen Fußleiste
+# - `SplineEdits`: Vorschau für Werkzeuge, die vorhandene Splines ändern
 # - `LayerPicker`: Auswahl von Info-Layer, Kanalgruppe und Wert
 
 import math
@@ -292,9 +293,10 @@ class LiveTool:
 
     TITLE = ""
     WIDTH, HEIGHT = 470, 600
+    PREVIEW = Preview
 
     def __init__(self):
-        self.preview = Preview()
+        self.preview = self.PREVIEW()
         self.sources = {}
         self.labels = {}
         self.win = ge.Window(self.TITLE, width=self.WIDTH, height=self.HEIGHT, onClose=self.preview.clear)
@@ -383,6 +385,37 @@ class LiveTool:
     def close(self):
         self.preview.clear()
         self.win.close()
+
+
+class SplineEdits:
+    """Vorschau für Werkzeuge, die vorhandene Splines ändern: merkt sich deren Stand und stellt ihn wieder her.
+    Gegenstück zu `Preview` in einem `LiveTool`."""
+
+    def __init__(self):
+        self.before = {}
+        self.shown = {}
+        self.nodes = []
+
+    def begin(self, splines):
+        """Alle Splines auf ihren Stand ohne Vorschau bringen. Wer inzwischen von Hand bearbeitet wurde, behält das."""
+        for n in list(self.before):
+            if not ge.isNode(n):
+                del self.before[n]
+            elif ge.getSplineState(n) == self.shown.get(n):
+                ge.setSplineState(n, self.before[n])
+        self.before = {n: ge.getSplineState(n) for n in splines}
+        self.shown, self.nodes = {}, []
+
+    def end(self):
+        self.shown = {n: ge.getSplineState(n) for n in self.before}
+        self.nodes = [n for n in self.before if self.shown[n] != self.before[n]]
+        return len(self.nodes)
+
+    def clear(self):
+        self.begin([])
+
+    def keep(self):
+        self.before, self.shown, self.nodes = {}, {}, []
 
 
 def seed_row(box, changed=None, value=1):

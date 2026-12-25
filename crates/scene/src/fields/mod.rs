@@ -9,6 +9,7 @@
 //! ```
 
 pub mod config;
+pub mod convert;
 pub mod edit;
 pub mod geom;
 pub mod paint;

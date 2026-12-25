@@ -1,6 +1,8 @@
 //! Splines anlegen, auswerten und bearbeiten. Alle Punkte und Längen gelten in Weltkoordinaten.
 
+use scene::ground_probe::Probe;
 use scene::spline::{cvs_from_edit_points, move_edit_point, Curve};
+use scene::spline_tools::{AlignOptions, SimplifyKind};
 use scene::InsertKind;
 use shapes::{Entity, Spline, SplineKind};
 
@@ -203,8 +205,140 @@ fn get_nearest_spline_point(n: usize, x: f32, y: f32, z: f32) -> PyResult<(f32, 
     })
 }
 
+/// (gerade, geschlossen, lokale Control Vertices)
+type State = (bool, bool, Vec<V3>);
+
+/// Unveränderter Inhalt einer Spline zum späteren Wiederherstellen mit `setSplineState`.
+#[pyfunction(name = "getSplineState")]
+fn get_spline_state(n: usize) -> PyResult<State> {
+    ctx(|c| {
+        let (_, s, _) = spline(c, n)?;
+        Ok((s.kind == SplineKind::Linear, s.is_closed(), s.points.iter().map(|&p| v3(p.into())).collect()))
+    })
+}
+
+/// Stellt einen Stand aus `getSplineState` bitgenau wieder her.
+#[pyfunction(name = "setSplineState")]
+fn set_spline_state(n: usize, state: State) -> PyResult<()> {
+    ctx(|c| {
+        let (id, mut s, _) = spline(c, n)?;
+        let kind = if state.0 { SplineKind::Linear } else { SplineKind::Cubic };
+        let points: Vec<[f32; 3]> = state.2.into_iter().map(|p| p.into()).collect();
+        if s.kind == kind && s.is_closed() == state.1 {
+            return c.map.set_spline_points(id, points).map_err(err);
+        }
+        (s.kind, s.flags1, s.points) = (kind, s.flags1 & !1 | state.1 as u32, points);
+        c.map.set_shape_entity(s.id, Some(Entity::Spline(s))).map_err(err)
+    })
+}
+
+/// Kollisionsmaske aus Bits, einem Namen oder mehreren (`"TERRAIN"`, `"ROAD"`, …).
+#[derive(FromPyObject)]
+enum Mask {
+    Bits(u32),
+    Name(String),
+    Names(Vec<String>),
+}
+
+impl Mask {
+    fn bits(self) -> PyResult<u32> {
+        let names = match self {
+            Mask::Bits(b) => return Ok(b),
+            Mask::Name(n) => vec![n],
+            Mask::Names(n) => n,
+        };
+        let flags = scene::collision::CollisionFlags::builtin();
+        names.iter().try_fold(0, |all, n| {
+            let bit = flags.bit_of(&n.to_uppercase()).ok_or_else(|| PyValueError::new_err(format!("unbekannte Kollisionsgruppe {n:?}")))?;
+            Ok(all | 1 << bit)
+        })
+    }
+}
+
+fn probe(mask: Option<Mask>, up: f32, down: f32) -> PyResult<Probe> {
+    if !(up.is_finite() && down.is_finite() && up + down >= 0.0) {
+        return Err(PyValueError::new_err("up und down müssen endliche Abstände sein"));
+    }
+    let mask = mask.unwrap_or_else(|| Mask::Names(vec!["TERRAIN".into(), "ROAD".into()])).bits()?;
+    Ok(Probe { mask, up, down })
+}
+
+/// Höhe der obersten Kollision je Punkt, `None` ohne Treffer zwischen `up` darüber und `down` darunter.
+#[pyfunction(name = "getCollisionHeights")]
+#[pyo3(signature = (points, mask=None, up=2.0, down=5.0))]
+fn get_collision_heights(points: Vec<V3>, mask: Option<Mask>, up: f32, down: f32) -> PyResult<Vec<Option<f32>>> {
+    let probe = probe(mask, up, down)?;
+    let points: Vec<Vec3> = points.into_iter().map(Vec3::from).collect();
+    ctx(|c| Ok(c.map.collision_heights(&points, &probe, c.terrain_height)))
+}
+
+fn splines(c: &Context<'_>, nodes: OneOrMany) -> PyResult<Vec<NodeId>> {
+    nodes.into_vec().into_iter().map(|n| Ok(spline(c, n)?.0)).collect()
+}
+
+/// Punkte auf die Kollision legen; gibt `(Punkte, verschoben, ohne Treffer)` zurück.
+#[pyfunction(name = "alignSplinesToCollision")]
+#[pyo3(signature = (splines, mask=None, offset=0.01, threshold=0.1, up=2.0, down=5.0))]
+fn align_splines_to_collision(splines: OneOrMany, mask: Option<Mask>, offset: f32, threshold: f32, up: f32, down: f32) -> PyResult<(usize, usize, usize)> {
+    if !offset.is_finite() || !threshold.is_finite() || threshold < 0.0 {
+        return Err(PyValueError::new_err("offset muss endlich, threshold mindestens 0 sein"));
+    }
+    let options = AlignOptions { probe: probe(mask, up, down)?, offset, threshold };
+    ctx(|c| {
+        let nodes = self::splines(c, splines)?;
+        let r = c.map.align_splines(&nodes, &options, c.terrain_height).map_err(err)?;
+        Ok((r.points, r.moved, r.missed))
+    })
+}
+
+/// Überzählige Punkte entfernen; gibt `(Punkte vorher, nachher, größte Abweichung, übergangene Straßen)` zurück.
+#[pyfunction(name = "simplifySplines")]
+#[pyo3(signature = (splines, tolerance=0.05, linear=None))]
+fn simplify_splines(splines: OneOrMany, tolerance: f32, linear: Option<bool>) -> PyResult<(usize, usize, f32, usize)> {
+    let to = match linear {
+        None => SimplifyKind::Keep,
+        Some(true) => SimplifyKind::Straight,
+        Some(false) => SimplifyKind::Curve,
+    };
+    ctx(|c| {
+        let nodes = self::splines(c, splines)?;
+        let r = c.map.simplify_splines(&nodes, tolerance, to).map_err(err)?;
+        Ok((r.before, r.after, r.error, r.roads))
+    })
+}
+
+/// Fluss entlang der Spline erzeugen oder ändern; nicht genannte Einstellungen bleiben. Gibt die Gruppe zurück.
+#[pyfunction(name = "setRiver")]
+#[pyo3(signature = (n, settings=None))]
+fn set_river(n: usize, settings: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        let new = merged(&c.map.river(id).unwrap_or_default(), settings.as_ref())?;
+        c.map.set_river(id, &new, c.terrain_height).map(|r| r.node.index()).map_err(err)
+    })
+}
+
+/// Einstellungen des Flusses an der Spline oder `None`.
+#[pyfunction(name = "getRiver")]
+fn get_river(py: Python<'_>, n: usize) -> PyResult<Option<Py<PyAny>>> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        c.map.river(id).map(|r| to_py(py, &r)).transpose()
+    })
+}
+
+/// Fluss samt Meshes entfernen, die Spline bleibt.
+#[pyfunction(name = "deleteRiver")]
+fn delete_river(n: usize) -> PyResult<()> {
+    ctx(|c| {
+        let (id, _, _) = spline(c, n)?;
+        c.map.delete_river(id).map_err(err)
+    })
+}
+
 functions!(
     create_spline, get_spline_points, set_spline_points, move_spline_point, is_spline_closed, set_spline_closed, is_spline_linear, set_spline_linear,
     get_spline_length, get_spline_position, get_spline_direction, sample_spline, get_nearest_spline_point, sample_spline_at,
-    get_spline_point_distances, get_parallel_spline_points,
+    get_spline_point_distances, get_parallel_spline_points, get_spline_state, set_spline_state, get_collision_heights,
+    align_splines_to_collision, simplify_splines, set_river, get_river, delete_river,
 );
