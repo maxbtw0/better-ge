@@ -1,4 +1,4 @@
-//! Fenster „Transformation zurücksetzen“ und die Wünsche aus dem Rechtsklickmenü des Scenegraphs.
+//! Fenster „Freeze Transformations“ und die Wünsche aus dem Rechtsklickmenü des Scenegraphs.
 
 use super::*;
 use crate::dialog::{bar, dialog, Kind};
@@ -34,7 +34,7 @@ impl Dialog {
                     self.open = false;
                 }
             }
-            Err(e) => self.message.fail(format!("Transformation zurücksetzen: {e}")),
+            Err(e) => self.message.fail(format!("Freeze Transformations: {e}")),
         }
     }
 
@@ -42,7 +42,7 @@ impl Dialog {
         let (mut close, mut apply) = (false, false);
         let mut pos = self.pos.take();
         let size = egui::vec2(380.0, 292.0) * (theme.font_size / 13.0).max(1.0);
-        let (_, dismissed) = dialog(ctx, "freeze-transform", "Transformation zurücksetzen", size, &mut pos, Kind::Floating, theme, |ui| {
+        let (_, dismissed) = dialog(ctx, "freeze-transform", "Freeze Transformations", size, &mut pos, Kind::Floating, theme, |ui| {
             egui::Panel::bottom("freeze-transform-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let o = self.options;

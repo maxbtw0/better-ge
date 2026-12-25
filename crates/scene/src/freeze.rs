@@ -1,4 +1,4 @@
-//! Transformation zurücksetzen („Freeze Transformations“ im GE): Verschiebung, Drehung oder Skalierung eines Nodes wird
+//! „Freeze Transformations“ wie im GE: Verschiebung, Drehung oder Skalierung eines Nodes wird
 //! neutral, der entfallene Teil wandert ins Mesh und in die Kinder. In der Welt ändert sich nichts.
 //!
 //! Lokal gilt vorher `L`, nachher `L'` (ohne die gewählten Teile). Vertices und Kinder bekommen `F = L'⁻¹ · L` davor.
@@ -45,7 +45,7 @@ impl MapDocument {
         let mut users = self.shape_users();
         let mut shared: HashMap<(u32, [u32; 16]), u32> = HashMap::new();
         let mut report = FreezeReport::default();
-        self.with_transaction("Transformation zurücksetzen", |m| {
+        self.with_transaction("Freeze Transformations", |m| {
             for n in nodes {
                 let old = m.local_transform(n);
                 let mut new = old;

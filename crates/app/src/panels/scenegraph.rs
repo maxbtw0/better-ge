@@ -71,7 +71,6 @@ struct DragNodes(Vec<NodeId>);
 #[derive(Default)]
 pub struct ScenegraphState {
     search: String,
-    search_open: bool,
     expanded: HashSet<NodeId>,
     rows: Arc<[Row]>,
     order: Arc<[NodeId]>,
@@ -99,7 +98,7 @@ pub struct ScenegraphState {
 /// Wunsch aus dem Rechtsklickmenü, der ein Fenster oder einen Modus der App öffnet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
-    /// „Transformation zurücksetzen“ für die Auswahl.
+    /// „Freeze Transformations“ für die Auswahl.
     Freeze,
     CopyMaterial(NodeId),
     CopyAttributes(NodeId),
@@ -121,7 +120,7 @@ impl ScenegraphState {
 
     /// Neues Dokument.
     pub fn reset(&mut self) {
-        *self = ScenegraphState { search: std::mem::take(&mut self.search), search_open: self.search_open, ..Default::default() };
+        *self = ScenegraphState { search: std::mem::take(&mut self.search), ..Default::default() };
     }
 
     pub fn rows(&mut self, map: &MapDocument) -> &[Row] {
@@ -243,21 +242,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocu
     if std::mem::take(&mut st.request_rename) {
         if let Some(p) = primary.filter(|&n| map.kind(n) != NodeKind::ReferenceNode) {
             st.renaming = Some((p, map.name(p), false));
-            st.search_open = false;
+            st.search.clear();
             st.reveal(map, p);
         }
     }
     let row_h = ui.spacing().interact_size.y;
-    let arrow = if st.search_open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-    let mut focus_search = false;
-    if ui.button(format!("{arrow} {} Suche", icons::MAGNIFYING_GLASS)).clicked() {
-        st.search_open = !st.search_open;
-        focus_search = st.search_open;
-    }
     let mut pending = Vec::new();
-    if st.search_open {
-        search_ui(ui, st, map, row_h, focus_search, theme, &mut pending, keys);
-    }
+    search_ui(ui, st, map, row_h, theme, &mut pending, keys);
     for edit in pending.drain(..) {
         edit(map, st);
     }
@@ -289,23 +280,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocu
     }
 }
 
-fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, focus: bool, theme: &Theme, pending: &mut Vec<Pending>, keys: &Keybinds) {
-    let edit = ui
-        .horizontal(|ui| {
-            let width = (ui.available_width() - row_h - ui.spacing().item_spacing.x).max(0.0);
-            let edit = ui.add_sized([width, row_h], egui::TextEdit::singleline(&mut st.search).hint_text("Knotenname"));
-            if ui.add_enabled(!st.search.is_empty(), egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
-                st.search.clear();
-                edit.request_focus();
-            }
-            edit
-        })
-        .inner;
-    if focus {
-        edit.request_focus();
+fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, theme: &Theme, pending: &mut Vec<Pending>, keys: &Keybinds) {
+    let field = egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen", icons::MAGNIFYING_GLASS));
+    let edit = ui.add_sized([ui.available_width(), row_h], field);
+    if !st.search.is_empty() {
+        // Liegt im Feld, damit sich dessen Breite beim Tippen nicht ändert
+        let x = egui::Rect::from_min_max(egui::pos2(edit.rect.right() - row_h, edit.rect.top()), edit.rect.max);
+        if ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
+            st.search.clear();
+            edit.request_focus();
+        }
     }
     if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        st.search_open = false;
+        st.search.clear();
         edit.surrender_focus();
         return;
     }
@@ -325,7 +312,7 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
         let node = st.hits[0];
         pending.push(Box::new(move |map, st| {
             map.selection.set([node]);
-            st.search_open = false;
+            st.search.clear();
             st.reveal(map, node);
         }));
         return;
@@ -563,7 +550,7 @@ fn row_ui(
             actions::click_select(map, &order, n, toggle, range, anchor);
             if searching {
                 if !toggle && !range {
-                    st.search_open = false;
+                    st.search.clear();
                 }
                 st.reveal(map, n);
             }
@@ -644,7 +631,7 @@ fn row_ui(
             }));
             ui.close();
         }
-        if ui.button(format!("{} Transformation zurücksetzen…", icons::ARROW_COUNTER_CLOCKWISE)).on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus").clicked() {
+        if ui.button(format!("{} Freeze Transformations…", icons::ARROW_COUNTER_CLOCKWISE)).on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus").clicked() {
             st.request = Some(Request::Freeze);
             ui.close();
         }
@@ -846,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn search_opens_shows_live_results_and_reveals_nested_hit() {
+    fn search_shows_live_results_and_reveals_nested_hit() {
         let mut map = doc(XML);
         let lod = map.find_by_name("lod").unwrap();
         let hit = map.find_by_name("LOD1").unwrap();
@@ -871,7 +858,7 @@ mod tests {
                 .expect("visible label")
         };
         let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        let search = text_position(&draw(vec![]), "Suche");
+        let search = text_position(&draw(vec![]), "Suchen");
         let _ = draw(vec![egui::Event::PointerMoved(search), click(search, true)]);
         let _ = draw(vec![click(search, false)]);
         let results = draw(vec![egui::Event::Text("LOD1".into())]);
@@ -880,7 +867,7 @@ mod tests {
         let _ = draw(vec![click(result, false)]);
         assert_eq!(map.selection.primary(), Some(hit));
         assert!(state.expanded.contains(&lod));
-        assert!(!state.search_open);
+        assert!(state.search.is_empty(), "Treffer gewählt, Suche beendet");
     }
 
     fn names(map: &MapDocument, rows: &[Row]) -> Vec<String> {

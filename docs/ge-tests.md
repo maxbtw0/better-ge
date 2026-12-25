@@ -564,3 +564,27 @@ urteilen: Bei −175° liegt der Balken fast auf der X-Achse, bei −85° quer d
 Fragen: Gibt es einen Unterschied zwischen 1 und 2 (Wirkung der Linear-Bits)? Meldet das Log beim Laden etwas zur Animation?
 Better GE zeigt überall „gleichmäßig“ und „kurzer Weg“. Das Ergebnis entscheidet die Hypothesen unter „Interpolation“ in
 [i3d-anim.md](format/i3d-anim.md).
+
+## T25 – Freeze Transformations (offen)
+
+`cargo run -p scene --example make_t25` erzeugt `tests/T25_freeze/T25_freeze.i3d`: sieben Paare nebeneinander (+X). In der Gruppe
+`vorher` (hinten, z = 0) stehen die Originale, in `nachher` (vorn, z = 6) dieselben Objekte nach „Freeze Transformations“ mit
+Drehung und Skalierung. Die Texturen liegen als Kopie im Testordner, `$data` kommt nicht vor.
+
+| Paar | Prüft |
+|---|---|
+| `1_gedreht` | Drehung im Mesh, statische Kollision |
+| `2_ungleich_skaliert` | gedreht und ungleich skaliert, Normalen und Helligkeit |
+| `3_gespiegelt` | negative Skalierung, Vorderseiten außen |
+| `4_mit_kind` | Kind bleibt an seinem Platz |
+| `5a_instanz`, `5b_instanz` | zwei Objekte teilen sich danach ein Mesh |
+| `6_dynamisch` | gekochte konvexe Hülle eines beweglichen Körpers |
+| `7_spline` | Spline-Punkte |
+
+Im GE prüfen:
+1. Lädt die Map ohne Fehler im Log?
+2. Sehen beide Reihen gleich aus (Form, Lage, Textur, Licht)? Fehlen vorn Flächen oder sind welche von innen zu sehen?
+3. Stehen vorn Rotation 0/0/0 und Scale 1/1/1 in den Attributen, auch bei `4_mit_kind`? Sein Kind darf eigene Werte haben.
+4. Kollisionsanzeige einschalten: Liegt die Kollision vorn genau auf dem Objekt wie hinten?
+5. Gegenprobe: hinten `2_ungleich_skaliert` wählen, im GE selbst „Freeze Transformations“ mit Rotate und Scale ausführen und mit dem
+   vorderen vergleichen. Danach nicht speichern.
