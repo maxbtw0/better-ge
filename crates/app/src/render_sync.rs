@@ -118,7 +118,7 @@ pub fn build_geometry(map: &MapDocument) -> (GeometryBatch, MeshTable) {
     (batch, table)
 }
 
-/// shapeIds neuer Shape-Nodes, deren Mesh erst nach dem Laden entstanden ist (Menü „Einfügen“) und noch nicht in
+/// shapeIds neuer Shape-Nodes, deren Mesh erst nach dem Laden entstanden ist (Menü „Erstellen“) und noch nicht in
 /// der Tabelle steht.
 pub fn missing_meshes(map: &MapDocument, table: &MeshTable, added: &[NodeId]) -> Vec<u32> {
     let mut ids: Vec<u32> = added
@@ -1454,7 +1454,7 @@ pub(crate) mod tests {
         assert!(replaced_meshes(&map, &c.meshes_changed).is_empty());
     }
 
-    /// Menü „Einfügen“: Das Mesh eines neuen Körpers fehlt in der beim Laden gebauten Tabelle, wird als eigener
+    /// Menü „Erstellen“: Das Mesh eines neuen Körpers fehlt in der beim Laden gebauten Tabelle, wird als eigener
     /// Batch gebaut und mit verschobenen MeshIds übernommen; danach entsteht eine Instanz.
     #[test]
     fn inserted_primitive_mesh_is_appended_and_extracted() {

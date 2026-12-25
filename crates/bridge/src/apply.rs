@@ -1294,7 +1294,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     })
 }
 
-/// Ergänzt bei neuen Lichtern, was GE für diesen Typ immer schreibt (wie „Einfügen → Licht“).
+/// Ergänzt bei neuen Lichtern, was GE für diesen Typ immer schreibt (wie „Erstellen → Licht“).
 fn add_light_defaults(attrs: &mut Vec<(String, String)>) {
     let get = |attrs: &[(String, String)], k: &str| attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
     let kind = match get(attrs, "type").as_deref() {

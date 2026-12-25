@@ -1,4 +1,4 @@
-//! Fenster „Navigations Mesh erstellen“ (Einfügen → Navigations Mesh…) nach dem Vorbild des GE.
+//! Fenster „Navigations Mesh erstellen“ (Erstellen → Navigations Mesh…) nach dem Vorbild des GE.
 
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 

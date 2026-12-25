@@ -943,7 +943,7 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
 fn nav_mesh_tab(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, theme: &Theme) {
     let Some(mesh) = map.navmesh(node).filter(|m| !m.polys.is_empty()) else {
         ui.label("Leer: Dieses Navigationsmesh hat keine Polygone.");
-        ui.label(RichText::new("Unter Einfügen → Navigations Mesh… mit „Aktualisieren“ neu berechnen.").small().color(theme.text_weak.c()));
+        ui.label(RichText::new("Unter Erstellen → Navigations Mesh… mit „Aktualisieren“ neu berechnen.").small().color(theme.text_weak.c()));
         return;
     };
     grid(ui, "attr-navmesh", |ui| {

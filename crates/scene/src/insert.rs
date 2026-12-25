@@ -1,4 +1,4 @@
-//! Menü „Einfügen“ (GE „Create“): neue Objekte am Weltursprung, oberste Ebene der Szene. Jede Aktion ist **ein**
+//! Menü „Erstellen“ (GE „Create“): neue Objekte am Weltursprung, oberste Ebene der Szene. Jede Aktion ist **ein**
 //! Undo-Schritt und wählt das neue Objekt aus.
 //!
 //! Geometrische Körper und Splines brauchen eine Entity in der `.i3d.shapes` (neue shapeId = größte + 1). Die
@@ -77,7 +77,7 @@ impl Primitive {
     }
 }
 
-/// Was das Menü „Einfügen“ anlegen kann.
+/// Was das Menü „Erstellen“ anlegen kann.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InsertKind {
     TransformGroup,

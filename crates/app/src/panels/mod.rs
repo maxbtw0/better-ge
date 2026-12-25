@@ -89,7 +89,7 @@ pub struct PanelState {
     pub textures: Option<crate::textures::TextureManager>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ObjectEdit {
     Duplicate,
     Copy,
@@ -213,7 +213,10 @@ impl TabViewer for EditorTabViewer<'_> {
                     self.requests.push(PanelRequest::OpenMap);
                 }
             }
-            Tab::Scenegraph => scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| (&mut o.map, &o.refs)), &st.theme, self.keys),
+            Tab::Scenegraph => {
+                st.scenegraph.can_paste = st.object_clipboard.is_some();
+                scenegraph::ui(ui, &mut st.scenegraph, st.open.as_mut().map(|o| (&mut o.map, &o.refs)), &st.theme, self.keys)
+            }
             Tab::PythonConsole => python::ui(ui, &mut st.python, st.open.as_mut(), &st.theme),
             Tab::Console => console::ui(ui, &mut st.console, &st.theme),
             Tab::Attributes => match st.open.as_mut() {

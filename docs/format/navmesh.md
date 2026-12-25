@@ -1,7 +1,7 @@
 # Navigationsmesh erzeugen
 
 Binärformat: [i3d-shapes.md](i3d-shapes.md), Abschnitt 6. Hier steht, wie der GE 10.0.14 das Mesh berechnet. Umsetzung:
-`crates/navmesh` (Berechnung), `scene::navmesh` (Quellen und Node), Fenster „Einfügen → Navigations Mesh…“.
+`crates/navmesh` (Berechnung), `scene::navmesh` (Quellen und Node), Fenster „Erstellen → Navigations Mesh…“.
 
 **Stand:** 255 von 255 Fällen (15 Szenen × 17 Parametersätze), dazu Objekte und Terrain, sind bitgleich mit dem GE
 (Ecken, Polygone, Nachbarn, Bereich) [V]. Testdaten: `research/navmesh/`, Protokoll: T26 in [ge-tests.md](../ge-tests.md).

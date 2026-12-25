@@ -138,16 +138,22 @@ pub fn append_raw(text: &str) {
 pub fn reveal() -> std::io::Result<PathBuf> {
     let dir = dir();
     std::fs::create_dir_all(&dir)?;
+    show_in_explorer(current(), &dir)?;
+    Ok(current().map(Path::to_path_buf).unwrap_or(dir))
+}
+
+/// Öffnet den Explorer mit markierter `file`, ohne Datei den Ordner `dir`.
+pub fn show_in_explorer(file: Option<&Path>, dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     if !crate::background::blocked("Explorer") {
         let mut cmd = std::process::Command::new("explorer");
-        match current() {
+        match file {
             Some(p) => cmd.arg(format!("/select,{}", p.display())),
-            None => cmd.arg(&dir),
+            None => cmd.arg(dir),
         };
         cmd.spawn()?;
     }
-    Ok(current().map(Path::to_path_buf).unwrap_or(dir))
+    Ok(())
 }
 
 #[cfg(test)]

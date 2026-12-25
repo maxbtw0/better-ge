@@ -11,6 +11,7 @@ use scene::{ChangeSet, MapDocument, NodeId, NodeKind};
 
 use crate::actions::{self, DropTarget};
 use crate::keybinds::{Gesture, Keybinds};
+use crate::panels::ObjectEdit;
 use crate::scene_model::kind_icon;
 use crate::theme::Theme;
 
@@ -88,6 +89,8 @@ pub struct ScenegraphState {
     scroll_to: Option<usize>,
     /// Von außen (F2): Umbenennen des primär ausgewählten Nodes starten.
     pub request_rename: bool,
+    /// Es liegen kopierte Objekte bereit (für „Einfügen“ im Rechtsklickmenü).
+    pub can_paste: bool,
     /// Vom Kontextmenü: Auswahl fokussieren (die App bewegt die Kamera).
     pub request_focus: bool,
     /// Im Rechtsklickmenü gewählt, führt die App aus.
@@ -98,6 +101,8 @@ pub struct ScenegraphState {
 /// Wunsch aus dem Rechtsklickmenü, der ein Fenster oder einen Modus der App öffnet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
+    /// Duplizieren, Kopieren oder Einfügen wie im Menü „Bearbeiten“.
+    Edit(ObjectEdit),
     /// „Freeze Transformations“ für die Auswahl.
     Freeze,
     CopyMaterial(NodeId),
@@ -616,6 +621,18 @@ fn row_ui(
         if row.has_children && ui.button(format!("{} Alles aufklappen", icons::CARET_DOUBLE_DOWN)).clicked() {
             st.set_subtree_expanded(map, n, true);
             ui.close();
+        }
+        ui.separator();
+        let node = kind != NodeKind::ReferenceNode;
+        for (enabled, edit, caption) in [
+            (node, ObjectEdit::Duplicate, "Duplizieren"),
+            (node, ObjectEdit::Copy, "Kopieren"),
+            (st.can_paste, ObjectEdit::Paste, "Einfügen"),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(keys.text(edit.into()))).clicked() {
+                st.request = Some(Request::Edit(edit));
+                ui.close();
+            }
         }
         ui.separator();
         if ui.button(format!("{} Gruppieren", icons::FOLDER_PLUS)).on_hover_text("Legt die Auswahl in eine neue Transform Group").clicked() {

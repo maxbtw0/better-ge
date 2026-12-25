@@ -55,6 +55,15 @@ pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
     Ok(())
 }
 
+/// Blendet die ausgewählten Objekte ein (ein Undo-Schritt), ohne ihre Kinder anzufassen.
+pub fn show_selection(map: &mut MapDocument) -> Result<(), SceneError> {
+    let hidden: Vec<NodeId> = map.selection.nodes().iter().copied().filter(|&n| map.is_node(n) && !map.own_visibility(n)).collect();
+    if !hidden.is_empty() {
+        map.execute_all("Einblenden", hidden.into_iter().map(|node| Command::SetVisibility { node, visible: true }))?;
+    }
+    Ok(())
+}
+
 /// Blendet die Nodes samt allen Kindern ein. Gibt die Zahl der bisher ausgeblendeten zurück.
 pub fn show_with_children(map: &mut MapDocument, nodes: &[NodeId]) -> Result<usize, SceneError> {
     let hidden: Vec<NodeId> = map.top_level(nodes).into_iter().flat_map(|n| map.subtree(n)).copied().filter(|&n| !map.own_visibility(n)).collect();
@@ -156,6 +165,20 @@ mod tests {
 
     fn names(map: &MapDocument, ids: &[NodeId]) -> Vec<String> {
         ids.iter().map(|&n| map.name(n)).collect()
+    }
+
+    #[test]
+    fn show_selection_reveals_only_the_selected_objects() {
+        let mut map = doc(XML);
+        let nodes = ["lod", "LOD0", "a"].map(|name| map.find_by_name(name).unwrap());
+        map.selection.set(nodes);
+        hide_selection(&mut map).unwrap();
+        map.selection.set([nodes[0]]);
+        show_selection(&mut map).unwrap();
+        assert!(map.own_visibility(nodes[0]));
+        assert!(!map.own_visibility(nodes[2]), "nicht ausgewählt");
+        assert!(map.undo());
+        assert!(!map.own_visibility(nodes[0]));
     }
 
     #[test]

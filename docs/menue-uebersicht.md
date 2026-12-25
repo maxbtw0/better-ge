@@ -33,6 +33,11 @@ Stand 25.12.2026, aus dem Quellcode gelesen (nicht am laufenden Programm durchge
 - Kopieren
 - Einfügen
 - *Trenner*
+- Gruppieren
+- Ausblenden / Einblenden
+- Mit Kindern einblenden
+- Freeze Transformations…
+- *Trenner*
 - Kamera aus aktueller Ansicht erstellen
 - Attribute übertragen…
 - Ersetzen…
@@ -43,7 +48,7 @@ Stand 25.12.2026, aus dem Quellcode gelesen (nicht am laufenden Programm durchge
 - *Trenner*
 - Einstellungen…
 
-### Einfügen
+### Erstellen
 - Transform Group
 - Kamera
 - Audioquelle
@@ -74,7 +79,7 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 - Debug ▸ Standard
   - Material ▸ 20 Ansichten (Albedo, Normals, Smoothness, Metalness, AO, Vertex Color …)
   - Beleuchtung ▸ Diffuse, Specular, Indirect, Light Grid, Shadow Splits, Shadow Casters
-  - Leistung ▸ Triangle Density, Shading Rate, Mesh LOD, Mip Levels, Overdraw (3×), Draw-Calls (2×)
+  - Leistung ▸ Triangle Density, Shading Rate, Mesh LOD, Mip Levels, Overdraw (3×), Draw-Calls
   - Misc ▸ Depth, Motion Vectors, Terrain Slopes
 - Weiche Schatten umschalten
 
@@ -110,8 +115,8 @@ Transformieren (alles, Verschieben, Drehen, Skalieren), Achsen Objekt/Welt, Rast
 Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung
 
 **Rechtsklick im Scenegraph:** Umbenennen, Aus-/Einblenden, Mit Kindern einblenden, Fokussieren,
-Alles aufklappen · Gruppieren, Auf oberste Ebene verschieben, Freeze Transformations…, Material kopieren,
-Attribute kopieren · Löschen
+Alles aufklappen · Duplizieren, Kopieren, Einfügen · Gruppieren, Auf oberste Ebene verschieben, Freeze Transformations…, Material kopieren,
+Attribute übertragen… · Löschen
 
 **Rechtsklick im Viewport:** Wireframe / Schattiert, Gitter, Polyanzahl, Terrain, Sichtweite beachten
 
@@ -125,34 +130,32 @@ Attribute kopieren · Löschen
 Fenster liegen dort, wo man sie erwartet. Schwächen gibt es bei Einheitlichkeit und bei Funktionen, die man
 nur an einer Stelle findet.
 
-## Lohnt sich zuerst (klein, deutlich spürbar)
+## Erledigt (25.12.2026)
 
-1. **Funktionen nur im Rechtsklickmenü.** Gruppieren, Aus-/Einblenden und Freeze Transformations fehlen unter
-   „Bearbeiten“. Wer dort sucht, findet sie nicht. → Dort ergänzen, mit Tastenkürzel.
-2. **Duplizieren/Kopieren fehlen im Scenegraph-Rechtsklick**, obwohl man sie dort zuerst sucht. → Ergänzen.
-3. **„Konfigurationsdatei anzeigen“ zeigt nichts an**, der Pfad landet nur im Log. „Log-Datei anzeigen“ öffnet
-   dagegen den Ordner. → Gleich verhalten.
-4. **Doppelter Debug-Eintrag:** „Zeichnungsaufrufe visualisieren“ und „Draw-Calls visualisieren“ schalten
-   dieselbe Ansicht. → Einen entfernen (ein Test erwartet derzeit 9 Einträge).
-5. **Ansicht und Viewport-Rechtsklick sind nicht deckungsgleich:** „Terrain“ und „Sichtweite beachten“ gibt es
+- Gruppieren, Aus-/Einblenden und Freeze Transformations stehen auch unter „Bearbeiten“.
+- Duplizieren, Kopieren und Einfügen stehen auch im Scenegraph-Rechtsklick.
+- „Konfigurationsdatei anzeigen“ öffnet den Explorer mit markierter Datei.
+- Der doppelte Draw-Call-Eintrag ist entfernt, das Menü „Einfügen“ heißt jetzt „Erstellen“.
+
+## Noch offen
+
+1. **Ansicht und Viewport-Rechtsklick sind nicht deckungsgleich:** „Terrain“ und „Sichtweite beachten“ gibt es
    nur per Rechtsklick. → Auch unter Ansicht → Anzeigen.
-6. **„Weiche Schatten umschalten“** ist ein Button mit „✔“ im Text, alles daneben sind Checkboxen. →
+2. **„Weiche Schatten umschalten“** ist ein Button mit „✔“ im Text, alles daneben sind Checkboxen. →
    Checkbox „Weiche Schatten“.
 
 ## Ordnung und Benennung
 
-7. **„Einfügen“ doppelt belegt:** Menü (neue Objekte) und Bearbeiten → Einfügen (Zwischenablage). → Menü in
-   „Erstellen“ umbenennen (entspricht „Create“ im GE).
-8. **Einfügen ist unsortiert:** Untermenüs, Dialoge und Objekte gemischt. → Gruppen mit Trennern:
+3. **„Erstellen“ ist unsortiert:** Untermenüs, Dialoge und Objekte gemischt. → Gruppen mit Trennern:
    Objekte (Transform Group, Kamera, Audioquelle, Note) · Licht, Körper · Spline, Spline Oberfläche ·
    Navigation Mesh, PP Höhenmanipulator. Außerdem „Navigations Mesh“ → „Navigation Mesh“.
-9. **Deutsch und Englisch gemischt:** Attributes, Terrain Brushes, Ground Textures, Foliage Layers, Framed
+4. **Deutsch und Englisch gemischt:** Attributes, Terrain Brushes, Ground Textures, Foliage Layers, Framed
    Rotate neben Materialliste, Umgebung, Map-Prüfung. Skriptnamen sind komplett englisch. → Eine Regel
    festlegen. Vorschlag: GE-Fachbegriffe bleiben englisch (Scenegraph, Foliage, Spline), der Rest deutsch.
-10. **Fenster-Menü:** 12 Fenster stehen flach oben, gemischt nach Häufigkeit. → Kernfenster (Viewport,
+5. **Fenster-Menü:** 12 Fenster stehen flach oben, gemischt nach Häufigkeit. → Kernfenster (Viewport,
     Scenegraph, Attributes, Material, Log) oben, den Rest in „Werkzeuge ▸“ bzw. „Mod ▸“
     (Mod-Daten, Icons, Animation).
-11. **Bearbeiten ist lang und ohne Gliederung im unteren Teil.** → Auswahl-Aktionen (Umbenennen, Löschen,
+6. **Bearbeiten ist lang und ohne Gliederung im unteren Teil.** → Auswahl-Aktionen (Umbenennen, Löschen,
     Fokussieren, An Klickposition) von Werkzeugen (Attribute übertragen, Ersetzen) trennen.
 
 ## Eher Geschmackssache

@@ -78,6 +78,7 @@ impl BetterGeApp {
     /// Nach den Panels aufrufen, wenn kein Dialog offen ist.
     pub(super) fn run_menu_request(&mut self, ctx: &egui::Context) {
         match self.panels.scenegraph.request.take() {
+            Some(Request::Edit(edit)) => self.panels.edit_objects(ctx, edit),
             Some(Request::Freeze) => {
                 self.freeze.message = Message::default();
                 self.freeze.open = true;

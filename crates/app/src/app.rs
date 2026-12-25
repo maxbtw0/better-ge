@@ -421,7 +421,7 @@ impl BetterGeApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Datei", |ui| self.file_menu(ui));
             ui.menu_button("Bearbeiten", |ui| self.edit_menu(ui));
-            ui.menu_button("Einfügen", |ui| self.insert_menu(ui));
+            ui.menu_button("Erstellen", |ui| self.insert_menu(ui));
             ui.menu_button("Ansicht", |ui| self.view_menu(ui));
             ui.menu_button("Skripte", |ui| self.scripts_menu(ui));
             ui.menu_button("Fenster", |ui| self.window_menu(ui));
@@ -431,10 +431,7 @@ impl BetterGeApp {
                     ui.close();
                 }
                 if ui.button(format!("{} Konfigurationsdatei anzeigen", icons::FILE)).clicked() {
-                    match config_path() {
-                        Some(p) => tracing::info!("Konfiguration: {}", p.display()),
-                        None => tracing::warn!("Kein Konfigurationsverzeichnis"),
-                    }
+                    self.show_config_file();
                     ui.close();
                 }
                 if ui.button(format!("{} Log-Datei anzeigen", icons::FOLDER_OPEN)).clicked() {
@@ -451,6 +448,17 @@ impl BetterGeApp {
                 }
             });
         });
+    }
+
+    /// Hilfe → „Konfigurationsdatei anzeigen“: erst speichern, damit die Datei sicher existiert.
+    fn show_config_file(&mut self) {
+        let Some(path) = config_path() else { return tracing::warn!("Kein Konfigurationsverzeichnis") };
+        self.persist();
+        let file = path.is_file().then_some(path.as_path());
+        match crate::file_log::show_in_explorer(file, path.parent().unwrap_or(&path)) {
+            Ok(()) => tracing::info!("Konfiguration: {}", path.display()),
+            Err(e) => tracing::error!("Konfigurationsordner öffnen: {e}"),
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -660,7 +668,7 @@ impl BetterGeApp {
         self.blender.open(&o.map, &roots, self.config.blender_path.clone(), self.config.game_dir.clone(), ctx);
     }
 
-    /// Menü „Einfügen“ (wie GE „Create“): alles am Ursprung, oberste Szenenebene, ein Undo-Schritt.
+    /// Menü „Erstellen“ (wie GE „Create“): alles am Ursprung, oberste Szenenebene, ein Undo-Schritt.
     fn insert_menu(&mut self, ui: &mut egui::Ui) {
         use scene::{InsertKind, Primitive};
         let has_map = self.panels.open.is_some();
@@ -762,6 +770,8 @@ impl BetterGeApp {
             }
         }
         ui.separator();
+        self.edit_menu_objects(ui, has_nodes);
+        ui.separator();
         if let Some(open) = &mut self.panels.open {
             if ui.button(format!("{} Kamera aus aktueller Ansicht erstellen", icons::VIDEO_CAMERA)).clicked() {
                 if let Err(e) = create_camera(&mut open.map, self.panels.viewport.camera) {
@@ -803,6 +813,49 @@ impl BetterGeApp {
                 window.auto_layer = window.terrain_layers.get(o.terrain_tex.fallback_index("")).cloned();
             }
             self.settings_window = Some(window);
+            ui.close();
+        }
+    }
+
+    /// Gruppieren, Sichtbarkeit und Freeze: dieselben Aktionen wie im Rechtsklickmenü des Scenegraph.
+    fn edit_menu_objects(&mut self, ui: &mut egui::Ui, has_nodes: bool) {
+        let Some(open) = &mut self.panels.open else { return };
+        let map = &mut open.map;
+        let group = ui
+            .add_enabled(has_nodes, egui::Button::new(format!("{} Gruppieren", icons::FOLDER_PLUS)))
+            .on_hover_text("Legt die Auswahl in eine neue Transform Group");
+        if group.clicked() {
+            match map.group_nodes(&map.selection.nodes().to_vec(), "Group") {
+                Ok(_) => self.panels.scenegraph.request_rename = true,
+                Err(e) => tracing::error!("Gruppieren: {e}"),
+            }
+            ui.close();
+        }
+        let visible = !has_nodes || map.selection.nodes().iter().any(|&n| map.is_node(n) && map.own_visibility(n));
+        let button = egui::Button::new(format!("{} {}", icons::EYE, if visible { "Ausblenden" } else { "Einblenden" }));
+        let button = if visible { button.shortcut_text(self.config.keybinds.text(Command::Hide)) } else { button };
+        if ui.add_enabled(has_nodes, button).clicked() {
+            let result = if visible { crate::actions::hide_selection(map) } else { crate::actions::show_selection(map) };
+            if let Err(e) = result {
+                tracing::error!("Sichtbarkeit: {e}");
+            }
+            ui.close();
+        }
+        let all = ui
+            .add_enabled(has_nodes, egui::Button::new(format!("{} Mit Kindern einblenden", icons::EYE)))
+            .on_hover_text("Macht die Auswahl und alles darunter sichtbar");
+        if all.clicked() {
+            match crate::actions::show_with_children(map, &map.selection.nodes().to_vec()) {
+                Ok(n) => tracing::info!(success = true, "{n} Objekt(e) eingeblendet"),
+                Err(e) => tracing::error!("Einblenden: {e}"),
+            }
+            ui.close();
+        }
+        let freeze = ui
+            .add_enabled(has_nodes, egui::Button::new(format!("{} Freeze Transformations…", icons::ARROW_COUNTER_CLOCKWISE)))
+            .on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus");
+        if freeze.clicked() {
+            self.panels.scenegraph.request = Some(crate::panels::scenegraph::Request::Freeze);
             ui.close();
         }
     }
@@ -1722,7 +1775,7 @@ impl BetterGeApp {
             ctx.request_repaint();
         }
         let mut changes = o.map.take_changes();
-        // Menü „Einfügen“ und Blender-Brücke: Meshes neuer Körper und ersetzte Meshes an die Geometrie-Arena hängen,
+        // Menü „Erstellen“ und Blender-Brücke: Meshes neuer Körper und ersetzte Meshes an die Geometrie-Arena hängen,
         // bevor neu extrahiert wird (die alte Geometrie bleibt bis zum nächsten Laden ungenutzt in der Arena)
         let mut surface_slots = Vec::new();
         if changes.meshes_changed.iter().any(|&id| o.map.is_surface_shape(id)) {

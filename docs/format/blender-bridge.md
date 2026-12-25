@@ -60,7 +60,7 @@ außerhalb der Blender-Grenzen, z. B. `fov="180"`), sonst Umrechnung. Eine von H
 | `nearClip`, `farClip`, `orthographicHeight` | Clip Start, Clip End, Orthographic Scale |
 
 GIANTS-Lichter haben keine Leistung; die angezeigte (2,5 · range² W) ist nur eine Viewport-Näherung [H]. Neue Lichter
-bekommen die übrigen Attribute wie „Einfügen → Licht“, Schattenattribute nur mit Schatten.
+bekommen die übrigen Attribute wie „Erstellen → Licht“, Schattenattribute nur mit Schatten.
 
 ### Splines (`curves.py`)
 Die Kurvenpunkte sind genau die CVs: kubisch = NURBS (Ordnung 4), linear = Poly, geschlossen = Cyclic. Offene kubische

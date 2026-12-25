@@ -85,7 +85,6 @@ const DEBUG_PERFORMANCE: &[(&str, DebugView)] = &[
     ("Quad Overdraw anzeigen", DebugView::QuadOverdraw),
     ("Alpha-Überzeichnung visualisieren", DebugView::AlphaOverdraw),
     ("Visualisierung der ZPass-Überzeichnung", DebugView::ZPassOverdraw),
-    ("Zeichnungsaufrufe visualisieren", DebugView::DrawCalls),
     ("Draw-Calls visualisieren", DebugView::DrawCalls),
 ];
 const DEBUG_MISC: &[(&str, DebugView)] = &[
@@ -461,10 +460,13 @@ mod tests {
         for v in DebugView::ALL.into_iter().filter(|v| *v != DebugView::Standard) {
             assert!(all.iter().any(|(_, x)| *x == v), "{v:?} fehlt im Menü");
         }
-        // Einträge wie im GE (Screenshots 10.0.x)
+        for (i, (label, view)) in all.iter().enumerate() {
+            assert!(all[..i].iter().all(|(_, x)| x != view), "{label}: dieselbe Ansicht steht schon im Menü");
+        }
+        // Einträge wie im GE (Screenshots 10.0.x), ohne dessen doppelten Draw-Call-Eintrag
         assert_eq!(DEBUG_MATERIAL.len(), 20);
         assert_eq!(DEBUG_LIGHTING.len(), 6);
-        assert_eq!(DEBUG_PERFORMANCE.len(), 9);
+        assert_eq!(DEBUG_PERFORMANCE.len(), 8);
         assert_eq!(DEBUG_MISC.len(), 3);
     }
 }
