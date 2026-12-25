@@ -186,6 +186,20 @@ fn broken_entries_are_reported() {
     assert_eq!(m.text(MapFile::ModDesc), DESC);
 }
 
+/// Die automatische Suche darf eine von Hand geöffnete Datei nicht wieder verwerfen.
+#[test]
+fn a_file_opened_before_the_search_stays() {
+    let mut m = Mod::with("opened_first", |root| {
+        std::fs::rename(root.join("map/config/placeables.xml"), root.join("eigene.xml")).unwrap();
+        write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", ""));
+    });
+    let own = m.dir.join("mod/eigene.xml");
+    m.map.open_map_file(MapFile::Placeables, &own).unwrap();
+    m.map.check_placeables();
+    assert_eq!(m.map.map_file(MapFile::Placeables).map(|f| f.path.clone()), Some(own));
+    assert_eq!(m.map.placeable_entries().len(), 2);
+}
+
 #[test]
 fn a_missing_file_is_created_and_saved() {
     let mut m = Mod::with("create", |root| {

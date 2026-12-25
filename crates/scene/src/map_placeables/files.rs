@@ -148,6 +148,8 @@ impl MapDocument {
 
     /// `placeables.xml` oder Map-XML laden und zuordnen. Undo-Schritte für die vorherige Datei verfallen.
     pub fn open_map_file(&mut self, kind: MapFile, path: &Path) -> Result<()> {
+        // Erst suchen, sonst ersetzte die spätere Suche die hier gewählte Datei
+        self.load_map_files();
         let file = XmlFile::load(path)?;
         let tag = file.doc.tag(file.doc.root());
         if tag != kind.root_tag() {
