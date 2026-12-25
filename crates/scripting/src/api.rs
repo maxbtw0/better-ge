@@ -145,6 +145,8 @@
 //! | `renderIcon(path, nodes=None, kind="store", overwrite=False, …)` | Shop-Bild (`store`) oder Mod-Icon (`mod`) der Nodes samt Kindern bzw. der ganzen i3d; `path` endet auf `.dds` oder `.png`, relativ zur i3d. Gibt den vollen Pfad zurück |
 //! | Optionen zu `renderIcon` | `cameraY=-226`, `cameraX=-4`, `fov`, `light`, `lightSide`, `lightHeight`, `shadows`, `shadowStrength` (%), `center`, `autoHeight`, `margin` (%), `offset=(rechts, oben)` (%), `renderSize=2048`, `size=512`, `background` (`None` = durchsichtig, `(r, g, b)` oder Bilddatei) |
 //! | `getIconFiles()` | Icon-Dateien aus den XMLs des Mods zur offenen i3d als `[("store" oder "mod", Pfad), …]` |
+//! | **Config-Preview** | |
+//! | `setConfigPreview(enabled=True, xml=None, configs=None, fold=None, pipe=None)` | Fahrzeugkonfiguration am offenen Modell zeigen, die i3d bleibt unverändert. `configs` = `{"wheelConfiguration": 2}` (ab 1), `fold`/`pipe` von 0 (Transport) bis 1 (Arbeit) |
 //! | **Oberfläche** | |
 //! | `Window(title, width=None, height=None, onClose=None)` | Skriptfenster mit Widgets und Callbacks (siehe [`crate::ui`] / `ui.py`) |
 //! | `setClipboard(text)` | Text in die Zwischenablage legen |

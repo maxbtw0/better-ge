@@ -52,7 +52,7 @@ impl Prepared {
     }
 
     pub fn pose(&mut self, config: &vehicle::Config) {
-        config.pose_scene(&mut self.map);
+        config.pose_scene(&mut self.map, &Default::default());
         let changes = self.map.take_changes();
         for n in self.skin.affected(&self.map, &self.table, &changes, false) {
             if let Some(d) = self.skin.deform(&self.map, &self.table, n) {

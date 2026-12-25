@@ -613,6 +613,18 @@ impl RenderSync {
 
     /// Hängt die Slots eines Knotens an und merkt sich, wovon sie abhängen. Danach [`Self::place`] aufrufen.
     fn extract_node(&mut self, lookup: &Lookup, n: NodeId, context: Context) {
+        self.extract_own(lookup, n, context);
+        // Bauteile der Config-Preview
+        if let Some((lib, parts)) = lookup.refs.and_then(|lib| Some((lib, lib.attached(n)?))) {
+            self.contexts.insert(n, context);
+            self.conditions = lookup.conditions;
+            for (file, local) in parts {
+                self.push_reference(lookup.map, lib, n, *file, local);
+            }
+        }
+    }
+
+    fn extract_own(&mut self, lookup: &Lookup, n: NodeId, context: Context) {
         let map = lookup.map;
         let sig = NodeSig::read(map, n);
         if sig.lod.is_some() {
@@ -637,7 +649,7 @@ impl RenderSync {
                     }
                 }
                 if let (Some(lib), Some(file)) = (lookup.refs, file) {
-                    self.push_reference(map, lib, n, file);
+                    self.push_reference(map, lib, n, file, &Mat4::IDENTITY);
                 }
                 return;
             }
@@ -833,7 +845,7 @@ impl RenderSync {
             // inzwischen gelöscht oder durch eine Bearbeitung schon angelegt
             if map.is_node(n) && !self.node_slots.contains_key(&n) {
                 let first = self.instances.len();
-                self.push_reference(map, lib, n, file);
+                self.push_reference(map, lib, n, file, &Mat4::IDENTITY);
                 self.retired.remove(&n);
                 let count = self.instances.len() - first;
                 self.place(n, first, count, &mut { first }, &mut SyncUpdate::default());
@@ -845,8 +857,9 @@ impl RenderSync {
         }
     }
 
-    /// Slots für den Inhalt eines ReferenceNode anhängen (alle dem ReferenceNode zugeordnet, danach [`Self::place`]).
-    fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId, file: usize) {
+    /// Slots für den Inhalt eines ReferenceNode oder eines Bauteils der Config-Preview anhängen (alle dem Node
+    /// zugeordnet, danach [`Self::place`]). `local`: Lage der Datei relativ zum Node.
+    fn push_reference(&mut self, map: &MapDocument, lib: &RefLibrary, n: NodeId, file: usize, local: &Mat4) {
         let flat = lib.flat(file);
         if flat.is_empty() {
             return;
@@ -856,6 +869,7 @@ impl RenderSync {
         let condition = condition(map, n, self.conditions);
         let mat_base = reference_material_base(map);
         for f in flat.iter() {
+            let f = f.composed(local);
             let c = f.composed(&world);
             let mut si = SceneInstance::new(f.mesh, c.model);
             si.color = f.color;

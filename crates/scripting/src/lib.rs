@@ -225,6 +225,13 @@ pub fn take_icon_jobs() -> Vec<scene::icon::IconJob> {
     api::icons::take_jobs()
 }
 
+pub use api::icons::ConfigPreview;
+
+/// Letzter Aufruf von `ge.setConfigPreview` seit dem vorigen Abholen.
+pub fn take_config_preview() -> Option<ConfigPreview> {
+    api::icons::take_preview()
+}
+
 /// Führt ein Skript als einen Undo-Schritt (Bezeichnung = Skriptname) aus. Bei einer Exception wird alles
 /// zurückgerollt. `SystemExit` beendet das Skript regulär.
 pub fn run(script: &Script, ctx: Context<'_>) -> Result<RunOutput, RunError> {

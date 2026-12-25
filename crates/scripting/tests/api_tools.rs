@@ -609,6 +609,22 @@ assert ge.saveEnvironment().endswith('environment.xml')
 }
 
 #[test]
+fn config_preview_is_requested_with_checked_values() {
+    let mut map = doc();
+    exec(
+        &mut map,
+        r#"
+ge.setConfigPreview(configs={"wheelConfiguration": 2}, fold=0.5)
+assert fails(ge.setConfigPreview, True, "fehlt.xml") and fails(ge.setConfigPreview, fold=2)
+assert fails(ge.setConfigPreview, configs={"wheelConfiguration": 0})
+"#,
+    );
+    let p = scripting::take_config_preview().unwrap();
+    assert!(p.enabled && p.xml.is_none() && scripting::take_config_preview().is_none());
+    assert_eq!((p.configs, p.fold, p.pipe), (vec![("wheelConfiguration".to_string(), 2)], Some(0.5), None));
+}
+
+#[test]
 fn icons_are_ordered_with_checked_options() {
     let dir = std::env::temp_dir().join(format!("bettereditor-py-icon-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

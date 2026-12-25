@@ -26,6 +26,7 @@ pub enum Tab {
     MaterialList,
     /// Gebäude-XML: Animated Objects, Areas, Füllstände.
     PlaceableToolkit,
+    /// „Config-Preview“: Fahrzeugkonfigurationen am offenen Modell (Name aus gespeicherten Layouts).
     VehicleToolkit,
     /// Bodentexturen des Terrains (Layer, CombinedLayer, Weight-Maps).
     GroundTextures,
@@ -78,7 +79,7 @@ impl WindowCategory {
 
     /// Fenster dieser Kategorie in Menüreihenfolge.
     pub fn tabs(self) -> Vec<Tab> {
-        Tab::MENU.into_iter().filter(|t| t.category() == Some(self)).collect()
+        Tab::MENU.into_iter().filter(|t| t.categories().contains(&self)).collect()
     }
 }
 
@@ -92,13 +93,14 @@ impl Tab {
         Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::PlaceableToolkit, Tab::MapPlaceables, Tab::VehicleToolkit,
     ];
 
-    /// Kategorie im Menü „Fenster“ (`None` = Standardfenster oben im Menü).
-    pub fn category(self) -> Option<WindowCategory> {
+    /// Kategorien im Menü „Fenster“ (leer = Standardfenster oben im Menü). Ein Fenster kann unter mehreren stehen.
+    pub fn categories(self) -> &'static [WindowCategory] {
         match self {
-            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::Environment | Tab::MapCheck => Some(WindowCategory::Map),
-            Tab::VehicleToolkit => Some(WindowCategory::Vehicle),
-            Tab::PlaceableToolkit | Tab::MapPlaceables => Some(WindowCategory::Building),
-            _ => None,
+            Tab::FieldToolkit | Tab::RoadToolkit | Tab::TerrainBrushes | Tab::GroundTextures | Tab::FoliageLayers | Tab::Environment | Tab::MapCheck => &[WindowCategory::Map],
+            Tab::VehicleToolkit => &[WindowCategory::Vehicle],
+            Tab::PlaceableToolkit => &[WindowCategory::Building],
+            Tab::MapPlaceables => &[WindowCategory::Map, WindowCategory::Building],
+            _ => &[],
         }
     }
 
@@ -113,7 +115,7 @@ impl Tab {
             Tab::MaterialList => "Materialliste",
             Tab::FieldToolkit => "Field Toolkit",
             Tab::RoadToolkit => "Road Toolkit",
-            Tab::VehicleToolkit => "Vehicle Toolkit",
+            Tab::VehicleToolkit => "Config-Preview",
             Tab::PlaceableToolkit => "Placeable Toolkit",
             Tab::TerrainBrushes => "Terrain Brushes",
             Tab::GroundTextures => "Ground Textures",
@@ -161,7 +163,7 @@ impl Tab {
         match self {
             Tab::GroundTextures | Tab::FoliageLayers => Some([1040.0, 680.0]),
             Tab::MeshViewer => Some([1240.0, 800.0]),
-            Tab::VehicleToolkit => Some([470.0, 800.0]),
+            Tab::VehicleToolkit => Some([470.0, 680.0]),
             Tab::Icons => Some([470.0, 960.0]),
             _ => None,
         }
@@ -732,18 +734,19 @@ mod tests {
 
     #[test]
     fn window_menu_categories() {
-        let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.category().is_none()).collect();
+        let standard: Vec<Tab> = Tab::MENU.into_iter().filter(|t| t.categories().is_empty()).collect();
         assert_eq!(standard, [Tab::Viewport, Tab::Scenegraph, Tab::Attributes, Tab::Material, Tab::MaterialList, Tab::MeshViewer, Tab::AssetBrowser, Tab::Animation, Tab::ModData, Tab::Icons, Tab::Console, Tab::PythonConsole]);
-        assert!(Tab::ALL.iter().all(|t| t.category().is_none()), "Standardfenster ohne Kategorie");
+        assert!(Tab::ALL.iter().all(|t| t.categories().is_empty()), "Standardfenster ohne Kategorie");
         let mut l = Preset::Map.layout();
         let id = l.open_floating(Tab::GroundTextures, [800.0, 600.0], Some([100.0, 50.0])).unwrap();
         assert_eq!(l.locate(Tab::GroundTextures), Some(TabLocation::OsWindow(id)), "frei, nicht angedockt");
         assert_eq!(l.os_windows.last().unwrap().pos, Some([100.0, 50.0]));
         assert!(l.open_floating(Tab::GroundTextures, [800.0, 600.0], None).is_none(), "schon offen → nur nach vorne");
         assert!(Tab::GroundTextures.floating_size().is_some() && Tab::Material.floating_size().is_none());
-        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck], "Ground Textures unter Fenster → Map");
+        assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::MapPlaceables], "Ground Textures unter Fenster → Map");
         assert_eq!(WindowCategory::Vehicle.tabs(), vec![Tab::VehicleToolkit]);
-        assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit, Tab::MapPlaceables], "Placeable Toolkit unter Fenster → Gebäude");
+        assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit, Tab::MapPlaceables], "Placeable Toolkit unter Fenster → Gebäude, Placeables der Map unter beiden");
+        assert_eq!(Tab::VehicleToolkit.title(), "Config-Preview");
         let mut l = Preset::Map.layout();
         l.toggle(Tab::TerrainBrushes);
         assert_eq!(l.locate(Tab::TerrainBrushes), Some(TabLocation::Main));

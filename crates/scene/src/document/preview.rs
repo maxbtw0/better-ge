@@ -12,6 +12,8 @@ use super::*;
 pub enum PreviewOwner {
     Placeable,
     Animation,
+    /// Config-Preview: Fahrzeugkonfiguration am offenen Modell.
+    Vehicle,
 }
 
 impl MapDocument {
@@ -49,6 +51,11 @@ impl MapDocument {
         self.clear_preview_of(&stale);
         self.set_preview_pose(poses);
         true
+    }
+
+    /// Die gerade gesetzten Posen gehören `owner` (auch, wenn es keine gibt). Vorher [`Self::clear_preview`] aufrufen.
+    pub fn own_preview(&mut self, owner: PreviewOwner) {
+        self.preview_owner = Some(owner);
     }
 
     pub fn preview_owner(&self) -> Option<PreviewOwner> {

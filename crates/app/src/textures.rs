@@ -19,7 +19,7 @@ use render::material::{OceanMaterial, OceanParams, VertexPaint};
 use render::{AlphaSource, BillboardParams, MaterialDesc, SceneRenderer, TextureCaps, TextureId};
 use scene::{MapDocument, Material};
 
-use crate::references::RefLibrary;
+use crate::references::{tinted, RefLibrary};
 use crate::texture_stream::{level_range, plan, steps, Item};
 
 /// Standardfarbe ohne `diffuseColor` bzw. solange die Diffuse Map lädt (linear).
@@ -214,6 +214,8 @@ const PLAN_INTERVAL: f64 = 0.15;
 
 pub struct TextureManager {
     cache: MaterialCache,
+    /// Farben der Config-Preview (materialId → `colorScale`). Danach [`Self::request_map`] aufrufen.
+    pub tints: HashMap<u32, String>,
     pending: usize,
     caps: TextureCaps,
     opts: LoadOptions,
@@ -280,6 +282,7 @@ impl TextureManager {
             upload_budget: 96 << 20,
             shaders: ShaderCache::default(),
             cache: MaterialCache::default(),
+            tints: HashMap::new(),
             pending: 0,
             budget: None,
             items: Vec::new(),
@@ -317,10 +320,10 @@ impl TextureManager {
         for slot in 1..base {
             let source = map.materials().get(slot - 1).map(|m| {
                 let ids = m.textures.iter().map(|t| t.file_id).chain(m.custom_shader_file);
-                (m, ids.map(|id| map.file(id).map(|f| f.path.clone())).collect::<Vec<_>>())
+                (tinted(m, self.tints.get(&m.material_id)), ids.map(|id| map.file(id).map(|f| f.path.clone())).collect::<Vec<_>>())
             });
             let old = &self.cache.sources[slot];
-            if old.as_ref().map(|(m, files)| (m, files)) == source.as_ref().map(|(m, files)| (*m, files)) {
+            if old.as_ref().map(|(m, files)| (m, files)) == source.as_ref().map(|(m, files)| (&**m, files)) {
                 continue;
             }
             structural |= match (old, &source) {
@@ -333,9 +336,9 @@ impl TextureManager {
             };
             match source {
                 Some((m, files)) => {
-                    let sr = self.shaders.material_shader(m, &map_file).map(|ms| self.shaders.render(&ms, &data));
-                    self.cache.set(slot, m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
-                    self.cache.sources[slot] = Some((m.clone(), files));
+                    let sr = self.shaders.material_shader(&m, &map_file).map(|ms| self.shaders.render(&ms, &data));
+                    self.cache.set(slot, &m, sr, |id| map.file(id).map(|f| f.path.clone()), &mut keys);
+                    self.cache.sources[slot] = Some((m.into_owned(), files));
                 }
                 None => {
                     self.cache.clear(slot);
@@ -356,13 +359,32 @@ impl TextureManager {
         }
         let mut keys = Vec::new();
         for rm in &refs.materials[self.cache.refs..] {
-            let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
-            let sr = self.shaders.material_shader(&rm.material, &file).map(|ms| self.shaders.render(&ms, data));
-            self.cache.add(&rm.material, sr, |id| rm.files.get(&id).cloned(), &mut keys);
+            let (m, sr) = self.ref_material(rm, data);
+            self.cache.add(&m, sr, |id| rm.files.get(&id).cloned(), &mut keys);
         }
         self.cache.refs = refs.materials.len();
         self.links_dirty = true;
         self.replan = true;
+        self.request_keys(keys);
+    }
+
+    fn ref_material<'a>(&self, rm: &'a crate::references::RefMaterial, data: &dyn Fn(&str) -> PathBuf) -> (std::borrow::Cow<'a, Material>, Option<ShaderRender>) {
+        let file = |fid: u32| rm.files.get(&fid).map(|p| (p.to_string_lossy().into_owned(), p.clone()));
+        let m = tinted(&rm.material, rm.tint.as_ref());
+        let sr = self.shaders.material_shader(&m, &file).map(|ms| self.shaders.render(&ms, data));
+        (m, sr)
+    }
+
+    /// Geänderte Farben von Bauteilen übernehmen, siehe [`RefLibrary::attach`].
+    pub fn retint_refs(&mut self, refs: &RefLibrary, changed: &[usize], data: &dyn Fn(&str) -> PathBuf) {
+        let mut keys = Vec::new();
+        let base = self.cache.sources.len();
+        let known = self.cache.refs;
+        for &i in changed.iter().filter(|&&i| i < known) {
+            let rm = &refs.materials[i];
+            let (m, sr) = self.ref_material(rm, data);
+            self.cache.set(base + i, &m, sr, |id| rm.files.get(&id).cloned(), &mut keys);
+        }
         self.request_keys(keys);
     }
 
@@ -670,13 +692,13 @@ impl TextureManager {
                     self.cache.descs[i] = MaterialDesc { color: DEFAULT_COLOR, ..Default::default() };
                     continue;
                 };
-                material_desc(m, shader, &|src, srgb| match src {
+                material_desc(&tinted(m, self.tints.get(&m.material_id)), shader, &|src, srgb| match src {
                     TexSource::File(fid) => self.loaded(&map.file(*fid)?.path, srgb),
                     TexSource::Path(p) => self.loaded(p, srgb),
                 })
             } else {
                 let rm = &refs.materials[i - base];
-                material_desc(&rm.material, shader, &|src, srgb| match src {
+                material_desc(&tinted(&rm.material, rm.tint.as_ref()), shader, &|src, srgb| match src {
                     TexSource::File(fid) => self.loaded(rm.files.get(fid)?, srgb),
                     TexSource::Path(p) => self.loaded(p, srgb),
                 })

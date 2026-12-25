@@ -888,7 +888,7 @@ impl BetterGeApp {
     }
 
     fn window_menu(&mut self, ui: &mut egui::Ui) {
-        for tab in Tab::MENU.into_iter().filter(|t| t.category().is_none()) {
+        for tab in Tab::MENU.into_iter().filter(|t| t.categories().is_empty()) {
             let mut open = self.layout.is_open(tab);
             if ui.checkbox(&mut open, tab.label()).changed() {
                 self.toggle_tab(ui.ctx(), tab);
@@ -1171,6 +1171,16 @@ impl BetterGeApp {
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         crate::panels::animation::tick(&mut self.panels.animation, self.panels.open.as_mut(), dragging, dt, ctx);
         self.panels.environment.tick(self.panels.open.as_mut(), dt, ctx);
+        if let Some(request) = scripting::take_config_preview() {
+            self.panels.icons.request = Some(request);
+            if self.layout.is_open(Tab::VehicleToolkit) {
+                self.layout.open_or_focus(Tab::VehicleToolkit);
+            } else {
+                self.toggle_tab(ctx, Tab::VehicleToolkit);
+            }
+        }
+        let window_open = self.layout.is_open(Tab::VehicleToolkit);
+        self.materials_dirty |= crate::vehicle::live::tick(&mut self.panels.icons, self.panels.open.as_mut(), self.panels.textures.as_mut(), window_open, dragging, ctx);
         let brushes_open = self.layout.is_open(Tab::TerrainBrushes);
         let brush = &mut self.panels.viewport.brush;
         if brush.window_open != brushes_open {
@@ -1752,6 +1762,14 @@ impl BetterGeApp {
                     changed_decals.extend(slots.iter().map(|&s| s as usize).chain(first..o.sync.instances.len()).filter(|&i| o.sync.slot_decal[i].is_some()));
                 }
             }
+        }
+        // Config-Preview: Bauteile hängen an Nodes, deren eigener Inhalt gleich bleibt.
+        if o.refs.take_attached_dirty() {
+            o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
+            rebuild = true;
+            slots.clear();
+            extracted.clear();
+            ctx.request_repaint();
         }
         // Eine neue Instanzliste allein lädt weder die Höhenkarte noch die Terrain-Layer.
         // Dateizugriffe vor dem Renderer-Lock erledigen.

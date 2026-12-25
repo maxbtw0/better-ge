@@ -73,17 +73,24 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
   geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
 
-## Fenster → Fahrzeug → Vehicle Toolkit
+## Fenster → Fahrzeug → Config-Preview
 
 1. Fahrzeug-I3D öffnen. Die passende Shop-XML wird aus den Einträgen des Projekts ausgewählt. Fehlt der
    Shop-Eintrag, lässt sich die zur offenen I3D gehörende Datei über „Fahrzeug-XML wählen …“ laden.
-2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Das Toolkit zeigt Namen, sofern
+2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Das Fenster zeigt Namen, sofern
    vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
-3. „In Icons öffnen“ zeigt dasselbe Motiv mit derselben Kameradrehung. Einstellungen gelten pro XML bis zum
-   Dokumentwechsel. Die Vorschau verändert weder die XML noch die geöffnete Szene. Bei einem Stapel zählt
-   für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
+3. **„Live-Vorschau am Modell“** (Haken oben) zeigt die Auswahl direkt im Viewport: Sichtbarkeiten, Klappstellung, Lack,
+   Räder und Anbauteile. Räder folgen ihrem Node, ein Klick auf ein Rad wählt ihn aus. Ohne Haken, mit geschlossenem
+   Fenster oder sobald eine andere Vorschau (Animation, Placeable Toolkit) startet, gilt wieder der Stand der I3D.
+   I3D, XML und Rückgängig-Verlauf bleiben unberührt.
+4. „In Icons öffnen“ zeichnet dieselbe Auswahl als Shop-Bild aus den gespeicherten Dateien. Einstellungen gelten pro
+   XML bis zum Dokumentwechsel. Bei einem Stapel zählt für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
 
-Beide Fenster verwenden `vehicle::Config` und `vehicle::assemble`. **Verifiziert im Renderer** mit
+Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, fold=0.5, pipe=1)`.
+
+Beide Wege verwenden `vehicle::Config` und denselben `vehicle::Plan`: Der Icon-Export baut ihn mit `vehicle::assemble` in
+eine eigene Szene ein, die Live-Vorschau (`vehicle::live`) legt ihn nur über die Anzeige. Sie färbt nur Materialien mit
+vehicleShader. **Verifiziert im Renderer** mit
 `icons::shop::tractor_shop_gpu` am Fendt Vario 700 sind grüner Lack sowie der Wechsel von roten auf schwarze
 Felgen. Der Test wechselt auch auf die mittlere Bereifung und prüft die Kopplung von Motor und Verbrauch.
 Die Vererbung von Radattributen über `baseConfig` und die Erkennung von Zyklen sind durch Modultests abgedeckt.
@@ -98,7 +105,7 @@ Regel eine Hypothese.
 
 ### Klappstellungen
 
-Im Vehicle Toolkit und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
+In der Config-Preview und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
 sobald die gewählte Variante eine Klappanimation oder ein bewegliches Rohr hat. 0 % entspricht der
 Transportstellung, 100 % der Arbeitsstellung. Gerät und Rohr sind getrennt regelbar. Bei automatisch
 schwenkenden Rohren lässt sich die Richtung innerhalb der XML-Grenzen einstellen. Die Vorschau beginnt
@@ -111,7 +118,9 @@ Interpretation der Klapprichtung aus den Betriebsgrenzen, die lineare Interpolat
 und die Nachführung einfacher Teleskopzylinder Annäherungen (Hypothesen). Die Vorschau simuliert keine
 Spielphysik und führt keine Lua-Skripte aus.
 
-### Grenzen der Shop-Vorschau
+### Grenzen der Vorschau
+
+Zwillingsräder (`additionalWheel` samt `connector`) werden noch nicht gezeigt.
 
 Die Standardauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
 Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei

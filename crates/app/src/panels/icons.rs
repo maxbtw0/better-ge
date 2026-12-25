@@ -55,6 +55,12 @@ pub struct IconsState {
     pub shop: Option<IconFile>,
     pub configs: std::collections::HashMap<PathBuf, std::sync::Arc<crate::vehicle::Config>>,
     vehicle_started: bool,
+    /// Vorschau der gewählten Konfiguration am offenen Modell.
+    pub live: crate::vehicle::live::Live,
+    /// Auftrag aus `ge.setConfigPreview`, wartet auf die Suche nach Shop-Einträgen.
+    pub request: Option<scripting::ConfigPreview>,
+    /// XML, die sich nicht laden ließ.
+    broken: Option<PathBuf>,
     batch: bool,
     turntable: bool,
     frames: usize,
@@ -274,7 +280,7 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
         let old = st.shop.clone();
         let mut xml = old.is_some();
         ui.checkbox(&mut xml, "Aus Shop-XML laden")
-            .on_hover_text("Verwendet die gespeicherte I3D und die Auswahl aus dem Vehicle Toolkit. Änderungen im Editor bleiben unberücksichtigt.");
+            .on_hover_text("Verwendet die gespeicherte I3D und die Auswahl aus der Config-Preview. Änderungen im Editor bleiben unberücksichtigt.");
         if xml {
             let item = st.shop.get_or_insert_with(|| entries[0].clone());
             choice(ui, "Shop-XML", "Vorschau des gespeicherten Eintrags.", item, &entries, |f| {
@@ -282,7 +288,7 @@ fn subject_group(ui: &mut egui::Ui, st: &mut IconsState) {
             });
             if let Some(config) = st.configs.get(&item.xml) {
                 let selected = config.groups.iter().filter(|g| g.selected != g.default).count();
-                ui.label(format!("Vehicle Toolkit · {selected} abweichende Einstellung(en)"));
+                ui.label(format!("Config-Preview · {selected} abweichende Einstellung(en)"));
             }
             ui.add_enabled_ui(st.settings.kind == IconKind::Store && entries.len() > 1, |ui| {
                 ui.checkbox(&mut st.batch, format!("Alle {} Shop-Einträge speichern", entries.len()));

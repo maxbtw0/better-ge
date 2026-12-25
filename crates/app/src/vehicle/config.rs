@@ -250,16 +250,16 @@ mod tests {
             Default::default(),
         );
         let n = m.children(m.roots()[0]);
-        c.pose_scene(&mut m);
+        c.pose_scene(&mut m, &HashMap::new());
         assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 150.);
         c.pose.fold = 0.5;
         c.pose.pipe = 1.;
-        c.pose_scene(&mut m);
+        c.pose_scene(&mut m, &HashMap::new());
         assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 15.);
         assert_eq!(m.shown_transform(n[1]).rotation_deg.y, -105.);
         c.pose.fold = 1.;
         c.pose.pipe = 0.;
-        c.pose_scene(&mut m);
+        c.pose_scene(&mut m, &HashMap::new());
         assert_eq!(m.shown_transform(n[0]).rotation_deg.z, 0.);
         assert_eq!(m.shown_transform(n[1]).rotation_deg.y, 0.);
         assert_eq!(m.local_transform(n[0]).rotation_deg.z, 0.);

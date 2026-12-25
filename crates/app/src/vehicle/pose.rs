@@ -1,4 +1,4 @@
-//! Fahrzeugpositionen in der separaten Vorschau. Die XML bleibt unverändert.
+//! Fahrzeugpositionen in der Vorschau. Die XML bleibt unverändert.
 use super::Config;
 use i3dxml::Document;
 use render::glam::Vec3;
@@ -82,7 +82,8 @@ impl Config {
         c
     }
 
-    pub fn pose_scene(&self, map: &mut MapDocument) {
+    /// `visibility`: Vorgaben der Konfiguration, sonst gilt die Sichtbarkeit der i3d.
+    pub fn pose_scene(&self, map: &mut MapDocument, visibility: &HashMap<NodeId, bool>) {
         map.clear_preview();
         let doc = &self.xml;
         let mappings: HashMap<_, _> = doc.iter_tag("i3dMapping").filter_map(|n| Some((doc.get_raw(n, "id")?, doc.get_raw(n, "node")?))).collect();
@@ -91,7 +92,8 @@ impl Config {
             map.node_by_index_path(mappings.get(name).copied().unwrap_or(name))
         };
         let mut poses = HashMap::new();
-        let original = |n| (map.local_transform(n), map.own_visibility(n));
+        let visible = |map: &MapDocument, n: NodeId| visibility.get(&n).copied().unwrap_or_else(|| map.own_visibility(n));
+        let original = |n| (map.local_transform(n), visible(map, n));
         let mut clips = Vec::new();
         for n in doc.iter_tag("foldingPart").filter(|&n| self.active(n)) {
             if let (Some(name), Some(parts)) = (doc.get_raw(n, "animationName"), doc.parent(n)) {
@@ -186,6 +188,9 @@ impl Config {
                 }
             }
         }
+        for &n in visibility.keys() {
+            poses.entry(n).or_insert_with(|| original(n));
+        }
         let changes: Vec<(NodeId, Transform, bool)> = poses.into_iter().map(|(n, (t, v))| (n, t, v)).collect();
         let mut moved = std::collections::HashSet::new();
         for &(node, transform, _) in &changes {
@@ -221,7 +226,7 @@ impl Config {
             }
             cylinder.rotation_deg = Transform::from_matrix(&(render::glam::Mat4::from_quat(rot) * cylinder.matrix())).rotation_deg;
             rod.translation.z = delta.length() / cylinder.scale.z.abs() * rod.translation.z.signum();
-            map.set_preview_pose(&[(node, cylinder, map.own_visibility(node)), (tip, rod, map.own_visibility(tip))]);
+            map.set_preview_pose(&[(node, cylinder, visible(map, node)), (tip, rod, visible(map, tip))]);
         }
     }
 }
@@ -239,11 +244,11 @@ fn orbis_and_evion_fold_in_opposite_directions() {
         let mut map = MapDocument::open_with(&path.with_extension("i3d"), scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();
         let n = map.node_by_index_path(node).unwrap();
         assert!(c.controls().fold);
-        c.pose_scene(&mut map);
+        c.pose_scene(&mut map, &HashMap::new());
         assert_eq!(map.shown_transform(n).rotation_deg[axis], closed, "{name}");
         c.pose.fold = 1.;
         c.pose.pipe = 1.;
-        c.pose_scene(&mut map);
+        c.pose_scene(&mut map, &HashMap::new());
         assert_eq!(map.shown_transform(n).rotation_deg[axis], 0., "{name}");
         if name == "evion450" {
             let pipe = map.node_by_index_path("0>0|5|1|0").unwrap();

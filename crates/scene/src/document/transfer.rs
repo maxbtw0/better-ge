@@ -157,7 +157,20 @@ impl MapDocument {
         found
     }
 
+    /// Ein Bauteil wie [`Self::import_icon_part`] als eigenes Dokument im Speicher, Dateipfade bleiben auflösbar.
+    pub fn icon_part(path: &Path, node: Option<&str>, paths: &crate::PathConfig) -> Result<Self> {
+        let mut dest = Self::empty_selection(path, paths.clone());
+        dest.import_icon_part(path, node)?;
+        Ok(dest)
+    }
+
     pub fn selection_document(&self, roots: &[NodeId], target: &Path) -> Result<Self> {
+        let mut dest = Self::empty_selection(target, self.paths.clone());
+        dest.transfer(self, roots, true, None, "I3D importieren")?;
+        Ok(dest)
+    }
+
+    fn empty_selection(target: &Path, paths: crate::PathConfig) -> Self {
         let xml=Document::parse(r#"<?xml version="1.0" encoding="utf-8"?>
 <i3D name="Selection" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd">
   <Files/>
@@ -167,9 +180,7 @@ impl MapDocument {
   <UserAttributes/>
 </i3D>
 "#).unwrap();
-        let mut dest = Self::from_document(xml, Some(target.to_owned()), self.paths.clone());
-        dest.transfer(self, roots, true, None, "I3D importieren")?;
-        Ok(dest)
+        Self::from_document(xml, Some(target.to_owned()), paths)
     }
 
     /// Speichert `roots` als eigene i3d in `file`, mit dem Pivot im Ursprung statt an ihrer Stelle in der Map. Innerhalb des

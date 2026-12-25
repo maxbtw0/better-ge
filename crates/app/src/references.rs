@@ -109,9 +109,32 @@ pub struct RefFileData {
     pub triangles: usize,
 }
 
+/// Ausschnitt einer Datei für [`RefLibrary::attach`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RefPart {
+    /// Indexpfad, `None` = ganze Datei.
+    pub node: Option<String>,
+    /// Lage in der Datei verwerfen.
+    pub origin: bool,
+}
+
 /// Lädt eine Referenzdatei (i3d + shapes) und bereitet sie für den Renderer vor.
 pub fn load_ref_file(path: &Path, paths: &PathConfig) -> Result<RefFileData, String> {
-    let mut doc = MapDocument::open_with(path, OpenOptions { paths: paths.clone(), load_shapes: true }).map_err(|e| e.to_string())?;
+    prepare(MapDocument::open_with(path, OpenOptions { paths: paths.clone(), load_shapes: true }).map_err(|e| e.to_string())?)
+}
+
+fn load_part(path: &Path, part: Option<&RefPart>, paths: &PathConfig) -> Result<RefFileData, String> {
+    let Some(part) = part else { return load_ref_file(path, paths) };
+    let mut doc = MapDocument::icon_part(path, part.node.as_deref(), paths).map_err(|e| e.to_string())?;
+    if part.origin {
+        for node in doc.roots() {
+            doc.execute(scene::Command::SetTransform { node, transform: scene::Transform::IDENTITY }).map_err(|e| e.to_string())?;
+        }
+    }
+    prepare(doc)
+}
+
+fn prepare(mut doc: MapDocument) -> Result<RefFileData, String> {
     let (geometry, table) = build_geometry(&doc);
     let rs = RenderSync::extract(&doc, &table);
     let templates = (0..rs.instances.len())
@@ -255,6 +278,8 @@ pub struct LoadedRef {
 pub struct RefFile {
     /// Aufgelöster Pfad.
     pub path: PathBuf,
+    /// Nur dieser Ausschnitt.
+    part: Option<RefPart>,
     pub state: RefState,
 }
 
@@ -262,7 +287,27 @@ pub struct RefFile {
 pub struct RefMaterial {
     pub material: Material,
     pub files: Arc<HashMap<u32, PathBuf>>,
+    /// `colorScale` der Config-Preview, siehe [`tinted`].
+    pub tint: Option<String>,
 }
+
+impl RefMaterial {
+    fn paintable(&self) -> bool {
+        self.material.custom_shader_file.and_then(|f| self.files.get(&f)).is_some_and(|f| crate::presets::is_vehicle_file(&f.to_string_lossy()))
+    }
+}
+
+/// Material mit der Farbe der Config-Preview statt der eigenen.
+pub fn tinted<'a>(m: &'a Material, tint: Option<&String>) -> std::borrow::Cow<'a, Material> {
+    let Some(color) = tint else { return std::borrow::Cow::Borrowed(m) };
+    let mut m = m.clone();
+    m.custom_parameters.retain(|(k, _)| k != "colorScale");
+    m.custom_parameters.push(("colorScale".into(), color.clone()));
+    std::borrow::Cow::Owned(m)
+}
+
+/// Bauteil der Config-Preview: Datei der Bibliothek und Lage relativ zu seinem Node.
+pub type Attachment = (usize, Mat4);
 
 /// Zusammenfassung für Statusleiste/Log.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -281,6 +326,7 @@ pub struct RefStats {
 struct Job {
     index: usize,
     path: PathBuf,
+    part: Option<RefPart>,
 }
 
 struct Done {
@@ -322,6 +368,11 @@ pub struct RefLibrary {
     notify: Arc<dyn Fn() + Send + Sync>,
     workers: usize,
     warned_cycles: HashSet<(usize, usize)>,
+    attached: HashMap<NodeId, Vec<Attachment>>,
+    /// Farbe je Datei der Bauteile.
+    tints: HashMap<usize, String>,
+    /// Instanzen der Bauteile sind neu anzulegen.
+    attached_dirty: bool,
     pub tree_revision: u64,
     started: Option<Instant>,
     load_seconds: Option<f32>,
@@ -345,6 +396,9 @@ impl RefLibrary {
             notify,
             workers,
             warned_cycles: HashSet::new(),
+            attached: HashMap::new(),
+            tints: HashMap::new(),
+            attached_dirty: false,
             tree_revision: 0,
             started: None,
             load_seconds: None,
@@ -383,12 +437,20 @@ impl RefLibrary {
 
     /// Fordert eine Datei an (bekannte werden nicht neu geladen). Gibt ihren Index zurück.
     pub fn request(&mut self, path: &Path) -> usize {
-        let key = ref_key(path);
+        self.request_part(path, None)
+    }
+
+    /// Wie [`Self::request`], auf Wunsch nur ein Ausschnitt der Datei (eigener Eintrag).
+    pub fn request_part(&mut self, path: &Path, part: Option<RefPart>) -> usize {
+        let mut key = ref_key(path);
+        if let Some(p) = &part {
+            key.push_str(&format!("?{}?{}", p.node.as_deref().unwrap_or("*"), p.origin));
+        }
         if let Some(&i) = self.index.get(&key) {
             return i;
         }
         let i = self.files.len();
-        self.files.push(RefFile { path: path.to_path_buf(), state: RefState::Pending });
+        self.files.push(RefFile { path: path.to_path_buf(), part: part.clone(), state: RefState::Pending });
         self.flat.push(Arc::new(Vec::new()));
         self.index.insert(key, i);
         if self.started.is_none() || self.load_seconds.is_some() {
@@ -397,10 +459,52 @@ impl RefLibrary {
         }
         if let Some(sh) = self.ensure_workers() {
             let (lock, cv) = &*sh;
-            lock.lock().unwrap_or_else(|e| e.into_inner()).jobs.push_back(Job { index: i, path: path.to_path_buf() });
+            lock.lock().unwrap_or_else(|e| e.into_inner()).jobs.push_back(Job { index: i, path: path.to_path_buf(), part });
             cv.notify_all();
         }
         i
+    }
+
+    /// Zeigt genau diese Bauteile an Nodes der Map (Config-Preview), die i3d bleibt unverändert. `tints`: Farbe je
+    /// Datei. Rückgabe: Materialien (Index in [`Self::materials`]) mit geänderter Farbe.
+    pub fn attach(&mut self, attached: HashMap<NodeId, Vec<Attachment>>, tints: HashMap<usize, String>) -> Vec<usize> {
+        if self.attached != attached {
+            self.attached = attached;
+            self.attached_dirty = true;
+        }
+        self.tints = tints;
+        let mut changed = Vec::new();
+        for (i, f) in self.files.iter().enumerate() {
+            let RefState::Loaded(l) = &f.state else { continue };
+            for m in l.material_base as usize..(l.material_base + l.material_count) as usize {
+                let rm = &mut self.materials[m];
+                let tint = self.tints.get(&i).filter(|_| rm.paintable());
+                if rm.tint.as_ref() != tint {
+                    rm.tint = tint.cloned();
+                    changed.push(m);
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn attached(&self, node: NodeId) -> Option<&[Attachment]> {
+        self.attached.get(&node).map(Vec::as_slice)
+    }
+
+    /// `true`, wenn die Render-Instanzen wegen neuer, entfernter oder fertig geladener Bauteile veraltet sind.
+    pub fn take_attached_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.attached_dirty)
+    }
+
+    /// Bauteile: (noch in Arbeit, nicht ladbar).
+    pub fn attached_state(&self) -> (usize, usize) {
+        let files: HashSet<usize> = self.attached.values().flatten().map(|a| a.0).collect();
+        files.into_iter().fold((0, 0), |(pending, failed), i| match self.files[i].state {
+            RefState::Pending => (pending + 1, failed),
+            RefState::Loaded(_) => (pending, failed),
+            _ => (pending, failed + 1),
+        })
     }
 
     /// Pro Datei zählt die nächste Instanz, bei gleicher Distanz bleibt die
@@ -448,7 +552,7 @@ impl RefLibrary {
                 break;
             }
             for i in pending {
-                let result = load_ref_file(&self.files[i].path, &self.paths);
+                let result = load_part(&self.files[i].path, self.files[i].part.as_ref(), &self.paths);
                 self.integrate(Done { index: i, result }, upload);
             }
         }
@@ -480,6 +584,8 @@ impl RefLibrary {
         }
         if n > 0 {
             self.rebuild_flat();
+            // Auch verschachtelte Dateien der Bauteile können gerade angekommen sein.
+            self.attached_dirty |= !self.attached.is_empty();
             if self.load_seconds.is_none() && self.pending() == 0 {
                 self.load_seconds = Some(self.started.map_or(0.0, |s| s.elapsed().as_secs_f32()));
             }
@@ -510,7 +616,11 @@ impl RefLibrary {
                     let nested = data.nested.iter().map(|(m, p)| (*m, self.request(p))).collect();
                     let material_base = self.materials.len() as u32;
                     let files = Arc::new(data.files);
-                    self.materials.extend(data.materials.into_iter().map(|material| RefMaterial { material, files: files.clone() }));
+                    self.materials.extend(data.materials.into_iter().map(|material| {
+                        let mut rm = RefMaterial { material, files: files.clone(), tint: None };
+                        rm.tint = self.tints.get(&i).filter(|_| rm.paintable()).cloned();
+                        rm
+                    }));
                     RefState::Loaded(Box::new(LoadedRef {
                         tree: data.tree,
                         templates: data.templates,
@@ -672,7 +782,7 @@ fn worker(shared: Shared, tx: SyncSender<Done>, notify: Arc<dyn Fn() + Send + Sy
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let result = crate::workers().install(|| load_ref_file(&job.path, &paths));
+        let result = crate::workers().install(|| load_part(&job.path, job.part.as_ref(), &paths));
         let done = Done { index: job.index, result };
         let bytes = done.bytes();
         {

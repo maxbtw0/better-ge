@@ -403,7 +403,7 @@ impl OwnPresets {
 
 // ------------------------------------------------------------------ Patch
 
-fn is_vehicle_file(f: &str) -> bool {
+pub(crate) fn is_vehicle_file(f: &str) -> bool {
     f.rsplit(['/', '\\']).next().is_some_and(|n| n.eq_ignore_ascii_case("vehicleShader.xml"))
 }
 
@@ -453,6 +453,12 @@ impl Current {
 /// Hat das Material den vehicleShader (auch als Mod-Kopie)?
 pub fn has_vehicle_shader(map: &MapDocument, m: &Material) -> bool {
     m.custom_shader_file.and_then(|f| map.file(f)).is_some_and(|f| is_vehicle_file(&f.filename))
+}
+
+/// `colorScale`, mit dem eine Konfiguration Material mit vehicleShader färbt (Brand Color vor Vorlage).
+pub fn paint_color(library: &Library, name: &str) -> Option<String> {
+    let color = |params| param(params, "colorScale").map(str::to_string);
+    library.brand(name).and_then(|b| color(&b.params)).or_else(|| library.template(name).and_then(|t| color(&t.params)))
 }
 
 /// Was ein Preset übernimmt.

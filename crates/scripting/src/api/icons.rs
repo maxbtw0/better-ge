@@ -9,13 +9,52 @@ use scene::icon::{self, Backdrop, IconJob, IconKind, IconOptions};
 
 use super::*;
 
+/// Auftrag aus `ge.setConfigPreview` für das Fenster „Config-Preview“.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigPreview {
+    pub enabled: bool,
+    /// `None` = die schon gewählte bzw. zur i3d passende XML.
+    pub xml: Option<PathBuf>,
+    /// (Gruppe wie `wheelConfiguration`, Variante ab 1)
+    pub configs: Vec<(String, usize)>,
+    /// Stellungen von 0 (Transport) bis 1 (Arbeit).
+    pub fold: Option<f32>,
+    pub pipe: Option<f32>,
+}
+
 thread_local! {
+    static PREVIEW: RefCell<Option<ConfigPreview>> = const { RefCell::new(None) };
     static JOBS: RefCell<Vec<IconJob>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Aufträge des letzten Skripts, siehe [`crate::take_icon_jobs`].
 pub(crate) fn take_jobs() -> Vec<IconJob> {
     JOBS.with_borrow_mut(std::mem::take)
+}
+
+pub(crate) fn take_preview() -> Option<ConfigPreview> {
+    PREVIEW.with_borrow_mut(Option::take)
+}
+
+/// Fahrzeugkonfiguration am offenen Modell zeigen, die i3d bleibt unverändert.
+#[pyfunction]
+#[pyo3(signature = (enabled=true, xml=None, configs=None, *, fold=None, pipe=None))]
+fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
+    ctx(|c| {
+        let xml = xml.map(|x| c.map.resolve_path(x));
+        if let Some(x) = xml.as_ref().filter(|x| !x.is_file()) {
+            return Err(PyValueError::new_err(format!("{} fehlt", x.display())));
+        }
+        if [fold, pipe].into_iter().flatten().any(|v| !(0.0..=1.0).contains(&v)) {
+            return Err(PyValueError::new_err("fold und pipe liegen zwischen 0 und 1"));
+        }
+        let configs: Vec<_> = configs.unwrap_or_default().into_iter().collect();
+        if configs.iter().any(|c| c.1 == 0) {
+            return Err(PyValueError::new_err("Varianten zählen ab 1"));
+        }
+        PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, fold, pipe }));
+        Ok(())
+    })
 }
 
 fn kind_of(kind: &str) -> PyResult<IconKind> {
@@ -98,4 +137,4 @@ fn getIconFiles() -> PyResult<Vec<(&'static str, String)>> {
     })
 }
 
-functions!(renderIcon, getIconFiles);
+functions!(renderIcon, getIconFiles, setConfigPreview);
