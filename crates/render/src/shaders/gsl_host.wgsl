@@ -456,7 +456,7 @@ fn gsl_end(in: MeshOut, front: bool, mode: u32, color: vec4f) -> vec4f {
         // Der Blend-Pass erwartet vormultipliziertes Alpha.
         c = debug_shade(debug_view(), dbg_in) * alpha;
         if tint_selected(gsl_selected) {
-            c = mix(c, cam.selection.rgb * alpha, 0.45);
+            c = mix(c, cam.selection.rgb / cam.env.y * alpha, 0.45);
         }
     }
     return vec4f(c, alpha);

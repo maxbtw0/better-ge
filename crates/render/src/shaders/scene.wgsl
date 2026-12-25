@@ -60,9 +60,63 @@ fn sky_cloud(ray: vec3<f32>, uv: vec2<f32>, footprint: f32) -> vec4<f32> {
     return vec4<f32>(mix(dusk, day, cam.sky.w), coverage);
 }
 
+// Leuchtende Scheibe mit weichem Rand (x) und Hof (y); `radius` in Rad.
+fn disc(ray: vec3f, dir: vec3f, radius: f32) -> vec2f {
+    let a = distance(ray, dir);
+    let edge = max(fwidth(a), 0.0002);
+    let halo = max(1.0 - a / (radius * 9.0), 0.0);
+    return vec2f(1.0 - smoothstep(radius - edge, radius + edge, a), halo * halo * halo);
+}
+
+fn stars(ray: vec3f) -> f32 {
+    // Gitter auf den Würfelflächen, damit die Sterne überall gleich dicht stehen
+    let a = abs(ray);
+    let face = select(select(2, 1, a.y >= a.z), 0, a.x >= max(a.y, a.z));
+    let p = select(select(ray.xy / a.z, ray.xz / a.y, face == 1), ray.yz / a.x, face == 0) * 90.0;
+    let cell = vec2<i32>(floor(p)) + vec2<i32>(face * 401, face * 977);
+    let h = cloud_hash(cell);
+    let center = 0.3 + 0.4 * vec2f(cloud_hash(cell + vec2<i32>(7919, 13)), cloud_hash(cell - vec2<i32>(3571, 29)));
+    let size = max(0.07, 0.7 * length(fwidth(ray)) * 90.0);
+    return step(0.965, h) * (1.0 - smoothstep(0.0, size, distance(fract(p), center))) * (0.3 + 20.0 * (h - 0.965));
+}
+
+// Himmel der Umgebungsvorschau: Umgebungsbild der Uhrzeit, davor Sterne, Mond, Sonne, Wolken und Höhennebel.
+fn preview_sky(ray: vec3f, cloud_uv: vec2f, footprint: f32) -> vec3f {
+    let up = smoothstep(-0.02, 0.03, ray.y);
+    // Unter dem Horizont ohne Gelände: der verwischte Boden des Umgebungsbildes
+    let ground = sky_ambient(vec3f(0.0, -1.0, 0.0));
+    var c = mix(ground, sky_radiance(ray), smoothstep(-0.12, 0.0, ray.y));
+    let sun = disc(ray, cam.sun_disc.xyz, 0.017);
+    let moon = disc(ray, cam.moon_disc.xyz, 0.016);
+    let low = smoothstep(0.0, 0.30, cam.sun_disc.y);
+    let sun_color = mix(vec3f(1.0, 0.47, 0.16), vec3f(1.0, 0.94, 0.82), low) * min(cam.sun_disc.w, 1.5);
+    var lights = sun_color * (12.0 * sun.x + 0.5 * sun.y) + vec3f(0.75, 0.86, 1.0) * cam.moon_disc.w * (0.55 * moon.x + 0.02 * moon.y);
+    lights += vec3f(0.12) * stars(ray) * cam.haze.w * (1.0 - moon.x);
+    var cover = 0.0;
+    if (cam.haze.z > 0.0 && ray.y > 0.015) {
+        // Der wolkenlose Teil des Umgebungsbildes bekommt Wolken nach den Grenzen der Voreinstellung. [H]
+        let mass = 0.62 * cloud_noise(cloud_uv) + 0.26 * mix(cloud_noise(cloud_uv * 2.17 + vec2f(-9.2, 14.8)), 0.5, smoothstep(0.16, 0.48, footprint * 2.17))
+            + 0.12 * mix(cloud_noise(cloud_uv * 4.65 + vec2f(21.7, 5.3)), 0.5, smoothstep(0.16, 0.48, footprint * 4.65));
+        cover = smoothstep(cam.wind.z, max(cam.wind.w, cam.wind.z + 0.05), mass) * smoothstep(0.015, 0.31, ray.y) * cam.haze.z;
+        c = mix(c, sky_ambient(vec3f(0.0, 1.0, 0.0)) * 1.3 + cam.sun_color.rgb * cam.sun_dir.w * mix(0.55, 0.3, cover), cover);
+    }
+    // Dichte Wolken aus dem Umgebungsbild verdecken die Scheiben ebenfalls.
+    c += lights * up * (1.0 - cover) * cam.haze.z;
+    if (cam.haze.x > 0.0) {
+        let to_top = max(cam.haze.y - cam.position.y, 0.0) / max(ray.y, 0.002);
+        let d = min(to_top, 20000.0);
+        c = mix(c, fog_color(ray), 1.0 - exp(-fog_depth(cam.position.y, cam.position.y + max(ray.y, 0.0) * d, d)));
+    }
+    return c + scattered_light(ray, 10000.0);
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let ray = normalize(in.ray);
+    if (env_on()) {
+        let cloud_uv = ray.xz * (2.05 / (max(ray.y, 0.0) + 0.27)) + vec2<f32>(17.4, -11.2);
+        return vec4f(post_tonemap(preview_sky(ray, cloud_uv, length(fwidth(cloud_uv)))), 1.0);
+    }
     let separation = distance(ray, cam.sun_dir.xyz);
     // 8 Grad Winkeldurchmesser mit einem glatten, an die Pixelgröße angepassten Rand.
     let radius = 0.06993;
@@ -168,7 +222,7 @@ fn fs_grid(in: GridIn) -> GridOut {
     if (a <= 0.001) {
         discard;
     }
-    return GridOut(vec4<f32>(post_tonemap(color), a), depth);
+    return GridOut(vec4<f32>(post_tonemap(color / cam.env.y), a), depth);
 }
 
 // ---------------------------------------------------------------- Linien (Achsenkreuz am Ursprung)
@@ -203,7 +257,74 @@ fn vs_line_near(in: LineIn) -> LineOut {
 
 @fragment
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(post_tonemap(in.color.rgb), in.color.a);
+    return vec4<f32>(post_tonemap(in.color.rgb / cam.env.y), in.color.a);
+}
+
+// ---------------------------------------------------------------- Niederschlag der Umgebungsvorschau
+
+// Vier Zylinder um die Kamera, deren Achse in Fallrichtung zeigt. Jeder zeichnet Striche (Regen) oder Flocken in ein
+// Raster aus Zellen, die mit der Fallgeschwindigkeit wandern. Die Tiefe eines Zylinders lässt nahe Dinge davor stehen.
+// Dächer halten den Regen hier nicht ab.
+struct RainOut {
+    @builtin(position) clip: vec4f,
+    @location(0) ray: vec3f,
+    @location(1) @interpolate(flat) layer: u32,
+};
+
+fn rain_radius(layer: u32) -> f32 {
+    return 4.0 * exp2(f32(layer) * 1.1);
+}
+
+@vertex
+fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) layer: u32) -> RainOut {
+    let xy = vec2f(f32((vertex << 1u) & 2u), f32(vertex & 2u)) * 2.0 - 1.0;
+    let p = cam.inv_view_proj * vec4f(xy, 0.0, 1.0);
+    // Reverse-Z mit unendlicher Ferne: Tiefe = Near / Abstand
+    return RainOut(vec4f(xy, clamp(cam.position.w / rain_radius(layer), 0.0, 1.0), 1.0), p.xyz - cam.position.xyz * p.w, layer);
+}
+
+@fragment
+fn fs_rain(in: RainOut) -> @location(0) vec4f {
+    let speed = max(length(cam.rain.xyz), 0.1);
+    let down = cam.rain.xyz / speed;
+    let side = normalize(cross(down, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(down.x) > 0.7)));
+    let front = cross(down, side);
+    let ray = normalize(in.ray);
+    let pixel = length(fwidth(ray)) * 0.7; // Winkel eines Pixels
+    let across = vec2f(dot(ray, side), dot(ray, front));
+    let r = rain_radius(in.layer);
+    let reach = max(length(across), 1e-3);
+    let flakes = cam.rain_kind.x > 0.5;
+    // Ganzzahlige Zahl von Spalten, damit das Muster rundum schließt
+    let columns = round(6.28318 * r / select(0.16, 0.3, flakes));
+    let height = select(1.6, 0.45, flakes);
+    let time = cam.sun_color.w;
+    let u = (atan2(across.y, across.x) / 6.28318 + 0.5) * columns;
+    let column = i32(floor(u));
+    let shift = cloud_hash(vec2<i32>(column, i32(in.layer) * 131 + 17));
+    let v = (dot(ray, down) * r / reach + dot(cam.position.xyz, down) - time * speed) / height + shift * 37.0;
+    let cell = vec2<i32>(column, i32(floor(v)) * 8 + i32(in.layer));
+    let present = step(cloud_hash(cell), cam.rain.w * select(0.8, 0.45, flakes));
+    var q = vec2f(fract(u), fract(v)) - vec2f(0.2 + 0.6 * cloud_hash(cell + vec2<i32>(311, 5)), 0.5);
+    let px = pixel * columns * 0.16 / reach + 0.001;
+    var a = 0.0;
+    if (flakes) {
+        q.x += 0.18 * sin(time * (1.0 + 2.0 * shift) + shift * 6.28) * min(cam.rain_kind.y * 3.0, 1.0);
+        let size = 0.025 + 0.03 * cloud_hash(cell + vec2<i32>(7, 77));
+        a = 0.85 * (1.0 - smoothstep(size * 0.4, size + px, length(q * vec2f(0.3 / height, 1.0))));
+    } else {
+        let half_length = clamp(speed / 60.0 / height * 2.5, 0.05, 0.45);
+        a = 0.22 * (1.0 - smoothstep(0.0, 0.02 + px, abs(q.x))) * (1.0 - smoothstep(half_length * 0.5, half_length, abs(q.y)));
+        // Unter Pixelbreite dünner statt breiter
+        a *= min(0.05 / (0.02 + px), 1.0);
+    }
+    // Entlang der Fallrichtung laufen die Spalten zusammen.
+    a *= present * smoothstep(0.25, 0.6, reach);
+    if (a <= 0.003) {
+        discard;
+    }
+    let light = sky_ambient(vec3f(0.0, 1.0, 0.0)) * 1.4 + cam.sun_color.rgb * cam.sun_dir.w * 0.25 + local_diffuse(cam.position.xyz + ray * r, vec3f(0.0, 1.0, 0.0)) * 0.3;
+    return vec4f(post_tonemap(light), a);
 }
 
 // ---------------------------------------------------------------- Schattenfänger für Icons (render::icon)

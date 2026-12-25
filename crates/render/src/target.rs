@@ -44,6 +44,9 @@ pub struct BlitUniform {
     /// x = Debug-Ansicht aktiv (kein Tonemapping), y = Lupe aktiv, z = Kontaktverschattung (1 = im Bild, 2 = nur
     /// die Verdeckung), w = Zählansicht (1 = Überzeichnung, 2 = Dreiecke je 2×2 Pixel).
     pub flags: [f32; 4],
+    /// Umgebungsvorschau: x = aktiv, y = Belichtungsfaktor, z = Grenze der Schatten, w = Beginn der Lichter.
+    pub env: [f32; 4],
+    pub grading: [[f32; 4]; 12],
 }
 
 impl RenderTarget {

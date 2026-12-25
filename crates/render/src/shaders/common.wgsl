@@ -20,7 +20,19 @@ struct Camera {
     // x = Debug-Ansicht (render::DebugView, 0 = Standard), y = weiche Schatten (1 = PCF, 0 = ein Vergleich),
     // zw = Größe des Viewports in Pixeln
     debug: vec4f,
+    // Umgebungsvorschau (render::day). Ohne sie: env = (0, 1, 0,5, 0), wind = (1, 0, 0, 0), sonst 0.
+    env: vec4f,        // x = aktiv, y = Belichtungsfaktor, z = Jahreszeit der Shader (cShared3), w = Umgebungsbild der Uhrzeit
+    wind: vec4f,       // xy = Windrichtung (XZ), zw = Grenzen der Wolkenbedeckung
+    haze: vec4f,       // x = Nebel je Meter am Boden, y = Oberkante des Nebels, z = Anteil wolkenloser Himmel, w = Nacht
+    sun_disc: vec4f,   // xyz = Richtung zur sichtbaren Sonne, w = Helligkeit
+    moon_disc: vec4f,
+    rain: vec4f,       // xyz = Geschwindigkeit (m/s), w = Menge
+    rain_kind: vec4f,  // x = Flocken statt Striche, y = Turbulenz
 };
+
+fn env_on() -> bool {
+    return cam.env.x > 0.5;
+}
 
 struct Instance {
     model: mat4x4<f32>,
@@ -271,8 +283,11 @@ fn local_diffuse(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(7) var env_map: texture_cube<f32>;
 @group(0) @binding(8) var env_smp: sampler;
 
-// Nachts dunkler: Das Bild zeigt immer den Tag.
+// Nachts dunkler: Das Standardbild zeigt immer den Tag, die Bilder der Umgebungsvorschau die richtige Uhrzeit.
 fn env_day() -> f32 {
+    if (env_on()) {
+        return select(mix(0.015, 1.0, cam.sky.w), 1.0, cam.env.w > 0.5);
+    }
     return mix(0.22, 1.0, cam.sky.w);
 }
 
@@ -312,8 +327,20 @@ fn specular_occlusion(ndv: f32, ao: f32, rough: f32) -> f32 {
     return clamp(pow(ndv + ao + 0.000001, rough * rough) - 1.0 + ao, 0.0, 1.0);
 }
 
+// Himmel aus dem Umgebungsbild der Uhrzeit. Am Horizont steht dort eine Baumreihe (bis 18° hoch), deshalb wird der
+// Himmel darüber nach unten gezogen. `lod` verwischt.
+fn probe_sky(dir: vec3f, lod: f32) -> vec3f {
+    let y = 0.33 + 0.67 * clamp(dir.y, 0.0, 1.0);
+    let side = dir.xz / max(length(dir.xz), 1e-4) * sqrt(1.0 - y * y);
+    return textureSampleLevel(env_map, env_smp, vec3f(side.x, y, side.y), lod).rgb;
+}
+
 // Prozeduraler Himmel ohne Sonnenscheibe, auch als Reflexionsfarbe für Wasser.
 fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
+    if (cam.env.w > 0.5) {
+        // Nachts stärker verwischt: Der Mond im Bild steht zwischen zwei Uhrzeiten doppelt, eine Scheibe kommt dazu.
+        return probe_sky(dir, 3.5 * cam.haze.w);
+    }
     if (cam.view_pos.w == 0.0) {
         return sky_ambient(dir);
     }
@@ -324,12 +351,44 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     return mix(cam.sky.rgb, select(nadir, zenith, dir.y >= 0.0), up);
 }
 
+// Nebel zwischen zwei Höhen auf der Strecke `d`: bis Höhe 0 voll, bis zur Oberkante linear auf 0. [H]
+fn fog_depth(from_y: f32, to_y: f32, d: f32) -> f32 {
+    let top = max(cam.haze.y, 1.0);
+    let a = vec2f(min(from_y, to_y), max(from_y, to_y));
+    let c = clamp(a, vec2f(0.0), vec2f(top));
+    let sums = c - c * c / (2.0 * top) + min(a, vec2f(0.0));
+    let span = a.y - a.x;
+    let mean = select(clamp(1.0 - a.x / top, 0.0, 1.0), (sums.y - sums.x) / max(span, 1e-3), span > 0.5);
+    return cam.haze.x * d * mean;
+}
+
+// Farbe des Nebels in Blickrichtung: verwischter Himmel über dem Horizont.
+fn fog_color(ray: vec3f) -> vec3f {
+    if (cam.env.w > 0.5) {
+        return probe_sky(vec3f(ray.x, 0.0, ray.z), 4.0);
+    }
+    return cam.sky.rgb;
+}
+
+// Schneedecke auf Flächen, die nach oben zeigen (nur Umgebungsvorschau). [H]
+fn snow_covered(albedo: vec3f, up: f32) -> vec3f {
+    if (!env_on() || cam.weather.y <= 0.0) {
+        return albedo;
+    }
+    return mix(albedo, vec3f(0.72, 0.76, 0.82), clamp(cam.weather.y, 0.0, 1.0) * smoothstep(0.45, 0.8, up));
+}
+
 fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     // Debug-Ansichten ohne Nebel
     if (cam.debug.x > 0.5) {
         return color;
     }
     let d = distance(world_pos, cam.position.xyz);
+    if (env_on()) {
+        let ray = (world_pos - cam.position.xyz) / max(d, 0.001);
+        let t = 1.0 - exp(-d * 0.0001 - fog_depth(cam.position.y, world_pos.y, d));
+        return mix(color, fog_color(ray), t) + scattered_light(ray, d);
+    }
     // T13: bodennaher Dunst ist tagsüber schwächer und wärmer als der Himmel.
     // Objektszenen ohne Himmel und Nacht behalten ihre Hintergrundfarbe.
     let day = select(0.0, cam.sky.w, cam.view_pos.w > 0.5);

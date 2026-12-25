@@ -462,6 +462,10 @@ impl Overrides {
         self.mask |= CONDITION_FAILED;
     }
 
+    pub fn set_condition_failed(&mut self, failed: bool) {
+        self.mask = self.mask & !CONDITION_FAILED | if failed { CONDITION_FAILED } else { 0 };
+    }
+
     pub fn condition_failed(&self) -> bool {
         self.mask & CONDITION_FAILED != 0
     }

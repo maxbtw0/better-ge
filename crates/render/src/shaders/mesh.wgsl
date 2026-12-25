@@ -433,6 +433,9 @@ fn material_debug_in(mat: Material, albedo: vec3<f32>, gloss: vec4<f32>, n: vec3
 
 // Mode: 0 = deckend, 1 = Alpha-Test, 2 = Alpha-Blending, 3 = projiziertes Decal.
 // paint: R, G und A der Vertexfarbe, danach das begrenzte Alpha gewöhnlicher Decals.
+// Bodenbewuchs (fs_foliage) statt eines Meshes der Szene.
+var<private> is_foliage: bool = false;
+
 fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32> {
     let mat = materials[in.material];
     // Ableitungen vorab (uniformer Kontrollfluss), Texturzugriffe per textureSampleGrad.
@@ -530,6 +533,9 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
         sh = sun_shadow(in.world_pos, select(-n0, n0, keep));
     }
     var diffuseColor = base.rgb;
+    if (is_foliage) {
+        diffuseColor = snow_covered(diffuseColor, 0.7);
+    }
     // POST_DIFFUSE_COLOR_FS
     var lit_mat = mat;
     // POST_GLOSS_COLOR_FS
@@ -557,7 +563,7 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
         dbg_in.casts = debug_casts(in.debug_id);
         c = debug_shade(debug_view(), dbg_in);
         if (tint_selected(in.color.a > 1.5)) {
-            c = mix(c, cam.selection.rgb, 0.45);
+            c = mix(c, cam.selection.rgb / cam.env.y, 0.45);
         }
         c *= alpha;
     }
@@ -592,7 +598,7 @@ fn fs_mesh_blend(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0
 fn fs_hidden_highlight(in: MeshOut) -> @location(0) vec4<f32> {
     let v = normalize(cam.position.xyz - in.world_pos);
     let ndv = abs(dot(normalize(in.normal), v));
-    return vec4<f32>(post_tonemap(0.6 * cam.selection.rgb + 0.5 * selection_glow(ndv)), 0.6);
+    return vec4<f32>(post_tonemap((0.6 * cam.selection.rgb + 0.5 * selection_glow(ndv)) / cam.env.y), 0.6);
 }
 
 // Auswahl-Drahtgitter: Kanten leicht zur Kamera gezogen, damit sie nicht mit der Fläche um die Tiefe kämpfen.
@@ -629,7 +635,7 @@ fn vs_selection_wire(input: MeshIn) -> MeshOut {
 
 @fragment
 fn fs_selection_wire(in: MeshOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(post_tonemap(cam.selection.rgb), 1.0);
+    return vec4<f32>(post_tonemap(cam.selection.rgb / cam.env.y), 1.0);
 }
 
 // Impostor: drei Kacheln überblenden (von Hand entrollt), Alpha-Test mit alphaClamp, Objektraum-Normalen.
@@ -673,7 +679,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
         dbg_in.casts = debug_casts(in.frames.w);
         c = debug_shade(debug_view(), dbg_in);
         if (tint_selected(in.color.a > 1.5)) {
-            c = mix(c, cam.selection.rgb, 0.45);
+            c = mix(c, cam.selection.rgb / cam.env.y, 0.45);
         }
     }
     return vec4<f32>(distance_fog(c, in.world_pos), 1.0);

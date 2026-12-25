@@ -164,6 +164,7 @@ fn fs_foliage(in: FoliageOut, @builtin(front_facing) front: bool) -> @location(0
     m.debug_id = 0u; // DrawCalls/MeshLod: Farbe je Material (Foliage-Teil), LOD unbekannt
     m.tri_anchor = vec4f(in.anchor, 1.0);
     // Ableitungen in shade_mesh vor dem Verwerfen (uniformer Kontrollfluss)
+    is_foliage = true;
     let c = shade_mesh(m, front, 1u, vec4<f32>(0.0));
     if (!keep) {
         discard;
@@ -197,7 +198,7 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     }
     let gloss = mix(s1.gloss, s2.gloss, in.tile_w);
     let sh = sun_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0));
-    var c = shade_lit(mat, base.rgb, gloss, n, in.world_pos, false, tex_on, sh, 1.0, true);
+    var c = shade_lit(mat, snow_covered(base.rgb, 0.7), gloss, n, in.world_pos, false, tex_on, sh, 1.0, true);
     if (debug_view() != 0u) {
         var dbg_in = material_debug_in(mat, base.rgb, gloss, n, normalize(in.normal), select(vec3<f32>(0.5, 0.5, 1.0), nm, tex_on && mat.textures.y != 0u),
             in.world_pos, sh, tex_on, ddx, ddy, c);

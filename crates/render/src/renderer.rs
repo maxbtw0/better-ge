@@ -69,6 +69,11 @@ pub enum Background {
 const GREY_BACKGROUND: f32 = 168.0 / 255.0;
 
 impl RenderSettings {
+    /// Vorschau, soweit die Ansicht sie zeigt: Debug-Ansichten ohne Farbkurve bleiben bei der festen Beleuchtung.
+    fn active_day(&self) -> Option<&crate::day::DayPreview> {
+        self.day.as_ref().filter(|_| self.debug_view.tonemapped())
+    }
+
     fn sky_visible(&self) -> bool {
         self.background == Background::Sky && !self.wireframe
     }
@@ -88,6 +93,8 @@ impl RenderSettings {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSettings {
     pub weather: [f32; 4],
+    /// Umgebungsvorschau (Uhrzeit, Jahreszeit, Wetter); `None` = feste Beleuchtung aus der Szene.
+    pub day: Option<crate::day::DayPreview>,
     pub show_grid: bool,
     pub show_axes: bool,
     pub show_terrain: bool,
@@ -323,6 +330,10 @@ pub(crate) fn blit_uniform(st: &RenderSettings) -> crate::target::BlitUniform {
         u.magnifier = [m.center[0], m.center[1], m.radius.max(0.0), m.zoom.max(1.0)];
         u.flags[1] = 1.0;
     }
+    if let Some(d) = st.active_day() {
+        u.env = [1.0, d.exposure, d.shadows_max, d.highlights_min];
+        u.grading = d.grading;
+    }
     u
 }
 
@@ -364,6 +375,7 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             weather: [0.3, 0.0, 0.0, 0.0],
+            day: None,
             show_grid: true,
             show_axes: true,
             show_terrain: true,
@@ -1273,6 +1285,13 @@ pub struct SceneRenderer {
     pool: TexturePool,
     grid_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
+    rain_pipeline: wgpu::RenderPipeline,
+    /// Umgebungsbild der Uhrzeit, erst mit der ersten Vorschau angelegt.
+    day_sky: Option<crate::day::DaySky>,
+    /// [`Self::day_sky`] ist gebunden (sonst das Standardbild).
+    day_probes: bool,
+    /// Letzte Kamera war perspektivisch.
+    perspective: bool,
     line_pipeline: wgpu::RenderPipeline,
     axis_lines: wgpu::Buffer,
     axis_vertex_count: u32,
@@ -1864,6 +1883,23 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let rain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rain pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_rain"), buffers: &[], compilation_options: Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: depth(false),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_rain"),
+                targets: &alpha_target,
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid pipeline"),
             layout: Some(&layout),
@@ -2056,6 +2092,10 @@ impl SceneRenderer {
             pool,
             grid_pipeline,
             sky_pipeline,
+            rain_pipeline,
+            day_sky: None,
+            day_probes: false,
+            perspective: true,
             line_pipeline,
             axis_lines,
             axis_vertex_count: axis_data.len() as u32,
@@ -2436,10 +2476,34 @@ impl SceneRenderer {
         result
     }
 
+    pub fn has_day_probe(&self, key: u64) -> bool {
+        self.day_sky.as_ref().is_some_and(|d| d.has(key))
+    }
+
+    /// Umgebungsbild einer Uhrzeit laden. `key` wählt der Aufrufer.
+    pub fn add_day_probe(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, cube: &assets::dds::CubeMap) -> Result<(), String> {
+        let probe = Environment::from_cube(device, queue, cube)?;
+        self.day_sky.get_or_insert_with(|| crate::day::DaySky::new(device)).add(key, probe);
+        Ok(())
+    }
+
+    /// Geladene Umgebungsbilder mischen und statt des Standardbildes benutzen. Leer (oder nichts davon geladen) = Standardbild.
+    pub fn blend_day_probes(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mix: &[(u64, f32)]) {
+        let used = !mix.is_empty() && self.day_sky.as_mut().is_some_and(|d| d.blend(device, queue, mix));
+        if used != self.day_probes {
+            self.day_probes = used;
+            self.rebind_frame(device);
+        }
+    }
+
+    fn frame_environment(&self) -> &Environment {
+        self.day_sky.as_ref().filter(|_| self.day_probes).map_or(&self.environment, |d| &d.environment)
+    }
+
     fn rebind_frame(&mut self, device: &wgpu::Device) {
         let max = device.limits().max_storage_buffer_binding_size;
         self.frame_bind_group = Self::make_frame_bind_group(
-            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow, &self.lights_buf, &self.environment,
+            device, &self.frame_layout, &self.camera_buf, storage_binding(&self.instances, max), &self.visible_buf.buffer, &self.shadow, &self.lights_buf, self.frame_environment(),
         );
         self.shadow.rebind(device, storage_binding(&self.instances, max), &self.visible_buf.buffer);
     }
@@ -2843,6 +2907,7 @@ impl SceneRenderer {
     /// Kamera-Uniforms schreiben, geänderte Instanzdaten hochladen, Culling ausführen. Vor [`Self::render`].
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &CameraParams, time: f32) {
         self.eye = camera.position;
+        self.perspective = camera.proj.w_axis.w != 1.0;
         self.pump_mesh_shaders(device, queue);
         let wanted = PassKind::of(self.settings.debug_view, device).filter(|_| !self.settings.wireframe);
         if self.debug_passes.as_ref().map(|p| p.kind) != wanted {
@@ -2859,7 +2924,11 @@ impl SceneRenderer {
         u.material_options = [if st.normal_map_directx { 1.0 } else { -1.0 }, b(st.textures), b(st.normal_maps), st.ambient];
         u.weather = st.weather;
         u.sun_color = st.sun_color.extend(time).to_array();
-        u.set_sky(st.sky_visible());
+        let day = st.active_day();
+        if let Some(d) = day {
+            u.day = crate::day::DayUniform::new(d, self.day_probes && self.day_sky.is_some());
+        }
+        u.set_sky(st.sky_visible(), day.map_or(u.sun_dir[1], |d| d.sun.0.y));
         if st.background == Background::Grey && !st.wireframe {
             // Dunst läuft in die Hintergrundfarbe.
             let c = inverse_aces(Vec3::splat(srgb_to_linear(st.viewport_grey)));
@@ -2922,7 +2991,14 @@ impl SceneRenderer {
         // Kaskaden, in deren Bereich sich Schattenwerfer geändert haben;
         // Kamerabewegungen prüft `ShadowGpu::select` je Kaskade. Andere Auflösungen aus dem Streaming ändern nichts.
         // Die Pixel-Lupe folgt der Maus und betrifft nur den Blit – sie darf die Shadow Map nicht ungültig machen.
-        let shadow_settings = RenderSettings { magnifier: None, ..self.settings };
+        // Ebenso wenig die Umgebungsvorschau und die Sonnenfarbe, abgesehen von dem, was Vertices bewegt oder ausblendet.
+        let shadow_settings = RenderSettings {
+            magnifier: None,
+            day: self.settings.day.map(|d| crate::day::DayPreview { season: d.season, wind_direction: d.wind_direction, ..Default::default() }),
+            sun_color: Vec3::ONE,
+            sun_intensity: if self.settings.sun_intensity > 0.0 { 1.0 } else { 0.0 },
+            ..self.settings
+        };
         let mut invalidate = self.last_settings != Some(shadow_settings) || self.cull_dirty || rebind;
         invalidate |= self.set.dirty_all || self.material_bind_dirty;
         invalidate |= self.last_cull.is_none_or(|c| c.2 != self.settings.use_view_distance);
@@ -3353,6 +3429,11 @@ impl SceneRenderer {
             pass.set_pipeline(&self.grid_pipeline);
             pass.draw(0..3, 0..1);
         }
+        let rain = self.settings.active_day().is_some_and(|d| d.rain.1 > 0.0);
+        if rain && self.settings.sky_visible() && self.perspective {
+            pass.set_pipeline(&self.rain_pipeline);
+            pass.draw(0..3, 0..4);
+        }
     }
 }
 
@@ -3374,6 +3455,14 @@ mod tests {
     }
 
     #[test]
+    fn day_preview_only_reaches_tonemapped_views() {
+        let mut s = RenderSettings { day: Some(crate::day::DayPreview { exposure: 2.0, ..Default::default() }), ..Default::default() };
+        assert_eq!(blit_uniform(&s).env[..2], [1.0, 2.0]);
+        s.debug_view = DebugView::Normals;
+        assert_eq!(blit_uniform(&s).env, [0.0; 4]);
+    }
+
+    #[test]
     fn blit_uniform_follows_debug_view_and_magnifier() {
         let mut s = RenderSettings::default();
         assert_eq!(blit_uniform(&s), crate::target::BlitUniform::default());
@@ -3383,7 +3472,7 @@ mod tests {
         assert_eq!(u.flags, [1.0, 1.0, 0.0, 0.0]);
         // Vergrößerung mindestens 1
         assert_eq!(u.magnifier, [10.0, 20.0, 50.0, 1.0]);
-        assert_eq!(std::mem::size_of::<crate::target::BlitUniform>(), 96);
+        assert_eq!(std::mem::size_of::<crate::target::BlitUniform>(), 96 + 13 * 16);
     }
 
     #[test]
