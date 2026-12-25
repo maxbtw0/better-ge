@@ -317,6 +317,8 @@ impl Theme {
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 3.0);
+        // Obergrenze jeder Klappliste: egui misst sie darin aus (Standard 400), `ComboBox::height` allein reicht nicht
+        style.spacing.default_area_size.y = 800.0;
         style.spacing.interact_size.y = fs + 9.0;
         style.spacing.window_margin = egui::Margin::same(WINDOW_PADDING as i8);
         style.spacing.menu_margin = egui::Margin::same(MENU_PADDING as i8);

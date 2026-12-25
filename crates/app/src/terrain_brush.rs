@@ -289,6 +289,21 @@ impl FoliageRemove {
             FoliageRemove::TypeAndState => "Nur Foliage + Status",
         }
     }
+    /// Beschriftung, wenn statt einer Foliage der Boden gewählt ist.
+    pub fn ground_label(self) -> &'static str {
+        match self {
+            FoliageRemove::MultiLayer => "Alles auf dieser Ebene",
+            FoliageRemove::Type => "Nur diese Gruppe",
+            FoliageRemove::TypeAndState => "Nur diesen Wert",
+        }
+    }
+    pub fn ground_hint(self) -> &'static str {
+        match self {
+            FoliageRemove::MultiLayer => "Löscht alle Gruppen: Bodentyp, Richtung, Dünger und Wasser",
+            FoliageRemove::Type => "Löscht jeden Wert der gewählten Gruppe, die anderen Gruppen bleiben",
+            FoliageRemove::TypeAndState => "Löscht die gewählte Gruppe nur dort, wo sie den gewählten Wert hat",
+        }
+    }
     pub fn hint(self) -> &'static str {
         match self {
             FoliageRemove::MultiLayer => "Löscht alle Früchte/Pflanzen, die mit der gewählten Ebene im selben MultiLayer liegen",
@@ -301,17 +316,20 @@ impl FoliageRemove {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FoliageOptions {
-    /// FoliageType.
+    /// FoliageType oder Boden-Ebene (DetailLayer, z. B. `terrainDetail`).
     pub foliage: String,
     /// Wachstumszustand (1 = erster Zustand der Foliage-XML).
     pub state: u32,
+    /// Boden: Kanalgruppe (leer = erste, `GroundType`) und Wert darin (2 = Cultivated).
+    pub ground_group: String,
+    pub ground_value: u32,
     pub remove: FoliageRemove,
     pub limit: LimitOptions,
 }
 
 impl Default for FoliageOptions {
     fn default() -> Self {
-        Self { foliage: String::new(), state: 1, remove: FoliageRemove::default(), limit: LimitOptions::default() }
+        Self { foliage: String::new(), state: 1, ground_group: String::new(), ground_value: 2, remove: FoliageRemove::default(), limit: LimitOptions::default() }
     }
 }
 
@@ -666,6 +684,16 @@ impl BrushState {
             }
             BrushTab::Foliage => {
                 let f = &self.cfg.foliage_opts;
+                if let Some((file_id, first, num)) = plane_target(&o.map, PlaneKind::Detail, &f.foliage, &f.ground_group) {
+                    let value = f.ground_value.min(terrain::grid::bit_mask(num));
+                    let all = o.map.plane_defs().into_iter().find(|d| d.file_id == file_id).map_or(num, |d| d.num_channels);
+                    // „Alles“ leert sämtliche Kanäle, sonst bleiben die anderen Gruppen unberührt
+                    let (first, num) = if !add && f.remove == FoliageRemove::MultiLayer { (0, all) } else { (first, num) };
+                    let remove_where = (f.remove == FoliageRemove::TypeAndState).then_some(BitsMatch { first, num, value });
+                    let paint = PlanePaint { file_id, first, num, value, remove_where };
+                    let filter = self.filter(o, &f.limit);
+                    return o.map.brush_plane(dab, &paint, paint_op, &filter).map(|_| ()).map_err(err);
+                }
                 let Some(t) = foliage_target(&o.map, &f.foliage) else { return Err("keine Foliage gewählt".into()) };
                 let value = t.value(f.state.max(1));
                 let remove_where = match f.remove {
@@ -725,6 +753,16 @@ impl BrushState {
                 self.cfg.texture_opts.layer = pick.clone();
                 Some(format!("Textur „{pick}“ übernommen"))
             }),
+            BrushTab::Foliage if plane_target(&o.map, PlaneKind::Detail, &self.cfg.foliage_opts.foliage, "").is_some() => {
+                let f = &mut self.cfg.foliage_opts;
+                plane_target(&o.map, PlaneKind::Detail, &f.foliage, &f.ground_group).and_then(|(fid, first, num)| {
+                    let v = (o.map.plane_value_at(fid, x, z).ok()?? >> first) & terrain::grid::bit_mask(num);
+                    (v > 0).then(|| {
+                        f.ground_value = v;
+                        format!("Bodenwert {v} übernommen")
+                    })
+                })
+            }
             BrushTab::Foliage => {
                 let mut found = None;
                 for d in o.map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Foliage) {
@@ -930,7 +968,7 @@ pub fn foliage_target(map: &scene::MapDocument, name: &str) -> Option<FoliageTar
     })
 }
 
-/// Gewählte Kanalgruppe eines Info-Layers: wie im GE immer eine der Gruppen aus der i3d (farmlands → „Lands“),
+/// Gewählte Kanalgruppe eines Info-Layers bzw. des Bodens: wie im GE immer eine der Gruppen aus der i3d (farmlands → „Lands“),
 /// ohne gültige Auswahl die erste. `None` = der Layer hat keine Gruppen.
 pub fn info_group<'a>(def: &'a scene::PlaneDef, group: &str) -> Option<&'a scene::PlaneGroup> {
     def.group(group).or_else(|| def.groups.first())
@@ -938,7 +976,12 @@ pub fn info_group<'a>(def: &'a scene::PlaneDef, group: &str) -> Option<&'a scene
 
 /// (fileId, erster Kanal, Kanäle) eines Info-Layers (+ Gruppe; ohne Gruppen alle Kanäle).
 pub fn info_target(map: &scene::MapDocument, layer: &str, group: &str) -> Option<(u32, u32, u32)> {
-    let d = map.plane_defs().into_iter().find(|d| d.kind == PlaneKind::Info && d.name == layer)?;
+    plane_target(map, PlaneKind::Info, layer, group)
+}
+
+/// [`info_target`] für eine Ebene der Art `kind`.
+fn plane_target(map: &scene::MapDocument, kind: PlaneKind, layer: &str, group: &str) -> Option<(u32, u32, u32)> {
+    let d = map.plane_defs().into_iter().find(|d| d.kind == kind && d.name == layer)?;
     match info_group(&d, group) {
         Some(g) => Some((d.file_id, g.first_channel, g.num_channels.max(1))),
         None => Some((d.file_id, 0, d.num_channels.max(1))),

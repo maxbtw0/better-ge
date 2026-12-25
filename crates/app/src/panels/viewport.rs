@@ -1356,6 +1356,58 @@ mod tests {
         }
     }
 
+    /// Boden im Foliage-Reiter: Malen ändert nur die gewählte Gruppe, „Entfernen“ alles, die Gruppe oder den Wert.
+    #[test]
+    fn foliage_tab_paints_the_ground_groups() {
+        use crate::terrain_brush::{BrushTab, FoliageRemove};
+        let dir = std::env::temp_dir().join("bettereditor_ground_brush");
+        std::fs::create_dir_all(&dir).unwrap();
+        // links Bodentyp 4, rechts 1; überall Richtung 3 (Kanal 4–6)
+        let value = |x: usize| if x < 32 { 4 | 3 << 4 } else { 1 | 3 << 4 };
+        let mut g = terrain::Gdm::new(terrain::gdm::GdmHeader::new_fs25(64, 7, vec![], 0).unwrap());
+        for y in 0..64 {
+            for x in 0..64 {
+                g.set(x, y, value(x));
+            }
+        }
+        std::fs::write(dir.join("ground.gdm"), g.encode()).unwrap();
+        let xml = r#"<i3D name="t" version="1.6"><Files><File fileId="1" filename="dem.png"/><File fileId="2" filename="ground.png"/></Files>
+<Scene><TerrainTransformGroup name="terrain" nodeId="1" heightMapId="1" heightScale="255" unitsPerPixel="1"><Layers>
+<DetailLayer name="terrainDetail" densityMapId="2" numDensityMapChannels="7"><Group name="GroundType" firstChannel="0" numChannels="4"><Option value="2" name="Cultivated"/></Group>
+<Group name="GroundAngle" firstChannel="4" numChannels="3"><Option value="1" name="-22.5 Degrees"/></Group></DetailLayer>
+</Layers></TerrainTransformGroup></Scene></i3D>"#;
+        let mut h = brush_harness();
+        let mut map = scene::MapDocument::from_document(i3dxml::Document::parse(xml).unwrap(), Some(dir.join("t.i3d")), scene::PathConfig::with_game_dir("G:/game"));
+        map.attach_heightmap(terrain::Grid::new(65, 65));
+        h.o.map = map;
+        let cfg = &mut h.st.brush.cfg;
+        cfg.tab = BrushTab::Foliage;
+        cfg.pen.hardness = 1.0;
+        cfg.foliage_opts.foliage = "terrainDetail".into();
+        let p = h.screen(Vec3::ZERO);
+        let mut stroke = |remove: FoliageRemove, group: &str, value: u32, button: PointerButton| {
+            let f = &mut h.st.brush.cfg.foliage_opts;
+            (f.remove, f.ground_group, f.ground_value) = (remove, group.into(), value);
+            h.run(vec![egui::Event::PointerMoved(p)]);
+            h.button(p, button, true);
+            h.button(p, button, false);
+            let img = h.o.map.plane(2).unwrap();
+            let got = [28, 35].map(|x| img.get(x, 32));
+            assert_eq!(img.get(2, 2), value_at_edge(), "außerhalb des Pinsels bleibt alles");
+            assert!(h.o.map.undo());
+            got
+        };
+        fn value_at_edge() -> u32 {
+            4 | 3 << 4
+        }
+        let (add, remove) = (PointerButton::Primary, PointerButton::Secondary);
+        assert_eq!(stroke(FoliageRemove::MultiLayer, "", 2, add), [2 | 3 << 4; 2], "ohne Gruppe: GroundType");
+        assert_eq!(stroke(FoliageRemove::MultiLayer, "GroundAngle", 1, add), [4 | 1 << 4, 1 | 1 << 4]);
+        assert_eq!(stroke(FoliageRemove::MultiLayer, "GroundType", 2, remove), [0, 0]);
+        assert_eq!(stroke(FoliageRemove::Type, "GroundType", 2, remove), [3 << 4; 2]);
+        assert_eq!(stroke(FoliageRemove::TypeAndState, "GroundType", 4, remove), [3 << 4, 1 | 3 << 4]);
+    }
+
     /// Feld-Overlay an: Klick auf einen Polygonpunkt wählt den Punkt, Klick auf das Label (Name/ha) das Feld.
     #[test]
     fn clicking_field_overlay_selects_point_or_field() {

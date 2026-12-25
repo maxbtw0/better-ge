@@ -16,6 +16,9 @@ use crate::theme::Theme;
 const LABEL_WIDTH: f32 = 110.0;
 /// Größte Breite von Auswahlfeldern; in schmalen Fenstern füllen sie den Platz neben der Beschriftung.
 const COMBO_WIDTH: f32 = 200.0;
+/// Größte Höhe einer aufgeklappten Liste (rund 25 Einträge) und Mindestbreite der Liste „Ebene“.
+const LIST_HEIGHT: f32 = 700.0;
+const LIST_WIDTH: f32 = 240.0;
 
 pub(super) fn section(ui: &mut egui::Ui, id: &str, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
     widgets::section(ui, ("terrain_brush", id), title, open, |ui| widgets::grid(ui, ("terrain_brush_grid", id), add));
@@ -34,10 +37,11 @@ fn slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, 
 /// Auswahlfeld, das nie breiter als das Fenster wird (`reserve` = Platz für weitere Elemente der Zeile).
 pub(super) fn combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, text: String, reserve: f32, add: impl FnOnce(&mut egui::Ui)) {
     let width = (ui.available_width() - reserve).clamp(60.0, COMBO_WIDTH);
+    let height = (ui.ctx().content_rect().height() * 0.8).min(LIST_HEIGHT);
     // `width` ist nur die Mindestbreite; lange Namen kürzt egui erst an der verfügbaren Breite
     ui.scope(|ui| {
         ui.set_max_width(width);
-        egui::ComboBox::from_id_salt(("terrain_brush_combo", id)).width(width).truncate().selected_text(text).height(400.0).show_ui(ui, add);
+        egui::ComboBox::from_id_salt(("terrain_brush_combo", id)).width(width).truncate().selected_text(text).height(height).show_ui(ui, add);
     });
 }
 
@@ -293,6 +297,11 @@ fn foliage_names(o: &OpenMap) -> Vec<String> {
     o.map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Foliage).flat_map(|d| d.foliage_types).collect()
 }
 
+/// Boden-Ebenen (z. B. `terrainDetail`). Ohne benannte Gruppen (Haufen: `terrainDetailHeight`) gibt es nichts zu malen.
+fn ground_defs(o: &OpenMap) -> Vec<scene::PlaneDef> {
+    o.map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Detail && !d.groups.is_empty()).collect()
+}
+
 fn limit_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap, which: BrushTab, textures: &[String], foliage: &[String]) {
     let mut l: LimitOptions = if which == BrushTab::Texture { st.cfg.texture_opts.limit.clone() } else { st.cfg.foliage_opts.limit.clone() };
     row(ui, "Limit-To", "Nur malen, wo Neigung, Textur und Foliage passen", |ui| {
@@ -344,7 +353,8 @@ fn texture_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
 fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
     let textures = texture_names(o);
     let foliage = foliage_names(o);
-    section(ui, "foliage", "Foliage", true, |ui| {
+    let grounds = ground_defs(o);
+    section(ui, "foliage", "Foliage und Boden", true, |ui| {
         let f = st.cfg.foliage_opts.foliage.clone();
         let target = foliage_target(&o.map, &f);
         let channels = target.map_or(String::new(), |t| {
@@ -354,9 +364,28 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
                 format!("\nZustand in Kanal 0–{} (eigene Density Map)", t.num_channels - 1)
             }
         });
-        row(ui, "Ebene", &format!("FoliageType (Strg+R übernimmt Foliage und Zustand unter dem Pinsel){channels}"), |ui| {
-            combo_str(ui, "fol_type", &mut st.cfg.foliage_opts.foliage, "", &foliage);
+        row(ui, "Ebene", &format!("Feldboden oder FoliageType (Strg+R übernimmt den Wert unter dem Pinsel){channels}"), |ui| {
+            let sel = &mut st.cfg.foliage_opts.foliage;
+            combo(ui, "fol_type", sel.clone(), 0.0, |ui| {
+                ui.set_min_width(LIST_WIDTH);
+                let heading = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).weak().small());
+                if !grounds.is_empty() {
+                    heading(ui, "Boden");
+                    for d in &grounds {
+                        ui.selectable_value(sel, d.name.clone(), &d.name);
+                    }
+                    heading(ui, "Foliage");
+                }
+                for name in &foliage {
+                    ui.selectable_value(sel, name.clone(), name);
+                }
+            });
         });
+        if let Some(def) = grounds.iter().find(|d| d.name == st.cfg.foliage_opts.foliage) {
+            ground_rows(ui, &mut st.cfg.foliage_opts, def);
+            limit_rows(ui, st, o, BrushTab::Foliage, &textures, &foliage);
+            return;
+        }
         let names = if f.is_empty() { Vec::new() } else { st.state_names(o, &f).to_vec() };
         row(ui, "Status", "Wachstumszustand (Wert der Zustandsbits)", |ui| {
             let max = target.map_or(0, |t| t.max_state());
@@ -376,6 +405,41 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
             });
         });
         limit_rows(ui, st, o, BrushTab::Foliage, &textures, &foliage);
+    });
+}
+
+/// Gruppe, Wert und Entfernen für eine Boden-Ebene.
+fn ground_rows(ui: &mut egui::Ui, f: &mut crate::terrain_brush::FoliageOptions, def: &scene::PlaneDef) {
+    let cur = info_group(def, &f.ground_group).map(|g| g.name.clone()).unwrap_or_default();
+    let mut group = cur.clone();
+    row(ui, "Gruppe", "GroundType = Bodentyp (Cultivated, Plowed …), GroundAngle = Bearbeitungsrichtung, Spraytype = Dünger", |ui| {
+        combo(ui, "ground_group", cur.clone(), 0.0, |ui| {
+            for g in &def.groups {
+                ui.selectable_value(&mut group, g.name.clone(), &g.name);
+            }
+        });
+    });
+    let (_, options) = info_values(Some(def), &group);
+    if group != cur {
+        f.ground_group = group;
+        if !options.iter().any(|x| x.0 == f.ground_value) {
+            f.ground_value = options.iter().map(|x| x.0).find(|&v| v > 0).unwrap_or(0);
+        }
+    }
+    row(ui, "Wert", "Was gemalt wird (Strg+R übernimmt den Wert unter dem Pinsel)", |ui| {
+        let text = options.iter().find(|x| x.0 == f.ground_value).map_or(f.ground_value.to_string(), |x| x.1.clone());
+        combo(ui, "ground_value", text, 0.0, |ui| {
+            for (v, n) in &options {
+                ui.selectable_value(&mut f.ground_value, *v, n).on_hover_text(format!("Wert {v}"));
+            }
+        });
+    });
+    row(ui, "Entfernen", "Was die Operation „Entfernen“ löscht", |ui| {
+        combo(ui, "ground_remove", f.remove.ground_label().to_string(), 0.0, |ui| {
+            for m in FoliageRemove::ALL {
+                ui.selectable_value(&mut f.remove, m, m.ground_label()).on_hover_text(m.ground_hint());
+            }
+        });
     });
 }
 
@@ -575,6 +639,23 @@ mod tests {
         assert!(!st.changed, "nur Zeichnen ändert nichts");
     }
 
+    /// Der Foliage-Reiter bietet auch den Feldboden an, mit Gruppe und Wert statt Wachstumszustand.
+    #[test]
+    fn foliage_tab_offers_the_ground() {
+        let detail = r#"<DetailLayer name="terrainDetail" densityMapId="5" numDensityMapChannels="7"><Group name="GroundType" firstChannel="0" numChannels="4"><Option value="2" name="Cultivated"/></Group></DetailLayer>
+<DetailLayer name="terrainDetailHeight" densityMapId="5" numDensityMapChannels="12"/><FoliageSystem"#;
+        let mut o = open_map(&MAP.replace("<FoliageSystem", detail));
+        let mut st = BrushState::default();
+        st.cfg.tab = BrushTab::Foliage;
+        st.cfg.foliage_opts.foliage = "wheat".into();
+        let list = open_combo(&mut st, &mut o, egui::vec2(400.0, 1000.0), "wheat");
+        assert!(list.iter().any(|t| t == "terrainDetail") && !list.iter().any(|t| t == "terrainDetailHeight"), "{list:?}");
+        st.cfg.foliage_opts.foliage = "terrainDetail".into();
+        let t = texts(&egui::Context::default(), &mut st, &mut o, 400.0);
+        assert!(has(&t, "GroundType") && has(&t, "Cultivated") && !has(&t, "Status"), "{t:?}");
+        assert!(!st.changed, "nur Zeichnen ändert nichts");
+    }
+
     /// Voreinstellung aus der Höhe: im Textur-Reiter gilt nur die Pinselspitze (dort gibt es kein „Glätten“).
     #[test]
     fn presets_share_the_pen_between_tabs() {
@@ -590,5 +671,53 @@ mod tests {
         assert_eq!((cfg.pen.size, &cfg.paint, cfg.height.opacity), (33.0, &paint, [0.1; 3]));
         cfg.load_preset("a", BrushTab::Height);
         assert_eq!(cfg.height.opacity, [0.7; 3]);
+    }
+
+    /// Öffnet das Auswahlfeld mit dem Text `current` per Klick; Rückgabe: Texte innerhalb ihres sichtbaren Bereichs.
+    fn open_combo(st: &mut BrushState, o: &mut OpenMap, size: egui::Vec2, current: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        Theme::default().apply(&ctx);
+        let run = |st: &mut BrushState, o: &mut OpenMap, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), events, ..Default::default() };
+            let out = ctx.run_ui(input, |root| super::ui(root, st, &mut Default::default(), Some(o), &Theme::default(), &Keybinds::default(), &mut Vec::new()));
+            let mut v = Vec::new();
+            for c in &out.shapes {
+                if let egui::Shape::Text(t) = &c.shape {
+                    let r = t.visual_bounding_rect();
+                    if c.clip_rect.y_range().contains(r.center().y) && !t.galley.text().is_empty() {
+                        v.push((t.galley.text().to_string(), r));
+                    }
+                }
+            }
+            v
+        };
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            shown = run(st, o, Vec::new());
+        }
+        let p = shown.iter().find(|x| x.0 == current).expect("Auswahlfeld").1.center();
+        for pressed in [true, false] {
+            run(st, o, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        for _ in 0..4 {
+            shown = run(st, o, Vec::new());
+        }
+        shown.into_iter().map(|x| x.0).collect()
+    }
+
+    /// Nutzer-Feedback: Die Liste „Ebene“ im Foliage-Reiter zeigte nur etwa 2,5 Einträge.
+    #[test]
+    fn foliage_list_shows_many_entries() {
+        let types: String = (0..40).map(|i| format!("<FoliageType name=\"plant{i:02}\"/>")).collect();
+        let mut o = open_map(&MAP.replace("<FoliageType name=\"wheat\"/>", &types));
+        for (height, min) in [(1400.0, 24), (1000.0, 24), (700.0, 18), (500.0, 13)] {
+            let size = egui::vec2(400.0, height);
+            let mut st = BrushState::default();
+            st.cfg.tab = BrushTab::Foliage;
+            st.cfg.foliage_opts.foliage = "plant00".into();
+            let shown = open_combo(&mut st, &mut o, size, "plant00");
+            let n = shown.iter().filter(|t| t.starts_with("plant")).count();
+            assert!(n >= min, "{size:?}: nur {n} Einträge sichtbar");
+        }
     }
 }
