@@ -485,6 +485,8 @@ impl BetterGeApp {
             wireframe: v.render_settings.wireframe,
             supports_wireframe: v.supports_wireframe,
             collisions: v.view.show.physics,
+            lights: v.view.show.lights,
+            selection_hidden: open.is_some_and(|o| !o.map.selection.is_empty() && !selection_visible(&o.map)),
         };
         let Some(item) = crate::toolbar::show(ui, &self.config.toolbar, &tctx, &self.config.keybinds, &scripts, &mut self.toolbar_icons) else { return };
         use crate::toolbar::ToolbarItem as T;
@@ -502,6 +504,13 @@ impl BetterGeApp {
             T::TransferAttributes => self.toggle_transfer(),
             T::Duplicate => self.panels.edit_objects(ui.ctx(), ObjectEdit::Duplicate),
             T::Group => self.group_selection(),
+            T::Hide => self.toggle_selection_visibility(),
+            T::Lights => {
+                let show = &mut self.panels.viewport.view.show;
+                show.lights = !show.lights;
+                ui.ctx().request_repaint();
+                self.persist();
+            }
             T::PlaceOnTerrain => {
                 let script = scripting::builtin_scripts().into_iter().find(|s| s.name == PLACE_ON_TERRAIN);
                 self.run_script(&script.expect("eingebautes Skript"));
@@ -550,6 +559,16 @@ impl BetterGeApp {
     fn script_entries(&mut self) -> Vec<crate::toolbar_icons::ScriptEntry> {
         let (standard, user) = self.scripts.get();
         crate::toolbar_icons::script_entries(standard, user)
+    }
+
+    /// Blendet die Auswahl aus bzw. (wenn schon alles ausgeblendet ist) ein.
+    fn toggle_selection_visibility(&mut self) {
+        let Some(open) = &mut self.panels.open else { return };
+        let map = &mut open.map;
+        let result = if selection_visible(map) { crate::actions::hide_selection(map) } else { crate::actions::show_selection(map) };
+        if let Err(e) = result {
+            tracing::error!("Sichtbarkeit: {e}");
+        }
     }
 
     /// Legt die Auswahl in eine neue Transform Group und startet das Umbenennen.
@@ -881,16 +900,10 @@ impl BetterGeApp {
             .add_enabled(has_nodes, egui::Button::new(format!("{} Gruppieren", icons::FOLDER_PLUS)))
             .on_hover_text("Legt die Auswahl in eine neue Transform Group");
         let grouped = group.clicked();
-        let visible = !has_nodes || map.selection.nodes().iter().any(|&n| map.is_node(n) && map.own_visibility(n));
+        let visible = !has_nodes || selection_visible(map);
         let button = egui::Button::new(format!("{} {}", icons::EYE, if visible { "Ausblenden" } else { "Einblenden" }));
         let button = if visible { button.shortcut_text(self.config.keybinds.text(Command::Hide)) } else { button };
-        if ui.add_enabled(has_nodes, button).clicked() {
-            let result = if visible { crate::actions::hide_selection(map) } else { crate::actions::show_selection(map) };
-            if let Err(e) = result {
-                tracing::error!("Sichtbarkeit: {e}");
-            }
-            ui.close();
-        }
+        let hide = ui.add_enabled(has_nodes, button).clicked();
         let all = ui
             .add_enabled(has_nodes, egui::Button::new(format!("{} Mit Kindern einblenden", icons::EYE)))
             .on_hover_text("Macht die Auswahl und alles darunter sichtbar");
@@ -906,6 +919,10 @@ impl BetterGeApp {
             .on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus");
         if freeze.clicked() {
             self.panels.scenegraph.request = Some(crate::panels::scenegraph::Request::Freeze);
+            ui.close();
+        }
+        if hide {
+            self.toggle_selection_visibility();
             ui.close();
         }
         if grouped {
@@ -3228,6 +3245,11 @@ pub(crate) fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgp
 mod file_tests;
 
 /// Skript-Kontext (Map + Terrainhöhe) für die Dauer von `f`; `None` ohne geöffnete Map.
+/// Ob mindestens ein ausgewähltes Objekt sichtbar ist.
+fn selection_visible(map: &MapDocument) -> bool {
+    map.selection.nodes().iter().any(|&n| map.is_node(n) && map.own_visibility(n))
+}
+
 fn with_script_context<R>(open: Option<&mut OpenMap>, f: impl FnOnce(Option<scripting::Context<'_>>) -> R) -> R {
     let Some(o) = open else { return f(None) };
     // Skripte sehen das echte Gelände, nicht die Vorschau des Road Toolkit

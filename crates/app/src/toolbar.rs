@@ -39,6 +39,8 @@ pub enum ToolbarItem {
     Wireframe,
     Collisions,
     Blender,
+    Hide,
+    Lights,
     /// Angeheftetes Python-Skript (Schlüssel aus [`script_entries`]).
     Script(String),
 }
@@ -47,9 +49,9 @@ use ToolbarItem::*;
 
 impl ToolbarItem {
     /// Alle Einträge außer dem Trenner (der beliebig oft vorkommen darf).
-    pub const ALL: [ToolbarItem; 24] = [
+    pub const ALL: [ToolbarItem; 26] = [
         New, Open, Save, SaveAs, Undo, Redo, GizmoAll, GizmoMove, GizmoRotate, GizmoScale, GizmoSpace, Snap, TransferAttributes, PaintTerrain,
-        PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement, PlaceOnTerrain, Duplicate, Group, Wireframe, Collisions, Blender,
+        PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement, PlaceOnTerrain, Duplicate, Group, Wireframe, Collisions, Blender, Hide, Lights,
     ];
 
     /// Schlüssel für die Icon-Zuordnung.
@@ -87,6 +89,8 @@ impl ToolbarItem {
             Wireframe => "Wireframe umschalten",
             Collisions => "Kollisionen anzeigen",
             Blender => "In Blender öffnen",
+            Hide => "Aus-/Einblenden",
+            Lights => "Lichter anzeigen",
             Script(_) => "Skript",
         }
     }
@@ -118,6 +122,8 @@ impl ToolbarItem {
             Wireframe => icons::GLOBE_HEMISPHERE_WEST,
             Collisions => icons::BOUNDING_BOX,
             Blender => icons::CUBE_TRANSPARENT,
+            Hide => icons::EYE_SLASH,
+            Lights => icons::LIGHTBULB,
             Script(_) => icons::SCROLL,
         }
     }
@@ -136,6 +142,7 @@ impl ToolbarItem {
             GizmoRotate => Command::GizmoRotate,
             GizmoScale => Command::GizmoScale,
             Duplicate => Command::Duplicate,
+            Hide => Command::Hide,
             _ => return None,
         })
     }
@@ -181,7 +188,17 @@ pub struct ToolbarConfig {
 const ADDED: [(u32, ToolbarItem, ToolbarItem); 1] = [(1, TransferAttributes, Snap)];
 /// Stand 2: die Objekt- und Ansichtswerkzeuge, als eigene Gruppen am Ende.
 const TOOLS: [ToolbarItem; 8] = [Separator, Duplicate, Group, PlaceOnTerrain, Separator, Wireframe, Collisions, Blender];
-const VERSION: u32 = 2;
+/// Stand 3: hinter welchem Eintrag sie in vorhandene Leisten kommen.
+const ADDED_AFTER_TOOLS: [(u32, ToolbarItem, ToolbarItem); 2] = [(3, Hide, Group), (3, Lights, Collisions)];
+const VERSION: u32 = 3;
+
+/// Fügt `item` hinter `after` ein (ohne `after` am Ende), wenn es noch fehlt.
+fn insert_after(items: &mut Vec<ToolbarItem>, item: &ToolbarItem, after: &ToolbarItem) {
+    if !items.contains(item) {
+        let at = items.iter().position(|i| i == after).map_or(items.len(), |i| i + 1);
+        items.insert(at, item.clone());
+    }
+}
 
 impl Default for ToolbarConfig {
     fn default() -> Self {
@@ -190,6 +207,9 @@ impl Default for ToolbarConfig {
             GizmoSpace, Snap, TransferAttributes, Separator, PaintTerrain, PaintTexture, PaintFoliage, PaintInfoLayer, PaintPlacement,
         ];
         items.extend(TOOLS);
+        for (_, item, after) in &ADDED_AFTER_TOOLS {
+            insert_after(&mut items, item, after);
+        }
         Self { visible: true, items, version: VERSION, icons: BTreeMap::new() }
     }
 }
@@ -198,14 +218,20 @@ impl ToolbarConfig {
     /// Ergänzt eine gespeicherte Leiste einmalig um neue Einträge. Danach wieder entfernte kommen nicht zurück, eine
     /// geleerte Leiste bleibt leer.
     pub fn add_new_items(&mut self) {
-        for (version, item, after) in ADDED {
-            if self.version < version && !self.items.is_empty() && !self.items.contains(&item) {
-                let at = self.items.iter().position(|i| *i == after).map_or(self.items.len(), |i| i + 1);
-                self.items.insert(at, item);
+        if !self.items.is_empty() {
+            for (version, item, after) in &ADDED {
+                if self.version < *version {
+                    insert_after(&mut self.items, item, after);
+                }
             }
-        }
-        if self.version < 2 && !self.items.is_empty() && !TOOLS.iter().any(|i| *i != Separator && self.items.contains(i)) {
-            self.items.extend(TOOLS);
+            if self.version < 2 && !TOOLS.iter().any(|i| *i != Separator && self.items.contains(i)) {
+                self.items.extend(TOOLS);
+            }
+            for (version, item, after) in &ADDED_AFTER_TOOLS {
+                if self.version < *version {
+                    insert_after(&mut self.items, item, after);
+                }
+            }
         }
         self.version = self.version.max(VERSION);
     }
@@ -255,6 +281,9 @@ pub struct ToolbarContext {
     pub wireframe: bool,
     pub supports_wireframe: bool,
     pub collisions: bool,
+    pub lights: bool,
+    /// Die ganze Auswahl ist ausgeblendet: der Button blendet ein.
+    pub selection_hidden: bool,
 }
 
 impl ToolbarContext {
@@ -268,9 +297,9 @@ impl ToolbarContext {
             GizmoAll | GizmoMove | GizmoRotate | GizmoScale | GizmoSpace | Snap => self.has_map,
             PaintTerrain | PaintTexture | PaintFoliage | PaintInfoLayer | PaintPlacement => self.has_map && !self.loading,
             TransferAttributes => self.has_map && (self.has_selection || self.transfer),
-            PlaceOnTerrain | Duplicate | Group => self.has_map && self.has_selection && !self.loading,
+            PlaceOnTerrain | Duplicate | Group | Hide => self.has_map && self.has_selection && !self.loading,
             Wireframe => self.has_map && self.supports_wireframe,
-            Collisions => self.has_map,
+            Collisions | Lights => self.has_map,
             Blender | Script(_) => self.has_map && !self.loading,
         }
     }
@@ -281,6 +310,7 @@ impl ToolbarContext {
             TransferAttributes => self.transfer,
             Wireframe => self.wireframe,
             Collisions => self.collisions,
+            Lights => self.lights,
             _ if item.brush_tab().is_some() => item.brush_tab() == self.brush,
             _ => item.gizmo_mode().is_some_and(|m| m == self.gizmo.mode),
         }
@@ -302,6 +332,8 @@ impl ToolbarContext {
             ),
             TransferAttributes if self.transfer => "Attribute übertragen: Ziele anklicken, Esc beendet".into(),
             TransferAttributes => "Attribute des ausgewählten Objekts auf andere übertragen".into(),
+            Hide if self.selection_hidden => return "Auswahl einblenden".into(),
+            Hide => "Auswahl ausblenden".into(),
             Blender if self.has_selection => "Auswahl in Blender öffnen".into(),
             Blender => "Ganze Szene in Blender öffnen".into(),
             _ => item.label().into(),
@@ -315,7 +347,7 @@ impl ToolbarContext {
     fn disabled_tooltip(&self, item: &ToolbarItem) -> String {
         let why = if self.loading {
             "Map wird geladen"
-        } else if matches!(item, PlaceOnTerrain | Duplicate | Group) && self.has_map {
+        } else if matches!(item, PlaceOnTerrain | Duplicate | Group | Hide) && self.has_map {
             "zuerst ein Objekt auswählen"
         } else if *item == Wireframe && self.has_map {
             "GPU unterstützt kein Drahtgitter"
@@ -349,6 +381,7 @@ pub fn show(ui: &mut egui::Ui, config: &ToolbarConfig, ctx: &ToolbarContext, key
             let missing = matches!(item, Script(_)) && script.is_none();
             let icon = match (item, ctx.gizmo.space) {
                 (GizmoSpace, GizmoSpace::Local) if !config.icons.contains_key(&item.key()) => Icon::Glyph(icons::CUBE),
+                (Hide, _) if ctx.selection_hidden && !config.icons.contains_key(&item.key()) => Icon::Glyph(icons::EYE),
                 _ => images.resolve(ui.ctx(), config, item),
             };
             let selected = ctx.selected(item);
@@ -413,7 +446,7 @@ mod tests {
         let mut c: ToolbarConfig = ron::from_str("(visible: true, items: [Open, Snap, Save])").unwrap();
         c.add_new_items();
         assert_eq!(c.items[..4], [Open, Snap, TransferAttributes, Save]);
-        assert_eq!(c.items[4..], TOOLS);
+        assert_eq!(c.items[4..], [Separator, Duplicate, Group, Hide, PlaceOnTerrain, Separator, Wireframe, Collisions, Lights, Blender]);
         c.items.truncate(4);
         c.remove(2);
         let mut c: ToolbarConfig = ron::from_str(&ron::to_string(&c).unwrap()).unwrap();
@@ -528,6 +561,13 @@ mod tests {
         let back: ToolbarConfig = ron::from_str(&ron::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
         assert_eq!(back.items.iter().filter(|i| matches!(i, Script(_))).count(), 1);
+    }
+
+    #[test]
+    fn hide_and_lights_join_saved_bars_next_to_their_neighbours() {
+        let mut c: ToolbarConfig = ron::from_str("(items: [Group, PlaceOnTerrain, Collisions, Blender], version: 2)").unwrap();
+        c.add_new_items();
+        assert_eq!(c.items, [Group, Hide, PlaceOnTerrain, Collisions, Lights, Blender]);
     }
 
     #[test]

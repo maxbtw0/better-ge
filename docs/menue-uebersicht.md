@@ -113,8 +113,8 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
 
 **Werkzeugleiste (Standard):** Neue I3D, Öffnen, Speichern, Speichern unter · Rückgängig, Wiederholen ·
 Transformieren (alles, Verschieben, Drehen, Skalieren), Achsen Objekt/Welt, Raster, Attribute übertragen ·
-Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung · Duplizieren, Gruppieren,
-Auf Terrain setzen · Wireframe, Kollisionen, In Blender öffnen
+Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung · Duplizieren, Gruppieren, Aus-/Einblenden,
+Auf Terrain setzen · Wireframe, Kollisionen, Lichter, In Blender öffnen
 
 Unter Einstellungen → Werkzeugleiste lassen sich außerdem Skripte anheften und je Eintrag ein Icon wählen
 (mitgelieferte Symbole oder eigene PNGs aus dem Ordner `icons` neben der EXE).
