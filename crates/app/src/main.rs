@@ -99,6 +99,7 @@ mod viewport_render;
 mod view_options;
 mod ui_script;
 mod view_overlay;
+mod stats_overlay;
 mod window_drag;
 mod dialog;
 mod workspace;

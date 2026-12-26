@@ -9,6 +9,7 @@ use egui_phosphor::regular as icons;
 use crate::camera::{NavScheme, SPEED_STEPS};
 use crate::config::{AppConfig, GpuBackend, SelectionDisplay, DEFAULT_SELECTION_COLOR, TEXTURE_BUDGET, TEXTURE_SIZES};
 use crate::keybinds::{Command, Keybinds, Modifier, GROUPS};
+use crate::stats_overlay::{self, StatsConfig};
 use crate::theme::{Appearance, Rgb, Theme, ThemeKind, ViewportBackground, ACCENTS, FONT_SIZES};
 use crate::gizmo::{GizmoMode, GizmoSettings, GizmoSpace};
 use crate::toolbar::{ToolbarConfig, ToolbarItem};
@@ -57,6 +58,7 @@ settings! {
     pub selection_display: SelectionDisplay,
     pub selection_color: Rgb,
     pub show_polycount: bool,
+    pub stats_overlay: StatsConfig,
     pub use_view_distance: bool,
     pub gpu_backend: GpuBackend,
     pub vsync: bool,
@@ -99,6 +101,7 @@ settings! {
 impl Settings {
     fn checked(mut self) -> Self {
         self.undo_steps = self.undo_steps.clamp(1, 256);
+        self.stats_overlay = self.stats_overlay.checked();
         self.texture_budget_mb = self.texture_budget_mb.clamp(*TEXTURE_BUDGET.start(), *TEXTURE_BUDGET.end());
         self
     }
@@ -142,6 +145,16 @@ const SELECTION_COLORS: [(&str, Rgb); 6] = [
     (i18n::tn!("Turquoise"), Rgb(0, 220, 255)),
     (i18n::tn!("Pink"), Rgb(255, 60, 200)),
     (i18n::tn!("White"), Rgb(255, 255, 255)),
+];
+
+/// Vorgaben für die Textfarbe der Statistik.
+const STATS_COLORS: [(&str, Rgb); 6] = [
+    (i18n::tn!("White (default)"), stats_overlay::DEFAULT_COLOR),
+    (i18n::tn!("Yellow"), Rgb(255, 225, 0)),
+    (i18n::tn!("Green"), Rgb(60, 255, 40)),
+    (i18n::tn!("Turquoise"), Rgb(0, 220, 255)),
+    (i18n::tn!("Pink"), Rgb(255, 60, 200)),
+    (i18n::tn!("Black"), Rgb(0, 0, 0)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -679,8 +692,6 @@ impl SettingsWindow {
             widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut d.show_axes, t!("Axes"), t!("World axes X, Y and Z at the origin."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.show_polycount, t!("Show render statistics"), t!("Instances and triangles at the top left of the viewport."));
-            widgets::row_separator(ui, theme);
             toggle_row(ui, theme, &mut d.show_terrain, t!("Terrain"), t!("Draw terrain in the viewport."));
             widgets::row_separator(ui, theme);
             toggle_row(
@@ -715,6 +726,56 @@ impl SettingsWindow {
         });
         card(ui, theme, t!("View distance"), |ui| {
             toggle_row(ui, theme, &mut d.use_view_distance, t!("Respect view distance of the scene"), t!("Hide objects beyond their clipDistance, as in the game."));
+        });
+        card(ui, theme, t!("Statistics"), |ui| {
+            toggle_row(ui, theme, &mut d.show_polycount, t!("Show statistics"), t!("Transparent text at the top left of the viewport."));
+            let s = &mut d.stats_overlay;
+            ui.add_enabled_ui(d.show_polycount, |ui| {
+                for (value, title, description) in [
+                    (&mut s.name, t!("Name"), t!("Name of the selected object.")),
+                    (&mut s.distance, t!("Distance"), t!("From the camera to the selected object.")),
+                    (&mut s.triangles, t!("Triangles"), t!("Of the selected object and with its subtree, as in the GIANTS Editor.")),
+                    (&mut s.vertices, t!("Vertices"), t!("Of the selected object and with its subtree, as in the GIANTS Editor.")),
+                    (&mut s.objects, t!("Objects"), t!("Number of shapes with a mesh.")),
+                    (&mut s.scene, t!("Whole scene"), t!("Additional column with the totals of the map including loaded references, without terrain and foliage.")),
+                    (&mut s.camera, t!("Camera position"), t!("X, Y and Z of the camera.")),
+                    (&mut s.rendering, t!("Renderer"), t!("Drawn instances, draw calls, triangles and culling time of the current image.")),
+                    (&mut s.foliage, t!("Foliage"), t!("Drawn plants, cells and computing time.")),
+                ] {
+                    widgets::row_separator(ui, theme);
+                    toggle_row(ui, theme, value, title, description);
+                }
+                widgets::row_separator(ui, theme);
+                row(ui, theme, t!("Text color"), t!("The outline becomes light or dark to match."), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for (name, color) in STATS_COLORS {
+                            if widgets::swatch(ui, theme, color, s.color == color).on_hover_text(i18n::tr(name)).clicked() {
+                                s.color = color;
+                            }
+                        }
+                        let mut rgb = [s.color.0, s.color.1, s.color.2];
+                        if ui.color_edit_button_srgb(&mut rgb).on_hover_text(t!("Choose own color")).changed() {
+                            s.color = Rgb(rgb[0], rgb[1], rgb[2]);
+                        }
+                    })
+                    .response
+                });
+                widgets::row_separator(ui, theme);
+                row(ui, theme, t!("Opacity"), t!("Lower values let more of the scene show through the text."), |ui| {
+                    let mut percent = s.opacity * 100.0;
+                    let range = stats_overlay::OPACITY.start() * 100.0..=stats_overlay::OPACITY.end() * 100.0;
+                    let r = ui.add(egui::Slider::new(&mut percent, range).step_by(5.0).fixed_decimals(0).suffix(" %"));
+                    if r.changed() {
+                        s.opacity = percent / 100.0;
+                    }
+                    r
+                });
+                widgets::row_separator(ui, theme);
+                row(ui, theme, t!("Text size"), t!("Relative to the font size of the interface."), |ui| {
+                    ui.add(egui::Slider::new(&mut s.scale, stats_overlay::SCALE).step_by(0.05).fixed_decimals(2).suffix(" ×"))
+                });
+            });
         });
     }
 

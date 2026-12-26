@@ -251,7 +251,7 @@ impl App {
         ui.separator();
         let v = &mut self.panels.viewport;
         changed |= ui.checkbox(&mut v.render_settings.show_grid, t!("Grid")).changed();
-        changed |= ui.checkbox(&mut v.show_polycount, t!("Polygon count")).changed();
+        changed |= ui.checkbox(&mut v.show_polycount, t!("Statistics")).changed();
         let mut taa = false;
         ui.add_enabled(false, egui::Checkbox::new(&mut taa, t!("Enable TAA")))
             .on_disabled_hover_text(t!("Better GE renders without temporal anti-aliasing (MSAA is always active)."));

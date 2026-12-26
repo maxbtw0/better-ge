@@ -31,8 +31,10 @@ pub struct ViewportState {
     pub last_outcome: NavOutcome,
     /// Navigation läuft gerade (Maustaste gehalten).
     pub navigating: bool,
-    /// Overlay mit Instanz-/Dreieckszahlen.
+    /// Statistik oben links.
     pub show_polycount: bool,
+    pub stats_overlay: crate::stats_overlay::StatsConfig,
+    pub stats_cache: crate::stats_overlay::StatsCache,
     pub supports_wireframe: bool,
     pub gpu_features: render::wgpu::Features,
     /// Text, solange eine Map lädt.
@@ -363,7 +365,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             }
             ui.separator();
             ui.checkbox(&mut s.show_grid, t!("Grid"));
-            ui.checkbox(&mut st.show_polycount, t!("Polygon count"));
+            ui.checkbox(&mut st.show_polycount, t!("Statistics"));
             ui.checkbox(&mut s.show_terrain, t!("Terrain"));
             ui.checkbox(&mut s.use_view_distance, t!("Respect view distance (clipDistance)"));
         });
@@ -486,27 +488,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let projection = if st.camera.orthographic { t!("Orthographic") } else { t!("Perspective") };
         badge(inset.left_bottom(), Align2::LEFT_BOTTOM, projection.into());
     }
-    if st.show_polycount {
-        let p = st.camera.position;
-        let s = &st.stats;
-        let info = t!("{} / {} instances · {} draws · {:.2} M triangles · {} terrain chunks · culling {:.2} ms\nFoliage {} / {} instances · {} cells{} · {:.2} ms\nCamera {:.1} / {:.1} / {:.1}  ·  {}",
-            s.visible_instances,
-            s.instances,
-            s.draw_calls,
-            s.triangles as f64 / 1e6,
-            s.terrain_chunks,
-            s.cull_ms,
-            s.foliage.visible,
-            s.foliage.generated,
-            s.foliage.cells,
-            if s.foliage.pending > 0 { t!(" (+{} pending)", s.foliage.pending) } else { String::new() },
-            s.foliage.cpu_ms,
-            p.x,
-            p.y,
-            p.z,
-            st.nav.scheme.label(),
-        );
-        badge(inset.left_top(), Align2::LEFT_TOP, info);
+    if let (Some(o), true) = (open.as_deref(), st.show_polycount) {
+        crate::stats_overlay::paint(&painter, inset, theme.font_size, &st.stats_overlay, &mut st.stats_cache, &o.map, &o.refs, &st.camera, &st.stats);
     }
     false
 }
@@ -743,6 +726,8 @@ mod tests {
             last_outcome: NavOutcome::default(),
             navigating: false,
             show_polycount: true,
+            stats_overlay: Default::default(),
+            stats_cache: Default::default(),
             supports_wireframe: false,
             gpu_features: Default::default(),
             loading: None,
@@ -835,6 +820,8 @@ mod tests {
             last_outcome: NavOutcome::default(),
             navigating: false,
             show_polycount: false,
+            stats_overlay: Default::default(),
+            stats_cache: Default::default(),
             supports_wireframe: false,
             gpu_features: Default::default(),
             loading: None,

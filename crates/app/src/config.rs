@@ -53,8 +53,10 @@ pub struct AppConfig {
     pub gpu_backend: GpuBackend,
     /// VSync (wirkt nach Neustart).
     pub vsync: bool,
-    /// Overlay mit Instanzen/Dreiecken im Viewport.
+    /// Statistik oben links im Viewport.
     pub show_polycount: bool,
+    /// Inhalt und Aussehen der Statistik.
+    pub stats_overlay: crate::stats_overlay::StatsConfig,
     pub wireframe: bool,
     /// `clipDistance`/LOD wie im GE beachten.
     pub use_view_distance: bool,
@@ -332,6 +334,7 @@ impl Default for AppConfig {
             gpu_backend: GpuBackend::Auto,
             vsync: true,
             show_polycount: true,
+            stats_overlay: Default::default(),
             wireframe: false,
             use_view_distance: true,
             textures: true,

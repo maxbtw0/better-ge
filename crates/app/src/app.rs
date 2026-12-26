@@ -267,6 +267,8 @@ impl BetterGeApp {
                 last_outcome: Default::default(),
                 navigating: false,
                 show_polycount: config.show_polycount,
+                stats_overlay: config.stats_overlay,
+                stats_cache: Default::default(),
                 supports_wireframe,
                 gpu_features,
                 loading: None,
@@ -1695,6 +1697,7 @@ impl BetterGeApp {
         self.quick_copy = None;
         self.freeze.open = false;
         self.navmesh.close();
+        self.panels.viewport.stats_cache.clear();
         self.panels.open =
             Some(OpenMap { map, table, sync, refs, terrain_tex, foliage, terrain: terrain_cpu, fields_config: Default::default(), placeable_searched: false, last_view_ray: None, skin });
         self.mod_desc = path.and_then(mod_project::descriptor);
@@ -2547,6 +2550,7 @@ impl BetterGeApp {
         v.blender_z_up_keys = draft.blender_z_up_keys;
         v.transform_guides = draft.transform_guides;
         v.show_polycount = draft.show_polycount;
+        v.stats_overlay = draft.stats_overlay;
         v.gizmo = draft.gizmo;
         self.config.apply_to_render(&mut v.render_settings, v.supports_wireframe);
         if reload_textures || game_dir_changed {
