@@ -199,7 +199,7 @@ fn run(started: std::time::Instant) -> eframe::Result {
         tracing::warn!("{}", t!("Better GE crashed last time – report: {}", last.display()));
     }
     if let Some(dir) = dirs::cache_dir() {
-        render::shader_disk::enable(dir.join("bettereditor/shader_cache"));
+        render::shader_disk::enable(dir.join("bettereditor/shader_cache"), env!("SHADER_CACHE_ID"));
     }
     let cli = parse_args(std::env::args().skip(1));
     config::prepare_user_dir();

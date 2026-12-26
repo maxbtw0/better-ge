@@ -235,7 +235,7 @@ mod tests {
     fn preloaded_shader_switch_gpu() {
         use render::{glam::Mat4, wgpu};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/preload-test");
-        render::shader_disk::enable(root);
+        render::shader_disk::enable(root, "test");
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();

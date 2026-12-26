@@ -12,6 +12,7 @@
 //!   Struktur erzeugen.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3, Vec4};
@@ -1270,11 +1271,9 @@ pub struct SceneRenderer {
     material_programs: Vec<Option<Program>>,
     /// Warnung „zu viele Instanzen“ schon ausgegeben.
     instance_limit_warned: bool,
-    mesh_pipelines: Vec<wgpu::RenderPipeline>,
-    mesh_wire_pipeline: Option<wgpu::RenderPipeline>,
-    hidden_highlight_pipeline: wgpu::RenderPipeline,
-    /// Kanten ausgewählter Meshes ([`SelectionStyle::Wireframe`]); nur mit `POLYGON_MODE_LINE`.
-    selection_wire_pipeline: Option<wgpu::RenderPipeline>,
+    base_mesh: Pending<BaseMesh>,
+    /// `POLYGON_MODE_LINE` vorhanden: Drahtgitter-Pipelines gibt es.
+    wire_ok: bool,
     water_input_layout: wgpu::BindGroupLayout,
 
     material_layout: wgpu::BindGroupLayout,
@@ -1307,11 +1306,7 @@ pub struct SceneRenderer {
     pub overlay_lines_on_top: bool,
 
     terrain_layout: wgpu::BindGroupLayout,
-    terrain_pipeline: wgpu::RenderPipeline,
-    terrain_shadow_pipeline: wgpu::RenderPipeline,
-    terrain_wire_pipeline: Option<wgpu::RenderPipeline>,
-    /// Terrain-Drahtgitter über dem schattierten Terrain ([`RenderSettings::terrain_wireframe`]).
-    terrain_wire_overlay_pipeline: Option<wgpu::RenderPipeline>,
+    base_terrain: Pending<BaseTerrain>,
     patch_vertices: wgpu::Buffer,
     patch_indices: wgpu::Buffer,
     patch_index_count: u32,
@@ -1486,7 +1481,7 @@ mod icon;
 mod pipelines;
 mod local_shadows;
 pub(crate) use local_shadows::LocalCasters;
-pub(crate) use pipelines::{PipelineRun, ShaderManager, split_draws};
+pub(crate) use pipelines::{cached, PipelineRun, ShaderManager, split_draws};
 use pipelines::Program;
 pub use icon::IconTarget;
 use debug_passes::{DebugPasses, PassKind};
@@ -1526,6 +1521,111 @@ fn build_mesh_shaders(
     let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
     tracing::debug!("{}", t!("GSL pipelines created ({:.2} s)", t.elapsed().as_secs_f32()));
     MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
+}
+
+/// Wert, den ein eigener Thread baut. Der erste Zugriff wartet darauf.
+///
+/// So erscheint das Fenster, bevor alle Grundshader fertig sind: Beim allerersten Start übersetzt sie auch der
+/// Grafiktreiber, das dauert Sekunden. Eine leere Szene braucht davon nur Himmel, Raster und Linien.
+pub(crate) struct Pending<T> {
+    value: std::sync::OnceLock<T>,
+    thread: std::sync::Mutex<Option<std::thread::JoinHandle<T>>>,
+}
+
+impl<T: Send + 'static> Pending<T> {
+    pub(crate) fn spawn(build: impl FnOnce() -> T + Send + 'static) -> Self {
+        // Naga und DXC brauchen bei großen Shadern viel Stack.
+        let thread = std::thread::Builder::new().name("base-shader".into()).stack_size(crate::gslc::STACK).spawn(build).expect("Shader-Thread");
+        Self { value: Default::default(), thread: std::sync::Mutex::new(Some(thread)) }
+    }
+}
+
+impl<T> std::ops::Deref for Pending<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.value.get_or_init(|| {
+            let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take().expect("Shader-Thread schon abgeholt");
+            thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
+    }
+}
+
+/// Pipelines des Mesh-Shaders ohne GSL.
+struct BaseMesh {
+    /// Index = [`draw_list_index`].
+    pipelines: Vec<wgpu::RenderPipeline>,
+    wire: Option<wgpu::RenderPipeline>,
+    hidden_highlight: wgpu::RenderPipeline,
+    /// Kanten ausgewählter Meshes ([`SelectionStyle::Wireframe`]).
+    selection_wire: Option<wgpu::RenderPipeline>,
+}
+
+struct BaseTerrain {
+    fill: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    wire: Option<wgpu::RenderPipeline>,
+    /// Drahtgitter über dem schattierten Terrain ([`RenderSettings::terrain_wireframe`]).
+    wire_overlay: Option<wgpu::RenderPipeline>,
+}
+
+fn terrain_pipeline(device: &wgpu::Device, config: RendererConfig, layout: &wgpu::PipelineLayout, terrain_shader: &wgpu::ShaderModule, polygon_mode: wgpu::PolygonMode, overlay: bool) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if overlay { "terrain wire overlay pipeline" } else { "terrain pipeline" }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: terrain_shader,
+            entry_point: Some("vs_terrain"),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            }],
+            compilation_options: Default::default(),
+        },
+        primitive: wgpu::PrimitiveState { cull_mode: None, polygon_mode, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: config.depth_format,
+            // Kanten über der eigenen Fläche: kein Tiefenschreiben, Bias zur Kamera (Reverse-Z: positiv = näher)
+            depth_write_enabled: Some(!overlay),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: if overlay { wgpu::DepthBiasState { constant: 64, slope_scale: 1.0, clamp: 0.0 } } else { Default::default() },
+        }),
+        multisample: wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false },
+        fragment: Some(wgpu::FragmentState {
+            module: terrain_shader,
+            entry_point: Some(if overlay { "fs_terrain_wire" } else { "fs_terrain" }),
+            targets: &[Some(wgpu::ColorTargetState { format: config.color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn terrain_shadow_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, terrain_shader: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("terrain shadow"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: terrain_shader,
+            entry_point: Some("vs_terrain_shadow"),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            }],
+            compilation_options: Default::default(),
+        },
+        // Nur sonnenabgewandte Hänge werfen Schatten. So verdunkelt ein
+        // beleuchteter Boden sich nicht selbst, auch bei abweichendem Detailgrad.
+        primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+        depth_stencil: Some(crate::shadow_gpu::depth_state()),
+        multisample: Default::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu::PipelineLayout, mesh_shader:&wgpu::ShaderModule, cache: Option<&wgpu::PipelineCache>)
@@ -1571,14 +1671,6 @@ fn selection_pipelines(device:&wgpu::Device, config:RendererConfig, layout:&wgpu
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, config: RendererConfig) -> Self {
         let caps = TextureCaps::from_device(device);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scene.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::scene())),
-        });
-        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::mesh(caps.bindless))),
-        });
         tracing::info!(
             "{}", t!("Material textures: {} (BC {}, {} slots)",
             if caps.bindless { t!("Binding array") } else { t!("not available – colors only") },
@@ -1762,7 +1854,7 @@ impl SceneRenderer {
             ..Default::default()
         });
         let pool = TexturePool::new(device, queue, caps);
-        let mut shadow = ShadowGpu::new(device, shadow_frame_layout, &material_layout, &mesh_shader, std::mem::size_of::<CameraUniform>() as u64);
+        let mut shadow = ShadowGpu::new(device, shadow_frame_layout, std::mem::size_of::<CameraUniform>() as u64);
         let max_binding = device.limits().max_storage_buffer_binding_size;
         shadow.rebind(device, storage_binding(&instances, max_binding), &visible_buf.buffer);
         queue.write_buffer(&shadow.uniform, 0, bytemuck::bytes_of(&ShadowUniform::disabled()));
@@ -1812,10 +1904,6 @@ impl SceneRenderer {
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout), Some(&water_input_layout)],
             immediate_size: 0,
         });
-        let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ocean.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::ocean(caps.bindless, config.sample_count > 1))),
-        });
         // Terrain: Gruppe 2 = Material-Bind-Group (Binding-Array mit den Layertexturen), falls vorhanden.
         let terrain_groups: Vec<Option<&wgpu::BindGroupLayout>> =
             if caps.bindless { vec![Some(&frame_layout), Some(&terrain_layout), Some(&material_layout)] } else { vec![Some(&frame_layout), Some(&terrain_layout)] };
@@ -1823,10 +1911,6 @@ impl SceneRenderer {
             label: Some("terrain pipeline layout"),
             bind_group_layouts: &terrain_groups,
             immediate_size: 0,
-        });
-        let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("terrain.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::terrain(caps.bindless))),
         });
 
         let multisample = wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false };
@@ -1848,25 +1932,10 @@ impl SceneRenderer {
         })];
 
         let wire_ok = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
-        let mk_mesh = |mode, pass, variant| {
-            let (layout, module) = if pass == MaterialPass::Water { (&water_layout, &water_shader) } else { (&mesh_layout, &mesh_shader) };
-            mesh_pipeline(device, config, layout, module, mode, pass, variant, None)
-        };
-        let mut mesh_pipelines = Vec::with_capacity(DRAW_LISTS);
-        for pass in MaterialPass::DRAWN {
-            for variant in CullVariant::ALL {
-                debug_assert_eq!(mesh_pipelines.len(), draw_list_index(pass, variant));
-                mesh_pipelines.push(mk_mesh(wgpu::PolygonMode::Fill, pass, variant));
-            }
-        }
-        // Drahtgitter: alle Kanten, ohne Culling
-        let mesh_wire_pipeline = wire_ok.then(|| mk_mesh(wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2]));
-        let (hidden_highlight_pipeline, selection_wire_pipeline) = selection_pipelines(device, config, &mesh_layout, &mesh_shader, None);
-
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_sky = |shader: &wgpu::ShaderModule| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_sky"), buffers: &[], compilation_options: Default::default() },
+            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_sky"), buffers: &[], compilation_options: Default::default() },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: config.depth_format,
@@ -1878,7 +1947,7 @@ impl SceneRenderer {
             }),
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_sky"),
                 targets: &opaque_target,
                 compilation_options: Default::default(),
@@ -1887,15 +1956,15 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let rain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_rain = |shader: &wgpu::ShaderModule| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("rain pipeline"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_rain"), buffers: &[], compilation_options: Default::default() },
+            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_rain"), buffers: &[], compilation_options: Default::default() },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: depth(false),
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_rain"),
                 targets: &alpha_target,
                 compilation_options: Default::default(),
@@ -1904,15 +1973,15 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_grid = |shader: &wgpu::ShaderModule| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid pipeline"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_grid"), buffers: &[], compilation_options: Default::default() },
+            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_grid"), buffers: &[], compilation_options: Default::default() },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: depth(false),
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_grid"),
                 targets: &alpha_target,
                 compilation_options: Default::default(),
@@ -1921,11 +1990,11 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let mk_line = |vs: &str, depth_stencil: Option<wgpu::DepthStencilState>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_line = |shader: &wgpu::ShaderModule, vs: &str, depth_stencil: Option<wgpu::DepthStencilState>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("line pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some(vs),
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<LineVertex>() as u64,
@@ -1938,7 +2007,7 @@ impl SceneRenderer {
             depth_stencil,
             multisample,
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_line"),
                 targets: &alpha_target,
                 compilation_options: Default::default(),
@@ -1946,78 +2015,85 @@ impl SceneRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let line_pipeline = mk_line("vs_line", depth(true));
         // Kollisionen: über dem Mesh, wahlweise ohne Tiefentest; schreiben selbst keine Tiefe
-        let overlay_line_pipelines = [wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always].map(|compare| {
-            mk_line("vs_line_near", depth(false).map(|d| wgpu::DepthStencilState { depth_compare: Some(compare), ..d }))
+        let mk_overlay_lines = |shader: &wgpu::ShaderModule| [wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always].map(|compare| {
+            mk_line(shader, "vs_line_near", depth(false).map(|d| wgpu::DepthStencilState { depth_compare: Some(compare), ..d }))
         });
 
-        let mk_terrain = |polygon_mode: wgpu::PolygonMode, overlay: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(if overlay { "terrain wire overlay pipeline" } else { "terrain pipeline" }),
-            layout: Some(&terrain_pl),
-            vertex: wgpu::VertexState {
-                module: &terrain_shader,
-                entry_point: Some("vs_terrain"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                }],
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: None, polygon_mode, ..Default::default() },
-            depth_stencil: if overlay {
-                // Kanten über der eigenen Fläche: kein Tiefenschreiben, Bias zur Kamera (Reverse-Z: positiv = näher)
-                Some(wgpu::DepthStencilState {
-                    format: config.depth_format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState { constant: 64, slope_scale: 1.0, clamp: 0.0 },
-                })
-            } else {
-                depth(true)
-            },
-            multisample,
-            fragment: Some(wgpu::FragmentState {
-                module: &terrain_shader,
-                entry_point: Some(if overlay { "fs_terrain_wire" } else { "fs_terrain" }),
-                targets: &opaque_target,
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let terrain_pipeline = mk_terrain(wgpu::PolygonMode::Fill, false);
         let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain shadow layout"),
             bind_group_layouts: &[Some(&shadow.layout), Some(&terrain_layout)],
             immediate_size: 0,
         });
-        let terrain_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain shadow"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &terrain_shader,
-                entry_point: Some("vs_terrain_shadow"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                }],
-                compilation_options: Default::default(),
-            },
-            // Nur sonnenabgewandte Hänge werfen Schatten. So verdunkelt ein
-            // beleuchteter Boden sich nicht selbst, auch bei abweichendem Detailgrad.
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
-            depth_stencil: Some(crate::shadow_gpu::depth_state()),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
+        // Grundshader je Modul übersetzen, jede Gruppe auf einem eigenen Thread. Nacheinander kostete das beim Start 5 s.
+        let module = |device: &wgpu::Device, label: &str, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         });
-        let terrain_wire_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, false));
-        let terrain_wire_overlay_pipeline = wire_ok.then(|| mk_terrain(wgpu::PolygonMode::Line, true));
+        let mesh_source: Arc<str> = crate::shaders::mesh(caps.bindless).into();
+        let mesh_module = Arc::new(Pending::spawn({
+            let (device, source) = (device.clone(), mesh_source.clone());
+            move || module(&device, "mesh.wgsl", &source)
+        }));
+        let base_mesh = {
+            let variants = |label: &'static str, pass: MaterialPass, layout: &wgpu::PipelineLayout| {
+                let (device, source, m, layout) = (device.clone(), mesh_source.clone(), mesh_module.clone(), layout.clone());
+                Pending::spawn(move || cached(&device, label, &source, &config, || {
+                    CullVariant::ALL.map(|v| mesh_pipeline(&device, config, &layout, &m, wgpu::PolygonMode::Fill, pass, v, None))
+                }))
+            };
+            let opaque = variants("mesh opaque", MaterialPass::Opaque, &mesh_layout);
+            let others = [("mesh cutout", MaterialPass::Cutout), ("mesh blend", MaterialPass::Blend), ("mesh impostor", MaterialPass::Impostor)].map(|(l, p)| variants(l, p, &mesh_layout));
+            let water = Pending::spawn({
+                let (device, layout) = (device.clone(), water_layout);
+                let source = crate::shaders::ocean(caps.bindless, config.sample_count > 1);
+                move || {
+                    let m = module(&device, "ocean.wgsl", &source);
+                    cached(&device, "water", &source, &config, || CullVariant::ALL.map(|v| mesh_pipeline(&device, config, &layout, &m, wgpu::PolygonMode::Fill, MaterialPass::Water, v, None)))
+                }
+            });
+            let (device, source, m, layout) = (device.clone(), mesh_source.clone(), mesh_module.clone(), mesh_layout.clone());
+            Pending::spawn(move || {
+                let (hidden_highlight, selection_wire) = cached(&device, "mesh selection", &source, &config, || selection_pipelines(&device, config, &layout, &m, None));
+                let pipelines: Vec<_> = [&opaque].into_iter().chain(&others).chain([&water]).flat_map(|p| p.iter().cloned()).collect();
+                debug_assert_eq!(pipelines.len(), DRAW_LISTS);
+                // Drahtgitter: alle Kanten, ohne Culling. Nach „Opaque“, dann kommen die Stufen aus dem Speicher.
+                let wire = cached(&device, "mesh wire", &source, &config, || {
+                    wire_ok.then(|| mesh_pipeline(&device, config, &layout, &m, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], None))
+                });
+                BaseMesh { pipelines, wire, hidden_highlight, selection_wire }
+            })
+        };
+        shadow.pipelines = Some(Pending::spawn({
+            let (device, layout, material_layout) = (device.clone(), shadow.layout.clone(), material_layout.clone());
+            move || cached(&device, "mesh shadow", &mesh_source, &config, || ShadowGpu::mesh_pipelines(&device, &layout, &material_layout, &mesh_module, None))
+        }));
+        let base_terrain = Pending::spawn({
+            let device = device.clone();
+            let source = crate::shaders::terrain(caps.bindless);
+            move || {
+                let m = &module(&device, "terrain.wgsl", &source);
+                let (device, source) = (&device, &source);
+                std::thread::scope(|s| {
+                    let overlay = std::thread::Builder::new().stack_size(crate::gslc::STACK).spawn_scoped(s, || cached(device, "terrain overlay", source, &config, || {
+                        (wire_ok.then(|| terrain_pipeline(device, config, &terrain_pl, m, wgpu::PolygonMode::Line, true)), terrain_shadow_pipeline(device, &shadow_layout, m))
+                    })).expect("Shader-Thread");
+                    let (fill, wire) = cached(device, "terrain", source, &config, || {
+                        let make = |mode| terrain_pipeline(device, config, &terrain_pl, m, mode, false);
+                        (make(wgpu::PolygonMode::Fill), wire_ok.then(|| make(wgpu::PolygonMode::Line)))
+                    });
+                    let (wire_overlay, shadow) = overlay.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                    BaseTerrain { fill, shadow, wire, wire_overlay }
+                })
+            }
+        });
+        let decals = crate::decal_gpu::DecalGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless, std::mem::size_of::<TerrainUniform>() as u64);
+        let foliage = crate::foliage_gpu::FoliageGpu::new(device, &frame_layout, &material_layout, &shadow.layout, &config, caps.bindless);
+        // Diese braucht jedes Bild.
+        let scene_source = crate::shaders::scene();
+        let m = module(device, "scene.wgsl", &scene_source);
+        let (sky_pipeline, rain_pipeline, grid_pipeline, line_pipeline, overlay_line_pipelines) =
+            cached(device, "scene", &scene_source, &config, || (mk_sky(&m), mk_rain(&m), mk_grid(&m), mk_line(&m, "vs_line", depth(true)), mk_overlay_lines(&m)));
         let blit_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("blit params (source)"),
             size: std::mem::size_of::<crate::target::BlitUniform>() as u64,
@@ -2037,9 +2113,6 @@ impl SceneRenderer {
             contents: bytemuck::cast_slice(&axis_data),
             usage: wgpu::BufferUsages::VERTEX,
         });
-
-        let decals = crate::decal_gpu::DecalGpu::new(device, &frame_layout, &material_layout, &config, caps.bindless, std::mem::size_of::<TerrainUniform>() as u64);
-        let foliage = crate::foliage_gpu::FoliageGpu::new(device, &frame_layout, &material_layout, &shadow.layout, &config, caps.bindless);
 
         let (pv, pi) = patch_mesh();
         let patch_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2081,10 +2154,8 @@ impl SceneRenderer {
             wanted_programs: Vec::new(),
             material_programs: Vec::new(),
             instance_limit_warned: false,
-            mesh_pipelines,
-            mesh_wire_pipeline,
-            hidden_highlight_pipeline,
-            selection_wire_pipeline,
+            base_mesh,
+            wire_ok,
             water_input_layout,
             material_layout,
             material_buf,
@@ -2108,10 +2179,7 @@ impl SceneRenderer {
             overlay_line_pipelines,
             overlay_lines_on_top: false,
             terrain_layout,
-            terrain_pipeline,
-            terrain_shadow_pipeline,
-            terrain_wire_pipeline,
-            terrain_wire_overlay_pipeline,
+            base_terrain,
             patch_vertices,
             patch_indices,
             patch_index_count: pi.len() as u32,
@@ -2400,7 +2468,7 @@ impl SceneRenderer {
             device: device.clone(),
             config: self.config,
             bindless: self.texture_caps().bindless,
-            wire: self.mesh_wire_pipeline.is_some(),
+            wire: self.wire_ok,
             mesh_layout: self.mesh_layout.clone(),
             frame_layout: self.frame_layout.clone(),
             material_layout: self.material_layout.clone(),
@@ -2518,7 +2586,7 @@ impl SceneRenderer {
 
     /// Drahtgitter-Darstellung verfügbar (Gerät unterstützt `POLYGON_MODE_LINE`).
     pub fn supports_wireframe(&self) -> bool {
-        self.mesh_wire_pipeline.is_some()
+        self.wire_ok
     }
 
     /// Ersetzt die gesamte Geometrie (und verwirft alle Instanzen).
@@ -2960,7 +3028,7 @@ impl SceneRenderer {
             let c = inverse_aces(Vec3::splat(srgb_to_linear(st.viewport_grey)));
             u.sky = c.extend(1.0).to_array();
         }
-        u.selection = st.selection_style.uniform(st.selection_color, self.selection_wire_pipeline.is_some());
+        u.selection = st.selection_style.uniform(st.selection_color, self.wire_ok);
         if !st.show_selection {
             u.selection[3] = 0.0;
         }
@@ -3254,7 +3322,7 @@ impl SceneRenderer {
         let decals_on = terrain_chunks > 0 && !self.settings.wireframe && self.settings.show_decals;
         let (_, decal_draws, decal_tris) = if decals_on { self.decals.stats() } else { (0, 0, 0) };
         self.stats.terrain_decals = decal_draws;
-        self.stats.water_draws = if self.settings.wireframe && self.mesh_wire_pipeline.is_some() { 0 } else {
+        self.stats.water_draws = if self.settings.wireframe && self.wire_ok { 0 } else {
             CullVariant::ALL.iter().map(|&v| self.draws[draw_list_index(MaterialPass::Water, v)].len() as u32).sum()
         };
         self.stats.draw_calls += decal_draws;
@@ -3280,7 +3348,7 @@ impl SceneRenderer {
     /// Shadow-Pässe (alle Kaskaden) in den Encoder schreiben – nach [`Self::prepare`], vor dem Hauptpass.
     pub fn render_shadows(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let terrain = self.terrain.as_ref().map(|t| crate::shadow_gpu::TerrainShadow {
-            pipeline: &self.terrain_shadow_pipeline,
+            pipeline: &self.base_terrain.shadow,
             group: &t.bind_group,
             vertices: &self.patch_vertices,
             indices: &self.patch_indices,
@@ -3328,8 +3396,8 @@ impl SceneRenderer {
         }
 
         if let Some(t) = self.terrain.as_ref().filter(|t| t.visible && self.settings.show_terrain && !t.chunk_list.is_empty()) {
-            let wire = self.terrain_wire_pipeline.as_ref().filter(|_| self.settings.wireframe);
-            pass.set_pipeline(debug.map(|d| &d.terrain).or(wire).unwrap_or(&self.terrain_pipeline));
+            let wire = self.base_terrain.wire.as_ref().filter(|_| self.settings.wireframe);
+            pass.set_pipeline(debug.map(|d| &d.terrain).or(wire).unwrap_or(&self.base_terrain.fill));
             pass.set_bind_group(1, &t.bind_group, &[]);
             if self.pool.caps().bindless {
                 pass.set_bind_group(2, &self.material_bind_group, &[]);
@@ -3337,7 +3405,7 @@ impl SceneRenderer {
             pass.set_vertex_buffer(0, self.patch_vertices.slice(..));
             pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
-            if let Some(overlay) = self.terrain_wire_overlay_pipeline.as_ref().filter(|_| self.settings.terrain_wireframe && !self.settings.wireframe) {
+            if let Some(overlay) = self.base_terrain.wire_overlay.as_ref().filter(|_| self.settings.terrain_wireframe && !self.settings.wireframe) {
                 pass.set_pipeline(overlay);
                 pass.draw_indexed(0..self.patch_index_count, 0, 0..t.chunk_list.len() as u32);
             }
@@ -3354,7 +3422,7 @@ impl SceneRenderer {
         }
 
         if let Some(d) = debug {
-            self.foliage.draw_with([&d.foliage[0], &d.foliage[1]], pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
+            self.foliage.draw_with(|| [&d.foliage[0], &d.foliage[1]], pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
         } else {
             self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
         }
@@ -3402,12 +3470,12 @@ impl SceneRenderer {
             }
             for run in &self.mesh_runs[k] {
                 let shaders = self.shaders.get(run.slot);
-                let wire = self.settings.wireframe && self.mesh_wire_pipeline.is_some();
+                let wire = self.settings.wireframe && self.wire_ok;
                 let pipeline = match shaders {
                     Some(s) if wire => s.wire.as_ref().unwrap(),
                     Some(s) => &s.pipelines[k],
-                    None if wire => self.mesh_wire_pipeline.as_ref().unwrap(),
-                    None => &self.mesh_pipelines[k],
+                    None if wire => self.base_mesh.wire.as_ref().unwrap(),
+                    None => &self.base_mesh.pipelines[k],
                 };
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(1, &self.material_bind_group, &[]);
@@ -3432,7 +3500,7 @@ impl SceneRenderer {
         if self.settings.debug_view.counts() {
             return;
         }
-        let overlays = if self.settings.show_selection { selection_overlays(self.settings.selection_style, self.selection_wire_pipeline.is_some()) } else { Vec::new() };
+        let overlays = if self.settings.show_selection { selection_overlays(self.settings.selection_style, self.wire_ok) } else { Vec::new() };
         for (overlay, k) in overlays {
             if self.draws[k].is_empty() {
                 continue;
@@ -3440,8 +3508,8 @@ impl SceneRenderer {
             pass.set_bind_group(1, &self.material_bind_group, &[]);
             for run in &self.mesh_runs[k] {
                 let shaders = self.shaders.get(run.slot);
-                let wire = shaders.map_or(&self.selection_wire_pipeline, |s| &s.selection_wire);
-                let hidden = shaders.map_or(&self.hidden_highlight_pipeline, |s| &s.hidden_highlight);
+                let wire = shaders.map_or_else(|| &self.base_mesh.selection_wire, |s| &s.selection_wire);
+                let hidden = shaders.map_or_else(|| &self.base_mesh.hidden_highlight, |s| &s.hidden_highlight);
                 match (overlay, wire) {
                     (SelectionOverlay::Wire, Some(p)) => pass.set_pipeline(p),
                     _ => pass.set_pipeline(hidden),

@@ -35,6 +35,7 @@ pub(crate) struct ShaderManager {
 
 mod disk;
 use disk::compile;
+pub(crate) use disk::cached;
 
 impl ShaderManager {
     pub(super) fn animated(&self, slot: usize) -> bool {
@@ -143,7 +144,7 @@ impl ShaderManager {
             .iter()
             .filter(|e| matches!(e.state, State::Building(_)))
             .count();
-        let limit = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        let limit = std::thread::available_parallelism().map_or(1, |n| (n.get() * 3 / 4).clamp(1, 16));
         let mut demand = wanted.iter();
         // One slot stays available for an interactive request on multi-core machines.
         while running < limit {
@@ -152,7 +153,7 @@ impl ShaderManager {
             {
                 (p.clone(), terrain && p.terrain)
             } else {
-                if running >= limit.saturating_sub(1).clamp(1, 2) {
+                if running >= limit.saturating_sub(1).clamp(1, 4) {
                     break;
                 }
                 let Some((p, t)) = self.warm.pop_front() else {

@@ -2964,6 +2964,7 @@
  "Shader parameter {name}": "Shader-Parameter {name}",
  "Shader parameter {}": "Shader-Parameter {}",
  "Shader parameters": "Shader-Parameter",
+ "{removed} old shader cache(s) deleted": "{removed} alte Shader-Cache(s) gelöscht",
  "Shader preparation finished: {} profiles in {:.2} s": "Shader-Vorbereitung abgeschlossen: {} Profile in {:.2} s",
  "Shader thread aborted": "Shader-Thread abgebrochen",
  "Shader thread: {err}": "Shader-Thread: {err}",

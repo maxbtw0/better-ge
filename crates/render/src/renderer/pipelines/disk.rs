@@ -105,6 +105,42 @@ pub(super) fn compile(
     }
 }
 
+/// Pipelines der Grundshader eines Moduls bauen und den DX12-Bytecode über Programmstarts behalten.
+/// `build` erzeugt Pipelines nur aus dem Modul zu `source` und nur auf dem aufrufenden Thread.
+/// `name` ist je Aufrufstelle eindeutig.
+pub(crate) fn cached<T>(device: &wgpu::Device, name: &str, source: &str, config: &crate::RendererConfig, build: impl Fn() -> T) -> T {
+    #[cfg(windows)]
+    if crate::shader_disk::enabled() && device.adapter_info().backend == wgpu::Backend::Dx12 {
+        use wgpu::hal::dx12::bytecode_cache::scoped;
+        let source_key = digest(source.as_bytes());
+        let id = digest(format!("{name}/{:?}/{config:?}/{source_key:?}", device.adapter_info()).as_bytes());
+        if let Some(entry) = Entry::new("base", id) {
+            let stages = entry.read().and_then(|b| dx::decode(&b)).unwrap_or_default();
+            if !stages.is_empty() {
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                // SAFETY: eigenes, geprüftes Archiv, gebunden an EXE, Adapter, Quelltext und Aufrufstelle;
+                // `build` benutzt nur das Modul zu `source`.
+                let (result, archive) = unsafe { scoped(source_key, stages, &build) };
+                let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
+                if error.is_none() {
+                    if archive.added != 0 {
+                        entry.write(&dx::encode(&archive.stages));
+                    }
+                    return result;
+                }
+            }
+            // SAFETY: leeres Archiv, kein fremder Bytecode.
+            let (result, archive) = unsafe { scoped(source_key, Default::default(), &build) };
+            entry.write(&dx::encode(&archive.stages));
+            return result;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (device, name, source, config);
+    build()
+}
+
 #[cfg(any(windows, test))]
 mod dx {
     use std::collections::BTreeMap;

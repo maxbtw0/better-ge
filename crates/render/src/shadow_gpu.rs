@@ -50,7 +50,8 @@ pub(crate) struct ShadowGpu {
     /// Vergleichs-Sampler (Frame-Binding 5).
     pub cmp_sampler: wgpu::Sampler,
     pub resolution: u32,
-    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Index = Art; setzt der Renderer nach dem Anlegen.
+    pub(crate) pipelines: Option<crate::renderer::Pending<Vec<wgpu::RenderPipeline>>>,
     /// Draws je Kaskade und Caster-Art (`first_instance` zeigt in den gemeinsamen Visible-Puffer).
     runs: [[Vec<PipelineRun>; SHADOW_KINDS]; CASCADES],
     pub draws: [[Vec<DrawCommand>; SHADOW_KINDS]; CASCADES],
@@ -123,6 +124,10 @@ fn make_texture(device: &wgpu::Device, res: u32, count: usize) -> (wgpu::Texture
 }
 
 impl ShadowGpu {
+    fn pipeline(&self, kind: usize) -> &wgpu::RenderPipeline {
+        &self.pipelines.as_ref().expect("Schatten-Pipelines")[kind]
+    }
+
     pub(crate) fn group_draws(&mut self, visible: &[u32], slot: impl Fn(u32) -> usize) {
         for (lists, runs) in self.draws.iter_mut().zip(&mut self.runs) {
             for (kind, (list, run)) in lists.iter_mut().zip(runs).enumerate() {
@@ -166,11 +171,8 @@ impl ShadowGpu {
     pub fn new(
         device: &wgpu::Device,
         layout: wgpu::BindGroupLayout,
-        material_layout: &wgpu::BindGroupLayout,
-        mesh_shader: &wgpu::ShaderModule,
         camera_size: u64,
     ) -> Self {
-        let pipelines = Self::mesh_pipelines(device, &layout, material_layout, mesh_shader, None);
         let cams = (0..CASCADES + crate::lights::LOCAL_FACES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -213,7 +215,7 @@ impl ShadowGpu {
             layer_views,
             cmp_sampler,
             resolution: 1,
-            pipelines,
+            pipelines: None,
             draws: Default::default(),
             runs: Default::default(),
             cascades: None,
@@ -345,7 +347,7 @@ impl ShadowGpu {
                 let mut last = None;
                 for &(kind, slot, ref d) in draws {
                     if last != Some((kind,slot)) {
-                        pass.set_pipeline(shaders.get(slot).map_or(&self.pipelines[kind], |s| &s.shadow[kind]));
+                        pass.set_pipeline(shaders.get(slot).map_or_else(|| self.pipeline(kind), |s| &s.shadow[kind]));
                         last = Some((kind,slot));
                     }
                     pass.draw_indexed(d.first_index..d.first_index+d.index_count, d.base_vertex, d.first_instance..d.first_instance+d.instance_count);
@@ -383,9 +385,9 @@ impl ShadowGpu {
             pass.set_bind_group(1, material_bg, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (kind, pipeline) in self.pipelines.iter().enumerate() {
+            for kind in 0..SHADOW_KINDS {
                 for run in &self.runs[k][kind] {
-                    pass.set_pipeline(shaders.get(run.slot).map_or(pipeline, |s| &s.shadow[kind]));
+                    pass.set_pipeline(shaders.get(run.slot).map_or_else(|| self.pipeline(kind), |s| &s.shadow[kind]));
                     let draws = &self.draws[k][kind][run.range.clone()];
                     if let Some(buf) = &self.indirect {
                         let start = self.indirect_start[k][kind] as usize + run.range.start;

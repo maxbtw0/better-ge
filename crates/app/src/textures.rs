@@ -1346,7 +1346,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("betterge-disk-test-{}",std::process::id()));
         let root = dir.join("data/shaders");
         std::fs::create_dir_all(&root).unwrap();
-        render::shader_disk::enable(dir.join("cache"));
+        render::shader_disk::enable(dir.join("cache"), "test");
         let xml = root.join("placeableShader.xml");
         let lib = root.join("tint.gsl");
         let source = r#"<CustomShader version="5"><LodLevel><CodeInjections>
@@ -1646,7 +1646,7 @@ mod tests {
     fn vehicle_gpu() {
         use render::{glam::Mat4, wgpu};
         if let Some(dir) = std::env::var_os("BETTERGE_TEST_SHADER_CACHE") {
-            render::shader_disk::enable(dir.into());
+            render::shader_disk::enable(dir.into(), "test");
         }
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mapUS.i3d");
         let map = MapDocument::open_with(&p, scene::OpenOptions { load_shapes: false, ..Default::default() }).unwrap();

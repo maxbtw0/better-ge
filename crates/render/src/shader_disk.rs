@@ -1,7 +1,7 @@
 //! Prozessübergreifender Cache für den lokalen Benutzer. Keine Pfade aus Maps oder Mods.
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -10,17 +10,49 @@ pub type Key = [u8; 32];
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 const LIMIT: u64 = 32 * 1024 * 1024;
 
-/// Nur das eigene Cache-Verzeichnis des Benutzers bzw. ein isoliertes Testverzeichnis.
-pub fn enable(root: PathBuf) {
-    // Ein anderer Build kann den GSL-Übersetzer, die Bindings oder Naga geändert haben.
-    let Ok(mut exe) = std::env::current_exe().and_then(std::fs::File::open) else {
-        return;
-    };
+/// `root`: nur das eigene Cache-Verzeichnis des Benutzers bzw. ein isoliertes Testverzeichnis. `build`: Kennung des
+/// Shadercodes und der Übersetzer. Alte Stände werden im Hintergrund gelöscht.
+pub fn enable(root: PathBuf, build: &str) {
     let mut hash = Sha256::new();
-    if io::copy(&mut exe, &mut hash).is_err() {
+    hash.update(build);
+    // Der Shader-Compiler liegt neben der EXE und kann getrennt von ihr ausgetauscht werden.
+    if let Some(dxc) = std::env::current_exe().ok().and_then(|exe| std::fs::read(exe.with_file_name("dxcompiler.dll")).ok()) {
+        hash.update(&dxc);
+    }
+    let name = format!("{:x}", hash.finalize());
+    let dir = root.join(&name);
+    // Zeitpunkt der letzten Benutzung, siehe `remove_old`
+    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(USED), b"")).is_err() {
         return;
     }
-    let _ = ROOT.set(root.join(format!("{:x}", hash.finalize())));
+    if ROOT.set(dir).is_ok() {
+        let _ = std::thread::Builder::new().name("shader-cache-cleanup".into()).spawn(move || {
+            let removed = remove_old(&root, &name);
+            if removed != 0 {
+                tracing::info!("{}", t!("{removed} old shader cache(s) deleted"));
+            }
+        });
+    }
+}
+
+const USED: &str = "used";
+
+/// Löscht Caches früherer Stände und liefert deren Anzahl. Der zuletzt benutzte andere bleibt: Zwei installierte Stände
+/// im Wechsel würden sich sonst bei jedem Start gegenseitig den Cache löschen.
+fn remove_old(root: &Path, current: &str) -> usize {
+    let is_cache = |n: &str| n.len() == 64 && n != current && n.bytes().all(|b| b.is_ascii_hexdigit());
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut old: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_cache) && e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| (std::fs::metadata(e.path().join(USED)).and_then(|m| m.modified()).ok(), e.path()))
+        .collect();
+    old.sort();
+    // Stände ohne Vermerk stammen aus Versionen, deren Cache an die EXE gebunden war.
+    if old.last().is_some_and(|o| o.0.is_some()) {
+        old.pop();
+    }
+    old.iter().filter(|(_, dir)| std::fs::remove_dir_all(dir).is_ok()).count()
 }
 
 pub fn enabled() -> bool {
@@ -137,6 +169,27 @@ pub fn report() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deletes_old_caches_but_keeps_current_previous_and_foreign_folders() {
+        let root = std::env::temp_dir().join(format!("betterge-old-caches-{}", std::process::id()));
+        let name = |c: &str| c.repeat(64);
+        for (dir, used) in [("a", false), ("b", false), ("c", true), ("d", true), ("e", true)] {
+            std::fs::create_dir_all(root.join(name(dir)).join("gpu")).unwrap();
+            std::fs::write(root.join(name(dir)).join("gpu/x.bin"), b"x").unwrap();
+            if used {
+                std::fs::write(root.join(name(dir)).join(USED), b"").unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        // „c“ läuft gerade, „e“ wurde zuletzt benutzt
+        assert_eq!(remove_old(&root, &name("c")), 3);
+        let mut left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [name("c"), name("e"), "notes".into()]);
+        assert_eq!(remove_old(&root, &name("c")), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn rejects_damaged_and_swapped_archives() {
         let path = std::env::temp_dir().join(format!("betterge-disk-{}.bin", std::process::id()));

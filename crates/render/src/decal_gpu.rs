@@ -40,7 +40,7 @@ pub(crate) struct SlotCull {
 
 pub(crate) struct DecalGpu {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: crate::renderer::Pending<wgpu::RenderPipeline>,
     vbuf: Option<wgpu::Buffer>,
     used: u64,
     ranges: Vec<DecalRange>,
@@ -98,44 +98,48 @@ impl DecalGpu {
             bind_group_layouts: &[Some(frame_layout), Some(material_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("decal.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::decal(bindless))),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("decal pipeline"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_decal"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<DecalVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Uint32, 1 => Unorm16x2, 2 => Float32x2, 3 => Snorm8x4, 4 => Float16x4],
-                }],
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: config.depth_format,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: DEPTH_BIAS,
-            }),
-            multisample: wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_decal"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.color_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
+        let (device, config) = (device.clone(), *config);
+        let pipeline = crate::renderer::Pending::spawn(move || {
+            let source = crate::shaders::decal(bindless);
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("decal.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&source)),
+            });
+            crate::renderer::cached(&device, "decal", &source, &config, || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("decal pipeline"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_decal"),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<DecalVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Uint32, 1 => Unorm16x2, 2 => Float32x2, 3 => Snorm8x4, 4 => Float16x4],
+                    }],
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: config.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: DEPTH_BIAS,
+                }),
+                multisample: wgpu::MultisampleState { count: config.sample_count, mask: !0, alpha_to_coverage_enabled: false },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_decal"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: config.color_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            }))
         });
         Self { layout, pipeline, vbuf: None, used: 0, ranges: Vec::new(), draws: Vec::new(), lod_tex: None, lod_data: Vec::new(), bind_group: None }
     }
