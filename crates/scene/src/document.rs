@@ -118,6 +118,8 @@ pub struct MapDocument {
     shapes_source: Option<PathBuf>,
     shapes_index: HashMap<u32, usize>,
     shapes_dirty: bool,
+    /// A camera of the map was moved by navigation since open/save (not part of the undo history).
+    camera_moved: bool,
     /// Spline-Oberflächen mit abgeleitetem Mesh, Stand `surfaces_revision` (siehe [`crate::spline_surface`]).
     pub(crate) surfaces: Vec<crate::spline_surface::Derived>,
     pub(crate) surfaces_revision: Option<u64>,
@@ -269,6 +271,7 @@ impl MapDocument {
             shapes_source: None,
             shapes_index,
             shapes_dirty: false,
+            camera_moved: false,
             surfaces: Vec::new(),
             surfaces_revision: None,
             graph,
@@ -872,20 +875,11 @@ impl MapDocument {
         repeated
     }
 
-    /// Continuous navigation on a user camera is one undo step per gesture.
-    pub fn navigate_camera(&mut self, node: NodeId, transform: Transform, continuous: bool) -> Result<()> {
-        let label = t!("Move camera");
+    /// Fly through a camera of the map. Not an undo step (redo stays available), but the map counts as modified.
+    pub fn navigate_camera(&mut self, node: NodeId, transform: Transform) -> Result<()> {
         let (_, delta) = self.apply(&Command::SetTransform { node, transform })?;
-        if continuous && !self.in_transaction() && self.history.redo.is_empty()
-            && self.history.top_id() != self.history.saved_id
-            && self.history.undo.last_mut().is_some_and(|entry| {
-                entry.label == label && entry.deltas.len() == 1 && entry.deltas[0].try_merge(&delta)
-            })
-        {
-            self.after_deltas(&[delta]);
-        } else {
-            self.record_edit(label, delta);
-        }
+        self.after_deltas(&[delta]);
+        self.camera_moved = true;
         Ok(())
     }
 
@@ -1560,6 +1554,7 @@ impl MapDocument {
     /// Unsaved changes (i3d edits since open/save, or modified shapes).
     pub fn is_modified(&self) -> bool {
         self.shapes_dirty
+            || self.camera_moved
             || self.history.top_id() != self.history.saved_id
             || self.history.open.as_ref().is_some_and(|e| !e.is_empty())
             || !self.dirty_planes().is_empty()
@@ -2365,6 +2360,7 @@ impl MapDocument {
         self.mark_foliage_files_saved();
         self.mark_rasters_saved();
         self.history.saved_id = self.history.top_id();
+        self.camera_moved = false;
         Ok(report)
     }
 }

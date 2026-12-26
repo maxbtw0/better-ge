@@ -9,7 +9,6 @@ pub struct ActiveCamera {
     last_view: Option<EditorCamera>,
     detached: bool,
     free_view: Option<EditorCamera>,
-    last_move: Option<std::time::Instant>,
 }
 
 // Scale affects the camera position, but not its orientation.
@@ -135,7 +134,6 @@ impl ActiveCamera {
                 (view.yaw, view.pitch, view.roll) = rotation.to_euler(scene::glam::EulerRot::YXZ);
             }
             self.node = Some(node);
-            self.last_move = None;
         } else {
             let old = self.last_view.unwrap();
             let moved = old.position != view.position;
@@ -165,17 +163,13 @@ impl ActiveCamera {
                 map.set_persp_camera(local.translation, local.rotation_deg)
                     .map(|_| ())
             } else {
-                let continuous = self
-                    .last_move
-                    .is_some_and(|t| t.elapsed().as_millis() < 350);
-                map.navigate_camera(node, local, continuous)
+                map.navigate_camera(node, local)
             };
             if let Err(e) = result {
                 tracing::warn!("{}", t!("Could not move camera: {e}"));
                 *view = old;
                 return true;
             }
-            self.last_move = Some(std::time::Instant::now());
         }
         // Keep both snapshots: XML rounding must never feed back into navigation.
         self.world = map.world_matrix(node);
@@ -279,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_child_camera_tracks_in_local_space_and_undo_updates_view() {
+    fn flying_through_a_child_camera_moves_it_without_undo_steps() {
         let mut map = doc(
             r#"<i3D><Scene><TransformGroup name="root" translation="10 0 0" rotation="0 90 0" nodeId="1"><Camera name="custom" translation="0 0 2" nodeId="2"/></TransformGroup><Camera name="persp" nodeId="3"/></Scene></i3D>"#,
         );
@@ -290,7 +284,10 @@ mod tests {
         map.selection.set([cam]);
         active.sync(&mut map, &mut view);
         assert!(view.position.abs_diff_eq(Vec3::X * 12.0, 0.001));
-        map.selection.set([map.find_by_name("root").unwrap()]);
+        let root = map.find_by_name("root").unwrap();
+        map.selection.set([root]);
+        map.execute(scene::Command::Rename { node: root, name: "renamed".into() }).unwrap();
+        assert!(map.undo() && !map.is_modified());
         for x in [13.0, 14.0] {
             view.position.x = x;
             active.sync(&mut map, &mut view);
@@ -304,15 +301,20 @@ mod tests {
             map.local_transform(map.persp_camera().unwrap()).translation,
             Vec3::ZERO
         );
-        assert!(map.undo());
-        active.sync(&mut map, &mut view);
-        assert!(view.position.abs_diff_eq(Vec3::X * 12.0, 0.001));
+        assert!(!map.can_undo(), "[Nutzer] Fliegen ist kein Undo-Schritt");
+        assert!(map.is_modified(), "die Kamera der Map wurde trotzdem verändert");
+        // Redo bleibt erhalten; Undo und Redo anderer Änderungen lassen die Ansicht stehen.
         assert!(map.redo());
         active.sync(&mut map, &mut view);
+        assert!(view.position.abs_diff_eq(Vec3::X * 14.0, 0.001));
+        assert!(map.undo());
+        active.sync(&mut map, &mut view);
+        assert!(view.position.abs_diff_eq(Vec3::X * 14.0, 0.001));
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
             .join(format!("active-camera-{}.i3d", std::process::id()));
         crate::app::save_map(&mut map, &path, view.to_persp()).unwrap();
+        assert!(!map.is_modified());
         let back = doc(&std::fs::read_to_string(&path).unwrap());
         std::fs::remove_file(path).unwrap();
         assert_eq!(
