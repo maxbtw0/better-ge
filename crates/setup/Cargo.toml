@@ -1,0 +1,29 @@
+[package]
+name = "setup"
+description = "Installer and uninstaller of Better GE"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "betterGE-Setup"
+path = "src/main.rs"
+
+[dependencies]
+i18n = { path = "../i18n" }
+eframe = { version = "0.35", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+rfd = "0.15"
+dirs = "6"
+png = "0.17"
+tar = { version = "0.4", default-features = false }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }

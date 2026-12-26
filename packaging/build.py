@@ -3,15 +3,21 @@
     py -3.12 packaging/build.py            alles
     py -3.12 packaging/build.py --addon    nur das Blender-Add-on
 
+Der Installer ist die EXE aus `crates/setup` mit den angehängten Programmdateien (Format: `crates/setup/src/payload.rs`).
+
 Das Python, das dieses Skript ausführt, wird als eingebettete Laufzeit in den Installer gepackt: Die EXE linkt
 gegen `python3.dll` und würde auf einem Rechner ohne Python sonst gar nicht starten.
 """
 
+import io
+import lzma
 import os
 import re
+import struct
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from importlib.util import MAGIC_NUMBER
@@ -21,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 ADDON_SRC = ROOT / "crates/bridge/blender_addon"
 ADDON = "better_ge_bridge"
-# Name bewusst eindeutig: Der Deinstaller löscht diesen Ordner rekursiv.
+SCRIPTS = ROOT / "crates/scripting/scripts"
 PY_DIR = "betterGE-python"
 
 # Teile der Standardbibliothek, die in einem eingebetteten Python nichts nützen.
@@ -75,7 +81,6 @@ def stage_python(stage):
                     z.write(p, rel)
     # `._pth` neben der DLL: feste Suchpfade, unabhängig von PYTHONHOME/PYTHONPATH und installierten Pythons.
     (stage / (tag + "._pth")).write_text("%s\\%s.zip\n%s\n" % (PY_DIR, tag, PY_DIR), encoding="ascii")
-    return tag
 
 
 def compile_pyc(path, rel):
@@ -96,38 +101,44 @@ def find_dxc():
     return files
 
 
-def find_makensis():
-    found = shutil.which("makensis")
-    candidates = [Path(found)] if found else []
-    candidates.append(Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe")
-    candidates += sorted((Path(os.environ["LOCALAPPDATA"]) / "tauri").glob("NSIS*/makensis.exe"), reverse=True)
-    for c in candidates:
-        if c.is_file():
-            return c
-    sys.exit("makensis nicht gefunden (NSIS 3 installieren: winget install NSIS.NSIS)")
+def stage_program(stage):
+    """Inhalt des Programmordners."""
+    shutil.copy2(ROOT / "target/release/betterGE.exe", stage / "betterGE.exe")
+    for f in find_dxc():
+        shutil.copy2(f, stage / f.name)
+    stage_python(stage)
+    ignore = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(SCRIPTS, stage / "scripts", ignore=ignore)
+    # Quellordner für den Installer, ZIP zum Nachinstallieren in Blender
+    shutil.copytree(ADDON_SRC / ADDON, stage / "blender_addon" / ADDON, ignore=ignore)
+    shutil.copy2(DIST / (ADDON + ".zip"), stage / "blender_addon")
 
 
-def version():
-    v = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
-    rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True)
-    return v, rev.stdout.strip()
+def pack(stub, stage, out):
+    """Hängt `stage` als tar.xz an den Installer an."""
+    files = sorted(p for p in stage.rglob("*") if p.is_file())
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for p in files:
+            info = tarfile.TarInfo(p.relative_to(stage).as_posix())
+            info.size = p.stat().st_size
+            with p.open("rb") as f:
+                tar.addfile(info, f)
+    data = lzma.compress(raw.getvalue(), preset=9)
+    size = sum(p.stat().st_size for p in files)
+    out.write_bytes(stub.read_bytes() + data + struct.pack("<QQ", len(data), size) + b"BGESETUP")
 
 
 def build_installer():
-    subprocess.run(["cargo", "build", "--release", "-p", "app"], cwd=ROOT, check=True)
-    exe = ROOT / "target/release/betterGE.exe"
-    shutil.copy2(exe, DIST / "betterGE.exe")
-    ver, rev = version()
+    # Getrennt bauen, sonst mischt cargo die Features beider Programme.
+    for crate in ("app", "setup"):
+        subprocess.run(["cargo", "build", "--release", "-p", crate], cwd=ROOT, check=True)
+    shutil.copy2(ROOT / "target/release/betterGE.exe", DIST / "betterGE.exe")
     out = DIST / "betterGE-Setup.exe"
     with tempfile.TemporaryDirectory(prefix="betterGE-") as tmp:
         stage = Path(tmp)
-        shutil.copy2(exe, stage / "betterGE.exe")
-        for f in find_dxc():
-            shutil.copy2(f, stage / f.name)
-        tag = stage_python(stage)
-        defines = {"VERSION": ver, "REVISION": rev, "STAGE": stage, "OUT": out, "PYTAG": tag, "PYDIR": PY_DIR}
-        args = ["/D%s=%s" % kv for kv in defines.items()]
-        subprocess.run([str(find_makensis()), "/V2", "/WX", *args, str(ROOT / "packaging/installer.nsi")], check=True)
+        stage_program(stage)
+        pack(ROOT / "target/release/betterGE-Setup.exe", stage, out)
     print("Installer: %s (%.1f MB)" % (out, out.stat().st_size / 1e6))
 
 

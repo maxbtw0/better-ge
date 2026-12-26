@@ -17,8 +17,9 @@ Ersetzt `packaging/installer.nsi` durch eine eigene Oberfläche (Rust/egui) im S
 - [x] Klickbarer Entwurf der Seiten
 - [x] App: Nutzerordner, Übernahme der Einstellungen aus `%APPDATA%\bettereditor`, Standardskripte aus dem
   Programmordner (haben Vorrang vor den eingebetteten), Version 1.0.0
-- [ ] Installer-Oberfläche und Deinstaller; Screenshots aller Seiten für den Nutzer
-- [ ] Alte Installation unter `%LOCALAPPDATA%\Programs\Better GE` ablösen (eigene Skripte und Icons übernehmen)
+- [x] Installer-Oberfläche und Deinstaller (`crates/setup`); Screenshots aller Seiten mit `--shots ordner`
+- [x] Alte Installation unter `%LOCALAPPDATA%\Programs\Better GE` ablösen (eigene Skripte und Icons übernehmen)
+- [ ] Vom Nutzer zu prüfen: Installation nach `C:\Program Files` mit Adminabfrage, Ablösung der echten Altinstallation
 
 ## Zu beachten
 - Nur das Kopieren läuft mit Adminrechten. Verknüpfungen, Blender-Add-on und Nutzerordner gehören zum angemeldeten

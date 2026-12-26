@@ -13,13 +13,13 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 - `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain`, `anim` (Formate), `collision` (tm/cm-Cooking, Bullet-Port), `navmesh` (Recast wie im GE),
   `scene` (Dokumentmodell, Undo, Cooking beim Speichern), `assets`
   (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `model_import` (glTF/GLB, FBX, OBJ), `i18n` (Sprache, `locales/de.json`) mit `i18n_macros`, `bridge` (Blender-Brücke + Add-on unter
-  `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock).
+  `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock), `setup` (Installer/Deinstaller).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
   `$data/...`-Pfade zeigen ins Basegame-Installationsverzeichnis.
-- `packaging/` – `py -3.12 packaging/build.py` baut nach `dist/`: `betterGE.exe`, `betterGE-Setup.exe` (NSIS, pro Benutzer,
-  mit eingebettetem Python und DXC), `better_ge_bridge.zip` (in Blender installierbar) und `blender_addon/`. Nur Add-on: `--addon`.
+- `packaging/` – `py -3.12 packaging/build.py` baut nach `dist/`: `betterGE.exe`, `betterGE-Setup.exe` (`crates/setup` mit
+  angehängten Programmdateien, Python und DXC; Test ohne Spuren: `--silent --sandbox ordner`, Bilder: `--shots ordner`), `better_ge_bridge.zip` (in Blender installierbar) und `blender_addon/`. Nur Add-on: `--addon`.
 - `research/i3dshapes/` – Python-Referenzimplementierung (numpy) für .i3d.shapes:
   `cipher.py` (Stream-Cipher), `container.py` (Header/Entities, load/save), `parse.py` / `write.py` (Entity-Payloads),
   `roundtrip.py`, `scan.py`, `rebuild_test.py` (Verifikation).

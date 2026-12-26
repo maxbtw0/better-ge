@@ -460,9 +460,29 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("config.ron"))
 }
 
+/// Im Installer gewählte Sprache (Datei `language` im Nutzerordner), gilt einmal.
+fn take_setup_language(dir: &Path) -> Option<i18n::Language> {
+    let file = dir.join("language");
+    let code = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(file);
+    i18n::Language::ALL.into_iter().find(|l| l.code() == code.trim())
+}
+
 impl AppConfig {
-    /// Lädt die Konfiguration; bei Fehlern Standardwerte (mit Warnung, defekte Datei wird gesichert).
+    /// Lädt die Konfiguration samt der Sprache, die im Installer gewählt wurde.
     pub fn load() -> Self {
+        let mut c = Self::load_saved();
+        if let Some(l) = config_dir().and_then(|d| take_setup_language(&d)) {
+            c.language = l;
+            if let Err(e) = c.save() {
+                tracing::warn!("{}", t!("Settings not saved: {e}"));
+            }
+        }
+        c
+    }
+
+    /// Lädt die Konfiguration; bei Fehlern Standardwerte (mit Warnung, defekte Datei wird gesichert).
+    fn load_saved() -> Self {
         let Some(path) = config_path() else {
             tracing::warn!("{}", t!("No configuration directory found – default settings"));
             return Self::default();
@@ -518,6 +538,16 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("bettereditor-test-{}-{name}", std::process::id())).join("config.ron")
+    }
+
+    #[test]
+    fn language_from_the_installer_counts_once() {
+        let dir = temp_path("language").parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("language"), "de").unwrap();
+        assert_eq!(take_setup_language(&dir), Some(i18n::Language::German));
+        assert_eq!(take_setup_language(&dir), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
