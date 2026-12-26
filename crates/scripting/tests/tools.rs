@@ -5,7 +5,7 @@
 use scene::glam::Vec3;
 use scene::{InsertKind, MapDocument, NodeId, PathConfig, Primitive};
 use scripting::ui::{dispatch, with_windows, UiEvent, WidgetKind};
-use scripting::{builtin_scripts, run, scripts_in_dir, Context, Script, ScriptFolder};
+use scripting::{builtin_scripts, run, scripts_in_dir, standard_scripts, Context, Script, ScriptFolder};
 
 const XML: &str = r#"<?xml version="1.0" encoding="iso-8859-1"?>
 <i3D name="t" version="1.6">
@@ -579,4 +579,19 @@ fn import_model_places_a_glb_and_can_be_undone() {
     assert!(map.mesh(id(&map, "body")).is_some());
     assert!(map.undo());
     assert!(map.find_by_name("body").is_none());
+}
+
+#[test]
+fn installed_default_scripts_replace_embedded_ones() {
+    assert_eq!(standard_scripts(None), builtin_scripts());
+    let dir = std::env::temp_dir().join(format!("bettereditor-standard-scripts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("array_tool.py"), "# Name: Array Tool\nprint('installed')\n").unwrap();
+    std::fs::write(dir.join("extra.py"), "# Name: Extra\n").unwrap();
+    let scripts = standard_scripts(Some(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(scripts.len(), builtin_scripts().len() + 1);
+    let array: Vec<_> = scripts.iter().filter(|s| s.name == "Array Tool").collect();
+    assert!(array.len() == 1 && array[0].source.contains("installed"));
+    assert!(scripts.iter().all(Script::is_builtin), "im Editor schreibgeschützt");
 }

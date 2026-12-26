@@ -42,7 +42,9 @@ pub fn init() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&temp);
     let config = temp.join("config");
     std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
-    if let Some(user) = crate::config::config_dir() {
+    // vor dem ersten normalen Start von 1.0 liegen die Einstellungen noch im alten Ordner
+    let user = crate::config::config_dir().filter(|d| d.join("config.ron").is_file()).or_else(crate::config::legacy_config_dir);
+    if let Some(user) = user {
         copy_settings(&user, &config).map_err(|e| format!("{}: {e}", user.display()))?;
     }
     #[cfg(windows)]
@@ -63,6 +65,10 @@ fn copy_settings(from: &Path, to: &Path) -> std::io::Result<()> {
     let Ok(entries) = std::fs::read_dir(from) else { return Ok(()) };
     for e in entries {
         let e = e?;
+        // Assets können sehr groß sein und werden nur gelesen: Der Pfad steht in den Einstellungen.
+        if e.file_name() == crate::config::ASSETS {
+            continue;
+        }
         let target = to.join(e.file_name());
         if e.file_type()?.is_dir() {
             std::fs::create_dir_all(&target)?;

@@ -202,6 +202,7 @@ fn run(started: std::time::Instant) -> eframe::Result {
         render::shader_disk::enable(dir.join("bettereditor/shader_cache"));
     }
     let cli = parse_args(std::env::args().skip(1));
+    config::prepare_user_dir();
     let cfg = config::AppConfig::load();
     i18n::set_language(cfg.language);
     // Während eframe den Adapter sucht, kann der Loader schon parsen.

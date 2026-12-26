@@ -117,7 +117,7 @@ Terrain formen, Bodentextur, Foliage, Info-Layer, Prozedurale Platzierung · Dup
 Auf Terrain setzen · Wireframe, Kollisionen, Lichter, In Blender öffnen
 
 Unter Einstellungen → Werkzeugleiste lassen sich außerdem Skripte anheften und je Eintrag ein Icon wählen
-(mitgelieferte Symbole oder eigene PNGs aus dem Ordner `icons` neben der EXE).
+(mitgelieferte Symbole oder eigene PNGs aus `%APPDATA%/Better GE/icons`).
 
 **Rechtsklick im Scenegraph:** Umbenennen, Aus-/Einblenden, Mit Kindern einblenden, Fokussieren,
 Alles aufklappen · Duplizieren, Kopieren, Einfügen · Gruppieren, Auf oberste Ebene verschieben, Freeze Transformations…, Material kopieren,

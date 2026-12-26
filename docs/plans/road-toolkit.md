@@ -36,7 +36,7 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 - **Abschnitte:** Gehweg, Leitplanke, Leitpfosten, Verkehrsinsel. Beginn und Ende zählen in Edit Points der Spline und
   sind im Viewport ziehbar.
 - **Beläge:** Basegame-Beläge oder eigene. Im Editor zieht man auf dem Bild die Bänder für Fahrbahn, Seiten- und
-  Mittelstreifen. Eigene Beläge merkt sich zusätzlich `%APPDATA%/bettereditor/road_surfaces.json`. Pflaster für Gehwege,
+  Mittelstreifen. Eigene Beläge merkt sich zusätzlich `%APPDATA%/Better GE/road_surfaces.json`. Pflaster für Gehwege,
   Verkehrs- und Mittelinseln funktionieren genauso (`road_pavings.json`).
 - **Gehweg an Kreuzungen:** läuft um die Ecke in die andere Straße, je Kreuzung Länge und je Ecke abschaltbar (`walk.rs`).
 - **Leitpfosten:** Standardmodell aus `prefabs/leitpfosten/` neben der EXE oder im Einstellungsordner („Deutsche

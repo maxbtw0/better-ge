@@ -1,5 +1,5 @@
-//! Persistente Einstellungen: `<config_dir>/bettereditor/config.ron`
-//! (Windows: `%APPDATA%\bettereditor\config.ron`).
+//! Persistente Einstellungen: `<config_dir>/Better GE/config.ron`
+//! (Windows: `%APPDATA%\Better GE\config.ron`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -387,9 +387,63 @@ pub fn detect_fs22(game: &Path) -> PathBuf {
     libraries.iter().map(|l| l.join("steamapps/common").join(folder)).find(|p| p.join("data/shaders").is_dir()).unwrap_or(sibling)
 }
 
-/// Ordner der Einstellungen (`%APPDATA%/bettereditor`).
+/// Ordner des Nutzers für Einstellungen, eigene Skripte, Icons und Assets (`%APPDATA%/Better GE`).
 pub fn config_dir() -> Option<PathBuf> {
-    crate::background::dir("config").or_else(|| dirs::config_dir().map(|d| d.join("bettereditor")))
+    crate::background::dir("config").or_else(|| dirs::config_dir().map(|d| d.join("Better GE")))
+}
+
+/// Unterordner für eigene Dateien des Nutzers.
+pub const USER_FOLDERS: [&str; 3] = ["scripts", "icons", ASSETS];
+pub const ASSETS: &str = "assets";
+
+/// Einstellungsordner vor Version 1.0 (`%APPDATA%/bettereditor`).
+pub fn legacy_config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("bettereditor"))
+}
+
+/// Legt den Nutzerordner an und übernimmt beim ersten Start die Einstellungen von vor Version 1.0.
+pub fn prepare_user_dir() {
+    if crate::background::active() {
+        return;
+    }
+    let (Some(new), Some(old)) = (config_dir(), legacy_config_dir()) else { return };
+    match migrate(&old, &new) {
+        Ok(true) => tracing::info!("{}", t!("Settings copied from {} to {}", old.display(), new.display())),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("{}", t!("Settings not copied from {}: {e}", old.display())),
+    }
+    for name in USER_FOLDERS {
+        if let Err(e) = std::fs::create_dir_all(new.join(name)) {
+            tracing::warn!("{}", t!("Folder not created: {} ({e})", new.join(name).display()));
+        }
+    }
+}
+
+/// Kopiert die alten Einstellungen (sie bleiben für ältere Versionen liegen), solange `new` noch keine hat. Vorhandene
+/// Dateien bleiben. `config.ron` kommt zuletzt: Bricht das Kopieren ab, holt der nächste Start es nach.
+fn migrate(old: &Path, new: &Path) -> std::io::Result<bool> {
+    const CONFIG: &str = "config.ron";
+    if new.join(CONFIG).exists() || !old.join(CONFIG).is_file() {
+        return Ok(false);
+    }
+    copy_missing(old, new, &|p| p != old.join(CONFIG))?;
+    let part = new.join("config.ron.part");
+    std::fs::copy(old.join(CONFIG), &part)?;
+    std::fs::rename(part, new.join(CONFIG))?;
+    Ok(true)
+}
+
+fn copy_missing(from: &Path, to: &Path, wanted: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let (source, target) = { let e = e?; (e.path(), to.join(e.file_name())) };
+        if source.is_dir() {
+            copy_missing(&source, &target, wanted)?;
+        } else if wanted(&source) && !target.exists() {
+            std::fs::copy(source, target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Ordner für Logs, Absturzberichte usw. (`%LOCALAPPDATA%/betterGE/<name>`).
@@ -414,7 +468,8 @@ impl AppConfig {
             return Self::default();
         };
         match Self::load_from(&path) {
-            Ok(Some(c)) => {
+            Ok(Some(mut c)) => {
+                c.assets.replace_unused_legacy_folder();
                 tracing::info!(success = true, "{}", t!("Settings loaded: {}", path.display()));
                 c
             }
@@ -463,6 +518,31 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("bettereditor-test-{}-{name}", std::process::id())).join("config.ron")
+    }
+
+    #[test]
+    fn settings_from_before_1_0_are_copied_once() {
+        let base = temp_path("migrate").parent().unwrap().to_path_buf();
+        let _ = std::fs::remove_dir_all(&base);
+        let (old, new) = (base.join("bettereditor"), base.join("Better GE"));
+        assert!(!migrate(&old, &new).unwrap(), "ohne alte Einstellungen nichts zu tun");
+        std::fs::create_dir_all(old.join("converter")).unwrap();
+        std::fs::write(old.join("config.ron"), "alt").unwrap();
+        std::fs::write(old.join("converter/decisions.json"), "{}").unwrap();
+        std::fs::write(old.join("road_surfaces.json"), "alt").unwrap();
+        // vom Installer oder einem abgebrochenen Umzug schon vorhanden
+        std::fs::create_dir_all(new.join("scripts")).unwrap();
+        std::fs::write(new.join("road_surfaces.json"), "neu").unwrap();
+
+        assert!(migrate(&old, &new).unwrap());
+        let read = |p: &str| std::fs::read_to_string(new.join(p)).unwrap();
+        assert_eq!((read("config.ron"), read("converter/decisions.json"), read("road_surfaces.json")), ("alt".into(), "{}".into(), "neu".into()));
+        assert!(old.join("config.ron").is_file(), "bleibt für ältere Versionen");
+
+        std::fs::write(new.join("config.ron"), "neu").unwrap();
+        assert!(!migrate(&old, &new).unwrap());
+        assert_eq!(read("config.ron"), "neu");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

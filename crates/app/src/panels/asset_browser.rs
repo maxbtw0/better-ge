@@ -38,8 +38,18 @@ pub struct AssetSettings {
 
 impl Default for AssetSettings {
     fn default() -> Self {
-        let documents = dirs::document_dir().unwrap_or_else(|| crate::config::local_dir(""));
-        Self { folder: documents.join("Better GE").join("Assets"), reference: true }
+        let user = crate::config::config_dir().unwrap_or_else(|| crate::config::local_dir(""));
+        Self { folder: user.join(crate::config::ASSETS), reference: true }
+    }
+}
+
+impl AssetSettings {
+    /// Nie benutzter Standardordner von vor Version 1.0 (`Dokumente/Better GE/Assets`): neuen Standard nehmen.
+    pub fn replace_unused_legacy_folder(&mut self) {
+        let legacy = dirs::document_dir().map(|d| d.join("Better GE").join("Assets"));
+        if legacy.is_some_and(|l| l == self.folder && !l.exists()) {
+            self.folder = Self::default().folder;
+        }
     }
 }
 

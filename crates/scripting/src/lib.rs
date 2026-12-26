@@ -6,7 +6,7 @@
 //! # Description: Setzt die ausgewählten Objekte auf das Terrain
 //! ```
 //! Skripte liegen in zwei Bereichen wie im GE: **Standardskripte** (mitgeliefert, in die EXE eingebettet, Quelle
-//! `crates/scripting/scripts/`) und **Nutzerskripte** (Ordner `scripts/` neben der EXE). Beide dürfen Unterordner
+//! `crates/scripting/scripts/`) und **Nutzerskripte** (`%APPDATA%/Better GE/scripts/`). Beide dürfen Unterordner
 //! haben; jeder Ordner wird im Menü ein Untermenü ([`Script::folder`], [`ScriptFolder`]).
 //! Mit `import betterGE as ge` greifen Skripte auf die API zu (siehe [`api`]), etwa mit `ge.getSelected()`.
 //! Alle Änderungen laufen über Commands des [`MapDocument`]. Ein Skriptlauf ist genau ein Undo-Schritt und
@@ -110,6 +110,21 @@ pub fn builtin_scripts() -> Vec<Script> {
             Script::from_source(src.to_string(), stem, None).in_folder(parts)
         })
         .collect()
+}
+
+/// Standardskripte einer Installation: Dateien aus `dir` (Ordner `scripts/` im Programmordner) ersetzen das eingebettete
+/// Skript mit gleichem Namen im gleichen Unterordner oder kommen dazu. Sie gelten wie die eingebetteten als
+/// schreibgeschützt (`path = None`).
+pub fn standard_scripts(dir: Option<&Path>) -> Vec<Script> {
+    let mut out = builtin_scripts();
+    for mut s in dir.map(scripts_in_dir).unwrap_or_default() {
+        s.path = None;
+        match out.iter_mut().find(|b| b.name == s.name && b.folder == s.folder) {
+            Some(b) => *b = s,
+            None => out.push(s),
+        }
+    }
+    out
 }
 
 /// Alle `*.py` eines Ordners samt Unterordnern ([`Script::folder`] = Pfad relativ zu `dir`). Fehlender Ordner =

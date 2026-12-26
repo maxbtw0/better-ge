@@ -1,4 +1,4 @@
-//! Icons der Werkzeugleiste (eigene PNGs aus `icons/` neben der EXE oder mitgelieferte Symbole) und die
+//! Icons der Werkzeugleiste (eigene PNGs aus `%APPDATA%/Better GE/icons/` oder mitgelieferte Symbole) und die
 //! anheftbaren Skripte.
 
 use std::collections::HashMap;
@@ -29,14 +29,14 @@ pub const SYMBOLS: &[(&str, &str)] = &[
     ("eye", icons::EYE), ("camera", icons::CAMERA), ("light", icons::LIGHTBULB), ("check", icons::CHECK_CIRCLE),
 ];
 
-/// Ordner für eigene Icons: `icons/` neben der EXE.
+/// Ordner für eigene Icons im Nutzerordner.
 pub fn user_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(|d| d.join("icons"))
+    crate::config::config_dir().map(|d| d.join("icons"))
 }
 
 /// Legt den Icon-Ordner an und öffnet ihn im Explorer.
 pub fn open_user_dir() -> std::io::Result<PathBuf> {
-    let dir = user_dir().ok_or_else(|| std::io::Error::other(t!("EXE path unknown")))?;
+    let dir = user_dir().ok_or_else(|| std::io::Error::other(t!("No configuration directory found")))?;
     std::fs::create_dir_all(&dir)?;
     #[cfg(windows)]
     if !crate::background::blocked("Explorer") {

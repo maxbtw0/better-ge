@@ -110,7 +110,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   Undo-Schritt, abgeschlossen durch `Changed` beim Loslassen bzw. `DragEnd`. `number(..., live=False)` meldet erst
   nach dem Ziehen. Layout-Norm der Fenster (Formular-Raster, feste Fußleiste): „Fenster-Stil“ in `CLAUDE.md`.
 - Menü „Skripte“ wie im GE in zwei Bereichen: **Standardskripte** (mitgeliefert, `crates/scripting/scripts/`, in die
-  EXE eingebettet) und **Nutzerskripte** (`scripts/` neben der EXE). Unterordner werden zu Untermenüs (Ordner zuerst,
+  EXE eingebettet, `scripts/` neben der EXE hat Vorrang) und **Nutzerskripte** (`%APPDATA%/Better GE/scripts/`). Unterordner werden zu Untermenüs (Ordner zuerst,
   dann Skripte, alphabetisch); versteckte Ordner und `__pycache__` werden übersprungen.
 - Alte GE-Lua-Skripte: kein Lua-Interpreter; einzelne werden in Python nachgebaut: „Export i3d Mapping“, „Place Objects
   on Terrain“, „Check Clip Distances“ (GE `checkClipDistances.lua`, mit Fenster statt Konfigurationsvariablen) und aus
