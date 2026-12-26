@@ -9,7 +9,7 @@ Ersetzt `packaging/installer.nsi` durch eine eigene Oberfläche (Rust/egui) im S
 - Nutzerordner `%APPDATA%\Better GE`: `config.ron`, `scripts\`, `icons\`, `assets\`. Updates und Deinstallation lassen
   ihn stehen, der Deinstaller fragt nach.
 - Desktop-Verknüpfung vorausgewählt, `.i3d` mit Better GE öffnen **nicht** vorausgewählt.
-- Blender: gefundene Versionen ab 4.2 zum Anhaken; ohne Blender entfällt die Seite.
+- Blender: gefundene Versionen ab 3.6 zum Anhaken; ohne Blender entfällt die Seite.
 - Das Leitpfosten-Prefab wird nicht mitgeliefert (Lizenz offen).
 - Die gewählte Sprache übernimmt die App.
 

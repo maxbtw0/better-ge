@@ -214,7 +214,7 @@ impl Env {
 
     // -------------------------------------------------------------- Blender
 
-    /// Gefundene Blender-Versionen ab 4.2, neueste zuerst.
+    /// Gefundene Blender-Versionen ab 3.6 (älteste mit dem Add-on geprüfte), neueste zuerst.
     pub fn blenders(&self) -> Vec<Blender> {
         let mut roots = vec![self.program_files.join("Blender Foundation"), self.local.join(r"Programs\Blender Foundation")];
         if self.sandbox {
@@ -226,7 +226,7 @@ impl Env {
         for dir in dirs.into_iter().filter(|d| d.join("blender.exe").is_file()) {
             // Jede Installation enthält einen Ordner mit ihrer Version, z. B. `5.0`.
             let names = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| parse_version(&e.file_name().to_string_lossy()));
-            if let Some(version) = names.max().filter(|v| *v >= (4, 2)) {
+            if let Some(version) = names.max().filter(|v| *v >= (3, 6)) {
                 if out.iter().all(|b| b.version != version) {
                     let addon = self.addon_dir(version).is_dir();
                     out.push(Blender { version, exe: dir.join("blender.exe"), addon });
@@ -498,6 +498,20 @@ mod tests {
     fn write(p: PathBuf, text: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
+    }
+
+    /// [Nutzer] Auch Blender 3.x wird angeboten, ab 3.6: ältere Versionen sind mit dem Add-on nicht geprüft.
+    #[test]
+    fn blender_3_is_found_from_3_6_on() {
+        let s = sandbox("blender");
+        let env = &s.0;
+        for v in ["3.5", "3.6", "3.9"] {
+            let dir = env.local.join(r"Programs\Blender Foundation").join(format!("Blender {v}"));
+            write(dir.join("blender.exe"), "");
+            write(dir.join(v).join("x"), "");
+        }
+        let found: Vec<_> = env.blenders().iter().map(|b| b.version).collect();
+        assert!(found.contains(&(3, 6)) && found.contains(&(3, 9)) && !found.contains(&(3, 5)), "{found:?}");
     }
 
     #[test]
