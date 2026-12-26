@@ -287,8 +287,9 @@ impl BetterGeApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(RichText::new(APP_NAME).size(theme.font_size + 9.0).strong().color(theme.text_strong.c()));
-                    ui.label(RichText::new(t!("Version {}", env!("CARGO_PKG_VERSION"))).color(theme.accent_text()));
+                    ui.label(RichText::new(t!("Version {}", env!("CARGO_PKG_VERSION").replace(".0-beta", " Beta"))).color(theme.accent_text()));
                     ui.label(t!("Editor for GIANTS Engine maps (Farming Simulator 25)."));
+                    ui.label(t!("Author: {}", "maxbtw0"));
                 });
             });
             ui.add_space(4.0);

@@ -146,14 +146,21 @@ pub fn reveal() -> std::io::Result<PathBuf> {
 pub fn show_in_explorer(file: Option<&Path>, dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     if !crate::background::blocked("Explorer") {
-        let mut cmd = std::process::Command::new("explorer");
         match file {
-            Some(p) => cmd.arg(format!("/select,{}", p.display())),
-            None => cmd.arg(dir),
+            Some(p) => select_command(p).spawn()?,
+            None => std::process::Command::new("explorer").arg(crate::file_dialog::native_dir(dir)).spawn()?,
         };
-        cmd.spawn()?;
     }
     Ok(())
+}
+
+/// Der Explorer erwartet nur den Pfad in Anführungszeichen, nicht das ganze Argument, und keine `/` im Pfad.
+#[cfg(windows)]
+pub fn select_command(file: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("explorer");
+    cmd.raw_arg(format!("/select,\"{}\"", crate::file_dialog::native_dir(file).display()));
+    cmd
 }
 
 #[cfg(test)]
@@ -165,6 +172,15 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bge-log-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// Regression: `"/select,C:\\Better GE\\…"` (alles in Anführungszeichen) öffnete nur „Dokumente“.
+    #[cfg(windows)]
+    #[test]
+    fn explorer_selects_files_in_folders_with_spaces() {
+        let cmd = select_command(Path::new("C:/Users/x/Better GE/config.ron"));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, [r#"/select,"C:\Users\x\Better GE\config.ron""#]);
     }
 
     #[test]
