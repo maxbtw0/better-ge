@@ -280,10 +280,10 @@ mod tests {
         let rs = RenderSync::extract(&map, &table());
         let slot = |name: &str| rs.node_slots[&map.find_by_name(name).unwrap()].0 as usize;
         let (mesh, col) = (slot("a"), slot("col"));
-        let all = PickFlags::default();
-        assert!(slot_pickable(&rs, mesh, all) && slot_pickable(&rs, col, all), "GE-Standard: beides auswählbar");
-        let no_hidden = PickFlags { non_renderable: false, ..all };
-        assert!(slot_pickable(&rs, mesh, no_hidden) && !slot_pickable(&rs, col, no_hidden));
+        let standard = PickFlags::default();
+        assert!(slot_pickable(&rs, mesh, standard) && !slot_pickable(&rs, col, standard), "nonRenderable ist nicht anklickbar");
+        let all = PickFlags { non_renderable: true, ..standard };
+        assert!(slot_pickable(&rs, mesh, all) && slot_pickable(&rs, col, all));
         let no_meshes = PickFlags { meshes: false, ..all };
         assert!(!slot_pickable(&rs, mesh, no_meshes) && slot_pickable(&rs, col, no_meshes));
     }

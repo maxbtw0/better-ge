@@ -74,7 +74,7 @@ impl Default for ShowFlags {
     }
 }
 
-/// Ansicht → Auswählbar: welche Objektarten ein Klick im Viewport auswählen kann (Standard wie im GE).
+/// Ansicht → Auswählbar: welche Objektarten ein Klick im Viewport auswählen kann (Standard wie im GE, außer nonRenderable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PickFlags {
@@ -87,7 +87,9 @@ pub struct PickFlags {
     pub terrains: bool,
     pub meshes: bool,
     pub notes: bool,
-    /// `nonRenderable`-Shapes (z. B. Kollisionen).
+    /// `nonRenderable`-Shapes (z. B. Kollisionen); anders als im GE standardmäßig aus [Nutzer].
+    /// Neuer Name in der Config, weil ältere Versionen den früheren Standard (an) gespeichert haben.
+    #[serde(rename = "pick_non_renderable")]
     pub non_renderable: bool,
     pub terrain_decals: bool,
     /// Bone-Symbole (GE: „Einzelne Gewichtsknoten“).
@@ -106,7 +108,7 @@ impl Default for PickFlags {
             terrains: false,
             meshes: true,
             notes: true,
-            non_renderable: true,
+            non_renderable: false,
             terrain_decals: false,
             bones: true,
         }
@@ -276,8 +278,20 @@ mod tests {
         assert!(s.cameras && s.selected && s.spline_cvs && s.spline_eps && s.notes);
         assert!(!s.lights && !s.audio && !s.bounding_volumes && !s.terrain_wireframe);
         let p = PickFlags::default();
-        assert!(p.lights && p.audio && p.cameras && p.splines && p.meshes && p.notes && p.non_renderable);
+        assert!(p.lights && p.audio && p.cameras && p.splines && p.meshes && p.notes);
         assert!(!p.terrains && !p.terrain_decals);
+    }
+
+    /// [Nutzer] Nicht darstellbare Shapes sind nicht anklickbar, auch wenn eine ältere Config den früheren
+    /// Standard (an) gespeichert hat. Bewusst wieder eingeschaltet bleibt es gespeichert.
+    #[test]
+    fn non_renderable_shapes_are_not_pickable_by_default() {
+        assert!(!PickFlags::default().non_renderable);
+        let old: PickFlags = serde_json::from_str(r#"{"lights": false, "non_renderable": true}"#).unwrap();
+        assert!(!old.lights && !old.non_renderable);
+        let on = PickFlags { non_renderable: true, ..PickFlags::default() };
+        let saved = serde_json::to_string(&on).unwrap();
+        assert_eq!(serde_json::from_str::<PickFlags>(&saved).unwrap(), on);
     }
 
     #[test]
