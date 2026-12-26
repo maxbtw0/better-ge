@@ -36,6 +36,7 @@ mod actions;
 mod asset_preview;
 mod background;
 mod app;
+mod app_icon;
 mod bench;
 mod blender_link;
 mod camera;
@@ -239,6 +240,7 @@ fn run(started: std::time::Instant) -> eframe::Result {
             eframe::egui::ViewportBuilder::default()
                 .with_title(APP_NAME)
                 .with_app_id("bettereditor")
+                .with_icon(app_icon::viewport_icon())
                 .with_inner_size([1600.0, 950.0])
                 .with_min_inner_size([800.0, 500.0]),
         ),
@@ -256,6 +258,7 @@ fn run(started: std::time::Instant) -> eframe::Result {
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
             background::guard(&cc.egui_ctx);
+            app_icon::set_class_icon(cc);
             Ok(Box::new(app::BetterGeApp::new(cc, logs, cfg, cli, load_job, started)))
         }),
     )
