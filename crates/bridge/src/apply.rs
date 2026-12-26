@@ -39,7 +39,7 @@ fn keep_latin1(man: &mut ReturnManifest) {
     let mut fix = |s: &mut String| {
         if s.chars().any(|c| c as u32 > 0xff) {
             let new: String = s.chars().map(|c| if c as u32 > 0xff { '_' } else { c }).collect();
-            changed.push(format!("„{s}“ enthält Zeichen, die es in der i3d nicht gibt, gespeichert als „{new}“"));
+            changed.push(t!("“{s}” contains characters that do not exist in the i3d, saved as “{new}”"));
             *s = new;
         }
     };
@@ -70,7 +70,7 @@ pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
     let mut man: ReturnManifest = read_json(&dir.join("manifest.json"))?;
     keep_latin1(&mut man);
     if man.format != FORMAT {
-        return Err(BridgeError::Package(format!("Rückpaket-Format {} (erwartet {FORMAT})", man.format)));
+        return Err(BridgeError::Package(t!("Return package format {} (expected {FORMAT})", man.format)));
     }
     let mut meshes = HashMap::new();
     for info in &man.meshes {
@@ -81,11 +81,11 @@ pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
         let corner_vert: Vec<u32> = BinReader::require(r.i32_1("corner_vert")?, "corner_vert")?.into_iter().map(|v| v.max(0) as u32).collect();
         let nc = corner_vert.len();
         if nc != info.num_tris as usize * 3 || corner_vert.iter().any(|&v| v as usize >= verts.len()) {
-            return Err(BridgeError::Package(format!("Mesh {}: Ecken passen nicht zu Dreiecken/Vertices", info.name)));
+            return Err(BridgeError::Package(t!("Mesh {}: corners do not match triangles/vertices", info.name)));
         }
         let check = |n: usize, name: &str| {
             if n != nc {
-                Err(BridgeError::Package(format!("Mesh {}: Puffer {name} hat {n} statt {nc} Einträge", info.name)))
+                Err(BridgeError::Package(t!("Mesh {}: buffer {name} has {n} instead of {nc} entries", info.name)))
             } else {
                 Ok(())
             }
@@ -127,7 +127,7 @@ pub fn read_return(dir: &Path) -> Result<ReturnPackage, BridgeError> {
         }
         let tri_slot: Vec<u32> = BinReader::require(r.i32_1("tri_slot")?, "tri_slot")?.into_iter().map(|v| v.max(0) as u32).collect();
         if tri_slot.len() != info.num_tris as usize {
-            return Err(BridgeError::Package(format!("Mesh {}: tri_slot passt nicht", info.name)));
+            return Err(BridgeError::Package(t!("Mesh {}: tri_slot does not match", info.name)));
         }
         let mut groups = vec![Vec::new(); verts.len()];
         if let (Some(count), Some(gi), Some(gw)) = (r.i32_1("vg_count")?, r.i32_1("vg_group")?, r.f32_1("vg_weight")?) {
@@ -383,11 +383,11 @@ fn material_cmds(map: &MapDocument, base: &MaterialOut, m: &MaterialIn) -> Vec<(
         (None, None) => true,
         _ => false,
     } {
-        out.push((MatCmd::Shader(shader.clone()), format!("Shader → {}", shader.as_deref().unwrap_or("keiner"))));
+        out.push((MatCmd::Shader(shader.clone()), format!("Shader → {}", shader.as_deref().unwrap_or(t!("none##shader")))));
     }
     let var = m.variation.clone().filter(|v| !v.is_empty());
     if var != base.variation {
-        out.push((MatCmd::Attr("customShaderVariation".into(), var.clone()), format!("Variation → {}", var.as_deref().unwrap_or("keine"))));
+        out.push((MatCmd::Attr("customShaderVariation".into(), var.clone()), format!("Variation → {}", var.as_deref().unwrap_or(t!("none##variation")))));
     }
     for (name, vals) in &m.params {
         let old = base.params.iter().find(|p| &p.0 == name).map(|p| assets::shader_xml::parse_floats(&p.1));
@@ -399,7 +399,7 @@ fn material_cmds(map: &MapDocument, base: &MaterialOut, m: &MaterialIn) -> Vec<(
     }
     for (name, _) in &base.params {
         if !m.params.iter().any(|p| &p.0 == name) {
-            out.push((MatCmd::Param(name.clone(), None), format!("{name} zurückgesetzt")));
+            out.push((MatCmd::Param(name.clone(), None), t!("{name} reset")));
         }
     }
     let tex_diff = |new: &[(String, String)], old: &[TextureOut], custom: bool, out: &mut Vec<(MatCmd, String)>| {
@@ -419,12 +419,12 @@ fn material_cmds(map: &MapDocument, base: &MaterialOut, m: &MaterialIn) -> Vec<(
             } else {
                 MatCmd::Texture(slot.clone(), Some(f.clone()))
             };
-            out.push((cmd, format!("{slot} → {}", if f.is_empty() { "entfernt" } else { &f })));
+            out.push((cmd, format!("{slot} → {}", if f.is_empty() { t!("removed") } else { &f })));
         }
         for t in old {
             if !new.iter().any(|(s, _)| s == &t.slot) {
                 let cmd = if custom { MatCmd::CustomMap(t.slot.clone(), None) } else { MatCmd::Texture(t.slot.clone(), None) };
-                out.push((cmd, format!("{} entfernt", t.slot)));
+                out.push((cmd, t!("{} removed", t.slot)));
             }
         }
     };
@@ -526,7 +526,7 @@ struct Merged {
 fn curve_spline(c: &CurveIn, mut base: shapes::Spline) -> Result<(shapes::Spline, f32), String> {
     let vec = |v: &[[f32; 3]]| v.iter().map(|&p| Vec3::from(p)).collect::<Vec<_>>();
     if c.points.len() < 2 || c.points.iter().chain(&c.left).chain(&c.right).flatten().any(|v| !v.is_finite()) {
-        return Err("braucht mindestens 2 gültige Punkte".into());
+        return Err(t!("needs at least 2 valid points").into());
     }
     let mut error = 0.0;
     match c.kind.as_str() {
@@ -539,7 +539,7 @@ fn curve_spline(c: &CurveIn, mut base: shapes::Spline) -> Result<(shapes::Spline
             base.kind = fit.kind;
             base.points = fit.cvs.iter().map(|p| p.to_array()).collect();
         }
-        k => return Err(format!("unbekannte Kurvenart {k}")),
+        k => return Err(t!("unknown curve kind {k}")),
     }
     base.flags1 = (base.flags1 & !1) | c.closed as u32;
     Ok((base, error))
@@ -650,7 +650,7 @@ impl Ctx<'_> {
 /// Vergleicht ein Rückpaket mit der Sitzung.
 pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result<Plan, BridgeError> {
     if pkg.man.session != session.id {
-        return Err(BridgeError::Package(format!("Rückpaket gehört zu Sitzung {}, aktiv ist {}", pkg.man.session, session.id)));
+        return Err(BridgeError::Package(t!("Return package belongs to session {}, active is {}", pkg.man.session, session.id)));
     }
     let mut lines = Vec::new();
     let mut warnings = Vec::new();
@@ -670,15 +670,15 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     let mut slot_of: HashMap<u32, String> = HashMap::new();
     let slot_line = |name: &str, s: &str| {
         if s.is_empty() {
-            format!("Material {name}: Slot-Name entfernt")
+            t!("Material {name}: slot name removed")
         } else {
-            format!("Material {name}: Slot-Name → {s}")
+            t!("Material {name}: slot name → {s}")
         }
     };
     for m in &pkg.man.materials {
         if let Some(base) = session.materials.get(&m.uid) {
             let Some(cur) = map.material(base.material_id) else {
-                warnings.push(format!("Material {} existiert nicht mehr", base.name));
+                warnings.push(t!("Material {} no longer exists", base.name));
                 continue;
             };
             ctx.mat_ids.insert(m.uid.clone(), base.material_id);
@@ -721,7 +721,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             mm.attrs.clear();
             mm.name = String::new();
             let cmds = material_cmds(map, &base, &mm).into_iter().map(|c| c.0).collect();
-            lines.push(PlanLine { text: format!("Neues Material {} (Id {id})", m.name), conflict: false });
+            lines.push(PlanLine { text: t!("New material {} (ID {id})", m.name), conflict: false });
             new_materials.push((m.uid.clone(), id));
             let name = if m.name.is_empty() { format!("material{id}") } else { m.name.clone() };
             ops.push(Op::NewMaterial { uid: m.uid.clone(), id, name, attrs, cmds });
@@ -745,7 +745,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         cmds: Vec::new(),
                     },
                 );
-                lines.push(PlanLine { text: format!("Neues Material {} (Id {id})", scene::insert::DEFAULT_MATERIAL_NAME), conflict: false });
+                lines.push(PlanLine { text: t!("New material {} (ID {id})", scene::insert::DEFAULT_MATERIAL_NAME), conflict: false });
                 id
             }
         });
@@ -823,38 +823,38 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             let current = map.shape_entity(base.shape_id).and_then(|e| e.as_mesh());
             let changed = (res.changed || slots_changed || channels_added) && !merge::same_mesh(&mesh, &base.mesh);
             if changed && map.is_surface_shape(base.shape_id) {
-                warnings.push(format!("{}: Spline-Oberflächen werden nur in Better GE bearbeitet, Mesh nicht übernommen", raw.info.name));
+                warnings.push(t!("{}: spline surfaces are only edited in Better GE, mesh not applied", raw.info.name));
                 continue;
             }
             if (changed || ctx.applied(uid, "@mesh")) && !same_entity(current, &mesh) {
                 let s = &res.stats;
                 let mut parts = Vec::new();
                 if slots_changed {
-                    parts.push("Slot-Namen".to_string());
+                    parts.push(t!("Slot names").to_string());
                 }
                 if channels_added {
-                    parts.push("neue UV-Sätze/Vertexfarben".to_string());
+                    parts.push(t!("new UV sets/vertex colors").to_string());
                 }
                 if s.moved_tris > 0 {
-                    parts.push(format!("{} Dreiecke in neue Subsets (Material)", s.moved_tris));
+                    parts.push(t!("{} triangles into new subsets (material)", s.moved_tris));
                 }
                 if s.new_tris > 0 {
-                    parts.push(format!("{} neue/geänderte Dreiecke", s.new_tris));
+                    parts.push(t!("{} new/changed triangles", s.new_tris));
                 }
                 if s.removed_tris > s.moved_tris + s.new_tris {
-                    parts.push(format!("{} Dreiecke entfernt", s.removed_tris - s.moved_tris - s.new_tris));
+                    parts.push(t!("{} triangles removed", s.removed_tris - s.moved_tris - s.new_tris));
                 }
                 if s.updated_verts > 0 {
-                    parts.push(format!("{} Vertices geändert", s.updated_verts));
+                    parts.push(t!("{} vertices changed", s.updated_verts));
                 }
                 if s.new_subsets > 0 {
-                    parts.push(format!("{} neue Subsets", s.new_subsets));
+                    parts.push(t!("{} new subsets", s.new_subsets));
                 }
                 if s.dropped_subsets > 0 {
-                    parts.push(format!("{} Subsets entfallen", s.dropped_subsets));
+                    parts.push(t!("{} subsets dropped", s.dropped_subsets));
                 }
                 if parts.is_empty() {
-                    parts.push("Vertex-Daten geändert".into());
+                    parts.push(t!("Vertex data changed").into());
                 }
                 lines.push(PlanLine { text: format!("Mesh {} (shapeId {}): {}", base.mesh.name, base.shape_id, parts.join(", ")), conflict: false });
                 ctx.touch(uid, "@mesh");
@@ -887,7 +887,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 // weniger Einträge als Subsets (kommt im Basegame vor): der letzte gilt für den Rest
                 let short = cur.len() < new.len() && !cur.is_empty() && new.iter().enumerate().all(|(i, m)| m == cur.get(i).or(cur.last()).unwrap());
                 if new != cur && !(short && new_count == 0) {
-                    let others = if obj.is_none() && new_count > 0 { " (weitere Instanz des Shapes)" } else { "" };
+                    let others = if obj.is_none() && new_count > 0 { t!(" (another instance of the shape)") } else { "" };
                     lines.push(PlanLine { text: format!("{}: materialIds {} → {}{others}", map.name(n), fmt_list(&cur), fmt_list(&new)), conflict: false });
                     node_cmds.push(Op::Node(Command::SetAttribute { node: n, name: "materialIds".into(), value: Some(fmt_list(&new)) }));
                 }
@@ -896,10 +896,10 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                     match ids.map(|i| i.join(" ")) {
                         Some(ids) if map.attr(n, "skinBindNodeIds").as_deref() == Some(&ids) => {}
                         Some(ids) => {
-                            lines.push(PlanLine { text: format!("{}: {} neue Bones", map.name(n), bones.len() - base.bones.len()), conflict: false });
+                            lines.push(PlanLine { text: t!("{}: {} new bones", map.name(n), bones.len() - base.bones.len()), conflict: false });
                             node_cmds.push(Op::Node(Command::SetAttribute { node: n, name: "skinBindNodeIds".into(), value: Some(ids) }));
                         }
-                        None => warnings.push(format!("{}: Bones ohne nodeId, Gewichte nicht übernommen", map.name(n))),
+                        None => warnings.push(t!("{}: bones without nodeId, weights not applied", map.name(n))),
                     }
                 }
             }
@@ -925,9 +925,9 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 });
                 mesh.id = info.id;
                 if !same_entity(map.shape_entity(info.id).and_then(|e| e.as_mesh()), &mesh) {
-                    let verb = if created.is_some() { "Geändertes" } else { "Neues" };
+                    let verb = if created.is_some() { t!("Changed") } else { t!("New##mesh") };
                     lines.push(PlanLine {
-                        text: format!("{verb} Mesh {} (shapeId {}, Kopie von {}, {} Dreiecke)", mesh.name, info.id, base.shape_id, mesh.num_triangles()),
+                        text: t!("{verb} mesh {} (shapeId {}, copy of {}, {} triangles)", mesh.name, info.id, base.shape_id, mesh.num_triangles()),
                         conflict: false,
                     });
                     ops.push(Op::Mesh { shape_id: info.id, mesh: Box::new(mesh) });
@@ -979,11 +979,11 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             },
         );
         if !same_entity(map.shape_entity(id).and_then(|e| e.as_mesh()), &mesh) {
-            let verb = if created.is_some() { "Geändertes" } else { "Neues" };
-            lines.push(PlanLine { text: format!("{verb} Mesh {name} (shapeId {id}, {} Dreiecke)", mesh.num_triangles()), conflict: false });
+            let verb = if created.is_some() { t!("Changed") } else { t!("New##mesh") };
+            lines.push(PlanLine { text: t!("{verb} mesh {name} (shapeId {id}, {} triangles)", mesh.num_triangles()), conflict: false });
             ops.push(Op::Mesh { shape_id: id, mesh: Box::new(mesh) });
             if ret.skin_known {
-                warnings.push(format!("{}: neues gewichtetes Mesh – Bind-Pose = aktuelle Lage der Bones", raw.info.name));
+                warnings.push(t!("{}: new weighted mesh – bind pose = current position of the bones", raw.info.name));
             }
         }
     }
@@ -1017,7 +1017,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         let (mut spline, error) = match result {
             Ok(v) => v,
             Err(e) => {
-                warnings.push(format!("Kurve {}: {e}, nicht übernommen", c.name));
+                warnings.push(t!("Curve {}: {e}, not applied", c.name));
                 if let Some(s) = known {
                     shape_infos.insert(c.uid.clone(), ShapeInfo::spline(s.id));
                 }
@@ -1030,7 +1030,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             new_meshes.push((c.uid.clone(), id));
         }
         if error > scene::spline::BEZIER_TOLERANCE {
-            warnings.push(format!("Kurve {}: Bézierkurve nur auf {:.1} cm genau angenähert", c.name, error * 100.0));
+            warnings.push(t!("Curve {}: Bézier curve only approximated to {:.1} cm", c.name, error * 100.0));
         }
         shape_infos.insert(c.uid.clone(), ShapeInfo::spline(id));
         let current = map.shape_entity(id).and_then(|e| e.as_spline());
@@ -1038,13 +1038,12 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
         if !dirty || current == Some(&spline) {
             continue;
         }
-        let what = format!(
-            "{}{}, {} Punkte",
-            if spline.kind == shapes::SplineKind::Linear { "linear" } else { "kubisch" },
-            if spline.is_closed() { ", geschlossen" } else { "" },
+        let what = t!("{}{}, {} points",
+            if spline.kind == shapes::SplineKind::Linear { "linear" } else { t!("cubic") },
+            if spline.is_closed() { t!(", closed") } else { "" },
             spline.points.len()
         );
-        let verb = if known.is_some() || created.is_some() { "geändert" } else { "neu" };
+        let verb = if known.is_some() || created.is_some() { t!("changed") } else { t!("new") };
         let conflict = known.is_some_and(|b| current != Some(b)) && !ctx.applied(&c.uid, "@spline");
         lines.push(PlanLine { text: format!("Spline {} (shapeId {id}) {verb}: {what}", c.name), conflict });
         ctx.touch(&c.uid, "@spline");
@@ -1086,7 +1085,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             !ready
         });
         if pending.len() == before {
-            warnings.push("Zyklische Elternbeziehung in Blender".into());
+            warnings.push(t!("Cyclic parent relation in Blender").into());
             order.append(&mut pending);
         }
     }
@@ -1101,7 +1100,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
             if map.is_node(base.node) {
                 diff_node(&ctx, &base, o, &shape_infos, &slot_ids, &mut out, &parent_ref);
             } else {
-                out.warnings.push(format!("{} wurde in Better GE gelöscht – Änderungen übersprungen", base.name));
+                out.warnings.push(t!("{} was deleted in Better GE – changes skipped", base.name));
             }
             Some(out)
         })
@@ -1118,14 +1117,14 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 let parent = match parent_ref(&ctx, &o.parent) {
                     Ok(p) => p,
                     Err(u) => {
-                        warnings.push(format!("{}: Eltern {u} unbekannt, unter die Szene gehängt", o.name));
+                        warnings.push(t!("{}: parent {u} unknown, attached below the scene", o.name));
                         ParentRef::Scene
                     }
                 };
                 let data = o.mesh.as_ref().or(o.curve.as_ref());
                 let info = data.and_then(|d| shape_infos.get(d));
                 if data.is_some() && info.is_none() {
-                    warnings.push(format!("{}: Mesh bzw. Kurve fehlt im Rückpaket", o.name));
+                    warnings.push(t!("{}: mesh or curve missing in the return package", o.name));
                 }
                 let mut tag = if data.is_some() { "Shape" } else { o.tag.as_str() };
                 let mut src = o
@@ -1147,7 +1146,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                     _ => true,
                 };
                 if !copyable {
-                    warnings.push(format!("{}: {tag} lässt sich so nicht neu anlegen, wird zu TransformGroup", o.name));
+                    warnings.push(t!("{}: {tag} cannot be created like this, becomes TransformGroup", o.name));
                     tag = "TransformGroup";
                     src = None;
                 }
@@ -1170,7 +1169,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         },
                         AttrDiff::Set(t) => t,
                         AttrDiff::Unreadable => {
-                            warnings.push(format!("{}: Wert von {k} unlesbar", o.name));
+                            warnings.push(t!("{}: value of {k} not readable", o.name));
                             None
                         }
                     };
@@ -1231,7 +1230,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                         late.push(Op::UserAttr { node: me.clone(), name: name.clone(), value: Some((kind.clone(), text)) });
                     }
                 }
-                lines.push(PlanLine { text: format!("Neu: {tag} {}", o.name), conflict: false });
+                lines.push(PlanLine { text: t!("New: {tag} {}", o.name), conflict: false });
                 creates.push(Op::Create { uid: o.uid.clone(), parent, tag: tag.into(), attrs });
             }
         }
@@ -1244,7 +1243,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     // ---- Löschungen (nur oberste)
     let mut deletions = Vec::new();
     if pkg.man.objects.is_empty() {
-        warnings.push("Rückpaket enthält keine Objekte – Löschungen werden nicht übernommen".into());
+        warnings.push(t!("Return package contains no objects – deletions are not applied").into());
     } else {
         let gone: HashSet<&str> = session.nodes.iter().map(|b| b.uid.as_str()).filter(|u| !present.contains(u)).collect();
         for b in &session.nodes {
@@ -1261,12 +1260,12 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
                 p = session.node(u).and_then(|x| x.parent.as_deref());
             }
             if !covered {
-                deletions.push(Deletion { uid: b.uid.clone(), node: b.node, label: format!("Löschen: {}", b.name), enabled: true });
+                deletions.push(Deletion { uid: b.uid.clone(), node: b.node, label: t!("Delete: {}", b.name), enabled: true });
             }
         }
         for (uid, &n) in &session.created_nodes {
             if !present.contains(uid.as_str()) && map.is_node(n) {
-                deletions.push(Deletion { uid: uid.clone(), node: n, label: format!("Löschen: {}", map.name(n)), enabled: true });
+                deletions.push(Deletion { uid: uid.clone(), node: n, label: t!("Delete: {}", map.name(n)), enabled: true });
             }
         }
         // in Blender gelöschte Eltern: Kinder, die weiterleben, wurden schon umgehängt; Nachfahren entfallen
@@ -1278,7 +1277,7 @@ pub fn plan(map: &MapDocument, session: &Session, pkg: &ReturnPackage) -> Result
     }
 
     if pkg.man.merge_materials && !new_materials.is_empty() {
-        lines.push(PlanLine { text: "Neue Materialien werden mit gleichen zusammengefasst (Name egal)".into(), conflict: false });
+        lines.push(PlanLine { text: t!("New materials are merged with identical ones (name does not matter)").into(), conflict: false });
     }
     Ok(Plan {
         seq: pkg.man.seq,
@@ -1400,7 +1399,7 @@ fn diff_node(
     let cur_name = map.name(n);
     if !o.name.is_empty() && (o.name != base.name || ctx.applied(uid, "@name")) && o.name != cur_name {
         let conflict = cur_name != base.name && !ctx.applied(uid, "@name");
-        out.lines.push(PlanLine { text: format!("{name}: umbenannt in {}", o.name), conflict });
+        out.lines.push(PlanLine { text: t!("{name}: renamed to {}", o.name), conflict });
         out.cmds.push(Op::Node(Command::Rename { node: n, name: o.name.clone() }));
         ctx.touch(uid, "@name");
     }
@@ -1414,20 +1413,20 @@ fn diff_node(
             Ok(p) => {
                 let cur = map.parent(n).map_or(ParentRef::Scene, ParentRef::Node);
                 if p != cur && map.persp_camera() == Some(n) {
-                    out.warnings.push(format!("{name}: die Editor-Kamera bleibt direkt unter der Szene"));
+                    out.warnings.push(t!("{name}: the editor camera stays directly below the scene"));
                 } else if p != cur {
                     let pname = match &p {
-                        ParentRef::Scene => "Szene".to_string(),
+                        ParentRef::Scene => t!("Scene##page").to_string(),
                         ParentRef::Node(x) => map.name(*x),
                         ParentRef::Created(u) => u.clone(),
                     };
                     moved = true;
-                    out.lines.push(PlanLine { text: format!("{name}: verschoben unter {pname}"), conflict: false });
+                    out.lines.push(PlanLine { text: t!("{name}: moved below {pname}"), conflict: false });
                     out.moves.push(Op::Move { node: n, parent: p });
                     ctx.touch(uid, "@parent");
                 }
             }
-            Err(u) => out.warnings.push(format!("{name}: neuer Eltern-Node {u} unbekannt, nicht verschoben")),
+            Err(u) => out.warnings.push(t!("{name}: new parent node {u} unknown, not moved")),
         }
     }
     let mut merged = merged_transform(&base.transform, o);
@@ -1443,7 +1442,7 @@ fn diff_node(
         let t = merged;
         if moved || ((again || t != base.transform) && !mat_close(&t.matrix(), &cur_t.matrix())) {
             let conflict = cur_t != base.transform && !again;
-            out.lines.push(PlanLine { text: format!("{name}: Transformation"), conflict });
+            out.lines.push(PlanLine { text: t!("{name}: transformation"), conflict });
             out.cmds.push(Op::Node(Command::SetTransform { node: n, transform: t }));
             ctx.touch(uid, "@transform");
         }
@@ -1466,11 +1465,11 @@ fn diff_node(
             continue;
         }
         match attr_diff(kind, k, raw, v) {
-            AttrDiff::Same if ctx.applied(uid, k) => set_attr(k, raw.map(str::to_string), raw.unwrap_or("Standard")),
+            AttrDiff::Same if ctx.applied(uid, k) => set_attr(k, raw.map(str::to_string), raw.unwrap_or(t!("Default"))),
             AttrDiff::Same => {}
-            AttrDiff::Unreadable => out.warnings.push(format!("{name}: Wert von {k} unlesbar")),
+            AttrDiff::Unreadable => out.warnings.push(t!("{name}: value of {k} not readable")),
             AttrDiff::Set(text) => {
-                let shown = text.clone().unwrap_or_else(|| "Standard".into());
+                let shown = text.clone().unwrap_or_else(|| t!("Default").into());
                 set_attr(k, text, &shown);
             }
         }
@@ -1478,7 +1477,7 @@ fn diff_node(
     // in Blender gelöschte Properties (bei neuen Nodes nur, was Blender schon einmal geschickt hat)
     let exported = ctx.session.node(uid).is_some();
     for (k, _) in base.attrs.iter().filter(|(k, _)| !o.attrs.contains_key(k) && (exported || ctx.applied(uid, k))) {
-        set_attr(k, None, "entfernt");
+        set_attr(k, None, t!("removed"));
     }
     // neuer Lichttyp: was GE nur für diesen Typ schreibt
     if kind == NodeKind::Light {
@@ -1503,12 +1502,12 @@ fn diff_node(
     let Some(data) = o.mesh.as_ref().or(o.curve.as_ref()) else { return };
     let Some(info) = shapes.get(data) else { return };
     if kind != NodeKind::Shape {
-        out.warnings.push(format!("{name}: {} kann keine Geometrie tragen, Mesh bzw. Kurve nicht übernommen", base.tag));
+        out.warnings.push(t!("{name}: {} cannot carry geometry, mesh or curve not applied", base.tag));
         return;
     }
     let swapped = (Some(info.id) != base.shape_id || ctx.applied(uid, "@shape")) && shape_id_of(map, n) != Some(info.id);
     if swapped {
-        out.lines.push(PlanLine { text: format!("{name}: andere Geometrie (shapeId {})", info.id), conflict: false });
+        out.lines.push(PlanLine { text: t!("{name}: different geometry (shapeId {})", info.id), conflict: false });
         out.cmds.push(Op::Node(Command::SetAttribute { node: n, name: "shapeId".into(), value: Some(info.id.to_string()) }));
         ctx.touch(uid, "@shape");
         if !info.bones.is_empty() && skin_bones(map, n).len() != info.bones.len() {
@@ -1539,7 +1538,7 @@ fn diff_user_attrs(ctx: &Ctx, base: &NodeBase, o: &ObjectIn, out: &mut NodeOps) 
         let b = find(&base.user_attrs, k);
         let same = b.clone().filter(|(bk, bv)| bk == kind && user_same(kind, bv, v));
         let Some(v) = same.or_else(|| user_text(kind, v).map(|t| (kind.clone(), t))) else {
-            out.warnings.push(format!("{name}: Wert von Benutzerattribut {k} unlesbar"));
+            out.warnings.push(t!("{name}: value of user attribute {k} not readable"));
             continue;
         };
         if b.as_ref() != Some(&v) || applied(k) {
@@ -1557,7 +1556,7 @@ fn diff_user_attrs(ctx: &Ctx, base: &NodeBase, o: &ObjectIn, out: &mut NodeOps) 
         }
         let conflict = c != find(&base.user_attrs, &k) && !applied(&k);
         let show = |v: &Option<(String, String)>| v.as_ref().map_or("–".to_string(), |v| v.1.clone());
-        out.lines.push(PlanLine { text: format!("{name}: Benutzerattribut {k} {} → {}", show(&c), show(&v)), conflict });
+        out.lines.push(PlanLine { text: t!("{name}: user attribute {k} {} → {}", show(&c), show(&v)), conflict });
         ctx.touch(uid, &format!("@user:{k}"));
         out.cmds.push(Op::UserAttr { node: ParentRef::Node(base.node), name: k, value: v });
     }
@@ -1580,7 +1579,7 @@ pub fn apply(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Resul
     if map.revision() != plan.revision {
         return Err(BridgeError::Stale);
     }
-    let applied = map.with_transaction("Aus Blender übernehmen", |map| {
+    let applied = map.with_transaction(t!("Apply from Blender"), |map| {
         let mut a = run(map, session, plan)?;
         if plan.merge_materials {
             a.merged = merge_new_materials(map, session, plan)?;
@@ -1604,7 +1603,7 @@ fn merge_new_materials(map: &mut MapDocument, session: &mut Session, plan: &Plan
         let into_name = map.material(into).map(|m| m.name.clone()).unwrap_or_default();
         let n = map.merge_material(*id, into)?;
         session.created_materials.remove(uid);
-        out.push(format!("Material „{name}“ aus Blender mit „{into_name}“ (materialId {into}) zusammengefasst, {n} Verweise"));
+        out.push(t!("Material “{name}” from Blender merged with “{into_name}” (materialId {into}), {n} references"));
     }
     Ok(out)
 }
@@ -1617,7 +1616,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
         Ok(match p {
             ParentRef::Scene => None,
             ParentRef::Node(n) => Some(*n),
-            ParentRef::Created(u) => Some(*created.get(u).ok_or_else(|| BridgeError::Package(format!("Eltern {u} wurde nicht angelegt")))?),
+            ParentRef::Created(u) => Some(*created.get(u).ok_or_else(|| BridgeError::Package(t!("Parent {u} was not created")))?),
         })
     };
     let mut ops = plan.ops.iter().peekable();
@@ -1630,11 +1629,11 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                 let section = map
                     .document()
                     .find(map.document().root(), "Materials")
-                    .ok_or_else(|| BridgeError::Package("i3d ohne <Materials>".into()))?;
+                    .ok_or_else(|| BridgeError::Package(t!("i3d without <Materials>").into()))?;
                 let mut all = vec![("name".to_string(), name.clone()), ("materialId".to_string(), id.to_string())];
                 all.extend(attrs.iter().filter(|a| a.0 != "name" && a.0 != "materialId").cloned());
                 let out = map.execute(Command::CreateNode { parent: Some(section), index: None, tag: "Material".into(), attrs: all })?;
-                let node = out.created.ok_or_else(|| BridgeError::Package("Material nicht angelegt".into()))?;
+                let node = out.created.ok_or_else(|| BridgeError::Package(t!("Material not created").into()))?;
                 for c in cmds {
                     map.execute(mat_command(node, c))?;
                 }
@@ -1643,7 +1642,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                 }
             }
             Op::Material { id, cmd } => {
-                let node = map.material(*id).ok_or_else(|| BridgeError::Package(format!("Material {id} fehlt")))?.node;
+                let node = map.material(*id).ok_or_else(|| BridgeError::Package(t!("Material {id} missing")))?.node;
                 map.execute(mat_command(node, cmd))?;
             }
             Op::Mesh { shape_id, mesh } => {
@@ -1661,7 +1660,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                 let mut ids = Vec::with_capacity(bones.len());
                 for b in bones {
                     let b = resolve(b, &created)?.ok_or(BridgeError::Stale)?;
-                    ids.push(map.node_id_attr(b).ok_or_else(|| BridgeError::Package(format!("Bone {} ohne nodeId", map.name(b))))?.to_string());
+                    ids.push(map.node_id_attr(b).ok_or_else(|| BridgeError::Package(t!("Bone {} without nodeId", map.name(b))))?.to_string());
                 }
                 map.execute(Command::SetAttribute { node, name: "skinBindNodeIds".into(), value: Some(ids.join(" ")) })?;
             }
@@ -1687,7 +1686,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                     nodes.push(NewNode { parent, tag: tag.clone(), attrs: attrs.clone() });
                     next = ops.next_if(|op| matches!(op, Op::Create { .. }));
                 }
-                for (uid, node) in uids.iter().zip(map.create_nodes("Anlegen", &nodes)?) {
+                for (uid, node) in uids.iter().zip(map.create_nodes(t!("Create##file"), &nodes)?) {
                     created.insert((*uid).clone(), node);
                     session.created_nodes.insert((*uid).clone(), node);
                 }
@@ -1703,7 +1702,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
                 }
                 changes += moves.len();
                 moves.retain(|(node, parent)| map.parent(*node) != *parent);
-                map.reparent_nodes("Verschieben", &moves)?;
+                map.reparent_nodes(t!("Move"), &moves)?;
                 continue;
             }
             Op::Node(c) => {
@@ -1737,7 +1736,7 @@ fn run(map: &mut MapDocument, session: &mut Session, plan: &Plan) -> Result<Appl
         changes += 1;
     }
     if !user_attributes.is_empty() {
-        map.edit_user_attributes("Benutzerattribut", &user_attributes)?;
+        map.edit_user_attributes(t!("User attribute"), &user_attributes)?;
     }
     for (uid, id) in &plan.new_meshes {
         session.created_meshes.insert(uid.clone(), *id);

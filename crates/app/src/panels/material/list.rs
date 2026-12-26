@@ -29,21 +29,21 @@ impl Filter {
 
     fn label(self) -> &'static str {
         match self {
-            Filter::All => "Alle",
-            Filter::Bare => "Ohne Texturen",
-            Filter::Duplicate => "Doppelt",
-            Filter::Missing => "Textur fehlt",
-            Filter::Unused => "Unbenutzt",
+            Filter::All => t!("All"),
+            Filter::Bare => t!("Without textures"),
+            Filter::Duplicate => t!("Duplicate##state"),
+            Filter::Missing => t!("Texture missing"),
+            Filter::Unused => t!("Unused"),
         }
     }
 
     fn help(self) -> &'static str {
         match self {
-            Filter::All => "Alle Materialien dieser I3D",
-            Filter::Bare => "Materialien ohne eine einzige Textur",
-            Filter::Duplicate => "Materialien mit genau denselben Eigenschaften (der Name zählt nicht)",
-            Filter::Missing => "Mindestens eine Texturdatei wurde nicht gefunden",
-            Filter::Unused => "Kein Objekt benutzt diese Materialien",
+            Filter::All => t!("All materials of this I3D"),
+            Filter::Bare => t!("Materials without a single texture"),
+            Filter::Duplicate => t!("Materials with exactly the same properties (the name does not count)"),
+            Filter::Missing => t!("At least one texture file was not found"),
+            Filter::Unused => t!("No object uses these materials"),
         }
     }
 }
@@ -84,11 +84,11 @@ impl ListState {
 /// Name einer nicht gefundenen Textur.
 fn missing_texture(map: &MapDocument, m: &Material, textures: Option<&TextureManager>) -> Option<String> {
     for t in &m.textures {
-        let Some(f) = map.file(t.file_id) else { return Some(format!("fileId {} fehlt", t.file_id)) };
+        let Some(f) = map.file(t.file_id) else { return Some(t!("fileId {} missing", t.file_id)) };
         let missing = [true, false].iter().any(|&srgb| matches!(textures.and_then(|x| x.get(&f.path, srgb)), Some(TexState::Missing(_))));
         if missing {
             let name = f.filename.rsplit(['/', '\\']).next().unwrap_or(&f.filename);
-            return Some(format!("{name} fehlt"));
+            return Some(t!("{name} missing"));
         }
     }
     None
@@ -112,10 +112,10 @@ impl MaterialState {
             return Some((missing, theme.error.c()));
         }
         if let Some(first) = self.index.duplicates.get(&m.material_id).and_then(|&d| map.material(d)) {
-            return Some((format!("Gleich wie {} (ID {})", first.name, first.material_id), theme.warn.c()));
+            return Some((t!("Same as {} (ID {})", first.name, first.material_id), theme.warn.c()));
         }
         if self.index.users(m.material_id).is_empty() {
-            return Some(("Nicht benutzt".into(), theme.text_weak.c()));
+            return Some((t!("Not used").into(), theme.text_weak.c()));
         }
         if is_bare(m) {
             return self.index.suggestion(map, m.material_id).map(|s| (suggestion_text(map, s), theme.accent_text()));
@@ -127,7 +127,7 @@ impl MaterialState {
 pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocument>, textures: Option<&TextureManager>, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine I3D geladen").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("No I3D loaded")).color(theme.text_weak.c()));
         return;
     };
     st.index.refresh(map);
@@ -160,8 +160,8 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
         if order.is_empty() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Kein Material gefunden").color(theme.text_weak.c()));
-                if ui.button("Filter zurücksetzen").clicked() {
+                ui.label(RichText::new(t!("No material found")).color(theme.text_weak.c()));
+                if ui.button(t!("Reset filter")).clicked() {
                     st.list.search.clear();
                     st.list.filter = Filter::All;
                 }
@@ -179,7 +179,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MaterialState, map: Option<&mut MapDocumen
 fn toolbar(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, textures: Option<&TextureManager>, theme: &Theme) {
     ui.horizontal_wrapped(|ui| {
         ui.label(icons::MAGNIFYING_GLASS);
-        ui.add(egui::TextEdit::singleline(&mut st.list.search).hint_text("Name, ID oder Shader").desired_width(170.0));
+        ui.add(egui::TextEdit::singleline(&mut st.list.search).hint_text(t!("Name, ID or shader")).desired_width(170.0));
         for f in Filter::ALL {
             let n = map.materials().iter().filter(|m| st.in_filter(map, m, textures, f)).count();
             let on = st.list.filter == f;
@@ -197,13 +197,13 @@ fn toolbar(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, texture
             }
         }
         ui.add_space(6.0);
-        if ui.add(egui::Button::selectable(!st.list.grid, icons::LIST_BULLETS)).on_hover_text("Liste").clicked() {
+        if ui.add(egui::Button::selectable(!st.list.grid, icons::LIST_BULLETS)).on_hover_text(t!("List")).clicked() {
             st.list.grid = false;
         }
-        if ui.add(egui::Button::selectable(st.list.grid, icons::SQUARES_FOUR)).on_hover_text("Kacheln").clicked() {
+        if ui.add(egui::Button::selectable(st.list.grid, icons::SQUARES_FOUR)).on_hover_text(t!("Tiles")).clicked() {
             st.list.grid = true;
         }
-        if ui.button(format!("{} Mehrere ersetzen…", icons::ARROWS_MERGE)).on_hover_text("Materialien der Auswahl oder der ganzen I3D durch vorhandene ersetzen").clicked() {
+        if ui.button(t!("{} Replace several…", icons::ARROWS_MERGE)).on_hover_text(t!("Replace materials of the selection or the whole I3D with existing ones")).clicked() {
             let source = if !st.list.checked.is_empty() {
                 replace::Source::Checked(st.list.checked.iter().copied().collect())
             } else if map.selection.is_empty() {
@@ -261,7 +261,7 @@ fn table(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, order
     let all_checked = order.iter().all(|id| st.list.checked.contains(id));
     let mut all = all_checked;
     let check = egui::Rect::from_min_size(head.min, egui::vec2(CHECK_W, head.height()));
-    if ui.put(check, egui::Checkbox::without_text(&mut all)).on_hover_text("Alle gezeigten anhaken").clicked() {
+    if ui.put(check, egui::Checkbox::without_text(&mut all)).on_hover_text(t!("Check all shown")).clicked() {
         if all_checked {
             order.iter().for_each(|id| {
                 st.list.checked.remove(id);
@@ -274,9 +274,9 @@ fn table(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, order
         ("Material", Some(Sort::Name), x[0], cols.name),
         ("ID", Some(Sort::Id), x[1], cols.id),
         ("Shader", Some(Sort::Shader), x[2], cols.shader),
-        ("Texturen", None, x[3], cols.maps),
-        ("Objekte", Some(Sort::Objects), x[4], cols.objects),
-        ("Hinweis", None, x[5], cols.hint),
+        (t!("Textures"), None, x[3], cols.maps),
+        (t!("Objects"), Some(Sort::Objects), x[4], cols.objects),
+        (t!("Note"), None, x[5], cols.hint),
     ];
     for (title, sort, left, width) in titles {
         if width <= 0.0 {
@@ -325,7 +325,7 @@ fn table(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, order
             text(ui, x[0] + 28.0, cols.name - 28.0, &m.name, theme.text.c());
             text(ui, x[1], cols.id, &id.to_string(), theme.text_weak.c());
             let shader = shader_name(map, &m);
-            let (shader, color) = if shader.is_empty() { ("Standard", theme.text_weak.c()) } else { (shader.as_str(), theme.text.c()) };
+            let (shader, color) = if shader.is_empty() { (t!("Default"), theme.text_weak.c()) } else { (shader.as_str(), theme.text.c()) };
             text(ui, x[2], cols.shader, shader, color);
             if cols.maps > 0.0 {
                 map_chips(ui, &m, egui::pos2(x[3] + 4.0, y), theme);
@@ -387,21 +387,21 @@ fn row_actions(st: &mut MaterialState, map: &mut MapDocument, m: &Material, resp
     }
     resp.context_menu(|ui| {
         let users = st.index.users(id).len();
-        if ui.button(format!("{} Im Material-Fenster öffnen", icons::PALETTE)).clicked() {
+        if ui.button(t!("{} Open in material window", icons::PALETTE)).clicked() {
             st.list.active = Some(id);
             st.open(map, id);
             requests.push(PanelRequest::ShowMaterial { open: true });
             ui.close();
         }
-        if ui.add_enabled(users > 0, egui::Button::new(format!("{} {} auswählen", icons::CURSOR_CLICK, objects(users)))).clicked() {
+        if ui.add_enabled(users > 0, egui::Button::new(t!("{} Select {}", icons::CURSOR_CLICK, objects(users)))).clicked() {
             st.select_users(map, id);
             ui.close();
         }
         let target = super::selected_shape(map).filter(|(_, ids)| st.pinned.is_some() || ids.get(st.subset) != Some(&id));
         if let Some((node, ids)) = target {
             let subset = st.subset.min(ids.len() - 1);
-            let text = if ids.len() > 1 { format!("{} (Material {subset})", map.name(node)) } else { map.name(node) };
-            if ui.button(format!("{} Zuweisen an {text}", icons::PAINT_BUCKET)).clicked() {
+            let text = if ids.len() > 1 { t!("{} (material {subset})", map.name(node)) } else { map.name(node) };
+            if ui.button(t!("{} Assign to {text}", icons::PAINT_BUCKET)).clicked() {
                 match map.replace_subset_material(node, subset, id, st.take_slots) {
                     Ok(()) => st.pinned = None,
                     Err(e) => tracing::error!("{e}"),
@@ -410,25 +410,25 @@ fn row_actions(st: &mut MaterialState, map: &mut MapDocument, m: &Material, resp
             }
         }
         ui.separator();
-        if ui.button(format!("{} Ersetzen durch…", icons::ARROWS_MERGE)).clicked() {
+        if ui.button(t!("{} Replace with…", icons::ARROWS_MERGE)).clicked() {
             st.replace = Some(replace::ReplaceDialog::new(replace::Source::Checked(vec![id])));
             ui.close();
         }
-        if ui.button(format!("{} Preset…", icons::LIGHTNING)).clicked() {
+        if ui.button(t!("{} Preset…", icons::LIGHTNING)).clicked() {
             st.preseter = Some(preseter::Preseter::new(vec![id], None));
             ui.close();
         }
-        if ui.button(format!("{} Als eigenes Preset speichern", icons::BOOKMARK_SIMPLE)).clicked() {
+        if ui.button(t!("{} Save as own preset", icons::BOOKMARK_SIMPLE)).clicked() {
             st.save_own(map, m);
             ui.close();
         }
-        if ui.button(format!("{} Name kopieren", icons::COPY)).clicked() {
+        if ui.button(t!("{} Copy name", icons::COPY)).clicked() {
             ui.ctx().copy_text(m.name.clone());
             ui.close();
         }
         ui.separator();
-        let delete = egui::Button::new(format!("{} Löschen", icons::TRASH));
-        if ui.add_enabled(users == 0, delete).on_disabled_hover_text("Das Material wird benutzt. Ersetze es zuerst durch ein anderes.").clicked() {
+        let delete = egui::Button::new(t!("{} Delete", icons::TRASH));
+        if ui.add_enabled(users == 0, delete).on_disabled_hover_text(t!("The material is in use. Replace it with another one first.")).clicked() {
             delete_unused(map, &[id]);
             ui.close();
         }
@@ -473,8 +473,8 @@ fn tiles(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, order
 
 fn delete_unused(map: &mut MapDocument, ids: &[u32]) {
     match map.delete_unused_materials(ids) {
-        Ok(()) if ids.len() == 1 => tracing::info!(success = true, "Material gelöscht (materialId {})", ids[0]),
-        Ok(()) => tracing::info!(success = true, "{} Materialien gelöscht", ids.len()),
+        Ok(()) if ids.len() == 1 => tracing::info!(success = true, "{}", t!("Material deleted (materialId {})", ids[0])),
+        Ok(()) => tracing::info!(success = true, "{}", t!("{} materials deleted", ids.len())),
         Err(e) => tracing::error!("{e}"),
     }
 }
@@ -493,28 +493,28 @@ fn footer_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, s
             match st.list.filter {
                 Filter::Duplicate if !st.index.duplicates.is_empty() => {
                     let pairs: Vec<(u32, u32)> = st.index.duplicates.iter().map(|(&a, &b)| (a, b)).collect();
-                    let text = format!("{} {} zusammenlegen", icons::ARROWS_MERGE, if pairs.len() == 1 { "1 doppeltes".into() } else { format!("{} doppelte", pairs.len()) });
-                    if ui.button(text).on_hover_text("Die Objekte benutzen danach das jeweils erste gleiche Material, die übrigen werden gelöscht.").clicked() {
+                    let text = t!("{} Merge {}", icons::ARROWS_MERGE, if pairs.len() == 1 { t!("1 duplicate").into() } else { t!("{} duplicates", pairs.len()) });
+                    if ui.button(text).on_hover_text(t!("The objects then use the first of the identical materials, the others are deleted.")).clicked() {
                         match map.replace_materials(&pairs, false) {
-                            Ok(_) => tracing::info!(success = true, "{} doppelte Materialien zusammengelegt", pairs.len()),
+                            Ok(_) => tracing::info!(success = true, "{}", t!("{} duplicate materials merged", pairs.len())),
                             Err(e) => tracing::error!("{e}"),
                         }
                     }
                 }
                 Filter::Unused if !shown.is_empty() => {
                     let ids = unused(st, shown);
-                    if ui.button(format!("{} {} löschen", icons::TRASH, if ids.len() == 1 { "1 unbenutztes".into() } else { format!("{} unbenutzte", ids.len()) })).clicked() {
+                    if ui.button(t!("{} Delete {}", icons::TRASH, if ids.len() == 1 { t!("1 unused").into() } else { t!("{} unused", ids.len()) })).clicked() {
                         delete_unused(map, &ids);
                     }
                 }
                 _ => {
                     let text = match st.list.active {
                         Some(id) => format!("{} · {}", label(map, id), objects(st.index.users(id).len())),
-                        None => format!("{} von {} Materialien", shown.len(), map.materials().len()),
+                        None => t!("{} of {} materials", shown.len(), map.materials().len()),
                     };
                     ui.label(text);
                     if let Some(id) = st.list.active.filter(|&id| !st.index.users(id).is_empty()) {
-                        if ui.button(format!("{} Objekte auswählen", icons::CURSOR_CLICK)).clicked() {
+                        if ui.button(t!("Select {} objects", icons::CURSOR_CLICK)).clicked() {
                             st.select_users(map, id);
                         }
                     }
@@ -522,10 +522,10 @@ fn footer_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, s
             }
             return;
         }
-        ui.strong(format!("{} ausgewählt", checked.len()));
+        ui.strong(t!("{} selected", checked.len()));
         if checked.len() > 1 {
             let target = st.list.target.filter(|t| checked.contains(t)).or_else(|| best_target(st, map)).unwrap_or(checked[0]);
-            ui.label("Ersetzen durch");
+            ui.label(t!("Replace with"));
             egui::ComboBox::from_id_salt("material-list-target").selected_text(label(map, target)).width(170.0).show_ui(ui, |ui| {
                 for &id in &checked {
                     if ui.selectable_label(id == target, label(map, id)).clicked() {
@@ -533,12 +533,12 @@ fn footer_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, s
                     }
                 }
             });
-            let hint = format!("Alle Objekte benutzen danach „{}“, die anderen angehakten Materialien werden gelöscht.", label(map, target));
-            if ui.button(format!("{} Ersetzen", icons::ARROWS_MERGE)).on_hover_text(hint).clicked() {
+            let hint = t!("All objects then use “{}”, the other checked materials are deleted.", label(map, target));
+            if ui.button(t!("{} Replace", icons::ARROWS_MERGE)).on_hover_text(hint).clicked() {
                 let pairs: Vec<(u32, u32)> = checked.iter().filter(|&&id| id != target).map(|&id| (id, target)).collect();
                 match map.replace_materials(&pairs, st.take_slots) {
                     Ok(n) => {
-                        tracing::info!(success = true, "{} durch „{}“ ersetzt, {n} Verweise umgestellt", if pairs.len() == 1 { "1 Material".into() } else { format!("{} Materialien", pairs.len()) }, label(map, target));
+                        tracing::info!(success = true, "{}", t!("{} replaced with “{}”, {n} references changed", if pairs.len() == 1 { t!("1 material").into() } else { t!("{} materials", pairs.len()) }, label(map, target)));
                         st.list.checked.clear();
                         st.list.active = Some(target);
                     }
@@ -546,14 +546,14 @@ fn footer_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, s
                 }
             }
         }
-        if ui.button(format!("{} Preset…", icons::LIGHTNING)).clicked() {
+        if ui.button(t!("{} Preset…", icons::LIGHTNING)).clicked() {
             st.preseter = Some(preseter::Preseter::new(checked.clone(), None));
         }
         let free = unused(st, &checked);
-        if !free.is_empty() && ui.button(format!("{} {} unbenutzte löschen", icons::TRASH, free.len())).clicked() {
+        if !free.is_empty() && ui.button(t!("{} Delete {} unused", icons::TRASH, free.len())).clicked() {
             delete_unused(map, &free);
         }
-        if ui.button("Auswahl aufheben").clicked() {
+        if ui.button(t!("Clear selection")).clicked() {
             st.list.checked.clear();
         }
     });
@@ -594,9 +594,9 @@ mod tests {
         let theme = Theme::default();
         let mut hint = |id: u32| st.hint(&map, map.material(id).unwrap(), None, &theme).map(|h| h.0);
         assert_eq!(hint(1), None);
-        assert_eq!(hint(2).as_deref(), Some("Passt zu Wood"));
-        assert_eq!(hint(3).as_deref(), Some("Gleich wie Wood (ID 1)"));
-        assert_eq!(hint(4).as_deref(), Some("fileId 9 fehlt"));
+        assert_eq!(hint(2).as_deref(), Some("Matches Wood"));
+        assert_eq!(hint(3).as_deref(), Some("Same as Wood (ID 1)"));
+        assert_eq!(hint(4).as_deref(), Some("fileId 9 missing"));
         st.list.checked = [1, 2].into();
         assert_eq!(best_target(&st, &map), Some(1), "das fertige Material");
     }

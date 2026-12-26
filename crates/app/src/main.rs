@@ -18,6 +18,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+extern crate i18n;
+
 /// Gemeinsam begrenzte CPU-Arbeit. Wartende Empfänger und blockierende
 /// Ergebnis-Channels bleiben außerhalb des Pools.
 fn workers() -> &'static rayon::ThreadPool {
@@ -151,7 +154,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
             "--bench-edit" => out.bench_edit = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
             "--screenshot" => out.screenshot = it.next().map(PathBuf::from),
             "--reloads" => out.reloads = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
-            _ if a.starts_with("--") => tracing::warn!("Unbekannte Option {a}"),
+            _ if a.starts_with("--") => tracing::warn!("{}", t!("Unknown option {a}")),
             _ => out.map = Some(PathBuf::from(a)),
         }
     }
@@ -177,26 +180,29 @@ fn background_start() -> Result<(), String> {
     if let Some(p) = &cli.ui_script {
         ui_script::UiScript::load(p)?;
     } else if cli.bench.is_none() {
-        return Err("nur zusammen mit --ui-script oder --bench".into());
+        return Err(t!("only together with --ui-script or --bench").into());
     }
     background::init()
 }
 
 fn run(started: std::time::Instant) -> eframe::Result {
+    // vor der ersten Meldung; die gespeicherte Sprache folgt mit den Einstellungen
+    i18n::set_language(i18n::Language::system());
     let logs = logging::LogBuffer::default();
     logging::init(logs.clone());
     crash::install(logs.clone());
     if let Some(p) = file_log::current() {
-        tracing::info!("Log-Datei: {}", p.display());
+        tracing::info!("{}", t!("Log file: {}", p.display()));
     }
     if let Some(last) = crash::take_last(&crash::dir()) {
-        tracing::warn!("Better GE ist beim letzten Mal abgestürzt – Bericht: {}", last.display());
+        tracing::warn!("{}", t!("Better GE crashed last time – report: {}", last.display()));
     }
     if let Some(dir) = dirs::cache_dir() {
         render::shader_disk::enable(dir.join("bettereditor/shader_cache"));
     }
     let cli = parse_args(std::env::args().skip(1));
     let cfg = config::AppConfig::load();
+    i18n::set_language(cfg.language);
     // Während eframe den Adapter sucht, kann der Loader schon parsen.
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
     let load_job = cli.map.clone().map(|path| {

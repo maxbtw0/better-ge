@@ -67,15 +67,15 @@ pub enum FoliageFit {
 impl FoliageFit {
     pub fn message(&self) -> String {
         match self {
-            FoliageFit::Fits => "passt".into(),
+            FoliageFit::Fits => t!("fits").into(),
             FoliageFit::TypeLimit { used, max, type_channels: 0 } => {
-                format!("Einzeltyp-Layer: {used} von {max} Typ belegt. Für mehr Typen Typ-Kanäle hinzufügen oder eine neue Density Map anlegen.")
+                t!("Single type layer: {used} of {max} type used. For more types add type channels or create a new density map.")
             }
             FoliageFit::TypeLimit { used, max, .. } => {
-                format!("Maximale Anzahl Foliage-Typen erreicht ({used} von {max}). Erst das Limit erhöhen (ein Typ-Kanal mehr verdoppelt es).")
+                t!("Maximum number of foliage types reached ({used} of {max}). Increase the limit first (one more type channel doubles it).")
             }
             FoliageFit::StateChannels { needed, available } => {
-                format!("Die Foliage-XML braucht {needed} Zustandskanäle, der Layer hat nur {available}.")
+                t!("The foliage XML needs {needed} state channels, the layer has only {available}.")
             }
         }
     }
@@ -177,15 +177,15 @@ impl MapDocument {
     }
 
     fn multi_layer(&self, index: usize) -> Result<(FoliageSystem, FoliageMultiLayer)> {
-        let fs = self.foliage_system().ok_or_else(|| SceneError::Invalid("Die Map hat kein FoliageSystem.".into()))?;
-        let ml = fs.multi_layers.get(index).cloned().ok_or_else(|| SceneError::Invalid(format!("Kein FoliageMultiLayer {index}")))?;
+        let fs = self.foliage_system().ok_or_else(|| SceneError::Invalid(t!("The map has no FoliageSystem.").into()))?;
+        let ml = fs.multi_layers.get(index).cloned().ok_or_else(|| SceneError::Invalid(t!("No FoliageMultiLayer {index}")))?;
         Ok((fs, ml))
     }
 
     /// Pixel je Typ eines MultiLayers (Index 0 = Typ 1). Lädt die Density Map bei Bedarf.
     pub fn foliage_usage(&mut self, layer: usize) -> Result<Vec<u64>> {
         let (_, ml) = self.multi_layer(layer)?;
-        let id = ml.file_id.ok_or_else(|| SceneError::Invalid("MultiLayer ohne densityMapId".into()))?;
+        let id = ml.file_id.ok_or_else(|| SceneError::Invalid(t!("MultiLayer without densityMapId").into()))?;
         self.load_plane(id)?;
         let img = self.plane(id).expect("geladen");
         let types = ml.types.len();
@@ -237,24 +237,24 @@ impl MapDocument {
     pub fn add_foliage_type(&mut self, target: &FoliageTarget, name: &str, xml_filename: &str, state_channels: u32) -> Result<(usize, u32)> {
         let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         if name.is_empty() || xml_filename.is_empty() {
-            return Err(SceneError::Invalid("Name und Foliage-XML angeben".into()));
+            return Err(SceneError::Invalid(t!("Enter name and foliage XML").into()));
         }
         let fs = self.foliage_system().unwrap_or_default();
         if fs.multi_layers.iter().flat_map(|m| &m.types).any(|t| t.name.eq_ignore_ascii_case(&name)) {
-            return Err(SceneError::Invalid(format!("Es gibt schon einen FoliageType {name}.")));
+            return Err(SceneError::Invalid(t!("There is already a FoliageType {name}.")));
         }
         match target {
             FoliageTarget::Layer(i) => {
-                let ml = fs.multi_layers.get(*i).ok_or_else(|| SceneError::Invalid(format!("Kein FoliageMultiLayer {i}")))?;
+                let ml = fs.multi_layers.get(*i).ok_or_else(|| SceneError::Invalid(t!("No FoliageMultiLayer {i}")))?;
                 let fit = ml.fit(state_channels);
                 if fit != FoliageFit::Fits {
                     return Err(SceneError::Invalid(fit.message()));
                 }
                 let node = ml.node.expect("aus dem Dokument");
-                let label = format!("Foliage {name} hinzufügen");
+                let label = t!("Add foliage {name}");
                 self.with_transaction(&label, |doc| -> Result<()> {
                     let out = doc.execute(Command::CreateNode { parent: Some(node), index: None, tag: "FoliageType".into(), attrs: vec![("name".into(), name.clone())] })?;
-                    let t = out.created.ok_or_else(|| SceneError::Invalid("FoliageType nicht angelegt".into()))?;
+                    let t = out.created.ok_or_else(|| SceneError::Invalid(t!("FoliageType not created").into()))?;
                     doc.execute(Command::SetFileRef { node: t, attr: "foliageXmlId".into(), filename: Some(xml_filename.into()) })?;
                     doc.changes.foliage_changed = true;
                     Ok(())
@@ -264,14 +264,14 @@ impl MapDocument {
             FoliageTarget::New { size, type_index_channels } => {
                 let tic = *type_index_channels;
                 if tic + state_channels > MAX_FOLIAGE_CHANNELS || state_channels == 0 {
-                    return Err(SceneError::Invalid(format!("Höchstens {MAX_FOLIAGE_CHANNELS} Kanäle (Typ + Zustand).")));
+                    return Err(SceneError::Invalid(t!("At most {MAX_FOLIAGE_CHANNELS} channels (type + state).")));
                 }
                 let header = gdm_header(*size, tic, state_channels)?;
                 self.remember_foliage_files();
-                let terrain = self.terrain_node().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain.".into()))?;
-                let layers = self.document().find(terrain, "Layers").ok_or_else(|| SceneError::Invalid("Das Terrain hat keine <Layers>.".into()))?;
+                let terrain = self.terrain_node().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain.").into()))?;
+                let layers = self.document().find(terrain, "Layers").ok_or_else(|| SceneError::Invalid(t!("The terrain has no <Layers>.").into()))?;
                 let filename = self.unique_density_filename(&self.density_dir(), &name);
-                let label = format!("Foliage-Layer {name} anlegen");
+                let label = t!("Create foliage layer {name}");
                 self.with_transaction(&label, |doc| -> Result<()> {
                     let fs_el = match doc.foliage_system_element() {
                         Some(f) => f,
@@ -283,7 +283,7 @@ impl MapDocument {
                                 attrs: vec![("cellSize".into(), "8".into()), ("graphicsCellScale".into(), "2".into())],
                             })?
                             .created
-                            .ok_or_else(|| SceneError::Invalid("FoliageSystem nicht angelegt".into()))?,
+                            .ok_or_else(|| SceneError::Invalid(t!("FoliageSystem not created").into()))?,
                     };
                     let mut attrs = vec![("numChannels".to_string(), (tic + state_channels).to_string()), ("numTypeIndexChannels".to_string(), tic.to_string())];
                     if tic > 0 {
@@ -311,19 +311,19 @@ impl MapDocument {
     pub fn set_foliage_channels(&mut self, layer: usize, type_channels: u32, state_channels: u32) -> Result<()> {
         let (_, ml) = self.multi_layer(layer)?;
         if type_channels + state_channels > MAX_FOLIAGE_CHANNELS {
-            return Err(SceneError::Invalid(format!("Höchstens {MAX_FOLIAGE_CHANNELS} Kanäle (Typ + Zustand) möglich.")));
+            return Err(SceneError::Invalid(t!("At most {MAX_FOLIAGE_CHANNELS} channels (type + state) possible.")));
         }
         if ml.types.len() > max_types(type_channels) {
-            return Err(SceneError::Invalid(format!("{} Typen passen nicht in {type_channels} Typ-Kanäle (max. {}).", ml.types.len(), max_types(type_channels))));
+            return Err(SceneError::Invalid(t!("{} types do not fit into {type_channels} type channels (max. {}).", ml.types.len(), max_types(type_channels))));
         }
         if state_channels == 0 {
-            return Err(SceneError::Invalid("Mindestens ein Zustandskanal".into()));
+            return Err(SceneError::Invalid(t!("At least one state channel").into()));
         }
         let old = (ml.num_type_index_channels, ml.state_channels());
         if old == (type_channels, state_channels) {
             return Ok(());
         }
-        let label = format!("Foliage-Kanäle {} → {}", ml.num_channels, type_channels + state_channels);
+        let label = t!("Foliage channels {} → {}", ml.num_channels, type_channels + state_channels);
         self.rewrite_foliage_layer(layer, &label, (type_channels, state_channels), &|t| Some(t), Vec::new())
     }
 
@@ -331,7 +331,7 @@ impl MapDocument {
     /// letzte Typ eines MultiLayers löscht den ganzen Layer samt Density Map (Datei beim Speichern).
     pub fn remove_foliage_type(&mut self, layer: usize, type_index: u32) -> Result<()> {
         let (_, ml) = self.multi_layer(layer)?;
-        let ty = ml.types.get(type_index as usize - 1).ok_or_else(|| SceneError::Invalid(format!("Kein Typ {type_index}")))?.clone();
+        let ty = ml.types.get(type_index as usize - 1).ok_or_else(|| SceneError::Invalid(t!("No type {type_index}")))?.clone();
         let doc = self.document();
         let xml_file = ty.node.and_then(|n| doc.get(n, "foliageXmlId")).and_then(|v| v.trim().parse::<u32>().ok());
         let fs_types: Vec<NodeId> = self.foliage_system().map(|f| f.multi_layers.iter().flat_map(|m| m.types.iter().filter_map(|t| t.node)).collect()).unwrap_or_default();
@@ -344,7 +344,7 @@ impl MapDocument {
         }
         if ml.types.len() == 1 {
             // ganzer Layer
-            let label = format!("Foliage-Layer {} löschen", ty.name);
+            let label = t!("Delete foliage layer {}", ty.name);
             self.remember_foliage_files();
             let file_id = ml.file_id;
             if let Some(id) = file_id {
@@ -368,7 +368,7 @@ impl MapDocument {
                 Ok(())
             });
         }
-        let label = format!("Foliage {} löschen", ty.name);
+        let label = t!("Delete foliage {}", ty.name);
         let mut cmds = vec![Command::DeleteNode { node: ty.node.expect("aus dem Dokument") }];
         cmds.extend(deletes.into_iter().map(|node| Command::DeleteNode { node }));
         let k = type_index;
@@ -383,12 +383,12 @@ impl MapDocument {
     /// GDM eines MultiLayers umschreiben (`remap` je Typindex) und XML anpassen, als ein Undo-Schritt.
     fn rewrite_foliage_layer(&mut self, layer: usize, label: &str, new: (u32, u32), remap: &dyn Fn(u32) -> Option<u32>, mut cmds: Vec<Command>) -> Result<()> {
         let (_, ml) = self.multi_layer(layer)?;
-        let file_id = ml.file_id.ok_or_else(|| SceneError::Invalid("MultiLayer ohne densityMapId".into()))?;
+        let file_id = ml.file_id.ok_or_else(|| SceneError::Invalid(t!("MultiLayer without densityMapId").into()))?;
         self.load_plane(file_id)?;
         self.remember_foliage_files();
         let before = self.plane_snapshot(file_id).expect("geladen");
         let old = (ml.num_type_index_channels, ml.state_channels());
-        let PlaneImage::Gdm(src) = &before.image else { return Err(SceneError::Invalid("keine GDM".into())) };
+        let PlaneImage::Gdm(src) = &before.image else { return Err(SceneError::Invalid(t!("not a GDM").into())) };
         let mut header = gdm_header(src.size(), new.0, new.1)?;
         if let (terrain::GdmFormat::Fs25 { reserved, .. }, terrain::GdmFormat::Fs25 { reserved: r, .. }) = (&src.header.format, &mut header.format) {
             *r = *reserved;

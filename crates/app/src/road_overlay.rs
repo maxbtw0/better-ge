@@ -166,8 +166,8 @@ impl RoadViewState {
     /// Hinweis, solange das Gelände noch auf „Generieren“ wartet.
     pub fn pending_text(&mut self, map: &MapDocument) -> Option<String> {
         let n = self.overview(map).pending.len();
-        let what = if self.live { "ist nur Vorschau" } else { "ist noch nicht angepasst" };
-        (n > 0).then(|| if n == 1 { format!("Gelände an 1 Straße {what}") } else { format!("Gelände an {n} Straßen {what}") })
+        let what = if self.live { t!("is only a preview") } else { t!("is not adjusted yet") };
+        (n > 0).then(|| if n == 1 { t!("Terrain on 1 road {what}") } else { t!("Terrain on {n} roads {what}") })
     }
 
     /// Neue Straße zeichnen. Sie übernimmt die Einstellungen der gewählten Straße, die danach nicht mehr gewählt ist:
@@ -224,7 +224,7 @@ impl RoadViewState {
         }
         let start = Instant::now();
         if let Err(e) = map.generate_roads(Some(&nodes), false) {
-            tracing::error!("Straßen-Vorschau: {e}");
+            tracing::error!("{}", t!("Road preview: {e}"));
         }
         self.last = Some((Instant::now(), start.elapsed()));
     }
@@ -314,7 +314,7 @@ impl RoadViewState {
             if pressed {
                 self.section = Some(index);
                 self.drag = Some(SectionDrag { node, index, grip, grab });
-                o.map.begin_transaction("Abschnitt ziehen");
+                o.map.begin_transaction(t!("Drag section"));
             }
             return true;
         }
@@ -353,7 +353,7 @@ impl RoadViewState {
         (x.from, x.to) = (path.t_at(from), path.t_at(to));
         match map.set_road(d.node, &road) {
             Ok(()) => self.changed(map, &[d.node]),
-            Err(e) => tracing::error!("Abschnitt ziehen: {e}"),
+            Err(e) => tracing::error!("{}", t!("Drag section: {e}")),
         }
     }
 
@@ -416,7 +416,7 @@ impl RoadViewState {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         let pressed = |command| keys.is_some_and(|keys| ui.input(|i| keys.pressed(i, command)));
         if pressed(Command::FieldCancel) {
-            tracing::info!("Straße zeichnen abgebrochen");
+            tracing::info!("{}", t!("Drawing road cancelled"));
             return true;
         }
         if pressed(Command::FieldRemovePoint) {
@@ -429,7 +429,7 @@ impl RoadViewState {
             match d.hover {
                 // Ein Doppelklick beginnt mit einem einfachen Klick auf dieselbe Stelle
                 Some(p) if d.points.last().is_none_or(|l| l.distance(p) > 0.3) => d.points.push(p),
-                None if o.terrain.is_none() => tracing::warn!("Straße zeichnen: kein Terrain geladen"),
+                None if o.terrain.is_none() => tracing::warn!("{}", t!("Draw road: no terrain loaded")),
                 _ => {}
             }
         }
@@ -444,10 +444,10 @@ impl RoadViewState {
     fn finish_draw(&mut self, map: &mut MapDocument, d: RoadDraw) {
         let min = if d.extend.is_some() { 1 } else { 2 };
         if d.points.len() < min {
-            self.note = Some((false, "Straße zeichnen: mindestens zwei Punkte nötig".into()));
+            self.note = Some((false, t!("Draw road: at least two points needed").into()));
             return;
         }
-        map.begin_transaction(if d.extend.is_some() { "Straße verlängern" } else { "Straße zeichnen" });
+        map.begin_transaction(if d.extend.is_some() { t!("Extend road") } else { t!("Draw road") });
         let result = match d.extend {
             Some((node, at_start)) => d.points.iter().try_for_each(|&p| map.extend_road(node, p, at_start)).map(|()| node),
             None => map.create_road(&d.points, &self.template),
@@ -456,9 +456,9 @@ impl RoadViewState {
             Ok(node) => {
                 self.changed(map, &[node]);
                 self.flush(map);
-                self.note = Some((true, format!("Straße „{}“ {} ({} Punkte)", map.name(node), if d.extend.is_some() { "verlängert" } else { "gezeichnet" }, d.points.len())));
+                self.note = Some((true, t!("Road “{}” {} ({} points)", map.name(node), if d.extend.is_some() { t!("extended") } else { t!("drawn") }, d.points.len())));
             }
-            Err(e) => self.note = Some((false, format!("Straße zeichnen: {e}"))),
+            Err(e) => self.note = Some((false, t!("Draw road: {e}"))),
         }
         map.commit_transaction();
     }

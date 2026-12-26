@@ -20,13 +20,13 @@ fn curves(c: &Context<'_>, nodes: OneOrMany) -> PyResult<Vec<Curve>> {
 #[pyo3(signature = (splines, width, falloff=0.0, *, offset=0.0, limit=None))]
 fn shape_terrain_along_spline(splines: OneOrMany, width: f32, falloff: f32, offset: f32, limit: Option<&str>) -> PyResult<usize> {
     if !(width >= 0.0 && falloff >= 0.0 && width + falloff <= 2000.0) || !offset.is_finite() {
-        return Err(PyValueError::new_err("width und falloff liegen zwischen 0 und 2000 m, offset ist eine Höhe in m"));
+        return Err(PyValueError::new_err("width and falloff are between 0 and 2000 m, offset is a height in m"));
     }
     let limit = match limit {
         None => ReplaceLimit::None,
         Some("raise") => ReplaceLimit::OnlyRaise,
         Some("lower") => ReplaceLimit::OnlyLower,
-        Some(_) => return Err(PyValueError::new_err("limit: raise oder lower")),
+        Some(_) => return Err(PyValueError::new_err("limit: raise or lower")),
     };
     ctx(|c| {
         let curves = curves(c, splines)?;
@@ -46,7 +46,7 @@ fn conditions(c: &Context<'_>, list: &Bound<'_, PyAny>) -> PyResult<Vec<PlaneCon
                 Ok(vec![PlaneCondition { file_id: def.file_id, bits: vec![BitsMatch { first, num, value }], nonzero: false }])
             }
             None if group.is_none() => Ok(vec![PlaneCondition { file_id: def.file_id, bits: vec![], nonzero: true }]),
-            None => Err(PyValueError::new_err("Bedingung mit Kanalgruppe braucht einen Wert")),
+            None => Err(PyValueError::new_err("A condition with a channel group needs a value")),
         }
     };
     Ok(list.into_iter().map(condition).collect::<PyResult<Vec<_>>>()?.into_iter().flatten().collect())
@@ -74,7 +74,7 @@ fn options(c: &mut Context<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "both" => Side::Both,
                     "left" => Side::Left,
                     "right" => Side::Right,
-                    _ => return Err(PyValueError::new_err("side: both, left oder right")),
+                    _ => return Err(PyValueError::new_err("side: both, left or right")),
                 }
             }
             "fray" => band.fray = v.extract()?,
@@ -87,17 +87,17 @@ fn options(c: &mut Context<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<
             "slope" => slope = Some(v.extract()?),
             "onTexture" => texture = Some(v.extract()?),
             "onFoliage" => foliage = Some(v.extract()?),
-            other => return Err(PyValueError::new_err(format!("Unbekannte Option {other}"))),
+            other => return Err(PyValueError::new_err(format!("Unknown option {other}"))),
         }
     }
     if splines {
         if !(band.inner >= 0.0 && band.outer > band.inner && band.outer <= 2000.0 && (0.0..=1000.0).contains(&band.fray)) {
-            return Err(PyValueError::new_err("Streifen: 0 ≤ inner < outer ≤ 2000 m, fray ab 0"));
+            return Err(PyValueError::new_err("Strip: 0 ≤ inner < outer ≤ 2000 m, fray from 0"));
         }
         area.band = Some(band);
     }
     if !(area.share.0 <= area.share.1 && area.patch >= 0.0 && area.patch.is_finite()) {
-        return Err(PyValueError::new_err("share=(von, bis) zwischen 0 und 1, patch ab 0"));
+        return Err(PyValueError::new_err("share=(from, to) between 0 and 1, patch from 0"));
     }
     let filter = filter(c, slope, texture.as_deref(), foliage.as_deref())?;
     Ok((area, filter, remove))

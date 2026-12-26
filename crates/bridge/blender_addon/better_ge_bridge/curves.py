@@ -136,7 +136,7 @@ def add_preview(ob):
         m.node_group = ng
         m.show_expanded = False
     except Exception as e:  # andere Node-Schnittstelle: NURBS als Näherung
-        print("Better GE: Spline-Vorschau nicht möglich: %s" % e)
+        print("Better GE: spline preview not possible: %s" % e)
 
 
 def sync_preview(ob):
@@ -163,7 +163,7 @@ def collect(cu, warn):
     if not cu.splines:
         return {"kind": "cubic", "closed": False, "points": []}
     if len(cu.splines) > 1:
-        warn("Kurve %s: enthält %d Splines, GIANTS speichert eine je Objekt – nur die erste übernommen (in Blender mit P trennen)" % (cu.name, len(cu.splines)))
+        warn("Curve %s: contains %d splines, GIANTS stores one per object – only the first one is used (separate with P in Blender)" % (cu.name, len(cu.splines)))
     sp = cu.splines[0]
     out = {"closed": bool(sp.use_cyclic_u)}
     if sp.type == "BEZIER":
@@ -172,5 +172,5 @@ def collect(cu, warn):
         return out
     out.update(kind="linear" if sp.type == "POLY" else "cubic", points=_get(sp.points, "co", 4))
     if sp.type == "NURBS" and any(abs(p.co[3] - 1.0) > 1e-6 for p in sp.points):
-        warn("Kurve %s: NURBS-Gewichte gibt es in der GIANTS Engine nicht, ignoriert" % cu.name)
+        warn("Curve %s: the GIANTS Engine has no NURBS weights, ignored" % cu.name)
     return out

@@ -230,7 +230,7 @@ impl MapDocument {
         if self.rasters.heights.is_some() {
             return Ok(());
         }
-        let file = self.heightmap_file().ok_or_else(|| SceneError::Invalid("Terrain ohne heightMapId/<File>".into()))?;
+        let file = self.heightmap_file().ok_or_else(|| SceneError::Invalid(t!("Terrain without heightMapId/<File>").into()))?;
         let path = self.file(file).map(|f| f.path.clone()).expect("geprüft");
         let grid = terrain::png_io::load_heightmap(&path).map_err(|e| SceneError::Invalid(format!("{}: {e}", path.display())))?;
         self.attach_heightmap(grid);
@@ -254,7 +254,7 @@ impl MapDocument {
     /// Ändert ein Rechteck der Heightmap (Teil des offenen Strichs bzw. der Transaktion, sonst eigener
     /// Undo-Schritt `label`). Rückgabe: geänderte Texel.
     pub fn edit_heights(&mut self, label: &str, rect: [usize; 4], f: impl FnOnce(&mut Grid<u16>, [usize; 4])) -> Result<usize> {
-        let store = self.rasters.heights.as_mut().ok_or_else(|| SceneError::Invalid("keine Heightmap geladen".into()))?;
+        let store = self.rasters.heights.as_mut().ok_or_else(|| SceneError::Invalid(t!("no heightmap loaded").into()))?;
         let mut grid = store.grid.write().unwrap();
         let (w, h) = (grid.width, grid.height);
         let Some(rect) = clip(rect, w, h) else { return Ok(0) };
@@ -355,7 +355,7 @@ impl MapDocument {
 
     /// Ändert ein Rechteck der gepackten Weights (wie [`Self::edit_heights`]).
     pub fn edit_weights(&mut self, label: &str, rect: [usize; 4], f: impl FnOnce(&mut PackedWeights, [usize; 4])) -> Result<usize> {
-        let store = self.rasters.weights.as_mut().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let store = self.rasters.weights.as_mut().ok_or_else(|| SceneError::Invalid(t!("texture weights not loaded yet").into()))?;
         let (w, h) = (store.packed.width, store.packed.height);
         let Some(rect) = clip(rect, w, h) else { return Ok(0) };
         if let Some(s) = &mut self.stroke {
@@ -533,7 +533,7 @@ impl MapDocument {
             Ok(t)
         };
         if self.rasters.heights.as_ref().is_some_and(|h| h.dirty) {
-            let id = self.heightmap_file().ok_or_else(|| SceneError::Invalid("Terrain ohne heightMapId/<File>".into()))?;
+            let id = self.heightmap_file().ok_or_else(|| SceneError::Invalid(t!("Terrain without heightMapId/<File>").into()))?;
             plan.heights = Some(target(id)?);
         }
         if let Some(w) = &self.rasters.weights {

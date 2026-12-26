@@ -1,17 +1,17 @@
 # Name: Array Tool
-# Description: Vervielfältigt die Auswahl wie Blenders Array-Modifier: Versatz, Rotation/Skalierung pro Schritt, Terrain
+# Description: Duplicates the selection like Blender's array modifier: offset, rotation/scale per step, terrain
 #
-# Weiterentwicklung des GE-Skripts „Array.lua“ (Max), angelehnt an Blenders Array-Modifier:
-# - Anzahl fest oder „Länge einpassen“ (so viele Kopien, wie in die Länge passen).
-# - Konstanter Versatz in Metern und relativer Versatz in Objektgrößen (Bounding-Box), beide kombinierbar.
-# - Raum „Lokal“ = Achsen des Objekts (wie das alte Skript), „Welt“ = Weltachsen.
-# - Rotation und Skalierung pro Schritt: Schritt i ist die i-fach wiederholte Schrittmatrix
-#   Versatz · Rotation · Skalierung (wie Blenders Objekt-Versatz). Mit Rotation entstehen Bögen und Kreise.
-# - „Auf Terrain setzen“ setzt jede Kopie auf die Terrainhöhe (optional mit dem Abstand des Originals).
-# - „In Gruppe zusammenfassen“ legt die Kopien in eine TransformGroup „<Name>_array“.
-# Live-Vorschau: jede Änderung baut das Array sofort neu, auch während des Ziehens an einem Zahlenfeld (das ganze
-# Ziehen ist ein Undo-Schritt). „Anwenden“ behält die Kopien und lässt das Fenster für das nächste Array offen;
-# „Schließen“ oder das X entfernen eine nicht angewendete Vorschau. Jedes ausgewählte Objekt bekommt ein eigenes Array.
+# Further development of the GE script “Array.lua” (Max), based on Blender's array modifier:
+# - Fixed count or “Fit length” (as many copies as fit into the length).
+# - Constant offset in meters and relative offset in object sizes (bounding box), both can be combined.
+# - Space “Local” = axes of the object (like the old script), “World” = world axes.
+# - Rotation and scale per step: step i is the step matrix repeated i times,
+#   offset · rotation · scale (like Blender's object offset). With rotation this creates arcs and circles.
+# - “Place on terrain” puts every copy at the terrain height (optionally with the distance of the original).
+# - “Collect in a group” puts the copies into a TransformGroup “<name>_array”.
+# Live preview: every change rebuilds the array immediately, even while dragging a number field (the whole drag
+# is one undo step). “Apply” keeps the copies and leaves the window open for the next array;
+# “Close” or the X remove a preview that was not applied. Every selected object gets its own array.
 
 import math
 
@@ -21,7 +21,7 @@ TITLE = "Array Tool"
 MAX_COPIES = 10000
 
 
-# ------------------------------------------------------------------ Matrizen (4 Zeilen à 4, Translation in Spalte 3)
+# ------------------------------------------------------------------ Matrices (4 rows of 4, translation in column 3)
 
 def identity():
     return [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
@@ -44,7 +44,7 @@ def scaling(s):
 
 
 def rotation(rx, ry, rz):
-    """Rz · Ry · Rx in Grad (Rotationsreihenfolge des GE)."""
+    """Rz · Ry · Rx in degrees (rotation order of the GE)."""
     def rot(axis, deg):
         c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
         m = identity()
@@ -55,7 +55,7 @@ def rotation(rx, ry, rz):
 
 
 def rigid_frame(world, local_axes):
-    """Bezugssystem am Pivot: Objektachsen (ohne Skalierung) oder Weltachsen."""
+    """Reference frame at the pivot: object axes (without scale) or world axes."""
     f = identity()
     for r in range(3):
         f[r][3] = world[r][3]
@@ -111,12 +111,12 @@ class Settings:
 
 
 def offset_of(node, s, world):
-    """Versatz pro Schritt im Bezugssystem (Meter)."""
+    """Offset per step in the reference frame (meters)."""
     off = list(s.const)
     if any(s.rel):
         box = ge.getBoundingBox(node)
         if box is None:
-            print(f"„{ge.getName(node)}“ hat keine Geometrie: relativer Versatz ist 0")
+            print(f"“{ge.getName(node)}” has no geometry: the relative offset is 0")
         else:
             scale = axis_scale(world)
             for i in range(3):
@@ -125,7 +125,7 @@ def offset_of(node, s, world):
 
 
 def plan(node, s):
-    """Weltmatrizen der Kopien eines Nodes (ohne Original)."""
+    """World matrices of the copies of a node (without the original)."""
     world = ge.getWorldMatrix(node)
     off = offset_of(node, s, world)
     if s.fit_length:
@@ -160,7 +160,7 @@ def plan(node, s):
 
 
 def build(sources, plans, group, created):
-    """Legt die Kopien aller Quellen an; neue Top-Level-Nodes landen in `created`. Gibt die Kopien je Quelle zurück."""
+    """Creates the copies of all sources; new top-level nodes go into `created`. Returns the copies per source."""
     items = [(n, p, ge.getName(n) + "_array" if group and p else None) for n, p in zip(sources, plans)]
     out = []
     for copies, container in ge.duplicateManyTo(items):
@@ -170,11 +170,11 @@ def build(sources, plans, group, created):
 
 
 def main():
-    # Schließen über das X entfernt die Vorschau (cancel ist weiter unten definiert).
+    # Closing with the X removes the preview (cancel is defined further below).
     win = ge.Window(TITLE, width=470, height=720, onClose=lambda: cancel())
-    # created: alle je für die laufende Vorschau angelegten Nodes (Ids werden nie wiederverwendet; ein Undo kann
-    # ältere Vorschauen zurückholen, die beim nächsten Neuaufbau ebenfalls verschwinden müssen).
-    # copies/signature: aktuelle Vorschau, damit reine Lageänderungen (Ziehen) nur verschieben statt neu anlegen.
+    # created: all nodes ever created for the current preview (ids are never reused; an undo can bring back
+    # older previews, which must also disappear on the next rebuild).
+    # copies/signature: current preview, so that pure position changes (dragging) only move instead of recreating.
     state = {"sources": [], "created": [], "copies": [], "signature": None}
     w = {}
 
@@ -186,11 +186,11 @@ def main():
         sources = [n for n in state["sources"] if ge.isNode(n)]
         if not sources:
             clear()
-            w["info"].setValue("Keine Quelle: Objekte auswählen und „Auswahl übernehmen“ klicken")
+            w["info"].setValue("No source: select objects and click “Use selection”")
             return
         s = Settings(w)
         if s.terrain and not ge.hasTerrain():
-            print("Kein Terrain geladen: „Auf Terrain setzen“ wird ignoriert")
+            print("No terrain loaded: “Place on terrain” is ignored")
             s.terrain = False
         plans = [plan(n, s) for n in sources]
         signature = (tuple(sources), tuple(len(p) for p in plans), s.group)
@@ -203,7 +203,7 @@ def main():
             state["signature"] = signature
         ge.setSelection(sources)
         total = sum(len(p) for p in plans)
-        w["info"].setValue(f"Vorschau: {total} Kopie(n)")
+        w["info"].setValue(f"Preview: {total} copies")
 
     def changed(_=None):
         fit = w["mode"].getValue() == 1
@@ -223,7 +223,7 @@ def main():
         names = ", ".join(ge.getName(n) for n in sources[:3])
         if len(sources) > 3:
             names += f" (+{len(sources) - 3})"
-        w["source"].setValue("Quelle: " + (names or "–"))
+        w["source"].setValue("Source: " + (names or "–"))
 
     def take_selection():
         clear()
@@ -232,17 +232,17 @@ def main():
         if state["sources"]:
             changed()
         else:
-            w["info"].setValue("Keine Objekte ausgewählt")
+            w["info"].setValue("No objects selected")
 
     def apply():
         if not w["live"].getValue() or state["signature"] is None:
             regenerate()
         n = sum(len(cs) for cs in state["copies"] if cs)
-        # Die Kopien gehören jetzt zur Szene; das Fenster bleibt für das nächste Array offen.
+        # The copies now belong to the scene; the window stays open for the next array.
         state.update(sources=[], created=[], copies=[], signature=None)
         show_sources()
-        print(f"Array angewendet: {n} Kopie(n)")
-        w["info"].setValue(f"{n} Kopie(n) angewendet. Für ein neues Array Objekte auswählen und „Auswahl übernehmen“.")
+        print(f"Array applied: {n} copies")
+        w["info"].setValue(f"{n} copies applied. For a new array select objects and click “Use selection”.")
 
     def cancel():
         clear()
@@ -253,41 +253,41 @@ def main():
         win.close()
 
     row = win.row()
-    w["source"] = row.label("Quelle: –")
-    row.button("Auswahl übernehmen", take_selection, width=150, tooltip="Ausgewählte Objekte als Quelle verwenden")
+    w["source"] = row.label("Source: –")
+    row.button("Use selection", take_selection, width=150, tooltip="Use the selected objects as the source")
 
-    g = win.group("Anzahl")
-    w["mode"] = g.choice("Modus", ["Feste Anzahl", "Länge einpassen"], 0, onChange=changed)
-    w["count"] = g.number("Anzahl (mit Original)", 5, min=1, max=MAX_COPIES + 1, decimals=0, onChange=changed)
-    w["length"] = g.number("Länge (m)", 20, min=0, max=100000, decimals=2, onChange=changed)
+    g = win.group("Count")
+    w["mode"] = g.choice("Mode", ["Fixed count", "Fit length"], 0, onChange=changed)
+    w["count"] = g.number("Count (with original)", 5, min=1, max=MAX_COPIES + 1, decimals=0, onChange=changed)
+    w["length"] = g.number("Length (m)", 20, min=0, max=100000, decimals=2, onChange=changed)
 
-    g = win.group("Versatz pro Schritt")
-    w["space"] = g.choice("Raum", ["Lokal (Objektachsen)", "Welt"], 0, onChange=changed)
-    w["use_const"] = g.checkbox("Konstanter Versatz (m)", False, onChange=changed)
+    g = win.group("Offset per step")
+    w["space"] = g.choice("Space", ["Local (object axes)", "World"], 0, onChange=changed)
+    w["use_const"] = g.checkbox("Constant offset (m)", False, onChange=changed)
     row = g.row()
     w["const"] = [row.number(a, 0, decimals=3, onChange=changed) for a in "XYZ"]
-    w["use_rel"] = g.checkbox("Relativer Versatz (× Objektgröße)", True, onChange=changed)
+    w["use_rel"] = g.checkbox("Relative offset (× object size)", True, onChange=changed)
     row = g.row()
     w["rel"] = [row.number(a, v, decimals=3, onChange=changed) for a, v in zip("XYZ", (1, 0, 0))]
 
-    g = win.group("Rotation und Skalierung pro Schritt")
+    g = win.group("Rotation and scale per step")
     row = g.row()
     w["rot"] = [row.number(a + " °", 0, min=-360, max=360, decimals=2, onChange=changed) for a in "XYZ"]
-    w["scale"] = g.number("Skalierung", 1, min=0.01, max=100, decimals=3, onChange=changed)
+    w["scale"] = g.number("Scale", 1, min=0.01, max=100, decimals=3, onChange=changed)
 
-    g = win.group("Platzierung")
-    w["terrain"] = g.checkbox("Auf Terrain setzen", False, onChange=changed)
-    w["keep_height"] = g.checkbox("Abstand des Originals zum Terrain beibehalten", False, onChange=changed)
-    w["group"] = g.checkbox("In Gruppe zusammenfassen", False, onChange=changed)
+    g = win.group("Placement")
+    w["terrain"] = g.checkbox("Place on terrain", False, onChange=changed)
+    w["keep_height"] = g.checkbox("Keep the distance of the original to the terrain", False, onChange=changed)
+    w["group"] = g.checkbox("Collect in a group", False, onChange=changed)
 
     w["info"] = win.label("")
 
     bar = win.footer()
-    w["live"] = bar.checkbox("Live-Vorschau", True, onChange=changed,
-                             tooltip="Jede Änderung, auch beim Ziehen, baut das Array sofort neu")
-    bar.button("Schließen", cancel_and_close, tooltip="Vorschau entfernen und Fenster schließen")
-    w["refresh"] = bar.button("Aktualisieren", regenerate, tooltip="Vorschau neu erzeugen (ohne Live-Vorschau)")
-    bar.button("Anwenden", apply, primary=True, tooltip="Kopien behalten; das Fenster bleibt für das nächste Array offen")
+    w["live"] = bar.checkbox("Live preview", True, onChange=changed,
+                             tooltip="Every change, even while dragging, rebuilds the array immediately")
+    bar.button("Close", cancel_and_close, tooltip="Remove the preview and close the window")
+    w["refresh"] = bar.button("Refresh", regenerate, tooltip="Rebuild the preview (without live preview)")
+    bar.button("Apply", apply, primary=True, tooltip="Keep the copies; the window stays open for the next array")
     w["refresh"].setEnabled(False)
 
     take_selection()

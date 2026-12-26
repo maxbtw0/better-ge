@@ -719,7 +719,7 @@ pub fn merge(inp: &MergeInput, ret: &Returned) -> MergeResult {
     if geometry_changed {
         if let MeshTrailer::Attachments(a) = &out.trailer {
             if !a.is_empty() {
-                warnings.push(format!("{}: vorberechnete Kollision entfernt (GIANTS Editor berechnet sie neu)", mesh.name));
+                warnings.push(t!("{}: precomputed collision removed (GIANTS Editor calculates it again)", mesh.name));
                 out.trailer = MeshTrailer::Attachments(Vec::new());
             }
         }

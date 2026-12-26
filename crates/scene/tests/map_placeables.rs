@@ -127,7 +127,7 @@ fn building_as_reference_or_copy_with_entry() {
     assert_eq!((m.map.placed_nodes().len(), m.map.placeable_entries().len()), (2, 3));
 
     let hut = m.dir.join("elsewhere/hut.xml");
-    assert!(m.map.place_placeable(&hut, Vec3::ZERO, 0.0, true).unwrap_err().to_string().contains("Mod"));
+    assert!(m.map.place_placeable(&hut, Vec3::ZERO, 0.0, true).unwrap_err().to_string().contains("mod"));
     assert_eq!(m.map.placed_nodes().len(), 2);
 }
 
@@ -155,7 +155,7 @@ fn missing_and_duplicate_ids_are_completed() {
     let barn = m.map.placed_nodes()[0].node;
     // Strg+D kopiert die uniqueId mit
     let at = m.map.world_matrix(barn).unwrap();
-    let copy = m.map.insert_placed("Duplizieren", &[PlacedCopies { source: barn, parent: None, after: Some(barn), matrices: vec![at] }]).unwrap()[0][0];
+    let copy = m.map.insert_placed("Duplicate", &[PlacedCopies { source: barn, parent: None, after: Some(barn), matrices: vec![at] }]).unwrap()[0][0];
     let other = m.map.duplicate_placeable(barn).unwrap();
     m.map.remove_user_attribute(other, "uniqueId").unwrap();
     let issues = m.map.check_placeables();
@@ -179,7 +179,7 @@ fn broken_entries_are_reported() {
         write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", ""));
     });
     let text = m.problems().join("\n");
-    for want in ["kein Eintrag", "nix.xml fehlt", "aiSplines „1“", "ist skaliert", "weg kommt mehrfach vor", "Zu weg gibt es kein Gebäude", "Eintrag 3 hat weder", "fehlt.xml fehlt", "keine gültige Position", "modDesc.xml nennt"] {
+    for want in ["no entry", "nix.xml missing", "aiSplines “1”", "is scaled", "weg exists several times", "weg", "has neither", "fehlt.xml missing", "no valid position", "does not name"] {
         assert!(text.contains(want), "{want} fehlt in\n{text}");
     }
     m.map.register_placeables().unwrap();
@@ -206,7 +206,7 @@ fn a_missing_file_is_created_and_saved() {
         std::fs::remove_file(root.join("map/config/placeables.xml")).unwrap();
         write(root.join("modDesc.xml"), &DESC.replace(" defaultPlaceablesXMLFilename=\"map/config/placeables.xml\"", ""));
     });
-    assert_eq!(m.problems(), ["Die Map hat Gebäude, aber keine placeables.xml"]);
+    assert_eq!(m.problems(), ["The map has buildings but no placeables.xml"]);
     assert_eq!(m.map.complete_placeables().unwrap(), Completed { ids: 0, entries: 1 });
     assert_eq!(m.problems(), Vec::<String>::new());
     assert!(m.map.is_modified());
@@ -294,7 +294,7 @@ const AUTHOR: &str = "    <author>Mia</author>\n";
 
 /// „Mod-Daten“: Autor eintragen.
 fn set_author(map: &mut MapDocument) {
-    map.edit_mod_desc("Autor", Some(1), |d| scene::mod_data::set_child_text(d, d.root(), "author", "Mia")).unwrap();
+    map.edit_mod_desc("Author", Some(1), |d| scene::mod_data::set_child_text(d, d.root(), "author", "Mia")).unwrap();
 }
 
 fn unregistered(name: &str) -> Mod {
@@ -359,7 +359,7 @@ fn failed_saving_keeps_the_changes() {
     m.map.register_placeables().unwrap();
     let file = m.dir.join("mod/map/config/placeables.xml");
     write(file.clone(), "<placeables/>");
-    assert!(m.map.save_xml_files().unwrap_err().to_string().contains("außerhalb"));
+    assert!(m.map.save_xml_files().unwrap_err().to_string().contains("outside"));
     assert!(!std::fs::read_to_string(m.dir.join("mod/modDesc.xml")).unwrap().contains("defaultPlaceables"), "auch die anderen Dateien nicht halb gespeichert");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "<placeables/>");
     assert_eq!(m.map.refresh_xml_files(), [file.clone()], "der Nutzer entscheidet");
@@ -430,9 +430,9 @@ fn undo_across_building_and_map_files() {
     let props = m.map.find_by_name("props").unwrap();
     let state = |m: &Mod| [m.map.placeable().unwrap().doc().write(), m.text(MapFile::Placeables), m.text(MapFile::Map), m.text(MapFile::ModDesc), m.map.document().write()];
     let steps: [&dyn Fn(&mut MapDocument); 7] = [
-        &|map| map.edit_placeable("Gruppe", |x, _| x.add_light_group()).map(drop).unwrap(),
+        &|map| map.edit_placeable("Group", |x, _| x.add_light_group()).map(drop).unwrap(),
         &|map| map.set_boundary(&[Vec2::ZERO, Vec2::X, Vec2::Y]).unwrap(),
-        &|map| map.edit_placeable("Lampe", |x, map| x.add_lamps(map, &[props], "lamp.xml", 1)).map(drop).unwrap(),
+        &|map| map.edit_placeable("Lamp", |x, map| x.add_lamps(map, &[props], "lamp.xml", 1)).map(drop).unwrap(),
         &set_author,
         // Nodes und Gebäude-XML in einem Schritt
         &|map| map.generate_real_lights(1, &Default::default(), |_| glam::Mat4::IDENTITY).map(drop).unwrap(),
@@ -461,7 +461,7 @@ fn undo_across_building_and_map_files() {
         }
     }
     // Ein Fehler in einer Transaktion nimmt Nodes, Gebäude-XML und Map-Dateien zurück
-    let r: Result<(), scene::SceneError> = m.map.with_transaction("Fehler", |map| {
+    let r: Result<(), scene::SceneError> = m.map.with_transaction("Error", |map| {
         steps[0](map);
         map.set_boundary(&[])?;
         map.insert_object(scene::InsertKind::TransformGroup)?;

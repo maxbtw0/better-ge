@@ -68,7 +68,7 @@ fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
         &base64::alphabet::STANDARD,
         base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
     );
-    Some(engine.decode(body.trim()).map_err(|e| ImportError::Invalid(format!("Eingebettete Daten: {e}"))))
+    Some(engine.decode(body.trim()).map_err(|e| ImportError::Invalid(t!("Embedded data: {e}"))))
 }
 
 fn percent_decode(s: &str) -> Vec<u8> {
@@ -99,13 +99,13 @@ fn file_name(uri: &str) -> String {
 fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
     let word = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
     if word(4) != Some(2) {
-        return invalid("Nur glTF 2.0 wird unterstützt");
+        return invalid(t!("Only glTF 2.0 is supported"));
     }
     let (mut json, mut bin) = (None, None);
     let mut at = 12;
     while let (Some(len), Some(kind)) = (word(at), word(at + 4)) {
         let Some(chunk) = (at + 8).checked_add(len as usize).and_then(|end| bytes.get(at + 8..end)) else {
-            return invalid("GLB-Datei ist unvollständig");
+            return invalid(t!("GLB file is incomplete"));
         };
         match kind {
             0x4e4f_534a if json.is_none() => json = Some(chunk),
@@ -114,7 +114,7 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
         }
         at += 8 + (len as usize).next_multiple_of(4);
     }
-    json.map(|j| (j, bin)).ok_or_else(|| ImportError::Invalid("GLB ohne JSON-Teil".into()))
+    json.map(|j| (j, bin)).ok_or_else(|| ImportError::Invalid(t!("GLB without JSON part").into()))
 }
 
 pub fn read(path: &Path) -> Result<Model> {
@@ -123,11 +123,11 @@ pub fn read(path: &Path) -> Result<Model> {
     let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
     let json: Value = serde_json::from_slice(text).map_err(|e| ImportError::Invalid(format!("glTF: {e}")))?;
     if !json["asset"]["version"].as_str().unwrap_or("2").starts_with('2') {
-        return invalid("Nur glTF 2.0 wird unterstützt");
+        return invalid(t!("Only glTF 2.0 is supported"));
     }
     let required: Vec<&str> = list(&json["extensionsRequired"]).iter().filter_map(Value::as_str).collect();
     if required.iter().any(|e| matches!(*e, "KHR_draco_mesh_compression" | "EXT_meshopt_compression" | "KHR_meshopt_compression")) {
-        return invalid("Die Geometrie ist komprimiert (Draco/Meshopt). Bitte in Blender öffnen und ohne Kompression exportieren.");
+        return invalid(t!("The geometry is compressed (Draco/Meshopt). Please open it in Blender and export it without compression."));
     }
     let mut r = Reader { path, json, buffers: Vec::new() };
     for (i, b) in list(&r.json["buffers"]).iter().enumerate() {
@@ -138,7 +138,7 @@ pub fn read(path: &Path) -> Result<Model> {
                 Some(data) => data?.into(),
                 None => {
                     let name = file_name(uri);
-                    let file = find_image(path, &[&name]).ok_or_else(|| ImportError::Invalid(format!("Datei fehlt neben der glTF: {name}")))?;
+                    let file = find_image(path, &[&name]).ok_or_else(|| ImportError::Invalid(t!("File missing next to the glTF: {name}")))?;
                     std::fs::read(&file).map_err(|source| ImportError::Io { path: file, source })?.into()
                 }
             },
@@ -147,10 +147,10 @@ pub fn read(path: &Path) -> Result<Model> {
     let mut model = Model::default();
     let unknown: Vec<String> = list(&r.json["extensionsRequired"]).iter().filter_map(Value::as_str).filter(|e| !SUPPORTED.contains(e)).map(String::from).collect();
     if !unknown.is_empty() {
-        model.warn(format!("Nicht unterstützte glTF-Erweiterungen: {}", unknown.join(", ")));
+        model.warn(t!("Unsupported glTF extensions: {}", unknown.join(", ")));
     }
     if !list(&r.json["animations"]).is_empty() {
-        model.warn("Animationen werden nicht übernommen");
+        model.warn(t!("Animations are not imported"));
     }
     r.images(&mut model);
     let maps = r.materials(&mut model);
@@ -199,7 +199,7 @@ impl Reader<'_> {
 
     /// Werte eines Accessors; ganze Zahlen mit `normalized` werden auf 0..1 bzw. −1..1 gebracht.
     fn accessor(&self, i: usize) -> Result<Data> {
-        self.try_accessor(i).ok_or_else(|| ImportError::Invalid(format!("glTF: Accessor {i} ist ungültig")))
+        self.try_accessor(i).ok_or_else(|| ImportError::Invalid(t!("glTF: accessor {i} is invalid")))
     }
 
     fn try_accessor(&self, i: usize) -> Option<Data> {
@@ -279,7 +279,7 @@ impl Reader<'_> {
             let bytes = bytes.get(start..start.checked_add(index(&a["count"])?.checked_mul(4)?)?)?;
             Some(bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect())
         };
-        read().ok_or_else(|| ImportError::Invalid(format!("glTF: Accessor {i} ist ungültig")))
+        read().ok_or_else(|| ImportError::Invalid(t!("glTF: accessor {i} is invalid")))
     }
 
     fn images(&self, model: &mut Model) {
@@ -343,19 +343,19 @@ impl Reader<'_> {
                 if UvSource::of(t) == source {
                     return Some(image);
                 }
-                model.warn(format!("{}: {what} liegt auf anderen UVs als die Grundfarbe und entfällt", out.name));
+                model.warn(t!("{}: {what} uses different UVs than the base color and is skipped", out.name));
                 None
             };
-            out.base_map = mapped(base, "Farbtextur");
-            out.normal_map = mapped(&m["normalTexture"], "Normal Map");
-            out.emissive_map = mapped(&m["emissiveTexture"], "Leuchttextur");
-            out.occlusion_map = mapped(&m["occlusionTexture"], "Verdeckung (AO)").map(|image| Channel { image, channel: 0, invert: false });
+            out.base_map = mapped(base, t!("Color texture"));
+            out.normal_map = mapped(&m["normalTexture"], t!("Normal Map"));
+            out.emissive_map = mapped(&m["emissiveTexture"], t!("Emissive texture"));
+            out.occlusion_map = mapped(&m["occlusionTexture"], t!("Occlusion (AO)")).map(|image| Channel { image, channel: 0, invert: false });
             if sg.is_object() {
-                if let Some(image) = mapped(gloss, "Glanztextur") {
+                if let Some(image) = mapped(gloss, t!("Gloss texture")) {
                     out.roughness = 1.0;
                     out.roughness_map = Some(Channel { image, channel: 3, invert: true });
                 }
-            } else if let Some(image) = mapped(mr, "Rauheit/Metall") {
+            } else if let Some(image) = mapped(mr, t!("Roughness/metalness")) {
                 out.roughness_map = Some(Channel { image, channel: 1, invert: false });
                 out.metallic_map = Some(Channel { image, channel: 2, invert: false });
             }
@@ -379,11 +379,11 @@ impl Reader<'_> {
         for p in primitives {
             let mode = p["mode"].as_u64().unwrap_or(4);
             if !(4..=6).contains(&mode) {
-                model.warn("Punkte und Linien werden nicht übernommen");
+                model.warn(t!("Points and lines are not imported"));
                 continue;
             }
             if !list(&p["targets"]).is_empty() {
-                model.warn("Formschlüssel (Morph Targets) werden nicht übernommen");
+                model.warn(t!("Shape keys (morph targets) are not imported"));
             }
             let attr = |name: &str| index(&p["attributes"][name]).map(|a| self.accessor(a)).transpose();
             let Some(pos) = attr("POSITION")? else { continue };
@@ -414,7 +414,7 @@ impl Reader<'_> {
             let source = material.map_or(UvSource::DEFAULT, |m| uv[m]);
             for t in tris.into_iter().filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]) {
                 if t.iter().any(|&v| v as usize >= pos.len()) {
-                    return invalid(format!("glTF: Mesh {} verweist auf fehlende Punkte", out.name));
+                    return invalid(t!("glTF: mesh {} refers to missing points", out.name));
                 }
                 out.tri_slot.push(slot as u32);
                 for v in t {
@@ -462,7 +462,7 @@ impl Reader<'_> {
         let mut stack: Vec<(usize, Mat4)> = roots.iter().rev().map(|&n| (n, Mat4::IDENTITY)).collect();
         while let Some((n, parent)) = stack.pop() {
             if world[n].is_some() {
-                return invalid(format!("glTF: Node {n} hat mehrere Eltern"));
+                return invalid(t!("glTF: node {n} has several parents"));
             }
             let m = parent * local(&nodes[n]);
             world[n] = Some(m);
@@ -500,7 +500,7 @@ impl Reader<'_> {
                 let mut mesh = *mesh;
                 if let Some(s) = index(&src["skin"]) {
                     if let Some(posed) = self.posed(&model.meshes[mesh], skin, s, &world, world[n].unwrap_or_default())? {
-                        model.warn("Skinning wird nicht übernommen, Figuren kommen in ihrer Ausgangspose");
+                        model.warn(t!("Skinning is not imported, characters come in their rest pose"));
                         model.meshes.push(posed);
                         mesh = model.meshes.len() - 1;
                     }

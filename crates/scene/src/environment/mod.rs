@@ -88,11 +88,11 @@ impl Weather {
 
     pub fn label(self) -> &'static str {
         match self {
-            Weather::Sun => "Sonnig",
-            Weather::Cloudy => "Bewölkt",
-            Weather::Rain => "Regen",
-            Weather::Hail => "Hagel",
-            Weather::Snow => "Schnee",
+            Weather::Sun => t!("Sunny"),
+            Weather::Cloudy => t!("Cloudy"),
+            Weather::Rain => t!("Rain"),
+            Weather::Hail => t!("Hail"),
+            Weather::Snow => t!("Snow"),
         }
     }
 
@@ -254,7 +254,7 @@ impl EnvironmentState {
         let resolve = |name: &str| crate::fields::config::resolve_config_path(paths, base, name);
         let (lighting, missing) = Lighting::read(xml.doc(), |name| Grading::read(&crate::document::load_xml(&resolve(name)).ok()?));
         self.lighting = lighting;
-        self.problems.extend(missing.iter().map(|m| format!("<{m}> fehlt in environment.xml, das Spiel erwartet es")));
+        self.problems.extend(missing.iter().map(|m| t!("<{m}> is missing in environment.xml, the game expects it")));
         self.probes = xml.probes().map(|(dir, times)| probe_files(&resolve(&dir), &times)).unwrap_or_default();
         self.xml = Some(xml);
         let has = |b: &Blend, kind| b.parts().iter().all(|(id, _)| id.is_empty() || self.xml.as_ref().is_some_and(|x| x.presets(kind).iter().any(|p| p == id)));
@@ -460,7 +460,7 @@ impl MapDocument {
                 }
                 Err(e) => st.problems.push(e.to_string()),
             },
-            None => st.problems.push("Keine environment.xml gefunden: Die Map-XML liegt nicht bei der i3d oder nennt keine <environment>".into()),
+            None => st.problems.push(t!("No environment.xml found: the map XML is not next to the i3d or names no <environment>").into()),
         }
         if st.xml.is_none() {
             let path = paths.resolve(Path::new(""), FALLBACK);
@@ -482,7 +482,7 @@ impl MapDocument {
                 xml.save(&paths)?;
                 Ok(path)
             }
-            _ => Err(crate::SceneError::Invalid("Die Map hat keine eigene environment.xml, die Werte lassen sich nicht speichern".into())),
+            _ => Err(crate::SceneError::Invalid(t!("The map has no environment.xml of its own, the values cannot be saved").into())),
         }
     }
 }

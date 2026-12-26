@@ -183,7 +183,7 @@ fn number_of_nodes(map: &MapDocument) -> usize {
 
 #[test]
 fn objects_are_placed_along_splines() {
-    const T: &str = "Objekte entlang Spline";
+    const T: &str = "Place Objects along Spline";
     let mut map = doc();
     setup(&mut map, "
 p = ge.findByName('parent')
@@ -196,11 +196,11 @@ ge.createObject('cube', 'kugel', None, (0, 0, -30))");
     let nodes = number_of_nodes(&map);
 
     open(&mut map, "Place Objects along Spline", HILL);
-    assert_eq!(status(T), "Splines und Objekte auswählen und „Aus Auswahl“ klicken");
+    assert_eq!(status(T), "Select splines and objects and click “From selection”");
     select(&mut map, &["weg"]);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
     select(&mut map, &["box"]);
-    click(&mut map, T, "Aus Auswahl", 1, HILL);
+    click(&mut map, T, "From selection", 1, HILL);
 
     // Standard: alle 10 m, Z in Laufrichtung, auf dem Terrain, eigene Größe (Welt: 1 × 1 × 4)
     let placed = children(&map, "weg_objects");
@@ -215,7 +215,7 @@ ge.createObject('cube', 'kugel', None, (0, 0, -30))");
 
     // Reine Lageänderung verschiebt nur; ein Schritt je Änderung
     let same = map.children(id(&map, "weg_objects"));
-    set(&mut map, T, "Seitenversatz (m)", 3.0, HILL);
+    set(&mut map, T, "Side offset (m)", 3.0, HILL);
     assert_eq!(map.children(id(&map, "weg_objects")), same);
     assert!(close(at(&children(&map, "weg_objects")[1]), Vec3::new(10.0, 5.0, 3.0)), "rechts von +X ist +Z");
     assert!(map.undo());
@@ -223,100 +223,100 @@ ge.createObject('cube', 'kugel', None, (0, 0, -30))");
     assert!(map.redo());
 
     // Beide Seiten, links umgedreht
-    set(&mut map, T, "Reihen", 1.0, HILL);
+    set(&mut map, T, "Rows", 1.0, HILL);
     let both = children(&map, "weg_objects");
     assert_eq!(both.len(), 20);
     assert!(close(at(&both[10]), Vec3::new(0.0, 0.0, -3.0)) && close(both[10].z_axis.truncate(), Vec3::X * -4.0), "{}", both[10]);
-    set(&mut map, T, "Reihen", 2.0, HILL);
+    set(&mut map, T, "Rows", 2.0, HILL);
     let zigzag = children(&map, "weg_objects");
     assert_eq!(zigzag.iter().map(|m| at(m).z.round() as i32).take(4).collect::<Vec<_>>(), [3, -3, 3, -3]);
-    set(&mut map, T, "Reihen", 0.0, HILL);
-    set(&mut map, T, "Seitenversatz (m)", 0.0, HILL);
+    set(&mut map, T, "Rows", 0.0, HILL);
+    set(&mut map, T, "Side offset (m)", 0.0, HILL);
 
     // Anzahl, Spline-Höhe und Restlänge
-    set(&mut map, T, "Höhe", 1.0, HILL);
-    set(&mut map, T, "Modus", 1.0, HILL);
-    assert!(!enabled(T, "Abstand (m)") && enabled(T, "Anzahl je Reihe"));
-    set(&mut map, T, "Anzahl je Reihe", 4.0, HILL);
+    set(&mut map, T, "Height", 1.0, HILL);
+    set(&mut map, T, "Mode", 1.0, HILL);
+    assert!(!enabled(T, "Spacing (m)") && enabled(T, "Count per row"));
+    set(&mut map, T, "Count per row", 4.0, HILL);
     let x = |map: &MapDocument, g: &str| children(map, g).iter().map(|m| at(m).x.round() as i32).collect::<Vec<_>>();
     assert_eq!(x(&map, "weg_objects"), [0, 30, 60, 90]);
     assert!((at(&children(&map, "weg_objects")[2]).y - 7.0).abs() < 1e-3);
-    set(&mut map, T, "Modus", 0.0, HILL);
-    set(&mut map, T, "Abstand (m)", 40.0, HILL);
+    set(&mut map, T, "Mode", 0.0, HILL);
+    set(&mut map, T, "Spacing (m)", 40.0, HILL);
     assert_eq!(x(&map, "weg_objects"), [0, 40, 80]);
-    set(&mut map, T, "Abstand anpassen, damit er genau aufgeht", 1.0, HILL);
+    set(&mut map, T, "Adjust the spacing so that it fits exactly", 1.0, HILL);
     assert_eq!(x(&map, "weg_objects"), [0, 45, 90]);
-    set(&mut map, T, "Abstand anpassen, damit er genau aufgeht", 0.0, HILL);
+    set(&mut map, T, "Adjust the spacing so that it fits exactly", 0.0, HILL);
 
     // Objekt an Objekt: 4 m lang + 1 m Lücke, der Pivot sitzt in der Mitte
-    set(&mut map, T, "Modus", 2.0, HILL);
-    set(&mut map, T, "Abstand (m)", 1.0, HILL);
+    set(&mut map, T, "Mode", 2.0, HILL);
+    set(&mut map, T, "Spacing (m)", 1.0, HILL);
     assert_eq!(x(&map, "weg_objects")[..3], [2, 7, 12]);
     assert_eq!(x(&map, "weg_objects").len(), 18);
-    set(&mut map, T, "Modus", 0.0, HILL);
-    set(&mut map, T, "Abstand (m)", 10.0, HILL);
+    set(&mut map, T, "Mode", 0.0, HILL);
+    set(&mut map, T, "Spacing (m)", 10.0, HILL);
 
     // Zufall: gleicher Startwert = gleiches Ergebnis
-    for (name, v) in [("Abstand (%)", 50.0), ("Versatz (± m)", 2.0), ("Drehung (± °)", 180.0), ("Größe von", 0.5), ("bis", 2.0)] {
+    for (name, v) in [("Spacing (%)", 50.0), ("Offset (± m)", 2.0), ("Rotation (± °)", 180.0), ("Size from", 0.5), ("to", 2.0)] {
         set(&mut map, T, name, v, HILL);
     }
     let random = children(&map, "weg_objects");
     assert!(random.iter().any(|m| at(m).z.abs() > 0.2) && random.iter().all(|m| at(m).z.abs() <= 2.0));
     assert!(random.iter().all(|m| (0.499..=2.001).contains(&m.y_axis.truncate().length())));
-    set(&mut map, T, "Startwert", 2.0, HILL);
+    set(&mut map, T, "Seed", 2.0, HILL);
     assert_ne!(children(&map, "weg_objects"), random);
-    set(&mut map, T, "Startwert", 1.0, HILL);
+    set(&mut map, T, "Seed", 1.0, HILL);
     assert_eq!(children(&map, "weg_objects"), random);
-    for (name, v) in [("Abstand (%)", 0.0), ("Versatz (± m)", 0.0), ("Drehung (± °)", 0.0), ("Größe von", 1.0), ("bis", 1.0), ("Höhe", 0.0)] {
+    for (name, v) in [("Spacing (%)", 0.0), ("Offset (± m)", 0.0), ("Rotation (± °)", 0.0), ("Size from", 1.0), ("to", 1.0), ("Height", 0.0)] {
         set(&mut map, T, name, v, HILL);
     }
 
     // Geschlossen: kein doppeltes Objekt am Anfang; außerhalb des Terrains nichts; zwei Quellen abwechselnd
     select(&mut map, &["ring", "hinaus"]);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
     assert_eq!(children(&map, "ring_objects").len(), 8);
     assert_eq!(x(&map, "hinaus_objects"), [90, 100]);
-    assert!(status(T).ends_with("an 2 Spline(s), 2 außerhalb des Terrains ausgelassen"), "{}", status(T));
+    assert!(status(T).ends_with("on 2 spline(s), 2 outside the terrain skipped"), "{}", status(T));
     assert!(map.find_by_name("weg_objects").is_none(), "alte Vorschau ist weg");
     select(&mut map, &["kugel", "box"]);
-    click(&mut map, T, "Aus Auswahl", 1, HILL);
+    click(&mut map, T, "From selection", 1, HILL);
     let kinds = map.children(id(&map, "ring_objects")).iter().map(|&n| map.name(n)).collect::<Vec<_>>();
     assert_eq!(kinds.iter().filter(|n| *n == "kugel").count(), 4, "{kinds:?}");
 
     // Anwenden behält das Ergebnis, danach baut das Fenster nichts mehr um
-    assert_eq!(click(&mut map, T, "Anwenden", 0, HILL), ["10 Objekt(e) angelegt."]);
+    assert_eq!(click(&mut map, T, "Apply", 0, HILL), ["10 object(s) created."]);
     let done = number_of_nodes(&map);
-    set(&mut map, T, "Abstand (m)", 5.0, HILL);
+    set(&mut map, T, "Spacing (m)", 5.0, HILL);
     assert_eq!(number_of_nodes(&map), done);
 
     // Ohne Live-Vorschau ist ein ganzer Durchgang ein Undo-Schritt
     while map.undo() {}
     assert_eq!(map.document().write(), start);
     map.clear_history();
-    set(&mut map, T, "Live-Vorschau", 0.0, HILL);
+    set(&mut map, T, "Live preview", 0.0, HILL);
     select(&mut map, &["weg", "box"]);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
-    click(&mut map, T, "Aus Auswahl", 1, HILL);
-    set(&mut map, T, "Abstand (m)", 30.0, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
+    click(&mut map, T, "From selection", 1, HILL);
+    set(&mut map, T, "Spacing (m)", 30.0, HILL);
     assert_eq!(number_of_nodes(&map), nodes);
-    assert_eq!(click(&mut map, T, "Anwenden", 0, HILL), ["4 Objekt(e) angelegt."]);
+    assert_eq!(click(&mut map, T, "Apply", 0, HILL), ["4 object(s) created."]);
     assert!(map.undo() && !map.can_undo());
     assert_eq!(map.document().write(), start);
 
     // Schließen verwirft die Vorschau
-    set(&mut map, T, "Live-Vorschau", 1.0, HILL);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
+    set(&mut map, T, "Live preview", 1.0, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
     select(&mut map, &["weg", "box"]);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
-    click(&mut map, T, "Aus Auswahl", 1, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
+    click(&mut map, T, "From selection", 1, HILL);
     assert!(number_of_nodes(&map) > nodes);
-    click(&mut map, T, "Schließen", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     assert_eq!(map.document().write(), start);
 }
 
 #[test]
 fn fences_span_from_post_to_post() {
-    const T: &str = "Zaun und Stromleitung";
+    const T: &str = "Fence and Power Line";
     let mut map = doc();
     setup(&mut map, "
 p = ge.findByName('parent')
@@ -330,7 +330,7 @@ draht = ge.createObject('cube', 'draht', None, (0, 0, -30)); ge.setScale(draht, 
     let start = map.document().write();
     select(&mut map, &["post", "draht", "zaun"]);
     open(&mut map, "Fence and Power Line", HILL);
-    assert_eq!(status(T), "Vorschau: 8 Pfosten, 14 Feld(er)", "20 m, 3 m Abstand auf 2,86 m angepasst, zwei Drähte");
+    assert_eq!(status(T), "Preview: 8 post(s), 14 panel(s)", "20 m, 3 m Abstand auf 2,86 m angepasst, zwei Drähte");
 
     // Jeder Draht reicht genau von Befestigung zu Befestigung
     let ends = |map: &MapDocument| {
@@ -358,47 +358,47 @@ draht = ge.createObject('cube', 'draht', None, (0, 0, -30)); ge.setScale(draht, 
     assert!(close(at(&posts[0]), Vec3::ZERO) && close(at(&posts[7]), Vec3::new(10.0, 5.0, 10.0)));
 
     // Pfosten genau auf die Ecke, dort in Winkelhalbierende
-    set(&mut map, T, "Pfosten auf jeden Spline-Punkt", 1.0, HILL);
+    set(&mut map, T, "Post on every spline point", 1.0, HILL);
     let corner = children(&map, "posts").into_iter().find(|m| close(at(m), Vec3::new(10.0, 5.0, 0.0))).expect("Pfosten auf der Ecke");
     assert!(close(corner.z_axis.truncate().normalize(), Vec3::new(1.0, 0.0, 1.0).normalize()), "{corner}");
-    set(&mut map, T, "Pfosten neigen (± °)", 10.0, HILL);
+    set(&mut map, T, "Tilt posts (± °)", 10.0, HILL);
     check(&map, 6);
-    set(&mut map, T, "Pfosten neigen (± °)", 0.0, HILL);
+    set(&mut map, T, "Tilt posts (± °)", 0.0, HILL);
 
     // Fester Abstand: das letzte Feld ist kürzer und reicht trotzdem bis zum Ende
-    set(&mut map, T, "Pfosten auf jeden Spline-Punkt", 0.0, HILL);
-    set(&mut map, T, "Abstand anpassen, damit er genau aufgeht", 0.0, HILL);
-    assert_eq!(status(T), "Vorschau: 8 Pfosten, 14 Feld(er)");
+    set(&mut map, T, "Post on every spline point", 0.0, HILL);
+    set(&mut map, T, "Adjust the spacing so that it fits exactly", 0.0, HILL);
+    assert_eq!(status(T), "Preview: 8 post(s), 14 panel(s)");
     assert!(close(at(&children(&map, "posts")[1]), Vec3::new(3.0, 1.5, 0.0)));
     check(&map, 7);
 
     // Stufen: Felder waagerecht
-    set(&mut map, T, "Am Hang", 1.0, HILL);
+    set(&mut map, T, "On slopes", 1.0, HILL);
     assert!(ends(&map).iter().all(|e| (e.0.y - e.1.y).abs() < 1e-3));
-    set(&mut map, T, "Am Hang", 0.0, HILL);
+    set(&mut map, T, "On slopes", 0.0, HILL);
 
     // Feste Höhe: nur ein Draht je Feld
-    set(&mut map, T, "Befestigung", 1.0, HILL);
-    set(&mut map, T, "Höhe am Pfosten (m)", 4.0, HILL);
-    assert_eq!(status(T), "Vorschau: 8 Pfosten, 7 Feld(er)");
+    set(&mut map, T, "Attachment", 1.0, HILL);
+    set(&mut map, T, "Height on the post (m)", 4.0, HILL);
+    assert_eq!(status(T), "Preview: 8 post(s), 7 panel(s)");
     assert!(ends(&map).iter().all(|e| (e.0.y - 0.5 * e.0.x - 4.0).abs() < 1e-2), "{:?}", ends(&map));
-    set(&mut map, T, "Befestigung", 0.0, HILL);
+    set(&mut map, T, "Attachment", 0.0, HILL);
 
     // Geschlossen: das letzte Feld führt zum ersten Pfosten
     select(&mut map, &["ring"]);
-    set(&mut map, T, "Abstand anpassen, damit er genau aufgeht", 1.0, HILL);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
-    assert_eq!(status(T), "Vorschau: 13 Pfosten, 26 Feld(er)");
+    set(&mut map, T, "Adjust the spacing so that it fits exactly", 1.0, HILL);
+    click(&mut map, T, "From selection", 0, HILL);
+    assert_eq!(status(T), "Preview: 13 post(s), 26 panel(s)");
     check(&map, 13);
 
-    assert_eq!(click(&mut map, T, "Anwenden", 0, HILL), ["13 Pfosten und 26 Feld(er) angelegt."]);
+    assert_eq!(click(&mut map, T, "Apply", 0, HILL), ["13 post(s) and 26 panel(s) created."]);
     while map.undo() {}
     assert_eq!(map.document().write(), start);
 }
 
 #[test]
 fn parallel_splines_follow_their_source() {
-    const T: &str = "Paralleler Spline";
+    const T: &str = "Parallel Spline";
     let mut map = doc();
     setup(&mut map, "
 p = ge.findByName('parent')
@@ -415,24 +415,24 @@ ge.createSpline([(0, 0, 40), (10, 0, 40), (10, 0, 50), (0, 0, 50)], 'ring', clos
     let same = |a: Vec<Vec3>, b: &[[f32; 3]]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close(*a, (*b).into())), "{a:?} statt {b:?}");
     same(points(&map, "ecke_right"), &[[0.0, 2.0, 3.0], [17.0, 2.0, 3.0], [17.0, 2.0, 20.0]]);
     let node = id(&map, "ecke_right");
-    set(&mut map, T, "Abstand (m)", 1.0, HILL);
+    set(&mut map, T, "Distance (m)", 1.0, HILL);
     assert_eq!(id(&map, "ecke_right"), node, "nur verschoben");
-    set(&mut map, T, "Seite", 2.0, HILL);
-    set(&mut map, T, "Laufrichtung", 2.0, HILL);
+    set(&mut map, T, "Side", 2.0, HILL);
+    set(&mut map, T, "Direction", 2.0, HILL);
     same(points(&map, "ecke_left"), &[[21.0, 2.0, 20.0], [21.0, 2.0, -1.0], [0.0, 2.0, -1.0]]);
-    set(&mut map, T, "Höhe", 1.0, HILL);
-    set(&mut map, T, "Höhenversatz (m)", 0.5, HILL);
+    set(&mut map, T, "Height", 1.0, HILL);
+    set(&mut map, T, "Height offset (m)", 0.5, HILL);
     same(points(&map, "ecke_right"), &[[0.0, 0.5, 1.0], [19.0, 10.0, 1.0], [19.0, 10.0, 20.0]]);
-    set(&mut map, T, "Anzahl je Seite", 2.0, HILL);
-    assert_eq!(status(T), "Vorschau: 4 Spline(s)");
+    set(&mut map, T, "Count per side", 2.0, HILL);
+    assert_eq!(status(T), "Preview: 4 spline(s)");
     assert!(map.find_by_name("ecke_left2").is_some());
-    set(&mut map, T, "Anzahl je Seite", 1.0, HILL);
-    set(&mut map, T, "Abstand (m)", 6.0, HILL);
+    set(&mut map, T, "Count per side", 1.0, HILL);
+    set(&mut map, T, "Distance (m)", 6.0, HILL);
     select(&mut map, &["ring"]);
-    click(&mut map, T, "Aus Auswahl", 0, HILL);
-    assert_eq!(status(T), "Vorschau: 1 Spline(s), 1 ohne Platz bei diesem Abstand");
+    click(&mut map, T, "From selection", 0, HILL);
+    assert_eq!(status(T), "Preview: 1 spline(s), 1 without room at this distance");
     assert!(map.spline(id(&map, "ring_left")).unwrap().is_closed());
-    assert_eq!(click(&mut map, T, "Anwenden", 0, HILL), ["1 Spline(s) angelegt."]);
+    assert_eq!(click(&mut map, T, "Apply", 0, HILL), ["1 spline(s) created."]);
     while map.undo() {}
     assert_eq!(map.document().write(), start);
 }
@@ -446,7 +446,7 @@ fn height(map: &MapDocument, x: i32, z: i32) -> f32 {
 
 #[test]
 fn terrain_follows_the_spline_and_fades_out() {
-    const T: &str = "Gelände an Spline";
+    const T: &str = "Terrain Height by Spline";
     let (dir, mut map) = terrain_map("height");
     setup(&mut map, "
 p = ge.findByName('parent')
@@ -455,14 +455,14 @@ ge.createSpline([(0, 9, 20), (0.2, 9, 20)], 'kurz', linear=True)
 ge.createSpline([(500, 9, 20), (600, 9, 20)], 'fern', linear=True)");
     open(&mut map, "Terrain Height by Spline", None);
     map.selection.clear();
-    assert_eq!(click(&mut map, T, "Anpassen", 0, None), ["Keine Spline ausgewählt."]);
+    assert_eq!(click(&mut map, T, "Adjust", 0, None), ["No spline selected."]);
     select(&mut map, &["fern"]);
-    assert_eq!(click(&mut map, T, "Anpassen", 0, None), ["1 Spline(s) liegen außerhalb des Terrains und werden übergangen."]);
+    assert_eq!(click(&mut map, T, "Adjust", 0, None), ["1 spline(s) lie outside the terrain and are skipped."]);
     assert!(!map.can_undo());
 
     select(&mut map, &["weg", "fern"]);
-    set(&mut map, T, "Höhenversatz (m)", -1.0, None);
-    click(&mut map, T, "Anpassen", 0, None);
+    set(&mut map, T, "Height offset (m)", -1.0, None);
+    click(&mut map, T, "Adjust", 0, None);
     for x in -20..=20 {
         for z in -3..=3 {
             assert!((height(&map, x, z) - (11.0 + x as f32 * 0.1)).abs() < 0.01, "{x}/{z}: {}", height(&map, x, z));
@@ -479,21 +479,21 @@ ge.createSpline([(500, 9, 20), (600, 9, 20)], 'fern', linear=True)");
     assert!(map.heightmap().unwrap().data.iter().all(|&v| v == 0));
 
     // Nur absenken ändert flaches Gelände unter der Spline nicht; sehr kurze Splines wirken
-    set(&mut map, T, "Wirkung", 2.0, None);
-    assert_eq!(click(&mut map, T, "Anpassen", 0, None)[1], "Gelände an 1 Spline(s) angepasst: 0 Punkt(e) geändert");
-    set(&mut map, T, "Wirkung", 1.0, None);
-    set(&mut map, T, "Breite (m)", 0.0, None);
-    set(&mut map, T, "Übergang je Seite (m)", 0.0, None);
-    set(&mut map, T, "Höhenversatz (m)", 0.0, None);
+    set(&mut map, T, "Effect", 2.0, None);
+    assert_eq!(click(&mut map, T, "Adjust", 0, None)[1], "Terrain adjusted on 1 spline(s): 0 point(s) changed");
+    set(&mut map, T, "Effect", 1.0, None);
+    set(&mut map, T, "Width (m)", 0.0, None);
+    set(&mut map, T, "Transition per side (m)", 0.0, None);
+    set(&mut map, T, "Height offset (m)", 0.0, None);
     select(&mut map, &["kurz"]);
-    click(&mut map, T, "Anpassen", 0, None);
+    click(&mut map, T, "Adjust", 0, None);
     assert!((height(&map, 0, 20) - 9.0).abs() < 0.01, "{}", height(&map, 0, 20));
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn textures_are_painted_in_the_middle_and_on_the_edges() {
-    const T: &str = "An Spline malen";
+    const T: &str = "Paint by Spline";
     let (dir, mut map) = terrain_map("texture");
     // Kehre mit 4 m Radius
     setup(&mut map, "
@@ -510,14 +510,14 @@ ge.createSpline([(-20, 0, 0), (-5, 0, 0), (10, 0, 0)] + bend + [(10, 0, 8), (-5,
         scene::spline::Curve::of(map.spline(n).unwrap(), |p| m.transform_point3(p))
     };
     // Mitte sand (6 m), Ränder mud (2 m), kein Ausfransen
-    set_nth(&mut map, T, "Textur", 0, 1.0, None);
-    set(&mut map, T, "Breite (m)", 6.0, None);
-    assert!(!enabled(T, "Breite je Seite (m)") && !enabled(T, "Zustand") && !enabled(T, "Dichte (%)"));
-    set(&mut map, T, "Ränder malen", 1.0, None);
-    set_nth(&mut map, T, "Textur", 1, 2.0, None);
-    assert!(enabled(T, "Breite je Seite (m)"));
-    assert!(!enabled(T, "Anteil (%)"));
-    click(&mut map, T, "Ausführen", 0, None);
+    set_nth(&mut map, T, "Texture", 0, 1.0, None);
+    set(&mut map, T, "Width (m)", 6.0, None);
+    assert!(!enabled(T, "Width per side (m)") && !enabled(T, "State") && !enabled(T, "Density (%)"));
+    set(&mut map, T, "Paint edges", 1.0, None);
+    set_nth(&mut map, T, "Texture", 1, 2.0, None);
+    assert!(enabled(T, "Width per side (m)"));
+    assert!(!enabled(T, "Share (%)"));
+    click(&mut map, T, "Run", 0, None);
     for i in 0..64 * 64 {
         let (x, z) = ((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5);
         // Vor dem Anfang und hinter dem Ende ist der Streifen gerade abgeschnitten
@@ -531,28 +531,28 @@ ge.createSpline([(-20, 0, 0), (-5, 0, 0), (10, 0, 0)] + bend + [(10, 0, 8), (-5,
     assert!(layers(&map).iter().all(|&l| l == 0));
 
     // Beimischung: nur Mitte, etwa der gewünschte Anteil, mit gleichem Startwert wiederholbar
-    set(&mut map, T, "Ränder malen", 0.0, None);
-    set_nth(&mut map, T, "Beimischung", 0, 3.0, None);
-    set_nth(&mut map, T, "Anteil (%)", 0, 40.0, None);
-    set(&mut map, T, "Fleckgröße (m)", 0.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Paint edges", 0.0, None);
+    set_nth(&mut map, T, "Admixture", 0, 3.0, None);
+    set_nth(&mut map, T, "Share (%)", 0, 40.0, None);
+    set(&mut map, T, "Patch size (m)", 0.0, None);
+    click(&mut map, T, "Run", 0, None);
     let mixed = layers(&map);
     let n = |l: usize| mixed.iter().filter(|&&x| x == l).count() as f32;
     let share = n(2) / (n(1) + n(2));
     assert!((share - 0.4).abs() < 0.07 && n(1) + n(2) > 300.0, "{share}");
     assert!(map.undo());
-    click(&mut map, T, "Ausführen", 0, None);
+    click(&mut map, T, "Run", 0, None);
     assert_eq!(layers(&map), mixed);
     assert!(map.undo());
-    set(&mut map, T, "Startwert", 77.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Seed", 77.0, None);
+    click(&mut map, T, "Run", 0, None);
     assert_ne!(layers(&map), mixed);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn foliage_and_info_layers_are_painted_and_removed() {
-    const T: &str = "An Spline malen (Foliage)";
+    const T: &str = "Paint by Spline (Foliage)";
     let (dir, mut map) = terrain_map("foliage");
     setup(&mut map, "
 ge.createSpline([(-20, 0, 0), (20, 0, 0)], 'weg', ge.findByName('parent'), linear=True)
@@ -561,52 +561,52 @@ ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
     select(&mut map, &["weg"]);
     let mut script = builtin_scripts().into_iter().find(|s| s.name == "Paint by Spline").unwrap();
     // Ein anderer Test benutzt den echten Titel gleichzeitig
-    script.source = script.source.replace("An Spline malen", T);
+    script.source = script.source.replace("Paint by Spline", T);
     run(&script, Context { map: &mut map, terrain_height: None }).unwrap();
-    set(&mut map, T, "Aktion", 1.0, None);
-    assert!(!enabled(T, "Textur") && enabled(T, "Zustand"));
+    set(&mut map, T, "Action", 1.0, None);
+    assert!(!enabled(T, "Texture") && enabled(T, "State"));
     let foliage = |map: &mut MapDocument, x: f32, z: f32| map.plane_value_at(5, x, z).unwrap().unwrap();
     let (bush, fern) = (3 | 5 << 2, 2 | 4 << 2);
 
     // Farn 4 m breit mit 1 m Aussparung, Felder bleiben frei
     set(&mut map, T, "Foliage", 1.0, None);
-    set(&mut map, T, "Zustand", 4.0, None);
-    set(&mut map, T, "Mitte aussparen (m)", 1.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "State", 4.0, None);
+    set(&mut map, T, "Leave out the middle (m)", 1.0, None);
+    click(&mut map, T, "Run", 0, None);
     for (x, z, want) in [(0.1, 0.1, bush), (0.1, 0.9, fern), (0.1, -1.9, fern), (0.1, 2.1, bush), (15.1, 1.1, bush), (-19.9, 1.1, fern), (-20.1, 1.1, bush)] {
         assert_eq!(foliage(&mut map, x, z), want, "{x}/{z}");
     }
     // Typ löschen trifft nur Farn
-    set(&mut map, T, "Breite (m)", 8.0, None);
-    set(&mut map, T, "Aktion", 2.0, None);
-    assert!(!enabled(T, "Zustand"));
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Width (m)", 8.0, None);
+    set(&mut map, T, "Action", 2.0, None);
+    assert!(!enabled(T, "State"));
+    click(&mut map, T, "Run", 0, None);
     assert_eq!((foliage(&mut map, 0.1, 0.9), foliage(&mut map, 0.1, 3.1)), (0, bush));
     // Alles löschen, nur rechts (+Z)
-    set(&mut map, T, "Aktion", 3.0, None);
-    set(&mut map, T, "Seite", 2.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Action", 3.0, None);
+    set(&mut map, T, "Side", 2.0, None);
+    click(&mut map, T, "Run", 0, None);
     assert_eq!((foliage(&mut map, 0.1, 3.1), foliage(&mut map, 0.1, -3.1)), (0, bush));
     assert!(map.undo() && map.undo() && map.undo() && !map.can_undo(), "je Klick ein Schritt");
     assert_eq!(foliage(&mut map, 0.1, 0.9), bush);
 
     // Info-Layer: Vorgabe setzt den Wert, die übrigen Kanäle bleiben
     exec(&mut map, "ge.setDataPlaneValue('plants', 0.1, 1.1, 0x81)");
-    set(&mut map, T, "Aktion", 4.0, None);
-    set(&mut map, T, "Vorgabe", 1.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Action", 4.0, None);
+    set(&mut map, T, "Preset", 1.0, None);
+    click(&mut map, T, "Run", 0, None);
     assert_eq!((map.plane_value_at(2, 0.1, 1.1).unwrap(), map.plane_value_at(2, 0.1, -1.1).unwrap()), (Some(0x82), Some(0)));
-    set(&mut map, T, "Aktion", 5.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Action", 5.0, None);
+    click(&mut map, T, "Run", 0, None);
     assert_eq!(map.plane_value_at(2, 0.1, 1.1).unwrap(), Some(0x80));
 
     // Dichte
-    set(&mut map, T, "Aktion", 1.0, None);
-    set(&mut map, T, "Seite", 0.0, None);
-    set(&mut map, T, "Mitte aussparen (m)", 0.0, None);
-    set(&mut map, T, "Dichte (%)", 50.0, None);
-    set(&mut map, T, "Fleckgröße (m)", 0.0, None);
-    click(&mut map, T, "Ausführen", 0, None);
+    set(&mut map, T, "Action", 1.0, None);
+    set(&mut map, T, "Side", 0.0, None);
+    set(&mut map, T, "Leave out the middle (m)", 0.0, None);
+    set(&mut map, T, "Density (%)", 50.0, None);
+    set(&mut map, T, "Patch size (m)", 0.0, None);
+    click(&mut map, T, "Run", 0, None);
     let hits = (0..32 * 120).filter(|i| foliage(&mut map, -19.9 + (i % 120) as f32 * 0.25, -3.9 + (i / 120) as f32 * 0.25) == fern).count();
     assert!((hits as f32 / 3840.0 - 0.5).abs() < 0.04, "{hits}");
     let _ = std::fs::remove_dir_all(dir);
@@ -616,7 +616,7 @@ ge.fillFoliage('bush', [(-30, -30), (30, -30), (30, 30), (-30, 30)], 5)");
 
 #[test]
 fn nodes_are_renamed_with_numbers() {
-    const T: &str = "Nummeriert umbenennen";
+    const T: &str = "Rename Numbered";
     let mut map = doc();
     setup(&mut map, "
 a, b = ge.createTransformGroup('a'), ge.createTransformGroup('b')
@@ -625,26 +625,26 @@ ge.createTransformGroup('w', b)");
     let names = |map: &MapDocument, n: &str| map.children(id(map, n)).iter().map(|&c| map.name(c)).collect::<Vec<_>>();
     select(&mut map, &["a"]);
     open(&mut map, "Rename Numbered", None);
-    assert_eq!(status(T), "3 Objekt(e), z. B. lightNode001");
-    assert_eq!(click(&mut map, T, "Umbenennen", 0, None), ["3 Objekt(e) umbenannt"]);
+    assert_eq!(status(T), "3 object(s), e.g. lightNode001");
+    assert_eq!(click(&mut map, T, "Rename", 0, None), ["3 object(s) renamed"]);
     assert_eq!(names(&map, "a"), ["lightNode001", "lightNode002", "lightNode003"]);
     assert!(map.undo() && !map.can_undo());
     assert_eq!(names(&map, "a"), ["x", "y", "z"]);
 
     select(&mut map, &["b", "a"]);
-    type_text(&mut map, T, "Vorsatz", "lampe_");
-    type_text(&mut map, T, "Nachsatz", "_L");
-    set(&mut map, T, "Stellen", 1.0, None);
-    set(&mut map, T, "Erste Nummer", 9.0, None);
-    click(&mut map, T, "Umbenennen", 0, None);
+    type_text(&mut map, T, "Prefix", "lampe_");
+    type_text(&mut map, T, "Suffix", "_L");
+    set(&mut map, T, "Digits", 1.0, None);
+    set(&mut map, T, "First number", 9.0, None);
+    click(&mut map, T, "Rename", 0, None);
     assert_eq!((names(&map, "a"), names(&map, "b")), (vec!["lampe_9_L".into(), "lampe_10_L".into(), "lampe_11_L".into()], vec!["lampe_12_L".to_string()]));
-    set(&mut map, T, "Ziel", 0.0, None);
-    set(&mut map, T, "Reihenfolge", 1.0, None);
+    set(&mut map, T, "Target", 0.0, None);
+    set(&mut map, T, "Order", 1.0, None);
     let b = id(&map, "b");
-    click(&mut map, T, "Umbenennen", 0, None);
+    click(&mut map, T, "Rename", 0, None);
     assert_eq!(map.name(b), "lampe_9_L", "Auswahlreihenfolge");
     map.selection.clear();
-    assert_eq!(click(&mut map, T, "Umbenennen", 0, None), ["Nichts zum Umbenennen ausgewählt"]);
+    assert_eq!(click(&mut map, T, "Rename", 0, None), ["Nothing to rename selected"]);
 }
 
 /// Jedes mitgelieferte Fenster folgt dem Fenster-Stil: Inhalt in Gruppen, Fußleiste mit genau einer Hauptaktion
@@ -664,7 +664,7 @@ fn windows_have_groups_and_one_primary_action() {
             assert!(kinds.iter().all(ok), "{}: lose Widgets {kinds:?}", w.title);
             let footer = w.widgets.iter().find(|x| x.kind == WidgetKind::Footer).expect("Fußleiste");
             let buttons: Vec<(&str, bool)> = footer.children.iter().filter_map(|&c| if let WidgetKind::Button { text, primary } = &w.widgets[c].kind { Some((text.as_str(), *primary)) } else { None }).collect();
-            assert_eq!(buttons[0].0, "Schließen", "{}", w.title);
+            assert_eq!(buttons[0].0, "Close", "{}", w.title);
             assert_eq!(buttons.iter().map(|b| b.1).collect::<Vec<_>>(), (1..=buttons.len()).map(|i| i == buttons.len()).collect::<Vec<_>>(), "{}", w.title);
         });
     }
@@ -679,7 +679,7 @@ fn points(map: &MapDocument, name: &str) -> Vec<[f32; 3]> {
 
 #[test]
 fn splines_are_aligned_with_a_preview_that_can_be_discarded() {
-    const T: &str = "Spline an Kollision ausrichten";
+    const T: &str = "Align Spline to Collision";
     let mut map = doc();
     setup(&mut map, "
 ge.createSpline([(0, 1, 0), (10, 5, 0), (20, 10.05, 0), (300, 0, 0)], 'fahrspur', ge.findByName('parent'), linear=True)
@@ -692,23 +692,23 @@ box = ge.createObject('cube', 'bruecke', None, (0, 0.5, 0)); ge.setRigidBody(box
     select(&mut map, &["fahrspur"]);
     open(&mut map, "Align Spline to Collision", HILL);
     // Punkt 1 liegt schon auf der Brücke, 3 in der Toleranz, 4 außerhalb des Geländes
-    assert_eq!(status(T), "Vorschau: 0 von 4 Punkt(en) verschoben, 1 ohne Kollision im Suchbereich");
-    set(&mut map, T, "Toleranz (m)", 0.0, HILL);
-    set(&mut map, T, "Abstand (m)", 0.5, HILL);
+    assert_eq!(status(T), "Preview: 0 of 4 point(s) moved, 1 without collision in the search range");
+    set(&mut map, T, "Tolerance (m)", 0.0, HILL);
+    set(&mut map, T, "Distance (m)", 0.5, HILL);
     let y: Vec<f32> = world(&map).iter().map(|p| (p.y * 1e3).round() / 1e3).collect();
     assert_eq!(y, [1.5, 5.5, 10.5, 0.0]);
     // Jede Änderung rechnet ab dem Original
-    set(&mut map, T, "Ausrichten an", 1.0, HILL);
+    set(&mut map, T, "Align to", 1.0, HILL);
     let y: Vec<f32> = world(&map).iter().map(|p| (p.y * 1e3).round() / 1e3).collect();
     assert_eq!(y, [1.5, 5.0, 10.05, 0.0]);
-    click(&mut map, T, "Schließen", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     assert_eq!(points(&map, "fahrspur"), start, "Vorschau ist bitgenau weg");
 
     open(&mut map, "Align Spline to Collision", HILL);
-    set(&mut map, T, "Abstand (m)", 0.5, HILL);
-    click(&mut map, T, "Anwenden", 0, HILL);
+    set(&mut map, T, "Distance (m)", 0.5, HILL);
+    click(&mut map, T, "Apply", 0, HILL);
     let after = points(&map, "fahrspur");
-    click(&mut map, T, "Schließen", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     assert_eq!(points(&map, "fahrspur"), after);
     assert_ne!(after, start);
     while map.undo() {}
@@ -717,21 +717,21 @@ box = ge.createObject('cube', 'bruecke', None, (0, 0.5, 0)); ge.setRigidBody(box
 
 #[test]
 fn closing_the_window_by_its_x_discards_the_simplified_preview() {
-    const T: &str = "Spline vereinfachen";
+    const T: &str = "Simplify Spline";
     let mut map = doc();
     setup(&mut map, "ge.createSpline([(i, 0, 0.02 * i * i) for i in range(101)], 'alt')");
     let start = points(&map, "alt");
     select(&mut map, &["alt"]);
     open(&mut map, "Simplify Spline", None);
     assert!(points(&map, "alt").len() < 30, "{}", status(T));
-    assert!(status(T).contains(" statt 101 Punkt(e)"), "{}", status(T));
+    assert!(status(T).contains(" instead of 101 point(s)"), "{}", status(T));
     // Von Hand bewegter Punkt während der Vorschau: Die Bearbeitung gilt, nicht das Original
     let node = id(&map, "alt");
     let mut moved = points(&map, "alt");
     moved[1][1] += 3.0;
     map.set_spline_points(node, moved.clone()).unwrap();
-    set(&mut map, T, "Abweichung (m)", 0.01, None);
-    let (window, _) = find(T, "Schließen", 0);
+    set(&mut map, T, "Deviation (m)", 0.01, None);
+    let (window, _) = find(T, "Close", 0);
     fire(&mut map, UiEvent::Closed { window }, None);
     assert_eq!(points(&map, "alt"), moved);
     while map.undo() {}
@@ -740,7 +740,7 @@ fn closing_the_window_by_its_x_discards_the_simplified_preview() {
 
 #[test]
 fn river_window_previews_replaces_and_restores() {
-    const T: &str = "Fluss aus Spline";
+    const T: &str = "River from Spline";
     let mut map = doc();
     setup(&mut map, "ge.createSpline([(0, 2, 0), (150, 2, 0)], 'bach', linear=True)");
     let start = map.document().write();
@@ -751,29 +751,29 @@ fn river_window_previews_replaces_and_restores() {
     };
     select(&mut map, &["bach"]);
     open(&mut map, "River from Spline", HILL);
-    assert_eq!(status(T), "Vorschau: Fluss, 150 m");
+    assert_eq!(status(T), "Preview: river, 150 m");
     assert_eq!(surface(&map), (10.0, 2.0));
-    assert!(!enabled(T, "Glätten über (m)") && enabled(T, "Wellengröße (m)"));
-    set(&mut map, T, "Breite (m)", 24.0, HILL);
-    set(&mut map, T, "Strömung", 0.0, HILL);
-    assert!(!enabled(T, "Wellengröße (m)"));
+    assert!(!enabled(T, "Smooth over (m)") && enabled(T, "Wave size (m)"));
+    set(&mut map, T, "Width (m)", 24.0, HILL);
+    set(&mut map, T, "Current", 0.0, HILL);
+    assert!(!enabled(T, "Wave size (m)"));
     assert_eq!(surface(&map), (24.0, 2.0));
-    click(&mut map, T, "Schließen", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     let strip = |t: String| t.split("<Shapes").next().unwrap().to_string();
     assert!(map.find_by_name("rivers").is_none() && map.materials().is_empty(), "Vorschau entfernt");
 
     select(&mut map, &["bach"]);
     open(&mut map, "River from Spline", HILL);
-    set(&mut map, T, "Breite (m)", 6.0, HILL);
-    click(&mut map, T, "Anwenden", 0, HILL);
-    click(&mut map, T, "Schließen", 0, HILL);
+    set(&mut map, T, "Width (m)", 6.0, HILL);
+    click(&mut map, T, "Apply", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     assert_eq!(surface(&map), (6.0, 2.0));
 
     // Vorhandener Fluss: Einstellungen erscheinen wieder, Verwerfen stellt ihn her
     open(&mut map, "River from Spline", HILL);
-    set(&mut map, T, "Höhenversatz (m)", 1.0, HILL);
+    set(&mut map, T, "Height offset (m)", 1.0, HILL);
     assert_eq!(surface(&map), (6.0, 3.0));
-    click(&mut map, T, "Schließen", 0, HILL);
+    click(&mut map, T, "Close", 0, HILL);
     assert_eq!(surface(&map), (6.0, 2.0));
     exec(&mut map, "assert ge.getRiver(ge.findByName('bach'))['width'] == 6.0\nge.deleteRiver(ge.findByName('bach'))");
     while map.undo() {}

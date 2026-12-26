@@ -38,16 +38,16 @@ pub fn install(device: &wgpu::Device) -> Arc<GpuHealth> {
     device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
         let n = h.errors.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= LOG_FIRST || n % 1000 == 0 {
-            tracing::error!("GPU-Fehler #{n}: {err}");
+            tracing::error!("{}", t!("GPU error #{n}: {err}"));
         }
     }));
     let h = health.clone();
     device.set_device_lost_callback(move |reason, msg| {
         let text = match reason {
-            wgpu::DeviceLostReason::Destroyed => format!("Gerät freigegeben ({msg})"),
-            _ => format!("Treiber hat das Gerät zurückgesetzt ({msg})"),
+            wgpu::DeviceLostReason::Destroyed => t!("Device released ({msg})"),
+            _ => t!("Driver reset the device ({msg})"),
         };
-        tracing::error!("GPU-Gerät verloren: {text}");
+        tracing::error!("{}", t!("GPU device lost: {text}"));
         *h.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
     });
     health
@@ -72,7 +72,7 @@ mod tests {
         let health = install(&device);
         // Validierungsfehler: MAP_READ und MAP_WRITE zusammen sind ohne Zusatzfeature unzulässig.
         let _ = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ungültig"),
+            label: Some("invalid"),
             size: 16,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
             mapped_at_creation: false,

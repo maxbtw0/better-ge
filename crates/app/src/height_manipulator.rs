@@ -85,7 +85,7 @@ pub fn load(path: &Path) -> Option<Arc<HeightMap>> {
     let map = match assets::load_rgba(&file, u32::MAX) {
         Ok((w, h, px)) => Some(Arc::new(HeightMap { valid: scene::insert::is_height_map(&file), ..HeightMap::new(w, h, |i| px[i * 4]) })),
         Err(e) => {
-            tracing::warn!("Höhen-Map {}: {e}", file.display());
+            tracing::warn!("{}", t!("Height map {}: {e}", file.display()));
             None
         }
     };

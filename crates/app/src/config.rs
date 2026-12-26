@@ -18,6 +18,8 @@ pub const TEXTURE_SIZES: [u32; 5] = [512, 1024, 2048, 4096, 8192];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Sprache der Oberfläche, beim ersten Start die von Windows.
+    pub language: i18n::Language,
     pub version: u32,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
@@ -176,7 +178,7 @@ impl GpuBackend {
 
     pub fn label(self) -> &'static str {
         match self {
-            GpuBackend::Auto => if cfg!(windows) { "Automatisch (DX12)" } else { "Automatisch" },
+            GpuBackend::Auto => if cfg!(windows) { t!("Automatic (DX12)") } else { t!("Automatic") },
             GpuBackend::Dx12 => "DirectX 12",
             GpuBackend::Vulkan => "Vulkan",
         }
@@ -306,6 +308,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             version: CONFIG_VERSION,
+            // Tests vergleichen mit den englischen Quelltexten
+            language: if cfg!(test) { i18n::Language::English } else { i18n::Language::system() },
             nav_scheme: NavScheme::Giants,
             blender_transforms: true,
             blender_z_up_keys: false,
@@ -406,19 +410,19 @@ impl AppConfig {
     /// Lädt die Konfiguration; bei Fehlern Standardwerte (mit Warnung, defekte Datei wird gesichert).
     pub fn load() -> Self {
         let Some(path) = config_path() else {
-            tracing::warn!("Kein Konfigurationsverzeichnis gefunden – Standardeinstellungen");
+            tracing::warn!("{}", t!("No configuration directory found – default settings"));
             return Self::default();
         };
         match Self::load_from(&path) {
             Ok(Some(c)) => {
-                tracing::info!(success = true, "Einstellungen geladen: {}", path.display());
+                tracing::info!(success = true, "{}", t!("Settings loaded: {}", path.display()));
                 c
             }
             Ok(None) => Self::default(),
             Err(e) => {
                 let backup = path.with_extension("ron.broken");
                 let _ = std::fs::rename(&path, &backup);
-                tracing::warn!("Einstellungen unlesbar ({e}); gesichert als {} – Standardwerte", backup.display());
+                tracing::warn!("{}", t!("Settings unreadable ({e}); backed up as {} – default values", backup.display()));
                 Self::default()
             }
         }
@@ -442,7 +446,7 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = config_path().ok_or_else(|| "Kein Konfigurationsverzeichnis gefunden".to_string())?;
+        let path = config_path().ok_or_else(|| t!("No configuration directory found").to_string())?;
         self.save_to(&path)
     }
 

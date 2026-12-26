@@ -15,19 +15,18 @@ pub fn dir() -> PathBuf {
 
 /// Text des Berichts.
 pub fn report(message: &str, location: &str, thread: &str, backtrace: &str, logs: Option<Vec<String>>) -> String {
-    let mut s = format!(
-        "Better GE {} – Absturz\nZeit (Unix): {}\nThread: {thread}\nOrt: {location}\nLog-Datei: {}\n\nMeldung:\n{message}\n\nBacktrace:\n{backtrace}\n",
+    let mut s = format!("Better GE {} – crash\nTime (Unix): {}\nThread: {thread}\nLocation: {location}\nLog file: {}\n\nMessage:\n{message}\n\nBacktrace:\n{backtrace}\n",
         env!("CARGO_PKG_VERSION"),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        crate::file_log::current().map(|p| p.display().to_string()).unwrap_or_else(|| "(keine)".into()),
+        crate::file_log::current().map(|p| p.display().to_string()).unwrap_or_else(|| "(none)".into()),
     );
-    s.push_str("\nLetzte Konsolenzeilen:\n");
+    s.push_str("\nLast console lines:\n");
     match logs {
         Some(lines) => lines.iter().for_each(|l| {
             s.push_str(l);
             s.push('\n');
         }),
-        None => s.push_str("(Log-Puffer war gesperrt)\n"),
+        None => s.push_str("(log buffer was locked)\n"),
     }
     s
 }
@@ -59,15 +58,14 @@ pub fn install(logs: LogBuffer) {
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "(keine Textmeldung)".into());
+            .unwrap_or_else(|| "(no text message)".into());
         let location = info.location().map(|l| l.to_string()).unwrap_or_default();
         let thread = std::thread::current().name().unwrap_or("?").to_string();
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let text = report(&message, &location, &thread, &backtrace, logs.try_tail(LOG_LINES));
         let written = write(&dir(), &text);
-        crate::file_log::append_raw(&format!(
-            "\n*** ABSTURZ (Panic) in Thread {thread} bei {location}: {message}\n*** Bericht: {}\n",
-            written.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("nicht geschrieben ({e})")),
+        crate::file_log::append_raw(&format!("\n*** CRASH (panic) in thread {thread} at {location}: {message}\n*** Report: {}\n",
+            written.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("not written ({e})")),
         ));
         previous(info);
     }));
@@ -81,10 +79,10 @@ mod tests {
     fn report_contains_panic_details_and_log_tail() {
         let r = report("wgpu error: Validation Error", "wgpu_core.rs:1614:18", "main", "0: foo", Some(vec!["   1.00 INFO  app: Hallo".into()]));
         assert!(r.contains("wgpu error: Validation Error"));
-        assert!(r.contains("Ort: wgpu_core.rs:1614:18"));
+        assert!(r.contains("Location: wgpu_core.rs:1614:18"));
         assert!(r.contains("Thread: main"));
         assert!(r.ends_with("app: Hallo\n"));
-        assert!(report("x", "", "t", "", None).contains("gesperrt"));
+        assert!(report("x", "", "t", "", None).contains("locked"));
     }
 
     #[test]

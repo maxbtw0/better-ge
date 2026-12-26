@@ -32,7 +32,7 @@ impl MarkerIcons {
     /// Symbol einer Marker-i3d (`filename` wie in der XML, z. B. `$data/…/markerIconMilk.i3d`).
     pub fn get(&mut self, ctx: &egui::Context, map: &MapDocument, filename: &str) -> Option<MarkerIcon> {
         if !self.icons.contains_key(filename) {
-            let icon = self.load(ctx, map, filename).map_err(|e| tracing::warn!("Marker-Symbol {filename}: {e}")).ok();
+            let icon = self.load(ctx, map, filename).map_err(|e| tracing::warn!("{}", t!("Marker symbol {filename}: {e}"))).ok();
             self.icons.insert(filename.to_string(), icon);
         }
         self.icons.get(filename).cloned().flatten()
@@ -41,21 +41,21 @@ impl MarkerIcons {
     fn load(&mut self, ctx: &egui::Context, map: &MapDocument, filename: &str) -> Result<MarkerIcon, String> {
         let path = map.resolve_path(filename);
         let doc = MapDocument::open_with(&path, OpenOptions { paths: map.path_config().clone(), load_shapes: true }).map_err(|e| e.to_string())?;
-        let shape = doc.nodes_of_kind(NodeKind::Shape).next().ok_or("kein Shape")?;
-        let mesh = doc.mesh(shape).ok_or("Mesh fehlt")?;
-        let (lo, hi) = scene::math::bounds3(mesh.positions.iter().map(|&p| p.into())).ok_or("leeres Mesh")?;
-        let uvs = mesh.uvs[0].as_ref().ok_or("ohne UVs")?;
-        let (uv_lo, uv_hi) = scene::fields::geom::bounds(&uvs.iter().map(|&p| p.into()).collect::<Vec<_>>()).ok_or("ohne UVs")?;
-        let world = doc.world_matrix(shape).ok_or("keine Matrix")?;
+        let shape = doc.nodes_of_kind(NodeKind::Shape).next().ok_or(t!("no shape"))?;
+        let mesh = doc.mesh(shape).ok_or(t!("Mesh missing"))?;
+        let (lo, hi) = scene::math::bounds3(mesh.positions.iter().map(|&p| p.into())).ok_or(t!("empty mesh"))?;
+        let uvs = mesh.uvs[0].as_ref().ok_or(t!("without UVs"))?;
+        let (uv_lo, uv_hi) = scene::fields::geom::bounds(&uvs.iter().map(|&p| p.into()).collect::<Vec<_>>()).ok_or(t!("without UVs"))?;
+        let world = doc.world_matrix(shape).ok_or(t!("no matrix"))?;
         let offset = world.transform_point3((lo + hi) * 0.5);
         let ext = (hi - lo).abs();
         let size = ext.max_element().max(0.05);
         // Emissivemap (sonst Diffuse) des ersten Materials
-        let mat_id: u32 = doc.attr(shape, "materialIds").and_then(|v| i3dxml::id_list(&v).next()?).ok_or("ohne Material")?;
-        let mat = doc.materials().iter().find(|m| m.material_id == mat_id).ok_or("Material fehlt")?;
-        let file_id = mat.emissive_file.or(mat.diffuse_file).ok_or("Material ohne Textur")?;
-        let tex_path = doc.file(file_id).map(|f| f.path.clone()).ok_or("Texturdatei fehlt")?;
-        let texture = self.atlas(ctx, &tex_path).ok_or_else(|| format!("Textur {} nicht lesbar", tex_path.display()))?;
+        let mat_id: u32 = doc.attr(shape, "materialIds").and_then(|v| i3dxml::id_list(&v).next()?).ok_or(t!("without material"))?;
+        let mat = doc.materials().iter().find(|m| m.material_id == mat_id).ok_or(t!("Material missing"))?;
+        let file_id = mat.emissive_file.or(mat.diffuse_file).ok_or(t!("Material without texture"))?;
+        let tex_path = doc.file(file_id).map(|f| f.path.clone()).ok_or(t!("Texture file missing"))?;
+        let texture = self.atlas(ctx, &tex_path).ok_or_else(|| t!("Texture {} not readable", tex_path.display()))?;
         // UV-Ursprung unten links (GIANTS), Bildzeilen von oben
         let uv = Rect::from_min_max(egui::pos2(uv_lo.x, 1.0 - uv_hi.y), egui::pos2(uv_hi.x, 1.0 - uv_lo.y));
         Ok(MarkerIcon { texture, uv, offset, size })
@@ -65,7 +65,7 @@ impl MarkerIcons {
         if let Some(t) = self.atlases.get(path) {
             return t.clone();
         }
-        let tex = load_additive(ctx, path).map_err(|e| tracing::warn!("Marker-Atlas {}: {e}", path.display())).ok();
+        let tex = load_additive(ctx, path).map_err(|e| tracing::warn!("{}", t!("Marker atlas {}: {e}", path.display()))).ok();
         self.atlases.insert(path.to_path_buf(), tex.clone());
         tex
     }

@@ -114,38 +114,38 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConvertState, msg: &mut Message, o: &mut O
     st.refresh(ui.ctx(), o);
     let total = st.all.map_or(0, |a| a.1);
     if total == 0 {
-        ui.label(RichText::new("Keine alten Felder (fieldDimensions) in dieser Karte.").weak());
+        ui.label(RichText::new(t!("No old fields (fieldDimensions) in this map.")).weak());
         return;
     }
-    widgets::form_row(ui, LABEL_W, "Umwandeln", "Alte Felder bestehen aus Parallelogrammen unter „fieldDimensions“", |ui| {
-        ui.radio_value(&mut st.only_selection, false, format!("alle alten ({total})"));
-        ui.radio_value(&mut st.only_selection, true, "Auswahl").on_hover_text("Alte Felder oder eine Gruppe davon auswählen");
+    widgets::form_row(ui, LABEL_W, t!("Convert"), t!("Old fields consist of parallelograms under “fieldDimensions”"), |ui| {
+        ui.radio_value(&mut st.only_selection, false, t!("all old ones ({total})"));
+        ui.radio_value(&mut st.only_selection, true, t!("Selection")).on_hover_text(t!("Select old fields or a group of them"));
     });
     let number = |ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
         ui.add_sized([ui.available_width().min(160.0), ui.spacing().interact_size.y], egui::DragValue::new(v).range(range).speed(0.05).max_decimals(2));
     };
-    widgets::form_row(ui, LABEL_W, "Abweichung (m)", "Größer ergibt weniger Punkte, der Rand weicht dafür weiter ab", |ui| number(ui, &mut st.options.tolerance, 0.5..=20.0));
-    widgets::form_row(ui, LABEL_W, "Lücken bis (m)", "Schmale Spalten zwischen den alten Teilflächen werden geschlossen", |ui| number(ui, &mut st.options.gap, 0.0..=10.0));
-    ui.checkbox(&mut st.options.islands, "Inseln aussparen").on_hover_text("Ein Feld ist ein einziges Polygon. Inseln hängen deshalb über einen 20 cm breiten Schnitt am Rand");
-    ui.checkbox(&mut st.options.delete_old, "Alte Felder danach löschen").on_hover_text("Ohne Häkchen bleiben sie unverändert neben den neuen stehen");
+    widgets::form_row(ui, LABEL_W, t!("Tolerance (m)"), t!("Larger gives fewer points, but the border deviates more"), |ui| number(ui, &mut st.options.tolerance, 0.5..=20.0));
+    widgets::form_row(ui, LABEL_W, t!("Gaps up to (m)"), t!("Narrow gaps between the old partial areas are closed"), |ui| number(ui, &mut st.options.gap, 0.0..=10.0));
+    ui.checkbox(&mut st.options.islands, t!("Cut out islands")).on_hover_text(t!("A field is a single polygon. Islands are therefore connected to the border by a 20 cm wide cut"));
+    ui.checkbox(&mut st.options.delete_old, t!("Delete old fields afterwards")).on_hover_text(t!("Unchecked, they stay unchanged next to the new ones"));
     let fields = st.fields();
     let status = match &st.preview {
-        _ if fields.is_empty() => "Kein altes Feld ausgewählt".to_string(),
+        _ if fields.is_empty() => t!("No old field selected").to_string(),
         Some((_, shapes)) => {
             let ha: f32 = shapes.iter().map(|s| geom::area_ha(s)).sum();
-            format!("Vorschau: {} neue Felder aus {} alten, {} Punkte, {ha:.2} ha", shapes.len(), fields.len(), shapes.iter().map(Vec::len).sum::<usize>())
+            t!("Preview: {} new fields from {} old ones, {} points, {ha:.2} ha", shapes.len(), fields.len(), shapes.iter().map(Vec::len).sum::<usize>())
         }
-        None => "Vorschau wird berechnet …".into(),
+        None => t!("Calculating preview …").into(),
     };
     ui.label(RichText::new(status).weak());
-    if ui.add_enabled(!fields.is_empty(), egui::Button::new(format!("{} Felder umwandeln", icons::POLYGON))).clicked() {
+    if ui.add_enabled(!fields.is_empty(), egui::Button::new(t!("Convert {} fields", icons::POLYGON))).clicked() {
         let terrain = o.terrain.clone();
         let height = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
         let within = if st.only_selection { o.map.selection.nodes().to_vec() } else { Vec::new() };
         let r = o.map.convert_legacy_fields(&within, &st.options, &height);
-        msg.report("Felder umwandeln", r, |r| {
-            let skipped = if r.skipped.is_empty() { String::new() } else { format!(", ohne Fläche: {}", r.skipped.join(", ")) };
-            format!("{} neue Feld(er) aus {} alten{skipped}", r.fields.len(), r.converted)
+        msg.report(t!("Convert fields"), r, |r| {
+            let skipped = if r.skipped.is_empty() { String::new() } else { t!(", without area: {}", r.skipped.join(", ")) };
+            t!("{} new field(s) from {} old ones{skipped}", r.fields.len(), r.converted)
         });
     }
 }

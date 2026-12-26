@@ -45,6 +45,7 @@ macro_rules! settings {
 }
 
 settings! {
+    pub language: i18n::Language,
     pub appearance: Appearance,
     pub nav_scheme: NavScheme,
     pub nav_speed: f32,
@@ -135,12 +136,12 @@ impl Settings {
 
 /// Vorgaben für die Auswahlfarbe (Name, Farbe); daneben ist jede eigene Farbe möglich.
 const SELECTION_COLORS: [(&str, Rgb); 6] = [
-    ("Gelb-Orange (Standard)", DEFAULT_SELECTION_COLOR),
-    ("Gelb", Rgb(255, 225, 0)),
-    ("Grün (wie GIANTS Editor)", Rgb(60, 255, 40)),
-    ("Türkis", Rgb(0, 220, 255)),
-    ("Pink", Rgb(255, 60, 200)),
-    ("Weiß", Rgb(255, 255, 255)),
+    (i18n::tn!("Yellow-orange (default)"), DEFAULT_SELECTION_COLOR),
+    (i18n::tn!("Yellow"), Rgb(255, 225, 0)),
+    (i18n::tn!("Green (like GIANTS Editor)"), Rgb(60, 255, 40)),
+    (i18n::tn!("Turquoise"), Rgb(0, 220, 255)),
+    (i18n::tn!("Pink"), Rgb(255, 60, 200)),
+    (i18n::tn!("White"), Rgb(255, 255, 255)),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,27 +174,27 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Appearance => "Darstellung",
-            Page::Navigation => "Navigation",
-            Page::Viewport => "Viewport",
-            Page::Scene => "Szene",
-            Page::Graphics => "Grafik",
-            Page::Paths => "Pfade",
-            Page::Toolbar => "Werkzeugleiste",
-            Page::Keybinds => "Tastenkürzel",
+            Page::Appearance => t!("Appearance"),
+            Page::Navigation => t!("Navigation"),
+            Page::Viewport => t!("Viewport"),
+            Page::Scene => t!("Scene##page"),
+            Page::Graphics => t!("Graphics"),
+            Page::Paths => t!("Paths"),
+            Page::Toolbar => t!("Toolbar"),
+            Page::Keybinds => t!("Keyboard shortcuts"),
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Page::Appearance => "Theme, Akzentfarbe und Schriftgröße. Änderungen sind sofort als Vorschau sichtbar.",
-            Page::Navigation => "Kamera- und Objektsteuerung im 3D-Fenster.",
-            Page::Viewport => "Zusätzliche Einblendungen im 3D-Fenster.",
-            Page::Scene => "Materialien, Terrain, Feldboden, Foliage und die Vorschau der Placeable-Shader.",
-            Page::Graphics => "Renderer, Qualitätsprofil, Schatten, Texturen und Bildwiederholung.",
-            Page::Paths => "Wo das Basisspiel installiert ist. Daraus ergeben sich `$data` und der Shader-Ordner.",
-            Page::Toolbar => "Inhalt, Reihenfolge und Icons der Leiste unter dem Menü. Skripte lassen sich als Buttons anheften.",
-            Page::Keybinds => "Kürzel anklicken und die neue Taste oder Kombination drücken.",
+            Page::Appearance => t!("Language, theme, accent color and font size. Changes are visible immediately as a preview."),
+            Page::Navigation => t!("Camera and object controls in the 3D window."),
+            Page::Viewport => t!("Additional overlays in the 3D window."),
+            Page::Scene => t!("Materials, terrain, field ground, foliage and the preview of the placeable shaders."),
+            Page::Graphics => t!("Renderer, quality profile, shadows, textures and redrawing."),
+            Page::Paths => t!("Where the base game is installed. `$data` and the shader folder follow from it."),
+            Page::Toolbar => t!("Content, order and icons of the bar below the menu. Scripts can be pinned as buttons."),
+            Page::Keybinds => t!("Click a shortcut and press the new key or combination."),
         }
     }
 }
@@ -261,6 +262,10 @@ impl SettingsWindow {
         self.draft.appearance.theme()
     }
 
+    pub fn preview_language(&self) -> i18n::Language {
+        self.draft.language
+    }
+
     /// Entwurf der Darstellung (Live-Vorschau, solange der Dialog offen ist).
     pub fn preview_appearance(&self) -> &Appearance {
         &self.draft.appearance
@@ -302,7 +307,7 @@ impl SettingsWindow {
                         Some(Ok(Command::Paste.default_key()))
                     }
                     Event::Copy | Event::Cut | Event::Paste(_) => Some(Err(
-                        "Diese Kombination ist für die Zwischenablage reserviert.".to_owned(),
+                        t!("This combination is reserved for the clipboard.").to_owned(),
                     )),
                     Event::Key { .. } | Event::Text(_) => None,
                     _ => return true,
@@ -316,7 +321,7 @@ impl SettingsWindow {
         if let Some(candidate) = candidate {
             let result = candidate.and_then(|shortcut| {
                 if shortcut.logical_key == Key::Tab && shortcut.modifiers.is_none() {
-                    return Err("Tab ist für die Tastaturnavigation reserviert.".into());
+                    return Err(t!("Tab is reserved for keyboard navigation.").into());
                 }
                 self.draft.keybinds.set_key(command, shortcut)
             });
@@ -423,10 +428,10 @@ impl SettingsWindow {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icons::GEAR_SIX).size(fs + 9.0).color(theme.accent_text()));
                 ui.add_space(2.0);
-                ui.label(RichText::new("Einstellungen").size(fs + 7.0).strong().color(theme.text_strong.c()));
+                ui.label(RichText::new(t!("Settings")).size(fs + 7.0).strong().color(theme.text_strong.c()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Button::new(RichText::new(icons::X).size(fs + 3.0)).frame_when_inactive(false).min_size(egui::vec2(30.0, 30.0)))
-                        .on_hover_text("Schließen ohne zu speichern (Esc)")
+                        .on_hover_text(t!("Close without saving (Esc)"))
                 })
                 .inner
             })
@@ -508,12 +513,12 @@ impl SettingsWindow {
                     ui.label(RichText::new(format!("{} {error}", icons::WARNING_CIRCLE)).color(theme.error.c()));
                 } else if changed {
                     ui.label(RichText::new(icons::CIRCLE).size(9.0).color(theme.accent_text()));
-                    ui.label(RichText::new("Ungespeicherte Änderungen").color(theme.text.c()));
+                    ui.label(RichText::new(t!("Unsaved changes")).color(theme.text.c()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (_, rect) = ui.allocate_space(egui::vec2(18.0, height));
                     let grip = ui.interact(rect, id.with("resize"), egui::Sense::drag());
-                    let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeNwSe).on_hover_text("Ziehen, um die Fenstergröße zu ändern");
+                    let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeNwSe).on_hover_text(t!("Drag to resize the window"));
                     if grip.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
                     }
@@ -524,8 +529,8 @@ impl SettingsWindow {
                     }
                     ui.add_space(6.0);
                     let button_size = egui::vec2(110.0, height);
-                    let save = ui.add_enabled(changed, theme.primary_button("Speichern").min_size(button_size)).clicked();
-                    let cancel = ui.add(egui::Button::new("Abbrechen").min_size(button_size)).clicked();
+                    let save = ui.add_enabled(changed, theme.primary_button(t!("Save")).min_size(button_size)).clicked();
+                    let cancel = ui.add(egui::Button::new(t!("Cancel")).min_size(button_size)).clicked();
                     let action = if save {
                         Some(Action::Save(self.draft.clone()))
                     } else {
@@ -543,8 +548,12 @@ impl SettingsWindow {
     // ------------------------------------------------------------------ Seiten
 
     fn appearance(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let language = &mut self.draft.language;
+        card(ui, theme, t!("Language"), |ui| {
+            widgets::segmented_row(ui, theme, t!("Language"), t!("Applies to the whole interface. Python scripts and the log stay in English."), language, &i18n::Language::ALL.map(|l| (l, l.name())));
+        });
         let a = &mut self.draft.appearance;
-        card(ui, theme, "Theme", |ui| {
+        card(ui, theme, t!("Theme"), |ui| {
             let gap = 12.0;
             let count = ThemeKind::ALL.len() as f32;
             let width = ((ui.available_width() - (count - 1.0) * gap) / count).max(80.0);
@@ -557,39 +566,39 @@ impl SettingsWindow {
                 }
             });
         });
-        card(ui, theme, "Akzentfarbe", |ui| {
-            ui.label(RichText::new("Markiert Auswahl, aktive Elemente und die wichtigste Aktion jedes Dialogs.").color(theme.text_weak.c()));
+        card(ui, theme, t!("Accent color"), |ui| {
+            ui.label(RichText::new(t!("Marks the selection, active elements and the main action of each dialog.")).color(theme.text_weak.c()));
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
                 for (name, color) in ACCENTS {
-                    if widgets::swatch(ui, theme, color, a.accent == color).on_hover_text(name).clicked() {
+                    if widgets::swatch(ui, theme, color, a.accent == color).on_hover_text(i18n::tr(name)).clicked() {
                         a.accent = color;
                     }
                 }
                 ui.add_space(8.0);
                 let mut rgb = [a.accent.0, a.accent.1, a.accent.2];
-                if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Eigene Farbe wählen").changed() {
+                if ui.color_edit_button_srgb(&mut rgb).on_hover_text(t!("Choose own color")).changed() {
                     a.accent = Rgb(rgb[0], rgb[1], rgb[2]);
                 }
-                let name = ACCENTS.iter().find(|(_, c)| *c == a.accent).map_or_else(|| format!("Eigene · #{:02X}{:02X}{:02X}", a.accent.0, a.accent.1, a.accent.2), |(n, _)| (*n).to_owned());
+                let name = ACCENTS.iter().find(|(_, c)| *c == a.accent).map_or_else(|| t!("Custom · #{:02X}{:02X}{:02X}", a.accent.0, a.accent.1, a.accent.2), |(n, _)| i18n::tr(n).to_owned());
                 ui.label(RichText::new(name).color(theme.text.c()));
             });
         });
-        card(ui, theme, "Schrift", |ui| {
-            row(ui, theme, "Schriftgröße", "Gilt für die ganze Oberfläche.", |ui| {
+        card(ui, theme, t!("Font"), |ui| {
+            row(ui, theme, t!("Font size"), t!("Applies to the whole interface."), |ui| {
                 ui.add(egui::Slider::new(&mut a.font_size, FONT_SIZES).step_by(0.5).suffix(" pt"))
             });
         });
-        card(ui, theme, "3D-Fenster", |ui| {
-            widgets::segmented_row(ui, theme, "Hintergrund", "Grau hinter Szenen ohne Himmel. „Nach Design“ ist dunkel bei dunklen Designs und hell beim hellen Design.", &mut a.viewport_background, &[
-                (ViewportBackground::Auto, "Nach Design"),
-                (ViewportBackground::Dark, "Dunkel (Blender)"),
-                (ViewportBackground::Light, "Hell (GIANTS)"),
+        card(ui, theme, t!("3D window"), |ui| {
+            widgets::segmented_row(ui, theme, t!("Background"), t!("Gray behind scenes without a sky. “By theme” is dark for dark themes and light for the light theme."), &mut a.viewport_background, &[
+                (ViewportBackground::Auto, t!("By theme")),
+                (ViewportBackground::Dark, t!("Dark (Blender)")),
+                (ViewportBackground::Light, t!("Light (GIANTS)")),
             ]);
         });
         if *a != Appearance::default() {
-            if ui.button(format!("{} Darstellung zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            if ui.button(t!("{} Reset appearance", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
                 *a = Appearance::default();
             }
         }
@@ -598,18 +607,18 @@ impl SettingsWindow {
     fn navigation(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let keys = &self.draft.keybinds;
         let controls = match self.draft.nav_scheme {
-            NavScheme::Giants => format!("Rechte Maustaste + {} zum Fliegen", keys.flight_keys()),
-            NavScheme::Blender => format!("Mittlere Maustaste zum Drehen, {} zum Verschieben", keys.modifier(crate::keybinds::Gesture::Pan).label()),
+            NavScheme::Giants => t!("Right mouse button + {} to fly", keys.flight_keys()),
+            NavScheme::Blender => t!("Middle mouse button to rotate, {} to pan", keys.modifier(crate::keybinds::Gesture::Pan).label()),
         };
         let draft = &mut self.draft;
-        card(ui, theme, "Kamera", |ui| {
-            widgets::segmented_row(ui, theme, "Kamerasteuerung", "Belegung der Maustasten im 3D-Fenster.", &mut draft.nav_scheme, &[
+        card(ui, theme, t!("Camera"), |ui| {
+            widgets::segmented_row(ui, theme, t!("Camera controls"), t!("Assignment of the mouse buttons in the 3D window."), &mut draft.nav_scheme, &[
                 (NavScheme::Giants, "GIANTS"),
-                (NavScheme::Blender, "Blender"),
+                (NavScheme::Blender, t!("Blender")),
             ]);
             hint(ui, theme, icons::MOUSE, &controls);
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Navigationsgeschwindigkeit", "Grundtempo beim Fliegen; im Viewport mit den Tempo-Kürzeln änderbar.", |ui| {
+            row(ui, theme, t!("Navigation speed"), t!("Base speed when flying; can be changed in the viewport with the speed shortcuts."), |ui| {
                 egui::ComboBox::from_id_salt("nav-speed")
                     .width(160.0)
                     .selected_text(format!("{} m/s", draft.nav_speed))
@@ -621,37 +630,37 @@ impl SettingsWindow {
                     .response
             });
         });
-        card(ui, theme, "Verlauf", |ui| {
-            row(ui, theme, "Undo-Schritte", "1 bis 256 Schritte. Beim Verkleinern werden ältere Schritte verworfen.", |ui| {
+        card(ui, theme, t!("History"), |ui| {
+            row(ui, theme, t!("Undo steps"), t!("1 to 256 steps. Older steps are discarded when reducing."), |ui| {
                 ui.add(egui::DragValue::new(&mut draft.undo_steps).range(1..=256))
             });
         });
-        card(ui, theme, "Objekttransformation", |ui| {
-            toggle_row(ui, theme, &mut draft.blender_transforms, "Blender-Transformationen", "Im Viewport starten, optional Achse und Wert eingeben. Belegung unter Tastenkürzel.");
+        card(ui, theme, t!("Object transformation"), |ui| {
+            toggle_row(ui, theme, &mut draft.blender_transforms, t!("Blender transformations"), t!("Start in the viewport, optionally enter axis and value. Keys are listed under keyboard shortcuts."));
             widgets::row_separator(ui, theme);
             ui.add_enabled_ui(draft.blender_transforms, |ui| {
-                toggle_row(ui, theme, &mut draft.blender_z_up_keys, "Z als Höhenkürzel", "Vertauscht Y und Z bei G, R und S. Damit steuert die Taste Z die Höhenachse Y.");
+                toggle_row(ui, theme, &mut draft.blender_z_up_keys, t!("Z as height key"), t!("Swaps Y and Z for G, R and S. The Z key then controls the height axis Y."));
                 widgets::row_separator(ui, theme);
-                toggle_row(ui, theme, &mut draft.transform_guides, "Transformationsachsen einblenden", "Zeigt die aktiven Achsen bei einer Transformation mit G, R oder S.");
+                toggle_row(ui, theme, &mut draft.transform_guides, t!("Show transformation axes"), t!("Shows the active axes during a transformation with G, R or S."));
             });
         });
         let g = &mut draft.gizmo;
-        card(ui, theme, "Gizmo", |ui| {
-            widgets::segmented_row(ui, theme, "Modus", "Welche Griffe das Gizmo zeigt.", &mut g.mode, &[
-                (GizmoMode::All, "Alle"),
-                (GizmoMode::Translate, "Verschieben"),
-                (GizmoMode::Rotate, "Drehen"),
-                (GizmoMode::Scale, "Skalieren"),
+        card(ui, theme, t!("Gizmo"), |ui| {
+            widgets::segmented_row(ui, theme, t!("Mode"), t!("Which handles the gizmo shows."), &mut g.mode, &[
+                (GizmoMode::All, t!("All")),
+                (GizmoMode::Translate, t!("Move")),
+                (GizmoMode::Rotate, t!("Rotate")),
+                (GizmoMode::Scale, t!("Scale##verb")),
             ]);
             widgets::row_separator(ui, theme);
-            widgets::segmented_row(ui, theme, "Achsen", "Ausrichtung der Gizmo-Achsen.", &mut g.space, &[
+            widgets::segmented_row(ui, theme, t!("Axes"), t!("Orientation of the gizmo axes."), &mut g.space, &[
                 (GizmoSpace::Local, GizmoSpace::Local.label()),
                 (GizmoSpace::World, GizmoSpace::World.label()),
             ]);
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut g.snap.enabled, "Raster", "Beim Ziehen auf Schritte einrasten; die Rastertaste kehrt das vorübergehend um.");
+            toggle_row(ui, theme, &mut g.snap.enabled, t!("Snapping"), t!("Snap to steps while dragging; the snapping key inverts this temporarily."));
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Rasterschritte", "Verschieben, Drehen und Skalieren.", |ui| {
+            row(ui, theme, t!("Snapping steps"), t!("Move, rotate and scale."), |ui| {
                 ui.horizontal(|ui| {
                     // Von der rechten Kante aus belegen, damit die visuelle Reihenfolge der Beschreibung entspricht.
                     ui.add(egui::DragValue::new(&mut g.snap.scale).range(0.001..=10.0).speed(0.01).prefix("× "));
@@ -665,65 +674,65 @@ impl SettingsWindow {
 
     fn viewport(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let d = &mut self.draft;
-        card(ui, theme, "Einblendungen", |ui| {
-            toggle_row(ui, theme, &mut d.show_grid, "Bodengitter", "Raster auf Höhe null zur Orientierung.");
+        card(ui, theme, t!("Overlays"), |ui| {
+            toggle_row(ui, theme, &mut d.show_grid, t!("Ground grid"), t!("Grid at height zero for orientation."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.show_axes, "Achsen", "Weltachsen X, Y und Z im Ursprung.");
+            toggle_row(ui, theme, &mut d.show_axes, t!("Axes"), t!("World axes X, Y and Z at the origin."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.show_polycount, "Renderstatistik einblenden", "Instanzen und Dreiecke oben links im Viewport.");
+            toggle_row(ui, theme, &mut d.show_polycount, t!("Show render statistics"), t!("Instances and triangles at the top left of the viewport."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.show_terrain, "Terrain", "Terrain im Viewport zeichnen.");
+            toggle_row(ui, theme, &mut d.show_terrain, t!("Terrain"), t!("Draw terrain in the viewport."));
             widgets::row_separator(ui, theme);
             toggle_row(
                 ui,
                 theme,
                 &mut d.hide_decal_meshes,
-                "terrainDecal: nur Projektion",
-                "Bei renderedInViewports=\"false\" das Decal-Mesh selbst nicht zeichnen, nur die Projektion aufs Terrain [H]. nonRenderable-Decals zeigen immer nur die Projektion.",
+                t!("terrainDecal: projection only"),
+                t!("With renderedInViewports=\"false\" do not draw the decal mesh itself, only the projection onto the terrain [H]. nonRenderable decals always show only the projection."),
             );
         });
-        card(ui, theme, "Auswahl", |ui| {
-            widgets::segmented_row(ui, theme, "Darstellung", "Ganzes Objekt einfärben oder nur die Dreieckskanten des Meshes zeigen (wie im GIANTS Editor).", &mut d.selection_display, &[
-                (SelectionDisplay::Object, "Ganzes Objekt"),
-                (SelectionDisplay::Wireframe, "Drahtgitter"),
+        card(ui, theme, t!("Selection"), |ui| {
+            widgets::segmented_row(ui, theme, t!("Appearance"), t!("Color the whole object or show only the triangle edges of the mesh (as in the GIANTS Editor)."), &mut d.selection_display, &[
+                (SelectionDisplay::Object, t!("Whole object")),
+                (SelectionDisplay::Wireframe, t!("Wireframe")),
             ]);
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Auswahlfarbe", "Farbe ausgewählter Objekte im Viewport.", |ui| {
+            row(ui, theme, t!("Selection color"), t!("Color of selected objects in the viewport."), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (name, color) in SELECTION_COLORS {
-                        if widgets::swatch(ui, theme, color, d.selection_color == color).on_hover_text(name).clicked() {
+                        if widgets::swatch(ui, theme, color, d.selection_color == color).on_hover_text(i18n::tr(name)).clicked() {
                             d.selection_color = color;
                         }
                     }
                     let mut rgb = [d.selection_color.0, d.selection_color.1, d.selection_color.2];
-                    if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Eigene Farbe wählen").changed() {
+                    if ui.color_edit_button_srgb(&mut rgb).on_hover_text(t!("Choose own color")).changed() {
                         d.selection_color = Rgb(rgb[0], rgb[1], rgb[2]);
                     }
                 })
                 .response
             });
         });
-        card(ui, theme, "Sichtweite", |ui| {
-            toggle_row(ui, theme, &mut d.use_view_distance, "Sichtweite der Szene beachten", "Objekte jenseits ihrer clipDistance wie im Spiel ausblenden.");
+        card(ui, theme, t!("View distance"), |ui| {
+            toggle_row(ui, theme, &mut d.use_view_distance, t!("Respect view distance of the scene"), t!("Hide objects beyond their clipDistance, as in the game."));
         });
     }
 
     fn scene(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let d = &mut self.draft;
-        card(ui, theme, "Materialien", |ui| {
-            toggle_row(ui, theme, &mut d.textures, "Texturen", "Materialtexturen verwenden; aus = nur Farben und Zahlenwerte.");
+        card(ui, theme, t!("Materials"), |ui| {
+            toggle_row(ui, theme, &mut d.textures, t!("Textures"), t!("Use material textures; off = only colors and numeric values."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.normal_maps, "Normal Maps", "Oberflächendetails aus den Normal Maps.");
+            toggle_row(ui, theme, &mut d.normal_maps, t!("Normal Maps"), t!("Surface details from the normal maps."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.normal_map_directx, "Normal Maps als DirectX (Y−) lesen", "Standard: OpenGL-Konvention (Y+), an den mapUS-Normal-Maps plausibilisiert [H].");
+            toggle_row(ui, theme, &mut d.normal_map_directx, t!("Read normal maps as DirectX (Y−)"), t!("Default: OpenGL convention (Y+), checked for plausibility against the mapUS normal maps [H]."));
         });
-        card(ui, theme, "Terrain", |ui| {
-            toggle_row(ui, theme, &mut d.terrain_textures, "Terrain-Texturen", "Textur-Layer (Weight-Maps) mit Höhen-Blending; aus = einfarbiges Terrain.");
+        card(ui, theme, t!("Terrain"), |ui| {
+            toggle_row(ui, theme, &mut d.terrain_textures, t!("Terrain textures"), t!("Texture layers (weight maps) with height blending; off = single-color terrain."));
             widgets::row_separator(ui, theme);
-            let auto = format!("automatisch ({})", self.auto_layer.as_deref().unwrap_or("–"));
+            let auto = t!("automatic ({})", self.auto_layer.as_deref().unwrap_or("–"));
             let layers = &self.terrain_layers;
-            row(ui, theme, "Standard-Layer ohne Gewicht", "Für Terrain-Texel, an denen alle Weight-Maps 0 sind. Liste aus der geöffneten Map.", |ui| {
+            row(ui, theme, t!("Default layer without weight"), t!("For terrain texels where all weight maps are 0. List from the open map."), |ui| {
                 egui::ComboBox::from_id_salt("terrain-fallback")
                     .width(200.0)
                     .selected_text(if d.terrain_fallback_layer.is_empty() { auto.clone() } else { d.terrain_fallback_layer.clone() })
@@ -737,30 +746,30 @@ impl SettingsWindow {
                     .response
             });
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.ground_detail, "Feldboden", "Feldzustände aus der Ground-Density-Map (gegrubbert, gepflügt, gesät, Dünger …) mit den OverlayLayer-Texturen.");
+            toggle_row(ui, theme, &mut d.ground_detail, t!("Field ground"), t!("Field states from the ground density map (cultivated, plowed, sown, fertilizer …) with the OverlayLayer textures."));
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Bodenrelief", "Höhe von Dämmen, Furchen, Schollen und Felsen (Displacement + Parallax); 0 = flach, 1 = wie definiert.", |ui| {
+            row(ui, theme, t!("Ground relief"), t!("Height of ridges, furrows, clods and rocks (displacement + parallax); 0 = flat, 1 = as defined."), |ui| {
                 ui.add(egui::Slider::new(&mut d.ground_parallax, 0.0..=3.0).step_by(0.05))
             });
             widgets::row_separator(ui, theme);
             ui.add_enabled_ui(d.ground_detail, |ui| {
-                toggle_row(ui, theme, &mut d.plow_share, "Pflugschar auf gepflügten Feldern", "customLayer von „plowed“ einblenden. Im Spiel erscheint er nur hinter dem Pflug (Laufzeit-Flag).");
+                toggle_row(ui, theme, &mut d.plow_share, t!("Plowshare on plowed fields"), t!("Show customLayer of “plowed”. In the game it appears only behind the plow (runtime flag)."));
             });
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Terrain-Detail", "Unterteilung der Terrain-Chunks in Kameranähe (höher = feiner, kostet).", |ui| {
+            row(ui, theme, "Terrain-Detail", t!("Subdivision of the terrain chunks near the camera (higher = finer, costs performance)."), |ui| {
                 ui.add(egui::Slider::new(&mut d.terrain_detail, 0.5..=4.0).step_by(0.25))
             });
         });
-        card(ui, theme, "Foliage", |ui| {
-            toggle_row(ui, theme, &mut d.show_foliage, "Foliage", "Gras, Feldfrüchte, Bodenbewuchs und Steine aus den Density Maps im Kamera-Umkreis.");
+        card(ui, theme, t!("Foliage"), |ui| {
+            toggle_row(ui, theme, &mut d.show_foliage, t!("Foliage"), t!("Grass, crops, ground cover and stones from the density maps around the camera."));
             widgets::row_separator(ui, theme);
-            row(ui, theme, "Sichtweiten-Faktor", "Multipliziert die viewDistance der Foliage-XMLs (1 = wie im Spiel).", |ui| {
+            row(ui, theme, t!("View distance factor"), t!("Multiplies the viewDistance of the foliage XMLs (1 = as in the game)."), |ui| {
                 ui.add(egui::Slider::new(&mut d.foliage_distance, 0.25..=3.0).step_by(0.05))
             });
         });
-        card(ui, theme, "Placeable-Vorschau", |ui| {
-            row(ui, theme, "Diagnose", "Masken der Placeable-Shader sichtbar machen. Wind, Schnee und Nässe stehen im Fenster „Umgebung“.", |ui| {
-                let labels = ["Aus", "Moosmaske", "Terrainmaske", "Vorheriges Bild der Animationstextur"];
+        card(ui, theme, t!("Placeable preview"), |ui| {
+            row(ui, theme, t!("Diagnostics"), t!("Make the masks of the placeable shaders visible. Wind, snow and wetness are in the window “Environment”."), |ui| {
+                let labels = [t!("Off"), t!("Moss mask"), t!("Terrain mask"), t!("Previous frame of the animation texture")];
                 egui::ComboBox::from_id_salt("placeable-diagnose")
                     .width(240.0)
                     .selected_text(labels[(d.weather[3] as usize).min(3)])
@@ -776,8 +785,8 @@ impl SettingsWindow {
 
     fn graphics(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let d = &mut self.draft;
-        card(ui, theme, "Renderer", |ui| {
-            row(ui, theme, "Grafik-Backend", "Schnittstelle zur Grafikkarte.", |ui| {
+        card(ui, theme, t!("Renderer"), |ui| {
+            row(ui, theme, t!("Graphics backend"), t!("Interface to the graphics card."), |ui| {
                 egui::ComboBox::from_id_salt("gpu-backend")
                     .width(180.0)
                     .selected_text(d.gpu_backend.label())
@@ -789,13 +798,13 @@ impl SettingsWindow {
                     .response
             });
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.vsync, "VSync", "Bildrate an den Monitor koppeln, verhindert Tearing.");
+            toggle_row(ui, theme, &mut d.vsync, "VSync", t!("Couples the frame rate to the monitor, prevents tearing."));
             ui.add_space(6.0);
-            widgets::callout(ui, theme, icons::INFO, "Backend und VSync greifen erst beim nächsten Start.");
+            widgets::callout(ui, theme, icons::INFO, t!("Backend and VSync take effect only on the next start."));
         });
-        card(ui, theme, "Qualität", |ui| {
+        card(ui, theme, t!("Quality"), |ui| {
             let current = d.active_profile();
-            row(ui, theme, "Profil", "Setzt Schatten, Foliage-Sichtweite, Terrain-Detail und Texturgröße (wie Ansicht → Profil).", |ui| {
+            row(ui, theme, t!("Profile"), t!("Sets shadows, foliage view distance, terrain detail and texture size (like View → Profile)."), |ui| {
                 let mut picked = None;
                 let r = egui::ComboBox::from_id_salt("quality-profile")
                     .width(180.0)
@@ -814,13 +823,13 @@ impl SettingsWindow {
                 r
             });
         });
-        card(ui, theme, "Schatten", |ui| {
-            toggle_row(ui, theme, &mut d.ge_lighting, "GE-Lichtvorschau", "Grauer Hintergrund ohne Himmel (Helligkeit unter Darstellung → 3D-Fenster), GE-Lichtkegel und IES-Näherung. Aus für Punktlichtschatten, Lichtstreuung und volle IES-Richtungsdaten.");
+        card(ui, theme, t!("Shadows"), |ui| {
+            toggle_row(ui, theme, &mut d.ge_lighting, "GE-Lichtvorschau", t!("Gray background without sky (brightness under Appearance → 3D window), GE light cones and IES approximation. Off for point light shadows, light scattering and full IES directional data."));
             widgets::row_separator(ui, theme);
-            toggle_row(ui, theme, &mut d.shadows, "Schatten aktivieren", "Schatten von Sonne und lokalen Lichtern.");
+            toggle_row(ui, theme, &mut d.shadows, t!("Enable shadows"), t!("Shadows of the sun and local lights."));
             ui.add_enabled_ui(d.shadows, |ui| {
                 widgets::row_separator(ui, theme);
-                row(ui, theme, "Auflösung", "Kantenlänge einer Kaskade.", |ui| {
+                row(ui, theme, t!("Resolution"), t!("Edge length of a cascade."), |ui| {
                     egui::ComboBox::from_id_salt("shadow-res")
                         .width(140.0)
                         .selected_text(format!("{} px", d.shadow_resolution))
@@ -832,17 +841,17 @@ impl SettingsWindow {
                         .response
                 });
                 widgets::row_separator(ui, theme);
-                row(ui, theme, "Schattendistanz", "Ende der letzten Kaskade.", |ui| {
+                row(ui, theme, t!("Shadow distance"), t!("End of the last cascade."), |ui| {
                     ui.add(egui::Slider::new(&mut d.shadow_distance, 100.0..=1500.0).step_by(10.0).suffix(" m"))
                 });
                 widgets::row_separator(ui, theme);
-                toggle_row(ui, theme, &mut d.soft_shadows, "Weiche Schatten", "PCF-gefilterte Schattenkanten; aus = harte Kanten (Ansicht → Weiche Schatten umschalten).");
+                toggle_row(ui, theme, &mut d.soft_shadows, t!("Soft shadows"), t!("PCF-filtered shadow edges; off = hard edges (View → Toggle soft shadows)."));
                 widgets::row_separator(ui, theme);
-                toggle_row(ui, theme, &mut d.shadow_foliage, "Foliage wirft Schatten", "Gras/Feldfrüchte in den beiden nahen Kaskaden (kostet Leistung).");
+                toggle_row(ui, theme, &mut d.shadow_foliage, t!("Foliage casts shadows"), t!("Grass/crops in the two near cascades (costs performance)."));
             });
         });
-        card(ui, theme, "Texturen", |ui| {
-            row(ui, theme, "Maximale Texturgröße", "Größere Mip-Stufen werden übersprungen und sparen Grafikspeicher.", |ui| {
+        card(ui, theme, t!("Textures"), |ui| {
+            row(ui, theme, t!("Maximum texture size"), t!("Larger mip levels are skipped and save graphics memory."), |ui| {
                 egui::ComboBox::from_id_salt("texture-size")
                     .width(140.0)
                     .selected_text(format!("{} px", d.texture_max_size))
@@ -854,16 +863,16 @@ impl SettingsWindow {
                     .response
             });
             widgets::row_separator(ui, theme);
-            if ui.button(format!("{} Texturen und Shader jetzt neu laden", icons::ARROW_CLOCKWISE)).clicked() {
+            if ui.button(t!("{} Reload textures and shaders now", icons::ARROW_CLOCKWISE)).clicked() {
                 self.pending = Some(Action::ReloadTextures);
             }
         });
         let d = &mut self.draft;
-        card(ui, theme, "Texture Streaming", |ui| {
-            toggle_row(ui, theme, &mut d.texture_streaming, "Texture Streaming", "Texturen nur so scharf laden, wie die Entfernung es braucht. Aus = alle Texturen vollständig.");
+        card(ui, theme, t!("Texture Streaming"), |ui| {
+            toggle_row(ui, theme, &mut d.texture_streaming, t!("Texture Streaming"), t!("Load textures only as sharp as the distance requires. Off = all textures completely."));
             widgets::row_separator(ui, theme);
             ui.add_enabled_ui(d.texture_streaming, |ui| {
-                row(ui, theme, "Streaming-Budget", "So viel Grafikspeicher dürfen Texturen höchstens belegen. Reicht es nicht, werden sie gleichmäßig unschärfer.", |ui| {
+                row(ui, theme, t!("Streaming budget"), t!("Textures may use at most this much graphics memory. If it is not enough, they get evenly blurrier."), |ui| {
                     let mut gb = d.texture_budget_mb as f32 / 1024.0;
                     let (min, max) = (*TEXTURE_BUDGET.start() as f32 / 1024.0, *TEXTURE_BUDGET.end() as f32 / 1024.0);
                     let r = ui.add(egui::Slider::new(&mut gb, min..=max).step_by(0.5).fixed_decimals(1).suffix(" GB"));
@@ -875,113 +884,113 @@ impl SettingsWindow {
             });
         });
         let d = &mut self.draft;
-        card(ui, theme, "Leistung", |ui| {
-            toggle_row(ui, theme, &mut d.continuous_repaint, "Kontinuierlich rendern", "Jedes Bild neu zeichnen, auch ohne Änderung (Benchmark).");
+        card(ui, theme, t!("Performance"), |ui| {
+            toggle_row(ui, theme, &mut d.continuous_repaint, t!("Render continuously"), t!("Redraw every frame, even without changes (benchmark)."));
         });
     }
 
     fn paths(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let d = &mut self.draft;
-        card(ui, theme, "Basisspiel", |ui| {
-            ui.label(RichText::new("Basegame-Pfad").color(theme.text_strong.c()));
-            ui.label(RichText::new("Installationsordner von Farming Simulator 25 (enthält den Ordner `data`).").small().color(theme.text_weak.c()));
+        card(ui, theme, t!("Base game##install"), |ui| {
+            ui.label(RichText::new(t!("Base game path")).color(theme.text_strong.c()));
+            ui.label(RichText::new(t!("Installation folder of Farming Simulator 25 (contains the folder `data`).")).small().color(theme.text_weak.c()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let mut text = d.game_dir.display().to_string();
                 let buttons = 230.0;
                 let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - buttons).max(160.0)).hint_text(scene::paths::DEFAULT_GAME_DIR);
-                if ui.add(edit).on_hover_text("Pfad zum Spielordner").changed() {
+                if ui.add(edit).on_hover_text(t!("Path to the game folder")).changed() {
                     d.game_dir = PathBuf::from(text.trim());
                 }
-                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("Basegame-Ordner wählen"), &d.game_dir);
+                if ui.button(t!("{} Browse…", icons::FOLDER_OPEN)).clicked() {
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title(t!("Choose base game folder")), &d.game_dir);
                     if let Some(p) = dialog.pick_folder() {
                         d.game_dir = normalize_game_dir(&p);
                     }
                 }
                 let default = Path::new(scene::paths::DEFAULT_GAME_DIR);
-                if ui.add_enabled(d.game_dir != default, egui::Button::new("Standard")).on_hover_text(scene::paths::DEFAULT_GAME_DIR).clicked() {
+                if ui.add_enabled(d.game_dir != default, egui::Button::new(t!("Default"))).on_hover_text(scene::paths::DEFAULT_GAME_DIR).clicked() {
                     d.game_dir = default.to_path_buf();
                 }
             });
             ui.add_space(6.0);
             match game_dir_status(&d.game_dir) {
-                Ok(n) => hint(ui, theme, icons::CHECK_CIRCLE, &format!("Shader-Ordner gefunden ({n} Shader): {}", shader_dir(&d.game_dir).display())),
+                Ok(n) => hint(ui, theme, icons::CHECK_CIRCLE, &t!("Shader folder found ({n} shaders): {}", shader_dir(&d.game_dir).display())),
                 Err(e) => widgets::callout(ui, theme, icons::WARNING, &e),
             }
         });
-        widgets::callout(ui, theme, icons::INFO, "Das Basisspiel wird nur gelesen; Speichern in diesen Ordner ist gesperrt. Referenzierte i3ds einer offenen Map folgen erst nach erneutem Öffnen.");
+        widgets::callout(ui, theme, icons::INFO, t!("The base game is only read; saving into this folder is blocked. Referenced i3ds of an open map follow only after reopening."));
         let d = &mut self.draft;
         card(ui, theme, "Farming Simulator 22", |ui| {
-            ui.label("Spielordner für die Konvertierung von LS22-Mods (optional)");
+            ui.label(t!("Game folder for converting FS22 mods (optional)"));
             ui.horizontal(|ui| {
                 let mut text = d.fs22_dir.display().to_string();
                 if ui.add(egui::TextEdit::singleline(&mut text).desired_width((ui.available_width()-230.0).max(160.0))).changed() {
                     d.fs22_dir = PathBuf::from(text.trim());
                 }
-                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("LS22-Spielordner oder data wählen"), &d.fs22_dir);
+                if ui.button(t!("{} Browse…", icons::FOLDER_OPEN)).clicked() {
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title(t!("Choose FS22 game folder or data")), &d.fs22_dir);
                     if let Some(p) = dialog.pick_folder() {
                         d.fs22_dir = normalize_game_dir(&p);
                     }
                 }
-                if ui.button("Erkennen").clicked() {
+                if ui.button(t!("Detect")).clicked() {
                     d.fs22_dir = crate::config::detect_fs22(&d.game_dir);
                 }
             });
             let dir = normalize_game_dir(&d.fs22_dir);
             if dir == d.game_dir || game_dir_status(&dir).is_err() {
-                widgets::callout(ui, theme, icons::WARNING, "LS22-Datenordner fehlt oder entspricht LS25. Fehlende Texturen können dann nicht übernommen werden.");
+                widgets::callout(ui, theme, icons::WARNING, t!("FS22 data folder is missing or is the same as FS25. Missing textures cannot be copied then."));
             } else {
-                hint(ui, theme, icons::CHECK_CIRCLE, &format!("LS22-Datenordner gefunden · {}", dir.join("data").display()));
+                hint(ui, theme, icons::CHECK_CIRCLE, &t!("FS22 data folder found · {}", dir.join("data").display()));
             }
         });
-        card(ui, theme, "Blender", |ui| {
+        card(ui, theme, t!("Blender"), |ui| {
             ui.label(RichText::new("blender.exe").color(theme.text_strong.c()));
             ui.label(
-                RichText::new("Leer = automatisch die neueste Installation (Steam-Bibliotheken, Program Files). Wird von Datei → In Blender öffnen benutzt.")
+                RichText::new(t!("Empty = automatically the latest installation (Steam libraries, Program Files). Used by File → Open in Blender."))
                     .small()
                     .color(theme.text_weak.c()),
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let mut text = d.blender_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - 230.0).max(160.0)).hint_text("automatisch");
+                let edit = egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - 230.0).max(160.0)).hint_text(t!("automatic"));
                 if ui.add(edit).changed() {
                     let t = text.trim();
                     d.blender_path = (!t.is_empty()).then(|| PathBuf::from(t));
                 }
-                if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
+                if ui.button(t!("{} Browse…", icons::FOLDER_OPEN)).clicked() {
                     let start = d.blender_path.clone().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("C:/Program Files"));
-                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("blender.exe wählen").add_filter("Blender", &["exe"]), &start);
+                    let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title(t!("Choose blender.exe")).add_filter(t!("Blender"), &["exe"]), &start);
                     if let Some(p) = dialog.pick_file() {
                         d.blender_path = Some(p);
                     }
                 }
-                if ui.add_enabled(d.blender_path.is_some(), egui::Button::new("Automatisch")).clicked() {
+                if ui.add_enabled(d.blender_path.is_some(), egui::Button::new(t!("Automatic"))).clicked() {
                     d.blender_path = None;
                 }
             });
             if let Some(p) = &d.blender_path {
                 if !p.is_file() {
-                    widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden – es wird automatisch gesucht.");
+                    widgets::callout(ui, theme, icons::WARNING, t!("File not found – searching automatically."));
                 }
             }
         });
-        card(ui, theme, "Mods prüfen", |ui| {
+        card(ui, theme, t!("Check mods"), |ui| {
             let small = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).small().color(theme.text_weak.c()));
             ui.label(RichText::new("TestRunner_public.exe").color(theme.text_strong.c()));
-            small(ui, "Prüfwerkzeug von GIANTS, kostenlos im GDN. Das Fenster Mod-Daten startet es mit „Mod prüfen“.");
-            ui.push_id("test-runner", |ui| program_row(ui, &mut d.test_runner, "nicht eingerichtet", "Leeren", "TestRunner_public.exe wählen"));
+            small(ui, t!("Checking tool from GIANTS, free from the GDN. The Mod Data window starts it with “Check mod”."));
+            ui.push_id("test-runner", |ui| program_row(ui, &mut d.test_runner, t!("not set up"), t!("Clear"), t!("Choose TestRunner_public.exe")));
             if d.test_runner.as_ref().is_some_and(|p| !p.is_file()) {
-                widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden");
+                widgets::callout(ui, theme, icons::WARNING, t!("File not found"));
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("GIANTS Editor für den TestRunner").color(theme.text_strong.c()));
-            small(ui, "Leer = automatisch der neueste installierte 10.0.x. Neuere Versionen wie 10.5.x gehören zu anderen Spielen.");
-            ui.push_id("giants-editor", |ui| program_row(ui, &mut d.giants_editor, "automatisch", "Automatisch", "editor.exe wählen"));
+            ui.label(RichText::new(t!("GIANTS Editor for the TestRunner")).color(theme.text_strong.c()));
+            small(ui, t!("Empty = automatically the latest installed 10.0.x. Newer versions like 10.5.x belong to other games."));
+            ui.push_id("giants-editor", |ui| program_row(ui, &mut d.giants_editor, t!("automatic"), t!("Automatic"), t!("Choose editor.exe")));
             if d.giants_editor.as_ref().is_some_and(|p| !p.is_file()) {
-                widgets::callout(ui, theme, icons::WARNING, "Datei nicht gefunden – es wird automatisch gesucht.");
+                widgets::callout(ui, theme, icons::WARNING, t!("File not found – searching automatically."));
             }
         });
     }
@@ -989,19 +998,19 @@ impl SettingsWindow {
     fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let Self { draft, scripts, icons: cache, .. } = self;
         let tb = &mut draft.toolbar;
-        card(ui, theme, "Anzeige", |ui| {
-            toggle_row(ui, theme, &mut tb.visible, "Werkzeugleiste anzeigen", "Nicht mögliche Aktionen werden in der Leiste ausgegraut.");
+        card(ui, theme, t!("Display"), |ui| {
+            toggle_row(ui, theme, &mut tb.visible, t!("Show toolbar"), t!("Actions that are not possible are greyed out in the bar."));
         });
-        card(ui, theme, "Eigene Icons", |ui| {
-            ui.label(RichText::new("PNG-Dateien (am besten quadratisch, z. B. 64 × 64) in den Icon-Ordner legen und dann beim Eintrag über den Icon-Button wählen.").small().color(theme.text_weak.c()));
+        card(ui, theme, t!("Own icons"), |ui| {
+            ui.label(RichText::new(t!("Put PNG files (preferably square, e.g. 64 × 64) into the icon folder and then choose them via the icon button of the entry.")).small().color(theme.text_weak.c()));
             ui.horizontal(|ui| {
-                if ui.button(format!("{} Icon-Ordner öffnen", icons::FOLDER_OPEN)).clicked() {
+                if ui.button(t!("{} Open icon folder", icons::FOLDER_OPEN)).clicked() {
                     match toolbar_icons::open_user_dir() {
-                        Ok(dir) => tracing::info!("Icon-Ordner: {}", dir.display()),
-                        Err(e) => tracing::error!("Icon-Ordner: {e}"),
+                        Ok(dir) => tracing::info!("{}", t!("Icon folder: {}", dir.display())),
+                        Err(e) => tracing::error!("{}", t!("Icon folder: {e}")),
                     }
                 }
-                if ui.button(format!("{} Neu einlesen", icons::ARROWS_CLOCKWISE)).on_hover_text("Nach dem Ändern einer Datei").clicked() {
+                if ui.button(t!("{} Read again", icons::ARROWS_CLOCKWISE)).on_hover_text(t!("After changing a file")).clicked() {
                     *cache = IconCache::default();
                 }
             });
@@ -1010,7 +1019,7 @@ impl SettingsWindow {
         // Icon-Button (öffnet die Auswahl) und Beschriftung eines Eintrags.
         let mut item_row = |ui: &mut egui::Ui, tb: &ToolbarConfig, item: &ToolbarItem, choose: &mut Option<(String, Option<String>)>| {
             if *item == ToolbarItem::Separator {
-                ui.label(RichText::new(format!("{}  Trenner", icons::LINE_VERTICAL)).color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("{}  Separator", icons::LINE_VERTICAL)).color(theme.text_weak.c()));
                 return;
             }
             let size = theme.font_size + 3.0;
@@ -1021,7 +1030,7 @@ impl SettingsWindow {
             let picker = egui::containers::menu::MenuButton::from_button(button.min_size(egui::vec2(28.0, 0.0))).ui(ui, |ui| {
                 ui.set_max_width(300.0);
                 let key = item.key();
-                if ui.button("Standardsymbol").clicked() {
+                if ui.button(t!("Default symbol")).clicked() {
                     *choose = Some((key.clone(), None));
                     ui.close();
                 }
@@ -1053,35 +1062,35 @@ impl SettingsWindow {
                     });
                 }
             });
-            picker.0.on_hover_text("Icon wählen");
+            picker.0.on_hover_text(t!("Choose icon"));
             match item {
                 ToolbarItem::Script(key) => match scripts.iter().find(|s| s.key == *key) {
                     Some(s) => ui.label(&s.script.name).on_hover_text(&s.script.description),
-                    None => ui.label(RichText::new(format!("{key} (nicht gefunden)")).color(theme.text_weak.c())),
+                    None => ui.label(RichText::new(t!("{key} (not found)")).color(theme.text_weak.c())),
                 },
                 item => ui.label(item.label()),
             };
         };
         let plus_row = |ui: &mut egui::Ui| {
             ui.set_min_height(ui.spacing().interact_size.y + 4.0);
-            let clicked = ui.small_button(icons::PLUS).on_hover_text("Am Ende anfügen").clicked();
+            let clicked = ui.small_button(icons::PLUS).on_hover_text(t!("Append at the end")).clicked();
             ui.add_space(4.0);
             clicked
         };
         ui.columns(2, |cols| {
             let count = tb.items.len();
-            card(&mut cols[0], theme, "In der Leiste", |ui| {
+            card(&mut cols[0], theme, t!("In the bar"), |ui| {
                 for (i, item) in tb.items.iter().enumerate() {
                     ui.push_id(("toolbar-item", i), |ui| {
                         ui.horizontal(|ui| {
                             ui.set_min_height(ui.spacing().interact_size.y + 4.0);
-                            if ui.small_button(icons::X).on_hover_text("Entfernen").clicked() {
+                            if ui.small_button(icons::X).on_hover_text(t!("Remove")).clicked() {
                                 remove = Some(i);
                             }
-                            if ui.add_enabled(i > 0, egui::Button::new(icons::ARROW_UP).small()).on_hover_text("Nach links").clicked() {
+                            if ui.add_enabled(i > 0, egui::Button::new(icons::ARROW_UP).small()).on_hover_text(t!("To the left")).clicked() {
                                 shift = Some((i, -1));
                             }
-                            if ui.add_enabled(i + 1 < count, egui::Button::new(icons::ARROW_DOWN).small()).on_hover_text("Nach rechts").clicked() {
+                            if ui.add_enabled(i + 1 < count, egui::Button::new(icons::ARROW_DOWN).small()).on_hover_text(t!("To the right")).clicked() {
                                 shift = Some((i, 1));
                             }
                             ui.add_space(4.0);
@@ -1090,10 +1099,10 @@ impl SettingsWindow {
                     });
                 }
                 if count == 0 {
-                    ui.label(RichText::new("(leer)").color(theme.text_weak.c()));
+                    ui.label(RichText::new(t!("(empty)")).color(theme.text_weak.c()));
                 }
             });
-            card(&mut cols[1], theme, "Verfügbar", |ui| {
+            card(&mut cols[1], theme, t!("Available"), |ui| {
                 for item in tb.available() {
                     ui.push_id(("toolbar-available", item.key()), |ui| {
                         ui.horizontal(|ui| {
@@ -1105,11 +1114,11 @@ impl SettingsWindow {
                     });
                 }
                 ui.add_space(8.0);
-                if ui.add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
+                if ui.add_enabled(*tb != ToolbarConfig::default(), egui::Button::new(t!("{} Restore defaults", icons::ARROW_COUNTER_CLOCKWISE))).clicked() {
                     *tb = ToolbarConfig::default();
                 }
             });
-            card(&mut cols[1], theme, "Skripte", |ui| {
+            card(&mut cols[1], theme, t!("Scripts"), |ui| {
                 for entry in scripts.iter() {
                     let item = ToolbarItem::Script(entry.key.clone());
                     if tb.items.contains(&item) {
@@ -1148,7 +1157,7 @@ impl SettingsWindow {
             ui.label(RichText::new(icons::MAGNIFYING_GLASS).size(theme.font_size + 2.0).color(theme.text_weak.c()));
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.keybind_search)
-                    .hint_text("Aktion oder Kürzel suchen …")
+                    .hint_text(t!("Search action or shortcut …"))
                     .desired_width(240.0)
                     .min_size(egui::vec2(0.0, ui.spacing().interact_size.y + 4.0))
                     .id_salt("keybind-search"),
@@ -1159,17 +1168,17 @@ impl SettingsWindow {
             if search.changed() {
                 self.keyboard.clear_selection();
             }
-            if !self.keybind_search.is_empty() && ui.button("Leeren").clicked() {
+            if !self.keybind_search.is_empty() && ui.button(t!("Clear")).clicked() {
                 self.keybind_search.clear();
                 self.keyboard.clear_selection();
                 search.request_focus();
             }
             ui.add_space(8.0);
-            if ui.toggle_value(&mut self.keyboard.visible, "Tastatur anzeigen").changed() {
+            if ui.toggle_value(&mut self.keyboard.visible, t!("Show keyboard")).changed() {
                 self.recording = None;
                 ui.ctx().request_repaint();
             }
-            if ui.add_enabled(!self.draft.keybinds.is_default(), egui::Button::new("Alle auf Standard zurücksetzen")).clicked() {
+            if ui.add_enabled(!self.draft.keybinds.is_default(), egui::Button::new(t!("Reset all to default"))).clicked() {
                 self.draft.keybinds = Keybinds::default();
                 self.recording = None;
                 self.keybind_error = None;
@@ -1202,17 +1211,17 @@ impl SettingsWindow {
             .horizontal(|ui| {
                 ui.set_min_height(ui.spacing().interact_size.y.max(24.0));
                 let Some(key) = selection else {
-                    ui.label(RichText::new("Taste anklicken, um ihre Belegungen zu sehen.").color(theme.text_weak.c()));
+                    ui.label(RichText::new(t!("Click a key to see its assignments.")).color(theme.text_weak.c()));
                     return false;
                 };
-                ui.label(RichText::new(format!("Taste {}", key.label)).strong().color(theme.text_strong.c()));
+                ui.label(RichText::new(t!("Key {}", key.label)).strong().color(theme.text_strong.c()));
                 if matches.is_empty() {
                     ui.label(key.status());
                 } else if matches.len() == 1 {
-                    ui.label("1 Belegung");
+                    ui.label(t!("1 assignment"));
                 } else {
-                    ui.label(format!("{} Belegungen", matches.len()));
-                    return ui.button("Nächste Belegung").clicked();
+                    ui.label(t!("{} assignments", matches.len()));
+                    return ui.button(t!("Next assignment")).clicked();
                 }
                 false
             })
@@ -1229,6 +1238,7 @@ impl SettingsWindow {
         let query = search_text(&self.keybind_search);
         let mut found = false;
         for &(heading, commands, gestures) in GROUPS {
+            let heading = i18n::tr(heading);
             let keys = &self.draft.keybinds;
             let commands: Vec<_> = commands
                 .iter()
@@ -1275,11 +1285,11 @@ impl SettingsWindow {
                                     let current = self.draft.keybinds.key(command);
                                     let default = command.default_key();
                                     let reset = egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE)).frame_when_inactive(false);
-                                    if ui.add_enabled(current != default, reset).on_hover_text("Dieses Kürzel auf Standard zurücksetzen").clicked() {
+                                    if ui.add_enabled(current != default, reset).on_hover_text(t!("Reset this shortcut to default")).clicked() {
                                         self.recording = None;
                                         self.keybind_error = self.draft.keybinds.set_key(command, default).err().map(|message| (command, message));
                                     }
-                                    let shortcut = if recording { "Taste drücken …".into() } else { self.draft.keybinds.text(command) };
+                                    let shortcut = if recording { t!("Press a key …").into() } else { self.draft.keybinds.text(command) };
                                     let text = RichText::new(shortcut).monospace().color(if recording { theme.on_accent() } else { theme.text_strong.c() });
                                     let mut button = egui::Button::new(text).min_size(egui::vec2(150.0, ui.spacing().interact_size.y + 2.0));
                                     if recording {
@@ -1288,9 +1298,9 @@ impl SettingsWindow {
                                         button = button.fill(theme.bg_input.c()).stroke(egui::Stroke::new(1.0, theme.border.c()));
                                     }
                                     let response = ui.add(button).labelled_by(label.id).on_hover_text(if recording {
-                                        "Klicken, um die Aufnahme abzubrechen"
+                                        t!("Click to cancel recording")
                                     } else {
-                                        "Klicken, um das Kürzel zu ändern"
+                                        t!("Click to change the shortcut")
                                     });
                                     if response.clicked() {
                                         self.recording = (!recording).then_some(command);
@@ -1338,7 +1348,7 @@ impl SettingsWindow {
             });
         }
         if !found {
-            ui.label(RichText::new("Keine passenden Tastenkürzel gefunden.").color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("No matching shortcuts found.")).color(theme.text_weak.c()));
         }
     }
 }
@@ -1354,8 +1364,8 @@ fn program_row(ui: &mut egui::Ui, path: &mut Option<PathBuf>, empty: &str, reset
             let t = text.trim().trim_matches('"');
             *path = (!t.is_empty()).then(|| PathBuf::from(t));
         }
-        if ui.button(format!("{} Durchsuchen…", icons::FOLDER_OPEN)).clicked() {
-            let mut dialog = crate::file_dialog::FileDialog::new().set_title(title).add_filter("Programm", &["exe"]);
+        if ui.button(t!("{} Browse…", icons::FOLDER_OPEN)).clicked() {
+            let mut dialog = crate::file_dialog::FileDialog::new().set_title(title).add_filter(t!("Program"), &["exe"]);
             if let Some(dir) = path.as_ref().and_then(|p| p.parent()) {
                 dialog = crate::file_dialog::with_dir(dialog, dir);
             }
@@ -1377,10 +1387,10 @@ pub fn shader_dir(game_dir: &Path) -> PathBuf {
 /// Anzahl der Shader-XMLs im Shader-Ordner, sonst eine Meldung für den Nutzer.
 fn game_dir_status(game_dir: &Path) -> Result<usize, String> {
     if game_dir.as_os_str().is_empty() {
-        return Err("Kein Pfad angegeben.".into());
+        return Err(t!("No path given.").into());
     }
     let dir = shader_dir(game_dir);
-    let entries = std::fs::read_dir(&dir).map_err(|_| format!("Kein Basisspiel-Ordner: {} fehlt.", dir.display()))?;
+    let entries = std::fs::read_dir(&dir).map_err(|_| t!("Not a base game folder: {} is missing.", dir.display()))?;
     Ok(entries.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).count())
 }
 
@@ -1395,9 +1405,9 @@ fn normalize_game_dir(picked: &Path) -> PathBuf {
 
 fn search_text(text: &str) -> String {
     text.to_lowercase()
-        .replace("steuerung", "strg")
-        .replace("ctrl", "strg")
-        .replace("shift", "umschalt")
+        .replace("steuerung", "ctrl")
+        .replace("strg", "ctrl")
+        .replace("umschalt", "shift")
         .replace(" +", "+")
         .replace("+ ", "+")
 }
@@ -1516,13 +1526,13 @@ mod tests {
             let cards: Vec<_> = rects(theme.bg_card.c()).collect();
             let groups: Vec<_> = rects(theme.bg_input.c()).collect();
             assert_eq!(cards.len(), 4);
-            assert!(cards[1].contains(text_position(&output, "Undo-Schritte")));
+            assert!(cards[1].contains(text_position(&output, "Undo steps")));
             assert_eq!(groups.len(), 3, "Auswahlgruppen bei {width} pt: {groups:?}");
             for card in &cards {
                 assert!(card.right() <= width + 1.0, "Karte ragt bei {width} pt hinaus: {card:?}");
             }
             for ((group, card), label) in groups.iter().zip([cards[0], cards[3], cards[3]])
-                .zip(["Blender", "Skalieren", "Welt"])
+                .zip(["Blender", "Scale", "World"])
             {
                 assert!(
                     (card.right() - group.right() - 15.0).abs() <= 1.0,
@@ -1572,10 +1582,10 @@ mod tests {
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         click(&ctx, &mut window, "Navigation");
-        click(&ctx, &mut window, "Z als Höhenkürzel");
-        click(&ctx, &mut window, "Transformationsachsen einblenden");
-        click(&ctx, &mut window, "Blender-Transformationen");
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        click(&ctx, &mut window, "Z as height key");
+        click(&ctx, &mut window, "Show transformation axes");
+        click(&ctx, &mut window, "Blender transformations");
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Einstellungen wurden nicht übernommen");
         };
         settings.write_to(&mut config);
@@ -1592,7 +1602,7 @@ mod tests {
         let mut window = SettingsWindow::new(&config);
         frame(&ctx, &mut window, Vec::new());
         let (output, _) = frame(&ctx, &mut window, Vec::new());
-        let start = text_position(&output, "Einstellungen");
+        let start = text_position(&output, "Settings");
         let end = start + egui::vec2(52.0, 40.0);
 
         frame(
@@ -1605,13 +1615,13 @@ mod tests {
         frame(&ctx, &mut window, vec![pointer(end, false)]);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
 
-        let actual = text_position(&output, "Einstellungen");
+        let actual = text_position(&output, "Settings");
         assert!(
             actual.distance(end) < 2.0,
             "Titelleiste bei {actual:?}, erwartet {end:?}"
         );
         assert!(matches!(
-            click(&ctx, &mut window, "Abbrechen"),
+            click(&ctx, &mut window, "Cancel"),
             Some(Action::Cancel)
         ));
     }
@@ -1627,7 +1637,7 @@ mod tests {
             frame(&ctx, &mut window, Vec::new());
         }
         let (output, _) = frame(&ctx, &mut window, Vec::new());
-        let title = text_position(&output, "Einstellungen");
+        let title = text_position(&output, "Settings");
         let start = ctx.read_response(id).unwrap().rect.center();
         let end = start + egui::vec2(46.0, 60.0);
         frame(
@@ -1640,7 +1650,7 @@ mod tests {
         let (output, _) = frame(&ctx, &mut window, Vec::new());
 
         assert!(window.dialog_size.is_some());
-        assert!(text_position(&output, "Einstellungen").distance(title) < 2.0);
+        assert!(text_position(&output, "Settings").distance(title) < 2.0);
         let grip = ctx.read_response(id).unwrap().rect.center();
         assert!(
             grip.x > start.x + 30.0 && grip.y > start.y + 35.0,
@@ -1655,10 +1665,10 @@ mod tests {
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Viewport").is_none());
-        assert!(click(&ctx, &mut window, "Drahtgitter").is_none());
+        assert!(click(&ctx, &mut window, "Wireframe").is_none());
         assert_eq!(window.draft.selection_display, SelectionDisplay::Wireframe);
         window.draft.selection_color = SELECTION_COLORS[2].1;
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Erwartet wurde der bestätigte Einstellungsentwurf");
         };
         settings.write_to(&mut config);
@@ -1688,18 +1698,18 @@ mod tests {
 
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Viewport").is_none());
-        assert!(click(&ctx, &mut window, "Bodengitter").is_none());
+        assert!(click(&ctx, &mut window, "Ground grid").is_none());
         assert!(!window.draft.show_grid);
         assert!(matches!(
-            click(&ctx, &mut window, "Abbrechen"),
+            click(&ctx, &mut window, "Cancel"),
             Some(Action::Cancel)
         ));
         assert!(config.show_grid);
 
         let mut window = SettingsWindow::new(&config);
         assert!(click(&ctx, &mut window, "Viewport").is_none());
-        assert!(click(&ctx, &mut window, "Bodengitter").is_none());
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        assert!(click(&ctx, &mut window, "Ground grid").is_none());
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Erwartet wurde der bestätigte Einstellungsentwurf");
         };
         settings.write_to(&mut config);
@@ -1726,12 +1736,12 @@ mod tests {
         assert_eq!(config.game_dir, Path::new(scene::paths::DEFAULT_GAME_DIR));
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Pfade").is_none());
+        assert!(click(&ctx, &mut window, "Paths").is_none());
         window.draft.game_dir = dir.clone();
         let fs22 = dir.with_extension("ls22");
         std::fs::create_dir_all(fs22.join("data/shaders")).unwrap();
         window.draft.fs22_dir = fs22.join("data");
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Entwurf wird gespeichert");
         };
         settings.write_to(&mut config);
@@ -1753,19 +1763,19 @@ mod tests {
         let mut config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Werkzeugleiste").is_none());
-        assert!(click(&ctx, &mut window, "Werkzeugleiste anzeigen").is_none());
+        assert!(click(&ctx, &mut window, "Toolbar").is_none());
+        assert!(click(&ctx, &mut window, "Show toolbar").is_none());
         assert!(!window.draft.toolbar.visible);
         window.draft.toolbar.remove(0);
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Entwurf wird gespeichert");
         };
         settings.write_to(&mut config);
         assert!(!config.toolbar.visible);
         assert_eq!(config.toolbar.available(), [ToolbarItem::Separator, ToolbarItem::New]);
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Werkzeugleiste").is_none());
-        assert!(click(&ctx, &mut window, &format!("{} Standard wiederherstellen", icons::ARROW_COUNTER_CLOCKWISE)).is_none());
+        assert!(click(&ctx, &mut window, "Toolbar").is_none());
+        assert!(click(&ctx, &mut window, &format!("{} Restore defaults", icons::ARROW_COUNTER_CLOCKWISE)).is_none());
         assert_eq!(window.draft.toolbar.items, ToolbarConfig::default().items);
     }
 
@@ -1775,7 +1785,7 @@ mod tests {
         let mut config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Tastenkürzel").is_none());
+        assert!(click(&ctx, &mut window, "Keyboard shortcuts").is_none());
         let press = |shortcut: egui::KeyboardShortcut| egui::Event::Key {
             key: shortcut.logical_key,
             modifiers: shortcut.modifiers,
@@ -1789,7 +1799,7 @@ mod tests {
         let (output, action) = frame(&ctx, &mut window, vec![press(Command::Save.default_key())]);
         assert!(action.is_none());
         let error = format!(
-            "{} ist bereits für „Speichern“ belegt.",
+            "{} is already assigned to “Save”.",
             config.keybinds.text(Command::Save)
         );
         let _ = text_position(&output, &error);
@@ -1806,7 +1816,7 @@ mod tests {
             config.keybinds.key(Command::Open),
             Command::Open.default_key()
         );
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Erwartet wurde der bestätigte Tastenkürzelentwurf");
         };
         settings.write_to(&mut config);
@@ -1819,22 +1829,22 @@ mod tests {
         let config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        click(&ctx, &mut window, "Tastenkürzel");
-        click(&ctx, &mut window, "Aktion oder Kürzel suchen …");
+        click(&ctx, &mut window, "Keyboard shortcuts");
+        click(&ctx, &mut window, "Search action or shortcut …");
         let (output, _) = frame(
             &ctx,
             &mut window,
             vec![egui::Event::Text("Ctrl + O".into())],
         );
-        let _ = text_position(&output, "Öffnen");
+        let _ = text_position(&output, "Open");
         assert!(!output.shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Auswahl kopieren")
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Copy selection")
         }));
         assert!(search_matches(
-            "speichern unter",
-            "Datei",
-            "Speichern unter",
-            "Strg+Umschalt+S"
+            "save as",
+            "File",
+            "Save as",
+            "Ctrl+Shift+S"
         ));
     }
 
@@ -1870,15 +1880,15 @@ mod tests {
         let mut config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Mitternacht").is_none());
+        assert!(click(&ctx, &mut window, "Midnight").is_none());
         assert_eq!(window.preview_theme().kind, ThemeKind::Black);
         assert_eq!(config.theme().kind, ThemeKind::Graphite);
-        assert!(matches!(click(&ctx, &mut window, "Abbrechen"), Some(Action::Cancel)));
+        assert!(matches!(click(&ctx, &mut window, "Cancel"), Some(Action::Cancel)));
 
         let mut window = SettingsWindow::new(&config);
-        assert!(click(&ctx, &mut window, "Hell").is_none());
+        assert!(click(&ctx, &mut window, "Light").is_none());
         window.draft.appearance.accent = ACCENTS[4].1;
-        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Speichern") else {
+        let Some(Action::Save(settings)) = click(&ctx, &mut window, "Save") else {
             panic!("Darstellung wird gespeichert");
         };
         settings.write_to(&mut config);
@@ -1943,7 +1953,7 @@ mod tests {
         }
         let output = output.unwrap();
         let has = |t: &str| output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(x) if x.galley.text() == t));
-        assert!(has("Streaming-Budget") && has("Texture Streaming"));
+        assert!(has("Streaming budget") && has("Texture Streaming"));
         assert!(!has("Verhalten"));
     }
 
@@ -1966,15 +1976,15 @@ mod tests {
         let config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        click(&ctx, &mut window, "Tastenkürzel");
-        click(&ctx, &mut window, "Tastatur anzeigen");
+        click(&ctx, &mut window, "Keyboard shortcuts");
+        click(&ctx, &mut window, "Show keyboard");
         assert!(window.keyboard.visible);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         let control = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Strg" => {
+                egui::Shape::Text(text) if text.galley.text() == "Ctrl" => {
                     let center = text.visual_bounding_rect().center();
                     shape.clip_rect.contains(center).then_some(center)
                 }
@@ -2002,12 +2012,12 @@ mod tests {
             .expect("S-Taste");
         click_at(&ctx, &mut window, s);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
-        assert!(visible_text(&output, "Speichern unter").is_some());
-        assert!(visible_text(&output, "Nächste Belegung").is_some());
+        assert!(visible_text(&output, "Save as").is_some());
+        assert!(visible_text(&output, "Next assignment").is_some());
         click(&ctx, &mut window, "English (US) · QWERTY");
         click(&ctx, &mut window, "F10");
         let (output, _) = frame(&ctx, &mut window, Vec::new());
-        let _ = text_position(&output, "In dieser Ansicht frei");
+        let _ = text_position(&output, "Free in this view");
     }
 
     #[test]
@@ -2016,21 +2026,21 @@ mod tests {
         let config = AppConfig::default();
         config.theme().apply(&ctx);
         let mut window = SettingsWindow::new(&config);
-        click(&ctx, &mut window, "Tastenkürzel");
-        click(&ctx, &mut window, "Tastatur anzeigen");
+        click(&ctx, &mut window, "Keyboard shortcuts");
+        click(&ctx, &mut window, "Show keyboard");
         frame(&ctx, &mut window, Vec::new());
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         let escape = visible_text(&output, "Esc").expect("Esc-Taste");
-        assert!(visible_text(&output, "Transformation abbrechen").is_none());
+        assert!(visible_text(&output, "Cancel transformation").is_none());
         click_at(&ctx, &mut window, escape);
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         assert_eq!(visible_text(&output, "Esc"), Some(escape));
-        assert!(visible_text(&output, "Transformation abbrechen").is_some());
-        assert!(visible_text(&output, "Nächste Belegung").is_some());
+        assert!(visible_text(&output, "Cancel transformation").is_some());
+        assert!(visible_text(&output, "Next assignment").is_some());
 
-        click(&ctx, &mut window, "Nächste Belegung");
+        click(&ctx, &mut window, "Next assignment");
         let (output, _) = frame(&ctx, &mut window, Vec::new());
         assert_eq!(visible_text(&output, "Esc"), Some(escape));
-        assert!(visible_text(&output, "Zeichnen abbrechen").is_some());
+        assert!(visible_text(&output, "Cancel drawing").is_some());
     }
 }

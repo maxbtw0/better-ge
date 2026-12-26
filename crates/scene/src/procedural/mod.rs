@@ -38,9 +38,9 @@ impl Kind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Tree => "Bäume und Objekte",
-            Kind::Foliage => "Foliage",
-            Kind::Texture => "Texturen",
+            Kind::Tree => t!("Trees and objects"),
+            Kind::Foliage => t!("Foliage"),
+            Kind::Texture => t!("Textures"),
         }
     }
 }

@@ -98,7 +98,7 @@ def scene_objects(scene, root, warn):
         if ob.name not in scene.objects or ob.get("bge_uid") == "root" or ob.get("bge_proxy") or ob.get("bge_role") == "armature":
             continue
         if data_kind(ob) is None:
-            warn("%s: Blender-Objekte vom Typ %s kennt die GIANTS Engine nicht, nicht übertragen" % (ob.name, ob.type))
+            warn("%s: the GIANTS Engine has no equivalent for Blender objects of type %s, not transferred" % (ob.name, ob.type))
             continue
         out.append(ob)
     return out
@@ -288,16 +288,16 @@ def check_losses(ob, kind, warn):
     if kind == "mesh":
         mods = [m.name for m in ob.modifiers if m.show_viewport and m.name not in OWN_MODIFIERS]
         if mods:
-            warn("%s: Modifier nicht angewendet, gesendet wird das Basis-Mesh (%s)" % (ob.name, ", ".join(mods)))
+            warn("%s: modifiers not applied, the base mesh is sent (%s)" % (ob.name, ", ".join(mods)))
         if ob.data.shape_keys is not None:
-            warn("%s: Shape Keys gibt es in der i3d nicht, gesendet wird die Basis" % ob.name)
+            warn("%s: the i3d has no shape keys, the basis is sent" % ob.name)
 
 
 def send(context):
     scene = context.scene
     pkg = scene.get("bge_package")
     if not pkg:
-        raise RuntimeError("Keine Better-GE-Sitzung in dieser Szene")
+        raise RuntimeError("No Better GE session in this scene")
     man = pio.read_manifest(pkg)
     if context.mode != "OBJECT":
         for ob in context.objects_in_mode:

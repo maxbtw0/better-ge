@@ -60,7 +60,7 @@ impl BlenderLink {
     /// Neue Map geöffnet: laufende Sitzung beenden (Rückpakete gehören zur alten Map).
     pub fn reset(&mut self) {
         if self.session.take().is_some() {
-            tracing::info!("Blender-Sitzung beendet (andere Map geöffnet)");
+            tracing::info!("{}", t!("Blender session ended (another map opened)"));
         }
         self.plan = None;
         self.plan_error = None;
@@ -82,7 +82,7 @@ impl BlenderLink {
         let export = match bridge::collect(map, roots, &dir, &id) {
             Ok(v) => v,
             Err(e) => {
-                tracing::error!("Export für Blender fehlgeschlagen: {e}");
+                tracing::error!("{}", t!("Export for Blender failed: {e}"));
                 return;
             }
         };
@@ -91,15 +91,15 @@ impl BlenderLink {
         std::thread::spawn(move || {
             let r = (|| {
                 cleanup(&sessions, KEEP_SESSIONS);
-                let (session, man) = export.write().map_err(|e| format!("Export für Blender fehlgeschlagen: {e}"))?;
+                let (session, man) = export.write().map_err(|e| t!("Export for Blender failed: {e}"))?;
                 tracing::info!(
-                    "Für Blender exportiert: {} Nodes, {} Meshes ({:.0} ms) → {}",
+                    "{}", t!("Exported for Blender: {} nodes, {} meshes ({:.0} ms) → {}",
                     man.nodes.iter().filter(|n| !n.proxy).count(),
                     man.meshes.len(),
                     t.elapsed().as_secs_f64() * 1e3,
                     dir.display()
-                );
-                let boot = bridge::addon::install(&base).map_err(|e| format!("Blender-Add-on nicht geschrieben: {e}"))?;
+                ));
+                let boot = bridge::addon::install(&base).map_err(|e| t!("Blender add-on not written: {e}"))?;
                 // Empfänger weg: inzwischen ist eine andere Map offen
                 if tx.send(Launch::Exported(Box::new(session))).is_err() {
                     return Err(String::new());
@@ -107,12 +107,12 @@ impl BlenderLink {
                 let inst = bridge::blender::installations(blender_path.as_deref(), Some(&game_dir))
                     .into_iter()
                     .next()
-                    .ok_or_else(|| "Keine Blender-Installation gefunden (Einstellungen → Allgemein → Blender)".to_string())?;
-                if crate::background::blocked("Blender") {
-                    return Err("Blender startet im Hintergrundmodus nicht".to_string());
+                    .ok_or_else(|| t!("No Blender installation found (Settings → Paths → Blender)").to_string())?;
+                if crate::background::blocked(t!("Blender")) {
+                    return Err(t!("Blender does not start in background mode").to_string());
                 }
                 bridge::blender::launch(&inst.exe, &boot, &dir).map_err(|e| e.to_string())?;
-                Ok(format!("Blender {} gestartet ({})", inst.version_string(), inst.exe.display()))
+                Ok(t!("Blender {} started ({})", inst.version_string(), inst.exe.display()))
             })();
             let _ = tx.send(Launch::Started(r));
             ctx.request_repaint();
@@ -173,19 +173,19 @@ impl BlenderLink {
         match pkg.and_then(|pkg| bridge::plan(map, session, &pkg)) {
             Ok(plan) if plan.is_empty() => {
                 session.last_seq = seq;
-                tracing::info!(success = true, "Aus Blender empfangen (#{seq}): keine Änderungen");
+                tracing::info!(success = true, "{}", t!("Received from Blender (#{seq}): no changes"));
                 for w in &plan.warnings {
-                    tracing::warn!("Blender: {w}");
+                    tracing::warn!("{}", t!("Blender: {w}"));
                 }
             }
             Ok(plan) => {
-                tracing::info!("Aus Blender empfangen (#{seq}): {} Änderungen", plan.len());
+                tracing::info!("{}", t!("Received from Blender (#{seq}): {} changes", plan.len()));
                 self.plan_error = None;
                 self.plan = Some(plan);
             }
             Err(e) => {
                 session.last_seq = seq;
-                tracing::error!("Rückpaket #{seq} aus Blender unlesbar: {e}");
+                tracing::error!("{}", t!("Return package #{seq} from Blender is not readable: {e}"));
             }
         }
     }
@@ -194,13 +194,13 @@ impl BlenderLink {
     pub fn dialog(&mut self, ctx: &egui::Context, map: &mut MapDocument) -> bool {
         let Some(plan) = &mut self.plan else { return false };
         let mut choice = None;
-        egui::Window::new(format!("{} Aus Blender übernehmen", icons::ARROWS_CLOCKWISE))
+        egui::Window::new(t!("{} Apply from Blender", icons::ARROWS_CLOCKWISE))
             .collapsible(false)
             .resizable(true)
             .default_width(560.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Rückpaket #{}: {} Änderungen", plan.seq, plan.len()));
+                ui.label(t!("Return package #{}: {} changes", plan.seq, plan.len()));
                 ui.add_space(4.0);
                 let row = ui.spacing().interact_size.y;
                 let count = plan.lines.len() + plan.deletions.len();
@@ -215,7 +215,7 @@ impl BlenderLink {
                         ui.set_min_height(row);
                         if l.conflict {
                             ui.label(RichText::new(format!("{} {}", icons::WARNING, l.text)).color(egui::Color32::from_rgb(230, 160, 60)))
-                                .on_hover_text("Wurde seit dem Export auch in Better GE geändert und wird überschrieben");
+                                .on_hover_text(t!("Was also changed in Better GE since the export and will be overwritten"));
                         } else {
                             ui.label(format!("• {}", l.text));
                         }
@@ -232,10 +232,10 @@ impl BlenderLink {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(format!("{} Übernehmen", icons::CHECK)).clicked() {
+                    if ui.button(t!("{} Apply", icons::CHECK)).clicked() {
                         choice = Some(true);
                     }
-                    if ui.button("Verwerfen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button(t!("Discard")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         choice = Some(false);
                     }
                 });
@@ -245,12 +245,12 @@ impl BlenderLink {
         let Some(session) = &mut self.session else { return false };
         if !apply {
             session.last_seq = session.last_seq.max(plan.seq);
-            tracing::info!("Rückpaket #{} aus Blender verworfen", plan.seq);
+            tracing::info!("{}", t!("Return package #{} from Blender discarded", plan.seq));
             return false;
         }
         match bridge::apply(map, session, &plan) {
             Ok(a) => {
-                tracing::info!(success = true, "Aus Blender übernommen: {} Änderungen (ein Undo-Schritt)", a.changes);
+                tracing::info!(success = true, "{}", t!("Applied from Blender: {} changes (one undo step)", a.changes));
                 for m in &a.merged {
                     tracing::info!("{m}");
                 }
@@ -258,12 +258,12 @@ impl BlenderLink {
             }
             Err(bridge::BridgeError::Stale) => {
                 // Map wurde zwischendurch geändert: neu vergleichen
-                tracing::warn!("Map wurde seit dem Vergleich geändert – Rückpaket wird neu verglichen");
+                tracing::warn!("{}", t!("Map was changed since the comparison – comparing the return package again"));
                 self.last_poll = f64::MIN;
                 false
             }
             Err(e) => {
-                tracing::error!("Übernehmen aus Blender fehlgeschlagen: {e}");
+                tracing::error!("{}", t!("Applying from Blender failed: {e}"));
                 session.last_seq = session.last_seq.max(plan.seq);
                 false
             }

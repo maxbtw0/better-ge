@@ -5,8 +5,8 @@ bl_info = {
     "author": "Better GE",
     "version": (2, 0, 0),
     "blender": (4, 2, 0),
-    "location": "3D-Ansicht > Seitenleiste > Better GE",
-    "description": "Austausch mit Better GE (Meshes, Lichter, Kameras, Splines, GIANTS-Attribute, Materialien, Skin)",
+    "location": "3D View > Sidebar > Better GE",
+    "description": "Exchange with Better GE (meshes, lights, cameras, splines, GIANTS attributes, materials, skin)",
     "category": "Import-Export",
 }
 
@@ -17,9 +17,9 @@ from . import build, collect, curves, native, package_io, ui
 
 def register():
     bpy.types.Scene.bge_merge_materials = bpy.props.BoolProperty(
-        name="Identische Materialien zusammenfassen",
-        description="Neue Materialien, die einem vorhandenen gleichen (Name egal), werden in Better GE mit diesem "
-        "zusammengefasst. Aus: jedes Blender-Material bleibt ein eigenes GIANTS-Material",
+        name="Merge identical materials",
+        description="New materials that equal an existing one (regardless of the name) are merged with it "
+        "in Better GE. Off: every Blender material stays its own GIANTS material",
         default=False,
     )
     for c in ui.CLASSES:

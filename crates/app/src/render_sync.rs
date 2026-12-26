@@ -1985,17 +1985,17 @@ pub(crate) mod tests {
             check(&mut map, &format!("Schritt {i}"));
         }
         while map.undo() {
-            check(&mut map, "Rückgängig");
+            check(&mut map, "Undone");
         }
         while map.redo() {
-            check(&mut map, "Wiederholen");
+            check(&mut map, "Redo");
         }
         let len = check(&mut map, "Ende");
         for _ in 0..5 {
             map.undo();
-            check(&mut map, "Rückgängig");
+            check(&mut map, "Undone");
             map.redo();
-            assert_eq!(check(&mut map, "Wiederholen"), len, "dieselben Slots wieder benutzen");
+            assert_eq!(check(&mut map, "Redo"), len, "dieselben Slots wieder benutzen");
         }
     }
 

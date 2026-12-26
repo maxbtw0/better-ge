@@ -36,7 +36,7 @@ pub fn user_dir() -> Option<PathBuf> {
 
 /// Legt den Icon-Ordner an und öffnet ihn im Explorer.
 pub fn open_user_dir() -> std::io::Result<PathBuf> {
-    let dir = user_dir().ok_or_else(|| std::io::Error::other("EXE-Pfad unbekannt"))?;
+    let dir = user_dir().ok_or_else(|| std::io::Error::other(t!("EXE path unknown")))?;
     std::fs::create_dir_all(&dir)?;
     #[cfg(windows)]
     if !crate::background::blocked("Explorer") {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn every_builtin_script_has_its_own_key() {
-        let standard = ScriptFolder::build("Standardskripte", scripting::builtin_scripts());
+        let standard = ScriptFolder::build("Default scripts", scripting::builtin_scripts());
         let entries = script_entries(&standard, &ScriptFolder::default());
         assert_eq!(entries.len(), scripting::builtin_scripts().len());
         let keys: std::collections::HashSet<_> = entries.iter().map(|e| &e.key).collect();

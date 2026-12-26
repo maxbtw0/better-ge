@@ -9,19 +9,19 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn selection(map: &MapDocument, path: &Path, bundle: bool) -> Result<()> {
     if map.path_config().is_protected(path) {
-        return Err("Export ins Spielverzeichnis ist gesperrt".into());
+        return Err(t!("Exporting into the game directory is blocked").into());
     }
     if map
         .path()
         .is_some_and(|p| crate::references::ref_key(path) == crate::references::ref_key(p))
     {
-        return Err("Bitte einen anderen Dateinamen als die geöffnete Szene wählen".into());
+        return Err(t!("Please choose a different file name than the open scene").into());
     }
     if map.files().iter().any(|f| {
         f.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("i3d"))
             && crate::references::ref_key(path) == crate::references::ref_key(&f.path)
     }) {
-        return Err("Eine referenzierte I3D darf nicht überschrieben werden".into());
+        return Err(t!("A referenced I3D must not be overwritten").into());
     }
     let roots = map.top_level(map.selection.nodes());
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -32,7 +32,7 @@ pub fn selection(map: &MapDocument, path: &Path, bundle: bool) -> Result<()> {
                 let folder = format!("{}_files", path.file_stem().unwrap().to_string_lossy());
                 let dir = path.with_file_name(&folder);
                 if dir.exists() {
-                    return Err(format!("Ordner {} existiert bereits. Bitte anderen Namen wählen.", dir.display()).into());
+                    return Err(t!("Folder {} already exists. Please choose another name.", dir.display()).into());
                 }
                 fs::create_dir(&dir)?;
                 let mut pack = Package {
@@ -50,7 +50,7 @@ pub fn selection(map: &MapDocument, path: &Path, bundle: bool) -> Result<()> {
             let mut meshes = Vec::new();
             collect(map, &roots, Mat4::IDENTITY, &mut HashSet::new(), &mut meshes)?;
             if meshes.is_empty() {
-                return Err("Die Auswahl enthält keine Dreiecke".into());
+                return Err(t!("The selection contains no triangles").into());
             }
             let mut out = BufWriter::new(fs::File::create(path)?);
             if ext == "obj" {
@@ -60,9 +60,9 @@ pub fn selection(map: &MapDocument, path: &Path, bundle: bool) -> Result<()> {
             }
             out.flush()?;
         }
-        _ => return Err("Ungültiges Exportformat".into()),
+        _ => return Err(t!("Invalid export format").into()),
     }
-    tracing::info!(success = true, "Auswahl exportiert: {}", path.display());
+    tracing::info!(success = true, "{}", t!("Selection exported: {}", path.display()));
     Ok(())
 }
 
@@ -74,7 +74,7 @@ struct Package {
 impl Package {
     fn copy_files(&mut self, doc: &mut MapDocument, prefix: &str, depth: usize) -> Result<()> {
         if depth > 64 {
-            return Err("Referenzen zu tief verschachtelt".into());
+            return Err(t!("References nested too deeply").into());
         }
         let mut edits = Vec::new();
         for f in doc.files() {
@@ -82,7 +82,7 @@ impl Package {
             let source = if is_ref || f.path.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")) {
                 f.path.clone()
             } else {
-                assets::resolve_texture_path(&f.path).ok_or_else(|| format!("Datei fehlt: {}", f.path.display()))?
+                assets::resolve_texture_path(&f.path).ok_or_else(|| t!("File missing: {}", f.path.display()))?
             };
             let key = source.canonicalize()?;
             let name = if let Some(name) = self.names.get(&key) {
@@ -107,7 +107,7 @@ impl Package {
                 value: Some(format!("{prefix}{name}")),
             });
         }
-        doc.execute_all("Exportpfade", edits)?;
+        doc.execute_all(t!("Export paths"), edits)?;
         Ok(())
     }
 }
@@ -137,7 +137,7 @@ fn collect(doc: &MapDocument, roots: &[scene::NodeId], base: Mat4, stack: &mut H
             if let Some(f) = doc.reference_file(n) {
                 let key = f.path.canonicalize()?;
                 if stack.len() > 64 || !stack.insert(key.clone()) {
-                    return Err("Zyklische oder zu tiefe Referenz".into());
+                    return Err(t!("Cyclic or too deep reference").into());
                 }
                 let nested = open(doc, &f.path)?;
                 collect(&nested, &nested.roots(), matrix, stack, out)?;
@@ -149,7 +149,7 @@ fn collect(doc: &MapDocument, roots: &[scene::NodeId], base: Mat4, stack: &mut H
             }
             let mut indices = m.absolute_indices().into_owned();
             if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= m.positions.len()) {
-                return Err("Ungültige Dreiecksindizes".into());
+                return Err(t!("Invalid triangle indices").into());
             }
             if matrix.determinant() < 0. {
                 for tri in indices.chunks_exact_mut(3) {

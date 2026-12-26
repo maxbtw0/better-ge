@@ -140,15 +140,15 @@ fn blender_edits_vario() {
     let has = |s: &str| text.iter().any(|t| t.contains(s));
     assert!(has("Mesh beltEngineShape (shapeId 61)"), "{text:#?}");
     assert!(has("cabin: clipDistance 300 → 123"), "{text:#?}");
-    assert!(has("cabin: Transformation"), "{text:#?}");
-    assert!(has("fanEngine: umbenannt in fanEngineRenamed"), "{text:#?}");
-    assert!(has("exactFillRootNodeFuel: verschoben unter cabin"), "{text:#?}");
-    assert!(has("Neu: Shape newCube"), "{text:#?}");
+    assert!(has("cabin: transformation"), "{text:#?}");
+    assert!(has("fanEngine: renamed to fanEngineRenamed"), "{text:#?}");
+    assert!(has("exactFillRootNodeFuel: moved below cabin"), "{text:#?}");
+    assert!(has("New: Shape newCube"), "{text:#?}");
     assert!(has("Mesh hosesShape"), "{text:#?}");
-    assert!(has("Slot-Name → T_chassis_mat"), "{text:#?}");
-    assert!(has("Mesh MergedMesh1 (shapeId 2): Slot-Namen"), "{text:#?}");
+    assert!(has("slot name → T_chassis_mat"), "{text:#?}");
+    assert!(has("Mesh MergedMesh1 (shapeId 2): Slot names"), "{text:#?}");
     assert_eq!(plan.deletions.len(), 1, "{:#?}", plan.deletions);
-    assert_eq!(plan.deletions[0].label, "Löschen: colPart02");
+    assert_eq!(plan.deletions[0].label, "Delete: colPart02");
     // nichts sonst
     assert!(text.len() <= 13, "{text:#?}");
 
@@ -243,8 +243,8 @@ fn blender_roundtrip_vario() {
     let plan = bridge::plan(&map, &session, &pkg).unwrap();
     assert!(plan.warnings.is_empty(), "{:#?}", plan.warnings);
     assert_eq!(plan.lines.len(), 3, "{:#?}", plan.lines);
-    assert!(plan.lines.iter().any(|l| l.text.starts_with("Neues Material hoodTestRed")), "{:#?}", plan.lines);
-    assert!(plan.lines.iter().any(|l| l.text.contains("4 Dreiecke in neue Subsets")), "{:#?}", plan.lines);
+    assert!(plan.lines.iter().any(|l| l.text.starts_with("New material hoodTestRed")), "{:#?}", plan.lines);
+    assert!(plan.lines.iter().any(|l| l.text.contains("4 triangles into new subsets")), "{:#?}", plan.lines);
     let orig = map.shape_entity(2).unwrap().as_mesh().unwrap().clone();
     bridge::apply(&mut map, &mut session, &plan).unwrap();
     let m = map.shape_entity(2).unwrap().as_mesh().unwrap();

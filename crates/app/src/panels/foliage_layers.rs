@@ -29,7 +29,7 @@ fn plant_icon(ui: &mut egui::Ui, st: &mut FoliageLayersState, xml: Option<&Path>
         st.icons.get(ui.ctx(), x, move |xml| match crate::foliage_icons::plant_icon(xml, &paths, ICON) {
             Ok(i) => Some((i.size as u32, i.size as u32, i.rgba)),
             Err(e) => {
-                tracing::debug!("Foliage-Icon {}: {e}", xml.display());
+                tracing::debug!("{}", t!("Foliage-Icon {}: {e}", xml.display()));
                 None
             }
         })
@@ -97,21 +97,21 @@ fn layer_name(ml: &FoliageMultiLayer) -> String {
 }
 
 fn capacity(ml: &FoliageMultiLayer) -> String {
-    format!("{} von {} Typen", ml.types.len(), ml.max_types())
+    t!("{} of {} types", ml.types.len(), ml.max_types())
 }
 
 fn channels_text(ml: &FoliageMultiLayer) -> String {
-    format!("{} Kanäle ({} Typ + {} Zustand)", ml.num_channels, ml.num_type_index_channels, ml.state_channels())
+    t!("{} channels ({} type + {} state)", ml.num_channels, ml.num_type_index_channels, ml.state_channels())
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut OpenMap>, theme: &Theme) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     let map = &mut o.map;
     if map.terrain_node().is_none() {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Die Map hat kein Terrain.").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("The map has no terrain.")).weak()));
         return;
     }
     let fs = map.foliage_system().unwrap_or_default();
@@ -139,7 +139,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut FoliageLayersState, open: Option<&mut Open
             Some(Sel::Type(i, t)) => type_view(ui, st, map, &fs, i, t, theme),
             None => {
                 ui.add_space(8.0);
-                ui.label(RichText::new("Noch keine Foliage-Layer. Über „Hinzufügen…“ anlegen.").color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("No foliage layers yet. Create one via “Add…”.")).color(theme.text_weak.c()));
             }
         }
     });
@@ -165,7 +165,7 @@ fn type_usage(st: &FoliageLayersState, layer: usize, t: u32) -> Option<u64> {
 fn footer(ui: &mut egui::Ui, st: &FoliageLayersState, theme: &Theme) {
     egui::Panel::bottom(egui::Id::new("foliage-footer")).frame(bar(theme)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let hint = "Änderungen wirken sofort; Rückgängig mit Strg+Z. Density Maps werden beim Speichern geschrieben.";
+            let hint = t!("Changes take effect immediately; undo with Ctrl+Z. Density maps are written when saving.");
             st.status.show_in_footer(ui, theme, hint);
         });
     });
@@ -188,23 +188,23 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
     ui.spacing_mut().item_spacing.y = 6.0;
     let h = ui.spacing().interact_size.y + 2.0;
     let add = ui
-        .add_sized([ui.available_width(), h], egui::Button::selectable(st.sel == Some(Sel::Add), format!("{} Foliage hinzufügen…", icons::PLUS)))
-        .on_hover_text("Basegame-Foliage oder eigene Foliage-XML in eine vorhandene oder neue Density Map einfügen");
+        .add_sized([ui.available_width(), h], egui::Button::selectable(st.sel == Some(Sel::Add), t!("{} Add foliage…", icons::PLUS)))
+        .on_hover_text(t!("Insert base game foliage or your own foliage XML into an existing or new density map"));
     if add.clicked() {
         st.sel = Some(Sel::Add);
         start_catalog(st, map);
     }
-    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(t!("{} Search", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
     let unused = (0..fs.multi_layers.len())
         .flat_map(|i| (1..=fs.multi_layers[i].types.len() as u32).map(move |t| (i, t)))
         .filter(|&(i, t)| type_usage(st, i, t) == Some(0))
         .count();
-    ui.checkbox(&mut st.only_unused, format!("Nur unbenutzte ({unused})")).on_hover_text("FoliageTypes ohne ein einziges Pixel in ihrer Density Map");
+    ui.checkbox(&mut st.only_unused, t!("Unused only ({unused})")).on_hover_text(t!("FoliageTypes without a single pixel in their density map"));
     ui.separator();
     let needle = st.search.to_lowercase();
     egui::ScrollArea::vertical().id_salt("foliage-list").auto_shrink([false, false]).show(ui, |ui| {
         if fs.multi_layers.is_empty() {
-            ui.label(RichText::new("Kein FoliageSystem").color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("No FoliageSystem")).color(theme.text_weak.c()));
         }
         for (i, ml) in fs.multi_layers.iter().enumerate() {
             let rows: Vec<(u32, &str)> = ml
@@ -245,7 +245,7 @@ fn list(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocument, f
                 c.add_space(4.0);
                 c.add(egui::Label::new(format!("{t:>2}  {name}")).truncate().selectable(false));
                 let (sub, color) = match type_usage(st, i, t) {
-                    Some(0) => ("unbenutzt".to_string(), theme.warn.c()),
+                    Some(0) => (t!("unused").to_string(), theme.warn.c()),
                     Some(n) => (format!("{n} px"), theme.text_weak.c()),
                     None => (String::new(), theme.text_weak.c()),
                 };
@@ -275,14 +275,13 @@ fn layer_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocum
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.label(RichText::new(layer_name(ml)).heading());
         let size = map.plane(ml.file_id.unwrap_or(0)).map(|p| p.width());
-        ui.label(RichText::new(format!("FoliageMultiLayer · {}{}", channels_text(ml), size.map(|s| format!(" · {s}²")).unwrap_or_default())).small().color(theme.text_weak.c()));
-        group(ui, theme, "Belegung", |ui| {
+        ui.label(RichText::new(t!("FoliageMultiLayer · {}{}", channels_text(ml), size.map(|s| format!(" · {s}²")).unwrap_or_default())).small().color(theme.text_weak.c()));
+        group(ui, theme, t!("Usage##slots"), |ui| {
             let full = ml.types.len() >= ml.max_types();
             let text = if ml.num_type_index_channels == 0 {
-                "Einzeltyp-Layer: genau 1 Foliage-Typ, das Pixel speichert nur den Zustand.".to_string()
+                t!("Single type layer: exactly 1 foliage type, the pixel stores only the state.").to_string()
             } else {
-                format!(
-                    "{}. {} Typ-Kanäle → höchstens {} Typen (Typindex 0 = leer).",
+                t!("{}. {} type channels → at most {} types (type index 0 = empty).",
                     capacity(ml),
                     ml.num_type_index_channels,
                     ml.max_types()
@@ -291,44 +290,43 @@ fn layer_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocum
             ui.label(text);
             capacity_bar(ui, ml.types.len(), ml.max_types(), theme);
             if full && ml.num_type_index_channels > 0 {
-                ui.label(RichText::new("Maximale Anzahl Foliage-Typen erreicht. Für weitere Typen das Limit erhöhen.").color(theme.error.c()));
+                ui.label(RichText::new(t!("Maximum number of foliage types reached. Increase the limit for more types.")).color(theme.error.c()));
             }
             let more = ml.num_type_index_channels + 1;
             let possible = ml.num_channels < MAX_FOLIAGE_CHANNELS;
             let r = ui
-                .add_enabled(possible, egui::Button::new(format!("{} Limit erhöhen → {} Typen", icons::ARROW_FAT_UP, max_types(more))))
-                .on_hover_text(format!(
-                    "Ein Typ-Kanal mehr ({} → {} Kanäle). Die Density Map wird umgeschrieben, alle Typen und Zustände bleiben erhalten.",
+                .add_enabled(possible, egui::Button::new(t!("{} Increase limit → {} types", icons::ARROW_FAT_UP, max_types(more))))
+                .on_hover_text(t!("One more type channel ({} → {} channels). The density map is rewritten, all types and states are kept.",
                     ml.num_channels,
                     ml.num_channels + 1
                 ))
-                .on_disabled_hover_text(format!("Schon {MAX_FOLIAGE_CHANNELS} Kanäle – mehr liest die Engine nicht als 16-bit-Wert."));
+                .on_disabled_hover_text(t!("Already {MAX_FOLIAGE_CHANNELS} channels – the engine does not read more as a 16-bit value."));
             if r.clicked() {
                 match map.set_foliage_channels(i, more, ml.state_channels()) {
-                    Ok(()) => st.status.ok(format!("{}: Limit auf {} Typen erhöht ({} Kanäle)", layer_name(ml), max_types(more), ml.num_channels + 1)),
-                    Err(e) => st.status.fail(format!("Limit nicht erhöht: {e}")),
+                    Ok(()) => st.status.ok(t!("{}: limit increased to {} types ({} channels)", layer_name(ml), max_types(more), ml.num_channels + 1)),
+                    Err(e) => st.status.fail(t!("Limit not increased: {e}")),
                 }
                 st.channels = None;
             }
         });
-        group(ui, theme, "Kanäle umbauen", |ui| {
+        group(ui, theme, t!("Rearrange channels"), |ui| {
             let (_, tc, sc) = st.channels.as_mut().expect("gesetzt");
-            form_row(ui, "Typ-Kanäle", "numTypeIndexChannels: untere Bits = Typindex. 0 = Einzeltyp-Layer.", |ui| {
+            form_row(ui, t!("Type channels"), t!("numTypeIndexChannels: lower bits = type index. 0 = single type layer."), |ui| {
                 ui.add(egui::DragValue::new(tc).range(0..=MAX_FOLIAGE_CHANNELS - 1));
-                ui.label(RichText::new(format!("max. {} Typen", max_types(*tc))).small().color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("max. {} types", max_types(*tc))).small().color(theme.text_weak.c()));
             });
-            form_row(ui, "Zustandskanäle", "Bits für Wachstumszustand bzw. Pflanzenart (Foliage-XML: Offset + numDensityMapChannels).", |ui| {
+            form_row(ui, t!("State channels"), t!("Bits for growth state or plant kind (foliage XML: offset + numDensityMapChannels)."), |ui| {
                 ui.add(egui::DragValue::new(sc).range(1..=MAX_FOLIAGE_CHANNELS));
-                ui.label(RichText::new(format!("{} Zustände", (1u32 << *sc) - 1)).small().color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("{} states", (1u32 << *sc) - 1)).small().color(theme.text_weak.c()));
             });
             let (tc, sc) = (*tc, *sc);
             let total = tc + sc;
             let err = if total > MAX_FOLIAGE_CHANNELS {
-                Some(format!("Zusammen höchstens {MAX_FOLIAGE_CHANNELS} Kanäle."))
+                Some(t!("At most {MAX_FOLIAGE_CHANNELS} channels in total."))
             } else if ml.types.len() > max_types(tc) {
-                Some(format!("{} Typen passen nicht in {tc} Typ-Kanäle.", ml.types.len()))
+                Some(t!("{} types do not fit into {tc} type channels.", ml.types.len()))
             } else if sc < ml.state_channels() {
-                Some("Weniger Zustandskanäle schneiden hohe Zustände ab.".to_string())
+                Some(t!("Fewer state channels cut off high states.").to_string())
             } else {
                 None
             };
@@ -337,15 +335,15 @@ fn layer_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocum
             }
             let changed = (tc, sc) != (ml.num_type_index_channels, ml.state_channels());
             let ok = changed && total <= MAX_FOLIAGE_CHANNELS && ml.types.len() <= max_types(tc);
-            if ui.add_enabled(ok, theme.primary_button("Umbauen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
+            if ui.add_enabled(ok, theme.primary_button(t!("Rearrange")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
                 match map.set_foliage_channels(i, tc, sc) {
-                    Ok(()) => st.status.ok(format!("{}: {} Kanäle ({tc} Typ + {sc} Zustand)", layer_name(ml), total)),
-                    Err(e) => st.status.fail(format!("Umbau fehlgeschlagen: {e}")),
+                    Ok(()) => st.status.ok(t!("{}: {} channels ({tc} type + {sc} state)", layer_name(ml), total)),
+                    Err(e) => st.status.fail(t!("Rearranging failed: {e}")),
                 }
                 st.channels = None;
             }
         });
-        group(ui, theme, "Typen", |ui| {
+        group(ui, theme, t!("Types"), |ui| {
             for (k, t) in ml.types.iter().enumerate() {
                 let n = k as u32 + 1;
                 ui.horizontal(|ui| {
@@ -353,13 +351,13 @@ fn layer_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocum
                         st.sel = Some(Sel::Type(i, n));
                     }
                     if let Some(u) = type_usage(st, i, n) {
-                        ui.label(RichText::new(if u == 0 { "unbenutzt".into() } else { format!("{u} px") }).small().color(theme.text_weak.c()));
+                        ui.label(RichText::new(if u == 0 { t!("unused").into() } else { format!("{u} px") }).small().color(theme.text_weak.c()));
                     }
                 });
             }
         });
         if let Some(p) = &ml.density_map {
-            ui.label(RichText::new(format!("Density Map: {}", p.with_extension("gdm").display())).small().color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("Density Map: {}", p.with_extension("gdm").display())).small().color(theme.text_weak.c()));
         }
     });
 }
@@ -378,7 +376,7 @@ fn type_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocume
         let xml = ty.xml.clone();
         let (r, text_now) = ui
             .horizontal(|ui| {
-                plant_icon(ui, st, xml.as_deref(), map.path_config(), ICON as f32, theme).on_hover_text("Aussehen im Zustand harvestReady (Billboard der Foliage-XML)");
+                plant_icon(ui, st, xml.as_deref(), map.path_config(), ICON as f32, theme).on_hover_text(t!("Appearance in state harvestReady (billboard of the foliage XML)"));
                 ui.vertical(|ui| {
                     let text = &mut st.rename.as_mut().expect("gesetzt").1;
                     let r = ui.add(egui::TextEdit::singleline(text).font(egui::TextStyle::Heading).desired_width(f32::INFINITY));
@@ -394,72 +392,72 @@ fn type_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocume
             if !new.is_empty() && new != ty.name {
                 if let Some(node) = ty.node {
                     match map.execute(scene::Command::SetAttribute { node, name: "name".into(), value: Some(new.clone()) }) {
-                        Ok(_) => st.status.ok(format!("FoliageType {} in {new} umbenannt", ty.name)),
-                        Err(e) => st.status.fail(format!("Umbenennen fehlgeschlagen: {e}")),
+                        Ok(_) => st.status.ok(t!("FoliageType {} renamed to {new}", ty.name)),
+                        Err(e) => st.status.fail(t!("Renaming failed: {e}")),
                     }
                 }
             }
             st.rename = None;
         }
-        ui.label(RichText::new(format!("Typindex {t} in {} · {}", layer_name(ml), channels_text(ml))).small().color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("Type index {t} in {} · {}", layer_name(ml), channels_text(ml))).small().color(theme.text_weak.c()));
         let tpl = ty.xml.as_ref().and_then(|p| read_foliage_template(p, ty.xml_filename.clone().unwrap_or_default()));
-        group(ui, theme, "Foliage-XML", |ui| {
-            form_row(ui, "Datei", "foliageXmlId", |ui| {
+        group(ui, theme, t!("Foliage XML"), |ui| {
+            form_row(ui, t!("File"), "foliageXmlId", |ui| {
                 ui.add(egui::Label::new(RichText::new(ty.xml_filename.as_deref().unwrap_or("–")).monospace()).truncate());
             });
             match &tpl {
                 Some(x) => {
-                    form_row(ui, "Zustandskanäle", "Bits, die die Foliage-XML belegt (Offset + numDensityMapChannels ihrer foliageLayer).", |ui| {
+                    form_row(ui, t!("State channels"), t!("Bits used by the foliage XML (offset + numDensityMapChannels of its foliageLayer)."), |ui| {
                         let ok = x.state_channels <= ml.state_channels();
                         let c = if ok { theme.text.c() } else { theme.error.c() };
-                        ui.label(RichText::new(format!("{} von {} im Layer", x.state_channels, ml.state_channels())).color(c));
+                        ui.label(RichText::new(t!("{} of {} in the layer", x.state_channels, ml.state_channels())).color(c));
                     });
-                    form_row(ui, "Zustände", "foliageState des Hauptlayers: Pixelwert v = v-ter Zustand.", |ui| {
+                    form_row(ui, t!("States"), t!("foliageState of the main layer: pixel value v = v-th state."), |ui| {
                         ui.label(RichText::new(x.states.join(", ")).small());
                     });
                 }
                 None => {
-                    ui.label(RichText::new("Foliage-XML nicht gefunden oder keine <foliageType>-Datei.").color(theme.warn.c()));
+                    ui.label(RichText::new(t!("Foliage XML not found or not a <foliageType> file.")).color(theme.warn.c()));
                 }
             }
-            if ui.button(format!("{} Andere XML wählen…", icons::FOLDER_OPEN)).clicked() {
+            if ui.button(t!("{} Choose another XML…", icons::FOLDER_OPEN)).clicked() {
                 if let (Some(p), Some(node)) = (pick_xml(map), ty.node) {
                     let name = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                     match map.execute(scene::Command::SetFileRef { node, attr: "foliageXmlId".into(), filename: Some(name) }) {
-                        Ok(_) => st.status.ok(format!("Foliage-XML von {} geändert", ty.name)),
-                        Err(e) => st.status.fail(format!("XML nicht geändert: {e}")),
+                        Ok(_) => st.status.ok(t!("Foliage XML of {} changed", ty.name)),
+                        Err(e) => st.status.fail(t!("XML not changed: {e}")),
                     }
                 }
             }
         });
-        group(ui, theme, "Nutzung", |ui| {
+        group(ui, theme, t!("Usage"), |ui| {
             ui.label(match type_usage(st, i, t) {
-                None => "Density Map nicht lesbar.".to_string(),
-                Some(0) => "Kein einziges Pixel in der Density Map.".to_string(),
-                Some(n) => format!("{n} Pixel in der Density Map."),
+                None => t!("Density map not readable.").to_string(),
+                Some(0) => t!("Not a single pixel in the density map.").to_string(),
+                Some(n) => t!("{n} pixels in the density map."),
             });
         });
         let last = ml.types.len() == 1;
         let hint = if last {
-            "Letzter Typ: der ganze FoliageMultiLayer und seine Density Map werden entfernt (Datei beim Speichern)."
+            t!("Last type: the whole FoliageMultiLayer and its density map are removed (file when saving).")
         } else {
-            "Typ entfernen: seine Pixel werden geleert, spätere Typindizes rücken nach (Density Map wird umgeschrieben)."
+            t!("Remove type: its pixels are cleared, later type indices move up (density map is rewritten).")
         };
-        let label = if last { format!("{} Layer löschen", icons::TRASH) } else { format!("{} Typ löschen", icons::TRASH) };
+        let label = if last { t!("{} Delete layer", icons::TRASH) } else { t!("{} Delete type", icons::TRASH) };
         if ui.add(egui::Button::new(label).min_size(vec2(FOOTER_BUTTON, 0.0))).on_hover_text(hint).clicked() {
             match map.remove_foliage_type(i, t) {
                 Ok(()) => {
-                    st.status.ok(format!("Foliage {} gelöscht", ty.name));
+                    st.status.ok(t!("Foliage {} deleted", ty.name));
                     st.sel = None;
                 }
-                Err(e) => st.status.fail(format!("{} nicht gelöscht: {e}", ty.name)),
+                Err(e) => st.status.fail(t!("{} not deleted: {e}", ty.name)),
             }
         }
     });
 }
 
 fn pick_xml(map: &MapDocument) -> Option<std::path::PathBuf> {
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Foliage-XML", &["xml"]).set_title("Foliage-XML wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Foliage XML"), &["xml"]).set_title(t!("Choose foliage XML"));
     let start = map.path_config().data_dir.join("foliage");
     if start.is_dir() {
         d = crate::file_dialog::with_dir(d, &start);
@@ -479,17 +477,17 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
         // links: Vorlagen
         let ui = &mut cols[0];
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Basegame-Foliage").strong());
+            ui.label(RichText::new(t!("Base game foliage")).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut st.add.show_existing, "Vorhandene zeigen");
+                ui.checkbox(&mut st.add.show_existing, t!("Show existing"));
             });
         });
-        if ui.button(format!("{} Eigene Foliage-XML…", icons::FOLDER_OPEN)).clicked() {
+        if ui.button(t!("{} Own foliage XML…", icons::FOLDER_OPEN)).clicked() {
             if let Some(p) = pick_xml(map) {
                 let name = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                 match read_foliage_template(&p, name) {
                     Some(t) => select_template(st, fs, t),
-                    None => st.status.fail(format!("{} ist keine Foliage-XML (<foliageType>)", p.display())),
+                    None => st.status.fail(t!("{} is not a foliage XML (<foliageType>)", p.display())),
                 }
             }
         }
@@ -498,7 +496,7 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
             let Some(cat) = st.catalog.get() else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Basegame-Foliage wird gelesen…");
+                    ui.label(t!("Reading base game foliage…"));
                 });
                 return;
             };
@@ -515,9 +513,9 @@ fn add_view(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
                 c.add_space(4.0);
                 c.add(egui::Label::new(rel).truncate().selectable(false));
                 if used {
-                    c.label(RichText::new("vorhanden").small().color(theme.text_weak.c()));
+                    c.label(RichText::new(t!("present")).small().color(theme.text_weak.c()));
                 }
-                let r = r.on_hover_text(format!("{} Zustandskanäle · {}", t.state_channels, t.states.join(", ")));
+                let r = r.on_hover_text(t!("{} state channels · {}", t.state_channels, t.states.join(", ")));
                 if r.clicked() {
                     select_template(st, fs, t.clone());
                 }
@@ -540,7 +538,7 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
     ui.spacing_mut().item_spacing.y = 8.0;
     let Some(t) = st.add.template.clone() else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Links eine Foliage wählen.").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("Choose a foliage on the left.")).color(theme.text_weak.c()));
         return;
     };
     let path = t.path.clone();
@@ -548,26 +546,26 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
         plant_icon(ui, st, Some(&path), map.path_config(), ICON as f32, theme);
         ui.vertical(|ui| {
             ui.label(RichText::new(&t.name).heading());
-            ui.label(RichText::new("Aussehen im Zustand harvestReady").small().color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("Appearance in state harvestReady")).small().color(theme.text_weak.c()));
         });
     });
-    group(ui, theme, "Neuer Foliage-Typ", |ui| {
-        form_row(ui, "Name", "name des FoliageType (wie im Basegame meist der Fruchtname)", |ui| {
+    group(ui, theme, t!("New foliage type"), |ui| {
+        form_row(ui, "Name", t!("name of the FoliageType (in the base game usually the fruit name)"), |ui| {
             ui.add(egui::TextEdit::singleline(&mut st.add.name).desired_width(f32::INFINITY));
         });
-        form_row(ui, "Foliage-XML", "", |ui| {
+        form_row(ui, t!("Foliage XML"), "", |ui| {
             ui.add(egui::Label::new(RichText::new(&t.filename).monospace().small()).truncate());
         });
-        form_row(ui, "Zustandskanäle", "So viele Bits braucht die XML für ihre Zustände.", |ui| {
-            ui.label(format!("{} ({} Zustände definiert)", t.state_channels, t.states.len()));
+        form_row(ui, t!("State channels"), t!("This many bits are needed by the XML for its states."), |ui| {
+            ui.label(t!("{} ({} states defined)", t.state_channels, t.states.len()));
         });
-        form_row(ui, "Ziel", "Vorhandene Density Map (Typ wird hinten angehängt) oder eine neue, eigene Density Map.", |ui| {
+        form_row(ui, t!("Target"), t!("Existing density map (type is appended) or a new, separate density map."), |ui| {
             let text = match st.add.target {
                 Some(i) => format!("{} ({})", layer_name(&fs.multi_layers[i]), capacity(&fs.multi_layers[i])),
-                None => "Neue Density Map".into(),
+                None => t!("New density map").into(),
             };
             egui::ComboBox::from_id_salt("foliage-target").width(ui.available_width()).selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.add.target, None, "Neue Density Map");
+                ui.selectable_value(&mut st.add.target, None, t!("New density map"));
                 for (i, m) in fs.multi_layers.iter().enumerate() {
                     let fit = m.fit(t.state_channels);
                     let mark = if fit == FoliageFit::Fits { "" } else { "  ⚠" };
@@ -576,16 +574,16 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
             });
         });
         if st.add.target.is_none() {
-            form_row(ui, "Größe (px)", "Kantenlänge der neuen Density Map (Basegame: Deko 2048, Früchte/Steine 4096 bei 2 km Terrain).", |ui| {
+            form_row(ui, t!("Size (px)"), t!("Edge length of the new density map (base game: decoration 2048, fruits/stones 4096 with 2 km terrain)."), |ui| {
                 egui::ComboBox::from_id_salt("foliage-size").width(ui.available_width()).selected_text(format!("{0}×{0}", st.add.size)).show_ui(ui, |ui| {
                     for s in DENSITY_SIZES {
                         ui.selectable_value(&mut st.add.size, s, format!("{s}×{s}"));
                     }
                 });
             });
-            form_row(ui, "Typ-Kanäle", "0 = Einzeltyp-Layer (wie decoBush, Steine). Mehr Kanäle = mehrere Typen in einer Map.", |ui| {
+            form_row(ui, t!("Type channels"), t!("0 = single type layer (like decoBush, stones). More channels = several types in one map."), |ui| {
                 ui.add(egui::DragValue::new(&mut st.add.type_channels).range(0..=MAX_FOLIAGE_CHANNELS - t.state_channels));
-                ui.label(RichText::new(format!("max. {} Typen", max_types(st.add.type_channels))).small().color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("max. {} types", max_types(st.add.type_channels))).small().color(theme.text_weak.c()));
             });
         }
     });
@@ -603,16 +601,16 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
             let ml = &fs.multi_layers[*i];
             let more = ml.num_type_index_channels + 1;
             let ok = ml.num_channels < MAX_FOLIAGE_CHANNELS;
-            if ui.add_enabled(ok, egui::Button::new(format!("{} Limit erhöhen → {} Typen", icons::ARROW_FAT_UP, max_types(more)))).clicked() {
+            if ui.add_enabled(ok, egui::Button::new(t!("{} Increase limit → {} types", icons::ARROW_FAT_UP, max_types(more)))).clicked() {
                 match map.set_foliage_channels(*i, more, ml.state_channels()) {
-                    Ok(()) => st.status.ok(format!("{}: Limit auf {} Typen erhöht", layer_name(ml), max_types(more))),
-                    Err(e) => st.status.fail(format!("Limit nicht erhöht: {e}")),
+                    Ok(()) => st.status.ok(t!("{}: limit increased to {} types", layer_name(ml), max_types(more))),
+                    Err(e) => st.status.fail(t!("Limit not increased: {e}")),
                 }
             }
         }
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        let r = ui.add_enabled(problem.is_none() && !st.add.name.trim().is_empty(), theme.primary_button(format!("{} Hinzufügen", icons::PLUS)).min_size(vec2(FOOTER_BUTTON, 0.0)));
+        let r = ui.add_enabled(problem.is_none() && !st.add.name.trim().is_empty(), theme.primary_button(t!("{} Add", icons::PLUS)).min_size(vec2(FOOTER_BUTTON, 0.0)));
         if r.clicked() {
             let target = match st.add.target {
                 Some(i) => FoliageTarget::Layer(i),
@@ -621,11 +619,11 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
             match map.add_foliage_type(&target, st.add.name.trim(), &t.filename, t.state_channels) {
                 Ok((layer, ti)) => {
                     let where_ = map.foliage_system().and_then(|f| f.multi_layers.get(layer).map(layer_name)).unwrap_or_default();
-                    st.status.ok(format!("Foliage {} hinzugefügt (Typindex {ti} in {where_})", st.add.name.trim()));
+                    st.status.ok(t!("Foliage {} added (type index {ti} in {where_})", st.add.name.trim()));
                     st.sel = Some(Sel::Type(layer, ti));
                     st.add.template = None;
                 }
-                Err(e) => st.status.fail(format!("Foliage nicht hinzugefügt: {e}")),
+                Err(e) => st.status.fail(t!("Foliage not added: {e}")),
             }
         }
     });
@@ -676,8 +674,8 @@ mod tests {
         let has = |s: &str| t.iter().any(|x| x.contains(s));
         // 1 Typ-Kanal → max. 1 Typ: voll
         assert!(has("fruits") && has("1/1") && has("wheat"), "{t:?}");
-        assert!(has("Maximale Anzahl Foliage-Typen erreicht"), "{t:?}");
-        assert!(has("Limit erhöhen → 3 Typen"), "{t:?}");
+        assert!(has("Maximum number of foliage types reached"), "{t:?}");
+        assert!(has("Increase limit → 3 types"), "{t:?}");
         // Hinzufügen-Formular: Vorlage in den vollen Layer → Fehlermeldung mit Limit-Button
         st.sel = Some(Sel::Add);
         st.catalog.set(Vec::new());
@@ -686,7 +684,7 @@ mod tests {
         st.add.name = "oat".into();
         st.add.target = Some(0);
         let t = texts(&ctx, &mut st, &mut o);
-        assert!(t.iter().any(|x| x.contains("(1 von 1)") || x.contains("Maximale Anzahl")), "{t:?}");
+        assert!(t.iter().any(|x| x.contains("(1 of 1)") || x.contains("Maximum number")), "{t:?}");
         // Limit erhöhen über das Modell → passt
         o.map.set_foliage_channels(0, 2, 2).unwrap_or_else(|e| assert!(e.to_string().contains("densityMap"), "{e}"));
     }

@@ -263,7 +263,7 @@ fn unsaved_map_needs_saving_only_for_textures() {
     let model = read(&fixture("scene.glb")).unwrap();
     let target = Target { map_dir: None, ..Target::of(&map) };
     let err = prepare(&model, &Options::default(), &target).err().unwrap().to_string();
-    assert!(err.contains("speichern"), "{err}");
+    assert!(err.contains("save the map"), "{err}");
     assert!(prepare(&model, &Options { textures: false, ..Default::default() }, &target).is_ok());
 }
 
@@ -339,7 +339,7 @@ fn quantized_uvs_and_texture_transform() {
     let mut uv = map.mesh(node(&map, "tri")).unwrap().uvs[0].clone().unwrap();
     uv.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(uv, [[0.5, -1.0], [0.5, 1.0], [2.5, 1.0]]);
-    assert!(r.warnings.iter().any(|w| w.contains("fehlt")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("not found: fehlt")), "{:?}", r.warnings);
 }
 
 #[test]

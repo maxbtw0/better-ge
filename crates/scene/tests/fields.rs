@@ -130,7 +130,7 @@ fn paint_clear_farmland_undo_save_validate_sort() {
     assert_eq!(map.farmland_at(-15.0, -15.0).unwrap(), 2);
     let issues = map.validate_fields(None).unwrap();
     assert!(issues.iter().all(|i| i.severity < Severity::Error), "{issues:#?}");
-    assert!(!issues.iter().any(|i| i.text.contains("erwartet")), "Namen passen zu den Farmland-IDs: {issues:#?}");
+    assert!(!issues.iter().any(|i| i.text.contains("expected")), "Namen passen zu den Farmland-IDs: {issues:#?}");
 
     // Sortieren: Zeile mit kleinstem z zuerst → a (z −20) wird field01, Farmland 2 → 1
     map.sort_fields(false).unwrap();

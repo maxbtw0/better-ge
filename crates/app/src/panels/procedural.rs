@@ -80,7 +80,7 @@ fn read_phases(name: String, xml: Option<PathBuf>, max: u32) -> FoliageEntry {
     let layer = xml.as_deref().and_then(|p| render::assets::foliage_xml::FoliageXml::load(p).ok()).and_then(|x| x.layers.into_iter().next());
     let states = match layer {
         Some(l) => l.states.into_iter().enumerate().map(|(i, s)| (i as u32 + 1, s.name, !s.shapes.is_empty())).filter(|s| s.0 <= max).collect(),
-        None => (1..=max.min(16)).map(|s| (s, format!("Zustand {s}"), true)).collect(),
+        None => (1..=max.min(16)).map(|s| (s, t!("State {s}"), true)).collect(),
     };
     FoliageEntry { name, xml, states }
 }
@@ -91,11 +91,11 @@ fn read_phases(name: String, xml: Option<PathBuf>, max: u32) -> FoliageEntry {
 fn names(source: &Source, foliage: &[FoliageEntry]) -> (String, String) {
     match source {
         Source::Tree { file } => (tree_label(file), file.clone()),
-        Source::Texture { name } => (name.clone(), "Bodentextur".into()),
-        Source::Other { object } => (object.clone(), "Objekt, das nur der GIANTS Editor platziert".into()),
+        Source::Texture { name } => (name.clone(), t!("Ground texture").into()),
+        Source::Other { object } => (object.clone(), t!("Object that only the GIANTS Editor places").into()),
         Source::Foliage { name, state } => {
-            let phase = foliage.iter().find(|f| &f.name == name).and_then(|f| f.states.iter().find(|s| s.0 == *state)).map_or_else(|| format!("Zustand {state}"), |s| s.1.clone());
-            (format!("{name}\n{phase}"), format!("Foliage „{name}“, Wachstumsphase {state}: {phase}"))
+            let phase = foliage.iter().find(|f| &f.name == name).and_then(|f| f.states.iter().find(|s| s.0 == *state)).map_or_else(|| t!("State {state}"), |s| s.1.clone());
+            (format!("{name}\n{phase}"), t!("Foliage “{name}”, growth phase {state}: {phase}"))
         }
     }
 }
@@ -158,11 +158,11 @@ fn caption(ui: &egui::Ui, rect: egui::Rect, text: &str, theme: &Theme) {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, open: Option<&mut OpenMap>, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     if o.map.terrain_node().is_none() {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Die Map hat kein Terrain.").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("The map has no terrain.")).weak()));
         return;
     }
     let before = (brush.cfg.clone(), brush.active);
@@ -201,8 +201,8 @@ fn footer(ui: &mut egui::Ui, brush: &mut BrushState, o: &mut OpenMap, theme: &Th
     let height = ui.spacing().interact_size.y;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         run_button(ui, brush, o, theme);
-        let paint = egui::Button::new(format!("{} Malen", icons::PAINT_BRUSH_BROAD)).min_size(vec2(FOOTER_BUTTON, 0.0));
-        if ui.add(paint).on_hover_text("Pinsel in den Terrain Brushes nehmen. Er malt, was hier gewählt ist.").clicked() {
+        let paint = egui::Button::new(t!("{} Paint", icons::PAINT_BRUSH_BROAD)).min_size(vec2(FOOTER_BUTTON, 0.0));
+        if ui.add(paint).on_hover_text(t!("Use as brush in the terrain brushes. It paints what is chosen here.")).clicked() {
             let rule = brush.procedural.editing_rule;
             brush.cfg.procedural.mode = if rule { Mode::Masks } else { Mode::Free };
             brush.procedural.free_rule = None;
@@ -217,12 +217,12 @@ fn footer(ui: &mut egui::Ui, brush: &mut BrushState, o: &mut OpenMap, theme: &Th
 
 pub(super) fn run_button(ui: &mut egui::Ui, brush: &mut BrushState, o: &mut OpenMap, theme: &Theme) {
     let has = !brush.procedural.rules(&o.map).is_empty();
-    let run = theme.primary_button("Regeln ausführen").min_size(vec2(FOOTER_BUTTON, 0.0));
-    let hint = "Alle eingeschalteten Regeln auf der ganzen Map ausführen. Vorher wird in ihren Masken aufgeräumt: Foliage dieser Regeln und alles in der Zielgruppe wird neu verteilt. Es gelten die Einstellungen unter „Schützen“ in den Terrain Brushes.";
-    if ui.add_enabled(has, run).on_hover_text(hint).on_disabled_hover_text("Die Map hat noch keine Regel").clicked() {
+    let run = theme.primary_button(t!("Run rules")).min_size(vec2(FOOTER_BUTTON, 0.0));
+    let hint = t!("Run all enabled rules on the whole map. Their masks are cleaned up first: foliage of these rules and everything in the target group is distributed again. The settings under “Protect” in the terrain brushes apply.");
+    if ui.add_enabled(has, run).on_hover_text(hint).on_disabled_hover_text(t!("The map has no rule yet")).clicked() {
         let result = brush.procedural.run_all(&brush.cfg.procedural, o);
-        brush.message.report("Regeln ausgeführt", result, |s| {
-            let skipped = if s.skipped.is_empty() { String::new() } else { format!(" – übersprungen: {}", s.skipped.join("; ")) };
+        brush.message.report(t!("Rules executed"), result, |s| {
+            let skipped = if s.skipped.is_empty() { String::new() } else { t!(" – skipped: {}", s.skipped.join("; ")) };
             s.text() + &skipped
         });
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
@@ -260,16 +260,16 @@ fn preset_list(ui: &mut egui::Ui, brush: &mut BrushState, theme: &Theme) {
     let editing = !brush.procedural.editing_rule;
     let cfg = &mut brush.cfg.procedural;
     let before = (cfg.selected, cfg.presets.len());
-    ui.label(RichText::new("Presets").strong()).on_hover_text("Zusammenstellungen zum freien Malen, ohne Maske. Sie gelten für alle Maps.");
+    ui.label(RichText::new(t!("Presets")).strong()).on_hover_text(t!("Compositions for free painting, without a mask. They apply to all maps."));
     ui.horizontal(|ui| {
-        if icon_button(ui, true, icons::PLUS, "Neues, leeres Preset") {
-            cfg.add_preset(Preset { name: "Neues Preset".into(), ..Default::default() });
+        if icon_button(ui, true, icons::PLUS, t!("New, empty preset")) {
+            cfg.add_preset(Preset { name: t!("New preset").into(), ..Default::default() });
         }
         let current = cfg.preset().cloned();
-        if icon_button(ui, current.is_some(), icons::COPY, "Preset duplizieren") {
+        if icon_button(ui, current.is_some(), icons::COPY, t!("Duplicate preset")) {
             cfg.add_preset(current.clone().expect("aktiv"));
         }
-        if icon_button(ui, current.is_some(), icons::TRASH, "Preset löschen") {
+        if icon_button(ui, current.is_some(), icons::TRASH, t!("Delete preset")) {
             cfg.presets.remove(cfg.selected);
             cfg.selected = cfg.selected.min(cfg.presets.len().saturating_sub(1));
         }
@@ -283,7 +283,7 @@ fn preset_list(ui: &mut egui::Ui, brush: &mut BrushState, theme: &Theme) {
     cfg.selected = chosen.unwrap_or(cfg.selected);
     let touched = chosen.is_some() || before != (cfg.selected, cfg.presets.len());
     if cfg.presets.is_empty() {
-        ui.label(RichText::new("Noch kein Preset. Mit + legst du eines an.").weak());
+        ui.label(RichText::new(t!("No preset yet. Create one with +.")).weak());
     }
     if touched {
         brush.procedural.editing_rule = false;
@@ -293,28 +293,28 @@ fn preset_list(ui: &mut egui::Ui, brush: &mut BrushState, theme: &Theme) {
 
 fn mask_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, o: &mut OpenMap, theme: &Theme) {
     let target = brush.procedural.mask_target(&o.map);
-    ui.label(RichText::new("Masken").strong());
+    ui.label(RichText::new(t!("Masks")).strong());
     ui.horizontal(|ui| {
-        if icon_button(ui, true, icons::PLUS, "Neue Maske: eine Graustufen-PNG neben der Map") {
+        if icon_button(ui, true, icons::PLUS, t!("New mask: a grayscale PNG next to the map")) {
             st.new_mask = Some(String::new());
         }
         let name = match &target {
             Some(MaskTarget::Mask(n)) => Some(n.clone()),
             _ => None,
         };
-        if icon_button(ui, name.is_some(), icons::TRASH, "Maske samt ihren Regeln aus der Map nehmen. Die PNG bleibt liegen.") {
+        if icon_button(ui, name.is_some(), icons::TRASH, t!("Remove the mask and its rules from the map. The PNG stays.")) {
             st.draft = None;
             let name = name.expect("aktiv");
             let r = o.map.remove_placement_mask(&name);
-            brush.message.report("Maske gelöscht", r, |_| name);
+            brush.message.report(t!("Mask deleted"), r, |_| name);
         }
     });
     if let Some(name) = &mut st.new_mask {
         let (mut create, mut cancel) = (false, false);
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(name).hint_text("Name, z. B. Wald").desired_width((ui.available_width() - 66.0).max(60.0)));
-            create = (ui.button(icons::CHECK).on_hover_text("Anlegen").clicked() || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && !name.trim().is_empty();
-            cancel = ui.button(icons::X).on_hover_text("Abbrechen").clicked();
+            let r = ui.add(egui::TextEdit::singleline(name).hint_text(t!("Name, e.g. forest")).desired_width((ui.available_width() - 66.0).max(60.0)));
+            create = (ui.button(icons::CHECK).on_hover_text(t!("Create##file")).clicked() || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && !name.trim().is_empty();
+            cancel = ui.button(icons::X).on_hover_text(t!("Cancel")).clicked();
         });
         if create {
             let name = name.trim().to_string();
@@ -323,7 +323,7 @@ fn mask_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
                 brush.procedural.target = Some(MaskTarget::Mask(name.clone()));
                 st.new_mask = None;
             }
-            brush.message.report("Maske angelegt", r, |_| name);
+            brush.message.report(t!("Mask created"), r, |_| name);
         } else if cancel {
             st.new_mask = None;
         }
@@ -332,7 +332,7 @@ fn mask_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
     for m in o.map.placement_masks() {
         let here = MaskTarget::Mask(m.name.clone());
         let n = rules.iter().filter(|r| **r == m.name).count();
-        let note = if n == 0 { String::new() } else { format!("{n} Regel(n)") };
+        let note = if n == 0 { String::new() } else { t!("{n} rule(s)") };
         if row(ui, &m.name, &note, target.as_ref() == Some(&here), theme).on_hover_text(&m.filename).clicked() {
             brush.procedural.target = Some(here);
             // Zur ersten Regel der Maske springen
@@ -345,7 +345,7 @@ fn mask_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
 }
 
 pub(super) fn lock_boxes(ui: &mut egui::Ui, bits: &mut u32) {
-    for (bit, label) in [(LOCK_TREES, "Bäume"), (LOCK_FOLIAGE, "Foliage"), (LOCK_TEXTURE, "Texturen")] {
+    for (bit, label) in [(LOCK_TREES, t!("Trees")), (LOCK_FOLIAGE, t!("Foliage")), (LOCK_TEXTURE, t!("Textures"))] {
         let mut on = *bits & bit != 0;
         if ui.checkbox(&mut on, label).changed() {
             *bits ^= bit;
@@ -361,7 +361,7 @@ fn rule_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
         Some(MaskTarget::Mask(n)) => Some(n),
         _ => None,
     };
-    ui.label(RichText::new("Regeln").strong()).on_hover_text("Eine Regel füllt eine Maske mit einer Zusammenstellung. Die Liste wird von oben nach unten ausgeführt.");
+    ui.label(RichText::new(t!("Rules")).strong()).on_hover_text(t!("A rule fills a mask with a composition. The list is executed from top to bottom."));
     let mut result: Result<Option<usize>, scene::SceneError> = Ok(None);
     let mut script_for = None;
     ui.horizontal(|ui| {
@@ -372,16 +372,16 @@ fn rule_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
                     result = o.map.set_placement_rule(None, &Rule::new(mask.as_deref().unwrap_or_default(), p)).map(Some);
                     ui.close();
                 };
-                if ui.button("Leere Regel").clicked() {
+                if ui.button(t!("Empty rule")).clicked() {
                     add(ui, Preset { name: mask.clone().unwrap_or_default(), ..Default::default() });
                 }
-                if ui.button("Eigenes Python-Skript").on_hover_text("Legt ein Skript aus einer Vorlage an, das die Maske nach deiner eigenen Logik füllt").clicked() {
+                if ui.button(t!("Own Python script")).on_hover_text(t!("Creates a script from a template that fills the mask with your own logic")).clicked() {
                     script_for = mask.clone();
                     ui.close();
                 }
                 if !brush.cfg.procedural.presets.is_empty() {
                     ui.separator();
-                    ui.label(RichText::new("Aus Preset").weak());
+                    ui.label(RichText::new(t!("From preset")).weak());
                 }
                 for p in &brush.cfg.procedural.presets {
                     if ui.button(&p.name).clicked() {
@@ -389,19 +389,19 @@ fn rule_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
                     }
                 }
             });
-            r.0.on_hover_text("Neue Regel für die gewählte Maske").on_disabled_hover_text("Zuerst eine Maske anlegen");
+            r.0.on_hover_text(t!("New rule for the chosen mask")).on_disabled_hover_text(t!("Create a mask first"));
         });
-        if icon_button(ui, has && sel > 0, icons::ARROW_UP, "Früher ausführen") {
+        if icon_button(ui, has && sel > 0, icons::ARROW_UP, t!("Run earlier")) {
             result = o.map.move_placement_rule(sel, true).map(Some);
         }
-        if icon_button(ui, has && sel + 1 < rules.len(), icons::ARROW_DOWN, "Später ausführen") {
+        if icon_button(ui, has && sel + 1 < rules.len(), icons::ARROW_DOWN, t!("Run later")) {
             result = o.map.move_placement_rule(sel, false).map(Some);
         }
-        if icon_button(ui, has, icons::FLOPPY_DISK, "Zusammenstellung der Regel als Preset speichern, auch für andere Maps") {
+        if icon_button(ui, has, icons::FLOPPY_DISK, t!("Save the composition of the rule as a preset, also for other maps")) {
             brush.cfg.procedural.add_preset(rules[sel].preset.clone());
-            brush.message.ok("Als Preset gespeichert");
+            brush.message.ok(t!("Saved as preset"));
         }
-        if icon_button(ui, has, icons::TRASH, "Regel löschen") {
+        if icon_button(ui, has, icons::TRASH, t!("Delete rule")) {
             result = o.map.remove_placement_rule(sel).map(|_| Some(sel.saturating_sub(1)));
         }
     });
@@ -418,7 +418,7 @@ fn rule_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
     for (i, r) in rules.iter().enumerate() {
         ui.horizontal(|ui| {
             let mut on = r.enabled;
-            if ui.add(egui::Checkbox::without_text(&mut on)).on_hover_text("Regel ausführen").changed() {
+            if ui.add(egui::Checkbox::without_text(&mut on)).on_hover_text(t!("Run rule")).changed() {
                 result = o.map.enable_placement_rule(i, on).map(|_| Some(i));
             }
             let python = format!("{} {}", icons::FILE_PY, r.mask);
@@ -432,7 +432,7 @@ fn rule_list(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState
         });
     }
     if !has {
-        ui.label(RichText::new("Noch keine Regel. Lege eine Maske an und füge mit + ein Preset hinzu.").weak());
+        ui.label(RichText::new(t!("No rule yet. Create a mask and add a preset with +.")).weak());
     }
     match result {
         Ok(Some(i)) => {
@@ -486,18 +486,18 @@ fn content(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
     let mut kind = st.kind;
     let rule = brush.procedural.editing_rule;
     let shown = edit_preset(st, brush, o, |p| {
-        group(ui, theme, "Zusammenstellung", |ui| {
+        group(ui, theme, t!("Composition"), |ui| {
             form_row(ui, LABEL, "Name", "", |ui| ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(f32::INFINITY)));
-            form_row(ui, LABEL, "Neigung", "Nur dort platzieren, wo die Neigung des Terrains dazwischen liegt", |ui| {
+            form_row(ui, LABEL, t!("Slope"), t!("Place only where the slope of the terrain is in between"), |ui| {
                 let w = field_width(ui, 2, 24.0);
                 ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(&mut p.slope.0).range(0.0..=90.0).suffix(" °").max_decimals(1));
-                ui.label("bis");
+                ui.label(t!("to"));
                 ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(&mut p.slope.1).range(0.0..=90.0).suffix(" °").max_decimals(1));
             });
-            form_row(ui, LABEL, "Startwert", "Bestimmt die zufällige Verteilung. Dieselbe Zahl ergibt an derselben Stelle immer dasselbe Ergebnis.", |ui| {
+            form_row(ui, LABEL, t!("Seed##random"), t!("Determines the random distribution. The same number always gives the same result at the same spot."), |ui| {
                 let w = field_width(ui, 1, 36.0);
                 ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(&mut p.seed));
-                if ui.button(icons::DICE_FIVE).on_hover_text("Neu würfeln").clicked() {
+                if ui.button(icons::DICE_FIVE).on_hover_text(t!("Roll again")).clicked() {
                     p.seed = ((ui.input(|i| i.time) * 1e5) as u32 ^ p.seed.rotate_left(7)) % 100_000;
                 }
             });
@@ -529,11 +529,11 @@ fn script_group(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushSt
     };
     let before = rule.python.clone();
     let short = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
-    const STANDARD: &str = "Nach Prozenten (Standard)";
+    let standard = t!("By percentage (default)");
     let masks: Vec<String> = o.map.placement_masks().into_iter().map(|m| m.name).collect();
     let mask_before = rule.mask.clone();
-    group(ui, theme, "Verteilung", |ui| {
-        form_row(ui, LABEL, "Maske", "Wo die Regel platziert", |ui| {
+    group(ui, theme, t!("Distribution"), |ui| {
+        form_row(ui, LABEL, t!("Mask"), t!("Where the rule places"), |ui| {
             let width = field_width(ui, 1, 0.0);
             egui::ComboBox::from_id_salt("procedural-mask").width(width).truncate().selected_text(&mask_before).show_ui(ui, |ui| {
                 for m in &masks {
@@ -541,17 +541,17 @@ fn script_group(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushSt
                 }
             });
         });
-        let hint = "Standard füllt die Maske nach den Prozenten oben. Ein eigenes Python-Skript bekommt Maske und Zusammenstellung und platziert, was du willst. Im GIANTS Editor gilt immer der Standard.";
-        form_row(ui, LABEL, "Skript", hint, |ui| {
-            let text = before.as_deref().map_or(STANDARD.into(), short);
+        let hint = t!("Default fills the mask by the percentages above. Your own Python script gets mask and composition and places whatever you want. In the GIANTS Editor the default always applies.");
+        form_row(ui, LABEL, t!("Script"), hint, |ui| {
+            let text = before.as_deref().map_or(standard.into(), short);
             let width = field_width(ui, 1, if before.is_some() { 110.0 } else { 0.0 });
             egui::ComboBox::from_id_salt("procedural-script").width(width).truncate().selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut rule.python, None, STANDARD);
+                ui.selectable_value(&mut rule.python, None, standard);
                 for f in crate::procedural::scripts(&o.map) {
                     ui.selectable_value(&mut rule.python, Some(f.clone()), short(&f));
                 }
                 ui.separator();
-                if ui.button(format!("{} Neues Skript", icons::PLUS)).clicked() {
+                if ui.button(t!("{} New script", icons::PLUS)).clicked() {
                     match crate::procedural::new_script(&o.map, &rule.preset.name) {
                         Ok(f) => {
                             open_script(brush, o, &f);
@@ -562,13 +562,13 @@ fn script_group(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushSt
                 }
             });
             if let Some(f) = &before {
-                if ui.button(format!("{} Bearbeiten", icons::PENCIL_SIMPLE)).on_hover_text(f).clicked() {
+                if ui.button(t!("{} Edit", icons::PENCIL_SIMPLE)).on_hover_text(f).clicked() {
                     open_script(brush, o, f);
                 }
             }
         });
         if rule.python.is_some() {
-            ui.label(RichText::new("Läuft bei „Regeln ausführen“, nicht schon beim Malen der Maske.").weak());
+            ui.label(RichText::new(t!("Runs with “Run rules”, not while painting the mask.")).weak());
         }
     });
     if rule.python != before || rule.mask != mask_before {
@@ -582,27 +582,27 @@ fn script_group(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushSt
 /// Öffnet ein Skript im Texteditor. Nicht über die Dateizuordnung: `.py` würde sonst ausgeführt.
 fn open_script(brush: &mut BrushState, o: &OpenMap, file: &str) {
     let path = crate::file_dialog::native_dir(&o.map.resolve_path(file));
-    if !crate::background::blocked("Texteditor") {
+    if !crate::background::blocked(t!("Text editor")) {
         if let Err(e) = std::process::Command::new("notepad.exe").arg(&path).spawn() {
-            brush.message.fail(format!("Texteditor: {e}"));
+            brush.message.fail(t!("Text editor: {e}"));
             return;
         }
     }
-    brush.message.ok(format!("Skript: {}", path.display()));
+    brush.message.ok(t!("Script: {}", path.display()));
 }
 
 fn nothing_to_edit(ui: &mut egui::Ui, brush: &mut BrushState, o: &OpenMap) {
     let i = brush.procedural.rule;
     let editing_rule = brush.procedural.editing_rule;
     let text = match brush.procedural.rules(&o.map).get(i) {
-        _ if !editing_rule => "Lege links mit + ein Preset an.".into(),
+        _ if !editing_rule => t!("Create a preset on the left with +.").into(),
         Some(r) => match &r.script {
-            RuleScript::ClearFoliage => format!("Diese Regel löscht die Foliage in der Maske „{}“.", r.mask),
-            RuleScript::ClearAll => format!("Diese Regel löscht Foliage und platzierte Objekte in der Maske „{}“.", r.mask),
-            RuleScript::GeOnly(s) => format!("Diese Regel führt das Skript {s} aus. Das kann nur der GIANTS Editor, Better GE überspringt sie."),
-            RuleScript::Scatter => "Eine Nebenregel des GIANTS Editors. Sie läuft nur dort, als Kind einer anderen Regel.".into(),
+            RuleScript::ClearFoliage => t!("This rule deletes the foliage in the mask “{}”.", r.mask),
+            RuleScript::ClearAll => t!("This rule deletes foliage and placed objects in the mask “{}”.", r.mask),
+            RuleScript::GeOnly(s) => t!("This rule runs the script {s}. Only the GIANTS Editor can do that, Better GE skips it."),
+            RuleScript::Scatter => t!("A secondary rule of the GIANTS Editor. It runs only there, as a child of another rule.").into(),
         },
-        None => "Lege links eine Maske an und füge ihr eine Regel hinzu.".into(),
+        None => t!("Create a mask on the left and add a rule to it.").into(),
     };
     ui.vertical_centered(|ui| {
         ui.add_space(24.0);
@@ -623,11 +623,11 @@ fn items(ui: &mut egui::Ui, thumbs: &mut Thumbs, p: &mut Preset, kind: Kind, fol
     group(ui, theme, kind.label(), |ui| {
         let list: Vec<usize> = p.of(kind).map(|(i, _)| i).collect();
         if !list.is_empty() {
-            form_row(ui, LABEL, "Dichte", density_hint(kind), |ui| {
+            form_row(ui, LABEL, t!("Density"), density_hint(kind), |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
                 ui.add(egui::Slider::new(&mut p.density[kind as usize], 0.0..=100.0).suffix(" %").max_decimals(0));
             });
-            form_row(ui, LABEL, "Flecken", "Größe zusammenhängender Flecken einer Sorte in m. 0 mischt alles gleichmäßig.", |ui| {
+            form_row(ui, LABEL, t!("Patches"), t!("Size of connected patches of one kind in m. 0 mixes everything evenly."), |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
                 ui.add(egui::Slider::new(&mut p.patch[kind as usize], 0.0..=50.0).suffix(" m").max_decimals(1));
             });
@@ -639,8 +639,8 @@ fn items(ui: &mut egui::Ui, thumbs: &mut Thumbs, p: &mut Preset, kind: Kind, fol
                 item(ui, thumbs, p, i, foliage, o, theme, &mut remove, &mut percent, &mut equalize);
             }
             let size = vec2(ITEM_WIDTH, if list.is_empty() { 44.0 } else { item_height(ui, kind) });
-            let add = egui::Button::new(RichText::new(format!("{} Hinzufügen", icons::PLUS)).weak()).min_size(size);
-            if ui.add(add).on_hover_text("Rechts im Katalog auswählen").clicked() {
+            let add = egui::Button::new(RichText::new(t!("{} Add", icons::PLUS)).weak()).min_size(size);
+            if ui.add(add).on_hover_text(t!("Choose in the catalog on the right")).clicked() {
                 *catalog = Some(kind);
             }
         });
@@ -658,8 +658,8 @@ fn items(ui: &mut egui::Ui, thumbs: &mut Thumbs, p: &mut Preset, kind: Kind, fol
 
 fn density_hint(kind: Kind) -> &'static str {
     match kind {
-        Kind::Tree => "Wie viele der freien Plätze besetzt werden. Wie eng die Plätze liegen, bestimmt der Abstand der Bäume.",
-        _ => "Wie viel der gemalten Fläche belegt wird",
+        Kind::Tree => t!("How many of the free spots are filled. How close the spots are is determined by the spacing of the trees."),
+        _ => t!("How much of the painted area is covered"),
     }
 }
 
@@ -696,39 +696,39 @@ fn item(
     let field = |row: f32| egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0 - (row + 1.0) * h - row * 4.0), vec2(rect.width() - 12.0, h));
     let rows = if kind == Kind::Tree { 1.0 } else { 0.0 };
     let mut v = it.percent;
-    let hint_percent = "Anteil innerhalb dieser Gruppe. Die anderen Anteile passen sich an, zusammen sind es immer 100 %.";
+    let hint_percent = t!("Share within this group. The other shares adjust, together they are always 100 %.");
     let drag = egui::DragValue::new(&mut v).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %");
     if ui.add_enabled_ui(!alone, |ui| ui.put(field(rows), drag)).inner.on_hover_text(hint_percent).changed() {
         *percent = Some((i, v));
     }
     if kind == Kind::Tree {
-        ui.put(field(0.0), egui::DragValue::new(&mut it.spacing).range(0.2..=100.0).speed(0.1).max_decimals(1).prefix("Abstand ").suffix(" m"))
-            .on_hover_text("Mindestabstand zwischen zwei gleichen Objekten. Zwischen verschiedenen gilt der Mittelwert ihrer Abstände.");
+        ui.put(field(0.0), egui::DragValue::new(&mut it.spacing).range(0.2..=100.0).speed(0.1).max_decimals(1).prefix(t!("Spacing ")).suffix(" m"))
+            .on_hover_text(t!("Minimum distance between two identical objects. Between different ones the average of their distances applies."));
     }
-    let resp = resp.on_hover_text(format!("{hint}\n\nRechtsklick: mehr"));
+    let resp = resp.on_hover_text(t!("{hint}\n\nRight-click: more"));
     if resp.hovered() || ui.rect_contains_pointer(rect) {
         let x = egui::Rect::from_min_size(egui::pos2(rect.right() - 23.0, rect.top() + 3.0), vec2(20.0, 20.0));
-        if ui.put(x, egui::Button::new(RichText::new(icons::X).small())).on_hover_text("Entfernen").clicked() {
+        if ui.put(x, egui::Button::new(RichText::new(icons::X).small())).on_hover_text(t!("Remove")).clicked() {
             *remove = Some(i);
         }
     }
     resp.context_menu(|ui| {
         if kind == Kind::Tree {
             ui.horizontal(|ui| {
-                ui.label("Größe");
+                ui.label(t!("Size"));
                 ui.add(egui::DragValue::new(&mut it.scale_min).range(0.05..=10.0).speed(0.01).max_decimals(2));
-                ui.label("bis");
+                ui.label(t!("to"));
                 ui.add(egui::DragValue::new(&mut it.scale_max).range(0.05..=10.0).speed(0.01).max_decimals(2));
             })
             .response
-            .on_hover_text("Zufällige Skalierung, 1 = Originalgröße");
+            .on_hover_text(t!("Random scale, 1 = original size"));
             ui.separator();
         }
-        if ui.add_enabled(!alone, egui::Button::new(format!("{} Alle gleich verteilen", icons::EQUALS))).clicked() {
+        if ui.add_enabled(!alone, egui::Button::new(t!("{} Distribute all equally", icons::EQUALS))).clicked() {
             *equalize = true;
             ui.close();
         }
-        if ui.button(format!("{} Entfernen", icons::X)).clicked() {
+        if ui.button(t!("{} Remove", icons::X)).clicked() {
             *remove = Some(i);
             ui.close();
         }
@@ -755,7 +755,7 @@ pub(super) fn preview(ui: &mut egui::Ui, st: &mut ProceduralPanel, p: &Preset, o
         }
     });
     if p.items.is_empty() {
-        ui.label(RichText::new("Noch leer").weak());
+        ui.label(RichText::new(t!("Still empty")).weak());
     }
 }
 
@@ -772,7 +772,7 @@ fn entries(st: &ProceduralPanel, cfg: &ProceduralConfig, kind: Kind, o: &OpenMap
     let entry = |source, group: &str| Entry { source, group: group.to_string(), custom: false };
     match kind {
         Kind::Tree => {
-            let own = cfg.custom.iter().map(|f| Entry { source: Source::Tree { file: f.clone() }, group: "Eigene".into(), custom: true });
+            let own = cfg.custom.iter().map(|f| Entry { source: Source::Tree { file: f.clone() }, group: t!("Custom").into(), custom: true });
             own.chain(st.trees.get().iter().flat_map(|t| t.iter()).map(|t| entry(Source::Tree { file: t.file.clone() }, &t.species))).collect()
         }
         Kind::Foliage => {
@@ -783,8 +783,8 @@ fn entries(st: &ProceduralPanel, cfg: &ProceduralConfig, kind: Kind, o: &OpenMap
         }
         Kind::Texture => {
             let Some(l) = o.terrain_tex.layers.as_ref() else { return Vec::new() };
-            let combined = l.combined.iter().map(|c| entry(Source::Texture { name: c.name.clone() }, "Combined Layers"));
-            combined.chain(l.layers.iter().map(|x| entry(Source::Texture { name: x.name.clone() }, "Einzelne Texturen"))).collect()
+            let combined = l.combined.iter().map(|c| entry(Source::Texture { name: c.name.clone() }, t!("Combined layers")));
+            combined.chain(l.layers.iter().map(|x| entry(Source::Texture { name: x.name.clone() }, t!("Single textures")))).collect()
         }
     }
 }
@@ -793,7 +793,7 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
     let kind = st.kind.unwrap_or(Kind::Tree);
     let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
     ui.horizontal(|ui| {
-        for (k, label) in [(Kind::Tree, "Bäume"), (Kind::Foliage, "Foliage"), (Kind::Texture, "Texturen")] {
+        for (k, label) in [(Kind::Tree, t!("Trees")), (Kind::Foliage, t!("Foliage")), (Kind::Texture, t!("Textures"))] {
             if ui.add(egui::Button::selectable(k == kind, label).min_size(vec2(width, ui.spacing().interact_size.y + 2.0))).clicked() {
                 st.kind = Some(k);
                 ui.ctx().request_repaint();
@@ -802,8 +802,8 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
     });
     ui.separator();
     ui.allocate_ui_with_layout(vec2(ui.available_width(), ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if kind == Kind::Tree && ui.button(format!("{} Eigene i3d…", icons::PLUS)).on_hover_text("Eigene Bäume oder beliebige andere i3ds in den Katalog aufnehmen. Beim Platzieren kopiert Better GE sie neben die Map.").clicked() {
-            let dialog = crate::file_dialog::FileDialog::new().set_title("Objekt für die Platzierung wählen").add_filter("I3D", &["i3d"]);
+        if kind == Kind::Tree && ui.button(t!("{} Own i3d…", icons::PLUS)).on_hover_text(t!("Add own trees or any other i3ds to the catalog. When placing, Better GE copies them next to the map.")).clicked() {
+            let dialog = crate::file_dialog::FileDialog::new().set_title(t!("Choose object for placement")).add_filter("I3D", &["i3d"]);
             if let Some(file) = crate::file_dialog::with_dir(dialog, &o.map.base_dir()).pick_file() {
                 let file = file.to_string_lossy().replace('\\', "/");
                 if !brush.cfg.procedural.custom.contains(&file) {
@@ -811,7 +811,7 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
                 }
             }
         }
-        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(t!("{} Search", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
     });
     ui.add_space(2.0);
     let foliage = st.foliage.get();
@@ -829,7 +829,7 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
     egui::ScrollArea::vertical().id_salt(("procedural-catalog", kind)).auto_shrink([false, false]).show(ui, |ui| {
         if list.is_empty() {
             let loading = kind == Kind::Texture && o.terrain_tex.layers.is_none() || kind == Kind::Tree && st.trees.get().is_none() || kind == Kind::Foliage && st.foliage.get().is_none();
-            ui.label(RichText::new(if loading { "Wird eingelesen …" } else { "Nichts gefunden" }).weak());
+            ui.label(RichText::new(if loading { t!("Reading …") } else { t!("Nothing found") }).weak());
         }
         for part in list.chunk_by(|a, b| a.group == b.group) {
             ui.add_space(4.0);
@@ -843,7 +843,7 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
                     }
                     if e.custom {
                         resp.context_menu(|ui| {
-                            if ui.button(format!("{} Aus dem Katalog nehmen", icons::X)).clicked() {
+                            if ui.button(t!("{} Remove from catalog", icons::X)).clicked() {
                                 forget = Some(e.source.clone());
                                 ui.close();
                             }
@@ -858,7 +858,7 @@ fn catalog(ui: &mut egui::Ui, st: &mut ProceduralPanel, brush: &mut BrushState, 
     }
     if let Some(source) = toggle {
         if !editable {
-            brush.message.fail("Zuerst links ein Preset oder eine Regel anlegen");
+            brush.message.fail(t!("First create a preset or a rule on the left"));
             return;
         }
         edit_preset(st, brush, o, |p| match p.items.iter().position(|i| i.source == source) {
@@ -893,5 +893,5 @@ fn tile(ui: &mut egui::Ui, thumbs: &mut Thumbs, e: &Entry, used: bool, foliage: 
     // Der Name der Foliage steht schon in der Überschrift.
     let text = title.split_once('\n').map_or(title.as_str(), |t| t.1);
     caption(ui, egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, image.bottom() + 3.0), vec2(rect.width() - 6.0, 30.0)), text, theme);
-    resp.on_hover_text(format!("{hint}\n\nKlicken: {}", if used { "aus der Zusammenstellung nehmen" } else { "hinzufügen" }))
+    resp.on_hover_text(t!("{hint}\n\nClick: {}", if used { t!("remove from the composition") } else { t!("add") }))
 }

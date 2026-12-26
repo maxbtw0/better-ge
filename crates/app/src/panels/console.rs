@@ -42,7 +42,7 @@ impl ConsoleState {
 
 fn entry_style(theme: &Theme, entry: &LogEntry) -> (&'static str, Color32) {
     match entry.level {
-        Level::ERROR => ("FEHLER", theme.error.c()),
+        Level::ERROR => (t!("ERROR"), theme.error.c()),
         Level::WARN => ("WARN", theme.warn.c()),
         Level::INFO if entry.success => ("OK", theme.success.c()),
         Level::INFO => ("INFO", theme.text.c()),
@@ -91,25 +91,25 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ConsoleState, theme: &Theme) {
     ui.horizontal_wrapped(|ui| {
         severity_filter(
             ui,
-            "Fehler",
+            t!("Errors"),
             icons::X_CIRCLE,
             &mut st.show_error,
             theme.error.c(),
         );
         severity_filter(
             ui,
-            "Warnungen",
+            t!("Warnings"),
             icons::WARNING,
             &mut st.show_warn,
             theme.warn.c(),
         );
-        ui.toggle_value(&mut st.show_info, format!("{} Info", icons::INFO));
-        ui.toggle_value(&mut st.show_debug, format!("{} Debug", icons::BUG));
-        ui.toggle_value(&mut st.show_target, "Quelle");
+        ui.toggle_value(&mut st.show_info, t!("{} Info", icons::INFO));
+        ui.toggle_value(&mut st.show_debug, t!("{} Debug", icons::BUG));
+        ui.toggle_value(&mut st.show_target, t!("Source"));
         ui.separator();
         ui.label(RichText::new(icons::MAGNIFYING_GLASS).weak());
-        ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Filtern").desired_width(132.0));
-        if ui.button(format!("{} Leeren", icons::BROOM)).clicked() {
+        ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t!("Filter")).desired_width(132.0));
+        if ui.button(t!("{} Clear", icons::BROOM)).clicked() {
             st.logs.clear();
         }
     });
@@ -227,8 +227,8 @@ mod tests {
     fn severity_filters_keep_distinct_fills_when_hovered_or_toggled() {
         let theme = Theme::default();
         for (name, icon, color) in [
-            ("Fehler", icons::X_CIRCLE, theme.error.c()),
-            ("Warnungen", icons::WARNING, theme.warn.c()),
+            ("Error", icons::X_CIRCLE, theme.error.c()),
+            ("Warnings", icons::WARNING, theme.warn.c()),
         ] {
             let ctx = egui::Context::default();
             theme.apply(&ctx);

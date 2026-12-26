@@ -172,9 +172,9 @@ def collect(ob, scene, explicit):
 def warnings(ob):
     out = []
     if ob.type == "LIGHT" and ob.data.type == "AREA":
-        out.append("%s: Flächenlichter gibt es in der GIANTS Engine nicht, wird zum Spot mit 120 Grad" % ob.name)
+        out.append("%s: the GIANTS Engine has no area lights, becomes a spot with 120 degrees" % ob.name)
     if ob.type == "CAMERA" and ob.data.type == "PANO":
-        out.append("%s: Panorama-Kameras gibt es in der GIANTS Engine nicht, wird perspektivisch" % ob.name)
+        out.append("%s: the GIANTS Engine has no panoramic cameras, becomes perspective" % ob.name)
     return out
 
 
@@ -183,12 +183,12 @@ def draw(layout, ob):
     box = layout.box()
     col = box.column(align=True)
     if ob.type == "CAMERA":
-        box_label = [("lens", "Brennweite"), ("clip_start", "Near Clip"), ("clip_end", "Far Clip"), ("ortho_scale", "Ortho. Höhe")]
-        col.label(text="Sichtfeld (vertikal): %.4g Grad" % vertical_fov(d, bpy.context.scene))
+        box_label = [("lens", "Focal length"), ("clip_start", "Near Clip"), ("clip_end", "Far Clip"), ("ortho_scale", "Ortho. Height")]
+        col.label(text="Field of view (vertical): %.4g degrees" % vertical_fov(d, bpy.context.scene))
     else:
-        box_label = [("type", "Typ"), ("color", "Farbe"), ("energy", "Leistung (skaliert die Farbe)"), ("cutoff_distance", "Reichweite")]
+        box_label = [("type", "Type"), ("color", "Color"), ("energy", "Power (scales the color)"), ("cutoff_distance", "Range")]
         if d.type == "SPOT":
-            box_label += [("spot_size", "Kegelwinkel")]
+            box_label += [("spot_size", "Cone angle")]
         box_label += [("use_shadow", "Cast Shadow Map"), ("diffuse_factor", "Diffuse"), ("specular_factor", "Specular")]
     for prop, label in box_label:
         col.prop(d, prop, text=label)

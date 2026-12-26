@@ -1,21 +1,21 @@
 # Name: Export i3d Mapping
-# Description: Erzeugt <i3dMapping id=… node=…/>-Einträge (Fahrzeug-/Placeable-XML) für Objekt, Auswahl oder Szene
+# Description: Creates <i3dMapping id=… node=…/> entries (vehicle/placeable XML) for an object, the selection or the scene
 #
-# Nachbau des GIANTS-Editor-Skripts exportI3dMappingUI.lua (nilBrain) mit denselben Funktionen: Textfeld und
-# „Aktives Objekt“ / „Auswahl“ / „Alle exportieren“, im Stil der Better-GE-Dialoge (Buttons in der Fußleiste).
+# Rebuild of the GIANTS Editor script exportI3dMappingUI.lua (nilBrain) with the same functions: text field and
+# “Active object” / “Selection” / “Export all”, in the style of the Better GE dialogs (buttons in the footer).
 #
-# Indexpfade wie im Spiel: "<Index auf oberster Ebene>>" gefolgt von den Kindindizes, getrennt durch "|",
-# z. B. "0>2|1". Abweichungen vom GE-Skript (dort Fehler):
-# - Oberste Ebene mit zweistelligem Index (≥ 10) ergab einen kaputten Pfad ("1>|3" statt "12>3").
-# - „Aktives Objekt“ nummerierte die Kinder des Objekts so, als lägen sie auf oberster Ebene; hier haben sie
-#   ihren echten Pfad.
-# - Sortiert wird nach Baumreihenfolge statt als Text ("0>10" kam vor "0>2").
-# - Namen werden für XML maskiert (&, <, ").
-# Wie im GE wird ein Name nur einmal übernommen; doppelte Namen werden gemeldet (ab 20 nur noch gezählt).
+# Index paths as in the game: "<index at the top level>>" followed by the child indices, separated by "|",
+# e.g. "0>2|1". Differences to the GE script (bugs there):
+# - A top level with a two-digit index (≥ 10) produced a broken path ("1>|3" instead of "12>3").
+# - “Active object” numbered the children of the object as if they were at the top level; here they have
+#   their real path.
+# - Sorted by tree order instead of as text ("0>10" came before "0>2").
+# - Names are escaped for XML (&, <, ").
+# As in the GE, a name is used only once; duplicate names are reported (only counted from 20 on).
 
 import betterGE as ge
 
-TITLE = "i3d-Mapping exportieren"
+TITLE = "Export i3d Mapping"
 
 
 def xml_attr(s):
@@ -23,7 +23,7 @@ def xml_attr(s):
 
 
 def path_of(node):
-    """Indexpfad von der obersten Ebene bis zum Node, z. B. [0, 2, 1]."""
+    """Index path from the top level to the node, e.g. [0, 2, 1]."""
     path = []
     while node is not None:
         parent = ge.getParent(node)
@@ -38,7 +38,7 @@ def format_path(path):
 
 
 def subtree(node, path):
-    """(node, pfad) für node und alle Nachkommen in Baumreihenfolge."""
+    """(node, path) for node and all descendants in tree order."""
     out = []
     stack = [(node, path)]
     while stack:
@@ -55,7 +55,7 @@ MAX_WARNINGS = 20
 
 class Mapping:
     def __init__(self):
-        self.entries = []  # (id, pfad)
+        self.entries = []  # (id, path)
         self.names = set()
         self.skipped = 0
 
@@ -65,9 +65,9 @@ class Mapping:
             self.skipped += 1
             if self.skipped <= MAX_WARNINGS:
                 if name:
-                    print(f"Name „{name}“ existiert bereits! Bitte Node {format_path(path)} umbenennen")
+                    print(f"The name “{name}” already exists! Please rename node {format_path(path)}")
                 else:
-                    print(f"Node {format_path(path)} hat keinen Namen und wird übersprungen")
+                    print(f"Node {format_path(path)} has no name and is skipped")
             return
         self.names.add(name)
         self.entries.append((name, path))
@@ -82,7 +82,7 @@ class Mapping:
 def active_object():
     selection = ge.getSelected()
     if not selection:
-        print("Bitte ein Objekt auswählen!")
+        print("Please select an object!")
         return None
     m = Mapping()
     for node, path in subtree(selection[0], path_of(selection[0])):
@@ -93,10 +93,10 @@ def active_object():
 def selected():
     selection = ge.getSelected()
     if not selection:
-        print("Bitte ein Objekt auswählen!")
+        print("Please select an object!")
         return None
     m = Mapping()
-    for node in selection:  # Auswahlreihenfolge wie im GE
+    for node in selection:  # selection order as in the GE
         m.add(node, path_of(node))
     return m
 
@@ -113,9 +113,9 @@ def export_all():
 
 def main():
     win = ge.Window(TITLE, width=800, height=600)
-    text = win.textArea("", readOnly=True)  # füllt das Fenster
+    text = win.textArea("", readOnly=True)  # fills the window
     bar = win.footer()
-    wrap = bar.checkbox("Mit <i3dMappings>-Klammer", False)
+    wrap = bar.checkbox("With <i3dMappings> wrapper", False)
 
     def handle(collect):
         m = collect()
@@ -123,12 +123,12 @@ def main():
             return
         text.setValue(m.text(wrap.getValue()))
         if m.skipped > MAX_WARNINGS:
-            print(f"… und {m.skipped - MAX_WARNINGS} weitere übersprungene Node(s)")
-        print(f"{len(m.entries)} Mapping(s) erzeugt")
+            print(f"… and {m.skipped - MAX_WARNINGS} more skipped node(s)")
+        print(f"{len(m.entries)} mapping(s) created")
 
-    bar.button("Kopieren", lambda: ge.setClipboard(text.getValue()), tooltip="Inhalt des Textfelds in die Zwischenablage")
-    bar.button("Aktives Objekt", lambda: handle(active_object), tooltip="Erstes ausgewähltes Objekt und alle seine Kinder")
-    bar.button("Auswahl", lambda: handle(selected), tooltip="Nur die ausgewählten Objekte")
-    bar.button("Alle exportieren", lambda: handle(export_all), primary=True, tooltip="Alle Nodes der Szene")
+    bar.button("Copy", lambda: ge.setClipboard(text.getValue()), tooltip="Copies the content of the text field to the clipboard")
+    bar.button("Active object", lambda: handle(active_object), tooltip="First selected object and all its children")
+    bar.button("Selection", lambda: handle(selected), tooltip="Only the selected objects")
+    bar.button("Export all", lambda: handle(export_all), primary=True, tooltip="All nodes of the scene")
 
 main()

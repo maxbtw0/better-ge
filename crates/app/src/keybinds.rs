@@ -92,9 +92,9 @@ pub const VIEWS: &[Command] = &[
 ];
 
 pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
-    ("Datei", &[New, Open, Save, SaveAs], &[]),
+    (i18n::tn!("File"), &[New, Open, Save, SaveAs], &[]),
     (
-        "Bearbeiten",
+        i18n::tn!("Edit"),
         &[
             Undo,
             Redo,
@@ -108,7 +108,7 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
         &[],
     ),
     (
-        "Auswahl und Scenegraph",
+        i18n::tn!("Selection and scenegraph"),
         &[Focus, Hide],
         &[
             Gesture::ToggleSelection,
@@ -116,7 +116,7 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
             Gesture::ToggleSubtree,
         ],
     ),
-    ("Ansichten (Nummernblock oder Zahlenreihe)", VIEWS, &[]),
+    (i18n::tn!("Views (numpad or number row)"), VIEWS, &[]),
     (
         "Blender-Transformationen",
         &[
@@ -130,14 +130,14 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
         ],
         &[],
     ),
-    ("Kamera", &[Faster, Slower], &[Gesture::Pan]),
+    (i18n::tn!("Camera"), &[Faster, Slower], &[Gesture::Pan]),
     (
-        "Freiflug (rechte Maustaste halten)",
+        i18n::tn!("Free flight (hold right mouse button)"),
         &[FlyForward, FlyBackward, FlyLeft, FlyRight, FlyDown, FlyUp],
         &[Gesture::Boost],
     ),
     (
-        "Transformieren",
+        i18n::tn!("Transform"),
         &[
             GizmoAll,
             GizmoMove,
@@ -149,11 +149,11 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
         &[Gesture::InvertSnap],
     ),
     (
-        "Feld zeichnen",
+        i18n::tn!("Draw field"),
         &[FieldFinish, FieldRemovePoint, FieldCancel],
         &[],
     ),
-    ("Terrain-Pinsel", &[BrushPick], &[]),
+    (i18n::tn!("Terrain brush"), &[BrushPick], &[]),
 ];
 
 impl Command {
@@ -164,58 +164,58 @@ impl Command {
         const CTRL_SHIFT: Modifiers = CTRL.plus(Modifiers::SHIFT);
         const NONE: Modifiers = Modifiers::NONE;
         match self {
-            New => ("Neue I3D", CTRL, N, Editor),
-            Open => ("Öffnen", CTRL, O, Editor),
-            Save => ("Speichern", CTRL, S, Editor),
-            SaveAs => ("Speichern unter", CTRL_SHIFT, S, Editor),
-            Undo => ("Rückgängig", CTRL, Z, Editor),
-            Redo => ("Wiederholen", CTRL, Y, Editor),
-            RedoAlternate => ("Wiederholen (alternativ)", CTRL_SHIFT, Z, Editor),
-            Duplicate => ("Auswahl duplizieren", CTRL, D, Editor),
-            Command::Copy => ("Auswahl kopieren", CTRL, C, Editor),
-            Command::Paste => ("Objekte einfügen", CTRL, V, Editor),
-            Command::Delete => ("Auswahl löschen", NONE, Key::Delete, Editor),
-            Rename => ("Auswahl umbenennen", NONE, F2, Editor),
-            Hide => ("Auswahl ausblenden", NONE, H, Editor),
-            ViewFront => ("Vorne", NONE, Num1, View),
-            ViewBack => ("Hinten", CTRL, Num1, View),
-            ViewRight => ("Rechts", NONE, Num3, View),
-            ViewLeft => ("Links", CTRL, Num3, View),
-            ViewTop => ("Oben", NONE, Num7, View),
-            ViewBottom => ("Unten", CTRL, Num7, View),
-            ViewProjection => ("Perspektive/Orthografisch", NONE, Num5, View),
-            ViewReverse => ("Gegenansicht", NONE, Num9, View),
-            ViewOrbitLeft => ("Nach links drehen", NONE, Num4, View),
-            ViewOrbitRight => ("Nach rechts drehen", NONE, Num6, View),
-            ViewOrbitUp => ("Nach oben drehen", NONE, Num8, View),
-            ViewOrbitDown => ("Nach unten drehen", NONE, Num2, View),
-            ViewCamera => ("Szenenkamera umschalten", NONE, Num0, View),
-            StartMove => ("Verschieben", NONE, G, Modal),
-            StartRotate => ("Drehen", NONE, R, Modal),
-            StartScale => ("Skalieren", NONE, S, Modal),
-            AxisX => ("X-Achse", NONE, X, Drag),
-            AxisY => ("Y-Achse", NONE, Y, Drag),
-            AxisZ => ("Z-Achse", NONE, Z, Drag),
-            ApplyTransform => ("Übernehmen", NONE, Enter, Drag),
-            Focus => ("Auswahl fokussieren", NONE, F, View),
-            PlaceAtClick => ("Auswahl an Klickposition setzen", CTRL, B, View),
-            FlyForward => ("Vorwärts", NONE, W, Fly),
-            FlyBackward => ("Rückwärts", NONE, S, Fly),
-            FlyLeft => ("Nach links", NONE, A, Fly),
-            FlyRight => ("Nach rechts", NONE, D, Fly),
-            FlyDown => ("Nach unten", NONE, Q, Fly),
-            FlyUp => ("Nach oben", NONE, E, Fly),
-            Faster => ("Geschwindigkeit erhöhen", NONE, Plus, Editor),
-            Slower => ("Geschwindigkeit verringern", NONE, Minus, Editor),
-            GizmoAll => ("Alle Transformationsgriffe", NONE, Q, View),
-            GizmoMove => ("Verschieben", NONE, W, View),
-            GizmoRotate => ("Drehen", NONE, E, View),
-            GizmoScale => ("Skalieren", NONE, R, View),
-            GizmoCancel => ("Transformation abbrechen", NONE, Escape, Drag),
-            FieldFinish => ("Feld abschließen", NONE, Enter, Field),
-            FieldRemovePoint => ("Letzten Feldpunkt entfernen", NONE, Backspace, Field),
-            FieldCancel => ("Zeichnen abbrechen", NONE, Escape, Field),
-            BrushPick => ("Wert unter dem Pinsel übernehmen", CTRL, R, View),
+            New => (t!("New I3D"), CTRL, N, Editor),
+            Open => (t!("Open"), CTRL, O, Editor),
+            Save => (t!("Save"), CTRL, S, Editor),
+            SaveAs => (t!("Save as"), CTRL_SHIFT, S, Editor),
+            Undo => (t!("Undone"), CTRL, Z, Editor),
+            Redo => (t!("Redo"), CTRL, Y, Editor),
+            RedoAlternate => (t!("Redo (alternative)"), CTRL_SHIFT, Z, Editor),
+            Duplicate => (t!("Duplicate selection"), CTRL, D, Editor),
+            Command::Copy => (t!("Copy selection"), CTRL, C, Editor),
+            Command::Paste => (t!("Insert objects"), CTRL, V, Editor),
+            Command::Delete => (t!("Delete selection"), NONE, Key::Delete, Editor),
+            Rename => (t!("Rename selection"), NONE, F2, Editor),
+            Hide => (t!("Hide selection"), NONE, H, Editor),
+            ViewFront => (t!("Front"), NONE, Num1, View),
+            ViewBack => (t!("Back##side"), CTRL, Num1, View),
+            ViewRight => (t!("Right"), NONE, Num3, View),
+            ViewLeft => (t!("Left"), CTRL, Num3, View),
+            ViewTop => (t!("Top"), NONE, Num7, View),
+            ViewBottom => (t!("Bottom"), CTRL, Num7, View),
+            ViewProjection => (t!("Perspective/orthographic"), NONE, Num5, View),
+            ViewReverse => (t!("Opposite view"), NONE, Num9, View),
+            ViewOrbitLeft => (t!("Rotate left"), NONE, Num4, View),
+            ViewOrbitRight => (t!("Rotate right"), NONE, Num6, View),
+            ViewOrbitUp => (t!("Rotate up"), NONE, Num8, View),
+            ViewOrbitDown => (t!("Rotate down"), NONE, Num2, View),
+            ViewCamera => (t!("Toggle scene camera"), NONE, Num0, View),
+            StartMove => (t!("Move"), NONE, G, Modal),
+            StartRotate => (t!("Rotate"), NONE, R, Modal),
+            StartScale => (t!("Scale##verb"), NONE, S, Modal),
+            AxisX => (t!("X axis"), NONE, X, Drag),
+            AxisY => (t!("Y axis"), NONE, Y, Drag),
+            AxisZ => (t!("Z axis"), NONE, Z, Drag),
+            ApplyTransform => (t!("Apply"), NONE, Enter, Drag),
+            Focus => (t!("Focus selection"), NONE, F, View),
+            PlaceAtClick => (t!("Place selection at click position"), CTRL, B, View),
+            FlyForward => (t!("Forward"), NONE, W, Fly),
+            FlyBackward => (t!("Backward"), NONE, S, Fly),
+            FlyLeft => (t!("To the left"), NONE, A, Fly),
+            FlyRight => (t!("To the right"), NONE, D, Fly),
+            FlyDown => (t!("Downward"), NONE, Q, Fly),
+            FlyUp => (t!("Upward"), NONE, E, Fly),
+            Faster => (t!("Increase speed"), NONE, Plus, Editor),
+            Slower => (t!("Decrease speed"), NONE, Minus, Editor),
+            GizmoAll => (t!("All transform handles"), NONE, Q, View),
+            GizmoMove => (t!("Move"), NONE, W, View),
+            GizmoRotate => (t!("Rotate"), NONE, E, View),
+            GizmoScale => (t!("Scale##verb"), NONE, R, View),
+            GizmoCancel => (t!("Cancel transformation"), NONE, Escape, Drag),
+            FieldFinish => (t!("Finish field"), NONE, Enter, Field),
+            FieldRemovePoint => (t!("Remove last field point"), NONE, Backspace, Field),
+            FieldCancel => (t!("Cancel drawing"), NONE, Escape, Field),
+            BrushPick => (t!("Pick value under the brush"), CTRL, R, View),
         }
     }
 
@@ -257,12 +257,12 @@ pub enum Gesture {
 impl Gesture {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Boost => "Schneller fliegen (halten)",
-            Self::Pan => "Blender: Schwenken (mit MMB)",
-            Self::InvertSnap => "Raster beim Ziehen umkehren",
-            Self::ToggleSelection => "Auswahl umschalten (mit Klick)",
-            Self::RangeSelection => "Bereich auswählen (mit Klick)",
-            Self::ToggleSubtree => "Teilbaum auf- oder zuklappen (mit Klick)",
+            Self::Boost => t!("Fly faster (hold)"),
+            Self::Pan => t!("Blender: pan (with MMB)"),
+            Self::InvertSnap => t!("Invert snapping while dragging"),
+            Self::ToggleSelection => t!("Toggle selection (with click)"),
+            Self::RangeSelection => t!("Select range (with click)"),
+            Self::ToggleSubtree => t!("Expand or collapse subtree (with click)"),
         }
     }
 
@@ -287,10 +287,10 @@ impl Modifier {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Control if cfg!(target_os = "macos") => "Cmd",
-            Self::Control => "Strg",
-            Self::Shift => "Umschalt",
-            Self::Alt => "Alt",
+            Self::Control if cfg!(target_os = "macos") => t!("Cmd"),
+            Self::Control => t!("Ctrl"),
+            Self::Shift => t!("Shift"),
+            Self::Alt => t!("Alt"),
         }
     }
 }
@@ -321,7 +321,7 @@ impl Keybinds {
     pub fn set_key(&mut self, command: Command, shortcut: KeyboardShortcut) -> Result<(), String> {
         let shortcut = normalize(shortcut);
         if command.is_flight() && !shortcut.modifiers.is_none() {
-            return Err("Für den Freiflug eine einzelne Taste drücken.".into());
+            return Err(t!("Press a single key for free flight.").into());
         }
         let clipboard_command = match shortcut.logical_key {
             Key::C if shortcut.modifiers.command => Some(Command::Copy),
@@ -331,7 +331,7 @@ impl Keybinds {
         if clipboard_command
             .is_some_and(|owner| owner != command || shortcut != owner.default_key())
         {
-            return Err("Diese Kombination ist für die Zwischenablage reserviert.".into());
+            return Err(t!("This combination is reserved for the clipboard.").into());
         }
         let scope = command.definition().3;
         for &other in GROUPS.iter().flat_map(|(_, commands, _)| commands.iter()) {
@@ -356,8 +356,7 @@ impl Keybinds {
                     | (Scope::Field, Scope::Drag)
                     | (Scope::Drag, Scope::Field)
             ) {
-                return Err(format!(
-                    "{} ist bereits für „{}“ belegt.",
+                return Err(t!("{} is already assigned to “{}”.",
                     shortcut_text(shortcut),
                     other.label()
                 ));
@@ -528,20 +527,20 @@ fn shortcut_text(shortcut: KeyboardShortcut) -> String {
         parts.push(Modifier::Control.label());
     }
     if modifiers.ctrl {
-        parts.push("Strg");
+        parts.push(t!("Ctrl"));
     }
     if modifiers.alt {
-        parts.push("Alt");
+        parts.push(t!("Alt"));
     }
     if modifiers.shift {
-        parts.push("Umschalt");
+        parts.push(t!("Shift"));
     }
     parts.push(match shortcut.logical_key {
-        Key::Delete => "Entf",
-        Key::Insert => "Einfg",
-        Key::Backspace => "Rücktaste",
-        Key::Escape => "Esc",
-        Key::Space => "Leertaste",
+        Key::Delete => t!("Del"),
+        Key::Insert => t!("Ins"),
+        Key::Backspace => t!("Backspace"),
+        Key::Escape => t!("Esc"),
+        Key::Space => t!("Space"),
         key => key.symbol_or_name(),
     });
     parts.join("+")

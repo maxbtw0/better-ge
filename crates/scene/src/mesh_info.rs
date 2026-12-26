@@ -152,24 +152,24 @@ pub struct MeshInfo {
 /// Lesbare Namen der gesetzten Options-Bits. Nur vermutete Bits tragen ein Fragezeichen.
 pub fn option_names(options: u32) -> Vec<String> {
     const NAMES: [(u32, &str); 13] = [
-        (opt::NORMALS, "Normalen"),
+        (opt::NORMALS, i18n::tn!("Normals")),
         (opt::UV1, "UV1"),
         (opt::UV2, "UV2"),
         (opt::UV3, "UV3"),
         (opt::UV4, "UV4"),
-        (opt::COLOR, "Vertex Colors"),
-        (opt::SKIN, "Skin"),
-        (opt::TANGENTS, "Tangenten"),
-        (opt::SINGLE_BLEND, "Single Blend"),
-        (opt::GENERIC, "Generic"),
-        (opt::TREE, "Baum?"),
-        (opt::CPU_MESH, "CPU-Mesh?"),
-        (opt::NO_BIND_POSE, "Ohne Bind-Pose?"),
+        (opt::COLOR, i18n::tn!("Vertex Colors")),
+        (opt::SKIN, i18n::tn!("Skin")),
+        (opt::TANGENTS, i18n::tn!("Tangents")),
+        (opt::SINGLE_BLEND, i18n::tn!("Single Blend")),
+        (opt::GENERIC, i18n::tn!("Generic")),
+        (opt::TREE, i18n::tn!("Tree?")),
+        (opt::CPU_MESH, i18n::tn!("CPU mesh?")),
+        (opt::NO_BIND_POSE, i18n::tn!("Without bind pose?")),
     ];
-    let mut out: Vec<String> = NAMES.iter().filter(|(bit, _)| options & bit != 0).map(|(_, n)| n.to_string()).collect();
+    let mut out: Vec<String> = NAMES.iter().filter(|(bit, _)| options & bit != 0).map(|(_, n)| i18n::tr(n).to_string()).collect();
     let rest = NAMES.iter().fold(options, |o, (bit, _)| o & !bit);
     if rest != 0 {
-        out.push(format!("unbekannt 0x{rest:x}"));
+        out.push(t!("unknown 0x{rest:x}"));
     }
     out
 }
@@ -319,7 +319,7 @@ fn checks(mesh: &Mesh, positions: &[[f32; 3]], indices: &[u32], subsets: &[Subse
     let triangles = indices.len() / 3;
     let all = || (0..nv as u32).collect::<Vec<_>>();
 
-    add(Problem::InvalidIndex, Error, Triangle, "Dreiecke mit ungültigem Vertex-Index", select(triangles, |t| corners(t).iter().any(|&i| i >= nv)));
+    add(Problem::InvalidIndex, Error, Triangle, t!("Triangles with invalid vertex index"), select(triangles, |t| corners(t).iter().any(|&i| i >= nv)));
     let bad = |v: &[f32]| v.iter().any(|v| !v.is_finite());
     let not_finite = select(nv, |i| {
         bad(&mesh.positions[i])
@@ -327,35 +327,35 @@ fn checks(mesh: &Mesh, positions: &[[f32; 3]], indices: &[u32], subsets: &[Subse
             || mesh.tangents.as_ref().is_some_and(|t| bad(&t[i]))
             || mesh.uvs.iter().flatten().any(|uv| bad(&uv[i]))
     });
-    add(Problem::NotFinite, Error, Vertex, "Vertices mit ungültigen Zahlen (NaN, unendlich)", not_finite);
+    add(Problem::NotFinite, Error, Vertex, t!("Vertices with invalid numbers (NaN, infinite)"), not_finite);
     let degenerate = select(triangles, |t| {
         let c = corners(t);
         // ungültige Indizes und Zahlen sind schon gemeldet
         c.iter().all(|&i| i < nv && !bad(&positions[i])) && is_degenerate(c.map(|i| Vec3::from(positions[i])))
     });
-    add(Problem::DegenerateTriangle, Warning, Triangle, "Degenerierte Dreiecke ohne Fläche", degenerate);
+    add(Problem::DegenerateTriangle, Warning, Triangle, t!("Degenerate triangles without area"), degenerate);
 
     match &mesh.normals {
-        None => add(Problem::MissingNormals, Warning, Vertex, "Keine Normalen", all()),
-        Some(n) => add(Problem::ZeroNormal, Warning, Vertex, "Vertices mit Normale der Länge 0", select(nv, |i| Vec3::from(n[i]).length_squared() < 1e-8)),
+        None => add(Problem::MissingNormals, Warning, Vertex, t!("No normals"), all()),
+        Some(n) => add(Problem::ZeroNormal, Warning, Vertex, t!("Vertices with normals of length 0"), select(nv, |i| Vec3::from(n[i]).length_squared() < 1e-8)),
     }
     if mesh.uvs.iter().all(Option::is_none) {
         let textured = subsets.iter().any(|s| s.material.textured);
-        let (severity, text) = if textured { (Warning, "Keine UVs, das Material hat aber Texturen") } else { (Hint, "Keine UVs") };
+        let (severity, text) = if textured { (Warning, t!("No UVs, but the material has textures")) } else { (Hint, t!("No UVs")) };
         add(Problem::MissingUvs, severity, Vertex, text, all());
     }
     let normal_map = subsets.iter().any(|s| s.material.normal_map);
     match &mesh.tangents {
-        None if normal_map => add(Problem::MissingTangents, Warning, Vertex, "Keine Tangenten, das Material hat aber eine Normalmap", all()),
-        None => add(Problem::MissingTangents, Hint, Vertex, "Keine Tangenten (nur für Normalmaps nötig)", all()),
+        None if normal_map => add(Problem::MissingTangents, Warning, Vertex, t!("No tangents, but the material has a normal map"), all()),
+        None => add(Problem::MissingTangents, Hint, Vertex, t!("No tangents (only needed for normal maps)"), all()),
         Some(t) => {
             let zero = select(nv, |i| Vec3::from_slice(&t[i][..3]).length_squared() < 1e-8);
-            add(Problem::ZeroTangent, if normal_map { Warning } else { Hint }, Vertex, "Vertices mit Tangente der Länge 0", zero);
+            add(Problem::ZeroTangent, if normal_map { Warning } else { Hint }, Vertex, t!("Vertices with tangents of length 0"), zero);
         }
     }
     for (k, uv) in mesh.uvs.iter().enumerate().filter_map(|(k, uv)| Some((k, uv.as_ref()?))) {
         let outside = select(nv, |i| uv[i].iter().any(|v| *v < -UV_TOLERANCE || *v > 1.0 + UV_TOLERANCE));
-        add(Problem::UvOutside, Hint, Vertex, &format!("UV{} außerhalb 0–1 (bei gekachelten Texturen normal)", k + 1), outside);
+        add(Problem::UvOutside, Hint, Vertex, &t!("UV{} outside 0–1 (normal for tiled textures)", k + 1), outside);
     }
     let mut used = vec![false; nv];
     for s in &mesh.subsets {
@@ -366,7 +366,7 @@ fn checks(mesh: &Mesh, positions: &[[f32; 3]], indices: &[u32], subsets: &[Subse
             }
         }
     }
-    add(Problem::UnusedVertex, Hint, Vertex, "Unbenutzte Vertices", select(nv, |i| !used[i]));
+    add(Problem::UnusedVertex, Hint, Vertex, t!("Unused vertices"), select(nv, |i| !used[i]));
     out.sort_by_key(|c| std::cmp::Reverse(c.severity));
     out
 }
@@ -376,18 +376,18 @@ impl MapDocument {
     pub fn mesh_source(&self, node: NodeId) -> Result<&Mesh, String> {
         let name = self.name(node);
         if self.kind(node) != crate::NodeKind::Shape {
-            return Err(format!("„{name}“ ist kein Shape"));
+            return Err(t!("“{name}” is not a shape"));
         }
-        let id = self.shape_id(node).ok_or_else(|| format!("„{name}“ hat keine shapeId"))?;
+        let id = self.shape_id(node).ok_or_else(|| t!("“{name}” has no shapeId"))?;
         if self.shapes().is_none() {
-            return Err("Die Shapes-Datei (.i3d.shapes) ist nicht geladen".into());
+            return Err(t!("The shapes file (.i3d.shapes) is not loaded").into());
         }
-        let entity = self.shape_entity(id).ok_or_else(|| format!("shapeId {id} von „{name}“ fehlt in der Shapes-Datei"))?;
+        let entity = self.shape_entity(id).ok_or_else(|| t!("shapeId {id} of “{name}” is missing in the shapes file"))?;
         entity.as_mesh().ok_or_else(|| match entity {
-            shapes::Entity::Spline(_) => format!("„{name}“ ist eine Spline, kein Mesh"),
-            shapes::Entity::Surface(_) => format!("„{name}“ ist eine Spline-Oberfläche, kein Mesh"),
-            shapes::Entity::NavMesh(_) => format!("„{name}“ ist ein NavMesh, kein Mesh"),
-            _ => format!("„{name}“ hat einen unbekannten Shape-Typ"),
+            shapes::Entity::Spline(_) => t!("“{name}” is a spline, not a mesh"),
+            shapes::Entity::Surface(_) => t!("“{name}” is a spline surface, not a mesh"),
+            shapes::Entity::NavMesh(_) => t!("“{name}” is a navmesh, not a mesh"),
+            _ => t!("“{name}” has an unknown shape type"),
         })
     }
 
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!((i.subsets[1].first_triangle, i.subsets[1].material.id), (1, None), "Subset ohne Material");
         assert_eq!((i.bounds_min, i.bounds_max), ([0.0; 3], [1.0, 0.0, 1.0]));
         assert_eq!(i.uv_sets, [UvSet { index: 0, min: [0.0; 2], max: [1.0; 2] }]);
-        assert_eq!(i.option_names, ["Normalen", "UV1", "Tangenten"]);
+        assert_eq!(i.option_names, ["Normals", "UV1", "Tangents"]);
         assert_eq!(i.collision.iter().map(|c| (c.kind, c.bytes)).collect::<Vec<_>>(), [("triangleMesh", 10), ("convexHull", 5)]);
         assert_eq!(i.checks, []);
     }
@@ -551,6 +551,6 @@ mod tests {
         m.sync_options();
         let i = info(&m, &cx);
         assert_eq!((i.skin, i.bones.len(), i.bones[0].index, i.bones[0].vertices), ("weighted", 1, 3, 4));
-        assert_eq!(option_names(opt::NO_BIND_POSE | 0x4000), ["Ohne Bind-Pose?", "unbekannt 0x4000"]);
+        assert_eq!(option_names(opt::NO_BIND_POSE | 0x4000), ["Without bind pose?", "unknown 0x4000"]);
     }
 }

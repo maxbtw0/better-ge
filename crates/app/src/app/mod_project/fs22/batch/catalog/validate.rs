@@ -9,14 +9,13 @@ pub(in super::super) struct Findings {
 }
 impl Findings {
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "\nFS25-Prüfung · {} XML- und I3D-Dateien · {} Fehler · {} Hinweise",
+        let mut lines = vec![t!("\nFS25 check · {} XML and I3D files · {} errors · {} notes",
             self.files,
             self.errors.len(),
             self.warnings.len()
         )];
-        lines.extend(self.errors.iter().map(|s| format!("Fehler – {s}")));
-        lines.extend(self.warnings.iter().map(|s| format!("Prüfen – {s}")));
+        lines.extend(self.errors.iter().map(|s| t!("Error – {s}")));
+        lines.extend(self.warnings.iter().map(|s| t!("Check – {s}")));
         lines
     }
 }
@@ -110,7 +109,7 @@ impl Check<'_> {
         if !found {
             self.out
                 .errors
-                .insert(format!("{} · Datei fehlt · {name}", source.display()));
+                .insert(t!("{} · file missing · {name}", source.display()));
         }
     }
 
@@ -154,7 +153,7 @@ impl Check<'_> {
         for (key, nodes) in targets {
             if nodes.len() > 1 {
                 let (detail, _) = super::super::decisions::describe(doc, key, &nodes, map.as_ref());
-                self.out.errors.insert(format!("{file} · widersprüchliches Mapping · {key} · {detail}"));
+                self.out.errors.insert(t!("{file} · contradictory mapping · {key} · {detail}"));
             }
         }
         if root == "light" {
@@ -176,8 +175,7 @@ impl Check<'_> {
                 if node.split(['|', '>']).all(|p| p.is_empty() || p.parse::<usize>().is_ok())
                     && !super::super::compat::resolves(model.as_ref().unwrap(), node)
                 {
-                    self.out.errors.insert(format!(
-                        "{file} · Node-Pfad fehlt im Lichtmodell · {} {node}",
+                    self.out.errors.insert(t!("{file} · node path missing in light model · {} {node}",
                         doc.tag(n)
                     ));
                 }
@@ -191,7 +189,7 @@ impl Check<'_> {
                     if tag == "category" {
                         if doc.parent(n).is_some_and(|p| doc.tag(p) == "storeData")
                             && self.index.is_some_and(|c| {
-                                c.groups.get("Shop-Kategorien").is_some_and(|g| {
+                                c.groups.get("Shop categories").is_some_and(|g| {
                                     !g.contains(&v)
                                         && !v.split_whitespace().all(|w| {
                                             g.contains(w) || self.categories.contains(&w.to_ascii_uppercase())
@@ -201,7 +199,7 @@ impl Check<'_> {
                         {
                             self.out
                                 .warnings
-                                .insert(format!("{file} · Shop-Kategorie nicht im Katalog · {v}"));
+                                .insert(t!("{file} · shop category not in catalog · {v}"));
                         }
                     } else {
                         self.reference(path, &v);
@@ -234,8 +232,7 @@ impl Check<'_> {
                         .index
                         .is_some_and(|c| !c.sounds.is_empty() && !c.sounds.contains(v))
                     {
-                        self.out.warnings.insert(format!(
-                            "{file} · Soundvorlage nicht im Katalog · {tag} · {v}"
+                        self.out.warnings.insert(t!("{file} · sound template not in catalog · {tag} · {v}"
                         ));
                     }
                 }
@@ -247,12 +244,12 @@ impl Check<'_> {
                 {
                     self.out
                         .warnings
-                        .insert(format!("{file} · Materialvorlage nicht im Katalog · {v}"));
+                        .insert(t!("{file} · material template not in catalog · {v}"));
                 }
                 if key == "materialSlotName" && !slots.is_empty() && !slots.contains(v) {
                     self.out
                         .warnings
-                        .insert(format!("{file} · Materialslot nicht in Hauptszene · {v}"));
+                        .insert(t!("{file} · material slot not in main scene · {v}"));
                 }
                 if let Some(map) = &map {
                     if matches!(
@@ -275,7 +272,7 @@ impl Check<'_> {
                         {
                             self.out
                                 .warnings
-                                .insert(format!("{file} · Node-Pfad nicht in Hauptszene · {node}"));
+                                .insert(t!("{file} · node path not in main scene · {node}"));
                         }
                     }
                 }
@@ -285,7 +282,7 @@ impl Check<'_> {
                         if !ids.contains(id.as_str()) {
                             self.out
                                 .errors
-                                .insert(format!("{file} · Material-ID fehlt · {id}"));
+                                .insert(t!("{file} · material ID missing · {id}"));
                         }
                     }
                 }
@@ -297,7 +294,7 @@ impl Check<'_> {
                 {
                     self.out
                         .warnings
-                        .insert(format!("{file} · älterer XML-Eintrag · {tag}#{key}={v}"));
+                        .insert(t!("{file} · outdated XML entry · {tag}#{key}={v}"));
                 }
             }
             if is_scene && tag == "Material" {
@@ -307,7 +304,7 @@ impl Check<'_> {
                 let Some(shader) = shaders.get(id) else {
                     self.out
                         .errors
-                        .insert(format!("{file} · Shader-Datei-ID fehlt · {id}"));
+                        .insert(t!("{file} · shader file ID missing · {id}"));
                     continue;
                 };
                 if let (Some(index), Some(p)) = (self.index, shader.strip_prefix("$data/shaders/"))
@@ -333,11 +330,11 @@ impl Check<'_> {
                                 }
                             }
                             let usage = if uses.is_empty() {
-                                "keine direkte Shape-Zuweisung".to_owned()
+                                t!("no direct shape assignment").to_owned()
                             } else {
                                 uses.into_iter().collect::<Vec<_>>().join(", ")
                             };
-                            shader_issues.entry(format!("{file} · {key} nicht im Katalog · {p} · {v}"))
+                            shader_issues.entry(t!("{file} · {key} not in catalog · {p} · {v}"))
                                 .or_default().insert(format!("{name} (ID {id}) → {usage}"));
                         }
                     };
@@ -345,11 +342,11 @@ impl Check<'_> {
                         .get_raw(n, "customShaderVariation")
                         .filter(|v| *v != "default")
                     {
-                        check("Shader-Varianten", "Shader-Variante", v);
+                        check("Shader variations", t!("Shader variation"), v);
                     }
                     for child in doc.children(n).filter(|&c| doc.tag(c) == "CustomParameter") {
                         if let Some(v) = doc.get_raw(child, "name") {
-                            check("Shader-Parameter", "Shader-Parameter", v);
+                            check("Shader parameters", t!("Shader parameter"), v);
                         }
                     }
                 }
@@ -375,7 +372,7 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
         index,
         local: relative.iter().map(|p| file_key(p)).collect(),
         materials: index
-            .and_then(|c| c.groups.get("Materialvorlagen"))
+            .and_then(|c| c.groups.get("Material templates"))
             .into_iter()
             .flatten()
             .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
@@ -399,7 +396,7 @@ pub(in super::super) fn run(root: &Path, data: &Path, index: Option<&Catalog>) -
                 check
                     .out
                     .errors
-                    .insert(format!("{} · nicht lesbar · {e}", path.display()));
+                    .insert(t!("{} · not readable · {e}", path.display()));
             }
         }
     }
@@ -456,7 +453,7 @@ mod tests {
         <Material name="b" materialId="5" customShaderId="1" customShaderVariation="obsolete"/></Materials>
         <Scene><Shape name="body" nodeId="6" materialIds="5 4"/></Scene></i3D>"#)?;
         let mut index = Catalog::default();
-        index.groups.entry("Shader-Varianten".into()).or_default();
+        index.groups.entry("Shader variations".into()).or_default();
         let report = run(&root, &root, Some(&index))?.lines().join("\n");
         assert_eq!(report.matches("obsolete").count(), 1);
         assert!(report.contains("a (ID 4) → body (Node 6, Slot 1)"), "{report}");
@@ -484,10 +481,10 @@ mod tests {
         index.sounds.insert("valid".into());
         let report = run(&root, &data, Some(&index))?.lines().join("\n");
         for msg in [
-            "Material-ID fehlt",
+            "material ID missing",
             "absent.dds",
             "0>5",
-            "Materialslot",
+            "material slot",
             "UNKNOWN",
         ] {
             assert!(report.contains(msg), "{report}");

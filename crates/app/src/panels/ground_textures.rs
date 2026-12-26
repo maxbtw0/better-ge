@@ -30,14 +30,14 @@ const TILE: f32 = 104.0;
 const SLOT: f32 = 40.0;
 /// Zahlen-Einstellungen der `<Layer>` (Attribut, Beschriftung, Standard, Schrittweite, Bereich, Tooltip).
 const NUMBER_ATTRS: [(&str, &str, f32, f64, (f64, f64), &str); 8] = [
-    ("unitSize", "Kachelgröße (m)", 1.0, 0.05, (0.01, 100.0), "unitSize: Fläche, über die sich die Textur einmal wiederholt."),
-    ("blendContrast", "Übergangskontrast", 0.2, 0.005, (0.0, 1.0), "blendContrast: höher = härtere Übergänge zu Nachbartexturen (nach der Height im Diffuse-Alpha)."),
-    ("displacementMaxHeight", "Displacement-Höhe (m)", 0.0, 0.005, (0.0, 2.0), "displacementMaxHeight: wie weit die Displacement-Map die Geometrie nahe der Kamera anhebt."),
-    ("porosityAtZeroRoughness", "Porosität glatt", 0.9, 0.005, (0.0, 1.0), "porosityAtZeroRoughness: wie stark glatte Stellen bei Regen Wasser aufnehmen (dunkler werden)."),
-    ("porosityAtFullRoughness", "Porosität rau", 1.0, 0.005, (0.0, 1.0), "porosityAtFullRoughness: wie stark raue Stellen bei Regen Wasser aufnehmen."),
-    ("firmness", "Festigkeit", 1.0, 0.005, (0.0, 1.0), "firmness: Tragfähigkeit für Reifen (weniger = Fahrzeuge sinken ein, Spuren)."),
-    ("viscosity", "Viskosität", 1.0, 0.005, (0.0, 1.0), "viscosity: Rollwiderstand des Bodens."),
-    ("firmnessWet", "Festigkeit nass", 1.0, 0.005, (0.0, 1.0), "firmnessWet: Tragfähigkeit bei Nässe."),
+    ("unitSize", i18n::tn!("Tile size (m)"), 1.0, 0.05, (0.01, 100.0), i18n::tn!("unitSize: area over which the texture repeats once.")),
+    ("blendContrast", i18n::tn!("Transition contrast"), 0.2, 0.005, (0.0, 1.0), i18n::tn!("blendContrast: higher = harder transitions to neighboring textures (based on the height in the diffuse alpha).")),
+    ("displacementMaxHeight", i18n::tn!("Displacement height (m)"), 0.0, 0.005, (0.0, 2.0), i18n::tn!("displacementMaxHeight: how far the displacement map raises the geometry near the camera.")),
+    ("porosityAtZeroRoughness", i18n::tn!("Porosity smooth"), 0.9, 0.005, (0.0, 1.0), i18n::tn!("porosityAtZeroRoughness: how much smooth spots absorb water in rain (get darker).")),
+    ("porosityAtFullRoughness", i18n::tn!("Porosity rough"), 1.0, 0.005, (0.0, 1.0), i18n::tn!("porosityAtFullRoughness: how much rough spots absorb water in rain.")),
+    ("firmness", i18n::tn!("Firmness"), 1.0, 0.005, (0.0, 1.0), i18n::tn!("firmness: load capacity for tires (less = vehicles sink in, tracks).")),
+    ("viscosity", i18n::tn!("Viscosity"), 1.0, 0.005, (0.0, 1.0), i18n::tn!("viscosity: rolling resistance of the ground.")),
+    ("firmnessWet", i18n::tn!("Firmness wet"), 1.0, 0.005, (0.0, 1.0), i18n::tn!("firmnessWet: load capacity when wet.")),
 ];
 
 pub(super) fn load_thumb(p: &Path) -> Option<Rgba> {
@@ -103,12 +103,12 @@ fn percent(n: u64, total: u64) -> String {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut GroundTexturesState, open: Option<&mut OpenMap>, theme: &Theme) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     let map = &mut o.map;
     let Some(layers) = map.terrain_layers() else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Die Map hat kein Terrain.").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("The map has no terrain.")).weak()));
         return;
     };
     st.catalog.poll(ui.ctx());
@@ -193,31 +193,31 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
     let h = ui.spacing().interact_size.y + 2.0;
     ui.horizontal(|ui| {
         let files = ui
-            .add_enabled(!loading, egui::Button::new(format!("{} Aus Dateien…", icons::FOLDER_OPEN)).min_size(vec2(half, h)))
-            .on_hover_text("Diffuse-Datei wählen; Normal, Height, Displacement und weitere Varianten (01–04) daneben werden mit übernommen.")
-            .on_disabled_hover_text("Weight-Maps werden noch geladen");
+            .add_enabled(!loading, egui::Button::new(t!("{} From files…", icons::FOLDER_OPEN)).min_size(vec2(half, h)))
+            .on_hover_text(t!("Choose a diffuse file; normal, height, displacement and further variants (01–04) next to it are included."))
+            .on_disabled_hover_text(t!("Weight maps are still loading"));
         if files.clicked() {
             add_from_files(st, map);
         }
         let on = st.view == View::AddGame;
         let game = ui
-            .add(egui::Button::selectable(on, format!("{} Aus Basegame…", icons::GAME_CONTROLLER)).min_size(vec2(half, h)))
-            .on_hover_text("Bodentexturen der Basegame-Maps (mapUS, mapEU, mapAS) mit allen Einstellungen");
+            .add(egui::Button::selectable(on, t!("{} From base game…", icons::GAME_CONTROLLER)).min_size(vec2(half, h)))
+            .on_hover_text(t!("Ground textures of the base game maps (mapUS, mapEU, mapAS) with all settings"));
         if game.clicked() {
             st.view = if on { View::Details } else { View::AddGame };
             start_catalog(st, map);
         }
     });
-    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(t!("{} Search", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
     let unused: Vec<&GroundTexture> = groups.iter().filter(|g| group_usage(st, g) == Some(0)).collect();
     let mut label = egui::text::LayoutJob::default();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    label.append("Nur unbenutzte", 0.0, egui::TextFormat::simple(font.clone(), theme.text.c()));
+    label.append(t!("Unused only"), 0.0, egui::TextFormat::simple(font.clone(), theme.text.c()));
     let count = if st.usage.is_some() { unused.len().to_string() } else { "…".into() };
     label.append(&count, 6.0, egui::TextFormat::simple(font, if unused.is_empty() { theme.text_weak.c() } else { theme.warn.c() }));
     ui.add_enabled(st.usage.is_some(), egui::Checkbox::new(&mut st.only_unused, label))
-        .on_hover_text("Bodentexturen, die nirgends auf dem Terrain liegen (Löschen spart Weight-Maps und Speicher)")
-        .on_disabled_hover_text("Weight-Maps werden noch geladen");
+        .on_hover_text(t!("Ground textures that are nowhere on the terrain (deleting saves weight maps and memory)"))
+        .on_disabled_hover_text(t!("Weight maps are still loading"));
     ui.separator();
     let needle = st.search.to_lowercase();
     let shown: Vec<&GroundTexture> = groups
@@ -227,7 +227,7 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
         .collect();
     egui::ScrollArea::vertical().id_salt("ground-list").auto_shrink([false, false]).show(ui, |ui| {
         if shown.is_empty() {
-            ui.label(RichText::new(if groups.is_empty() { "Noch keine Bodentexturen" } else { "Nichts gefunden" }).color(theme.text_weak.c()));
+            ui.label(RichText::new(if groups.is_empty() { t!("No ground textures yet") } else { t!("Nothing found") }).color(theme.text_weak.c()));
         }
         for g in shown {
             let selected = st.selected.as_deref() == Some(g.name.as_str()) && st.view != View::AddGame;
@@ -239,10 +239,10 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
                 ui.add_space(2.0);
                 ui.add(egui::Label::new(RichText::new(&g.name).color(theme.text_strong.c())).truncate().selectable(false));
                 let n = g.layers.len();
-                let mut sub = format!("{n} Layer");
+                let mut sub = t!("{n} layers");
                 let color = match group_usage(st, g) {
                     Some(0) => {
-                        sub.push_str(" · unbenutzt");
+                        sub.push_str(t!(" · unused"));
                         theme.warn.c()
                     }
                     Some(u) => {
@@ -259,13 +259,13 @@ fn list(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, 
                 st.rename = None;
             }
             resp.context_menu(|ui| {
-                if ui.button(format!("{} Texturen tauschen…", icons::SWAP)).clicked() {
+                if ui.button(t!("{} Swap textures…", icons::SWAP)).clicked() {
                     st.selected = Some(g.name.clone());
                     st.view = View::Swap;
                     start_catalog(st, map);
                     ui.close();
                 }
-                if ui.add_enabled(!loading, egui::Button::new(format!("{} Löschen…", icons::TRASH))).clicked() {
+                if ui.add_enabled(!loading, egui::Button::new(t!("{} Delete…", icons::TRASH))).clicked() {
                     open_delete(st, g, groups, layers);
                     ui.close();
                 }
@@ -280,7 +280,7 @@ fn start_catalog(st: &mut GroundTexturesState, map: &MapDocument) {
 }
 
 fn add_from_files(st: &mut GroundTexturesState, map: &mut MapDocument) {
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Diffuse-Textur", &["dds", "png"]).set_title("Diffuse der neuen Bodentextur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Diffuse texture"), &["dds", "png"]).set_title(t!("Choose diffuse of the new ground texture"));
     if let Some(dir) = st.file_dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
         d = crate::file_dialog::with_dir(d, &dir);
     }
@@ -296,10 +296,10 @@ fn add_template(st: &mut GroundTexturesState, map: &mut MapDocument, t: &GroundT
         Ok(added) => {
             let l = map.terrain_layers().unwrap_or_default();
             let name = l.ground_textures().into_iter().find(|g| g.layers.contains(&added[0])).map(|g| g.name).unwrap_or_else(|| t.name.clone());
-            st.status.ok(format!("Bodentextur {name} hinzugefügt ({} Layer, leere Weight-Map(s) werden beim Speichern angelegt)", added.len()));
+            st.status.ok(t!("Ground texture {name} added ({} layers, empty weight map(s) are created when saving)", added.len()));
             st.selected = Some(name);
         }
-        Err(e) => st.status.fail(format!("Bodentextur {} nicht hinzugefügt: {e}", t.name)),
+        Err(e) => st.status.fail(t!("Ground texture {} not added: {e}", t.name)),
     }
 }
 
@@ -326,7 +326,7 @@ fn form_row<R>(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut
 fn details(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, layers: &TerrainLayers, groups: &[GroundTexture], loading: bool, theme: &Theme) {
     let Some(g) = st.selected.as_ref().and_then(|s| groups.iter().find(|g| &g.name == s)).cloned() else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Bodentextur gewählt. Über „Aus Dateien…“ oder „Aus Basegame…“ hinzufügen.").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("No ground texture chosen. Add one via “From files…” or “From base game…”.")).color(theme.text_weak.c()));
         return;
     };
     egui::Panel::bottom(egui::Id::new("ground-details-footer")).frame(bar(theme)).show(ui, |ui| {
@@ -334,15 +334,15 @@ fn details(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
             st.status.show_in_footer(ui, theme, "");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let del = ui
-                    .add_enabled(!loading, egui::Button::new(format!("{} Löschen…", icons::TRASH)).min_size(vec2(FOOTER_BUTTON, 0.0)))
-                    .on_hover_text("Bodentextur mit ihren Layern und Weight-Maps löschen; ihre Fläche geht auf eine andere Textur über.")
-                    .on_disabled_hover_text("Weight-Maps werden noch geladen");
+                    .add_enabled(!loading, egui::Button::new(t!("{} Delete…", icons::TRASH)).min_size(vec2(FOOTER_BUTTON, 0.0)))
+                    .on_hover_text(t!("Delete the ground texture with its layers and weight maps; its area passes to another texture."))
+                    .on_disabled_hover_text(t!("Weight maps are still loading"));
                 if del.clicked() {
                     open_delete(st, &g, groups, layers);
                 }
                 let swap = ui
-                    .add(egui::Button::new(format!("{} Texturen tauschen…", icons::SWAP)).min_size(vec2(FOOTER_BUTTON, 0.0)))
-                    .on_hover_text("Diffuse, Normal, Height und Displacement aus einer Basegame-Bodentextur übernehmen. Gemalte Flächen bleiben.");
+                    .add(egui::Button::new(t!("{} Swap textures…", icons::SWAP)).min_size(vec2(FOOTER_BUTTON, 0.0)))
+                    .on_hover_text(t!("Take diffuse, normal, height and displacement from a base game ground texture. Painted areas stay."));
                 if swap.clicked() {
                     st.view = View::Swap;
                     start_catalog(st, map);
@@ -355,15 +355,15 @@ fn details(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
         name_row(ui, st, map, layers, &g, theme);
         textures_group(ui, st, map, layers, &g, theme);
         settings_group(ui, map, layers, &g, theme);
-        group(ui, theme, "Nutzung", |ui| {
+        group(ui, theme, t!("Usage"), |ui| {
             let text = match group_usage(st, &g) {
-                None => "Weight-Maps werden geladen…".to_string(),
-                Some(0) => "Liegt nirgends auf dem Terrain.".to_string(),
-                Some(u) => format!("Bedeckt {} des Terrains ({u} Texel).", percent(u, total_texels(st))),
+                None => t!("Loading weight maps…").to_string(),
+                Some(0) => t!("Is nowhere on the terrain.").to_string(),
+                Some(u) => t!("Covers {} of the terrain ({u} texels).", percent(u, total_texels(st))),
             };
             ui.label(text);
             if let Some(f) = g.layers.iter().filter_map(|&l| layers.layers[l].weight.as_ref()).next() {
-                ui.add(egui::Label::new(RichText::new(format!("Weight-Maps in {}", f.parent().unwrap_or(f).display())).small().color(theme.text_weak.c())).truncate());
+                ui.add(egui::Label::new(RichText::new(t!("Weight maps in {}", f.parent().unwrap_or(f).display())).small().color(theme.text_weak.c())).truncate());
             }
         });
     });
@@ -380,7 +380,7 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
             .desired_width(f32::INFINITY)
             .hint_text("Name"),
     );
-    let kind = if g.combined.is_some() { format!("CombinedLayer mit {} Variante(n)", g.layers.len()) } else { "Einzelner Layer".into() };
+    let kind = if g.combined.is_some() { t!("CombinedLayer with {} variant(s)", g.layers.len()) } else { t!("Single layer").into() };
     ui.label(RichText::new(kind).small().color(theme.text_weak.c()));
     if resp.lost_focus() {
         let new = scene::ground_textures::sanitize_name(text.trim());
@@ -390,7 +390,7 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
         }
         let taken = layers.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&new)) || layers.combined.iter().any(|c| c.name.eq_ignore_ascii_case(&new));
         if taken {
-            st.status.fail(format!("Der Name {new} ist schon vergeben."));
+            st.status.fail(t!("The name {new} is already taken."));
             st.rename = None;
             return;
         }
@@ -401,10 +401,10 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
         if let Some(node) = node {
             match map.execute(Command::SetAttribute { node, name: "name".into(), value: Some(new.clone()) }) {
                 Ok(_) => {
-                    st.status.ok(format!("Bodentextur {} in {new} umbenannt", g.name));
+                    st.status.ok(t!("Ground texture {} renamed to {new}", g.name));
                     st.selected = Some(new);
                 }
-                Err(e) => st.status.fail(format!("Umbenennen fehlgeschlagen: {e}")),
+                Err(e) => st.status.fail(t!("Renaming failed: {e}")),
             }
         }
         st.rename = None;
@@ -412,14 +412,14 @@ fn name_row(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocume
 }
 
 fn textures_group(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocument, layers: &TerrainLayers, g: &GroundTexture, theme: &Theme) {
-    group(ui, theme, "Texturen", |ui| {
+    group(ui, theme, t!("Textures"), |ui| {
         if let Some(c) = g.combined.map(|c| &layers.combined[c]) {
-            form_row(ui, "Rauschfrequenz", "noiseFrequency: Größe der Flecken, in denen der GIANTS Editor beim Malen zwischen den Varianten wechselt.", |ui| {
+            form_row(ui, t!("Noise frequency"), t!("noiseFrequency: size of the patches in which the GIANTS Editor switches between the variants when painting."), |ui| {
                 let mut v = c.noise_frequency;
                 let r = ui.add(egui::DragValue::new(&mut v).speed(0.02).range(0.0..=100.0).max_decimals(3));
                 if r.changed() {
                     if let Some(node) = c.node {
-                        set_attr(map, &[node], "noiseFrequency", fmt(v), r.dragged(), "Rauschfrequenz");
+                        set_attr(map, &[node], "noiseFrequency", fmt(v), r.dragged(), t!("Noise frequency"));
                     }
                 }
             });
@@ -428,9 +428,9 @@ fn textures_group(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut Map
         egui::Grid::new(("ground-layer-grid", &g.name)).num_columns(8).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(RichText::new("Layer").small().color(theme.text_weak.c()));
             for (_, label) in LAYER_FILE_ATTRS {
-                ui.label(RichText::new(if label == "Displacement" { "Displ." } else { label }).small().color(theme.text_weak.c()));
+                ui.label(RichText::new(if label == "Displacement" { "Displ." } else { i18n::tr(label) }).small().color(theme.text_weak.c()));
             }
-            ui.label(RichText::new(if color_def.is_some() { "Farbe" } else { "" }).small().color(theme.text_weak.c()));
+            ui.label(RichText::new(if color_def.is_some() { t!("Color") } else { "" }).small().color(theme.text_weak.c()));
             ui.label("");
             ui.end_row();
             for &li in &g.layers {
@@ -439,21 +439,22 @@ fn textures_group(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut Map
                 ui.add(egui::Label::new(&l.name).truncate()).on_hover_text(&l.name);
                 let paths = [&l.detail, &l.normal, &l.height, &l.displacement];
                 for ((attr, label), path) in LAYER_FILE_ATTRS.iter().zip(paths) {
+                    let label = i18n::tr(label);
                     let r = thumb(ui, st, path.as_deref(), SLOT, egui::Sense::click(), theme);
                     let file = map.attr(node, attr).and_then(|v| v.trim().parse::<u32>().ok()).and_then(|id| map.file(id)).map(|f| f.filename.clone());
                     let r = r.on_hover_text(match &file {
-                        Some(f) => format!("{label}: {f}\nKlick: andere Datei wählen · Rechtsklick: entfernen"),
-                        None => format!("Kein {label}. Klick: Datei wählen"),
+                        Some(f) => t!("{label}: {f}\nClick: choose another file · right-click: remove"),
+                        None => t!("No {label}. Click: choose file"),
                     });
                     if r.clicked() {
                         if let Some(p) = pick_texture(st, map, path.as_deref()) {
                             let name = map.path_config().to_i3d_filename(&map.base_dir(), &p);
-                            run(st, map.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: Some(name) }), &format!("{label} von {} geändert", l.name));
+                            run(st, map.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: Some(name) }), &t!("{label} of {} changed", l.name));
                         }
                     }
                     r.context_menu(|ui| {
-                        if ui.add_enabled(file.is_some() && *attr != "detailMapId", egui::Button::new(format!("{} {label} entfernen", icons::X))).clicked() {
-                            run(st, map.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: None }), &format!("{label} von {} entfernt", l.name));
+                        if ui.add_enabled(file.is_some() && *attr != "detailMapId", egui::Button::new(t!("{} Remove {label}", icons::X))).clicked() {
+                            run(st, map.execute(Command::SetFileRef { node, attr: (*attr).into(), filename: None }), &t!("{label} of {} removed", l.name));
                             ui.close();
                         }
                     });
@@ -467,13 +468,13 @@ fn textures_group(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut Map
                 let removable = g.layers.len() > 1;
                 let rm = ui
                     .add_enabled(removable && map.terrain_weights().is_some(), egui::Button::new(icons::TRASH).small())
-                    .on_hover_text("Diese Variante löschen; ihre Fläche geht an die übrigen Varianten.")
-                    .on_disabled_hover_text("Die letzte Variante wird über „Löschen…“ entfernt.");
+                    .on_hover_text(t!("Delete this variant; its area passes to the other variants."))
+                    .on_disabled_hover_text(t!("The last variant is removed via “Delete…”."));
                 if rm.clicked() {
                     let others: Vec<usize> = g.layers.iter().copied().filter(|&o| o != li).collect();
                     match map.delete_ground_texture(&[li], &others) {
-                        Ok(_) => st.status.ok(format!("Variante {} gelöscht", l.name)),
-                        Err(e) => st.status.fail(format!("Variante {} nicht gelöscht: {e}", l.name)),
+                        Ok(_) => st.status.ok(t!("Variant {} deleted", l.name)),
+                        Err(e) => st.status.fail(t!("Variant {} not deleted: {e}", l.name)),
                     }
                 }
                 ui.end_row();
@@ -489,13 +490,13 @@ fn color_cell(ui: &mut egui::Ui, map: &mut MapDocument, layers: &TerrainLayers, 
     let mut rgb = [parts[ci][0], parts[ci][1], parts[ci][2]];
     ui.horizontal(|ui| {
         let r = egui::widgets::color_picker::color_edit_button_rgb(ui, &mut rgb)
-            .on_hover_text("color: Grundfarbe des Bodens (linear), z. B. für Partikel und Fernsicht.");
+            .on_hover_text(t!("color: base color of the ground (linear), e.g. for particles and the distant view."));
         let srgb = egui::Color32::from(egui::Rgba::from_rgb(rgb[0], rgb[1], rgb[2]));
         ui.label(RichText::new(format!("#{:02X}{:02X}{:02X}", srgb.r(), srgb.g(), srgb.b())).monospace().small());
         if r.changed() {
             parts[ci] = rgb.to_vec();
             let pointer = ui.input(|i| i.pointer.any_down());
-            set_attr(map, &[node], "attributes", scene::join_layer_attributes(&parts), pointer, "Bodenfarbe");
+            set_attr(map, &[node], "attributes", scene::join_layer_attributes(&parts), pointer, t!("Ground color"));
         }
     });
 }
@@ -503,12 +504,13 @@ fn color_cell(ui: &mut egui::Ui, map: &mut MapDocument, layers: &TerrainLayers, 
 fn settings_group(ui: &mut egui::Ui, map: &mut MapDocument, layers: &TerrainLayers, g: &GroundTexture, theme: &Theme) {
     let nodes: Vec<scene::NodeId> = g.layers.iter().filter_map(|&l| layers.layers[l].node).collect();
     let Some(&first) = nodes.first() else { return };
-    let note = if nodes.len() > 1 { " Gilt für alle Varianten." } else { "" };
-    group(ui, theme, "Einstellungen", |ui| {
+    let note = if nodes.len() > 1 { t!(" Applies to all variants.") } else { "" };
+    group(ui, theme, t!("Settings"), |ui| {
         for (attr, label, default, speed, (lo, hi), hint) in NUMBER_ATTRS {
+            let (label, hint) = (i18n::tr(label), i18n::tr(hint));
             let mut v = map.attr(first, attr).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(default);
             let differs = nodes.iter().any(|&n| map.attr(n, attr) != map.attr(first, attr));
-            let hint = format!("{hint}{note}{}", if differs { " Die Varianten haben unterschiedliche Werte (gezeigt: erste)." } else { "" });
+            let hint = format!("{hint}{note}{}", if differs { t!(" The variants have different values (shown: first).") } else { "" });
             form_row(ui, label, &hint, |ui| {
                 let r = ui.add(egui::DragValue::new(&mut v).speed(speed).range(lo..=hi).max_decimals(3));
                 if r.changed() {
@@ -556,26 +558,26 @@ fn settings_group(ui: &mut egui::Ui, map: &mut MapDocument, layers: &TerrainLaye
 /// Beschriftung und Tooltip bekannter `<LayerAttribute>`.
 fn attr_label(name: &str) -> (String, String) {
     match name {
-        "softness" => ("Weichheit".into(), "softness: wie weich der Boden für Fahrzeuge wirkt (0–1).".into()),
-        "materialId" => ("Oberfläche".into(), "materialId: Oberflächenart für Geräusche, Partikel und Reifenspuren.".into()),
-        "aiDriveCost" => ("KI-Fahrkosten".into(), "aiDriveCost: wie ungern Helfer über diesen Boden fahren (−1 = gesperrt).".into()),
+        "softness" => (t!("Softness").into(), t!("softness: how soft the ground is for vehicles (0–1).").into()),
+        "materialId" => (t!("Surface").into(), t!("materialId: surface type for sounds, particles and tire tracks.").into()),
+        "aiDriveCost" => (t!("AI drive cost").into(), t!("aiDriveCost: how reluctantly helpers drive over this ground (−1 = blocked).").into()),
         other => (other.to_string(), format!("LayerAttribute {other}")),
     }
 }
 
 fn surface_label(name: &str) -> String {
-    let de = match name {
-        "field" => "Feld",
-        "dirt" => "Erde",
-        "grass" => "Gras",
+    let label = match name {
+        "field" => t!("Field"),
+        "dirt" => t!("Dirt"),
+        "grass" => t!("Grass"),
         "sand" => "Sand",
-        "sound" => "Geräusch",
-        "leaves" => "Laub",
-        "gravel" => "Schotter",
-        "asphalt" => "Asphalt",
+        "sound" => t!("Sound"),
+        "leaves" => t!("Leaves"),
+        "gravel" => t!("Gravel"),
+        "asphalt" => t!("Asphalt"),
         _ => return name.to_string(),
     };
-    format!("{de} ({name})")
+    format!("{label} ({name})")
 }
 
 /// Einen Wert im `attributes` aller `nodes` setzen.
@@ -622,7 +624,7 @@ fn fmt(v: f32) -> String {
 }
 
 fn pick_texture(st: &mut GroundTexturesState, map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Texture"), &["dds", "png"]).set_title(t!("Choose texture"));
     let start = current.and_then(Path::parent).filter(|d| d.is_dir()).map(Path::to_path_buf).or_else(|| st.file_dir.clone()).or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf));
     if let Some(dir) = start {
         d = crate::file_dialog::with_dir(d, &dir);
@@ -639,24 +641,24 @@ fn gallery(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
     let target = st.selected.clone().filter(|_| swap);
     ui.horizontal(|ui| {
         let title = match &target {
-            Some(t) => format!("Texturen für {t} wählen"),
-            None => "Aus dem Basegame hinzufügen".into(),
+            Some(t) => t!("Choose textures for {t}"),
+            None => t!("Add from the base game").into(),
         };
         ui.label(RichText::new(title).strong().size(theme.font_size + 2.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(format!("{} Zurück", icons::ARROW_LEFT)).clicked() {
+            if ui.button(t!("{} Back", icons::ARROW_LEFT)).clicked() {
                 st.view = View::Details;
             }
             if !swap {
-                ui.checkbox(&mut st.show_existing, "Vorhandene zeigen").on_hover_text("Auch Bodentexturen zeigen, deren Diffuse schon in der Map ist");
+                ui.checkbox(&mut st.show_existing, t!("Show existing")).on_hover_text(t!("Also show ground textures whose diffuse is already in the map"));
             }
         });
     });
     ui.label(
         RichText::new(if swap {
-            "Klick übernimmt Diffuse, Normal, Height und Displacement der Vorlage (je Variante). Gemalte Flächen und Einstellungen bleiben."
+            t!("Click takes diffuse, normal, height and displacement of the template (per variant). Painted areas and settings stay.")
         } else {
-            "Klick fügt die Bodentextur mit allen Varianten, Texturen und Einstellungen hinzu; leere Weight-Maps entstehen beim Speichern."
+            t!("Click adds the ground texture with all variants, textures and settings; empty weight maps are created when saving.")
         })
         .small()
         .color(theme.text_weak.c()),
@@ -665,12 +667,12 @@ fn gallery(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
     let Some(catalog) = st.catalog.get() else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Basegame-Maps werden gelesen…");
+            ui.label(t!("Reading base game maps…"));
         });
         return;
     };
     if catalog.is_empty() {
-        ui.label(RichText::new(format!("Keine Basegame-Bodentexturen gefunden ({}).", map.path_config().data_dir.display())).color(theme.warn.c()));
+        ui.label(RichText::new(t!("No base game ground textures found ({}).", map.path_config().data_dir.display())).color(theme.warn.c()));
         return;
     }
     // Diffuse, die schon in der Map sind
@@ -703,7 +705,7 @@ fn gallery(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &mut MapDocumen
                 ui.label(RichText::new(format!("{src}  ({})", all.len())).strong());
             });
             if shown.is_empty() {
-                let why = if needle.is_empty() { "Alle sind schon in der Map." } else { "Nichts gefunden." };
+                let why = if needle.is_empty() { t!("All are already in the map.") } else { t!("Nothing found.") };
                 ui.label(RichText::new(why).small().color(theme.text_weak.c()));
                 ui.add_space(6.0);
                 continue;
@@ -749,7 +751,7 @@ fn tile(ui: &mut egui::Ui, st: &mut GroundTexturesState, map: &MapDocument, t: &
         name
     };
     ui.painter().galley(egui::pos2(rect.left(), img.bottom() + 3.0), name, theme.text.c());
-    let sub = format!("{} Layer{}", t.layers.len(), if existing { " · vorhanden" } else { "" });
+    let sub = t!("{} layers{}", t.layers.len(), if existing { t!(" · exists") } else { "" });
     ui.painter().text(egui::pos2(rect.left(), img.bottom() + 19.0), egui::Align2::LEFT_TOP, sub, font, theme.text_weak.c());
     resp.on_hover_text(format!(
         "{} ({})\n{}",
@@ -773,8 +775,8 @@ fn swap_textures(st: &mut GroundTexturesState, map: &mut MapDocument, layers: &T
             }
         }
     }
-    let label = format!("Texturen von {} tauschen", g.name);
-    run(st, map.execute_all(&label, cmds), &format!("Texturen von {} durch {} ({}) ersetzt", g.name, t.name, t.source));
+    let label = t!("Swap textures of {}", g.name);
+    run(st, map.execute_all(&label, cmds), &t!("Textures of {} replaced with {} ({})", g.name, t.name, t.source));
 }
 
 // ------------------------------------------------------------------ Löschen
@@ -789,15 +791,15 @@ fn delete_dialog(ctx: &egui::Context, st: &mut GroundTexturesState, map: &mut Ma
     let mut confirm = false;
     let mut cancel = false;
     let size = vec2(460.0, if d.used > 0 { 300.0 } else { 230.0 });
-    let ((), close) = dialog(ctx, "ground-delete", "Bodentextur löschen", size, &mut d.pos, Kind::Modal { dim: true }, theme, |ui| {
+    let ((), close) = dialog(ctx, "ground-delete", t!("Delete ground texture"), size, &mut d.pos, Kind::Modal { dim: true }, theme, |ui| {
         egui::Panel::bottom(egui::Id::new("ground-delete-footer")).frame(bar(theme)).show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ready = d.used == 0 || d.target.is_some();
-                let del = ui.add_enabled(ready, theme.primary_button(format!("{} Löschen", icons::TRASH)).min_size(vec2(FOOTER_BUTTON, 0.0)));
-                if del.on_disabled_hover_text("Erst wählen, welche Textur die Fläche übernimmt").clicked() {
+                let del = ui.add_enabled(ready, theme.primary_button(t!("{} Delete", icons::TRASH)).min_size(vec2(FOOTER_BUTTON, 0.0)));
+                if del.on_disabled_hover_text(t!("First choose which texture takes over the area")).clicked() {
                     confirm = true;
                 }
-                if ui.add(egui::Button::new("Abbrechen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
+                if ui.add(egui::Button::new(t!("Cancel")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
                     cancel = true;
                 }
             });
@@ -805,26 +807,26 @@ fn delete_dialog(ctx: &egui::Context, st: &mut GroundTexturesState, map: &mut Ma
         egui::Frame::new().inner_margin(14).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             let names: Vec<&str> = d.layers.iter().map(|&l| layers.layers[l].name.as_str()).collect();
-            ui.label(format!("„{}“ wird mit {} Layer(n) gelöscht: {}.", d.name, names.len(), names.join(", ")));
-            ui.label(RichText::new("Die Weight-Maps werden beim nächsten Speichern entfernt. Rückgängig mit Strg+Z.").small().color(theme.text_weak.c()));
+            ui.label(t!("“{}” is deleted with {} layer(s): {}.", d.name, names.len(), names.join(", ")));
+            ui.label(RichText::new(t!("The weight maps are removed on the next save. Undo with Ctrl+Z.")).small().color(theme.text_weak.c()));
             if d.used == 0 {
-                ui.label(RichText::new("Die Textur liegt nirgends auf dem Terrain.").color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("The texture is nowhere on the terrain.")).color(theme.text_weak.c()));
                 return;
             }
-            ui.label(format!("Sie bedeckt {} des Terrains. Diese Fläche übernimmt:", percent(d.used, total)));
+            ui.label(t!("It covers {} of the terrain. This area is taken over by:", percent(d.used, total)));
             ui.horizontal(|ui| {
-                ui.add_sized([110.0, ui.spacing().interact_size.y], egui::Label::new(RichText::new("Ersatz-Textur").weak()));
+                ui.add_sized([110.0, ui.spacing().interact_size.y], egui::Label::new(RichText::new(t!("Replacement texture")).weak()));
                 let w = ui.available_width();
-                let text = d.target.clone().unwrap_or_else(|| "– wählen –".into());
+                let text = d.target.clone().unwrap_or_else(|| t!("– choose –").into());
                 egui::ComboBox::from_id_salt("ground-delete-target").width(w).height(360.0).selected_text(text).show_ui(ui, |ui| {
                     for g in &others {
                         let n = g.layers.len();
-                        let label = if n > 1 { format!("{} ({n} Varianten)", g.name) } else { g.name.clone() };
+                        let label = if n > 1 { t!("{} ({n} variants)", g.name) } else { g.name.clone() };
                         ui.selectable_value(&mut d.target, Some(g.name.clone()), label);
                     }
                 });
             });
-            ui.label(RichText::new("Bei mehreren Varianten wird die Fläche wie beim Malen in Flecken aufgeteilt.").small().color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("With several variants the area is split into patches, as when painting.")).small().color(theme.text_weak.c()));
         });
     });
     if cancel || close {
@@ -839,11 +841,11 @@ fn delete_dialog(ctx: &egui::Context, st: &mut GroundTexturesState, map: &mut Ma
     let replacement = if d.used == 0 { Vec::new() } else { replacement };
     match map.delete_ground_texture(&d.layers, &replacement) {
         Ok(moved) => {
-            let to = d.target.clone().filter(|_| moved > 0).map(|t| format!(", {moved} Texel → {t}")).unwrap_or_default();
-            st.status.ok(format!("Bodentextur {} gelöscht ({} Layer{to})", d.name, d.layers.len()));
+            let to = d.target.clone().filter(|_| moved > 0).map(|t| t!(", {moved} texels → {t}")).unwrap_or_default();
+            st.status.ok(t!("Ground texture {} deleted ({} layers{to})", d.name, d.layers.len()));
             st.selected = d.target.or_else(|| groups.iter().find(|g| g.name != d.name).map(|g| g.name.clone()));
         }
-        Err(e) => st.status.fail(format!("Bodentextur {} nicht gelöscht: {e}", d.name)),
+        Err(e) => st.status.fail(t!("Ground texture {} not deleted: {e}", d.name)),
     }
 }
 
@@ -902,10 +904,10 @@ mod tests {
         let t = texts(&ctx, &mut st, &mut o, 1000.0);
         let has = |s: &str| t.iter().any(|x| x.contains(s));
         assert!(has("GRASS") && has("rock"), "{t:?}");
-        assert!(has("2 Layer · 87,5 %"), "Nutzung der Gruppe: {t:?}");
-        assert!(has("1 Layer · 12,5 %"), "{t:?}");
+        assert!(has("2 layers · 87,5 %"), "Nutzung der Gruppe: {t:?}");
+        assert!(has("1 layers · 12,5 %"), "{t:?}");
         // Details der ersten Gruppe: Varianten, Einstellungen, LayerAttributes
-        for s in ["grass01", "grass02", "Kachelgröße (m)", "Rauschfrequenz", "Oberfläche", "Gras (grass)", "KI-Fahrkosten", "Texturen tauschen…", "Löschen…"] {
+        for s in ["grass01", "grass02", "Tile size (m)", "Noise frequency", "Surface", "Grass (grass)", "AI drive cost", "Swap textures…", "Delete…"] {
             assert!(has(s), "{s} fehlt: {t:?}");
         }
         // Lösch-Vorschlag für rock: Gruppe des Standard-Layers (grass01 → GRASS)
@@ -916,7 +918,7 @@ mod tests {
         let d = st.delete.as_ref().unwrap();
         assert_eq!((d.used, d.target.as_deref()), (8, Some("GRASS")));
         let t = texts(&ctx, &mut st, &mut o, 1000.0);
-        assert!(t.iter().any(|x| x.contains("Diese Fläche übernimmt")), "{t:?}");
+        assert!(t.iter().any(|x| x.contains("This area is taken over by")), "{t:?}");
     }
 
     #[test]
@@ -931,13 +933,13 @@ mod tests {
         o.map.delete_ground_texture(&[1], &[0]).unwrap();
         st.only_unused = true;
         let t = texts(&ctx, &mut st, &mut o, 1000.0);
-        assert!(t.iter().any(|x| x == "Nichts gefunden"), "{t:?}");
+        assert!(t.iter().any(|x| x == "Nothing found"), "{t:?}");
         // Einstellung für alle Varianten
         let nodes: Vec<_> = l.layers.iter().filter_map(|x| x.node).take(1).collect();
         set_attr(&mut o.map, &nodes, "unitSize", fmt(3.5), false, "Kachelgröße");
         assert_eq!(o.map.terrain_layers().unwrap().layers[0].unit_size, 3.5);
         let l = o.map.terrain_layers().unwrap();
-        set_layer_attribute(&mut o.map, &nodes, &l, 1, 7.0, false, "Oberfläche");
+        set_layer_attribute(&mut o.map, &nodes, &l, 1, 7.0, false, "Surface");
         assert_eq!(o.map.attr(nodes[0], "attributes").as_deref(), Some("0.1 0.2 0.3 7 8"));
     }
 }

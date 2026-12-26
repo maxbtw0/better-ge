@@ -150,7 +150,7 @@ fn rejects_non_placeable_xml() {
     std::fs::write(dir.join("a.xml"), "<vehicle/>").unwrap();
     let mut m = map_at(&dir.join("shed.i3d"));
     let e = m.open_placeable(&dir.join("a.xml"), XmlSource::User).unwrap_err();
-    assert!(e.to_string().contains("keine Placeable-XML"), "{e}");
+    assert!(e.to_string().contains("not a placeable XML"), "{e}");
     assert!(m.placeable().is_none());
 }
 
@@ -160,7 +160,7 @@ fn edits_share_undo_history_and_save() {
     let mut m = with_xml(&dir);
     assert!(!m.is_modified());
     let door = node(&m, "door01");
-    m.edit_placeable("Neues Animated Object", |x, _| x.add_animated_object("door01", 1.5).map(|_| ())).unwrap();
+    m.edit_placeable("New animated object", |x, _| x.add_animated_object("door01", 1.5).map(|_| ())).unwrap();
     assert!(m.is_modified());
     assert_eq!(animated::animated_objects(m.placeable().unwrap().doc()).len(), 1);
     assert!(m.undo());
@@ -606,8 +606,8 @@ fn clips_play_on_the_same_place_in_the_tree() {
     let got: Vec<_> = poses.iter().map(|p| (m.name(p.0), p.1.translation.x)).collect();
     assert_eq!(got, [("door01".to_string(), 5.0), ("doorTrigger01".to_string(), 2.0)]);
     let missing = animated::clip_poses(&m, x, &clips[1], Some(&source), 0.5).unwrap_err().to_string();
-    assert!(missing.contains("1 von 2"), "{missing}");
-    assert!(animated::clip_poses(&m, x, &clips[2], None, 0.5).unwrap_err().to_string().contains("keine Animation"));
+    assert!(missing.contains("1 of 2"), "{missing}");
+    assert!(animated::clip_poses(&m, x, &clips[2], None, 0.5).unwrap_err().to_string().contains("no animation"));
 }
 
 /// Alle Placeable-Clips des Basegames finden ihre Nodes.

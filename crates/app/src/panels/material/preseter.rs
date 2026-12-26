@@ -148,7 +148,7 @@ impl Preseter {
             self.after = self.before.clone();
             return;
         }
-        map.begin_transaction("Preset anwenden");
+        map.begin_transaction(t!("Apply preset"));
         match self.apply(st, map) {
             Ok(m) => self.after = m,
             Err(e) => {
@@ -182,8 +182,8 @@ impl Preseter {
         let mut apply = false;
         let mut cancel = false;
         let title = match (&self.before, self.targets.len()) {
-            (Some(m), 1) => format!("Preseter: {} (ID {})", m.name, m.material_id),
-            (_, n) => format!("Preseter: {n} Materialien"),
+            (Some(m), 1) => t!("Preseter: {} (ID {})", m.name, m.material_id),
+            (_, n) => t!("Preseter: {n} materials"),
         };
         // unten, damit der obere Teil des Viewports mit der Vorschau frei bleibt
         let size = egui::vec2(1120.0, 660.0);
@@ -194,8 +194,8 @@ impl Preseter {
             egui::Panel::bottom("preseter-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let save = ui
-                        .add_enabled(self.after.is_some() && self.targets.len() == 1, egui::Button::new(format!("{} Als eigenes Preset speichern", icons::BOOKMARK_SIMPLE)))
-                        .on_hover_text("Speichert das Ergebnis mit Shader, Texturen und Parametern. Eigene Presets gibt es in jeder Datei.");
+                        .add_enabled(self.after.is_some() && self.targets.len() == 1, egui::Button::new(t!("{} Save as own preset", icons::BOOKMARK_SIMPLE)))
+                        .on_hover_text(t!("Saves the result with shader, textures and parameters. Own presets are available in every file."));
                     if save.clicked() {
                         self.save(st, map);
                     }
@@ -211,12 +211,12 @@ impl Preseter {
                             None => self.targets.iter().map(|&id| st.index.users(id).len()).sum(),
                         };
                         let text = match self.owner {
-                            Some(o) => format!("Nur auf {} anwenden", map.name(o)),
-                            None => format!("Auf {} anwenden", objects(n)),
+                            Some(o) => t!("Apply only to {}", map.name(o)),
+                            None => t!("Apply to {}", objects(n)),
                         };
                         apply = ui.add_enabled(!self.changes.is_empty() && self.error.is_none(), theme.primary_button(text)).clicked();
-                        cancel = ui.button("Abbrechen").clicked();
-                        ui.checkbox(&mut self.request.live, "Vorschau im Viewport");
+                        cancel = ui.button(t!("Cancel")).clicked();
+                        ui.checkbox(&mut self.request.live, t!("Preview in the viewport"));
                     });
                 });
             });
@@ -235,7 +235,7 @@ impl Preseter {
         if apply {
             // ohne Vorschau erst jetzt anwenden
             if !self.previewing {
-                map.begin_transaction("Preset anwenden");
+                map.begin_transaction(t!("Apply preset"));
                 if let Err(e) = self.apply(st, map) {
                     map.cancel_transaction();
                     self.error = Some(e);
@@ -249,7 +249,7 @@ impl Preseter {
                 Pick::Template(n) | Pick::Own(n) => n.clone(),
             };
             let name = [Some(what).filter(|w| !w.is_empty()), self.request.brand.clone()].into_iter().flatten().collect::<Vec<_>>().join(" + ");
-            tracing::info!(success = true, "Preset {name} angewendet");
+            tracing::info!(success = true, "{}", t!("Preset {name} applied"));
             st.merge_pending = true;
             return false;
         }
@@ -265,7 +265,7 @@ impl Preseter {
         // ohne Vorschau steht das Ergebnis nicht im Dokument: kurz anwenden
         let temporary = !self.previewing && !self.changes.is_empty();
         if temporary {
-            map.begin_transaction("Preset anwenden");
+            map.begin_transaction(t!("Apply preset"));
             if self.apply(st, map).is_err() {
                 map.cancel_transaction();
                 return;
@@ -283,22 +283,22 @@ impl Preseter {
         }
         match st.own().add(preset) {
             Ok(n) => {
-                self.saved = Some(format!("Gespeichert als „{n}“"));
+                self.saved = Some(t!("Saved as “{n}”"));
                 self.category = Category::Own;
                 self.search.clear();
             }
-            Err(e) => self.error = Some(format!("Preset nicht gespeichert: {e}")),
+            Err(e) => self.error = Some(t!("Preset not saved: {e}")),
         }
     }
 
     fn categories(&mut self, ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, theme: &Theme) {
         let own = st.own().list.len();
         let lib = st.library(map);
-        let mut rows = vec![("Alle".to_string(), Category::All, own + lib.templates.len()), ("Eigene Presets".to_string(), Category::Own, own)];
+        let mut rows = vec![(t!("All").to_string(), Category::All, own + lib.templates.len()), (t!("Own presets").to_string(), Category::Own, own)];
         for c in presets::CATEGORIES {
             let n = lib.templates.iter().filter(|t| t.category == c).count();
             if n > 0 {
-                rows.push((c.to_string(), Category::Giants(c), n));
+                rows.push((i18n::tr(c).to_string(), Category::Giants(c), n));
             }
         }
         egui::ScrollArea::vertical().id_salt("preseter-categories").show(ui, |ui| {
@@ -323,7 +323,7 @@ impl Preseter {
     fn tiles(&mut self, ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, theme: &Theme) {
         ui.horizontal(|ui| {
             ui.label(icons::MAGNIFYING_GLASS);
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Preset suchen, z. B. leather oder black").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(t!("Search preset, e.g. leather or black")).desired_width(f32::INFINITY));
         });
         ui.add_space(4.0);
         st.library(map);
@@ -337,10 +337,10 @@ impl Preseter {
         let mut tiles: Vec<(Pick, String, Image)> = Vec::new();
         let hit = |name: &str, category: &str| presets::matches(&format!("{name} {category}"), &self.search);
         if self.category == Category::All && self.search.trim().is_empty() {
-            tiles.push((Pick::Keep, "Preset beibehalten".into(), Image::None));
+            tiles.push((Pick::Keep, t!("Keep preset").into(), Image::None));
         }
         if matches!(self.category, Category::All | Category::Own) {
-            for p in st.own.iter().flat_map(|o| &o.list).filter(|p| hit(&p.name, "eigene")) {
+            for p in st.own.iter().flat_map(|o| &o.list).filter(|p| hit(&p.name, t!("own"))) {
                 let color = presets::param_color(&p.params).or_else(|| {
                     let c = p.attrs.iter().find(|(k, _)| k == "diffuseColor").map(|(_, v)| scene::math::parse_floats(v))?;
                     (c.len() >= 3).then(|| [c[0], c[1], c[2]])
@@ -354,19 +354,19 @@ impl Preseter {
                 Category::Own => false,
                 Category::Giants(c) => c == t.category,
             };
-            if shown && hit(&t.name, t.category) {
+            if shown && hit(&t.name, i18n::tr(t.category)) {
                 let image = t.icon.clone().map_or_else(|| Image::Ball(Look::flat(presets::param_color(&t.params).unwrap_or([0.5; 3]), 0.5)), Image::Icon);
                 tiles.push((Pick::Template(t.name.clone()), t.name.clone(), image));
             }
         }
         if let Some(problem) = st.library.as_ref().and_then(|l| l.1.problems.first()) {
-            ui.colored_label(theme.error.c(), format!("GIANTS-Vorlagen nicht lesbar: {problem}"));
+            ui.colored_label(theme.error.c(), t!("GIANTS templates not readable: {problem}"));
         }
         if tiles.is_empty() {
             let text = if self.category == Category::Own && self.search.is_empty() {
-                "Noch keine eigenen Presets. Speichere ein fertiges Material über „Als eigenes Preset speichern“."
+                t!("No own presets yet. Save a finished material via “Save as own preset”.")
             } else {
-                "Kein Preset gefunden"
+                t!("No preset found")
             };
             ui.add(egui::Label::new(RichText::new(text).color(theme.text_weak.c())).wrap());
             return;
@@ -438,16 +438,16 @@ impl Preseter {
         let lib = st.library(map);
         let hits = lib.find_brands(&self.brand_search);
         ui.horizontal(|ui| {
-            ui.strong("Brand Color");
-            ui.label(RichText::new(format!("{} von {}", hits.len(), lib.brands.len())).color(theme.text_weak.c()));
+            ui.strong(t!("Brand Color"));
+            ui.label(RichText::new(t!("{} of {}", hits.len(), lib.brands.len())).color(theme.text_weak.c()));
         });
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 ui.label(icons::MAGNIFYING_GLASS);
-                ui.add(egui::TextEdit::singleline(&mut self.brand_search).hint_text("Marke oder Farbe, z. B. fendt grün").desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.brand_search).hint_text(t!("Brand or color, e.g. fendt green")).desired_width(f32::INFINITY));
             });
             if !enabled {
-                ui.add(egui::Label::new(RichText::new("Dieses Preset hat keinen vehicleShader und damit keine Brand Color.").small().color(theme.text_weak.c())).wrap());
+                ui.add(egui::Label::new(RichText::new(t!("This preset has no vehicleShader and therefore no brand color.")).small().color(theme.text_weak.c())).wrap());
             }
             ui.spacing_mut().item_spacing.y = 1.0;
             let font = egui::TextStyle::Body.resolve(ui.style());
@@ -466,7 +466,7 @@ impl Preseter {
                         egui::Rgba::from_rgb(c[0], c[1], c[2]).into()
                     });
                     ui.painter().rect(field, theme.compact_radius(), fill, egui::Stroke::new(1.0, theme.border.c()), egui::StrokeKind::Inside);
-                    let (name, info) = brand.map_or(("Keine Brand Color", "Farbe des Presets oder des Materials"), |b| (b.name.as_str(), b.info.as_str()));
+                    let (name, info) = brand.map_or((t!("No brand color"), t!("Color of the preset or the material")), |b| (b.name.as_str(), b.info.as_str()));
                     let w = rect.width() - 44.0;
                     let g = elided(ui, name, &font, theme.text.c(), w);
                     ui.painter().galley(rect.min + egui::vec2(39.0, 3.0), g, theme.text.c());
@@ -499,11 +499,11 @@ impl Preseter {
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             if let Some(m) = &self.before {
-                st.previews.show(ui, map, m, textures, 74.0).on_hover_text("Jetzt");
+                st.previews.show(ui, map, m, textures, 74.0).on_hover_text(t!("Now"));
             }
             ui.label(RichText::new(icons::ARROW_RIGHT).size(18.0).color(weak));
             if let Some(m) = &self.after {
-                st.previews.show(ui, map, m, textures, 110.0).on_hover_text("Danach");
+                st.previews.show(ui, map, m, textures, 110.0).on_hover_text(t!("After"));
             }
         });
         egui::ScrollArea::vertical().id_salt("preseter-result").auto_shrink([false, false]).show(ui, |ui| {
@@ -514,31 +514,31 @@ impl Preseter {
             let parent = self.request.brand.as_deref().and_then(|b| st.library(map).brand(b)).and_then(|b| b.parent.clone());
             if let Some(parent) = parent.filter(|p| self.request.pick != Pick::Template(p.clone()) && !matches!(self.request.pick, Pick::Own(_))) {
                 egui::Frame::new().fill(theme.bg_card.c()).corner_radius(theme.control_radius()).inner_margin(8).show(ui, |ui| {
-                    ui.add(egui::Label::new(format!("GIANTS benutzt für diese Farbe das Preset {parent}.")).wrap());
-                    if ui.button("Dieses Preset nehmen").clicked() {
+                    ui.add(egui::Label::new(t!("GIANTS uses the preset {parent} for this color.")).wrap());
+                    if ui.button(t!("Use this preset")).clicked() {
                         self.request.pick = Pick::Template(parent);
                     }
                 });
                 ui.add_space(4.0);
             }
-            ui.strong("Übernehmen");
+            ui.strong(t!("Apply"));
             let own = matches!(self.request.pick, Pick::Own(_));
             let p = &mut self.request.parts;
             if !own {
                 if matches!(self.request.pick, Pick::Template(_)) {
-                    ui.checkbox(&mut p.detail, "Detail-Texturen");
+                    ui.checkbox(&mut p.detail, t!("Detail textures"));
                 }
-                ui.checkbox(&mut p.color, "Farbe");
-                ui.checkbox(&mut p.surface, "Glätte, Metall, Klarlack, Porosität");
+                ui.checkbox(&mut p.color, t!("Color"));
+                ui.checkbox(&mut p.surface, t!("Smoothness, metal, clear coat, porosity"));
             }
             if self.request.pick != Pick::Keep {
-                ui.checkbox(&mut p.replace_base, "Vorhandene Texturen ersetzen")
-                    .on_hover_text("Diffuse, Normal und Gloss Map. Aus: vorhandene bleiben, nur fehlende werden ergänzt.");
+                ui.checkbox(&mut p.replace_base, t!("Replace existing textures"))
+                    .on_hover_text(t!("Diffuse, normal and gloss map. Off: existing ones stay, only missing ones are added."));
             }
             ui.add_space(6.0);
-            ui.strong("Das ändert sich");
+            ui.strong(t!("What changes"));
             if self.changes.is_empty() {
-                ui.add(egui::Label::new(RichText::new("Nichts, das Material hat diese Werte schon.").color(weak)).wrap());
+                ui.add(egui::Label::new(RichText::new(t!("Nothing, the material already has these values.")).color(weak)).wrap());
             }
             for c in &self.changes {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -573,7 +573,7 @@ impl Preseter {
                 ui.add_space(3.0);
             }
             if !own && !self.request.parts.replace_base && self.request.pick != Pick::Keep {
-                ui.add(egui::Label::new(RichText::new("Vorhandene Diffuse, Normal und Gloss Map bleiben erhalten.").small().color(weak)).wrap());
+                ui.add(egui::Label::new(RichText::new(t!("Existing diffuse, normal and gloss maps are kept.")).small().color(weak)).wrap());
             }
         });
     }
@@ -584,7 +584,7 @@ impl Preseter {
             Some(text) => {
                 let edit = ui.add(egui::TextEdit::singleline(text).desired_width(170.0));
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button(icons::CHECK).on_hover_text("Umbenennen").clicked() || enter {
+                if ui.button(icons::CHECK).on_hover_text(t!("Rename")).clicked() || enter {
                     let new = text.trim().to_string();
                     match st.own().rename(name, &new) {
                         Ok(()) => {
@@ -594,15 +594,15 @@ impl Preseter {
                         Err(e) => self.error = Some(e),
                     }
                 }
-                if ui.button(icons::X).on_hover_text("Abbrechen").clicked() {
+                if ui.button(icons::X).on_hover_text(t!("Cancel")).clicked() {
                     self.rename = None;
                 }
             }
             None => {
-                if ui.button(format!("{} Umbenennen", icons::PENCIL_SIMPLE)).clicked() {
+                if ui.button(t!("{} Rename", icons::PENCIL_SIMPLE)).clicked() {
                     self.rename = Some(name.to_string());
                 }
-                if ui.button(format!("{} Löschen", icons::TRASH)).on_hover_text("Löscht nur das Preset, keine Materialien").clicked() {
+                if ui.button(t!("{} Delete", icons::TRASH)).on_hover_text(t!("Deletes only the preset, no materials")).clicked() {
                     match st.own().remove(name) {
                         Ok(()) => self.request.pick = Pick::Keep,
                         Err(e) => self.error = Some(e),
@@ -616,7 +616,7 @@ impl Preseter {
 
 /// Dateien ohne Ordner, Zahlen gekürzt.
 fn short(v: Option<&str>) -> String {
-    let Some(v) = v else { return "Standard".into() };
+    let Some(v) = v else { return t!("Default").into() };
     let f = scene::math::parse_floats(v);
     if !f.is_empty() && f.len() == v.split_whitespace().count() {
         return f.iter().map(|x| format!("{}", (x * 1000.0).round() / 1000.0)).collect::<Vec<_>>().join(" ");
@@ -709,7 +709,7 @@ mod tests {
         map.commit_transaction();
         assert_eq!(map.attr(a, "materialIds").as_deref(), Some("2"));
         assert_eq!(map.attr(map.find_by_name("b").unwrap(), "materialIds").as_deref(), Some("1"));
-        assert_eq!(map.undo_label(), Some("Preset anwenden"));
+        assert_eq!(map.undo_label(), Some("Apply preset"));
         assert!(map.undo() && !map.can_undo());
         assert_eq!(map.document().write(), original);
     }
@@ -718,7 +718,7 @@ mod tests {
     fn values_are_shortened_for_the_comparison() {
         assert_eq!(short(Some("$data/shared/detailLibrary/x/leather1_diffuse.png")), "leather1_diffuse.png");
         assert_eq!(short(Some("0.0912 0.0914 0.0918")), "0.091 0.091 0.092");
-        assert_eq!(short(None), "Standard");
+        assert_eq!(short(None), "Default");
         let wrap = |n: &str, max: usize| wrap_name(n, max as f32, |t| t.chars().count() as f32);
         assert_eq!(wrap("plasticGraniteGrainSmall", 16), ["plasticGranite", "GrainSmall"]);
         assert_eq!(wrap("rubber FENDT_GREY2", 12), ["rubber", "FENDT_GREY2"]);

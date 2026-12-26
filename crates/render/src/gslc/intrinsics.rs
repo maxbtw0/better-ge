@@ -7,7 +7,7 @@ fn unify(name: &str, args: &[E]) -> Result<(Vec<String>, Ty), String> {
     let mut sc = None;
     let mut n = 1;
     for x in args {
-        let s = x.ty.scalar().ok_or_else(|| format!("{name}: Argument {}", x.ty.wgsl()))?;
+        let s = x.ty.scalar().ok_or_else(|| t!("{name}: argument {}", x.ty.wgsl()))?;
         if !x.lit {
             sc = Some(sc.map_or(s, |o| promote(o, s)));
         }
@@ -77,7 +77,7 @@ pub fn call(name: &str, a: &[E], vertex: bool) -> Result<Option<E>, String> {
         }
         ("ddx" | "ddy" | "ddx_fine" | "ddy_fine" | "ddx_coarse" | "ddy_coarse" | "fwidth", 1) => {
             if vertex {
-                return Err(format!("{name} im Vertex-Shader"));
+                return Err(t!("{name} in the vertex shader"));
             }
             let wgsl = match name {
                 "fwidth" => "fwidth",
@@ -116,7 +116,7 @@ pub fn call(name: &str, a: &[E], vertex: bool) -> Result<Option<E>, String> {
         }
         ("transpose", 1) => match a[0].ty {
             Ty::Mat(r, c) => E::new(format!("transpose({})", a[0].s), Ty::Mat(c, r)),
-            _ => return Err("transpose ohne Matrix".into()),
+            _ => return Err(t!("transpose without a matrix").into()),
         },
         ("determinant", 1) => E::new(format!("determinant({})", a[0].s), F1),
         ("inverse", 1) if a[0].ty == Ty::Mat(4, 4) => E::new(format!("gsl_inverse({})", a[0].s), Ty::Mat(4, 4)),

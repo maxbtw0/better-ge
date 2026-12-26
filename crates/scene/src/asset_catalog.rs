@@ -139,65 +139,65 @@ const GERMAN: &[(&str, &str)] = &[
 
 /// Reiter des Baumenüs (`<brush>`): Kategorie, Reiter → Kategorie, Gruppe.
 const BRUSHES: &[(&str, &str, &str, &str)] = &[
-    ("buildings", "farmhouses", "Gebäude", "Wohnhäuser"),
-    ("buildings", "sheds", "Gebäude", "Hallen und Schuppen"),
-    ("buildings", "silos", "Gebäude", "Silos"),
-    ("buildings", "siloExtensions", "Gebäude", "Silo-Erweiterungen"),
-    ("buildings", "containers", "Gebäude", "Tanks"),
-    ("buildings", "tools", "Gebäude", "Werkstatt und Service"),
-    ("buildings", "constructibles", "Gebäude", "Bausätze"),
-    ("production", "factories", "Produktion", "Fabriken"),
-    ("production", "greenhouses", "Produktion", "Gewächshäuser"),
-    ("production", "generators", "Produktion", "Energie"),
-    ("production", "sellingPoints", "Produktion", "Verkaufsstellen"),
-    ("production", "cultivation", "Produktion", "Anbau"),
-    ("animals", "cows", "Tiere", "Kühe"),
-    ("animals", "pigs", "Tiere", "Schweine"),
-    ("animals", "sheeps", "Tiere", "Schafe und Ziegen"),
-    ("animals", "horses", "Tiere", "Pferde"),
-    ("animals", "chickens", "Tiere", "Hühner"),
-    ("animals", "bees", "Tiere", "Bienen"),
-    ("animals", "others", "Tiere", "Sonstige"),
-    ("decoration", "decoration", "Dekoration", "Dekoration"),
-    ("decoration", "lights", "Dekoration", "Beleuchtung"),
-    ("decoration", "newFences", "Dekoration", "Zäune und Tore"),
-    ("decoration", "fences", "Dekoration", "Zäune und Tore"),
-    ("decoration", "uncategorized", "Dekoration", "Sonstige"),
-    ("landscaping", "trees", "Landschaft", "Bäume"),
-    ("landscaping", "plants", "Landschaft", "Büsche und Pflanzen"),
+    ("buildings", "farmhouses", i18n::tn!("Building"), i18n::tn!("Residential buildings")),
+    ("buildings", "sheds", i18n::tn!("Building"), i18n::tn!("Halls and sheds")),
+    ("buildings", "silos", i18n::tn!("Building"), i18n::tn!("Silos")),
+    ("buildings", "siloExtensions", i18n::tn!("Building"), i18n::tn!("Silo extensions")),
+    ("buildings", "containers", i18n::tn!("Building"), i18n::tn!("Tanks")),
+    ("buildings", "tools", i18n::tn!("Building"), i18n::tn!("Workshop and service")),
+    ("buildings", "constructibles", i18n::tn!("Building"), i18n::tn!("Construction kits")),
+    ("production", "factories", i18n::tn!("Production"), i18n::tn!("Factories")),
+    ("production", "greenhouses", i18n::tn!("Production"), i18n::tn!("Greenhouses")),
+    ("production", "generators", i18n::tn!("Production"), i18n::tn!("Energy")),
+    ("production", "sellingPoints", i18n::tn!("Production"), i18n::tn!("Selling points")),
+    ("production", "cultivation", i18n::tn!("Production"), i18n::tn!("Attachment")),
+    ("animals", "cows", i18n::tn!("Animals"), i18n::tn!("Cows")),
+    ("animals", "pigs", i18n::tn!("Animals"), i18n::tn!("Pigs")),
+    ("animals", "sheeps", i18n::tn!("Animals"), i18n::tn!("Sheep and goats")),
+    ("animals", "horses", i18n::tn!("Animals"), i18n::tn!("Horses")),
+    ("animals", "chickens", i18n::tn!("Animals"), i18n::tn!("Chickens")),
+    ("animals", "bees", i18n::tn!("Animals"), i18n::tn!("Bees")),
+    ("animals", "others", i18n::tn!("Animals"), i18n::tn!("Other##animals")),
+    ("decoration", "decoration", i18n::tn!("Decoration"), i18n::tn!("Decoration")),
+    ("decoration", "lights", i18n::tn!("Decoration"), i18n::tn!("Lighting")),
+    ("decoration", "newFences", i18n::tn!("Decoration"), i18n::tn!("Fences and gates")),
+    ("decoration", "fences", i18n::tn!("Decoration"), i18n::tn!("Fences and gates")),
+    ("decoration", "uncategorized", i18n::tn!("Decoration"), i18n::tn!("Other##animals")),
+    ("landscaping", "trees", i18n::tn!("Landscape"), i18n::tn!("Trees")),
+    ("landscaping", "plants", i18n::tn!("Landscape"), i18n::tn!("Bushes and plants")),
 ];
 
 /// Shop-Kategorien der Fahrzeuge → Gruppe.
 const VEHICLES: &[(&str, &str)] = &[
-    ("tractorsS", "Traktoren (klein)"), ("tractorsM", "Traktoren (mittel)"), ("tractorsL", "Traktoren (groß)"), ("cars", "Autos"), ("trucks", "LKW"),
-    ("miscDrivables", "Sonstige Fahrzeuge"), ("harvesters", "Mähdrescher"), ("cutters", "Schneidwerke"), ("cornHeaders", "Schneidwerke"), ("specialHeaders", "Schneidwerke"),
-    ("cutterTrailers", "Schneidwerkswagen"), ("forageHarvesters", "Feldhäcksler"), ("forageHarvesterCutters", "Feldhäcksler"), ("forageHarvesterCutterTrailers", "Feldhäcksler"),
-    ("trailers", "Anhänger"), ("trailersSemi", "Auflieger"), ("trailersFlatbed", "Anhänger"), ("trailersChangingSystem", "Anhänger"), ("lowloaders", "Tieflader"),
-    ("augerWagons", "Überladewagen"), ("loaderWagons", "Ladewagen"), ("animalTransport", "Tiertransport"), ("plows", "Pflüge"), ("cultivators", "Grubber"),
-    ("discHarrows", "Scheibeneggen"), ("powerHarrows", "Kreiseleggen"), ("subsoilers", "Tiefenlockerer"), ("spaders", "Spatenmaschinen"), ("rollers", "Walzen"),
-    ("mulchers", "Mulcher"), ("weeders", "Striegel und Hacken"), ("stonePickers", "Steinsammler"), ("seeders", "Sämaschinen"), ("planters", "Einzelkornsämaschinen"),
-    ("sprayers", "Feldspritzen"), ("fertilizerSpreaders", "Düngerstreuer"), ("manureSpreaders", "Miststreuer"), ("slurryTanks", "Gülletechnik"), ("slurryTools", "Gülletechnik"),
-    ("slurryTransport", "Gülletechnik"), ("mowers", "Mähwerke"), ("tedders", "Zetter"), ("windrowers", "Schwader"), ("grasslandCare", "Grünlandpflege"),
-    ("balers", "Ballenpressen"), ("balersRound", "Ballenpressen"), ("balersSquare", "Ballenpressen"), ("baleWrappers", "Ballentechnik"), ("baleLoaders", "Ballentechnik"),
-    ("balingMisc", "Ballentechnik"), ("forageMixers", "Futtermischwagen"), ("strawBlowers", "Einstreugeräte"), ("frontLoaders", "Frontlader"), ("frontLoaderTools", "Frontlader"),
-    ("frontLoaderVehicles", "Frontlader"), ("wheelLoaderVehicles", "Radlader"), ("wheelLoaderTools", "Radlader"), ("teleLoaderVehicles", "Teleskoplader"),
-    ("teleLoaderTools", "Teleskoplader"), ("skidSteerVehicles", "Kompaktlader"), ("skidSteerTools", "Kompaktlader"), ("forklifts", "Gabelstapler"), ("belts", "Förderbänder"),
-    ("weights", "Gewichte"), ("winterEquipment", "Winterdienst"), ("leveler", "Silotechnik"), ("silocompaction", "Silotechnik"), ("woodChippers", "Forst"), ("woodTransport", "Forst"),
-    ("potatoHarvesting", "Kartoffeln und Rüben"), ("potatoPlanting", "Kartoffeln und Rüben"), ("beetHarvesters", "Kartoffeln und Rüben"),
-    ("beetHarvesterCutters", "Kartoffeln und Rüben"), ("beetLoading", "Kartoffeln und Rüben"), ("fillableTanks", "Tanks"), ("dieselTanks", "Tanks"), ("waterTanks", "Tanks"),
-    ("seedTanks", "Tanks"), ("vegetableHarvesters", "Gemüse"), ("vegetablePlanters", "Gemüse"), ("spinachHarvesters", "Gemüse"), ("peaHarvesters", "Gemüse"),
-    ("greenBeanHarvesters", "Gemüse"), ("grapeTools", "Wein und Oliven"), ("grapeHarvesters", "Wein und Oliven"), ("grapeTrailers", "Wein und Oliven"), ("oliveHarvesters", "Wein und Oliven"),
-    ("cottonHarvesters", "Baumwolle"), ("cottonTransport", "Baumwolle"), ("sugarcaneHarvesters", "Zuckerrohr"), ("sugarcanePlanters", "Zuckerrohr"), ("sugarcaneTransport", "Zuckerrohr"),
-    ("ricePlanters", "Reis"), ("riceHarvesters", "Reis"),
+    ("tractorsS", i18n::tn!("Tractors (small)")), ("tractorsM", i18n::tn!("Tractors (medium)")), ("tractorsL", i18n::tn!("Tractors (large)")), ("cars", i18n::tn!("Cars")), ("trucks", "LKW"),
+    ("miscDrivables", i18n::tn!("Other vehicles")), ("harvesters", i18n::tn!("Combine harvesters")), ("cutters", i18n::tn!("Headers")), ("cornHeaders", i18n::tn!("Headers")), ("specialHeaders", i18n::tn!("Headers")),
+    ("cutterTrailers", i18n::tn!("Header trailers")), ("forageHarvesters", i18n::tn!("Forage harvesters")), ("forageHarvesterCutters", i18n::tn!("Forage harvesters")), ("forageHarvesterCutterTrailers", i18n::tn!("Forage harvesters")),
+    ("trailers", i18n::tn!("Trailers")), ("trailersSemi", i18n::tn!("Semi-trailers")), ("trailersFlatbed", i18n::tn!("Trailers")), ("trailersChangingSystem", i18n::tn!("Trailers")), ("lowloaders", i18n::tn!("Low loaders")),
+    ("augerWagons", i18n::tn!("Auger wagons")), ("loaderWagons", i18n::tn!("Loading wagons")), ("animalTransport", i18n::tn!("Animal transport")), ("plows", i18n::tn!("Plows")), ("cultivators", i18n::tn!("Cultivators")),
+    ("discHarrows", i18n::tn!("Disc harrows")), ("powerHarrows", i18n::tn!("Power harrows")), ("subsoilers", i18n::tn!("Subsoilers")), ("spaders", i18n::tn!("Spaders")), ("rollers", i18n::tn!("Rollers")),
+    ("mulchers", i18n::tn!("Mulchers")), ("weeders", i18n::tn!("Harrows and hoes")), ("stonePickers", i18n::tn!("Stone pickers")), ("seeders", i18n::tn!("Seeders")), ("planters", i18n::tn!("Planters")),
+    ("sprayers", i18n::tn!("Sprayers")), ("fertilizerSpreaders", i18n::tn!("Fertilizer spreaders")), ("manureSpreaders", i18n::tn!("Manure spreaders")), ("slurryTanks", i18n::tn!("Slurry equipment")), ("slurryTools", i18n::tn!("Slurry equipment")),
+    ("slurryTransport", i18n::tn!("Slurry equipment")), ("mowers", i18n::tn!("Mowers")), ("tedders", i18n::tn!("Tedders")), ("windrowers", i18n::tn!("Windrowers")), ("grasslandCare", i18n::tn!("Grassland care")),
+    ("balers", i18n::tn!("Balers")), ("balersRound", i18n::tn!("Balers")), ("balersSquare", i18n::tn!("Balers")), ("baleWrappers", i18n::tn!("Bale equipment")), ("baleLoaders", i18n::tn!("Bale equipment")),
+    ("balingMisc", i18n::tn!("Bale equipment")), ("forageMixers", i18n::tn!("Mixer wagons")), ("strawBlowers", i18n::tn!("Straw blowers")), ("frontLoaders", i18n::tn!("Front loader")), ("frontLoaderTools", i18n::tn!("Front loader")),
+    ("frontLoaderVehicles", i18n::tn!("Front loader")), ("wheelLoaderVehicles", i18n::tn!("Wheel loaders")), ("wheelLoaderTools", i18n::tn!("Wheel loaders")), ("teleLoaderVehicles", i18n::tn!("Telehandlers")),
+    ("teleLoaderTools", i18n::tn!("Telehandlers")), ("skidSteerVehicles", i18n::tn!("Skid steers")), ("skidSteerTools", i18n::tn!("Skid steers")), ("forklifts", i18n::tn!("Forklifts")), ("belts", i18n::tn!("Conveyors")),
+    ("weights", i18n::tn!("Weights")), ("winterEquipment", i18n::tn!("Winter service")), ("leveler", i18n::tn!("Silage equipment")), ("silocompaction", i18n::tn!("Silage equipment")), ("woodChippers", i18n::tn!("Forestry")), ("woodTransport", i18n::tn!("Forestry")),
+    ("potatoHarvesting", i18n::tn!("Potatoes and beets")), ("potatoPlanting", i18n::tn!("Potatoes and beets")), ("beetHarvesters", i18n::tn!("Potatoes and beets")),
+    ("beetHarvesterCutters", i18n::tn!("Potatoes and beets")), ("beetLoading", i18n::tn!("Potatoes and beets")), ("fillableTanks", i18n::tn!("Tanks")), ("dieselTanks", i18n::tn!("Tanks")), ("waterTanks", i18n::tn!("Tanks")),
+    ("seedTanks", i18n::tn!("Tanks")), ("vegetableHarvesters", i18n::tn!("Vegetables")), ("vegetablePlanters", i18n::tn!("Vegetables")), ("spinachHarvesters", i18n::tn!("Vegetables")), ("peaHarvesters", i18n::tn!("Vegetables")),
+    ("greenBeanHarvesters", i18n::tn!("Vegetables")), ("grapeTools", i18n::tn!("Grapes and olives")), ("grapeHarvesters", i18n::tn!("Grapes and olives")), ("grapeTrailers", i18n::tn!("Grapes and olives")), ("oliveHarvesters", i18n::tn!("Grapes and olives")),
+    ("cottonHarvesters", i18n::tn!("Cotton")), ("cottonTransport", i18n::tn!("Cotton")), ("sugarcaneHarvesters", i18n::tn!("Sugarcane")), ("sugarcanePlanters", i18n::tn!("Sugarcane")), ("sugarcaneTransport", i18n::tn!("Sugarcane")),
+    ("ricePlanters", i18n::tn!("Rice")), ("riceHarvesters", i18n::tn!("Rice")),
 ];
 
 fn vehicle_group(category: &str) -> String {
     let first = category.split_whitespace().next().unwrap_or_default();
     match VEHICLES.iter().find(|(key, _)| *key == first) {
         Some((_, group)) => (*group).into(),
-        None if first.starts_with("forestry") => "Forst".into(),
-        None if first.starts_with("pallet") || first.starts_with("bigbag") => "Paletten".into(),
-        None => "Sonstige".into(),
+        None if first.starts_with("forestry") => i18n::tn!("Forestry").into(),
+        None if first.starts_with("pallet") || first.starts_with("bigbag") => i18n::tn!("Pallets").into(),
+        None => i18n::tn!("Other##animals").into(),
     }
 }
 
@@ -227,10 +227,10 @@ fn resolve(xml: &Path, root: Option<&Path>, paths: &PathConfig, name: &str) -> P
     lexical(&from_root.unwrap_or_else(|| paths.resolve(dir, name)))
 }
 
-/// Name eines Kaufobjekts: Klartext oder je Sprache (`<name><de>…`), Deutsch vor Englisch.
+/// Name eines Kaufobjekts: Klartext oder je Sprache (`<name><de>…`), Sprache der Oberfläche vor Englisch.
 fn text_name(doc: &Document, name: NodeId) -> Option<String> {
     let lang = |tag: &str| doc.find(name, tag).and_then(|n| doc.element_text(n));
-    lang("de").or_else(|| lang("en")).or_else(|| doc.children(name).find_map(|n| doc.element_text(n))).or_else(|| doc.element_text(name))
+    lang(i18n::language().code()).or_else(|| lang("en")).or_else(|| doc.children(name).find_map(|n| doc.element_text(n))).or_else(|| doc.element_text(name))
 }
 
 fn read_item(xml: &Path, root: Option<&Path>, paths: &PathConfig, depth: usize) -> Option<Item> {
@@ -346,26 +346,26 @@ fn basegame_category(item: &Item, rel: &str) -> (&'static str, String) {
     }
     if let Some(rest) = rel.strip_prefix("objects/") {
         let group = match rest.split('/').next().unwrap_or_default() {
-            "pallets" => "Paletten",
-            "bigBag" => "Big Bags",
-            "bigBagPallet" => "Big-Bag-Paletten",
-            "buyableBales" => "Ballen",
-            "shippingContainer" => "Container",
-            _ => "Sonstige",
+            "pallets" => i18n::tn!("Pallets"),
+            "bigBag" => i18n::tn!("Big bags"),
+            "bigBagPallet" => i18n::tn!("Big bag pallets"),
+            "buyableBales" => i18n::tn!("Bales##category"),
+            "shippingContainer" => i18n::tn!("Container"),
+            _ => i18n::tn!("Other##animals"),
         };
-        return ("Paletten und Waren", group.into());
+        return (i18n::tn!("Pallets and goods"), group.into());
     }
     match item.root.as_str() {
-        "handTool" => ("Handwerkzeuge", String::new()),
-        "vehicle" if rel.starts_with("vehicles/train/") => ("Fahrzeuge und Geräte", "Züge".into()),
-        "vehicle" => ("Fahrzeuge und Geräte", vehicle_group(&item.category)),
+        "handTool" => (i18n::tn!("Hand tools"), String::new()),
+        "vehicle" if rel.starts_with("vehicles/train/") => (i18n::tn!("Vehicles and implements"), i18n::tn!("Trains").into()),
+        "vehicle" => (i18n::tn!("Vehicles and implements"), vehicle_group(&item.category)),
         _ => {
             let group = match item.category.as_str() {
-                "productionPoints" => "Produktionen",
-                "sellingPoints" => "Verkaufsstellen",
-                _ => "Feste Gebäude",
+                "productionPoints" => i18n::tn!("Productions"),
+                "sellingPoints" => i18n::tn!("Selling points"),
+                _ => i18n::tn!("Fixed buildings"),
             };
-            ("Von den Karten", group.into())
+            (i18n::tn!("From the maps"), group.into())
         }
     }
 }
@@ -376,15 +376,15 @@ fn map_object_group(rel: &str) -> Option<String> {
     let (map, rest) = rest.split_once('/')?;
     let region = match map {
         "mapUS" => "USA",
-        "mapEU" => "Europa",
-        "mapAS" => "Asien",
-        "textures" => return rest.starts_with("shared/props/").then(|| "Props (alle Karten)".into()),
+        "mapEU" => t!("Europe"),
+        "mapAS" => t!("Asia"),
+        "textures" => return rest.starts_with("shared/props/").then(|| t!("Props (all maps)").into()),
         _ => return None,
     };
     if rest.starts_with("textures/props/") {
-        Some(format!("Props ({region})"))
+        Some(t!("Props ({region})"))
     } else if rest.starts_with("textures/buildings/") {
-        Some(format!("Gebäude ({region})"))
+        Some(t!("Buildings ({region})"))
     } else {
         None
     }
@@ -415,13 +415,13 @@ fn scan_basegame(paths: &PathConfig) -> Vec<Asset> {
                 },
                 None => humanize(stem.trim_start_matches("paintable_")),
             };
-            let mut asset = Asset::new(name, category, &group, file);
+            let mut asset = Asset::new(name, i18n::tr(category), i18n::tr(&group), file);
             asset.node = item.node;
             asset.image = item.image;
             asset.xml = Some(xml.clone());
-            asset.kind = match asset.category.as_str() {
-                "Fahrzeuge und Geräte" => Some(ObjectKind::Vehicle),
-                "Landschaft" => None,
+            asset.kind = match category {
+                "Vehicles and implements" => Some(ObjectKind::Vehicle),
+                "Landscape" => None,
                 _ if item.root == "placeable" => Some(ObjectKind::Building),
                 _ => None,
             };
@@ -432,7 +432,7 @@ fn scan_basegame(paths: &PathConfig) -> Vec<Asset> {
     list.extend(files.iter().filter(|p| has_ext(p, "i3d") && !sold.contains(&file_key(p))).filter_map(|file| {
         let group = map_object_group(&rel(file))?;
         let name = humanize(&file.file_stem()?.to_string_lossy());
-        let mut asset = Asset::new(name, "Von den Karten", &group, file.clone());
+        let mut asset = Asset::new(name, t!("From the maps"), i18n::tr(&group), file.clone());
         asset.image = image_beside(file);
         Some(asset.index(""))
     }));
@@ -443,11 +443,11 @@ fn scan_basegame(paths: &PathConfig) -> Vec<Asset> {
     list
 }
 
-/// Kaufobjekte und Karten-Props des Basegames; je Spielordner einmal eingelesen.
+/// Kaufobjekte und Karten-Props des Basegames; je Spielordner und Sprache einmal eingelesen.
 pub fn basegame(paths: &PathConfig) -> Arc<Vec<Asset>> {
-    static CACHE: Mutex<Option<HashMap<PathBuf, Arc<Vec<Asset>>>>> = Mutex::new(None);
+    static CACHE: Mutex<Option<HashMap<(PathBuf, i18n::Language), Arc<Vec<Asset>>>>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.get_or_insert_default().entry(paths.data_dir.clone()).or_insert_with(|| Arc::new(scan_basegame(paths))).clone()
+    cache.get_or_insert_default().entry((paths.data_dir.clone(), i18n::language())).or_insert_with(|| Arc::new(scan_basegame(paths))).clone()
 }
 
 // ------------------------------------------------------------------ Mod und Asset-Ordner
@@ -480,7 +480,7 @@ pub fn folder(dir: &Path, paths: &PathConfig, skip: Option<&Path>) -> Vec<Asset>
             parts.pop();
         }
         let mut parts = parts.into_iter();
-        (parts.next().unwrap_or_else(|| "Ohne Ordner".into()), parts.next().unwrap_or_default())
+        (parts.next().unwrap_or_else(|| t!("Without folder").into()), parts.next().unwrap_or_default())
     };
     let mut list: Vec<Asset> = files
         .par_iter()
@@ -591,14 +591,14 @@ mod tests {
         let list = basegame(&PathConfig::with_game_dir(&game));
         assert_eq!(list.len(), 4, "{list:#?}");
         let b = find(&list, "Bench 01");
-        assert_eq!((b.category.as_str(), b.group.as_str()), ("Dekoration", "Dekoration"));
-        assert!(b.matches("BANK") && b.matches("deko bench") && !b.matches("bank traktor"), "deutsche Suche");
+        assert_eq!((b.category.as_str(), b.group.as_str()), ("Decoration", "Decoration"));
+        assert!(b.matches("BANK") && b.matches("decoration bank") && !b.matches("bank traktor"), "deutsche Suche");
         let v = find(&list, "New Holland T5 Blue");
-        assert_eq!((v.category.as_str(), v.group.as_str()), ("Fahrzeuge und Geräte", "Traktoren (klein)"));
+        assert_eq!((v.category.as_str(), v.group.as_str()), ("Vehicles and implements", "Tractors (small)"));
         assert_eq!(v.file, find(&list, "New Holland T5").file);
         assert_eq!(find(&list, "Canoe").group, "Props (USA)");
         let tree = categories(list.iter());
-        assert_eq!(tree["Fahrzeuge und Geräte"].0, 2);
+        assert_eq!(tree["Vehicles and implements"].0, 2);
         let _ = std::fs::remove_dir_all(&game);
     }
 
@@ -618,7 +618,7 @@ mod tests {
         let gate = find(&list, "Tor");
         assert_eq!((gate.category.as_str(), gate.group.as_str()), ("prefabs", "Zäune"));
         assert!(gate.image.is_some() && gate.matches("zaeune") && gate.matches("Zäune"));
-        let barn = find(&list, "Große Scheune");
+        let barn = find(&list, "Barn");
         assert!(barn.xml.is_some() && barn.file.ends_with("barn.i3d"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -33,26 +33,26 @@ impl AreaKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            AreaKind::Clear => "Clear Areas",
-            AreaKind::Level => "Level Areas",
-            AreaKind::Paint => "Paint Areas",
-            AreaKind::Indoor => "Indoor Areas",
-            AreaKind::Test => "Test Areas",
-            AreaKind::TipOcclusion => "Tip Occlusion Update Areas",
-            AreaKind::AiUpdate => "AI Update Areas",
+            AreaKind::Clear => t!("Clear Areas"),
+            AreaKind::Level => t!("Level Areas"),
+            AreaKind::Paint => t!("Paint Areas"),
+            AreaKind::Indoor => t!("Indoor Areas"),
+            AreaKind::Test => t!("Test Areas"),
+            AreaKind::TipOcclusion => t!("Tip Occlusion Update Areas"),
+            AreaKind::AiUpdate => t!("AI Update Areas"),
         }
     }
 
     /// Kurzbeschreibung (Tooltip).
     pub fn help(self) -> &'static str {
         match self {
-            AreaKind::Clear => "Entfernt beim Platzieren Foliage, Bäume und Decals in der Fläche",
-            AreaKind::Level => "Ebnet das Terrain beim Platzieren ein (groundType = Bodentextur)",
-            AreaKind::Paint => "Malt beim Platzieren eine Bodentextur (groundType)",
-            AreaKind::Indoor => "Innenraum: kein Regen/Schnee, Innen-Akustik",
-            AreaKind::Test => "Kollisionstest beim Platzieren (Quader von Start bis End)",
-            AreaKind::TipOcclusion => "Bereich, in dem Schüttgut (Tip Collision) neu berechnet wird",
-            AreaKind::AiUpdate => "Bereich, den die KI-Wegfindung nach dem Platzieren neu berechnet",
+            AreaKind::Clear => t!("Removes foliage, trees and decals in the area when placing"),
+            AreaKind::Level => t!("Levels the terrain when placing (groundType = ground texture)"),
+            AreaKind::Paint => t!("Paints a ground texture when placing (groundType)"),
+            AreaKind::Indoor => t!("Interior: no rain/snow, indoor acoustics"),
+            AreaKind::Test => t!("Collision test when placing (box from start to end)"),
+            AreaKind::TipOcclusion => t!("Area in which bulk material (tip collision) is recalculated"),
+            AreaKind::AiUpdate => t!("Area that AI pathfinding recalculates after placing"),
         }
     }
 
@@ -252,13 +252,13 @@ impl MapDocument {
     /// Fläche aus der Auswahl hinzufügen (ein Undo-Schritt). `size`: Mittelpunkt (lokal zum gewählten
     /// Node) und Kantenlängen (x, y, z) für neu angelegte TGs.
     pub fn add_area(&mut self, kind: AreaKind, selected: NodeId, size: (Vec3, Vec3)) -> Result<AreaAdded> {
-        let x = self.placeable().ok_or_else(|| SceneError::Invalid("Keine Placeable-XML zugeordnet".into()))?;
+        let x = self.placeable().ok_or_else(|| SceneError::Invalid(t!("No placeable XML assigned").into()))?;
         let used: Vec<NodeId> = areas(x.doc(), kind).iter().filter_map(|a| x.node(self, a.start.as_deref()?)).collect();
         if !self.is_node(selected) {
             return Err(SceneError::NotASceneNode(selected));
         }
         let found = detect(self, kind, selected, &used);
-        let label = format!("{} hinzufügen", kind.label());
+        let label = t!("Add {}", kind.label());
         self.with_transaction(&label, |doc| {
             let (nodes, created) = match found {
                 Some(n) => (n, false),
@@ -305,7 +305,7 @@ impl MapDocument {
         let corner = Vec3::new(center.x - half.x, center.y.min(0.0), center.z - half.z);
         let mut create = |cmd: Command, parent: NodeId| -> Result<NodeId> {
             let Command::CreateNode { tag, attrs, .. } = cmd else { unreachable!() };
-            self.execute(Command::CreateNode { parent: Some(parent), index: None, tag, attrs })?.created.ok_or_else(|| SceneError::Invalid("TG nicht angelegt".into()))
+            self.execute(Command::CreateNode { parent: Some(parent), index: None, tag, attrs })?.created.ok_or_else(|| SceneError::Invalid(t!("TG not created").into()))
         };
         let start = create(tg(format!("{p}Start{n:02}"), corner), parent)?;
         if kind.three_points() {

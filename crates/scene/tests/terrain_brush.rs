@@ -101,7 +101,7 @@ fn a_raise_stroke_is_one_undo_step_and_undo_restores_exactly() {
     let p = make_map("bettereditor_brush_raise");
     let mut map = open(&p);
     let before = heights(&map);
-    map.begin_stroke("Terrain formen");
+    map.begin_stroke("Shape terrain");
     for i in 0..10 {
         map.brush_heights(&dab(i as f32 * 0.5, 0.0, 6.0, 0.5, i), &HeightOp::Raise).unwrap();
     }
@@ -112,7 +112,7 @@ fn a_raise_stroke_is_one_undo_step_and_undo_restores_exactly() {
     assert!(c > 1.0, "Mitte angehoben: {c}");
     assert_eq!(map.terrain_height_at(25.0, 25.0), Some(0.0), "außerhalb unverändert");
     assert!(!map.take_changes().heights_changed.is_empty());
-    assert_eq!(map.undo_label(), Some("Terrain formen"));
+    assert_eq!(map.undo_label(), Some("Shape terrain"));
     assert!(map.is_modified() && map.dirty_rasters());
     assert!(map.undo());
     assert_eq!(heights(&map), before, "ein Undo stellt den ganzen Strich wieder her");
@@ -126,7 +126,7 @@ fn cancelling_a_transaction_drops_the_stroke() {
     let p = make_map("bettereditor_brush_cancel");
     let mut map = open(&p);
     let before = heights(&map);
-    map.begin_stroke("Terrain formen");
+    map.begin_stroke("Shape terrain");
     map.brush_heights(&dab(0.0, 0.0, 5.0, 1.0, 1), &HeightOp::Raise).unwrap();
     map.brush_plane(&dab(0.0, 0.0, 5.0, 1.0, 1), &PlanePaint { file_id: 5, first: 0, num: 3, value: 2, remove_where: None }, PaintOp::Add, &PaintFilter::default()).unwrap();
     assert_ne!(heights(&map), before);
@@ -182,7 +182,7 @@ fn texture_paint_remove_filter_and_save() {
     let mut map = open(&p);
     assert_eq!(map.texture_layer_at(0.0, 0.0), Some(0));
     // CombinedLayer SAND = sand01 + sand02 (Layer 1, 2)
-    map.begin_stroke("Textur");
+    map.begin_stroke("Texture");
     map.brush_texture(&dab(0.0, 0.0, 8.0, 1.0, 1), &[1, 2], PaintOp::Add, &PaintFilter::default()).unwrap();
     map.end_stroke();
     let painted: Vec<Option<usize>> = (-4..4).flat_map(|z| (-4..4).map(move |x| (x, z))).map(|(x, z)| map.texture_layer_at(x as f32 + 0.5, z as f32 + 0.5)).collect();
@@ -346,7 +346,7 @@ fn painting_around_a_foliage_rebuild_undoes_and_redoes_exactly() {
     };
     map.load_plane(5).unwrap();
     let before = all(&map);
-    map.with_transaction("Skript", |m| {
+    map.with_transaction("Script", |m| {
         m.brush_plane(&dab(-5.0, 0.0, 4.0, 1.0, 1), &stone(2), PaintOp::Add, &PaintFilter::default())?;
         m.set_foliage_channels(0, 0, 4)?;
         m.brush_plane(&dab(5.0, 0.0, 4.0, 1.0, 1), &stone(3), PaintOp::Add, &PaintFilter::default())

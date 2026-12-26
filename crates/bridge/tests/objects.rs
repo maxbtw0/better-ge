@@ -1,4 +1,4 @@
-//! Lichter, Kameras, Splines, Kopien und Benutzerattribute ohne Blender (simuliertes Rückpaket); mit echtem Blender:
+//! Lichter, Kameras, Splines, Kopien und user attributee ohne Blender (simuliertes Rückpaket); mit echtem Blender:
 //! `blender_objects.rs`.
 
 mod common;
@@ -73,7 +73,7 @@ fn duplicates_keep_type_attributes_bones_and_hidden_data() {
     pkg.man.curves.push(c);
     obj(&mut pkg.man, "offenKopie").curve = Some("bkurve".into());
     let t = send(&mut map, &mut session, &pkg);
-    assert_eq!(t.iter().filter(|l| l.starts_with("Neu: ")).count(), all.len(), "{t:#?}");
+    assert_eq!(t.iter().filter(|l| l.starts_with("New: ")).count(), all.len(), "{t:#?}");
     for n in all {
         let copy = format!("{n}Kopie");
         assert_eq!(map.tag(map.find_by_name(&copy).unwrap()), map.tag(map.find_by_name(n).unwrap()), "{n}");
@@ -178,14 +178,14 @@ fn light_camera_and_user_attribute_edits_are_single_changes() {
     let t = send(&mut map, &mut session, &pkg);
     for want in [
         "spot: range 18 → 25",
-        "punkt: clipDistance 75 → entfernt",
+        "punkt: clipDistance 75 → removed",
         "kamera: fov 54.4322 → 75",
         "sonne: type directional → spot",
         "sonne: coneAngle – → 60",
         "sonne: dropOff – → 5",
-        "offen: Benutzerattribut onCreate Mod.onCreate → –",
-        "offen: Benutzerattribut speed 12.50 → 30",
-        "offen: Benutzerattribut neu – → true",
+        "offen: user attribute onCreate Mod.onCreate → –",
+        "offen: user attribute speed 12.50 → 30",
+        "offen: user attribute neu – → true",
     ] {
         assert!(t.iter().any(|l| l == want), "{want}: {t:#?}");
     }
@@ -246,7 +246,7 @@ fn added_uv_set_and_colors_are_transferred() {
     raw.ret.corner_color = Some(vec![[0.1, 0.2, 0.3, 1.0]; n]);
     let before = map.shape_entity(4).unwrap().as_mesh().unwrap().clone();
     let t = send(&mut map, &mut session, &pkg);
-    assert!(t.len() == 1 && t[0].contains("neue UV-Sätze/Vertexfarben"), "{t:#?}");
+    assert!(t.len() == 1 && t[0].contains("new UV sets/vertex colors"), "{t:#?}");
     let m = map.shape_entity(4).unwrap().as_mesh().unwrap();
     assert_eq!((&m.positions, &m.indices, &m.tangents, m.subsets.len()), (&before.positions, &before.indices, &before.tangents, 1));
     let (a, b) = (m.uvs[0].as_ref().unwrap(), m.uvs[1].as_ref().unwrap());

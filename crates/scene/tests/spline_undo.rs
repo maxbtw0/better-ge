@@ -17,7 +17,7 @@ fn points_and_flags_in_one_step_undo_and_redo_in_any_order() {
         let mut m = MapDocument::from_document(i3dxml::Document::from_bytes(xml.as_bytes()).unwrap(), None, PathConfig::default());
         let n = m.insert_object(InsertKind::Spline).unwrap();
         let before: Spline = m.spline(n).unwrap().clone();
-        m.begin_transaction("Skript");
+        m.begin_transaction("Script");
         if points_first {
             m.set_spline_points(n, points(5.0)).unwrap();
         }

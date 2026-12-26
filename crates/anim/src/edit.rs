@@ -21,11 +21,11 @@ pub enum EditError {
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            EditError::NotFinite => "Zeit oder Wert ist keine gültige Zahl",
-            EditError::NoKey => "Keyframe gibt es nicht",
-            EditError::Occupied => "An dieser Zeit liegt schon ein Keyframe",
-            EditError::MissingChannel => "Dieser Wert ist in der Spur nicht animiert",
-            EditError::Empty => "Kein Wert angegeben",
+            EditError::NotFinite => t!("Time or value is not a valid number"),
+            EditError::NoKey => t!("Keyframe does not exist"),
+            EditError::Occupied => t!("There is already a keyframe at this time"),
+            EditError::MissingChannel => t!("This value is not animated in the track"),
+            EditError::Empty => t!("No value given"),
         })
     }
 }
@@ -52,20 +52,20 @@ impl Animation {
     /// nur bekannte Linear-Bits. Was hier durchgeht, lässt sich schreiben und wieder lesen.
     pub fn check(&self) -> std::result::Result<(), String> {
         for clip in self.sets.iter().flat_map(|s| &s.clips) {
-            let fail = |what: String| Err(format!("Clip „{}“: {what}", clip.name));
+            let fail = |what: String| Err(t!("Clip “{}”: {what}", clip.name));
             if !(clip.duration.is_finite() && clip.duration >= 0.0) {
-                return fail("ungültige Dauer".into());
+                return fail(t!("invalid duration").into());
             }
             let mut nodes = std::collections::HashSet::new();
             for t in &clip.tracks {
                 if !nodes.insert(t.node_id) {
-                    return fail(format!("zwei Spuren für Node {}", t.node_id));
+                    return fail(t!("two tracks for node {}", t.node_id));
                 }
                 if t.keys.iter().any(|k| !k.time.is_finite() || finite(&k.pose).is_err() || k.linear & !mask::LINEAR != 0) {
-                    return fail(format!("ungültiger Keyframe an Node {}", t.node_id));
+                    return fail(t!("invalid keyframe on node {}", t.node_id));
                 }
                 if t.keys.windows(2).any(|w| w[0].time >= w[1].time || w[0].pose.mask() != w[1].pose.mask()) {
-                    return fail(format!("Zeiten oder Kanäle an Node {} passen nicht zusammen", t.node_id));
+                    return fail(t!("times or channels on node {} do not match", t.node_id));
                 }
             }
         }

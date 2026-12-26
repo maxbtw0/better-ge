@@ -6,5 +6,6 @@ license.workspace = true
 description = "GIANTS terrain data: GDM density maps, GRLE info layers, heightmap/weight PNG helpers"
 
 [dependencies]
+i18n = { path = "../i18n" }
 png = "0.17"
 rayon = "1.12.0"

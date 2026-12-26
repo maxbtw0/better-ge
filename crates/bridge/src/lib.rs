@@ -7,6 +7,9 @@
 //!
 //! Format und Ablauf: `docs/format/blender-bridge.md`.
 
+#[macro_use]
+extern crate i18n;
+
 pub mod addon;
 pub mod apply;
 pub mod blender;
@@ -28,11 +31,11 @@ use std::path::{Path, PathBuf};
 pub enum BridgeError {
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("Paket: {0}")]
+    #[error("{}", t!("Package: {}", .0))]
     Package(String),
-    #[error("Nichts zu exportieren")]
+    #[error("{}", t!("Nothing to export"))]
     Nothing,
-    #[error("Die Map wurde seit dem Vergleich geändert")]
+    #[error("{}", t!("The map was changed since the comparison"))]
     Stale,
     #[error("{0}")]
     Scene(#[from] scene::SceneError),

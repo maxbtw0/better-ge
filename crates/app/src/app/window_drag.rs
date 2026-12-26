@@ -213,9 +213,9 @@ impl App {
         let new_window = self.layout.move_tab(ev.tab, target);
         self.forget_closed_windows();
         match (target, new_window) {
-            (_, Some(id)) => tracing::info!("\"{}\" in OS-Fenster {id} gelöst", ev.tab.title()),
-            (DropTarget::Dock { window: TabLocation::Main, .. }, _) => tracing::info!("\"{}\" ins Hauptfenster angedockt", ev.tab.title()),
-            _ => tracing::info!("\"{}\" in anderes Fenster verschoben", ev.tab.title()),
+            (_, Some(id)) => tracing::info!("{}", t!("\"{}\" detached into OS window {id}", ev.tab.title())),
+            (DropTarget::Dock { window: TabLocation::Main, .. }, _) => tracing::info!("{}", t!("\"{}\" docked into the main window", ev.tab.title())),
+            _ => tracing::info!("{}", t!("\"{}\" moved to another window", ev.tab.title())),
         }
         self.persist();
     }
@@ -235,7 +235,7 @@ impl App {
         for (loc, pointer) in detached {
             let pos = pointer.map(|p| [p.x - 40.0, p.y - 20.0]);
             for id in self.layout.detach_window_surfaces(loc, pos) {
-                tracing::info!("In OS-Fenster {id} gelöst");
+                tracing::info!("{}", t!("Detached into OS window {id}"));
             }
             self.persist();
         }

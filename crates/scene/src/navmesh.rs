@@ -68,7 +68,7 @@ pub struct Geometry {
 impl Geometry {
     pub fn build(&self, params: &Params) -> Result<NavMesh> {
         if self.triangles.is_empty() {
-            return Err(SceneError::Invalid("keine Dreiecke gefunden. Die Shapes brauchen eine „Build Nav Mesh Mask“, die zur Maske passt".into()));
+            return Err(SceneError::Invalid(t!("no triangles found. The shapes need a “Build Nav Mesh Mask” that matches the mask").into()));
         }
         navmesh::build(&self.vertices, &self.triangles, params).map_err(|e| SceneError::Invalid(e.to_string()))
     }
@@ -93,11 +93,11 @@ const fn animal(key: &'static str, label: &'static str, height: f32, radius: f32
 }
 
 pub const ANIMALS: [Animal; 5] = [
-    animal("COW", "Kuh", 1.6, 0.9, 1.0),
-    animal("PIG", "Schwein", 1.0, 0.6, 0.8),
-    animal("SHEEP", "Schaf und Ziege", 1.4, 0.75, 1.3),
-    animal("HORSE", "Pferd", 2.0, 1.0, 1.5),
-    animal("CHICKEN", "Huhn", 0.6, 0.2, 2.0),
+    animal("COW", i18n::tn!("Cow"), 1.6, 0.9, 1.0),
+    animal("PIG", i18n::tn!("Pig"), 1.0, 0.6, 0.8),
+    animal("SHEEP", i18n::tn!("Sheep and goat"), 1.4, 0.75, 1.3),
+    animal("HORSE", i18n::tn!("Horse"), 2.0, 1.0, 1.5),
+    animal("CHICKEN", i18n::tn!("Chicken"), 0.6, 0.2, 2.0),
 ];
 
 impl Animal {
@@ -154,7 +154,7 @@ impl MapDocument {
             Some(t) => {
                 let m = self.world_matrix(t).ok_or(SceneError::InvalidNode(t))?;
                 if m.determinant().abs() < 1e-9 {
-                    return Err(SceneError::Invalid("Das Navigationsmesh ist auf 0 skaliert".into()));
+                    return Err(SceneError::Invalid(t!("The navigation mesh is scaled to 0").into()));
                 }
                 m.inverse()
             }
@@ -196,7 +196,7 @@ impl MapDocument {
             },
         };
         let (Some(geo), Some(grid)) = (self.terrain_geo(), self.heightmap()) else {
-            return Err(SceneError::Invalid("Heightmap ist nicht lesbar".into()));
+            return Err(SceneError::Invalid(t!("Heightmap is not readable").into()));
         };
         let image = plane.and_then(|(id, channels)| Some((self.plane(id)?, channels)));
         let step = source.step.max(1);
@@ -262,7 +262,7 @@ impl MapDocument {
                 tail: Vec::new(),
             })
         };
-        let label = if target.is_some() { "Navigationsmesh aktualisieren" } else { "Navigationsmesh erstellen" };
+        let label = if target.is_some() { t!("Refresh navigation mesh") } else { t!("Create navigation mesh##undo") };
         let node = self.with_transaction(label, |m| {
             let id = match own {
                 Some(id) => {
@@ -282,7 +282,7 @@ impl MapDocument {
                 None => {
                     let attrs = vec![("name".into(), name.clone()), ("shapeId".into(), id.to_string())];
                     let out = m.execute(Command::CreateNode { parent: None, index: None, tag: "NavigationMesh".into(), attrs })?;
-                    out.created.ok_or_else(|| SceneError::Invalid("NavigationMesh wurde nicht erstellt".into()))
+                    out.created.ok_or_else(|| SceneError::Invalid(t!("NavigationMesh was not created").into()))
                 }
             }
         })?;

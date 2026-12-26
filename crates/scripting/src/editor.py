@@ -1,5 +1,5 @@
-# Hilfen für den Script Editor: Syntaxprüfung und Vervollständigung. Der bearbeitete Code wird nie ausgeführt, nur
-# gelesen. Importiert werden ausschließlich betterGE und Module der Standardbibliothek.
+# Helpers for the script editor: syntax check and completion. The edited code is never executed, only read.
+# Only betterGE and modules of the standard library are imported.
 import builtins
 import importlib
 import inspect
@@ -14,14 +14,14 @@ STDLIB = set(getattr(sys, "stdlib_module_names", ())) | {
 OWN = {"betterGE", "bettereditor", "betterGE_tools"}
 MODULES = (STDLIB | OWN) - SKIP
 IDENT = re.compile(r"[^\W\d]\w*")
-# Strings und Kommentare, damit deren Wörter nicht als Namen gelten.
+# Strings and comments, so that their words do not count as names.
 NOISE = re.compile(r"'''.*?(?:'''|\Z)|\"\"\".*?(?:\"\"\"|\Z)|'(?:\\.|[^'\\\n])*'?|\"(?:\\.|[^\"\\\n])*\"?|#[^\n]*", re.S)
 LITERALS = [(re.compile(r"[rbfuRBFU]{0,2}['\"]"), str), (re.compile(r"\["), list), (re.compile(r"\{\s*\}|\{[^:}]*:"), dict),
             (re.compile(r"\{"), set)]
 
 
 def check(source):
-    """(Zeile, Spalte, Endzeile, Endspalte, Meldung) des ersten Syntaxfehlers, Zeilen und Spalten ab 1; sonst None."""
+    """(line, column, end line, end column, message) of the first syntax error, lines and columns from 1; else None."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -46,7 +46,7 @@ def _module(name):
 
 
 def _imports(source):
-    """Importierte Namen; auch in Code, der gerade nicht übersetzbar ist."""
+    """Imported names; also in code that does not compile at the moment."""
     names = {}
     for m in re.finditer(r"^[ \t]*import[ \t]+([^\n#;]+)", source, re.M):
         for part in m.group(1).split(","):
@@ -69,14 +69,14 @@ def _imports(source):
 
 
 class _Instance:
-    """Ein Wert, von dem nur die Klasse bekannt ist."""
+    """A value of which only the class is known."""
 
     def __init__(self, cls):
         self.cls = cls
 
 
 def _names(value):
-    """dir() ohne die alten snake_case-Namen der API, die es auch in camelCase gibt."""
+    """dir() without the old snake_case names of the API that also exist in camelCase."""
     names = dir(value)
     if value is not sys.modules.get("betterGE"):
         return names
@@ -93,7 +93,7 @@ def _member(value, name):
 
 
 def _called(receiver, function, name):
-    """Ergebnis eines Aufrufs, soweit ohne Ausführen bekannt."""
+    """Result of a call, as far as it is known without executing it."""
     if inspect.isclass(function):
         return _Instance(function)
     ge = sys.modules.get("betterGE")
@@ -118,7 +118,7 @@ def _resolve(path, source, imports, depth=0):
 
 
 def _variable(name, source, imports, depth):
-    """Typ der letzten Zuweisung „name = …“: Literale, Klassen und Container von Skriptfenstern."""
+    """Type of the last assignment “name = …”: literals, classes and containers of script windows."""
     if depth > 8:
         return None
     found = re.findall(r"^[ \t]*%s[ \t]*=(?!=)[ \t]*([^\n]+)" % re.escape(name), source, re.M)
@@ -138,7 +138,7 @@ def _variable(name, source, imports, depth):
 
 
 def _describe(value):
-    """(Art, Zusatz): Signatur bei Funktionen und Klassen."""
+    """(kind, detail): signature for functions and classes."""
     kind = "class" if inspect.isclass(value) else "module" if inspect.ismodule(value) else \
         "function" if callable(value) or isinstance(value, (staticmethod, classmethod)) else "value"
     detail = ""
@@ -152,8 +152,8 @@ def _describe(value):
 
 
 def complete(source, before):
-    """Vorschläge [(Name, Art, Zusatz)] für die Stelle nach `before` (Text bis zum Cursor) im ganzen Text `source`.
-    Ist das getippte Wort selbst schon ein bekannter Name, steht es an erster Stelle."""
+    """Suggestions [(name, kind, detail)] for the position after `before` (text up to the cursor) in the text `source`.
+    If the typed word is itself a known name, it comes first."""
     line = before[before.rfind("\n") + 1:]
     prefix = re.search(r"\w*$", line).group()
     head = line[:len(line) - len(prefix)]
@@ -180,7 +180,7 @@ def complete(source, before):
         if value is not None:
             target = value.cls if isinstance(value, _Instance) else value
             for name in _names(target):
-                # getattr_static: keine Eigenschaften (property) des Nutzers oder der Bibliothek auslösen
+                # getattr_static: do not trigger properties of the user or the library
                 item = getattr(value, name, None) if inspect.ismodule(value) else inspect.getattr_static(target, name, None)
                 add(name, *_describe(item))
         else:
@@ -197,7 +197,7 @@ def complete(source, before):
                 add(name, *_describe(value))
         words = IDENT.findall(re.sub(r"\.\s*\w+", " ", code))
         for name in words:
-            # Das gerade getippte Wort zählt nur, wenn es noch anderswo steht.
+            # The word being typed only counts if it also appears elsewhere.
             if name == prefix and words.count(name) < 2:
                 continue
             if not keyword.iskeyword(name) and not hasattr(builtins, name):

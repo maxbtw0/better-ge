@@ -99,7 +99,7 @@ impl Bench {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| sync.node_slots.contains_key(n)).take(self.move_count).collect();
             map.selection.set(nodes);
             self.targets = gizmo::targets(map);
-            map.begin_transaction("Benchmark");
+            map.begin_transaction(t!("Benchmark"));
         }
         let t = Instant::now();
         let frame = GizmoFrame { origin: Vec3::ZERO, axes: Mat3::IDENTITY, radius: 1.0 };
@@ -125,7 +125,7 @@ impl Bench {
         if frame % EDIT_FRAMES != 0 {
             return;
         }
-        const STEPS: [&str; EDIT_STEPS] = ["Duplizieren", "Rückgängig", "Wiederholen", "Löschen", "Rückgängig (Löschen)", "Ausblenden", "Rückgängig (Ausblenden)", "Umhängen", "Rückgängig (Umhängen)", "Aufräumen", "Würfel einfügen", "Rückgängig (Einfügen)", "Material ändern", "Rückgängig (Material)", "Sichtweite ändern", "Rückgängig (Sichtweite)", "Alles auswählen", "Auswahl aufheben"];
+        const STEPS: [&str; EDIT_STEPS] = ["Duplicate", "Undo", "Redo", "Delete", "Undo (delete)", "Hide", "Undo (hide)", "Reparent", "Undo (reparent)", "Clean up", "Insert cube", "Undo (insert)", "Change material", "Undo (material)", "Change view distance", "Undo (view distance)", "Select all", "Clear selection"];
         let step = self.edits.len() % STEPS.len();
         if step == 0 || step == 14 {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| map.kind(*n) == scene::NodeKind::Shape && map.is_visible(*n) && sync.node_slots.contains_key(n)).take(self.edit_count).collect();
@@ -148,7 +148,7 @@ impl Bench {
             }
             14 => {
                 let far = |&node: &scene::NodeId| Command::SetAttribute { node, name: "clipDistance".into(), value: Some("123".into()) };
-                map.execute_all("Sichtweite", selected.iter().map(far)).map(|_| ())
+                map.execute_all(t!("View distance"), selected.iter().map(far)).map(|_| ())
             }
             16 => {
                 map.selection.set(map.roots());
@@ -182,14 +182,14 @@ impl Bench {
         let mut out = String::new();
         for name in names {
             let of = |i: usize| summary(&self.edits.iter().filter(|e| e.0 == name && e.2 > 0.0).map(|e| if i == 0 { e.1 } else { e.2 }).collect::<Vec<_>>());
-            out += &format!("\n  {name}: Befehl {}, Frame danach {}", of(0), of(1));
+            out += &format!("\n  {name}: command {}, frame after that {}", of(0), of(1));
         }
         out
     }
 
     /// Ziehen beenden, Rückgängig/Wiederholen messen.
     pub fn finish_move(&mut self, map: &mut MapDocument) -> String {
-        let mut out = format!("; UI {}, davon Abgleich {}; Rendern (CPU) {}, davon Culling {}", summary(&self.ui_ms), summary(&self.sync_ms), summary(&self.render_ms), summary(&self.cull_ms));
+        let mut out = format!("; UI {}, of which sync {}; rendering (CPU) {}, of which culling {}", summary(&self.ui_ms), summary(&self.sync_ms), summary(&self.render_ms), summary(&self.cull_ms));
         if self.moving() {
             let t = Instant::now();
             map.commit_transaction();
@@ -199,8 +199,7 @@ impl Bench {
             let undo = ms(t);
             let t = Instant::now();
             map.redo();
-            out += &format!(
-                "; {} Objekte verschieben {}, Übernehmen {commit:.2} ms, Rückgängig {undo:.2} ms, Wiederholen {:.2} ms",
+            out += &format!("; move {} objects {}, commit {commit:.2} ms, undo {undo:.2} ms, redo {:.2} ms",
                 self.targets.len(),
                 summary(&self.move_ms),
                 ms(t)
@@ -221,8 +220,7 @@ impl Bench {
         dt.sort_by(|a, b| a.total_cmp(b));
         let n = dt.len();
         let avg = (now - start) / n as f64;
-        Some(format!(
-            "Benchmark: {:.1} FPS (Ø {:.2} ms, Median {:.2} ms, P95 {:.2} ms, P99 {:.2} ms) über {n} Frames",
+        Some(format!("Benchmark: {:.1} FPS (avg {:.2} ms, median {:.2} ms, P95 {:.2} ms, P99 {:.2} ms) over {n} frames",
             1e3 / (avg * 1e3),
             avg * 1e3,
             dt[n / 2],

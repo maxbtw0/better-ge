@@ -47,15 +47,15 @@ impl TriggerKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            TriggerKind::Door => "Tür-/Tor-Trigger",
-            TriggerKind::Load => "Befüll-Trigger",
-            TriggerKind::Unload => "Ablade-Trigger",
-            TriggerKind::Player => "Spieler-Trigger",
-            TriggerKind::Light => "Licht-Trigger",
-            TriggerKind::Animals => "Tier-Trigger",
-            TriggerKind::Other => "Sonstige Trigger",
-            TriggerKind::Unreferenced => "Trigger ohne XML-Eintrag",
-            TriggerKind::Marker => "Trigger-Symbole (Marker)",
+            TriggerKind::Door => t!("Door/gate triggers"),
+            TriggerKind::Load => t!("Fill triggers"),
+            TriggerKind::Unload => t!("Unload triggers"),
+            TriggerKind::Player => t!("Player triggers"),
+            TriggerKind::Light => t!("Light triggers"),
+            TriggerKind::Animals => t!("Animal triggers"),
+            TriggerKind::Other => t!("Other triggers"),
+            TriggerKind::Unreferenced => t!("Triggers without XML entry"),
+            TriggerKind::Marker => t!("Trigger symbols (markers)"),
         }
     }
 

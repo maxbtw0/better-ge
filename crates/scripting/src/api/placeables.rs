@@ -25,7 +25,7 @@ fn get_placeables(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
 fn check_placeables() -> PyResult<Vec<(String, String, Option<usize>)>> {
     ctx(|c| {
         let list = c.map.check_placeables();
-        Ok(list.into_iter().map(|i| (super::checks::severity(i.severity).to_string(), i.text, i.node.map(|n| n.index()))).collect())
+        Ok(list.into_iter().map(|i| (super::checks::severity(i.severity).to_string(), super::english(i.text), i.node.map(|n| n.index()))).collect())
     })
 }
 

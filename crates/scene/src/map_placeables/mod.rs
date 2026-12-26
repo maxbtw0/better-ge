@@ -177,57 +177,57 @@ impl MapDocument {
         for p in &nodes {
             let (n, name) = (Some(p.node), &p.name);
             match p.unique_id.as_deref() {
-                None => add(Error, n, Some(Repair::Complete), format!("„{name}“: keine uniqueId")),
-                Some(id) if !seen.insert(id) => add(Error, n, Some(Repair::Complete), format!("„{name}“: uniqueId doppelt vergeben")),
+                None => add(Error, n, Some(Repair::Complete), t!("“{name}”: no uniqueId")),
+                Some(id) if !seen.insert(id) => add(Error, n, Some(Repair::Complete), t!("“{name}”: duplicate uniqueId")),
                 Some(id) if has_file && !preplaced.contains(id) => {
-                    add(Error, n, Some(Repair::Complete), format!("„{name}“: kein Eintrag in der placeables.xml"))
+                    add(Error, n, Some(Repair::Complete), t!("“{name}”: no entry in the placeables.xml"))
                 }
                 _ => {}
             }
             match p.xml_filename.as_deref() {
-                None => add(Error, n, None, format!("„{name}“: keine Gebäude-XML (xmlFilename)")),
-                Some(x) if missing(x) => add(Error, n, None, format!("„{name}“: {x} fehlt")),
+                None => add(Error, n, None, t!("“{name}”: no building XML (xmlFilename)")),
+                Some(x) if missing(x) => add(Error, n, None, t!("“{name}”: {x} missing")),
                 _ => {}
             }
             if std::iter::successors(self.parent(p.node), |&p| self.parent(p)).any(|a| placed.contains(&a)) {
-                add(Error, n, None, format!("„{name}“ liegt in einem anderen Gebäude"));
+                add(Error, n, None, t!("“{name}” is inside another building"));
             }
             if let Some(path) = &p.ai_splines {
                 if self.node_by_relative_path(p.node, path).is_none_or(|t| self.name(t) != "aiSplines") {
-                    add(Warning, n, None, format!("„{name}“: aiSplines „{path}“ zeigt nicht auf die Gruppe „aiSplines“"));
+                    add(Warning, n, None, t!("“{name}”: aiSplines “{path}” does not point to the group “aiSplines”"));
                 }
             }
             let scale = self.world_matrix(p.node).map_or(Vec3::ONE, |m| m.to_scale_rotation_translation().0);
             if (scale - Vec3::ONE).abs().max_element() > 0.001 {
-                add(Warning, n, None, format!("„{name}“ ist skaliert"));
+                add(Warning, n, None, t!("“{name}” is scaled"));
             }
         }
         for (id, _) in entry_ids.iter().filter(|(_, n)| **n > 1) {
-            add(Error, None, None, format!("placeables.xml: uniqueId {id} kommt mehrfach vor"));
+            add(Error, None, None, t!("placeables.xml: uniqueId {id} exists several times"));
         }
         for (i, e) in entries.iter().enumerate() {
-            let what = e.unique_id.clone().unwrap_or_else(|| format!("Eintrag {}", i + 1));
+            let what = e.unique_id.clone().unwrap_or_else(|| t!("entry {}", i + 1));
             if e.preplaced {
                 if e.unique_id.as_deref().is_none_or(|id| !seen.contains(id)) {
-                    add(Error, None, Some(Repair::RemoveEntry), format!("placeables.xml: Zu {what} gibt es kein Gebäude in der Map"));
+                    add(Error, None, Some(Repair::RemoveEntry), t!("placeables.xml: there is no building in the map for {what}"));
                 }
                 continue;
             }
             match e.filename.as_deref() {
-                None => add(Error, None, None, format!("placeables.xml: {what} hat weder isPreplaced noch filename")),
-                Some(f) if missing(f) => add(Error, None, None, format!("placeables.xml: {f} fehlt")),
-                Some(f) if e.position.is_none() => add(Warning, None, None, format!("placeables.xml: {f} hat keine gültige Position")),
+                None => add(Error, None, None, t!("placeables.xml: {what} has neither isPreplaced nor filename")),
+                Some(f) if missing(f) => add(Error, None, None, t!("placeables.xml: {f} missing")),
+                Some(f) if e.position.is_none() => add(Warning, None, None, t!("placeables.xml: {f} has no valid position")),
                 _ => {}
             }
         }
         if !has_file && !nodes.is_empty() && self.map_files.errors.is_empty() {
-            add(Error, None, None, "Die Map hat Gebäude, aber keine placeables.xml".into());
+            add(Error, None, None, t!("The map has buildings but no placeables.xml").into());
         }
         if self.placeables_registered() == Some(false) {
-            add(Error, None, Some(Repair::Register), "Die modDesc.xml nennt diese placeables.xml nicht (defaultPlaceablesXMLFilename)".into());
+            add(Error, None, Some(Repair::Register), t!("The modDesc.xml does not name this placeables.xml (defaultPlaceablesXMLFilename)").into());
         }
         if self.boundary().is_some_and(|b| b.len() < 3) {
-            add(Error, None, None, "Die Baugrenze hat weniger als drei Punkte".into());
+            add(Error, None, None, t!("The build boundary has fewer than three points").into());
         }
         out.sort_by_key(|i| i.severity != Error);
         out
@@ -251,13 +251,13 @@ impl MapDocument {
             seen.insert(id);
         }
         let done = Completed { ids: edits.len(), entries: new.len() };
-        const LABEL: &str = "Placeables ergänzen";
-        self.with_transaction(LABEL, |m| {
+        let label = t!("Complete placeables");
+        self.with_transaction(label, |m| {
             if !edits.is_empty() {
-                m.edit_user_attributes(LABEL, &edits)?;
+                m.edit_user_attributes(label, &edits)?;
             }
             if !new.is_empty() {
-                m.edit_map_file(LABEL, MapFile::Placeables, |d| new.iter().try_for_each(|id| add_entry(d, id)))?;
+                m.edit_map_file(label, MapFile::Placeables, |d| new.iter().try_for_each(|id| add_entry(d, id)))?;
             }
             Ok(done)
         })
@@ -275,7 +275,7 @@ impl MapDocument {
         if gone.is_empty() {
             return Ok(0);
         }
-        self.edit_map_file("Verwaiste Einträge löschen", MapFile::Placeables, |d| Ok(d.remove_elements(&gone)?))?;
+        self.edit_map_file(t!("Delete orphaned entries"), MapFile::Placeables, |d| Ok(d.remove_elements(&gone)?))?;
         Ok(gone.len())
     }
 
@@ -292,21 +292,21 @@ impl MapDocument {
     /// eigenen Objekten (`reference = false`), samt Attributen und Eintrag. Ein Undo-Schritt, das Gebäude ist ausgewählt.
     pub fn place_placeable(&mut self, xml: &Path, position: Vec3, yaw: f32, reference: bool) -> Result<NodeId> {
         let xml = crate::paths::lexical(xml);
-        let i3d = crate::asset_catalog::placeable_i3d(&xml, self.path_config()).ok_or_else(|| err(format!("{} ist keine Gebäude-XML mit i3d", xml.display())))?;
+        let i3d = crate::asset_catalog::placeable_i3d(&xml, self.path_config()).ok_or_else(|| err(t!("{} is not a building XML with an i3d", xml.display())))?;
         if !i3d.is_file() {
-            return Err(err(format!("{} fehlt", i3d.display())));
+            return Err(err(t!("{} missing", i3d.display())));
         }
-        let filename = self.game_filename(&xml).ok_or_else(|| err("Das Gebäude liegt weder im Spiel noch im Mod der Map. Bitte zuerst in den Mod kopieren"))?;
+        let filename = self.game_filename(&xml).ok_or_else(|| err(t!("The building is neither in the game nor in the mod of the map. Please copy it into the mod first")))?;
         self.ensure_placeables_file()?;
         let name = format!("preplaced_{}", i3d.file_stem().unwrap_or_default().to_string_lossy());
         let id = new_id(&name);
-        const LABEL: &str = "Gebäude setzen";
-        self.with_transaction(LABEL, |m| {
+        let label = t!("Place building");
+        self.with_transaction(label, |m| {
             let content = m.insert_asset(&i3d, None, reference, position)?;
             let group = |m: &mut MapDocument, parent, name: &str, extra: Vec<(String, String)>| {
                 let attrs = [("name".to_string(), name.to_string())].into_iter().chain(extra).collect();
                 let out = m.execute(Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs })?;
-                out.created.ok_or_else(|| err("Gruppe wurde nicht erstellt"))
+                out.created.ok_or_else(|| err(t!("Group was not created")))
             };
             let root = group(m, None, &name, vec![("translation".into(), crate::math::fmt_vec3(position))])?;
             let inner = group(m, Some(root), "placeable", Vec::new())?;
@@ -321,8 +321,8 @@ impl MapDocument {
             }
             let attrs = [("onCreate", "scriptCallback", PLACEABLE_ONCREATE), ("xmlFilename", "string", &filename), ("uniqueId", "string", &id), ("aiSplines", "string", "2")];
             let edits = attrs.map(|(name, kind, value)| UserAttrEdit { node: root, name: name.into(), value: Some((kind.into(), value.into())) });
-            m.edit_user_attributes(LABEL, &edits)?;
-            m.edit_map_file(LABEL, MapFile::Placeables, |d| add_entry(d, &id))?;
+            m.edit_user_attributes(label, &edits)?;
+            m.edit_map_file(label, MapFile::Placeables, |d| add_entry(d, &id))?;
             m.selection.set([root]);
             Ok(root)
         })
@@ -331,17 +331,17 @@ impl MapDocument {
     /// Dupliziert ein gesetztes Gebäude an Ort und Stelle, mit neuer `uniqueId` und einer Kopie seines Eintrags samt
     /// Einstellungen. Ein Undo-Schritt, die Kopie ist ausgewählt.
     pub fn duplicate_placeable(&mut self, node: NodeId) -> Result<NodeId> {
-        let source = self.placed_nodes().into_iter().find(|p| p.node == node).ok_or_else(|| err("Kein gesetztes Gebäude ausgewählt"))?;
+        let source = self.placed_nodes().into_iter().find(|p| p.node == node).ok_or_else(|| err(t!("No placed building selected")))?;
         self.ensure_placeables_file()?;
         let entry = self.placeable_entries().into_iter().find(|e| e.preplaced && e.unique_id.is_some() && e.unique_id == source.unique_id);
         let matrix = self.world_matrix(node).unwrap_or(Mat4::IDENTITY);
         let id = new_id(&source.name);
-        const LABEL: &str = "Gebäude duplizieren";
-        self.with_transaction(LABEL, |m| {
+        let label = t!("Duplicate building");
+        self.with_transaction(label, |m| {
             let copies = PlacedCopies { source: node, parent: m.parent(node), after: Some(node), matrices: vec![matrix] };
-            let copy = m.insert_placed(LABEL, &[copies])?.concat().first().copied().ok_or_else(|| err("Kopie wurde nicht erstellt"))?;
+            let copy = m.insert_placed(label, &[copies])?.concat().first().copied().ok_or_else(|| err(t!("Copy was not created")))?;
             m.set_user_attribute(copy, "uniqueId", "string", &id)?;
-            m.edit_map_file(LABEL, MapFile::Placeables, |d| {
+            m.edit_map_file(label, MapFile::Placeables, |d| {
                 let Some(entry) = &entry else { return add_entry(d, &id) };
                 let from = d.clone();
                 let el = d.copy_subtree(&from, entry.element)?;

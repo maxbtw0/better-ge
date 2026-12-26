@@ -122,7 +122,7 @@ fn merge_moves_all_references_and_deletes_the_material() {
     assert_eq!(m.attr(node(&m, "c"), "materialIds").as_deref(), Some("1"));
     let d = m.document().iter_tag("DetailLayer").next().unwrap();
     assert_eq!(m.attr(d, "materialId").as_deref(), Some("1"));
-    assert_eq!(m.undo_label(), Some("Materialien zusammenfassen"));
+    assert_eq!(m.undo_label(), Some("Merge materials"));
     assert!(m.undo());
     assert_eq!(m.document().to_bytes().unwrap(), before);
 }
@@ -163,7 +163,7 @@ fn replacing_one_subset_keeps_the_old_material() {
     assert_eq!(m.attr(a, "materialIds").as_deref(), Some("1,2"));
     assert!(m.material(3).is_some(), "bisheriges Material bleibt");
     assert_eq!(m.material_slot_name(1, 1), Some("paint"));
-    assert_eq!(m.undo_label(), Some("Material ersetzen"));
+    assert_eq!(m.undo_label(), Some("Replace material"));
     assert!(m.undo() && m.undo());
     assert_eq!(m.document().to_bytes().unwrap(), before);
     m.replace_subset_material(a, 1, 2, false).unwrap();

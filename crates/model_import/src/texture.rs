@@ -115,7 +115,7 @@ fn plane(img: &RgbaImage, c: Channel, size: (u32, u32)) -> Vec<u8> {
 }
 
 fn load(img: &Image) -> std::result::Result<RgbaImage, String> {
-    let err = |e: String| format!("Textur {}: {e}", img.name);
+    let err = |e: String| t!("Texture {}: {e}", img.name);
     let read;
     let (bytes, name): (&[u8], &str) = match &img.source {
         ImageSource::Bytes(b) => (b, &img.name),
@@ -123,15 +123,15 @@ fn load(img: &Image) -> std::result::Result<RgbaImage, String> {
             read = std::fs::read(p).map_err(|e| err(e.to_string()))?;
             (&read, p.to_str().unwrap_or(&img.name))
         }
-        ImageSource::Missing => return Err(err("nicht gefunden".into())),
+        ImageSource::Missing => return Err(err(t!("not found").into())),
     };
     if bytes.starts_with(b"DDS ") {
         let t = assets::load_texture_bytes(bytes, &assets::LoadOptions::default()).map_err(|e| err(e.to_string()))?;
         let px = t.decode_level(0).map_err(|e| err(e.to_string()))?;
-        return RgbaImage::from_raw(t.width, t.height, px).ok_or_else(|| err("beschädigt".into()));
+        return RgbaImage::from_raw(t.width, t.height, px).ok_or_else(|| err(t!("damaged").into()));
     }
     // TGA hat keine Kennung am Dateianfang.
-    let format = image::guess_format(bytes).ok().or_else(|| ImageFormat::from_path(name).ok()).ok_or_else(|| err("unbekanntes Bildformat".into()))?;
+    let format = image::guess_format(bytes).ok().or_else(|| ImageFormat::from_path(name).ok()).ok_or_else(|| err(t!("unknown image format").into()))?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(MAX_SOURCE), Some(MAX_SOURCE), Some(3 << 30));

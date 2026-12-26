@@ -43,7 +43,7 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
         dest = path.with_file_name(format!("{stem}_betterGE_{i}"));
     }
     if paths.is_protected(&dest) {
-        return Err("Mod-Ordner liegt im geschützten Spielverzeichnis".into());
+        return Err(t!("Mod folder is inside the protected game directory").into());
     }
     let mut remaining = 16_u64 << 30;
     for i in 0..zip.len() {
@@ -54,11 +54,11 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
                 .split(['/', '\\'])
                 .any(|s| s.contains(':') || s == ".." || s.ends_with(['.', ' ']))
         {
-            return Err(format!("Unzulässiger ZIP-Pfad: {}", f.name()).into());
+            return Err(t!("Invalid ZIP path: {}", f.name()).into());
         }
         remaining = remaining
             .checked_sub(f.size())
-            .ok_or("ZIP entpackt größer als 16 GiB")?;
+            .ok_or(t!("ZIP is larger than 16 GiB when extracted"))?;
     }
     fs::create_dir(&dest)?;
     for i in 0..zip.len() {
@@ -66,18 +66,18 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
         if f.is_dir() {
             continue;
         }
-        let target = dest.join(f.enclosed_name().ok_or("ZIP-Pfad ungültig")?);
-        fs::create_dir_all(target.parent().ok_or("ZIP-Pfad ohne Ordner")?)?;
+        let target = dest.join(f.enclosed_name().ok_or(t!("Invalid ZIP path"))?);
+        fs::create_dir_all(target.parent().ok_or(t!("ZIP path without folder"))?)?;
         let mut out = fs::File::create_new(target)?;
         let size = f.size();
         if io::copy(&mut f.by_ref().take(size + 1), &mut out)? != size {
-            return Err("ZIP-Größe ungültig".into());
+            return Err(t!("Invalid ZIP size").into());
         }
     }
     let mut desc = files(&dest, "xml")?;
     desc.retain(|p| p.file_name().unwrap().eq_ignore_ascii_case("modDesc.xml"));
     if desc.len() != 1 {
-        return Err("ZIP muss genau eine modDesc.xml enthalten".into());
+        return Err(t!("ZIP must contain exactly one modDesc.xml").into());
     }
     Ok(desc.remove(0))
 }
@@ -103,11 +103,11 @@ pub(super) fn begin(
     {
         path.to_owned()
     } else {
-        return Err("Bitte modDesc.xml oder eine Mod-ZIP wählen".into());
+        return Err(t!("Please choose a modDesc.xml or a mod ZIP").into());
     };
     let xml = i3dxml::Document::from_bytes(&fs::read(&desc)?)?;
     if xml.tag(xml.root()) != "modDesc" {
-        return Err("Ungültige modDesc.xml".into());
+        return Err(t!("Invalid modDesc.xml").into());
     }
     let root = desc.parent().unwrap();
     if let Some(version) = xml
@@ -116,8 +116,8 @@ pub(super) fn begin(
         .filter(|v| *v < 91)
     {
         let answer = crate::file_dialog::ask(
-            "FS22-Mod erkannt",
-            format!("descVersion {version} – als FS25-Mod konvertieren?\n\nJa – Inhalt und Konvertierungsvorschau anzeigen\nNein – ohne Konvertierung öffnen"),
+            t!("FS22 mod detected"),
+            t!("descVersion {version} – convert to an FS25 mod?\n\nYes – show content and conversion preview\nNo – open without conversion"),
         );
         match answer {
             Some(true) => {
@@ -130,19 +130,19 @@ pub(super) fn begin(
     }
     let mut scenes = files(root, "i3d")?;
     match scenes.len() {
-        0 => Err("Keine I3D im Mod gefunden".into()),
+        0 => Err(t!("No I3D found in the mod").into()),
         1 => Ok(scenes.pop()),
         _ => {
             let selected = crate::file_dialog::with_dir(
                 crate::file_dialog::FileDialog::new()
-                    .set_title("Szene im Mod auswählen")
+                    .set_title(t!("Choose a scene in the mod"))
                     .add_filter("I3D", &["i3d"]),
                 root,
             )
             .pick_file();
             if let Some(p) = &selected {
                 if !p.canonicalize()?.starts_with(root.canonicalize()?) {
-                    return Err("Die Szene muss im Mod-Ordner liegen".into());
+                    return Err(t!("The scene must be inside the mod folder").into());
                 }
             }
             Ok(selected)

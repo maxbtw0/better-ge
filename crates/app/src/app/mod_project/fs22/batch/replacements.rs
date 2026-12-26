@@ -68,8 +68,7 @@ impl Asker {
         if self.auto.load(std::sync::atomic::Ordering::Relaxed) {
             // Replaced files have their own lines in the log.
             if !storable {
-                self.decided.lock().unwrap().push(format!(
-                    "Automatisch entschieden – {title} → {} · {}",
+                self.decided.lock().unwrap().push(t!("Decided automatically – {title} → {} · {}",
                     answers[recommended].label,
                     detail.replace('\n', " · ")
                 ));
@@ -79,8 +78,8 @@ impl Asker {
         let (reply, rx) = std::sync::mpsc::channel();
         self.tx
             .send(Question { title, detail, answers, recommended, storable, reply })
-            .map_err(|_| CANCELLED)?;
-        Ok(rx.recv().map_err(|_| CANCELLED)?)
+            .map_err(|_| i18n::tr(CANCELLED))?;
+        Ok(rx.recv().map_err(|_| i18n::tr(CANCELLED))?)
     }
 
     pub fn decisions(&self) -> Vec<String> {
@@ -88,15 +87,15 @@ impl Asker {
     }
 }
 
-pub(super) const CANCELLED: &str = "Konvertierung abgebrochen, es wurde nichts geschrieben.";
+pub(super) const CANCELLED: &str = i18n::tn!("Conversion cancelled, nothing was written.");
 
 /// What is missing, by file type.
 fn missing_title(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "gls" | "ogg" | "wav" => "Ein Sound fehlt in FS25",
-        "dds" | "png" | "jpg" | "tga" => "Eine Textur fehlt in FS25",
-        "i3d" => "Ein Modell fehlt in FS25",
-        _ => "Eine Datei fehlt in FS25",
+        "gls" | "ogg" | "wav" => t!("A sound is missing in FS25"),
+        "dds" | "png" | "jpg" | "tga" => t!("A texture is missing in FS25"),
+        "i3d" => t!("A model is missing in FS25"),
+        _ => t!("A file is missing in FS25"),
     }
 }
 
@@ -163,21 +162,21 @@ impl<'a> Resolver<'a> {
         let choice = if original.is_none() && alternative.is_none() {
             Choice::Keep
         } else if let Some(&answer) = self.saved.get(&key) {
-            log.push(format!("Gespeicherte Auswahl für {path} verwendet"));
+            log.push(t!("Saved choice used for {path}"));
             answer
         } else if let Some(asker) = self.ask {
             // The original looks and sounds like in FS22, so it comes first.
             let mut answers = vec![];
             let mut choices = vec![];
             if let Some(file) = &original {
-                answers.push(Answer::new("Original aus FS22 übernehmen", format!("Wie im FS22-Mod. Kopie im Mod: {file}")));
+                answers.push(Answer::new(t!("Copy original from FS22"), t!("As in the FS22 mod. Copy in the mod: {file}")));
                 choices.push(Choice::Copy);
             }
             if let Some(file) = &alternative {
-                answers.push(Answer::new("Ersatz aus FS25 verwenden", file.clone()));
+                answers.push(Answer::new(t!("Use replacement from FS25"), file.clone()));
                 choices.push(Choice::Substitute);
             }
-            answers.push(Answer::new("Nichts ändern", "Die Datei fehlt weiterhin, FS25 kann einen Fehler melden."));
+            answers.push(Answer::new(t!("Change nothing"), t!("The file stays missing, FS25 may report an error.")));
             choices.push(Choice::Keep);
             let detail = std::iter::once(path).chain(reason.as_deref()).collect::<Vec<_>>().join("\n");
             let (i, remember) = asker.ask(missing_title(path).into(), detail, answers, 0, true)?;
@@ -188,12 +187,12 @@ impl<'a> Resolver<'a> {
                     catalog::save_json(
                         self.preferences
                             .as_deref()
-                            .ok_or("Konfigurationsordner fehlt")?,
+                            .ok_or(t!("Configuration folder missing"))?,
                         &self.saved.iter().collect::<Vec<_>>(),
                     )
                 };
                 if let Err(e) = save() {
-                    log.push(format!("Auswahl nicht gespeichert – {e}"));
+                    log.push(t!("Choice not saved – {e}"));
                 }
             }
             answer
@@ -203,24 +202,24 @@ impl<'a> Resolver<'a> {
         let (choice, action) = match choice {
             Choice::Copy if original.is_some() => (
                 Choice::Copy,
-                format!("FS22-Original übernommen → {}", original.unwrap()),
+                t!("FS22 original copied → {}", original.unwrap()),
             ),
             Choice::Substitute if alternative.is_some() => (
                 Choice::Substitute,
-                format!("verwendet wird {}", alternative.unwrap()),
+                t!("{} is used", alternative.unwrap()),
             ),
             Choice::Substitute if original.is_some() => (
                 Choice::Copy,
-                format!("FS22-Original übernommen → {}", original.unwrap()),
+                t!("FS22 original copied → {}", original.unwrap()),
             ),
             _ if original.is_none() && alternative.is_none() => (
                 Choice::Keep,
-                "kein Ersatz gefunden, Originalpfad bleibt erhalten".into(),
+                t!("no replacement found, original path is kept").into(),
             ),
-            _ => (Choice::Keep, "Originalpfad auf Wunsch beibehalten".into()),
+            _ => (Choice::Keep, t!("original path kept on request").into()),
         };
         let detail = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-        log.push(format!("Fehler – {path} fehlt in FS25, {action}{detail}."));
+        log.push(t!("Error – {path} is missing in FS25, {action}{detail}."));
         self.decided.insert(key, choice);
         Ok(choice)
     }
@@ -339,8 +338,7 @@ impl<'a> Resolver<'a> {
                 if target.is_none() && template.is_none() && xml.tag(n) != "topArm" {
                     target = similar(data, &rel, self.catalog);
                     if target.is_some() {
-                        reason = Some(format!(
-                            "{}Ähnlicher Dateiname, Funktion prüfen",
+                        reason = Some(t!("{}Similar file name, check the function",
                             reason.map(|s| format!("{s}. ")).unwrap_or_default()
                         ));
                     }
@@ -348,7 +346,7 @@ impl<'a> Resolver<'a> {
                 let proposal = target
                     .as_ref()
                     .map(|p| format!("$data/{p}"))
-                    .or_else(|| template.as_ref().map(|t| format!("Vorlage {t}")));
+                    .or_else(|| template.as_ref().map(|t| t!("Template {t}")));
                 match self.choose(&name, original.clone(), proposal, reason, log)? {
                     Choice::Keep => continue,
                     Choice::Copy => {
@@ -371,7 +369,7 @@ impl<'a> Resolver<'a> {
                                 {
                                     if super::super::vehicle_xml::default_category(xml, bottom, "2") {
                                         log.push(
-                                            "Prüfen – Unterlenker auf Kategorie II voreingestellt"
+                                            t!("Check – lower links preset to category II")
                                                 .into(),
                                         );
                                     }
@@ -387,7 +385,7 @@ impl<'a> Resolver<'a> {
 
     fn package(&mut self, rel: &str, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> Result<String> {
         if !self.old.is_dir() {
-            return Err("FS22-Datenpfad fehlt".into());
+            return Err(t!("FS22 data path missing").into());
         }
         let mut source = PathBuf::from(rel);
         if !self.old.join(rel).is_file() {
@@ -401,11 +399,11 @@ impl<'a> Resolver<'a> {
                 _ => {}
             }
         }
-        let rel = source.to_str().ok_or("Ungültiger FS22-Pfad")?;
+        let rel = source.to_str().ok_or(t!("Invalid FS22 path"))?;
         if !safe(rel) {
-            return Err("Ungültiger FS22-Pfad".into());
+            return Err(t!("Invalid FS22 path").into());
         }
-        let src = local(self.old, rel).map_err(|_| format!("FS22-Datei fehlt – {rel}"))?;
+        let src = local(self.old, rel).map_err(|_| t!("FS22 file missing – {rel}"))?;
         let sound = matches!(
             source.extension().and_then(|s| s.to_str()),
             Some("gls" | "ogg" | "wav" | "xml")
@@ -417,7 +415,7 @@ impl<'a> Resolver<'a> {
         })
         .join(rel);
         if self.root.join(&dest).exists() {
-            return Err(format!("Zieldatei belegt – {}", dest.display()).into());
+            return Err(t!("Target file is taken – {}", dest.display()).into());
         }
         let path = dest.to_string_lossy().replace('\\', "/");
         if files.contains_key(&dest) || self.copies.contains_key(&dest) {
@@ -426,7 +424,7 @@ impl<'a> Resolver<'a> {
         let bytes = if rel.ends_with(".xml") {
             let mut doc = read(&src)?;
             if doc.tag(doc.root()) != "sounds" {
-                return Err("Keine Sound-XML".into());
+                return Err(t!("Not a sound XML").into());
             }
             for n in doc.iter().collect::<Vec<_>>() {
                 for key in ["file", "filename"] {
@@ -434,13 +432,13 @@ impl<'a> Resolver<'a> {
                         continue;
                     };
                     if !matches!(raw.rsplit('.').next(), Some("gls" | "ogg" | "wav")) {
-                        return Err(format!("Nicht unterstützte Soundabhängigkeit – {raw}").into());
+                        return Err(t!("Unsupported sound dependency – {raw}").into());
                     }
                     let dep = if let Some(p) = raw.strip_prefix("$data/") {
                         p.to_owned()
                     } else {
                         if !safe(&raw) || raw.starts_with('$') {
-                            return Err(format!("Unklarer Audiopfad – {raw}").into());
+                            return Err(t!("Unclear audio path – {raw}").into());
                         }
                         source
                             .parent()
@@ -465,7 +463,7 @@ impl<'a> Resolver<'a> {
             for n in doc.iter() {
                 if let Some(t) = doc.get_raw(n, "template") {
                     if !self.templates().contains(t) {
-                        return Err(format!("FS25-Soundvorlage fehlt – {t}").into());
+                        return Err(t!("FS25 sound template missing – {t}").into());
                     }
                 }
             }
@@ -571,7 +569,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel::<Question>();
         let response = std::thread::spawn(move || {
             let q = rx.recv().unwrap();
-            assert_eq!(q.answers[0].label, "Ersatz aus FS25 verwenden");
+            assert_eq!(q.answers[0].label, "Use replacement from FS25");
             q.reply.send((0, true)).unwrap()
         });
         let asker = Asker::new(tx, false);

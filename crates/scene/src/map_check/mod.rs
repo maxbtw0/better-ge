@@ -42,12 +42,12 @@ impl CheckKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            CheckKind::Trees => "Schwebende Bäume",
-            CheckKind::Decals => "Schwebende Decals",
-            CheckKind::StartPoint => "Startpunkt",
-            CheckKind::TrafficSplines => "Verkehrs-Splines",
-            CheckKind::ParkedCars => "Parkende Autos",
-            CheckKind::RigidBodies => "Rigid Bodies",
+            CheckKind::Trees => t!("Floating trees"),
+            CheckKind::Decals => t!("Floating decals"),
+            CheckKind::StartPoint => t!("Start point"),
+            CheckKind::TrafficSplines => t!("Traffic splines"),
+            CheckKind::ParkedCars => t!("Parked cars"),
+            CheckKind::RigidBodies => t!("Rigid Bodies"),
         }
     }
 
@@ -171,14 +171,14 @@ impl MapDocument {
     /// Startpunkt an x/z auf dem Gelände anlegen (ein Undo-Schritt).
     pub fn create_start_point(&mut self, at: Vec2) -> Result<NodeId, SceneError> {
         if let Some(n) = self.start_point() {
-            return Err(SceneError::Invalid(format!("Es gibt schon einen Startpunkt („{}“)", self.name(n))));
+            return Err(SceneError::Invalid(t!("There is already a start point (“{}”)", self.name(n))));
         }
         let _ = self.load_heightmap();
-        let y = self.terrain_height_at(at.x, at.y).ok_or_else(|| SceneError::Invalid("Der Startpunkt muss auf dem Gelände liegen".into()))?;
-        self.with_transaction("Startpunkt anlegen", |m| {
+        let y = self.terrain_height_at(at.x, at.y).ok_or_else(|| SceneError::Invalid(t!("The start point must be on the terrain").into()))?;
+        self.with_transaction(t!("Create start point"), |m| {
             let attrs = vec![("name".into(), "careerStartPoint".into()), ("translation".into(), crate::math::fmt_vec3(Vec3::new(at.x, y, at.y)))];
             let out = m.execute(Command::CreateNode { parent: None, index: None, tag: "TransformGroup".into(), attrs })?;
-            let node = out.created.ok_or_else(|| SceneError::Invalid("Startpunkt wurde nicht erstellt".into()))?;
+            let node = out.created.ok_or_else(|| SceneError::Invalid(t!("Start point was not created").into()))?;
             m.set_user_attribute(node, "onCreate", "scriptCallback", START_POINT_ONCREATE)?;
             Ok(node)
         })
@@ -195,7 +195,7 @@ impl MapDocument {
             .filter(|(n, _)| self.is_node(*n) && seen.insert(*n))
             .filter_map(|(n, lower)| Some((n, Mat4::from_translation(Vec3::Y * -lower) * self.world_matrix(n)?)))
             .collect();
-        self.with_transaction("Auf den Boden setzen", |m| m.set_world_matrices(moves.iter().copied()))?;
+        self.with_transaction(t!("Place on ground"), |m| m.set_world_matrices(moves.iter().copied()))?;
         Ok(moves.len())
     }
 
@@ -266,7 +266,7 @@ impl MapCheck {
         if self.wants(CheckKind::StartPoint) && self.terrain.is_some() {
             self.report.checked.insert(CheckKind::StartPoint, 1);
             if map.start_point().is_none() {
-                self.problem(CheckKind::StartPoint, Severity::Error, None, "Die Map hat keinen Startpunkt für neue Spielstände".into(), None);
+                self.problem(CheckKind::StartPoint, Severity::Error, None, t!("The map has no start point for new savegames").into(), None);
             }
         }
         if self.wants(CheckKind::TrafficSplines) || self.wants(CheckKind::ParkedCars) {
@@ -325,7 +325,7 @@ impl MapCheck {
         }
         self.report.checked.insert(CheckKind::RigidBodies, count);
         for (n, parent) in found {
-            let text = format!("„{}“ ist ein eigener Rigid Body unter dem dynamischen „{}“", map.name(n), map.name(parent));
+            let text = t!("“{}” is a separate rigid body below the dynamic “{}”", map.name(n), map.name(parent));
             let at = map.world_matrix(n).map(|m| m.w_axis.truncate());
             self.problem(CheckKind::RigidBodies, Severity::Error, Some(n), text, at);
         }
@@ -371,7 +371,7 @@ impl MapCheck {
         let refs = std::mem::take(&mut self.refs);
         let mut trees = HashSet::new();
         for (i, r) in refs.iter().enumerate() {
-            if i % 256 == 0 && !progress(0.3 * i as f32 / refs.len() as f32, "Bäume suchen") {
+            if i % 256 == 0 && !progress(0.3 * i as f32 / refs.len() as f32, t!("Searching trees")) {
                 return None;
             }
             for &tree in files.trees(&r.path).iter() {
@@ -391,7 +391,7 @@ impl MapCheck {
         let surfaces = std::mem::take(&mut self.surfaces);
         let total = self.items.len().max(1);
         for (i, item) in self.items.iter_mut().enumerate() {
-            if i % 64 == 0 && !progress(0.3 + 0.3 * i as f32 / total as f32, "Meshes der Map") {
+            if i % 64 == 0 && !progress(0.3 + 0.3 * i as f32 / total as f32, t!("Meshes of the map")) {
                 return None;
             }
             item.probe(&surfaces, None);
@@ -399,7 +399,7 @@ impl MapCheck {
         // Untergrund aus Referenzen (Gebäude, Felsen), nur in der Nähe der noch auffälligen Objekte
         let grounds: Vec<&RefNode> = refs.iter().filter(|r| !trees.contains(&r.node)).collect();
         for (i, item) in self.items.iter_mut().enumerate() {
-            if i % 16 == 0 && !progress(0.6 + 0.4 * i as f32 / total as f32, "Referenzierte Objekte") {
+            if i % 16 == 0 && !progress(0.6 + 0.4 * i as f32 / total as f32, t!("Referenced objects")) {
                 return None;
             }
             if item.finding().is_none() {
@@ -447,7 +447,7 @@ impl Item {
         }?;
         let offset = worst.offset?;
         let severity = if offset > self.rule.error { Severity::Error } else { Severity::Warning };
-        let text = if offset > 0.0 { format!("„{}“ schwebt {offset:.2} m über dem Boden", self.name) } else { format!("„{}“ steckt {:.2} m im Boden", self.name, -offset) };
+        let text = if offset > 0.0 { t!("“{}” floats {offset:.2} m above the ground", self.name) } else { t!("“{}” is {:.2} m in the ground", self.name, -offset) };
         Some(Finding { kind: self.rule.kind, severity, node: Some(self.node), text, at: Some(worst.at), offset: Some(offset), lower: Some(offset + self.pivot) })
     }
 }

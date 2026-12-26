@@ -54,7 +54,7 @@ pub const CONTROL_TEXTS: &[(&str, &str)] = &[
 ];
 
 /// Sound-Ereignisse: (Tag, Beschriftung).
-pub const SOUND_KINDS: &[(&str, &str)] = &[("moving", "Bewegung (Loop)"), ("posEnd", "Offen (Ende)"), ("negEnd", "Geschlossen (Ende)")];
+pub const SOUND_KINDS: &[(&str, &str)] = &[("moving", i18n::tn!("Movement (loop)")), ("posEnd", i18n::tn!("Open (end)")), ("negEnd", i18n::tn!("Closed (end)"))];
 
 #[derive(Clone, Debug)]
 pub struct AnimatedObject {
@@ -289,7 +289,7 @@ impl ClipSource {
     pub fn load(path: &Path, paths: &crate::PathConfig) -> Result<ClipSource> {
         let mut scene = MapDocument::open_with(path, crate::OpenOptions { paths: paths.clone(), load_shapes: false })?;
         let animation = scene.open_animation()?.cloned();
-        let animation = animation.ok_or_else(|| SceneError::Invalid(format!("{} hat keine Animation", path.display())))?;
+        let animation = animation.ok_or_else(|| SceneError::Invalid(t!("{} has no animation", path.display())))?;
         Ok(ClipSource { scene, animation })
     }
 }
@@ -321,24 +321,24 @@ fn walk(map: &MapDocument, from: NodeId, (up, down): &(usize, Vec<usize>)) -> Op
 /// fremden i3d nach ihrer Lage im Baum übertragen, ausgehend vom Node der ersten Spur = `rootNode`. Das trifft bei
 /// allen Clips des Basegames, dass die Engine genauso zuordnet, ist Hypothese (`docs/format/i3d-anim.md`).
 pub fn clip_poses(map: &MapDocument, x: &PlaceableXml, clip: &Clip, source: Option<&ClipSource>, t: f32) -> Result<Vec<(NodeId, Transform, bool)>> {
-    let fail = |what: String| SceneError::Invalid(format!("Clip „{}“: {what}", clip.name));
-    let root = x.node(map, &clip.root_node).ok_or_else(|| fail(format!("rootNode „{}“ nicht gefunden", clip.root_node)))?;
+    let fail = |what: String| SceneError::Invalid(t!("Clip “{}”: {what}", clip.name));
+    let root = x.node(map, &clip.root_node).ok_or_else(|| fail(t!("rootNode “{}” not found", clip.root_node)))?;
     let animation = match source {
         Some(s) => &s.animation,
-        None => map.animation().ok_or_else(|| fail("die i3d hat keine Animation".into()))?,
+        None => map.animation().ok_or_else(|| fail(t!("the i3d has no animation").into()))?,
     };
-    let data = animation.clip(&clip.name).ok_or_else(|| fail("in der Animation nicht vorhanden".into()))?;
+    let data = animation.clip(&clip.name).ok_or_else(|| fail(t!("not present in the animation").into()))?;
     let time = t.clamp(0.0, 1.0) * data.duration;
     let Some(s) = source else { return Ok(map.clip_pose(data, &map.bind_clip(data), time)) };
     let binding = s.scene.bind_clip(data);
-    let first = data.tracks.first().and_then(|t| binding.node(t.node_id)).ok_or_else(|| fail("keine Spuren".into()))?;
+    let first = data.tracks.first().and_then(|t| binding.node(t.node_id)).ok_or_else(|| fail(t!("no tracks").into()))?;
     let nodes = data.tracks.iter().filter_map(|t| {
         let n = walk(map, root, &way(&s.scene, first, binding.node(t.node_id)?)?)?;
         Some((n, posed(map.local_transform(n), &t.sample(time)?), map.own_visibility(n)))
     });
     let nodes: Vec<_> = nodes.collect();
     if nodes.len() < data.tracks.len() {
-        return Err(fail(format!("{} von {} Nodes fehlen unter „{}“", data.tracks.len() - nodes.len(), data.tracks.len(), clip.root_node)));
+        return Err(fail(t!("{} of {} nodes are missing below “{}”", data.tracks.len() - nodes.len(), data.tracks.len(), clip.root_node)));
     }
     Ok(nodes)
 }
@@ -478,7 +478,7 @@ impl PlaceableXml {
     pub fn set_key_time(&mut self, key: NodeId, time: f32) -> Result<()> {
         self.check(key)?;
         self.doc.set(key, "time", &fmt_num(time.max(0.0)));
-        let part = self.doc.parent(key).ok_or_else(|| SceneError::Invalid("Keyframe ohne Part".into()))?;
+        let part = self.doc.parent(key).ok_or_else(|| SceneError::Invalid(t!("Keyframe without part").into()))?;
         let mut keys: Vec<(f32, NodeId)> = self.doc.children(part).filter(|&c| self.doc.tag(c) == "keyFrame").map(|c| (get_f32(&self.doc, c, "time").unwrap_or(0.0), c)).collect();
         let order: Vec<NodeId> = keys.iter().map(|k| k.1).collect();
         keys.sort_by(|a, b| a.0.total_cmp(&b.0));

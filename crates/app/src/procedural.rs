@@ -26,15 +26,15 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Free => "Frei",
-            Mode::Masks => "Auf Maske",
+            Mode::Free => t!("Free"),
+            Mode::Masks => t!("On mask"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Mode::Free => "Eine Zusammenstellung direkt auf die Map malen. Es entsteht keine Maske.",
-            Mode::Masks => "Wie im GIANTS Editor: Eine Maske legt fest, wo platziert wird. Regeln füllen sie und lassen sich jederzeit neu ausführen.",
+            Mode::Free => t!("Paint a composition directly onto the map. No mask is created."),
+            Mode::Masks => t!("As in the GIANTS Editor: a mask defines where to place. Rules fill it and can be run again at any time."),
         }
     }
 }
@@ -84,7 +84,7 @@ impl Default for ProceduralConfig {
 
 /// Beispiel für den ersten Start, nur mit Bäumen: Sie gibt es auf jeder Map.
 fn starter() -> Preset {
-    let mut p = Preset { name: "Mischwald".into(), ..Default::default() };
+    let mut p = Preset { name: t!("Mixed forest").into(), ..Default::default() };
     for (tree, stages) in [("beech", [2, 4]), ("oak", [2, 4]), ("pinusSylvestris", [3, 5])] {
         for s in stages {
             p.add(Source::Tree { file: format!("$data/maps/trees/{tree}/{tree}_stage{s:02}.i3d") });
@@ -111,7 +111,7 @@ impl ProceduralConfig {
 
     /// Fügt ein Preset mit freiem Namen hinzu und wählt es aus.
     pub fn add_preset(&mut self, mut preset: Preset) {
-        let base = if preset.name.trim().is_empty() { "Preset".to_string() } else { preset.name.trim().to_string() };
+        let base = if preset.name.trim().is_empty() { t!("Preset").to_string() } else { preset.name.trim().to_string() };
         let taken = |n: &str| self.presets.iter().any(|p| p.name == n);
         preset.name = if taken(&base) { (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).expect("unendlich") } else { base };
         self.presets.push(preset);
@@ -188,8 +188,8 @@ impl ProceduralState {
 
     pub fn stroke_label(mode: Mode) -> &'static str {
         match mode {
-            Mode::Free => "Preset malen",
-            Mode::Masks => "Maske malen",
+            Mode::Free => t!("Paint preset"),
+            Mode::Masks => t!("Paint mask"),
         }
     }
 
@@ -221,9 +221,9 @@ impl ProceduralState {
     }
 
     fn free(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument, area: &Area<'_>, add: bool) -> Result<(), String> {
-        let preset = &self.free_preset(cfg, map).ok_or("Kein Preset gewählt")?;
+        let preset = &self.free_preset(cfg, map).ok_or(t!("No preset chosen"))?;
         if preset.items.is_empty() {
-            return Err("Die Zusammenstellung ist leer – „Regeln bearbeiten“ öffnet den Katalog".into());
+            return Err(t!("The composition is empty – “Edit rules” opens the catalog").into());
         }
         let o = cfg.options();
         let trees = self.trees.get_or_insert_with(|| map.tree_index(&o, &[preset]));
@@ -233,10 +233,10 @@ impl ProceduralState {
     }
 
     fn masks(&mut self, cfg: &ProceduralConfig, map: &mut MapDocument, area: &Area<'_>, add: bool) -> Result<(), String> {
-        let name = match self.mask_target(map).ok_or("Zuerst im Fenster „Prozedurale Platzierung“ eine Maske anlegen")? {
+        let name = match self.mask_target(map).ok_or(t!("First create a mask in the window “Procedural Placement”"))? {
             MaskTarget::Block => {
                 if self.block_bits == 0 {
-                    return Err("Unter „Sperren“ ankreuzen, was gesperrt werden soll".into());
+                    return Err(t!("Check under “Blocks” what should be blocked").into());
                 }
                 let id = map.ensure_block_mask().map_err(text)?;
                 let value = if add { self.block_bits } else { 0 };
@@ -244,7 +244,7 @@ impl ProceduralState {
             }
             MaskTarget::Mask(n) => n,
         };
-        let id = map.placement_masks().into_iter().find(|m| m.name == name).ok_or("Maske fehlt")?.file_id;
+        let id = map.placement_masks().into_iter().find(|m| m.name == name).ok_or(t!("Mask missing"))?.file_id;
         let changed = map.paint_placement_mask(id, area, pp::MASK_FULL, if add { pp::MASK_FULL } else { 0 }).map_err(text)?;
         if changed == 0 || !(if add { cfg.live } else { cfg.clear_erased }) {
             return Ok(());
@@ -257,7 +257,7 @@ impl ProceduralState {
             map.run_placement_rules(&rules, &o, Some((area.min, area.max)), false, trees, None).map_err(text)?
         } else {
             // Der weiche Pinselrand lässt einzelne Texel stehen; aufgeräumt wird genau dort, wo die Maske jetzt leer ist.
-            let (geo, mask) = (map.terrain_geo().ok_or("kein Terrain")?, map.plane(id).ok_or("Maske nicht geladen")?.clone());
+            let (geo, mask) = (map.terrain_geo().ok_or(t!("no terrain"))?, map.plane(id).ok_or(t!("Mask not loaded"))?.clone());
             let m = scene::brush::RasterMap::texels(geo, mask.width(), mask.height());
             let empty = |p: Vec2| ((area.weight)(p) > 0.0 && m.texel(p).is_some_and(|(x, y)| mask.get(x, y) == 0)) as u8 as f32;
             map.clear_placed(&presets, &Area { min: area.min, max: area.max, weight: &empty }, &o, trees).map_err(text)?
@@ -276,22 +276,22 @@ impl ProceduralState {
             lines.iter().for_each(|l| tracing::info!("[{}] {l}", r.preset.name));
             // Die ganze Rückverfolgung steht im Log, im Fenster nur die eigentliche Meldung.
             result.map(|_| ()).map_err(|e| {
-                tracing::error!("Python-Regel „{}“: {}", r.preset.name, e.message);
+                tracing::error!("{}", t!("Python rule “{}”: {}", r.preset.name, e.message));
                 e.message.lines().last().unwrap_or_default().to_string()
             })
         };
         let map = &mut open.map;
         let rules = self.rules(map).to_vec();
         if !rules.iter().any(|r| r.enabled) {
-            return Err("keine Regel eingeschaltet".into());
+            return Err(t!("no rule enabled").into());
         }
         if rules.iter().any(|r| r.enabled && r.preset.has(pp::Kind::Texture)) && map.terrain_weights().is_none() {
-            return Err("Die Textur-Weights werden noch geladen".into());
+            return Err(t!("The texture weights are still loading").into());
         }
         let o = cfg.options();
         let presets: Vec<&Preset> = rules.iter().map(|r| &r.preset).collect();
         let mut trees = map.tree_index(&o, &presets);
-        map.with_stroke("Platzierungsregeln ausführen", |m| m.run_placement_rules(&rules, &o, None, true, &mut trees, Some(&mut python))).map_err(text)
+        map.with_stroke(t!("Run placement rules"), |m| m.run_placement_rules(&rules, &o, None, true, &mut trees, Some(&mut python))).map_err(text)
     }
 
     /// Angezeigte Maske laden. `true`: neu geladen.
@@ -302,7 +302,7 @@ impl ProceduralState {
         }
         map.load_plane(id).map_err(|e| {
             self.mask_failed = Some(id);
-            format!("Maske lässt sich nicht laden: {e}")
+            t!("Mask cannot be loaded: {e}")
         })?;
         Ok(true)
     }
@@ -341,10 +341,10 @@ pub fn scripts(map: &MapDocument) -> Vec<String> {
 /// Legt ein Skript aus der Vorlage an und gibt seinen Pfad relativ zur Map zurück. Vorhandene bleiben unberührt.
 pub fn new_script(map: &MapDocument, name: &str) -> Result<String, String> {
     if map.path().is_none() {
-        return Err("Bitte zuerst die Map speichern: Das Skript liegt neben ihr".into());
+        return Err(t!("Please save the map first: the script is placed next to it").into());
     }
     let clean: String = name.trim().chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let base = if clean.is_empty() { "regel".to_string() } else { clean };
+    let base = if clean.is_empty() { "rule".to_string() } else { clean };
     let dir = map.base_dir().join(pp::SCRIPT_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = (1..).map(|i| if i == 1 { format!("{base}.py") } else { format!("{base}_{i}.py") }).find(|f| !dir.join(f).exists()).expect("unendlich");
@@ -361,7 +361,7 @@ mod tests {
         let mut c = ProceduralConfig::default();
         assert!(c.preset().is_some_and(|p| p.items.len() == 6));
         c.add_preset(starter());
-        assert_eq!((c.preset().unwrap().name.as_str(), c.selected), ("Mischwald 2", 1));
+        assert_eq!((c.preset().unwrap().name.as_str(), c.selected), ("Mixed forest 2", 1));
         c.add_preset(Preset::default());
         assert_eq!(c.preset().unwrap().name, "Preset");
     }

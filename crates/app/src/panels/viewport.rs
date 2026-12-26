@@ -128,7 +128,7 @@ fn place_input(ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, rect: egu
                     crate::placement::move_selection_to(&mut o.map, p);
                     st.placing = false;
                 }
-                None => tracing::info!("Keine Oberfläche unter dem Mauszeiger"),
+                None => tracing::info!("{}", t!("No surface under the mouse pointer")),
             }
         }
     }
@@ -352,20 +352,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         resp.context_menu(|ui| {
             let s = &mut st.render_settings;
             ui.add_enabled_ui(st.supports_wireframe, |ui| {
-                if ui.radio(s.wireframe, "Wireframe").on_disabled_hover_text("GPU unterstützt kein Drahtgitter").clicked() {
+                if ui.radio(s.wireframe, t!("Wireframe")).on_disabled_hover_text(t!("GPU does not support wireframe")).clicked() {
                     s.wireframe = true;
                     ui.close();
                 }
             });
-            if ui.radio(!s.wireframe, "Schattiert").clicked() {
+            if ui.radio(!s.wireframe, t!("Shaded")).clicked() {
                 s.wireframe = false;
                 ui.close();
             }
             ui.separator();
-            ui.checkbox(&mut s.show_grid, "Gitter");
-            ui.checkbox(&mut st.show_polycount, "Polyanzahl");
-            ui.checkbox(&mut s.show_terrain, "Terrain");
-            ui.checkbox(&mut s.use_view_distance, "Sichtweite beachten (clipDistance)");
+            ui.checkbox(&mut s.show_grid, t!("Grid"));
+            ui.checkbox(&mut st.show_polycount, t!("Polygon count"));
+            ui.checkbox(&mut s.show_terrain, t!("Terrain"));
+            ui.checkbox(&mut s.use_view_distance, t!("Respect view distance (clipDistance)"));
         });
     }
 
@@ -407,7 +407,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         ));
     } else if !st.has_wgpu {
         painter.rect_filled(rect, 0.0, theme.bg_input.c());
-        painter.text(rect.center(), Align2::CENTER_CENTER, "wgpu nicht verfügbar", FontId::proportional(16.0), theme.error.c());
+        painter.text(rect.center(), Align2::CENTER_CENTER, t!("wgpu not available"), FontId::proportional(16.0), theme.error.c());
         return false;
     } else {
         return false;
@@ -424,11 +424,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         painter.galley(bounds.min + padding, galley, color);
     };
     if st.placing && has_map && st.loading.is_none() {
-        badge(inset.center_top(), Align2::CENTER_TOP, format!("Klicken: Auswahl hierhin setzen · {} bricht ab", keys.text(Command::GizmoCancel)));
+        badge(inset.center_top(), Align2::CENTER_TOP, t!("Click: place selection here · {} cancels", keys.text(Command::GizmoCancel)));
     }
     if let (Some(o), true) = (open.as_deref(), st.roads.toolkit_open && !st.placing && st.loading.is_none()) {
         if let Some(text) = st.roads.pending_text(&o.map) {
-            badge(inset.center_bottom(), Align2::CENTER_BOTTOM, format!("{}  {text} · „Generieren“ im Road Toolkit übernimmt es", icons::WARNING));
+            badge(inset.center_bottom(), Align2::CENTER_BOTTOM, t!("{}  {text} · “Generate” in the Road Toolkit applies it", icons::WARNING));
         }
     }
     if let Some(loading) = &st.loading {
@@ -450,9 +450,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             .inner_margin(egui::Margin::same(CARD_PADDING as i8))
             .show(&mut overlay, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Keine I3D geladen").strong().size(theme.font_size + 3.0));
+                ui.label(RichText::new(t!("No I3D loaded")).strong().size(theme.font_size + 3.0));
                 ui.add_space(4.0);
-                ui.button(format!("{}  Map öffnen…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
+                ui.button(t!("{}  Open map…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
             })
             .inner;
     }
@@ -477,20 +477,19 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             if st.transform_guides {
                 transform.draw_guides(&painter, &view);
             }
-            badge(inset.left_bottom(), Align2::LEFT_BOTTOM, format!("{} · {} übernehmen · {} abbrechen", transform.label(), keys.text(Command::ApplyTransform), keys.text(Command::GizmoCancel)));
+            badge(inset.left_bottom(), Align2::LEFT_BOTTOM, t!("{} · {} apply · {} cancel", transform.label(), keys.text(Command::ApplyTransform), keys.text(Command::GizmoCancel)));
         } else if !drawing {
             draw_gizmo(&painter, st, o, &view, theme);
         }
     }
     if st.modal_transform.is_none() {
-        let projection = if st.camera.orthographic { "Orthografisch" } else { "Perspektive" };
+        let projection = if st.camera.orthographic { t!("Orthographic") } else { t!("Perspective") };
         badge(inset.left_bottom(), Align2::LEFT_BOTTOM, projection.into());
     }
     if st.show_polycount {
         let p = st.camera.position;
         let s = &st.stats;
-        let info = format!(
-            "{} / {} Instanzen · {} Draws · {:.2} Mio. Dreiecke · {} Terrain-Chunks · Culling {:.2} ms\nFoliage {} / {} Instanzen · {} Zellen{} · {:.2} ms\nKamera {:.1} / {:.1} / {:.1}  ·  {}",
+        let info = t!("{} / {} instances · {} draws · {:.2} M triangles · {} terrain chunks · culling {:.2} ms\nFoliage {} / {} instances · {} cells{} · {:.2} ms\nCamera {:.1} / {:.1} / {:.1}  ·  {}",
             s.visible_instances,
             s.instances,
             s.draw_calls,
@@ -500,7 +499,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             s.foliage.visible,
             s.foliage.generated,
             s.foliage.cells,
-            if s.foliage.pending > 0 { format!(" (+{} ausstehend)", s.foliage.pending) } else { String::new() },
+            if s.foliage.pending > 0 { t!(" (+{} pending)", s.foliage.pending) } else { String::new() },
             s.foliage.cpu_ms,
             p.x,
             p.y,
@@ -562,7 +561,7 @@ fn modal_input(
         if repeat {
             return false;
         }
-        o.map.begin_transaction("Transformieren");
+        o.map.begin_transaction(t!("Transform"));
         st.modal_transform = Some(ModalTransform::new(mode, frame, Vec2::new(pointer.x, pointer.y), targets));
         st.gizmo_hover = None;
     }
@@ -595,10 +594,10 @@ fn modal_input(
                 if nodes.is_empty() {
                     if o.map.transaction_len().is_some_and(|len| len > 0) {
                         o.map.cancel_transaction();
-                        o.map.begin_transaction("Transformieren");
+                        o.map.begin_transaction(t!("Transform"));
                     }
                 } else if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
-                    tracing::error!("Transformieren: {e}");
+                    tracing::error!("{}", t!("Transform: {e}"));
                     cancel = true;
                 }
             }
@@ -642,7 +641,7 @@ fn gizmo_input(
         if !d.cancelled && cancel {
             o.map.cancel_transaction();
             d.cancelled = true;
-            tracing::info!("Transformieren abgebrochen");
+            tracing::info!("{}", t!("Transformation cancelled"));
         }
         if !d.cancelled && !o.map.in_transaction() {
             // Transaktion von außen geschlossen (z. B. Strg+Z während des Ziehens): nicht ohne weiterziehen,
@@ -656,7 +655,7 @@ fn gizmo_input(
                     if Some(op) != before {
                         let nodes = gizmo::apply_op(op, &d.frame, &d.targets);
                         if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
-                            tracing::error!("Transformieren: {e}");
+                            tracing::error!("{}", t!("Transform: {e}"));
                         }
                     }
                 }
@@ -683,7 +682,7 @@ fn gizmo_input(
     if let (true, Some(handle)) = (pressed, st.gizmo_hover) {
         let targets = gizmo::drag_targets(&o.map);
         if !targets.is_empty() {
-            o.map.begin_transaction("Transformieren");
+            o.map.begin_transaction(t!("Transform"));
             st.gizmo_drag = Some(DragState::new(handle, frame, targets, view, p));
             return true;
         }
@@ -784,7 +783,7 @@ mod tests {
         };
         let initial = run(Vec::new());
         let pos = initial.shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) if text.galley.text().contains("Map öffnen") => Some(text.visual_bounding_rect().center()),
+            egui::Shape::Text(text) if text.galley.text().contains("Open map") => Some(text.visual_bounding_rect().center()),
             _ => None,
         }).expect("Öffnen-Schaltfläche im leeren Viewport");
         let click = |pressed| egui::Event::PointerButton {
@@ -1057,7 +1056,7 @@ mod tests {
         // 5 m neben der Achse geklickt: rastet auf der Achse ein und bildet eine T-Kreuzung
         draw_road(&mut h, &[(20.0, -5.0), (20.0, -40.0)]);
         let j = h.o.map.road_junctions();
-        assert_eq!((j.len(), j[0].label()), (1, "T-Kreuzung"));
+        assert_eq!((j.len(), j[0].label()), (1, "T junction"));
         assert!(j[0].pos.distance(Vec2::new(20.0, 0.0)) < 1.0, "{}", j[0].pos);
         let root = h.o.map.roads_root().unwrap();
         assert_eq!(h.o.map.children(root).len(), 4, "Splines, zwei erzeugte Straßen und ihre Kreuzung (Live-Vorschau)");
@@ -1113,7 +1112,7 @@ mod tests {
         let before = h.o.map.heightmap().unwrap().data.clone();
         let preview = h.st.roads.preview_heights(&h.o.map, &ctx);
         assert!(preview.len() > 100);
-        assert!(h.st.roads.pending_text(&h.o.map).unwrap().contains("Vorschau"));
+        assert!(h.st.roads.pending_text(&h.o.map).unwrap().contains("preview"));
         assert!(h.o.map.heightmap().unwrap().data == before);
         // Ohne Live-Vorschau bleibt der Hinweis, das Gelände wird normal gezeigt
         h.st.roads.live = false;
@@ -1203,7 +1202,7 @@ mod tests {
         assert!(!h.o.map.in_stroke());
         let raised = h.o.map.terrain_height_at(0.0, 0.0).unwrap();
         assert!(raised > 0.05, "angehoben: {raised}");
-        assert_eq!(h.o.map.undo_label(), Some("Terrain formen"));
+        assert_eq!(h.o.map.undo_label(), Some("Shape terrain"));
         assert!(h.o.map.selection.is_empty(), "Klicks im Malmodus picken nicht");
         assert!(h.o.map.undo());
         assert_eq!(h.o.map.terrain_height_at(0.0, 0.0), Some(0.0), "ein Strich = ein Undo-Schritt");
@@ -1541,8 +1540,8 @@ mod tests {
     #[test]
     fn blender_z_up_swaps_axis_shortcuts_and_plane_lock() {
         for (z_up_keys, z_axis, y_axis, z_label) in [
-            (false, Vec3::Z, Vec3::Y, "Z (Welt)"),
-            (true, Vec3::Y, Vec3::Z, "Y (Welt)"),
+            (false, Vec3::Z, Vec3::Y, "Z (World)"),
+            (true, Vec3::Y, Vec3::Z, "Y (World)"),
         ] {
             let mut h = Harness::new();
             let a = node(&h.o, "a");
@@ -1676,7 +1675,7 @@ mod tests {
         let t = h.o.map.local_transform(a);
         assert!((t.translation - Vec3::new(3.0, 0.0, 0.0)).abs().max_element() < 1e-2, "{}", t.translation);
         assert_eq!(h.o.map.selection.nodes(), [a], "Klick aufs Gizmo ändert die Auswahl nicht");
-        assert_eq!(h.o.map.undo_label(), Some("Transformieren"));
+        assert_eq!(h.o.map.undo_label(), Some("Transform"));
         assert!(h.o.map.undo());
         assert!(!h.o.map.can_undo(), "genau ein Undo-Schritt");
         assert_eq!(h.o.map.local_transform(a).translation, Vec3::ZERO);
@@ -1838,7 +1837,7 @@ mod tests {
         assert!((after[1] - (before[1] + Vec3::new(2.0, 0.0, 1.0))).length() < 0.05, "{} → {}", before[1], after[1]);
         assert!((after[0] - before[0]).length() < 1e-4 && (after[2] - before[2]).length() < 1e-4, "S und E bleiben");
         assert_eq!(h.o.map.selection.nodes(), [n], "Klick auf den Punkt ändert die Auswahl nicht");
-        assert_eq!(h.o.map.undo_label(), Some("Spline-Punkt verschieben"));
+        assert_eq!(h.o.map.undo_label(), Some("Move spline point"));
         assert!(h.o.map.undo());
         assert_eq!(eps(&h, n), before);
     }
@@ -1856,7 +1855,7 @@ mod tests {
         h.key(egui::Key::Escape);
         assert_eq!(Vec3::from(h.o.map.spline(n).unwrap().points[1]), cv, "Esc stellt wieder her");
         h.button(to, PointerButton::Primary, false);
-        assert_ne!(h.o.map.undo_label(), Some("Spline-Punkt verschieben"), "kein Undo-Schritt nach Abbruch");
+        assert_ne!(h.o.map.undo_label(), Some("Move spline point"), "kein Undo-Schritt nach Abbruch");
     }
 
     /// Wie GE: bei geschlossenen Splines stehen S und E am ersten bzw. letzten CV, keine Gesamtlänge.

@@ -112,8 +112,7 @@ impl Database {
             }
         }
         for ((from, to), count) in counts {
-            log.push(format!(
-                "Katalogregel – {count} Shaderparameter {from} → {to}"
+            log.push(t!("Catalog rule – {count} shader parameters {from} → {to}"
             ));
         }
     }
@@ -162,13 +161,13 @@ impl Catalog {
         if key.ends_with(".storeData.category") {
             return self
                 .groups
-                .get("Shop-Kategorien")
+                .get("Shop categories")
                 .is_some_and(|s| s.contains(new) && !s.contains(old));
         }
         if key.ends_with("#materialTemplateName") {
             let valid = |s: &str| {
                 self.groups
-                    .get("Materialvorlagen")
+                    .get("Material templates")
                     .is_some_and(|g| g.iter().any(|e| e.split_whitespace().next() == Some(s)))
             };
             return valid(new) && !valid(old);
@@ -188,8 +187,7 @@ impl Catalog {
                 }
             }
         }
-        format!(
-            "{} Regeln · {automatic} automatisch · {conflicts} mit Konflikten · {} Shaderzuordnungen",
+        t!("{} rules · {automatic} automatic · {conflicts} with conflicts · {} shader mappings",
             self.rules.entries.len(),self.rules.parameters.values().map(BTreeMap::len).sum::<usize>()
         )
     }
@@ -222,7 +220,7 @@ impl Catalog {
                 };
                 let Some(new) = rule.unanimous().filter(|v| self.approved(&key, &old, v)) else {
                     let msg =
-                        format!("Prüfen – uneindeutige oder unbestätigte Regel für {key} · {old}");
+                        t!("Check – ambiguous or unconfirmed rule for {key} · {old}");
                     if !log.contains(&msg) {
                         log.push(msg);
                     }
@@ -233,8 +231,7 @@ impl Catalog {
                 } else {
                     doc.set_text(id, new);
                 }
-                log.push(format!(
-                    "Katalogregel – {key} · {old} → {new} ({} Belege)",
+                log.push(t!("Catalog rule – {key} · {old} → {new} ({} examples)",
                     rule.targets[new]
                 ));
             }
@@ -268,7 +265,7 @@ pub(super) fn cache_path() -> Option<PathBuf> {
 }
 
 pub(super) fn persist(data: &Path, old: &Path, db: &Database) -> Result<()> {
-    let path = cache_path().ok_or("Cache-Verzeichnis fehlt")?;
+    let path = cache_path().ok_or(t!("Cache directory missing"))?;
     save_json(&path, &(stamp(data)?, stamp(old)?, db))
 }
 

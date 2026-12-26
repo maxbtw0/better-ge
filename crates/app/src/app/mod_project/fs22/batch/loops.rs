@@ -100,21 +100,21 @@ pub(super) fn convert(
         }
         let raw = fs::read(&src)?;
         let Some((roundtrip, _)) = rewrite(&raw, false) else {
-            log.push(format!("Prüfen – unbekannter GLS-Aufbau {name}"));
+            log.push(t!("Check – unknown GLS structure {name}"));
             continue;
         };
         if roundtrip != raw {
-            return Err("GLS-Roundtrip nicht bytegleich".into());
+            return Err(t!("GLS roundtrip is not byte-identical").into());
         }
         let Some((converted, count)) = rewrite(&raw, true) else {
-            log.push(format!("Prüfen – GLS {name} nicht sicher kürzbar"));
+            log.push(t!("Check – GLS {name} cannot be shortened safely"));
             continue;
         };
         if count > 0 {
             if rewrite(&converted, true) != Some((converted.clone(), 0)) {
-                return Err("GLS-Ausgabe ungültig".into());
+                return Err(t!("Invalid GLS output").into());
             }
-            log.push(format!("{name} – {count} zu lange Loops auf vollständige Ogg-Seiten gekürzt. Übergänge im Spiel prüfen."));
+            log.push(t!("{name} – {count} overlong loops shortened to complete Ogg pages. Check the transitions in the game."));
             changes.insert(rel.to_owned(), converted);
         }
     }
@@ -122,13 +122,13 @@ pub(super) fn convert(
 }
 
 pub(super) fn import(raw: &[u8]) -> Result<Vec<u8>> {
-    let (roundtrip, _) = rewrite(raw, false).ok_or("Unbekanntes GLS-Format")?;
+    let (roundtrip, _) = rewrite(raw, false).ok_or(t!("Unknown GLS format"))?;
     if roundtrip != raw {
-        return Err("GLS-Roundtrip nicht bytegleich".into());
+        return Err(t!("GLS roundtrip is not byte-identical").into());
     }
-    let (out, _) = rewrite(raw, true).ok_or("GLS nicht sicher kürzbar")?;
+    let (out, _) = rewrite(raw, true).ok_or(t!("GLS cannot be shortened safely"))?;
     if rewrite(&out, true) != Some((out.clone(), 0)) {
-        return Err("GLS-Ausgabe ungültig".into());
+        return Err(t!("Invalid GLS output").into());
     }
     Ok(out)
 }

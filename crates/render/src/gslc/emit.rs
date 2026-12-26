@@ -63,7 +63,7 @@ impl Ty {
             Ty::Mat(r, c) => format!("mat{c}x{r}f"),
             Ty::Struct(s) => s.clone(),
             Ty::Array(t, n) => format!("array<{}, {n}>", t.wgsl()),
-            Ty::Tex(_) => "Textur".into(),
+            Ty::Tex(_) => t!("Texture").into(),
             Ty::Sampler => "Sampler".into(),
         }
     }
@@ -210,7 +210,7 @@ pub fn coerce(e: E, to: &Ty) -> Result<E, String> {
     if &e.ty == to && !(e.lit && matches!(to, Ty::Num(Sc::F, _))) {
         return Ok(E { lit: false, ..e });
     }
-    let err = || format!("{} kann nicht in {} umgewandelt werden", e.ty.wgsl(), to.wgsl());
+    let err = || t!("{} cannot be converted to {}", e.ty.wgsl(), to.wgsl());
     match (&e.ty, to) {
         (Ty::Num(from, n), Ty::Num(sc, m)) => {
             let (from, n, sc, m) = (*from, *n, *sc, *m);
@@ -273,7 +273,7 @@ fn to_bool(e: E) -> Result<E, String> {
 /// Gemeinsamer Typ zweier Operanden (Skalarart und Dimension), wie HLSL für arithmetische Operatoren.
 fn common(a: &E, b: &E) -> Result<(Sc, u8), String> {
     let (Some(sa), Some(sb)) = (a.ty.scalar(), b.ty.scalar()) else {
-        return Err(format!("Operanden {} und {}", a.ty.wgsl(), b.ty.wgsl()));
+        return Err(t!("Operands {} and {}", a.ty.wgsl(), b.ty.wgsl()));
     };
     let sc = if a.lit && !b.lit && sb != Sc::B {
         sb
@@ -303,7 +303,7 @@ pub fn binary(op: &str, a: E, b: E) -> Result<E, String> {
         "<<" | ">>" => {
             let sa = a.ty.scalar().ok_or("Shift")?;
             if sa == Sc::F || sa == Sc::B {
-                return Err("Shift auf float".into());
+                return Err(t!("Shift on float").into());
             }
             let n = a.ty.dim();
             let target = Ty::Num(if a.lit { Sc::U } else { sa }, n);
@@ -322,14 +322,14 @@ pub fn binary(op: &str, a: E, b: E) -> Result<E, String> {
                 Ok(E::new(format!("({} * {k})", b.s), b.ty))
             }
             (x, y, "+" | "-") if x == y => Ok(E::new(format!("({} {op} {})", a.s, b.s), a.ty)),
-            _ => Err("Komponentenweise Matrixoperation nicht unterstützt".into()),
+            _ => Err(t!("Component-wise matrix operation not supported").into()),
         },
         _ => {
             let (mut sc, n) = common(&a, &b)?;
             let cmp = matches!(op, "<" | ">" | "<=" | ">=" | "==" | "!=");
             let bitwise = matches!(op, "&" | "|" | "^");
             if bitwise && sc == Sc::F {
-                return Err(format!("Operator {op} auf float"));
+                return Err(t!("Operator {op} on float"));
             }
             // Arithmetik auf bool rechnet in HLSL mit int.
             if sc == Sc::B && !bitwise && !matches!(op, "==" | "!=") {
@@ -366,7 +366,7 @@ fn construct(ty: Ty, mut a: Vec<E>) -> Result<E, String> {
                 parts.push(coerce(x, &Ty::Num(*sc, d))?.s);
             }
             if count != *n {
-                return Err(format!("{} mit {count} Komponenten", ty.wgsl()));
+                return Err(t!("{} with {count} components", ty.wgsl()));
             }
             Ok(E::new(format!("{}({})", ty.wgsl(), parts.join(", ")), ty))
         }
@@ -382,17 +382,17 @@ fn construct(ty: Ty, mut a: Vec<E>) -> Result<E, String> {
                     match x.ty {
                         Ty::Mat(r2, c2) if c2 == c => rows.extend((0..r2).map(|i| matrix_row(&x.s, c, &i.to_string()))),
                         Ty::Num(_, n) if n == c => rows.push(coerce(x, &Ty::Num(Sc::F, c))?.s),
-                        t => return Err(format!("{} aus {}", ty.wgsl(), t.wgsl())),
+                        t => return Err(t!("{} from {}", ty.wgsl(), t.wgsl())),
                     }
                 }
                 rows
             };
             if rows.len() != r as usize {
-                return Err(format!("{} mit {} Zeilen", ty.wgsl(), rows.len()));
+                return Err(t!("{} with {} rows", ty.wgsl(), rows.len()));
             }
             Ok(E::new(format!("transpose(mat{r}x{c}f({}))", rows.join(", ")), ty))
         }
-        _ => Err(format!("Konstruktor {}", ty.wgsl())),
+        _ => Err(t!("Constructor {}", ty.wgsl())),
     }
 }
 
@@ -501,7 +501,7 @@ impl<'h> Emitter<'h> {
             return match c {
                 0 => Ok(Ty::Num(sc, r)),
                 _ if sc == Sc::F && r > 1 && c > 1 => Ok(Ty::Mat(r, c)),
-                _ => Err(format!("Typ {name} nicht unterstützt")),
+                _ => Err(t!("Type {name} not supported")),
             };
         }
         Ok(match base {
@@ -510,7 +510,7 @@ impl<'h> Emitter<'h> {
             "texture2DArray" | "Texture2DArray" => Ty::Tex(TexKind::Array),
             "sampler" | "SamplerState" => Ty::Sampler,
             _ if self.structs.contains_key(base) => Ty::Struct(self.struct_wgsl(base)),
-            _ => return Err(format!("Typ {name} nicht unterstützt")),
+            _ => return Err(t!("Type {name} not supported")),
         })
     }
 
@@ -533,7 +533,7 @@ impl<'h> Emitter<'h> {
     fn field(&mut self, strukt: &str, name: &str) -> Result<Ty, String> {
         let gsl = &strukt[2..strukt.len() - 2];
         let f = self.structs[gsl].iter().find(|f| f.name == name).cloned();
-        let f = f.ok_or_else(|| format!("Feld {name} fehlt in {gsl}"))?;
+        let f = f.ok_or_else(|| t!("Field {name} is missing in {gsl}"))?;
         self.used.insert((strukt.to_string(), name.to_string()));
         self.array_type(&f.ty, f.array)
     }
@@ -606,7 +606,7 @@ impl<'h> Emitter<'h> {
                 if let Some(g) = self.global(name)? {
                     return Ok(g);
                 }
-                self.host.global(name).unwrap_or_else(|| Err(format!("Unbekannter Bezeichner {name}")))
+                self.host.global(name).unwrap_or_else(|| Err(t!("Unknown identifier {name}")))
             }
             Expr::Member(base, m) => {
                 let b = self.expr(scope, base)?;
@@ -628,7 +628,7 @@ impl<'h> Emitter<'h> {
                     Ty::Array(t, _) => Ok(E::new(format!("{}[{idx}]", b.s), (**t).clone())),
                     Ty::Num(sc, n) if *n > 1 => Ok(E::new(format!("{}[{idx}]", b.s), Ty::Num(*sc, 1))),
                     Ty::Mat(_, c) => Ok(E::new(matrix_row(&b.s, *c, &idx), Ty::Num(Sc::F, *c))),
-                    t => Err(format!("Index auf {}", t.wgsl())),
+                    t => Err(t!("Index on {}", t.wgsl())),
                 }
             }
             Expr::Cast(ty, inner) => {
@@ -651,7 +651,7 @@ impl<'h> Emitter<'h> {
                         Ok(E::new(format!("(!{})", b.s), b.ty))
                     }
                     "~" => Ok(E::new(format!("(~{})", v.s), v.ty)),
-                    _ => Err(format!("Operator {op}")),
+                    _ => Err(t!("Operator {op}")),
                 }
             }
             Expr::Binary(op, a, b) => {
@@ -666,7 +666,7 @@ impl<'h> Emitter<'h> {
                 if a.ty.scalar().is_none() || b.ty.scalar().is_none() {
                     // Strukturen und Matrizen kennt `select` nicht.
                     if a.ty != b.ty || a.ty.resource() || a.ty == Ty::Void {
-                        return Err(format!("?: mit {} und {}", a.ty.wgsl(), b.ty.wgsl()));
+                        return Err(t!("?: with {} and {}", a.ty.wgsl(), b.ty.wgsl()));
                     }
                     let c = coerce(c, &BOOL)?;
                     let t = self.temp();
@@ -707,7 +707,7 @@ impl<'h> Emitter<'h> {
                 }
                 Ok(last)
             }
-            Expr::List(_) => Err("Initialisierungsliste nur in Deklarationen".into()),
+            Expr::List(_) => Err(t!("Initializer list only in declarations").into()),
             Expr::Call(name, args) => self.call(scope, name, args),
         }
     }
@@ -733,7 +733,7 @@ impl<'h> Emitter<'h> {
                 None => String::new(),
             };
             if !std::mem::replace(&mut self.hoist, outer).is_empty() {
-                return Err(format!("Konstante {name} mit Nebenwirkungen"));
+                return Err(t!("Constant {name} with side effects"));
             }
             self.items.push((w.clone(), format!("var<private> {w}: {}{init};\n", t.wgsl())));
         }
@@ -749,7 +749,7 @@ impl<'h> Emitter<'h> {
         match ty {
             Ty::Array(t, n) => {
                 if list.len() != *n as usize {
-                    return Err(format!("Liste mit {} statt {n} Werten", list.len()));
+                    return Err(t!("List with {} instead of {n} values", list.len()));
                 }
                 let parts = list.iter().map(|x| self.initial(scope, x, t)).collect::<Result<Vec<_>, _>>()?;
                 Ok(format!("{}({})", ty.wgsl(), parts.join(", ")))
@@ -758,7 +758,7 @@ impl<'h> Emitter<'h> {
                 let a = list.iter().map(|x| self.expr(scope, x)).collect::<Result<Vec<_>, _>>()?;
                 Ok(construct(ty.clone(), a)?.s)
             }
-            t => Err(format!("Liste für {}", t.wgsl())),
+            t => Err(t!("List for {}", t.wgsl())),
         }
     }
 
@@ -769,9 +769,9 @@ impl<'h> Emitter<'h> {
                 Ok(E::new(format!("{}.f_{m}", b.s), ty))
             }
             Ty::Num(sc, n) => {
-                let idx = swizzle(m).ok_or_else(|| format!("Zugriff .{m} auf {}", b.ty.wgsl()))?;
+                let idx = swizzle(m).ok_or_else(|| t!("Access .{m} on {}", b.ty.wgsl()))?;
                 if idx.iter().any(|i| *i >= *n as usize) {
-                    return Err(format!("Swizzle .{m} auf {}", b.ty.wgsl()));
+                    return Err(t!("Swizzle .{m} on {}", b.ty.wgsl()));
                 }
                 let ty = Ty::Num(*sc, idx.len() as u8);
                 if *n == 1 {
@@ -781,7 +781,7 @@ impl<'h> Emitter<'h> {
                 let m: String = idx.iter().map(|i| comp(*i)).collect();
                 Ok(E::new(format!("{}.{m}", b.s), ty))
             }
-            t => Err(format!("Zugriff .{m} auf {}", t.wgsl())),
+            t => Err(t!("Access .{m} on {}", t.wgsl())),
         }
     }
 
@@ -806,7 +806,7 @@ impl<'h> Emitter<'h> {
                     (Place::Row(s, r, old), Some(idx)) if idx.iter().all(|i| *i < old.len()) => {
                         Place::Row(s.clone(), r.clone(), idx.iter().map(|i| old[*i]).collect())
                     }
-                    _ => return Err(format!("Zuweisung an .{m} von {}", load(&b).ty.wgsl())),
+                    _ => return Err(t!("Assignment to .{m} of {}", load(&b).ty.wgsl())),
                 }
             }
             Expr::Index(base, i) => {
@@ -820,14 +820,14 @@ impl<'h> Emitter<'h> {
                     }
                     Place::Whole(s, Ty::Mat(_, c)) => Place::Row(s.clone(), i, (0..*c as usize).collect()),
                     Place::Row(s, r, cols) if cols.iter().enumerate().all(|(k, c)| k == *c) => Place::Whole(format!("{s}[{i}][{r}]"), F1),
-                    _ => return Err(format!("Zuweisung an Element von {}", load(&b).ty.wgsl())),
+                    _ => return Err(t!("Assignment to an element of {}", load(&b).ty.wgsl())),
                 }
             }
             Expr::Var(_) => {
                 let v = self.expr(scope, e)?;
                 Place::Whole(v.s, v.ty)
             }
-            _ => return Err("Zuweisung an einen Ausdruck".into()),
+            _ => return Err(t!("Assignment to an expression").into()),
         })
     }
 
@@ -905,7 +905,7 @@ impl<'h> Emitter<'h> {
             return Ok(r);
         }
         let vertex = self.vertex;
-        let r = self.host.call(name, &a, vertex).unwrap_or_else(|| Err(format!("Unbekannte Funktion {name}")))?;
+        let r = self.host.call(name, &a, vertex).unwrap_or_else(|| Err(t!("Unknown function {name}")))?;
         if r.ty == Ty::Void {
             self.hoist.push(format!("{};", r.s));
             return Ok(E::new("", Ty::Void));
@@ -942,7 +942,7 @@ impl<'h> Emitter<'h> {
         }
         let Some((_, func, params)) = best else {
             let types: Vec<String> = values.iter().map(|v| v.ty.wgsl()).collect();
-            return Err(first_err.unwrap_or_else(|| format!("Keine passende Fassung von {name}({})", types.join(", "))));
+            return Err(first_err.unwrap_or_else(|| t!("No matching overload of {name}({})", types.join(", "))));
         };
         let by_ref: Vec<bool> =
             func.params.iter().enumerate().map(|(i, p)| p.out || p.reference && self.mutates(&func, i, 0)).collect();
@@ -993,7 +993,7 @@ impl<'h> Emitter<'h> {
 
     fn emit_function(&mut self, f: &Func, params: &[Ty], by_ref: &[bool], key: Key) -> Result<(String, Ty), String> {
         if self.depth > 32 {
-            return Err(format!("Rekursion in {}", f.name));
+            return Err(t!("Recursion in {}", f.name));
         }
         let ret = self.parse_type(&f.ret)?;
         let mut scope = Scope::new();
@@ -1037,7 +1037,7 @@ impl<'h> Emitter<'h> {
 
     /// Einstiegsfunktion des Basisshaders übersetzen (Parameter per Wert). Ergebnis: WGSL-Name.
     pub fn entry(&mut self, name: &str) -> Result<String, String> {
-        let c = self.lib.get(name).and_then(|c| c.last()).cloned().ok_or_else(|| format!("{name} fehlt im Basisshader"))?;
+        let c = self.lib.get(name).and_then(|c| c.last()).cloned().ok_or_else(|| t!("{name} is missing in the base shader"))?;
         let f = c.func.map_err(|e| format!("{name}: {e}"))?;
         let params = f.params.iter().map(|p| self.parse_type(&p.ty)).collect::<Result<Vec<_>, _>>()?;
         let by_ref = vec![false; params.len()];

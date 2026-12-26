@@ -107,7 +107,7 @@ impl ActiveCamera {
                 match map.set_persp_camera(pos, rot) {
                     Ok(n) => n,
                     Err(e) => {
-                        tracing::warn!("Editor-Kamera konnte nicht angelegt werden: {e}");
+                        tracing::warn!("{}", t!("Could not create editor camera: {e}"));
                         return false;
                     }
                 }
@@ -171,7 +171,7 @@ impl ActiveCamera {
                 map.navigate_camera(node, local, continuous)
             };
             if let Err(e) = result {
-                tracing::warn!("Kamera konnte nicht bewegt werden: {e}");
+                tracing::warn!("{}", t!("Could not move camera: {e}"));
                 *view = old;
                 return true;
             }

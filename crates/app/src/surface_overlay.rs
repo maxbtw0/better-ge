@@ -55,11 +55,11 @@ pub fn edit_line(map: &mut MapDocument, cv: Cv, axis: Axis, insert: bool) {
     if insert {
         s.insert_line(axis, at);
     } else if !s.remove_line(axis, at) {
-        tracing::warn!("Eine Spline-Oberfläche braucht mindestens drei Punkte je Richtung");
+        tracing::warn!("{}", t!("A spline surface needs at least three points per direction"));
         return;
     }
     if let Err(e) = map.set_spline_surface(cv.node, &s) {
-        tracing::error!("Spline-Oberfläche: {e}");
+        tracing::error!("{}", t!("Spline surface: {e}"));
     }
 }
 
@@ -142,7 +142,7 @@ impl SurfaceViewState {
                     if let Some(mut s) = map.spline_surface(d.handle.node).cloned() {
                         s.points[d.handle.index] = d.world_inv.transform_point3(target);
                         if let Err(e) = map.set_spline_surface(d.handle.node, &s) {
-                            tracing::error!("Spline-Oberfläche: {e}");
+                            tracing::error!("{}", t!("Spline surface: {e}"));
                         }
                     }
                 }
@@ -169,7 +169,7 @@ impl SurfaceViewState {
         if pressed && world.determinant().abs() > 1e-12 {
             let num_u = map.spline_surface(cv.node).map_or(0, |s| s.num_u);
             let handle = PointHandle { node: cv.node, index: cv.v * num_u + cv.u, kind: PointKind::Control };
-            map.begin_transaction("Punkt der Spline-Oberfläche verschieben");
+            map.begin_transaction(t!("Move point of the spline surface"));
             self.drag = Some(PointDrag::begin(handle, start, shift, view, p, world));
             (self.press, self.moved) = (p, false);
         }
@@ -253,7 +253,7 @@ mod tests {
         // Klick wählt nur
         assert!(frames(&mut st, &mut m, &view, vec![(none, vec![Event::PointerMoved(a)]), (none, vec![button(a, true)]), (none, vec![button(a, false)])]));
         assert_eq!(st.selected, Some(Cv { node: n, u: 1, v: 1 }));
-        assert_eq!(m.undo_label(), Some("Spline Oberfläche einfügen"), "ein Klick ändert nichts");
+        assert_eq!(m.undo_label(), Some("Insert Spline surface"), "ein Klick ändert nichts");
 
         // Ziehen bleibt in der Waagerechten
         let drag = vec![(none, vec![Event::PointerMoved(a)]), (none, vec![button(a, true)]), (none, vec![Event::PointerMoved(b)]), (none, vec![button(b, false)])];

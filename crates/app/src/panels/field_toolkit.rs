@@ -164,7 +164,7 @@ pub fn ui(
     keys: &Keybinds,
 ) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     let rev = crate::field_overlay::fields_revision(&o.map);
@@ -173,21 +173,21 @@ pub fn ui(
     }
     o.fields_config.ensure(&o.map);
     if let Some(n) = view.created.take() {
-        st.message.0 = Some((true, format!("Feld „{}“ gezeichnet", o.map.name(n))));
+        st.message.0 = Some((true, t!("Field “{}” drawn", o.map.name(n))));
     }
     header(ui, st, o, theme);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        section(ui, "list", format!("{} Felder", icons::LIST_BULLETS), true, |ui| list_section(ui, st, o, theme, requests, keys));
-        section(ui, "create", format!("{} Neues Feld", icons::PLUS_CIRCLE), true, |ui| create_section(ui, st, view, o, keys));
-        section(ui, "convert", format!("{} Alte Felder umwandeln (FS19/FS22)", icons::ARROWS_CLOCKWISE), false, |ui| super::field_convert::ui(ui, &mut view.convert, &mut st.message, o));
+        section(ui, "list", t!("{} Fields", icons::LIST_BULLETS), true, |ui| list_section(ui, st, o, theme, requests, keys));
+        section(ui, "create", t!("{} New field", icons::PLUS_CIRCLE), true, |ui| create_section(ui, st, view, o, keys));
+        section(ui, "convert", t!("{} Convert old fields (FS19/FS22)", icons::ARROWS_CLOCKWISE), false, |ui| super::field_convert::ui(ui, &mut view.convert, &mut st.message, o));
         let tg = targets(st, o);
-        section(ui, "shape", format!("{} Form & Punkte", icons::POLYGON), true, |ui| shape_section(ui, st, o, &tg));
-        section(ui, "names", format!("{} Namen & Reihenfolge", icons::SORT_ASCENDING), false, |ui| names_section(ui, st, o, &tg));
-        section(ui, "paint", format!("{} Karte bemalen", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, view, o, &tg, keys));
-        section(ui, "start", format!("{} Startfrucht & Missionen", icons::PLANT), false, |ui| start_section(ui, st, o, keys));
-        section(ui, "validate", format!("{} Prüfen", icons::CHECK_CIRCLE), false, |ui| validate_section(ui, st, o, theme, requests));
-        section(ui, "display", format!("{} Anzeige im Viewport", icons::EYE), false, |ui| display_section(ui, view, o));
+        section(ui, "shape", t!("{} Shape & points", icons::POLYGON), true, |ui| shape_section(ui, st, o, &tg));
+        section(ui, "names", t!("{} Names & order", icons::SORT_ASCENDING), false, |ui| names_section(ui, st, o, &tg));
+        section(ui, "paint", t!("{} Paint map", icons::PAINT_BRUSH), true, |ui| paint_section(ui, st, view, o, &tg, keys));
+        section(ui, "start", t!("{} Start fruit & missions", icons::PLANT), false, |ui| start_section(ui, st, o, keys));
+        section(ui, "validate", t!("{} Check", icons::CHECK_CIRCLE), false, |ui| validate_section(ui, st, o, theme, requests));
+        section(ui, "display", t!("{} Display in the viewport", icons::EYE), false, |ui| display_section(ui, view, o));
     });
 }
 
@@ -196,14 +196,14 @@ fn header(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme:
     let (n, ha) = st.list.as_ref().map_or((0, 0.0), |(_, r)| (r.len(), r.iter().map(|x| x.ha).sum::<f32>()));
     ui.horizontal(|ui| match o.map.fields_root() {
         Some(r) => {
-            ui.label(RichText::new(format!("{n} Felder · {ha:.2} ha")).strong());
-            ui.label(RichText::new(format!("unter „{}“", o.map.name(r))).weak());
+            ui.label(RichText::new(t!("{n} fields · {ha:.2} ha")).strong());
+            ui.label(RichText::new(t!("under “{}”", o.map.name(r))).weak());
         }
         None => {
-            ui.label(RichText::new(format!("{} Keine Feld-Wurzel in dieser Map", icons::WARNING)).color(theme.warn.c()));
-            if ui.button("Feld-Wurzel erstellen").on_hover_text("Node „fields“ unter „gameplay“ mit onCreate = FieldUtil.onCreate").clicked() {
+            ui.label(RichText::new(t!("{} No field root in this map", icons::WARNING)).color(theme.warn.c()));
+            if ui.button(t!("Create field root")).on_hover_text(t!("Node “fields” under “gameplay” with onCreate = FieldUtil.onCreate")).clicked() {
                 let r = o.map.create_fields_root();
-                st.message.report("Feld-Wurzel", r, |n| format!("„{}“ erstellt", o.map.name(n)));
+                st.message.report(t!("Field root"), r, |n| t!("“{}” created", o.map.name(n)));
             }
         }
     });
@@ -213,7 +213,7 @@ fn header(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme:
 fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>, keys: &Keybinds) {
     let Some((_, list)) = &st.list else { return };
     if list.is_empty() {
-        ui.label(RichText::new("Noch keine Felder – unter „Neues Feld“ zeichnen.").weak());
+        ui.label(RichText::new(t!("No fields yet – draw one under “New field”.")).weak());
         return;
     }
     let selected = o.map.fields_of(o.map.selection.nodes());
@@ -223,14 +223,14 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
     egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
         egui::ScrollArea::vertical().id_salt("field_list").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("field_grid").striped(true).num_columns(6).spacing([14.0, 3.0]).show(ui, |ui| {
-                for h in ["Feld", "Fläche", "Punkte", "Farmland", "Startfrucht", ""] {
+                for h in [t!("Field"), t!("Area"), t!("Points"), t!("Farmland"), t!("Start fruit"), ""] {
                     ui.label(RichText::new(h).weak().small());
                 }
                 ui.end_row();
                 for r in list {
                     let sel = selected.contains(&r.node);
                     let modifier = keys.modifier(Gesture::ToggleSelection).label();
-                    let resp = ui.selectable_label(sel, &r.name).on_hover_text(format!("Klick: auswählen · {modifier}+Klick: hinzufügen · Doppelklick: hinfliegen"));
+                    let resp = ui.selectable_label(sel, &r.name).on_hover_text(t!("Click: select · {modifier}+click: add · double-click: fly to"));
                     if resp.clicked() {
                         clicked = Some((r.node, ui.input(|i| keys.held(Gesture::ToggleSelection, i.modifiers)), false));
                     }
@@ -241,7 +241,7 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
                     ui.label(r.points.to_string());
                     ui.label(r.farmland.map_or("–".into(), |f| f.to_string()));
                     let start = cfg.and_then(|c| c.get(r.index as u32 + 1));
-                    ui.label(start.map_or_else(|| RichText::new("keine").weak(), |s| RichText::new(s.fruit)));
+                    ui.label(start.map_or_else(|| RichText::new(t!("none##fruit")).weak(), |s| RichText::new(s.fruit)));
                     match issue_of(r.node) {
                         Some(Severity::Error) => ui.label(RichText::new(icons::X_CIRCLE).color(theme.error.c())),
                         Some(Severity::Warning) => ui.label(RichText::new(icons::WARNING).color(theme.warn.c())),
@@ -266,24 +266,24 @@ fn list_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, 
     ui.add_space(4.0);
     let n_sel = targets(&FieldToolkitState { all_fields: false, ..Default::default() }, o).len();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Aktionen gelten für").weak());
-        ui.radio_value(&mut st.all_fields, false, format!("Auswahl ({n_sel})"));
-        ui.radio_value(&mut st.all_fields, true, format!("alle Felder ({})", list.len()));
+        ui.label(RichText::new(t!("Actions apply to")).weak());
+        ui.radio_value(&mut st.all_fields, false, t!("Selection ({n_sel})"));
+        ui.radio_value(&mut st.all_fields, true, t!("all fields ({})", list.len()));
     });
 }
 
 fn create_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut FieldViewState, o: &mut OpenMap, keys: &Keybinds) {
     grid(ui, "create", |ui| {
-        row(ui, "Polygon zeichnen", "Punkte per Klick aufs Terrain setzen; der Feld-Node kommt automatisch in die Mitte", |ui| {
+        row(ui, t!("Draw polygon"), t!("Set points by clicking on the terrain; the field node is placed in the center automatically"), |ui| {
             let drawing = view.draw.is_some();
-            let label = if drawing { format!("{} Zeichnen beenden", icons::STOP) } else { format!("{} Feld zeichnen", icons::PENCIL_SIMPLE_LINE) };
+            let label = if drawing { t!("{} Finish drawing", icons::STOP) } else { t!("{} Draw field", icons::PENCIL_SIMPLE_LINE) };
             if ui.selectable_label(drawing, label).clicked() {
                 view.draw = if drawing { None } else { Some(Default::default()) };
                 view.show_fields = true;
             }
         });
-        row(ui, "Standardfeld", "Wie GE „Feld erstellen“: 30 × 30 m, hier an der Blickposition der Kamera", |ui| {
-            if ui.button(format!("{} Quadrat 30 × 30 m", icons::SQUARE)).clicked() {
+        row(ui, t!("Default field"), t!("Like GE “Create field”: 30 × 30 m, here at the point the camera looks at"), |ui| {
+            if ui.button(t!("{} Square 30 × 30 m", icons::SQUARE)).clicked() {
                 let center = o.terrain.as_deref().and_then(|t| crate::field_overlay::ray_terrain(t, &view_ray(o)));
                 let c = center.unwrap_or(Vec3::ZERO);
                 let h = |x: f32, z: f32| o.terrain.as_deref().and_then(|t| t.height_at_world(x, z)).unwrap_or(c.y);
@@ -292,15 +292,14 @@ fn create_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut Fiel
                     .map(|&(dx, dz)| Vec3::new(c.x + dx, h(c.x + dx, c.z + dz), c.z + dz))
                     .collect();
                 let r = o.map.create_field(&pts, c);
-                st.message.report("Feld erstellen", r, |n| format!("„{}“", o.map.name(n)));
+                st.message.report(t!("Create field"), r, |n| format!("„{}“", o.map.name(n)));
             }
         });
     });
     if let Some(d) = &view.draw {
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(format!("Zeichenmodus aktiv – {} Punkt(e) gesetzt", d.points.len())).strong());
-            ui.label(RichText::new(format!(
-                "Linksklick: Punkt setzen · Doppelklick oder {}: fertig · {}: letzten Punkt entfernen · {}: abbrechen",
+            ui.label(RichText::new(t!("Drawing mode active – {} point(s) set", d.points.len())).strong());
+            ui.label(RichText::new(t!("Left click: set point · double-click or {}: finish · {}: remove last point · {}: cancel",
                 keys.text(Command::FieldFinish), keys.text(Command::FieldRemovePoint), keys.text(Command::FieldCancel)
             )).weak());
         });
@@ -323,7 +322,7 @@ fn targets(st: &FieldToolkitState, o: &OpenMap) -> Vec<NodeId> {
 /// Hinweis, wenn keine Zielfelder da sind.
 fn no_targets_hint(ui: &mut egui::Ui, tg: &[NodeId]) -> bool {
     if tg.is_empty() {
-        ui.label(RichText::new("Kein Feld ausgewählt – in der Liste, im Scenegraph oder im Viewport wählen (oder oben „alle Felder“).").weak());
+        ui.label(RichText::new(t!("No field selected – choose one in the list, the scenegraph or the viewport (or “all fields” above).")).weak());
     }
     !tg.is_empty()
 }
@@ -345,38 +344,38 @@ fn shape_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     let hf = move |x: f32, z: f32| terrain.as_deref().and_then(|t| t.height_at_world(x, z));
     ui.add_enabled_ui(has, |ui| {
         grid(ui, "shape", |ui| {
-            row(ui, "Feld-Node (Pivot)", "Lage des Feld-Nodes; die Polygonpunkte bleiben, wo sie sind", |ui| {
-                if ui.button("In die Mitte").on_hover_text("Polygon-Mitte auf dem Terrain").clicked() {
-                    let r = each(o, tg, "Feld-Pivot", &mut |m, t| m.center_field_pivot(t, &hf).map(|_| 1));
-                    st.message.report("Pivot in die Mitte", r, |n| format!("{n} Feld(er)"));
+            row(ui, t!("Field node (pivot)"), t!("Position of the field node; the polygon points stay where they are"), |ui| {
+                if ui.button(t!("To center")).on_hover_text(t!("Polygon center on the terrain")).clicked() {
+                    let r = each(o, tg, t!("Field pivot"), &mut |m, t| m.center_field_pivot(t, &hf).map(|_| 1));
+                    st.message.report(t!("Pivot to center"), r, |n| t!("{n} field(s)"));
                 }
-                if ui.button("Auf Punkt 1").on_hover_text("GE „Feld-Pivot anpassen“").clicked() {
-                    let r = each(o, tg, "Feld-Pivot", &mut |m, t| m.adjust_field_pivot(t).map(|_| 1));
-                    st.message.report("Pivot auf Punkt 1", r, |n| format!("{n} Feld(er)"));
-                }
-            });
-            row(ui, "Polygonpunkte", "", |ui| {
-                if ui.button("Aufs Terrain setzen").on_hover_text("Höhe jedes Punkts = Terrainhöhe (GE „am Gelände ausrichten“)").clicked() {
-                    let r = each(o, tg, "Punkte ausrichten", &mut |m, t| m.align_field_points(t, &hf));
-                    st.message.report("Punkte aufs Terrain", r, |n| format!("{n} Punkte verschoben"));
-                }
-                if ui.button("Neu nummerieren").on_hover_text("point1 … pointN in Polygonreihenfolge").clicked() {
-                    let r = each(o, tg, "Punkte umbenennen", &mut |m, t| m.rename_field_points(t));
-                    st.message.report("Punkte nummerieren", r, |n| format!("{n} umbenannt"));
+                if ui.button(t!("To point 1")).on_hover_text(t!("GE “Adjust field pivot”")).clicked() {
+                    let r = each(o, tg, t!("Field pivot"), &mut |m, t| m.adjust_field_pivot(t).map(|_| 1));
+                    st.message.report(t!("Pivot to point 1"), r, |n| t!("{n} field(s)"));
                 }
             });
-            row(ui, "Vereinfachen", "Entfernt Punkte, deren Dreieck mit den Nachbarn kleiner als die Schwelle ist (Visvalingam-Whyatt)", |ui| {
-                ui.add(egui::DragValue::new(&mut st.simplify_threshold).range(0.1..=500.0).speed(0.1).prefix("Schwelle ").suffix(" m²"));
+            row(ui, t!("Polygon points"), "", |ui| {
+                if ui.button(t!("Place on terrain")).on_hover_text(t!("Height of each point = terrain height (GE “align to terrain”)")).clicked() {
+                    let r = each(o, tg, t!("Align points"), &mut |m, t| m.align_field_points(t, &hf));
+                    st.message.report(t!("Points to terrain"), r, |n| t!("{n} points moved"));
+                }
+                if ui.button(t!("Renumber")).on_hover_text(t!("point1 … pointN in polygon order")).clicked() {
+                    let r = each(o, tg, t!("Rename points"), &mut |m, t| m.rename_field_points(t));
+                    st.message.report(t!("Number points"), r, |n| t!("{n} renamed"));
+                }
+            });
+            row(ui, t!("Simplify"), t!("Removes points whose triangle with their neighbors is smaller than the threshold (Visvalingam-Whyatt)"), |ui| {
+                ui.add(egui::DragValue::new(&mut st.simplify_threshold).range(0.1..=500.0).speed(0.1).prefix(t!("Threshold ")).suffix(" m²"));
                 let thr = st.simplify_threshold;
-                if ui.button("Vereinfachen").clicked() {
-                    let r = each(o, tg, "Punkte vereinfachen", &mut |m, t| m.simplify_field_points(t, thr, &hf));
-                    st.message.report("Vereinfachen", r, |n| format!("{n} Punkte entfernt"));
+                if ui.button(t!("Simplify")).clicked() {
+                    let r = each(o, tg, t!("Simplify points"), &mut |m, t| m.simplify_field_points(t, thr, &hf));
+                    st.message.report(t!("Simplify"), r, |n| t!("{n} points removed"));
                 }
             });
-            row(ui, "Notiz", "Note am nameIndicator: „Name / x.xx ha“", |ui| {
-                if ui.button("Name und Fläche aktualisieren").clicked() {
-                    let r = each(o, tg, "Notizen", &mut |m, t| m.update_field_note(t).map(usize::from));
-                    st.message.report("Notizen", r, |n| format!("{n} geändert"));
+            row(ui, t!("Note##text"), t!("Note on the nameIndicator: “Name / x.xx ha”"), |ui| {
+                if ui.button(t!("Update name and area")).clicked() {
+                    let r = each(o, tg, t!("Notes"), &mut |m, t| m.update_field_note(t).map(usize::from));
+                    st.message.report(t!("Notes"), r, |n| t!("{n} changed"));
                 }
             });
         });
@@ -385,18 +384,18 @@ fn shape_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
 
 fn names_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, tg: &[NodeId]) {
     grid(ui, "names", |ui| {
-        row(ui, "Umbenennen", "GE „Felder umbenennen“: fieldNN = Farmland-ID in der Polygon-Mitte", |ui| {
-            if ui.add_enabled(!tg.is_empty(), egui::Button::new("Nach Farmland-ID")).clicked() {
+        row(ui, t!("Rename"), t!("GE “Rename fields”: fieldNN = farmland ID at the polygon center"), |ui| {
+            if ui.add_enabled(!tg.is_empty(), egui::Button::new(t!("By farmland ID"))).clicked() {
                 let r = o.map.rename_fields_by_farmland(tg);
-                st.message.report("Umbenennen", r, |n| format!("{n} Feld(er) umbenannt"));
+                st.message.report(t!("Rename"), r, |n| t!("{n} field(s) renamed"));
             }
         });
-        row(ui, "Sortieren", "Immer alle Felder: Leserichtung (Zeilen nach z, darin nach x), Namen field01…, Reihenfolge; Farmland-IDs werden passend umnummeriert", |ui| {
-            if ui.button("Alle Felder sortieren").clicked() {
+        row(ui, t!("Sort"), t!("Always all fields: reading order (rows by z, then by x), names field01…, order; farmland IDs are renumbered to match"), |ui| {
+            if ui.button(t!("Sort all fields")).clicked() {
                 let r = o.map.sort_fields(st.sort_highest_z_first);
-                st.message.report("Sortieren", r, |n| format!("{n} Felder"));
+                st.message.report(t!("Sort"), r, |n| t!("{n} fields"));
             }
-            ui.checkbox(&mut st.sort_highest_z_first, "erste Zeile = größtes z");
+            ui.checkbox(&mut st.sort_highest_z_first, t!("first row = largest z"));
         });
     });
 }
@@ -415,51 +414,50 @@ fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut Field
     };
     ui.add_enabled_ui(has, |ui| {
         grid(ui, "paint", |ui| {
-            row(ui, "Boden", "GroundType im Polygon (terrainDetail), optional mit Bearbeitungsrichtung (GroundAngle). Sichtbar im Viewport (Ansicht → Feldboden) und nach dem Speichern im GE.", |ui| {
+            row(ui, t!("Ground"), t!("GroundType in the polygon (terrainDetail), optionally with working direction (GroundAngle). Visible in the viewport (View → Field ground) and in GE after saving."), |ui| {
                 let cur = options.iter().find(|x| x.0 == st.ground_value).map_or(st.ground_value.to_string(), |x| x.1.clone());
                 egui::ComboBox::from_id_salt("ground_value").selected_text(cur).show_ui(ui, |ui| {
                     for (v, n) in &options {
                         ui.selectable_value(&mut st.ground_value, *v, format!("{v} {n}"));
                     }
                 });
-                let cur_angle = st.ground_angle.map_or("Richtung unverändert".to_string(), &angle_label);
+                let cur_angle = st.ground_angle.map_or(t!("Direction unchanged").to_string(), &angle_label);
                 egui::ComboBox::from_id_salt("ground_angle").selected_text(cur_angle).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.ground_angle, None, "Richtung unverändert");
+                    ui.selectable_value(&mut st.ground_angle, None, t!("Direction unchanged"));
                     for v in 0..(1u32 << angle_bits) {
                         ui.selectable_value(&mut st.ground_angle, Some(v), angle_label(v));
                     }
                 })
                 .response
-                .on_hover_text("Drehung der Bodentextur (Furchen-/Fahrrichtung), Kanäle der Gruppe GroundAngle");
-                if ui.button("Malen").on_hover_text("GE „Felder neu malen“").clicked() {
+                .on_hover_text(t!("Rotation of the ground texture (furrow/driving direction), channels of the group GroundAngle"));
+                if ui.button(t!("Paint")).on_hover_text(t!("GE “Repaint fields”")).clicked() {
                     let r = o.map.paint_field_ground_with_angle(tg, st.ground_value, st.ground_angle);
-                    st.message.report("Boden malen", r, |p| format!("{} px gesetzt", p.pixels));
+                    st.message.report(t!("Paint ground"), r, |p| t!("{} px set", p.pixels));
                 }
-                if ui.button("Löschen").on_hover_text("GroundType = 0 (GE „Felder löschen“)").clicked() {
+                if ui.button(t!("Delete")).on_hover_text(t!("GroundType = 0 (GE “Clear fields”)")).clicked() {
                     let r = o.map.paint_field_ground(tg, 0);
-                    st.message.report("Boden löschen", r, |p| format!("{} px gelöscht", p.pixels));
+                    st.message.report(t!("Clear ground"), r, |p| t!("{} px cleared", p.pixels));
                 }
             });
-            row(ui, "Foliage", "Alle FoliageMultiLayer im Polygon leeren: Früchte, Wiese, Büsche, Unkraut, Steine … (Boden bleibt)", |ui| {
-                if ui.button(format!("{} Clear Foliage", icons::BROOM)).clicked() {
+            row(ui, t!("Foliage"), t!("Clear all FoliageMultiLayers in the polygon: fruits, meadow, bushes, weeds, stones … (ground stays)"), |ui| {
+                if ui.button(t!("{} Clear Foliage", icons::BROOM)).clicked() {
                     let r = o.map.clear_field_foliage(tg);
-                    st.message.report("Clear Foliage", r, |p| reports_text(&p));
+                    st.message.report(t!("Clear Foliage"), r, |p| reports_text(&p));
                 }
             });
-            row(ui, "Ackerland", "GE „Felder in Ackerland verwandeln“: farmlands = Position des Felds + 1", |ui| {
-                if ui.button("Farmland malen").clicked() {
+            row(ui, t!("Farmland##ground"), t!("GE “Turn fields into farmland”: farmlands = position of the field + 1"), |ui| {
+                if ui.button(t!("Paint farmland")).clicked() {
                     let r = o.map.paint_field_farmlands(tg);
                     if r.is_ok() {
                         // Farmlands sind nur über die Anzeige sichtbar → einschalten
                         view.show_farmlands = true;
                     }
-                    st.message.report("Farmland malen", r, |p| format!("{} px – Farmland-Anzeige eingeschaltet", p.pixels));
+                    st.message.report(t!("Paint farmland"), r, |p| t!("{} px – farmland display turned on", p.pixels));
                 }
             });
         });
     });
-    ui.label(RichText::new(format!(
-        "Änderungen landen in den Density Maps. {} speichert, {} macht sie rückgängig.",
+    ui.label(RichText::new(t!("Changes go into the density maps. {} saves, {} undoes them.",
         keys.text(Command::Save), keys.text(Command::Undo)
     )).weak().small());
 }
@@ -467,8 +465,8 @@ fn paint_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, view: &mut Field
 fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, keys: &Keybinds) {
     let cs = &mut o.fields_config;
     if cs.config.is_none() {
-        ui.label(RichText::new(cs.error.clone().unwrap_or_else(|| "Keine Map-XML mit <fields filename=…> neben der i3d gefunden.".into())).weak());
-        if ui.button("fields.xml wählen…").clicked() {
+        ui.label(RichText::new(cs.error.clone().unwrap_or_else(|| t!("No map XML with <fields filename=…> found next to the i3d.").into())).weak());
+        if ui.button(t!("Choose fields.xml…")).clicked() {
             if let Some(p) = crate::file_dialog::FileDialog::new().add_filter("fields.xml", &["xml"]).pick_file() {
                 match FieldsConfig::load(&p) {
                     Ok(c) => cs.config = Some(c),
@@ -481,7 +479,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     let sel = o.map.fields_of(o.map.selection.nodes());
     let set = o.map.field_set();
     let Some(field) = sel.first().and_then(|&n| set.by_node(n)) else {
-        ui.label(RichText::new("Ein Feld auswählen. Ohne Eintrag hat ein Feld keine Startfrucht (Standard).").weak());
+        ui.label(RichText::new(t!("Select a field. Without an entry a field has no start fruit (default).")).weak());
         return;
     };
     let id = field.index as u32 + 1;
@@ -499,17 +497,17 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
     let mut grass = attr("missionOnlyGrass").as_deref() == Some("true");
     let (mut set_angle, mut set_allowed, mut set_grass) = (false, false, false);
     grid(ui, "start", |ui| {
-        row(ui, "Feld", "fieldId = Position unter der Feld-Wurzel + 1 [Hypothese]", |ui| {
+        row(ui, t!("Field"), t!("fieldId = position under the field root + 1 [hypothesis]"), |ui| {
             ui.label(RichText::new(&field.name).strong());
             ui.label(RichText::new(format!("fieldId {id}")).weak());
         });
-        row(ui, "Startfrucht", "Steht in der fields.xml", |ui| {
-            let fruit_text = next.as_ref().map_or("keine".to_string(), |s| s.fruit.clone());
+        row(ui, t!("Start fruit"), t!("Is in the fields.xml"), |ui| {
+            let fruit_text = next.as_ref().map_or(t!("none##fruit").to_string(), |s| s.fruit.clone());
             egui::ComboBox::from_id_salt("start_fruit").selected_text(fruit_text).height(320.0).show_ui(ui, |ui| {
-                if ui.selectable_label(next.is_none(), "keine").clicked() {
+                if ui.selectable_label(next.is_none(), t!("none##fruit")).clicked() {
                     next = None;
                 }
-                if ui.selectable_label(next.as_ref().is_some_and(|s| s.fruit == "UNKNOWN"), "UNKNOWN (nur Boden)").clicked() {
+                if ui.selectable_label(next.as_ref().is_some_and(|s| s.fruit == "UNKNOWN"), t!("UNKNOWN (ground only)")).clicked() {
                     next = Some(FieldStart { fruit: "UNKNOWN".into(), growth_state: None, ground: next.as_ref().and_then(|s| s.ground.clone()).or(Some("PLOWED".into())) });
                 }
                 for f in &fruits {
@@ -523,7 +521,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
         if let Some(s) = &mut next {
             if s.fruit != "UNKNOWN" {
                 let states = fruits.iter().find(|f| f.name == s.fruit).map(|f| f.states.clone()).unwrap_or_default();
-                row(ui, "Wachstum", "", |ui| {
+                row(ui, t!("Growth"), "", |ui| {
                     egui::ComboBox::from_id_salt("start_state").selected_text(s.growth_state.clone().unwrap_or_else(|| "–".into())).show_ui(ui, |ui| {
                         for g in &states {
                             ui.selectable_value(&mut s.growth_state, Some(g.clone()), g);
@@ -531,7 +529,7 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
                     });
                 });
             }
-            row(ui, "Boden", "", |ui| {
+            row(ui, t!("Ground"), "", |ui| {
                 egui::ComboBox::from_id_salt("start_ground").selected_text(s.ground.clone().unwrap_or_else(|| "–".into())).show_ui(ui, |ui| {
                     ui.selectable_value(&mut s.ground, None, "–");
                     for g in GROUND_TYPES {
@@ -540,60 +538,60 @@ fn start_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap,
                 });
             });
         }
-        row(ui, "Feldwinkel", "UserAttribute angle", |ui| {
+        row(ui, t!("Field angle"), t!("UserAttribute angle"), |ui| {
             set_angle = ui.add(egui::DragValue::new(&mut angle).range(0..=360).suffix("°")).changed();
         });
-        row(ui, "Missionen", "UserAttributes missionAllowed / missionOnlyGrass", |ui| {
-            set_allowed = ui.checkbox(&mut allowed, "erlaubt").changed();
-            set_grass = ui.checkbox(&mut grass, "nur Gras").changed();
+        row(ui, t!("Missions"), "UserAttributes missionAllowed / missionOnlyGrass", |ui| {
+            set_allowed = ui.checkbox(&mut allowed, t!("allowed")).changed();
+            set_grass = ui.checkbox(&mut grass, t!("grass only")).changed();
         });
     });
     if next != cur {
         let r = config.set(id, next.as_ref());
-        st.message.report("Startfrucht", r, |_| format!("{} → {}", field.name, next.as_ref().map_or("keine".into(), |s| s.fruit.clone())));
+        st.message.report(t!("Start fruit"), r, |_| format!("{} → {}", field.name, next.as_ref().map_or(t!("none##fruit").into(), |s| s.fruit.clone())));
     }
     let dirty = config.dirty;
     let node = field.node;
     if set_angle {
         let r = o.map.set_field_attribute(node, "angle", "integer", &angle.to_string());
-        st.message.report("Feldwinkel", r, |_| angle.to_string());
+        st.message.report(t!("Field angle"), r, |_| angle.to_string());
     }
     if set_allowed {
         let r = o.map.set_field_attribute(node, "missionAllowed", "boolean", &allowed.to_string());
-        st.message.report("Missionen erlaubt", r, |_| allowed.to_string());
+        st.message.report(t!("Missions allowed"), r, |_| allowed.to_string());
     }
     if set_grass {
         let r = o.map.set_field_attribute(node, "missionOnlyGrass", "boolean", &grass.to_string());
-        st.message.report("nur Gras-Missionen", r, |_| grass.to_string());
+        st.message.report(t!("grass missions only"), r, |_| grass.to_string());
     }
-    let note = if dirty { format!("{path} – geändert, wird mit {} gespeichert", keys.text(Command::Save)) } else { path };
+    let note = if dirty { t!("{path} – changed, saved with {}", keys.text(Command::Save)) } else { path };
     ui.label(RichText::new(note).weak().small());
 }
 
 fn validate_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     ui.horizontal(|ui| {
-        let what = if st.all_fields { "alle Felder" } else { "Auswahl" };
-        if ui.button(format!("{} Validieren ({what})", icons::CHECK_CIRCLE)).on_hover_text("Polygon, Farmland-Zuordnung, Überschneidung mit fremden Farmlands, Namen").clicked() {
+        let what = if st.all_fields { t!("all fields") } else { t!("Selection") };
+        if ui.button(t!("{} Validate ({what})", icons::CHECK_CIRCLE)).on_hover_text(t!("Polygon, farmland assignment, overlap with other farmlands, names")).clicked() {
             let tg = (!st.all_fields).then(|| targets(st, o));
             match o.map.validate_fields(tg.as_deref()) {
                 Ok(i) => {
                     let errors = i.iter().filter(|x| x.severity == Severity::Error).count();
                     let warnings = i.iter().filter(|x| x.severity == Severity::Warning).count();
-                    let msg = format!("{errors} Fehler, {warnings} Warnungen, {} Hinweise", i.len() - errors - warnings);
-                    tracing::info!(success = errors == 0, "Feldvalidierung: {msg}");
-                    st.message.0 = Some((errors == 0, format!("Validierung: {msg}")));
+                    let msg = t!("{errors} errors, {warnings} warnings, {} notes", i.len() - errors - warnings);
+                    tracing::info!(success = errors == 0, "{}", t!("Field validation: {msg}"));
+                    st.message.0 = Some((errors == 0, t!("Validation: {msg}")));
                     st.issues = i;
                     st.issues_revision = Some(o.map.revision());
                 }
-                Err(e) => st.message.fail(format!("Validierung: {e}")),
+                Err(e) => st.message.fail(t!("Validation: {e}")),
             }
         }
         if st.issues_revision.is_some_and(|r| r != o.map.revision()) {
-            ui.label(RichText::new("veraltet").weak()).on_hover_text("Map seit der Prüfung geändert");
+            ui.label(RichText::new("veraltet").weak()).on_hover_text(t!("Map changed since the check"));
         }
     });
     if st.issues_revision.is_some() && st.issues.is_empty() {
-        ui.label(RichText::new(format!("{} Keine Probleme gefunden", icons::CHECK)).weak());
+        ui.label(RichText::new(t!("{} No problems found", icons::CHECK)).weak());
     }
     let mut action: Option<(NodeId, IssueKind)> = None;
     let mut select: Option<NodeId> = None;
@@ -605,15 +603,15 @@ fn validate_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenM
                 Severity::Info => (icons::INFO, theme.text.c().gamma_multiply(0.6)),
             };
             ui.label(RichText::new(icon).color(c));
-            if ui.link(&i.text).on_hover_text("Auswählen und hinfliegen").clicked() {
+            if ui.link(&i.text).on_hover_text(t!("Select and fly to")).clicked() {
                 select = Some(match i.kind {
                     IssueKind::DuplicatePoint { point } => point,
                     _ => i.field,
                 });
             }
             let fix = match i.kind {
-                IssueKind::TooDense { .. } => Some("Vereinfachen"),
-                IssueKind::NodeOutsidePolygon => Some("Node in die Mitte"),
+                IssueKind::TooDense { .. } => Some(t!("Simplify")),
+                IssueKind::NodeOutsidePolygon => Some(t!("Node to center")),
                 _ => None,
             };
             if let Some(label) = fix {
@@ -633,11 +631,11 @@ fn validate_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenM
         match kind {
             IssueKind::TooDense { .. } => {
                 let r = o.map.simplify_field_points(f, st.simplify_threshold, &hf);
-                st.message.report("Punkte vereinfachen", r, |n| format!("{n} Punkte entfernt"));
+                st.message.report(t!("Simplify points"), r, |n| t!("{n} points removed"));
             }
             _ => {
                 let r = o.map.center_field_pivot(f, &hf);
-                st.message.report("Node in die Mitte", r, |_| "verschoben".into());
+                st.message.report(t!("Node to center"), r, |_| t!("moved").into());
             }
         }
         st.issues.retain(|i| !(i.field == f && i.kind == kind));
@@ -646,22 +644,22 @@ fn validate_section(ui: &mut egui::Ui, st: &mut FieldToolkitState, o: &mut OpenM
 
 fn display_section(ui: &mut egui::Ui, view: &mut FieldViewState, o: &mut OpenMap) {
     grid(ui, "display", |ui| {
-        row(ui, "Felder", "Fläche, Umriss, Punkte, Name und ha", |ui| {
-            ui.checkbox(&mut view.show_fields, "anzeigen");
-            ui.add_enabled(view.show_fields, egui::Checkbox::new(&mut view.show_safety_frame, "3-m-Sicherheitsrand"));
+        row(ui, t!("Fields"), t!("Area, outline, points, name and ha"), |ui| {
+            ui.checkbox(&mut view.show_fields, t!("show"));
+            ui.add_enabled(view.show_fields, egui::Checkbox::new(&mut view.show_safety_frame, t!("3 m safety margin")));
         });
-        row(ui, "Farmlands", "Farmland-IDs als Farbflächen auf der ganzen Map", |ui| {
-            if ui.checkbox(&mut view.show_farmlands, "anzeigen").changed() && view.show_farmlands {
+        row(ui, t!("Farmlands"), t!("Farmland IDs as colored areas on the whole map"), |ui| {
+            if ui.checkbox(&mut view.show_farmlands, t!("show")).changed() && view.show_farmlands {
                 if let Some(d) = o.map.plane_def_by_name(FARMLAND_LAYER) {
                     if let Err(e) = o.map.load_plane(d.file_id) {
-                        tracing::error!("farmlands laden: {e}");
+                        tracing::error!("{}", t!("Load farmlands: {e}"));
                     }
                 }
             }
         });
     });
     ui.label(
-        RichText::new("Das Overlay ist nur sichtbar, solange dieses Fenster offen ist. Klick auf einen Polygonpunkt wählt den Punkt (dann mit dem Gizmo verschieben), Klick auf den Feldnamen wählt das Feld.")
+        RichText::new(t!("The overlay is only visible while this window is open. Clicking a polygon point selects the point (then move it with the gizmo), clicking the field name selects the field."))
             .weak()
             .small(),
     );
@@ -712,7 +710,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("Quadrat 30") => Some(t.visual_bounding_rect().center()),
+                egui::Shape::Text(t) if t.galley.text().contains("Square 30") => Some(t.visual_bounding_rect().center()),
                 _ => None,
             })
             .expect("Schaltfläche Quadrat");

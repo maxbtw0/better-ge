@@ -13,7 +13,7 @@ fn build(
     let pipelines = build_mesh_shaders(input, source, terrain, cache);
     let error = pollster::block_on(internal.pop()).or(pollster::block_on(validation.pop()));
     if let Some(error) = error {
-        tracing::warn!("GSL-Programm abgelehnt: {error}");
+        tracing::warn!("{}", t!("GSL program rejected: {error}"));
         return None;
     }
     Some(pipelines)

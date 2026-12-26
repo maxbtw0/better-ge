@@ -609,16 +609,16 @@ impl RefLibrary {
         self.files[i].state = match done.result {
             Err(e) => {
                 if path.is_file() {
-                    tracing::warn!("Referenz {} nicht ladbar: {e}", path.display());
+                    tracing::warn!("{}", t!("Reference {} could not be loaded: {e}", path.display()));
                     RefState::Failed(e)
                 } else {
-                    tracing::warn!("Referenz fehlt: {}", path.display());
+                    tracing::warn!("{}", t!("Reference missing: {}", path.display()));
                     RefState::Missing
                 }
             }
             Ok(data) => match upload(&data.geometry) {
                 Err(e) => {
-                    tracing::warn!("Referenz {}: {e}", path.display());
+                    tracing::warn!("{}", t!("Reference {}: {e}", path.display()));
                     RefState::Failed(e)
                 }
                 Ok(mesh_base) => {
@@ -701,10 +701,10 @@ impl RefLibrary {
                 cut = true;
                 if self.warned_cycles.insert((i, j)) {
                     tracing::warn!(
-                        "Zyklische Referenz: {} → {} (übersprungen)",
+                        "{}", t!("Cyclic reference: {} → {} (skipped)",
                         self.files[i].path.display(),
                         self.files[j].path.display()
-                    );
+                    ));
                 }
                 continue;
             }
@@ -1163,10 +1163,10 @@ pub(crate) mod tests {
         let map = map_with_refs(&dir);
         let r1 = map.find_by_name("r1").unwrap();
         let (file, state) = crate::panels::attributes::reference_status(&map, r1, None);
-        assert_eq!((file.as_str(), state.as_str()), ("prop.i3d", "nicht angefordert"));
+        assert_eq!((file.as_str(), state.as_str()), ("prop.i3d", "not requested"));
         let l = loaded_lib(&map);
         let (_, state) = crate::panels::attributes::reference_status(&map, r1, Some(&l));
-        assert!(state.starts_with("geladen – 3 Nodes, 1 Meshes, 2 Instanzen"), "{state}");
+        assert!(state.starts_with("loaded – 3 nodes, 1 meshes, 2 instances"), "{state}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

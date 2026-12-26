@@ -12,7 +12,7 @@ pub fn delete_selection(map: &mut MapDocument) -> Result<usize, SceneError> {
         return Ok(0);
     }
     let n = nodes.len();
-    map.execute_all("Löschen", nodes.into_iter().map(|node| Command::DeleteNode { node }))?;
+    map.execute_all(t!("Delete"), nodes.into_iter().map(|node| Command::DeleteNode { node }))?;
     map.selection.clear();
     Ok(n)
 }
@@ -25,7 +25,7 @@ pub fn duplicate_selection(map: &mut MapDocument) -> Result<(), SceneError> {
     let roots = map.top_level(map.selection.nodes());
     let clipboard = map.copy_subtrees(&roots)?;
     let targets: Vec<_> = roots.iter().map(|&n| (map.parent(n), Some(n))).collect();
-    let created = map.insert_copies("Duplizieren", &clipboard, &targets)?;
+    let created = map.insert_copies(t!("Duplicate"), &clipboard, &targets)?;
     if !created.is_empty() {
         map.selection.set(created);
     }
@@ -37,7 +37,7 @@ pub fn paste_nodes(map: &mut MapDocument, clipboard: &SceneClipboard) -> Result<
     let parent = sibling.and_then(|n| map.parent(n));
     // Beim Einfügen den Block in der Zwischenablagen-Reihenfolge platzieren.
     let targets = vec![(parent, None); clipboard.len()];
-    let created = map.insert_copies("Einfügen", clipboard, &targets)?;
+    let created = map.insert_copies(t!("Insert"), clipboard, &targets)?;
     if !created.is_empty() {
         map.selection.set(created);
     }
@@ -48,7 +48,7 @@ pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
     let nodes = map.top_level(map.selection.nodes());
     let visible: Vec<_> = nodes.into_iter().filter(|&node| map.is_visible(node)).collect();
     if !visible.is_empty() {
-        map.execute_all("Ausblenden", visible.into_iter().map(|node| Command::SetVisibility { node, visible: false }))?;
+        map.execute_all(t!("Hide"), visible.into_iter().map(|node| Command::SetVisibility { node, visible: false }))?;
     }
     // Ausgewählte unsichtbare Objekte würden weiterhin hervorgehoben.
     map.selection.clear();
@@ -59,7 +59,7 @@ pub fn hide_selection(map: &mut MapDocument) -> Result<(), SceneError> {
 pub fn show_selection(map: &mut MapDocument) -> Result<(), SceneError> {
     let hidden: Vec<NodeId> = map.selection.nodes().iter().copied().filter(|&n| map.is_node(n) && !map.own_visibility(n)).collect();
     if !hidden.is_empty() {
-        map.execute_all("Einblenden", hidden.into_iter().map(|node| Command::SetVisibility { node, visible: true }))?;
+        map.execute_all(t!("Show"), hidden.into_iter().map(|node| Command::SetVisibility { node, visible: true }))?;
     }
     Ok(())
 }
@@ -68,7 +68,7 @@ pub fn show_selection(map: &mut MapDocument) -> Result<(), SceneError> {
 pub fn show_with_children(map: &mut MapDocument, nodes: &[NodeId]) -> Result<usize, SceneError> {
     let hidden: Vec<NodeId> = map.top_level(nodes).into_iter().flat_map(|n| map.subtree(n)).copied().filter(|&n| !map.own_visibility(n)).collect();
     if !hidden.is_empty() {
-        map.execute_all("Mit Kindern einblenden", hidden.iter().map(|&node| Command::SetVisibility { node, visible: true }))?;
+        map.execute_all(t!("Show with children"), hidden.iter().map(|&node| Command::SetVisibility { node, visible: true }))?;
     }
     Ok(hidden.len())
 }
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(map.top_level(map.selection.nodes()), vec![lod]);
         assert_eq!(delete_selection(&mut map).unwrap(), 1);
         assert!(!map.is_node(l0) && map.selection.is_empty());
-        assert_eq!(map.undo_label(), Some("Löschen"));
+        assert_eq!(map.undo_label(), Some("Delete"));
         let a = map.find_by_name("a").unwrap();
         assert!(rename(&mut map, a, "b").unwrap());
         assert!(!rename(&mut map, a, "b").unwrap(), "gleicher Name = kein Schritt");
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(map.parent(pasted), Some(copy));
         assert_eq!(map.name(pasted), "gruppe");
         assert_eq!(map.user_attributes(map.children(pasted)[1])[0].value, "a&b");
-        assert_eq!(map.undo_label(), Some("Einfügen"));
+        assert_eq!(map.undo_label(), Some("Insert"));
         assert!(map.undo());
         assert!(!map.is_node(pasted));
     }

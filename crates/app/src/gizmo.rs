@@ -52,10 +52,10 @@ impl GizmoMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            GizmoMode::All => "Alles",
-            GizmoMode::Translate => "Verschieben",
-            GizmoMode::Rotate => "Drehen",
-            GizmoMode::Scale => "Skalieren",
+            GizmoMode::All => t!("Everything"),
+            GizmoMode::Translate => t!("Move"),
+            GizmoMode::Rotate => t!("Rotate"),
+            GizmoMode::Scale => t!("Scale##verb"),
         }
     }
 
@@ -81,8 +81,8 @@ pub enum GizmoSpace {
 impl GizmoSpace {
     pub fn label(self) -> &'static str {
         match self {
-            GizmoSpace::Local => "Objekt",
-            GizmoSpace::World => "Welt",
+            GizmoSpace::Local => t!("Object"),
+            GizmoSpace::World => t!("World"),
         }
     }
 }

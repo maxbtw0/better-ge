@@ -37,11 +37,11 @@ impl BrushTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            BrushTab::Height => "Höhe",
-            BrushTab::Texture => "Textur",
-            BrushTab::Foliage => "Foliage",
-            BrushTab::Info => "Info",
-            BrushTab::Placement => "Prozedural",
+            BrushTab::Height => t!("Height"),
+            BrushTab::Texture => t!("Texture"),
+            BrushTab::Foliage => t!("Foliage"),
+            BrushTab::Info => t!("Info"),
+            BrushTab::Placement => t!("Procedural"),
         }
     }
 
@@ -53,11 +53,11 @@ impl BrushTab {
     /// Bezeichnung des Undo-Schritts.
     fn stroke_label(self) -> &'static str {
         match self {
-            BrushTab::Height => "Terrain formen",
-            BrushTab::Texture => "Textur malen",
-            BrushTab::Foliage => "Foliage malen",
-            BrushTab::Info => "Info-Layer malen",
-            BrushTab::Placement => "Prozedurale Platzierung",
+            BrushTab::Height => t!("Shape terrain"),
+            BrushTab::Texture => t!("Paint texture"),
+            BrushTab::Foliage => t!("Paint foliage"),
+            BrushTab::Info => t!("Paint info layer"),
+            BrushTab::Placement => t!("Procedural Placement"),
         }
     }
 }
@@ -77,12 +77,12 @@ pub enum ButtonOp {
 impl ButtonOp {
     pub fn label(self) -> &'static str {
         match self {
-            ButtonOp::Camera => "Kamera",
-            ButtonOp::Add => "Hinzufügen",
-            ButtonOp::Remove => "Entfernen",
-            ButtonOp::Smooth => "Glätten",
-            ButtonOp::Replace => "Ersetzen",
-            ButtonOp::Erode => "Erodieren",
+            ButtonOp::Camera => t!("Camera"),
+            ButtonOp::Add => t!("Add"),
+            ButtonOp::Remove => t!("Remove"),
+            ButtonOp::Smooth => t!("Smooth"),
+            ButtonOp::Replace => t!("Replace"),
+            ButtonOp::Erode => t!("Erode"),
         }
     }
 
@@ -104,8 +104,8 @@ pub enum PenShape {
 impl PenShape {
     pub fn label(self) -> &'static str {
         match self {
-            PenShape::Round => "Rund",
-            PenShape::Square => "Quadratisch",
+            PenShape::Round => t!("Round"),
+            PenShape::Square => t!("Square"),
         }
     }
 }
@@ -122,9 +122,9 @@ impl LimitCfg {
     pub const ALL: [LimitCfg; 3] = [LimitCfg::None, LimitCfg::OnlyRaise, LimitCfg::OnlyLower];
     pub fn label(self) -> &'static str {
         match self {
-            LimitCfg::None => "Kein",
-            LimitCfg::OnlyRaise => "Nur anheben",
-            LimitCfg::OnlyLower => "Nur absenken",
+            LimitCfg::None => t!("None##brush"),
+            LimitCfg::OnlyRaise => t!("Raise only"),
+            LimitCfg::OnlyLower => t!("Lower only"),
         }
     }
     fn scene(self) -> sb::ReplaceLimit {
@@ -284,31 +284,31 @@ impl FoliageRemove {
     pub const ALL: [FoliageRemove; 3] = [FoliageRemove::MultiLayer, FoliageRemove::Type, FoliageRemove::TypeAndState];
     pub fn label(self) -> &'static str {
         match self {
-            FoliageRemove::MultiLayer => "Alles im MultiLayer",
-            FoliageRemove::Type => "Nur diese Foliage",
-            FoliageRemove::TypeAndState => "Nur Foliage + Status",
+            FoliageRemove::MultiLayer => t!("Everything in the MultiLayer"),
+            FoliageRemove::Type => t!("Only this foliage"),
+            FoliageRemove::TypeAndState => t!("Only foliage + state"),
         }
     }
     /// Beschriftung, wenn statt einer Foliage der Boden gewählt ist.
     pub fn ground_label(self) -> &'static str {
         match self {
-            FoliageRemove::MultiLayer => "Alles auf dieser Ebene",
-            FoliageRemove::Type => "Nur diese Gruppe",
-            FoliageRemove::TypeAndState => "Nur diesen Wert",
+            FoliageRemove::MultiLayer => t!("Everything on this plane"),
+            FoliageRemove::Type => t!("Only this group"),
+            FoliageRemove::TypeAndState => t!("Only this value"),
         }
     }
     pub fn ground_hint(self) -> &'static str {
         match self {
-            FoliageRemove::MultiLayer => "Löscht alle Gruppen: Bodentyp, Richtung, Dünger und Wasser",
-            FoliageRemove::Type => "Löscht jeden Wert der gewählten Gruppe, die anderen Gruppen bleiben",
-            FoliageRemove::TypeAndState => "Löscht die gewählte Gruppe nur dort, wo sie den gewählten Wert hat",
+            FoliageRemove::MultiLayer => t!("Deletes all groups: ground type, direction, fertilizer and water"),
+            FoliageRemove::Type => t!("Deletes every value of the chosen group, the other groups stay"),
+            FoliageRemove::TypeAndState => t!("Deletes the chosen group only where it has the chosen value"),
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            FoliageRemove::MultiLayer => "Löscht alle Früchte/Pflanzen, die mit der gewählten Ebene im selben MultiLayer liegen",
-            FoliageRemove::Type => "Löscht nur die gewählte Ebene, egal in welchem Wachstumszustand",
-            FoliageRemove::TypeAndState => "Löscht nur die gewählte Ebene im gewählten Status",
+            FoliageRemove::MultiLayer => t!("Deletes all fruits/plants that are in the same MultiLayer as the chosen plane"),
+            FoliageRemove::Type => t!("Deletes only the chosen plane, in any growth state"),
+            FoliageRemove::TypeAndState => t!("Deletes only the chosen plane in the chosen state"),
         }
     }
 }
@@ -677,7 +677,7 @@ impl BrushState {
             BrushTab::Texture => {
                 let layers = texture_targets(o, &self.cfg.texture_opts.layer);
                 if layers.is_empty() {
-                    return Err("keine Textur gewählt".into());
+                    return Err(t!("no texture chosen").into());
                 }
                 let filter = self.filter(o, &self.cfg.texture_opts.limit.clone());
                 o.map.brush_texture(dab, &layers, paint_op, &filter).map(|_| ()).map_err(err)
@@ -694,7 +694,7 @@ impl BrushState {
                     let filter = self.filter(o, &f.limit);
                     return o.map.brush_plane(dab, &paint, paint_op, &filter).map(|_| ()).map_err(err);
                 }
-                let Some(t) = foliage_target(&o.map, &f.foliage) else { return Err("keine Foliage gewählt".into()) };
+                let Some(t) = foliage_target(&o.map, &f.foliage) else { return Err(t!("no foliage chosen").into()) };
                 let value = t.value(f.state.max(1));
                 let remove_where = match f.remove {
                     FoliageRemove::MultiLayer => None,
@@ -708,7 +708,7 @@ impl BrushState {
             }
             BrushTab::Info => {
                 let i = &self.cfg.info_opts;
-                let Some((file_id, first, num)) = info_target(&o.map, &i.layer, &i.group) else { return Err("kein Info-Layer gewählt".into()) };
+                let Some((file_id, first, num)) = info_target(&o.map, &i.layer, &i.group) else { return Err(t!("no info layer chosen").into()) };
                 let value = i.value.min(terrain::grid::bit_mask(num));
                 let paint = PlanePaint { file_id, first, num, value, remove_where: (!i.remove_any).then_some(BitsMatch { first, num, value }) };
                 o.map.brush_plane(dab, &paint, paint_op, &PaintFilter::default()).map(|_| ()).map_err(err)
@@ -744,14 +744,14 @@ impl BrushState {
         let msg = match self.cfg.tab {
             BrushTab::Height => o.map.terrain_height_at(x, z).map(|y| {
                 self.cfg.height_opts.replace_height = (y * 100.0).round() / 100.0;
-                format!("Höhe {:.2} m übernommen", self.cfg.height_opts.replace_height)
+                t!("Height {:.2} m picked", self.cfg.height_opts.replace_height)
             }),
             BrushTab::Texture => o.map.texture_layer_at(x, z).and_then(|l| {
                 let layers = o.terrain_tex.layers.as_ref()?;
                 let name = &layers.layers.get(l)?.name;
                 let pick = layers.combined.iter().find(|c| c.layers.iter().any(|n| n == name)).map_or(name.clone(), |c| c.name.clone());
                 self.cfg.texture_opts.layer = pick.clone();
-                Some(format!("Textur „{pick}“ übernommen"))
+                Some(t!("Texture “{pick}” picked"))
             }),
             BrushTab::Foliage if plane_target(&o.map, PlaneKind::Detail, &self.cfg.foliage_opts.foliage, "").is_some() => {
                 let f = &mut self.cfg.foliage_opts;
@@ -759,7 +759,7 @@ impl BrushState {
                     let v = (o.map.plane_value_at(fid, x, z).ok()?? >> first) & terrain::grid::bit_mask(num);
                     (v > 0).then(|| {
                         f.ground_value = v;
-                        format!("Bodenwert {v} übernommen")
+                        t!("Ground value {v} picked")
                     })
                 })
             }
@@ -781,7 +781,7 @@ impl BrushState {
                     let state = self.state_name(o, &name, s);
                     self.cfg.foliage_opts.foliage = name.clone();
                     self.cfg.foliage_opts.state = s.max(1);
-                    format!("Foliage „{name}“, Zustand {s}{} übernommen", state.map_or(String::new(), |n| format!(" ({n})")))
+                    t!("Foliage “{name}”, state {s}{} picked", state.map_or(String::new(), |n| format!(" ({n})")))
                 })
             }
             BrushTab::Info => {
@@ -790,18 +790,18 @@ impl BrushState {
                     let v = o.map.plane_value_at(fid, x, z).ok()??;
                     let v = (v >> first) & terrain::grid::bit_mask(num);
                     self.cfg.info_opts.value = v;
-                    Some(format!("Info-Wert {v} übernommen"))
+                    Some(t!("Info value {v} picked"))
                 })
             }
             BrushTab::Placement => None,
         };
         match msg {
             Some(m) => {
-                tracing::info!("Pinsel: {m}");
+                tracing::info!("{}", t!("Brush: {m}"));
                 self.message.0 = Some((true, m));
                 self.changed = true;
             }
-            None => self.message.0 = Some((false, "Strg+R: unter dem Pinsel nichts zum Übernehmen".into())),
+            None => self.message.0 = Some((false, t!("Ctrl+R: nothing to pick under the brush").into())),
         }
     }
 
@@ -860,8 +860,8 @@ impl BrushState {
             return false;
         }
         if let Err(e) = o.map.load_plane(file_id) {
-            tracing::error!("Info-Layer „{}“ laden: {e}", i.layer);
-            self.message.0 = Some((false, format!("Info-Layer „{}“ lässt sich nicht laden: {e}", i.layer)));
+            tracing::error!("{}", t!("Load info layer “{}”: {e}", i.layer));
+            self.message.0 = Some((false, t!("Info layer “{}” cannot be loaded: {e}", i.layer)));
             self.info_failed = Some(file_id);
             return false;
         }

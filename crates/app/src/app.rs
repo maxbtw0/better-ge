@@ -210,11 +210,11 @@ impl BetterGeApp {
                 textures = Some(TextureManager::new(res.scene.texture_caps(), config.texture_max_size, std::sync::Arc::new(move || c.request_repaint())));
                 rs.renderer.write().callback_resources.insert(res);
                 let info = rs.adapter.get_info();
-                tracing::info!("GPU: {} ({:?}), Ausgabeformat {:?}", info.name, info.backend, rs.target_format);
+                tracing::info!("{}", t!("GPU: {} ({:?}), output format {:?}", info.name, info.backend, rs.target_format));
                 true
             }
             None => {
-                tracing::error!("Kein wgpu-Renderer verfügbar – Viewport deaktiviert");
+                tracing::error!("{}", t!("No wgpu renderer available – viewport disabled"));
                 false
             }
         };
@@ -228,6 +228,7 @@ impl BetterGeApp {
         if ui_script.is_some() && crate::background::active() {
             layout.os_windows.iter().map(|w| w.id).collect::<Vec<_>>().into_iter().for_each(|id| layout.redock(id));
         }
+        layout.translate();
 
         let panels = PanelState {
             theme: config.theme(),
@@ -303,9 +304,9 @@ impl BetterGeApp {
             mesh_viewer: crate::panels::mesh_viewer::MeshViewerState::new(cc.wgpu_render_state.clone()),
             environment: Default::default(),
         };
-        tracing::info!("{APP_NAME} gestartet – Workspace \"{}\"", config.active_workspace);
+        tracing::info!("{}", t!("{APP_NAME} started – workspace \"{}\"", config.active_workspace));
 
-        tracing::info!("Renderer initialisiert nach {} ms", started.elapsed().as_millis());
+        tracing::info!("{}", t!("Renderer initialized after {} ms", started.elapsed().as_millis()));
         let preload = if has_wgpu { crate::textures::Preload::start(config.paths(),ctx.clone()) } else {None};
         let mut app = Self {
             preload,
@@ -370,9 +371,7 @@ impl BetterGeApp {
     }
 
     fn layout_by_name(config: &AppConfig, name: &str) -> Option<WorkspaceLayout> {
-        Preset::ALL
-            .iter()
-            .find(|p| p.name() == name)
+        Preset::by_name(name)
             .map(|p| p.layout())
             .or_else(|| config.saved_workspaces.get(name).cloned())
     }
@@ -382,7 +381,7 @@ impl BetterGeApp {
             self.layout = l;
             self.os_spawn.clear();
             self.config.active_workspace = name.to_string();
-            tracing::info!(success = true, "Workspace \"{name}\" geladen");
+            tracing::info!(success = true, "{}", t!("Workspace \"{name}\" loaded"));
             self.persist();
         }
     }
@@ -417,7 +416,7 @@ impl BetterGeApp {
         match self.config.save() {
             Ok(()) => true,
             Err(error) => {
-                tracing::error!("Einstellungen konnten nicht gespeichert werden: {error}");
+                tracing::error!("{}", t!("Could not save settings: {error}"));
                 false
             }
         }
@@ -427,30 +426,30 @@ impl BetterGeApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Datei", |ui| self.file_menu(ui));
-            ui.menu_button("Bearbeiten", |ui| self.edit_menu(ui));
-            ui.menu_button("Erstellen", |ui| self.insert_menu(ui));
-            ui.menu_button("Ansicht", |ui| self.view_menu(ui));
-            ui.menu_button("Skripte", |ui| self.scripts_menu(ui));
-            ui.menu_button("Fenster", |ui| self.window_menu(ui));
-            ui.menu_button("Hilfe", |ui| {
-                if ui.button(format!("{} Steuerung", icons::MOUSE)).clicked() {
+            ui.menu_button(t!("File"), |ui| self.file_menu(ui));
+            ui.menu_button(t!("Edit"), |ui| self.edit_menu(ui));
+            ui.menu_button(t!("Create"), |ui| self.insert_menu(ui));
+            ui.menu_button(t!("View"), |ui| self.view_menu(ui));
+            ui.menu_button(t!("Scripts"), |ui| self.scripts_menu(ui));
+            ui.menu_button(t!("Window"), |ui| self.window_menu(ui));
+            ui.menu_button(t!("Help"), |ui| {
+                if ui.button(t!("{} Controls", icons::MOUSE)).clicked() {
                     self.show_controls_help = true;
                     ui.close();
                 }
-                if ui.button(format!("{} Konfigurationsdatei anzeigen", icons::FILE)).clicked() {
+                if ui.button(t!("{} Show configuration file", icons::FILE)).clicked() {
                     self.show_config_file();
                     ui.close();
                 }
-                if ui.button(format!("{} Log-Datei anzeigen", icons::FOLDER_OPEN)).clicked() {
+                if ui.button(t!("{} Show log file", icons::FOLDER_OPEN)).clicked() {
                     match crate::file_log::reveal() {
-                        Ok(p) => tracing::info!("Log-Datei: {}", p.display()),
-                        Err(e) => tracing::error!("Log-Ordner öffnen: {e}"),
+                        Ok(p) => tracing::info!("{}", t!("Log file: {}", p.display())),
+                        Err(e) => tracing::error!("{}", t!("Open log folder: {e}")),
                     }
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("{} Über {APP_NAME}", icons::INFO)).clicked() {
+                if ui.button(t!("{} About {APP_NAME}", icons::INFO)).clicked() {
                     self.show_about = true;
                     ui.close();
                 }
@@ -460,12 +459,12 @@ impl BetterGeApp {
 
     /// Hilfe → „Konfigurationsdatei anzeigen“: erst speichern, damit die Datei sicher existiert.
     fn show_config_file(&mut self) {
-        let Some(path) = config_path() else { return tracing::warn!("Kein Konfigurationsverzeichnis") };
+        let Some(path) = config_path() else { return tracing::warn!("{}", t!("No configuration directory")) };
         self.persist();
         let file = path.is_file().then_some(path.as_path());
         match crate::file_log::show_in_explorer(file, path.parent().unwrap_or(&path)) {
-            Ok(()) => tracing::info!("Konfiguration: {}", path.display()),
-            Err(e) => tracing::error!("Konfigurationsordner öffnen: {e}"),
+            Ok(()) => tracing::info!("{}", t!("Configuration: {}", path.display())),
+            Err(e) => tracing::error!("{}", t!("Open configuration folder: {e}")),
         }
     }
 
@@ -569,7 +568,7 @@ impl BetterGeApp {
         let map = &mut open.map;
         let result = if selection_visible(map) { crate::actions::hide_selection(map) } else { crate::actions::show_selection(map) };
         if let Err(e) = result {
-            tracing::error!("Sichtbarkeit: {e}");
+            tracing::error!("{}", t!("Visibility: {e}"));
         }
     }
 
@@ -578,32 +577,32 @@ impl BetterGeApp {
         let Some(open) = &mut self.panels.open else { return };
         match open.map.group_nodes(&open.map.selection.nodes().to_vec(), "Group") {
             Ok(_) => self.panels.scenegraph.request_rename = true,
-            Err(e) => tracing::error!("Gruppieren: {e}"),
+            Err(e) => tracing::error!("{}", t!("Group: {e}")),
         }
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let loading = self.load_job.is_some();
         let has_map = self.panels.open.is_some();
-        if ui.add_enabled(!loading, egui::Button::new(format!("{} Neue I3D", icons::FILE_PLUS)).shortcut_text(self.config.keybinds.text(Command::New))).clicked() {
+        if ui.add_enabled(!loading, egui::Button::new(t!("{} New I3D", icons::FILE_PLUS)).shortcut_text(self.config.keybinds.text(Command::New))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::New);
         }
-        if ui.add_enabled(!loading, egui::Button::new(format!("{} Öffnen…", icons::FOLDER_OPEN)).shortcut_text(self.config.keybinds.text(Command::Open))).clicked() {
+        if ui.add_enabled(!loading, egui::Button::new(t!("{} Open…", icons::FOLDER_OPEN)).shortcut_text(self.config.keybinds.text(Command::Open))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::Open(None));
         }
         let current = self.panels.open.as_ref().and_then(|o| o.map.path()).map(Path::to_owned);
-        if ui.add_enabled(!loading && current.is_some(), egui::Button::new(format!("{} Erneut laden", icons::CLOCK_COUNTER_CLOCKWISE))).clicked() {
+        if ui.add_enabled(!loading && current.is_some(), egui::Button::new(t!("{} Reload", icons::CLOCK_COUNTER_CLOCKWISE))).clicked() {
             ui.close();
             self.request(ui.ctx(), PendingAction::Open(current));
         }
-        if ui.add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern", icons::FLOPPY_DISK)).shortcut_text(self.config.keybinds.text(Command::Save))).clicked() {
+        if ui.add_enabled(has_map && !loading, egui::Button::new(t!("{} Save", icons::FLOPPY_DISK)).shortcut_text(self.config.keybinds.text(Command::Save))).clicked() {
             ui.close();
             self.save(false);
         }
         if ui
-            .add_enabled(has_map && !loading, egui::Button::new(format!("{} Speichern unter…", icons::FLOPPY_DISK_BACK)).shortcut_text(self.config.keybinds.text(Command::SaveAs)))
+            .add_enabled(has_map && !loading, egui::Button::new(t!("{} Save as…", icons::FLOPPY_DISK_BACK)).shortcut_text(self.config.keybinds.text(Command::SaveAs)))
             .clicked()
         {
             ui.close();
@@ -612,12 +611,12 @@ impl BetterGeApp {
         ui.separator();
         let has_selection = self.panels.open.as_ref().is_some_and(|o| !o.map.selection.nodes().is_empty());
         if ui
-            .add_enabled(!loading, egui::Button::new(format!("{} Mod öffnen…", icons::FOLDER_OPEN)))
-            .on_hover_text("modDesc.xml öffnen oder ZIP in einen neuen Arbeitsordner neben dem Archiv entpacken")
+            .add_enabled(!loading, egui::Button::new(t!("{} Open mod…", icons::FOLDER_OPEN)))
+            .on_hover_text(t!("Open a modDesc.xml or extract a ZIP into a new working folder next to the archive"))
             .clicked()
         {
             ui.close();
-            if let Some(p) = self.file_picker().add_filter("Mod", &["zip", "xml"]).set_title("ZIP oder modDesc.xml öffnen").pick_file() {
+            if let Some(p) = self.file_picker().add_filter(t!("Mod"), &["zip", "xml"]).set_title(t!("Open ZIP or modDesc.xml")).pick_file() {
                 match mod_project::begin(&p, &self.config.paths(), &mut self.conversion) {
                     Ok(Some(scene)) => self.request(ui.ctx(), PendingAction::Open(Some(scene))),
                     Ok(None) => {}
@@ -626,8 +625,8 @@ impl BetterGeApp {
             }
         }
         if ui
-            .add_enabled(!loading, egui::Button::new(format!("{} Neuer Mod aus Spielinhalt…", icons::PACKAGE)))
-            .on_hover_text("Fahrzeug oder Gebäude des Basisspiels als eigenen Mod anlegen")
+            .add_enabled(!loading, egui::Button::new(t!("{} New mod from game content…", icons::PACKAGE)))
+            .on_hover_text(t!("Create your own mod from a base game vehicle or building"))
             .clicked()
         {
             ui.close();
@@ -635,15 +634,15 @@ impl BetterGeApp {
         }
         ui.separator();
         for (reference, label, hint) in [
-            (false, "Importieren…", "I3D, glTF/GLB, FBX oder OBJ in die Szene übernehmen"),
-            (true, "Importieren als Referenz…", "Verweis auf eine I3D, die eine eigene Datei bleibt"),
+            (false, t!("Import…"), t!("Import I3D, glTF/GLB, FBX or OBJ into the scene")),
+            (true, t!("Import as reference…"), t!("Link to an I3D that stays a separate file")),
         ] {
             if ui.add_enabled(has_map && !loading, egui::Button::new(label)).on_hover_text(hint).clicked() {
                 ui.close();
                 let mut picker = self.file_picker().set_title(label);
                 if !reference {
                     let all: Vec<&str> = std::iter::once("i3d").chain(model_import::EXTENSIONS.iter().copied()).collect();
-                    picker = picker.add_filter("Alle Modelle", &all);
+                    picker = picker.add_filter(t!("All models"), &all);
                 }
                 picker = picker.add_filter("I3D", &["i3d"]);
                 if !reference {
@@ -655,7 +654,7 @@ impl BetterGeApp {
             }
         }
         ui.add_enabled_ui(has_selection && !loading, |ui| {
-            ui.menu_button("Auswahl exportieren", |ui| {
+            ui.menu_button(t!("Export selection"), |ui| {
                 for ext in ["i3d", "obj", "fbx"] {
                     if ui.button(format!("{}…", ext.to_uppercase())).clicked() {
                         ui.close();
@@ -663,23 +662,23 @@ impl BetterGeApp {
                     }
                 }
             });
-            if ui.button("Auswahl mit Dateien exportieren…").clicked() {
+            if ui.button(t!("Export selection with files…")).clicked() {
                 ui.close();
                 self.export_selection("i3d", true);
             }
         });
         ui.separator();
         if ui
-            .add_enabled(has_map && !loading, egui::Button::new(format!("{} In Blender öffnen", icons::CUBE)))
-            .on_hover_text("Ganze Szene in der neuesten Blender-Version öffnen; Änderungen kommen über „An Better GE senden“ zurück")
+            .add_enabled(has_map && !loading, egui::Button::new(t!("{} Open in Blender", icons::CUBE)))
+            .on_hover_text(t!("Open the whole scene in the latest Blender version; changes come back via “Send to Better GE”"))
             .clicked()
         {
             ui.close();
             self.open_in_blender(ui.ctx(), false);
         }
         if ui
-            .add_enabled(has_map && !loading && has_selection, egui::Button::new(format!("{} Auswahl in Blender öffnen", icons::CUBE_FOCUS)))
-            .on_hover_text("Ausgewählte Objekte samt Kindern in Blender öffnen")
+            .add_enabled(has_map && !loading && has_selection, egui::Button::new(t!("{} Open selection in Blender", icons::CUBE_FOCUS)))
+            .on_hover_text(t!("Open the selected objects and their children in Blender"))
             .clicked()
         {
             ui.close();
@@ -687,7 +686,7 @@ impl BetterGeApp {
         }
         ui.separator();
         ui.add_enabled_ui(!loading && !self.config.recent_files.is_empty(), |ui| {
-            ui.menu_button(format!("{} Zuletzt verwendete Dateien", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
+            ui.menu_button(t!("{} Recent files", icons::CLOCK_COUNTER_CLOCKWISE), |ui| {
                 // Netzlaufwerke können langsam antworten: nicht in jedem Bild nachsehen.
                 let now = ui.input(|i| i.time);
                 let id = ui.id().with("recent");
@@ -706,7 +705,7 @@ impl BetterGeApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Liste leeren").clicked() {
+                if ui.button(t!("Clear list")).clicked() {
                     self.config.recent_files.clear();
                     self.persist();
                     ui.close();
@@ -723,7 +722,7 @@ impl BetterGeApp {
             return;
         }
         match open.map.import_i3d(&file, reference) {
-            Ok(nodes) => tracing::info!(success = true, "{} Wurzeln importiert: {}", nodes.len(), file.display()),
+            Ok(nodes) => tracing::info!(success = true, "{}", t!("{} roots imported: {}", nodes.len(), file.display())),
             Err(e) => self.error_dialog = Some(e.to_string()),
         }
     }
@@ -738,13 +737,13 @@ impl BetterGeApp {
     }
 
     fn export_selection(&mut self, ext: &str, bundle: bool) {
-        let picker = self.file_picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("Auswahl.{ext}"));
+        let picker = self.file_picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(t!("Selection.{ext}"));
         let Some(mut path) = picker.save_file() else { return };
         if path.extension().is_none() {
             path.set_extension(ext);
         }
         if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
-            self.error_dialog = Some(format!("Bitte die Endung .{ext} verwenden"));
+            self.error_dialog = Some(t!("Please use the extension .{ext}"));
             return;
         }
         if let Some(o) = &self.panels.open {
@@ -775,7 +774,7 @@ impl BetterGeApp {
             }
         }
         ui.add_enabled_ui(has_map, |ui| {
-            ui.menu_button("Licht", |ui| {
+            ui.menu_button(t!("Light"), |ui| {
                 for kind in [InsertKind::Light, InsertKind::SpotLight, InsertKind::DirectionalLight] {
                     if ui.button(kind.label()).clicked() {
                         pick = Some(kind);
@@ -786,19 +785,19 @@ impl BetterGeApp {
         if ui.add_enabled(has_map, egui::Button::new(InsertKind::SplineSurface.label())).clicked() {
             pick = Some(InsertKind::SplineSurface);
         }
-        if ui.add_enabled(has_map, egui::Button::new("Navigations Mesh…")).clicked() {
+        if ui.add_enabled(has_map, egui::Button::new(t!("Navigation mesh…"))).clicked() {
             self.navmesh.open = true;
             ui.close();
         }
         if ui.add_enabled(has_map, egui::Button::new(InsertKind::Note.label())).clicked() {
             pick = Some(InsertKind::Note);
         }
-        if ui.add_enabled(has_map, egui::Button::new("PP Höhenmanipulator…")).clicked() {
+        if ui.add_enabled(has_map, egui::Button::new(t!("PP height manipulator…"))).clicked() {
             ui.close();
             self.insert_height_manipulator();
         }
         ui.add_enabled_ui(has_map, |ui| {
-            ui.menu_button("Geometrische Körper", |ui| {
+            ui.menu_button(t!("Primitives"), |ui| {
                 for p in Primitive::ALL {
                     if ui.button(p.label()).clicked() {
                         pick = Some(InsertKind::Primitive(p));
@@ -814,19 +813,19 @@ impl BetterGeApp {
 
     /// Wie im GE zuerst die Höhen-Map wählen, dann den Manipulator am Ursprung anlegen.
     fn insert_height_manipulator(&mut self) {
-        let Some(file) = self.file_picker().add_filter("Höhen-Map (PNG, 16-Bit-Graustufen)", &["png"]).set_title("Höhen-Map wählen").pick_file() else { return };
+        let Some(file) = self.file_picker().add_filter(t!("Height map (PNG, 16-bit grayscale)"), &["png"]).set_title(t!("Choose height map")).pick_file() else { return };
         let Some(o) = self.panels.open.as_mut() else { return };
         match o.map.insert_height_manipulator(&file) {
-            Ok(_) => tracing::info!(success = true, "PP Höhenmanipulator am Ursprung eingefügt"),
-            Err(e) => tracing::error!("PP Höhenmanipulator einfügen: {e}"),
+            Ok(_) => tracing::info!(success = true, "{}", t!("PP height manipulator inserted at the origin")),
+            Err(e) => tracing::error!("{}", t!("Insert PP height manipulator: {e}")),
         }
     }
 
     fn insert_object(&mut self, kind: scene::InsertKind) {
         let Some(o) = self.panels.open.as_mut() else { return };
         match o.map.insert_object(kind) {
-            Ok(_) => tracing::info!(success = true, "{} am Ursprung eingefügt", kind.label()),
-            Err(e) => tracing::error!("{} einfügen: {e}", kind.label()),
+            Ok(_) => tracing::info!(success = true, "{}", t!("{} inserted at the origin", kind.label())),
+            Err(e) => tracing::error!("{}", t!("Insert {}: {e}", kind.label())),
         }
     }
 
@@ -837,16 +836,16 @@ impl BetterGeApp {
             None => (None, None, false),
         };
         let undo_text = match &undo {
-            Some(l) => format!("{} Rückgängig: {l}", icons::ARROW_U_UP_LEFT),
-            None => format!("{} Rückgängig", icons::ARROW_U_UP_LEFT),
+            Some(l) => t!("{} Undo: {l}", icons::ARROW_U_UP_LEFT),
+            None => t!("{} Undo", icons::ARROW_U_UP_LEFT),
         };
         if ui.add_enabled(undo.is_some(), egui::Button::new(undo_text).shortcut_text(self.config.keybinds.text(Command::Undo))).clicked() {
             self.undo_redo(true);
             ui.close();
         }
         let redo_text = match &redo {
-            Some(l) => format!("{} Wiederholen: {l}", icons::ARROW_U_UP_RIGHT),
-            None => format!("{} Wiederholen", icons::ARROW_U_UP_RIGHT),
+            Some(l) => t!("{} Redo: {l}", icons::ARROW_U_UP_RIGHT),
+            None => t!("{} Redo", icons::ARROW_U_UP_RIGHT),
         };
         let redo_keys = format!("{} / {}", self.config.keybinds.text(Command::Redo), self.config.keybinds.text(Command::RedoAlternate));
         if ui.add_enabled(redo.is_some(), egui::Button::new(redo_text).shortcut_text(redo_keys)).clicked() {
@@ -856,9 +855,9 @@ impl BetterGeApp {
         ui.separator();
         let has_nodes = self.panels.open.as_ref().is_some_and(|o| o.map.selection.nodes().iter().any(|&n| o.map.is_node(n)));
         for (enabled, edit, caption) in [
-            (has_nodes, ObjectEdit::Duplicate, "Duplizieren"),
-            (has_nodes, ObjectEdit::Copy, "Kopieren"),
-            (self.panels.object_clipboard.is_some(), ObjectEdit::Paste, "Einfügen"),
+            (has_nodes, ObjectEdit::Duplicate, t!("Duplicate")),
+            (has_nodes, ObjectEdit::Copy, t!("Copy")),
+            (self.panels.object_clipboard.is_some(), ObjectEdit::Paste, t!("Insert")),
         ] {
             if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(self.config.keybinds.text(edit.into()))).clicked() {
                 self.panels.edit_objects(ui.ctx(), edit);
@@ -869,39 +868,39 @@ impl BetterGeApp {
         self.edit_menu_objects(ui, has_nodes);
         ui.separator();
         if let Some(open) = &mut self.panels.open {
-            if ui.button(format!("{} Kamera aus aktueller Ansicht erstellen", icons::VIDEO_CAMERA)).clicked() {
+            if ui.button(t!("{} Create camera from current view", icons::VIDEO_CAMERA)).clicked() {
                 if let Err(e) = create_camera(&mut open.map, self.panels.viewport.camera) {
-                    tracing::error!("Kamera erstellen: {e}");
+                    tracing::error!("{}", t!("Create camera: {e}"));
                 }
                 ui.close();
             }
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Attribute übertragen…", icons::PAINT_ROLLER))).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(t!("{} Transfer attributes…", icons::PAINT_ROLLER))).clicked() {
             self.open_transfer(None);
             ui.close();
         }
-        if ui.add_enabled(self.panels.open.is_some(), egui::Button::new("Ersetzen…")).clicked() {
+        if ui.add_enabled(self.panels.open.is_some(), egui::Button::new(t!("Replace…"))).clicked() {
             self.open_replace();
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Löschen", icons::TRASH)).shortcut_text(self.config.keybinds.text(Command::Delete))).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(t!("{} Delete", icons::TRASH)).shortcut_text(self.config.keybinds.text(Command::Delete))).clicked() {
             self.delete_selection();
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Umbenennen", icons::PENCIL_SIMPLE)).shortcut_text(self.config.keybinds.text(Command::Rename))).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(t!("{} Rename", icons::PENCIL_SIMPLE)).shortcut_text(self.config.keybinds.text(Command::Rename))).clicked() {
             self.panels.scenegraph.request_rename = true;
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} Auswahl fokussieren", icons::CROSSHAIR)).shortcut_text(self.config.keybinds.text(Command::Focus))).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(t!("{} Focus selection", icons::CROSSHAIR)).shortcut_text(self.config.keybinds.text(Command::Focus))).clicked() {
             self.focus_selection();
             ui.close();
         }
-        if ui.add_enabled(has_sel, egui::Button::new(format!("{} An Klickposition setzen", icons::MAP_PIN)).shortcut_text(self.config.keybinds.text(Command::PlaceAtClick))).clicked() {
+        if ui.add_enabled(has_sel, egui::Button::new(t!("{} Place at click position", icons::MAP_PIN)).shortcut_text(self.config.keybinds.text(Command::PlaceAtClick))).clicked() {
             self.panels.viewport.placing = true;
             ui.close();
         }
         ui.separator();
-        if ui.button(format!("{} Einstellungen…", icons::GEAR)).clicked() {
+        if ui.button(t!("{} Settings…", icons::GEAR)).clicked() {
             self.sync_config();
             let mut window = SettingsWindow::new(&self.config);
             window.scripts = self.script_entries();
@@ -920,26 +919,26 @@ impl BetterGeApp {
         let Some(open) = &mut self.panels.open else { return };
         let map = &mut open.map;
         let group = ui
-            .add_enabled(has_nodes, egui::Button::new(format!("{} Gruppieren", icons::FOLDER_PLUS)))
-            .on_hover_text("Legt die Auswahl in eine neue Transform Group");
+            .add_enabled(has_nodes, egui::Button::new(t!("{} Group", icons::FOLDER_PLUS)))
+            .on_hover_text(t!("Puts the selection into a new transform group"));
         let grouped = group.clicked();
         let visible = !has_nodes || selection_visible(map);
-        let button = egui::Button::new(format!("{} {}", icons::EYE, if visible { "Ausblenden" } else { "Einblenden" }));
+        let button = egui::Button::new(format!("{} {}", icons::EYE, if visible { t!("Hide") } else { t!("Show") }));
         let button = if visible { button.shortcut_text(self.config.keybinds.text(Command::Hide)) } else { button };
         let hide = ui.add_enabled(has_nodes, button).clicked();
         let all = ui
-            .add_enabled(has_nodes, egui::Button::new(format!("{} Mit Kindern einblenden", icons::EYE)))
-            .on_hover_text("Macht die Auswahl und alles darunter sichtbar");
+            .add_enabled(has_nodes, egui::Button::new(t!("{} Show with children", icons::EYE)))
+            .on_hover_text(t!("Makes the selection and everything below it visible"));
         if all.clicked() {
             match crate::actions::show_with_children(map, &map.selection.nodes().to_vec()) {
-                Ok(n) => tracing::info!(success = true, "{n} Objekt(e) eingeblendet"),
-                Err(e) => tracing::error!("Einblenden: {e}"),
+                Ok(n) => tracing::info!(success = true, "{}", t!("{n} object(s) shown")),
+                Err(e) => tracing::error!("{}", t!("Show: {e}")),
             }
             ui.close();
         }
         let freeze = ui
-            .add_enabled(has_nodes, egui::Button::new(format!("{} Freeze Transformations…", icons::ARROW_COUNTER_CLOCKWISE)))
-            .on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus");
+            .add_enabled(has_nodes, egui::Button::new(t!("{} Freeze transformations…", icons::ARROW_COUNTER_CLOCKWISE)))
+            .on_hover_text(t!("Sets position, rotation or scale to 0 or 1; the object still looks the same"));
         if freeze.clicked() {
             self.panels.scenegraph.request = Some(crate::panels::scenegraph::Request::Freeze);
             ui.close();
@@ -960,7 +959,7 @@ impl BetterGeApp {
         let (standard, user) = self.scripts.get();
         let (standard, user) = (standard.clone(), user.clone());
         let mut run = None;
-        if ui.button(format!("{} Script Editor öffnen", icons::CODE)).on_hover_text("Skripte ansehen, schreiben und ausführen").clicked() {
+        if ui.button(t!("{} Open script editor", icons::CODE)).on_hover_text(t!("View, write and run scripts")).clicked() {
             self.show_tab(ui.ctx(), Tab::ScriptEditor);
             ui.close();
         }
@@ -968,8 +967,8 @@ impl BetterGeApp {
         ui.menu_button(format!("{} {}", icons::FOLDER, standard.name), |ui| script_folder_menu(ui, &standard, has_map, &mut run));
         ui.menu_button(format!("{} {}", icons::FOLDER, user.name), |ui| {
             if user.is_empty() {
-                ui.label(RichText::new("Noch keine eigenen Skripte").weak());
-                ui.label(RichText::new("*.py in den Nutzerskript-Ordner legen, Unterordner werden zu Untermenüs").weak().small());
+                ui.label(RichText::new(t!("No custom scripts yet")).weak());
+                ui.label(RichText::new(t!("Put *.py files into the user script folder, subfolders become submenus")).weak().small());
             }
             script_folder_menu(ui, &user, has_map, &mut run);
         });
@@ -978,8 +977,8 @@ impl BetterGeApp {
             self.run_script(&script);
         }
         ui.separator();
-        if ui.button("Skriptumgebung neu laden")
-            .on_hover_text("Liest alle Skripte neu ein und setzt die Variablen der Python-Konsole zurück.")
+        if ui.button(t!("Reload script environment"))
+            .on_hover_text(t!("Reloads all scripts and resets the variables of the Python console."))
             .clicked()
         {
             self.scripts = Default::default();
@@ -988,13 +987,13 @@ impl BetterGeApp {
             // Ein laufendes Ziehen in einem Skriptfenster vorher abschließen (offener Undo-Schritt).
             with_script_context(self.panels.open.as_mut(), |c| scripting::ui::dispatch(scripting::ui::UiEvent::DragEnd, c));
             scripting::ui::close_all();
-            tracing::info!(success = true, "Skriptumgebung neu geladen ({count} Skripte)");
+            tracing::info!(success = true, "{}", t!("Script environment reloaded ({count} scripts)"));
             ui.close();
         }
-        if ui.button(format!("{} Nutzerskript-Ordner öffnen", icons::FOLDER_OPEN)).clicked() {
+        if ui.button(t!("{} Open user script folder", icons::FOLDER_OPEN)).clicked() {
             match crate::scripts::open_user_dir() {
-                Ok(dir) => tracing::info!("Skriptordner: {}", dir.display()),
-                Err(e) => tracing::error!("Skriptordner: {e}"),
+                Ok(dir) => tracing::info!("{}", t!("Script folder: {}", dir.display())),
+                Err(e) => tracing::error!("{}", t!("Script folder: {e}")),
             }
             ui.close();
         }
@@ -1012,13 +1011,13 @@ impl BetterGeApp {
                 for l in &out.lines {
                     tracing::info!("[{}] {l}", script.name);
                 }
-                tracing::info!(success = true, "Skript „{}“ ausgeführt", script.name);
+                tracing::info!(success = true, "{}", t!("Script “{}” executed", script.name));
             }
             Err(e) => {
                 for l in &e.lines {
                     tracing::info!("[{}] {l}", script.name);
                 }
-                tracing::error!("Skript „{}“ fehlgeschlagen (rückgängig gemacht): {}", script.name, e.message);
+                tracing::error!("{}", t!("Script “{}” failed (undone): {}", script.name, e.message));
             }
         }
         ok
@@ -1039,7 +1038,7 @@ impl BetterGeApp {
                     for l in &e.lines {
                         tracing::info!("[{}] {l}", d.title);
                     }
-                    tracing::error!("Skriptfenster „{}“: Fehler (rückgängig gemacht): {}", d.title, e.message);
+                    tracing::error!("{}", t!("Script window “{}”: error (undone): {}", d.title, e.message));
                 }
             }
         }
@@ -1103,14 +1102,17 @@ impl BetterGeApp {
                     }
                 })
                 .response
-                .on_disabled_hover_text("Noch keine Fenster in dieser Kategorie");
+                .on_disabled_hover_text(t!("No windows in this category yet"));
             });
         }
         ui.separator();
-        ui.label(RichText::new("Workspace").weak());
-        let active = self.config.active_workspace.clone();
+        ui.label(RichText::new(t!("Workspace")).weak());
+        let mut active = self.config.active_workspace.clone();
+        if let Some(p) = Preset::by_name(&active) {
+            active = p.name().to_string();
+        }
         for p in Preset::ALL {
-            if ui.selectable_label(active == p.name(), format!("{} {}", icons::LAYOUT, p.name())).clicked() {
+            if ui.selectable_label(active == p.name(), format!("{} {}", icons::LAYOUT, p.label())).clicked() {
                 self.switch_workspace(p.name());
                 ui.close();
             }
@@ -1125,10 +1127,10 @@ impl BetterGeApp {
                     ui.close();
                 }
                 r.context_menu(|ui| {
-                    if ui.button(format!("{} Löschen", icons::TRASH)).clicked() {
+                    if ui.button(t!("{} Delete", icons::TRASH)).clicked() {
                         self.config.saved_workspaces.remove(&name);
                         if self.persist() {
-                            tracing::info!(success = true, "Workspace \"{name}\" gelöscht");
+                            tracing::info!(success = true, "{}", t!("Workspace \"{name}\" deleted"));
                         }
                         ui.close();
                     }
@@ -1136,16 +1138,16 @@ impl BetterGeApp {
             }
         }
         ui.separator();
-        if ui.button(format!("{} Aktuelles Layout speichern unter…", icons::FLOPPY_DISK)).clicked() {
-            let suggestion = if Preset::ALL.iter().any(|p| p.name() == active) { String::new() } else { active.clone() };
+        if ui.button(t!("{} Save current layout as…", icons::FLOPPY_DISK)).clicked() {
+            let suggestion = if Preset::by_name(&active).is_some() { String::new() } else { active.clone() };
             self.save_dialog = Some(suggestion);
             ui.close();
         }
-        if ui.button(format!("{} Layout zurücksetzen", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
+        if ui.button(t!("{} Reset layout", icons::ARROW_COUNTER_CLOCKWISE)).clicked() {
             self.switch_workspace(&active);
             ui.close();
         }
-        if ui.add_enabled(!self.layout.os_windows.is_empty(), egui::Button::new(format!("{} Alle OS-Fenster andocken", icons::ARROW_SQUARE_IN))).clicked() {
+        if ui.add_enabled(!self.layout.os_windows.is_empty(), egui::Button::new(t!("{} Dock all OS windows", icons::ARROW_SQUARE_IN))).clicked() {
             let ids: Vec<u64> = self.layout.os_windows.iter().map(|w| w.id).collect();
             for id in ids {
                 self.layout.redock(id);
@@ -1160,43 +1162,43 @@ impl BetterGeApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let fps = match self.fps.fps(now) {
                 Some(f) => format!("{f:.0} FPS"),
-                None => "– FPS (reaktiv)".to_string(),
+                None => t!("– FPS (reactive)").to_string(),
             };
             ui.label(RichText::new(fps).monospace())
-                .on_hover_text("Es wird nur bei Eingaben/Kamerabewegung neu gezeichnet (Ansicht → Kontinuierlich rendern).");
+                .on_hover_text(t!("Redraws only on input or camera movement (View → Render continuously)."));
             ui.separator();
             if self.blender.active() {
-                ui.label(RichText::new(format!("{} Blender", icons::CUBE)))
-                    .on_hover_text("Blender-Sitzung aktiv: „An Better GE senden“ in Blender zeigt hier die Änderungen zum Übernehmen");
+                ui.label(RichText::new(t!("{} Blender", icons::CUBE)))
+                    .on_hover_text(t!("Blender session active: “Send to Better GE” in Blender shows the changes here for you to apply"));
                 ui.separator();
             }
             let fol = self.panels.viewport.stats.foliage;
             if self.panels.viewport.render_settings.show_foliage && fol.generated > 0 {
-                ui.label(RichText::new(format!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
-                    .on_hover_text(format!("{} gezeichnete / {} erzeugte Foliage-Instanzen in {} Zellen", fol.visible, fol.generated, fol.cells));
+                ui.label(RichText::new(t!("Foliage {:.0}k", fol.visible as f64 / 1e3)).monospace())
+                    .on_hover_text(t!("{} drawn / {} generated foliage instances in {} cells", fol.visible, fol.generated, fol.cells));
                 ui.separator();
             }
             let nav = &mut self.panels.viewport.nav;
             let mut changed = false;
-            if ui.button(icons::PLUS).on_hover_text("Schneller").clicked() {
+            if ui.button(icons::PLUS).on_hover_text(t!("Faster")).clicked() {
                 nav.speed = step_speed(nav.speed, true);
                 changed = true;
             }
-            if ui.button(icons::MINUS).on_hover_text("Langsamer").clicked() {
+            if ui.button(icons::MINUS).on_hover_text(t!("Slower")).clicked() {
                 nav.speed = step_speed(nav.speed, false);
                 changed = true;
             }
-            ui.label(format!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed)));
+            ui.label(t!("Nav. speed {}", fmt_speed(nav.speed)));
             ui.separator();
             ui.label(RichText::new(format!("{} {}", icons::MOUSE, nav.scheme.label())).weak());
             if let (Some(open), Some(node)) = (&mut self.panels.open, self.active_camera.node()) {
                 if open.map.is_node(node) {
                     ui.separator();
                     if self.active_camera.detached() {
-                        ui.label(format!("Freie Ansicht · {} zurück", self.config.keybinds.text(Command::ViewCamera)));
+                        ui.label(t!("Free view · back to {}", self.config.keybinds.text(Command::ViewCamera)));
                     }
                     if ui.button(format!("{} {}", icons::VIDEO_CAMERA, open.map.name(node)))
-                        .on_hover_text("Aktive Kamera im Szenengrafen auswählen").clicked()
+                        .on_hover_text(t!("Select the active camera in the scenegraph")).clicked()
                     {
                         if self.active_camera.detached() {
                             self.active_camera.switch_view(&mut self.panels.viewport.camera, Command::ViewCamera);
@@ -1222,9 +1224,9 @@ impl BetterGeApp {
                     let done = st.files - st.pending;
                     let fraction = done as f32 / st.files.max(1) as f32;
                     ui.add(egui::ProgressBar::new(fraction).desired_width(progress_width).show_percentage());
-                    format!("Referenzen {done}/{}", st.files)
+                    t!("References {done}/{}", st.files)
                 } else {
-                    self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone())).unwrap_or_else(|| "Fertig".into())
+                    self.panels.console.logs.with_entries(|e| e.back().map(|e| e.message.clone())).unwrap_or_else(|| t!("Done").into())
                 };
                 ui.add(egui::Label::new(RichText::new(&message).weak()).truncate());
             });
@@ -1410,7 +1412,7 @@ impl BetterGeApp {
                         if let (Some(o), Some(p), Some(w)) = (win_origin, pointer, self.layout.os_windows.last_mut()) {
                             w.pos = Some([o.x + p.x - 40.0, o.y + p.y - 20.0]);
                         }
-                        tracing::info!("\"{}\" in OS-Fenster {id} gelöst", tab.title());
+                        tracing::info!("{}", t!("\"{}\" detached into OS window {id}", tab.title()));
                     }
                 }
                 PanelRequest::ShowTab(tab @ (Tab::MaterialList | Tab::AssetBrowser)) => self.layout.open_beside_log(tab),
@@ -1439,11 +1441,11 @@ impl BetterGeApp {
         let Some(o) = self.panels.open.as_mut() else { return true };
         match o.map.save_environment() {
             Ok(p) => {
-                tracing::info!(success = true, "Umgebung gespeichert: {}", p.display());
+                tracing::info!(success = true, "{}", t!("Environment saved: {}", p.display()));
                 true
             }
             Err(e) => {
-                tracing::error!("Umgebung nicht gespeichert: {e}");
+                tracing::error!("{}", t!("Environment not saved: {e}"));
                 self.error_dialog = Some(e.to_string());
                 false
             }
@@ -1468,7 +1470,7 @@ impl BetterGeApp {
             PendingAction::New => self.new_map_pending = true,
             PendingAction::Open(Some(p)) => self.start_load(ctx, p),
             PendingAction::Open(None) => {
-                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D öffnen");
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title(t!("Open I3D"));
                 if let Some(dir) = self.last_dir() {
                     d = crate::file_dialog::with_dir(d, &dir);
                 }
@@ -1493,10 +1495,10 @@ impl BetterGeApp {
 
     fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.load_job.is_some() {
-            tracing::warn!("Es wird bereits eine Map geladen");
+            tracing::warn!("{}", t!("A map is already being loaded"));
             return;
         }
-        tracing::info!("Lade {}", path.display());
+        tracing::info!("{}", t!("Loading {}", path.display()));
         self.load_started = Some(std::time::Instant::now());
         let c = ctx.clone();
         self.load_job = Some(LoadJob::spawn(path, self.config.paths(), move || c.request_repaint()));
@@ -1518,7 +1520,7 @@ impl BetterGeApp {
         match result {
             Ok(loaded) => self.install(frame, *loaded, Some(&path)),
             Err(e) => {
-                tracing::error!("Laden fehlgeschlagen: {e}");
+                tracing::error!("{}", t!("Loading failed: {e}"));
                 self.error_dialog = Some(format!("{}\n\n{e}", path.display()));
             }
         }
@@ -1551,26 +1553,26 @@ impl BetterGeApp {
                 let decals = initial_decals;
                 res.scene.set_terrain_decals(&rs.device, &decals);
                 tracing::info!(
-                    "terrainDecal-Upload: {} Decals, {} Dreiecke ({:.0} ms)",
+                    "{}", t!("terrainDecal upload: {} decals, {} triangles ({:.0} ms)",
                     decals.len(),
                     decals.iter().map(|d| d.vertices.len() / 3).sum::<usize>(),
                     t.elapsed().as_secs_f64() * 1e3
-                );
+                ));
             }
         }
         let upload_ms = t.elapsed().as_secs_f64() * 1e3;
         let lt = map.load_timings();
         tracing::info!(
             success = true,
-            "Map geladen: {} – {} Nodes, {} Meshes ({:.2} Mio. Dreiecke), {} Instanzen",
-            path.map_or_else(|| "Neue I3D".into(), |p| p.display().to_string()),
+            "{}", t!("Map loaded: {} – {} nodes, {} meshes ({:.2} M triangles), {} instances",
+            path.map_or_else(|| t!("New I3D").into(), |p| p.display().to_string()),
             map.node_count(),
             geometry.meshes.len(),
             geometry.triangle_count() as f64 / 1e6,
             sync.instances.len()
-        );
+        ));
         tracing::info!(
-            "Ladezeit {:.0} ms (i3d+shapes {:.0} ms [Parse {:.0}, Shapes {:.0}], Meshes {:.0} ms, Instanzen {:.0} ms, Terrain {:.0} ms) + GPU-Upload {:.0} ms",
+            "{}", t!("Load time {:.0} ms (i3d+shapes {:.0} ms [parse {:.0}, shapes {:.0}], meshes {:.0} ms, instances {:.0} ms, terrain {:.0} ms) + GPU upload {:.0} ms",
             timings.total_ms,
             timings.open_ms,
             lt.read_parse_i3d_ms,
@@ -1579,12 +1581,12 @@ impl BetterGeApp {
             timings.extract_ms,
             timings.terrain_ms,
             upload_ms
-        );
+        ));
         if table.subsets_relative > 0 {
-            tracing::warn!("{} Subsets mit relativen Indizes (firstVertex-basiert)", table.subsets_relative);
+            tracing::warn!("{}", t!("{} subsets with relative indices (firstVertex based)", table.subsets_relative));
         }
         if let Some(n) = &timings.terrain_note {
-            tracing::warn!("Terrain: {n}");
+            tracing::warn!("{}", t!("Terrain: {n}"));
         }
         let mut map = map;
         map.set_undo_steps(self.config.undo_steps);
@@ -1609,7 +1611,7 @@ impl BetterGeApp {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8);
         let mut refs = RefLibrary::new(map.path_config().clone(), workers, notify);
         refs.request_near_camera(&map, &self.panels.viewport.camera);
-        tracing::info!("{} Referenzdateien angefordert", refs.files().len());
+        tracing::info!("{}", t!("{} reference files requested", refs.files().len()));
         self.refs_reported = false;
         let foliage = {
             let c = self.render_ctx.clone();
@@ -1636,7 +1638,7 @@ impl BetterGeApp {
         if let Some(name) = self.start_select.take() {
             match map.find_by_name(&name) {
                 Some(n) => map.selection.set([n]),
-                None => tracing::warn!("--select: Node \"{name}\" nicht gefunden"),
+                None => tracing::warn!("{}", t!("--select: node \"{name}\" not found")),
             }
         }
         if let Some(tm) = &mut self.panels.textures {
@@ -1708,7 +1710,7 @@ impl BetterGeApp {
         let target = match (ask, open.map.path()) {
             (false, Some(p)) => p.to_path_buf(),
             (_, cur) => {
-                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title("I3D speichern unter");
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("I3D", &["i3d"]).set_title(t!("Save I3D as"));
                 if let Some(c) = cur {
                     if let Some(dir) = c.parent() {
                         d = crate::file_dialog::with_dir(d, dir);
@@ -1730,7 +1732,7 @@ impl BetterGeApp {
                 tracing::info!(success = true, "{msg}");
                 let waiting = self.panels.viewport.roads.overview(&open.map).pending.len();
                 if waiting > 0 {
-                    tracing::warn!("Road Toolkit: Das Gelände von {waiting} Straße(n) ist noch nicht angepasst. Im Road Toolkit „Alle generieren“ klicken und erneut speichern.");
+                    tracing::warn!("{}", t!("Road Toolkit: The terrain of {waiting} road(s) has not been adjusted yet. Click “Generate all” in the Road Toolkit and save again."));
                 }
                 self.mod_desc = mod_project::descriptor(&target);
                 self.config.push_recent(&target);
@@ -1738,10 +1740,9 @@ impl BetterGeApp {
                 true
             }
             Err(e) => {
-                tracing::error!("Speichern fehlgeschlagen: {e}");
+                tracing::error!("{}", t!("Saving failed: {e}"));
                 self.error_dialog = Some(match e {
-                    SceneError::ProtectedPath(p) => format!(
-                        "Speichern verweigert: {}\n\nDas Ziel liegt im Basegame-Verzeichnis (schreibgeschützt). Bitte „Speichern unter…“ in einen eigenen Ordner verwenden.\n\nBetrifft es eine Density Map/einen Info-Layer (.gdm/.grle) mit $data-Pfad: Datei in den Map-Ordner kopieren und den <File>-Pfad in der i3d auf die Kopie umstellen.",
+                    SceneError::ProtectedPath(p) => t!("Saving refused: {}\n\nThe target is inside the base game directory (write-protected). Please use “Save as…” to save to a folder of your own.\n\nIf it concerns a density map or info layer (.gdm/.grle) with a $data path: copy the file into the map folder and point the <File> path in the i3d to the copy.",
                         p.display()
                     ),
                     e => e.to_string(),
@@ -1758,7 +1759,7 @@ impl BetterGeApp {
             let label = if undo { o.map.undo_label() } else { o.map.redo_label() }.map(str::to_string);
             let ok = if undo { o.map.undo() } else { o.map.redo() };
             if ok {
-                tracing::info!(success = true, "{}: {}", if undo { "Rückgängig" } else { "Wiederholt" }, label.unwrap_or_default());
+                tracing::info!(success = true, "{}: {}", if undo { t!("Undone") } else { t!("Redone") }, label.unwrap_or_default());
             }
         }
     }
@@ -1766,9 +1767,9 @@ impl BetterGeApp {
     fn delete_selection(&mut self) {
         if let Some(o) = self.panels.open.as_mut() {
             match actions::delete_selection(&mut o.map) {
-                Ok(n) if n > 0 => tracing::info!(success = true, "{n} Objekt(e) gelöscht"),
+                Ok(n) if n > 0 => tracing::info!(success = true, "{}", t!("{n} object(s) deleted")),
                 Ok(_) => {}
-                Err(e) => tracing::error!("Löschen: {e}"),
+                Err(e) => tracing::error!("{}", t!("Delete: {e}")),
             }
         }
     }
@@ -1826,7 +1827,7 @@ impl BetterGeApp {
             if keys.take(ctx, Command::Hide) {
                 if let Some(o) = self.panels.open.as_mut().filter(|o| !o.map.in_transaction()) {
                     if let Err(e) = crate::actions::hide_selection(&mut o.map) {
-                        tracing::error!("Ausblenden: {e}");
+                        tracing::error!("{}", t!("Hide: {e}"));
                     }
                 }
             }
@@ -1855,7 +1856,7 @@ impl BetterGeApp {
         if faster || slower {
             let nav = &mut self.panels.viewport.nav;
             nav.speed = step_speed(nav.speed, faster);
-            tracing::info!("Nav. Geschwindigkeit {}", fmt_speed(nav.speed));
+            tracing::info!("{}", t!("Nav. speed {}", fmt_speed(nav.speed)));
             self.persist();
         }
     }
@@ -1904,7 +1905,7 @@ impl BetterGeApp {
                     let (batch, table) = crate::render_sync::build_geometry_for(&o.map, &new_meshes);
                     match res.scene.append_geometry(&rs.device, &rs.queue, &batch) {
                         Ok(base) => o.table.merge_appended(table, base),
-                        Err(e) => tracing::error!("Neue Meshes nicht hochgeladen: {e}"),
+                        Err(e) => tracing::error!("{}", t!("New meshes not uploaded: {e}")),
                     }
                 }
             }
@@ -1970,7 +1971,7 @@ impl BetterGeApp {
             if up.rebuild {
                 let t = std::time::Instant::now();
                 o.sync = RenderSync::extract_with(&o.map, &o.table, Some(&o.refs));
-                tracing::debug!("Render-Instanzen neu extrahiert ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3);
+                tracing::debug!("{}", t!("Render instances extracted again ({:.1} ms)", t.elapsed().as_secs_f64() * 1e3));
                 rebuild = true;
                 terrain = up.terrain.or_else(|| o.sync.terrain.and_then(|n| Some((o.map.world_matrix(n)?, o.map.is_visible(n)))));
             } else {
@@ -1995,8 +1996,8 @@ impl BetterGeApp {
         // Dateizugriffe vor dem Renderer-Lock erledigen.
         let replacement = if terrain_replaced {
             let data = crate::loader::load_terrain(&o.map).unwrap_or_else(|e| {
-                tracing::error!("Terrain konnte nicht geladen werden: {e}");
-                self.error_dialog = Some(format!("Terrain konnte nicht geladen werden.\n{e}"));
+                tracing::error!("{}", t!("Could not load terrain: {e}"));
+                self.error_dialog = Some(t!("Could not load terrain.\n{e}"));
                 None
             });
             let c = ctx.clone();
@@ -2152,7 +2153,7 @@ impl BetterGeApp {
                 desc.terrain_size = (t.width.max(t.height) - 1) as f32 * t.units_per_pixel;
                 res.scene.set_foliage(Some(desc));
             } else {
-                tracing::warn!("Foliage ohne Terrain – nicht dargestellt");
+                tracing::warn!("{}", t!("Foliage without terrain – not displayed"));
             }
         }
         if groups_changed {
@@ -2188,11 +2189,11 @@ impl BetterGeApp {
             let st = o.refs.stats();
             let geo = res.scene.geometry_bytes().0;
             let reserved = res.scene.geometry_capacity();
-            tracing::info!("GPU-Puffer reserviert: Geometrie {} MiB, Instanzen {} MiB", reserved.0 >> 20, reserved.1 >> 20);
+            tracing::info!("{}", t!("GPU buffers reserved: geometry {} MiB, instances {} MiB", reserved.0 >> 20, reserved.1 >> 20));
             let inst = (o.sync.instances.len() * std::mem::size_of::<render::Instance>()) as u64;
             tracing::info!(
                 success = st.missing == 0 && st.failed == 0,
-                "Referenzen geladen: {} Dateien in {:.2} s ({} fehlen, {} Fehler), {} Meshes, {:.2} Mio. Dreiecke, {} Referenz-Instanzen; Arena {:.0} MB, Instanzdaten {:.1} MB; Map gesamt {:.2} s",
+                "{}", t!("References loaded: {} files in {:.2} s ({} missing, {} errors), {} meshes, {:.2} M triangles, {} reference instances; arena {:.0} MB, instance data {:.1} MB; map total {:.2} s",
                 st.loaded,
                 st.load_seconds.unwrap_or(0.0),
                 st.missing,
@@ -2203,7 +2204,7 @@ impl BetterGeApp {
                 geo as f64 / (1 << 20) as f64,
                 inst as f64 / (1 << 20) as f64,
                 self.load_started.map_or(0.0, |t| t.elapsed().as_secs_f32())
-            );
+            ));
         }
         if let Some(tm) = &self.panels.textures {
             let full = rebuild || self.vertex_check.dirty;
@@ -2374,7 +2375,7 @@ impl BetterGeApp {
             }
             if let Some((wait, since)) = b.settle {
                 if now - since < wait { return; }
-                let report = format!("Speicher: {}", crate::memstat::MemStats::now(self.render_state.as_ref().map(|r| &r.device)));
+                let report = t!("Memory: {}", crate::memstat::MemStats::now(self.render_state.as_ref().map(|r| &r.device)));
                 tracing::info!("{report}");
                 eprintln!("{report}");
                 if b.reloads > 0 {
@@ -2395,10 +2396,10 @@ impl BetterGeApp {
                 let r = rs.renderer.read();
                 if let Some(res) = r.callback_resources.get::<ViewportResources>() {
                     let (geometry, instances) = res.scene.geometry_capacity();
-                    tracing::info!("GPU-Puffer bei Ladende: Geometrie {} MiB, Instanzen {} MiB", geometry >> 20, instances >> 20);
+                    tracing::info!("{}", t!("GPU buffers after loading: geometry {} MiB, instances {} MiB", geometry >> 20, instances >> 20));
                 }
             }
-            let report = format!("Start bis Ressourcen bereit: {ms} ms, {} Ladeframes, P95 {:.2} ms, P99 {:.2} ms", times.len(), pct(95usize), pct(99usize));
+            let report = t!("Start until resources ready: {ms} ms, {} loading frames, P95 {:.2} ms, P99 {:.2} ms", times.len(), pct(95usize), pct(99usize));
             tracing::info!("{report}");
             eprintln!("{report}");
         }
@@ -2411,8 +2412,7 @@ impl BetterGeApp {
                 report += &b.finish_move(&mut o.map);
             }
             let s = self.panels.viewport.stats;
-            let report = format!(
-                "{report}; {} Instanzen, {} sichtbar, {} Draws, {:.2} Mio. Dreiecke, Culling {:.2} ms, {} Texturen {:.0} MB; Foliage {} / {} Instanzen, {} Zellen, {:.2} ms; Schatten {} Caster, {} Draws, {:.2} Mio. Dreiecke; Wasser {} Draws",
+            let report = t!("{report}; {} instances, {} visible, {} draws, {:.2} M triangles, culling {:.2} ms, {} textures {:.0} MB; foliage {} / {} instances, {} cells, {:.2} ms; shadows {} casters, {} draws, {:.2} M triangles; water {} draws",
                 s.instances,
                 s.visible_instances,
                 s.draw_calls,
@@ -2492,7 +2492,7 @@ impl BetterGeApp {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let t = match &self.panels.open {
-            Some(o) if o.map.path().is_none() => format!("{APP_NAME} – Unbenannt{}", if self.is_modified() { "*" } else { "" }),
+            Some(o) if o.map.path().is_none() => t!("{APP_NAME} – Untitled{}", if self.is_modified() { "*" } else { "" }),
             o => window_title(o.as_ref().and_then(|o| o.map.path()), self.is_modified()),
         };
         let t = if let Some(name) = self.mod_desc.as_deref().and_then(Path::parent).and_then(Path::file_name) {
@@ -2531,7 +2531,7 @@ impl BetterGeApp {
             }
             if let Some(o) = &mut self.panels.open {
                 o.map.set_path_config(self.config.paths());
-                tracing::info!("Basegame-Pfad geändert – `$data` zeigt jetzt auf {} (Referenzen erst nach erneutem Öffnen)", self.config.paths().data_dir.display());
+                tracing::info!("{}", t!("Base game path changed – `$data` now points to {} (references only after reopening)", self.config.paths().data_dir.display()));
             }
         }
         let v = &mut self.panels.viewport;
@@ -2548,7 +2548,7 @@ impl BetterGeApp {
         } else {
             self.apply_streaming();
         }
-        tracing::info!(success = true, "Einstellungen gespeichert");
+        tracing::info!(success = true, "{}", t!("Settings saved"));
         Ok(())
     }
 
@@ -2559,7 +2559,7 @@ impl BetterGeApp {
                 // Der Dialog läuft nach dem Viewport: neues Bild mit den übernommenen Einstellungen
                 ctx.request_repaint();
                 if let Err(error) = self.apply_settings(draft) {
-                    let msg = format!("Einstellungen konnten nicht gespeichert werden: {error}");
+                    let msg = t!("Could not save settings: {error}");
                     tracing::error!("{msg}");
                     window.save_error = Some(msg);
                     self.settings_window = Some(window);
@@ -2615,26 +2615,26 @@ impl BetterGeApp {
             let map_dirty = self.is_modified() || self.environment_dirty();
             // Skripte bleiben beim Wechsel der Map offen, nur beim Beenden gehen sie verloren.
             let scripts = if action == PendingAction::Close { self.panels.script_editor.unsaved() } else { 0 };
-            egui::Window::new(format!("{} Ungespeicherte Änderungen", icons::WARNING))
+            egui::Window::new(t!("{} Unsaved changes", icons::WARNING))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     if map_dirty {
-                        ui.label(format!("„{}“ wurde geändert. Änderungen speichern?", name.unwrap_or_else(|| "Map".into())));
+                        ui.label(t!("“{}” has been changed. Save changes?", name.unwrap_or_else(|| "Map".into())));
                     }
                     if scripts > 0 {
-                        ui.label(format!("{scripts} Skript(e) im Script Editor geändert. Änderungen speichern?"));
+                        ui.label(t!("{scripts} script(s) changed in the script editor. Save changes?"));
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button(format!("{} Speichern", icons::FLOPPY_DISK)).clicked() {
+                        if ui.button(t!("{} Save", icons::FLOPPY_DISK)).clicked() {
                             choice = Some(0);
                         }
-                        if ui.button("Verwerfen").clicked() {
+                        if ui.button(t!("Discard")).clicked() {
                             choice = Some(1);
                         }
-                        if ui.button("Abbrechen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if ui.button(t!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             choice = Some(2);
                         }
                     });
@@ -2660,16 +2660,13 @@ impl BetterGeApp {
         if !self.gpu_lost_shown {
             if let Some(reason) = self.gpu_health.as_ref().and_then(|h| h.lost()) {
                 self.gpu_lost_shown = true;
-                self.error_dialog = Some(format!(
-                    "Die Grafikkarte wurde vom Treiber zurückgesetzt – der Viewport kann nicht mehr zeichnen.\n\
-                     Häufige Ursache: Grafikspeicher voll, z. B. wenn Blender gleichzeitig läuft.\n\n\
-                     Speichern funktioniert weiterhin. Bitte jetzt speichern und Better GE neu starten.\n\n{reason}"
+                self.error_dialog = Some(t!("The graphics card was reset by the driver – the viewport can no longer draw.\nCommon cause: graphics memory is full, for example when Blender is running at the same time.\n\nSaving still works. Please save now and restart Better GE.\n\n{reason}"
                 ));
             }
         }
         if let Some(msg) = self.error_dialog.clone() {
             let mut close = false;
-            egui::Window::new(format!("{} Fehler", icons::X_CIRCLE))
+            egui::Window::new(t!("{} errors", icons::X_CIRCLE))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -2686,28 +2683,28 @@ impl BetterGeApp {
         if let Some(mut name) = self.save_dialog.take() {
             let mut keep_open = true;
             let mut save = false;
-            egui::Window::new("Workspace speichern")
+            egui::Window::new(t!("Save workspace"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label("Name des Workspaces:");
+                    ui.label(t!("Workspace name:"));
                     let r = ui.text_edit_singleline(&mut name);
                     r.request_focus();
-                    let reserved = Preset::ALL.iter().any(|p| p.name() == name.trim());
+                    let reserved = Preset::by_name(name.trim()).is_some();
                     if reserved {
-                        ui.label(RichText::new("Name ist für ein Preset reserviert").color(self.panels.theme.warn.c()));
+                        ui.label(RichText::new(t!("Name is reserved for a preset")).color(self.panels.theme.warn.c()));
                     } else if self.config.saved_workspaces.contains_key(name.trim()) {
-                        ui.label(RichText::new("Wird überschrieben").color(self.panels.theme.warn.c()));
+                        ui.label(RichText::new(t!("Will be overwritten")).color(self.panels.theme.warn.c()));
                     }
                     let valid = !name.trim().is_empty() && !reserved;
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(valid, egui::Button::new("Speichern")).clicked()
+                        if ui.add_enabled(valid, egui::Button::new(t!("Save"))).clicked()
                             || (valid && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                         {
                             save = true;
                         }
-                        if ui.button("Abbrechen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if ui.button(t!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             keep_open = false;
                         }
                     });
@@ -2717,7 +2714,7 @@ impl BetterGeApp {
                 self.config.saved_workspaces.insert(name.clone(), self.layout.clone());
                 self.config.active_workspace = name.clone();
                 if self.persist() {
-                    tracing::info!(success = true, "Workspace \"{name}\" gespeichert");
+                    tracing::info!(success = true, "{}", t!("Workspace \"{name}\" saved"));
                 }
             } else if keep_open {
                 self.save_dialog = Some(name);
@@ -2725,7 +2722,7 @@ impl BetterGeApp {
         }
 
         let keys = &self.config.keybinds;
-        egui::Window::new(format!("{} Steuerung", icons::MOUSE))
+        egui::Window::new(t!("{} Controls", icons::MOUSE))
             .open(&mut self.show_controls_help)
             .resizable(false)
             .show(ctx, |ui| {
@@ -2733,53 +2730,53 @@ impl BetterGeApp {
                     ui.strong("GIANTS");
                     ui.end_row();
                     for (k, v) in [
-                        ("RMB halten + Maus".into(), "Umsehen"),
-                        (format!("RMB + {}", keys.flight_keys()), "Vor/Links/Zurück/Rechts/Runter/Hoch"),
-                        (format!("RMB + {}", keys.modifier(Gesture::Boost).label()), "3× schneller"),
-                        ("Mausrad".into(), "In Blickrichtung bewegen"),
-                        (format!("{} / {}", keys.text(Command::Faster), keys.text(Command::Slower)), "Navigationsgeschwindigkeit"),
+                        (t!("Hold RMB + mouse").into(), t!("Look around")),
+                        (format!("RMB + {}", keys.flight_keys()), t!("Forward/left/back/right/down/up")),
+                        (format!("RMB + {}", keys.modifier(Gesture::Boost).label()), t!("3× faster")),
+                        (t!("Mouse wheel").into(), t!("Move in view direction")),
+                        (format!("{} / {}", keys.text(Command::Faster), keys.text(Command::Slower)), t!("Navigation speed")),
                     ] {
                         ui.label(k);
                         ui.label(v);
                         ui.end_row();
                     }
-                    ui.strong("Blender");
+                    ui.strong(t!("Blender"));
                     ui.end_row();
-                    for (k, v) in [("MMB ziehen".into(), "Orbit"), (format!("{} + MMB ziehen", keys.modifier(Gesture::Pan).label()), "Verschieben (Pan)"), ("Mausrad".into(), "Zoom")] {
+                    for (k, v) in [(t!("Drag MMB").into(), t!("Orbit")), (t!("{} + drag MMB", keys.modifier(Gesture::Pan).label()), t!("Pan")), (t!("Mouse wheel").into(), t!("Zoom"))] {
                         ui.label(k);
                         ui.label(v);
                         ui.end_row();
                     }
-                    ui.strong("Gizmo");
+                    ui.strong(t!("Gizmo"));
                     ui.end_row();
                     for (k, v) in [
-                        (crate::gizmo::GizmoMode::ALL.map(|mode| keys.text(mode.into())).join(" / "), "Alles / Verschieben / Drehen / Skalieren"),
-                        ("Pfeil, Fläche".into(), "Auf Achse bzw. in Ebene verschieben"),
-                        ("Ring, weißer Ring".into(), "Um Achse bzw. Blickachse drehen"),
-                        ("Würfel, Mittelpunkt".into(), "Achse bzw. gleichmäßig skalieren"),
-                        (format!("{} beim Ziehen", keys.modifier(Gesture::InvertSnap).label()), "Raster umkehren"),
-                        (format!("{} / RMB beim Ziehen", keys.text(Command::GizmoCancel)), "Abbrechen"),
+                        (crate::gizmo::GizmoMode::ALL.map(|mode| keys.text(mode.into())).join(" / "), t!("All / move / rotate / scale")),
+                        (t!("Arrow, plane").into(), t!("Move along axis or in plane")),
+                        (t!("Ring, white ring").into(), t!("Rotate around axis or view axis")),
+                        (t!("Cube, center").into(), t!("Scale along axis or uniformly")),
+                        (t!("{} while dragging", keys.modifier(Gesture::InvertSnap).label()), t!("Invert snapping")),
+                        (t!("{} / RMB while dragging", keys.text(Command::GizmoCancel)), t!("Cancel")),
                     ] {
                         ui.label(k);
                         ui.label(v);
                         ui.end_row();
                     }
                     if self.config.blender_transforms {
-                        ui.strong("Blender-Transformationen");
+                        ui.strong(t!("Blender transformations"));
                         ui.end_row();
                         let axes = if self.config.blender_z_up_keys {
-                            "Weltachse (Y und Z vertauscht), erneut Objektachse, danach frei"
+                            t!("World axis (Y and Z swapped), again for object axis, then free")
                         } else {
-                            "Weltachse, erneut Objektachse, danach frei"
+                            t!("World axis, again for object axis, then free")
                         };
                         let axis_keys = [Command::AxisX, Command::AxisY, Command::AxisZ].map(|c| keys.text(c)).join(" / ");
                         for (key, action) in [
-                            ([Command::StartMove, Command::StartRotate, Command::StartScale].map(|c| keys.text(c)).join(" / "), "Verschieben / Drehen / Skalieren"),
-                            ("Zahl".into(), "Meter, Grad oder Faktor · Rücktaste korrigiert"),
+                            ([Command::StartMove, Command::StartRotate, Command::StartScale].map(|c| keys.text(c)).join(" / "), t!("Move / rotate / scale")),
+                            (t!("Number").into(), t!("Meters, degrees or factor · Backspace corrects")),
                             (axis_keys.clone(), axes),
-                            (format!("Umschalt + {axis_keys}"), "Ebene beim Verschieben oder Skalieren"),
-                            (format!("{} / Linksklick", keys.text(Command::ApplyTransform)), "Übernehmen"),
-                            (format!("{} / Rechtsklick", keys.text(Command::GizmoCancel)), "Abbrechen"),
+                            (t!("Shift + {axis_keys}"), t!("Plane when moving or scaling")),
+                            (t!("{} / left click", keys.text(Command::ApplyTransform)), t!("Apply")),
+                            (t!("{} / right click", keys.text(Command::GizmoCancel)), t!("Cancel")),
                         ] {
                             ui.label(key);
                             ui.label(action);
@@ -2789,9 +2786,9 @@ impl BetterGeApp {
                 });
             });
 
-        egui::Window::new(format!("Über {APP_NAME}")).open(&mut self.show_about).resizable(false).show(ctx, |ui| {
+        egui::Window::new(t!("About {APP_NAME}")).open(&mut self.show_about).resizable(false).show(ctx, |ui| {
             ui.label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
-            ui.label("Editor für GIANTS-Engine-Maps (Farming Simulator 25).");
+            ui.label(t!("Editor for GIANTS Engine maps (Farming Simulator 25)."));
             ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
         });
     }
@@ -2848,9 +2845,9 @@ pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3,
     // Existing cameras already carry their own pose. Only synthesize a missing camera.
     let save_view = !map.has_camera();
     let rep = map.save_with(target, &SaveOptions { persp: save_view.then_some(persp) })?;
-    let mut msg = format!("Gespeichert: {}", rep.i3d.display());
+    let mut msg = t!("Saved: {}", rep.i3d.display());
     if let Some(s) = &rep.shapes {
-        msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { ", neu kodiert" } else { ", kopiert" });
+        msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { t!(", re-encoded") } else { t!(", copied") });
     }
     if !rep.planes.is_empty() {
         msg += &format!(
@@ -2859,15 +2856,15 @@ pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3,
         );
     }
     if rep.cooked.total() > 0 {
-        msg += &format!(" (Kollisionen gekocht: {} Triangle Mesh, {} Convex Hull)", rep.cooked.triangle_meshes, rep.cooked.convex_hulls);
-        tracing::info!("Kollisionen gekocht: {} tm, {} cm", rep.cooked.triangle_meshes, rep.cooked.convex_hulls);
+        msg += &t!(" (collisions cooked: {} triangle mesh, {} convex hull)", rep.cooked.triangle_meshes, rep.cooked.convex_hulls);
+        tracing::info!("{}", t!("Collisions cooked: {} tm, {} cm", rep.cooked.triangle_meshes, rep.cooked.convex_hulls));
     }
     if !rep.missing_relative_files.is_empty() {
         tracing::warn!(
-            "{} relative Dateien fehlen am Ziel (z. B. {})",
+            "{}", t!("{} relative files are missing at the target (e.g. {})",
             rep.missing_relative_files.len(),
             rep.missing_relative_files[0]
-        );
+        ));
     }
     Ok(msg)
 }
@@ -2899,7 +2896,7 @@ impl eframe::App for BetterGeApp {
         // Even without a file, expose the active camera in the scene graph and attributes.
         if self.load_job.is_none() && (std::mem::take(&mut self.new_map_pending) || self.panels.open.is_none()) {
             self.install(frame, crate::loader::new_map(self.config.paths()), None);
-            tracing::info!(success = true, "Neue I3D angelegt – Speicherort wird beim ersten Speichern gewählt");
+            tracing::info!(success = true, "{}", t!("New I3D created – location is chosen on first save"));
         }
 
         // Schließen: bei ungespeicherten Änderungen nachfragen
@@ -2910,6 +2907,14 @@ impl eframe::App for BetterGeApp {
         }
         if let Some(window) = &mut self.settings_window {
             window.capture_key(&ctx);
+        }
+        let language = self.settings_window.as_ref().map_or(self.config.language, SettingsWindow::preview_language);
+        if language != i18n::language() {
+            i18n::set_language(language);
+            self.layout.translate();
+            self.panels.asset_browser.language_changed();
+            self.panels.map_placeables.language_changed();
+            ctx.request_repaint();
         }
         // Darstellung: bei offenem Einstellungsdialog dessen Entwurf als Live-Vorschau, sonst die gespeicherte.
         let appearance = self.settings_window.as_ref().map_or(&self.config.appearance, SettingsWindow::preview_appearance);
@@ -2986,7 +2991,7 @@ impl eframe::App for BetterGeApp {
             let ok = self.run_script(&script);
             let status = &mut self.panels.script_editor.status;
             // Das Log hat die Einzelheiten schon.
-            status.0 = Some(if ok { (true, "Ausgeführt".into()) } else { (false, "Fehlgeschlagen und rückgängig gemacht, Einzelheiten im Log".into()) });
+            status.0 = Some(if ok { (true, t!("Executed").into()) } else { (false, t!("Failed and undone, details in the log").into()) });
         }
         self.dialogs(&ctx);
         self.script_windows(&ctx);
@@ -3052,7 +3057,7 @@ impl eframe::App for BetterGeApp {
 
     fn on_exit(&mut self) {
         if self.persist() {
-            tracing::info!(success = true, "Einstellungen gespeichert");
+            tracing::info!(success = true, "{}", t!("Settings saved"));
         }
     }
 }
@@ -3107,7 +3112,7 @@ fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) 
             profile: l.profile.as_ref().and_then(|path| profiles.entry(path).or_insert_with(|| {
                 let result = render::lights::read_ies(path);
                 if result.is_none() {
-                    tracing::warn!("IES-Profil nicht lesbar oder nicht unterstützt: {}", path.display());
+                    tracing::warn!("{}", t!("IES profile not readable or not supported: {}", path.display()));
                 }
                 result
             }).clone()),
@@ -3278,7 +3283,7 @@ pub(crate) fn upload_skin(scene: &mut render::SceneRenderer, queue: &render::wgp
     let first = sm.parts.iter().zip(&src.part_bases).find_map(|(p, &base)| Some(scene.mesh_base_vertex((*p)?)? - base as i32));
     if let Some(first) = first {
         if !scene.write_vertices(queue, first, &d.vertices, &ids, d.sphere) {
-            tracing::warn!("Skin von Shape {} nicht hochgeladen", d.shape_id);
+            tracing::warn!("{}", t!("Skin of shape {} not uploaded", d.shape_id));
         }
     }
 }

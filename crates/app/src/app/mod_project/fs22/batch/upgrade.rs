@@ -43,8 +43,7 @@ pub(super) fn vehicle_types(meta: &mut Document, log: &mut Vec<String>) {
                 let pos = meta.children(ty).position(|n| n == last).map_or(0, |i| i + 1);
                 if meta.insert_child(ty, pos, node).is_ok() {
                     last = node;
-                    log.push(format!(
-                        "Fahrzeugtyp {} · {name} ergänzt",
+                    log.push(t!("Vehicle type {} · {name} added",
                         meta.get_raw(ty, "name").unwrap_or("?")
                     ));
                 }
@@ -73,9 +72,9 @@ pub(super) fn tree_arm(config: &mut Document, log: &mut Vec<String>) -> Result<(
             .and_then(|j| config.get_raw(j, "node").map(str::to_owned));
         if let (Some(align), Some(joint)) = (align, joint) {
             config.set(align, "referenceNode", &joint);
-            log.push(format!("Baumausrichtung zielt mit dem Kopfgelenk {joint}"));
+            log.push(t!("Tree alignment targets with the head joint {joint}"));
         }
-        log.push("Automatische Baumausrichtung übernommen".into());
+        log.push(t!("Automatic tree alignment converted").into());
     }
     Ok(())
 }
@@ -122,8 +121,7 @@ pub(super) fn hoses(
                     hidden.insert(node);
                     config.remove(change)?;
                 } else if users.is_empty() {
-                    log.push(format!(
-                        "Prüfen – Umschaltung von {} in Schlauch-Konfiguration {id} wirkt in FS25 nicht",
+                    log.push(t!("Check – switching {} in hose configuration {id} has no effect in FS25",
                         config.get_raw(change, "node").unwrap_or("?")
                     ));
                 } else {
@@ -139,10 +137,10 @@ pub(super) fn hoses(
         }
     }
     if !hidden.is_empty() {
-        log.push(format!("{} Schlauchführungen erscheinen nur noch bei Bedarf", hidden.len()));
+        log.push(t!("{} hose guides now only appear when needed", hidden.len()));
     }
     if moved > 0 {
-        log.push(format!("{moved} Umschaltungen aus Schlauch- in Anbau-Konfigurationen verschoben"));
+        log.push(t!("{moved} switches moved from hose to attacher configurations"));
     }
     Ok(())
 }
@@ -192,7 +190,7 @@ pub(super) fn strobes(
         };
         xml.set(n, "multiBlink", "true");
         xml.set(n, "multiBlinkParameters", &params);
-        log.push(format!("Blitzleuchte {name} · Takt {params}"));
+        log.push(t!("Strobe light {name} · timing {params}"));
         blink_variation(xml, n)?;
         pulses.insert(file.strip_prefix(root.canonicalize()?).unwrap_or(&file).to_owned(), params);
     }
@@ -302,16 +300,15 @@ pub(super) fn plow_share(
     if !(turns && last.values().all(|(_, _, p)| staggered(*p))) {
         let yes = decisions::select(
             ask,
-            "Pflugfurche ergänzen?".into(),
-            "Das Gerät nutzt die Pflugfunktion, sieht aber nicht eindeutig wie ein Pflug aus \
-             (z. B. Tiefenlockerer). FS25-Pflüge hinterlassen hinter dem letzten Körper eine offene Furche."
+            t!("Add plow furrow?").into(),
+            t!("The implement uses the plow function but does not clearly look like a plow (e.g. subsoiler). FS25 plows leave an open furrow behind the last body.")
                 .into(),
-            vec![Answer::new("Furche ergänzen", "Richtig für Pflüge. Die Furche liegt hinter dem letzten Körper.")],
-            Answer::new("Keine Furche", "Richtig für Tiefenlockerer und ähnliche Geräte."),
+            vec![Answer::new(t!("Add furrow"), t!("Right for plows. The furrow is behind the last body."))],
+            Answer::new(t!("No furrow"), t!("Right for subsoilers and similar implements.")),
             None,
         )?;
         if yes.is_none() {
-            log.push("Prüfen – Gerät nutzt die Pflugfunktion, Pflugfurche nicht ergänzt (Bauform nicht eindeutig)".into());
+            log.push(t!("Check – implement uses the plow function, plow furrow not added (design is ambiguous)").into());
             return Ok(());
         }
     }
@@ -341,7 +338,7 @@ pub(super) fn plow_share(
             ];
             let mut nodes = vec![];
             for (name, world) in points {
-                next = next.checked_add(1).ok_or("Keine freie ID")?;
+                next = next.checked_add(1).ok_or(t!("No free ID"))?;
                 let p = inverse.transform_point3(world);
                 let node = scene.create_element("TransformGroup");
                 scene.set(node, "name", name);
@@ -360,16 +357,15 @@ pub(super) fn plow_share(
         let copy = config.copy_subtree(&source, *area)?;
         config.set(copy, "type", "plowShare");
         config.set(copy, "functionName", "processPlowShareArea");
-        let nodes = config.find(copy, "area").ok_or("Arbeitsfläche fehlt")?;
+        let nodes = config.find(copy, "area").ok_or(t!("Work area missing"))?;
         for (attr, &node) in ["startNode", "widthNode", "heightNode"].into_iter().zip(&created[key]) {
-            config.set(nodes, attr, &view.index_path(node).ok_or("Furchenknoten ohne Pfad")?);
+            config.set(nodes, attr, &view.index_path(node).ok_or(t!("Furrow node without path"))?);
         }
-        let parent = config.parent(*area).ok_or("Arbeitsfläche ohne Gruppe")?;
+        let parent = config.parent(*area).ok_or(t!("Work area without group"))?;
         let pos = config.children(parent).position(|n| n == *area).map_or(0, |i| i + 1);
         config.insert_child(parent, pos, copy)?;
     }
-    log.push(format!(
-        "Pflugfurche für {} Arbeitsflächen ergänzt. Lage bei Bedarf an den Knoten plowShareStart/Width/Height anpassen",
+    log.push(t!("Plow furrow added for {} work areas. If needed, adjust the position at the nodes plowShareStart/Width/Height",
         areas.len()
     ));
     Ok(())
@@ -384,8 +380,7 @@ pub(super) fn lower_links(config: &Document, log: &mut Vec<String>) {
         .filter(|&n| config.find(n, "armLeft").is_none())
         .count();
     if fixed > 0 {
-        log.push(format!(
-            "{fixed} Unterlenker behalten ihre Breite, links und rechts sind im Modell nicht getrennt hinterlegt"
+        log.push(t!("{fixed} lower links keep their width, left and right are not separate in the model"
         ));
     }
 }
@@ -605,7 +600,7 @@ mod tests {
         let mut log = vec![];
         plow_share(&mut xml, &mut scene, &PathConfig::default(), None, &mut log)?;
         assert_eq!(xml.iter_tag("workArea").count(), 1);
-        assert!(log.iter().any(|l| l.starts_with("Prüfen – ")), "{log:?}");
+        assert!(log.iter().any(|l| l.starts_with("Check – ")), "{log:?}");
         Ok(())
     }
 
@@ -616,7 +611,7 @@ mod tests {
         );
         let mut log = vec![];
         lower_links(&xml, &mut log);
-        assert!(log.len() == 1 && log[0].starts_with("1 Unterlenker"), "{log:?}");
+        assert!(log.len() == 1 && log[0].starts_with("1 lower links"), "{log:?}");
     }
 
     #[test]

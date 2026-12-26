@@ -95,16 +95,16 @@ impl MapDocument {
     /// bekommt `owner` eine Kopie (gleicher Name, neue materialId direkt hinter dem Original) und alle seine
     /// Verweise darauf. Liefert die zu bearbeitende materialId. Teil der offenen Transaktion bzw. eigener Schritt.
     pub fn isolate_material(&mut self, owner: NodeId, material_id: u32) -> Result<u32> {
-        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(format!("materialId {material_id} fehlt")))?.node;
+        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(t!("materialId {material_id} missing")))?.node;
         let users = self.material_users(material_id);
         if !users.contains(&owner) {
-            return Err(SceneError::Invalid(format!("{} benutzt materialId {material_id} nicht", self.name(owner))));
+            return Err(SceneError::Invalid(t!("{} does not use materialId {material_id}", self.name(owner))));
         }
         if users.iter().all(|&u| u == owner) {
             return Ok(material_id);
         }
         let new_id = self.next_material_id();
-        self.with_transaction("Material für Objekt kopieren", |doc| {
+        self.with_transaction(t!("Copy material for object"), |doc| {
             doc.copy_material(m, new_id)?;
             let (attr, value) = refs_in(doc, owner, material_id).expect("owner benutzt das Material");
             doc.execute(Command::SetAttribute { node: owner, name: attr.into(), value: Some(replace_id(&value, material_id, new_id)) })?;
@@ -114,9 +114,9 @@ impl MapDocument {
 
     /// Kopie eines Materials unter neuem Namen, direkt hinter dem Original. Liefert die neue materialId.
     pub fn duplicate_material(&mut self, material_id: u32, name: &str) -> Result<u32> {
-        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(format!("materialId {material_id} fehlt")))?.node;
+        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(t!("materialId {material_id} missing")))?.node;
         let new_id = self.next_material_id();
-        self.with_transaction("Material kopieren", |doc| {
+        self.with_transaction(t!("Copy material"), |doc| {
             let node = doc.copy_material(m, new_id)?;
             doc.execute(Command::Rename { node, name: name.into() })?;
             Ok(new_id)
@@ -139,11 +139,11 @@ impl MapDocument {
             Ok(new)
         }
         let doc = self.document();
-        let section = doc.parent(m).ok_or_else(|| SceneError::Invalid("Material ohne <Materials>".into()))?;
+        let section = doc.parent(m).ok_or_else(|| SceneError::Invalid(t!("Material without <Materials>").into()))?;
         let index = doc.children(section).position(|c| c == m).map_or(0, |i| i + 1);
         let mut slots = Vec::new();
         crate::history::parent_slots(doc, section, &mut slots);
-        self.edit_structure("Material kopieren", slots, |d| {
+        self.edit_structure(t!("Copy material"), slots, |d| {
             let new = copy(d, m, section, index)?;
             d.set(new, "materialId", &new_id.to_string());
             Ok(new)
@@ -156,13 +156,13 @@ impl MapDocument {
         if from == into {
             return Ok(0);
         }
-        self.redirect_materials("Materialien zusammenfassen", &HashMap::from([(from, into)]))
+        self.redirect_materials(t!("Merge materials"), &HashMap::from([(from, into)]))
     }
 
     /// Stellt alle Verweise auf die Schlüssel von `map` auf deren Werte um und löscht die Schlüssel-Materialien.
     /// Liefert die Anzahl umgestellter Elemente.
     pub(crate) fn redirect_materials(&mut self, label: &str, map: &HashMap<u32, u32>) -> Result<usize> {
-        let node = |id: &u32| self.material(*id).map(|m| m.node).ok_or_else(|| SceneError::Invalid(format!("materialId {id} fehlt")));
+        let node = |id: &u32| self.material(*id).map(|m| m.node).ok_or_else(|| SceneError::Invalid(t!("materialId {id} missing")));
         map.values().try_for_each(|id| node(id).map(|_| ()))?;
         let mut nodes = map.keys().map(node).collect::<Result<Vec<_>>>()?;
         nodes.sort_unstable();
@@ -190,7 +190,7 @@ impl MapDocument {
     /// (geteilter Editor). Liefert die Anzahl geänderter Subsets.
     pub fn set_material_slot_name_for_material(&mut self, material_id: u32, name: &str) -> Result<usize> {
         let targets = self.subsets_with_material(material_id);
-        self.with_transaction("Slot-Name ändern", |doc| {
+        self.with_transaction(t!("Change slot name"), |doc| {
             let mut n = 0;
             for (shape, i) in targets {
                 if doc.material_slot_name(shape, i).is_none_or(|s| s != name) {

@@ -78,7 +78,7 @@ impl ClipRef {
 
     fn get_mut(self, a: &mut Animation) -> Result<&mut Clip> {
         let clip = a.sets.get_mut(self.set).and_then(|s| s.clips.get_mut(self.clip));
-        clip.ok_or_else(|| SceneError::Invalid("Clip gibt es nicht mehr".into()))
+        clip.ok_or_else(|| SceneError::Invalid(t!("Clip no longer exists").into()))
     }
 }
 
@@ -220,9 +220,9 @@ impl MapDocument {
     /// Setzt bei `time` (ms) einen Key für `node`, als ein Undo-Schritt. `pose` darf Kanäle enthalten, die die Spur noch
     /// nicht hat: Die übrigen Keys bekommen dafür den Wert der i3d. Liefert den Index des Keys.
     pub fn set_animation_key(&mut self, at: ClipRef, node: NodeId, time: f32, pose: Pose) -> Result<usize> {
-        let id = self.node_id_attr(node).ok_or_else(|| SceneError::Invalid(format!("„{}“ hat keine nodeId", self.name(node))))?;
+        let id = self.node_id_attr(node).ok_or_else(|| SceneError::Invalid(t!("“{}” has no nodeId", self.name(node))))?;
         let rest = key_pose(&self.local_transform(node));
-        self.edit_animation("Keyframe setzen", |a| {
+        self.edit_animation(t!("Set keyframe"), |a| {
             let clip = at.get_mut(a)?;
             let mut pose = pose;
             if let Some(t) = clip.track_mut(id) {
@@ -243,16 +243,16 @@ impl MapDocument {
     /// Neuer leerer Clip in dem Set namens `set` (wird bei Bedarf angelegt).
     pub fn add_clip(&mut self, set: &str, name: &str, duration: f32) -> Result<ClipRef> {
         if set.trim().is_empty() || name.trim().is_empty() {
-            return Err(SceneError::Invalid("Set und Clip brauchen einen Namen".into()));
+            return Err(SceneError::Invalid(t!("Set and clip need a name").into()));
         }
-        self.edit_animation("Clip anlegen", |a| {
+        self.edit_animation(t!("Create clip"), |a| {
             let i = a.sets.iter().position(|s| s.name == set).unwrap_or_else(|| {
                 a.sets.push(anim::AnimationSet { name: set.into(), clips: Vec::new() });
                 a.sets.len() - 1
             });
             let clips = &mut a.sets[i].clips;
             if clips.iter().any(|c| c.name == name) {
-                return Err(SceneError::Invalid(format!("Clip „{name}“ gibt es schon")));
+                return Err(SceneError::Invalid(t!("Clip “{name}” already exists")));
             }
             clips.push(Clip { name: name.into(), duration, tracks: Vec::new() });
             Ok(ClipRef { set: i, clip: clips.len() - 1 })
@@ -261,7 +261,7 @@ impl MapDocument {
 
     /// Löscht einen Clip, mit dem letzten auch sein Set.
     pub fn remove_clip(&mut self, at: ClipRef) -> Result<()> {
-        self.edit_animation("Clip löschen", |a| {
+        self.edit_animation(t!("Delete clip"), |a| {
             at.get_mut(a)?;
             a.sets[at.set].clips.remove(at.clip);
             if a.sets[at.set].clips.is_empty() {
@@ -298,7 +298,7 @@ impl MapDocument {
         if sets.is_empty() {
             return Ok(());
         }
-        self.edit_animation("Animation übernehmen", |a| {
+        self.edit_animation(t!("Apply animation"), |a| {
             for mut s in sets {
                 s.name = unique_name(&s.name, |n| a.sets.iter().any(|o| o.name == n));
                 a.sets.push(s);
@@ -313,7 +313,7 @@ impl MapDocument {
         if self.animation.current.is_none() {
             return Ok(());
         }
-        self.edit_animation("Animation verschieben", |a| {
+        self.edit_animation(t!("Move animation"), |a| {
             let tracks = a.sets.iter_mut().flat_map(|s| &mut s.clips).flat_map(|c| &mut c.tracks);
             tracks.filter(|t| ids.contains(&t.node_id)).for_each(|t| rebase(t, Transform::IDENTITY, glam::Mat4::from_translation(offset)));
             Ok(())
@@ -329,7 +329,7 @@ impl MapDocument {
         let root = d.root();
         if let Some(el) = d.find(root, "Animation") {
             if d.children(el).next().is_some() {
-                return Err(SceneError::Invalid("Die Animation steht direkt in der i3d, das wird noch nicht unterstützt".into()));
+                return Err(SceneError::Invalid(t!("The animation is stored directly in the i3d, this is not supported yet").into()));
             }
             return self.edit_structure(label, vec![el], |d| {
                 d.set(el, "externalAnimFile", &name);

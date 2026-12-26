@@ -21,6 +21,9 @@
 //! Design for bindings: no lifetimes in public core types, everything addressed by [`NodeId`]
 //! (`NodeId::index()` / `NodeId::from_index()` for plain integers), commands are plain data.
 
+#[macro_use]
+extern crate i18n;
+
 pub mod animation;
 pub mod asset_catalog;
 pub mod asset_files;
@@ -102,10 +105,10 @@ pub enum SceneError {
     Parse { path: PathBuf, source: i3dxml::ParseError },
     #[error("{path}: {source}")]
     Shapes { path: PathBuf, source: shapes::Error },
-    #[error("edit failed: {0}")]
+    #[error("{}", t!("Edit failed: {}", .0))]
     Edit(#[from] i3dxml::EditError),
     /// Refused to write into the basegame (or another protected directory).
-    #[error("refusing to write into protected directory: {0}")]
+    #[error("{}", t!("refusing to write into protected directory: {}", .0.display()))]
     ProtectedPath(PathBuf),
     #[error("invalid node id {0:?}")]
     InvalidNode(NodeId),

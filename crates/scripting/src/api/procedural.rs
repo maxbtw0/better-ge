@@ -46,7 +46,7 @@ impl PerKind {
         for (t, v) in to.iter_mut().zip([self.trees, self.foliage, self.textures]) {
             let v = v.unwrap_or(*t);
             if !(0.0..=max).contains(&v) {
-                return Err(PyValueError::new_err(format!("density und patch liegen zwischen 0 und {max}")));
+                return Err(PyValueError::new_err(format!("density and patch are between 0 and {max}")));
             }
             *t = v;
         }
@@ -78,7 +78,7 @@ fn preset(v: &Bound<'_, PyAny>) -> PyResult<Preset> {
             (Some(file), None, None) => Source::Tree { file: file.replace('\\', "/") },
             (None, Some(name), None) => Source::Foliage { name, state: e.state.unwrap_or(1) },
             (None, None, Some(name)) => Source::Texture { name },
-            _ => return Err(PyValueError::new_err("Jeder Eintrag braucht genau eines von file, foliage oder texture")),
+            _ => return Err(PyValueError::new_err("Each entry needs exactly one of file, foliage or texture")),
         };
         let mut i = Item::new(source);
         i.percent = e.percent.unwrap_or(100.0);
@@ -86,15 +86,15 @@ fn preset(v: &Bound<'_, PyAny>) -> PyResult<Preset> {
         (i.scale_min, i.scale_max) = e.scale.unwrap_or((1.0, 1.0));
         let tree = i.source.kind() == Kind::Tree;
         if !(i.percent >= 0.0) || tree && !(i.spacing > 0.0 && i.scale_min > 0.0 && i.scale_max >= i.scale_min) {
-            return Err(PyValueError::new_err("percent ab 0, spacing über 0, scale = (von, bis) über 0"));
+            return Err(PyValueError::new_err("percent from 0, spacing above 0, scale = (from, to) above 0"));
         }
         if p.items.iter().any(|x| x.source == i.source) {
-            return Err(PyValueError::new_err(format!("Eintrag doppelt: {:?}", i.source)));
+            return Err(PyValueError::new_err(format!("Duplicate entry: {:?}", i.source)));
         }
         p.items.push(i);
     }
     if p.items.is_empty() {
-        return Err(PyValueError::new_err("Das Preset hat keine Einträge"));
+        return Err(PyValueError::new_err("The preset has no entries"));
     }
     Kind::ALL.into_iter().for_each(|k| p.normalize(k));
     d.density.apply(&mut p.density, 100.0)?;
@@ -146,7 +146,7 @@ pub(crate) fn with_rule<R>(rule: &Rule, options: &PlaceOptions, f: impl FnOnce()
 
 fn mask_id(c: &Context<'_>, name: &str) -> PyResult<u32> {
     let mask = c.map.placement_masks().into_iter().find(|m| m.name.eq_ignore_ascii_case(name));
-    mask.map(|m| m.file_id).ok_or_else(|| PyValueError::new_err(format!("Maske {name} nicht gefunden")))
+    mask.map(|m| m.file_id).ok_or_else(|| PyValueError::new_err(format!("Mask {name} not found")))
 }
 
 fn mask_at(c: &Context<'_>, id: u32, p: Vec2) -> f32 {
@@ -164,7 +164,7 @@ fn prepare<'a>(c: &mut Context<'_>, presets: impl IntoIterator<Item = &'a Preset
     c.map.load_heightmap().map_err(err)?;
     let textures = presets.into_iter().any(|p| p.has(Kind::Texture));
     if textures && c.map.terrain_weights().is_none() {
-        return Err(PyRuntimeError::new_err("Textur-Weights noch nicht geladen"));
+        return Err(PyRuntimeError::new_err("texture weights not loaded yet"));
     }
     Ok(())
 }
@@ -176,7 +176,7 @@ fn stats(py: Python<'_>, s: &PlaceStats) -> PyResult<Py<PyAny>> {
 /// Pinselzüge durch die Punkte.
 fn strokes(points: Vec<Vec<f32>>, radius: f32, hardness: f32, connect: bool) -> PyResult<Vec<Capsule>> {
     if !(radius.is_finite() && radius > 0.0) || !(0.0..=1.0).contains(&hardness) {
-        return Err(PyValueError::new_err("radius über 0, hardness zwischen 0 und 1"));
+        return Err(PyValueError::new_err("radius above 0, hardness between 0 and 1"));
     }
     let p = ground_points(points)?;
     let capsule = |from: Vec2, to: Vec2| Capsule { brush: Brush { center: from, radius, hardness, opacity: 1.0, shape: BrushShape::Round }, from, to };
@@ -197,7 +197,7 @@ fn place_procedural(
     ctx(|c| {
         prepare(c, [&preset])?;
         let mut trees = c.map.tree_index(&o, &[&preset]);
-        let label = if remove { "Platzierung entfernen" } else { "Prozedurale Platzierung" };
+        let label = if remove { t!("Remove placement") } else { t!("Procedural Placement") };
         let result = c.map.with_stroke(label, |m| {
             let mut sum = PlaceStats::default();
             for s in &strokes {
@@ -254,7 +254,7 @@ fn paint_placement_mask(name: &str, points: Vec<Vec<f32>>, radius: f32, remove: 
                 Ok(n + m.paint_placement_mask(id, &Area { min, max, weight: &weight }, MASK_FULL, value)?)
             })
         };
-        c.map.with_stroke("Maske malen", paint).map_err(err)
+        c.map.with_stroke(t!("Paint mask"), paint).map_err(err)
     })
 }
 
@@ -274,7 +274,7 @@ fn get_placement_rules(py: Python<'_>) -> PyResult<Py<PyAny>> {
 }
 
 fn rule_index(c: &Context<'_>, index: usize) -> PyResult<Rule> {
-    c.map.placement_rules().into_iter().nth(index).ok_or_else(|| PyValueError::new_err(format!("Regel {index} gibt es nicht")))
+    c.map.placement_rules().into_iter().nth(index).ok_or_else(|| PyValueError::new_err(format!("Rule {index} does not exist")))
 }
 
 /// Legt eine Regel an und gibt ihre Nummer zurück.
@@ -287,11 +287,11 @@ fn create_placement_rule(mask: &str, preset: Option<Bound<'_, PyAny>>, python: O
             let stem = std::path::Path::new(file).file_stem().unwrap_or_default().to_string_lossy();
             Preset { name: stem.into_owned(), ..Default::default() }
         }
-        (None, None) => return Err(PyValueError::new_err("preset oder python angeben")),
+        (None, None) => return Err(PyValueError::new_err("give preset or python")),
     };
     ctx(|c| {
         let found = c.map.placement_masks().into_iter().find(|m| m.name.eq_ignore_ascii_case(mask));
-        let mask = found.ok_or_else(|| PyValueError::new_err(format!("Maske {mask} nicht gefunden")))?.name;
+        let mask = found.ok_or_else(|| PyValueError::new_err(format!("Mask {mask} not found")))?.name;
         c.map.set_placement_rule(None, &Rule { python, ..Rule::new(&mask, preset) }).map_err(err)
     })
 }
@@ -307,7 +307,7 @@ fn set_placement_rule(index: usize, mask: Option<String>, preset: Option<Bound<'
             return enabled.map_or(Ok(()), |on| c.map.enable_placement_rule(index, on).map_err(err));
         }
         if !r.editable() {
-            return Err(PyValueError::new_err("Diese Regel lässt sich nur im GIANTS Editor ändern"));
+            return Err(PyValueError::new_err("This rule can only be changed in the GIANTS Editor"));
         }
         r.mask = mask.unwrap_or(r.mask);
         r.preset = preset.unwrap_or(r.preset);
@@ -339,7 +339,7 @@ fn run_placement_rules(py: Python<'_>, clear: bool, target: Option<String>, fiel
         let mut python = |map: &mut scene::MapDocument, r: &Rule, o: &PlaceOptions| {
             crate::run_placement_rule(Context { map, terrain_height }, r, o).map(|_| ()).map_err(|e| e.message)
         };
-        let r = c.map.with_stroke("Platzierungsregeln ausführen", |m| m.run_placement_rules(&rules, &o, None, clear, &mut trees, Some(&mut python)));
+        let r = c.map.with_stroke(t!("Run placement rules"), |m| m.run_placement_rules(&rules, &o, None, clear, &mut trees, Some(&mut python)));
         stats(py, &r.map_err(err)?)
     })
 }
@@ -359,7 +359,7 @@ fn scatter_in_mask(py: Python<'_>, preset: Bound<'_, PyAny>, mask: &str, target:
         prepare(c, [&preset])?;
         let mut trees = c.map.tree_index(&o, &[&preset]);
         let rules = [Rule::new(&mask, preset)];
-        let r = c.map.with_stroke("Prozedurale Platzierung", |m| m.run_placement_rules(&rules, &o, None, false, &mut trees, None));
+        let r = c.map.with_stroke(t!("Procedural Placement"), |m| m.run_placement_rules(&rules, &o, None, false, &mut trees, None));
         stats(py, &r.map_err(err)?)
     })
 }
@@ -375,7 +375,7 @@ fn place_trees_at(preset: Bound<'_, PyAny>, points: Vec<Vec<f32>>, target: Optio
     ctx(|c| {
         prepare(c, [])?;
         let mut trees = c.map.tree_index(&o, &[&preset]);
-        let s = c.map.with_stroke("Prozedurale Platzierung", |m| m.place_trees_at(&preset, &points, &o, &mut trees)).map_err(err)?;
+        let s = c.map.with_stroke(t!("Procedural Placement"), |m| m.place_trees_at(&preset, &points, &o, &mut trees)).map_err(err)?;
         match s.skipped.first() {
             Some(why) => Err(PyRuntimeError::new_err(why.clone())),
             None => Ok(s.trees),
@@ -398,12 +398,12 @@ fn get_placement_mask_at(mask: &str, x: f32, z: f32) -> PyResult<f32> {
 #[pyo3(signature = (mask, spacing, *, jitter=1.0, seed=1))]
 fn get_placement_mask_points(mask: &str, spacing: f32, jitter: f32, seed: u32) -> PyResult<Vec<(f32, f32)>> {
     if !(spacing.is_finite() && spacing >= 0.1) || !(0.0..=1.0).contains(&jitter) {
-        return Err(PyValueError::new_err("spacing ab 0.1, jitter zwischen 0 und 1"));
+        return Err(PyValueError::new_err("spacing from 0.1, jitter between 0 and 1"));
     }
     ctx(|c| {
         let id = mask_id(c, mask)?;
         c.map.load_plane(id).map_err(err)?;
-        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
         let (center, half) = (Vec2::new(geo.origin.x, geo.origin.z), geo.size * 0.5);
         let (lo, hi) = (((center - half) / spacing).floor(), ((center + half) / spacing).floor());
         let mut out = Vec::new();
@@ -424,7 +424,7 @@ fn get_placement_mask_points(mask: &str, spacing: f32, jitter: f32, seed: u32) -
 #[pyfunction(name = "getPlacementRule")]
 fn get_placement_rule(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let current = RULE.with_borrow(|r| r.last().cloned());
-    let (r, o) = current.ok_or_else(|| PyRuntimeError::new_err("getPlacementRule gibt es nur im Python-Skript einer Platzierungsregel"))?;
+    let (r, o) = current.ok_or_else(|| PyRuntimeError::new_err("getPlacementRule exists only in the Python script of a placement rule"))?;
     to_py(py, &json!({ "name": r.preset.name, "mask": r.mask, "preset": preset_dict(&r.preset), "target": o.target }))
 }
 

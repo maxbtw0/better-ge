@@ -52,7 +52,7 @@ fn read(m: &MapDocument) -> Lights {
 
 fn lamps(m: &mut MapDocument, names: &[&str], group: usize) -> (usize, usize) {
     let nodes: Vec<NodeId> = names.iter().map(|n| node(m, n)).collect();
-    m.edit_placeable("Lampen", |x, map| x.add_lamps(map, &nodes, LAMP, group)).unwrap()
+    m.edit_placeable("Lamps", |x, map| x.add_lamps(map, &nodes, LAMP, group)).unwrap()
 }
 
 fn tags(m: &MapDocument) -> Vec<String> {
@@ -71,10 +71,10 @@ fn lamps_are_added_once_and_groups_renumbered() {
     assert_eq!(tags(&m), ["sharedLight", "sharedLight", "sharedLight", "group", "group"]);
 
     let el = l.lamps[1].el;
-    m.edit_placeable("Lampe", |x, _| x.set_lamp_color(el, Some(Vec3::X)).and_then(|_| x.set_lamp_rotation(el, "head", Some(Vec3::new(0.0, 0.0, -15.0))))).unwrap();
+    m.edit_placeable("Lamp", |x, _| x.set_lamp_color(el, Some(Vec3::X)).and_then(|_| x.set_lamp_rotation(el, "head", Some(Vec3::new(0.0, 0.0, -15.0))))).unwrap();
     let lamp = read(&m).lamps[1].clone();
     assert_eq!((lamp.color, lamp.rotations), (Some(Vec3::X), vec![("head".into(), Vec3::new(0.0, 0.0, -15.0))]));
-    m.edit_placeable("Typ", |x, _| x.set_lamp_type(el, "other.xml")).unwrap();
+    m.edit_placeable("Type", |x, _| x.set_lamp_type(el, "other.xml")).unwrap();
     assert!(read(&m).lamps[1].rotations.is_empty(), "Drehung gehört zum alten Modell");
 
     m.edit_placeable("weg", |x, _| x.remove_light_group(1)).unwrap();
@@ -89,7 +89,7 @@ fn a_group_switches_in_exactly_one_way() {
     let (mut m, _) = setup("switch");
     m.edit_placeable("g", |x, _| x.add_light_group()).unwrap();
     let g = read(&m).groups[0].el;
-    assert_eq!(light_problems(&m, m.placeable().unwrap()), ["Gruppe 1 hat keinen Trigger"]);
+    assert_eq!(light_problems(&m, m.placeable().unwrap()), ["Group 1 has no trigger"]);
     let door = node(&m, "door");
     let trigger = m.create_light_trigger(g, door).unwrap();
     assert_eq!((m.name(trigger).as_str(), m.parent(trigger)), ("lightTrigger", m.parent(door)));

@@ -11,7 +11,7 @@ use super::*;
 
 fn spline(c: &Context<'_>, n: usize) -> PyResult<(NodeId, Spline, Mat4)> {
     let id = node(c, n)?;
-    let s = c.map.spline(id).ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline", c.map.name(id))))?;
+    let s = c.map.spline(id).ok_or_else(|| PyValueError::new_err(format!("{} is not a spline", c.map.name(id))))?;
     Ok((id, s.clone(), frame(c, Some(n))?))
 }
 
@@ -24,10 +24,10 @@ pub(super) fn curve(c: &Context<'_>, n: usize) -> PyResult<Curve> {
 fn store(c: &mut Context<'_>, mut s: Spline, world: Mat4, cvs: &[Vec3]) -> PyResult<()> {
     let min = if s.is_closed() { 3 } else { 2 };
     if cvs.len() < min || cvs.iter().any(|p| !p.is_finite()) {
-        return Err(PyValueError::new_err(format!("Spline braucht mindestens {min} endliche Punkte")));
+        return Err(PyValueError::new_err(format!("Spline needs at least {min} finite points")));
     }
     if world.determinant().abs() < 1e-12 {
-        return Err(PyValueError::new_err("Die Spline ist auf 0 skaliert"));
+        return Err(PyValueError::new_err("The spline is scaled to 0"));
     }
     let inverse = world.inverse();
     s.points = cvs.iter().map(|&p| inverse.transform_point3(p).to_array()).collect();
@@ -43,7 +43,7 @@ fn control_points(s: &Spline, points: Vec<V3>, on_curve: bool) -> Vec<Vec3> {
 #[pyfunction(name = "createSpline")]
 #[pyo3(signature = (points, name="spline", parent=None, *, closed=false, linear=false, onCurve=true))]
 fn create_spline(points: Vec<V3>, name: &str, parent: Option<usize>, closed: bool, linear: bool, onCurve: bool) -> PyResult<usize> {
-    let first = *points.first().ok_or_else(|| PyValueError::new_err("Spline ohne Punkte"))?;
+    let first = *points.first().ok_or_else(|| PyValueError::new_err("Spline without points"))?;
     ctx(|c| {
         let n = objects::insert(c, InsertKind::Spline, Some(name), parent, Some(first))?.index();
         let (_, mut s, world) = spline(c, n)?;
@@ -85,7 +85,7 @@ fn move_spline_point(n: usize, index: usize, x: f32, y: f32, z: f32, onCurve: bo
         let (_, s, world) = spline(c, n)?;
         let mut cvs: Vec<Vec3> = s.points.iter().map(|&p| world.transform_point3(p.into())).collect();
         if index >= cvs.len() {
-            return Err(PyValueError::new_err(format!("Spline hat keinen Punkt {index}")));
+            return Err(PyValueError::new_err(format!("Spline has no point {index}")));
         }
         let target = Vec3::new(x, y, z);
         if onCurve {
@@ -103,7 +103,7 @@ fn get_spline_surface(n: usize) -> PyResult<(usize, usize, Vec<V3>)> {
     ctx(|c| {
         let id = node(c, n)?;
         let world = frame(c, Some(n))?;
-        let s = c.map.spline_surface(id).ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline-Oberfläche", c.map.name(id))))?;
+        let s = c.map.spline_surface(id).ok_or_else(|| PyValueError::new_err(format!("{} is not a spline surface", c.map.name(id))))?;
         Ok((s.num_u, s.num_v, s.points.iter().map(|&p| v3(world.transform_point3(p))).collect()))
     })
 }
@@ -114,15 +114,15 @@ fn set_spline_surface(n: usize, numU: usize, numV: usize, points: Vec<V3>) -> Py
     ctx(|c| {
         let id = node(c, n)?;
         let world = frame(c, Some(n))?;
-        let mut s = c.map.spline_surface(id).cloned().ok_or_else(|| PyValueError::new_err(format!("{} ist keine Spline-Oberfläche", c.map.name(id))))?;
+        let mut s = c.map.spline_surface(id).cloned().ok_or_else(|| PyValueError::new_err(format!("{} is not a spline surface", c.map.name(id))))?;
         if world.determinant().abs() < 1e-12 {
-            return Err(PyValueError::new_err("Die Oberfläche ist auf 0 skaliert"));
+            return Err(PyValueError::new_err("The surface is scaled to 0"));
         }
         let inverse = world.inverse();
         (s.num_u, s.num_v) = (numU, numV);
         s.points = points.into_iter().map(|p| inverse.transform_point3(p.into())).collect();
         if numU < MIN_POINTS || numV < MIN_POINTS || !s.is_valid() {
-            return Err(PyValueError::new_err(format!("Eine Spline-Oberfläche braucht numU × numV endliche Punkte, mindestens {MIN_POINTS} × {MIN_POINTS}")));
+            return Err(PyValueError::new_err(format!("A spline surface needs numU × numV finite points, at least {MIN_POINTS} × {MIN_POINTS}")));
         }
         c.map.set_spline_surface(id, &s).map_err(err)
     })
@@ -191,7 +191,7 @@ fn sample_spline(n: usize, spacing: f32, start: f32) -> PyResult<Vec<(V3, V3)>> 
         let curve = curve(c, n)?;
         let length = curve.length();
         if !(spacing > 0.0 && start >= 0.0 && start.is_finite()) || length / spacing > 1e7 {
-            return Err(PyValueError::new_err("spacing muss größer als 0 sein, start mindestens 0"));
+            return Err(PyValueError::new_err("spacing must be greater than 0, start at least 0"));
         }
         // geschlossen: das Ende ist wieder der Anfang
         let end = if spline(c, n)?.1.is_closed() { length - spacing * 1e-3 } else { length + spacing * 1e-3 };
@@ -204,7 +204,7 @@ fn sample_spline(n: usize, spacing: f32, start: f32) -> PyResult<Vec<(V3, V3)>> 
 #[pyfunction(name = "sampleSplineAt")]
 fn sample_spline_at(n: usize, distances: Vec<f32>) -> PyResult<Vec<(V3, V3)>> {
     if distances.iter().any(|d| !d.is_finite()) {
-        return Err(PyValueError::new_err("Abstände müssen endliche Zahlen sein"));
+        return Err(PyValueError::new_err("Distances must be finite numbers"));
     }
     ctx(|c| Ok(curve(c, n)?.sample(&distances).into_iter().map(|(p, d)| (v3(p), v3(d))).collect()))
 }
@@ -220,7 +220,7 @@ fn get_spline_point_distances(n: usize) -> PyResult<Vec<f32>> {
 #[pyo3(signature = (n, offset, spacing=5.0))]
 fn get_parallel_spline_points(n: usize, offset: f32, spacing: f32) -> PyResult<Vec<(Vec<V3>, bool)>> {
     if !offset.is_finite() || spacing.is_nan() || spacing <= 0.0 {
-        return Err(PyValueError::new_err("offset muss endlich, spacing größer als 0 sein"));
+        return Err(PyValueError::new_err("offset must be finite, spacing greater than 0"));
     }
     ctx(|c| {
         let parts = scene::brush::area::parallel(&curve(c, n)?, offset, spacing);
@@ -281,7 +281,7 @@ impl Mask {
         };
         let flags = scene::collision::CollisionFlags::builtin();
         names.iter().try_fold(0, |all, n| {
-            let bit = flags.bit_of(&n.to_uppercase()).ok_or_else(|| PyValueError::new_err(format!("unbekannte Kollisionsgruppe {n:?}")))?;
+            let bit = flags.bit_of(&n.to_uppercase()).ok_or_else(|| PyValueError::new_err(format!("unknown collision group {n:?}")))?;
             Ok(all | 1 << bit)
         })
     }
@@ -289,7 +289,7 @@ impl Mask {
 
 fn probe(mask: Option<Mask>, up: f32, down: f32) -> PyResult<Probe> {
     if !(up.is_finite() && down.is_finite() && up + down >= 0.0) {
-        return Err(PyValueError::new_err("up und down müssen endliche Abstände sein"));
+        return Err(PyValueError::new_err("up and down must be finite distances"));
     }
     let mask = mask.unwrap_or_else(|| Mask::Names(vec!["TERRAIN".into(), "ROAD".into()])).bits()?;
     Ok(Probe { mask, up, down })
@@ -313,7 +313,7 @@ fn splines(c: &Context<'_>, nodes: OneOrMany) -> PyResult<Vec<NodeId>> {
 #[pyo3(signature = (splines, mask=None, offset=0.01, threshold=0.1, up=2.0, down=5.0))]
 fn align_splines_to_collision(splines: OneOrMany, mask: Option<Mask>, offset: f32, threshold: f32, up: f32, down: f32) -> PyResult<(usize, usize, usize)> {
     if !offset.is_finite() || !threshold.is_finite() || threshold < 0.0 {
-        return Err(PyValueError::new_err("offset muss endlich, threshold mindestens 0 sein"));
+        return Err(PyValueError::new_err("offset must be finite, threshold at least 0"));
     }
     let options = AlignOptions { probe: probe(mask, up, down)?, offset, threshold };
     ctx(|c| {

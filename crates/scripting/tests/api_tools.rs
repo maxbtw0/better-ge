@@ -466,7 +466,7 @@ ge.addModMap('TestMap', 'fehlt.xml')
 m = ge.getModData()
 assert (m['name'], m['author'], m['multiplayer'], m['title']) == ('FS25_test', 'Max', True, {'en': 'T', 'de': 'Titel'}), m
 assert m['storeItems'][0]['price'] == '1200' and m['maps'][0]['configFilename'] == 'fehlt.xml', m
-assert [f[:2] for f in ge.checkMod()] == [('error', 'Datei fehlt: fehlt.xml')], ge.checkMod()
+assert [f[:2] for f in ge.checkMod()] == [('error', 'File missing: fehlt.xml')], ge.checkMod()
 assert fails(ge.setModValue, 'x', 1) and fails(ge.setStoreValue, 'b.xml', 'price', 1)
 zip = m['path'] + '.zip'
 assert ge.packMod(zip) == 4
@@ -526,7 +526,7 @@ fn mesh_numbers_and_checks_are_readable() {
 info = ge.getMeshInfo(cube)
 assert (info['vertices'], info['triangles'], len(info['subsets'])) == (24, 12, 1), info
 assert info['subsets'][0]['material']['name'] and info['uvSets'][0]['index'] == 0
-assert 'Normalen' in info['optionNames'] and info['rigidBody'] == 'none' and info['bones'] == []
+assert 'Normals' in info['optionNames'] and info['rigidBody'] == 'none' and info['bones'] == []
 assert all(b > a for a, b in zip(info['boundsMin'], info['boundsMax']))
 checks = ge.getMeshChecks(cube)
 assert [c['count'] for c in info['checks']] == [len(c['items']) for c in checks]
@@ -738,7 +738,7 @@ try:
     ge.renderIcon(d + "/alt.dds")
     raise AssertionError("ohne Rückfrage überschrieben")
 except RuntimeError as e:
-    assert "gibt es schon" in str(e)
+    assert "already exists" in str(e)
 assert fails(ge.renderIcon, d + "/a.jpg") and fails(ge.renderIcon, d + "/a.dds", 99999)
 assert fails(ge.renderIcon, d + "/a.dds", kind="quatsch") and fails(ge.renderIcon, d + "/a.dds", cameraZ=3)
 "#

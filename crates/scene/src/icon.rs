@@ -28,8 +28,8 @@ impl IconKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            IconKind::Store => "Shop-Bild",
-            IconKind::Mod => "Mod-Icon",
+            IconKind::Store => t!("Shop image"),
+            IconKind::Mod => t!("Mod icon"),
         }
     }
 }
@@ -198,7 +198,7 @@ fn on_disk(path: &Path) -> PathBuf {
 
 /// Vorschlag, wenn keine XML ein Ziel nennt: neben der i3d wie im Basegame.
 pub fn suggested_file(scene: Option<&Path>, kind: IconKind) -> PathBuf {
-    let stem = scene.and_then(Path::file_stem).map_or("objekt".into(), |s| s.to_string_lossy().into_owned());
+    let stem = scene.and_then(Path::file_stem).map_or("object".into(), |s| s.to_string_lossy().into_owned());
     let name = match kind {
         IconKind::Store => format!("store_{stem}.dds"),
         IconKind::Mod => format!("icon_{stem}.dds"),
@@ -212,10 +212,10 @@ pub fn check_target(path: &Path, paths: &PathConfig, overwrite: bool) -> Result<
         return Err(SceneError::ProtectedPath(path.to_path_buf()));
     }
     if path.is_dir() {
-        return Err(SceneError::Invalid(format!("{} ist ein Ordner", path.display())));
+        return Err(SceneError::Invalid(t!("{} is a folder", path.display())));
     }
     if !overwrite && path.exists() {
-        return Err(SceneError::Invalid(format!("{} gibt es schon", path.display())));
+        return Err(SceneError::Invalid(t!("{} already exists", path.display())));
     }
     Ok(())
 }

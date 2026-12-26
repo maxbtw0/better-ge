@@ -59,7 +59,7 @@ impl Dialog {
         let path = file.clone();
         model.start("model-read", move || {
             let read = std::panic::catch_unwind(|| model_import::read(&path).map_err(|e| e.to_string()));
-            let model = read.unwrap_or_else(|_| Err("Die Datei ist beschädigt".into()))?;
+            let model = read.unwrap_or_else(|_| Err(t!("The file is damaged").into()))?;
             let summary = model.summary();
             Ok((Arc::new(model), summary))
         });
@@ -76,10 +76,10 @@ impl Dialog {
     /// Was dem Import noch im Weg steht.
     fn problem(&self, saved: bool) -> Option<String> {
         match self.model.get().as_deref() {
-            None => Some("Datei wird gelesen …".into()),
-            Some(Err(_)) => Some("Datei lässt sich nicht lesen".into()),
+            None => Some(t!("Reading file …").into()),
+            Some(Err(_)) => Some(t!("File cannot be read").into()),
             Some(Ok((_, s))) if s.images > 0 && self.options.textures && !saved => {
-                Some("Für die Texturen bitte zuerst die Map speichern".into())
+                Some(t!("Please save the map first for the textures").into())
             }
             Some(Ok(_)) => None,
         }
@@ -104,11 +104,11 @@ impl Dialog {
         match model_import::insert(map, prepared, placement) {
             Ok(r) => {
                 r.warnings.iter().for_each(|w| tracing::warn!("{w}"));
-                tracing::info!(success = true, "{} Objekt(e) mit {} Dreiecken, {} Material(ien) und {} Textur(en) importiert: {}", r.objects, r.triangles, r.materials, r.textures, self.file.display());
+                tracing::info!(success = true, "{}", t!("{} object(s) with {} triangles, {} material(s) and {} texture(s) imported: {}", r.objects, r.triangles, r.materials, r.textures, self.file.display()));
                 true
             }
             Err(e) => {
-                self.status.fail(format!("Nicht importiert: {e}"));
+                self.status.fail(t!("Not imported: {e}"));
                 false
             }
         }
@@ -127,18 +127,18 @@ impl Dialog {
                                 return Some(Action::Done);
                             }
                         }
-                        Err(e) => self.status.fail(format!("Nicht importiert: {e}")),
+                        Err(e) => self.status.fail(t!("Not imported: {e}")),
                     }
                 }
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
                 Err(TryRecvError::Disconnected) => {
                     self.job = None;
-                    self.status.fail("Import abgebrochen: Das Modell ließ sich nicht umrechnen");
+                    self.status.fail(t!("Import cancelled: the model could not be converted"));
                 }
             }
         }
         let mut pos = self.pos;
-        let (cancel, close) = dialog(ctx, "model-import", "Modell importieren", vec2(460.0, 620.0), &mut pos, Kind::Modal { dim: true }, theme, |ui| self.content(ui, map, theme));
+        let (cancel, close) = dialog(ctx, "model-import", t!("Import model"), vec2(460.0, 620.0), &mut pos, Kind::Modal { dim: true }, theme, |ui| self.content(ui, map, theme));
         self.pos = pos;
         ((cancel || close) && self.job.is_none()).then_some(Action::Close)
     }
@@ -163,53 +163,53 @@ impl Dialog {
         let o = &mut self.options;
         let weak = |text: String| egui::RichText::new(text).color(theme.text_weak.c());
 
-        group(ui, theme, "Datei", |ui| {
+        group(ui, theme, t!("File"), |ui| {
             let name = self.file.file_name().unwrap_or_default().to_string_lossy();
             ui.add(egui::Label::new(name).truncate()).on_hover_text(self.file.display().to_string());
             if let Some(e) = error {
                 ui.add(egui::Label::new(egui::RichText::new(e).color(theme.error.c())).wrap());
             }
             let Some((model, _)) = model else { return };
-            ui.label(weak(format!("{} Objekt(e), {} Dreiecke, {} Material(ien), {} Bild(er)", s.objects, s.triangles, s.materials, s.images)));
+            ui.label(weak(t!("{} object(s), {} triangles, {} material(s), {} image(s)", s.objects, s.triangles, s.materials, s.images)));
             for w in &model.warnings {
                 ui.add(egui::Label::new(egui::RichText::new(w).small().color(theme.text_weak.c())).truncate()).on_hover_text(w);
             }
         });
-        group(ui, theme, "Größe und Lage", |ui| {
-            form_row(ui, LABEL, "Skalierung", "Zusätzlicher Faktor, falls das Modell falsch groß ist. Er steckt danach in der Geometrie, die Objekte behalten Skalierung 1.", |ui| {
+        group(ui, theme, t!("Size and orientation"), |ui| {
+            form_row(ui, LABEL, t!("Scale"), t!("Additional factor in case the model has the wrong size. It becomes part of the geometry, the objects keep scale 1."), |ui| {
                 let size = [ui.available_width(), ui.spacing().interact_size.y];
                 let speed = o.scale as f64 * 0.01;
                 ui.add_sized(size, egui::DragValue::new(&mut o.scale).range(0.0001..=10000.0).speed(speed).max_decimals(4));
             });
-            form_row(ui, LABEL, "Ergibt (m)", "Breite × Höhe × Tiefe", |ui| {
+            form_row(ui, LABEL, t!("Result (m)"), t!("Width × height × depth"), |ui| {
                 let v = if o.z_up { Vec3::new(s.size.x, s.size.z, s.size.y) } else { s.size } * o.scale;
                 ui.label(weak(if model.is_some() { format!("{:.2} × {:.2} × {:.2}", v.x, v.y, v.z).replace('.', ",") } else { "–".into() }));
             });
             ui.add_enabled_ui(!model_import::has_known_axes(&self.file), |ui| {
-                form_row(ui, LABEL, "Hochachse", "Steht bei glTF und FBX in der Datei. OBJ nennt sie nicht: Liegt das Modell auf der Seite, hilft Z.", |ui| {
+                form_row(ui, LABEL, t!("Up axis"), t!("glTF and FBX store it in the file. OBJ does not: if the model lies on its side, use Z."), |ui| {
                     combo(ui, "model-up", &mut o.z_up, &[(false, "Y"), (true, "Z")]);
                 });
             });
-            form_row(ui, LABEL, "Position", "Bildmitte: Das Modell steht auf dem Punkt in der Mitte der Ansicht.", |ui| {
-                combo(ui, "model-place", &mut self.at_view, &[(true, "Bildmitte"), (false, "Koordinaten der Datei")]);
+            form_row(ui, LABEL, t!("Position"), t!("View center: the model stands on the point in the middle of the view."), |ui| {
+                combo(ui, "model-place", &mut self.at_view, &[(true, t!("View center")), (false, t!("Coordinates of the file"))]);
             });
         });
-        group(ui, theme, "Texturen", |ui| {
-            ui.checkbox(&mut o.textures, "Texturen übernehmen")
-                .on_hover_text("Rechnet die Bilder in DDS um und legt sie unter assets neben die Map. Ohne Texturen bleiben die Materialfarben.");
+        group(ui, theme, t!("Textures"), |ui| {
+            ui.checkbox(&mut o.textures, t!("Import textures"))
+                .on_hover_text(t!("Converts the images to DDS and puts them under assets next to the map. Without textures the material colors remain."));
             ui.add_enabled_ui(o.textures, |ui| {
-                form_row(ui, LABEL, "Größte Kante", "Größere Bilder werden verkleinert. Das spart Grafikspeicher im Spiel.", |ui| {
-                    let sizes = SIZES.map(|v| (v, format!("{v} Pixel")));
+                form_row(ui, LABEL, t!("Largest edge"), t!("Larger images are scaled down. This saves graphics memory in the game."), |ui| {
+                    let sizes = SIZES.map(|v| (v, t!("{v} pixels")));
                     let sizes: Vec<(u32, &str)> = sizes.iter().map(|(v, t)| (*v, t.as_str())).collect();
                     combo(ui, "model-texture", &mut o.max_texture, &sizes);
                 });
-                ui.checkbox(&mut o.directx_normals, "Normal Maps im DirectX-Format")
-                    .on_hover_text("Dreht den Grünkanal. Nötig, wenn Vertiefungen wie Erhebungen aussehen, etwa bei Modellen für die Unreal Engine.");
+                ui.checkbox(&mut o.directx_normals, t!("Normal maps in DirectX format"))
+                    .on_hover_text(t!("Flips the green channel. Needed if dents look like bumps, for example with models made for Unreal Engine."));
             });
         });
-        group(ui, theme, "Weitere Inhalte", |ui| {
-            ui.add_enabled_ui(s.lights > 0, |ui| ui.checkbox(&mut o.lights, format!("Lichter ({})", s.lights)).on_hover_text("Art, Farbe und Reichweite. Die Helligkeit misst jedes Programm anders, sie wird nicht übernommen."));
-            ui.add_enabled_ui(s.cameras > 0, |ui| ui.checkbox(&mut o.cameras, format!("Kameras ({})", s.cameras)));
+        group(ui, theme, t!("Other content"), |ui| {
+            ui.add_enabled_ui(s.lights > 0, |ui| ui.checkbox(&mut o.lights, t!("Lights ({})", s.lights)).on_hover_text(t!("Type, color and range. Every program measures brightness differently, so it is not imported.")));
+            ui.add_enabled_ui(s.cameras > 0, |ui| ui.checkbox(&mut o.cameras, t!("Cameras ({})", s.cameras)));
         });
     }
 
@@ -219,13 +219,13 @@ impl Dialog {
         let mut cancel = false;
         let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = theme.primary_button("Importieren").min_size(vec2(FOOTER_BUTTON, 0.0));
+            let button = theme.primary_button(t!("Import")).min_size(vec2(FOOTER_BUTTON, 0.0));
             if ui.add_enabled(problem.is_none() && !running, button).clicked() {
                 self.start(map);
             }
-            cancel = ui.add_enabled(!running, egui::Button::new("Abbrechen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
+            cancel = ui.add_enabled(!running, egui::Button::new(t!("Cancel")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let hint = if running { "Modell wird umgerechnet …".into() } else { problem.unwrap_or_default() };
+                let hint = if running { t!("Converting model …").into() } else { problem.unwrap_or_default() };
                 self.status.show_in_footer(ui, theme, &hint);
             });
         });

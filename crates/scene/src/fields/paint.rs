@@ -77,17 +77,17 @@ impl MapDocument {
     }
 
     fn require_frame(&self) -> Result<TerrainFrame> {
-        self.terrain_frame().ok_or_else(|| SceneError::Invalid("kein Terrain bzw. Heightmap nicht lesbar".into()))
+        self.terrain_frame().ok_or_else(|| SceneError::Invalid(t!("no terrain or heightmap not readable").into()))
     }
 
     fn fields_for(&self, nodes: &[NodeId]) -> Result<Vec<Field>> {
         let set = self.field_set();
         if set.root.is_none() {
-            return Err(SceneError::Invalid("keine Feld-Wurzel (UserAttribute onCreate = FieldUtil.onCreate)".into()));
+            return Err(SceneError::Invalid(t!("no field root (UserAttribute onCreate = FieldUtil.onCreate)").into()));
         }
         let mut out: Vec<Field> = Vec::new();
         for &n in nodes {
-            let f = self.field_of(n).and_then(|f| set.by_node(f)).ok_or_else(|| SceneError::Invalid(format!("{} ist kein Feld", self.name(n))))?;
+            let f = self.field_of(n).and_then(|f| set.by_node(f)).ok_or_else(|| SceneError::Invalid(t!("{} is not a field", self.name(n))))?;
             if !out.iter().any(|x| x.node == f.node) {
                 out.push(f.clone());
             }
@@ -127,7 +127,7 @@ impl MapDocument {
     }
 
     fn plane_or_err(&self, name: &str) -> Result<PlaneDef> {
-        self.plane_def_by_name(name).ok_or_else(|| SceneError::Invalid(format!("Layer {name:?} nicht gefunden")))
+        self.plane_def_by_name(name).ok_or_else(|| SceneError::Invalid(t!("Layer {name:?} not found")))
     }
 
     /// GE „Felder neu malen“: GroundType im Polygon = `value` (GE: 2 = Cultivated; 0 = „Felder löschen“).
@@ -141,7 +141,7 @@ impl MapDocument {
         let fs = self.fields_for(fields)?;
         let def = self.plane_or_err(GROUND_LAYER)?;
         let (first, num) = def.group("GroundType").map_or((0, 4), |g| (g.first_channel, g.num_channels));
-        let label = if value == 0 { "Feldboden löschen" } else { "Felder neu malen" };
+        let label = if value == 0 { t!("Clear field ground") } else { t!("Repaint fields") };
         let pixels = self.with_transaction(label, |m| {
             let mut n = m.paint_fields(label, &fs, &def, first, num, &|_| value)?;
             if let Some(a) = angle {
@@ -160,13 +160,13 @@ impl MapDocument {
         let fs = self.fields_for(fields)?;
         let defs: Vec<PlaneDef> = self.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Foliage).collect();
         if defs.is_empty() {
-            return Err(SceneError::Invalid("keine FoliageMultiLayer".into()));
+            return Err(SceneError::Invalid(t!("no FoliageMultiLayer").into()));
         }
-        self.with_transaction("Foliage entfernen", |m| {
+        self.with_transaction(t!("Remove foliage"), |m| {
             let mut out = Vec::new();
             for d in &defs {
                 let bits = d.num_channels.max(1);
-                let pixels = m.paint_fields("Foliage entfernen", &fs, d, 0, bits, &|_| 0)?;
+                let pixels = m.paint_fields(t!("Remove foliage"), &fs, d, 0, bits, &|_| 0)?;
                 out.push(PaintReport { plane: d.name.clone(), pixels });
             }
             Ok(out)
@@ -178,7 +178,7 @@ impl MapDocument {
         let fs = self.fields_for(fields)?;
         let def = self.plane_or_err(FARMLAND_LAYER)?;
         let num = def.num_channels.max(1);
-        let pixels = self.with_transaction("Ackerland malen", |m| m.paint_fields("Ackerland malen", &fs, &def, 0, num, &|f| f.index as u32 + 1))?;
+        let pixels = self.with_transaction(t!("Paint farmland##undo"), |m| m.paint_fields(t!("Paint farmland##undo"), &fs, &def, 0, num, &|f| f.index as u32 + 1))?;
         Ok(PaintReport { plane: def.name, pixels })
     }
 
@@ -218,7 +218,7 @@ impl MapDocument {
         }
         let nodes: Vec<NodeId> = order.iter().map(|&i| fields[i].node).collect();
         let num = def.num_channels.max(1);
-        self.with_transaction("Felder sortieren", |m| {
+        self.with_transaction(t!("Sort fields"), |m| {
             m.reorder_fields(&nodes)?;
             for (k, &n) in nodes.iter().enumerate() {
                 m.rename_field(n, &format!("field{:02}", k + 1))?;
@@ -226,7 +226,7 @@ impl MapDocument {
             if mapping.iter().any(|(a, b)| a != b) {
                 let w = m.plane(def.file_id).map_or(0, |p| p.width());
                 let h = m.plane(def.file_id).map_or(0, |p| p.height());
-                m.edit_plane(def.file_id, "Felder sortieren", [0, 0, w, h], |img, _| {
+                m.edit_plane(def.file_id, t!("Sort fields"), [0, 0, w, h], |img, _| {
                     for y in 0..h {
                         for x in 0..w {
                             let v = img.get_bits(x, y, 0, num);
@@ -254,7 +254,7 @@ impl MapDocument {
                 renames.push((f.node, format!("field{id:02}")));
             }
         }
-        self.with_transaction("Felder umbenennen", |m| {
+        self.with_transaction(t!("Rename fields"), |m| {
             let mut n = 0;
             for (node, name) in &renames {
                 if m.name(*node) != *name {
@@ -292,31 +292,31 @@ impl MapDocument {
             };
             let poly = f.polygon_xz();
             if poly.len() < 3 {
-                push(Severity::Error, IssueKind::TooFewPoints, "weniger als 3 Polygonpunkte".into());
+                push(Severity::Error, IssueKind::TooFewPoints, t!("fewer than 3 polygon points").into());
                 continue;
             }
             for i in geom::duplicate_points(&poly, 1e-4) {
-                push(Severity::Error, IssueKind::DuplicatePoint { point: f.points[i].node }, format!("doppelter Polygonpunkt {}", self.name(f.points[i].node)));
+                push(Severity::Error, IssueKind::DuplicatePoint { point: f.points[i].node }, t!("duplicate polygon point {}", self.name(f.points[i].node)));
             }
             if geom::is_reducible(&poly, SIMPLIFY_THRESHOLD) {
-                push(Severity::Warning, IssueKind::TooDense { points: poly.len() }, format!("Polygonpunkte zu dicht ({} Punkte)", poly.len()));
+                push(Severity::Warning, IssueKind::TooDense { points: poly.len() }, t!("Polygon points too close together ({} points)", poly.len()));
             }
             if !geom::contains(&poly, Vec2::new(f.world.x, f.world.z)) {
-                push(Severity::Info, IssueKind::NodeOutsidePolygon, "Feld-Node liegt außerhalb des Polygons".into());
+                push(Severity::Info, IssueKind::NodeOutsidePolygon, t!("Field node is outside of the polygon").into());
             }
             let (Some(img), Some(frame)) = (img, frame) else { continue };
             let label = f.label().expect("≥ 3 Punkte");
             let id = sample(img, frame, label.x, label.y).unwrap_or(0);
             if id == 0 {
-                push(Severity::Error, IssueKind::NoFarmland, "liegt auf keinem Farmland".into());
+                push(Severity::Error, IssueKind::NoFarmland, t!("is not on any farmland").into());
             } else if let Some(&other) = owner.get(&id) {
-                push(Severity::Error, IssueKind::SharedFarmland { farmland: id, other }, format!("Farmland {id} gehört schon zu {}", self.name(other)));
+                push(Severity::Error, IssueKind::SharedFarmland { farmland: id, other }, t!("Farmland {id} already belongs to {}", self.name(other)));
             } else {
                 owner.insert(id, f.node);
             }
             let expected = format!("field{id:02}");
             if id > 0 && f.name != expected && f.name != format!("field{id}") {
-                push(Severity::Info, IssueKind::NameMismatch { expected: expected.clone() }, format!("Name passt nicht zu Farmland {id} (erwartet {expected})"));
+                push(Severity::Info, IssueKind::NameMismatch { expected: expected.clone() }, t!("Name does not match farmland {id} (expected {expected})"));
             }
             let r = Self::field_raster(f, frame, img.width(), PlaneKind::Info);
             let mut counts: HashMap<u32, usize> = HashMap::new();
@@ -329,7 +329,7 @@ impl MapDocument {
             let mut counts: Vec<(u32, usize)> = counts.into_iter().collect();
             counts.sort_unstable();
             for (v, n) in counts {
-                push(Severity::Error, IssueKind::TouchesFarmland { farmland: v, pixels: n }, format!("berührt Farmland {v} mit {n} Pixeln"));
+                push(Severity::Error, IssueKind::TouchesFarmland { farmland: v, pixels: n }, t!("touches farmland {v} with {n} pixels"));
             }
         }
         Ok(issues)

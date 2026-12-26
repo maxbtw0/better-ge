@@ -203,7 +203,7 @@ fn traffic_lanes_and_parked_cars() {
     assert_eq!(names(&map, &r, CheckKind::TrafficSplines), ["hump", "sunken"]);
     assert_eq!(names(&map, &r, CheckKind::ParkedCars), ["air", "deep"]);
     let deep = r.findings.iter().find(|f| f.offset.is_some_and(|o| o < 0.0) && f.kind == CheckKind::ParkedCars).unwrap();
-    assert!(deep.text.contains("steckt 0.50 m"), "{}", deep.text);
+    assert!(deep.text.contains("is 0.50 m in the ground"), "{}", deep.text);
 }
 
 #[test]

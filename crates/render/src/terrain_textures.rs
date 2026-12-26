@@ -337,7 +337,7 @@ impl TerrainTextures {
     pub fn set_displacement(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, d: Option<&TerrainDisplacementRef<'_>>) {
         match d.filter(|d| d.layers > 0 && d.size > 0) {
             Some(d) => {
-                assert_eq!(d.data.len(), (d.size * d.size * d.layers) as usize, "Displacement-Größe");
+                assert_eq!(d.data.len(), (d.size * d.size * d.layers) as usize, "Displacement size");
                 let t = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("terrain ground displacement"),
                     size: wgpu::Extent3d { width: d.size, height: d.size, depth_or_array_layers: d.layers },
@@ -376,7 +376,7 @@ impl TerrainTextures {
     pub fn set_ground_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: Option<(u32, &[u16])>) {
         match map {
             Some((size, data)) => {
-                assert_eq!(data.len(), size as usize * size as usize, "Ground-Map-Größe");
+                assert_eq!(data.len(), size as usize * size as usize, "Ground map size");
                 let t = tex2d(device, "terrain ground map", size, size, 1, wgpu::TextureFormat::R16Uint);
                 write_u16(queue, &t, [0, 0, size, size], data);
                 self.ground_view = t.create_view(&Default::default());
@@ -410,7 +410,7 @@ impl TerrainTextures {
                 self.overlay_view = t.create_view(&Default::default());
                 self.overlay_texture = Some(t);
                 self.overlay_size = Some((w, h));
-                assert!(self.update_overlay(queue, [0, 0, w, h], data), "Größe der Einfärbung");
+                assert!(self.update_overlay(queue, [0, 0, w, h], data), "Size of the coloring");
             }
             None => {
                 self.overlay_view = dummy(device, queue, wgpu::TextureFormat::Rgba8Uint, [0; 4]);
@@ -482,7 +482,7 @@ impl TerrainTextures {
 
     pub fn set_weights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: &TerrainWeightsRef<'_>) {
         let n = (w.width * w.height) as usize;
-        assert!(w.indices.len() == n && w.weights.len() == n, "Weight-Größe");
+        assert!(w.indices.len() == n && w.weights.len() == n, "Weight size");
         let it = tex2d(device, "terrain weight indices", w.width, w.height, 1, wgpu::TextureFormat::Rgba8Uint);
         write_level(queue, &it, 0, w.width, w.height, bytemuck::cast_slice(w.indices));
         let wt = tex2d(device, "terrain weights", w.width, w.height, 1, wgpu::TextureFormat::Rgba8Unorm);
@@ -532,7 +532,7 @@ impl TerrainTextures {
 
     /// Fern-Farbkarte (RGBA8 sRGB mit Mips).
     pub fn set_color_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData) {
-        assert_eq!(data.format, assets::TexFormat::Rgba8, "Farbkarte RGBA8");
+        assert_eq!(data.format, assets::TexFormat::Rgba8, "Color map RGBA8");
         let t = tex2d(device, "terrain color map", data.width, data.height, data.mips.len() as u32, wgpu::TextureFormat::Rgba8UnormSrgb);
         for (l, bytes) in data.mips.iter().enumerate() {
             let (w, h) = data.mip_size(l);

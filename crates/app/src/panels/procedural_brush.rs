@@ -14,8 +14,8 @@ use crate::theme::Theme;
 
 pub fn sections(ui: &mut egui::Ui, panel: &mut ProceduralPanel, st: &mut BrushState, o: &mut OpenMap, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     panel.load(ui.ctx(), o);
-    section(ui, "placement", "Malen", true, |ui| {
-        row(ui, "Modus", "", |ui| {
+    section(ui, "placement", t!("Paint"), true, |ui| {
+        row(ui, t!("Mode"), "", |ui| {
             for mode in Mode::ALL {
                 ui.selectable_value(&mut st.cfg.procedural.mode, mode, mode.label()).on_hover_text(mode.hint());
             }
@@ -33,11 +33,11 @@ pub fn sections(ui: &mut egui::Ui, panel: &mut ProceduralPanel, st: &mut BrushSt
         preview(ui, panel, p, o, theme);
     }
     if st.cfg.procedural.mode == Mode::Masks && shown.is_empty() && matches!(st.procedural.mask_target(&o.map), Some(MaskTarget::Mask(_))) {
-        ui.label(RichText::new("Diese Maske hat noch keine eingeschaltete Regel.").weak());
+        ui.label(RichText::new(t!("This mask has no enabled rule yet.")).weak());
     }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button(format!("{} Regeln bearbeiten…", icons::SLIDERS_HORIZONTAL)).on_hover_text("Fenster „Prozedurale Platzierung“: Bäume, Foliage und Texturen mit ihren Anteilen festlegen").clicked() {
+        if ui.button(t!("{} Edit rules…", icons::SLIDERS_HORIZONTAL)).on_hover_text(t!("Window “Procedural Placement”: define trees, foliage and textures with their shares")).clicked() {
             edit_shown(st, o);
             requests.push(PanelRequest::ShowTab(crate::workspace::Tab::Placement));
         }
@@ -47,22 +47,22 @@ pub fn sections(ui: &mut egui::Ui, panel: &mut ProceduralPanel, st: &mut BrushSt
     });
     ui.add_space(4.0);
     let c = &mut st.cfg.procedural;
-    section(ui, "placement-protect", "Schützen", true, |ui| {
-        row(ui, "Nicht ändern", "Diese Arten lassen Pinsel und Regeln unberührt", |ui| {
+    section(ui, "placement-protect", t!("Protect"), true, |ui| {
+        row(ui, t!("Do not change"), t!("Brushes and rules leave these kinds untouched"), |ui| {
             ui.horizontal_wrapped(|ui| lock_boxes(ui, &mut c.locks));
         });
-        row(ui, "Felder", "Nichts auf bearbeiteten Feldboden setzen", |ui| {
-            ui.checkbox(&mut c.skip_fields, "aussparen");
+        row(ui, t!("Fields"), t!("Place nothing on worked field ground"), |ui| {
+            ui.checkbox(&mut c.skip_fields, t!("leave out"));
         });
-        row(ui, "Blockmaske", "Die Sperren der Map gelten auch für den Pinsel. In den Basegame-Maps ist fast alles gesperrt.", |ui| {
-            ui.checkbox(&mut c.use_block_mask, "beachten");
+        row(ui, t!("Block mask"), t!("The blocks of the map also apply to the brush. In the base game maps almost everything is blocked."), |ui| {
+            ui.checkbox(&mut c.use_block_mask, t!("respect"));
         });
         if c.mode == Mode::Free {
-            row(ui, "Alte Foliage", "Aus: Lücken der Dichte behalten, was vorher dort stand", |ui| {
-                ui.checkbox(&mut c.replace_foliage, "ersetzen");
+            row(ui, t!("Old foliage"), t!("Off: gaps in the density keep what was there before"), |ui| {
+                ui.checkbox(&mut c.replace_foliage, t!("replace"));
             });
         }
-        row(ui, "Zielgruppe", "TransformGroup, in die Bäume und Objekte kommen. Der GE nimmt procGenGroup.", |ui| {
+        row(ui, t!("Target group"), t!("Transform group in which trees and objects are placed. GE uses procGenGroup."), |ui| {
             ui.add(egui::TextEdit::singleline(&mut c.target).hint_text(scene::procedural::TARGET_GROUP).desired_width(ui.available_width().min(200.0)));
         });
     });
@@ -73,10 +73,10 @@ fn free_row(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
     let rules: Vec<String> = st.procedural.rules(&o.map).iter().filter(|r| r.editable() && r.python.is_none()).map(|r| r.preset.name.clone()).collect();
     st.procedural.free_rule = st.procedural.free_rule.take().filter(|n| rules.contains(n));
     let text = st.procedural.free_rule.clone().or(st.cfg.procedural.preset().map(|p| p.name.clone())).unwrap_or_else(|| "–".into());
-    row(ui, "Regel", "Was gemalt wird: ein Preset oder die Zusammenstellung einer Regel dieser Map", |ui| {
+    row(ui, t!("Rule"), t!("What is painted: a preset or the composition of a rule of this map"), |ui| {
         combo(ui, "placement-preset", text, 0.0, |ui| {
             let (cfg, state) = (&mut st.cfg.procedural, &mut st.procedural);
-            ui.label(RichText::new("Presets").weak());
+            ui.label(RichText::new(t!("Presets")).weak());
             for (i, p) in cfg.presets.iter().enumerate() {
                 if ui.selectable_label(state.free_rule.is_none() && cfg.selected == i, &p.name).clicked() {
                     cfg.selected = i;
@@ -85,7 +85,7 @@ fn free_row(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
             }
             if !rules.is_empty() {
                 ui.separator();
-                ui.label(RichText::new("Regeln dieser Map").weak());
+                ui.label(RichText::new(t!("Rules of this map")).weak());
             }
             for n in &rules {
                 if ui.selectable_label(state.free_rule.as_ref() == Some(n), n).clicked() {
@@ -97,15 +97,15 @@ fn free_row(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
 }
 
 fn mask_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
-    const BLOCK: &str = "Sperren (Blockmaske)";
+    let block = t!("Blocks (block mask)");
     let target = st.procedural.mask_target(&o.map);
     let text = match &target {
         Some(MaskTarget::Mask(n)) => n.clone(),
-        Some(MaskTarget::Block) => BLOCK.into(),
-        None => "Noch keine Maske".into(),
+        Some(MaskTarget::Block) => block.into(),
+        None => t!("No mask yet").into(),
     };
     let state = &mut st.procedural;
-    row(ui, "Maske", "Wo platziert wird. Neue Masken legst du unter „Regeln bearbeiten“ an.", |ui| {
+    row(ui, t!("Mask"), t!("Where to place. You create new masks under “Edit rules”."), |ui| {
         combo(ui, "placement-mask", text, 0.0, |ui| {
             for m in o.map.placement_masks() {
                 let here = MaskTarget::Mask(m.name.clone());
@@ -114,8 +114,8 @@ fn mask_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
                 }
             }
             ui.separator();
-            let hint = "Wie im GE: Wo sie gemalt ist, platziert keine Regel und kein Pinsel, was du unter „Sperrt“ ankreuzt.";
-            if ui.selectable_label(target == Some(MaskTarget::Block), BLOCK).on_hover_text(hint).clicked() {
+            let hint = t!("As in GE: where it is painted, no rule and no brush places what you check under “Blocks”.");
+            if ui.selectable_label(target == Some(MaskTarget::Block), block).on_hover_text(hint).clicked() {
                 state.target = Some(MaskTarget::Block);
                 if state.block_bits == 0 {
                     state.block_bits = LOCK_TEXTURE | LOCK_FOLIAGE | LOCK_TREES;
@@ -125,18 +125,18 @@ fn mask_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap) {
     });
     let c = &mut st.cfg.procedural;
     if state.target == Some(MaskTarget::Block) {
-        row(ui, "Sperrt", "Was an den gemalten Stellen nicht mehr platziert wird", |ui| {
+        row(ui, t!("Blocks"), t!("What is no longer placed at the painted spots"), |ui| {
             ui.horizontal_wrapped(|ui| lock_boxes(ui, &mut state.block_bits));
         });
     } else {
-        row(ui, "Beim Malen", "Die Regeln der Maske füllen neu gemalte Stellen sofort (im GE „On the Fly“)", |ui| {
-            ui.checkbox(&mut c.live, "sofort platzieren");
+        row(ui, t!("When painting"), t!("The rules of the mask fill newly painted spots immediately (“On the Fly” in GE)"), |ui| {
+            ui.checkbox(&mut c.live, t!("place immediately"));
         });
-        row(ui, "Beim Radieren", "Im GE „Unmasked löschen“", |ui| {
-            ui.checkbox(&mut c.clear_erased, "Platziertes entfernen");
+        row(ui, t!("When erasing"), t!("“Delete unmasked” in GE"), |ui| {
+            ui.checkbox(&mut c.clear_erased, t!("Remove placed items"));
         });
     }
-    row(ui, "Maske zeigen", "Gewählte Maske auf der ganzen Map einfärben, solange der Pinsel aktiv ist", |ui| {
+    row(ui, t!("Show mask"), t!("Color the chosen mask on the whole map while the brush is active"), |ui| {
         ui.checkbox(&mut c.show_mask, "");
     });
 }

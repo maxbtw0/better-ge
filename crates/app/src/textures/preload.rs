@@ -205,10 +205,10 @@ impl Preload {
         }
         if done && !renderer.shader_jobs_running() {
             tracing::info!(
-                "Shader-Vorbereitung abgeschlossen: {} Profile in {:.2} s",
+                "{}", t!("Shader preparation finished: {} profiles in {:.2} s",
                 self.count,
                 self.started.elapsed().as_secs_f32()
-            );
+            ));
             return true;
         }
         false

@@ -81,7 +81,7 @@ impl SceneClipboard {
             let id = if let Some(id) = root_id.filter(|_| node == self.roots[0]) {
                 id
             } else {
-                next = next.checked_add(1).ok_or_else(|| SceneError::Invalid("Keine freie nodeId verfügbar".into()))?;
+                next = next.checked_add(1).ok_or_else(|| SceneError::Invalid(t!("No free nodeId available").into()))?;
                 next
             };
             new_ids.insert(node, id);

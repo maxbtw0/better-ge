@@ -8,6 +8,9 @@
 //!
 //! Alle Encoder schreiben byte-identisch zum Basegame (siehe `docs/format/terrain.md`).
 
+#[macro_use]
+extern crate i18n;
+
 pub mod gdm;
 pub mod grid;
 pub mod grle;

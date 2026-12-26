@@ -220,18 +220,18 @@ impl MapDocument {
     /// Rückgabe: ihre Position in [`Self::placement_rules`].
     pub fn set_placement_rule(&mut self, index: Option<usize>, rule: &Rule) -> Result<usize> {
         if !rule.editable() {
-            return Err(SceneError::Invalid("Diese Regel lässt sich nur im GIANTS Editor bearbeiten".into()));
+            return Err(SceneError::Invalid(t!("This rule can only be edited in the GIANTS Editor").into()));
         }
         let rules = self.placement_rules();
         let old = match index {
-            Some(i) => rules.get(i).ok_or_else(|| SceneError::Invalid("Regel nicht gefunden".into()))?.nodes.clone(),
+            Some(i) => rules.get(i).ok_or_else(|| SceneError::Invalid(t!("Rule not found").into()))?.nodes.clone(),
             None => Vec::new(),
         };
-        let label = "Platzierungsregel ändern";
+        let label = t!("Change placement rule");
         let mut rule = rule.clone();
         // Der Name hält die Teile zusammen und muss deshalb eindeutig sein.
         if rule.preset.name.trim().is_empty() {
-            rule.preset.name = "Regel".into();
+            rule.preset.name = t!("Rule").into();
         }
         let base = rule.preset.name.clone();
         let taken = |n: &str| rules.iter().enumerate().any(|(i, r)| Some(i) != index && r.preset.name == n);
@@ -265,16 +265,16 @@ impl MapDocument {
 
     pub fn remove_placement_rule(&mut self, index: usize) -> Result<()> {
         let rules = self.placement_rules();
-        let nodes = rules.get(index).map(|r| r.nodes.clone()).ok_or_else(|| SceneError::Invalid("Regel nicht gefunden".into()))?;
+        let nodes = rules.get(index).map(|r| r.nodes.clone()).ok_or_else(|| SceneError::Invalid(t!("Rule not found").into()))?;
         self.execute(crate::Command::DeleteNodes { nodes }).map(|_| ())
     }
 
     /// Schaltet eine Regel ein oder aus.
     pub fn enable_placement_rule(&mut self, index: usize, on: bool) -> Result<()> {
         let rules = self.placement_rules();
-        let nodes = rules.get(index).map(|r| r.nodes.clone()).ok_or_else(|| SceneError::Invalid("Regel nicht gefunden".into()))?;
+        let nodes = rules.get(index).map(|r| r.nodes.clone()).ok_or_else(|| SceneError::Invalid(t!("Rule not found").into()))?;
         let set = nodes.into_iter().map(|node| crate::Command::SetAttribute { node, name: "isEnabled".into(), value: Some(on.to_string()) });
-        self.execute_all("Platzierungsregel schalten", set).map(|_| ())
+        self.execute_all(t!("Toggle placement rule"), set).map(|_| ())
     }
 
     /// Verschiebt eine Regel um eine Stelle nach oben oder unten (die Reihenfolge ist die Ausführungsreihenfolge).
@@ -288,7 +288,7 @@ impl MapDocument {
         let parent = self.document().parent(last).expect("in <Rules>");
         let mut slots = Vec::new();
         history::subtree_slots(self.document(), parent, &mut slots);
-        self.edit_structure("Platzierungsregel verschieben", slots, |d| {
+        self.edit_structure(t!("Move placement rule"), slots, |d| {
             for &n in moved.iter().rev() {
                 d.detach(n)?;
                 let at = d.children(parent).position(|c| c == last).expect("vorhanden") + 1;
@@ -370,7 +370,7 @@ fn object_name(d: &mut Document, root: NodeId, item: &Item, defs: &[PlaneDef], f
         Source::Texture { name } => return Ok(name.clone()),
         Source::Other { object } => return Ok(object.clone()),
         Source::Foliage { name, state } => {
-            let (_, value) = foliage_value(defs, name, *state).ok_or_else(|| SceneError::Invalid(format!("Foliage „{name}“ mit Zustand {state} gibt es in der Map nicht")))?;
+            let (_, value) = foliage_value(defs, name, *state).ok_or_else(|| SceneError::Invalid(t!("Foliage “{name}” with state {state} does not exist in the map")))?;
             let attrs = vec![("type", "terrainFoliage".to_string()), ("foliageTypeName", name.clone()), ("channels", value.to_string()), ("ppType", "defaultFoliage".into())];
             (attrs, format!("{name}_{state}"))
         }

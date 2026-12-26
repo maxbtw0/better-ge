@@ -77,16 +77,16 @@ fn limit_and_state_channels_are_checked() {
     assert_eq!(fs.multi_layers[1].max_types(), 1);
     assert_eq!(fruits.fit(3), FoliageFit::StateChannels { needed: 3, available: 2 });
     let e = map.add_foliage_type(&FoliageTarget::Layer(0), "oat", "$data/foliage/oat/oat.xml", 4).unwrap_err();
-    assert!(e.to_string().contains("braucht 4 Zustandskanäle"), "{e}");
+    assert!(e.to_string().contains("needs 4 state channels"), "{e}");
     assert_eq!(map.add_foliage_type(&FoliageTarget::Layer(0), "oat", "$data/foliage/oat/oat.xml", 2).unwrap(), (0, 3));
     assert!(map.take_changes().foliage_changed);
     assert_eq!(types(&map, 0), ["wheat", "barley", "oat"]);
     // Limit erreicht
     let e = map.add_foliage_type(&FoliageTarget::Layer(0), "rye", "$data/foliage/rye/rye.xml", 2).unwrap_err();
-    assert!(e.to_string().contains("Maximale Anzahl Foliage-Typen erreicht (3 von 3)"), "{e}");
+    assert!(e.to_string().contains("Maximum number of foliage types reached (3 of 3)"), "{e}");
     // Einzeltyp-Layer
     let e = map.add_foliage_type(&FoliageTarget::Layer(1), "rock", "$data/foliage/stone/stone.xml", 3).unwrap_err();
-    assert!(e.to_string().contains("Einzeltyp-Layer"), "{e}");
+    assert!(e.to_string().contains("Single type layer"), "{e}");
     // doppelter Name
     assert!(map.add_foliage_type(&FoliageTarget::Layer(0), "wheat", "x.xml", 1).is_err());
     assert!(map.undo());
@@ -124,7 +124,7 @@ fn raising_type_channels_rewrites_gdm() {
     // zu viele Kanäle / zu wenige Typ-Kanäle
     let mut map = open(&p);
     assert!(map.set_foliage_channels(0, 15, 2).is_err());
-    assert!(map.set_foliage_channels(0, 2, 2).unwrap_err().to_string().contains("5 Typen passen nicht"));
+    assert!(map.set_foliage_channels(0, 2, 2).unwrap_err().to_string().contains("5 types do not fit"));
 }
 
 #[test]

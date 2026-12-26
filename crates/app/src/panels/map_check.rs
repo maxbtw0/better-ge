@@ -72,7 +72,7 @@ impl MapCheckState {
         });
         match thread {
             Ok(_) => self.job = Some(Job { rx, progress, cancel, revision: o.map.scene_revision() }),
-            Err(e) => self.status.fail(format!("Map-Prüfung: {e}")),
+            Err(e) => self.status.fail(t!("Map check: {e}")),
         }
     }
 
@@ -81,7 +81,7 @@ impl MapCheckState {
         match job.rx.try_recv() {
             Ok(report) => {
                 if let Some(r) = report {
-                    self.status.ok(format!("Map-Prüfung: {}", summary(&r)));
+                    self.status.ok(t!("Map check: {}", summary(&r)));
                     self.report = Some((r, job.revision));
                     self.current = None;
                 }
@@ -90,7 +90,7 @@ impl MapCheckState {
             Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             Err(TryRecvError::Disconnected) => {
                 self.job = None;
-                self.status.fail("Map-Prüfung abgebrochen (interner Fehler, siehe Log)");
+                self.status.fail(t!("Map check cancelled (internal error, see log)"));
             }
         }
     }
@@ -98,8 +98,8 @@ impl MapCheckState {
 
 fn summary(r: &CheckReport) -> String {
     match (r.count(Severity::Error), r.count(Severity::Warning)) {
-        (0, 0) => "nichts gefunden".into(),
-        (e, w) => format!("{e} Fehler, {w} Warnung(en)"),
+        (0, 0) => t!("nothing found").into(),
+        (e, w) => t!("{e} errors, {w} warning(s)"),
     }
 }
 
@@ -118,14 +118,14 @@ fn thousands(n: usize) -> String {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut MapCheckState, open: Option<&mut OpenMap>, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     st.poll(ui.ctx());
     egui::Panel::bottom("map_check_footer").frame(bar(theme)).show(ui, |ui| footer(ui, st, o, theme));
     egui::Frame::new().inner_margin(8).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
-        group(ui, theme, "Prüfungen", |ui| {
+        group(ui, theme, t!("Checks"), |ui| {
             ui.columns(2, |cols| {
                 for (i, kind) in CheckKind::ALL.into_iter().enumerate() {
                     let mut on = !st.off.contains(&kind);
@@ -145,18 +145,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MapCheckState, open: Option<&mut OpenMap>,
 
 fn hint(kind: CheckKind) -> &'static str {
     match kind {
-        CheckKind::Trees => "Bäume, deren Stamm über dem Gelände und allen Objekten endet. Bäume außerhalb des Geländes sind Kulisse und zählen nicht",
-        CheckKind::Decals => "Liegende Decals, unter denen mindestens zur Hälfte über 5 cm Luft ist. Auf das Gelände projizierte Decals liegen immer richtig",
-        CheckKind::StartPoint => "Ohne Startpunkt weiß das Spiel bei einem neuen Spielstand nicht, wo der Spieler beginnt",
-        CheckKind::TrafficSplines => "Verkehrs-Splines, die stellenweise mehr als 45 cm über oder unter der Straße verlaufen: Dort schweben Autos oder stecken fest",
-        CheckKind::ParkedCars => "Plätze unter „parkedCars“ über 4 cm in der Luft oder über 30 cm im Boden",
-        CheckKind::RigidBodies => "Eigene Körper unter einem dynamischen Rigid Body. Die Physik erlaubt dort nur Verbindungskinder",
+        CheckKind::Trees => t!("Trees whose trunk ends above the terrain and all objects. Trees outside the terrain are scenery and do not count"),
+        CheckKind::Decals => t!("Flat decals with more than 5 cm of air below at least half of them. Decals projected onto the terrain are always correct"),
+        CheckKind::StartPoint => t!("Without a start point the game does not know where the player begins in a new savegame"),
+        CheckKind::TrafficSplines => t!("Traffic splines that run more than 45 cm above or below the road in places: cars float or get stuck there"),
+        CheckKind::ParkedCars => t!("Spots under “parkedCars” more than 4 cm in the air or more than 30 cm in the ground"),
+        CheckKind::RigidBodies => t!("Separate bodies below a dynamic rigid body. Physics allows only compound children there"),
     }
 }
 
 fn trees(ui: &mut egui::Ui, r: &CheckReport, theme: &Theme) {
     group(ui, theme, "", |ui| {
-        let title = format!("{} Bäume: {}", icons::TREE, thousands(r.tree_count()));
+        let title = t!("{} trees: {}", icons::TREE, thousands(r.tree_count()));
         widgets::section(ui, "map_check_trees", title, false, |ui| {
             let mut kinds: Vec<_> = r.trees.iter().collect();
             kinds.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
@@ -184,7 +184,7 @@ fn results(ui: &mut egui::Ui, st: &mut MapCheckState, o: &mut OpenMap, theme: &T
     // Platz für die Statuszeile darunter
     let height = (ui.available_height() - 28.0).max(120.0);
     ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
-        group(ui, theme, "Ergebnis", |ui| {
+        group(ui, theme, t!("Result"), |ui| {
             let fill = (height - 48.0).max(60.0);
             ui.set_min_height(fill);
             if let Some(job) = &st.job {
@@ -193,11 +193,11 @@ fn results(ui: &mut egui::Ui, st: &mut MapCheckState, o: &mut OpenMap, theme: &T
                 return;
             }
             let Some((report, _)) = &st.report else {
-                ui.label(RichText::new("Noch nicht geprüft.").weak());
+                ui.label(RichText::new(t!("Not checked yet.")).weak());
                 return;
             };
             if report.findings.is_empty() {
-                ui.label(format!("{} Nichts gefunden.", icons::CHECK_CIRCLE));
+                ui.label(t!("{} Nothing found.", icons::CHECK_CIRCLE));
                 return;
             }
             let mut clicked = None;
@@ -227,14 +227,14 @@ fn finding_row(ui: &mut egui::Ui, f: &Finding, selected: bool, theme: &Theme) ->
         ui.add(egui::Label::new(RichText::new(height).small().weak()).selectable(false));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&f.text).truncate().selectable(false)));
     });
-    resp.on_hover_text(if f.node.is_some() { format!("{}\nKlick wählt den Node aus und zeigt die Stelle", f.text) } else { f.text.clone() })
+    resp.on_hover_text(if f.node.is_some() { t!("{}\nClick selects the node and shows the spot", f.text) } else { f.text.clone() })
 }
 
 /// Node auswählen und die Kamera auf die Stelle richten.
 fn show(o: &mut OpenMap, f: &Finding, requests: &mut Vec<PanelRequest>, status: &mut Message) {
     let Some(n) = f.node else { return };
     if !o.map.is_node(n) {
-        status.fail("Der Node wurde seit der Prüfung gelöscht");
+        status.fail(t!("The node was deleted since the check"));
         return;
     }
     o.map.selection.set([n]);
@@ -247,13 +247,13 @@ fn show(o: &mut OpenMap, f: &Finding, requests: &mut Vec<PanelRequest>, status: 
 fn status(ui: &mut egui::Ui, st: &MapCheckState, o: &OpenMap, theme: &Theme) {
     let old = st.report.as_ref().is_some_and(|(_, rev)| *rev != o.map.scene_revision());
     if old && st.job.is_none() && st.status.0.as_ref().is_none_or(|m| m.0) {
-        ui.label(RichText::new(format!("{} Die Map wurde seit der Prüfung geändert", icons::CLOCK_COUNTER_CLOCKWISE)).small().color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("{} The map was changed since the check", icons::CLOCK_COUNTER_CLOCKWISE)).small().color(theme.text_weak.c()));
         return;
     }
     match &st.report {
         _ if st.status.0.is_some() => st.status.show(ui, theme),
         _ => {
-            ui.label(RichText::new("Geprüft werden Gelände, Objekte der Map und referenzierte i3ds").small().weak());
+            ui.label(RichText::new(t!("Terrain, objects of the map and referenced i3ds are checked")).small().weak());
         }
     }
 }
@@ -263,13 +263,13 @@ fn footer(ui: &mut egui::Ui, st: &mut MapCheckState, o: &mut OpenMap, theme: &Th
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let running = st.job.is_some();
-        if ui.add_enabled(!running, theme.primary_button("Prüfen").min_size(size)).clicked() {
+        if ui.add_enabled(!running, theme.primary_button(t!("Check")).min_size(size)).clicked() {
             st.start(o, ui.ctx());
         }
         if running {
-            if ui.add(egui::Button::new("Abbrechen").min_size(size)).clicked() {
+            if ui.add(egui::Button::new(t!("Cancel")).min_size(size)).clicked() {
                 st.stop();
-                st.status.0 = Some((true, "Prüfung abgebrochen".into()));
+                st.status.0 = Some((true, t!("Check cancelled").into()));
             }
             return;
         }
@@ -277,24 +277,24 @@ fn footer(ui: &mut egui::Ui, st: &mut MapCheckState, o: &mut OpenMap, theme: &Th
         // Alle markierten Nodes, die in der Liste stehen
         let chosen: Vec<Finding> = report.findings.iter().filter(|f| f.kind.can_be_grounded() && f.node.is_some_and(|n| o.map.selection.contains(n))).cloned().collect();
         if report.findings.iter().any(|f| f.kind == CheckKind::StartPoint) && o.map.start_point().is_none() {
-            let r = ui.add(egui::Button::new("Startpunkt anlegen").min_size(size)).on_hover_text("Legt „careerStartPoint“ dort an, wohin die Kamera blickt. Danach an die gewünschte Stelle schieben");
+            let r = ui.add(egui::Button::new(t!("Create start point")).min_size(size)).on_hover_text(t!("Creates “careerStartPoint” at the point the camera looks at. Then move it to the desired spot"));
             if r.clicked() {
                 let at = o.last_view_ray.zip(o.terrain.as_deref()).and_then(|(ray, t)| crate::field_overlay::ray_terrain(t, &ray)).unwrap_or_default();
                 let r = o.map.create_start_point(Vec2::new(at.x, at.z));
                 if let Ok(n) = r {
                     o.map.selection.set([n]);
                 }
-                st.status.report("Startpunkt", r, |_| "angelegt".into());
+                st.status.report(t!("Start point"), r, |_| t!("created##start").into());
             }
         }
-        let button = egui::Button::new("Auf den Boden setzen").min_size(size);
+        let button = egui::Button::new(t!("Place on ground")).min_size(size);
         let r = ui.add_enabled(!chosen.is_empty(), button)
-            .on_hover_text("Senkt oder hebt die ausgewählten Objekte der Liste um den gemeldeten Abstand (ein Undo-Schritt)")
-            .on_disabled_hover_text("Erst einen Baum, ein Decal oder einen Parkplatz aus der Liste auswählen");
+            .on_hover_text(t!("Lowers or raises the selected objects of the list by the reported distance (one undo step)"))
+            .on_disabled_hover_text(t!("First select a tree, a decal or a parking spot from the list"));
         if r.clicked() {
             let result = o.map.place_on_ground(&chosen);
             let done = result.is_ok();
-            st.status.report("Auf den Boden setzen", result, |n| format!("{n} Objekt(e) verschoben"));
+            st.status.report(t!("Place on ground"), result, |n| t!("{n} object(s) moved"));
             if let Some((report, rev)) = st.report.as_mut().filter(|_| done) {
                 report.findings.retain(|f| !chosen.contains(f));
                 *rev = o.map.scene_revision();

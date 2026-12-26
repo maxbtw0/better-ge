@@ -193,7 +193,7 @@ impl MaterialState {
     fn select_users(&mut self, map: &mut MapDocument, id: u32) {
         let nodes: Vec<NodeId> = self.index.users(id).iter().copied().filter(|&n| map.is_node(n)).collect();
         if nodes.is_empty() {
-            tracing::warn!("Kein Objekt im Scenegraph benutzt materialId {id}");
+            tracing::warn!("{}", t!("No object in the scenegraph uses materialId {id}"));
             return;
         }
         self.want = Some(id);
@@ -203,8 +203,8 @@ impl MaterialState {
 
     fn save_own(&mut self, map: &MapDocument, m: &Material) {
         match self.own().add(OwnPreset::capture(map, m, m.name.clone())) {
-            Ok(name) => tracing::info!(success = true, "Eigenes Material-Preset „{name}“ gespeichert"),
-            Err(e) => tracing::error!("Preset nicht gespeichert: {e}"),
+            Ok(name) => tracing::info!(success = true, "{}", t!("Own material preset “{name}” saved")),
+            Err(e) => tracing::error!("{}", t!("Preset not saved: {e}")),
         }
     }
 
@@ -232,7 +232,7 @@ fn selected_shape(map: &MapDocument) -> Option<(NodeId, Vec<u32>)> {
 }
 
 fn objects(n: usize) -> String {
-    if n == 1 { "1 Objekt".into() } else { format!("{n} Objekte") }
+    if n == 1 { t!("1 object").into() } else { t!("{n} objects") }
 }
 
 /// Zeile mit Vorschaukugel, Name und Id über die ganze Breite.
@@ -274,7 +274,7 @@ impl Row<'_> {
             let g = elided(ui, &note, &font, color, right - 8.0 - x);
             painter.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
         }
-        let label = format!("{} (ID {})", self.m.name, self.m.material_id);
+        let label = t!("{} (ID {})", self.m.name, self.m.material_id);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.selected, &label));
         resp
     }
@@ -302,9 +302,9 @@ fn elided(ui: &egui::Ui, text: &str, font: &egui::FontId, color: egui::Color32, 
 fn suggestion_text(map: &MapDocument, s: &Suggestion) -> String {
     let name = s.materials.first().and_then(|&id| map.material(id)).map_or_else(String::new, |m| m.name.clone());
     match (s.kind, s.materials.len()) {
-        (NameMatch::Similar, _) => format!("Ähnlich wie {name}"),
-        (_, 1) => format!("Passt zu {name}"),
-        (_, n) => format!("Passt zu {name}, {n}-mal vorhanden"),
+        (NameMatch::Similar, _) => t!("Similar to {name}"),
+        (_, 1) => t!("Matches {name}"),
+        (_, n) => t!("Matches {name}, exists {n} times"),
     }
 }
 
@@ -316,7 +316,7 @@ fn run<T>(r: Result<T, scene::SceneError>) {
 
 /// Texturplätze wie im GE-Material-Editor: (Tag, Beschriftung, sRGB).
 const SLOTS: [(&str, &str, bool); 4] =
-    [("Texture", "Diffuse Map", true), ("Glossmap", "Gloss Map", false), ("Normalmap", "Normal Map", false), ("Emissivemap", "Emissive Map", true)];
+    [("Texture", i18n::tn!("Diffuse Map"), true), ("Glossmap", i18n::tn!("Gloss Map"), false), ("Normalmap", i18n::tn!("Normal Map"), false), ("Emissivemap", i18n::tn!("Emissive Map"), true)];
 
 pub fn fmt_floats(v: &[f32]) -> String {
     v.iter().map(|&f| fmt_g(f)).collect::<Vec<_>>().join(" ")
@@ -333,7 +333,7 @@ pub fn ui(
     let weak = theme.text_weak.c();
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine I3D geladen").color(weak));
+        ui.label(RichText::new(t!("No I3D loaded")).color(weak));
         return;
     };
     let shape = selected_shape(map);
@@ -348,8 +348,8 @@ pub fn ui(
     st.pinned = st.pinned.filter(|&id| map.material(id).is_some());
     if st.pinned.is_none() && shape.is_none() {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine Shape mit Material ausgewählt").color(weak));
-        if ui.button(format!("{} Materialliste öffnen", icons::SWATCHES)).clicked() {
+        ui.label(RichText::new(t!("No shape with material selected")).color(weak));
+        if ui.button(t!("{} Open material list", icons::SWATCHES)).clicked() {
             requests.push(PanelRequest::ShowTab(crate::workspace::Tab::MaterialList));
         }
         return;
@@ -383,8 +383,8 @@ pub fn ui(
             Some(node) if ids.len() > 1 || found.is_none() => subset_list(ui, st, map, node, &ids, shape_id, textures, theme),
             None => {
                 if let Some((node, _)) = &shape {
-                    let back = egui::Button::new(format!("{} Zurück zu {}", icons::ARROW_LEFT, map.name(*node))).truncate();
-                    if ui.add(back).on_hover_text("Dieses Material ist aus der Materialliste geöffnet und gehört nicht zum ausgewählten Objekt").clicked() {
+                    let back = egui::Button::new(t!("{} Back to {}", icons::ARROW_LEFT, map.name(*node))).truncate();
+                    if ui.add(back).on_hover_text(t!("This material was opened from the material list and does not belong to the selected object")).clicked() {
                         st.pinned = None;
                     }
                 }
@@ -392,7 +392,7 @@ pub fn ui(
             _ => {}
         }
         let Some(m) = found else {
-            ui.label(RichText::new(format!("materialId {cur} nicht gefunden")).color(theme.error.c()));
+            ui.label(RichText::new(t!("materialId {cur} not found")).color(theme.error.c()));
             return;
         };
         // kann sich durch Ersetzen gerade geändert haben
@@ -422,10 +422,10 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
                 run(map.execute(Command::SetAttribute { node: m.node, name: "name".into(), value: Some(v) }));
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ID").color(weak)).on_hover_text("materialId in dieser I3D");
+                ui.label(RichText::new("ID").color(weak)).on_hover_text(t!("materialId in this I3D"));
                 ui.label(RichText::new(m.material_id.to_string()).monospace());
-                ui.label(RichText::new(if users == 0 { "· nicht benutzt".into() } else { format!("· {}", objects(users)) }).color(weak));
-                if users > 0 && ui.small_button(format!("{} Auswählen", icons::CURSOR_CLICK)).on_hover_text("Alle Objekte mit diesem Material auswählen").clicked() {
+                ui.label(RichText::new(if users == 0 { t!("· not used").into() } else { format!("· {}", objects(users)) }).color(weak));
+                if users > 0 && ui.small_button(t!("{} Select", icons::CURSOR_CLICK)).on_hover_text(t!("Select all objects with this material")).clicked() {
                     st.select_users(map, m.material_id);
                 }
             });
@@ -435,36 +435,36 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let replace = ui
-            .button(format!("Ersetzen durch… {}", icons::CARET_DOWN))
-            .on_hover_text("Dieses Material durch ein vorhandenes ersetzen. Die Objekte benutzen danach dessen materialId.");
+            .button(t!("Replace with… {}", icons::CARET_DOWN))
+            .on_hover_text(t!("Replace this material with an existing one. The objects then use its materialId."));
         if replace.clicked() {
             st.replace_search.clear();
         }
         egui::Popup::menu(&replace).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).layout(egui::Layout::top_down(egui::Align::Min)).width(340.0).show(|ui| {
             replace_popup(ui, st, map, m, owner, textures, theme);
         });
-        if ui.button(format!("{} Preset…", icons::LIGHTNING)).on_hover_text("GIANTS-Vorlagen, Brand Colors und eigene Presets").clicked() {
+        if ui.button(t!("{} Preset…", icons::LIGHTNING)).on_hover_text(t!("GIANTS templates, brand colors and own presets")).clicked() {
             let only = if st.shared { None } else { owner };
             st.preseter = Some(preseter::Preseter::new(vec![m.material_id], only));
         }
         let complete = ui
-            .add_enabled(m.diffuse_file.is_some(), egui::Button::new(format!("{} Autocomplete", icons::MAGIC_WAND)))
-            .on_hover_text(COMPLETE_HINT)
-            .on_disabled_hover_text("Zuerst eine Diffuse Map zuweisen");
+            .add_enabled(m.diffuse_file.is_some(), egui::Button::new(t!("{} Autocomplete", icons::MAGIC_WAND)))
+            .on_hover_text(i18n::tr(COMPLETE_HINT))
+            .on_disabled_hover_text(t!("Assign a diffuse map first"));
         if complete.clicked() {
             autocomplete(st, map, m);
         }
-        if ui.button(icons::BOOKMARK_SIMPLE).on_hover_text("Als eigenes Preset speichern").clicked() {
+        if ui.button(icons::BOOKMARK_SIMPLE).on_hover_text(t!("Save as own preset")).clicked() {
             st.save_own(map, m);
         }
         let shared_by_others = owner.is_some() && users > 1;
         let copy = ui
             .add_enabled(shared_by_others, egui::Button::new(icons::COPY))
-            .on_hover_text("Eigene Kopie mit neuer materialId für dieses Objekt")
-            .on_disabled_hover_text(if owner.is_some() { "Nur dieses Objekt benutzt das Material" } else { "Erst ein Objekt auswählen" });
+            .on_hover_text(t!("Own copy with a new materialId for this object"))
+            .on_disabled_hover_text(if owner.is_some() { t!("Only this object uses the material") } else { t!("Select an object first") });
         if let (true, Some(owner)) = (copy.clicked(), owner) {
             match map.isolate_material(owner, m.material_id) {
-                Ok(id) => tracing::info!(success = true, "„{}“ für {} kopiert (materialId {id})", m.name, map.name(owner)),
+                Ok(id) => tracing::info!(success = true, "{}", t!("“{}” copied for {} (materialId {id})", m.name, map.name(owner))),
                 Err(e) => tracing::error!("{e}"),
             }
         }
@@ -477,7 +477,7 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
             egui::Frame::new().fill(theme.bg_panel.c().lerp_to_gamma(theme.success.c(), 0.14)).corner_radius(theme.control_radius()).inner_margin(6).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        undo = ui.button(format!("{} Rückgängig", icons::ARROW_U_UP_LEFT)).clicked();
+                        undo = ui.button(t!("{} Undo", icons::ARROW_U_UP_LEFT)).clicked();
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(egui::Label::new(RichText::new(text).color(theme.success.c())).wrap());
                         });
@@ -492,25 +492,24 @@ fn header(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &
     }
 }
 
-const COMPLETE_HINT: &str = "Sucht zur gesetzten Diffuse Map automatisch die passende Normal und Specular Map im selben Ordner, z. B. wood_normal und \
-    wood_specular zu wood_diffuse. Findet sich keine, wird die Standardtextur des Spiels gesetzt. Eigene Maps, die schon zugewiesen sind, bleiben.";
+const COMPLETE_HINT: &str = i18n::tn!("Automatically finds the matching normal and specular map in the same folder for the diffuse map, e.g. wood_normal and wood_specular for wood_diffuse. If none is found, the default texture of the game is set. Own maps that are already assigned stay.");
 
 /// Normal und Gloss Map zur Diffuse Map ergänzen, ein Undo-Schritt.
 fn autocomplete(st: &mut MaterialState, map: &mut MapDocument, m: &Material) {
     let maps = match map.complete_maps(m.material_id) {
         Ok(maps) => maps,
-        Err(e) => return tracing::error!("Autocomplete: {e}"),
+        Err(e) => return tracing::error!("{}", t!("Autocomplete: {e}")),
     };
     let text = if maps.is_empty() {
-        "Normal und Specular Map sind schon gesetzt".into()
+        t!("Normal and specular map are already set").into()
     } else {
-        let label = |slot| if slot == "Normalmap" { "Normal" } else { "Specular" };
-        let list: Vec<String> = maps.iter().map(|c| format!("{}: {}", label(c.slot), if c.fallback { "Standard" } else { c.filename.rsplit(['/', '\\']).next().unwrap_or_default() })).collect();
+        let label = |slot| if slot == "Normalmap" { t!("Normal") } else { t!("Specular") };
+        let list: Vec<String> = maps.iter().map(|c| format!("{}: {}", label(c.slot), if c.fallback { t!("Default") } else { c.filename.rsplit(['/', '\\']).next().unwrap_or_default() })).collect();
         list.join(" · ")
     };
     let changed = !maps.is_empty();
-    edit_now(st, map, m, "Autocomplete", maps.into_iter().flat_map(|c| texture_commands(m, c.slot, Some(c.filename))));
-    tracing::info!(success = true, "Autocomplete „{}“: {text}", m.name);
+    edit_now(st, map, m, t!("Autocomplete"), maps.into_iter().flat_map(|c| texture_commands(m, c.slot, Some(c.filename))));
+    tracing::info!(success = true, "{}", t!("Autocomplete “{}”: {text}", m.name));
     if changed {
         st.note = Some((map.revision(), text));
     }
@@ -518,7 +517,7 @@ fn autocomplete(st: &mut MaterialState, map: &mut MapDocument, m: &Material) {
 
 /// Dropdown „Ersetzen durch…“: vorhandenes Material wählen; ein Klick ersetzt.
 fn replace_popup(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocument, m: &Material, owner: Option<NodeId>, textures: Option<&TextureManager>, theme: &Theme) {
-    let edit = ui.add(egui::TextEdit::singleline(&mut st.replace_search).hint_text("Vorhandenes Material, ID oder Shader").desired_width(f32::INFINITY));
+    let edit = ui.add(egui::TextEdit::singleline(&mut st.replace_search).hint_text(t!("Existing material, ID or shader")).desired_width(f32::INFINITY));
     if !ui.memory(|mem| mem.focused().is_some()) {
         edit.request_focus();
     }
@@ -531,7 +530,7 @@ fn replace_popup(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocumen
     let row_h = 27.0;
     egui::ScrollArea::vertical().id_salt("replace-choices").max_height(8.0 * row_h).auto_shrink([false, true]).show_rows(ui, row_h, choices.len(), |ui, range| {
         for x in &choices[range] {
-            let note = hit(x.material_id).map(|k| (if k == NameMatch::Similar { "ähnlicher Name" } else { "gleicher Name" }.to_string(), theme.success.c()));
+            let note = hit(x.material_id).map(|k| (if k == NameMatch::Similar { t!("similar name") } else { t!("same name") }.to_string(), theme.success.c()));
             let row = Row { m: x, selected: false, lead: None, note };
             if row.show(ui, &mut st.previews, map, textures, theme, row_h).clicked() {
                 picked = Some(x.material_id);
@@ -539,17 +538,16 @@ fn replace_popup(ui: &mut egui::Ui, st: &mut MaterialState, map: &mut MapDocumen
         }
     });
     if choices.is_empty() {
-        ui.label(RichText::new("Kein Material gefunden").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("No material found")).color(theme.text_weak.c()));
     }
     ui.separator();
     let users = st.index.users(m.material_id).len();
     let all = scope_buttons(ui, st, map, owner, users);
-    ui.checkbox(&mut st.take_slots, "Slot-Namen übernehmen")
-        .on_hover_text("Die ersetzten Subsets bekommen den Material-Slot-Namen des neuen Materials, wenn es einen hat.
-Fahrzeug-XMLs sprechen Materialien darüber an.");
+    ui.checkbox(&mut st.take_slots, t!("Take over slot names"))
+        .on_hover_text(t!("The replaced subsets get the material slot name of the new material, if it has one.\nVehicle XMLs address materials by it."));
     let hint = match owner.filter(|_| !all) {
-        Some(o) => format!("Nur {} wechselt, „{}“ bleibt erhalten.", map.name(o), m.name),
-        None => format!("{} danach das gewählte Material mit dessen ID. „{}“ wird gelöscht.", if users == 1 { "1 Objekt benutzt".into() } else { format!("{users} Objekte benutzen") }, m.name),
+        Some(o) => t!("Only {} changes, “{}” is kept.", map.name(o), m.name),
+        None => t!("{} the chosen material with its ID afterwards. “{}” is deleted.", if users == 1 { t!("1 object uses").into() } else { t!("{users} objects use") }, m.name),
     };
     ui.add(egui::Label::new(RichText::new(hint).small().color(theme.text_weak.c())).wrap());
     if let Some(into) = picked {
@@ -563,11 +561,11 @@ Fahrzeug-XMLs sprechen Materialien darüber an.");
                 if st.pinned.is_some() {
                     st.pinned = Some(into);
                 }
-                let text = format!("„{}“ (ID {}) durch „{name}“ (ID {into}) ersetzt", m.name, m.material_id);
+                let text = t!("“{}” (ID {}) replaced with “{name}” (ID {into})", m.name, m.material_id);
                 tracing::info!(success = true, "{text}");
                 st.note = Some((map.revision(), text));
             }
-            Err(e) => tracing::error!("Ersetzen fehlgeschlagen: {e}"),
+            Err(e) => tracing::error!("{}", t!("Replacing failed: {e}")),
         }
         ui.close();
     }
@@ -592,10 +590,10 @@ fn shader_name(map: &MapDocument, m: &Material) -> String {
 fn subset_list(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, node: NodeId, ids: &[u32], shape_id: Option<u32>, textures: Option<&TextureManager>, theme: &Theme) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("Materialien von {}", map.name(node))).strong());
+        ui.label(RichText::new(t!("Materials of {}", map.name(node))).strong());
         ui.label(RichText::new(ids.len().to_string()).color(theme.text_weak.c()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Alle ersetzen…").on_hover_text("Alle Materialien dieses Objekts auf einmal durch vorhandene ersetzen").clicked() {
+            if ui.small_button(t!("Replace all…")).on_hover_text(t!("Replace all materials of this object with existing ones at once")).clicked() {
                 st.replace = Some(replace::ReplaceDialog::new(replace::Source::Selection));
             }
         });
@@ -609,9 +607,9 @@ fn subset_list(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, nod
                 let clicked = match map.material(ids[i]) {
                     Some(m) => {
                         let row = Row { m, selected: i == st.subset, lead: Some(i.to_string()), note: slot.map(|s| (format!("[{s}]"), theme.text_weak.c())) };
-                        row.show(ui, &mut st.previews, map, textures, theme, row_h).on_hover_text(format!("Subset {i}: {}", m.name)).clicked()
+                        row.show(ui, &mut st.previews, map, textures, theme, row_h).on_hover_text(t!("Subset {i}: {}", m.name)).clicked()
                     }
-                    None => ui.selectable_label(i == st.subset, RichText::new(format!("Subset {i}: materialId {} fehlt", ids[i])).color(theme.error.c())).clicked(),
+                    None => ui.selectable_label(i == st.subset, RichText::new(t!("Subset {i}: materialId {} missing", ids[i])).color(theme.error.c())).clicked(),
                 };
                 if clicked {
                     st.subset = i;
@@ -627,20 +625,20 @@ fn scope_buttons(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, o
     ui.columns(2, |cols| {
         let size = |ui: &egui::Ui| egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let s = size(&cols[0]);
-        let text = if users == 1 { "1 Objekt".to_string() } else { format!("Alle {users} Objekte") };
+        let text = if users == 1 { t!("1 object").to_string() } else { t!("All {users} objects") };
         let r = cols[0].add_sized(s, egui::Button::selectable(all, format!("{} {text}", icons::LINK)).truncate()).on_hover_text(
-            "Änderungen gelten für das ganze Material (alle Objekte, die es benutzen), Slot-Name für alle Subsets mit diesem Material.\nIm GIANTS Editor: „Geteilter Editier-Modus“.",
+            t!("Changes apply to the whole material (all objects using it), slot name for all subsets with this material.\nIn the GIANTS Editor: “Shared edit mode”."),
         );
         if r.clicked() {
             st.shared = true;
         }
         let s = size(&cols[1]);
-        let name = owner.map_or_else(|| "Nur das Objekt".to_string(), |o| format!("Nur {}", map.name(o)));
+        let name = owner.map_or_else(|| t!("Only the object").to_string(), |o| t!("Only {}", map.name(o)));
         let r = cols[1]
             .add_enabled_ui(owner.is_some(), |ui| ui.add_sized(s, egui::Button::selectable(!all, format!("{} {name}", icons::CUBE)).truncate()))
             .inner
-            .on_hover_text("Nur für das ausgewählte Objekt. Benutzen andere Objekte dasselbe Material, bekommt es eine eigene Kopie.")
-            .on_disabled_hover_text("Erst ein Objekt mit diesem Material auswählen");
+            .on_hover_text(t!("Only for the selected object. If other objects use the same material, it gets its own copy."))
+            .on_disabled_hover_text(t!("Select an object with this material first"));
         if r.clicked() {
             st.shared = false;
         }
@@ -651,12 +649,12 @@ fn scope_buttons(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, o
 fn scope_ui(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, m: &Material, owner: Option<NodeId>, theme: &Theme) {
     let users = st.index.users(m.material_id).len();
     ui.add_space(4.0);
-    ui.label(RichText::new("Änderungen gelten für").strong());
+    ui.label(RichText::new(t!("Changes apply to")).strong());
     let all = scope_buttons(ui, st, map, owner, users);
     let hint = match owner.filter(|_| !all) {
-        Some(o) if users > 1 => format!("Beim ersten Ändern bekommt {} eine Kopie mit eigener ID.", map.name(o)),
-        Some(o) => format!("Nur {} benutzt dieses Material, es entsteht keine Kopie.", map.name(o)),
-        None => "Das Material ändert sich überall, wo es benutzt wird.".to_string(),
+        Some(o) if users > 1 => t!("On the first change {} gets a copy with its own ID.", map.name(o)),
+        Some(o) => t!("Only {} uses this material, no copy is created.", map.name(o)),
+        None => t!("The material changes everywhere it is used.").to_string(),
     };
     ui.add(egui::Label::new(RichText::new(hint).small().color(theme.text_weak.c())).wrap());
 }
@@ -680,13 +678,13 @@ fn preset_line(ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, m: 
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(template.as_deref().unwrap_or("Eigene Detail-Texturen")).strong()).truncate());
-                ui.add(egui::Label::new(RichText::new(brand.as_deref().unwrap_or("keine Brand Color")).small().color(theme.text_weak.c())).truncate());
+                ui.add(egui::Label::new(RichText::new(template.as_deref().unwrap_or(t!("Own detail textures"))).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(brand.as_deref().unwrap_or(t!("no brand color"))).small().color(theme.text_weak.c())).truncate());
             })
             .response
-            .on_hover_text("Erkannt an Detail-Texturen und Werten des Materials");
+            .on_hover_text(t!("Recognized by detail textures and values of the material"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Ändern…").clicked() {
+                if ui.button(t!("Change…")).clicked() {
                     let only = if st.shared { None } else { st.target };
                     st.preseter = Some(preseter::Preseter::new(vec![m.material_id], only));
                 }
@@ -718,15 +716,15 @@ fn material_grid(
     let node = m.node;
     let row_w = (ui.available_width() - 130.0).max(120.0);
     egui::Grid::new(("material-grid", node)).num_columns(2).spacing([12.0, 6.0]).striped(false).show(ui, |ui| {
-        ui.label("Slot-Name").on_hover_text(
-            "Material-Slot-Name des Subsets (steht in der .i3d.shapes).\nFahrzeug-XMLs sprechen das Material darüber an, z. B. in Konfigurationen:\n<material materialSlotName=\"…\">",
+        ui.label(t!("Slot name")).on_hover_text(
+            t!("Material slot name of the subset (stored in the .i3d.shapes).\nVehicle XMLs address the material by it, e.g. in configurations:\n<material materialSlotName=\"…\">"),
         );
         match slot.and_then(|(id, s)| map.material_slot_name(id, s).map(|n| (id, s, n.to_string()))) {
             Some((id, s, cur)) => {
                 if let Some(v) = commit_edit(ui, ui.id().with(("mat-slot", id, s)), &cur, row_w) {
                     if st.shared {
                         match map.set_material_slot_name_for_material(m.material_id, v.trim()) {
-                            Ok(n) => tracing::info!("Slot-Name „{}“ für {n} Subsets mit Material „{}“ gesetzt", v.trim(), m.name),
+                            Ok(n) => tracing::info!("{}", t!("Slot name “{}” set for {n} subsets with material “{}”", v.trim(), m.name)),
                             Err(e) => tracing::error!("{e}"),
                         }
                     } else {
@@ -738,24 +736,24 @@ fn material_grid(
                 let cur = map.slot_name_of_material(m.material_id).unwrap_or_default();
                 if let Some(v) = commit_edit(ui, ui.id().with(("mat-slot-all", m.material_id)), &cur, row_w) {
                     match map.set_material_slot_name_for_material(m.material_id, v.trim()) {
-                        Ok(n) => tracing::info!("Slot-Name „{}“ für {n} Subsets mit Material „{}“ gesetzt", v.trim(), m.name),
+                        Ok(n) => tracing::info!("{}", t!("Slot name “{}” set for {n} subsets with material “{}”", v.trim(), m.name)),
                         Err(e) => tracing::error!("{e}"),
                     }
                 }
             }
             None => {
-                ui.label(RichText::new("– (kein Mesh dieser Map oder Shapes-Version < 9)").color(weak));
+                ui.label(RichText::new(t!("– (no mesh of this map or shapes version < 9)")).color(weak));
             }
         }
         ui.end_row();
 
         for (slot, label, srgb) in SLOTS {
-            ui.label(label);
+            ui.label(i18n::tr(label));
             texture_slot(ui, st, map, m, slot, srgb, textures, theme);
             ui.end_row();
             match slot {
                 "Texture" => {
-                    ui.label("Diffuse Color");
+                    ui.label(t!("Diffuse Color"));
                     ui.horizontal(|ui| {
                         let c = m.diffuse_color.unwrap_or([0.5, 0.5, 0.5, 1.0]);
                         if m.diffuse_file.is_none() {
@@ -766,10 +764,10 @@ fn material_grid(
                                 changed |= ui.add(egui::DragValue::new(&mut v[i]).range(0.0..=1.0).speed(0.005).max_decimals(4).prefix(format!("{ch} "))).changed();
                             }
                             if changed || picked {
-                                edit_drag(st, map, m, "Diffuse Color", Command::SetAttribute { node, name: "diffuseColor".into(), value: Some(fmt_floats(&v)) });
+                                edit_drag(st, map, m, t!("Diffuse Color"), Command::SetAttribute { node, name: "diffuseColor".into(), value: Some(fmt_floats(&v)) });
                             }
                         } else {
-                            ui.label(RichText::new("(Diffuse Map gesetzt)").color(weak));
+                            ui.label(RichText::new(t!("(diffuse map set)")).color(weak));
                         }
                     });
                     ui.end_row();
@@ -778,7 +776,7 @@ fn material_grid(
                     let spec = m.specular_color.unwrap_or(DEFAULT_SPECULAR);
                     let enabled = m.gloss_file.is_none();
                     // mit Gloss Map wirken die Regler nicht – dann ausblenden
-                    for (i, name) in [(0usize, "Glätte"), (2, "Metalligkeit")].into_iter().filter(|_| enabled) {
+                    for (i, name) in [(0usize, t!("Smoothness")), (2, t!("Metalness"))].into_iter().filter(|_| enabled) {
                         ui.label(name);
                         ui.horizontal(|ui| {
                             let mut v = spec[i];
@@ -789,14 +787,14 @@ fn material_grid(
                                 edit_drag(st, map, m, name, Command::SetAttribute { node, name: "specularColor".into(), value: Some(fmt_floats(&s)) });
                             }
                             if m.specular_color.is_none() {
-                                ui.label(RichText::new("(Standard [H])").color(weak));
+                                ui.label(RichText::new(t!("(default [H])")).color(weak));
                             }
                         });
                         ui.end_row();
                     }
                 }
                 "Normalmap" => {
-                    ui.label("Bump Tiefe");
+                    ui.label(t!("Bump depth"));
                     ui.horizontal(|ui| {
                         let nm = m.slot_node("Normalmap");
                         let mut v = m.bump_depth.unwrap_or(1.0);
@@ -804,7 +802,7 @@ fn material_grid(
                         if let (true, Some(nm)) = (r.changed(), nm) {
                             // GE lässt den Standardwert 1 weg [H]
                             let value = ((v - 1.0).abs() > 1e-6).then(|| fmt_g(v));
-                            edit_drag(st, map, m, "Bump Tiefe", Command::SetAttribute { node: nm, name: "bumpDepth".into(), value });
+                            edit_drag(st, map, m, t!("Bump depth"), Command::SetAttribute { node: nm, name: "bumpDepth".into(), value });
                         }
                     });
                     ui.end_row();
@@ -813,10 +811,10 @@ fn material_grid(
             }
         }
 
-        ui.label("Alpha Blending");
+        ui.label(t!("Alpha Blending"));
         let mut ab = m.alpha_blending;
         if ui.checkbox(&mut ab, "").changed() {
-            edit_now(st, map, m, "Alpha Blending", [Command::SetAttribute { node, name: "alphaBlending".into(), value: ab.then(|| "true".into()) }]);
+            edit_now(st, map, m, t!("Alpha Blending"), [Command::SetAttribute { node, name: "alphaBlending".into(), value: ab.then(|| "true".into()) }]);
         }
         ui.end_row();
 
@@ -834,13 +832,13 @@ fn material_grid(
         ui.label(RichText::new(refl_text).color(weak));
         ui.end_row();
 
-        ui.label("Shading Rate");
+        ui.label(t!("Shading Rate"));
         let cur = m.shading_rate.clone().unwrap_or_else(|| "1x1".into());
         egui::ComboBox::from_id_salt(("shading-rate", node)).selected_text(&cur).show_ui(ui, |ui| {
             for r in SHADING_RATES {
                 if ui.selectable_label(cur == r, r).clicked() && cur != r {
                     let value = (r != "1x1").then(|| r.to_string());
-                    edit_now(st, map, m, "Shading Rate", [Command::SetAttribute { node, name: "shadingRate".into(), value }]);
+                    edit_now(st, map, m, t!("Shading Rate"), [Command::SetAttribute { node, name: "shadingRate".into(), value }]);
                 }
             }
         });
@@ -897,11 +895,11 @@ fn shader_status(ui: &mut egui::Ui, theme: &Theme, ms: &MaterialShader, status: 
             ui.label(RichText::new(ms.family.label()).color(weak));
         }
         GslStatus::Full => {
-            ui.label(RichText::new("Aus der Shader-XML übersetzt").color(weak));
+            ui.label(RichText::new(t!("Translated from the shader XML")).color(weak));
         }
         GslStatus::Partial(parts) => {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Aus der Shader-XML übersetzt, vereinfacht:").color(weak));
+                ui.label(RichText::new(t!("Translated from the shader XML, simplified:")).color(weak));
                 for p in parts {
                     ui.add(egui::Label::new(RichText::new(format!("• {p}")).small().color(weak)).wrap());
                 }
@@ -909,7 +907,7 @@ fn shader_status(ui: &mut egui::Ui, theme: &Theme, ms: &MaterialShader, status: 
         }
         GslStatus::Failed(reason) => {
             ui.vertical(|ui| {
-                ui.label("Standardvorschau, Shader nicht übersetzbar:");
+                ui.label(t!("Default preview, shader cannot be translated:"));
                 let first = reason.lines().next().unwrap_or_default();
                 ui.add(egui::Label::new(RichText::new(first).small().color(theme.error.c())).wrap()).on_hover_text(reason);
             });
@@ -1055,7 +1053,7 @@ fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, val
             let picked = ui
                 .allocate_ui_with_layout(egui::vec2(SWATCH_W, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().interact_size.x = SWATCH_W;
-                    egui::color_picker::color_edit_button_rgba(ui, &mut c, alpha).on_hover_text("Farbe wählen").changed()
+                    egui::color_picker::color_edit_button_rgba(ui, &mut c, alpha).on_hover_text(t!("Choose color")).changed()
                 })
                 .inner;
             if picked {
@@ -1081,7 +1079,7 @@ fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, val
             let field = egui::DragValue::new(c).speed(0.01).max_decimals(4).range(lo..=hi).clamp_existing_to_range(false);
             let mut r = ui.add_sized([FIELD_W, h], field);
             if limits[i] != UNBOUNDED {
-                r = r.on_hover_text(format!("Bereich: {lo} … {hi}"));
+                r = r.on_hover_text(t!("Range: {lo} … {hi}"));
             }
             if let Some(l) = ch.letter {
                 ui.painter().hline(r.rect.x_range().shrink(2.0), r.rect.bottom() - 1.0, egui::Stroke::new(2.0, channel_color(l)));
@@ -1098,13 +1096,13 @@ fn components_edit(ui: &mut egui::Ui, channels: &[Channel; 4], comps: usize, val
 /// Tooltip eines Parameters (Beschreibung, Typ, Gruppe, Default, Bereich).
 fn param_hover(xml: &ShaderXml, p: &ResolvedParameter) -> String {
     let x = xml.parameter(&p.name);
-    let mut hover = format!("{} · Gruppe {}\nDefault: {}", p.kind.name(), p.group, p.default_value.as_deref().unwrap_or("–"));
+    let mut hover = t!("{} · group {}\nDefault: {}", p.kind.name(), p.group, p.default_value.as_deref().unwrap_or("–"));
     if let Some(x) = x {
         if let (Some(lo), Some(hi)) = (&x.min_value, &x.max_value) {
-            hover.push_str(&format!("\nBereich: {lo} … {hi}"));
+            hover.push_str(&t!("\nRange: {lo} … {hi}"));
         }
         if x.per_shape_instance {
-            hover.push_str("\npro Shape-Instanz überschreibbar");
+            hover.push_str(t!("\ncan be overridden per shape instance"));
         }
     }
     match &p.description {
@@ -1140,12 +1138,12 @@ fn shader_ui(
             ui.horizontal(|ui| {
                 let (text, hover) = match (&ms, m.custom_shader_file) {
                     (Some(ms), _) => (RichText::new(&ms.filename).monospace(), ms.path.display().to_string()),
-                    (None, Some(fid)) => (RichText::new(format!("Datei fehlt (fileId {fid})")).color(theme.error.c()), String::new()),
-                    (None, None) => (RichText::new("Kein Shader (Standard)").color(weak), String::new()),
+                    (None, Some(fid)) => (RichText::new(t!("File missing (fileId {fid})")).color(theme.error.c()), String::new()),
+                    (None, None) => (RichText::new(t!("No shader (default)")).color(weak), String::new()),
                 };
                 let pick = ui
                     .button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0))
-                    .on_hover_text(if m.custom_shader_file.is_some() { "Anderen Shader wählen (Shader-Ordner des Basisspiels)" } else { "Shader wählen (Shader-Ordner des Basisspiels)" });
+                    .on_hover_text(if m.custom_shader_file.is_some() { t!("Choose another shader (shader folder of the base game)") } else { t!("Choose shader (shader folder of the base game)") });
                 let label = ui.add(egui::Label::new(text).truncate());
                 if !hover.is_empty() {
                     label.on_hover_text(hover);
@@ -1155,37 +1153,37 @@ fn shader_ui(
                         let xml = st.shaders.get(&p);
                         let filename = map.path_config().to_i3d_filename(&map.base_dir(), &p);
                         if ms.as_ref().is_none_or(|s| s.filename != filename) {
-                            edit_now(st, map, m, "Shader ändern", change_shader_commands(m, filename, xml.as_deref()));
+                            edit_now(st, map, m, t!("Change shader"), change_shader_commands(m, filename, xml.as_deref()));
                         }
                     }
                 }
-                if m.custom_shader_file.is_some() && ui.small_button(icons::X).on_hover_text("Shader entfernen (mit Variation, Parametern und Texturen)").clicked() {
-                    edit_now(st, map, m, "Shader entfernen", remove_shader_commands(m));
+                if m.custom_shader_file.is_some() && ui.small_button(icons::X).on_hover_text(t!("Remove shader (with variation, parameters and textures)")).clicked() {
+                    edit_now(st, map, m, t!("Remove shader"), remove_shader_commands(m));
                 }
             });
             ui.end_row();
             let Some(ms) = &ms else { return };
             let Some(xml) = &ms.xml else {
                 ui.label("");
-                ui.label(RichText::new("Shader-XML nicht lesbar (siehe Log)").color(theme.error.c()));
+                ui.label(RichText::new(t!("Shader XML not readable (see log)")).color(theme.error.c()));
                 ui.end_row();
                 return;
             };
             ui.label("Variation");
             let cur = m.custom_shader_variation.clone();
             let known = cur.as_deref().is_none_or(|v| xml.variation(v).is_some());
-            let text = RichText::new(cur.clone().unwrap_or_else(|| "(keine)".into()));
+            let text = RichText::new(cur.clone().unwrap_or_else(|| t!("(none)").into()));
             let text = if known { text } else { text.color(theme.error.c()) };
             let combo = egui::ComboBox::from_id_salt(("shader-variation", node)).selected_text(text).width(row_w.min(320.0)).show_ui(ui, |ui| {
                 let mut pick = None;
-                if ui.selectable_label(cur.is_none(), "(keine)").clicked() && cur.is_some() {
+                if ui.selectable_label(cur.is_none(), t!("(none)")).clicked() && cur.is_some() {
                     pick = Some(None);
                 }
                 for v in &xml.variations {
                     let r = ui.selectable_label(cur.as_deref() == Some(v.name.as_str()), &v.name);
                     let r = match &v.description {
-                        Some(d) => r.on_hover_text(format!("{}\nGruppen: {}", d.replace("\\n", "\n"), v.groups.join(" "))),
-                        None => r.on_hover_text(format!("Gruppen: {}", v.groups.join(" "))),
+                        Some(d) => r.on_hover_text(t!("{}\nGroups: {}", d.replace("\\n", "\n"), v.groups.join(" "))),
+                        None => r.on_hover_text(t!("Groups: {}", v.groups.join(" "))),
                     };
                     if r.clicked() && cur.as_deref() != Some(v.name.as_str()) {
                         pick = Some(Some(v.name.clone()));
@@ -1194,17 +1192,17 @@ fn shader_ui(
                 pick
             });
             if !known {
-                combo.response.on_hover_text("Variante fehlt in der Shader-XML");
+                combo.response.on_hover_text(t!("Variant missing in the shader XML"));
             }
             if let Some(Some(pick)) = combo.inner {
                 edit_now(st, map, m, "Variation", [Command::SetAttribute { node, name: "customShaderVariation".into(), value: pick }]);
             }
             ui.end_row();
-            ui.label(RichText::new("Darstellung").color(weak));
+            ui.label(RichText::new(t!("Appearance")).color(weak));
             shader_status(ui, theme, ms, &st.shaders.status(ms, &|s| map.resolve_path(s)));
             ui.end_row();
             if let Some(r) = &ms.resolved {
-                ui.label(RichText::new("Defines").color(weak));
+                ui.label(RichText::new(t!("Defines")).color(weak));
                 let defs = if r.config_defines.is_empty() { "–".to_string() } else { r.config_defines.join(" ") };
                 ui.add(egui::Label::new(RichText::new(defs).monospace().small().color(weak)).wrap());
                 ui.end_row();
@@ -1216,11 +1214,11 @@ fn shader_ui(
 
         // ---- Shape Instance Material Parameters
         let inst: Vec<&ResolvedParameter> = r.parameters.iter().filter(|p| per_instance(p)).collect();
-        section_title(ui, theme, "Shape Instance Material Parameters", Some(inst.len()));
+        section_title(ui, theme, t!("Shape Instance Material Parameters"), Some(inst.len()));
         if inst.is_empty() {
-            ui.label(RichText::new("Der Shader hat in dieser Variation keine Parameter pro Shape-Instanz.").color(weak).small());
+            ui.label(RichText::new(t!("The shader has no parameters per shape instance in this variation.")).color(weak).small());
         } else if shape.is_none() {
-            ui.label(RichText::new("Diese Werte gehören zu einem Objekt. Wähle eines mit diesem Material aus.").color(weak).small());
+            ui.label(RichText::new(t!("These values belong to an object. Select one with this material.")).color(weak).small());
         } else if let Some(shape) = shape {
             let overrides = map.instance_parameters(shape);
             egui::Grid::new(("shader-instance-params", node, shape)).num_columns(3).spacing([14.0, 7.0]).min_col_width(130.0).striped(true).show(ui, |ui| {
@@ -1228,7 +1226,7 @@ fn shader_ui(
                     let own = overrides.iter().find(|o| o.material_index == material_index && o.name == p.name);
                     let name = RichText::new(&p.name).monospace();
                     let name = if own.is_some() { name.strong() } else { name.color(weak) };
-                    ui.label(name).on_hover_text(format!("{}\n\nOhne Instanzwert gilt der Material-Parameter.", param_hover(xml, p)));
+                    ui.label(name).on_hover_text(t!("{}\n\nWithout an instance value the material parameter applies.", param_hover(xml, p)));
                     let comps = p.kind.components().clamp(1, 4);
                     let value = match own {
                         Some(o) => {
@@ -1241,12 +1239,12 @@ fn shader_ui(
                     if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, value, parameter_limits(xml, p)) {
                         edit_in_transaction(
                             map,
-                            &format!("Instanz-Parameter {}", p.name),
+                            &t!("Instance parameter {}", p.name),
                             Command::SetInstanceParameter { shape, material_index, name: p.name.clone(), value: Some(fmt_instance_value(&v[..comps])) },
                         );
                     }
                     if own.is_some() {
-                        if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Instanzwert entfernen (Material-Parameter gilt)").clicked() {
+                        if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Remove instance value (material parameter applies)")).clicked() {
                             run(map.execute(Command::SetInstanceParameter { shape, material_index, name: p.name.clone(), value: None }));
                         }
                     } else {
@@ -1258,7 +1256,7 @@ fn shader_ui(
         }
 
         // ---- Material Parameters
-        section_title(ui, theme, "Material Parameters", Some(r.parameters.len()));
+        section_title(ui, theme, t!("Material Parameters"), Some(r.parameters.len()));
         egui::Grid::new(("shader-material-params", node)).num_columns(3).spacing([14.0, 7.0]).min_col_width(130.0).striped(true).show(ui, |ui| {
             for p in &r.parameters {
                 let overridden = p.override_value.is_some();
@@ -1267,51 +1265,51 @@ fn shader_ui(
                 ui.label(name).on_hover_text(param_hover(xml, p));
                 let array = xml.parameter(&p.name).and_then(|x| x.array_size);
                 if let Some(n) = array {
-                    ui.label(RichText::new(format!("Array [{n}] (nur Anzeige)")).color(weak));
+                    ui.label(RichText::new(t!("Array [{n}] (display only)")).color(weak));
                 } else {
                     let comps = p.kind.components().clamp(1, 4);
                     if let Some(v) = components_edit(ui, &parameter_channels(&p.name, p.description.as_deref(), comps), comps, p.value, parameter_limits(xml, p)) {
                         let value = fmt_shader_values(&v[..comps]);
-                        edit_drag(st, map, m, &format!("Shader-Parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
+                        edit_drag(st, map, m, &t!("Shader parameter {}", p.name), Command::SetCustomParameter { material: node, name: p.name.clone(), value: Some(value) });
                     }
                 }
                 if overridden {
-                    if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Default der Shader-XML zurücksetzen").clicked() {
-                        edit_now(st, map, m, "Shader-Parameter zurücksetzen", [Command::SetCustomParameter { material: node, name: p.name.clone(), value: None }]);
+                    if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Reset to the default of the shader XML")).clicked() {
+                        edit_now(st, map, m, t!("Reset shader parameter"), [Command::SetCustomParameter { material: node, name: p.name.clone(), value: None }]);
                     }
                 } else {
-                    ui.label(RichText::new("Default").small().color(weak));
+                    ui.label(RichText::new(t!("Default")).small().color(weak));
                 }
                 ui.end_row();
             }
         });
         if !r.unknown_parameters.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Ohne Entsprechung in Shader/Variation: {}", r.unknown_parameters.join(", "))).color(theme.warn.c()).small());
-                if ui.small_button("Entfernen").on_hover_text("Diese <CustomParameter> aus dem Material löschen").clicked() {
+                ui.label(RichText::new(t!("Without counterpart in shader/variation: {}", r.unknown_parameters.join(", "))).color(theme.warn.c()).small());
+                if ui.small_button(t!("Remove")).on_hover_text(t!("Delete these <CustomParameter> from the material")).clicked() {
                     let cmds = r.unknown_parameters.iter().map(|n| Command::SetCustomParameter { material: node, name: n.clone(), value: None });
-                    edit_now(st, map, m, "Verwaiste Parameter entfernen", cmds);
+                    edit_now(st, map, m, t!("Remove orphaned parameters"), cmds);
                 }
             });
         }
 
         // ---- Textures
-        section_title(ui, theme, "Textures", Some(r.maps.len()));
+        section_title(ui, theme, t!("Textures"), Some(r.maps.len()));
         egui::Grid::new(("shader-textures", node)).num_columns(2).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
             for cm in &r.maps {
-                ui.label(RichText::new(&cm.name).monospace()).on_hover_text(format!("Gruppe {}{}", cm.group, if cm.srgb { ", sRGB" } else { ", linear" }));
+                ui.label(RichText::new(&cm.name).monospace()).on_hover_text(t!("Group {}{}", cm.group, if cm.srgb { ", sRGB" } else { ", linear" }));
                 let (text, path) = match (cm.file_id.and_then(|f| map.file(f)), &cm.default_filename) {
                     (Some(f), _) => (RichText::new(shorten_path(&f.filename, PATH_CHARS)).monospace(), Some(f.path.clone())),
-                    (None, _) if cm.file_id.is_some() => (RichText::new("Dateiverweis fehlt").color(theme.error.c()), None),
-                    (None, Some(d)) => (RichText::new(format!("(Standard) {}", shorten_path(d, PATH_CHARS))).monospace().color(weak), Some(map.resolve_path(d))),
+                    (None, _) if cm.file_id.is_some() => (RichText::new(t!("File reference missing")).color(theme.error.c()), None),
+                    (None, Some(d)) => (RichText::new(t!("(default) {}", shorten_path(d, PATH_CHARS))).monospace().color(weak), Some(map.resolve_path(d))),
                     (None, None) => (RichText::new("–").color(weak), None),
                 };
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0)).on_hover_text("Textur wählen").clicked() {
+                    if ui.button(RichText::new(icons::FOLDER_OPEN).size(theme.font_size + 2.0)).on_hover_text(t!("Choose texture")).clicked() {
                         let own = path.as_deref().filter(|_| cm.file_id.is_some());
                         if let Some(p) = pick_texture(st, map, own, path.as_deref()) {
                             let filename = map.path_config().to_i3d_filename(&map.base_dir(), &p);
-                            edit_now(st, map, m, "Textur zuweisen", [Command::SetCustomMap { material: node, name: cm.name.clone(), filename: Some(filename) }]);
+                            edit_now(st, map, m, t!("Assign texture"), [Command::SetCustomMap { material: node, name: cm.name.clone(), filename: Some(filename) }]);
                         }
                     }
                     let size = path.as_ref().and_then(|p| match textures.and_then(|t| t.get(p, cm.srgb)) {
@@ -1325,8 +1323,8 @@ fn shader_ui(
                             None => p.display().to_string(),
                         });
                     }
-                    if cm.file_id.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Auf Standardtextur des Shaders zurücksetzen").clicked() {
-                        edit_now(st, map, m, "Textur zurücksetzen", [Command::SetCustomMap { material: node, name: cm.name.clone(), filename: None }]);
+                    if cm.file_id.is_some() && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Reset to default texture of the shader")).clicked() {
+                        edit_now(st, map, m, t!("Reset texture"), [Command::SetCustomMap { material: node, name: cm.name.clone(), filename: None }]);
                     }
                 });
                 ui.end_row();
@@ -1334,10 +1332,10 @@ fn shader_ui(
         });
         if !r.unknown_maps.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Custommap ohne Entsprechung: {}", r.unknown_maps.join(", "))).color(theme.warn.c()).small());
-                if ui.small_button("Entfernen").on_hover_text("Diese <Custommap> aus dem Material löschen").clicked() {
+                ui.label(RichText::new(t!("Custommap without counterpart: {}", r.unknown_maps.join(", "))).color(theme.warn.c()).small());
+                if ui.small_button(t!("Remove")).on_hover_text(t!("Delete these <Custommap> from the material")).clicked() {
                     let cmds = r.unknown_maps.iter().map(|n| Command::SetCustomMap { material: node, name: n.clone(), filename: None });
-                    edit_now(st, map, m, "Verwaiste Texturen entfernen", cmds);
+                    edit_now(st, map, m, t!("Remove orphaned textures"), cmds);
                 }
             });
         }
@@ -1366,7 +1364,7 @@ pub fn shorten_path(path: &str, max: usize) -> String {
 
 /// Shader-XML wählen; startet im Shader-Ordner des Basisspiels (`$data/shaders`).
 fn pick_shader(map: &MapDocument, current: Option<&Path>) -> Option<PathBuf> {
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Shader", &["xml"]).set_title("Shader wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter("Shader", &["xml"]).set_title(t!("Choose shader"));
     let shaders = map.path_config().data_dir.join("shaders");
     let dir = Some(shaders).filter(|p| p.is_dir()).or_else(|| current.and_then(Path::parent).filter(|p| p.is_dir()).map(Path::to_path_buf));
     if let Some(dir) = dir {
@@ -1419,11 +1417,11 @@ fn apply_material_edit(st: &mut MaterialState, map: &mut MapDocument, m: &Materi
                     for c in &mut cmds {
                         remap(c, &nodes);
                     }
-                    tracing::info!("Material „{}“ für {} kopiert (materialId {id}); andere Objekte behalten materialId {}", m.name, map.name(owner), m.material_id);
+                    tracing::info!("{}", t!("Material “{}” copied for {} (materialId {id}); other objects keep materialId {}", m.name, map.name(owner), m.material_id));
                 }
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!("Material nicht objektbezogen bearbeitbar, ändere das ganze Material: {e}"),
+            Err(e) => tracing::warn!("{}", t!("Material cannot be edited per object, change the whole material: {e}")),
         }
     }
     for c in cmds {
@@ -1500,32 +1498,31 @@ fn texture_slot(
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.small_button(format!("{} Datei…", icons::FOLDER_OPEN)).clicked() {
+                    if ui.small_button(t!("{} File…", icons::FOLDER_OPEN)).clicked() {
                         if let Some(p) = pick_texture(st, map, file.as_ref().map(|f| f.path.as_path()), None) {
                             let name = map.path_config().to_i3d_filename(&map.base_dir(), &p);
-                            let label = format!("{} zuweisen", SLOTS.iter().find(|s| s.0 == slot).map_or(slot, |s| s.1));
+                            let label = t!("Assign {}", SLOTS.iter().find(|s| s.0 == slot).map_or(slot, |s| i18n::tr(s.1)));
                             edit_now(st, map, m, &label, texture_commands(m, slot, Some(name)));
                         }
                     }
-                    if file.is_some() && ui.small_button(icons::X).on_hover_text("Textur entfernen").clicked() {
-                        let label = format!("{} entfernen", SLOTS.iter().find(|s| s.0 == slot).map_or(slot, |s| s.1));
+                    if file.is_some() && ui.small_button(icons::X).on_hover_text(t!("Remove texture")).clicked() {
+                        let label = t!("Remove {}", SLOTS.iter().find(|s| s.0 == slot).map_or(slot, |s| i18n::tr(s.1)));
                         edit_now(st, map, m, &label, texture_commands(m, slot, None));
                     }
                     if let Some(s) = state {
                         let text = match s {
-                            TexState::Pending => "lädt…".to_string(),
-                            TexState::Loaded { info, .. } => format!(
-                                "{}×{} {:?}, {} Mips{}{}{}",
+                            TexState::Pending => t!("loading…").to_string(),
+                            TexState::Loaded { info, .. } => t!("{}×{} {:?}, {} mips{}{}{}",
                                 info.native.map_or(info.width, |n| n.0),
                                 info.native.map_or(info.height, |n| n.1),
                                 info.format,
                                 info.native.map_or(info.mips, |n| n.2),
-                                if info.native.is_some_and(|n| n.0 != info.width) { format!(" (geladen {}×{})", info.width, info.height) } else { String::new() },
-                                if info.alpha_used { ", Alpha" } else { "" },
+                                if info.native.is_some_and(|n| n.0 != info.width) { t!(" (loaded {}×{})", info.width, info.height) } else { String::new() },
+                                if info.alpha_used { t!(", alpha") } else { "" },
                                 if info.cpu_decoded { ", CPU" } else { "" }
                             ),
-                            TexState::Missing(_) => "fehlt".to_string(),
-                            TexState::Failed(e) => format!("Fehler: {e}"),
+                            TexState::Missing(_) => t!("missing").to_string(),
+                            TexState::Failed(e) => t!("Error: {e}"),
                         };
                         let color = if matches!(s, TexState::Missing(_) | TexState::Failed(_)) { theme.error.c() } else { weak };
                         let r = ui.label(RichText::new(text).color(color).small());
@@ -1548,7 +1545,7 @@ fn texture_start_dir(current: Option<&Path>, last: Option<&Path>, fallback: Opti
 
 /// `current`: zugewiesene Datei, `fallback`: Standarddatei des Shaders.
 fn pick_texture(st: &mut MaterialState, map: &MapDocument, current: Option<&Path>, fallback: Option<&Path>) -> Option<PathBuf> {
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+    let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Texture"), &["dds", "png"]).set_title(t!("Choose texture"));
     if let Some(dir) = texture_start_dir(current, st.texture_dir.as_deref(), fallback, map.path()) {
         d = crate::file_dialog::with_dir(d, &dir);
     }
@@ -1566,16 +1563,16 @@ fn merge_dialog(ctx: &egui::Context, st: &mut MaterialState, map: &mut MapDocume
     };
     let mut choice = None;
     egui::Modal::new(egui::Id::new("material-merge")).show(ctx, |ui| {
-        ui.heading("Materialien zusammenfassen?");
+        ui.heading(t!("Merge materials?"));
         ui.add_space(4.0);
-        ui.label(format!("„{a}“ (materialId {from}) hat jetzt dieselben Eigenschaften wie „{b}“ (materialId {into})."));
-        ui.label(RichText::new(format!("Beim Zusammenfassen verweisen alle Objekte auf „{b}“, materialId {from} wird gelöscht.")).small());
+        ui.label(t!("“{a}” (materialId {from}) now has the same properties as “{b}” (materialId {into})."));
+        ui.label(RichText::new(t!("When merging, all objects refer to “{b}”, and materialId {from} is deleted.")).small());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button(format!("{} Zusammenfassen", icons::CHECK)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if ui.button(t!("{} Merge", icons::CHECK)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 choice = Some(true);
             }
-            if ui.button("Getrennt lassen").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if ui.button(t!("Keep separate")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 choice = Some(false);
             }
         });
@@ -1584,8 +1581,8 @@ fn merge_dialog(ctx: &egui::Context, st: &mut MaterialState, map: &mut MapDocume
         Some(true) => {
             st.merge_prompt = None;
             match map.merge_material(from, into) {
-                Ok(n) => tracing::info!(success = true, "Material „{a}“ (materialId {from}) mit „{b}“ (materialId {into}) zusammengefasst, {n} Verweise umgestellt"),
-                Err(e) => tracing::error!("Zusammenfassen fehlgeschlagen: {e}"),
+                Ok(n) => tracing::info!(success = true, "{}", t!("Material “{a}” (materialId {from}) merged with “{b}” (materialId {into}), {n} references changed")),
+                Err(e) => tracing::error!("{}", t!("Merging failed: {e}")),
             }
         }
         Some(false) => st.merge_prompt = None,
@@ -1777,18 +1774,18 @@ mod tests {
         let xml = ShaderXml::parse(SHADER).unwrap();
         let m = map.material(1).unwrap().clone();
         // unbekannte Variante fällt weg, Parameter/Maps bleiben
-        run(map.execute_all("Shader ändern", change_shader_commands(&m, "$data/shaders/new.xml".into(), Some(&xml))));
+        run(map.execute_all("Change shader", change_shader_commands(&m, "$data/shaders/new.xml".into(), Some(&xml))));
         let n = map.material(1).unwrap().clone();
         assert_eq!(map.file(n.custom_shader_file.unwrap()).unwrap().filename, "$data/shaders/new.xml");
         assert_eq!(n.custom_shader_variation, None);
         assert_eq!(n.custom_parameters.len(), 1);
-        assert_eq!(map.undo_label(), Some("Shader ändern"));
+        assert_eq!(map.undo_label(), Some("Change shader"));
         // bekannte Variante bleibt
         run(map.execute(Command::SetAttribute { node: n.node, name: "customShaderVariation".into(), value: Some("keep".into()) }));
         let n = map.material(1).unwrap().clone();
         assert_eq!(change_shader_commands(&n, "x.xml".into(), Some(&xml)).len(), 1);
         // entfernen: Shader, Variante, Parameter und Maps
-        run(map.execute_all("Shader entfernen", remove_shader_commands(&n)));
+        run(map.execute_all("Remove shader", remove_shader_commands(&n)));
         let r = map.material(1).unwrap();
         assert!(r.custom_shader_file.is_none() && r.custom_shader_variation.is_none());
         assert!(r.custom_parameters.is_empty() && r.custom_maps.is_empty());

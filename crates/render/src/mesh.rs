@@ -22,14 +22,14 @@ pub enum MeshError {
 impl std::fmt::Display for MeshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Empty => write!(f, "Mesh ohne Vertices oder Indizes"),
+            Self::Empty => write!(f, "{}", t!("Mesh without vertices or indices")),
             Self::NormalCountMismatch { positions, normals } => {
-                write!(f, "{normals} Normalen für {positions} Positionen")
+                write!(f, "{}", t!("{normals} normals for {positions} positions"))
             }
-            Self::UvCountMismatch { positions, uvs } => write!(f, "{uvs} UVs für {positions} Positionen"),
-            Self::IndexCountNotMultipleOf3(n) => write!(f, "Indexanzahl {n} ist kein Vielfaches von 3"),
+            Self::UvCountMismatch { positions, uvs } => write!(f, "{}", t!("{uvs} UVs for {positions} positions")),
+            Self::IndexCountNotMultipleOf3(n) => write!(f, "{}", t!("Index count {n} is not a multiple of 3")),
             Self::IndexOutOfRange { index, vertex_count } => {
-                write!(f, "Index {index} außerhalb von {vertex_count} Vertices")
+                write!(f, "{}", t!("Index {index} outside of {vertex_count} vertices"))
             }
         }
     }

@@ -107,7 +107,7 @@ impl FieldsConfig {
     /// Setzt den Startzustand (`None` = Eintrag entfernen = keine Startfrucht). Andere Attribute/Kinder eines
     /// bestehenden Eintrags (weedState, spray, …) bleiben erhalten.
     pub fn set(&mut self, id: u32, start: Option<&FieldStart>) -> Result<()> {
-        let err = |e: i3dxml::EditError| SceneError::Invalid(format!("fields.xml: {e}"));
+        let err = |e: i3dxml::EditError| SceneError::Invalid(t!("fields.xml: {e}"));
         let existing = self.field_el(id);
         let Some(start) = start else {
             if let Some(el) = existing {

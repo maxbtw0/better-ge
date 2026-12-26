@@ -92,7 +92,7 @@ impl Harness {
     fn drag(&mut self, name: &str, x: f32) {
         let n = self.node(name);
         self.o.map.selection.set([n]);
-        self.o.map.begin_transaction("Transformieren");
+        self.o.map.begin_transaction("Transform");
         for part in [0.5, 1.0] {
             let transform = Transform { translation: Vec3::new(x * part, 0.0, 0.0), ..Transform::IDENTITY };
             self.o.map.execute(Command::SetTransform { node: n, transform }).unwrap();
@@ -121,7 +121,7 @@ fn press(pos: Pos2, pressed: bool) -> egui::Event {
 #[test]
 fn moving_an_object_records_a_key_and_leaves_the_i3d_alone() {
     let mut h = harness();
-    h.click(&format!("{} Neuer Clip", icons::PLUS));
+    h.click(&format!("{} New clip", icons::PLUS));
     let before = h.o.map.document().write();
     h.st.seek(1000.0);
     h.frame(Vec::new());
@@ -134,7 +134,7 @@ fn moving_an_object_records_a_key_and_leaves_the_i3d_alone() {
     // Die nächste Bewegung beginnt bei der gezeigten Lage
     assert_eq!(crate::gizmo::drag_targets(&h.o.map)[0].start.translation.x, 10.0);
     assert_eq!(crate::gizmo::targets(&h.o.map)[0].start.translation.x, 0.0);
-    assert_eq!(h.o.map.undo_label(), Some("Keyframe aufnehmen"));
+    assert_eq!(h.o.map.undo_label(), Some("Record keyframe"));
     h.o.map.undo();
     h.frame(Vec::new());
     assert!(h.keys(4).is_empty(), "ein Undo-Schritt");
@@ -163,7 +163,7 @@ fn cancelled_moves_record_nothing() {
     let n = h.node("tor");
     let undo = h.o.map.undo_id();
     h.o.map.selection.set([n]);
-    h.o.map.begin_transaction("Transformieren");
+    h.o.map.begin_transaction("Transform");
     h.o.map.execute(Command::SetTransform { node: n, transform: Transform { translation: Vec3::X, ..Transform::IDENTITY } }).unwrap();
     h.step(Vec::new(), true, true);
     h.o.map.cancel_transaction();
@@ -175,12 +175,12 @@ fn cancelled_moves_record_nothing() {
 fn playing_loops_or_stops_and_ends_with_the_window() {
     let mut h = harness().with_clip();
     let before = h.o.map.document().write();
-    h.click(&format!("{} Abspielen", icons::PLAY));
+    h.click(&format!("{} Play", icons::PLAY));
     assert!(h.st.playing && h.world_x("tor") > 0.0);
     for _ in 0..12 {
         h.frame(Vec::new());
     }
-    assert!(h.st.playing && h.st.time < 1000.0, "Schleife");
+    assert!(h.st.playing && h.st.time < 1000.0, "Loop");
     h.st.looping = false;
     for _ in 0..12 {
         h.frame(Vec::new());
@@ -236,13 +236,13 @@ fn dragging_a_key_moves_it() {
     assert_eq!([times[0], times[2], times[3]], [0.0, 1000.0, 1800.0]);
     assert_eq!(h.st.key, Some(KeyRef { node_id: 4, index: 1 }));
     assert!(h.o.map.selection.contains(tor));
-    assert_eq!(h.o.map.undo_label(), Some("Keyframe verschieben"));
+    assert_eq!(h.o.map.undo_label(), Some("Move keyframe"));
     h.o.map.undo();
     assert_eq!(h.keys(4)[1].time, 500.0);
 
     // Der gewählte Key lässt sich löschen
     h.frame(Vec::new());
-    h.click(&format!("{} Keyframe löschen", icons::TRASH));
+    h.click(&format!("{} Delete keyframe", icons::TRASH));
     assert_eq!(h.keys(4).len(), 3);
 }
 

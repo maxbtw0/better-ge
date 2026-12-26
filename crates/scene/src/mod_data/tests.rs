@@ -63,7 +63,7 @@ fn fields_are_read_from_mod_and_store_xml() {
     let items = map.store_items();
     let s = map.store_data(&items[0]).unwrap();
     assert_eq!((s.kind.as_str(), s.price.as_str(), s.category.as_str(), s.image.as_str()), ("placeable", "1000", "sheds", "store_shed.png"));
-    assert_eq!(L10n::load(&map).show(&s.name).unwrap(), "Schuppen groß");
+    assert_eq!(L10n::load(&map).show(&s.name).unwrap(), "Shed");
     assert!(!map.is_modified());
 }
 
@@ -71,11 +71,11 @@ fn fields_are_read_from_mod_and_store_xml() {
 fn edits_touch_only_their_text_and_undo_restores_every_byte() {
     let t = TestMod::new("edit");
     let mut map = t.open();
-    map.edit_mod_desc("Autor", None, |d| set_child_text(d, d.root(), "author", "Max & Mia")).unwrap();
-    map.edit_mod_desc("Beschreibung", None, |d| set_localized(d, d.root(), "description", "en", Some("Line 1\nLine <2>"))).unwrap();
+    map.edit_mod_desc("Author", None, |d| set_child_text(d, d.root(), "author", "Max & Mia")).unwrap();
+    map.edit_mod_desc("Description", None, |d| set_localized(d, d.root(), "description", "en", Some("Line 1\nLine <2>"))).unwrap();
     map.edit_mod_desc("Sprache", None, |d| set_localized(d, d.root(), "title", "fr", Some("Hangar"))).unwrap();
     let item = map.store_items().remove(0);
-    map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "2500")).unwrap();
+    map.edit_store_data(&item, "Price", None, |d, s| set_child_text(d, s, "price", "2500")).unwrap();
     assert!(map.is_modified() && map.xml_files_dirty());
     assert_eq!(t.read("modDesc.xml"), DESC, "erst Speichern schreibt");
     assert_eq!(map.save_xml_files().unwrap().len(), 2);
@@ -99,7 +99,7 @@ fn edits_touch_only_their_text_and_undo_restores_every_byte() {
 fn typing_in_one_field_is_one_undo_step() {
     let t = TestMod::new("typing");
     let mut map = t.open();
-    let set = |map: &mut MapDocument, field, text: &str| map.edit_mod_desc("Autor", Some(field), |d| set_child_text(d, d.root(), "author", text)).unwrap();
+    let set = |map: &mut MapDocument, field, text: &str| map.edit_mod_desc("Author", Some(field), |d| set_child_text(d, d.root(), "author", text)).unwrap();
     for text in ["M", "Ma", "Max"] {
         set(&mut map, 1, text);
     }
@@ -126,7 +126,7 @@ fn store_items_and_maps_are_added_moved_and_removed() {
     map.move_mod_entry(items[1].el, false).unwrap();
     assert_eq!(map.store_items().iter().map(|i| i.xml.as_str()).collect::<Vec<_>>(), ["barn.xml", "shed.xml"]);
     let shed = map.store_items()[1].el;
-    map.remove_mod_entry(shed, "Shop-Eintrag entfernen").unwrap();
+    map.remove_mod_entry(shed, "Remove shop entry").unwrap();
     assert!(map.remove_mod_entry(shed, "x").is_err() && map.store_items().len() == 1);
     let root = map.mod_desc().unwrap().root();
     assert!(map.remove_mod_entry(root, "x").is_err());
@@ -146,11 +146,11 @@ fn a_store_xml_open_in_the_placeable_toolkit_has_one_state() {
     let mut map = t.open();
     let item = map.store_items().remove(0);
     let price = |map: &MapDocument| map.store_data(&map.store_items()[0]).unwrap().price;
-    map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "2")).unwrap();
+    map.edit_store_data(&item, "Price", None, |d, s| set_child_text(d, s, "price", "2")).unwrap();
     // das Placeable Toolkit öffnet dieselbe Datei: die ungespeicherte Änderung bleibt
     map.open_placeable(&t.0.join("shed.xml"), XmlSource::User).unwrap();
     assert_eq!((price(&map).as_str(), map.placeable().unwrap().is_dirty()), ("2", true));
-    map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "3")).unwrap();
+    map.edit_store_data(&item, "Price", None, |d, s| set_child_text(d, s, "price", "3")).unwrap();
     assert!(map.save_xml_files().unwrap().is_empty(), "gehört jetzt zur Placeable-XML");
     map.save_placeable().unwrap();
     assert!(t.read("shed.xml").contains("<price>3</price>"));
@@ -159,7 +159,7 @@ fn a_store_xml_open_in_the_placeable_toolkit_has_one_state() {
     map.undo();
     assert_eq!(price(&map), "1000");
     // andere Gebäude-XML gewählt: der offene Stand geht nicht verloren
-    map.edit_store_data(&item, "Preis", None, |d, s| set_child_text(d, s, "price", "4")).unwrap();
+    map.edit_store_data(&item, "Price", None, |d, s| set_child_text(d, s, "price", "4")).unwrap();
     map.set_placeable(Some(PlaceableXml::new_empty(&t.0.join("neu.xml"), "shed.i3d")));
     assert_eq!(price(&map), "4");
     map.save_xml_files().unwrap();
@@ -206,15 +206,15 @@ fn check_finds_missing_files_wrong_case_and_bad_names() {
     let has = |s: Severity, text: &str, file: Option<&str>| {
         assert!(found.iter().any(|f| f.severity == s && f.text.contains(text) && f.file == file.map(|n| t.0.join(n))), "{text}: {found:?}")
     };
-    has(Severity::Error, "Datei fehlt: textures/wall_diffuse.png", Some("shed.i3d"));
-    has(Severity::Error, "Autor fehlt", Some("modDesc.xml"));
-    has(Severity::Warning, "„store_shed.png“ heißt im Ordner „store_Shed.dds“", Some("shed.xml"));
-    has(Severity::Warning, "nicht die Form 1.0.0.0", Some("modDesc.xml"));
+    has(Severity::Error, "File missing: textures/wall_diffuse.png", Some("shed.i3d"));
+    has(Severity::Error, "Author missing", Some("modDesc.xml"));
+    has(Severity::Warning, "“store_shed.png” is called “store_Shed.dds” in the folder", Some("shed.xml"));
+    has(Severity::Warning, "not have the form 1.0.0.0", Some("modDesc.xml"));
     has(Severity::Warning, "größe.txt", None);
     assert_eq!(found.len(), 5);
     let bad = t.0.with_file_name("1 Mod");
     fs::rename(&t.0, &bad).unwrap();
-    assert!(check(&bad, &Vec::new()).unwrap()[0].text.contains("Ziffer"));
+    assert!(check(&bad, &Vec::new()).unwrap()[0].text.contains("digit"));
     fs::rename(&bad, &t.0).unwrap();
 }
 

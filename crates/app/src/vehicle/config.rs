@@ -106,9 +106,9 @@ impl Config {
                 .copied()
                 .find(|&x| doc.get_raw(x, "saveId") == Some(base))
                 .or_else(|| base.parse::<usize>().ok()?.checked_sub(1).and_then(|i| g.nodes.get(i).copied()))
-                .ok_or_else(|| format!("Radkonfiguration {base} fehlt"))?;
+                .ok_or_else(|| t!("Wheel configuration {base} missing"))?;
             if chain.contains(&next) {
-                return Err("Zyklische Vererbung der Bereifung".into());
+                return Err(t!("Cyclic inheritance of the tires").into());
             }
             chain.push(next);
         }

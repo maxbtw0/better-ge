@@ -1,11 +1,11 @@
 # Name: Place Objects along Spline
-# Description: Setzt Objekte entlang von Splines: Abstand, Reihen, Zufall, Terrainhöhe, mit Live-Vorschau
+# Description: Places objects along splines: spacing, rows, randomness, terrain height, with live preview
 #
-# Verhalten angelehnt an die GE-Skripte splinePlacementPanelCombined und METools „Place Objects Along Spline“:
-# - Ausgewählt werden Splines und Objekte zusammen oder nacheinander, ohne vorgegebene Ordnerstruktur.
-# - Verteilung nach Abstand, nach Anzahl oder Objekt an Objekt (jedes belegt seine eigene Länge).
-# - Alle Zufallswerte hängen nur vom Startwert ab: Die Vorschau ist genau das, was angewendet wird.
-# Die Kopien landen je Spline in einer Gruppe „<Spline>_objects“ neben der Spline.
+# Behavior based on the GE scripts splinePlacementPanelCombined and METools “Place Objects Along Spline”:
+# - Splines and objects are selected together or one after the other, without a required folder structure.
+# - Distribution by spacing, by count or object to object (each one takes up its own length).
+# - All random values depend only on the seed: the preview is exactly what gets applied.
+# The copies go into one group “<spline>_objects” per spline, next to the spline.
 
 import math
 
@@ -16,51 +16,51 @@ MAX_COPIES = 10000
 
 
 class PlaceObjects(tools.LiveTool):
-    TITLE = "Objekte entlang Spline"
+    TITLE = "Place Objects along Spline"
     WIDTH, HEIGHT = 480, 860
 
     def build(self, win):
         live = self.changed
-        g = win.group("Quellen")
-        self.source(g, "splines", "Splines", tools.selected_splines, "Ausgewählte Splines, auch aus ausgewählten Gruppen")
-        self.source(g, "objects", "Objekte", tools.selected_objects, "Ausgewählte Objekte, in dieser Reihenfolge gesetzt")
-        self.children = g.checkbox("Kinder von Gruppen einzeln verwenden", False, onChange=live,
-                                   tooltip="Eine Gruppe als Sammlung verschiedener Objekte statt als ein Objekt")
+        g = win.group("Sources")
+        self.source(g, "splines", "Splines", tools.selected_splines, "Selected splines, including those in selected groups")
+        self.source(g, "objects", "Objects", tools.selected_objects, "Selected objects, placed in this order")
+        self.children = g.checkbox("Use the children of groups individually", False, onChange=live,
+                                   tooltip="Treats a group as a collection of different objects instead of one object")
 
-        g = win.group("Verteilung")
-        self.mode = g.choice("Modus", ["Abstand", "Anzahl", "Objekt an Objekt"], 0, onChange=live,
-                             tooltip="Objekt an Objekt: Jedes Objekt belegt seine eigene Länge")
+        g = win.group("Distribution")
+        self.mode = g.choice("Mode", ["Spacing", "Count", "Object to object"], 0, onChange=live,
+                             tooltip="Object to object: each object takes up its own length")
         row = g.row()
-        self.spacing = row.number("Abstand (m)", 10, min=0, max=10000, onChange=live,
-                                  tooltip="Bei „Objekt an Objekt“ die Lücke zwischen zwei Objekten")
-        self.count = row.number("Anzahl je Reihe", 10, min=1, max=MAX_COPIES, decimals=0, onChange=live)
-        self.fit = g.checkbox("Abstand anpassen, damit er genau aufgeht", False, onChange=live,
-                              tooltip="Setzt auch auf das Ende ein Objekt")
+        self.spacing = row.number("Spacing (m)", 10, min=0, max=10000, onChange=live,
+                                  tooltip="With “Object to object”, the gap between two objects")
+        self.count = row.number("Count per row", 10, min=1, max=MAX_COPIES, decimals=0, onChange=live)
+        self.fit = g.checkbox("Adjust the spacing so that it fits exactly", False, onChange=live,
+                              tooltip="Also puts an object on the end")
         row = g.row()
-        self.start = row.number("Anfang (m)", 0, min=0, max=100000, onChange=live, tooltip="Dieses Stück am Anfang bleibt frei")
-        self.end = row.number("Ende (m)", 0, min=0, max=100000, onChange=live, tooltip="Dieses Stück am Ende bleibt frei")
+        self.start = row.number("Start (m)", 0, min=0, max=100000, onChange=live, tooltip="This part at the start stays empty")
+        self.end = row.number("End (m)", 0, min=0, max=100000, onChange=live, tooltip="This part at the end stays empty")
 
-        g = win.group("Lage und Ausrichtung")
-        self.rows = g.choice("Reihen", ["Eine", "Beide Seiten", "Abwechselnd"], 0, onChange=live)
-        self.height = g.choice("Höhe", ["Auf dem Terrain", "Auf der Spline"], 0, onChange=live)
+        g = win.group("Position and alignment")
+        self.rows = g.choice("Rows", ["One", "Both sides", "Alternating"], 0, onChange=live)
+        self.height = g.choice("Height", ["On the terrain", "On the spline"], 0, onChange=live)
         row = g.row()
-        self.offset = row.number("Seitenversatz (m)", 0, min=-1000, max=1000, onChange=live, tooltip="Nach rechts, negativ nach links")
-        self.lift = row.number("Höhenversatz (m)", 0, min=-1000, max=1000, onChange=live)
-        self.follow = g.choice("Richtung", ["Z-Achse folgt der Spline", "X-Achse folgt der Spline", "Drehung des Objekts"], 0,
+        self.offset = row.number("Side offset (m)", 0, min=-1000, max=1000, onChange=live, tooltip="To the right, negative to the left")
+        self.lift = row.number("Height offset (m)", 0, min=-1000, max=1000, onChange=live)
+        self.follow = g.choice("Direction", ["Z axis follows the spline", "X axis follows the spline", "Rotation of the object"], 0,
                                onChange=live)
-        self.turn = g.number("Zusätzlich drehen (°)", 0, min=-360, max=360, decimals=1, onChange=live)
-        self.upright = g.checkbox("Aufrecht bleiben", True, onChange=live, tooltip="Sonst neigt sich das Objekt mit der Spline")
-        self.mirror = g.checkbox("Linke Reihe umdrehen", True, onChange=live, tooltip="Beide Reihen zeigen gleich zur Spline")
+        self.turn = g.number("Extra rotation (°)", 0, min=-360, max=360, decimals=1, onChange=live)
+        self.upright = g.checkbox("Stay upright", True, onChange=live, tooltip="Otherwise the object tilts with the spline")
+        self.mirror = g.checkbox("Turn the left row around", True, onChange=live, tooltip="Both rows face the spline the same way")
 
-        g = win.group("Zufall")
-        self.order = g.choice("Reihenfolge", ["Der Reihe nach", "Zufällig"], 0, onChange=live)
+        g = win.group("Random")
+        self.order = g.choice("Order", ["In sequence", "Random"], 0, onChange=live)
         row = g.row()
-        self.r_spacing = row.number("Abstand (%)", 0, min=0, max=100, decimals=0, onChange=live)
-        self.r_offset = row.number("Versatz (± m)", 0, min=0, max=1000, onChange=live, tooltip="Quer und längs zur Spline")
+        self.r_spacing = row.number("Spacing (%)", 0, min=0, max=100, decimals=0, onChange=live)
+        self.r_offset = row.number("Offset (± m)", 0, min=0, max=1000, onChange=live, tooltip="Across and along the spline")
         row = g.row()
-        self.r_turn = row.number("Drehung (± °)", 0, min=0, max=180, decimals=0, onChange=live)
-        self.r_low = row.number("Größe von", 1, min=0.01, max=100, onChange=live)
-        self.r_high = row.number("bis", 1, min=0.01, max=100, onChange=live)
+        self.r_turn = row.number("Rotation (± °)", 0, min=0, max=180, decimals=0, onChange=live)
+        self.r_low = row.number("Size from", 1, min=0.01, max=100, onChange=live)
+        self.r_high = row.number("to", 1, min=0.01, max=100, onChange=live)
         self.seed = tools.seed_row(g, live)
 
     def enable(self):
@@ -72,7 +72,7 @@ class PlaceObjects(tools.LiveTool):
         self.mirror.setEnabled(self.rows.getValue() != 0)
         self.upright.setEnabled(follow != 2)
 
-    # --- Verteilung
+    # --- Distribution
 
     def objects(self):
         out = []
@@ -84,7 +84,7 @@ class PlaceObjects(tools.LiveTool):
         return out
 
     def distances(self, span, closed):
-        """Gleichmäßige Abstände ab dem Anfang und die Schrittweite."""
+        """Even distances from the start and the step size."""
         if self.mode.getValue() == 1:
             n = int(self.count.getValue())
             step = span / n if closed else span / max(n - 1, 1)
@@ -97,12 +97,12 @@ class PlaceObjects(tools.LiveTool):
                 step = span / n
                 n += not closed
             else:
-                # Auf dem Anfang einer geschlossenen Spline steht schon ein Objekt
+                # An object already stands on the start of a closed spline
                 n = math.ceil(span / step - 1e-4) if closed else math.floor(span / step + 1e-4) + 1
         return [i * step for i in range(min(n, MAX_COPIES + 1))], step
 
     def row(self, spline, side, objects, info):
-        """[(Quelle, Abstand vom Anfang, Größe, Zufallsgenerator)] einer Reihe."""
+        """[(source, distance from the start, size, random generator)] of a row."""
         total = ge.getSplineLength(spline)
         start = self.start.getValue()
         span = total - start - self.end.getValue()
@@ -138,13 +138,13 @@ class PlaceObjects(tools.LiveTool):
             cursor += extent * size + self.spacing.getValue()
         return out
 
-    # --- Vorschau
+    # --- Preview
 
     def update(self):
         splines, objects = self.sources["splines"], self.objects()
         if not splines or not objects:
             self.preview.clear()
-            return "Splines und Objekte auswählen und „Aus Auswahl“ klicken"
+            return "Select splines and objects and click “From selection”"
         follow, x_forward = self.follow.getValue(), self.follow.getValue() == 1
         worlds = {n: ge.getWorldMatrix(n) for n in objects}
         extents = {}
@@ -155,7 +155,7 @@ class PlaceObjects(tools.LiveTool):
                 extents[n] = (box[0][i] * k, (box[1][i] - box[0][i]) * k) if box else (0, 0)
             if not all(e[1] >= 0.01 for e in extents.values()):
                 self.preview.clear()
-                return "„Objekt an Objekt“ braucht Objekte mit sichtbarer Geometrie"
+                return "“Object to object” needs objects with visible geometry"
         terrain = self.height.getValue() == 0
         on_terrain = terrain and ge.hasTerrain()
         sides = [(1,), (1, -1), (0,)][self.rows.getValue()]
@@ -180,13 +180,13 @@ class PlaceObjects(tools.LiveTool):
             groups.append((ge.getName(spline) + "_objects", tools.tidy_parent(spline), copies))
         if total > MAX_COPIES:
             self.preview.clear()
-            return f"Mehr als {MAX_COPIES} Objekte: Abstand vergrößern"
+            return f"More than {MAX_COPIES} objects: increase the spacing"
         n = self.preview.show_copies([g for g in groups if g[2]])
-        text = f"Vorschau: {n} Objekt(e) an {len(splines)} Spline(s)"
+        text = f"Preview: {n} object(s) on {len(splines)} spline(s)"
         if outside:
-            text += f", {outside} außerhalb des Terrains ausgelassen"
+            text += f", {outside} outside the terrain skipped"
         if terrain and not on_terrain:
-            text += ", kein Terrain geladen: Höhe der Spline"
+            text += ", no terrain loaded: using the spline height"
         return text
 
     def place(self, world, p, d, size, hand, rng, follow):
@@ -199,7 +199,7 @@ class PlaceObjects(tools.LiveTool):
         if hand < 0 and self.rows.getValue() and self.mirror.getValue():
             yaw += 180
         if follow == 2:
-            # Um die Weltachse drehen, damit auch gekippte Objekte ihre Neigung behalten
+            # Rotate around the world axis so that tilted objects keep their tilt
             x, y, z = tools.turned(((1, 0, 0), (0, 1, 0), (0, 0, 1)), yaw)
             turn = tools.matrix((0, 0, 0), x, y, z)
             axes = [tools.transform(turn, tools.axis(world, i)) for i in range(3)]

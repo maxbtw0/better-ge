@@ -39,15 +39,15 @@ impl FileDialog {
     }
 
     pub fn pick_file(self) -> Option<PathBuf> {
-        (!crate::background::blocked("Dateidialog")).then(|| self.0.pick_file())?
+        (!crate::background::blocked(t!("File dialog"))).then(|| self.0.pick_file())?
     }
 
     pub fn pick_folder(self) -> Option<PathBuf> {
-        (!crate::background::blocked("Ordnerdialog")).then(|| self.0.pick_folder())?
+        (!crate::background::blocked(t!("Folder dialog"))).then(|| self.0.pick_folder())?
     }
 
     pub fn save_file(self) -> Option<PathBuf> {
-        (!crate::background::blocked("Speicherdialog")).then(|| self.0.save_file())?
+        (!crate::background::blocked(t!("Save dialog"))).then(|| self.0.save_file())?
     }
 }
 

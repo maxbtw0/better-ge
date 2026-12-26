@@ -1,6 +1,7 @@
 //! Log-Integration: Alle `tracing`-Events (und über die `log`-Brücke auch `log`-Makros aus
 //! Abhängigkeiten wie wgpu/eframe) landen in einem Ringpuffer, den die Konsole anzeigt,
-//! zusätzlich auf stderr und in die Log-Datei der Sitzung (siehe [`crate::file_log`]).
+//! zusätzlich auf stderr und in die Log-Datei der Sitzung (siehe [`crate::file_log`]). Das Log ist in jeder Sprache der
+//! Oberfläche englisch, siehe [`i18n::english`].
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -155,7 +156,7 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
         let time = self.start.elapsed().as_secs_f32();
         let level = *meta.level();
         let success = level == Level::INFO && v.success;
-        let full = v.message + &v.fields;
+        let full = i18n::english(&v.message).into_owned() + &v.fields;
         // Mehrzeilige Meldungen als einzelne Zeilen ablegen (Konsole nutzt feste Zeilenhöhe).
         for (i, line) in full.lines().enumerate() {
             let message = if i == 0 { line.to_string() } else { format!("    {}", line.trim_start()) };
@@ -167,20 +168,31 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
 /// Standard-Filter: eigene Crates ausführlich, laute Grafik-Crates nur Warnungen.
 pub const DEFAULT_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,eframe=warn,egui_wgpu=warn,egui::context=error";
 
+/// Felder für stderr und Log-Datei; die Meldung ist wie in der Konsole immer englisch.
+fn english_fields() -> impl for<'w> tracing_subscriber::fmt::FormatFields<'w> + Send + Sync + 'static {
+    use tracing_subscriber::field::MakeExt;
+    tracing_subscriber::fmt::format::debug_fn(|w, field, value| match field.name() {
+        "message" => write!(w, "{}", i18n::english(&format!("{value:?}"))),
+        name if name.starts_with("log.") => Ok(()),
+        name => write!(w, "{name}={value:?}"),
+    })
+    .delimited(" ")
+}
+
 /// Initialisiert das globale Logging (stderr + Konsole + Log-Datei). `RUST_LOG` überschreibt den Filter.
 pub fn init(buffer: LogBuffer) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
     let file = crate::file_log::open().map(|w| {
-        tracing_subscriber::fmt::layer().with_ansi(false).with_timer(crate::file_log::LocalTime).with_target(true).with_writer(w)
+        tracing_subscriber::fmt::layer().fmt_fields(english_fields()).with_ansi(false).with_timer(crate::file_log::LocalTime).with_target(true).with_writer(w)
     });
     let result = tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_target(true))
+        .with(tracing_subscriber::fmt::layer().fmt_fields(english_fields()).with_writer(std::io::stderr).with_target(true))
         .with(file)
         .with(ConsoleLayer::new(buffer))
         .try_init();
     if let Err(e) = result {
-        eprintln!("Logging konnte nicht initialisiert werden: {e}");
+        eprintln!("Logging could not be initialized: {e}");
     }
 }
 
@@ -215,7 +227,7 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("Speichere");
             tracing::info!(success = true, "Gespeichert");
-            tracing::warn!(success = true, "Textur fehlt");
+            tracing::warn!(success = true, "Texture missing");
         });
         buf.with_entries(|entries| {
             assert!(!entries[0].success);

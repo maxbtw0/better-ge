@@ -102,11 +102,11 @@ pub fn create(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     let [y, mo, d, h, mi, s, _] = now();
     let _ = writeln!(
         file,
-        "Better GE {} – Sitzung gestartet {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}\nEXE: {}\nArgumente: {:?}\n",
+        "{}", t!("Better GE {} – session started {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}\nEXE: {}\nArguments: {:?}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         std::env::args().skip(1).collect::<Vec<_>>(),
-    );
+    ));
     Ok((path, file))
 }
 

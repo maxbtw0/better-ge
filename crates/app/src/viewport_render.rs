@@ -30,7 +30,7 @@ impl ViewportResources {
             Err(e) => self.scene.set_environment(&rs.device, &rs.queue, None).and(Err(e.clone())),
         };
         if let Err(e) = result {
-            tracing::warn!("Umgebungsbild {} nicht geladen, Spiegelungen zeigen nur einen Farbverlauf: {e}", path.display());
+            tracing::warn!("{}", t!("Environment image {} not loaded, reflections show only a color gradient: {e}", path.display()));
         }
     }
 
@@ -83,7 +83,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         r.scene.render(device, egui_encoder, &mut r.target);
         r.scene.set_frame_ms(started.elapsed().as_secs_f32() * 1e3);
         if let Some(started) = r.first_map_frame.take() {
-            tracing::info!("Erstes Kartenbild für GPU vorbereitet nach {} ms", started.elapsed().as_millis());
+            tracing::info!("{}", t!("First map frame prepared for the GPU after {} ms", started.elapsed().as_millis()));
         }
         Vec::new()
     }

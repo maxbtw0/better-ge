@@ -234,7 +234,7 @@ impl ScenegraphState {
 pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocument, &crate::references::RefLibrary)>, theme: &Theme, keys: &Keybinds) {
     let Some((map, refs)) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine I3D geladen").weak());
+        ui.label(RichText::new(t!("No I3D loaded")).weak());
         return;
     };
     // Auswahl von außen (Viewport) → aufklappen + hinscrollen
@@ -258,7 +258,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocu
     for edit in pending.drain(..) {
         edit(map, st);
     }
-    ui.label(RichText::new(format!("{} Knoten · {} ausgewählt", map.node_count(), map.selection.len())).small().color(theme.text_weak.c()));
+    ui.label(RichText::new(t!("{} nodes · {} selected", map.node_count(), map.selection.len())).small().color(theme.text_weak.c()));
     ui.separator();
 
     st.update_previews(map, refs);
@@ -287,12 +287,12 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: Option<(&mut MapDocu
 }
 
 fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row_h: f32, theme: &Theme, pending: &mut Vec<Pending>, keys: &Keybinds) {
-    let field = egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen", icons::MAGNIFYING_GLASS));
+    let field = egui::TextEdit::singleline(&mut st.search).hint_text(t!("{} Search", icons::MAGNIFYING_GLASS));
     let edit = ui.add_sized([ui.available_width(), row_h], field);
     if !st.search.is_empty() {
         // Liegt im Feld, damit sich dessen Breite beim Tippen nicht ändert
         let x = egui::Rect::from_min_max(egui::pos2(edit.rect.right() - row_h, edit.rect.top()), edit.rect.max);
-        if ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text("Suche leeren").clicked() {
+        if ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text(t!("Clear search")).clicked() {
             st.search.clear();
             edit.request_focus();
         }
@@ -310,10 +310,10 @@ fn search_ui(ui: &mut egui::Ui, st: &mut ScenegraphState, map: &MapDocument, row
         st.hits_for = Some(st.search.clone());
     }
     if st.hits.is_empty() {
-        ui.label(RichText::new("Keine passenden Knoten").weak());
+        ui.label(RichText::new(t!("No matching nodes")).weak());
         return;
     }
-    ui.label(RichText::new(format!("{} Treffer", st.hits.len())).small().weak());
+    ui.label(RichText::new(t!("{} matches", st.hits.len())).small().weak());
     if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let node = st.hits[0];
         pending.push(Box::new(move |map, st| {
@@ -353,7 +353,7 @@ fn drag_preview(ui: &egui::Ui, map: &MapDocument, theme: &Theme) {
     if !ui.input(|i| i.pointer.primary_down()) {
         return;
     }
-    let label = if nodes.0.len() == 1 { map.name(node) } else { format!("{} Objekte", nodes.0.len()) };
+    let label = if nodes.0.len() == 1 { map.name(node) } else { t!("{} objects", nodes.0.len()) };
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("drag-preview")));
     let text = painter.layout_no_wrap(format!("{}  {label}", kind_icon(map.kind(node))), FontId::proportional(theme.font_size), theme.text_strong.c());
     let padded = text.size() + egui::vec2(16.0, 10.0);
@@ -564,7 +564,7 @@ fn row_ui(
         }));
     }
     if preview.is_some() {
-        resp.on_hover_text("Schreibgeschützt · Referenz auswählen");
+        resp.on_hover_text(t!("Write-protected · select reference"));
         return;
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -598,36 +598,36 @@ fn row_ui(
         if !map.selection.contains(n) {
             pending.push(Box::new(move |m, _| m.selection.set([n])));
         }
-        if kind != NodeKind::ReferenceNode && ui.button(format!("{} Umbenennen\tF2", icons::PENCIL_SIMPLE)).clicked() {
+        if kind != NodeKind::ReferenceNode && ui.button(t!("{} Rename\tF2", icons::PENCIL_SIMPLE)).clicked() {
             st.renaming = Some((n, map.name(n), false));
             ui.close();
         }
-        let vis = if map.own_visibility(n) { "Ausblenden" } else { "Einblenden" };
+        let vis = if map.own_visibility(n) { t!("Hide") } else { t!("Show") };
         if kind != NodeKind::ReferenceNode && ui.button(format!("{} {vis}", icons::EYE)).clicked() {
             pending.push(Box::new(move |m, _| run(actions::toggle_visibility(m, n))));
             ui.close();
         }
-        if row.has_children && kind != NodeKind::ReferenceNode && ui.button(format!("{} Mit Kindern einblenden", icons::EYE)).on_hover_text("Macht die Auswahl und alles darunter sichtbar").clicked() {
+        if row.has_children && kind != NodeKind::ReferenceNode && ui.button(t!("{} Show with children", icons::EYE)).on_hover_text(t!("Makes the selection and everything below it visible")).clicked() {
             pending.push(Box::new(|m, _| match actions::show_with_children(m, &m.selection.nodes().to_vec()) {
-                Ok(n) => tracing::info!(success = true, "{n} Objekt(e) eingeblendet"),
-                Err(e) => tracing::error!("Einblenden: {e}"),
+                Ok(n) => tracing::info!(success = true, "{}", t!("{n} object(s) shown")),
+                Err(e) => tracing::error!("{}", t!("Show: {e}")),
             }));
             ui.close();
         }
-        if ui.button(format!("{} Fokussieren\tF", icons::CROSSHAIR)).clicked() {
+        if ui.button(t!("{} Focus\tF", icons::CROSSHAIR)).clicked() {
             st.request_focus = true;
             ui.close();
         }
-        if row.has_children && ui.button(format!("{} Alles aufklappen", icons::CARET_DOUBLE_DOWN)).clicked() {
+        if row.has_children && ui.button(t!("{} Expand all", icons::CARET_DOUBLE_DOWN)).clicked() {
             st.set_subtree_expanded(map, n, true);
             ui.close();
         }
         ui.separator();
         let node = kind != NodeKind::ReferenceNode;
         for (enabled, edit, caption) in [
-            (node, ObjectEdit::Duplicate, "Duplizieren"),
-            (node, ObjectEdit::Copy, "Kopieren"),
-            (st.can_paste, ObjectEdit::Paste, "Einfügen"),
+            (node, ObjectEdit::Duplicate, t!("Duplicate")),
+            (node, ObjectEdit::Copy, t!("Copy")),
+            (st.can_paste, ObjectEdit::Paste, t!("Insert")),
         ] {
             if ui.add_enabled(enabled, egui::Button::new(caption).shortcut_text(keys.text(edit.into()))).clicked() {
                 st.request = Some(Request::Edit(edit));
@@ -635,35 +635,35 @@ fn row_ui(
             }
         }
         ui.separator();
-        if ui.button(format!("{} Gruppieren", icons::FOLDER_PLUS)).on_hover_text("Legt die Auswahl in eine neue Transform Group").clicked() {
+        if ui.button(t!("{} Group", icons::FOLDER_PLUS)).on_hover_text(t!("Puts the selection into a new transform group")).clicked() {
             pending.push(Box::new(|m, st| match m.group_nodes(&m.selection.nodes().to_vec(), "Group") {
                 Ok(_) => st.request_rename = true,
-                Err(e) => tracing::error!("Gruppieren: {e}"),
+                Err(e) => tracing::error!("{}", t!("Group: {e}")),
             }));
             ui.close();
         }
-        if map.parent(n).is_some() && ui.button("Auf oberste Ebene verschieben").clicked() {
+        if map.parent(n).is_some() && ui.button(t!("Move to top level")).clicked() {
             pending.push(Box::new(move |m, _| {
                 let nodes = m.selection.nodes().to_vec();
                 run(actions::move_nodes(m, &nodes, DropTarget::Into(None)));
             }));
             ui.close();
         }
-        if ui.button(format!("{} Freeze Transformations…", icons::ARROW_COUNTER_CLOCKWISE)).on_hover_text("Position, Drehung oder Skalierung auf 0 bzw. 1, das Objekt sieht danach gleich aus").clicked() {
+        if ui.button(t!("{} Freeze transformations…", icons::ARROW_COUNTER_CLOCKWISE)).on_hover_text(t!("Sets position, rotation or scale to 0 or 1; the object still looks the same")).clicked() {
             st.request = Some(Request::Freeze);
             ui.close();
         }
-        if ui.add_enabled(map.transferable(n, Group::Material), egui::Button::new(format!("{} Material kopieren", icons::PALETTE)))
-            .on_hover_text("Danach das Objekt anklicken, das die Materialien bekommt").on_disabled_hover_text("Das Objekt hat kein Material").clicked() {
+        if ui.add_enabled(map.transferable(n, Group::Material), egui::Button::new(t!("{} Copy material", icons::PALETTE)))
+            .on_hover_text(t!("Then click the object that gets the materials")).on_disabled_hover_text(t!("The object has no material")).clicked() {
             st.request = Some(Request::CopyMaterial(n));
             ui.close();
         }
-        if ui.button(format!("{} Attribute übertragen…", icons::PAINT_ROLLER)).on_hover_text("Öffnet das Werkzeug aus der Werkzeugleiste mit diesem Objekt als Quelle").clicked() {
+        if ui.button(t!("{} Transfer attributes…", icons::PAINT_ROLLER)).on_hover_text(t!("Opens the tool from the toolbar with this object as the source")).clicked() {
             st.request = Some(Request::TransferAttributes(n));
             ui.close();
         }
         ui.separator();
-        if ui.button(format!("{} Löschen\tEntf", icons::TRASH)).clicked() {
+        if ui.button(t!("{} Delete\tDel", icons::TRASH)).clicked() {
             pending.push(Box::new(move |m, _| {
                 if !m.selection.contains(n) {
                     m.selection.set([n]);
@@ -876,7 +876,7 @@ mod tests {
                 .expect("visible label")
         };
         let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        let search = text_position(&draw(vec![]), "Suchen");
+        let search = text_position(&draw(vec![]), "Search");
         let _ = draw(vec![egui::Event::PointerMoved(search), click(search, true)]);
         let _ = draw(vec![click(search, false)]);
         let results = draw(vec![egui::Event::Text("LOD1".into())]);

@@ -66,8 +66,7 @@ pub(super) fn locks(
             && !paths.data_dir.join(rel).is_file()
             && !root.join(rel).is_file()
         {
-            log.push(format!(
-                "Transportverriegelung entfernt – {name} gibt es in FS25 nicht"
+            log.push(t!("Transport lock removed – {name} does not exist in FS25"
             ));
             xml.remove(n)?;
         }
@@ -197,11 +196,11 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
             xml.set(n, "template", &target);
             renamed.insert(name, target);
         } else if xml.get_raw(n, "file").is_none() && inline_sound(xml, n, &name, data, old) {
-            renamed.insert(name, "eigene Tondatei aus FS25".into());
+            renamed.insert(name, t!("own sound file from FS25").into());
         }
     }
     for (from, to) in renamed {
-        log.push(format!("Soundvorlage {from} → {to}"));
+        log.push(t!("Sound template {from} → {to}"));
     }
 }
 
@@ -227,7 +226,7 @@ fn repeated_modifiers(xml: &mut Document, data: &Path, log: &mut Vec<String>) ->
         }
     }
     if removed > 0 {
-        log.push(format!("{removed} Kurvenpunkte entfernt, die FS25-Soundvorlage enthält sie bereits"));
+        log.push(t!("{removed} curve points removed, the FS25 sound template already contains them"));
     }
     Ok(())
 }
@@ -246,7 +245,7 @@ fn late_object_changes(xml: &mut Document, log: &mut Vec<String>) {
         });
         if moving && xml.get_raw(group, "postLoadObjectChange").is_none() {
             xml.set(group, "postLoadObjectChange", "true");
-            log.push(format!("{} werden erst nach dem Laden der beweglichen Teile angewendet", xml.tag(group)));
+            log.push(t!("{} are applied only after the movable parts are loaded", xml.tag(group)));
         }
     }
 }
@@ -269,7 +268,7 @@ fn unique_save_ids(xml: &mut Document, log: &mut Vec<String>) {
                 continue;
             }
             let fresh = (2..).map(|i| format!("{id}_{i}")).find(|v| !used.contains(v)).unwrap();
-            log.push(format!("Doppelte saveId {id} → {fresh}"));
+            log.push(t!("Duplicate saveId {id} → {fresh}"));
             xml.set(n, "saveId", &fresh);
             used.insert(fresh);
         }
@@ -474,7 +473,7 @@ pub(super) fn prepare(
                         ] {
                             xml.remove_attr(n, key);
                         }
-                        log.push(if sprung {"Federbewegung an LS25-Grubber angenähert, Ausschlag und Tempo prüfen"}else{"Zufallsbewegung auf Winkelbereich umgestellt, LS25-Standardzeiten prüfen"}.into());
+                        log.push(if sprung {t!("Spring movement approximated to the FS25 cultivator, check deflection and speed")}else{t!("Random movement switched to an angle range, check FS25 default times")}.into());
                     }
                 }
             }
@@ -504,7 +503,7 @@ pub(super) fn prepare(
             }
             "bottomArm" => {
                 if default_category(xml, n, "2") {
-                    log.push("Unterlenker ohne Breitenangabe – Kategorie II prüfen".into());
+                    log.push(t!("Lower links without width – check category II").into());
                 }
             }
             "levelerNode" => {
@@ -550,7 +549,7 @@ pub(super) fn prepare(
                     if value.split_whitespace().any(|p| p.parse::<f32>().is_err()) {
                         // The game ignores such a vector, too. The missing number is unknown.
                         xml.remove_attr(n, key);
-                        log.push(format!("Prüfen – ungültiger Schwerpunkt \"{value}\" entfernt"));
+                        log.push(t!("Check – invalid center of mass \"{value}\" removed"));
                     }
                 }
             }
@@ -603,7 +602,7 @@ pub(super) fn prepare(
                     xml.remove_attr(n, key);
                 }
                 xml.set(n, "fillTypeConverter", "PICKUPHEADER_GRASS");
-                log.push("Schwadaufnahme auf PICKUPHEADER_GRASS umgestellt".into());
+                log.push(t!("Windrow pickup switched to PICKUPHEADER_GRASS").into());
             }
             "pipeNode" => {
                 for key in ["minRotationLimits", "maxRotationLimits"] {
@@ -628,7 +627,7 @@ pub(super) fn prepare(
                     && matches!(xml.get_raw(n, "class"), None | Some("ScrollingAnimation")) =>
             {
                 xml.set(n, "shaderParameterName", "scrollPos");
-                log.push("Kettenanimation auf scrollPos umgestellt".into());
+                log.push(t!("Chain animation switched to scrollPos").into());
             }
             "input" | "output" if xml.parent(n).is_some_and(|p| xml.tag(p) == "powerTakeOffs") => {
                 for (key, target) in [
@@ -640,7 +639,7 @@ pub(super) fn prepare(
                             xml.set(n, target, &value);
                         }
                         xml.remove_attr(n, key);
-                        log.push(format!("Zapfwelle – {key} auf {target} umgestellt"));
+                        log.push(t!("PTO – {key} switched to {target}"));
                     }
                 }
             }
@@ -665,7 +664,7 @@ pub(super) fn prepare(
                     if xml.children(group).next().is_none() {
                         xml.remove(group)?;
                     }
-                    log.push("Rückfahrlicht als reale Lichtquelle übernommen".into());
+                    log.push(t!("Reverse light converted to a real light source").into());
                 }
             }
             "defaultLight" if xml.get_raw(n, "shaderNode").is_some() => {
@@ -713,8 +712,7 @@ pub(super) fn prepare(
                         xml.set(child, "shaderNode", path);
                         xml.append_child(parent, child)?;
                     }
-                    log.push(format!(
-                        "Lichtgruppe auf {} statische Licht-Shapes aufgeteilt",
+                    log.push(t!("Light group split into {} static light shapes",
                         targets.len()
                     ));
                 }
@@ -733,7 +731,7 @@ pub(super) fn prepare(
                 if map.document().get_raw(id, "visibility") == Some("false")
                     && !xml.iter().any(|e| xml.get_raw(e, "node") == Some(link))
                 {
-                    log.push(format!("Ausgeblendete Leuchte ausgelassen – {link}"));
+                    log.push(t!("Hidden light skipped – {link}"));
                     xml.remove(n)?;
                 }
             }
@@ -741,7 +739,7 @@ pub(super) fn prepare(
         }
     }
     if sounds > 0 {
-        log.push(format!("{sounds} Soundvorlagen auf FS25 umgestellt"));
+        log.push(t!("{sounds} sound templates switched to FS25"));
     }
     Ok(())
 }

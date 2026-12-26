@@ -23,7 +23,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), TextureError> {
                 row.chunks_exact(2).take(w as usize).for_each(|c| out.extend_from_slice(&[c[0], c[0], c[0], c[1]]))
             }
             png::ColorType::Grayscale => row.iter().take(w as usize).for_each(|&g| out.extend_from_slice(&[g, g, g, 255])),
-            png::ColorType::Indexed => return Err(TextureError::Png("Palette wurde nicht expandiert".into())),
+            png::ColorType::Indexed => return Err(TextureError::Png(t!("Palette was not expanded").into())),
         }
     }
     Ok((w, h, out))

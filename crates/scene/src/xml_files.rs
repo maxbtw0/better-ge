@@ -92,7 +92,7 @@ impl MapDocument {
     /// Aufeinanderfolgende Bearbeitungen mit demselben `merge` (Tippen in einem Feld) sind ein Schritt.
     pub(crate) fn edit_xml_file<T>(&mut self, path: &Path, label: &str, merge: Option<u64>, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
         let key = file_key(path);
-        let unknown = || SceneError::Invalid(format!("{} ist nicht geöffnet", path.display()));
+        let unknown = || SceneError::Invalid(t!("{} is not open", path.display()));
         let before = self.xml_doc(&key).ok_or_else(unknown)?.clone();
         let mut after = before.clone();
         let out = f(&mut after)?;
@@ -132,8 +132,7 @@ impl MapDocument {
     /// nicht geschrieben werden konnte, bleibt als ungespeichert vermerkt.
     pub fn save_xml_files(&mut self) -> Result<Vec<PathBuf>> {
         if let Some(x) = self.xml_files().find(|x| x.dirty && x.changed_on_disk()) {
-            return Err(SceneError::Invalid(format!(
-                "{} wurde außerhalb von Better GE geändert. Im Fenster „Mod-Daten“ oder „Placeables der Map“ entscheiden, welcher Stand gilt.",
+            return Err(SceneError::Invalid(t!("{} was changed outside of Better GE. Decide in the window “Mod Data” or “Map placeables” which version applies.",
                 x.path.display()
             )));
         }

@@ -166,7 +166,7 @@ pub fn dispatch(event: UiEvent, ctx: Option<Context<'_>>) -> Option<Dispatched> 
     if !continues && !ends && map().in_transaction() {
         return Some(Dispatched {
             title,
-            result: Err(RunError { message: "Bitte zuerst die laufende Bearbeitung abschließen.".into(), lines: vec![] }),
+            result: Err(RunError { message: t!("Please finish the current edit first.").into(), lines: vec![] }),
         });
     }
     if let UiEvent::Dragging { window, .. } = event {
@@ -248,8 +248,8 @@ fn with_widget<R>(window: u64, widget: usize, f: impl FnOnce(&mut Widget) -> PyR
             .windows
             .iter_mut()
             .find(|w| w.id == window)
-            .ok_or_else(|| PyValueError::new_err("Fenster ist geschlossen"))?;
-        let widget = w.widgets.get_mut(widget).ok_or_else(|| PyValueError::new_err(format!("kein Widget {widget}")))?;
+            .ok_or_else(|| PyValueError::new_err("Window is closed"))?;
+        let widget = w.widgets.get_mut(widget).ok_or_else(|| PyValueError::new_err(format!("no widget {widget}")))?;
         f(widget)
     })
 }
@@ -304,7 +304,7 @@ fn ui_add(
         "group" => WidgetKind::Group { title: text },
         "label" => WidgetKind::Label { text },
         "button" => WidgetKind::Button { text, primary },
-        "footer" if parent != 0 => return Err(PyValueError::new_err("footer() gibt es nur direkt im Fenster")),
+        "footer" if parent != 0 => return Err(PyValueError::new_err("footer() exists only directly in the window")),
         "footer" => WidgetKind::Footer,
         "separator" => WidgetKind::Separator,
         "textArea" => WidgetKind::TextArea { value: str_value()?, read_only },
@@ -323,16 +323,16 @@ fn ui_add(
             let selected: usize = value.map(|v| v.extract()).transpose()?.unwrap_or(0);
             WidgetKind::Choice { selected: selected.min(options.len().saturating_sub(1)), text, options }
         }
-        other => return Err(PyValueError::new_err(format!("unbekannter Widget-Typ {other:?}"))),
+        other => return Err(PyValueError::new_err(format!("unknown widget type {other:?}"))),
     };
     state(|s| {
         let w = s
             .windows
             .iter_mut()
             .find(|w| w.id == window)
-            .ok_or_else(|| PyValueError::new_err("Fenster ist geschlossen"))?;
+            .ok_or_else(|| PyValueError::new_err("Window is closed"))?;
         if !w.widgets.get(parent).is_some_and(|p| p.kind.is_container()) {
-            return Err(PyValueError::new_err(format!("{parent} ist kein Container")));
+            return Err(PyValueError::new_err(format!("{parent} is not a container")));
         }
         let id = w.widgets.len();
         w.widgets.push(Widget { kind, children: vec![], enabled: true, width, height, tooltip: tooltip.to_string() });
@@ -346,7 +346,7 @@ fn ui_add(
 fn ui_set_callback(window: u64, widget: Option<usize>, callback: Option<Py<PyAny>>) -> PyResult<()> {
     let old = state(|s| {
         if !s.windows.iter().any(|w| w.id == window) {
-            return Err(PyValueError::new_err("Fenster ist geschlossen"));
+            return Err(PyValueError::new_err("Window is closed"));
         }
         Ok(match (widget, callback) {
             (Some(n), Some(c)) => s.callbacks.insert((window, n), c),
@@ -402,7 +402,7 @@ fn ui_set(window: u64, widget: usize, prop: &str, value: Bound<'_, PyAny>) -> Py
                     *options = v;
                     Ok(())
                 }
-                _ => Err(PyValueError::new_err("nur Auswahllisten haben Optionen")),
+                _ => Err(PyValueError::new_err("only choice lists have options")),
             })
         }
         "value" => {
@@ -439,12 +439,12 @@ fn ui_set(window: u64, widget: usize, prop: &str, value: Bound<'_, PyAny>) -> Py
                         *value = v.max(min.unwrap_or(f64::NEG_INFINITY)).min(max.unwrap_or(f64::INFINITY))
                     }
                     (WidgetKind::Choice { selected, options, .. }, V::I(v)) => *selected = v.min(options.len().saturating_sub(1)),
-                    _ => return Err(PyValueError::new_err("dieses Widget hat keinen Wert")),
+                    _ => return Err(PyValueError::new_err("this widget has no value")),
                 }
                 Ok(())
             })
         }
-        other => Err(PyValueError::new_err(format!("unbekannte Eigenschaft {other:?}"))),
+        other => Err(PyValueError::new_err(format!("unknown property {other:?}"))),
     }
 }
 

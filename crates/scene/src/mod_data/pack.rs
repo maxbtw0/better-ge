@@ -56,15 +56,15 @@ pub fn pack(root: &Path, target: &Path, overwrite: bool, paths: &PathConfig, mut
     let invalid = |t: String| SceneError::Invalid(t);
     let io = |p: &Path, e| SceneError::Io { path: p.to_path_buf(), source: e };
     if !root.join("modDesc.xml").is_file() {
-        return Err(invalid(format!("Keine modDesc.xml in {}", root.display())));
+        return Err(invalid(t!("No modDesc.xml in {}", root.display())));
     }
     if paths.is_protected(target) {
         return Err(SceneError::ProtectedPath(target.to_path_buf()));
     }
     if contains(root, target) {
-        return Err(invalid("Die ZIP darf nicht im Mod-Ordner selbst liegen".into()));
+        return Err(invalid(t!("The ZIP must not be inside the mod folder itself").into()));
     }
-    let exists = || invalid(format!("Die ZIP gibt es schon: {}", target.display()));
+    let exists = || invalid(t!("The ZIP already exists: {}", target.display()));
     if target.is_dir() || (!overwrite && target.exists()) {
         return Err(exists());
     }
@@ -78,7 +78,7 @@ pub fn pack(root: &Path, target: &Path, overwrite: bool, paths: &PathConfig, mut
         let mut buffer = vec![0; 1 << 20];
         for (i, (rel, path)) in files.iter().enumerate() {
             if !progress(i, files.len()) {
-                return Err(invalid("Packen abgebrochen".into()));
+                return Err(invalid(t!("Packing cancelled").into()));
             }
             let mut file = File::open(path).map_err(|e| io(path, e))?;
             let size = file.metadata().map_err(|e| io(path, e))?.len();

@@ -233,7 +233,7 @@ pub(crate) fn with_context<R>(mut ctx: Context<'_>, f: impl FnOnce() -> R) -> R 
 fn ctx<R>(f: impl FnOnce(&mut Context<'_>) -> PyResult<R>) -> PyResult<R> {
     let p = CTX.with(|c| c.get());
     if p.is_null() {
-        return Err(PyRuntimeError::new_err("Better GE: keine Map im aktuellen Python-Kontext geöffnet"));
+        return Err(PyRuntimeError::new_err("Better GE: no map open in the current Python context"));
     }
     // SAFETY: gesetzt von `with_context` für die Dauer des Skriptlaufs (gleicher Thread, keine Rekursion).
     f(unsafe { &mut *p })
@@ -244,12 +244,17 @@ fn node(c: &Context<'_>, n: usize) -> PyResult<NodeId> {
     if c.map.is_node(id) {
         Ok(id)
     } else {
-        Err(PyValueError::new_err(format!("{n} ist kein Scene-Node")))
+        Err(PyValueError::new_err(format!("{n} is not a scene node")))
     }
 }
 
+/// Skripte bekommen Texte unabhängig von der Oberfläche auf Englisch.
+fn english(text: impl AsRef<str>) -> String {
+    i18n::english(text.as_ref()).into_owned()
+}
+
 fn err(e: SceneError) -> PyErr {
-    PyRuntimeError::new_err(e.to_string())
+    PyRuntimeError::new_err(english(e.to_string()))
 }
 
 type V3 = (f32, f32, f32);
@@ -349,7 +354,7 @@ fn shape_id(c: &Context<'_>, n: usize) -> PyResult<u32> {
     let node = node(c, n)?;
     c.map
         .shape_id(node)
-        .ok_or_else(|| PyValueError::new_err(format!("{} hat keine shapeId", c.map.name(node))))
+        .ok_or_else(|| PyValueError::new_err(format!("{} has no shapeId", c.map.name(node))))
 }
 
 #[pyfunction(name = "getMaterialSlotName")]
@@ -360,7 +365,7 @@ fn get_material_slot_name(n: usize, subset: usize) -> PyResult<String> {
         c.map
             .material_slot_name(id, subset)
             .map(str::to_string)
-            .ok_or_else(|| PyValueError::new_err(format!("shapeId {id}: kein Subset {subset} (oder Shapes-Version < 9)")))
+            .ok_or_else(|| PyValueError::new_err(format!("shapeId {id}: no subset {subset} (or shapes version < 9)")))
     })
 }
 
@@ -469,8 +474,8 @@ fn duplicate(n: usize) -> PyResult<usize> {
         let node = node(c, n)?;
         let clipboard = c.map.copy_subtrees(&[node]).map_err(err)?;
         let parent = c.map.parent(node);
-        let created = c.map.insert_copies("Duplizieren", &clipboard, &[(parent, Some(node))]).map_err(err)?;
-        created.first().map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Kopie fehlgeschlagen"))
+        let created = c.map.insert_copies("Duplicate", &clipboard, &[(parent, Some(node))]).map_err(err)?;
+        created.first().map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Copy failed"))
     })
 }
 
@@ -515,14 +520,14 @@ fn copy_placed(c: &mut Context<'_>, items: Vec<CopyItem>) -> PyResult<Vec<(Vec<u
         copies.push(scene::PlacedCopies { source, parent, after, matrices });
     }
     c.map
-        .with_transaction("Duplizieren", |map| {
+        .with_transaction(t!("Duplicate"), |map| {
             let nodes: Vec<_> = groups.iter().map(|g| g.1.clone()).collect();
             let mut new = vec![None; copies.len()];
-            for ((i, _), group) in groups.iter().zip(map.create_nodes("Duplizieren", &nodes)?) {
+            for ((i, _), group) in groups.iter().zip(map.create_nodes(t!("Duplicate"), &nodes)?) {
                 copies[*i].parent = Some(group);
                 new[*i] = Some(group.index());
             }
-            let created = map.insert_placed("Duplizieren", &copies)?;
+            let created = map.insert_placed(t!("Duplicate"), &copies)?;
             Ok::<_, SceneError>(created.into_iter().map(|c| c.into_iter().map(|n| n.index()).collect()).zip(new).collect())
         })
         .map_err(err)
@@ -562,7 +567,7 @@ fn create_transform_group(name: String, parent: Option<usize>) -> PyResult<usize
         let parent = parent.map(|p| node(c, p)).transpose()?;
         let cmd = Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs: vec![("name".into(), name)] };
         let out = c.map.execute(cmd).map_err(err)?;
-        out.created.map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Gruppe nicht erstellt"))
+        out.created.map(|n| n.index()).ok_or_else(|| PyRuntimeError::new_err("Group not created"))
     })
 }
 
@@ -607,7 +612,7 @@ fn get_clip_distance(n: usize) -> PyResult<f64> {
 #[pyfunction(name = "setClipDistance")]
 fn set_clip_distance(n: usize, distance: f64) -> PyResult<()> {
     if !distance.is_finite() || distance < 0.0 {
-        return Err(PyValueError::new_err(format!("ungültige Clipdistanz {distance}")));
+        return Err(PyValueError::new_err(format!("invalid clip distance {distance}")));
     }
     ctx(|c| {
         let node = node(c, n)?;
@@ -709,7 +714,7 @@ fn from_rows(r: Rows) -> Mat4 {
 
 fn transform_of(m: Mat4) -> PyResult<Transform> {
     if !m.is_finite() || m.determinant().abs() < 1e-12 {
-        return Err(PyValueError::new_err("Matrix ist nicht invertierbar"));
+        return Err(PyValueError::new_err("Matrix is not invertible"));
     }
     Ok(Transform::from_matrix(&m))
 }
@@ -757,7 +762,7 @@ fn set_world_matrix(n: usize, m: Rows) -> PyResult<()> {
 fn set_world_matrices(nodes: Vec<usize>, matrices: Vec<Rows>) -> PyResult<()> {
     ctx(|c| {
         if nodes.len() != matrices.len() {
-            return Err(PyValueError::new_err("Anzahl der Nodes und Matrizen ist verschieden"));
+            return Err(PyValueError::new_err("Number of nodes and matrices differs"));
         }
         let nodes = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
         place(c.map, nodes.into_iter().zip(matrices))
@@ -775,14 +780,14 @@ fn has_terrain() -> PyResult<bool> {
 fn get_terrain_height(x: f32, z: f32) -> PyResult<Option<f32>> {
     ctx(|c| match c.terrain_height {
         Some(h) => Ok(h(x, z)),
-        None => Err(PyRuntimeError::new_err("kein Terrain geladen")),
+        None => Err(PyRuntimeError::new_err("no terrain loaded")),
     })
 }
 
 // ------------------------------------------------------------------ Bodentexturen
 
 fn ground_textures(c: &Context<'_>) -> PyResult<(scene::TerrainLayers, Vec<scene::ground_textures::GroundTexture>)> {
-    let l = c.map.terrain_layers().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+    let l = c.map.terrain_layers().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
     let g = l.ground_textures();
     Ok((l, g))
 }
@@ -824,7 +829,7 @@ fn add_ground_texture_from_basegame(name: String, map: &str) -> PyResult<String>
         let t = catalog
             .iter()
             .find(|t| t.source.eq_ignore_ascii_case(map) && t.name.eq_ignore_ascii_case(&name))
-            .ok_or_else(|| PyValueError::new_err(format!("Basegame-Bodentextur {name} in {map} nicht gefunden")))?;
+            .ok_or_else(|| PyValueError::new_err(format!("Base game ground texture {name} not found in {map}")))?;
         let added = c.map.add_ground_texture(&t.to_new()).map_err(err)?;
         Ok(added_name(c, &added))
     })
@@ -835,7 +840,7 @@ fn add_ground_texture_from_basegame(name: String, map: &str) -> PyResult<String>
 fn delete_ground_texture(name: String, replacement: Option<String>) -> PyResult<u64> {
     ctx(|c| {
         let (_, groups) = ground_textures(c)?;
-        let find = |n: &str| groups.iter().find(|g| g.name.eq_ignore_ascii_case(n)).ok_or_else(|| PyValueError::new_err(format!("Bodentextur {n} nicht gefunden")));
+        let find = |n: &str| groups.iter().find(|g| g.name.eq_ignore_ascii_case(n)).ok_or_else(|| PyValueError::new_err(format!("Ground texture {n} not found")));
         let remove = find(&name)?.layers.clone();
         let target = match &replacement {
             Some(r) => find(r)?.layers.clone(),
@@ -850,13 +855,13 @@ fn delete_ground_texture(name: String, replacement: Option<String>) -> PyResult<
 fn set_ground_texture_file(layer: String, slot: String, filename: Option<String>) -> PyResult<()> {
     ctx(|c| {
         let (l, _) = ground_textures(c)?;
-        let node = l.layers.iter().find(|x| x.name == layer).and_then(|x| x.node).ok_or_else(|| PyValueError::new_err(format!("Layer {layer} nicht gefunden")))?;
+        let node = l.layers.iter().find(|x| x.name == layer).and_then(|x| x.node).ok_or_else(|| PyValueError::new_err(format!("Layer {layer} not found")))?;
         let attr = match slot.to_ascii_lowercase().as_str() {
             "diffuse" => "detailMapId",
             "normal" => "normalMapId",
             "height" => "heightMapId",
             "displacement" => "displacementMapId",
-            _ => return Err(PyValueError::new_err("slot: diffuse, normal, height oder displacement")),
+            _ => return Err(PyValueError::new_err("slot: diffuse, normal, height or displacement")),
         };
         c.map.execute(Command::SetFileRef { node, attr: attr.into(), filename }).map(|_| ()).map_err(err)
     })
@@ -885,7 +890,7 @@ fn add_foliage_type(name: String, xml: String, layer: Option<usize>, size: usize
     ctx(|c| {
         let path = c.map.resolve_path(&xml);
         let t = scene::foliage_edit::read_foliage_template(&path, xml.clone())
-            .ok_or_else(|| PyValueError::new_err(format!("{xml}: keine Foliage-XML (<foliageType>) gefunden")))?;
+            .ok_or_else(|| PyValueError::new_err(format!("{xml}: no foliage XML (<foliageType>) found")))?;
         let target = match layer {
             Some(i) => scene::foliage_edit::FoliageTarget::Layer(i),
             None => scene::foliage_edit::FoliageTarget::New { size, type_index_channels: type_channels },
@@ -903,7 +908,7 @@ fn remove_foliage_type(name: String) -> PyResult<()> {
             .iter()
             .enumerate()
             .find_map(|(i, m)| m.types.iter().position(|t| t.name.eq_ignore_ascii_case(&name)).map(|k| (i, k as u32 + 1)))
-            .ok_or_else(|| PyValueError::new_err(format!("FoliageType {name} nicht gefunden")))?;
+            .ok_or_else(|| PyValueError::new_err(format!("FoliageType {name} not found")))?;
         c.map.remove_foliage_type(i, t).map_err(err)
     })
 }
@@ -924,7 +929,7 @@ fn to_py<T: serde::Serialize>(py: Python<'_>, v: &T) -> PyResult<Py<PyAny>> {
 /// Python-Wert (dict, Liste, Zahl, Text …) als JSON.
 fn from_py(v: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     let text: String = v.py().import("json")?.call_method1("dumps", (v,))?.extract()?;
-    serde_json::from_str(&text).map_err(|e| PyValueError::new_err(format!("Ungültiger Wert: {e}")))
+    serde_json::from_str(&text).map_err(|e| PyValueError::new_err(format!("Invalid value: {e}")))
 }
 
 /// `base` mit den Einträgen aus dem Python-dict `changes` überschrieben (verschachtelt).
@@ -939,7 +944,7 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: 
             (a, b) => *a = b,
         }
     }
-    let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Einstellungen: {e}"));
+    let invalid = |e: serde_json::Error| PyValueError::new_err(format!("Settings: {e}"));
     let mut value = serde_json::to_value(base).map_err(invalid)?;
     if let Some(c) = changes {
         merge(&mut value, from_py(c)?);
@@ -949,7 +954,7 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(base: &T, changes: 
 
 fn road_settings(c: &Context<'_>, n: usize) -> PyResult<(NodeId, scene::roads::Road)> {
     let id = node(c, n)?;
-    let road = c.map.road(id).ok_or_else(|| PyValueError::new_err(format!("{n} ist keine Straßen-Spline")))?;
+    let road = c.map.road(id).ok_or_else(|| PyValueError::new_err(format!("{n} is not a road spline")))?;
     Ok((id, road))
 }
 
@@ -971,7 +976,7 @@ fn create_road(points: Vec<V3>, kind: &str, lanes: u8, settings: Option<Bound<'_
             "Main" => scene::roads::RoadKind::Main,
             "Side" => scene::roads::RoadKind::Side,
             "Track" => scene::roads::RoadKind::Track,
-            _ => return Err(PyValueError::new_err("kind: Main, Side oder Track")),
+            _ => return Err(PyValueError::new_err("kind: Main, Side or Track")),
         };
         let road = merged(&scene::roads::Road::preset(kind, lanes), settings.as_ref())?;
         let points: Vec<Vec3> = points.into_iter().map(Vec3::from).collect();
@@ -1011,7 +1016,7 @@ fn get_road_junctions() -> PyResult<Vec<(String, (f32, f32), Vec<(usize, bool)>)
     ctx(|c| {
         let roads = c.map.roads();
         let arms = |j: &scene::roads::JunctionInfo| j.arms.iter().map(|a| (roads[a.road].node.index(), a.out > 0.0)).collect();
-        Ok(c.map.road_junctions().iter().map(|j| (j.label().to_string(), (j.pos.x, j.pos.y), arms(j))).collect())
+        Ok(c.map.road_junctions().iter().map(|j| (english(j.label()), (j.pos.x, j.pos.y), arms(j))).collect())
     })
 }
 
@@ -1105,7 +1110,7 @@ fn create_mod(path: &str, folder: std::path::PathBuf, name: Option<String>, titl
         if path.to_lowercase().ends_with(".i3d") {
             let list = scene::asset_catalog::basegame(paths);
             let asset = list.iter().find(|a| a.kind.is_some() && scene::paths::same_file(&a.file, &xml));
-            xml = asset.and_then(|a| a.xml.clone()).ok_or_else(|| err(SceneError::Invalid(format!("Kein Fahrzeug oder Gebäude des Basisspiels: {path}"))))?;
+            xml = asset.and_then(|a| a.xml.clone()).ok_or_else(|| err(SceneError::Invalid(format!("Not a vehicle or building of the base game: {path}"))))?;
         }
         let name = name.unwrap_or_else(|| scene::new_mod::suggested_name(&xml));
         let spec = scene::new_mod::NewMod { xml, folder, name, title: title.into(), author: author.into(), textures };

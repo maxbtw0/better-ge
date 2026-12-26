@@ -110,22 +110,22 @@ impl ReplaceDialog {
         let mut cancel = false;
         let size = egui::vec2(1080.0, 620.0);
         let mut pos = self.pos;
-        let (_, close) = dialog(ctx, "material-replace", "Mehrere Materialien ersetzen", size, &mut pos, Kind::Modal { dim: true }, theme, |ui| {
+        let (_, close) = dialog(ctx, "material-replace", t!("Replace several materials"), size, &mut pos, Kind::Modal { dim: true }, theme, |ui| {
             egui::Panel::bottom("replace-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut st.take_slots, "Slot-Namen übernehmen")
-                        .on_hover_text("Die ersetzten Subsets bekommen den Material-Slot-Namen des neuen Materials, wenn es einen hat.");
+                    ui.checkbox(&mut st.take_slots, t!("Take over slot names"))
+                        .on_hover_text(t!("The replaced subsets get the material slot name of the new material, if it has one."));
                     if let Some(e) = &self.error {
                         ui.colored_label(theme.error.c(), e);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let n = self.pairs().len();
-                        let text = if n == 1 { "1 Material ersetzen".to_string() } else { format!("{n} Materialien ersetzen") };
+                        let text = if n == 1 { t!("Replace 1 material").to_string() } else { t!("Replace {n} materials") };
                         apply = ui.add_enabled(n > 0, theme.primary_button(text)).clicked();
-                        cancel = ui.button("Abbrechen").clicked();
+                        cancel = ui.button(t!("Cancel")).clicked();
                         let open = self.entries.iter().flatten().filter(|e| e.choice == Choice::Open).count();
                         if open > 0 {
-                            ui.label(RichText::new(format!("{open} offen")).color(theme.warn.c()));
+                            ui.label(RichText::new(t!("{open} open")).color(theme.warn.c()));
                         }
                     });
                 });
@@ -139,8 +139,8 @@ impl ReplaceDialog {
             let pairs = self.pairs();
             match map.replace_materials(&pairs, st.take_slots) {
                 Ok(n) => {
-                    let text = if pairs.len() == 1 { "1 Material ersetzt".to_string() } else { format!("{} Materialien ersetzt", pairs.len()) };
-                    tracing::info!(success = true, "{text}, {n} Verweise umgestellt");
+                    let text = if pairs.len() == 1 { t!("1 material replaced").to_string() } else { t!("{} materials replaced", pairs.len()) };
+                    tracing::info!(success = true, "{}", t!("{text}, {n} references changed"));
                     st.note = Some((map.revision(), text));
                     st.list.checked.clear();
                     return false;
@@ -153,11 +153,11 @@ impl ReplaceDialog {
 
     fn rows(&mut self, ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, textures: Option<&TextureManager>, theme: &Theme) {
         ui.horizontal(|ui| {
-            ui.label("Materialien von");
+            ui.label(t!("Materials of"));
             let label = |s: &Source| match s {
-                Source::Selection => "Auswahl im Scenegraph",
-                Source::Checked(_) => "Angehakt in der Liste",
-                Source::All => "Ganze I3D",
+                Source::Selection => t!("Selection in the scenegraph"),
+                Source::Checked(_) => t!("Checked in the list"),
+                Source::All => t!("Whole I3D"),
             };
             let mut options = vec![Source::Selection, Source::All];
             options.extend(self.checked.clone().map(Source::Checked));
@@ -170,10 +170,10 @@ impl ReplaceDialog {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Nichts ersetzen").clicked() {
+                if ui.button(t!("Replace nothing")).clicked() {
                     self.entries.iter_mut().flatten().for_each(|e| e.choice = Choice::Keep);
                 }
-                if ui.button(format!("{} Alle Vorschläge annehmen", icons::CHECK)).on_hover_text("Gilt für offene Materialien mit genau einem Vorschlag").clicked() {
+                if ui.button(t!("{} Accept all suggestions", icons::CHECK)).on_hover_text(t!("Applies to open materials with exactly one suggestion")).clicked() {
                     for e in self.entries.iter_mut().flatten().filter(|e| e.choice == Choice::Open) {
                         if let Some([one]) = e.suggestion.as_ref().map(|s| s.materials.as_slice()) {
                             e.choice = Choice::Into(*one);
@@ -188,7 +188,7 @@ impl ReplaceDialog {
         ui.add_space(4.0);
         let entries = self.entries.as_mut().expect("aufgebaut");
         if entries.is_empty() {
-            ui.label(RichText::new("Hier gibt es keine Materialien. Wähle ein Objekt im Scenegraph oder „Ganze I3D“.").color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("There are no materials here. Choose an object in the scenegraph or “Whole I3D”.")).color(theme.text_weak.c()));
             return;
         }
         let row_h = 36.0;
@@ -196,7 +196,7 @@ impl ReplaceDialog {
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         let cols = [0.0, width * 0.34, width * 0.69, width - 58.0];
         let (head, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
-        for (x, t) in cols.iter().zip(["Jetzt", "Ersetzen durch", "Vorschlag", "Objekte"]) {
+        for (x, t) in cols.iter().zip([t!("Now"), t!("Replace with"), t!("Suggestion"), t!("Objects")]) {
             ui.painter().text(egui::pos2(head.left() + x + 6.0, head.center().y), egui::Align2::LEFT_CENTER, t, font.clone(), theme.text_weak.c());
         }
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -226,11 +226,11 @@ impl ReplaceDialog {
                     Choice::Into(to) => {
                         if let Some(t) = map.material(to) {
                             ball(ui, x + 14.0, t);
-                            text(ui, x + 34.0, w - 34.0, &format!("{} (ID {to})", t.name), theme.text_strong.c());
+                            text(ui, x + 34.0, w - 34.0, &t!("{} (ID {to})", t.name), theme.text_strong.c());
                         }
                     }
-                    Choice::Open => text(ui, x, w, "Bitte wählen", theme.warn.c()),
-                    Choice::Keep => text(ui, x, w, "Nicht ersetzen", theme.text_weak.c()),
+                    Choice::Open => text(ui, x, w, t!("Please choose"), theme.warn.c()),
+                    Choice::Keep => text(ui, x, w, t!("Do not replace"), theme.text_weak.c()),
                 }
                 let mut accept = false;
                 let single = e.suggestion.as_ref().and_then(|s| if let [one] = s.materials[..] { Some(one) } else { None });
@@ -241,10 +241,10 @@ impl ReplaceDialog {
                     text(ui, cols[2], cols[3] - cols[2] - button_w - 8.0, &t, c);
                     if waiting {
                         let r = egui::Rect::from_min_size(egui::pos2(rect.left() + cols[3] - button_w, y - 12.0), egui::vec2(button_w - 8.0, 24.0));
-                        accept = ui.put(r, egui::Button::new("Annehmen")).clicked();
+                        accept = ui.put(r, egui::Button::new(t!("Accept"))).clicked();
                     }
                 } else {
-                    text(ui, cols[2], cols[3] - cols[2] - 8.0, "Kein Gegenstück", theme.text_weak.c());
+                    text(ui, cols[2], cols[3] - cols[2] - 8.0, t!("No counterpart"), theme.text_weak.c());
                 }
                 text(ui, cols[3] + 6.0, 50.0, &st.index.users(e.id).len().to_string(), theme.text.c());
                 if let (true, Some(one)) = (accept, single) {
@@ -262,7 +262,7 @@ impl ReplaceDialog {
     fn target(&mut self, ui: &mut egui::Ui, st: &mut MaterialState, map: &MapDocument, textures: Option<&TextureManager>, theme: &Theme) {
         let Some(e) = self.entries.as_mut().and_then(|v| v.get_mut(self.current)) else { return };
         let Some(m) = map.material(e.id) else { return };
-        ui.add(egui::Label::new(RichText::new(format!("{} ersetzen durch", m.name)).strong()).truncate());
+        ui.add(egui::Label::new(RichText::new(t!("{} replace with", m.name)).strong()).truncate());
         let into = if let Choice::Into(to) = e.choice { map.material(to) } else { None };
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - 190.0).max(0.0) / 2.0);
@@ -270,19 +270,18 @@ impl ReplaceDialog {
             ui.label(RichText::new(icons::ARROW_RIGHT).size(18.0).color(theme.text_weak.c()));
             st.previews.show(ui, map, into.unwrap_or(m), textures, 84.0);
         });
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Vorhandenes Material, ID oder Shader").desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(t!("Existing material, ID or shader")).desired_width(f32::INFINITY));
         let info = match into {
-            Some(t) => format!(
-                "{} danach „{}“ mit ID {}, samt Texturen, Shader und Parametern. „{}“ wird gelöscht.",
+            Some(t) => t!("{} “{}” with ID {} afterwards, including textures, shader and parameters. “{}” is deleted.",
                 match st.index.users(e.id).len() {
-                    1 => "1 Objekt benutzt".to_string(),
-                    n => format!("{n} Objekte benutzen"),
+                    1 => t!("1 object uses").to_string(),
+                    n => t!("{n} objects use"),
                 },
                 t.name,
                 t.material_id,
                 m.name
             ),
-            None => format!("„{}“ bleibt mit ID {} bestehen.", m.name, m.material_id),
+            None => t!("“{}” with ID {} is kept.", m.name, m.material_id),
         };
         let hits = |id: u32| e.suggestion.as_ref().is_some_and(|s| s.materials.contains(&id));
         let mut choices: Vec<&Material> = map.materials().iter().filter(|x| x.material_id != e.id && material_matches(map, x, &self.search)).collect();
@@ -293,13 +292,13 @@ impl ReplaceDialog {
         ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
             ui.set_min_height(height);
             ui.spacing_mut().item_spacing.y = 1.0;
-            if ui.selectable_label(!matches!(e.choice, Choice::Into(_)), "Nicht ersetzen").clicked() {
+            if ui.selectable_label(!matches!(e.choice, Choice::Into(_)), t!("Do not replace")).clicked() {
                 pick = Some(Choice::Keep);
             }
             egui::ScrollArea::vertical().id_salt(("replace-choices", e.id)).auto_shrink([false, false]).show_rows(ui, row_h, choices.len(), |ui, range| {
                 for x in &choices[range] {
                     let id = x.material_id;
-                    let note = if hits(id) { ("Vorschlag".to_string(), theme.success.c()) } else { (objects(st.index.users(id).len()), theme.text_weak.c()) };
+                    let note = if hits(id) { (t!("Suggestion").to_string(), theme.success.c()) } else { (objects(st.index.users(id).len()), theme.text_weak.c()) };
                     let row = Row { m: x, selected: e.choice == Choice::Into(id), lead: None, note: Some(note) };
                     if row.show(ui, &mut st.previews, map, textures, theme, row_h).clicked() {
                         pick = Some(Choice::Into(id));
@@ -317,12 +316,12 @@ impl ReplaceDialog {
 
 fn describe(map: &MapDocument, s: &Suggestion, theme: &Theme) -> (String, egui::Color32) {
     if s.materials.len() > 1 {
-        let what = if s.kind == NameMatch::Similar { "ähnliche Namen" } else { "mit diesem Namen" };
+        let what = if s.kind == NameMatch::Similar { t!("similar names") } else { t!("with this name") };
         return (format!("{} {what}", s.materials.len()), theme.warn.c());
     }
     match s.kind {
-        NameMatch::Same => ("Gleicher Name".into(), theme.success.c()),
-        NameMatch::SameStem => ("Gleicher Name ohne Zusatz".into(), theme.success.c()),
+        NameMatch::Same => (t!("Same name").into(), theme.success.c()),
+        NameMatch::SameStem => (t!("Same name without suffix").into(), theme.success.c()),
         NameMatch::Similar => (format!("{}?", s.materials.first().and_then(|&id| map.material(id)).map_or("", |m| &m.name)), theme.warn.c()),
     }
 }
@@ -342,7 +341,7 @@ mod tests {
             let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 950.0))), events, ..Default::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.25);
             let _ = ctx.run_ui(input, |ui| {
-                dialog(ui.ctx(), "drag-test", "Titel", egui::vec2(600.0, 400.0), &mut pos, Kind::Modal { dim: true }, &theme, |_| ());
+                dialog(ui.ctx(), "drag-test", "Title", egui::vec2(600.0, 400.0), &mut pos, Kind::Modal { dim: true }, &theme, |_| ());
             });
             ctx.memory(|m| m.area_rect(egui::Id::new("drag-test"))).unwrap().min
         };

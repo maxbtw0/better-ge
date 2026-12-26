@@ -116,19 +116,19 @@ impl<'a> Pre<'a> {
                     stack.push((active && c, c, active));
                 }
                 "elif" => {
-                    let top = *stack.last().ok_or("#elif ohne #if")?;
+                    let top = *stack.last().ok_or(t!("#elif without #if"))?;
                     let c = !top.1 && top.2 && self.condition(rest)?;
                     let t = stack.last_mut().unwrap();
                     t.0 = t.2 && c;
                     t.1 |= c;
                 }
                 "else" => {
-                    let t = stack.last_mut().ok_or("#else ohne #if")?;
+                    let t = stack.last_mut().ok_or(t!("#else without #if"))?;
                     t.0 = t.2 && !t.1;
                     t.1 = true;
                 }
                 "endif" => {
-                    stack.pop().ok_or("#endif ohne #if")?;
+                    stack.pop().ok_or(t!("#endif without #if"))?;
                 }
                 _ if !active => {}
                 "define" => self.add_macro(rest)?,
@@ -138,10 +138,10 @@ impl<'a> Pre<'a> {
                 }
                 "include" => {
                     if self.depth > 8 {
-                        return Err("Includes zu tief verschachtelt".into());
+                        return Err(t!("Includes nested too deeply").into());
                     }
                     if rest.starts_with('<') {
-                        return Err(format!("Include {rest} liegt nur verschlüsselt in der Engine"));
+                        return Err(t!("Include {rest} exists only encrypted in the engine"));
                     }
                     let path = rest.trim_matches('"');
                     let text = (self.read)(path)?;
@@ -151,7 +151,7 @@ impl<'a> Pre<'a> {
                     r.map_err(|e| format!("{path}: {e}"))?;
                 }
                 "pragma" | "line" | "" => {}
-                _ => return Err(format!("Direktive #{kw} nicht unterstützt")),
+                _ => return Err(t!("Directive #{kw} not supported")),
             }
         }
         Ok(())
@@ -188,7 +188,7 @@ impl<'a> Pre<'a> {
                     *self.text() += &format!("\n{MARK}\n");
                 }
             }
-            _ => return Err(format!("Direktive @{kw}")),
+            _ => return Err(t!("Directive @{kw}")),
         }
         Ok(())
     }
@@ -201,7 +201,7 @@ impl<'a> Pre<'a> {
         }
         let m = match value.strip_prefix('(') {
             Some(v) => {
-                let (args, body) = v.split_once(')').ok_or_else(|| format!("#define {name}: ')' fehlt"))?;
+                let (args, body) = v.split_once(')').ok_or_else(|| t!("#define {name}: ')' missing"))?;
                 let params = args.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
                 Macro { params: Some(params), body: body.trim().into() }
             }
@@ -238,7 +238,7 @@ impl<'a> Pre<'a> {
                 Some(params) => {
                     let Some((args, len)) = arguments(&line[e..]) else { continue };
                     if args.len() != params.len() {
-                        return Err(format!("Makro {word} mit {} Argumenten", args.len()));
+                        return Err(t!("Macro {word} with {} arguments", args.len()));
                     }
                     let args = args.iter().map(|a| self.expand(a, active)).collect::<Result<Vec<_>, _>>()?;
                     let mut body = String::new();
@@ -360,7 +360,7 @@ impl Cond<'_> {
             let b = self.level(n + 1)?;
             // `X_TYPE == X_NEW` mit zwei unbekannten Namen wäre 0 == 0, also immer wahr.
             if let (2..=3, Some(x), Some(y)) = (n, &a.1, &b.1) {
-                return Err(format!("#if vergleicht die unbekannten Konstanten {x} und {y}"));
+                return Err(t!("#if compares the unknown constants {x} and {y}"));
             }
             let (x, y) = (a.0, b.0);
             let v = match op {
@@ -375,8 +375,8 @@ impl Cond<'_> {
                 "+" => x + y,
                 "-" => x - y,
                 "*" => x * y,
-                "/" => x.checked_div(y).ok_or("#if: Division durch 0")?,
-                _ => x.checked_rem(y).ok_or("#if: Division durch 0")?,
+                "/" => x.checked_div(y).ok_or(t!("#if: division by 0"))?,
+                _ => x.checked_rem(y).ok_or(t!("#if: division by 0"))?,
             };
             a = (v, None);
         }
@@ -392,7 +392,7 @@ impl Cond<'_> {
         }
         if self.punct(&["("]).is_some() {
             let v = self.level(0)?;
-            self.punct(&[")"]).ok_or("')' fehlt")?;
+            self.punct(&[")"]).ok_or(t!("')' missing"))?;
             return Ok(v);
         }
         let t = self.t.get(self.i).cloned();
@@ -400,10 +400,10 @@ impl Cond<'_> {
         match t {
             Some(Tok::Ident(s)) if s == "defined" => {
                 let paren = self.punct(&["("]).is_some();
-                let Some(Tok::Ident(name)) = self.t.get(self.i).cloned() else { return Err("defined ohne Namen".into()) };
+                let Some(Tok::Ident(name)) = self.t.get(self.i).cloned() else { return Err(t!("defined without a name").into()) };
                 self.i += 1;
                 if paren {
-                    self.punct(&[")"]).ok_or("')' fehlt")?;
+                    self.punct(&[")"]).ok_or(t!("')' missing"))?;
                 }
                 Ok((self.pre.defined(&name) as i64, None))
             }
@@ -418,8 +418,8 @@ impl Cond<'_> {
                     None => Ok((0, Some(s))),
                 }
             }
-            Some(Tok::Num { text, .. }) => Ok((text.parse::<f64>().map_err(|_| format!("Zahl {text}"))? as i64, None)),
-            _ => Err("#if-Ausdruck unvollständig".into()),
+            Some(Tok::Num { text, .. }) => Ok((text.parse::<f64>().map_err(|_| t!("Number {text}"))? as i64, None)),
+            _ => Err(t!("#if expression incomplete").into()),
         }
     }
 }

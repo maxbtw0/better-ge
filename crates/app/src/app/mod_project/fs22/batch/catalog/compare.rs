@@ -14,8 +14,7 @@ pub(super) struct Report {
 
 impl Report {
     pub fn summary(&self) -> String {
-        format!(
-            "{} Modelle ({} verschoben) · {} I3D · {} Soundsets · {} wiederkehrende Änderungen · {} übersprungen",
+        t!("{} models ({} moved) · {} I3D · {} sound sets · {} recurring changes · {} skipped",
             self.pairs,self.moved.len(),self.scenes,
             self.sounds,
             self.rows.len(),
@@ -23,7 +22,7 @@ impl Report {
         )
     }
     pub fn text(&self) -> String {
-        format!("FS22 → FS25 · Beobachtungen aus dem Basegame\n{}\nGleicher XML-Pfad oder eindeutiger Modelltreffer. Verschobene Modelle und I3D-Merkmale dienen als Hinweise.\nZähler = gleiche Änderung / vergleichbare Paare, einschließlich unveränderter Werte. Wiederkehrende Änderungen ab zwei Belegen. Shaderzuordnungen aus übereinstimmenden Deklarationen sind separat ausgewiesen. Automatisch nur einstimmige, im Katalog geprüfte Vorlagen und Kategorien ab fünf Belegen.\n\n{}\n\nVerschobene Modelle\n{}\n\nÜbersprungen\n{}",self.summary(),self.rows.join("\n"),self.moved.join("\n"),self.skipped.join("\n"))
+        t!("FS22 → FS25 · observations from the base game\n{}\nSame XML path or unique model match. Moved models and I3D features serve as hints.\nCounter = same change / comparable pairs, including unchanged values. Recurring changes from two examples on. Shader mappings from matching declarations are listed separately. Automatic only for unanimous templates and categories verified in the catalog with five or more examples.\n\n{}\n\nMoved models\n{}\n\nSkipped\n{}",self.summary(),self.rows.join("\n"),self.moved.join("\n"),self.skipped.join("\n"))
     }
 }
 
@@ -124,7 +123,7 @@ impl Evidence {
             }
             if let Some(dest) = matches(new) {
                 if dest == *key || (!new.contains_key(key) && !old.contains_key(&dest)) {
-                    self.record(format!("Attribut {key}"), &dest[path.len()..], file);
+                    self.record(format!("Attribute {key}"), &dest[path.len()..], file);
                 }
             }
         }
@@ -143,7 +142,7 @@ impl Evidence {
                 }
                 let examples = files.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
                 let note = if targets.len() > 1 {
-                    " · uneinheitlich"
+                    t!(" · inconsistent")
                 } else {
                     ""
                 };
@@ -174,10 +173,10 @@ pub(super) fn run(
     progress: &Progress,
 ) -> Result<Report> {
     if !old.is_dir() {
-        return Err("FS22-Spielordner in den Einstellungen angeben.".into());
+        return Err(t!("Set the FS22 game folder in the settings.").into());
     }
     if old.canonicalize()? == data.canonicalize()? {
-        return Err("FS22 und FS25 verwenden denselben Ordner.".into());
+        return Err(t!("FS22 and FS25 use the same folder.").into());
     }
     let mut report = Report::default();
     let mut evidence = Evidence::default();
@@ -187,7 +186,7 @@ pub(super) fn run(
     let mut seen = BTreeSet::new();
     let sounds = catalog
         .groups
-        .get("Soundsets")
+        .get("Sound sets")
         .into_iter()
         .flatten()
         .map(|entry| entry.trim());
@@ -204,11 +203,11 @@ pub(super) fn run(
             if root != after.tag(after.root())
                 || !matches!(root, "vehicle" | "placeable" | "sounds")
             {
-                return Err("unterschiedliche Dokumenttypen".into());
+                return Err(t!("different document types").into());
             }
             if let (Some(a), Some(b)) = (brand(&before), brand(&after)) {
                 if !a.eq_ignore_ascii_case(&b) {
-                    return Err("unterschiedliche Marken".into());
+                    return Err(t!("different brands").into());
                 }
             }
             let (a, b) = (fields(&before), fields(&after));
@@ -221,7 +220,7 @@ pub(super) fn run(
                     let mut local = Evidence::default();
                     local.observe(path, &a, &b);
                     for (source, targets) in local.0 {
-                        if source.starts_with("Attribut ") {
+                        if source.starts_with("Attribute ") {
                             continue;
                         }
                         for target in targets.keys() {
@@ -246,10 +245,10 @@ pub(super) fn run(
                                     for (key, from) in values {
                                         if let Some(to) = other.get(&key) {
                                             hints.record(format!("{key} · {from}"), to, path);
-                                        } else if key.starts_with("Materialparameter ") {
+                                        } else if key.starts_with("Material parameter ") {
                                             hints.record(
                                                 format!("{key} · {from}"),
-                                                "entfallen",
+                                                t!("dropped"),
                                                 path,
                                             );
                                         }
@@ -298,14 +297,14 @@ pub(super) fn run(
         for (old, new) in params {
             report
                 .rows
-                .push(format!("Shaderdeklaration · {shader} · {old} → {new}"));
+                .push(t!("Shader declaration · {shader} · {old} → {new}"));
         }
     }
     scoped.0.retain(|k, _| report.rules.entries.contains_key(k));
     report.rows.extend(scoped.rows());
     report
         .rows
-        .extend(hints.rows().into_iter().map(|s| format!("Hinweis · {s}")));
+        .extend(hints.rows().into_iter().map(|s| t!("Note · {s}")));
     Ok(report)
 }
 
@@ -326,7 +325,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows
             .iter()
-            .all(|s| s.contains("2/3") && s.contains("uneinheitlich")));
+            .all(|s| s.contains("2/3") && s.contains("inconsistent")));
         assert!(rows
             .iter()
             .any(|s| s.contains("#color → #materialTemplateName")));

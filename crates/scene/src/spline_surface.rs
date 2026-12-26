@@ -274,21 +274,21 @@ impl MapDocument {
         let d = self
             .spline_surface(node)
             .and_then(|_| self.derived_surface(self.shape_id(node)?))
-            .ok_or_else(|| SceneError::Invalid("Node ist keine Spline-Oberfläche".into()))?;
+            .ok_or_else(|| SceneError::Invalid(t!("Node is not a spline surface").into()))?;
         if !s.is_valid() || s.num_u < MIN_POINTS || s.num_v < MIN_POINTS {
-            return Err(SceneError::Invalid(format!("Eine Spline-Oberfläche braucht mindestens {MIN_POINTS} × {MIN_POINTS} endliche Punkte")));
+            return Err(SceneError::Invalid(t!("A spline surface needs at least {MIN_POINTS} × {MIN_POINTS} finite points")));
         }
         if d.surface == *s {
             return Ok(());
         }
         let Some(el) = d.element else {
             let id = d.id;
-            self.with_transaction("Spline-Oberfläche bearbeiten", |m| m.replace_shape_entity(id, Some(s.to_entity(id))))?;
+            self.with_transaction(t!("Edit spline surface"), |m| m.replace_shape_entity(id, Some(s.to_entity(id))))?;
             self.sync_surfaces();
             return Ok(());
         };
         let old = d.surface.clone();
-        let result = self.with_transaction("Spline-Oberfläche bearbeiten", |m| {
+        let result = self.with_transaction(t!("Edit spline surface"), |m| {
             let doc = m.document();
             let cvs: Vec<NodeId> = doc.children(el).filter(|&c| doc.tag(c) == "cv").collect();
             let set = |m: &mut MapDocument, node, name: &str, value| m.execute(Command::SetAttribute { node, name: name.into(), value: Some(value) }).map(|_| ());

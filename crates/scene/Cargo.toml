@@ -6,6 +6,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+i18n = { path = "../i18n" }
 rayon = "1.12.0"
 i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }

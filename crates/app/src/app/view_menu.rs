@@ -29,68 +29,68 @@ pub enum ViewPart {
 impl ViewPart {
     fn title(self) -> &'static str {
         match self {
-            ViewPart::Main => "Ansicht",
-            ViewPart::Camera => "Kamera",
-            ViewPart::Show => "Anzeigen",
-            ViewPart::Physics => "Physikalische Auswahl",
-            ViewPart::Pick => "Auswählbar",
-            ViewPart::Profile => "Profil",
-            ViewPart::Debug => "Debug",
-            ViewPart::DebugMaterial => "Debug · Material",
-            ViewPart::DebugLighting => "Debug · Beleuchtung",
-            ViewPart::DebugPerformance => "Debug · Leistung",
-            ViewPart::DebugMisc => "Debug · Misc",
+            ViewPart::Main => t!("View"),
+            ViewPart::Camera => t!("Camera"),
+            ViewPart::Show => t!("Show##menu"),
+            ViewPart::Physics => t!("Physics selection"),
+            ViewPart::Pick => t!("Selectable"),
+            ViewPart::Profile => t!("Profile"),
+            ViewPart::Debug => t!("Debug"),
+            ViewPart::DebugMaterial => t!("Debug · Material"),
+            ViewPart::DebugLighting => t!("Debug · Lighting"),
+            ViewPart::DebugPerformance => t!("Debug · Performance"),
+            ViewPart::DebugMisc => t!("Debug · Misc"),
         }
     }
 }
 
-const NOT_AVAILABLE: &str = "In Better GE nicht verfügbar: der Renderer hat diese Daten bzw. diesen Pass nicht.";
+const NOT_AVAILABLE: &str = i18n::tn!("Not available in Better GE: the renderer does not have this data or pass.");
 
 /// Debug-Einträge wie im GE.
 const DEBUG_MATERIAL: &[(&str, DebugView)] = &[
-    ("Albedo anzeigen", DebugView::Albedo),
-    ("Normals anzeigen", DebugView::Normals),
-    ("Tangent Space Normals anzeigen", DebugView::TangentSpaceNormals),
-    ("Smoothness anzeigen", DebugView::Smoothness),
-    ("Metalness anzeigen", DebugView::Metalness),
-    ("Ambient Occlusion anzeigen", DebugView::AmbientOcclusion),
-    ("Baked Ambient Occlusion anzeigen", DebugView::BakedAmbientOcclusion),
-    ("Screen Space Ambient Occlusion anzeigen", DebugView::ScreenSpaceAmbientOcclusion),
-    ("Specular Occlusion anzeigen", DebugView::SpecularOcclusion),
-    ("Nässe anzeigen", DebugView::Wetness),
-    ("Porosität visualisieren", DebugView::Porosity),
-    ("Vertex Color anzeigen", DebugView::VertexColor),
-    ("Vertex Alpha anzeigen", DebugView::VertexAlpha),
-    ("Visualisierung der Intensität des Klarlacks", DebugView::ClearCoatIntensity),
-    ("Visualisierung der Glätte des Klarlacks", DebugView::ClearCoatSmoothness),
-    ("Visualisierung der Parallaxenhöhe", DebugView::ParallaxHeight),
-    ("Parallax Mapping hervorheben", DebugView::Parallax),
-    ("Alpha-Test/Blend hervorheben", DebugView::AlphaTestBlend),
-    ("Custom 1 anzeigen", DebugView::Custom1),
-    ("Custom 2 anzeigen", DebugView::Custom2),
+    (i18n::tn!("Show albedo"), DebugView::Albedo),
+    (i18n::tn!("Show normals"), DebugView::Normals),
+    (i18n::tn!("Show tangent space normals"), DebugView::TangentSpaceNormals),
+    (i18n::tn!("Show smoothness"), DebugView::Smoothness),
+    (i18n::tn!("Show metalness"), DebugView::Metalness),
+    (i18n::tn!("Show ambient occlusion"), DebugView::AmbientOcclusion),
+    (i18n::tn!("Show baked ambient occlusion"), DebugView::BakedAmbientOcclusion),
+    (i18n::tn!("Show screen space ambient occlusion"), DebugView::ScreenSpaceAmbientOcclusion),
+    (i18n::tn!("Show specular occlusion"), DebugView::SpecularOcclusion),
+    (i18n::tn!("Show wetness"), DebugView::Wetness),
+    (i18n::tn!("Visualize porosity"), DebugView::Porosity),
+    (i18n::tn!("Show vertex color"), DebugView::VertexColor),
+    (i18n::tn!("Show vertex alpha"), DebugView::VertexAlpha),
+    (i18n::tn!("Visualize clear coat intensity"), DebugView::ClearCoatIntensity),
+    (i18n::tn!("Visualize clear coat smoothness"), DebugView::ClearCoatSmoothness),
+    (i18n::tn!("Visualize parallax height"), DebugView::ParallaxHeight),
+    (i18n::tn!("Highlight parallax mapping"), DebugView::Parallax),
+    (i18n::tn!("Highlight alpha test/blend"), DebugView::AlphaTestBlend),
+    (i18n::tn!("Show custom 1"), DebugView::Custom1),
+    (i18n::tn!("Show custom 2"), DebugView::Custom2),
 ];
 const DEBUG_LIGHTING: &[(&str, DebugView)] = &[
-    ("Diffuse Lighting anzeigen", DebugView::DiffuseLighting),
-    ("Specular Lighting anzeigen", DebugView::SpecularLighting),
-    ("Indirect Lighting anzeigen", DebugView::IndirectLighting),
-    ("Light Grid anzeigen", DebugView::LightGrid),
-    ("Shadow Splits anzeigen", DebugView::ShadowSplits),
-    ("Shadow Casters anzeigen", DebugView::ShadowCasters),
+    (i18n::tn!("Show diffuse lighting"), DebugView::DiffuseLighting),
+    (i18n::tn!("Show specular lighting"), DebugView::SpecularLighting),
+    (i18n::tn!("Show indirect lighting"), DebugView::IndirectLighting),
+    (i18n::tn!("Show light grid"), DebugView::LightGrid),
+    (i18n::tn!("Show shadow splits"), DebugView::ShadowSplits),
+    (i18n::tn!("Show shadow casters"), DebugView::ShadowCasters),
 ];
 const DEBUG_PERFORMANCE: &[(&str, DebugView)] = &[
-    ("Triangle Density anzeigen", DebugView::TriangleDensity),
-    ("Shading Rate anzeigen", DebugView::ShadingRate),
-    ("Mesh LOD visualisieren", DebugView::MeshLod),
-    ("Mip Levels anzeigen", DebugView::MipLevels),
-    ("Quad Overdraw anzeigen", DebugView::QuadOverdraw),
-    ("Alpha-Überzeichnung visualisieren", DebugView::AlphaOverdraw),
-    ("Visualisierung der ZPass-Überzeichnung", DebugView::ZPassOverdraw),
-    ("Draw-Calls visualisieren", DebugView::DrawCalls),
+    (i18n::tn!("Show triangle density"), DebugView::TriangleDensity),
+    (i18n::tn!("Show shading rate"), DebugView::ShadingRate),
+    (i18n::tn!("Visualize mesh LOD"), DebugView::MeshLod),
+    (i18n::tn!("Show mip levels"), DebugView::MipLevels),
+    (i18n::tn!("Show quad overdraw"), DebugView::QuadOverdraw),
+    (i18n::tn!("Visualize alpha overdraw"), DebugView::AlphaOverdraw),
+    (i18n::tn!("Visualize Z pass overdraw"), DebugView::ZPassOverdraw),
+    (i18n::tn!("Visualize draw calls"), DebugView::DrawCalls),
 ];
 const DEBUG_MISC: &[(&str, DebugView)] = &[
-    ("Depth anzeigen", DebugView::Depth),
-    ("Motion Vectors anzeigen", DebugView::MotionVectors),
-    ("Terrain Slopes anzeigen", DebugView::TerrainSlopes),
+    (i18n::tn!("Show depth"), DebugView::Depth),
+    (i18n::tn!("Show motion vectors"), DebugView::MotionVectors),
+    (i18n::tn!("Show terrain slopes"), DebugView::TerrainSlopes),
 ];
 
 /// Ob `view` in einer Debug-Gruppe liegt (für das Häkchen am Untermenü).
@@ -119,7 +119,7 @@ fn close(ui: &mut egui::Ui, torn: bool) {
 }
 
 fn unavailable(ui: &mut egui::Ui, label: &str) {
-    ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text(NOT_AVAILABLE);
+    ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text(i18n::tr(NOT_AVAILABLE));
 }
 
 impl App {
@@ -165,16 +165,16 @@ impl App {
             ViewPart::Profile => changed |= self.view_profile(ui, torn),
             ViewPart::Debug => {
                 let v = &mut self.panels.viewport.render_settings;
-                if ui.radio(v.debug_view == DebugView::Standard, "Standard").clicked() {
+                if ui.radio(v.debug_view == DebugView::Standard, t!("Default")).clicked() {
                     v.debug_view = DebugView::Standard;
                     close(ui, torn);
                 }
                 let current = v.debug_view;
                 for (label, group, sub) in [
                     ("Material", DEBUG_MATERIAL, ViewPart::DebugMaterial),
-                    ("Beleuchtung", DEBUG_LIGHTING, ViewPart::DebugLighting),
-                    ("Leistung", DEBUG_PERFORMANCE, ViewPart::DebugPerformance),
-                    ("Misc", DEBUG_MISC, ViewPart::DebugMisc),
+                    (t!("Lighting"), DEBUG_LIGHTING, ViewPart::DebugLighting),
+                    (t!("Performance"), DEBUG_PERFORMANCE, ViewPart::DebugPerformance),
+                    (t!("Misc"), DEBUG_MISC, ViewPart::DebugMisc),
                 ] {
                     let label = if group_contains(group, current) { format!("{} {label}", icons::CHECK) } else { label.to_owned() };
                     self.submenu(ui, &label, sub);
@@ -187,7 +187,7 @@ impl App {
         }
         if !torn {
             ui.separator();
-            if ui.button("Menü abtrennen").clicked() {
+            if ui.button(t!("Detach menu")).clicked() {
                 if !self.torn_menus.contains(&part) {
                     self.torn_menus.push(part);
                 }
@@ -206,7 +206,7 @@ impl App {
         for (label, view) in group {
             let supported = view.supported(features);
             ui.add_enabled_ui(supported, |ui| {
-                if ui.radio(v.debug_view == *view, *label).on_disabled_hover_text("GPU unterstützt diese Ansicht nicht").clicked() {
+                if ui.radio(v.debug_view == *view, i18n::tr(label)).on_disabled_hover_text(t!("GPU does not support this view")).clicked() {
                     // erneuter Klick schaltet zurück auf Standard (wie ein Umschalter im GE)
                     v.debug_view = if v.debug_view == *view { DebugView::Standard } else { *view };
                     close(ui, torn);
@@ -217,52 +217,52 @@ impl App {
 
     fn view_main(&mut self, ui: &mut egui::Ui, torn: bool) -> bool {
         let mut changed = false;
-        self.submenu(ui, "Kamera", ViewPart::Camera);
+        self.submenu(ui, t!("Camera"), ViewPart::Camera);
         let v = &mut self.panels.viewport;
         changed |= ui
-            .checkbox(&mut v.view.framed_rotate, "Framed Rotate")
-            .on_hover_text("Rechte Maustaste ohne Flugtasten dreht um den zuletzt gerahmten Punkt (F) statt um die Kamera.")
+            .checkbox(&mut v.view.framed_rotate, t!("Framed Rotate"))
+            .on_hover_text(t!("Right mouse button without fly keys rotates around the last framed point (F) instead of the camera."))
             .changed();
         changed |= ui
-            .checkbox(&mut v.view.first_person, "Egoperspektive")
-            .on_hover_text(format!("Kamera bleibt in Augenhöhe ({} m) über dem Terrain.", crate::view_options::EYE_HEIGHT))
+            .checkbox(&mut v.view.first_person, t!("First person view"))
+            .on_hover_text(t!("Camera stays at eye level ({} m) above the terrain.", crate::view_options::EYE_HEIGHT))
             .changed();
         changed |= ui
-            .checkbox(&mut v.view.magnifier, "Pixel-Lupenmodus")
-            .on_hover_text("Vergrößert die Pixel um den Mauszeiger im Viewport (ohne Filterung).")
+            .checkbox(&mut v.view.magnifier, t!("Pixel magnifier"))
+            .on_hover_text(t!("Magnifies the pixels around the mouse pointer in the viewport (without filtering)."))
             .changed();
         ui.separator();
         let s = &mut v.render_settings;
         ui.add_enabled_ui(v.supports_wireframe, |ui| {
-            if ui.radio(s.wireframe, "Wireframe").on_disabled_hover_text("GPU unterstützt kein Drahtgitter").clicked() {
+            if ui.radio(s.wireframe, t!("Wireframe")).on_disabled_hover_text(t!("GPU does not support wireframe")).clicked() {
                 s.wireframe = true;
                 changed = true;
                 close(ui, torn);
             }
         });
-        if ui.radio(!s.wireframe, "Schattiert").clicked() {
+        if ui.radio(!s.wireframe, t!("Shaded")).clicked() {
             s.wireframe = false;
             changed = true;
             close(ui, torn);
         }
         ui.separator();
-        self.submenu(ui, "Anzeigen", ViewPart::Show);
-        self.submenu(ui, "Auswählbar", ViewPart::Pick);
+        self.submenu(ui, t!("Show##menu"), ViewPart::Show);
+        self.submenu(ui, t!("Selectable"), ViewPart::Pick);
         ui.separator();
         let v = &mut self.panels.viewport;
-        changed |= ui.checkbox(&mut v.render_settings.show_grid, "Gitter").changed();
-        changed |= ui.checkbox(&mut v.show_polycount, "Polyanzahl").changed();
+        changed |= ui.checkbox(&mut v.render_settings.show_grid, t!("Grid")).changed();
+        changed |= ui.checkbox(&mut v.show_polycount, t!("Polygon count")).changed();
         let mut taa = false;
-        ui.add_enabled(false, egui::Checkbox::new(&mut taa, "TAA aktivieren"))
-            .on_disabled_hover_text("Better GE rendert ohne temporales Anti-Aliasing (MSAA ist fest aktiv).");
+        ui.add_enabled(false, egui::Checkbox::new(&mut taa, t!("Enable TAA")))
+            .on_disabled_hover_text(t!("Better GE renders without temporal anti-aliasing (MSAA is always active)."));
         ui.separator();
-        self.submenu(ui, "Profil", ViewPart::Profile);
-        self.submenu(ui, "Debug", ViewPart::Debug);
+        self.submenu(ui, t!("Profile"), ViewPart::Profile);
+        self.submenu(ui, t!("Debug"), ViewPart::Debug);
         let v = &mut self.panels.viewport;
         let soft = v.render_settings.soft_shadows;
         if ui
-            .button(format!("{}Weiche Schatten umschalten", if soft { "✔ " } else { "" }))
-            .on_hover_text(if soft { "Aktuell: weiche Schatten (PCF)" } else { "Aktuell: harte Schatten" })
+            .button(t!("{}Toggle soft shadows", if soft { "✔ " } else { "" }))
+            .on_hover_text(if soft { t!("Currently: soft shadows (PCF)") } else { t!("Currently: hard shadows") })
             .clicked()
         {
             v.render_settings.soft_shadows = !soft;
@@ -279,23 +279,23 @@ impl App {
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for n in cameras {
                     let name = open.map.name(n);
-                    if ui.radio(active == Some(n), name).on_hover_text("Durch diese Kamera schauen (wählt sie aus).").clicked() {
+                    if ui.radio(active == Some(n), name).on_hover_text(t!("Look through this camera (selects it).")).clicked() {
                         open.map.selection.set([n]);
                         close(ui, torn);
                     }
                 }
             });
             ui.separator();
-            if ui.button(format!("{} Kamera aus aktueller Ansicht erstellen", icons::VIDEO_CAMERA)).clicked() {
+            if ui.button(t!("{} Create camera from current view", icons::VIDEO_CAMERA)).clicked() {
                 if let Err(e) = create_camera(&mut open.map, self.panels.viewport.camera) {
-                    tracing::error!("Kamera erstellen: {e}");
+                    tracing::error!("{}", t!("Create camera: {e}"));
                 }
                 close(ui, torn);
             }
         } else {
-            ui.label(RichText::new("Keine Map geladen").weak());
+            ui.label(RichText::new(t!("No map loaded")).weak());
         }
-        if ui.button(format!("{} Kamera zurücksetzen", icons::CROSSHAIR)).clicked() {
+        if ui.button(t!("{} Reset camera", icons::CROSSHAIR)).clicked() {
             self.panels.viewport.camera = EditorCamera::default();
             close(ui, torn);
         }
@@ -305,32 +305,32 @@ impl App {
         let v = &mut self.panels.viewport;
         let sh = &mut v.view.show;
         let mut changed = false;
-        changed |= ui.checkbox(&mut sh.lights, "Lichter").on_hover_text("Lichtform: Punktlicht = Kugel (range), Spot = Kegel (coneAngle), Richtungslicht = Pfeile.").changed();
-        changed |= ui.checkbox(&mut sh.audio, "Audio Quelle").on_hover_text("Symbol und Reichweite (range) der Audioquellen.").changed();
+        changed |= ui.checkbox(&mut sh.lights, t!("Lights")).on_hover_text(t!("Light shape: point light = sphere (range), spot = cone (coneAngle), directional light = arrows.")).changed();
+        changed |= ui.checkbox(&mut sh.audio, t!("Audio source")).on_hover_text(t!("Symbol and range of the audio sources.")).changed();
         changed |= ui
-            .checkbox(&mut sh.physics, "Physik")
-            .on_hover_text(format!("Kollisionsformen im Umkreis von {} m als Drahtgitter, wie sie das Spiel verwendet: Dreiecke bei statischen Körpern, sonst die konvexe Hülle.", crate::physics_view::RADIUS))
+            .checkbox(&mut sh.physics, t!("Physics"))
+            .on_hover_text(t!("Collision shapes within {} m as wireframe, as the game uses them: triangles for static bodies, otherwise the convex hull.", crate::physics_view::RADIUS))
             .changed();
-        self.submenu(ui, "Physikalische Auswahl", ViewPart::Physics);
+        self.submenu(ui, t!("Physics selection"), ViewPart::Physics);
         let v = &mut self.panels.viewport;
         let sh = &mut v.view.show;
-        changed |= ui.checkbox(&mut sh.bounding_volumes, "Form BVs").on_hover_text("Bounding-Kugeln der ausgewählten Shapes.").changed();
-        changed |= ui.checkbox(&mut sh.cameras, "Kameras").changed();
-        changed |= ui.checkbox(&mut sh.bones, "Bones").on_hover_text("Gelenke der Skins als Knochen-Symbol mit Linie zum Eltern-Bone.").changed();
-        changed |= ui.checkbox(&mut sh.nav_meshes, "Navigation Meshes").on_hover_text("Polygone aller Navigationsmeshes. Das ausgewählte ist immer zu sehen.").changed();
-        unavailable(ui, "Dynamik");
-        changed |= ui.checkbox(&mut sh.selected, "Ausgewählt").on_hover_text("Auswahl im Viewport hervorheben.").changed();
-        unavailable(ui, "Occluders");
-        changed |= ui.checkbox(&mut v.render_settings.show_foliage, "Foliage").changed();
+        changed |= ui.checkbox(&mut sh.bounding_volumes, t!("Shape BVs")).on_hover_text(t!("Bounding spheres of the selected shapes.")).changed();
+        changed |= ui.checkbox(&mut sh.cameras, t!("Cameras")).changed();
+        changed |= ui.checkbox(&mut sh.bones, t!("Bones")).on_hover_text(t!("Joints of the skins as bone symbols with a line to the parent bone.")).changed();
+        changed |= ui.checkbox(&mut sh.nav_meshes, t!("Navigation Meshes")).on_hover_text(t!("Polygons of all navigation meshes. The selected one is always visible.")).changed();
+        unavailable(ui, t!("Dynamics"));
+        changed |= ui.checkbox(&mut sh.selected, t!("Selected")).on_hover_text(t!("Highlight the selection in the viewport.")).changed();
+        unavailable(ui, t!("Occluders"));
+        changed |= ui.checkbox(&mut v.render_settings.show_foliage, t!("Foliage")).changed();
         let sh = &mut v.view.show;
-        changed |= ui.checkbox(&mut sh.spline_cvs, "Spline-Kontrollpunkte").changed();
-        changed |= ui.checkbox(&mut sh.spline_eps, "Spline Edit Points").changed();
-        changed |= ui.checkbox(&mut sh.notes, "Notizen").changed();
+        changed |= ui.checkbox(&mut sh.spline_cvs, t!("Spline control points")).changed();
+        changed |= ui.checkbox(&mut sh.spline_eps, t!("Spline Edit Points")).changed();
+        changed |= ui.checkbox(&mut sh.notes, t!("Notes")).changed();
         changed |= ui
-            .add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut sh.terrain_wireframe, "Terrain Drahtgitter"))
-            .on_disabled_hover_text("GPU unterstützt kein Drahtgitter")
+            .add_enabled(v.supports_wireframe, egui::Checkbox::new(&mut sh.terrain_wireframe, t!("Terrain wireframe")))
+            .on_disabled_hover_text(t!("GPU does not support wireframe"))
             .changed();
-        changed |= ui.checkbox(&mut sh.terrain_decals, "Terrain-Decals").changed();
+        changed |= ui.checkbox(&mut sh.terrain_decals, t!("Terrain decals")).changed();
         changed
     }
 
@@ -340,10 +340,10 @@ impl App {
         let p = &mut sh.physics_parts;
         let mut all = None;
         ui.horizontal(|ui| {
-            if ui.button("Alle aktivieren").clicked() {
+            if ui.button(t!("Enable all")).clicked() {
                 all = Some(true);
             }
-            if ui.button("Alle deaktivieren").clicked() {
+            if ui.button(t!("Disable all")).clicked() {
                 all = Some(false);
             }
         });
@@ -351,23 +351,23 @@ impl App {
             *p = crate::view_options::PhysicsFlags { frames: on, aabbs: on, centers_of_mass: on, statics: on, dynamics: on, kinematics: on, triggers: on, on_top: p.on_top };
         }
         ui.separator();
-        ui.checkbox(&mut p.frames, "Frames").on_hover_text("Lokale Achsen der Körper (X rot, Y grün, Z blau).");
-        ui.checkbox(&mut p.aabbs, "Aabbs").on_hover_text("Achsenparallele Hüllquader.");
-        ui.checkbox(&mut p.centers_of_mass, "Massenmittelpunkt").on_hover_text("Schwerpunkt der konvexen Hülle.");
+        ui.checkbox(&mut p.frames, t!("Frames")).on_hover_text(t!("Local axes of the bodies (X red, Y green, Z blue)."));
+        ui.checkbox(&mut p.aabbs, t!("Aabbs")).on_hover_text(t!("Axis-aligned bounding boxes."));
+        ui.checkbox(&mut p.centers_of_mass, t!("Center of mass")).on_hover_text(t!("Center of mass of the convex hull."));
         ui.separator();
         for (on, label, color) in [
-            (&mut p.statics, "Statisch", crate::physics_view::STATIC),
-            (&mut p.dynamics, "Dynamisch", crate::physics_view::DYNAMIC),
-            (&mut p.kinematics, "Kinematisch", crate::physics_view::KINEMATIC),
-            (&mut p.triggers, "Trigger", crate::physics_view::TRIGGER),
+            (&mut p.statics, t!("Static"), crate::physics_view::STATIC),
+            (&mut p.dynamics, t!("Dynamic"), crate::physics_view::DYNAMIC),
+            (&mut p.kinematics, t!("Kinematic"), crate::physics_view::KINEMATIC),
+            (&mut p.triggers, t!("Trigger"), crate::physics_view::TRIGGER),
         ] {
             ui.horizontal(|ui| {
-                ui.checkbox(on, format!("Kollisionsgeometrie {label}"));
+                ui.checkbox(on, t!("Collision geometry {label}"));
                 ui.label(RichText::new(icons::SQUARE).color(egui::Rgba::from_rgb(color[0], color[1], color[2])));
             });
         }
         ui.separator();
-        ui.checkbox(&mut p.on_top, "Tiefentest deaktivieren").on_hover_text("Verdeckte Kollisionen durch alles hindurch zeigen.");
+        ui.checkbox(&mut p.on_top, t!("Disable depth test")).on_hover_text(t!("Show hidden collisions through everything."));
         // Etwas auszuwählen, ohne dass etwas erscheint, wäre verwirrend.
         sh.physics |= before.physics_parts != sh.physics_parts && all != Some(false);
         before != *sh
@@ -376,18 +376,18 @@ impl App {
     fn view_pick(&mut self, ui: &mut egui::Ui) -> bool {
         let p = &mut self.panels.viewport.view.pick;
         let mut changed = false;
-        changed |= ui.checkbox(&mut p.lights, "Lichter").changed();
-        changed |= ui.checkbox(&mut p.audio, "Audio Quelle").changed();
-        changed |= ui.checkbox(&mut p.cameras, "Kameras").changed();
-        changed |= ui.checkbox(&mut p.splines, "Splines").on_hover_text("Klick auf die Kurve wählt die Spline.").changed();
-        changed |= ui.checkbox(&mut p.spline_cvs, "Spline-Kontrollpunkte").changed();
-        changed |= ui.checkbox(&mut p.spline_eps, "Spline Edit Points").changed();
-        changed |= ui.checkbox(&mut p.terrains, "Terrains").changed();
-        changed |= ui.checkbox(&mut p.meshes, "Meshes").changed();
-        changed |= ui.checkbox(&mut p.notes, "Notizen").changed();
-        changed |= ui.checkbox(&mut p.non_renderable, "Nicht darstellbar").on_hover_text("nonRenderable-Shapes (z. B. Kollisionen) per Klick auswählbar.").changed();
-        changed |= ui.checkbox(&mut p.bones, "Einzelne Gewichtsknoten").on_hover_text("Bone-Symbole im Viewport anklickbar.").changed();
-        changed |= ui.checkbox(&mut p.terrain_decals, "Terrain-Decals").changed();
+        changed |= ui.checkbox(&mut p.lights, t!("Lights")).changed();
+        changed |= ui.checkbox(&mut p.audio, t!("Audio source")).changed();
+        changed |= ui.checkbox(&mut p.cameras, t!("Cameras")).changed();
+        changed |= ui.checkbox(&mut p.splines, t!("Splines")).on_hover_text(t!("Clicking the curve selects the spline.")).changed();
+        changed |= ui.checkbox(&mut p.spline_cvs, t!("Spline control points")).changed();
+        changed |= ui.checkbox(&mut p.spline_eps, t!("Spline Edit Points")).changed();
+        changed |= ui.checkbox(&mut p.terrains, t!("Terrains")).changed();
+        changed |= ui.checkbox(&mut p.meshes, t!("Meshes")).changed();
+        changed |= ui.checkbox(&mut p.notes, t!("Notes")).changed();
+        changed |= ui.checkbox(&mut p.non_renderable, t!("Not renderable")).on_hover_text(t!("nonRenderable shapes (e.g. collisions) selectable by click.")).changed();
+        changed |= ui.checkbox(&mut p.bones, t!("Single weight nodes")).on_hover_text(t!("Bone symbols clickable in the viewport.")).changed();
+        changed |= ui.checkbox(&mut p.terrain_decals, t!("Terrain decals")).changed();
         if !(p.lights || p.audio || p.cameras) {
             // nichts weiter: Symbole bleiben sichtbar, sind aber nicht klickbar
         }
@@ -398,7 +398,7 @@ impl App {
         self.sync_config();
         let current = self.config.active_profile();
         if current == QualityProfile::Custom {
-            ui.label(RichText::new("Aktuell: benutzerdefiniert").weak());
+            ui.label(RichText::new(t!("Currently: custom")).weak());
         }
         for p in QualityProfile::ALL {
             if ui.radio(current == p, p.label()).clicked() {
@@ -420,7 +420,7 @@ impl App {
         if self.config.texture_max_size != before {
             self.reload_textures(Some(self.config.texture_max_size));
         }
-        tracing::info!("Qualitätsprofil: {}", p.label());
+        tracing::info!("{}", t!("Quality profile: {}", p.label()));
     }
 }
 

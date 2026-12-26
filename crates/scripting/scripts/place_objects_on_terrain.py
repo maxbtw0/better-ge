@@ -1,9 +1,9 @@
 # Name: Place Objects on Terrain
-# Description: Setzt alle ausgewählten Objekte auf die Terrainhöhe (nur die Y-Position ändert sich)
+# Description: Puts all selected objects at the terrain height (only the Y position changes)
 #
-# Nachbau von GIANTS Editor scripts/map/terrain/placeObjectsOnTerrain.lua. Abweichung: Der Höhenversatz wird im
-# Raum des Elternteils gerechnet (GE: im Raum des Objekts selbst, ungenau bei gedrehten Objekten). Bei ungekipptem
-# Elternteil ändert sich wie in GE nur die Y-Komponente der Translation.
+# Rebuild of GIANTS Editor scripts/map/terrain/placeObjectsOnTerrain.lua. Difference: the height offset is calculated
+# in the space of the parent (GE: in the space of the object itself, inaccurate for rotated objects). With an untilted
+# parent only the Y component of the translation changes, as in the GE.
 
 import betterGE as ge
 
@@ -11,14 +11,14 @@ import betterGE as ge
 def main():
     selection = ge.getSelected()
     if not selection:
-        print("Objekte zum Platzieren auswählen")
+        print("Select objects to place")
         return
     if not ge.hasTerrain():
-        print("Kein Terrain geladen")
+        print("No terrain loaded")
         return
 
     placed = unchanged = outside = 0
-    # Eltern vor Kindern, damit ein Kind nach dem Verschieben seines Elternteils auf dem Terrain landet.
+    # Parents before children, so that a child ends up on the terrain after its parent was moved.
     for node in ge.sortByHierarchy(selection):
         if ge.getType(node) == "TerrainTransformGroup":
             continue
@@ -32,7 +32,7 @@ def main():
             unchanged += 1
             continue
         dx, dy_local, dz = ge.worldDirectionToLocal(ge.getParent(node), 0.0, dy, 0.0)
-        # Rundungsrauschen nicht in x/z schreiben.
+        # Do not write rounding noise into x/z.
         eps = abs(dy) * 1e-6
         dx = 0.0 if abs(dx) <= eps else dx
         dz = 0.0 if abs(dz) <= eps else dz
@@ -40,11 +40,11 @@ def main():
         ge.setTranslation(node, tx + dx, ty + dy_local, tz + dz)
         placed += 1
 
-    msg = f"{placed} Objekt(e) platziert"
+    msg = f"{placed} object(s) placed"
     if unchanged:
-        msg += f", {unchanged} lagen bereits auf dem Terrain"
+        msg += f", {unchanged} already on the terrain"
     if outside:
-        msg += f", {outside} außerhalb des Terrains"
+        msg += f", {outside} outside the terrain"
     print(msg)
 
 

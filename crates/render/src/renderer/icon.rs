@@ -428,7 +428,7 @@ impl SceneRenderer {
         let mut pixels = Vec::with_capacity((size * size) as usize);
         let done = device.poll(wgpu::PollType::wait_indefinitely()).is_ok() && rx.try_recv() == Ok(true);
         if !done {
-            tracing::error!("Icon nicht von der Grafikkarte zurückgelesen");
+            tracing::error!("{}", t!("Icon not read back from the graphics card"));
         } else {
             let half = |b: &[u8]| half::f16::from_le_bytes([b[0], b[1]]).to_f32();
             pixels.extend(slice.get_mapped_range().chunks_exact(8).map(|p| [half(p), half(&p[2..]), half(&p[4..]), half(&p[6..])]));

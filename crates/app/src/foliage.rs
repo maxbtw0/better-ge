@@ -48,7 +48,7 @@ pub fn node_at(doc: &MapDocument, path: &[u32]) -> Option<NodeId> {
 pub fn load_density(path: &Path) -> Result<(u32, Vec<u16>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let gdm = terrain::Gdm::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let data = gdm.image.to_u16().ok_or_else(|| format!("{}: mehr als 16 Kanäle", path.display()))?;
+    let data = gdm.image.to_u16().ok_or_else(|| t!("{}: more than 16 channels", path.display()))?;
     Ok((gdm.size() as u32, data))
 }
 
@@ -79,14 +79,14 @@ pub fn load(fs: &FoliageSystem, paths: &PathConfig, densities: &HashMap<PathBuf,
         let density = match densities.get(&gdm).cloned().map_or_else(|| load_density(&gdm).map(|(size, data)| DensityMap { size, data: Arc::new(data), type_bits: ml.num_type_index_channels }), Ok) {
             Ok(d) => d,
             Err(e) => {
-                warnings.push(format!("Density Map {e}"));
+                warnings.push(t!("Density Map {e}"));
                 continue;
             }
         };
         let mut types = Vec::new();
         for ft in &ml.types {
             let Some(xml_path) = &ft.xml else {
-                warnings.push(format!("FoliageType {}: keine Datei", ft.name));
+                warnings.push(t!("FoliageType {}: no file", ft.name));
                 types.push(None);
                 continue;
             };
@@ -218,11 +218,11 @@ impl FoliageState {
             match rx.try_recv() {
                 Ok(l) => {
                     for w in &l.warnings {
-                        tracing::warn!("Foliage: {w}");
+                        tracing::warn!("{}", t!("Foliage: {w}"));
                     }
                     self.types = l.desc.layers.iter().map(|x| x.types.iter().flatten().count()).sum();
                     tracing::info!(
-                        "Foliage: {} Density Maps, {} Typen, {} Shape-Varianten, {} Shape-Dateien ({:.0} ms)",
+                        "{}", t!("Foliage: {} density maps, {} types, {} shape variants, {} shape files ({:.0} ms)",
                         l.desc.layers.len(),
                         self.types,
                         l.sources.len(),
@@ -233,7 +233,7 @@ impl FoliageState {
                             f.len()
                         },
                         l.ms
-                    );
+                    ));
                     self.files = l.sources.iter().map(|s| refs.request(&s.file)).collect();
                     self.done = vec![false; l.sources.len()];
                     self.groups = l.desc.groups.clone();

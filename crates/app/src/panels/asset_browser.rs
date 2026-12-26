@@ -56,17 +56,17 @@ impl Source {
 
     fn label(self) -> &'static str {
         match self {
-            Source::Basegame => "Basegame",
-            Source::Mod => "Mod",
-            Source::Folder => "Ordner",
+            Source::Basegame => t!("Base game"),
+            Source::Mod => t!("Mod"),
+            Source::Folder => t!("Folder"),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Source::Basegame => "Alles, was man im Spiel kaufen kann, und die Props und Gebäude der Basegame-Karten",
-            Source::Mod => "Prefabs, Placeables und alle übrigen i3ds im Ordner der geöffneten Map",
-            Source::Folder => "Dein eigener Asset-Ordner für alle Maps. Unterordner werden zu Kategorien.",
+            Source::Basegame => t!("Everything you can buy in the game, plus the props and buildings of the base game maps"),
+            Source::Mod => t!("Prefabs, placeables and all other i3ds in the folder of the open map"),
+            Source::Folder => t!("Your own asset folder for all maps. Subfolders become categories."),
         }
     }
 }
@@ -155,6 +155,13 @@ pub struct AssetBrowserState {
 impl AssetBrowserState {
     pub fn with_settings(settings: AssetSettings) -> Self {
         Self { settings, ..Default::default() }
+    }
+
+    /// Kategorien und Namen gibt es je Sprache: Listen neu einlesen.
+    pub fn language_changed(&mut self) {
+        self.lists = Default::default();
+        self.places = Default::default();
+        self.expanded.clear();
     }
 
     #[cfg(test)]
@@ -264,7 +271,7 @@ pub fn viewport_drop(ui: &egui::Ui, slot: &mut AssetDrop, o: &mut OpenMap, view:
     let Some(drag) = slot.drag.take() else { return };
     slot.result = Some(match drag.target {
         Some(point) => insert(o, &drag.asset, drag.reference, point),
-        None => Err("Unter der Maus liegt keine Oberfläche".into()),
+        None => Err(t!("There is no surface under the mouse").into()),
     });
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
@@ -298,11 +305,11 @@ pub fn paint_drop(ui: &egui::Ui, slot: &AssetDrop, view: &View, theme: &Theme) {
 
 fn insert(o: &mut OpenMap, asset: &Asset, reference: bool, point: Vec3) -> Result<String, String> {
     if o.map.in_transaction() {
-        return Err("Laufende Bearbeitung zuerst abschließen".into());
+        return Err(t!("Finish the current edit first").into());
     }
     match o.map.insert_asset(&asset.file, asset.node.as_deref(), reference, point) {
-        Ok(_) => Ok(format!("{} eingefügt", asset.name)),
-        Err(e) => Err(format!("{} nicht eingefügt: {e}", asset.name)),
+        Ok(_) => Ok(t!("{} inserted", asset.name)),
+        Err(e) => Err(t!("{} not inserted: {e}", asset.name)),
     }
 }
 
@@ -407,7 +414,7 @@ fn sources(ui: &mut egui::Ui, st: &mut AssetBrowserState, theme: &Theme) {
         ui.spacing_mut().item_spacing.y = 1.0;
         let current = st.places[st.source as usize].clone();
         let mut chosen = None;
-        if row(ui, "Alle", st.shown.total, 0, None, current.0.is_empty(), theme).0 {
+        if row(ui, t!("All"), st.shown.total, 0, None, current.0.is_empty(), theme).0 {
             chosen = Some(Place::default());
         }
         for (category, (count, groups)) in &st.shown.tree {
@@ -465,7 +472,7 @@ fn elided(ui: &egui::Ui, text: &str, font: &egui::FontId, color: egui::Color32, 
 fn header(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&OpenMap>) {
     let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if st.source != Source::Basegame && ui.button(icons::ARROWS_CLOCKWISE).on_hover_text("Ordner und Vorschaubilder neu einlesen").clicked() {
+        if st.source != Source::Basegame && ui.button(icons::ARROWS_CLOCKWISE).on_hover_text(t!("Read folder and thumbnails again")).clicked() {
             st.refresh = true;
         }
         let folder = match st.source {
@@ -474,20 +481,20 @@ fn header(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&OpenMap>)
             Source::Folder => Some(st.settings.folder.clone()),
         };
         if let Some(folder) = folder {
-            if ui.button(icons::FOLDER_OPEN).on_hover_text(format!("Im Explorer öffnen\n{}", folder.display())).clicked() {
+            if ui.button(icons::FOLDER_OPEN).on_hover_text(t!("Open in Explorer\n{}", folder.display())).clicked() {
                 if let Err(e) = open_folder(&folder) {
                     st.status.fail(format!("{}: {e}", folder.display()));
                 }
             }
         }
-        if st.source == Source::Folder && ui.button(format!("{} Ordner wählen…", icons::FOLDER)).on_hover_text(st.settings.folder.display().to_string()).clicked() {
-            let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title("Asset-Ordner wählen"), &st.settings.folder);
+        if st.source == Source::Folder && ui.button(t!("{} Choose folder…", icons::FOLDER)).on_hover_text(st.settings.folder.display().to_string()).clicked() {
+            let dialog = crate::file_dialog::with_dir(crate::file_dialog::FileDialog::new().set_title(t!("Choose asset folder")), &st.settings.folder);
             if let Some(dir) = dialog.pick_folder() {
                 st.settings.folder = dir;
                 st.settings_changed = true;
             }
         }
-        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(format!("{} Suchen, z. B. Bank, Zaun oder Fendt", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(t!("{} Search, e.g. bench, fence or Fendt", icons::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
     });
 }
 
@@ -516,19 +523,19 @@ fn tiles(ui: &mut egui::Ui, st: &mut AssetBrowserState, slot: &mut AssetDrop, mu
         ui.vertical_centered(|ui| {
             ui.add_space(24.0);
             let text = if listing.rx.is_some() {
-                "Wird eingelesen …"
+                t!("Reading …")
             } else if !assets.is_empty() {
-                "Nichts gefunden"
+                t!("Nothing found")
             } else {
                 match st.source {
-                    Source::Basegame => "Keine Spieldateien gefunden. Der Spielordner steht in den Einstellungen.",
-                    Source::Mod if listing.key.is_none() => "Speichere die Map zuerst. Dann erscheinen hier die i3ds aus ihrem Ordner.",
-                    Source::Mod => "Im Mod liegt noch keine weitere i3d. „Auswahl speichern…“ legt ein Prefab an.",
-                    Source::Folder => "Der Asset-Ordner ist leer. Lege i3ds hinein oder speichere eine Auswahl darin.",
+                    Source::Basegame => t!("No game files found. The game folder is set in the settings."),
+                    Source::Mod if listing.key.is_none() => t!("Save the map first. Then the i3ds from its folder appear here."),
+                    Source::Mod => t!("There are no other i3ds in the mod yet. “Save selection…” creates a prefab."),
+                    Source::Folder => t!("The asset folder is empty. Put i3ds into it or save a selection there."),
                 }
             };
             ui.label(RichText::new(text).color(theme.text_weak.c()));
-            if st.shown.total > 0 && !place.0.is_empty() && ui.button(format!("{} Treffer in allen Kategorien zeigen", st.shown.total)).clicked() {
+            if st.shown.total > 0 && !place.0.is_empty() && ui.button(t!("{} Show matches in all categories", st.shown.total)).clicked() {
                 *place = Place::default();
             }
         });
@@ -615,7 +622,7 @@ fn tile(ui: &mut egui::Ui, st: &mut AssetBrowserState, slot: &mut AssetDrop, ope
     }
     let place = if asset.group.is_empty() { asset.category.clone() } else { format!("{} › {}", asset.category, asset.group) };
     let resp = if slot.drag.is_none() {
-        resp.on_hover_text(format!("{}\n{place}\n{}\n\nIn die Szene ziehen oder doppelklicken", asset.name, paths.to_i3d_filename(Path::new(""), &asset.file)))
+        resp.on_hover_text(t!("{}\n{place}\n{}\n\nDrag into the scene or double-click", asset.name, paths.to_i3d_filename(Path::new(""), &asset.file)))
     } else {
         resp
     };
@@ -623,15 +630,15 @@ fn tile(ui: &mut egui::Ui, st: &mut AssetBrowserState, slot: &mut AssetDrop, ope
     let has_map = open.is_some();
     let mut chosen = insert_now;
     resp.context_menu(|ui| {
-        if ui.add_enabled(has_map, egui::Button::new(format!("{} In Bildmitte einfügen", icons::PLUS))).clicked() {
+        if ui.add_enabled(has_map, egui::Button::new(t!("{} Insert at view center", icons::PLUS))).clicked() {
             chosen = true;
             ui.close();
         }
-        if ui.button(format!("{} Pfad kopieren", icons::COPY)).clicked() {
+        if ui.button(t!("{} Copy path", icons::COPY)).clicked() {
             ui.ctx().copy_text(paths.to_i3d_filename(Path::new(""), &asset.file));
             ui.close();
         }
-        if ui.button(format!("{} Im Explorer zeigen", icons::FOLDER_OPEN)).clicked() {
+        if ui.button(t!("{} Show in Explorer", icons::FOLDER_OPEN)).clicked() {
             if let Err(e) = open_folder(asset.file.parent().unwrap_or(Path::new(""))) {
                 st.status.fail(e.to_string());
             }
@@ -678,16 +685,16 @@ fn footer(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&mut OpenM
     let height = ui.spacing().interact_size.y;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let selected = st.selected.as_ref().and_then(|id| st.lists[st.source as usize].assets.iter().find(|a| &a.id() == id)).cloned();
-        let button = theme.primary_button("Einfügen").min_size(vec2(FOOTER_BUTTON, 0.0));
+        let button = theme.primary_button(t!("Insert")).min_size(vec2(FOOTER_BUTTON, 0.0));
         let clicked = ui
             .add_enabled(selected.is_some() && open.is_some(), button)
-            .on_hover_text("In der Mitte des Viewports einfügen. An eine bestimmte Stelle kommt es durch Ziehen.")
+            .on_hover_text(t!("Insert in the middle of the viewport. Drag it to place it at a specific spot."))
             .clicked();
         let has_selection = open.as_ref().is_some_and(|o| !o.map.selection.is_empty());
         let save = ui
-            .add_enabled(has_selection, egui::Button::new("Auswahl speichern…").min_size(vec2(FOOTER_BUTTON, 0.0)))
-            .on_hover_text("Ausgewählte Objekte als Prefab im Mod oder im Asset-Ordner speichern")
-            .on_disabled_hover_text("Zuerst Objekte in der Szene auswählen")
+            .add_enabled(has_selection, egui::Button::new(t!("Save selection…")).min_size(vec2(FOOTER_BUTTON, 0.0)))
+            .on_hover_text(t!("Save selected objects as a prefab in the mod or in the asset folder"))
+            .on_disabled_hover_text(t!("Select objects in the scene first"))
             .clicked();
         if let Some(o) = open {
             if let (true, Some(asset)) = (clicked, &selected) {
@@ -698,12 +705,12 @@ fn footer(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&mut OpenM
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let hint = "Ein: Die Map verweist auf die Datei, Änderungen daran wirken überall. Aus: Die Objekte werden in die Map kopiert und sind dort bearbeitbar.";
-            if ui.checkbox(&mut st.settings.reference, "Als Referenz").on_hover_text(hint).changed() {
+            let hint = t!("On: the map links to the file, changes to it apply everywhere. Off: the objects are copied into the map and can be edited there.");
+            if ui.checkbox(&mut st.settings.reference, t!("As reference")).on_hover_text(hint).changed() {
                 st.settings_changed = true;
             }
             ui.add_space(8.0);
-            let count = format!("{} Asset(s)", st.shown.tiles.len());
+            let count = t!("{} Asset(s)", st.shown.tiles.len());
             st.status.show_in_footer(ui, theme, &count);
         });
     });
@@ -724,16 +731,16 @@ fn save_selection(st: &mut AssetBrowserState, o: &OpenMap) {
         return;
     }
     let name: String = map.name(first).chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let dialog = crate::file_dialog::FileDialog::new().set_title("Auswahl als Asset speichern").add_filter("I3D", &["i3d"]).set_file_name(format!("{name}.i3d"));
+    let dialog = crate::file_dialog::FileDialog::new().set_title(t!("Save selection as asset")).add_filter("I3D", &["i3d"]).set_file_name(format!("{name}.i3d"));
     let Some(file) = crate::file_dialog::with_dir(dialog, &dir).save_file() else { return };
     match map.save_asset(&nodes, &file) {
         Ok(saved) => {
-            st.status.ok(format!("{} Objekt(e) gespeichert: {}", nodes.len(), saved.display()));
+            st.status.ok(t!("{} object(s) saved: {}", nodes.len(), saved.display()));
             st.source = if project.is_some_and(|p| scene::paths::contains(&p, &saved)) { Source::Mod } else { Source::Folder };
             st.selected = None;
             st.refresh = true;
         }
-        Err(e) => st.status.fail(format!("Nicht gespeichert: {e}")),
+        Err(e) => st.status.fail(t!("Not saved: {e}")),
     }
 }
 

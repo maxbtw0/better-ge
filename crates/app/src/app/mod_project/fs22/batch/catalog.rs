@@ -11,7 +11,7 @@ use std::sync::{
     Arc,
 };
 
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 struct Stamp {
     format: u32,
@@ -66,6 +66,7 @@ pub(super) struct Catalog {
     #[serde(skip)]
     pub rules: rules::Database,
     files: BTreeSet<String>,
+    // English names, translated only for display.
     groups: BTreeMap<String, BTreeSet<String>>,
     pub sounds: BTreeSet<String>,
     pub brands: BTreeSet<String>,
@@ -81,7 +82,7 @@ struct Progress {
 impl Progress {
     fn step(&self) -> Result<()> {
         if self.cancel.load(Ordering::Relaxed) {
-            return Err("Abgebrochen".into());
+            return Err(t!("Cancelled").into());
         }
         self.count.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -103,14 +104,14 @@ impl Catalog {
         let root = doc.tag(doc.root());
         let kind = doc.get_raw(doc.root(), "type").unwrap_or("");
         let group = match root {
-            "vehicle" => Some("Fahrzeuge"),
-            "placeable" => Some("Gebäude"),
-            "wheel" => Some("Räder"),
-            "light" | "beaconLight" => Some("Leuchten"),
-            "topArm" => Some("Oberlenker"),
-            "powerTakeOff" => Some("Gelenkwellen"),
-            "CustomShader" => Some("Shader"),
-            "sounds" => Some("Soundsets"),
+            "vehicle" => Some(i18n::tn!("Vehicles")),
+            "placeable" => Some(i18n::tn!("Building")),
+            "wheel" => Some(i18n::tn!("Wheels")),
+            "light" | "beaconLight" => Some(i18n::tn!("Lights##fs22")),
+            "topArm" => Some(i18n::tn!("Top links")),
+            "powerTakeOff" => Some(i18n::tn!("PTO shafts")),
+            "CustomShader" => Some(i18n::tn!("Shaders")),
+            "sounds" => Some(i18n::tn!("Sound sets")),
             _ => None,
         };
         if let Some(group) = group {
@@ -121,9 +122,9 @@ impl Catalog {
             if !kind.is_empty() {
                 self.add(
                     if root == "vehicle" {
-                        "Fahrzeugtypen"
+                        i18n::tn!("Vehicle types")
                     } else {
-                        "Gebäudetypen"
+                        i18n::tn!("Building types")
                     },
                     kind,
                 );
@@ -132,7 +133,7 @@ impl Catalog {
                 for n in doc.children(store) {
                     if doc.tag(n) == "category" {
                         if let Some(v) = value(doc, n) {
-                            self.add("Shop-Kategorien", &v);
+                            self.add(i18n::tn!("Shop categories"), &v);
                         }
                     }
                 }
@@ -145,26 +146,26 @@ impl Catalog {
                 match (root, tag) {
                     ("soundTemplates", "template") => {
                         self.sounds.insert(name.into());
-                        self.add("Soundvorlagen", name);
+                        self.add(i18n::tn!("Sound templates"), name);
                     }
                     ("templates", "template") if path.ends_with("aterialTemplates.xml") => {
-                        self.add("Materialvorlagen", &format!("{name}  {path}"));
+                        self.add(i18n::tn!("Material templates"), &format!("{name}  {path}"));
                         if path == "shared/brandMaterialTemplates.xml" {
                             self.brands.insert(name.into());
                         }
                     }
                     ("CustomShader", "Variation") => {
-                        self.add("Shader-Varianten", &format!("{name}  {path}"))
+                        self.add(i18n::tn!("Shader variations"), &format!("{name}  {path}"))
                     }
                     ("CustomShader", "Parameter") => {
-                        self.add("Shader-Parameter", &format!("{name}  {path}"));
+                        self.add(i18n::tn!("Shader parameters"), &format!("{name}  {path}"));
                         if let Some(size) = doc
                             .get_raw(n, "arraySize")
                             .and_then(|v| v.parse::<usize>().ok())
                             .filter(|&v| v <= 4096)
                         {
                             for i in 0..size {
-                                self.add("Shader-Parameter", &format!("{name}{i}  {path}"));
+                                self.add(i18n::tn!("Shader parameters"), &format!("{name}{i}  {path}"));
                             }
                         }
                     }
@@ -191,9 +192,9 @@ impl Catalog {
                 } else {
                     format!("{root}…{parent}.{tag}")
                 };
-                self.add("XML-Elemente", &key);
+                self.add(i18n::tn!("XML elements"), &key);
                 for (attr, _) in doc.attrs(n) {
-                    self.add("XML-Attribute", &format!("{key}#{attr}"));
+                    self.add(i18n::tn!("XML attributes"), &format!("{key}#{attr}"));
                 }
             }
         }
@@ -216,14 +217,14 @@ impl Catalog {
                 return Ok(());
             }
             if bytes.len() > 16 * 1024 * 1024 {
-                return Err("I3D-Kopf zu groß".into());
+                return Err(t!("I3D header too large").into());
             }
         }
         bytes.extend_from_slice(b"</i3D>");
         let doc = Document::from_bytes(&bytes)?;
         for n in doc.iter_tag("Material") {
             if let Some(name) = doc.get_raw(n, "name") {
-                self.add("I3D-Materialien", &format!("{name}  {path}"));
+                self.add(i18n::tn!("I3D materials"), &format!("{name}  {path}"));
             }
         }
         Ok(())
@@ -249,12 +250,12 @@ impl Catalog {
             self.files.insert(path.clone());
             let lower = path.to_ascii_lowercase();
             for (prefix, group) in [
-                ("shared/wheels/tires/", "Reifen"),
-                ("shared/wheels/rims/", "Felgen"),
-                ("shared/wheels/hubs/", "Radnaben"),
-                ("shared/assets/upperlinks/", "Oberlenker-Dateien"),
-                ("shared/assets/lights/", "Lichtdateien"),
-                ("shared/assets/powertakeoffs/", "Gelenkwellen-Dateien"),
+                ("shared/wheels/tires/", i18n::tn!("Tires")),
+                ("shared/wheels/rims/", i18n::tn!("Rims")),
+                ("shared/wheels/hubs/", i18n::tn!("Hubs")),
+                ("shared/assets/upperlinks/", i18n::tn!("Top link files")),
+                ("shared/assets/lights/", i18n::tn!("Light files")),
+                ("shared/assets/powertakeoffs/", i18n::tn!("PTO shaft files")),
             ] {
                 if lower.starts_with(prefix) {
                     self.add(group, &path);
@@ -264,7 +265,7 @@ impl Catalog {
                 "xml" => read(&file).map(|doc| self.xml(&path, &doc)),
                 "i3d" => self.materials(&path, &file),
                 "gls" | "ogg" | "wav" => {
-                    self.add("Audiodateien", &path);
+                    self.add(i18n::tn!("Audio files"), &path);
                     Ok(())
                 }
                 _ => Ok(()),
@@ -287,7 +288,7 @@ impl Catalog {
 }
 
 pub(super) fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    fs::create_dir_all(path.parent().ok_or("Cache-Pfad fehlt")?)?;
+    fs::create_dir_all(path.parent().ok_or(t!("Cache path missing"))?)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&tmp)?;
     let result = (|| -> Result<()> {
@@ -313,7 +314,7 @@ fn load(
         if let Some(bytes) = cache.and_then(|p| fs::read(p).ok()) {
             if let Ok((saved, index)) = serde_json::from_slice::<(Stamp, Catalog)>(&bytes) {
                 if saved == id {
-                    return Ok((index, format!("{title} · aus Cache")));
+                    return Ok((index, t!("{title} · from cache")));
                 }
             }
         }
@@ -321,10 +322,10 @@ fn load(
     let mut index = Catalog::default();
     index.scan(data, data, progress)?;
     progress.step()?;
-    let mut status = format!("{title} · neu erfasst");
+    let mut status = t!("{title} · newly scanned");
     if let Some(path) = cache {
         if let Err(e) = save_json(path, &(&id, &index)) {
-            status.push_str(&format!(" · Cache nicht gespeichert – {e}"));
+            status.push_str(&t!(" · cache not saved – {e}"));
         }
     }
     Ok((index, status))
@@ -378,9 +379,8 @@ impl Panel {
     /// What the panel is reading right now.
     pub fn progress(&self) -> Option<String> {
         self.busy().then(|| {
-            format!(
-                "{} … {} Einträge geprüft",
-                if self.comparing.is_some() { "FS22 und FS25 werden verglichen" } else { "FS25-Katalog wird geladen" },
+            t!("{} … {} entries checked",
+                if self.comparing.is_some() { t!("Comparing FS22 and FS25") } else { t!("Loading FS25 catalog") },
                 self.progress.count.load(Ordering::Relaxed)
             )
         })
@@ -401,7 +401,7 @@ impl Panel {
                 .take()
                 .unwrap()
                 .join()
-                .unwrap_or_else(|_| Err("Katalogaufbau abgebrochen".into()))
+                .unwrap_or_else(|_| Err(t!("Catalog build cancelled").into()))
             {
                 Ok((index, status)) => {
                     self.index = Some(index);
@@ -410,7 +410,7 @@ impl Panel {
                     self.group.clear();
                 }
                 Err(e) => {
-                    self.status = format!("Katalog nicht verfügbar – {e}");
+                    self.status = t!("Catalog not available – {e}");
                     self.index = None;
                 }
             }
@@ -421,7 +421,7 @@ impl Panel {
                     .take()
                     .unwrap()
                     .join()
-                    .unwrap_or_else(|_| Err("Vergleich abgebrochen".into())),
+                    .unwrap_or_else(|_| Err(t!("Comparison cancelled").into())),
             );
             if let (Some(Ok(report)), Some(index)) = (&self.comparison, &mut self.index) {
                 Arc::make_mut(index).rules = report.rules.clone();
@@ -440,21 +440,20 @@ impl Panel {
         ui.horizontal_wrapped(|ui| {
             ui.label(&self.status);
             if let Some(index) = &self.index {
-                ui.label(format!(
-                    "· {} Dateien · {} Modelle",
+                ui.label(t!("· {} files · {} models",
                     index.files.len(),
                     index.models.len()
                 ));
                 if !index.failures.is_empty() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        format!("{} Lesefehler", index.failures.len()),
+                        t!("{} read errors", index.failures.len()),
                     );
                 }
             }
             if ui
-                .button("Neu erfassen")
-                .on_hover_text("Katalog aktualisieren und abgeleitete Regeln zurücksetzen.")
+                .button(t!("Scan again"))
+                .on_hover_text(t!("Update the catalog and reset derived rules."))
                 .clicked()
             {
                 self.start(data.to_owned(), old.to_owned(), true);
@@ -466,14 +465,14 @@ impl Panel {
         if !index.rules.entries.is_empty() {
             ui.label(index.rule_summary());
         }
-        if !self.busy() && ui.button("Mit FS22 vergleichen").on_hover_text("Vergleicht Modelle, I3D-Szenen und Soundsets, auch bei geänderten Modellpfaden. Geprüfte Regeln werden für künftige Konvertierungen gespeichert.").clicked(){
+        if !self.busy() && ui.button(t!("Compare with FS22")).on_hover_text(t!("Compares models, I3D scenes and sound sets, even if model paths have changed. Verified rules are saved for future conversions.")).clicked(){
             self.progress=Arc::new(Progress::default());
             let progress=self.progress.clone();
             let index=index.clone();
             let (old,data)=(old.to_owned(),data.to_owned());
             self.comparing=Some(std::thread::spawn(move||compare::run(&index,&old,&data,&progress).map(|mut report|{
                 if !progress.cancel.load(Ordering::Relaxed) {
-                    if let Err(e)=rules::persist(&data,&old,&report.rules){report.skipped.push(format!("Regelspeicher – {e}"));}
+                    if let Err(e)=rules::persist(&data,&old,&report.rules){report.skipped.push(t!("Rule storage – {e}"));}
                 }
                 report
             }).map_err(|e|e.to_string())));
@@ -486,8 +485,8 @@ impl Panel {
                 }
                 Ok(report) => {
                     ui.collapsing(report.summary(), |ui|{
-                        ui.label("Gleiche Änderung / vergleichbare Paare. Ab fünf einstimmigen Belegen sind geprüfte Sound- und Materialvorlagen sowie Shop-Kategorien automatisch nutzbar.");
-                        if ui.button("Vergleich kopieren").clicked(){ui.ctx().copy_text(report.text());}
+                        ui.label(t!("Same change / comparable pairs. With five or more unanimous examples, verified sound and material templates and shop categories are used automatically."));
+                        if ui.button(t!("Copy comparison")).clicked(){ui.ctx().copy_text(report.text());}
                         egui::ScrollArea::vertical().id_salt("comparison-results").max_height(140.0).show(ui,|ui|{
                             for line in report.rows.iter().chain(&report.skipped){ui.monospace(line);}
                         });
@@ -495,29 +494,29 @@ impl Panel {
                 }
             }
         }
-        ui.collapsing("Katalog durchsuchen", |ui| {
+        ui.collapsing(t!("Search catalog"), |ui| {
             let previous = self.group.clone();
             if self.group.is_empty() {
-                self.group = "Dateien".into();
+                self.group = "Files".into();
             }
             let mut changed = false;
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("catalog-group")
-                    .selected_text(&self.group)
+                    .selected_text(i18n::tr(&self.group))
                     .show_ui(ui, |ui| {
-                        for key in ["Dateien", "Lesefehler"]
+                        for key in [i18n::tn!("Files"), i18n::tn!("Read errors")]
                             .into_iter()
                             .chain(index.groups.keys().map(String::as_str))
                         {
-                            ui.selectable_value(&mut self.group, key.to_owned(), key);
+                            ui.selectable_value(&mut self.group, key.to_owned(), i18n::tr(key));
                         }
                     });
                 changed = ui
-                    .add(egui::TextEdit::singleline(&mut self.search).hint_text("Name oder Pfad"))
+                    .add(egui::TextEdit::singleline(&mut self.search).hint_text(t!("Name or path")))
                     .changed();
             });
             let values = index.groups.get(&self.group).unwrap_or(&index.files);
-            let errors = self.group == "Lesefehler";
+            let errors = self.group == "Read errors";
             if changed || previous != self.group {
                 let query = self.search.to_lowercase();
                 let all: Box<dyn Iterator<Item = &String> + '_> = if errors {
@@ -531,8 +530,7 @@ impl Panel {
                     .cloned()
                     .collect();
             }
-            ui.small(format!(
-                "{} Einträge · maximal 200 Treffer",
+            ui.small(t!("{} entries · at most 200 matches",
                 if errors {
                     index.failures.len()
                 } else {
@@ -580,25 +578,25 @@ mod tests {
         assert!(!panel.busy() && panel.index().is_none() && !cache.exists());
         let progress = Progress::default();
         let (first, _) = load(&data, Some(&cache), false, &progress)?;
-        assert!(first.groups["Shop-Kategorien"].contains("tractors"));
-        assert!(first.groups["Shader-Varianten"].contains("v1  shaders/test.xml"));
-        assert!(first.groups["I3D-Materialien"].contains("paint  vehicles/test.i3d"));
+        assert!(first.groups["Shop categories"].contains("tractors"));
+        assert!(first.groups["Shader variations"].contains("v1  shaders/test.xml"));
+        assert!(first.groups["I3D materials"].contains("paint  vehicles/test.i3d"));
         assert_eq!(first.siblings(Path::new("vehicles")).count(), 2);
         let hit = Progress::default();
         let (_, status) = load(&data, Some(&cache), false, &hit)?;
-        assert!(status.contains("aus Cache"), "{status}");
+        assert!(status.contains("from cache"), "{status}");
         assert_eq!(hit.count.load(Ordering::Relaxed), 0);
         fs::write(dir.join("VERSION"), "2")?;
         assert!(load(&data, Some(&cache), false, &progress)?
             .1
-            .contains("neu erfasst"));
+            .contains("newly scanned"));
         fs::write(&cache, b"{broken")?;
         assert!(load(&data, Some(&cache), false, &progress)?
             .1
-            .contains("neu erfasst"));
+            .contains("newly scanned"));
         assert!(load(&data, Some(&cache), true, &progress)?
             .1
-            .contains("neu erfasst"));
+            .contains("newly scanned"));
         progress.cancel.store(true, Ordering::Relaxed);
         assert!(load(&data, None, true, &progress).is_err());
         Ok(())
@@ -635,7 +633,7 @@ mod tests {
             start.elapsed(),
             fs::metadata(cache)?.len()
         );
-        assert!(status.contains("aus Cache"));
+        assert!(status.contains("from cache"));
         Ok(())
     }
 }

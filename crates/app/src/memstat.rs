@@ -33,9 +33,9 @@ impl std::fmt::Display for MemStats {
         let mb = |b: u64| b >> 20;
         write!(
             f,
-            "Arbeitssatz {} MiB, privat {} MiB, GPU belegt {} MiB / reserviert {} MiB (Staging {} MiB)",
+            "{}", t!("Working set {} MiB, private {} MiB, GPU used {} MiB / reserved {} MiB (staging {} MiB)",
             mb(self.working_set), mb(self.private), mb(self.gpu_used), mb(self.gpu_reserved), mb(self.staging)
-        )
+        ))
     }
 }
 

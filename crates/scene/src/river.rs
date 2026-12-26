@@ -97,7 +97,7 @@ impl River {
         let ok = [(self.width, 0.1, 1000.0), (self.step, 0.25, 100.0), (self.offset, -1000.0, 1000.0), (self.smoothing, 0.0, 1000.0), (self.speed, 0.0, 20.0), (self.waves, 0.1, 100.0)];
         match ok.iter().all(|(v, lo, hi)| (*lo..=*hi).contains(v)) {
             true => Ok(()),
-            false => Err(SceneError::Invalid("Einstellungen des Flusses liegen außerhalb des erlaubten Bereichs".into())),
+            false => Err(SceneError::Invalid(t!("Settings of the river are outside the allowed range").into())),
         }
     }
 
@@ -240,15 +240,15 @@ impl MapDocument {
     /// Erzeugt den Fluss entlang `spline` oder ersetzt ihn. Ein Undo-Schritt.
     pub fn set_river(&mut self, spline: NodeId, settings: &River, terrain: TerrainHeight) -> Result<RiverReport> {
         settings.check()?;
-        let s = self.spline(spline).ok_or_else(|| SceneError::Invalid("Kein Spline gewählt".into()))?;
+        let s = self.spline(spline).ok_or_else(|| SceneError::Invalid(t!("No spline chosen").into()))?;
         let world = self.world_matrix(spline).unwrap_or_default();
         let curve = Curve::of(s, |p| world.transform_point3(p));
         let length = curve.length();
         if !length.is_finite() || length < 0.1 {
-            return Err(SceneError::Invalid(format!("{} ist zu kurz für einen Fluss", self.name(spline))));
+            return Err(SceneError::Invalid(t!("{} is too short for a river", self.name(spline))));
         }
         let rows = rows(&curve, settings, terrain);
-        self.with_transaction("Fluss aus Spline", |m| {
+        self.with_transaction(t!("River from spline"), |m| {
             let old = m.river_settings(spline);
             let ids = m.river_ids();
             let id = match &old {
@@ -284,7 +284,7 @@ impl MapDocument {
     /// Entfernt den Fluss samt Meshes und Einstellungen; die Spline bleibt.
     pub fn delete_river(&mut self, spline: NodeId) -> Result<()> {
         let Some(r) = self.river_settings(spline) else { return Ok(()) };
-        self.with_transaction("Fluss löschen", |m| {
+        self.with_transaction(t!("Delete river"), |m| {
             if let (Some(root), Some(group)) = (m.rivers_root(), m.river_group(r.id)) {
                 m.delete_generated(group)?;
                 if m.children(root).is_empty() {
@@ -321,11 +321,11 @@ impl MapDocument {
                 }
                 None => {
                     let doc = self.document();
-                    let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid("i3d ohne <Materials>".into()))?;
+                    let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid(t!("i3d without <Materials>").into()))?;
                     *id = self.next_material_id();
                     let attrs = pairs(&[("name", &name), ("materialId", &id.to_string()), ("diffuseColor", "1 1 1 1"), ("specularColor", "1 1 1")]);
                     let out = self.execute(Command::CreateNode { parent: Some(section), index: None, tag: "Material".into(), attrs })?;
-                    out.created.ok_or_else(|| SceneError::Invalid("Material wurde nicht erstellt".into()))?
+                    out.created.ok_or_else(|| SceneError::Invalid(t!("Material was not created").into()))?
                 }
             };
             let flow = r.flow && part == "water";
@@ -375,7 +375,7 @@ impl MapDocument {
         let river = self.name(group);
         let world = self.world_matrix(group).unwrap_or_default();
         if world.determinant().abs() < 1e-12 {
-            return Err(SceneError::Invalid(format!("{river} ist auf 0 skaliert")));
+            return Err(SceneError::Invalid(t!("{river} is scaled to 0")));
         }
         let inverse = world.inverse();
         let version = self.shapes_version();
@@ -390,7 +390,7 @@ impl MapDocument {
             let origin = inverse.transform_point3(mid).round();
             let mesh = section_mesh(part, r, origin, |p| inverse.transform_point3(p), |n| inverse.transform_vector3(n).normalize_or(Vec3::Y));
             if mesh.indices.is_empty() {
-                return Err(SceneError::Invalid("Die Spline ergibt keine Fläche".into()));
+                return Err(SceneError::Invalid(t!("The spline does not produce an area").into()));
             }
             let name = format!("{river}_{:02}", i + 1);
             let kept = old[0].get(i).and_then(|&n| self.shape_id(n)).filter(|id| users.get(id).copied().unwrap_or(1) <= 2);
@@ -421,7 +421,7 @@ impl MapDocument {
                             _ => pairs(&[("objectMask", "0x8000")]),
                         });
                         let out = self.execute(Command::CreateNode { parent: Some(parent), index: None, tag: "Shape".into(), attrs })?;
-                        let node = out.created.ok_or_else(|| SceneError::Invalid("Wasserfläche wurde nicht erstellt".into()))?;
+                        let node = out.created.ok_or_else(|| SceneError::Invalid(t!("Water surface was not created").into()))?;
                         if k == 0 {
                             self.set_user_attribute(node, "onCreate", "scriptCallback", "Environment.onCreateWater")?;
                         }

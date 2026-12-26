@@ -313,7 +313,7 @@ fn encode_bc1_block(px: &[Px; 16]) -> [u8; 8] {
 /// Komprimiert ein RGBA8-Bild (Alpha nicht vormultipliziert). BC1 ignoriert Alpha.
 pub fn compress(width: u32, height: u32, rgba: &[u8], format: DdsFormat) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
-    assert!(w > 0 && h > 0 && rgba.len() == w * h * 4, "RGBA8 mit {w}×{h} erwartet");
+    assert!(w > 0 && h > 0 && rgba.len() == w * h * 4, "RGBA8 with {w}×{h} expected");
     let mut out = Vec::with_capacity(w.div_ceil(4) * h.div_ceil(4) * 16);
     for y in (0..h).step_by(4) {
         for x in (0..w).step_by(4) {

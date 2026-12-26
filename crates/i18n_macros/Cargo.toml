@@ -1,0 +1,8 @@
+[package]
+name = "i18n_macros"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true

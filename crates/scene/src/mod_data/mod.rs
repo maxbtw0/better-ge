@@ -87,7 +87,7 @@ impl MapDocument {
         let desc = root.join("modDesc.xml");
         let x = XmlFile::load(&desc)?;
         if x.doc.tag(x.doc.root()) != "modDesc" {
-            return Err(SceneError::Invalid(format!("{}: keine modDesc.xml (Wurzel <{}>)", desc.display(), x.doc.tag(x.doc.root()))));
+            return Err(SceneError::Invalid(t!("{}: not a modDesc.xml (root <{}>)", desc.display(), x.doc.tag(x.doc.root()))));
         }
         self.mod_data = Some(ModData { root, files: BTreeMap::from([(file_key(&desc), x)]) });
         Ok((true, self.load_store_xmls()))
@@ -128,13 +128,13 @@ impl MapDocument {
     /// XML des Mods bearbeiten, siehe [`edit_xml_file`](Self::edit_xml_file).
     pub fn edit_mod_xml<T>(&mut self, path: &Path, label: &str, merge: Option<u64>, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
         if self.mod_xml(path).is_none() {
-            return Err(SceneError::Invalid(format!("{} gehört nicht zum offenen Mod", path.display())));
+            return Err(SceneError::Invalid(t!("{} does not belong to the open mod", path.display())));
         }
         self.edit_xml_file(path, label, merge, f)
     }
 
     pub fn edit_mod_desc<T>(&mut self, label: &str, merge: Option<u64>, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
-        let path = self.mod_data.as_ref().ok_or_else(|| SceneError::Invalid("Die I3D gehört zu keinem Mod".into()))?.desc_path();
+        let path = self.mod_data.as_ref().ok_or_else(|| SceneError::Invalid(t!("The I3D does not belong to a mod").into()))?.desc_path();
         self.edit_mod_xml(&path, label, merge, f)
     }
 

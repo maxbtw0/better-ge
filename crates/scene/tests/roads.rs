@@ -175,7 +175,7 @@ fn t_junctions_at_every_angle() {
         t_junction(&mut map, degrees);
         let j = map.road_junctions();
         assert_eq!(j.len(), 1, "{degrees}°");
-        assert_eq!(j[0].label(), "T-Kreuzung", "{degrees}°");
+        assert_eq!(j[0].label(), "T junction", "{degrees}°");
         assert_eq!(j[0].arms.iter().filter(|a| a.through).count(), 2);
         assert!(j[0].arms.iter().filter(|a| a.through).all(|a| a.road == 0));
         let r = map.generate_roads(None, false).unwrap();
@@ -207,7 +207,7 @@ fn crossing_splines_make_an_x_junction() {
         let d = Vec2::from_angle(degrees.to_radians());
         map.create_road(&line(&[(-d * 120.0).to_array(), (-d * 40.0).to_array(), (d * 40.0).to_array(), (d * 120.0).to_array()]), &traffic_road(RoadKind::Side)).unwrap();
         let j = map.road_junctions();
-        assert_eq!((j.len(), j[0].label()), (1, "X-Kreuzung"), "{degrees}°");
+        assert_eq!((j.len(), j[0].label()), (1, "X junction"), "{degrees}°");
         map.generate_roads(None, false).unwrap();
         let main = triangles(&map, part(&map, "road01", "surface").unwrap());
         let side = triangles(&map, part(&map, "road02", "surface").unwrap());
@@ -432,7 +432,7 @@ fn regenerating_twice_changes_nothing_and_undo_is_one_step() {
     map.generate_roads(None, false).unwrap();
     assert_eq!(map.nodes().len(), nodes);
     assert_eq!(ids, ["road01", "road02"].map(|r| map.shape_id(part(&map, r, "surface").unwrap())).to_vec(), "Meshes behalten ihre shapeId");
-    while map.undo_label() == Some("Straßen generieren") {
+    while map.undo_label() == Some("Generate roads") {
         assert!(map.undo());
     }
     assert_eq!(map.document().to_bytes().unwrap(), before);
@@ -519,7 +519,7 @@ fn ends_join_and_copies_get_their_own_road() {
     map.create_road(&line(&[[-100.0, 0.0], [0.0, 0.0]]), &road).unwrap();
     let second = map.create_road(&line(&[[0.5, 0.2], [60.0, 10.0], [110.0, 40.0]]), &road).unwrap();
     let j = map.road_junctions();
-    assert_eq!((j.len(), j[0].label()), (1, "Anschluss"));
+    assert_eq!((j.len(), j[0].label()), (1, "Approach"));
     map.generate_roads(None, false).unwrap();
     check_traffic(&map, 2);
     // Kopierte Spline: gleiche ID wie das Original

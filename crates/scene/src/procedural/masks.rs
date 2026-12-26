@@ -83,7 +83,7 @@ impl MapDocument {
                 return Ok(w as usize);
             }
         }
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         Ok((geo.size.round() as usize).clamp(64, 8192).next_power_of_two())
     }
 
@@ -91,10 +91,10 @@ impl MapDocument {
     pub fn add_placement_mask(&mut self, name: &str) -> Result<u32> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(SceneError::Invalid("Die Maske braucht einen Namen".into()));
+            return Err(SceneError::Invalid(t!("The mask needs a name").into()));
         }
         if self.placement_masks().iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
-            return Err(SceneError::Invalid(format!("Die Maske „{name}“ gibt es schon")));
+            return Err(SceneError::Invalid(t!("The mask “{name}” already exists")));
         }
         self.new_mask(name, false)
     }
@@ -108,7 +108,7 @@ impl MapDocument {
     }
 
     fn new_mask(&mut self, name: &str, block: bool) -> Result<u32> {
-        let terrain = self.terrain_node().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let terrain = self.terrain_node().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         let size = self.mask_size()?;
         let el = self.masks_element();
         let mut dir = self.dir_of_first(el, "Mask", "fileId");
@@ -120,7 +120,7 @@ impl MapDocument {
         let taken = |f: &str| self.files().iter().any(|x| x.filename.eq_ignore_ascii_case(f)) || self.resolve_path(f).exists();
         let names = std::iter::once(format!("{dir}{stem}.png")).chain((2..).map(|i| format!("{dir}{stem}_{i}.png")));
         let filename = names.into_iter().find(|f| !taken(f)).expect("unendlich");
-        let label = format!("Maske {name} anlegen");
+        let label = t!("Create mask {name}");
         self.with_transaction(&label, |m| {
             let file_id = m.ensure_file(&filename)?;
             let mut slots = Vec::new();
@@ -154,11 +154,11 @@ impl MapDocument {
     /// Rückgabe: geänderte Texel.
     pub fn paint_placement_mask(&mut self, file_id: u32, area: &super::Area<'_>, bits: u32, value: u32) -> Result<usize> {
         self.load_plane(file_id)?;
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         let img = self.plane(file_id).expect("geladen");
         let m = RasterMap::texels(geo, img.width(), img.height());
         let Some(rect) = super::place::rect_of(&m, area.min, area.max) else { return Ok(0) };
-        self.edit_plane(file_id, "Maske malen", rect, |img, [x0, y0, w, h]| {
+        self.edit_plane(file_id, t!("Paint mask"), rect, |img, [x0, y0, w, h]| {
             for y in y0..y0 + h {
                 for x in x0..x0 + w {
                     let p = m.pos(x, y);
@@ -172,8 +172,8 @@ impl MapDocument {
 
     /// Nimmt eine Maske aus der Map. Ihre PNG bleibt liegen; Regeln, die sie nutzen, werden mit entfernt.
     pub fn remove_placement_mask(&mut self, name: &str) -> Result<()> {
-        let mask = self.placement_masks().into_iter().find(|m| m.name == name).ok_or_else(|| SceneError::Invalid(format!("keine Maske „{name}“")))?;
-        self.with_transaction(&format!("Maske {name} löschen"), |m| {
+        let mask = self.placement_masks().into_iter().find(|m| m.name == name).ok_or_else(|| SceneError::Invalid(t!("no mask “{name}”")))?;
+        self.with_transaction(&t!("Delete mask {name}"), |m| {
             while let Some(i) = m.placement_rules().iter().position(|r| r.mask == name) {
                 m.remove_placement_rule(i)?;
             }

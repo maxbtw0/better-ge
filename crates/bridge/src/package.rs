@@ -369,14 +369,14 @@ impl<'a> BinReader<'a> {
     fn raw(&self, name: &str, dtype: &str, comps: u32) -> Result<Option<(&'a [u8], usize)>, BridgeError> {
         let Some(s) = self.sections.iter().find(|s| s.name == name) else { return Ok(None) };
         if s.dtype != dtype || s.comps != comps {
-            return Err(BridgeError::Package(format!("Puffer {name}: {} x{} erwartet, {} x{} gefunden", dtype, comps, s.dtype, s.comps)));
+            return Err(BridgeError::Package(t!("Buffer {name}: {} x{} expected, {} x{} found", dtype, comps, s.dtype, s.comps)));
         }
         let len = s.count as usize * comps as usize * 4;
         let start = s.offset as usize;
         let data = self
             .bytes
             .get(start..start + len)
-            .ok_or_else(|| BridgeError::Package(format!("Puffer {name} reicht über das Dateiende")))?;
+            .ok_or_else(|| BridgeError::Package(t!("Buffer {name} extends past the end of the file")))?;
         Ok(Some((data, s.count as usize)))
     }
 
@@ -395,7 +395,7 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn require<T>(v: Option<T>, name: &str) -> Result<T, BridgeError> {
-        v.ok_or_else(|| BridgeError::Package(format!("Puffer {name} fehlt")))
+        v.ok_or_else(|| BridgeError::Package(t!("Buffer {name} missing")))
     }
 }
 

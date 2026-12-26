@@ -41,12 +41,12 @@ impl Primitive {
     /// Menütext.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cube => "Würfel",
-            Self::Plane => "Ebene",
-            Self::Sphere => "Kugel",
-            Self::Cylinder => "Zylinder",
-            Self::Cone => "Kegel",
-            Self::Pyramid => "Pyramide",
+            Self::Cube => t!("Cube"),
+            Self::Plane => t!("Plane##primitive"),
+            Self::Sphere => t!("Sphere"),
+            Self::Cylinder => t!("Cylinder"),
+            Self::Cone => t!("Cone"),
+            Self::Pyramid => t!("Pyramid"),
         }
     }
 
@@ -97,14 +97,14 @@ impl InsertKind {
     /// Menütext (GE-Bezeichnungen).
     pub fn label(self) -> &'static str {
         match self {
-            Self::TransformGroup => "Transform Group",
-            Self::Light => "Punktlicht",
-            Self::SpotLight => "Spotlicht",
-            Self::DirectionalLight => "Richtungslicht",
-            Self::Camera => "Kamera",
-            Self::AudioSource => "Audioquelle",
+            Self::TransformGroup => t!("Transform Group"),
+            Self::Light => t!("Point light"),
+            Self::SpotLight => t!("Spot light"),
+            Self::DirectionalLight => t!("Directional light"),
+            Self::Camera => t!("Camera"),
+            Self::AudioSource => t!("Audio source##insert"),
             Self::Spline => "Spline",
-            Self::SplineSurface => "Spline Oberfläche",
+            Self::SplineSurface => t!("Spline surface##insert"),
             Self::Note => "Note",
             Self::Primitive(p) => p.label(),
         }
@@ -222,7 +222,7 @@ pub fn is_height_map(file: &std::path::Path) -> bool {
 impl MapDocument {
     /// Legt ein Objekt am Ursprung (oberste Szenenebene) an und wählt es aus. Ein Undo-Schritt.
     pub fn insert_object(&mut self, kind: InsertKind) -> Result<NodeId> {
-        let label = format!("{} einfügen", kind.label());
+        let label = t!("Insert {}", kind.label());
         let node = self.with_transaction(&label, |m| match kind {
             InsertKind::TransformGroup => m.create_top("TransformGroup", "transform", vec![]),
             InsertKind::Light => m.create_top("Light", "light", light_attrs("point")),
@@ -295,7 +295,7 @@ impl MapDocument {
 
     /// PP-Höhenmanipulator am Ursprung mit der Höhenkarte `file` (PNG oder DDS), Standardwerte wie GE 10.0.14 (T27).
     pub fn insert_height_manipulator(&mut self, file: &std::path::Path) -> Result<NodeId> {
-        let node = self.with_transaction("PP Höhenmanipulator einfügen", |m| {
+        let node = self.with_transaction(t!("Insert PP height manipulator"), |m| {
             let node = m.create_top("PPHeightManipulator", "ppHeightManipulator", HEIGHT_MANIPULATOR_ATTRS.to_vec())?;
             m.set_height_map(node, file)?;
             Ok::<_, SceneError>(node)
@@ -307,7 +307,7 @@ impl MapDocument {
     /// Andere Höhen-Map für einen Höhenmanipulator; Dateien im Mod werden relativ eingetragen.
     pub fn set_height_map(&mut self, node: NodeId, file: &std::path::Path) -> Result<()> {
         if !is_height_map(file) {
-            let msg = format!("{} ist kein PNG mit 16-Bit-Graustufen. Andere Bilder lädt der GIANTS Editor nicht und löscht dann den Höhenmanipulator.", file.display());
+            let msg = t!("{} is not a PNG with 16-bit grayscale. The GIANTS Editor does not load other images and then deletes the height manipulator.", file.display());
             return Err(SceneError::Invalid(msg));
         }
         let filename = self.portable_filename(&self.base_dir(), file, self);
@@ -318,7 +318,7 @@ impl MapDocument {
         let mut all = vec![("name".to_string(), name.to_string())];
         all.extend(attrs.into_iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let out = self.execute(Command::CreateNode { parent: None, index: None, tag: tag.into(), attrs: all })?;
-        out.created.ok_or_else(|| SceneError::Invalid(format!("{tag} wurde nicht erstellt")))
+        out.created.ok_or_else(|| SceneError::Invalid(t!("{tag} was not created")))
     }
 
     /// materialId des Standardmaterials (`lambert1`, mittelgrau, ohne Texturen/Shader), falls vorhanden.
@@ -348,7 +348,7 @@ impl MapDocument {
             return Ok(id);
         }
         let doc = self.document();
-        let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid("i3d ohne <Materials>".into()))?;
+        let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid(t!("i3d without <Materials>").into()))?;
         let id = self.next_material_id();
         self.execute(Command::CreateNode {
             parent: Some(section),
@@ -685,7 +685,7 @@ mod tests {
         let original = m.spline(n).unwrap().points.clone();
         m.take_changes();
         // Ziehen: mehrere Updates in einer Transaktion = ein Undo-Schritt
-        m.begin_transaction("Spline-Punkt verschieben");
+        m.begin_transaction("Move spline point");
         for k in 1..=5 {
             let mut p = original.clone();
             p[1] = [5.0, k as f32, 5.0];
@@ -695,11 +695,11 @@ mod tests {
         assert_eq!(m.spline(n).unwrap().points[1], [5.0, 5.0, 5.0]);
         let id = m.spline(n).unwrap().id;
         assert_eq!(m.take_changes().splines_changed, [id]);
-        assert_eq!(m.undo_label(), Some("Spline-Punkt verschieben"));
+        assert_eq!(m.undo_label(), Some("Move spline point"));
         assert!(m.undo());
         assert_eq!(m.spline(n).unwrap().points, original);
         assert_eq!(m.take_changes().splines_changed, [id]);
-        assert!(m.undo(), "Einfügen");
+        assert!(m.undo(), "Insert");
         assert!(!m.is_node(n));
         assert!(m.redo());
         assert!(m.redo());

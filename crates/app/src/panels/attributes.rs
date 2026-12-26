@@ -51,14 +51,14 @@ impl AttrTab {
     fn label(self) -> &'static str {
         match self {
             AttrTab::Transform => "Transform",
-            AttrTab::Camera => "Kamera",
-            AttrTab::Form => "Form",
-            AttrTab::Light => "Licht",
-            AttrTab::NavMesh => "Nav Mesh",
-            AttrTab::HeightManipulator => "Höhenmanipulator",
-            AttrTab::RigidBody => "Rigid Body",
-            AttrTab::Visibility => "Sichtbarkeit Bedingungen",
-            AttrTab::User => "Benutzerattribute",
+            AttrTab::Camera => t!("Camera"),
+            AttrTab::Form => t!("Shape"),
+            AttrTab::Light => t!("Light"),
+            AttrTab::NavMesh => t!("Nav Mesh"),
+            AttrTab::HeightManipulator => t!("Height manipulator"),
+            AttrTab::RigidBody => t!("Rigid Body"),
+            AttrTab::Visibility => t!("Visibility conditions"),
+            AttrTab::User => t!("User attributes"),
         }
     }
 }
@@ -87,8 +87,8 @@ pub fn collision_flags() -> &'static CollisionFlags {
     FLAGS.get_or_init(|| {
         let f = CollisionFlags::load_installed(&scene::collision::default_ge_dirs());
         match &f.source {
-            Some(p) => tracing::info!("Kollisions-Flags aus {}", p.display()),
-            None => tracing::info!("Kollisions-Flags: eingebaute Tabelle (GE 10.0.14), kein GIANTS Editor gefunden"),
+            Some(p) => tracing::info!("{}", t!("Collision flags from {}", p.display())),
+            None => tracing::info!("{}", t!("Collision flags: built-in table (GE 10.0.14), no GIANTS Editor found")),
         }
         f
     })
@@ -150,7 +150,7 @@ fn set_attr(map: &mut MapDocument, node: NodeId, name: &str, value: Option<Strin
         })
         .collect();
     if !edits.is_empty() {
-        run(map.execute_all(&format!("Attribut {name}"), edits));
+        run(map.execute_all(&t!("Attribute {name}"), edits));
     }
 }
 
@@ -170,7 +170,7 @@ fn edit_user_attribute(map: &mut MapDocument, node: NodeId, name: &str, edit: im
             edits.push(scene::UserAttrEdit { node: *node, name: name.into(), value });
         }
     }
-    let label = if edits.iter().all(|e| e.value.is_none()) { "Benutzerattribut entfernen" } else { "Benutzerattribut" };
+    let label = if edits.iter().all(|e| e.value.is_none()) { t!("Remove user attribute") } else { t!("User attribute") };
     run(map.edit_user_attributes(label, &edits));
 }
 
@@ -199,12 +199,12 @@ fn edit_text(ui: &mut egui::Ui, id: egui::Id, current: &str, width: f32, hint: &
 pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocument>, refs: Option<&RefLibrary>, theme: &Theme) {
     let Some(map) = map else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Keine I3D geladen").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("No I3D loaded")).color(theme.text_weak.c()));
         return;
     };
     let Some(node) = map.selection.primary().filter(|&n| !map.document().is_removed(n)) else {
         ui.add_space(8.0);
-        ui.label(RichText::new("Kein Objekt ausgewählt").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("No object selected")).color(theme.text_weak.c()));
         return;
     };
     let is_node = map.is_node(node);
@@ -214,14 +214,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AttributesState, map: Option<&mut MapDocum
         ui.label(RichText::new(if name.is_empty() { "–".to_string() } else { name }).strong().size(theme.font_size + 2.0));
         ui.label(RichText::new(map.tag(node)).color(theme.text_weak.c()));
         if map.selection.len() > 1 {
-            ui.label(RichText::new(format!("(+{} weitere)", map.selection.len() - 1)).color(theme.text_weak.c()));
+            ui.label(RichText::new(t!("(+{} more)", map.selection.len() - 1)).color(theme.text_weak.c()));
         }
     });
     if is_node && map.kind(node) == NodeKind::ReferenceNode {
         reference_info(ui, map, node, refs, theme);
     }
     if is_node && map.selection.nodes().iter().any(|&n| map.kind(n) == NodeKind::ReferenceNode) {
-        ui.weak("Referenz gesperrt · nur Transformation");
+        ui.weak(t!("Reference locked · transformation only"));
         transform_grid(ui, map, node);
         return;
     }
@@ -285,17 +285,17 @@ pub fn visible_tab(tab: AttrTab, kind: Option<NodeKind>, rigid: bool) -> AttrTab
 /// Zustand der Referenzdatei eines ReferenceNode als Text (für Panel und Tests).
 pub fn reference_status(map: &MapDocument, node: NodeId, refs: Option<&RefLibrary>) -> (String, String) {
     let Some(f) = map.reference_file(node) else {
-        return ("–".into(), "kein gültiges referenceId/<File>".into());
+        return ("–".into(), t!("no valid referenceId/<File>").into());
     };
     let state = match refs.and_then(|r| r.node_file(map, node).map(|i| (r, i))) {
-        None => "nicht angefordert".to_string(),
+        None => t!("not requested").to_string(),
         Some((r, i)) => match &r.files()[i].state {
-            RefState::Pending => "lädt …".to_string(),
-            RefState::Missing => "Datei fehlt".to_string(),
-            RefState::Failed(e) => format!("Fehler: {e}"),
+            RefState::Pending => t!("loading …").to_string(),
+            RefState::Missing => t!("File missing").to_string(),
+            RefState::Failed(e) => t!("Error: {e}"),
             RefState::Loaded(l) => {
                 let inst = r.flat(i).len();
-                format!("geladen – {} Nodes, {} Meshes, {} Instanzen (inkl. verschachtelter), {} Dreiecke", l.node_count, l.meshes, inst, l.triangles)
+                t!("loaded – {} nodes, {} meshes, {} instances (including nested), {} triangles", l.node_count, l.meshes, inst, l.triangles)
             }
         },
     };
@@ -306,7 +306,7 @@ fn reference_info(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, refs: Opti
     let (file, state) = reference_status(map, node, refs);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} Referenz", icons::LINK)).strong());
+            ui.label(RichText::new(t!("{} Reference", icons::LINK)).strong());
             ui.label(RichText::new(&file).monospace());
         });
         if let Some(f) = map.reference_file(node) {
@@ -314,7 +314,7 @@ fn reference_info(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, refs: Opti
         }
         ui.label(RichText::new(state).color(theme.text_weak.c()));
         ui.label(
-            RichText::new("Inhalt nur lesend (wird beim Speichern nicht verändert); Transform/Sichtbarkeit wirken auf alle Instanzen.")
+            RichText::new(t!("Content is read-only (not changed when saving); transform/visibility affect all instances."))
                 .small()
                 .color(theme.text_weak.c()),
         );
@@ -329,7 +329,7 @@ fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn tip(spec: &FieldSpec) -> String {
-    format!("XML: {} {}", spec.name, if spec.verified { "[V]" } else { "[H] Name/Standard unbestätigt" })
+    format!("XML: {} {}", spec.name, if spec.verified { "[V]" } else { t!("[H] name/default unconfirmed") })
 }
 
 fn readonly(ui: &mut egui::Ui, label: &str, value: impl Into<String>, theme: &Theme) {
@@ -339,7 +339,7 @@ fn readonly(ui: &mut egui::Ui, label: &str, value: impl Into<String>, theme: &Th
 }
 
 fn field_label(ui: &mut egui::Ui, spec: &FieldSpec) {
-    ui.label(spec.label).on_hover_text(tip(spec));
+    ui.label(i18n::tr(spec.label)).on_hover_text(tip(spec));
 }
 
 fn hex_field(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, spec: &'static FieldSpec, cur: FieldValue, mixed: bool) {
@@ -350,7 +350,7 @@ fn hex_field(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, spec: &'sta
         FieldValue::Hex(v) => fmt_hex(v),
         _ => String::new(),
     };
-    if let Some(nv) = edit_text(ui, id, &text, 120.0, if mixed { "Unterschiedlich" } else { "Standard" }, mixed) {
+    if let Some(nv) = edit_text(ui, id, &text, 120.0, if mixed { t!("Mixed") } else { t!("Default") }, mixed) {
         let t = nv.trim();
         let val = if t.is_empty() {
             Some(FieldValue::Unset)
@@ -359,7 +359,7 @@ fn hex_field(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, spec: &'sta
         };
         match val {
             Some(v) => set_attr(map, node, spec.name, spec.format(&v)),
-            None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
+            None => tracing::warn!("{}", t!("{}: not a hex value: {t:?}", i18n::tr(spec.label))),
         }
     }
 }
@@ -372,7 +372,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
     let cur = map.field_value(node, spec);
     let mixed = mixed(map, node, &cur, |n| map.field_value(n, spec));
     let hint = if mixed {
-        "Unterschiedlich"
+        t!("Mixed")
     } else {
         "–"
     };
@@ -399,7 +399,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
                 let val = if t.is_empty() { Some(FieldValue::Unset) } else { t.parse::<f64>().ok().map(FieldValue::Num) };
                 match val {
                     Some(v) => set_attr(map, node, spec.name, spec.format(&v)),
-                    None => tracing::warn!("{}: keine Zahl: {t:?}", spec.label),
+                    None => tracing::warn!("{}", t!("{}: not a number: {t:?}", i18n::tr(spec.label))),
                 }
             }
         }
@@ -428,7 +428,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
                 _ => String::new(),
             };
             let mut sel = cur_text.clone();
-            egui::ComboBox::from_id_salt(id).selected_text(if mixed { "Unterschiedlich" } else { sel.as_str() }).width(120.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(id).selected_text(if mixed { t!("Mixed") } else { sel.as_str() }).width(120.0).show_ui(ui, |ui| {
                 for o in options {
                     ui.selectable_value(&mut sel, o.to_string(), *o);
                 }
@@ -436,7 +436,7 @@ fn field_row(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str)
             if sel != cur_text {
                 if spec.name == "type" {
                     let kind = sel.clone();
-                    edit_each(map, node, "Lichttyp", |map, n| map.set_light_type(n, &kind));
+                    edit_each(map, node, t!("Light type"), |map, n| map.set_light_type(n, &kind));
                 } else {
                     set_attr(map, node, spec.name, spec.format(&FieldValue::Text(sel)));
                 }
@@ -501,7 +501,7 @@ impl DragEvents {
 /// Wendet eine Transform-Änderung an: Drag-Beginn öffnet eine Transaktion, Drag-Ende schließt sie
 /// (ein Undo-Schritt pro Drag); Tastatureingabe ohne Drag ist ein eigener Schritt.
 fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>; 9], ev: DragEvents) {
-    ev.apply(map, "Transformieren", |map| {
+    ev.apply(map, t!("Transform"), |map| {
         // Immer alle Knoten, auch gerade unveränderte: Schritte eines Ziehens an denselben Knoten ersetzen sich.
         let mut changed = false;
         let nodes: Vec<_> = edit_nodes(map, &node)
@@ -532,7 +532,7 @@ fn apply_transform_edit(map: &mut MapDocument, node: NodeId, axes: [Option<f32>;
 
 /// Wie [`apply_transform_edit`] für ein Attributfeld (Standardwert entfernt das Attribut).
 pub fn apply_field_edit(map: &mut MapDocument, node: NodeId, spec: &FieldSpec, v: FieldValue, ev: DragEvents) {
-    ev.apply(map, spec.label, |map| set_attr(map, node, spec.name, spec.format(&v)));
+    ev.apply(map, i18n::tr(spec.label), |map| set_attr(map, node, spec.name, spec.format(&v)));
 }
 
 fn numeric_edit(ui: &mut egui::Ui, id: egui::Id, value: &mut f64, mixed: bool, speed: f64, min_decimals: usize, max_decimals: usize) -> DragEvents {
@@ -594,12 +594,12 @@ fn transform_grid(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
             .reduce(|| [[false; 3]; 3], |a, b| [0, 1, 2].map(|i| [0, 1, 2].map(|axis| a[i][axis] | b[i][axis])));
         let mut ev = DragEvents::default();
         let mut axes = [None; 9];
-        axes[..3].copy_from_slice(&vec3_row(ui, "Verschieben", t.translation, different[0], 0.1, &mut ev));
-        axes[3..6].copy_from_slice(&vec3_row(ui, "Rotation", t.rotation_deg, different[1], 1.0, &mut ev));
+        axes[..3].copy_from_slice(&vec3_row(ui, t!("Move"), t.translation, different[0], 0.1, &mut ev));
+        axes[3..6].copy_from_slice(&vec3_row(ui, t!("Rotation"), t.rotation_deg, different[1], 1.0, &mut ev));
         if edit_nodes(map, &node).iter().any(|&n| map.kind(n) == NodeKind::Camera) {
             ui.disable();
         }
-        axes[6..].copy_from_slice(&vec3_row(ui, "Skalierung", t.scale, different[2], 0.01, &mut ev));
+        axes[6..].copy_from_slice(&vec3_row(ui, t!("Scale"), t.scale, different[2], 0.01, &mut ev));
         apply_transform_edit(map, node, axes, ev);
     });
 }
@@ -610,19 +610,19 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         ui.label("Name");
         let name = map.name(node);
         let different = mixed(map, node, &name, |n| map.name(n));
-        if let Some(v) = edit_text(ui, ui.id().with(("name", node)), &name, 200.0, "Unterschiedlich", different) {
+        if let Some(v) = edit_text(ui, ui.id().with(("name", node)), &name, 200.0, t!("Mixed"), different) {
             set_attr(map, node, "name", Some(v));
         }
         ui.end_row();
         readonly(ui, "ID", map.node_id_attr(node).map_or("–".into(), |v| v.to_string()), theme);
-        readonly(ui, "Index Pfad", map.index_path(node).unwrap_or_default(), theme);
+        readonly(ui, t!("Index path"), map.index_path(node).unwrap_or_default(), theme);
         field_row(ui, map, node, "lockedgroup");
     });
     ui.add_space(4.0);
     transform_grid(ui, map, node);
     ui.add_space(4.0);
     grid(ui, "attr-t-body", |ui| {
-        ui.label("Sichtbarkeit");
+        ui.label(t!("Visibility"));
         ui.horizontal(|ui| {
             let mut vis = map.own_visibility(node);
             let different = mixed(map, node, &vis, |n| map.own_visibility(n));
@@ -631,7 +631,7 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
                 set_attr(map, node, "visibility", (!vis).then(|| "false".into()));
             }
             if vis && !map.is_visible(node) {
-                ui.label(RichText::new("(Vorfahr ausgeblendet)").color(theme.text_weak.c()));
+                ui.label(RichText::new(t!("(ancestor hidden)")).color(theme.text_weak.c()));
             }
         });
         ui.end_row();
@@ -640,12 +640,12 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
         }
         if matches!(kind, NodeKind::TransformGroup | NodeKind::Shape) {
             field_row(ui, map, node, "lodDistance");
-            ui.label("Rigid Body").on_hover_text("An = Tab „Rigid Body“ (neu: Static). XML: static / dynamic / kinematic / compoundChild [V]");
+            ui.label(t!("Rigid Body")).on_hover_text(t!("On = tab “Rigid Body” (new: Static). XML: static / dynamic / kinematic / compoundChild [V]"));
             let mut on = map.is_rigid_body(node);
             let different = mixed(map, node, &on, |n| map.is_rigid_body(n));
             on &= !different;
             if ui.add(egui::Checkbox::new(&mut on, "").indeterminate(different)).changed() {
-                edit_each(map, node, "Rigid Body", |map, n| match (on, map.is_rigid_body(n)) {
+                edit_each(map, node, t!("Rigid Body"), |map, n| match (on, map.is_rigid_body(n)) {
                     (true, false) => map.set_rigid_body(n, RigidBody::Static),
                     (false, true) => map.set_rigid_body(n, RigidBody::None),
                     _ => Ok(()),
@@ -655,14 +655,14 @@ fn transform_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: 
             field_row(ui, map, node, "joint");
         }
     });
-    section(ui, "Kombinierte Werte", theme);
+    section(ui, t!("Combined values"), theme);
     let c = map.combined_values(node);
     grid(ui, "attr-t-combined", |ui| {
-        readonly(ui, "Clipdistanz", scene::math::fmt_g(c.clip_distance as f32), theme);
-        readonly(ui, "Min Clip Distanz", scene::math::fmt_g(c.min_clip_distance as f32), theme);
-        readonly(ui, "Objekt Maske (Hex)", fmt_hex(c.object_mask.unwrap_or(0)), theme);
+        readonly(ui, t!("Clip distance"), scene::math::fmt_g(c.clip_distance as f32), theme);
+        readonly(ui, t!("Min clip distance"), scene::math::fmt_g(c.min_clip_distance as f32), theme);
+        readonly(ui, t!("Object mask (hex)"), fmt_hex(c.object_mask.unwrap_or(0)), theme);
     });
-    ui.label(RichText::new("[H] Minimum/Maximum/UND entlang der Vorfahren; nur Anzeige (Viewport nutzt eigene Werte, T6)").small().color(theme.text_weak.c()));
+    ui.label(RichText::new(t!("[H] minimum/maximum/AND along the ancestors; display only (viewport uses its own values, T6)")).small().color(theme.text_weak.c()));
 }
 
 // ------------------------------------------------------------------ Rigid Body
@@ -673,27 +673,27 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
     let count = edit_nodes(map, &node).len();
     let selected = map.selection.len().max(1);
     if selected > count {
-        ui.label(RichText::new(format!("Gilt für {count} von {selected} ausgewählten Objekten (nur Rigid Bodies).")).small().color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("Applies to {count} of {selected} selected objects (rigid bodies only).")).small().color(theme.text_weak.c()));
     }
     grid(ui, "attr-rigid", |ui| {
         ui.spacing_mut().interact_size.x = 120.0;
         // Typ
-        ui.label("Rigid Body Type").on_hover_text("XML: static / dynamic / kinematic [V]");
+        ui.label(t!("Rigid Body Type")).on_hover_text("XML: static / dynamic / kinematic [V]");
         let child = map.document().get_raw(node, "compoundChild") == Some("true");
         if child {
-            ui.label(RichText::new("vom Verbindungs-Parent").color(theme.text_weak.c()))
-                .on_hover_text("[H] Verbindungskinder haben im Basegame nie einen eigenen Typ (284/284)");
+            ui.label(RichText::new(t!("from compound parent")).color(theme.text_weak.c()))
+                .on_hover_text(t!("[H] Compound children never have their own type in the base game (284/284)"));
         } else {
             let cur = map.rigid_body(node);
             let mut sel = (!mixed(map, node, &cur, |n| map.rigid_body(n))).then_some(cur);
             let previous = sel;
-            egui::ComboBox::from_id_salt(("rigid-type", node)).width(140.0).selected_text(sel.map_or("Unterschiedlich", |r| rigid_label(r))).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("rigid-type", node)).width(140.0).selected_text(sel.map_or(t!("Mixed"), |r| rigid_label(r))).show_ui(ui, |ui| {
                 for rb in [RigidBody::Static, RigidBody::Dynamic, RigidBody::Kinematic] {
                     ui.selectable_value(&mut sel, Some(rb), rigid_label(rb));
                 }
             });
             if let Some(rb) = sel.filter(|_| sel != previous) {
-                edit_each(map, node, "Rigid Body Type", |map, n| {
+                edit_each(map, node, t!("Rigid Body Type"), |map, n| {
                     if map.document().get_raw(n, "compoundChild") == Some("true") {
                         return Ok(());
                     }
@@ -708,7 +708,7 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
         let spec = attributes::field("compound").expect("field");
         if any_static {
             field_label(ui, spec);
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "")).on_disabled_hover_text("Nur bei Dynamic oder Kinematic: Ein statischer Körper kann keine Verbindung sein (GE würde sie entfernen).");
+            ui.add_enabled(false, egui::Checkbox::new(&mut false, "")).on_disabled_hover_text(t!("Only for Dynamic or Kinematic: a static body cannot be a compound (GE would remove it)."));
             ui.end_row();
         } else {
             field_row(ui, map, node, "compound");
@@ -720,8 +720,8 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
         let mut v = value(node);
         let different = mixed(map, node, &v, value);
         v &= !different;
-        if ui.add(egui::Checkbox::new(&mut v, "").indeterminate(different)).on_hover_text("An: Typ kommt vom Verbindungs-Parent (Typ-Attribut wird entfernt) [H]").changed() {
-            edit_each(map, node, "Verbindungskind", |map, n| map.set_compound_child(n, v));
+        if ui.add(egui::Checkbox::new(&mut v, "").indeterminate(different)).on_hover_text(t!("On: type comes from the compound parent (type attribute is removed) [H]")).changed() {
+            edit_each(map, node, t!("Compound child"), |map, n| map.set_compound_child(n, v));
         }
         ui.end_row();
         field_row(ui, map, node, "collision");
@@ -738,26 +738,26 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
         };
         let cur = filter(node);
         let different = mixed(map, node, &cur, filter);
-        ui.label("Voreinstellung").on_hover_text(match &flags.source {
-            Some(p) => format!("Presets aus {}", p.display()),
-            None => "Presets: eingebaute Tabelle (GE 10.0.14), kein GIANTS Editor gefunden".into(),
+        ui.label(t!("Preset")).on_hover_text(match &flags.source {
+            Some(p) => t!("Presets from {}", p.display()),
+            None => t!("Presets: built-in table (GE 10.0.14), no GIANTS Editor found").into(),
         });
-        let current = if different { "Unterschiedlich".to_string() } else { flags.preset_for(cur.0, cur.1).map_or(String::new(), |p| p.name.clone()) };
+        let current = if different { t!("Mixed").to_string() } else { flags.preset_for(cur.0, cur.1).map_or(String::new(), |p| p.name.clone()) };
         let mut picked = None;
         egui::ComboBox::from_id_salt(("rigid-preset", node)).width(200.0).selected_text(current).show_ui(ui, |ui| {
             for p in &flags.presets {
                 let r = ui.selectable_label(!different && (p.group, p.mask) == cur, &p.name);
-                let r = r.on_hover_text(format!("{}Gruppe {:x} · Maske {:x}", if p.desc.is_empty() { String::new() } else { format!("{}\n", p.desc) }, p.group, p.mask));
+                let r = r.on_hover_text(t!("{}Group {:x} · mask {:x}", if p.desc.is_empty() { String::new() } else { format!("{}\n", p.desc) }, p.group, p.mask));
                 if r.clicked() {
                     picked = Some((p.group, p.mask));
                 }
             }
         });
         if let Some((g, m)) = picked {
-            edit_each(map, node, "Kollisionsfilter", |map, n| map.set_collision_filter(n, g, m));
+            edit_each(map, node, t!("Collision filter"), |map, n| map.set_collision_filter(n, g, m));
         }
         ui.end_row();
-        for (spec, title, value) in [(gspec, "Kollisionsfiltergruppe", cur.0), (mspec, "Kollisionsfiltermaske", cur.1)] {
+        for (spec, title, value) in [(gspec, t!("Collision filter group"), cur.0), (mspec, t!("Collision filter mask"), cur.1)] {
             field_label(ui, spec);
             ui.horizontal(|ui| {
                 let id = ui.id().with(("field", node, spec.name));
@@ -766,15 +766,15 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
                     FieldValue::Hex(v) => v,
                     _ => scene::collision::DEFAULT_FILTER,
                 });
-                if let Some(nv) = edit_text(ui, id, &text, 120.0, if dmixed { "Unterschiedlich" } else { "Standard" }, dmixed) {
+                if let Some(nv) = edit_text(ui, id, &text, 120.0, if dmixed { t!("Mixed") } else { t!("Default") }, dmixed) {
                     let t = nv.trim();
                     let val = if t.is_empty() { Some(scene::collision::DEFAULT_FILTER) } else { attributes::parse_hex_input(t) };
                     match val {
                         Some(v) => set_attr(map, node, spec.name, spec.format(&FieldValue::Hex(v))),
-                        None => tracing::warn!("{}: kein Hex-Wert: {t:?}", spec.label),
+                        None => tracing::warn!("{}", t!("{}: not a hex value: {t:?}", i18n::tr(spec.label))),
                     }
                 }
-                if ui.button("…").on_hover_text("Bits einzeln setzen").clicked() {
+                if ui.button("…").on_hover_text(t!("Set bits individually")).clicked() {
                     st.mask_dialog = Some((spec.name, MaskDialog::new(title, value, u32::MAX)));
                 }
             });
@@ -788,10 +788,10 @@ fn rigid_body_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocu
             field_row(ui, map, node, name);
         }
         let mass = map.rigid_body_mass(node);
-        readonly(ui, "Masse", mass.map_or("–".into(), |(m, _)| scene::math::fmt_g(m as f32)), theme);
-        readonly(ui, "Schwerpunkt", mass.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
+        readonly(ui, t!("Mass"), mass.map_or("–".into(), |(m, _)| scene::math::fmt_g(m as f32)), theme);
+        readonly(ui, t!("Center of mass"), mass.map_or("–".into(), |(_, c)| format!("{:.2} {:.2} {:.2}", c[0], c[1], c[2])), theme);
     });
-    ui.label(RichText::new("Masse = Dichte × Volumen (geschlossenes Mesh, mit Skalierung), bei Verbindungen samt Verbindungskindern. Schwerpunkt lokal.").small().color(theme.text_weak.c()));
+    ui.label(RichText::new(t!("Mass = density × volume (closed mesh, with scale), for compounds including compound children. Center of mass is local.")).small().color(theme.text_weak.c()));
     mask_dialog(ui, st, map, node, Some(flags), theme);
 }
 
@@ -825,9 +825,9 @@ fn mask_dialog(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocumen
 fn camera_number(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, field: CameraField) {
     let mut value = field.read(map, node);
     let different = mixed(map, node, &value, |n| field.read(map, n));
-    ui.label(field.label).on_hover_text(format!("{} – {}", field.min, field.max));
+    ui.label(i18n::tr(field.label)).on_hover_text(format!("{} – {}", field.min, field.max));
     let ev = numeric_edit(ui, ui.id().with(field.name), &mut value, different, field.speed, 0, 6);
-    ev.apply(map, field.label, |map| {
+    ev.apply(map, i18n::tr(field.label), |map| {
         if value.is_finite() {
             set_attr(map, node, field.name, Some(value.to_string()));
         }
@@ -841,7 +841,7 @@ fn camera_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
         for field in [FOV, NEAR, FAR] {
             camera_number(ui, map, node, field);
         }
-        ui.label("Orthografisch");
+        ui.label(t!("Orthographic"));
         let ortho = |n| map.document().get_raw(n, "orthographic") == Some("true");
         let mut enabled = ortho(node);
         let different = mixed(map, node, &enabled, ortho);
@@ -852,13 +852,13 @@ fn camera_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId) {
         camera_number(ui, map, node, HEIGHT);
     });
     if NEAR.read(map, node) >= FAR.read(map, node) {
-        ui.colored_label(ui.visuals().warn_fg_color, "Far Clip muss größer als Near Clip sein.");
+        ui.colored_label(ui.visuals().warn_fg_color, t!("Far clip must be larger than near clip."));
     }
 }
 
 fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     if map.kind(node) != NodeKind::Shape {
-        ui.label(RichText::new("Nur für Shapes").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("Only for shapes")).color(theme.text_weak.c()));
         return;
     }
     let shape_id = map.attr(node, "shapeId").unwrap_or_default();
@@ -879,7 +879,7 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
         vtx_compression: Option<f32>,
     }
     let entity = shape_id.trim().parse::<u32>().ok().and_then(|id| map.shape_entity(id));
-    let geometry = entity.and_then(|e| e.name()).map_or(format!("shapeId {shape_id} (nicht geladen)"), |n| format!("{n}  (shapeId {shape_id})"));
+    let geometry = entity.and_then(|e| e.name()).map_or(t!("shapeId {shape_id} (not loaded)"), |n| format!("{n}  (shapeId {shape_id})"));
     let mesh = entity.and_then(|e| e.as_mesh()).map(|m| MeshInfo {
         cpu: m.options & shapes::opt::CPU_MESH != 0,
         tangents: m.options & shapes::opt::TANGENTS != 0,
@@ -895,44 +895,44 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     let skin = map.attr(node, "skinBindNodeIds");
     let bones: Vec<String> = skin.as_deref().map(|s| s.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
     let materials = map.attr(node, "materialIds").map_or(0, |m| i3dxml::id_list(&m).count());
-    let yes = |b: bool| if b { "Ja" } else { "Nein" };
+    let yes = |b: bool| if b { t!("Yes") } else { t!("No") };
     grid(ui, "attr-form", |ui| {
-        readonly(ui, "Geometrie", geometry, theme);
+        readonly(ui, t!("Geometry"), geometry, theme);
         if let Some((cubic, closed, points, len)) = spline {
-            readonly(ui, "Spline Typ", if cubic { "Kubisch" } else { "Linear" }, theme);
-            readonly(ui, "Spline Geschlossen", yes(closed), theme);
-            readonly(ui, "Spline Punkte", points.to_string(), theme);
-            readonly(ui, "Spline Länge", format!("{len:.2} m"), theme);
+            readonly(ui, t!("Spline type"), if cubic { t!("Cubic") } else { t!("Linear") }, theme);
+            readonly(ui, t!("Spline closed"), yes(closed), theme);
+            readonly(ui, t!("Spline points"), points.to_string(), theme);
+            readonly(ui, t!("Spline length"), format!("{len:.2} m"), theme);
         }
         surface_rows(ui, st.surface_cv, map, node, theme);
-        readonly(ui, "Instanzen", instances.to_string(), theme);
-        readonly(ui, "Skinning", yes(skin.is_some()), theme);
+        readonly(ui, t!("Instances"), instances.to_string(), theme);
+        readonly(ui, t!("Skinning"), yes(skin.is_some()), theme);
         if skin.is_some() {
             readonly(ui, "Root Bone Id [H]", bones.first().cloned().unwrap_or_else(|| "–".into()), theme);
-            readonly(ui, "Bones", bones.len().to_string(), theme);
+            readonly(ui, t!("Bones"), bones.len().to_string(), theme);
         }
         for name in ["castsShadows", "receiveShadows", "nonRenderable", "distanceBlending", "renderedInViewports", "occluder", "terrainDecal"] {
             field_row(ui, map, node, name);
         }
         if let Some(m) = &mesh {
-            readonly(ui, "CPU Mesh", yes(m.cpu), theme);
-            readonly(ui, "Tangents", yes(m.tangents), theme);
+            readonly(ui, t!("CPU Mesh"), yes(m.cpu), theme);
+            readonly(ui, t!("Tangents"), yes(m.tangents), theme);
         }
         for name in ["doubleSided", "materialHolder"] {
             field_row(ui, map, node, name);
         }
         nav_mesh_mask_row(ui, st, map, node);
         field_row(ui, map, node, "decalLayer");
-        readonly(ui, "Materialien", materials.to_string(), theme);
+        readonly(ui, t!("Materials"), materials.to_string(), theme);
         if let Some(m) = &mesh {
-            readonly(ui, "Draw Calls", m.draw_calls.to_string(), theme);
+            readonly(ui, t!("Draw Calls"), m.draw_calls.to_string(), theme);
             if let Some(bs) = m.sphere {
-                readonly(ui, "BV Radius", scene::math::fmt_g(bs[3]), theme);
+                readonly(ui, t!("BV Radius"), scene::math::fmt_g(bs[3]), theme);
                 readonly(ui, "BV center X", scene::math::fmt_g(bs[0]), theme);
                 readonly(ui, "BV center Y", scene::math::fmt_g(bs[1]), theme);
                 readonly(ui, "BV center Z", scene::math::fmt_g(bs[2]), theme);
             }
-            readonly(ui, "Vertex Kompressionsbereich", m.vtx_compression.map_or("–".into(), scene::math::fmt_g), theme);
+            readonly(ui, t!("Vertex compression range"), m.vtx_compression.map_or("–".into(), scene::math::fmt_g), theme);
         }
     });
     if st.mask_dialog.as_ref().is_some_and(|d| d.0 == NAV_MESH_MASK) {
@@ -942,16 +942,16 @@ fn form_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
 
 fn nav_mesh_tab(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, theme: &Theme) {
     let Some(mesh) = map.navmesh(node).filter(|m| !m.polys.is_empty()) else {
-        ui.label("Leer: Dieses Navigationsmesh hat keine Polygone.");
-        ui.label(RichText::new("Unter Erstellen → Navigations Mesh… mit „Aktualisieren“ neu berechnen.").small().color(theme.text_weak.c()));
+        ui.label(t!("Empty: this navigation mesh has no polygons."));
+        ui.label(RichText::new(t!("Recalculate it under Create → Navigation mesh… with “Refresh”.")).small().color(theme.text_weak.c()));
         return;
     };
     grid(ui, "attr-navmesh", |ui| {
-        readonly(ui, "Eckpunkte", mesh.vertices.len().to_string(), theme);
-        readonly(ui, "Nodes (Polygone)", mesh.polys.len().to_string(), theme);
-        readonly(ui, "Gitter Zellengröße (m)", scene::math::fmt_g(mesh.cell_size), theme);
-        readonly(ui, "Gitter Zellenhöhe (m)", scene::math::fmt_g(mesh.cell_height), theme);
-        readonly(ui, "Fläche (m²)", format!("{:.1}", scene::navmesh::area(mesh)), theme);
+        readonly(ui, t!("Vertices"), mesh.vertices.len().to_string(), theme);
+        readonly(ui, t!("Nodes (polygons)"), mesh.polys.len().to_string(), theme);
+        readonly(ui, t!("Grid cell size (m)"), scene::math::fmt_g(mesh.cell_size), theme);
+        readonly(ui, t!("Grid cell height (m)"), scene::math::fmt_g(mesh.cell_height), theme);
+        readonly(ui, t!("Area (m²)"), format!("{:.1}", scene::navmesh::area(mesh)), theme);
     });
 }
 
@@ -959,15 +959,15 @@ fn nav_mesh_tab(ui: &mut egui::Ui, map: &MapDocument, node: NodeId, theme: &Them
 fn surface_rows(ui: &mut egui::Ui, cv: Option<Cv>, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     use scene::spline_surface::{Axis, MIN_POINTS};
     let Some((u, v)) = map.spline_surface(node).map(|s| (s.num_u, s.num_v)) else { return };
-    readonly(ui, "Kontrollpunkte (U × V)", format!("{u} × {v}"), theme);
+    readonly(ui, t!("Control points (U × V)"), format!("{u} × {v}"), theme);
     let cv = crate::surface_overlay::valid(map, cv).filter(|c| c.node == node);
-    for (axis, count, label, keys) in [(Axis::U, u, "Spalte (U)", ["Einfg", "Entf"]), (Axis::V, v, "Zeile (V)", ["Shift+Einfg", "Shift+Entf"])] {
+    for (axis, count, label, keys) in [(Axis::U, u, t!("Column (U)"), [t!("Ins"), t!("Del")]), (Axis::V, v, t!("Row (V)"), [t!("Shift+Ins"), t!("Shift+Del")])] {
         ui.label(label);
         ui.horizontal(|ui| {
-            for (insert, text, key) in [(true, "Einfügen", keys[0]), (false, "Löschen", keys[1])] {
-                let why = if cv.is_none() { "Zuerst im Viewport einen Kontrollpunkt anklicken" } else { "Mindestens drei Punkte je Richtung" };
+            for (insert, text, key) in [(true, t!("Insert"), keys[0]), (false, t!("Delete"), keys[1])] {
+                let why = if cv.is_none() { t!("Click a control point in the viewport first") } else { t!("At least three points per direction") };
                 let enabled = cv.is_some() && (insert || count > MIN_POINTS);
-                let tip = if insert { format!("Mittig hinter dem gewählten Punkt ({key})") } else { format!("Mit dem gewählten Punkt ({key})") };
+                let tip = if insert { t!("Halfway after the chosen point ({key})") } else { t!("With the chosen point ({key})") };
                 if ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text(why).clicked() {
                     crate::surface_overlay::edit_line(map, cv.expect("aktiv nur mit Punkt"), axis, insert);
                 }
@@ -979,12 +979,12 @@ fn surface_rows(ui: &mut egui::Ui, cv: Option<Cv>, map: &mut MapDocument, node: 
 
 /// Auswahlfeld für ein Attribut, das die i3d als Nummer speichert.
 fn number_choice(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, name: &str, label: &str, options: [&str; 3]) {
-    ui.label(label).on_hover_text(format!("XML: {name}"));
+    ui.label(label).on_hover_text(t!("XML: {name}"));
     let value = |n: NodeId| map.document().get_raw(n, name).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
     let current = value(node);
     let mixed = mixed(map, node, &current, value);
     let mut selected = (!mixed).then_some(current);
-    let text = selected.map_or("Unterschiedlich", |i| options.get(i).copied().unwrap_or("?"));
+    let text = selected.map_or(t!("Mixed"), |i| options.get(i).copied().unwrap_or("?"));
     egui::ComboBox::from_id_salt(("choice", name)).width(120.0).selected_text(text).show_ui(ui, |ui| {
         for (i, o) in options.into_iter().enumerate() {
             ui.selectable_value(&mut selected, Some(i), o);
@@ -1001,22 +1001,22 @@ fn height_manipulator_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId
     let heights = crate::height_manipulator::height_map(map, node);
     grid(ui, "attr-height-manipulator", |ui| {
         ui.spacing_mut().interact_size.x = 90.0;
-        readonly(ui, "Höhen Map", file.as_ref().map_or("–", |f| f.0.as_str()), theme);
+        readonly(ui, t!("Height map"), file.as_ref().map_or("–", |f| f.0.as_str()), theme);
         ui.label("");
-        if ui.button("Datei laden…").clicked() {
-            let mut d = crate::file_dialog::FileDialog::new().add_filter("Höhen-Map (PNG, 16-Bit-Graustufen)", &["png"]).set_title("Höhen-Map wählen");
+        if ui.button(t!("Load file…")).clicked() {
+            let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Height map (PNG, 16-bit grayscale)"), &["png"]).set_title(t!("Choose height map"));
             let current = file.as_ref().and_then(|f| f.1.parent()).filter(|p| p.is_dir()).map(|p| p.to_path_buf());
             if let Some(dir) = current.or_else(|| Some(map.path()?.parent()?.to_path_buf())) {
                 d = crate::file_dialog::with_dir(d, &dir);
             }
             if let Some(p) = d.pick_file() {
-                edit_each(map, node, "Höhen-Map", |map, n| map.set_height_map(n, &p));
+                edit_each(map, node, t!("Height map"), |map, n| map.set_height_map(n, &p));
             }
         }
         ui.end_row();
         let problem = match &heights {
-            None => Some("Datei fehlt oder ist kein lesbares Bild"),
-            Some(h) if !h.valid => Some("Kein PNG mit 16-Bit-Graustufen: Der GIANTS Editor löscht den Manipulator beim Laden"),
+            None => Some(t!("File is missing or not a readable image")),
+            Some(h) if !h.valid => Some(t!("Not a PNG with 16-bit grayscale: the GIANTS Editor deletes the manipulator when loading")),
             Some(_) => None,
         };
         if let Some(problem) = problem {
@@ -1024,15 +1024,15 @@ fn height_manipulator_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId
             ui.label(RichText::new(problem).color(theme.error.c()));
             ui.end_row();
         }
-        number_choice(ui, map, node, "type", "Typ", ["Stempel", "Rauschen", "Glätten"]);
-        number_choice(ui, map, node, "mode", "Modus", ["Minimum", "Maximum", "Ersetzen"]);
+        number_choice(ui, map, node, "type", t!("Type"), [t!("Stamp"), t!("Noise"), t!("Smooth")]);
+        number_choice(ui, map, node, "mode", t!("Mode"), [t!("Minimum"), t!("Maximum"), t!("Replace")]);
         for f in attributes::fields_for(attributes::Tab::HeightManipulator, NodeKind::HeightManipulator) {
             field_row(ui, map, node, f.name);
         }
     });
-    section(ui, "Größe", theme);
+    section(ui, t!("Size"), theme);
     let Some(heights) = heights else {
-        ui.label(RichText::new("Erst mit einer lesbaren Höhen-Map bekannt").small().color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("Known only with a readable height map")).small().color(theme.text_weak.c()));
         return;
     };
     // 1 Pixel ist bei Skalierung 1 ein Meter breit
@@ -1043,7 +1043,7 @@ fn height_manipulator_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId
     let mut axes = [None; 9];
     grid(ui, "attr-height-size", |ui| {
         for (i, label) in ["X (m)", "Y (m)", "Z (m)"].into_iter().enumerate() {
-            ui.label(label).on_hover_text("Ändert die Skalierung: Ein Pixel der Höhen-Map ist bei Skalierung 1 einen Meter breit");
+            ui.label(label).on_hover_text(t!("Changes the scale: one pixel of the height map is one meter wide at scale 1"));
             let mut size = f64::from(base[i] * scale[i]);
             let mixed = nodes.iter().any(|&n| map.local_transform(n).scale[i] != scale[i]);
             ui.add_enabled_ui(base[i] > 0.0, |ui| {
@@ -1070,7 +1070,7 @@ fn nav_mesh_mask_row(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapD
     ui.horizontal(|ui| {
         let value = if let FieldValue::Hex(v) = cur { v } else { 0 };
         hex_field(ui, map, node, spec, cur, mixed);
-        if ui.button("…").on_hover_text("Bits einzeln setzen").clicked() {
+        if ui.button("…").on_hover_text(t!("Set bits individually")).clicked() {
             st.mask_dialog = Some((spec.name, MaskDialog::nav_mesh(value)));
         }
     });
@@ -1089,12 +1089,12 @@ fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, (near, dist
                 let far = distance.min(number("shadowFarDistance").unwrap_or(1000.)).max(near + 1.);
                 let lambda = number(f.name).unwrap_or(0.9).clamp(0., 1.);
                 let splits = render::shadow::cascade_splits(near.max(0.05), far, count, lambda);
-                ui.label("Kaskaden im Viewport");
+                ui.label(t!("Cascades in the viewport"));
                 ui.vertical(|ui| {
                     for (i,d) in splits[1..].iter().enumerate() {
-                        ui.label(format!("{} · bis {:.1} m", i+1, d));
+                        ui.label(t!("{} · up to {:.1} m", i+1, d));
                     }
-                    if requested > count { ui.weak("Maximal vier Kaskaden in der Vorschau"); }
+                    if requested > count { ui.weak(t!("At most four cascades in the preview")); }
                 });
                 ui.end_row();
             }
@@ -1104,25 +1104,25 @@ fn light_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, (near, dist
 
 fn visibility_tab(ui: &mut egui::Ui, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     grid(ui, "attr-vis", |ui| {
-        ui.label("Parent verwenden").on_hover_text("[H] an = keine eigenen Bedingungsattribute; Einschalten entfernt sie");
+        ui.label(t!("Use parent")).on_hover_text(t!("[H] on = no own condition attributes; turning it on removes them"));
         let mut p = map.uses_parent_visibility_condition(node);
         let different = mixed(map, node, &p, |n| map.uses_parent_visibility_condition(n));
         p &= !different;
         if ui.add(egui::Checkbox::new(&mut p, "").indeterminate(different)).changed() && p {
-            edit_each(map, node, "Sichtbarkeitsbedingung", |map, n| map.clear_visibility_condition(n));
+            edit_each(map, node, t!("Visibility condition"), |map, n| map.clear_visibility_condition(n));
         }
         ui.end_row();
         for name in attributes::VISIBILITY_CONDITION_ATTRS {
             field_row(ui, map, node, name);
         }
     });
-    ui.label(RichText::new("Leeres Feld = nicht gesetzt (Attribut wird entfernt). Masken hexadezimal.").small().color(theme.text_weak.c()));
+    ui.label(RichText::new(t!("Empty field = not set (attribute is removed). Masks are hexadecimal.")).small().color(theme.text_weak.c()));
 }
 
 fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, theme: &Theme) {
     let nodes = edit_nodes(map, &node);
     if nodes.iter().any(|&n| map.node_id_attr(n).is_none()) {
-        ui.label(RichText::new("Benutzerattribute benötigen eine nodeId für jeden ausgewählten Knoten.").color(theme.text_weak.c()));
+        ui.label(RichText::new(t!("User attributes need a nodeId for every selected node.")).color(theme.text_weak.c()));
         return;
     }
     struct UserRow {
@@ -1150,14 +1150,14 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
     }
     egui::Grid::new("attr-user").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label(RichText::new("Name").strong());
-        ui.label(RichText::new("Typ").strong());
-        ui.label(RichText::new("Wert").strong());
+        ui.label(RichText::new(t!("Type")).strong());
+        ui.label(RichText::new(t!("Value")).strong());
         ui.end_row();
         for (name, a) in &attrs {
             ui.label(RichText::new(name).monospace());
             let mut kind = (!a.mixed_kind && a.count == count).then(|| a.kind.clone());
             let before = kind.clone();
-            egui::ComboBox::from_id_salt(("utype", node, name)).selected_text(kind.as_deref().unwrap_or("Unterschiedlich")).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("utype", node, name)).selected_text(kind.as_deref().unwrap_or(t!("Mixed"))).show_ui(ui, |ui| {
                 for t in USER_ATTR_TYPES {
                     ui.selectable_value(&mut kind, Some(t.to_string()), *t);
                 }
@@ -1165,10 +1165,10 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
             if let Some(kind) = kind.as_ref().filter(|_| kind != before) {
                 edit_user_attribute(map, node, name, |old| Some((kind.clone(), old.map_or(&a.value, |o| &o.value).clone())));
             }
-            if let Some(v) = edit_text(ui, ui.id().with(("uval", node, name)), &a.value, 200.0, "Unterschiedlich", a.mixed_value || a.count != count) {
+            if let Some(v) = edit_text(ui, ui.id().with(("uval", node, name)), &a.value, 200.0, t!("Mixed"), a.mixed_value || a.count != count) {
                 edit_user_attribute(map, node, name, |old| Some((old.map_or(&a.kind, |o| &o.kind).clone(), v.clone())));
             }
-            if ui.small_button(icons::X).on_hover_text("Benutzerattribut entfernen").clicked() {
+            if ui.small_button(icons::X).on_hover_text(t!("Remove user attribute")).clicked() {
                 edit_user_attribute(map, node, name, |_| None);
             }
             ui.end_row();
@@ -1180,10 +1180,10 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
                 ui.selectable_value(&mut st.new_user_type, i, *ty);
             }
         });
-        ui.add(egui::TextEdit::singleline(&mut st.new_user_value).hint_text("Wert").desired_width(200.0));
+        ui.add(egui::TextEdit::singleline(&mut st.new_user_value).hint_text(t!("Value")).desired_width(200.0));
         let name = st.new_user_name.trim().to_string();
         let ok = !name.is_empty() && !attrs.contains_key(&name);
-        if ui.add_enabled(ok, egui::Button::new(icons::PLUS).small()).on_hover_text("Benutzerattribut hinzufügen").clicked() {
+        if ui.add_enabled(ok, egui::Button::new(icons::PLUS).small()).on_hover_text(t!("Add user attribute")).clicked() {
             let value = std::mem::take(&mut st.new_user_value);
             edit_user_attribute(map, node, &name, |_| Some((USER_ATTR_TYPES[t].into(), value.clone())));
             st.new_user_name.clear();
@@ -1194,7 +1194,7 @@ fn user_tab(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, 
 
 fn raw_xml(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, node: NodeId, open: bool) {
     let multiple = edit_nodes(map, &node).len() > 1;
-    let title = if multiple { "XML (roh)".to_string() } else { format!("XML (roh) – {} Attribute", map.attrs(node).len()) };
+    let title = if multiple { t!("XML (raw)").to_string() } else { t!("XML (raw) – {} attributes", map.attrs(node).len()) };
     egui::CollapsingHeader::new(title).id_salt("xml-raw").default_open(open).show(ui, |ui| {
         let name_w = 130.0;
         let w = (ui.available_width() - name_w - 40.0).max(80.0);
@@ -1213,23 +1213,23 @@ fn raw_xml(ui: &mut egui::Ui, st: &mut AttributesState, map: &mut MapDocument, n
             ui.horizontal(|ui| {
                 ui.add_sized([name_w, ui.spacing().interact_size.y], egui::Label::new(RichText::new(&k).monospace()).truncate());
                 if multiple && k == "nodeId" {
-                    ui.label(RichText::new("Individuelle IDs").weak());
+                    ui.label(RichText::new(t!("Individual IDs")).weak());
                     return;
                 }
-                if let Some(nv) = edit_text(ui, ui.id().with(("xml", node, &k)), value.as_deref().unwrap_or_default(), w, "Unterschiedlich", different) {
+                if let Some(nv) = edit_text(ui, ui.id().with(("xml", node, &k)), value.as_deref().unwrap_or_default(), w, t!("Mixed"), different) {
                     set_attr(map, node, &k, Some(nv));
                 }
-                if ui.small_button(icons::X).on_hover_text("Attribut entfernen").clicked() {
+                if ui.small_button(icons::X).on_hover_text(t!("Remove attribute")).clicked() {
                     set_attr(map, node, &k, None);
                 }
             });
         }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut st.new_name).hint_text("Name").desired_width(name_w));
-            ui.add(egui::TextEdit::singleline(&mut st.new_value).hint_text("Wert").desired_width(w));
+            ui.add(egui::TextEdit::singleline(&mut st.new_value).hint_text(t!("Value")).desired_width(w));
             let name = st.new_name.trim();
             let valid = is_xml_name(name) && (!multiple || name != "nodeId");
-            if ui.add_enabled(valid, egui::Button::new(icons::PLUS).small()).on_hover_text("Attribut setzen").clicked() {
+            if ui.add_enabled(valid, egui::Button::new(icons::PLUS).small()).on_hover_text(t!("Set attribute")).clicked() {
                 set_attr(map, node, name, Some(std::mem::take(&mut st.new_value)));
                 st.new_name.clear();
             }
@@ -1288,7 +1288,7 @@ mod tests {
         apply_transform_edit(&mut map, a, axes, mid);
         assert!(map.undo());
         assert_eq!(map.local_transform(a).rotation_deg.y, 0.0);
-        assert_eq!(map.undo_label(), Some("Transformieren"));
+        assert_eq!(map.undo_label(), Some("Transform"));
         assert!(map.undo());
         assert_eq!(map.local_transform(a).translation, Vec3::ZERO, "ganzer Drag in einem Schritt");
         assert!(!map.can_undo());
@@ -1402,7 +1402,7 @@ mod rigid_body_tests {
         let spec = attributes::field("density").unwrap();
         rigid_only(&mut map, a, |map| {
             apply_field_edit(map, a, spec, FieldValue::Num(0.2), DragEvents { changed: true, ..Default::default() });
-            edit_each(map, a, "Kollisionsfilter", |map, n| map.set_collision_filter(n, 0x3e, 0xfffffbff));
+            edit_each(map, a, "Collision filter", |map, n| map.set_collision_filter(n, 0x3e, 0xfffffbff));
         });
         for n in [a, b] {
             assert_eq!(map.attr(n, "density").as_deref(), Some("0.2"));

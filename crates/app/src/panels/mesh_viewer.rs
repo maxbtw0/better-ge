@@ -67,12 +67,12 @@ impl Shading {
 
     fn label(self) -> &'static str {
         match self {
-            Shading::Subsets => "Subsets",
-            Shading::Shaded => "Schattiert",
-            Shading::Wireframe => "Drahtgitter",
-            Shading::VertexColors => "Vertex Colors",
-            Shading::Normals => "Normalen",
-            Shading::Tangents => "Tangenten",
+            Shading::Subsets => t!("Subsets"),
+            Shading::Shaded => t!("Shaded"),
+            Shading::Wireframe => t!("Wireframe"),
+            Shading::VertexColors => t!("Vertex Colors"),
+            Shading::Normals => t!("Normals"),
+            Shading::Tangents => t!("Tangents"),
         }
     }
 
@@ -205,10 +205,10 @@ pub struct MeshViewerState {
 /// Der eine ausgewählte Node oder der Grund, warum nichts gezeigt wird.
 fn target(map: &MapDocument) -> Result<NodeId, String> {
     match map.selection.nodes() {
-        [] => Err("Kein Objekt ausgewählt. Wähle ein Shape im Scenegraph oder im Viewport.".into()),
+        [] => Err(t!("No object selected. Choose a shape in the scenegraph or in the viewport.").into()),
         [node] if map.is_node(*node) => Ok(*node),
-        [_] => Err("Das ausgewählte Objekt gibt es nicht mehr.".into()),
-        nodes => Err(format!("{} Objekte ausgewählt. Der Mesh-Viewer zeigt genau ein Shape.", nodes.len())),
+        [_] => Err(t!("The selected object no longer exists.").into()),
+        nodes => Err(t!("{} objects selected. The mesh viewer shows exactly one shape.", nodes.len())),
     }
 }
 
@@ -262,7 +262,7 @@ impl MeshViewerState {
             Some(Ok(data)) => self.install(data),
             Some(Err(TryRecvError::Disconnected)) => {
                 self.pending = None;
-                self.error = Some("Das Mesh konnte nicht ausgewertet werden (siehe Log).".into());
+                self.error = Some(t!("The mesh could not be analyzed (see log).").into());
             }
             _ => {}
         }
@@ -353,9 +353,9 @@ impl MeshViewerState {
         let material = self.textured_subset(data).and_then(|s| map.material(data.info.subsets.get(s)?.material.id?));
         let Some(m) = material else { return Vec::new() };
         let name = |slot: &str| match slot {
-            "Texture" => "Diffuse".to_string(),
-            "Normalmap" => "Normal".into(),
-            "Glossmap" => "Specular".into(),
+            "Texture" => t!("Diffuse").to_string(),
+            "Normalmap" => t!("Normal").into(),
+            "Glossmap" => t!("Specular").into(),
             other => other.trim_end_matches("map").into(),
         };
         let slots = m.textures.iter().filter(|t| t.slot != "Custommap").map(|t| (name(&t.slot), t.file_id));
@@ -368,13 +368,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MeshViewerState, map: Option<&MapDocument>
     let message = |ui: &mut egui::Ui, text: &str| {
         ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(theme.text_weak.c())));
     };
-    let Some(map) = map else { return message(ui, "Keine I3D geladen") };
+    let Some(map) = map else { return message(ui, t!("No I3D loaded")) };
     if let Err(e) = st.refresh(ui.ctx(), map) {
         return message(ui, &e);
     }
-    let Some(data) = st.data.clone() else { return message(ui, "Mesh wird ausgewertet …") };
+    let Some(data) = st.data.clone() else { return message(ui, t!("Analyzing mesh …")) };
     if data.positions.is_empty() {
-        return message(ui, "Das Mesh ist leer.");
+        return message(ui, t!("The mesh is empty."));
     }
 
     if ui.available_width() >= WIDE {
@@ -399,7 +399,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MeshViewerState, map: Option<&MapDocument>
     } else {
         egui::Frame::new().inner_margin(6).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (page, label) in [(Page::Model, "3D"), (Page::Uv, "UV"), (Page::Table, "Tabelle"), (Page::Info, "Kennzahlen")] {
+                for (page, label) in [(Page::Model, "3D"), (Page::Uv, "UV"), (Page::Table, t!("Table")), (Page::Info, t!("Key figures"))] {
                     ui.selectable_value(&mut st.page, page, label);
                 }
             });
@@ -421,15 +421,15 @@ fn info(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &Th
         let i = &data.info;
         group(ui, theme, "Mesh", |ui| numbers(ui, i));
         // vor den Subsets, sonst schieben Fahrzeuge mit vielen Subsets sie aus dem Bild
-        group(ui, theme, "Prüfungen", |ui| checks(ui, st, data, theme));
-        group(ui, theme, &format!("Subsets ({})", i.subsets.len()), |ui| subsets(ui, st, data, theme));
+        group(ui, theme, t!("Checks"), |ui| checks(ui, st, data, theme));
+        group(ui, theme, &t!("Subsets ({})", i.subsets.len()), |ui| subsets(ui, st, data, theme));
         if !i.bones.is_empty() {
-            group(ui, theme, &format!("Bones ({})", i.bones.len()), |ui| {
+            group(ui, theme, &t!("Bones ({})", i.bones.len()), |ui| {
                 let row = ui.text_style_height(&egui::TextStyle::Body);
                 egui::ScrollArea::vertical().id_salt("mesh-bones").max_height(160.0).auto_shrink([false, true]).show_rows(ui, row, i.bones.len(), |ui, rows| {
                     for b in &i.bones[rows] {
-                        let name = b.name.as_deref().unwrap_or("Node fehlt");
-                        entry(ui, &format!("{} · {name}", b.index), &format!("{} Vertices", thousands(b.vertices as usize)), "");
+                        let name = b.name.as_deref().unwrap_or(t!("Node missing"));
+                        entry(ui, &format!("{} · {name}", b.index), &t!("{} vertices", thousands(b.vertices as usize)), "");
                     }
                 });
             });
@@ -456,60 +456,60 @@ fn entry(ui: &mut egui::Ui, label: &str, value: &str, hint: &str) {
 
 fn numbers(ui: &mut egui::Ui, i: &MeshInfo) {
     ui.spacing_mut().item_spacing.y = 3.0;
-    let yes = |b: bool| if b { "ja" } else { "nein" };
+    let yes = |b: bool| if b { t!("yes") } else { t!("no") };
     let meters = |v: [f32; 3]| v.map(|v| format!("{v:.3}")).join(" × ");
     let size = [0, 1, 2].map(|k| i.bounds_max[k] - i.bounds_min[k]);
-    let corners = format!("von {}\nbis {}", i.bounds_min.map(|v| format!("{v:.4}")).join(", "), i.bounds_max.map(|v| format!("{v:.4}")).join(", "));
-    entry(ui, "Name", &format!("{} ({})", i.name, i.shape_id), "Name und shapeId in der Shapes-Datei");
+    let corners = t!("from {}\nto {}", i.bounds_min.map(|v| format!("{v:.4}")).join(", "), i.bounds_max.map(|v| format!("{v:.4}")).join(", "));
+    entry(ui, "Name", &format!("{} ({})", i.name, i.shape_id), t!("Name and shapeId in the shapes file"));
     match i.kind {
-        "tree" => entry(ui, "Art", "Baum (LOD 0)", ""),
-        "treeAttachments" => entry(ui, "Art", "Baum: Äste und Blätter", ""),
+        "tree" => entry(ui, t!("Kind"), t!("Tree (LOD 0)"), ""),
+        "treeAttachments" => entry(ui, t!("Kind"), t!("Tree: branches and leaves"), ""),
         _ => {}
     }
     entry(ui, "Vertices", &thousands(i.vertices), "");
-    entry(ui, "Dreiecke", &thousands(i.triangles), "");
-    entry(ui, "Größe X × Y × Z (m)", &meters(size), &corners);
+    entry(ui, t!("Triangles"), &thousands(i.triangles), "");
+    entry(ui, t!("Size X × Y × Z (m)"), &meters(size), &corners);
     if let Some([x, y, z, r]) = i.bounding_sphere {
-        entry(ui, "Bounding Sphere (m)", &format!("r = {r:.3}"), &format!("Mitte {x:.4}, {y:.4}, {z:.4} (gespeicherter Wert, bestimmt u. a. das Ausblenden)"));
+        entry(ui, t!("Bounding sphere (m)"), &format!("r = {r:.3}"), &t!("Center {x:.4}, {y:.4}, {z:.4} (stored value, used for culling among other things)"));
     }
     let uv: Vec<String> = i.uv_sets.iter().map(|u| format!("UV{}", u.index + 1)).collect();
-    let ranges = i.uv_sets.iter().map(|u| format!("UV{}: U {:.3} bis {:.3}, V {:.3} bis {:.3}", u.index + 1, u.min[0], u.max[0], u.min[1], u.max[1]));
-    entry(ui, "UV-Sätze", &if uv.is_empty() { "keine".into() } else { uv.join(", ") }, &ranges.collect::<Vec<_>>().join("\n"));
-    entry(ui, "Normalen / Tangenten", &format!("{} / {}", yes(i.normals), yes(i.tangents)), "");
-    entry(ui, "Vertex Colors", yes(i.vertex_colors), "");
+    let ranges = i.uv_sets.iter().map(|u| t!("UV{}: U {:.3} to {:.3}, V {:.3} to {:.3}", u.index + 1, u.min[0], u.max[0], u.min[1], u.max[1]));
+    entry(ui, t!("UV sets"), &if uv.is_empty() { t!("none##count").into() } else { uv.join(", ") }, &ranges.collect::<Vec<_>>().join("\n"));
+    entry(ui, t!("Normals / tangents"), &format!("{} / {}", yes(i.normals), yes(i.tangents)), "");
+    entry(ui, t!("Vertex Colors"), yes(i.vertex_colors), "");
     let (skin, hint) = match i.skin {
-        "weighted" => ("gewichtet", "Bis zu vier Bones je Vertex"),
-        "singleBlend" => ("ein Bone je Vertex", ""),
-        "merged" => ("Merge Group", "Jeder Vertex liegt im Raum seines Bones. Die Ansicht setzt die Teile mit der aktuellen Lage der Bones zusammen, die Tabelle zeigt die gespeicherten Werte."),
-        _ => ("nein", ""),
+        "weighted" => ("gewichtet", t!("Up to four bones per vertex")),
+        "singleBlend" => (t!("one bone per vertex"), ""),
+        "merged" => (t!("Merge Group"), t!("Each vertex is in the space of its bone. The view assembles the parts with the current position of the bones, the table shows the stored values.")),
+        _ => (t!("no"), ""),
     };
-    entry(ui, "Skin", skin, hint);
+    entry(ui, t!("Skin"), skin, hint);
     let body = match i.rigid_body {
         "static" => "Static",
         "dynamic" => "Dynamic",
         "kinematic" => "Kinematic",
-        _ => "keiner",
+        _ => t!("none##rigid body"),
     };
-    entry(ui, "Rigid Body", body, "");
+    entry(ui, t!("Rigid Body"), body, "");
     let collision: Vec<String> = i
         .collision
         .iter()
         .map(|c| {
             let kind = match c.kind {
-                "triangleMesh" => "Dreiecke".into(),
-                "convexHull" => "konvexe Hülle".into(),
-                _ => format!("unbekannt 0x{:x}", c.flags),
+                "triangleMesh" => t!("Triangles").into(),
+                "convexHull" => t!("convex hull").into(),
+                _ => t!("unknown 0x{:x}", c.flags),
             };
             format!("{kind} ({:.1} kB)", c.bytes as f32 / 1024.0)
         })
         .collect();
-    entry(ui, "Kollisionsdaten", &if collision.is_empty() { "keine".into() } else { collision.join(", ") }, "In der Shapes-Datei gespeichert. Fehlende Daten ergänzt Better GE beim Speichern, wenn das Shape sie braucht.");
-    entry(ui, "Options", &format!("0x{:x}", i.options), &format!("{}\n„?“ = Bedeutung nur vermutet", i.option_names.join(", ")));
+    entry(ui, t!("Collision data"), &if collision.is_empty() { t!("none##count").into() } else { collision.join(", ") }, t!("Stored in the shapes file. Better GE adds missing data when saving if the shape needs it."));
+    entry(ui, t!("Options"), &format!("0x{:x}", i.options), &t!("{}\n“?” = meaning only assumed", i.option_names.join(", ")));
 }
 
 fn subsets(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &Theme) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    if ui.selectable_label(st.subset.is_none(), "Alle anzeigen").clicked() {
+    if ui.selectable_label(st.subset.is_none(), t!("Show all")).clicked() {
         st.subset = None;
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -518,14 +518,13 @@ fn subsets(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: 
         let p = ui.painter().with_clip_rect(rect);
         p.rect_filled(egui::Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(11.0, 11.0)), 2, subset_color(k));
         let count = p.text(pos2(rect.right() - 5.0, rect.center().y), egui::Align2::RIGHT_CENTER, thousands(s.triangles as usize), font.clone(), theme.text_weak.c());
-        let name = if s.material.name.is_empty() { "Material fehlt" } else { &s.material.name };
+        let name = if s.material.name.is_empty() { t!("Material missing") } else { &s.material.name };
         let color = if s.material.name.is_empty() { theme.warn.c() } else { theme.text.c() };
         p.with_clip_rect(rect.with_max_x(count.left() - 6.0)).text(pos2(rect.left() + 23.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{k} · {name}"), font.clone(), color);
         let density = s.uv_densities.iter().map(|d| format!("{d:.4}")).collect::<Vec<_>>().join(", ");
         let slot = if s.slot_name.is_empty() { "–" } else { &s.slot_name };
         let id = s.material.id.map_or("–".into(), |id| id.to_string());
-        let r = r.on_hover_text(format!(
-            "Material: {name} (ID {id})\nSlot-Name: {slot}\n{} Vertices ab {}, {} Dreiecke ab {}\nUV-Dichte: {density}\nKlick zeigt nur dieses Subset",
+        let r = r.on_hover_text(t!("Material: {name} (ID {id})\nSlot name: {slot}\n{} vertices from {}, {} triangles from {}\nUV density: {density}\nClick shows only this subset",
             thousands(s.vertices as usize), s.first_vertex, thousands(s.triangles as usize), s.first_triangle
         ));
         if r.clicked() {
@@ -536,7 +535,7 @@ fn subsets(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: 
 
 fn checks(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &Theme) {
     if data.info.checks.is_empty() {
-        ui.label(RichText::new(format!("{} Keine Auffälligkeiten", icons::CHECK)).color(theme.success.c()));
+        ui.label(RichText::new(t!("{} Nothing unusual", icons::CHECK)).color(theme.success.c()));
         return;
     }
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -549,7 +548,7 @@ fn checks(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &
         let selected = st.selection.element == c.element && st.selection.items() == c.items;
         let text = format!("{icon}  {}: {}", c.text, thousands(c.items.len()));
         let button = egui::Button::new(RichText::new(text).color(color)).wrap().frame(selected).selected(selected).min_size(vec2(ui.available_width(), 0.0));
-        if ui.add(button).on_hover_text("Klick wählt die Stellen aus und holt sie ins Bild").clicked() {
+        if ui.add(button).on_hover_text(t!("Click selects the spots and brings them into view")).clicked() {
             st.subset = None;
             st.select(c.element, c.items.clone());
             (st.fit_model, st.fit_uv) = (true, true);
@@ -563,7 +562,7 @@ fn checks(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &
 fn header(ui: &mut egui::Ui, fit: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let hint = "Holt die Auswahl ins Bild, ohne Auswahl das ganze Mesh (auch Doppelklick)";
+            let hint = t!("Brings the selection into view, or the whole mesh without a selection (also double-click)");
             *fit |= ui.button(icons::CORNERS_OUT).on_hover_text(hint).clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add);
         });
@@ -591,8 +590,8 @@ fn scroll_over(ui: &egui::Ui, r: &egui::Response) -> Option<(f32, Vec2)> {
 
 fn element_name(e: Element) -> &'static str {
     match e {
-        Element::Vertex => "Vertex",
-        Element::Triangle => "Dreieck",
+        Element::Vertex => t!("Vertex"),
+        Element::Triangle => t!("Triangle"),
     }
 }
 
@@ -602,14 +601,14 @@ fn model(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &Arc<MeshData>, them
         egui::ComboBox::from_id_salt("mesh-shading").width(110.0).selected_text(st.shading.label()).show_ui(ui, |ui| {
             for s in Shading::ALL {
                 ui.add_enabled_ui(s.available(&data.info), |ui| {
-                    ui.selectable_value(&mut st.shading, s, s.label()).on_disabled_hover_text("Das Mesh hat diese Daten nicht");
+                    ui.selectable_value(&mut st.shading, s, s.label()).on_disabled_hover_text(t!("The mesh does not have this data"));
                 });
             }
         });
         let wire = st.shading != Shading::Wireframe;
-        ui.add_enabled_ui(wire, |ui| ui.toggle_value(&mut st.wire, icons::GRID_NINE).on_hover_text("Kanten einblenden"));
-        ui.add_enabled_ui(data.info.normals, |ui| ui.toggle_value(&mut st.normals, "N").on_hover_text("Normalen als Striche"));
-        ui.add_enabled_ui(data.info.tangents, |ui| ui.toggle_value(&mut st.tangents, "T").on_hover_text("Tangenten als Striche"));
+        ui.add_enabled_ui(wire, |ui| ui.toggle_value(&mut st.wire, icons::GRID_NINE).on_hover_text(t!("Show edges")));
+        ui.add_enabled_ui(data.info.normals, |ui| ui.toggle_value(&mut st.normals, "N").on_hover_text(t!("Normals as lines")));
+        ui.add_enabled_ui(data.info.tangents, |ui| ui.toggle_value(&mut st.tangents, "T").on_hover_text(t!("Tangents as lines")));
     });
     let (r, size, pixels) = canvas(ui);
     fit |= r.double_clicked();
@@ -688,7 +687,7 @@ fn model(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &Arc<MeshData>, them
         let n = st.selection.items().len();
         let text = match st.selection.single() {
             Some(i) => format!("{} {i}", element_name(st.selection.element)),
-            None => format!("{} ausgewählt", thousands(n)),
+            None => t!("{} selected", thousands(n)),
         };
         ui.painter().text(r.rect.left_top() + vec2(8.0, 6.0), egui::Align2::LEFT_TOP, text, egui::TextStyle::Small.resolve(ui.style()), theme.text.c());
     }
@@ -723,7 +722,7 @@ fn edge_draws<'a>(data: &'a MeshData, subsets: &'a [Option<usize>], color: impl 
 
 fn no_image(ui: &egui::Ui, rect: egui::Rect, theme: &Theme) {
     ui.painter().rect_filled(rect, 0, theme.bg_input.c());
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Keine 3D-Darstellung verfügbar", egui::TextStyle::Body.resolve(ui.style()), theme.text_weak.c());
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("No 3D display available"), egui::TextStyle::Body.resolve(ui.style()), theme.text_weak.c());
 }
 
 /// Achsenkreuz unten links.
@@ -822,21 +821,21 @@ fn uv(ui: &mut egui::Ui, st: &mut MeshViewerState, map: &MapDocument, data: &Arc
             });
         });
         ui.add_enabled_ui(!textures.is_empty(), |ui| {
-            let text = current.as_ref().map_or("Ohne Textur", |c| &c.0);
+            let text = current.as_ref().map_or(t!("Without texture"), |c| &c.0);
             let r = egui::ComboBox::from_id_salt("mesh-uv-texture").width(130.0).selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.texture, None, "Ohne Textur");
+                ui.selectable_value(&mut st.texture, None, t!("Without texture"));
                 for (slot, path) in &textures {
                     ui.selectable_value(&mut st.texture, Some(slot.clone()), slot).on_hover_text(path.display().to_string());
                 }
             });
-            r.response.on_hover_text("Textur des Materials hinter den UVs (des gezeigten Subsets, sonst des ersten mit Texturen)");
+            r.response.on_hover_text(t!("Texture of the material behind the UVs (of the shown subset, otherwise of the first one with textures)"));
         });
     });
     let (r, size, pixels) = canvas(ui);
     let painter = ui.painter().with_clip_rect(r.rect);
     painter.rect_filled(r.rect, 0, theme.bg_input.c());
     let Some(coordinates) = data.uvs(st.uv_set) else {
-        painter.text(r.rect.center(), egui::Align2::CENTER_CENTER, "Das Mesh hat keine UVs", egui::TextStyle::Body.resolve(ui.style()), theme.text_weak.c());
+        painter.text(r.rect.center(), egui::Align2::CENTER_CENTER, t!("The mesh has no UVs"), egui::TextStyle::Body.resolve(ui.style()), theme.text_weak.c());
         return;
     };
     fit |= r.double_clicked() || st.uv_set != set;
@@ -906,7 +905,7 @@ fn uv(ui: &mut egui::Ui, st: &mut MeshViewerState, map: &MapDocument, data: &Arc
         egui::Image::new((id, r.rect.size())).paint_at(ui, r.rect);
     }
     if texture == Some(Thumb::Missing) {
-        painter.text(r.rect.left_top() + vec2(8.0, 6.0), egui::Align2::LEFT_TOP, "Textur nicht lesbar", egui::TextStyle::Small.resolve(ui.style()), theme.warn.c());
+        painter.text(r.rect.left_top() + vec2(8.0, 6.0), egui::Align2::LEFT_TOP, t!("Texture not readable"), egui::TextStyle::Small.resolve(ui.style()), theme.warn.c());
     }
     painter.rect_stroke(r.rect, 0, egui::Stroke::new(1.0, theme.border.c()), egui::StrokeKind::Inside);
     if let Some(p) = r.hover_pos() {
@@ -976,20 +975,20 @@ fn columns(element: Element, data: &MeshData) -> Vec<(String, usize)> {
     match element {
         Element::Vertex => {
             let i = &data.info;
-            add(true, "Position X, Y, Z (m)", 33);
-            add(i.normals, "Normale", 24);
-            add(i.tangents, "Tangente, Vorzeichen", 28);
+            add(true, t!("Position X, Y, Z (m)"), 33);
+            add(i.normals, t!("Normal##vector"), 24);
+            add(i.tangents, t!("Tangent, sign"), 28);
             for u in &i.uv_sets {
                 add(true, &format!("UV{}", u.index + 1), 20);
             }
-            add(i.vertex_colors, "Vertex Color R, G, B, A", 26);
-            add(i.skin != "none", if i.skin == "weighted" { "Bones (Gewicht)" } else { "Bone" }, if i.skin == "weighted" { 40 } else { 6 });
-            add(i.generic, "Generic", 10);
+            add(i.vertex_colors, t!("Vertex Color R, G, B, A"), 26);
+            add(i.skin != "none", if i.skin == "weighted" { t!("Bones (weight)") } else { t!("Bone") }, if i.skin == "weighted" { 40 } else { 6 });
+            add(i.generic, t!("Generic"), 10);
         }
         Element::Triangle => {
             add(true, "Vertices", 28);
-            add(true, "Fläche (m²)", 14);
-            add(true, "Subset", 7);
+            add(true, t!("Area (m²)"), 14);
+            add(true, t!("Subset"), 7);
             add(true, "Material", 40);
         }
     }
@@ -1024,7 +1023,7 @@ fn cells(element: Element, data: &MeshData, i: u32) -> Vec<String> {
         Element::Triangle => {
             let [x, y, z] = data.corners(i);
             c.push(format!("{x:>8} {y:>8} {z:>8}"));
-            c.push(data.area(i).map_or("ungültig".into(), |a| format!("{a:>12.6}")));
+            c.push(data.area(i).map_or(t!("invalid").into(), |a| format!("{a:>12.6}")));
             let subset = data.subset_of_triangle(i);
             c.push(subset.map_or("–".into(), |s| s.to_string()));
             c.push(subset.map_or(String::new(), |s| data.info.subsets[s].material.name.clone()));
@@ -1036,20 +1035,20 @@ fn cells(element: Element, data: &MeshData, i: u32) -> Vec<String> {
 fn table(ui: &mut egui::Ui, st: &mut MeshViewerState, data: &MeshData, theme: &Theme) {
     ui.horizontal(|ui| {
         let mut element = st.selection.element;
-        ui.selectable_value(&mut element, Element::Vertex, format!("Vertices ({})", thousands(data.info.vertices)));
-        ui.selectable_value(&mut element, Element::Triangle, format!("Dreiecke ({})", thousands(data.info.triangles)));
+        ui.selectable_value(&mut element, Element::Vertex, t!("Vertices ({})", thousands(data.info.vertices)));
+        ui.selectable_value(&mut element, Element::Triangle, t!("Triangles ({})", thousands(data.info.triangles)));
         if element != st.selection.element {
             st.select(element, Vec::new());
         }
         ui.separator();
-        ui.checkbox(&mut st.only_selected, "Nur Auswahl").on_hover_text("Tabelle auf die ausgewählten Zeilen beschränken");
+        ui.checkbox(&mut st.only_selected, t!("Selection only")).on_hover_text(t!("Limit the table to the selected rows"));
         if let Some(s) = st.subset.filter(|_| !st.only_selected) {
-            ui.label(RichText::new(format!("nur Subset {s}")).weak());
+            ui.label(RichText::new(t!("only subset {s}")).weak());
         }
         let n = st.selection.items().len();
         if n > 0 {
-            ui.label(RichText::new(format!("{} ausgewählt", thousands(n))).weak());
-            if ui.button("Aufheben").clicked() {
+            ui.label(RichText::new(t!("{} selected", thousands(n))).weak());
+            if ui.button(t!("Clear##filter")).clicked() {
                 st.click(None, Default::default(), false);
             }
         }

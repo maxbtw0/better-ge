@@ -11,7 +11,7 @@ fn kinds(names: Option<Vec<String>>) -> PyResult<Vec<CheckKind>> {
     let find = |n: String| {
         CheckKind::ALL.into_iter().find(|k| k.key() == n).ok_or_else(|| {
             let known: Vec<&str> = CheckKind::ALL.iter().map(|k| k.key()).collect();
-            PyValueError::new_err(format!("unbekannte Prüfung {n:?}, möglich: {}", known.join(", ")))
+            PyValueError::new_err(format!("unknown check {n:?}, possible: {}", known.join(", ")))
         })
     };
     names.into_iter().map(find).collect()
@@ -35,7 +35,7 @@ fn to_dict(py: Python<'_>, f: &Finding) -> PyResult<Py<PyAny>> {
     d.set_item("check", f.kind.key())?;
     d.set_item("severity", severity(f.severity))?;
     d.set_item("node", f.node.map(|n| n.index()))?;
-    d.set_item("text", &f.text)?;
+    d.set_item("text", super::english(&f.text))?;
     d.set_item("position", f.at.map(v3))?;
     d.set_item("offset", f.offset)?;
     Ok(d.into_any().unbind())

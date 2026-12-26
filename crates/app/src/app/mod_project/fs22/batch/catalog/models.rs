@@ -261,18 +261,18 @@ pub(super) fn features(
             }
             for p in doc.children(n).filter(|&p| doc.tag(p) == "CustomParameter") {
                 if let Some(v) = doc.get_raw(p, "name") {
-                    values.insert(format!("Materialparameter {v}"), "vorhanden".into());
+                    values.insert(format!("Material parameter {v}"), "present".into());
                 }
             }
         }
         if let Some(mask) = doc.get_raw(n, "collisionMask") {
-            values.insert("Kollision".into(), mask.into());
+            values.insert("Collision".into(), mask.into());
         }
         if let (Some(group), Some(mask)) = (
             doc.get_raw(n, "collisionFilterGroup"),
             doc.get_raw(n, "collisionFilterMask"),
         ) {
-            values.insert("Kollision".into(), format!("{group} / {mask}"));
+            values.insert("Collision".into(), format!("{group} / {mask}"));
         }
         if result.insert(key.clone(), values).is_some() {
             result.insert(key, BTreeMap::new());

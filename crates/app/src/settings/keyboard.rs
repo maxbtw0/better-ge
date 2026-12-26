@@ -68,14 +68,14 @@ impl KeyboardPreview {
         let previous_layout = self.layout;
         let previous_filter = self.filter;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Windows-Tastatur");
-            ui.selectable_value(&mut self.layout, Layout::German, "Deutsch · QWERTZ");
+            ui.strong(t!("Windows keyboard"));
+            ui.selectable_value(&mut self.layout, Layout::German, t!("German · QWERTZ"));
             ui.selectable_value(&mut self.layout, Layout::Us, "English (US) · QWERTY");
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Belegung");
-            ui.selectable_value(&mut self.filter, None, "Alle Kombinationen");
-            ui.selectable_value(&mut self.filter, Some(Modifiers::NONE), "Ohne Zusatztaste");
+            ui.label(t!("Usage##slots"));
+            ui.selectable_value(&mut self.filter, None, t!("All combinations"));
+            ui.selectable_value(&mut self.filter, Some(Modifiers::NONE), t!("Without modifier key"));
             for modifier in Modifier::ALL {
                 let part = gesture_modifier(modifier);
                 if ui
@@ -104,6 +104,7 @@ impl KeyboardPreview {
         let bindings: Vec<_> = GROUPS
             .iter()
             .flat_map(|&(group, commands, gestures)| {
+                let group = i18n::tr(group);
                 let commands = commands.iter().map(move |&command| Binding {
                     group,
                     action: command.label(),
@@ -198,7 +199,7 @@ impl KeyboardPreview {
         ui.spacing_mut().button_padding = padding;
         ui.label(
             RichText::new(
-                "Punkt oben rechts: belegt    ·    ohne Punkt: frei    ·    blass: vom Editor nicht belegbar",
+                t!("Dot at the top right: assigned    ·    no dot: free    ·    pale: cannot be assigned in the editor"),
             )
             .weak(),
         );
@@ -302,10 +303,10 @@ impl Kind {
         match self {
             Self::Key {
                 normal: Key::Tab, ..
-            } => "Mit Zusatztaste belegbar",
-            Self::Key { .. } => "In dieser Ansicht frei",
-            Self::Modifier(_) => "Zusatztaste für Kombinationen",
-            Self::System => "Vom Editor nicht belegbar",
+            } => t!("Can be assigned with a modifier key"),
+            Self::Key { .. } => t!("Free in this view"),
+            Self::Modifier(_) => t!("Modifier key for combinations"),
+            Self::System => t!("Cannot be assigned in the editor"),
         }
     }
 }
@@ -418,7 +419,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
     let modifier = |label, part| Cap::new(label, Kind::Modifier(part));
     let mut caps = Vec::with_capacity(105);
 
-    row(&mut caps, 0.0, 0.0, &[n("Esc", Escape)]);
+    row(&mut caps, 0.0, 0.0, &[n(t!("Esc"), Escape)]);
     for (x, group) in [
         (2.0, [F1, F2, F3, F4]),
         (6.5, [F5, F6, F7, F8]),
@@ -433,7 +434,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &[
             system(localized("Druck", "PrtSc")),
             system(localized("Rollen", "ScrLk")),
-            system("Pause"),
+            system(t!("Pause")),
         ],
     );
 
@@ -595,7 +596,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
             modifier("\u{E52E}", Modifiers::SHIFT).wide(2.75),
         ],
     );
-    let ctrl = localized("Strg", "Ctrl");
+    let ctrl = localized(t!("Ctrl"), "Ctrl");
     row(
         &mut caps,
         0.0,
@@ -603,10 +604,10 @@ fn layout(layout: Layout) -> Vec<Cap> {
         &[
             modifier(ctrl, Modifiers::COMMAND).wide(1.25),
             system("Win").wide(1.25),
-            modifier("Alt", Modifiers::ALT).wide(1.25),
-            n(localized("Leertaste", "Space"), Space).wide(6.25),
+            modifier(t!("Alt"), Modifiers::ALT).wide(1.25),
+            n(localized(t!("Space"), "Space"), Space).wide(6.25),
             modifier(
-                localized("AltGr", "Alt"),
+                localized("AltGr", t!("Alt")),
                 if de {
                     Modifiers::ALT | Modifiers::COMMAND
                 } else {
@@ -625,7 +626,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         NAV,
         1.25,
         &[
-            n(localized("Einfg", "Ins"), Insert),
+            n(localized(t!("Ins"), "Ins"), Insert),
             n(localized("Pos1", "Home"), Home),
             n(localized("Bild\u{E13C}", "PgUp"), PageUp),
         ],
@@ -635,7 +636,7 @@ fn layout(layout: Layout) -> Vec<Cap> {
         NAV,
         2.25,
         &[
-            n(localized("Entf", "Del"), Delete),
+            n(localized(t!("Del"), "Del"), Delete),
             n(localized("Ende", "End"), End),
             n(localized("Bild\u{E136}", "PgDn"), PageDown),
         ],

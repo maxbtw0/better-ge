@@ -95,7 +95,7 @@ pub struct LoadJob {
 impl LoadJob {
     /// Startet den Ladevorgang; `notify` wird nach Fortschrittsänderungen/Ende aufgerufen (Repaint).
     pub fn spawn(path: PathBuf, paths: scene::PathConfig, notify: impl Fn() + Send + 'static) -> LoadJob {
-        let progress = Arc::new(Mutex::new(Progress { stage: "Lese i3d und shapes…".into(), fraction: 0.05 }));
+        let progress = Arc::new(Mutex::new(Progress { stage: t!("Reading i3d and shapes…").into(), fraction: 0.05 }));
         let (tx, rx) = mpsc::channel();
         let p = progress.clone();
         let path2 = path.clone();
@@ -121,7 +121,7 @@ impl LoadJob {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("Lade-Thread abgebrochen".into())),
+            Err(TryRecvError::Disconnected) => Some(Err(t!("Loading thread aborted").into())),
         }
     }
 
@@ -143,11 +143,11 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
             let result = source.and_then(|source| source.map(read_terrain).transpose());
             (result, t.elapsed().as_secs_f64() * 1e3)
         });
-        progress("Bereite Meshes vor…", 0.45);
+        progress(t!("Preparing meshes…"), 0.45);
         let t = Instant::now();
         let (geometry, table) = build_geometry(&map);
         rep.geometry_ms = t.elapsed().as_secs_f64() * 1e3;
-        progress("Extrahiere Instanzen…", 0.65);
+        progress(t!("Extracting instances…"), 0.65);
         let t = Instant::now();
         let sync = RenderSync::extract(&map, &table);
         rep.extract_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -156,10 +156,10 @@ pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32))
         let terrain = result.unwrap_or_else(|e| { rep.terrain_note = Some(e); None });
         (geometry, table, sync, terrain)
     });
-    progress("Projiziere Terrain-Decals…", 0.85);
+    progress(t!("Projecting terrain decals…"), 0.85);
     let initial_decals = crate::terrain_decals::build(&map, &mut sync, None, terrain.as_ref());
     rep.total_ms = t0.elapsed().as_secs_f64() * 1e3;
-    progress("Lade auf die GPU…", 0.95);
+    progress(t!("Uploading to the GPU…"), 0.95);
     Ok(LoadedMap { map, geometry, table, sync, terrain, initial_decals, arena: ArenaHint::read(path), timings: rep })
 }
 
@@ -210,8 +210,8 @@ fn terrain_source(map: &MapDocument) -> Result<Option<TerrainSource>, String> {
     let file_id: u32 = map
         .attr(node, "heightMapId")
         .and_then(|v| v.trim().parse().ok())
-        .ok_or_else(|| "Terrain ohne heightMapId".to_string())?;
-    let file = map.file(file_id).ok_or_else(|| format!("heightMapId {file_id}: kein <File>"))?;
+        .ok_or_else(|| t!("Terrain without heightMapId").to_string())?;
+    let file = map.file(file_id).ok_or_else(|| t!("heightMapId {file_id}: no <File>"))?;
     let (units, scale) = map.terrain_scale(node);
     let model = map.world_matrix(node).unwrap_or(Mat4::IDENTITY);
     Ok(Some(TerrainSource { path: file.path.clone(), scale, units, model }))

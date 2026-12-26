@@ -415,16 +415,16 @@ impl MapDocument {
     /// Transaktion). Fehler: kein Mesh, Subset fehlt, Shapes-Version < 9 oder Name nicht Latin-1.
     pub fn set_material_slot_name(&mut self, shape_id: u32, subset: usize, name: &str) -> Result<()> {
         let Some(mut m) = self.shape_entity(shape_id).and_then(|e| e.as_mesh()).cloned() else {
-            return Err(SceneError::Invalid(format!("shapeId {shape_id} ist kein Mesh")));
+            return Err(SceneError::Invalid(t!("shapeId {shape_id} is not a mesh")));
         };
         if subset >= m.subsets.len() {
-            return Err(SceneError::Invalid(format!("Mesh {} hat kein Subset {subset}", m.name)));
+            return Err(SceneError::Invalid(t!("Mesh {} has no subset {subset}", m.name)));
         }
         if self.shapes_version() < 9 {
-            return Err(SceneError::Invalid("Slot-Namen gibt es erst ab Shapes-Version 9".into()));
+            return Err(SceneError::Invalid(t!("Slot names exist only from shapes version 9 on").into()));
         }
         if name.chars().any(|c| c as u32 > 0xff) || name.len() > u16::MAX as usize {
-            return Err(SceneError::Invalid(format!("Slot-Name {name:?} ist nicht speicherbar (Latin-1, max. 65535 Zeichen)")));
+            return Err(SceneError::Invalid(t!("Slot name {name:?} cannot be stored (Latin-1, max. 65535 characters)")));
         }
         let n = m.subsets.len();
         let slots = m.material_slots.get_or_insert_with(Vec::new);
@@ -433,7 +433,7 @@ impl MapDocument {
             return Ok(());
         }
         slots[subset] = name.to_string();
-        self.with_transaction("Slot-Name ändern", |doc| doc.set_shape_entity(shape_id, Some(Entity::Mesh(m))))
+        self.with_transaction(t!("Change slot name"), |doc| doc.set_shape_entity(shape_id, Some(Entity::Mesh(m))))
     }
 
     /// Ersetzt (`Some`) die Entity mit `shape_id`, legt sie an (am Ende der Datei) oder entfernt sie (`None`).
@@ -441,7 +441,7 @@ impl MapDocument {
     /// Die Id der neuen Entity muss `shape_id` sein.
     pub fn set_shape_entity(&mut self, shape_id: u32, entity: Option<Entity>) -> Result<()> {
         if self.derived_surface(shape_id).is_some() {
-            return Err(SceneError::Invalid(format!("shapeId {shape_id} ist eine Spline-Oberfläche, ihr Mesh lässt sich nicht ersetzen")));
+            return Err(SceneError::Invalid(t!("shapeId {shape_id} is a spline surface, its mesh cannot be replaced")));
         }
         self.replace_shape_entity(shape_id, entity)
     }
@@ -450,7 +450,7 @@ impl MapDocument {
     pub(crate) fn replace_shape_entity(&mut self, shape_id: u32, entity: Option<Entity>) -> Result<()> {
         if let Some(e) = &entity {
             if e.id() != Some(shape_id) {
-                return Err(SceneError::Invalid(format!("Entity-Id {:?} passt nicht zu shapeId {shape_id}", e.id())));
+                return Err(SceneError::Invalid(t!("Entity ID {:?} does not match shapeId {shape_id}", e.id())));
             }
         }
         let shapes = self
@@ -469,7 +469,7 @@ impl MapDocument {
         }
         let delta = history::MeshDelta { shape_id, index, before, after: entity.map(Box::new) };
         self.apply_mesh_delta(&delta, false);
-        self.record_step("Mesh ändern", |step| step.meshes.push(delta));
+        self.record_step(t!("Change mesh"), |step| step.meshes.push(delta));
         Ok(())
     }
 
@@ -805,7 +805,7 @@ impl MapDocument {
         let cam = match self.persp_camera() {
             Some(c) => c,
             None => {
-                let scene = self.graph.scene.ok_or_else(|| SceneError::Invalid("document has no <Scene>".into()))?;
+                let scene = self.graph.scene.ok_or_else(|| SceneError::Invalid(t!("document has no <Scene>").into()))?;
                 self.max_node_id += 1;
                 let id = self.max_node_id.to_string();
                 let cam = self.doc.create_element("Camera");
@@ -874,17 +874,17 @@ impl MapDocument {
 
     /// Continuous navigation on a user camera is one undo step per gesture.
     pub fn navigate_camera(&mut self, node: NodeId, transform: Transform, continuous: bool) -> Result<()> {
-        const LABEL: &str = "Kamera bewegen";
+        let label = t!("Move camera");
         let (_, delta) = self.apply(&Command::SetTransform { node, transform })?;
         if continuous && !self.in_transaction() && self.history.redo.is_empty()
             && self.history.top_id() != self.history.saved_id
             && self.history.undo.last_mut().is_some_and(|entry| {
-                entry.label == LABEL && entry.deltas.len() == 1 && entry.deltas[0].try_merge(&delta)
+                entry.label == label && entry.deltas.len() == 1 && entry.deltas[0].try_merge(&delta)
             })
         {
             self.after_deltas(&[delta]);
         } else {
-            self.record_edit(LABEL, delta);
+            self.record_edit(label, delta);
         }
         Ok(())
     }
@@ -1056,10 +1056,10 @@ impl MapDocument {
     pub fn set_spline_points(&mut self, node: NodeId, points: Vec<[f32; 3]>) -> Result<()> {
         self.check_node(node)?;
         if self.spline(node).is_none() {
-            return Err(SceneError::Invalid("Node ist keine Spline".into()));
+            return Err(SceneError::Invalid(t!("Node is not a spline").into()));
         }
         if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(SceneError::Invalid("Spline braucht mindestens 2 endliche Punkte".into()));
+            return Err(SceneError::Invalid(t!("Spline needs at least 2 finite points").into()));
         }
         let shape_id = self.shape_id(node).expect("geprüft");
         let s = self.spline_entity_mut(shape_id).expect("geprüft");
@@ -1083,7 +1083,7 @@ impl MapDocument {
                 }
             }
             None => {
-                let mut e = self.history.new_entry("Spline bearbeiten");
+                let mut e = self.history.new_entry(t!("Edit spline"));
                 e.splines.push(delta);
                 self.history.push(e);
             }
@@ -1171,7 +1171,7 @@ impl MapDocument {
         let mut destinations = Vec::with_capacity(groups.len());
         for (clipboard, targets, _) in groups {
             if targets.len() != clipboard.len() {
-                return Err(SceneError::Invalid("Anzahl der Einfügeziele passt nicht zur Auswahl".into()));
+                return Err(SceneError::Invalid(t!("Number of insert targets does not match the selection").into()));
             }
             let mut places = Vec::with_capacity(targets.len());
             for &(parent, after) in *targets {
@@ -1182,7 +1182,7 @@ impl MapDocument {
                 if let Some(sibling) = after {
                     self.check_node(sibling)?;
                     if self.doc.parent(sibling) != Some(parent) {
-                        return Err(SceneError::Invalid("Einfügeziel liegt in einem anderen Teilbaum".into()));
+                        return Err(SceneError::Invalid(t!("Insert target is in another subtree").into()));
                     }
                 }
                 places.push((parent, after));
@@ -1242,7 +1242,7 @@ impl MapDocument {
                     }
                 }
                 NewParent::Created(p) if p < i => {}
-                NewParent::Created(_) => return Err(SceneError::Invalid("Eltern müssen vor den Kindern stehen".into())),
+                NewParent::Created(_) => return Err(SceneError::Invalid(t!("Parents must come before their children").into())),
             }
         }
         let scene = self.graph.scene;
@@ -1286,7 +1286,7 @@ impl MapDocument {
         for &(node, parent) in moves {
             self.check_node(node)?;
             if persp == Some(node) {
-                return Err(SceneError::Invalid("Die Editor-Kamera bleibt am Ende der Szene.".into()));
+                return Err(SceneError::Invalid(t!("The editor camera stays at the end of the scene.").into()));
             }
             let parent = self.scene_parent_el(parent)?;
             for parent in self.doc.parent(node).into_iter().chain([parent]) {
@@ -1312,7 +1312,7 @@ impl MapDocument {
         let chosen: HashSet<NodeId> = self.top_level(nodes).into_iter().filter(|&n| Some(n) != camera && self.kind(n) != NodeKind::TerrainTransformGroup).collect();
         let nodes: Vec<NodeId> = self.graph.order.iter().copied().filter(|n| chosen.contains(n)).collect();
         let Some(&first) = nodes.first() else {
-            return Err(SceneError::Invalid("Nichts zum Gruppieren ausgewählt".into()));
+            return Err(SceneError::Invalid(t!("Nothing selected to group").into()));
         };
         let above = |n| std::iter::successors(self.parent(n), |&p| self.parent(p)).collect::<Vec<_>>();
         let mut common = above(first);
@@ -1324,7 +1324,7 @@ impl MapDocument {
         let branch = std::iter::successors(Some(first), |&n| self.parent(n)).find(|&n| self.parent(n) == parent).unwrap_or(first);
         let siblings = parent.map_or_else(|| self.roots(), |p| self.children(p));
         let index = siblings.iter().position(|&n| n == branch);
-        let group = self.with_transaction("Gruppieren", |m| {
+        let group = self.with_transaction(t!("Group##verb"), |m| {
             let attrs = vec![("name".into(), name.into())];
             let out = m.execute(Command::CreateNode { parent, index, tag: "TransformGroup".into(), attrs })?;
             let group = out.created.expect("CreateNode legt einen Node an");
@@ -1350,7 +1350,7 @@ impl MapDocument {
             return Ok(0);
         }
         if moving.len() != nodes.len() {
-            return Err(SceneError::Invalid("Verschiebeauswahl enthält doppelte Knoten".into()));
+            return Err(SceneError::Invalid(t!("Move selection contains duplicate nodes").into()));
         }
         for &node in nodes {
             self.check_node(node)?;
@@ -1412,7 +1412,7 @@ impl MapDocument {
             Ok::<_, SceneError>(())
         })?;
         delta.scene_move = Some(history::SceneMove { nodes: nodes.to_vec(), parents });
-        self.record_edit("Verschieben", delta);
+        self.record_edit(t!("Move"), delta);
         Ok(nodes.len())
     }
 
@@ -1602,11 +1602,11 @@ impl MapDocument {
             Some(p) => {
                 self.check_el(p)?;
                 if self.kind(p) == NodeKind::ReferenceNode {
-                    return Err(SceneError::Invalid("Eine Referenz kann keine eigenen Kinder aufnehmen".into()));
+                    return Err(SceneError::Invalid(t!("A reference cannot take its own children").into()));
                 }
                 Ok(p)
             }
-            None => self.graph.scene.ok_or_else(|| SceneError::Invalid("document has no <Scene>".into())),
+            None => self.graph.scene.ok_or_else(|| SceneError::Invalid(t!("document has no <Scene>").into())),
         }
     }
 
@@ -1648,7 +1648,7 @@ impl MapDocument {
         for &n in nodes {
             self.check_el(n)?;
             if n == self.doc.root() || Some(n) == self.graph.scene {
-                return Err(SceneError::Invalid("cannot delete the root or <Scene>".into()));
+                return Err(SceneError::Invalid(t!("cannot delete the root or <Scene>").into()));
             }
             if std::iter::successors(self.doc.parent(n), |&p| self.doc.parent(p)).any(|p| all.contains(&p)) || !seen.insert(n) {
                 continue;
@@ -1689,7 +1689,7 @@ impl MapDocument {
             Command::SetAttribute { node, name, value } => {
                 self.check_el(*node)?;
                 if self.kind(*node) == NodeKind::ReferenceNode && !matches!(name.as_str(), "translation" | "rotation" | "scale") {
-                    return Err(SceneError::Invalid("Nur die Transformation einer Referenz ist editierbar".into()));
+                    return Err(SceneError::Invalid(t!("Only the transformation of a reference can be edited").into()));
                 }
                 let (n, name, value) = (*node, name.clone(), value.clone());
                 let pose = self.graph.pos(n).is_some() && matches!(name.as_str(), "translation" | "rotation" | "scale" | "visibility");
@@ -1748,7 +1748,7 @@ impl MapDocument {
             Command::MoveNode { node, new_parent, index, keep_world } => {
                 self.check_node(*node)?;
                 if self.pin_persp && self.persp_camera() == Some(*node) {
-                    return Err(SceneError::Invalid("Die Editor-Kamera bleibt am Ende der Szene.".into()));
+                    return Err(SceneError::Invalid(t!("The editor camera stays at the end of the scene.").into()));
                 }
                 let parent = self.scene_parent_el(*new_parent)?;
                 let at = self.element_index(parent, *index, Some(*node));
@@ -1786,7 +1786,7 @@ impl MapDocument {
     fn apply_file_ref(&mut self, el: NodeId, attr: &str, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(el)?;
         if attr.is_empty() || !attr.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(SceneError::Invalid(format!("invalid attribute {attr:?}")));
+            return Err(SceneError::Invalid(t!("invalid attribute {attr:?}")));
         }
         let Some(name) = filename else {
             let (_, delta) = history::record(&mut self.doc, [el], false, vec![el], |d| {
@@ -1809,12 +1809,12 @@ impl MapDocument {
     /// `<File>` for `name`, a new one if there is none yet. `slots` gets what creating it changes.
     fn file_ref(&self, name: &str, slots: &mut Vec<NodeId>) -> Result<FileRef> {
         if name.is_empty() {
-            return Err(SceneError::Invalid("empty filename".into()));
+            return Err(SceneError::Invalid(t!("empty filename").into()));
         }
         if let Some(f) = self.tables.files.iter().find(|f| f.filename == name) {
             return Ok(FileRef { id: f.file_id, create: None });
         }
-        let files = self.doc.find(self.doc.root(), "Files").ok_or_else(|| SceneError::Invalid("document has no <Files>".into()))?;
+        let files = self.doc.find(self.doc.root(), "Files").ok_or_else(|| SceneError::Invalid(t!("document has no <Files>").into()))?;
         history::parent_slots(&self.doc, files, slots);
         Ok(FileRef { id: self.next_file_id(), create: Some((files, name.to_string())) })
     }
@@ -1826,7 +1826,7 @@ impl MapDocument {
         if !file.is_new() {
             return Ok(file.id);
         }
-        self.edit_structure("Datei eintragen", slots, |d| file.write(d))
+        self.edit_structure(t!("Register file"), slots, |d| file.write(d))
     }
 
     pub(crate) fn next_file_id(&self) -> u32 {
@@ -1841,11 +1841,11 @@ impl MapDocument {
     fn apply_custom_shader(&mut self, mat: NodeId, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(mat)?;
         if self.doc.tag(mat) != "Material" {
-            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+            return Err(SceneError::Invalid(t!("{mat:?} is not a <Material>")));
         }
         let Some(name) = filename else {
             if self.doc.get_raw(mat, "customShaderId").is_none() {
-                return Err(SceneError::Invalid("material has no custom shader".into()));
+                return Err(SceneError::Invalid(t!("material has no custom shader").into()));
             }
             let (_, delta) = history::record(&mut self.doc, [mat], false, vec![mat], |d| {
                 d.remove_attr(mat, "customShaderId");
@@ -1892,12 +1892,12 @@ impl MapDocument {
     fn apply_instance_parameter(&mut self, shape: NodeId, material_index: u32, name: &str, value: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(shape)?;
         if self.doc.tag(shape) != "Shape" {
-            return Err(SceneError::Invalid(format!("{shape:?} is not a <Shape>")));
+            return Err(SceneError::Invalid(t!("{shape:?} is not a <Shape>")));
         }
         if name.is_empty() {
-            return Err(SceneError::Invalid("empty instance parameter name".into()));
+            return Err(SceneError::Invalid(t!("empty instance parameter name").into()));
         }
-        let node_id = self.node_id_attr(shape).ok_or_else(|| SceneError::Invalid("shape has no nodeId".into()))?;
+        let node_id = self.node_id_attr(shape).ok_or_else(|| SceneError::Invalid(t!("shape has no nodeId").into()))?;
         let (section, entry) = self.instance_entry(node_id);
         let param = entry.and_then(|e| {
             self.doc.children(e).find(|&c| {
@@ -1974,17 +1974,17 @@ impl MapDocument {
                 })?;
                 Ok((none, delta))
             }
-            (None, None) => Err(SceneError::Invalid(format!("shape has no instance parameter {name:?}"))),
+            (None, None) => Err(SceneError::Invalid(t!("shape has no instance parameter {name:?}"))),
         }
     }
 
     fn apply_custom_parameter(&mut self, mat: NodeId, name: &str, value: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(mat)?;
         if self.doc.tag(mat) != "Material" {
-            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+            return Err(SceneError::Invalid(t!("{mat:?} is not a <Material>")));
         }
         if name.is_empty() {
-            return Err(SceneError::Invalid("empty custom parameter name".into()));
+            return Err(SceneError::Invalid(t!("empty custom parameter name").into()));
         }
         let existing = self.doc.children(mat).find(|&c| self.doc.tag(c) == "CustomParameter" && self.doc.get(c, "name").as_deref() == Some(name));
         match (existing, value) {
@@ -2014,20 +2014,20 @@ impl MapDocument {
                 })?;
                 Ok((CommandOutput::default(), delta))
             }
-            (None, None) => Err(SceneError::Invalid(format!("material has no custom parameter {name:?}"))),
+            (None, None) => Err(SceneError::Invalid(t!("material has no custom parameter {name:?}"))),
         }
     }
 
     fn apply_material_texture(&mut self, mat: NodeId, slot: &str, custom_name: Option<&str>, filename: Option<&str>) -> Result<(CommandOutput, Delta)> {
         self.check_el(mat)?;
         if self.doc.tag(mat) != "Material" {
-            return Err(SceneError::Invalid(format!("{mat:?} is not a <Material>")));
+            return Err(SceneError::Invalid(t!("{mat:?} is not a <Material>")));
         }
         if slot.is_empty() || !slot.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(SceneError::Invalid(format!("invalid texture slot {slot:?}")));
+            return Err(SceneError::Invalid(t!("invalid texture slot {slot:?}")));
         }
         if custom_name.is_some_and(str::is_empty) {
-            return Err(SceneError::Invalid("empty custom map name".into()));
+            return Err(SceneError::Invalid(t!("empty custom map name").into()));
         }
         let existing = self.doc.children(mat).find(|&c| {
             self.doc.tag(c) == slot && custom_name.is_none_or(|name| self.doc.get(c, "name").as_deref() == Some(name))
@@ -2041,7 +2041,7 @@ impl MapDocument {
         match filename {
             None => {
                 let Some(e) = existing else {
-                    return Err(SceneError::Invalid(format!("material has no <{slot}>")));
+                    return Err(SceneError::Invalid(t!("material has no <{slot}>")));
                 };
                 history::structural_slots(&self.doc, e, &mut slots);
                 let (_, delta) = history::record(&mut self.doc, slots, true, attr_nodes, |d| d.remove(e).map_err(SceneError::from))?;
@@ -2259,7 +2259,7 @@ impl MapDocument {
         let separate_copy = renamed && current.is_some() && self.shapes.is_some();
         let mut shape_link = None;
         if new_shapes || separate_copy {
-            let el = self.doc.find(self.doc.root(), "Shapes").ok_or_else(|| SceneError::Invalid("i3d ohne <Shapes>".into()))?;
+            let el = self.doc.find(self.doc.root(), "Shapes").ok_or_else(|| SceneError::Invalid(t!("i3d without <Shapes>").into()))?;
             let name = format!("{}.shapes", target.file_name().unwrap_or_default().to_string_lossy());
             shape_link = Some((el, name));
         }

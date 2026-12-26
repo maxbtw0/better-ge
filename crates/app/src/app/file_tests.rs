@@ -192,7 +192,7 @@ fn a_failed_xml_keeps_the_map_unsaved() {
     map.save(&file).unwrap();
     let mut map = MapDocument::open(&file).unwrap();
     map.load_map_files();
-    map.edit_mod_desc("Autor", None, |d| scene::mod_data::set_child_text(d, d.root(), "author", "B")).unwrap();
+    map.edit_mod_desc("Author", None, |d| scene::mod_data::set_child_text(d, d.root(), "author", "B")).unwrap();
     let foreign = "<modDesc>\n    <author>C</author>\n</modDesc>\n";
     fs::write(&desc, foreign).unwrap();
     let persp = Default::default();

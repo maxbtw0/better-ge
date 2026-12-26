@@ -86,7 +86,7 @@ pub fn ui(
     requests: &mut Vec<PanelRequest>, keys: &Keybinds,
 ) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     if let Some((ok, text)) = view.note.take() {
@@ -100,11 +100,11 @@ pub fn ui(
             ui.spacing_mut().item_spacing.y = 8.0;
             // Gilt für die ganze Map und bestimmt, auf welcher Seite gefahren wird: deshalb ganz oben
             let mut left = o.map.road_network().left_hand_traffic;
-            if ui.checkbox(&mut left, "Linksverkehr (ganze Map)").on_hover_text("Fahrspuren, Abbiegestreifen, Pfeile und Wartelinien wechseln die Seite.").changed() {
+            if ui.checkbox(&mut left, t!("Left-hand traffic (whole map)")).on_hover_text(t!("Lanes, turning lanes, arrows and yield lines switch sides.")).changed() {
                 let before = o.map.road_network();
                 let net = Network { left_hand_traffic: left, ..before.clone() };
                 let nodes = touched(view, &o.map, &before, &net);
-                view.edit(&mut o.map, "Linksverkehr", false, &nodes, |m| m.set_road_network(&net));
+                view.edit(&mut o.map, t!("Left-hand traffic"), false, &nodes, |m| m.set_road_network(&net));
             }
             // Gleiche Beschriftungen in mehreren Gruppen dürfen sich nicht in die Quere kommen
             ui.push_id("list", |ui| roads_group(ui, st, view, o, node, theme, requests, keys));
@@ -123,13 +123,13 @@ pub fn ui(
             let dragging = ui.ctx().dragged_id().is_some();
             if new != road {
                 match node {
-                    Some(n) => view.edit(&mut o.map, "Straße einstellen", dragging, &[n], |m| m.set_road(n, &new)),
+                    Some(n) => view.edit(&mut o.map, t!("Adjust road"), dragging, &[n], |m| m.set_road(n, &new)),
                     None => view.template = Road { id: 0, sections: Vec::new(), ..new },
                 }
             }
             if net != before {
                 let nodes = touched(view, &o.map, &before, &net);
-                view.edit(&mut o.map, "Kreuzung einstellen", dragging, &nodes, |m| m.set_road_network(&net));
+                view.edit(&mut o.map, t!("Adjust junction"), dragging, &nodes, |m| m.set_road_network(&net));
             }
         });
     });
@@ -138,7 +138,7 @@ pub fn ui(
     }
     if let Some(edited) = st.surfaces.show(ui.ctx(), &o.map, theme) {
         let nodes: Vec<NodeId> = view.overview(&o.map).roads.iter().filter(|r| r.road.road.surface == edited.name).map(|r| r.road.node).chain(node).collect();
-        view.edit(&mut o.map, "Straßenbelag ändern", false, &nodes, |m| {
+        view.edit(&mut o.map, t!("Change road surface"), false, &nodes, |m| {
             m.set_road_surface(&edited)?;
             match node.and_then(|n| m.road(n).map(|r| (n, r))) {
                 Some((n, r)) => m.set_road(n, &Road { surface: edited.name.clone(), ..r }),
@@ -148,7 +148,7 @@ pub fn ui(
         if node.is_none() {
             view.template.surface = edited.name.clone();
         }
-        st.status.ok(format!("Belag „{}“ übernommen", edited.name));
+        st.status.ok(t!("Surface “{}” applied", edited.name));
     }
 }
 
@@ -159,7 +159,7 @@ fn apply_paving(st: &mut RoadToolkitState, view: &mut RoadViewState, o: &mut Ope
     let uses = |x: &Section| matches!(&x.kind, SectionKind::Sidewalk { paving, .. } | SectionKind::Island { paving, .. } if *paving == edited.name);
     let mut nodes: Vec<NodeId> = overview.roads.iter().filter(|r| r.road.road.sections.iter().any(uses)).map(|r| r.road.node).chain(node).collect();
     nodes.extend(overview.junctions.iter().filter(|j| j.is_roundabout()).flat_map(|j| &j.arms).map(|a| overview.roads[a.road].road.node));
-    view.edit(&mut o.map, "Pflaster ändern", false, &nodes, |m| {
+    view.edit(&mut o.map, t!("Change paving"), false, &nodes, |m| {
         m.set_road_paving(edited)?;
         match (target, node) {
             (Some(PavingUse::Section(i)), Some(n)) => {
@@ -179,7 +179,7 @@ fn apply_paving(st: &mut RoadToolkitState, view: &mut RoadViewState, o: &mut Ope
             _ => Ok(()),
         }
     });
-    st.status.ok(format!("Pflaster „{}“ übernommen", edited.name));
+    st.status.ok(t!("Paving “{}” applied", edited.name));
 }
 
 /// Straßen, deren Aussehen sich mit dem Netz ändert.
@@ -195,36 +195,36 @@ fn touched(view: &mut RoadViewState, map: &MapDocument, before: &Network, after:
 
 fn footer(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadViewState, map: &mut MapDocument, node: Option<NodeId>, theme: &Theme) {
     let waiting = view.overview(map).pending.clone();
-    let mut apply = "Gelände, Foliage und Boden ändern sich erst mit „Generieren“.".to_string();
+    let mut apply = t!("Terrain, foliage and ground change only with “Generate”.").to_string();
     if let Some(text) = view.pending_text(map) {
-        let button = if waiting.len() == 1 && node == Some(waiting[0]) { "Generieren" } else { "Alle generieren" };
-        apply = format!("Mit „{button}“ übernehmen.");
+        let button = if waiting.len() == 1 && node == Some(waiting[0]) { t!("Generate") } else { t!("Generate all") };
+        apply = t!("Apply with “{button}”.");
         ui.add(egui::Label::new(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.accent.c()).strong()).truncate())
-            .on_hover_text("Fahrbahn und Linien sind schon in der Map. Höhen, Foliage und Bodentextur ändern sich erst beim Generieren.");
+            .on_hover_text(t!("Carriageway and lines are already in the map. Heights, foliage and ground texture change only when generating."));
     }
     st.status.show_in_footer(ui, theme, &apply);
     ui.horizontal(|ui| {
-        ui.checkbox(&mut view.live, "Live-Vorschau").on_hover_text("Fahrbahn, Linien und Verkehr folgen sofort jeder Änderung. Das Gelände wird so angezeigt, wie „Generieren“ es formen würde, in der Map ändert es sich aber erst dann.");
+        ui.checkbox(&mut view.live, t!("Live preview")).on_hover_text(t!("Carriageway, lines and traffic follow every change immediately. The terrain is shown the way “Generate” would shape it, but it changes in the map only then."));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let button = |text: &str| egui::Button::new(text).min_size(vec2(FOOTER_BUTTON, 0.0));
             let fill = theme.accent.c();
             let one = ui
-                .add_enabled(node.is_some(), button("Generieren").fill(fill))
-                .on_hover_text("Gewählte Straße samt Kreuzungen an ihrer Spline erzeugen und das Gelände anpassen. Eine verschobene Straße springt zurück; hängt sie woanders im Scenegraph, bleibt sie und es entsteht eine neue.")
-                .on_disabled_hover_text("Erst eine Straße wählen");
+                .add_enabled(node.is_some(), button(t!("Generate")).fill(fill))
+                .on_hover_text(t!("Create the chosen road and its junctions along its spline and adjust the terrain. A moved road jumps back; if it is somewhere else in the scenegraph, it stays and a new one is created."))
+                .on_disabled_hover_text(t!("Choose a road first"));
             let any = !view.overview(map).roads.is_empty();
-            let all = ui.add_enabled(any, button("Alle generieren"));
+            let all = ui.add_enabled(any, button(t!("Generate all")));
             let targets = if one.clicked() { Some(node.map(|n| vec![n])) } else { all.clicked().then_some(None) };
             if let Some(t) = targets {
                 match map.generate_roads(t.as_deref(), true) {
                     Ok(r) => {
-                        let mut text = format!("{} Straße(n), {} Kreuzung(en), {} Verkehrs-Spline(s) erzeugt", r.roads, r.junctions, r.traffic);
+                        let mut text = t!("{} road(s), {} junction(s), {} traffic spline(s) created", r.roads, r.junctions, r.traffic);
                         for n in &r.notes {
                             text.push_str(&format!(" · {n}"));
                         }
                         st.status.ok(text);
                     }
-                    Err(e) => st.status.fail(format!("Generieren: {e}")),
+                    Err(e) => st.status.fail(t!("Generate: {e}")),
                 }
             }
         });
@@ -237,9 +237,9 @@ fn roads_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadView
         let length = r.axis.as_ref().map_or(0.0, |a| a.0.len());
         (r.road.node, r.road.name.clone(), format!("{} · {:.0} m", r.road.road.kind.label(), length))
     }).collect();
-    group(ui, theme, "Straßen", |ui| {
+    group(ui, theme, t!("Roads"), |ui| {
         if rows.is_empty() {
-            hint(ui, "Noch keine Straßen. „Zeichnen“ setzt die Spline, die Straße entsteht daraus.");
+            hint(ui, t!("No roads yet. “Draw” sets the spline, the road is created from it."));
         }
         egui::ScrollArea::vertical().id_salt("roads").max_height(132.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -249,7 +249,7 @@ fn roads_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadView
                 let painter = ui.painter().with_clip_rect(rect);
                 painter.text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, name, font.clone(), theme.text.c());
                 painter.text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, info, font, theme.text_weak.c());
-                let resp = resp.on_hover_text("Klick: wählen · Doppelklick: hinfliegen");
+                let resp = resp.on_hover_text(t!("Click: choose · double-click: fly to"));
                 if resp.clicked() {
                     o.map.selection.set([*n]);
                     view.section = None;
@@ -264,30 +264,29 @@ fn roads_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadView
             let size = vec2(third, ui.spacing().interact_size.y + 2.0);
             let drawing = view.draw.as_ref().is_some_and(|d| d.extend.is_none());
             let extending = view.draw.as_ref().is_some_and(|d| d.extend.is_some());
-            let r = ui.add(egui::Button::new(format!("{} Zeichnen", icons::PENCIL_SIMPLE_LINE)).selected(drawing).min_size(size));
-            if r.on_hover_text("Neue Straße: Punkte aufs Terrain klicken. Sie übernimmt die Einstellungen der gewählten Straße, änderbar unter „Fahrbahn (nächste Straße)“. An vorhandenen Straßen rastet der Punkt ein, daraus wird eine Kreuzung.").clicked() {
+            let r = ui.add(egui::Button::new(t!("{} Draw", icons::PENCIL_SIMPLE_LINE)).selected(drawing).min_size(size));
+            if r.on_hover_text(t!("New road: click points on the terrain. It takes over the settings of the chosen road, which can be changed under “Carriageway (next road)”. The point snaps to existing roads, which creates a junction.")).clicked() {
                 if drawing { view.draw = None } else { view.start_draw(&mut o.map) }
             }
-            let r = ui.add_enabled(node.is_some(), egui::Button::new(format!("{} Verlängern", icons::ARROW_LINE_RIGHT)).selected(extending).min_size(size));
+            let r = ui.add_enabled(node.is_some(), egui::Button::new(t!("{} Extend", icons::ARROW_LINE_RIGHT)).selected(extending).min_size(size));
             r.context_menu(|ui| {
-                if ui.button("Am Anfang verlängern").clicked() {
+                if ui.button(t!("Extend at the start")).clicked() {
                     view.draw = node.map(|n| RoadDraw { extend: Some((n, true)), ..Default::default() });
                     ui.close();
                 }
             });
-            if r.on_hover_text("Weitere Punkte am Ende der Spline anhängen. Rechtsklick: am Anfang.").clicked() {
+            if r.on_hover_text(t!("Append more points to the end of the spline. Right-click: at the start.")).clicked() {
                 view.draw = node.filter(|_| !extending).map(|n| RoadDraw { extend: Some((n, false)), ..Default::default() });
             }
-            let r = ui.add_enabled(node.is_some(), egui::Button::new(format!("{} Löschen", icons::TRASH)).min_size(size));
-            if r.on_hover_text("Spline und erzeugte Straße löschen. Das Gelände bleibt, wie es ist.").clicked() {
+            let r = ui.add_enabled(node.is_some(), egui::Button::new(t!("{} Delete", icons::TRASH)).min_size(size));
+            if r.on_hover_text(t!("Delete spline and generated road. The terrain stays as it is.")).clicked() {
                 if let Some(n) = node {
                     delete(st, view, &mut o.map, n);
                 }
             }
         });
         if view.draw.is_some() {
-            hint(ui, &format!(
-                "Klick: Punkt · Doppelklick oder {}: fertig · {}: letzter Punkt weg · {}: abbrechen · Shift: nicht einrasten",
+            hint(ui, &t!("Click: point · double-click or {}: finish · {}: remove last point · {}: cancel · Shift: do not snap",
                 keys.text(Command::FieldFinish), keys.text(Command::FieldRemovePoint), keys.text(Command::FieldCancel)
             ));
         }
@@ -300,45 +299,45 @@ fn delete(st: &mut RoadToolkitState, view: &mut RoadViewState, map: &mut MapDocu
     let of = |i: usize| o.roads[i].road.node;
     // Nachbarn schließen danach ihre Einmündung
     let near: Vec<NodeId> = o.junctions.iter().filter(|j| j.arms.iter().any(|a| of(a.road) == n)).flat_map(|j| &j.arms).map(|a| of(a.road)).filter(|&x| x != n).collect();
-    view.edit(map, "Straße löschen", false, &near, |m| m.delete_road(n));
+    view.edit(map, t!("Delete road"), false, &near, |m| m.delete_road(n));
     view.section = None;
     if view.note.is_none() {
-        st.status.ok(format!("Straße „{name}“ gelöscht"));
+        st.status.ok(t!("Road “{name}” deleted"));
     }
 }
 
 fn road_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &OpenMap, r: &mut Road, net: &mut Network, existing: bool, theme: &Theme) {
-    group(ui, theme, if existing { "Fahrbahn" } else { "Fahrbahn (nächste Straße)" }, |ui| {
+    group(ui, theme, if existing { t!("Carriageway") } else { t!("Carriageway (next road)") }, |ui| {
         let (mut kind, mut lanes) = (r.kind, r.lanes);
-        choice(ui, true, "Straßenart", "Setzt übliche Breite, Belag, Linien und Tempo. An Kreuzungen läuft die höhere Straßenart durch.", &mut kind, &RoadKind::ALL, RoadKind::label);
-        choice(ui, true, "Fahrstreifen", "Zweispurig: je Richtung eine Verkehrs-Spline. Einspurig: beide Richtungen teilen sich die Mitte.", &mut lanes, &[1, 2], |n| if n == 1 { "Einspurig" } else { "Zweispurig" });
+        choice(ui, true, t!("Road type"), t!("Sets usual width, surface, lines and speed. At junctions the higher road type runs through."), &mut kind, &RoadKind::ALL, RoadKind::label);
+        choice(ui, true, t!("Lanes"), t!("Two lanes: one traffic spline per direction. One lane: both directions share the center."), &mut lanes, &[1, 2], |n| if n == 1 { t!("One lane") } else { t!("Two lanes") });
         if (kind, lanes) != (r.kind, r.lanes) {
             let p = Road::preset(kind, lanes);
             *r = Road { id: r.id, sections: std::mem::take(&mut r.sections), ground: r.ground.clone(), traffic: if r.kind == RoadKind::Track { p.traffic } else { r.traffic && kind != RoadKind::Track }, one_way: r.one_way, ..p };
         }
-        number(ui, true, "Breite (m)", "Fahrbahnbreite ohne Abbiegestreifen und Inseln.", &mut r.width, 0.02, 1.5..=40.0);
-        form_row(ui, LABEL, "Belag", "Mitgelieferte Beläge aus dem Basegame oder ein eigener.", |ui| {
+        number(ui, true, t!("Width (m)"), t!("Carriageway width without turning lanes and islands."), &mut r.width, 0.02, 1.5..=40.0);
+        form_row(ui, LABEL, t!("Surface##road"), t!("Included surfaces from the base game or your own."), |ui| {
             st.surfaces.row_ui(ui, &o.map, net, &mut r.surface, theme);
         });
-        ui.checkbox(&mut r.one_way, "Einbahnstraße (in Spline-Richtung)");
+        ui.checkbox(&mut r.one_way, t!("One-way road (in spline direction)"));
     });
 }
 
 fn lines_group(ui: &mut egui::Ui, r: &mut Road, theme: &Theme) {
-    group(ui, theme, "Linien", |ui| {
+    group(ui, theme, t!("Lines"), |ui| {
         let on = r.kind != RoadKind::Track;
         let l = &mut r.lines;
-        choice(ui, on, "Rand links", "Links in Richtung der Spline (S → E).", &mut l.left, &LineStyle::ALL, LineStyle::label);
-        choice(ui, on, "Rand rechts", "Rechts in Richtung der Spline (S → E).", &mut l.right, &LineStyle::ALL, LineStyle::label);
-        choice(ui, on, "Mitte, linke Hälfte", "Beide Hälften gesetzt: Doppellinie, z. B. links durchgezogen und rechts gestrichelt. Nur eine: eine Linie genau in der Mitte.", &mut l.centre_left, &LineStyle::ALL, LineStyle::label);
-        choice(ui, on, "Mitte, rechte Hälfte", "Beide Hälften gesetzt: Doppellinie. Nur eine: eine Linie genau in der Mitte.", &mut l.centre_right, &LineStyle::ALL, LineStyle::label);
+        choice(ui, on, t!("Left edge"), t!("Left in the direction of the spline (S → E)."), &mut l.left, &LineStyle::ALL, LineStyle::label);
+        choice(ui, on, t!("Right edge"), t!("Right in the direction of the spline (S → E)."), &mut l.right, &LineStyle::ALL, LineStyle::label);
+        choice(ui, on, t!("Center, left half"), t!("Both halves set: double line, e.g. solid on the left and dashed on the right. Only one: a line exactly in the center."), &mut l.centre_left, &LineStyle::ALL, LineStyle::label);
+        choice(ui, on, t!("Center, right half"), t!("Both halves set: double line. Only one: a line exactly in the center."), &mut l.centre_right, &LineStyle::ALL, LineStyle::label);
         let any = on && [l.left, l.right, l.centre_left, l.centre_right].iter().any(|s| *s != LineStyle::None);
         let dashed = on && [l.left, l.right, l.centre_left, l.centre_right].contains(&LineStyle::Dashed);
-        number(ui, any, "Strichbreite (m)", "", &mut l.width, 0.005, 0.05..=1.0);
-        number(ui, on && (l.left != LineStyle::None || l.right != LineStyle::None), "Randabstand (m)", "Abstand der Randlinie vom Fahrbahnrand.", &mut l.inset, 0.01, 0.0..=3.0);
-        number(ui, dashed, "Strich (m)", "Länge eines Strichs. Außerorts üblich: 4 m Strich, 8 m Lücke.", &mut l.dash, 0.05, 0.5..=30.0);
-        number(ui, dashed, "Lücke (m)", "", &mut l.gap, 0.05, 0.5..=50.0);
-        ui.add_enabled(on && (l.centre_left != LineStyle::None || l.centre_right != LineStyle::None), egui::Checkbox::new(&mut l.yellow_centre, "Gelbe Mittellinie"));
+        number(ui, any, t!("Line width (m)"), "", &mut l.width, 0.005, 0.05..=1.0);
+        number(ui, on && (l.left != LineStyle::None || l.right != LineStyle::None), t!("Edge distance (m)"), t!("Distance of the edge line from the edge of the carriageway."), &mut l.inset, 0.01, 0.0..=3.0);
+        number(ui, dashed, t!("Dash (m)"), t!("Length of a dash. Usual outside towns: 4 m dash, 8 m gap."), &mut l.dash, 0.05, 0.5..=30.0);
+        number(ui, dashed, t!("Gap (m)"), "", &mut l.gap, 0.05, 0.5..=50.0);
+        ui.add_enabled(on && (l.centre_left != LineStyle::None || l.centre_right != LineStyle::None), egui::Checkbox::new(&mut l.yellow_centre, t!("Yellow center line")));
     });
 }
 
@@ -346,7 +345,7 @@ fn sections_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
     let path = view.overview(&o.map).roads.iter().find(|x| x.road.node == node).and_then(|x| x.axis.as_ref().map(|a| a.0.clone()));
     let Some(path) = path else { return };
     view.section = view.section.filter(|&i| i < r.sections.len());
-    group(ui, theme, "Abschnitte", |ui| {
+    group(ui, theme, t!("Sections"), |ui| {
         let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         for pair in [
             [(SectionKind::sidewalk(), icons::PERSON_SIMPLE_WALK), (SectionKind::guardrail(), icons::BARRICADE)],
@@ -355,14 +354,14 @@ fn sections_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
             ui.horizontal(|ui| {
                 for (kind, icon) in pair {
                     let b = ui.add_sized([half, ui.spacing().interact_size.y], egui::Button::new(format!("{icon} {}", kind.label())));
-                    if b.on_hover_text(format!("{} hinzufügen. Danach im Viewport an den Enden ziehen, wo der Abschnitt beginnt und endet.", kind.label())).clicked() {
+                    if b.on_hover_text(t!("Add {}. Then drag the ends in the viewport to set where the section begins and ends.", kind.label())).clicked() {
                         add_section(st, view, o, r, &path, kind);
                     }
                 }
             });
         }
         if r.sections.is_empty() {
-            hint(ui, "Gehweg, Leitplanke, Leitpfosten oder Verkehrsinsel für ein Teilstück hinzufügen.");
+            hint(ui, t!("Add sidewalk, guard rail, delineators or traffic island for a section."));
         }
         let mut remove = None;
         for (i, x) in r.sections.iter().enumerate() {
@@ -371,11 +370,11 @@ fn sections_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
             let painter = ui.painter().with_clip_rect(rect);
             painter.circle_filled(rect.left_center() + vec2(11.0, 0.0), 4.5, section_color(&x.kind));
             painter.text(rect.left_center() + vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, x.kind.label(), font.clone(), theme.text.c());
-            let side = if matches!(x.kind, SectionKind::Island { .. }) { "Mitte" } else { x.side.label() };
+            let side = if matches!(x.kind, SectionKind::Island { .. }) { t!("Center##position") } else { x.side.label() };
             let info = format!("{side} · {:.0} – {:.0} m", path.s_at(x.from), path.s_at(x.to));
             painter.text(rect.right_center() - vec2(30.0, 0.0), egui::Align2::RIGHT_CENTER, info, font, theme.text_weak.c());
             let bin = egui::Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), vec2(20.0, 18.0));
-            let x = ui.interact(bin, ui.id().with(("remove", i)), egui::Sense::click()).on_hover_text("Abschnitt entfernen");
+            let x = ui.interact(bin, ui.id().with(("remove", i)), egui::Sense::click()).on_hover_text(t!("Remove section"));
             let color = if x.hovered() { theme.text_strong.c() } else { theme.text_weak.c() };
             ui.painter().text(bin.center(), egui::Align2::CENTER_CENTER, icons::X, egui::TextStyle::Body.resolve(ui.style()), color);
             if x.clicked() {
@@ -414,21 +413,21 @@ fn add_section(st: &mut RoadToolkitState, view: &mut RoadViewState, o: &OpenMap,
 }
 
 fn default_posts(map: &MapDocument, kind: Reflector) -> Result<String, String> {
-    let dir = map.path().and_then(Path::parent).ok_or("Leitpfosten: Die Map muss erst gespeichert sein, weil das Modell in ihren Ordner kopiert wird")?;
-    let prefab = road_models::prefab_dir().ok_or("Leitpfosten: Kein mitgeliefertes Modell gefunden. Bitte unten ein eigenes wählen")?;
+    let dir = map.path().and_then(Path::parent).ok_or(t!("Delineator: the map must be saved first because the model is copied into its folder"))?;
+    let prefab = road_models::prefab_dir().ok_or(t!("Delineator: no included model found. Please choose your own below"))?;
     if map.path_config().is_protected(&dir.join("roads")) {
-        return Err("Leitpfosten: In Basegame-Ordner wird nichts kopiert".into());
+        return Err(t!("Delineator: nothing is copied into base game folders").into());
     }
-    road_models::install(&prefab, dir, kind).map_err(|e| format!("Leitpfosten: {e}"))
+    road_models::install(&prefab, dir, kind).map_err(|e| t!("Delineator: {e}"))
 }
 
 fn section_form(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &mut OpenMap, (index, x): (usize, &mut Section), net: &mut Network, path: &scene::roads::Path, theme: &Theme) {
     let island = matches!(x.kind, SectionKind::Island { .. });
-    choice(ui, !island, "Seite", "In Richtung der Spline (S → E).", &mut x.side, &Side::ALL, Side::label);
+    choice(ui, !island, t!("Side"), t!("In the direction of the spline (S → E)."), &mut x.side, &Side::ALL, Side::label);
     let (mut from, mut to) = (path.s_at(x.from), path.s_at(x.to));
     let old = (from, to);
-    number(ui, true, "Beginn (m)", "Auch im Viewport ziehbar: Punkt am Anfang des farbigen Streifens.", &mut from, 0.2, 0.0..=path.len());
-    number(ui, true, "Ende (m)", "Auch im Viewport ziehbar. Am Streifen selbst lässt sich der ganze Abschnitt verschieben.", &mut to, 0.2, 0.0..=path.len());
+    number(ui, true, t!("Start (m)"), t!("Can also be dragged in the viewport: point at the start of the colored strip."), &mut from, 0.2, 0.0..=path.len());
+    number(ui, true, t!("End (m)"), t!("Can also be dragged in the viewport. Drag the strip itself to move the whole section."), &mut to, 0.2, 0.0..=path.len());
     if from != old.0 {
         x.from = path.t_at(from.min(to - 2.0).max(0.0));
     }
@@ -437,33 +436,33 @@ fn section_form(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &mut OpenMap, (
     }
     match &mut x.kind {
         SectionKind::Sidewalk { width, height, paving } => {
-            number(ui, true, "Breite (m)", "", width, 0.02, 0.3..=15.0);
-            number(ui, true, "Bordsteinhöhe (m)", "An freien Enden senkt sich der Gehweg ab. Ob er um Kreuzungsecken herumläuft, steht bei der Kreuzung.", height, 0.005, 0.02..=0.5);
+            number(ui, true, t!("Width (m)"), "", width, 0.02, 0.3..=15.0);
+            number(ui, true, t!("Curb height (m)"), t!("The sidewalk lowers at free ends. Whether it runs around junction corners is set at the junction."), height, 0.005, 0.02..=0.5);
             paving_row(ui, st, o, net, paving, PavingUse::Section(index), theme);
         }
         SectionKind::Guardrail { offset, model, length, turn, shift } => {
-            number(ui, true, "Abstand (m)", "Abstand vom Fahrbahnrand.", offset, 0.02, 0.0..=10.0);
-            let picked = model_row(ui, st, &o.map, model, "Erzeugte Leitplanke", theme);
+            number(ui, true, t!("Distance (m)"), t!("Distance from the edge of the carriageway."), offset, 0.02, 0.0..=10.0);
+            let picked = model_row(ui, st, &o.map, model, t!("Generated guard rail"), theme);
             if let Some(file) = picked {
                 match scene::roads::guardrail_model(&file, o.map.path_config()) {
                     Ok((l, t, s)) => (*length, *turn, *shift) = (l, t, s),
-                    Err(e) => st.status.fail(format!("Leitplanken-Modell: {e}")),
+                    Err(e) => st.status.fail(t!("Guard rail model: {e}")),
                 }
             }
             let own = !model.is_empty();
-            number(ui, own, "Elementlänge (m)", "Abstand, in dem das Modell wiederholt wird. Aus dem Modell gemessen.", length, 0.01, 0.2..=100.0);
-            number(ui, own, "Drehung (°)", "Dreht jedes Element, falls das Modell andersherum gebaut ist.", turn, 1.0, -360.0..=360.0);
+            number(ui, own, t!("Element length (m)"), t!("Distance at which the model repeats. Measured from the model."), length, 0.01, 0.2..=100.0);
+            number(ui, own, t!("Rotation (°)"), t!("Rotates each element in case the model is built the other way round."), turn, 1.0, -360.0..=360.0);
         }
         SectionKind::Posts { offset, spacing, closer_in_curves, model } => {
-            number(ui, true, "Abstand (m)", "Abstand vom Fahrbahnrand.", offset, 0.02, 0.0..=10.0);
-            number(ui, true, "Pfostenabstand (m)", "Auf gerader Strecke sind 50 m üblich.", spacing, 0.5, 1.0..=500.0);
-            ui.checkbox(closer_in_curves, "In Kurven dichter setzen").on_hover_text("Je enger der Radius, desto kleiner der Abstand (30 m bis 5 m).");
-            model_row(ui, st, &o.map, model, "Kein Modell", theme);
+            number(ui, true, t!("Distance (m)"), t!("Distance from the edge of the carriageway."), offset, 0.02, 0.0..=10.0);
+            number(ui, true, t!("Post spacing (m)"), t!("50 m is usual on straight sections."), spacing, 0.5, 1.0..=500.0);
+            ui.checkbox(closer_in_curves, t!("Closer together in curves")).on_hover_text(t!("The tighter the radius, the smaller the spacing (30 m to 5 m)."));
+            model_row(ui, st, &o.map, model, t!("No model"), theme);
             let ours = Reflector::of(model);
-            form_row(ui, LABEL, "Reflektor", "Nur beim mitgelieferten Leitpfosten.", |ui| {
+            form_row(ui, LABEL, t!("Reflector"), t!("Only for the included delineator."), |ui| {
                 let mut pick = None;
                 ui.add_enabled_ui(road_models::prefab_dir().is_some(), |ui| {
-                    let text = ours.map_or("Eigenes Modell", Reflector::label);
+                    let text = ours.map_or(t!("Own model"), Reflector::label);
                     egui::ComboBox::from_id_salt("reflector").width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
                         for k in Reflector::ALL {
                             if ui.selectable_label(ours == Some(k), k.label()).clicked() {
@@ -480,13 +479,13 @@ fn section_form(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &mut OpenMap, (
                 }
             });
             if ours.is_some() {
-                hint(ui, road_models::CREDIT);
+                hint(ui, i18n::tr(road_models::CREDIT));
             }
         }
         SectionKind::Island { width, taper, raised, paving } => {
-            number(ui, true, "Breite (m)", "Um so viel wird die Fahrbahn breiter, damit die Fahrstreifen gleich breit bleiben.", width, 0.02, 0.5..=30.0);
-            number(ui, true, "Verziehung (m)", "Länge, auf der die Fahrbahn an beiden Enden breiter wird.", taper, 0.2, 0.0..=200.0);
-            ui.checkbox(raised, "Erhöht mit Bordstein").on_hover_text("Aus: aufgemalte Sperrfläche.");
+            number(ui, true, t!("Width (m)"), t!("The carriageway gets wider by this much so the lanes keep their width."), width, 0.02, 0.5..=30.0);
+            number(ui, true, t!("Taper (m)"), t!("Length over which the carriageway widens at both ends."), taper, 0.2, 0.0..=200.0);
+            ui.checkbox(raised, t!("Raised with curb")).on_hover_text(t!("Off: painted hatched area."));
             ui.add_enabled_ui(*raised, |ui| paving_row(ui, st, o, net, paving, PavingUse::Section(index), theme));
         }
     }
@@ -496,7 +495,7 @@ fn paving_row(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &OpenMap, net: &m
     // Namen der ersten Fassung
     let mut name = net.paving(paving).name;
     let old = name.clone();
-    form_row(ui, LABEL, "Pflaster", "Mitgeliefert oder aus einer eigenen Textur.", |ui| {
+    form_row(ui, LABEL, t!("Paving"), t!("Included or from your own texture."), |ui| {
         if st.pavings.row_ui(ui, &o.map, net, &mut name, theme) {
             st.paving_use = Some(target);
         }
@@ -508,15 +507,15 @@ fn paving_row(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &OpenMap, net: &m
 
 /// Zeile mit Modell-Verweis; liefert die gewählte Datei.
 fn model_row(ui: &mut egui::Ui, st: &mut RoadToolkitState, map: &MapDocument, model: &mut String, none: &str, theme: &Theme) -> Option<PathBuf> {
-    form_row(ui, LABEL, "Modell", "Eigene i3d statt des Standards, z. B. für eine US-Map.", |ui| {
+    form_row(ui, LABEL, t!("Model"), t!("Own i3d instead of the default, e.g. for a US map."), |ui| {
         let mut out = None;
         let h = ui.spacing().interact_size.y;
         let name = if model.is_empty() { none } else { model.rsplit('/').next().unwrap_or(model) };
         let w = ui.available_width() - 2.0 * (34.0 + ui.spacing().item_spacing.x);
         let label = egui::Label::new(RichText::new(name).color(if model.is_empty() { theme.text_weak.c() } else { theme.text.c() })).truncate();
         ui.add_sized([w, h], label).on_hover_text(if model.is_empty() { none } else { model.as_str() });
-        if ui.add_sized([34.0, h], egui::Button::new(icons::FOLDER_OPEN)).on_hover_text("i3d wählen").clicked() {
-            let mut d = crate::file_dialog::FileDialog::new().add_filter("i3d", &["i3d"]).set_title("Modell wählen");
+        if ui.add_sized([34.0, h], egui::Button::new(icons::FOLDER_OPEN)).on_hover_text(t!("Choose i3d")).clicked() {
+            let mut d = crate::file_dialog::FileDialog::new().add_filter("i3d", &["i3d"]).set_title(t!("Choose model"));
             if let Some(dir) = st.model_dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
                 d = crate::file_dialog::with_dir(d, &dir);
             }
@@ -541,13 +540,13 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
     let list: Vec<_> = view.overview(map).junctions.iter().filter(|j| !j.is_joint() && selected.is_none_or(|i| j.arms.iter().any(|a| a.road == i))).cloned().collect();
     let names: Vec<String> = view.overview(map).roads.iter().map(|r| r.road.name.clone()).collect();
     let current = view.junction.and_then(|p| list.iter().min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))).filter(|j| view.junction.is_some_and(|p| p.distance(j.pos) < scene::roads::JUNCTION_MATCH));
-    group(ui, theme, "Kreuzung", |ui| {
+    group(ui, theme, t!("Junction"), |ui| {
         if list.is_empty() && all {
-            hint(ui, "Die gewählte Straße hat keine Kreuzung.");
+            hint(ui, t!("The chosen road has no junction."));
             return;
         }
         if list.is_empty() {
-            hint(ui, "Kreuzungen entstehen, wo ein Straßenende auf einer anderen Straße liegt oder sich zwei Straßen schneiden.");
+            hint(ui, t!("Junctions are created where a road end lies on another road or two roads cross."));
             return;
         }
         let title = |j: &scene::roads::JunctionInfo| {
@@ -557,8 +556,8 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
             roads.dedup();
             format!("{} {}", j.label(), roads.join(" / "))
         };
-        form_row(ui, LABEL, "Auswahl", "Oder im Viewport auf den gelben Punkt klicken.", |ui| {
-            egui::ComboBox::from_id_salt("junction").width(ui.available_width()).truncate().selected_text(current.map_or("Kreuzung wählen".into(), title)).show_ui(ui, |ui| {
+        form_row(ui, LABEL, t!("Selection"), t!("Or click the yellow point in the viewport."), |ui| {
+            egui::ComboBox::from_id_salt("junction").width(ui.available_width()).truncate().selected_text(current.map_or(t!("Choose junction").into(), title)).show_ui(ui, |ui| {
                 for j in &list {
                     if ui.selectable_label(current.is_some_and(|c| c.pos == j.pos), title(j)).clicked() {
                         view.junction = Some(j.pos);
@@ -570,35 +569,35 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
         view.junction = Some(j.pos);
         let mut s = net.junction_at(j.pos);
         let old = s.clone();
-        choice(ui, true, "Bauart", "Ob T oder X, ergibt sich aus den Straßen; der Winkel ist beliebig.", &mut s.kind, &[JunctionKind::Crossing, JunctionKind::Roundabout], |k| match k {
-            JunctionKind::Crossing => "Kreuzung / Einmündung",
-            JunctionKind::Roundabout => "Kreisverkehr",
+        choice(ui, true, t!("Design"), t!("Whether T or X follows from the roads; any angle is possible."), &mut s.kind, &[JunctionKind::Crossing, JunctionKind::Roundabout], |k| match k {
+            JunctionKind::Crossing => t!("Junction / side road"),
+            JunctionKind::Roundabout => t!("Roundabout"),
         });
         let ring = s.kind == JunctionKind::Roundabout;
-        choice(ui, !ring, "Vorfahrt", "Bestimmt die Wartelinien der untergeordneten Zufahrten.", &mut s.control, &Control::ALL, Control::label);
-        number(ui, true, "Eckradius (m)", "Größer für Mähdrescher und Gespanne.", &mut s.radius, 0.1, 0.5..=40.0);
-        number(ui, ring, "Außenradius (m)", "", &mut s.ring_radius, 0.1, 8.0..=80.0);
-        number(ui, ring, "Ringbreite (m)", "", &mut s.ring_width, 0.05, 3.0..=20.0);
-        ui.label(RichText::new("Abbiegestreifen").strong());
+        choice(ui, !ring, t!("Right of way"), t!("Determines the yield lines of the minor approaches."), &mut s.control, &Control::ALL, Control::label);
+        number(ui, true, t!("Corner radius (m)"), t!("Larger for combines and trailers."), &mut s.radius, 0.1, 0.5..=40.0);
+        number(ui, ring, t!("Outer radius (m)"), "", &mut s.ring_radius, 0.1, 8.0..=80.0);
+        number(ui, ring, t!("Ring width (m)"), "", &mut s.ring_width, 0.05, 3.0..=20.0);
+        ui.label(RichText::new(t!("Turning lanes")).strong());
         for (i, a) in j.arms.iter().enumerate() {
             let mut arm: ArmSettings = s.arm(a.road_id, a.out > 0.0);
             let before = arm;
             let two = map.roads().get(a.road).is_some_and(|r| r.road.lanes >= 2 && !r.road.one_way);
-            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), "Der Buchstabe steht im Viewport an der Zufahrt.", |ui| {
+            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), t!("The letter is shown at the approach in the viewport."), |ui| {
                 let tick = |ui: &mut egui::Ui, turn: Turn, on: &mut bool, text: &str| {
                     let possible = !ring && two && j.has_turn(i, turn);
                     ui.add_enabled(possible, egui::Checkbox::new(on, text)).on_disabled_hover_text(if ring {
-                        "Im Kreisverkehr gibt es keine Abbiegestreifen"
+                        t!("There are no turning lanes in a roundabout")
                     } else if !two {
-                        "Nur an zweispurigen Straßen"
+                        t!("Only on roads with two lanes")
                     } else {
-                        "In diese Richtung geht keine Straße ab"
+                        t!("No road leaves in this direction")
                     });
                 };
-                tick(ui, Turn::Left, &mut arm.left, "Links");
-                tick(ui, Turn::Right, &mut arm.right, "Rechts");
+                tick(ui, Turn::Left, &mut arm.left, t!("Left"));
+                tick(ui, Turn::Right, &mut arm.right, t!("Right"));
                 let on = !ring && two && (arm.left || arm.right);
-                ui.add_enabled_ui(on, |ui| ui.add_sized(width(ui), egui::DragValue::new(&mut arm.length).speed(0.2).range(5.0..=300.0).max_decimals(0).suffix(" m"))).inner.on_hover_text("Länge des Abbiegestreifens ohne Verziehung.");
+                ui.add_enabled_ui(on, |ui| ui.add_sized(width(ui), egui::DragValue::new(&mut arm.length).speed(0.2).range(5.0..=300.0).max_decimals(0).suffix(" m"))).inner.on_hover_text(t!("Length of the turning lane without taper."));
             });
             if arm != before {
                 s.set_arm(arm);
@@ -606,37 +605,37 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
         }
         let through = |i: usize| map.roads().get(j.arms[i].road).is_some_and(|r| r.road.lines.left != LineStyle::None || r.road.lines.right != LineStyle::None) && j.arms[i].through;
         let lined = !ring && (0..j.arms.len()).any(through);
-        ui.add_enabled(lined, egui::Checkbox::new(&mut s.guide, "Randlinie gestrichelt über die Einmündung"))
-            .on_hover_text("Führt die Randlinie der durchgehenden Straße an der Nebenstraße vorbei. Die Rundung in die Nebenstraße bleibt.")
-            .on_disabled_hover_text("Dafür braucht die durchgehende Straße eine Randlinie");
-        ui.label(RichText::new("Zebrastreifen (Breite, Abstand)").strong());
+        ui.add_enabled(lined, egui::Checkbox::new(&mut s.guide, t!("Dashed edge line across the side road")))
+            .on_hover_text(t!("Continues the edge line of the through road past the side road. The curve into the side road stays."))
+            .on_disabled_hover_text(t!("The through road needs an edge line for this"));
+        ui.label(RichText::new(t!("Crosswalk (width, distance)")).strong());
         for (i, a) in j.arms.iter().enumerate() {
             let mut arm = s.arm(a.road_id, a.out > 0.0);
             let before = arm;
-            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), "Der Buchstabe steht im Viewport an der Zufahrt.", |ui| {
-                ui.add(egui::Checkbox::without_text(&mut arm.zebra)).on_hover_text("Gehwege senken sich am Überweg ab. Ist bis zur nächsten Kreuzung kein Platz, entfällt der Zebrastreifen.");
+            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), t!("The letter is shown at the approach in the viewport."), |ui| {
+                ui.add(egui::Checkbox::without_text(&mut arm.zebra)).on_hover_text(t!("Sidewalks lower at the crossing. If there is no space before the next junction, the crosswalk is omitted."));
                 let half = egui::vec2((ui.available_width() - ui.spacing().item_spacing.x) * 0.5, ui.spacing().interact_size.y);
                 ui.add_enabled_ui(arm.zebra, |ui| {
-                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_width).speed(0.05).range(1.0..=12.0).max_decimals(1).suffix(" m")).on_hover_text("Breite in Fahrtrichtung, üblich sind 3 bis 4 m.");
-                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_gap).speed(0.05).range(0.0..=50.0).max_decimals(1).suffix(" m")).on_hover_text("Abstand vom Ende der Eckausrundung.");
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_width).speed(0.05).range(1.0..=12.0).max_decimals(1).suffix(" m")).on_hover_text(t!("Width in driving direction, 3 to 4 m is usual."));
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.zebra_gap).speed(0.05).range(0.0..=50.0).max_decimals(1).suffix(" m")).on_hover_text(t!("Distance from the end of the corner curve."));
                 });
             });
             if arm != before {
                 s.set_arm(arm);
             }
         }
-        ui.label(RichText::new("Gehweg").strong());
-        let none = "Dafür muss an einer der Straßen ein Gehweg bis an die Kreuzung reichen";
+        ui.label(RichText::new(t!("Sidewalk")).strong());
+        let none = t!("A sidewalk on one of the roads must reach the junction for this");
         let any = !j.corners.is_empty();
-        ui.add_enabled(any, egui::Checkbox::new(&mut s.walk, "Um die Ecken führen")).on_hover_text("Ein Gehweg an dieser Kreuzung läuft um die Ecke in die andere Straße.").on_disabled_hover_text(none);
-        number(ui, any && s.walk, "Weiterführen (m)", "So weit läuft der Gehweg hinter der Ecke noch weiter, wenn die andere Straße dort keinen eigenen hat.", &mut s.walk_length, 0.1, 0.0..=200.0);
+        ui.add_enabled(any, egui::Checkbox::new(&mut s.walk, t!("Continue around the corners"))).on_hover_text(t!("A sidewalk at this junction runs around the corner into the other road.")).on_disabled_hover_text(none);
+        number(ui, any && s.walk, t!("Continue (m)"), t!("The sidewalk continues this far after the corner if the other road has none of its own there."), &mut s.walk_length, 0.1, 0.0..=200.0);
         if any {
             ui.horizontal_wrapped(|ui| {
                 for c in &j.corners {
                     let same = |k: &[(u32, bool); 2]| *k == c.key || *k == [c.key[1], c.key[0]];
                     let mut on = !s.walk_off.iter().any(same);
-                    let text = format!("Ecke {}–{}", arm_letter(c.arms.0.min(c.arms.1)), arm_letter(c.arms.0.max(c.arms.1)));
-                    if ui.add_enabled(s.walk, egui::Checkbox::new(&mut on, text)).on_hover_text("Die Buchstaben stehen im Viewport an den Zufahrten.").changed() {
+                    let text = t!("Corner {}–{}", arm_letter(c.arms.0.min(c.arms.1)), arm_letter(c.arms.0.max(c.arms.1)));
+                    if ui.add_enabled(s.walk, egui::Checkbox::new(&mut on, text)).on_hover_text(t!("The letters are shown at the approaches in the viewport.")).changed() {
                         s.walk_off.retain(|k| !same(k));
                         if !on {
                             s.walk_off.push(c.key);
@@ -646,10 +645,10 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
             });
         }
         if ring {
-            ui.label(RichText::new("Mittelinsel").strong());
-            choice(ui, true, "Fläche", "„Frei“ lässt Platz für Eigenes: „Generieren“ ändert dort weder Gelände noch Foliage und Boden, nur am Rand läuft das Gelände an die Fahrbahn an.", &mut s.island, &[CentreIsland::Paved, CentreIsland::Free], |k| match k {
-                CentreIsland::Paved => "Gepflastert",
-                CentreIsland::Free => "Frei",
+            ui.label(RichText::new(t!("Central island")).strong());
+            choice(ui, true, t!("Area"), t!("“Free” leaves room for your own content: “Generate” changes neither terrain nor foliage and ground there, only at the edge the terrain meets the carriageway."), &mut s.island, &[CentreIsland::Paved, CentreIsland::Free], |k| match k {
+                CentreIsland::Paved => t!("Paved"),
+                CentreIsland::Free => t!("Free"),
             });
             let paved = s.island == CentreIsland::Paved;
             ui.add_enabled_ui(paved, |ui| paving_row(ui, st, o, net, &mut s.paving, PavingUse::Ring(s.pos), theme));
@@ -661,32 +660,32 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
 }
 
 fn traffic_group(ui: &mut egui::Ui, r: &mut Road, theme: &Theme) {
-    group(ui, theme, "AI-Verkehr", |ui| {
-        ui.checkbox(&mut r.traffic, "Verkehr auf dieser Straße").on_hover_text("Legt Fahrspur-Splines unter dem TrafficSystem-Node an, weil das Spiel sie nur dort liest. Fehlt der Node, wird er unter gameplay erstellt.");
-        number(ui, r.traffic, "Tempo (km/h)", "speedLimit der Verkehrs-Splines. In Kreuzungen wird langsamer gefahren.", &mut r.speed, 0.5, 5.0..=200.0);
+    group(ui, theme, t!("AI traffic"), |ui| {
+        ui.checkbox(&mut r.traffic, t!("Traffic on this road")).on_hover_text(t!("Creates lane splines under the TrafficSystem node because the game reads them only there. If the node is missing, it is created under gameplay."));
+        number(ui, r.traffic, t!("Speed (km/h)"), t!("speedLimit of the traffic splines. Vehicles drive slower in junctions."), &mut r.speed, 0.5, 5.0..=200.0);
     });
 }
 
 fn ground_group(ui: &mut egui::Ui, o: &OpenMap, r: &mut Road, theme: &Theme) {
-    group(ui, theme, "Gelände (beim Generieren)", |ui| {
+    group(ui, theme, t!("Terrain (when generating)"), |ui| {
         let g = &mut r.ground;
-        ui.checkbox(&mut g.level, "Quer zur Straße einebnen").on_hover_text("Damit die Straße nicht nach links oder rechts kippt. Wird nicht zurückgesetzt, wenn die Straße später umzieht.");
-        ui.checkbox(&mut g.follow_terrain, "Höhe folgt dem Gelände").on_hover_text("Aus: Die Höhe kommt genau von den Spline-Punkten (Shift+Ziehen ändert sie), z. B. für einen Damm.");
-        number(ui, g.follow_terrain, "Glättung längs (m)", "Größer = weniger Wellen, dafür mehr Erdbewegung.", &mut g.smoothing, 0.2, 0.0..=200.0);
-        number(ui, g.level, "Ebener Rand (m)", "Waagerechter Streifen neben Fahrbahn und Gehweg.", &mut g.shoulder, 0.05, 0.0..=50.0);
-        number(ui, g.level, "Böschung (m)", "Breite des Übergangs zum vorhandenen Gelände.", &mut g.slope, 0.1, 0.0..=200.0);
-        ui.checkbox(&mut g.clear_foliage, "Foliage entfernen");
-        number(ui, g.clear_foliage, "Foliage-Rand (m)", "So weit neben der Straße wird mit entfernt.", &mut g.foliage_margin, 0.02, 0.0..=50.0);
-        form_row(ui, LABEL, "Bodentextur", "Textur unter der Straße. Mit Beton oder Asphalt entstehen dort keine Reifenspuren.", |ui| {
-            let text = if g.texture.is_empty() { "Nicht ändern" } else { g.texture.as_str() }.to_string();
+        ui.checkbox(&mut g.level, t!("Level across the road")).on_hover_text(t!("So the road does not tilt to the left or right. Is not reset if the road moves later."));
+        ui.checkbox(&mut g.follow_terrain, t!("Height follows the terrain")).on_hover_text(t!("Off: the height comes exactly from the spline points (Shift+drag changes it), e.g. for an embankment."));
+        number(ui, g.follow_terrain, t!("Smoothing lengthwise (m)"), t!("Larger = fewer bumps, but more earth movement."), &mut g.smoothing, 0.2, 0.0..=200.0);
+        number(ui, g.level, t!("Flat margin (m)"), t!("Level strip next to carriageway and sidewalk."), &mut g.shoulder, 0.05, 0.0..=50.0);
+        number(ui, g.level, t!("Embankment (m)"), t!("Width of the transition to the existing terrain."), &mut g.slope, 0.1, 0.0..=200.0);
+        ui.checkbox(&mut g.clear_foliage, t!("Remove foliage"));
+        number(ui, g.clear_foliage, t!("Foliage margin (m)"), t!("It is also removed this far next to the road."), &mut g.foliage_margin, 0.02, 0.0..=50.0);
+        form_row(ui, LABEL, t!("Ground texture"), t!("Texture under the road. With concrete or asphalt there are no tire tracks."), |ui| {
+            let text = if g.texture.is_empty() { t!("Do not change") } else { g.texture.as_str() }.to_string();
             egui::ComboBox::from_id_salt("ground").width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut g.texture, String::new(), "Nicht ändern");
+                ui.selectable_value(&mut g.texture, String::new(), t!("Do not change"));
                 for t in o.map.terrain_layers().map(|l| l.ground_textures()).unwrap_or_default() {
                     ui.selectable_value(&mut g.texture, t.name.clone(), &t.name);
                 }
             });
         });
-        number(ui, !g.texture.is_empty(), "Textur-Rand (m)", "So weit neben der Straße wird die Textur mit gesetzt.", &mut g.texture_margin, 0.02, 0.0..=50.0);
+        number(ui, !g.texture.is_empty(), t!("Texture margin (m)"), t!("The texture is also set this far next to the road."), &mut g.texture_margin, 0.02, 0.0..=50.0);
     });
 }
 
@@ -740,8 +739,8 @@ mod tests {
     fn everything_fits_a_narrow_window() {
         for section in [None, Some(0), Some(1), Some(2), Some(3)] {
             let (texts, _) = show(350.0, section);
-            for name in ["Straßen", "Fahrbahn", "Linien", "Abschnitte", "Kreuzung", "AI-Verkehr", "Gelände (beim Generieren)", "Generieren"] {
-                assert!(texts.iter().any(|t| t.0 == name), "{name} fehlt");
+            for name in ["Roads", "Carriageway", "Lines", "Sections", "Junction", "AI traffic", "Terrain (when generating)", "Generate"] {
+                assert!(texts.iter().any(|t| t.0 == name), "{name} missing");
             }
             for (text, rect) in &texts {
                 assert!(rect.right() <= 350.0 && rect.left() >= 0.0, "„{text}“ ragt hinaus: {rect:?} (Abschnitt {section:?})");
@@ -754,8 +753,8 @@ mod tests {
     fn left_hand_traffic_is_first_and_waiting_ground_is_announced() {
         let (texts, _) = show(420.0, None);
         let y = |name: &str| texts.iter().find(|t| t.0.contains(name)).unwrap_or_else(|| panic!("{name} fehlt")).1.top();
-        assert!(y("Linksverkehr") < y("Straßen"));
-        for name in ["Um die Ecken führen", "Weiterführen (m)", "Ecke ", "Zebrastreifen", "Randlinie gestrichelt"] {
+        assert!(y("Left-hand traffic") < y("Roads"));
+        for name in ["Continue around the corners", "Continue (m)", "Corner ", "Crosswalk", "Dashed edge line"] {
             y(name);
         }
     }
@@ -763,7 +762,7 @@ mod tests {
     #[test]
     fn labels_share_one_left_edge() {
         let (texts, _) = show(420.0, None);
-        let left: Vec<f32> = ["Straßenart", "Breite (m)", "Strichbreite (m)", "Bauart", "Tempo (km/h)", "Böschung (m)"]
+        let left: Vec<f32> = ["Road type", "Width (m)", "Line width (m)", "Design", "Speed (km/h)", "Embankment (m)"]
             .map(|l| texts.iter().find(|t| t.0 == l).unwrap_or_else(|| panic!("{l} fehlt")).1.left()).to_vec();
         assert!(left.iter().all(|x| (x - left[0]).abs() < 1.5), "{left:?}");
     }
@@ -771,6 +770,6 @@ mod tests {
     #[test]
     fn drawing_the_window_changes_nothing() {
         let (_, o) = show(420.0, Some(1));
-        assert_eq!(o.map.undo_label(), Some("Straße anlegen"));
+        assert_eq!(o.map.undo_label(), Some("Create road"));
     }
 }

@@ -129,7 +129,7 @@ fn drag_is_one_undo_step() {
     let mut m = open(SRC);
     let s0 = node(&m, "s0");
     let f = attributes::field("clipDistance").unwrap();
-    m.begin_transaction("Clipdistanz");
+    m.begin_transaction("Clip distance");
     for v in [100.0, 150.0, 200.0, 300.0] {
         let c = m.field_command(s0, f, &FieldValue::Num(v));
         m.execute(c).unwrap();
@@ -340,7 +340,7 @@ fn rigid_body_fields_and_defaults() {
     m.set_collision_filter(st, 0x2000_0000, 0x10_0000).unwrap();
     assert_eq!(m.attr(st, "collisionFilterGroup").as_deref(), Some("0x20000000"));
     assert_eq!(m.attr(st, "collisionFilterMask").as_deref(), Some("0x100000"));
-    assert_eq!(m.undo_label(), Some("Kollisionsfilter"));
+    assert_eq!(m.undo_label(), Some("Collision filter"));
     assert!(m.undo() && m.undo());
     assert_eq!(text(&m), RB);
 }

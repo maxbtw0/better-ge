@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Stroke};
 use egui_phosphor::regular as icons;
-use scene::roads::{builtin_pavings, builtin_surfaces, Network, Surface};
+use scene::roads::{builtin_pavings, builtin_surfaces, surface_label, Network, Surface};
 use scene::MapDocument;
 
 use super::{number, LABEL};
@@ -41,11 +41,11 @@ impl Target {
     }
 
     fn noun(self) -> &'static str {
-        if self == Self::Road { "Belag" } else { "Pflaster" }
+        if self == Self::Road { t!("Surface##road") } else { t!("Paving") }
     }
 
     fn bands(self) -> [&'static str; 3] {
-        if self == Self::Road { ["Fahrbahn", "Seitenstreifen", "Mittelstreifen"] } else { ["Fläche", "Bordstein", ""] }
+        if self == Self::Road { [t!("Carriageway"), t!("Side strip"), t!("Center strip")] } else { [t!("Area"), t!("Curb"), ""] }
     }
 }
 
@@ -136,11 +136,11 @@ impl SurfaceState {
         });
         let size = [button, ui.spacing().interact_size.y];
         let noun = self.target.noun();
-        if ui.add_sized(size, egui::Button::new(icons::PLUS)).on_hover_text(format!("{noun} aus einer eigenen Textur anlegen.")).clicked() {
+        if ui.add_sized(size, egui::Button::new(icons::PLUS)).on_hover_text(t!("Create {noun} from your own texture.")).clicked() {
             self.create(net);
         }
         let own = self.target.own(net).iter().any(|s| s.name == *name);
-        let hint = if own { format!("{noun} bearbeiten: Textur wählen und festlegen, wo darauf die einzelnen Streifen liegen.") } else { format!("Kopie dieses mitgelieferten {noun}s bearbeiten.") };
+        let hint = if own { t!("Edit {noun}: choose a texture and define where the individual strips are on it.") } else { t!("Edit a copy of this included {noun}.") };
         if ui.add_sized(size, egui::Button::new(icons::PENCIL_SIMPLE)).on_hover_text(hint).clicked() {
             let s = if self.target == Target::Road { net.surface(name) } else { net.paving(name) };
             self.open(&s, net);
@@ -150,9 +150,9 @@ impl SurfaceState {
 
     /// Auswahlliste. Ein Belag aus der Bibliothek kommt dabei in die Map.
     pub fn pick(&mut self, ui: &mut egui::Ui, map: &MapDocument, net: &mut Network, name: &mut String, width: f32, theme: &Theme) {
-        egui::ComboBox::from_id_salt("surface").width(width).truncate().selected_text(name.clone()).height(360.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("surface").width(width).truncate().selected_text(surface_label(name)).height(360.0).show_ui(ui, |ui| {
             let target = self.target;
-            let create = format!("{}  {} anlegen…", icons::PLUS, if target == Target::Road { "Eigenen Belag" } else { "Eigenes Pflaster" });
+            let create = t!("{}  Create {}…", icons::PLUS, if target == Target::Road { t!("own surface") } else { t!("own paving") });
             if ui.selectable_label(false, create).clicked() {
                 self.create(net);
                 ui.close();
@@ -160,7 +160,7 @@ impl SurfaceState {
             let own = target.own(net).clone();
             let library: Vec<Surface> = self.library().iter().filter(|s| !own.iter().any(|o| o.name == s.name)).cloned().collect();
             let builtin: Vec<Surface> = target.builtin().into_iter().filter(|s| !own.iter().any(|o| o.name == s.name)).collect();
-            for (title, list, add) in [("Eigene", own, false), ("Bibliothek", library, true), ("Basegame", builtin, false)] {
+            for (title, list, add) in [(t!("Custom"), own, false), (t!("Library"), library, true), (t!("Base game"), builtin, false)] {
                 if list.is_empty() {
                     continue;
                 }
@@ -188,7 +188,7 @@ impl SurfaceState {
             ui.painter().rect_filled(image, 2.0, theme.bg_input.c());
         }
         let font = egui::TextStyle::Body.resolve(ui.style());
-        ui.painter().text(pos2(image.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &s.name, font, theme.text.c());
+        ui.painter().text(pos2(image.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, surface_label(&s.name), font, theme.text.c());
         resp.clicked()
     }
 
@@ -203,7 +203,7 @@ impl SurfaceState {
 
     fn free_name(&self, net: &Network) -> String {
         let taken = |n: &str| self.target.own(net).iter().chain(&self.target.builtin()).any(|o| o.name == n);
-        let first = if self.target == Target::Road { "Eigener Belag" } else { "Eigenes Pflaster" };
+        let first = if self.target == Target::Road { t!("Own surface") } else { t!("own paving") };
         (1..).map(|i| format!("{first} {i}")).find(|n| !taken(n)).expect("endlos")
     }
 
@@ -218,16 +218,16 @@ impl SurfaceState {
         let mut e = self.editor.take()?;
         let mut pos = e.pos;
         let mut done = None;
-        let (_, close) = dialog(ctx, if self.target == Target::Road { "road_surface" } else { "road_paving" }, if self.target == Target::Road { "Straßenbelag" } else { "Pflaster" }, vec2(740.0, 540.0), &mut pos, Kind::Modal { dim: false }, theme, |ui| {
+        let (_, close) = dialog(ctx, if self.target == Target::Road { "road_surface" } else { "road_paving" }, if self.target == Target::Road { t!("Road surface") } else { t!("Paving") }, vec2(740.0, 540.0), &mut pos, Kind::Modal { dim: false }, theme, |ui| {
             egui::Panel::bottom("road_surface_footer").frame(bar(theme)).show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let s = &e.surface;
                     let ready = !s.name.trim().is_empty() && !s.diffuse.is_empty() && !self.target.builtin().iter().any(|b| b.name == s.name);
-                    let ok = ui.add_enabled(ready, egui::Button::new("Übernehmen").fill(theme.accent.c()).min_size(vec2(FOOTER_BUTTON, 0.0)));
-                    if ok.on_disabled_hover_text("Ein eigener Name und eine Diffuse-Textur sind nötig").clicked() {
+                    let ok = ui.add_enabled(ready, egui::Button::new(t!("Apply")).fill(theme.accent.c()).min_size(vec2(FOOTER_BUTTON, 0.0)));
+                    if ok.on_disabled_hover_text(t!("An own name and a diffuse texture are required")).clicked() {
                         done = Some(true);
                     }
-                    if ui.add(egui::Button::new("Abbrechen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
+                    if ui.add(egui::Button::new(t!("Cancel")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
                         done = Some(false);
                     }
                 });
@@ -267,7 +267,7 @@ impl SurfaceState {
             match self.large.get(ui.ctx(), &map.resolve_path(&s.diffuse), |p| load(p, 1024)) {
                 Thumb::Ready(id) => egui::Image::new((id, rect.size())).paint_at(ui, rect),
                 state => {
-                    let text = if state == Thumb::Missing { "Textur nicht lesbar" } else { "Lädt …" };
+                    let text = if state == Thumb::Missing { t!("Texture not readable") } else { t!("Loading …") };
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), theme.text_weak.c());
                 }
             }
@@ -309,35 +309,35 @@ impl SurfaceState {
             ui.painter().text(p, egui::Align2::LEFT_TOP, name, egui::FontId::proportional(12.0), color);
         }
         ui.add_space(4.0);
-        ui.label(RichText::new("Ränder der farbigen Bänder auf der Textur verschieben.").weak());
+        ui.label(RichText::new(t!("Move the edges of the colored bands on the texture.")).weak());
     }
 
     fn form(&mut self, ui: &mut egui::Ui, map: &MapDocument, s: &mut Surface, theme: &Theme) {
-        group(ui, theme, "Textur", |ui| {
+        group(ui, theme, t!("Texture"), |ui| {
             form_row(ui, LABEL, "Name", "", |ui| ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(f32::INFINITY)));
-            for (k, label) in ["Diffuse", "Normal", "Specular"].into_iter().enumerate() {
-                form_row(ui, LABEL, label, "Normal und Specular neben der Diffuse werden automatisch übernommen.", |ui| {
+            for (k, label) in [t!("Diffuse"), t!("Normal"), t!("Specular")].into_iter().enumerate() {
+                form_row(ui, LABEL, label, t!("Normal and specular next to the diffuse are used automatically."), |ui| {
                     let file = [&mut s.diffuse, &mut s.normal, &mut s.specular][k].clone();
-                    let name = if file.is_empty() { "Datei wählen…" } else { file.rsplit('/').next().unwrap_or(&file) };
+                    let name = if file.is_empty() { t!("Choose file…") } else { file.rsplit('/').next().unwrap_or(&file) };
                     let b = ui.add(egui::Button::new(format!("{} {name}", icons::FOLDER_OPEN)).truncate().min_size(vec2(ui.available_width(), 0.0)));
-                    if b.on_hover_text(if file.is_empty() { "dds oder png" } else { file.as_str() }).clicked() {
+                    if b.on_hover_text(if file.is_empty() { t!("dds or png") } else { file.as_str() }).clicked() {
                         self.choose(map, s, k);
                     }
                 });
             }
         });
-        group(ui, theme, "Lage auf der Textur", |ui| {
-            form_row(ui, LABEL, "Fahrtrichtung im Bild", "", |ui| {
-                ui.selectable_value(&mut s.horizontal, true, format!("{} Waagerecht", icons::ARROWS_HORIZONTAL));
-                ui.selectable_value(&mut s.horizontal, false, format!("{} Senkrecht", icons::ARROWS_VERTICAL));
+        group(ui, theme, t!("Position on the texture"), |ui| {
+            form_row(ui, LABEL, t!("Driving direction in the image"), "", |ui| {
+                ui.selectable_value(&mut s.horizontal, true, t!("{} Horizontal", icons::ARROWS_HORIZONTAL));
+                ui.selectable_value(&mut s.horizontal, false, t!("{} Vertical", icons::ARROWS_VERTICAL));
             });
-            number(ui, true, "Wiederholung (m)", "So viele Meter Weg deckt das Bild einmal ab.", &mut s.repeat, 0.05, 0.5..=200.0);
+            number(ui, true, t!("Repeat (m)"), t!("The image covers this many meters of road once."), &mut s.repeat, 0.05, 0.5..=200.0);
             let road = self.target == Target::Road;
             let mut edge = s.edge.is_some();
             let (text, hint) = if road {
-                ("Seitenstreifen aus der Textur", "Eigenes Band für die Ränder, z. B. ein ausgefranster Asphaltrand. Der erste Rand des Bands liegt außen.")
+                (t!("Side strip from the texture"), t!("Own band for the edges, e.g. a frayed asphalt edge. The first edge of the band is outside."))
             } else {
-                ("Bordstein aus der Textur", "Eigenes Band für die Kante zur Fahrbahn. Aus: Die Kante bekommt den Rand der Fläche.")
+                (t!("Curb from the texture"), t!("Own band for the edge to the carriageway. Off: the edge uses the border of the area."))
             };
             if ui.checkbox(&mut edge, text).on_hover_text(hint).changed() {
                 if !road {
@@ -345,8 +345,8 @@ impl SurfaceState {
                 }
                 s.edge = edge.then_some([s.road[0], s.road[0] + (s.road[1] - s.road[0]) * 0.15]);
             }
-            number(ui, edge, if road { "Seitenstreifen (m)" } else { "Bordstein (m)" }, if road { "Breite auf der Straße." } else { "Breite der Oberkante." }, &mut s.edge_width, 0.02, 0.05..=10.0);
-            if edge && ui.button(format!("{} Innen und außen tauschen", icons::SWAP)).clicked() {
+            number(ui, edge, if road { t!("Side strip (m)") } else { t!("Curb (m)") }, if road { t!("Width on the road.") } else { t!("Width of the top edge.") }, &mut s.edge_width, 0.02, 0.05..=10.0);
+            if edge && ui.button(t!("{} Swap inside and outside", icons::SWAP)).clicked() {
                 if let Some(b) = &mut s.edge {
                     b.swap(0, 1);
                 }
@@ -355,16 +355,16 @@ impl SurfaceState {
                 return;
             }
             let mut centre = s.centre.is_some();
-            if ui.checkbox(&mut centre, "Mittelstreifen aus der Textur").on_hover_text("Eigenes Band für die Mitte, z. B. eine Naht oder eine aufgemalte Linie.").changed() {
+            if ui.checkbox(&mut centre, t!("Center strip from the texture")).on_hover_text(t!("Own band for the center, e.g. a seam or a painted line.")).changed() {
                 let mid = (s.road[0] + s.road[1]) * 0.5;
                 s.centre = centre.then_some([mid - 0.02, mid + 0.02]);
             }
-            number(ui, centre, "Mittelstreifen (m)", "Breite auf der Straße.", &mut s.centre_width, 0.02, 0.05..=10.0);
+            number(ui, centre, t!("Center strip (m)"), t!("Width on the road."), &mut s.centre_width, 0.02, 0.05..=10.0);
         });
     }
 
     fn choose(&mut self, map: &MapDocument, s: &mut Surface, slot: usize) {
-        let mut d = crate::file_dialog::FileDialog::new().add_filter("Textur", &["dds", "png"]).set_title("Textur wählen");
+        let mut d = crate::file_dialog::FileDialog::new().add_filter(t!("Texture"), &["dds", "png"]).set_title(t!("Choose texture"));
         if let Some(dir) = self.dir.clone().or_else(|| map.path().and_then(Path::parent).map(Path::to_path_buf)) {
             d = crate::file_dialog::with_dir(d, &dir);
         }

@@ -74,7 +74,7 @@ fn migrate(
         let (key, value, mask) = if multi {
             let [ticks, pause, rate] = xyz;
             if ticks < 1. || pause < 0. || xyz.iter().any(|v| *v > 100.) || rate <= 0. {
-                log.push(format!("Prüfen – {name} · ungültige Mehrfachimpulse"));
+                log.push(t!("Check – {name} · invalid multi-pulses"));
                 return Ok(());
             }
             ("blinkMulti", format!("{ticks} {pause} {rate} 0"), "2")
@@ -90,11 +90,11 @@ fn migrate(
             add(doc, m, "lightTypeBitMask", mask)?;
         }
         let note = if vehicle.is_none() {
-            " · Glow-Helligkeitskurve im Spiel prüfen"
+            t!(" · check the glow brightness curve in the game")
         } else {
             ""
         };
-        log.push(format!("Blinklicht · {name} · {key} {value}{note}"));
+        log.push(t!("Blinking light · {name} · {key} {value}{note}"));
     }
     if let Some(n) = offset {
         doc.remove(n)?;

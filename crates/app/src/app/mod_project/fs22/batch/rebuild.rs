@@ -93,7 +93,7 @@ pub(super) fn crane_axis(
         }
     }
     if blocked || parents.len() != turned.len() {
-        log.push("Prüfen – Kran schwenkt um die Z-Achse, FS25 dreht ihn nicht selbst zum Baum (Umbau nicht eindeutig)".into());
+        log.push(t!("Check – crane swivels around the Z axis, FS25 does not turn it to the tree by itself (conversion is ambiguous)").into());
         return Ok(());
     }
     // Both turns map Y to the old Z axis. The new Z axis has to point forward.
@@ -124,7 +124,7 @@ pub(super) fn crane_axis(
         }
     }
     config.set(align, "speedScale", "1");
-    log.push("Kranschwenkung auf die Y-Achse umgestellt, damit FS25 den Kran zum Baum dreht".into());
+    log.push(t!("Crane rotation switched to the Y axis so FS25 turns the crane to the tree").into());
     Ok(())
 }
 
@@ -214,7 +214,7 @@ pub(super) fn beacon_lights(
         .max()
         .unwrap_or(0)
         + 1;
-    let files = scene.iter_tag("Files").next().ok_or("I3D ohne Dateiliste")?;
+    let files = scene.iter_tag("Files").next().ok_or(t!("I3D without file list"))?;
     let file = scene.create_element_with("File", &[("fileId", &file_id.to_string()), ("filename", name)]);
     scene.append_child(files, file)?;
     for m in materials {
@@ -318,7 +318,7 @@ pub(super) fn pasture(
         let fence = posts(custom);
         let (Some(root), false, true) = (root, planes.is_empty(), fence.len() > 2) else {
             config.remove_attr(custom, "customizable");
-            log.push("Prüfen – Weidezaun bleibt fest, die Lauffläche im Stall ist im Modell nicht hinterlegt".into());
+            log.push(t!("Check – pasture fence stays fixed, the walking area in the barn is not stored in the model").into());
             return Ok(None);
         };
         let mut shapes = shapes::ShapesFile::from_bytes(binary)?;
@@ -398,12 +398,12 @@ pub(super) fn pasture(
             );
             scene.append_child(root, shape)?;
             let view = MapDocument::from_document(scene.clone(), None, paths.clone());
-            config.set(nav, "shape", &view.index_path(shape).ok_or("Lauffläche ohne Pfad")?);
+            config.set(nav, "shape", &view.index_path(shape).ok_or(t!("Walking area without path"))?);
             config.remove_attr(nav, "rootNode");
         }
     }
     menu(config)?;
-    log.push("Weidezaun lässt sich beim Platzieren selbst setzen, die Lauffläche der Tiere folgt dem Zaun".into());
+    log.push(t!("The pasture fence can be set while placing, the animals' walking area follows the fence").into());
     Ok(bytes)
 }
 
@@ -485,7 +485,7 @@ pub(super) fn pastures(
                 if let Some(root) = config.get(nav, "rootNode").filter(|v| !v.contains('>')) {
                     let known = config.iter_tag("i3dMapping").any(|m| config.get(m, "id").as_ref() == Some(&root));
                     if !known {
-                        let path = own.as_ref().and_then(|o| view.index_path(o.1?)).ok_or("Lauffläche ohne Pfad")?;
+                        let path = own.as_ref().and_then(|o| view.index_path(o.1?)).ok_or(t!("Walking area without path"))?;
                         config.set(nav, "rootNode", &path);
                     }
                 }
@@ -493,7 +493,7 @@ pub(super) fn pastures(
             }
             _ => {
                 config.remove_attr(custom, "customizable");
-                log.push("Prüfen – Weidezaun bleibt fest, mehrere Ställe nutzen dieselbe Szene mit anderem Zaun".into());
+                log.push(t!("Check – pasture fence stays fixed, several barns use the same scene with a different fence").into());
             }
         }
     }
@@ -696,7 +696,7 @@ mod tests {
         let mut log = vec![];
         assert!(pasture(&mut xml, &mut scene, &PathConfig::default(), &file.to_bytes()?, &mut log)?.is_none());
         assert!(!xml.write().contains("customizable") && xml.write().contains("nav.i3d"));
-        assert!(log.iter().any(|l| l.starts_with("Prüfen – ")), "{log:?}");
+        assert!(log.iter().any(|l| l.starts_with("Check – ")), "{log:?}");
         Ok(())
     }
 }

@@ -21,9 +21,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Truncated { offset } => write!(f, "Animationsdatei endet zu früh (Byte {offset})"),
-            Error::Version(v) => write!(f, "Animationsdatei mit unbekannter Version {v}"),
-            Error::Invalid { offset, what } => write!(f, "Animationsdatei ungültig (Byte {offset}): {what}"),
+            Error::Truncated { offset } => write!(f, "{}", t!("Animation file ends too early (byte {offset})")),
+            Error::Version(v) => write!(f, "{}", t!("Animation file has unknown version {v}")),
+            Error::Invalid { offset, what } => write!(f, "{}", t!("Animation file is invalid (byte {offset}): {what}")),
             Error::Io(e) => write!(f, "{e}"),
         }
     }
@@ -73,9 +73,9 @@ impl Reader<'_> {
     fn text(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         let text = std::str::from_utf8(self.bytes(n)?).map(str::to_owned);
-        let text = text.map_err(|_| self.invalid("Name ist kein UTF-8"))?;
+        let text = text.map_err(|_| self.invalid(t!("Name is not UTF-8")))?;
         if self.bytes(padding(n))?.iter().any(|&b| b != 0) {
-            return Err(self.invalid("Füllbytes sind nicht 0"));
+            return Err(self.invalid(t!("Padding bytes are not 0")));
         }
         Ok(text)
     }
@@ -93,7 +93,7 @@ impl Reader<'_> {
         let time = self.f32()?;
         let bits = self.u32()?;
         if bits & !(mask::CHANNELS | mask::LINEAR) != 0 {
-            return Err(self.invalid(format!("unbekannte Key-Maske {bits:#x}")));
+            return Err(self.invalid(t!("unknown key mask {bits:#x}")));
         }
         let mut channels = [None; 3];
         for (i, c) in channels.iter_mut().enumerate() {
@@ -109,10 +109,10 @@ impl Reader<'_> {
         let keys = self.list(8, Self::key)?;
         for w in keys.windows(2) {
             if w[0].pose.mask() != w[1].pose.mask() {
-                return Err(self.invalid(format!("Kanäle wechseln innerhalb der Spur von Node {node_id}")));
+                return Err(self.invalid(t!("Channels change within the track of node {node_id}")));
             }
             if w[0].time.partial_cmp(&w[1].time) != Some(std::cmp::Ordering::Less) {
-                return Err(self.invalid(format!("Zeiten von Node {node_id} steigen nicht")));
+                return Err(self.invalid(t!("Times of node {node_id} do not increase")));
             }
         }
         Ok(Track { node_id, keys })
@@ -150,7 +150,7 @@ impl Animation {
         }
         let sets = r.list(8, |r| Ok(AnimationSet { name: r.text()?, clips: r.list(12, Reader::clip)? }))?;
         if r.pos != data.len() {
-            return Err(r.invalid(format!("{} Bytes übrig", data.len() - r.pos)));
+            return Err(r.invalid(t!("{} bytes left over", data.len() - r.pos)));
         }
         Ok(Animation { version, sets })
     }

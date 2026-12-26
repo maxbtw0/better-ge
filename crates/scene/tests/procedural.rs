@@ -100,7 +100,7 @@ fn circle(center: Vec2, r: f32) -> impl Fn(Vec2) -> f32 + Sync {
 fn place(map: &mut MapDocument, p: &Preset, center: Vec2, r: f32, o: &PlaceOptions) -> PlaceStats {
     let mut trees = map.tree_index(o, &[p]);
     let w = circle(center, r);
-    map.with_stroke("Malen", |m| m.place_preset(p, &Area { min: center - r, max: center + r, weight: &w }, o, &mut trees)).unwrap()
+    map.with_stroke("Paint", |m| m.place_preset(p, &Area { min: center - r, max: center + r, weight: &w }, o, &mut trees)).unwrap()
 }
 
 fn foliage(map: &MapDocument) -> Vec<u32> {
@@ -154,7 +154,7 @@ fn free_painting_matches_the_percentages_and_is_one_undo_step() {
             assert!(a.1.distance(b.1) >= (spacing(&a.0) + spacing(&b.0)) * 0.5 - 0.01, "zu nah: {a:?} {b:?}");
         }
     }
-    assert_eq!(map.undo_label(), Some("Malen"));
+    assert_eq!(map.undo_label(), Some("Paint"));
     assert!(map.undo());
     assert_eq!((layer_counts(&map), map.nodes().len()), before);
     assert!(foliage(&map).iter().all(|&v| v == 0));
@@ -167,7 +167,7 @@ fn a_moving_brush_keeps_the_tree_shares_and_distances() {
     let p = preset();
     let o = PlaceOptions::default();
     let mut trees = map.tree_index(&o, &[&p]);
-    map.begin_stroke("Malen");
+    map.begin_stroke("Paint");
     for k in 0..200 {
         // Bahnen mit 20 m Breite, 2 m je Abdruck
         let c = Vec2::new(-50.0 + (k % 50) as f32 * 2.0, -40.0 + (k / 50) as f32 * 20.0);
@@ -179,7 +179,7 @@ fn a_moving_brush_keeps_the_tree_shares_and_distances() {
     let small = t.iter().filter(|t| t.0 == "small_stage01").count() as f32 / t.len() as f32;
     near(small, 0.6, 0.12, "Anteil kleine Bäume");
     assert!(t.len() as f32 > 0.7 * 100.0 * 80.0 / 40.0, "dicht genug: {}", t.len());
-    assert_eq!(map.undo_label(), Some("Malen"));
+    assert_eq!(map.undo_label(), Some("Paint"));
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn fields_block_mask_and_locks_are_left_alone() {
     let mut map = open(&make_map("pp_locks"));
     let p = preset();
     // Feld links (x < 0), Blockmaske „Bäume“ oben (z < 0)
-    map.edit_plane(6, "Feld", [0, 0, 128, 256], |img, [x0, y0, w, h]| (0..w * h).for_each(|i| img.set(x0 + i % w, y0 + i / w, 3))).unwrap();
+    map.edit_plane(6, "Field", [0, 0, 128, 256], |img, [x0, y0, w, h]| (0..w * h).for_each(|i| img.set(x0 + i % w, y0 + i / w, 3))).unwrap();
     let block = map.ensure_block_mask().unwrap();
     map.edit_plane(block, "Sperre", [0, 0, 128, 64], |img, [x0, y0, w, h]| (0..w * h).for_each(|i| img.set(x0 + i % w, y0 + i / w, LOCK_TREES))).unwrap();
     let o = PlaceOptions { locks: LOCK_TEXTURE, ..Default::default() };
@@ -227,7 +227,7 @@ fn removing_takes_the_placed_trees_and_foliage_but_no_crops() {
     assert!(!tree_positions(&map).is_empty());
     let mut trees = map.tree_index(&o, &[&p]);
     let w = circle(Vec2::ZERO, 45.0);
-    let s = map.with_stroke("Entfernen", |m| m.clear_placed(&[&p], &Area { min: Vec2::splat(-45.0), max: Vec2::splat(45.0), weight: &w }, &o, &mut trees)).unwrap();
+    let s = map.with_stroke("Remove", |m| m.clear_placed(&[&p], &Area { min: Vec2::splat(-45.0), max: Vec2::splat(45.0), weight: &w }, &o, &mut trees)).unwrap();
     assert!(tree_positions(&map).is_empty() && s.removed_trees > 10);
     let f = foliage(&map);
     assert!(f.iter().all(|&v| v == 0 || v == 3 | (4 << 4)), "nur Weizen übrig");
@@ -235,14 +235,14 @@ fn removing_takes_the_placed_trees_and_foliage_but_no_crops() {
 }
 
 fn paint_mask(map: &mut MapDocument, id: u32, rect: [usize; 4], value: u32) {
-    map.edit_plane(id, "Maske malen", rect, |img, [x0, y0, w, h]| (0..w * h).for_each(|i| img.set(x0 + i % w, y0 + i / w, value))).unwrap();
+    map.edit_plane(id, "Paint mask", rect, |img, [x0, y0, w, h]| (0..w * h).for_each(|i| img.set(x0 + i % w, y0 + i / w, value))).unwrap();
 }
 
 fn run(map: &mut MapDocument, clear: bool) -> PlaceStats {
     let rules = map.placement_rules();
     let o = PlaceOptions::default();
     let mut trees = map.tree_index(&o, &rules.iter().map(|r| &r.preset).collect::<Vec<_>>());
-    map.with_stroke("Regeln", |m| m.run_placement_rules(&rules, &o, None, clear, &mut trees, None)).unwrap()
+    map.with_stroke("Rules", |m| m.run_placement_rules(&rules, &o, None, clear, &mut trees, None)).unwrap()
 }
 
 #[test]
@@ -312,14 +312,14 @@ fn rules_can_be_edited_moved_switched_off_and_undone() {
         p
     };
     map.set_placement_rule(None, &Rule::new("A", preset())).unwrap();
-    map.set_placement_rule(None, &Rule::new("A", one("Gras", fol("deco", 3)))).unwrap();
-    map.set_placement_rule(None, &Rule::new("A", one("Gras", fol("bush", 3)))).unwrap();
+    map.set_placement_rule(None, &Rule::new("A", one("Grass", fol("deco", 3)))).unwrap();
+    map.set_placement_rule(None, &Rule::new("A", one("Grass", fol("bush", 3)))).unwrap();
     let names = |m: &MapDocument| m.placement_rules().iter().map(|r| r.preset.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&map), ["Wald", "Gras", "Gras 2"], "gleiche Namen bleiben unterscheidbar");
+    assert_eq!(names(&map), ["Wald", "Grass", "Grass 2"], "gleiche Namen bleiben unterscheidbar");
     assert_eq!(map.move_placement_rule(0, false).unwrap(), 1);
-    assert_eq!(names(&map), ["Gras", "Wald", "Gras 2"]);
+    assert_eq!(names(&map), ["Grass", "Wald", "Grass 2"]);
     assert_eq!(map.move_placement_rule(2, true).unwrap(), 1);
-    assert_eq!(names(&map), ["Gras", "Gras 2", "Wald"]);
+    assert_eq!(names(&map), ["Grass", "Grass 2", "Wald"]);
     let mut r = map.placement_rules()[0].clone();
     r.preset.remove(0);
     r.preset.add(tex("mud"));

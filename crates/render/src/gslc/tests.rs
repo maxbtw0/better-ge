@@ -56,7 +56,7 @@ globals.gColor += tex2DSample(extra, standardMaterialSampler, In.vs.defaultTexCo
 fn mini(xml: &str, lib: &'static str) -> Result<Arc<crate::gsl::Program>, String> {
     let xml = ShaderXml::parse(xml).map_err(|e| e.to_string())?;
     let r = resolve(&xml, &MaterialShaderInput::default());
-    let read = move |name: &str| if name == "lib.gsl" { Ok(lib.to_string()) } else { Err(format!("{name} fehlt")) };
+    let read = move |name: &str| if name == "lib.gsl" { Ok(lib.to_string()) } else { Err(format!("{name} missing")) };
     compile(&xml, &r, MaterialInput::default(), &read)
 }
 
@@ -85,7 +85,7 @@ fn xml_changes_take_effect_and_errors_are_reported() {
     assert!(a.omitted.is_empty() && b.omitted.is_empty());
     // Unbekannte Einfügepunkte: ein Zusatz im Pixel-Shader entfällt und wird genannt, fehlende Geometrie nicht.
     let d = mini(&MINI.replace("POST_DIFFUSE_COLOR_FS", "NEW_ENGINE_POSITION_FS"), lib).unwrap();
-    assert_eq!(d.omitted, ["Einfügepunkt NEW_ENGINE_POSITION_FS"]);
+    assert_eq!(d.omitted, ["Insertion point NEW_ENGINE_POSITION_FS"]);
     let e = mini(&MINI.replace("POST_SET_TEXCOORDS_VS", "NEW_POSITION_VS"), lib).unwrap_err();
     assert!(e.contains("NEW_POSITION_VS"), "{e}");
     // Liefert der unbekannte Punkt Werte, auf die sich anderer Code verlässt, wäre das Bild falsch.

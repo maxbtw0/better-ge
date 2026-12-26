@@ -187,18 +187,18 @@ impl QualityProfile {
 
     pub fn label(self) -> &'static str {
         match self {
-            QualityProfile::Custom => "Benutzerdefiniert",
-            QualityProfile::Auto => "Auto",
-            QualityProfile::VeryLow => "Sehr niedrig",
-            QualityProfile::Low => "Niedrig",
-            QualityProfile::Medium => "Medium",
-            QualityProfile::High => "Hoch",
-            QualityProfile::VeryHigh => "Sehr hoch",
-            QualityProfile::Ultra => "Ultra",
-            QualityProfile::XboxSeriesS => "Xbox Serie S",
-            QualityProfile::XboxSeriesX => "Xbox Serie X",
-            QualityProfile::PlayStation5 => "PlayStation 5",
-            QualityProfile::Switch2 => "Switch 2",
+            QualityProfile::Custom => t!("Custom##profile"),
+            QualityProfile::Auto => t!("Auto"),
+            QualityProfile::VeryLow => t!("Very low"),
+            QualityProfile::Low => t!("Low"),
+            QualityProfile::Medium => t!("Medium"),
+            QualityProfile::High => t!("High"),
+            QualityProfile::VeryHigh => t!("Very high"),
+            QualityProfile::Ultra => t!("Ultra"),
+            QualityProfile::XboxSeriesS => t!("Xbox Series S"),
+            QualityProfile::XboxSeriesX => t!("Xbox Series X"),
+            QualityProfile::PlayStation5 => t!("PlayStation 5"),
+            QualityProfile::Switch2 => t!("Switch 2"),
         }
     }
 

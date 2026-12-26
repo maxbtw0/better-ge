@@ -20,13 +20,13 @@ enum Filter {
 
 impl Filter {
     fn matches(self, line: &str) -> bool {
-        let replaced = line.starts_with("Fehler – ")
-            && (line.contains(", verwendet wird ") || line.contains("FS22-Original übernommen"));
+        let replaced = line.starts_with(t!("Error – "))
+            && (line.contains(t!(", used instead: ")) || line.contains(t!("FS22 original copied")));
         match self {
             Self::All => true,
-            Self::Errors => line.starts_with("Fehler") && !replaced,
+            Self::Errors => line.starts_with(t!("Error")) && !replaced,
             Self::Replaced => replaced,
-            Self::Check => line.starts_with("Prüfen – ") || line.starts_with("Automatisch"),
+            Self::Check => line.starts_with(t!("Check – ")) || line.starts_with(t!("Automatic")),
         }
     }
 }
@@ -69,7 +69,7 @@ fn weak(theme: &Theme, text: impl Into<String>) -> RichText {
 
 /// Option with an explanation below it.
 fn option(ui: &mut egui::Ui, theme: &Theme, selected: bool, label: &str, recommended: bool, detail: &str) -> bool {
-    let text = if recommended { format!("{label} (empfohlen)") } else { label.to_owned() };
+    let text = if recommended { t!("{label} (recommended)") } else { label.to_owned() };
     let clicked = ui.radio(selected, text).clicked();
     if !detail.is_empty() {
         let left = (ui.spacing().icon_width + ui.spacing().icon_spacing) as i8;
@@ -156,7 +156,7 @@ impl Dialog {
         }
         let mut pos = self.pos;
         let size = vec2(560.0, 640.0);
-        let title = "FS22-Mod für FS25 konvertieren";
+        let title = t!("Convert FS22 mod for FS25");
         let (response, close) = dialog(ctx, "fs22-pack", title, size, &mut pos, Window::Modal { dim: true }, theme, |ui| {
             if self.question.is_some() {
                 self.question_page(ui, theme);
@@ -180,7 +180,7 @@ impl Dialog {
 
     fn poll(&mut self) {
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            let result = self.worker.take().unwrap().join().unwrap_or_else(|_| Err("Konvertierung abgebrochen.".into()));
+            let result = self.worker.take().unwrap().join().unwrap_or_else(|_| Err(t!("Conversion cancelled.").into()));
             self.questions = None;
             self.question = None;
             match result {
@@ -188,7 +188,7 @@ impl Dialog {
                 Err(e) => {
                     self.dest = None;
                     // After a cancel the user wants back to the options.
-                    self.log = (!e.ends_with(replacements::CANCELLED)).then(|| format!("Fehler – {e}"));
+                    self.log = (!e.ends_with(i18n::tr(replacements::CANCELLED))).then(|| t!("Error – {e}"));
                 }
             }
         }
@@ -211,7 +211,7 @@ impl Dialog {
 
     fn start(&mut self, paths: &PathConfig, old: &Path) {
         let name = suggested_name(&self.source.file_stem().unwrap_or_default().to_string_lossy());
-        let picker = crate::file_dialog::FileDialog::new().set_title("FS25 – neuen Mod-Ordner wählen").set_file_name(name.clone());
+        let picker = crate::file_dialog::FileDialog::new().set_title(t!("FS25 – choose new mod folder")).set_file_name(name.clone());
         let picked = match crate::background::dir("local") {
             Some(dir) => fs::create_dir_all(&dir).ok().map(|_| dir.join(name)),
             None => crate::file_dialog::with_dir(picker, self.source.parent().unwrap()).save_file(),
@@ -235,7 +235,7 @@ impl Dialog {
         let mut start = false;
         let ready = !self.catalog.busy() && self.plan.errors.is_empty();
         let hint = if !self.plan.errors.is_empty() {
-            "Fehler im Mod, Konvertierung nicht möglich".to_owned()
+            t!("Error in the mod, conversion not possible").to_owned()
         } else {
             self.catalog.progress().unwrap_or_default()
         };
@@ -247,8 +247,8 @@ impl Dialog {
                 footer(
                     ui,
                     |ui| {
-                        start = primary(ui, theme, ready, "Konvertieren …");
-                        response.close = button(ui, "Abbrechen").clicked();
+                        start = primary(ui, theme, ready, t!("Convert …"));
+                        response.close = button(ui, t!("Cancel")).clicked();
                     },
                     |ui| {
                         ui.add(egui::Label::new(weak(theme, hint).small()).truncate());
@@ -258,26 +258,26 @@ impl Dialog {
             |ui| {
                 self.contents(ui, theme);
                 if !self.plan.scripts.is_empty() {
-                    group(ui, theme, "Eigene Skripte (Lua)", |ui| self.scripts(ui, theme));
+                    group(ui, theme, t!("Custom scripts (Lua)"), |ui| self.scripts(ui, theme));
                 }
-                group(ui, theme, "Fehlende und unklare Teile", |ui| {
-                    let auto = "Nimmt immer die Empfehlung. Alle Entscheidungen stehen danach im Protokoll.";
-                    if option(ui, theme, self.automatic, "Automatisch entscheiden", true, auto) {
+                group(ui, theme, t!("Missing and unclear parts"), |ui| {
+                    let auto = t!("Always takes the recommendation. All decisions are listed in the report afterwards.");
+                    if option(ui, theme, self.automatic, t!("Decide automatically"), true, auto) {
                         self.automatic = true;
                     }
-                    let ask = "Fragt bei jeder unklaren Stelle nach. Die Empfehlung ist vorausgewählt.";
-                    if option(ui, theme, !self.automatic, "Selbst entscheiden", false, ask) {
+                    let ask = t!("Asks about every unclear spot. The recommendation is preselected.");
+                    if option(ui, theme, !self.automatic, t!("Decide yourself"), false, ask) {
                         self.automatic = false;
                     }
                 });
-                section(ui, "fs22-advanced", "Erweitert", false, |ui| {
-                    ui.checkbox(&mut self.materials, "Materialien und Farben umwandeln")
-                        .on_hover_text("Überträgt Fahrzeug-Shader und Farbbereiche in das Materialsystem von FS25. Ohne Umwandlung fehlen Farben oder ganze Teile.");
+                section(ui, "fs22-advanced", t!("Advanced"), false, |ui| {
+                    ui.checkbox(&mut self.materials, t!("Convert materials and colors"))
+                        .on_hover_text(t!("Converts vehicle shaders and color areas to the FS25 material system. Without conversion, colors or whole parts are missing."));
                     self.catalog.ui(ui, &paths.data_dir, old);
                     ui.horizontal(|ui| {
-                        if ui.button("Gemerkte Antworten zurücksetzen").clicked() {
+                        if ui.button(t!("Reset remembered answers")).clicked() {
                             self.preference_status = match replacements::reset_choices() {
-                                Ok(()) => "Zurückgesetzt".into(),
+                                Ok(()) => t!("Reset##done").into(),
                                 Err(e) => e.to_string(),
                             };
                         }
@@ -297,25 +297,25 @@ impl Dialog {
         group(ui, theme, "Mod", |ui| {
             let name = self.source.file_name().unwrap_or_default().to_string_lossy();
             ui.label(name).on_hover_text(self.source.display().to_string());
-            let counts = [(Kind::Vehicle, "Fahrzeuge und Geräte"), (Kind::Building, "Gebäude"), (Kind::Map, "Karten")]
+            let counts = [(Kind::Vehicle, t!("Vehicles and implements")), (Kind::Building, t!("Building")), (Kind::Map, t!("Maps"))]
                 .into_iter()
                 .map(|(kind, text)| (plan.jobs.values().flatten().filter(|e| e.kind == kind).count(), text))
                 .filter(|(n, _)| *n > 0)
                 .map(|(n, text)| format!("{text}: {n}"))
-                .chain([format!("Modelle: {}", plan.jobs.len())])
+                .chain([t!("Models: {}", plan.jobs.len())])
                 .collect::<Vec<_>>();
             ui.label(weak(theme, counts.join(" · ")));
             for error in &plan.errors {
                 ui.colored_label(theme.error.c(), error);
             }
             if !plan.notes.is_empty() {
-                section(ui, "fs22-notes", format!("Hinweise ({})", plan.notes.len()), false, |ui| {
+                section(ui, "fs22-notes", t!("Notes ({})", plan.notes.len()), false, |ui| {
                     for note in &plan.notes {
                         ui.colored_label(theme.warn.c(), note);
                     }
                 });
             }
-            section(ui, "fs22-files", "Dateien anzeigen", false, |ui| {
+            section(ui, "fs22-files", t!("Show files"), false, |ui| {
                 for (scene, entries) in &plan.jobs {
                     ui.label(scene.display().to_string());
                     for e in entries {
@@ -329,9 +329,9 @@ impl Dialog {
     fn scripts(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         for s in &self.plan.scripts {
             let (state, color) = match (s.replaced, self.plan.keep_scripts) {
-                (true, _) => ("wird ersetzt", theme.text_weak),
-                (_, true) => ("bleibt aktiv", theme.error),
-                _ => ("wird abgeschaltet", theme.warn),
+                (true, _) => (t!("will be replaced"), theme.text_weak),
+                (_, true) => (t!("stays active"), theme.error),
+                _ => (t!("will be disabled"), theme.warn),
             };
             ui.horizontal(|ui| {
                 ui.label(s.path.rsplit('/').next().unwrap_or(&s.path)).on_hover_text(&s.path);
@@ -343,8 +343,8 @@ impl Dialog {
         }
         if self.plan.scripts.iter().any(|s| !s.replaced) {
             let mut off = !self.plan.keep_scripts;
-            let hint = "Skripte aus FS22 laufen in FS25 meist nicht und können das Laden blockieren. Abgeschaltet erscheint der Mod im Spiel, nur die Zusatzfunktionen fehlen. Die Dateien bleiben im Mod.";
-            if ui.checkbox(&mut off, "Skripte abschalten, damit der Mod im Spiel erscheint").on_hover_text(hint).changed() {
+            let hint = t!("FS22 scripts usually do not work in FS25 and can block loading. When disabled, the mod shows up in the game and only the extra functions are missing. The files stay in the mod.");
+            if ui.checkbox(&mut off, t!("Disable scripts so the mod shows up in the game")).on_hover_text(hint).changed() {
                 Arc::make_mut(&mut self.plan).keep_scripts = !off;
             }
         }
@@ -361,25 +361,25 @@ impl Dialog {
                 footer(
                     ui,
                     |ui| {
-                        next = primary(ui, theme, true, "Weiter");
-                        rest = button(ui, "Rest automatisch")
-                            .on_hover_text("Übernimmt diese Antwort und bei allen weiteren Fragen die Empfehlung.")
+                        next = primary(ui, theme, true, t!("Continue"));
+                        rest = button(ui, t!("Rest automatically"))
+                            .on_hover_text(t!("Applies this answer and uses the recommendation for all further questions."))
                             .clicked();
-                        cancel = button(ui, "Abbrechen").clicked();
+                        cancel = button(ui, t!("Cancel")).clicked();
                     },
                     |ui| {
                         if q.storable {
-                            ui.checkbox(&mut self.remember, "Antwort merken")
-                                .on_hover_text("Gilt auch für andere Mods, wenn dieselbe Datei fehlt und dieselben Möglichkeiten bestehen.");
+                            ui.checkbox(&mut self.remember, t!("Remember answer"))
+                                .on_hover_text(t!("Also applies to other mods if the same file is missing and the same options exist."));
                         }
                     },
                 )
             },
             |ui| {
-                group(ui, theme, &format!("Frage {} · {}", self.asked, q.title), |ui| {
+                group(ui, theme, &t!("Question {} · {}", self.asked, q.title), |ui| {
                     ui.add(egui::Label::new(weak(theme, &q.detail)).wrap());
                 });
-                group(ui, theme, "Was soll passieren?", |ui| {
+                group(ui, theme, t!("What should happen?"), |ui| {
                     for (i, a) in q.answers.iter().enumerate() {
                         if option(ui, theme, self.answer == i, &a.label, i == q.recommended, &a.detail) {
                             self.answer = i;
@@ -401,7 +401,7 @@ impl Dialog {
     }
 
     fn busy_page(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        let hint = if self.questions.is_some() { "Konvertierung läuft …" } else { "Konvertierung wird beendet …" };
+        let hint = if self.questions.is_some() { t!("Converting …") } else { t!("Finishing conversion …") };
         page(ui, theme, "busy", |ui| footer(ui, |_| {}, |ui| { ui.label(weak(theme, hint).small()); }), |ui| {
             ui.add_space(ui.available_height() * 0.4);
             ui.vertical_centered(|ui| {
@@ -425,14 +425,14 @@ impl Dialog {
                     ui,
                     |ui| {
                         if done.is_some() {
-                            if primary(ui, theme, true, "Szene öffnen") {
+                            if primary(ui, theme, true, t!("Open scene")) {
                                 open = true;
                             }
                         } else {
-                            back = primary(ui, theme, true, "Zurück");
+                            back = primary(ui, theme, true, t!("Back"));
                         }
-                        response.close |= button(ui, "Schließen").clicked();
-                        if button(ui, "Kopieren").on_hover_text("Kopiert das ganze Protokoll.").clicked() {
+                        response.close |= button(ui, t!("Close")).clicked();
+                        if button(ui, t!("Copy")).on_hover_text(t!("Copies the whole report.")).clicked() {
                             ui.ctx().copy_text(log.clone());
                         }
                     },
@@ -441,14 +441,14 @@ impl Dialog {
             },
             |ui| {
                 let count = |f: Filter| log.lines().filter(|l| f.matches(l)).count();
-                group(ui, theme, if done.is_some() { "Mod konvertiert" } else { "Konvertierung fehlgeschlagen" }, |ui| {
+                group(ui, theme, if done.is_some() { t!("Mod converted") } else { t!("Conversion failed") }, |ui| {
                     let Some(dest) = &done else {
-                        ui.label("Der Mod wurde nicht geschrieben. Die Ursache steht am Ende des Protokolls.");
+                        ui.label(t!("The mod was not written. The cause is at the end of the report."));
                         return;
                     };
                     ui.add(egui::Label::new(dest.display().to_string()).wrap());
                     ui.horizontal(|ui| {
-                        ui.label(weak(theme, "Danach öffnen"));
+                        ui.label(weak(theme, t!("Open afterwards")));
                         egui::ComboBox::from_id_salt("fs22-scene")
                             .width(ui.available_width())
                             .truncate()
@@ -460,13 +460,13 @@ impl Dialog {
                             });
                     });
                 });
-                group(ui, theme, "Protokoll", |ui| {
+                group(ui, theme, t!("Report"), |ui| {
                     ui.horizontal(|ui| {
                         for (filter, text) in [
-                            (Filter::All, "Alles".to_owned()),
-                            (Filter::Errors, format!("Fehler ({})", count(Filter::Errors))),
-                            (Filter::Replaced, format!("Ersetzt ({})", count(Filter::Replaced))),
-                            (Filter::Check, format!("Im Spiel prüfen ({})", count(Filter::Check))),
+                            (Filter::All, t!("Everything").to_owned()),
+                            (Filter::Errors, t!("Errors ({})", count(Filter::Errors))),
+                            (Filter::Replaced, t!("Replaced ({})", count(Filter::Replaced))),
+                            (Filter::Check, t!("Check in the game ({})", count(Filter::Check))),
                         ] {
                             ui.selectable_value(&mut self.filter, filter, text);
                         }
@@ -500,9 +500,9 @@ mod tests {
 
     #[test]
     fn replaced_files_are_not_listed_as_errors() {
-        let copied = "Fehler – $data/a.ogg fehlt in FS25, FS22-Original übernommen → a.ogg.";
-        let other = "Fehler – $data/a.i3d fehlt in FS25, verwendet wird $data/b.i3d.";
-        let open = "Fehler – $data/a.i3d fehlt in FS25, kein Ersatz gefunden, Originalpfad bleibt erhalten.";
+        let copied = "Error – $data/a.ogg is missing in FS25, FS22 original copied → a.ogg.";
+        let other = "Error – $data/a.i3d is missing in FS25, used instead: $data/b.i3d.";
+        let open = "Error – $data/a.i3d is missing in FS25, no replacement found, original path is kept.";
         for (line, replaced) in [(copied, true), (other, true), (open, false)] {
             assert_eq!(Filter::Replaced.matches(line), replaced);
             assert_eq!(Filter::Errors.matches(line), !replaced);

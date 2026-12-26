@@ -117,7 +117,7 @@ impl CollisionFlags {
         let doc = i3dxml::Document::parse(xml).map_err(|e| format!("{e:?}"))?;
         let root = doc.root();
         if doc.tag(root) != "collisionMaskFlags" {
-            return Err(format!("unerwartetes Wurzelelement <{}>", doc.tag(root)));
+            return Err(t!("unexpected root element <{}>", doc.tag(root)));
         }
         let mut out = CollisionFlags { flags: Vec::new(), default_mask: 0xfe3f_fb83, presets: Vec::new(), source: None };
         for c in doc.children(root) {
@@ -157,7 +157,7 @@ impl CollisionFlags {
             out.presets.push(CollisionPreset { name, desc, group, mask });
         }
         if out.flags.is_empty() {
-            return Err("keine <flag>-Einträge".into());
+            return Err(t!("no <flag> entries").into());
         }
         Ok(out)
     }

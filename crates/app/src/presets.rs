@@ -69,55 +69,55 @@ fn inherited<'a>(brand: Option<&'a Brand>, template: Option<&'a Template>, name:
     brand.and_then(|b| param(&b.params, name)).or_else(|| template.and_then(|t| param(&t.params, name)))
 }
 
-/// Kategorien in Anzeigereihenfolge (deutsche Namen der GIANTS-Kategorien).
+/// Kategorien in Anzeigereihenfolge, beim Anzeigen mit `i18n::tr` übersetzen.
 pub const CATEGORIES: [&str; 14] = [
-    "Lack", "Metall blank", "Metall lackiert", "Halbmetall", "Kunststoff", "Gummi", "Holz", "Leder", "Stoff", "Glas", "Reflektor", "Carbon",
-    "Sonstiges", "Ohne Vorlage",
+    i18n::tn!("Paint##noun"), i18n::tn!("Bare metal"), i18n::tn!("Painted metal"), i18n::tn!("Semi-metal"), i18n::tn!("Plastic"), i18n::tn!("Rubber"), i18n::tn!("Wood"), i18n::tn!("Leather"), i18n::tn!("Fabric"), i18n::tn!("Glass"), i18n::tn!("Reflector"), i18n::tn!("Carbon fiber"),
+    i18n::tn!("Other"), i18n::tn!("Without template"),
 ];
 
 fn category(c: &str) -> &'static str {
     match c {
-        "calibrated" => "Lack",
-        "metallic/glass" => "Glas",
-        "nonMetallic/metal" => "Metall lackiert",
-        "mixed/metal" => "Halbmetall",
-        "nonMetallic/plastic" => "Kunststoff",
-        "nonMetallic/rubber" => "Gummi",
-        "nonMetallic/wood" => "Holz",
-        "nonMetallic/leather" => "Leder",
-        "nonMetallic/fabric" => "Stoff",
-        "nonMetallic/reflector" => "Reflektor",
-        "mixed/carbon" => "Carbon",
-        c if c.starts_with("metallic/") => "Metall blank",
-        _ => "Sonstiges",
+        "calibrated" => i18n::tn!("Paint##noun"),
+        "metallic/glass" => i18n::tn!("Glass"),
+        "nonMetallic/metal" => i18n::tn!("Painted metal"),
+        "mixed/metal" => i18n::tn!("Semi-metal"),
+        "nonMetallic/plastic" => i18n::tn!("Plastic"),
+        "nonMetallic/rubber" => i18n::tn!("Rubber"),
+        "nonMetallic/wood" => i18n::tn!("Wood"),
+        "nonMetallic/leather" => i18n::tn!("Leather"),
+        "nonMetallic/fabric" => i18n::tn!("Fabric"),
+        "nonMetallic/reflector" => i18n::tn!("Reflector"),
+        "mixed/carbon" => i18n::tn!("Carbon fiber"),
+        c if c.starts_with("metallic/") => i18n::tn!("Bare metal"),
+        _ => i18n::tn!("Other"),
     }
 }
 
-/// `$l10n_ui_colorGreyDark` → `grau dunkel`; andere Titel bleiben (ohne doppelte Anführungszeichen).
+/// `$l10n_ui_colorGreyDark` → `gray dark`; andere Titel bleiben (ohne doppelte Anführungszeichen).
 fn color_title(title: &str) -> String {
     const WORDS: [(&str, &str); 22] = [
-        ("black", "schwarz"),
-        ("white", "weiß"),
-        ("red", "rot"),
-        ("green", "grün"),
-        ("blue", "blau"),
-        ("yellow", "gelb"),
+        ("black", i18n::tn!("black")),
+        ("white", i18n::tn!("white")),
+        ("red", i18n::tn!("red")),
+        ("green", i18n::tn!("green")),
+        ("blue", i18n::tn!("blue")),
+        ("yellow", i18n::tn!("yellow")),
         ("orange", "orange"),
-        ("grey", "grau"),
-        ("gray", "grau"),
+        ("grey", i18n::tn!("gray")),
+        ("gray", i18n::tn!("gray")),
         ("beige", "beige"),
-        ("brown", "braun"),
-        ("silver", "silber"),
+        ("brown", i18n::tn!("brown")),
+        ("silver", i18n::tn!("silver")),
         ("gold", "gold"),
-        ("purple", "lila"),
-        ("pink", "rosa"),
-        ("dark", "dunkel"),
-        ("light", "hell"),
+        ("purple", i18n::tn!("purple")),
+        ("pink", i18n::tn!("pink")),
+        ("dark", i18n::tn!("dark")),
+        ("light", i18n::tn!("light")),
         ("matt", "matt"),
-        ("olive", "oliv"),
-        ("turquoise", "türkis"),
-        ("navy", "marine"),
-        ("nature", "natur"),
+        ("olive", i18n::tn!("olive")),
+        ("turquoise", i18n::tn!("turquoise")),
+        ("navy", i18n::tn!("navy")),
+        ("nature", i18n::tn!("natural")),
     ];
     let Some(name) = title.strip_prefix("$l10n_ui_color") else { return title.replace("''", "") };
     let mut words: Vec<String> = Vec::new();
@@ -127,7 +127,7 @@ fn color_title(title: &str) -> String {
         }
         words.last_mut().expect("Wort").extend(c.to_lowercase());
     }
-    words.iter().map(|w| WORDS.iter().find(|(e, _)| e == w).map_or(w.as_str(), |(_, d)| d)).collect::<Vec<_>>().join(" ")
+    words.iter().map(|w| WORDS.iter().find(|(e, _)| e == w).map_or(w.as_str(), |(_, d)| i18n::tr(d))).collect::<Vec<_>>().join(" ")
 }
 
 /// Alle Suchwörter müssen vorkommen („fendt grün“).
@@ -184,7 +184,7 @@ impl Library {
                 let Some(diffuse) = name("diffuse").filter(|d| !known.contains(&file_key(d))) else { continue };
                 let normal = name("normal").unwrap_or_else(|| format!("$data/{LIBRARY}/flat_normal.png"));
                 let specular = name("specular").unwrap_or_else(|| format!("$data/{LIBRARY}/nonMetallic/default_specular.png"));
-                found.push(Template { name: base.to_string(), category: "Ohne Vorlage", detail: [diffuse, normal, specular], ..Default::default() });
+                found.push(Template { name: base.to_string(), category: i18n::tn!("Without template"), detail: [diffuse, normal, specular], ..Default::default() });
             }
         }
         found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -353,7 +353,7 @@ impl OwnPresets {
                 Ok(l) => l,
                 Err(e) => {
                     // defekte Datei nicht überschreiben
-                    tracing::error!("Eigene Material-Presets nicht lesbar, Speichern ist aus: {e}");
+                    tracing::error!("{}", t!("Own material presets not readable, saving is off: {e}"));
                     return OwnPresets::default();
                 }
             },
@@ -367,7 +367,7 @@ impl OwnPresets {
     }
 
     fn save(&self) -> Result<(), String> {
-        let path = self.path.as_ref().ok_or("kein Speicherort")?;
+        let path = self.path.as_ref().ok_or(t!("no storage location"))?;
         let text = ron::ser::to_string_pretty(&self.list, Default::default()).map_err(|e| e.to_string())?;
         scene::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
     }
@@ -384,7 +384,7 @@ impl OwnPresets {
 
     /// Speichert ein Preset; der Name wird bei Bedarf hochgezählt. Liefert den Namen.
     pub fn add(&mut self, mut p: OwnPreset) -> Result<String, String> {
-        let base = if p.name.trim().is_empty() { "Preset".to_string() } else { p.name.trim().to_string() };
+        let base = if p.name.trim().is_empty() { t!("Preset").to_string() } else { p.name.trim().to_string() };
         let mut name = base.clone();
         let mut i = 2;
         while self.list.iter().any(|x| x.name == name) {
@@ -403,7 +403,7 @@ impl OwnPresets {
     pub fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
         let new = new.trim();
         if new.is_empty() || self.list.iter().any(|p| p.name == new) {
-            return Err(format!("Name „{new}“ ist leer oder schon vergeben"));
+            return Err(t!("Name “{new}” is empty or already taken"));
         }
         self.change(|l| l.iter_mut().filter(|p| p.name == old).for_each(|p| p.name = new.to_string()))
     }
@@ -648,10 +648,10 @@ impl Patch {
         }
         for (slot, f, _) in &self.textures {
             let label = match slot.as_str() {
-                "Texture" => "Diffuse Map",
-                "Normalmap" => "Normal Map",
-                "Glossmap" => "Gloss Map",
-                "Emissivemap" => "Emissive Map",
+                "Texture" => t!("Diffuse Map"),
+                "Normalmap" => t!("Normal Map"),
+                "Glossmap" => t!("Gloss Map"),
+                "Emissivemap" => t!("Emissive Map"),
                 s => s,
             };
             add(label, cur.textures.get(slot).cloned(), Some(self.local(map, f)), same_file);
@@ -663,7 +663,7 @@ impl Patch {
             add(n, cur.params.get(n).cloned(), v.clone(), same_text);
         }
         for (tag, _) in self.extra.iter().filter(|(tag, _)| map.document().find(m.node, tag).is_none()) {
-            add(tag, None, Some("vorhanden".into()), same_text);
+            add(tag, None, Some(t!("present").into()), same_text);
         }
         out
     }
@@ -679,7 +679,7 @@ impl Patch {
 
     /// Wendet die Änderungen an; unveränderte Werte behalten ihren Text. Der Aufrufer öffnet die Transaktion.
     pub fn apply(&self, map: &mut MapDocument, material_id: u32) -> Result<(), SceneError> {
-        let missing = || SceneError::Invalid(format!("materialId {material_id} fehlt"));
+        let missing = || SceneError::Invalid(t!("materialId {material_id} missing"));
         let m = map.material(material_id).ok_or_else(missing)?.clone();
         let node = m.node;
         let cur = Current::of(map, &m);
@@ -782,7 +782,7 @@ mod tests {
 </i3D>"#;
 
     fn apply(map: &mut MapDocument, id: u32, p: &Patch) {
-        map.begin_transaction("Preset anwenden");
+        map.begin_transaction("Apply preset");
         p.apply(map, id).unwrap();
         map.commit_transaction();
         let m = map.material(id).unwrap().clone();
@@ -792,14 +792,14 @@ mod tests {
     #[test]
     fn library_parses_categories_colors_and_parents() {
         let l = lib();
-        assert_eq!(l.templates[0].category, "Lack");
+        assert_eq!(l.templates[0].category, "Paint##noun");
         assert_eq!(l.templates[0].icon.as_deref(), Some(Path::new("D:/data/shared/detailLibrary/icons/calibratedPaint.png")));
         assert_eq!(l.brands.len(), 2, "ohne colorScale keine Farbe");
         let grey = l.brand("FENDT_GREY2").unwrap();
-        assert_eq!(grey.info, "grau dunkel, Main Frame color");
+        assert_eq!(grey.info, "gray dark, Main Frame color");
         assert_eq!(l.parent_of(grey).unwrap().name, "calibratedPaint");
         assert_eq!(l.parent_of(l.brand("FENDT_BLACK2").unwrap()).unwrap().name, "rubberBlack");
-        assert_eq!(l.find_brands("fendt grau").len(), 1);
+        assert_eq!(l.find_brands("fendt gray").len(), 1);
         assert_eq!(l.find_brands("FENDT").len(), 2);
     }
 
@@ -906,11 +906,11 @@ mod tests {
         assert_eq!(own.add(p.clone()).unwrap(), "Wood");
         assert_eq!(own.add(p).unwrap(), "Wood 2");
         assert!(own.rename("Wood 2", "Wood").is_err());
-        own.rename("Wood 2", "Holz").unwrap();
+        own.rename("Wood 2", "Pine").unwrap();
         own.remove("Wood").unwrap();
         let back = OwnPresets::load(Some(path.clone()));
         assert_eq!(back.list, own.list);
-        assert_eq!(back.list[0].name, "Holz");
+        assert_eq!(back.list[0].name, "Pine");
         // defekte Datei wird nicht überschrieben
         std::fs::write(&path, "kaputt").unwrap();
         assert!(OwnPresets::load(Some(path.clone())).add(OwnPreset::default()).is_err());

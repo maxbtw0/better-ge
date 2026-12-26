@@ -101,18 +101,18 @@ impl ModDataState {
             self.checking = None;
             match r {
                 Some(Ok(f)) => self.findings = Some(f),
-                Some(Err(e)) => self.status.fail(format!("Prüfung: {e}")),
-                None => self.status.fail("Prüfung abgestürzt"),
+                Some(Err(e)) => self.status.fail(t!("Check: {e}")),
+                None => self.status.fail(t!("Check crashed")),
             }
         }
         if let Some(r) = self.packing.as_ref().and_then(Job::poll) {
             self.packing = None;
             match r {
                 Some(r) => self.status.report("ZIP", r, |r| {
-                    let skipped = if r.skipped.is_empty() { String::new() } else { format!(", {} ausgelassen ({})", r.skipped.len(), r.skipped.join(", ")) };
-                    format!("{} Datei(en), {:.1} MB{skipped}", r.files, r.bytes as f64 / 1e6)
+                    let skipped = if r.skipped.is_empty() { String::new() } else { t!(", {} skipped ({})", r.skipped.len(), r.skipped.join(", ")) };
+                    t!("{} file(s), {:.1} MB{skipped}", r.files, r.bytes as f64 / 1e6)
                 }),
-                None => self.status.fail("Packen abgestürzt"),
+                None => self.status.fail(t!("Packing crashed")),
             }
         }
         if self.packing.is_some() || self.checking.is_some() {
@@ -159,7 +159,7 @@ fn file_row(ui: &mut egui::Ui, st: &mut ModDataState, map: &MapDocument, label: 
     widgets::form_row(ui, LABEL_WIDTH, label, tip, |ui| {
         let width = (ui.available_width() - 40.0).max(60.0);
         let typed = text_field(ui, st, label, value, 1, width).map(|(t, m)| (t.trim().to_string(), m));
-        if ui.button(icons::FOLDER_OPEN).on_hover_text("Datei im Mod-Ordner wählen").clicked() {
+        if ui.button(icons::FOLDER_OPEN).on_hover_text(t!("Choose file in the mod folder")).clicked() {
             if let Some(v) = pick_file(st, map, label, ext) {
                 st.edit = None;
                 st.session += 1;
@@ -177,7 +177,7 @@ fn pick_file(st: &mut ModDataState, map: &MapDocument, title: &str, ext: &[&str]
     let file = crate::file_dialog::with_dir(dialog, m.root()).pick_file()?;
     let r = m.reference(&file);
     if r.is_none() {
-        st.status.fail(format!("{} liegt nicht im Mod-Ordner. Erst dorthin kopieren.", file.display()));
+        st.status.fail(t!("{} is not in the mod folder. Copy it there first.", file.display()));
     }
     r
 }
@@ -192,7 +192,7 @@ fn picture(ui: &mut egui::Ui, st: &mut ModDataState, map: &MapDocument, referenc
     let size = vec2(72.0, 72.0);
     let Some(file) = image_file(map, reference) else {
         if !reference.is_empty() {
-            widgets::form_row(ui, LABEL_WIDTH, "", "", |ui| ui.label(RichText::new(format!("{} Datei fehlt", icons::WARNING)).weak()));
+            widgets::form_row(ui, LABEL_WIDTH, "", "", |ui| ui.label(RichText::new(t!("{} File missing", icons::WARNING)).weak()));
         }
         return;
     };
@@ -203,21 +203,21 @@ fn picture(ui: &mut egui::Ui, st: &mut ModDataState, map: &MapDocument, referenc
         Thumb::Pending => {
             ui.allocate_ui(size, |ui| ui.spinner());
         }
-        Thumb::Missing => hint(ui, "Bild nicht lesbar"),
+        Thumb::Missing => hint(ui, t!("Image not readable")),
     });
 }
 
 fn language_name(code: &str) -> String {
     match LANGUAGES.iter().find(|l| l.0 == code) {
-        Some((_, name)) => format!("{name} ({code})"),
-        None if code.is_empty() => "Alle Sprachen".into(),
+        Some((_, name)) => format!("{} ({code})", i18n::tr(name)),
+        None if code.is_empty() => t!("All languages").into(),
         None => code.to_string(),
     }
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument>, theme: &Theme) {
     let Some(map) = map else {
-        ui.centered_and_justified(|ui| hint(ui, "Keine I3D geladen"));
+        ui.centered_and_justified(|ui| hint(ui, t!("No I3D loaded")));
         return;
     };
     let path = map.path().map(Path::to_path_buf);
@@ -241,7 +241,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ModDataState, map: Option<&mut MapDocument
             Some((false, e)) => {
                 ui.label(RichText::new(e).color(theme.error.c()));
             }
-            _ => hint(ui, "Die I3D gehört zu keinem Mod.\nIn ihrem Ordner und darüber liegt keine modDesc.xml."),
+            _ => hint(ui, t!("The I3D does not belong to a mod.\nThere is no modDesc.xml in its folder or above.")),
         });
         return;
     }
@@ -271,13 +271,13 @@ pub(super) fn conflicts(ui: &mut egui::Ui, map: &mut MapDocument, status: &mut M
     let mut done = false;
     for p in map.xml_conflicts() {
         let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        ui.label(RichText::new(format!("{} {name} wurde außerhalb geändert, hier gibt es ungespeicherte Änderungen.", icons::WARNING)).color(theme.warn.c()));
+        ui.label(RichText::new(t!("{} {name} was changed outside, there are unsaved changes here.", icons::WARNING)).color(theme.warn.c()));
         ui.horizontal(|ui| {
-            let disk = ui.button("Datei neu laden").on_hover_text("Verwirft die eigenen Änderungen an dieser Datei.").clicked();
-            let own = ui.button("Eigenen Stand behalten").on_hover_text("Das nächste Speichern ersetzt die Datei.").clicked();
+            let disk = ui.button(t!("Reload file")).on_hover_text(t!("Discards your own changes to this file.")).clicked();
+            let own = ui.button(t!("Keep own version")).on_hover_text(t!("The next save replaces the file.")).clicked();
             if disk || own {
                 let r = map.resolve_xml_conflict(&p, disk);
-                status.report(&name, r, |_| if disk { "neu geladen".into() } else { "eigener Stand bleibt".into() });
+                status.report(&name, r, |_| if disk { t!("reloaded").into() } else { t!("own version stays").into() });
                 done = true;
             }
         });
@@ -290,7 +290,7 @@ fn header(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} {}", icons::PACKAGE, m.name())).strong()).on_hover_text(m.root().display().to_string());
         if map.xml_files_dirty() {
-            ui.label(RichText::new(icons::FLOPPY_DISK).color(theme.warn.c())).on_hover_text("Ungespeicherte Änderungen – werden mit Strg+S gespeichert");
+            ui.label(RichText::new(icons::FLOPPY_DISK).color(theme.warn.c())).on_hover_text(t!("Unsaved changes – saved with Ctrl+S"));
         }
     });
     if conflicts(ui, map, &mut st.status, theme) {
@@ -316,26 +316,26 @@ fn general(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, them
     let [author, version, icon] = ["author", "version", "iconFilename"].map(|t| md::child_text(d, r, t));
     let desc_version = md::attribute(d, r, "descVersion");
     let mut multiplayer = d.find(r, "multiplayer").is_some_and(|n| md::attribute(d, n, "supported") == "true");
-    group(ui, theme, "Allgemein", |ui| {
-        if let Some((v, m)) = text_row(ui, st, "Autor", "", &author) {
-            edit_desc(st, map, "Autor", m, |d| md::set_child_text(d, d.root(), "author", &v));
+    group(ui, theme, t!("General"), |ui| {
+        if let Some((v, m)) = text_row(ui, st, t!("Author"), "", &author) {
+            edit_desc(st, map, t!("Author"), m, |d| md::set_child_text(d, d.root(), "author", &v));
         }
-        if let Some((v, m)) = text_row(ui, st, "Version", "Vier Zahlen wie 1.0.0.0. Ein Update im ModHub braucht eine höhere Version.", &version) {
+        if let Some((v, m)) = text_row(ui, st, "Version", t!("Four numbers like 1.0.0.0. An update in the ModHub needs a higher version."), &version) {
             edit_desc(st, map, "Version", m, |d| md::set_child_text(d, d.root(), "version", &v));
         }
-        if let Some((v, m)) = text_row(ui, st, "descVersion", "Stand des Mod-Formats. Das Spiel lehnt Mods mit einer höheren Nummer als seiner eigenen ab.", &desc_version) {
+        if let Some((v, m)) = text_row(ui, st, "descVersion", t!("Version of the mod format. The game rejects mods with a higher number than its own."), &desc_version) {
             edit_desc(st, map, "descVersion", m, |d| {
                 md::set_attribute(d, d.root(), "descVersion", &digits(&v));
                 Ok(())
             });
         }
-        if let Some((v, m)) = file_row(ui, st, map, "Icon", "Bild in der Mod-Liste, 512 × 512. Das Spiel lädt zu einer .png auch die gleichnamige .dds.", &icon, &["dds", "png"]) {
-            edit_desc(st, map, "Icon", m, |d| md::set_child_text(d, d.root(), "iconFilename", &v));
+        if let Some((v, m)) = file_row(ui, st, map, t!("Icon"), t!("Image in the mod list, 512 × 512. For a .png the game also loads the .dds with the same name."), &icon, &["dds", "png"]) {
+            edit_desc(st, map, t!("Icon"), m, |d| md::set_child_text(d, d.root(), "iconFilename", &v));
         }
         picture(ui, st, map, &icon);
-        if ui.checkbox(&mut multiplayer, "Multiplayer").on_hover_text("Ohne Haken bietet das Spiel den Mod nur im Einzelspieler an.").changed() {
+        if ui.checkbox(&mut multiplayer, t!("Multiplayer")).on_hover_text(t!("Unchecked, the game offers the mod only in single player.")).changed() {
             st.session += 1;
-            edit_desc(st, map, "Multiplayer", st.session, |d| md::set_multiplayer(d, multiplayer));
+            edit_desc(st, map, t!("Multiplayer"), st.session, |d| md::set_multiplayer(d, multiplayer));
         }
     });
 }
@@ -357,12 +357,12 @@ fn texts(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
         languages.push("en".into());
     }
     if !languages.contains(&st.language) {
-        st.language = ["de", "en"].iter().find(|l| languages.iter().any(|x| x == *l)).map_or(languages[0].clone(), |l| l.to_string());
+        st.language = [i18n::language().code(), "en"].iter().find(|l| languages.iter().any(|x| x == *l)).map_or(languages[0].clone(), |l| l.to_string());
     }
-    group(ui, theme, "Titel und Beschreibung", |ui| {
+    group(ui, theme, t!("Title and description"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for l in &languages {
-                let label = if l.is_empty() { "alle" } else { l };
+                let label = if l.is_empty() { t!("all") } else { l };
                 if ui.selectable_label(st.language == *l, label).on_hover_text(language_name(l)).clicked() {
                     st.language = l.clone();
                     st.edit = None;
@@ -373,7 +373,7 @@ fn texts(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
                     for (code, _) in LANGUAGES.iter().filter(|(c, _)| !languages.iter().any(|l| l == c)) {
                         if ui.button(language_name(code)).clicked() {
                             st.session += 1;
-                            edit_desc(st, map, "Sprache hinzufügen", st.session, |d| {
+                            edit_desc(st, map, t!("Add language"), st.session, |d| {
                                 md::set_localized(d, d.root(), "title", code, Some(""))?;
                                 md::set_localized(d, d.root(), "description", code, Some(""))
                             });
@@ -384,12 +384,12 @@ fn texts(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
                 });
             })
             .response
-            .on_hover_text("Sprache hinzufügen. Fehlt eine Sprache, zeigt das Spiel den englischen Text.");
+            .on_hover_text(t!("Add language. If a language is missing, the game shows the English text."));
             let removable = languages.len() > 1 && !st.language.is_empty();
-            if ui.add_enabled(removable, egui::Button::new(icons::TRASH)).on_hover_text(format!("{} entfernen", language_name(&st.language))).clicked() {
+            if ui.add_enabled(removable, egui::Button::new(icons::TRASH)).on_hover_text(t!("Remove {}", language_name(&st.language))).clicked() {
                 let l = st.language.clone();
                 st.session += 1;
-                edit_desc(st, map, "Sprache entfernen", st.session, |d| {
+                edit_desc(st, map, t!("Remove language"), st.session, |d| {
                     md::set_localized(d, d.root(), "title", &l, None)?;
                     md::set_localized(d, d.root(), "description", &l, None)
                 });
@@ -397,12 +397,12 @@ fn texts(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
         });
         let l = st.language.clone();
         ui.push_id(&l, |ui| {
-            if let Some((v, m)) = text_row(ui, st, "Titel", "", &text_of(&title, &l)) {
-                edit_desc(st, map, "Titel", m, |d| md::set_localized(d, d.root(), "title", &l, Some(&v)));
+            if let Some((v, m)) = text_row(ui, st, t!("Title"), "", &text_of(&title, &l)) {
+                edit_desc(st, map, t!("Title"), m, |d| md::set_localized(d, d.root(), "title", &l, Some(&v)));
             }
-            hint(ui, "Beschreibung");
-            if let Some((v, m)) = text_field(ui, st, "Beschreibung", &text_of(&description, &l), 6, f32::INFINITY) {
-                edit_desc(st, map, "Beschreibung", m, |d| md::set_localized(d, d.root(), "description", &l, Some(&v)));
+            hint(ui, t!("Description"));
+            if let Some((v, m)) = text_field(ui, st, t!("Description"), &text_of(&description, &l), 6, f32::INFINITY) {
+                edit_desc(st, map, t!("Description"), m, |d| md::set_localized(d, d.root(), "description", &l, Some(&v)));
             }
         });
     });
@@ -422,15 +422,15 @@ fn entry(ui: &mut egui::Ui, theme: &Theme, selected: bool, name: &str, info: &st
 /// Schaltflächen unter einer Liste. Gibt „Hinzufügen“ zurück, den Rest erledigt sie selbst.
 fn list_buttons(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, selected: Option<NodeId>, index: Option<usize>, count: usize, what: &str) -> bool {
     ui.horizontal_wrapped(|ui| {
-        let add = ui.add(button(icons::PLUS, "Hinzufügen…")).on_hover_text(format!("{what} mit einer XML aus dem Mod-Ordner anlegen")).clicked();
+        let add = ui.add(button(icons::PLUS, t!("Add…"))).on_hover_text(t!("Create {what} with an XML from the mod folder")).clicked();
         let mut result = None;
-        if ui.add_enabled(selected.is_some(), button(icons::TRASH, "Entfernen")).on_hover_text("Nimmt nur den Eintrag aus der modDesc.xml, die Dateien bleiben.").clicked() {
-            result = selected.map(|el| map.remove_mod_entry(el, &format!("{what} entfernen")));
+        if ui.add_enabled(selected.is_some(), button(icons::TRASH, t!("Remove"))).on_hover_text(t!("Only removes the entry from the modDesc.xml, the files stay.")).clicked() {
+            result = selected.map(|el| map.remove_mod_entry(el, &t!("Remove {what}")));
         }
-        if ui.add_enabled(index.is_some_and(|i| i > 0), egui::Button::new(icons::ARROW_UP)).on_hover_text("Nach oben").clicked() {
+        if ui.add_enabled(index.is_some_and(|i| i > 0), egui::Button::new(icons::ARROW_UP)).on_hover_text(t!("Upward")).clicked() {
             result = selected.map(|el| map.move_mod_entry(el, false));
         }
-        if ui.add_enabled(index.is_some_and(|i| i + 1 < count), egui::Button::new(icons::ARROW_DOWN)).on_hover_text("Nach unten").clicked() {
+        if ui.add_enabled(index.is_some_and(|i| i + 1 < count), egui::Button::new(icons::ARROW_DOWN)).on_hover_text(t!("Downward")).clicked() {
             result = selected.map(|el| map.move_mod_entry(el, true));
         }
         if let Some(Err(e)) = result {
@@ -449,9 +449,9 @@ fn store(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
     }
     let l10n = st.l10n.as_ref().map(|l| l.1.clone()).unwrap_or_default();
     let index = st.item.and_then(|n| items.iter().position(|i| i.el == n));
-    group(ui, theme, &format!("Shop-Einträge ({})", items.len()), |ui| {
+    group(ui, theme, &t!("Shop entries ({})", items.len()), |ui| {
         if items.is_empty() {
-            hint(ui, "Noch keine Einträge. Ein Eintrag ist die XML eines Fahrzeugs, Gebäudes oder Gegenstands.");
+            hint(ui, t!("No entries yet. An entry is the XML of a vehicle, building or item."));
         }
         egui::ScrollArea::vertical().id_salt("items").max_height(154.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -461,7 +461,7 @@ fn store(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
                 let name = data.as_ref().and_then(|d| l10n.show(&d.name)).unwrap_or_else(|| item.xml.clone());
                 let info = match &data {
                     Some(d) => format!("{} · {} €", d.category, d.price),
-                    None if missing => "Datei fehlt".into(),
+                    None if missing => t!("File missing").into(),
                     None => String::new(),
                 };
                 if entry(ui, theme, index == Some(i), &name, &info, missing).on_hover_text(&item.xml).clicked() {
@@ -470,10 +470,10 @@ fn store(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
                 }
             }
         });
-        if list_buttons(ui, st, map, st.item.filter(|_| index.is_some()), index, items.len(), "Shop-Eintrag") {
-            if let Some(xml) = pick_file(st, map, "Shop-XML wählen", &["xml"]) {
+        if list_buttons(ui, st, map, st.item.filter(|_| index.is_some()), index, items.len(), t!("Shop entry")) {
+            if let Some(xml) = pick_file(st, map, t!("Choose shop XML"), &["xml"]) {
                 let r = map.add_store_item(&xml);
-                st.status.report("Shop-Eintrag", r, |_| format!("{xml} hinzugefügt"));
+                st.status.report(t!("Shop entry"), r, |_| t!("{xml} added"));
                 st.item = map.store_items().last().map(|i| i.el).or(st.item);
             }
         }
@@ -485,7 +485,7 @@ fn store(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
 }
 
 fn store_item(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, item: &StoreItem, l10n: &L10n) {
-    if let Some((v, m)) = file_row(ui, st, map, "XML", "Pfad ab dem Mod-Ordner", &item.xml, &["xml"]) {
+    if let Some((v, m)) = file_row(ui, st, map, "XML", t!("Path from the mod folder"), &item.xml, &["xml"]) {
         let el = item.el;
         edit_desc(st, map, "Shop-XML", m, |d| {
             d.set(el, "xmlFilename", &v);
@@ -496,9 +496,9 @@ fn store_item(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, i
     }
     let Some(data) = map.store_data(item) else {
         hint(ui, match &item.path {
-            None => "Der Eintrag gehört zum Basisspiel und lässt sich hier nicht bearbeiten.",
-            Some(p) if map.mod_xml(p).is_none() => "Die XML fehlt oder ist nicht lesbar.",
-            Some(_) => "Die XML hat keinen Abschnitt <storeData> (z. B. weil sie eine andere XML erweitert).",
+            None => t!("The entry belongs to the base game and cannot be edited here."),
+            Some(p) if map.mod_xml(p).is_none() => t!("The XML is missing or not readable."),
+            Some(_) => t!("The XML has no <storeData> section (e.g. because it extends another XML)."),
         });
         return;
     };
@@ -509,21 +509,21 @@ fn store_item(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, i
     };
     let names = if data.name.is_empty() { vec![(String::new(), String::new())] } else { data.name.clone() };
     for (lang, text) in &names {
-        let label = if lang.is_empty() { "Name".to_string() } else { format!("Name ({lang})") };
+        let label = if lang.is_empty() { "Name".to_string() } else { t!("Name ({lang})") };
         let shown = l10n.show(&[(String::new(), text.clone())]).filter(|s| s != text);
-        let tip = shown.map_or("Name im Shop. „$l10n_…“ verweist auf einen Text in den Sprachdateien.".to_string(), |s| format!("Text aus den Sprachdateien: {s}"));
+        let tip = shown.map_or(t!("Name in the shop. “$l10n_…” refers to a text in the language files.").to_string(), |s| t!("Text from the language files: {s}"));
         if let Some((v, m)) = text_row(ui, st, &label, &tip, text) {
-            edit(st, map, "Shop-Name", m, &|d, s| md::set_localized(d, s, "name", lang, Some(&v)));
+            edit(st, map, t!("Shop name"), m, &|d, s| md::set_localized(d, s, "name", lang, Some(&v)));
         }
     }
-    if let Some((v, m)) = text_row(ui, st, "Preis (€)", "", &data.price) {
-        edit(st, map, "Preis", m, &|d, s| md::set_child_text(d, s, "price", &digits(&v)));
+    if let Some((v, m)) = text_row(ui, st, t!("Price (€)"), "", &data.price) {
+        edit(st, map, t!("Price"), m, &|d, s| md::set_child_text(d, s, "price", &digits(&v)));
     }
-    if let Some((v, m)) = text_row(ui, st, "Kategorie", "Name der Shop-Kategorie, z. B. tractorsM oder sheds. Mehrere mit Leerzeichen trennen.", &data.category) {
-        edit(st, map, "Kategorie", m, &|d, s| md::set_child_text(d, s, "category", &v));
+    if let Some((v, m)) = text_row(ui, st, t!("Category"), t!("Name of the shop category, e.g. tractorsM or sheds. Separate several with spaces."), &data.category) {
+        edit(st, map, t!("Category"), m, &|d, s| md::set_child_text(d, s, "category", &v));
     }
-    if let Some((v, m)) = file_row(ui, st, map, "Bild", "Shop-Bild, 512 × 512", &data.image, &["dds", "png"]) {
-        edit(st, map, "Shop-Bild", m, &|d, s| md::set_child_text(d, s, "image", &v));
+    if let Some((v, m)) = file_row(ui, st, map, t!("Image"), t!("Shop image, 512 × 512"), &data.image, &["dds", "png"]) {
+        edit(st, map, t!("Shop image"), m, &|d, s| md::set_child_text(d, s, "image", &v));
     }
     picture(ui, st, map, &data.image);
 }
@@ -531,20 +531,20 @@ fn store_item(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, i
 fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: &Theme) {
     let list = map.mod_maps();
     let index = st.map.and_then(|n| list.iter().position(|i| i.el == n));
-    group(ui, theme, &format!("Maps ({})", list.len()), |ui| {
+    group(ui, theme, &t!("Maps ({})", list.len()), |ui| {
         for (i, m) in list.iter().enumerate() {
-            let title = m.title.iter().find(|t| t.0 == "de").or(m.title.first()).map_or(m.id.as_str(), |t| &t.1);
+            let title = m.title.iter().find(|t| t.0 == i18n::language().code()).or(m.title.first()).map_or(m.id.as_str(), |t| &t.1);
             if entry(ui, theme, index == Some(i), title, &m.id, false).clicked() {
                 st.map = Some(m.el);
                 st.edit = None;
             }
         }
         if list_buttons(ui, st, map, st.map.filter(|_| index.is_some()), index, list.len(), "Map") {
-            if let Some(xml) = pick_file(st, map, "Map-XML wählen", &["xml"]) {
+            if let Some(xml) = pick_file(st, map, t!("Choose map XML"), &["xml"]) {
                 let stem = Path::new(&xml).file_stem().unwrap_or_default().to_string_lossy();
                 let id: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let r = map.add_mod_map(&id, &xml);
-                st.status.report("Map", r, |_| format!("„{id}“ hinzugefügt"));
+                st.status.report("Map", r, |_| t!("“{id}” added"));
                 st.map = map.mod_maps().last().map(|m| m.el).or(st.map);
             }
         }
@@ -553,7 +553,7 @@ fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: 
         ui.push_id(m.el, |ui| {
             let el = m.el;
             let mut attribute = |ui: &mut egui::Ui, st: &mut ModDataState, label: &str, name: &str, value: &str, file: bool| {
-                let tip = if name == "id" { "Spielstände merken sich die Map unter dieser Id. Bei einer veröffentlichten Map nicht mehr ändern." } else { name };
+                let tip = if name == "id" { t!("Savegames remember the map by this ID. Do not change it once the map is published.") } else { name };
                 let r = if file { file_row(ui, st, map, label, tip, value, &["xml"]) } else { text_row(ui, st, label, tip, value) };
                 if let Some((v, merge)) = r {
                     edit_desc(st, map, label, merge, |d| {
@@ -562,18 +562,18 @@ fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: 
                     });
                 }
             };
-            attribute(ui, st, "Id", "id", &m.id, false);
+            attribute(ui, st, t!("Id"), "id", &m.id, false);
             for ((name, label), value) in MAP_FILES.iter().zip(&m.files) {
-                attribute(ui, st, label, name, value, true);
+                attribute(ui, st, i18n::tr(label), name, value, true);
             }
             for (lang, text) in &m.title {
-                let label = if lang.is_empty() { "Titel".to_string() } else { format!("Titel ({lang})") };
+                let label = if lang.is_empty() { t!("Title").to_string() } else { t!("Title ({lang})") };
                 if let Some((v, merge)) = text_row(ui, st, &label, "", text) {
-                    edit_desc(st, map, "Map-Titel", merge, |d| md::set_localized(d, el, "title", lang, Some(&v)));
+                    edit_desc(st, map, t!("Map title"), merge, |d| md::set_localized(d, el, "title", lang, Some(&v)));
                 }
             }
-            if let Some((v, merge)) = file_row(ui, st, map, "Vorschaubild", "Bild in der Kartenauswahl", &m.icon, &["dds", "png"]) {
-                edit_desc(st, map, "Vorschaubild", merge, |d| md::set_child_text(d, el, "iconFilename", &v));
+            if let Some((v, merge)) = file_row(ui, st, map, t!("Preview image"), t!("Image in the map selection"), &m.icon, &["dds", "png"]) {
+                edit_desc(st, map, t!("Preview image"), merge, |d| md::set_child_text(d, el, "iconFilename", &v));
             }
             picture(ui, st, map, &m.icon);
         });
@@ -582,7 +582,7 @@ fn maps(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: 
 
 /// XML und HTML im Standardprogramm öffnen, alles andere im Explorer markieren (eine i3d würde sonst den GIANTS Editor starten).
 pub fn open_file(path: &Path) -> std::io::Result<()> {
-    if crate::background::blocked("Datei im Explorer") {
+    if crate::background::blocked(t!("File in Explorer")) {
         return Ok(());
     }
     let native = crate::file_dialog::native_dir(path);
@@ -610,24 +610,24 @@ pub fn finding(ui: &mut egui::Ui, theme: &Theme, error: bool, text: &str, file: 
         let sense = if file.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
         let r = ui.add(egui::Label::new(job).wrap().selectable(false).sense(sense));
         let file = file?;
-        r.on_hover_text(format!("Klick: Datei öffnen\n{}", file.display())).clicked().then(|| open_file(file).err()).flatten()
+        r.on_hover_text(t!("Click: open file\n{}", file.display())).clicked().then(|| open_file(file).err()).flatten()
     })
     .inner
 }
 
 fn check(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme: &Theme) {
     let root = map.mod_data().map(|m| m.root().to_path_buf()).unwrap_or_default();
-    group(ui, theme, "Dateiprüfung", |ui| {
+    group(ui, theme, t!("File check"), |ui| {
         ui.horizontal_wrapped(|ui| {
             let busy = st.checking.is_some();
-            if ui.add_enabled(!busy, button(icons::ARROWS_CLOCKWISE, "Erneut prüfen")).on_hover_text("Prüft Mod-Namen, Pflichtangaben und alle Dateiverweise ab der modDesc.xml, auch mit ungespeicherten Änderungen.").clicked() {
+            if ui.add_enabled(!busy, button(icons::ARROWS_CLOCKWISE, t!("Check again"))).on_hover_text(t!("Checks mod name, required entries and all file references starting from the modDesc.xml, including unsaved changes.")).clicked() {
                 st.check(ui.ctx(), map);
             }
             if busy {
                 ui.spinner();
             } else if let Some(f) = &st.findings {
                 let errors = f.iter().filter(|f| f.severity == Severity::Error).count();
-                ui.label(RichText::new(if f.is_empty() { "Nichts gefunden".to_string() } else { format!("{errors} Fehler, {} Warnung(en)", f.len() - errors) }).weak());
+                ui.label(RichText::new(if f.is_empty() { t!("Nothing found").to_string() } else { t!("{errors} errors, {} warning(s)", f.len() - errors) }).weak());
             }
         });
         let mut failed = None;
@@ -637,7 +637,7 @@ fn check(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme:
             }
         });
         if let Some(e) = failed {
-            st.status.fail(format!("Datei öffnen: {e}"));
+            st.status.fail(t!("Open file: {e}"));
         }
     });
 }
@@ -646,14 +646,14 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
     let wide = |text: &str| egui::Button::new(text.to_string()).min_size(vec2(FOOTER_BUTTON, 0.0));
     if let Some(ask) = st.ask {
         let Ask::Pack = ask;
-        let text = "Es gibt ungespeicherte Änderungen. In die ZIP kommt nur der gespeicherte Stand; mit Strg+S vorher speichern.";
+        let text = t!("There are unsaved changes. Only the saved version goes into the ZIP; save with Ctrl+S first.");
         let unsaved = map.is_modified();
         if unsaved {
             ui.label(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.warn.c()));
         }
         button_row(ui, |ui| {
-            let go = ui.add(wide(if unsaved { "Trotzdem packen" } else { "Weiter" }).fill(theme.accent.c())).clicked();
-            if ui.add(wide("Abbrechen")).clicked() {
+            let go = ui.add(wide(if unsaved { t!("Pack anyway") } else { t!("Continue") }).fill(theme.accent.c())).clicked();
+            if ui.add(wide(t!("Cancel"))).clicked() {
                 st.ask = None;
             }
             if go {
@@ -666,9 +666,9 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
     if let Some(job) = &st.packing {
         let (done, total) = (job.done.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed));
         ui.horizontal(|ui| {
-            ui.label(format!("Packen: {done} von {total} Dateien"));
+            ui.label(t!("Packing: {done} of {total} files"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(wide("Abbrechen")).clicked() {
+                if ui.add(wide(t!("Cancel"))).clicked() {
                     job.cancel.store(true, Ordering::Relaxed);
                 }
             });
@@ -678,11 +678,11 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
     if st.test.footer(ui, map, theme) {
         return;
     }
-    st.status.show_in_footer(ui, theme, "Änderungen kommen mit Strg+S in die Dateien.");
+    st.status.show_in_footer(ui, theme, t!("Changes are written to the files with Ctrl+S."));
     button_row(ui, |ui| {
         st.test.button(ui, theme);
-        let r = ui.add(wide("Als ZIP packen…"));
-        if r.on_hover_text("Packt den Mod-Ordner. Der Name der ZIP ist im Spiel der Name des Mods.").clicked() {
+        let r = ui.add(wide(t!("Pack as ZIP…")));
+        if r.on_hover_text(t!("Packs the mod folder. The name of the ZIP is the name of the mod in the game.")).clicked() {
             if map.is_modified() {
                 st.ask = Some(Ask::Pack);
             } else {
@@ -701,10 +701,10 @@ fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 /// Ziel wählen und im Hintergrund packen. Eine vorhandene ZIP bestätigt der Nutzer im Dateidialog.
 fn pack(ctx: &egui::Context, st: &mut ModDataState, map: &MapDocument) {
     let Some(m) = map.mod_data() else { return };
-    let dialog = FileDialog::new().set_title("Mod als ZIP speichern").add_filter("ZIP", &["zip"]).set_file_name(format!("{}.zip", m.name()));
+    let dialog = FileDialog::new().set_title(t!("Save mod as ZIP")).add_filter("ZIP", &["zip"]).set_file_name(format!("{}.zip", m.name()));
     let Some(target) = crate::file_dialog::with_dir(dialog, m.root().parent().unwrap_or(m.root())).save_file() else { return };
     if let Err(e) = scene::new_mod::check_name(&target.file_stem().unwrap_or_default().to_string_lossy()) {
-        return st.status.fail(format!("ZIP nicht gepackt. {e}"));
+        return st.status.fail(t!("ZIP not packed. {e}"));
     }
     let (root, paths) = (m.root().to_path_buf(), map.path_config().clone());
     st.packing = Job::spawn("mod-pack", ctx, move |done, total, cancel| {

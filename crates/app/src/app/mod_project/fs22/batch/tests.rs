@@ -31,7 +31,7 @@ fn loader_lights_sounds_and_components() -> Result<()> {
                 if doc.get_raw(n, "collisionMask").is_some()
                     || doc.get_raw(n, "collisionFilterGroup").is_none()
                 {
-                    failures.push("Kollision");
+                    failures.push("Collision");
                 }
             }
             for entry in entries {
@@ -43,7 +43,7 @@ fn loader_lights_sounds_and_components() -> Result<()> {
                 for n in x.iter_tag("defaultLight") {
                     if let Some(link) = x.get_raw(n, "shaderNode") {
                         if doc.tag(placeable::resolve(&x, &map, link)?) != "Shape" {
-                            failures.push("Licht");
+                            failures.push("Light");
                         }
                     }
                 }
@@ -127,7 +127,7 @@ fn shared_decals_and_rotating_discs() -> Result<()> {
                     }
                     if read(&dest.join("modDesc.xml"))?
                         .write()
-                        .contains("configuration_tines")
+                        .contains("\"configuration_tines\"")
                     {
                         failures.push("Sprachschlüssel");
                     }
@@ -617,7 +617,7 @@ fn mixed_pack_shares_scenes_and_logs() -> Result<()> {
     assert_eq!(plan.jobs[Path::new("trailer.i3d")].len(), 2);
     let dest = dir.join("FS25_Mixed");
     let log = plan.write(&dest, &Default::default(), &dir.join("old/data"), true)?;
-    assert!(log.contains("3 Szenen geschrieben"));
+    assert!(log.contains("3 scenes written"));
     assert!(dest.with_extension("conversion.log").is_file());
     assert!(!dest.join("conversion.log").exists());
     Ok(())
@@ -703,7 +703,7 @@ fn material_packs() -> Result<()> {
             .unwrap_or_else(|| dir.clone())
             .join(format!("FS25_{pack}_Test"));
         let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
-        assert!(report.contains("Vehicle-Shader"));
+        assert!(report.contains("Vehicle shader"));
         for (scene, entries) in &plan.jobs {
             let file = dest.join(scene);
             let out = Document::load(&file)?;
@@ -1017,10 +1017,10 @@ fn conversion_corpus() -> Result<()> {
             let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
             println!("{}: {} scenes", zip.display(), plan.jobs.len());
             for line in report.lines().filter(|l| {
-                l.contains("Unver")
-                    || l.contains("Maske")
+                l.contains("unchanged")
+                    || l.contains("Mask")
                     || l.contains("Lua-")
-                    || l.contains("externe Vorlage")
+                    || l.contains("external template")
             }) {
                 println!("{line}");
             }
@@ -1164,8 +1164,8 @@ fn missing_sound_uses_matching_event_only() -> Result<()> {
     Resolver::new(&paths, &root.join("old"), &root, None, Choice::Substitute)
         .apply(&mut xml, &mut log)?;
     assert_eq!(log.len(), 2);
-    assert!(log[0].starts_with("Fehler") && log[0].contains("compressedAir"));
-    assert!(log[1].contains("kein Ersatz"));
+    assert!(log[0].starts_with("Error") && log[0].contains("compressedAir"));
+    assert!(log[1].contains("no replacement"));
     let mut air = xml.iter_tag("compressedAir");
     let first = air.next().unwrap();
     assert_eq!(xml.get_raw(first, "template"), Some("compressedAir"));
@@ -1426,7 +1426,7 @@ fn hub_color_names_and_values() -> Result<()> {
     let mut log = vec![];
     let hubs = BTreeMap::from([(hub, "SHARED_BLACK1".to_owned())]);
     dependencies::hub_material(&mut config, &dir.canonicalize()?, &hubs, &legacy, &mut log)?;
-    assert!(log.iter().any(|l| l.contains("Nabenfarbe")));
+    assert!(log.iter().any(|l| l.contains("hub color")));
     Ok(())
 }
 
@@ -1599,10 +1599,10 @@ fn tractor_sound_and_upper_links() -> Result<()> {
     let out = xml.write();
     assert!(!out.contains("7810") && out.contains(sound), "{out}");
     assert!(out.contains("missing.xml"));
-    let errors: Vec<_> = log.iter().filter(|s| s.starts_with("Fehler")).collect();
+    let errors: Vec<_> = log.iter().filter(|s| s.starts_with("Error")).collect();
     assert_eq!(errors.len(), 4);
     assert!(errors[0].contains("7810") && errors[0].contains(sound));
-    assert!(errors[1].contains("missing.xml") && errors[1].contains("kein Ersatz"));
+    assert!(errors[1].contains("missing.xml") && errors[1].contains("no replacement"));
     assert!(out.contains("walterscheidHO_90_600.xml"));
     assert!(out.contains("johnDeereUpperlink.xml"));
     assert!(out.contains("missing.i3d") && out.contains("local.i3d"));
@@ -1642,16 +1642,16 @@ fn tractor_and_cowshed_samples() -> Result<()> {
         let report = plan.write(&dest, &paths, &old_data(&paths), true)?;
         for line in report
             .lines()
-            .filter(|l| l.contains("Prüfen") || l.contains("Fehlt"))
+            .filter(|l| l.contains("Check") || l.contains("missing"))
         {
             println!("{line}");
         }
         let xml = read(&dest.join(file))?.write();
         if model == "JohnDeere7030premium" {
-            let count = report.lines().filter(|s| s.starts_with("Fehler – ")).count();
+            let count = report.lines().filter(|s| s.starts_with("Error – ")).count();
             assert!(count >= 3);
-            assert!(report.contains(&format!(" · {count} Fehler")), "{report}");
-            assert!(report.lines().any(|line| line.starts_with("Fehler")
+            assert!(report.contains(&format!(" · {count} errors")), "{report}");
+            assert!(report.lines().any(|line| line.starts_with("Error")
                 && line.contains("series7810.xml") && line.contains("series7R.xml")));
         }
         for token in expected {
@@ -1989,7 +1989,7 @@ fn external_scene_prefers_fs22_and_falls_back() -> Result<()> {
         assert_eq!(xml.contains("extraVehicles/brand/trailer.i3d"), installed, "{xml}");
         assert_eq!(xml.contains("$data/vehicles/brand/trailer.i3d"), !installed);
         assert_eq!(dest.join("extraVehicles/brand/trailer.i3d").is_file(), installed);
-        assert_eq!(log.contains("FS22-Szene fehlt"), !installed, "{log}");
+        assert_eq!(log.contains("FS22 scene missing"), !installed, "{log}");
     }
     Ok(())
 }
@@ -2250,18 +2250,18 @@ fn lua_scripts_are_reported() -> Result<()> {
     let paths = PathConfig::default();
     let mut plan = Plan::scan(&desc)?;
     let preview = plan.preview();
-    assert!(preview.contains("0 Fehler") && preview.contains("Extra.lua") && preview.contains("abgeschaltet"), "{preview}");
+    assert!(preview.contains("0 errors") && preview.contains("Extra.lua") && preview.contains("not converted and disabled"), "{preview}");
     plan.keep_scripts = true;
-    assert!(plan.preview().contains("1 Fehler"), "{}", plan.preview());
+    assert!(plan.preview().contains("1 errors"), "{}", plan.preview());
     let dest = dir.join("FS25_Shed");
     let report = plan.write(&dest, &paths, &old_data(&paths), false)?;
     let line = report.lines().find(|l| l.contains("Extra.lua")).unwrap();
-    assert!(line.starts_with("Fehler – ") && line.contains("unverändert aktiv"), "{line}");
-    let summary = report.lines().find(|l| l.contains("XML-Einträge")).unwrap();
-    assert!(!summary.contains(" · 0 Fehler"), "{summary}");
+    assert!(line.starts_with("Error – ") && line.contains("active unchanged"), "{line}");
+    let summary = report.lines().find(|l| l.contains("XML entries")).unwrap();
+    assert!(!summary.contains(" · 0 errors"), "{summary}");
     assert_eq!(fs::read_to_string(dest.join("scripts/Extra.lua"))?, "print('x')");
     // Scenes used only by the hose definitions are converted as well.
-    assert!(!report.contains("Zusätzliche I3D unverändert"), "{report}");
+    assert!(!report.contains("Additional I3D unchanged"), "{report}");
     Ok(())
 }
 
@@ -2282,7 +2282,7 @@ fn broken_texture_references_do_not_stop_the_mod() -> Result<()> {
     let report = Plan::scan(&desc)?.write(&dest, &PathConfig::with_data_dir(&data), &old, false)?;
     let scene = fs::read_to_string(dest.join("shed.i3d"))?;
     assert!(scene.contains(r#""$data/shared/clear_diffuse.dds""#), "{scene}");
-    assert!(report.contains("nowhere.png fehlt"), "{report}");
+    assert!(report.contains("nowhere.png is missing"), "{report}");
     Ok(())
 }
 

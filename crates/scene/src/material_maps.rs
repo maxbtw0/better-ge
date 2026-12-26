@@ -83,9 +83,9 @@ impl MapDocument {
     /// sonst gelten die Standardtexturen des Spiels. Vorhandene eigene Maps bleiben, außer ihre Datei fehlt. Fehler ohne
     /// Diffuse Map. Ändert nichts, die Zuweisung läuft über [`texture_commands`].
     pub fn complete_maps(&self, material_id: u32) -> Result<Vec<CompletedMap>> {
-        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(format!("Material {material_id} nicht gefunden")))?;
+        let m = self.material(material_id).ok_or_else(|| SceneError::Invalid(t!("Material {material_id} not found")))?;
         let name = |id: Option<u32>| id.and_then(|id| self.file(id)).map(|f| f.filename.as_str());
-        let diffuse = name(m.diffuse_file).ok_or_else(|| SceneError::Invalid(format!("„{}“ hat keine Diffuse Map", m.name)))?;
+        let diffuse = name(m.diffuse_file).ok_or_else(|| SceneError::Invalid(t!("“{}” has no diffuse map", m.name)))?;
         let vehicle = name(m.custom_shader_file).is_some_and(|f| f.to_lowercase().ends_with("vehicleshader.xml"));
         let gloss: &[&str] = if vehicle { &["_vmask", "_specular"] } else { &["_specular"] };
         let slots = [

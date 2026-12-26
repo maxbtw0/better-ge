@@ -501,7 +501,7 @@ impl TextureManager {
                             TexState::Loaded { id, info }
                         }
                         Err(e) => {
-                            tracing::warn!("Textur {}: {e}", done.key.path.display());
+                            tracing::warn!("{}", t!("Texture {}: {e}", done.key.path.display()));
                             TexState::Failed(e)
                         }
                     }
@@ -509,17 +509,17 @@ impl TextureManager {
                 Err(TexState::Missing(c)) => {
                     if self.warned.insert(done.key.path.clone()) {
                         tracing::warn!(
-                            "Textur fehlt: {} (geprüft: {})",
+                            "{}", t!("Texture missing: {} (checked: {})",
                             done.key.path.display(),
                             c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-                        );
+                        ));
                     }
                     TexState::Missing(c)
                 }
                 Err(e) => {
                     if self.warned.insert(done.key.path.clone()) {
                         if let TexState::Failed(m) = &e {
-                            tracing::warn!("Textur {} nicht ladbar: {m}", done.key.path.display());
+                            tracing::warn!("{}", t!("Texture {} could not be loaded: {m}", done.key.path.display()));
                         }
                     }
                     e
@@ -536,15 +536,15 @@ impl TextureManager {
             let st = self.stats();
             tracing::info!(
                 success = st.missing == 0 && st.failed == 0,
-                "Texturen geladen: {} Dateien in {:.2} s ({} fehlen, {} Fehler), {:.0} MB Grafikspeicher, max. {} px{}",
+                "{}", t!("Textures loaded: {} files in {:.2} s ({} missing, {} errors), {:.0} MB graphics memory, max. {} px{}",
                 st.loaded,
                 secs,
                 st.missing,
                 st.failed,
                 st.gpu_bytes as f64 / (1 << 20) as f64,
                 self.opts.max_size,
-                if self.caps.bc { "" } else { ", BC per CPU dekomprimiert" }
-            );
+                if self.caps.bc { "" } else { t!(", BC decompressed by CPU") }
+            ));
         }
         changed
     }
@@ -566,7 +566,7 @@ impl TextureManager {
                 bytes
             }
             Err(e) => {
-                tracing::warn!("Textur {} nicht nachladbar: {e}", key.path.display());
+                tracing::warn!("{}", t!("Texture {} could not be loaded later: {e}", key.path.display()));
                 item.top = item.level;
                 self.replan = true;
                 0
@@ -845,7 +845,7 @@ impl ShaderCache {
                 remember(&program);
                 program
             }).map_err(|e| {
-                tracing::warn!("{} [{}] GSL: {e} (Standardvorschau)", ms.path.display(), r.variation.as_deref().unwrap_or("base"));
+                tracing::warn!("{}", t!("{} [{}] GSL: {e} (default preview)", ms.path.display(), r.variation.as_deref().unwrap_or("base")));
                 e
             })
         });
@@ -1365,7 +1365,7 @@ mod tests {
         let original = load(&xml);
         assert!(original.disk_key.is_some());
         assert_eq!(load(&xml),original);
-        assert!(render::shader_disk::report().contains("GSL neu/geladen 1/1"));
+        assert!(render::shader_disk::report().contains("GSL new/loaded 1/1"));
         std::fs::write(&lib,"float3 tint(float3 c) { return c * 0.9; }").unwrap();
         let changed = load(&xml);
         assert_ne!(changed.disk_key,original.disk_key);
@@ -1675,7 +1675,7 @@ mod tests {
             let id = renderer.upload_texture(&device,&queue,&data,m.is_srgb(),&m.name).unwrap();
             uploaded.insert(src,id);
         }
-        let white = renderer.upload_texture(&device, &queue, &assets::TextureData::from_rgba8(4, 4, vec![200; 64]), true, "weiß").unwrap();
+        let white = renderer.upload_texture(&device, &queue, &assets::TextureData::from_rgba8(4, 4, vec![200; 64]), true, "white").unwrap();
         let mut material = map.materials()[0].clone();
         material.alpha_blending = false;
         material.diffuse_color = Some([0.6,0.6,0.6,1.0]);
@@ -1761,7 +1761,7 @@ mod tests {
                 eprintln!("{n} Materialien: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
                 assert_eq!(renderer.rejected_gsl_programs(), 0);
             }
-            eprintln!("Shader-Cache {}", render::shader_disk::report());
+            eprintln!("Shader cache {}", render::shader_disk::report());
             renderer.set_scene_instances(&instances[..10]);
             draw(&mut renderer, &mut target);
             let mut target = render::target::RenderTarget::new(&device, [640, 360], renderer.config().sample_count);
@@ -1782,7 +1782,7 @@ mod tests {
         let t = std::time::Instant::now();
         renderer.set_materials(&device,&queue,&materials);
         renderer.wait_for_shaders(&device,&queue);
-        eprintln!("Shader-Cache {}",render::shader_disk::report());
+        eprintln!("Shader cache {}",render::shader_disk::report());
         eprintln!("{} Programme, Shader-Neubau {:.1} s ({:?})", materials.len(), t.elapsed().as_secs_f32(), adapter.get_info().backend);
         // Bug (Nutzer): unter DX12 lehnte FXC den Mesh-Shader ab („no storage type for block output“), Fahrzeuge
         // fielen auf die Standardvorschau zurück und das Log füllte sich mit Fehlern.

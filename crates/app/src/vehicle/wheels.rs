@@ -221,7 +221,7 @@ pub(super) fn parts(config: &Config, painter: &Painter, path: &Path, lookup: imp
             continue;
         }
         let Some(filename) = attr(chain, "filename").or_else(|| tire?.files.get(i)?.as_deref()) else {
-            return Err(format!("Kein Reifen im Radkatalog für {}", attr(chain, "dimensions").unwrap_or("?")));
+            return Err(t!("No tire in the wheel catalog for {}", attr(chain, "dimensions").unwrap_or("?")));
         };
         let left = attr(chain, "isLeft") != Some("false");
         let number = |chain: &[NodeId], key| attr(chain, key).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);

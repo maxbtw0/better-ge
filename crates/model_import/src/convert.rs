@@ -261,7 +261,7 @@ fn build(mesh: &Mesh, m: &Mat4, version: u8) -> (shapes::Mesh, Vec<u32>) {
 /// Rechnet Meshes um und schreibt die Texturen nach `assets/<Modell>/` neben die Map.
 pub fn prepare(model: &Model, options: &Options, target: &Target) -> Result<Prepared> {
     if !(options.scale.is_finite() && options.scale > 0.0) {
-        return invalid("Die Skalierung muss größer als 0 sein");
+        return invalid(t!("The scale must be greater than 0"));
     }
     let mut warnings = model.warnings.clone();
     let turn = if options.z_up { Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2) } else { Mat4::IDENTITY };
@@ -297,10 +297,10 @@ pub fn prepare(model: &Model, options: &Options, target: &Target) -> Result<Prep
     }
     let meshes: Vec<shapes::Mesh> = built.into_iter().map(|(m, _)| m).collect();
     if points.iter().any(|p| !p.is_finite()) {
-        return invalid("Das Modell enthält ungültige Koordinaten");
+        return invalid(t!("The model contains invalid coordinates"));
     }
     if meshes.iter().any(|m| m.colors.is_some()) {
-        warnings.push("Vertexfarben sind im Mesh enthalten, sichtbar werden sie nur mit einem passenden Shader".into());
+        warnings.push(t!("Vertex colors are included in the mesh, they become visible only with a suitable shader").into());
     }
 
     let mut used = vec![false; model.materials.len()];
@@ -358,7 +358,7 @@ fn textures(model: &Model, options: &Options, target: &Target, used: &[bool], wa
         return Ok((Files::new(), 0));
     }
     let Some(base) = &target.map_dir else {
-        return invalid("Bitte zuerst die Map speichern: Die Texturen des Modells werden neben die Map gelegt");
+        return invalid(t!("Please save the map first: the textures of the model are placed next to the map"));
     };
     let stem = file_stem(&model.name);
     let dir = base.join(scene::asset_catalog::INSTALL_DIR).join(&stem);
@@ -391,7 +391,7 @@ fn textures(model: &Model, options: &Options, target: &Target, used: &[bool], wa
         files.push(match job.build(&model.images, options.max_texture) {
             Ok(Some(bytes)) => Some(write(&dir, name, &bytes).map_err(|e| io(&dir, e))?),
             Ok(None) => {
-                warnings.push(format!("{name}: Das Bild ist eine Höhenkarte und keine Normal Map, sie entfällt"));
+                warnings.push(t!("{name}: the image is a height map and not a normal map, it is skipped"));
                 None
             }
             Err(e) => {
@@ -456,7 +456,7 @@ pub fn insert(map: &mut MapDocument, prepared: Prepared, placement: Placement) -
         let foot = Vec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
         nodes.iter_mut().filter(|n| n.parent.is_none()).for_each(|n| n.transform.translation += point - foot);
     }
-    let roots = map.with_transaction(&format!("{} importieren", safe_name(&name, "Modell")), |map| -> Result<Vec<NodeId>> {
+    let roots = map.with_transaction(&t!("Import {}", safe_name(&name, t!("Model"))), |map| -> Result<Vec<NodeId>> {
         let mut ids = vec![None; materials.len()];
         for (i, m) in materials.iter().enumerate() {
             if let Some(m) = m {
@@ -492,14 +492,14 @@ pub fn insert(map: &mut MapDocument, prepared: Prepared, placement: Placement) -
                 NewNode { parent: n.parent.map_or(NewParent::Node(None), NewParent::Created), tag: n.tag.into(), attrs }
             })
             .collect();
-        let created = map.create_nodes("Modell importieren", &list)?;
+        let created = map.create_nodes(t!("Import model"), &list)?;
         let user: Vec<scene::attributes::UserAttrEdit> = nodes
             .iter()
             .zip(&created)
             .flat_map(|(n, &node)| n.user.iter().map(move |(name, kind, value)| scene::attributes::UserAttrEdit { node, name: name.clone(), value: Some((kind.to_string(), value.clone())) }))
             .collect();
         if !user.is_empty() {
-            map.edit_user_attributes("Benutzerattribute", &user)?;
+            map.edit_user_attributes(t!("User attributes"), &user)?;
         }
         Ok(nodes.iter().zip(created).filter(|(n, _)| n.parent.is_none()).map(|(_, id)| id).collect())
     })?;
@@ -518,12 +518,12 @@ pub fn insert(map: &mut MapDocument, prepared: Prepared, placement: Placement) -
 
 fn new_material(map: &mut MapDocument, name: &str, attrs: &[(String, String)]) -> Result<(u32, NodeId)> {
     let doc = map.document();
-    let section = doc.find(doc.root(), "Materials").ok_or_else(|| ImportError::Invalid("i3d ohne <Materials>".into()))?;
+    let section = doc.find(doc.root(), "Materials").ok_or_else(|| ImportError::Invalid(t!("i3d without <Materials>").into()))?;
     let id = map.next_material_id();
     let mut all = vec![("name".to_string(), name.to_string()), ("materialId".to_string(), id.to_string())];
     all.extend_from_slice(attrs);
     let node = map.execute(Command::CreateNode { parent: Some(section), index: None, tag: "Material".into(), attrs: all })?.created;
-    Ok((id, node.ok_or_else(|| ImportError::Invalid("Material nicht angelegt".into()))?))
+    Ok((id, node.ok_or_else(|| ImportError::Invalid(t!("Material not created").into()))?))
 }
 
 fn default_material(map: &mut MapDocument, count: &mut usize) -> Result<u32> {

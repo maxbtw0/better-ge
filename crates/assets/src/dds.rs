@@ -87,12 +87,12 @@ pub(crate) fn animation_planes(b: &[u8]) -> Result<Option<TextureData>, TextureE
     }
     let (w,h,levels) = (u32_at(b,16),u32_at(b,12),u32_at(b,28).max(1));
     if w == 0 || h == 0 || w > 16384 || h > 8192 || levels > 15 {
-        return Err(err("Ungültige Größe der Animationsdaten"));
+        return Err(err(t!("Invalid size of the animation data")));
     }
     let format = TexFormat::Rgba16Float;
     let stride: usize = (0..levels).map(|i| format.level_size(w>>i,h>>i)).sum();
     let size = format.level_size(w,h);
-    if b.len() < start + stride + size { return Err(err("Animationsdaten unvollständig")); }
+    if b.len() < start + stride + size { return Err(err(t!("Animation data incomplete"))); }
     let pixels = [&b[start..start+size], &b[start+stride..start+stride+size]].concat();
     Ok(Some(TextureData { width:w, height:h*2, format, srgb_hint:Some(false), mips:vec![pixels], more_layers:Vec::new() }))
 }
@@ -134,24 +134,24 @@ pub fn dxgi_pixels(dxgi: u32) -> Option<(DdsPixels, bool)> {
 /// Liest den Header (prüft Magic, Größen, Format).
 pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
     if b.len() < HEADER_LEN || &b[0..4] != MAGIC {
-        return Err(err("keine DDS-Datei (Magic fehlt)"));
+        return Err(err(t!("not a DDS file (magic missing)")));
     }
     if u32_at(b, 4) != 124 {
-        return Err(err(format!("ungültige Headergröße {}", u32_at(b, 4))));
+        return Err(err(t!("invalid header size {}", u32_at(b, 4))));
     }
     let flags = u32_at(b, 8);
     let height = u32_at(b, 12);
     let width = u32_at(b, 16);
     let mips = if flags & DDSD_MIPMAPCOUNT != 0 || u32_at(b, 28) > 1 { u32_at(b, 28).max(1) } else { 1 };
-    if mips > 32 { return Err(err("Zu viele Mip-Stufen")); }
+    if mips > 32 { return Err(err(t!("Too many mip levels"))); }
     if width == 0 || height == 0 || width > 65536 || height > 65536 {
-        return Err(err(format!("ungültige Größe {width}x{height}")));
+        return Err(err(t!("invalid size {width}x{height}")));
     }
     let pf_flags = u32_at(b, 80);
     let four: [u8; 4] = b[84..88].try_into().expect("4 Byte");
     let caps2 = u32_at(b, 112);
     if caps2 & DDSCAPS2_VOLUME != 0 && u32_at(b, 24) > 1 {
-        return Err(TextureError::Unsupported("DDS-Volumentextur".into()));
+        return Err(TextureError::Unsupported(t!("DDS volume texture").into()));
     }
     let mut is_cube = caps2 & DDSCAPS2_CUBEMAP != 0;
     let mut layers = if is_cube { 6 } else { 1 };
@@ -169,12 +169,12 @@ pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
             b"ATI2" | b"BC5U" => DdsPixels::Block(Bc5),
             b"DX10" => {
                 if b.len() < HEADER_LEN + DX10_LEN {
-                    return Err(err("DX10-Header abgeschnitten"));
+                    return Err(err(t!("DX10 header cut off")));
                 }
                 let dxgi = u32_at(b, 128);
                 let dim = u32_at(b, 132);
                 if dim == 4 {
-                    return Err(TextureError::Unsupported("DDS-Volumentextur (DX10)".into()));
+                    return Err(TextureError::Unsupported(t!("DDS volume texture (DX10)").into()));
                 }
                 if u32_at(b, 136) & DDS_RESOURCE_MISC_TEXTURECUBE != 0 {
                     is_cube = true;
@@ -182,7 +182,7 @@ pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
                 layers = u32_at(b, 140).max(1) * if is_cube { 6 } else { 1 };
                 data_offset += DX10_LEN;
                 dxgi_format = Some(dxgi);
-                let (p, s) = dxgi_pixels(dxgi).ok_or_else(|| TextureError::Unsupported(format!("DXGI-Format {dxgi}")))?;
+                let (p, s) = dxgi_pixels(dxgi).ok_or_else(|| TextureError::Unsupported(t!("DXGI format {dxgi}")))?;
                 srgb = s;
                 p
             }
@@ -197,7 +197,7 @@ pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
     } else if pf_flags & (DDPF_RGB | DDPF_LUMINANCE | DDPF_ALPHA) != 0 {
         let bits = u32_at(b, 88);
         if !matches!(bits, 8 | 16 | 24 | 32) {
-            return Err(TextureError::Unsupported(format!("{bits} Bit pro Pixel")));
+            return Err(TextureError::Unsupported(t!("{bits} bits per pixel")));
         }
         let a = if pf_flags & (DDPF_ALPHAPIXELS | DDPF_ALPHA) != 0 { u32_at(b, 104) } else { 0 };
         let (r, g, bl) = (u32_at(b, 92), u32_at(b, 96), u32_at(b, 100));
@@ -208,7 +208,7 @@ pub fn parse_header(b: &[u8]) -> Result<DdsInfo, TextureError> {
             _ => DdsPixels::Masks { bits, r, g, b: bl, a, luminance: pf_flags & DDPF_LUMINANCE != 0 },
         }
     } else {
-        return Err(TextureError::Unsupported(format!("Pixelformat-Flags {pf_flags:#x}")));
+        return Err(TextureError::Unsupported(t!("Pixel format flags {pf_flags:#x}")));
     };
     Ok(DdsInfo { width, height, mip_count: mips, layers, is_cube, pixels, srgb, dxgi_format, fourcc, data_offset })
 }
@@ -256,14 +256,14 @@ pub struct CubeMap {
 pub fn cube_map(b: &[u8]) -> Result<CubeMap, TextureError> {
     let start = HEADER_LEN + DX10_LEN;
     if b.len() < start || &b[0..4] != MAGIC || &b[84..88] != b"DX10" {
-        return Err(err("Umgebungsbild: keine DX10-DDS"));
+        return Err(err(t!("Environment image: not a DX10 DDS")));
     }
     if u32_at(b, 136) & DDS_RESOURCE_MISC_TEXTURECUBE == 0 || !matches!(u32_at(b, 128), 94 | 95) {
-        return Err(TextureError::Unsupported("Umgebungsbild: erwartet wird eine Cube-Map in BC6H".into()));
+        return Err(TextureError::Unsupported(t!("Environment image: a cube map in BC6H is expected").into()));
     }
     let (size, mips) = (u32_at(b, 12), u32_at(b, 28).max(1));
     if size != u32_at(b, 16) || !size.is_power_of_two() || !(4..=4096).contains(&size) || mips > size.ilog2() + 1 {
-        return Err(err(format!("Umgebungsbild: ungültige Größe {size}, {mips} Stufen")));
+        return Err(err(t!("Environment image: invalid size {size}, {mips} levels")));
     }
     let mut at = start;
     let mut faces = Vec::with_capacity(6);
@@ -271,7 +271,7 @@ pub fn cube_map(b: &[u8]) -> Result<CubeMap, TextureError> {
         let mut chain = Vec::with_capacity(mips as usize);
         for l in 0..mips {
             let n = TexFormat::Bc7.level_size((size >> l).max(1), (size >> l).max(1));
-            chain.push(b.get(at..at + n).ok_or_else(|| err("Umgebungsbild abgeschnitten"))?.to_vec());
+            chain.push(b.get(at..at + n).ok_or_else(|| err(t!("Environment image cut off")))?.to_vec());
             at += n;
         }
         faces.push(chain);
@@ -296,7 +296,7 @@ pub(crate) fn decode_tail(info: &DdsInfo, skip: u32, bytes: &[u8]) -> Result<Tex
         mips.push(convert_level(info.pixels, src, w, h));
     }
     if mips.is_empty() {
-        return Err(err(format!("Pixeldaten abgeschnitten ({} Byte, Stufe {skip} fehlt)", bytes.len())));
+        return Err(err(t!("Pixel data cut off ({} bytes, level {skip} missing)", bytes.len())));
     }
     let format = match info.pixels {
         DdsPixels::Block(f) => f,

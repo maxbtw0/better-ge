@@ -96,10 +96,10 @@ impl Engine<'_> {
         let kind = match t.kind.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("2d") => TexKind::D2,
             Some("2darray") => TexKind::Array,
-            Some(k) => return Some(Err(format!("Textur {name}: Typ {k} nicht unterstützt"))),
+            Some(k) => return Some(Err(t!("Texture {name}: type {k} not supported"))),
         };
         let Some(m) = self.resolved.map(name) else {
-            return Some(Err(format!("Textur {name} ist in dieser Variante nicht aktiv")));
+            return Some(Err(t!("Texture {name} is not active in this variation")));
         };
         if m.file_id.is_none() && m.default_filename.is_none() {
             // Ohne Custommap und ohne defaultFilename ist die Textur ungebunden (liefert 0).
@@ -107,7 +107,7 @@ impl Engine<'_> {
         }
         let slot = match self.maps.iter().position(|m| m == name) {
             Some(i) => i,
-            None if self.maps.len() >= MAX_MAPS => return Some(Err(format!("Mehr als {MAX_MAPS} Custom-Maps"))),
+            None if self.maps.len() >= MAX_MAPS => return Some(Err(t!("More than {MAX_MAPS} custom maps"))),
             None => {
                 self.maps.push(name.to_string());
                 self.maps.len() - 1
@@ -124,7 +124,7 @@ impl Engine<'_> {
             // Ungebundene Textur: im Pixel-Shader 0 (wie GIANTS), im Vertex-Shader nicht darstellbar (z. B. `trackArray`
             // ohne Datei: alle Glieder fielen in den Ursprung), dann Standardvorschau.
             return if vertex {
-                Err(format!("Textur {tex} ohne Datei im Vertex-Shader"))
+                Err(t!("Texture {tex} without a file in the vertex shader"))
             } else if matches!(name, "tex2DSize" | "tex2DGetNumMipLevels") {
                 Ok(Some(E::new("vec2u(1u)", Ty::Num(Sc::U, 2))))
             } else {
@@ -136,10 +136,10 @@ impl Engine<'_> {
             "tex2DSize" => return Ok(Some(E::new(format!("gsl_tex_size({k}, {})", kind == TexKind::Array), Ty::Num(Sc::U, 2)))),
             "tex2DGetNumMipLevels" => return Ok(Some(E::new(format!("gsl_tex_mips({k})"), Ty::Num(Sc::U, 1)))),
             "tex2DFetch" => {
-                let p = coerce(a.get(1).ok_or("Position fehlt")?.clone(), &Ty::Num(Sc::I, 2))?.s;
+                let p = coerce(a.get(1).ok_or(t!("Position missing"))?.clone(), &Ty::Num(Sc::I, 2))?.s;
                 return Ok(Some(E::new(
                     match kind {
-                        TexKind::Array => format!("gsl_fetch_array({k}, {p}, {})", coerce(a.get(2).ok_or("Ebene fehlt")?.clone(), &I1)?.s),
+                        TexKind::Array => format!("gsl_fetch_array({k}, {p}, {})", coerce(a.get(2).ok_or(t!("Layer missing##texture"))?.clone(), &I1)?.s),
                         TexKind::D2 => format!("gsl_fetch({k}, {p})"),
                     },
                     F4,
@@ -153,7 +153,7 @@ impl Engine<'_> {
         } else {
             (a.get(1).map_or("wrap", |s| s.s.as_str()), a.get(2), a.get(3..).unwrap_or_default())
         };
-        let uv = coerce(uv.ok_or("Texturkoordinate fehlt")?.clone(), &F2)?.s;
+        let uv = coerce(uv.ok_or(t!("Texture coordinate missing"))?.clone(), &F2)?.s;
         let uv = match sampler {
             "clamp" | "point" => format!("gsl_clamp_uv({k}, {uv}, {})", sampler == "point"),
             _ => uv,
@@ -167,16 +167,16 @@ impl Engine<'_> {
             _ => return Ok(None),
         };
         if rest.len() < extra || rest.len() > extra + 1 {
-            return Err(format!("{} Argumente", a.len()));
+            return Err(t!("{} arguments", a.len()));
         }
         let (layer, extra) = rest.split_at(rest.len() - extra);
         if kind == TexKind::Array && vertex {
-            let layer = float(layer.first().ok_or("Ebene fehlt")?)?;
+            let layer = float(layer.first().ok_or(t!("Layer missing##texture"))?)?;
             let lod = extra.first().map_or(Ok("0.0".into()), float)?;
             return Ok(Some(E::new(format!("gsl_sample_array_level({k}, {uv}, {layer}, {lod})"), F4)));
         }
         if kind == TexKind::Array {
-            let layer = float(layer.first().ok_or("Ebene fehlt")?)?;
+            let layer = float(layer.first().ok_or(t!("Layer missing##texture"))?)?;
             return Ok(Some(E::new(
                 match extra {
                     [] => format!("gsl_sample_layer({k}, {uv}, {layer})"),
@@ -226,7 +226,7 @@ impl Host for Engine<'_> {
 
     fn call(&mut self, name: &str, args: &[E], vertex: bool) -> Option<Result<E, String>> {
         if name == "bgSkyReflection" {
-            self.note("Spiegelbild zeigt nur den Himmel".into());
+            self.note(t!("Reflection shows only the sky").into());
         }
         if let Some((_, wgsl, params, ret)) = FUNCTIONS.iter().find(|f| f.0 == name && f.2.len() == args.len()) {
             let args: Result<Vec<String>, String> = args.iter().zip(*params).map(|(a, t)| coerce(a.clone(), t).map(|e| e.s)).collect();
@@ -234,7 +234,7 @@ impl Host for Engine<'_> {
         }
         if name == "getLinearSceneDepth" {
             // Tiefe der Szene hinter durchsichtigen Flächen: gilt als unendlich weit weg.
-            self.note("Weicher Übergang zur Geometrie dahinter (Szenentiefe)".into());
+            self.note(t!("Soft transition to the geometry behind (scene depth)").into());
             return Some(Ok(E::new("1e9", F1)));
         }
         if !name.starts_with("tex2D") {

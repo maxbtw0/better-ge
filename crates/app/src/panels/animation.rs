@@ -146,8 +146,8 @@ pub fn tick(st: &mut AnimationState, open: Option<&mut OpenMap>, dragging: bool,
     if let Some(r) = st.recording.take() {
         match record(map, st.clip, st.time, &r) {
             Ok(0) => {}
-            Ok(n) => st.status.ok(format!("{n} Keyframe(s) bei {} s aufgenommen", seconds(st.time))),
-            Err(e) => st.status.fail(format!("Keyframe: {e}")),
+            Ok(n) => st.status.ok(t!("{n} keyframe(s) recorded at {} s", seconds(st.time))),
+            Err(e) => st.status.fail(t!("Keyframe: {e}")),
         }
     }
     if st.playing {
@@ -186,7 +186,7 @@ fn record(map: &mut MapDocument, clip: ClipRef, time: f32, r: &Recording) -> Res
         map.redo();
         return Ok(0);
     }
-    let result = map.with_transaction("Keyframe aufnehmen", |map| {
+    let result = map.with_transaction(t!("Record keyframe"), |map| {
         for &(n, t) in &moved {
             let rest = map.local_transform(n);
             let track = track_of(map, clip, n);
@@ -230,7 +230,7 @@ fn seconds(ms: f32) -> String {
 pub fn ui(ui: &mut egui::Ui, st: &mut AnimationState, open: Option<&mut OpenMap>, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     st.shown = true;
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     let map = &mut o.map;
@@ -250,13 +250,13 @@ pub fn ui(ui: &mut egui::Ui, st: &mut AnimationState, open: Option<&mut OpenMap>
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_enabled_ui(load_error.is_none(), |ui| {
-                group(ui, theme, "Clip", |ui| clip_group(ui, st, map, &sets));
+                group(ui, theme, t!("Clip"), |ui| clip_group(ui, st, map, &sets));
                 let Some(clip) = map.animation().and_then(|a| Some(a.clone()).filter(|a| st.clip.get(a).is_some())) else { return };
                 let animation = clip;
                 let clip = st.clip.get(&animation).expect("geprüft");
-                group(ui, theme, "Abspielen", |ui| playback_group(ui, st, clip));
-                group(ui, theme, "Zeitleiste", |ui| timeline_group(ui, st, map, clip, theme, requests));
-                group(ui, theme, "Keyframe", |ui| key_group(ui, st, map, clip));
+                group(ui, theme, t!("Play"), |ui| playback_group(ui, st, clip));
+                group(ui, theme, t!("Timeline"), |ui| timeline_group(ui, st, map, clip, theme, requests));
+                group(ui, theme, t!("Keyframe"), |ui| key_group(ui, st, map, clip));
             });
         });
     });
@@ -267,22 +267,22 @@ fn footer(ui: &mut egui::Ui, st: &mut AnimationState, map: &MapDocument, load_er
     if let Some(e) = load_error {
         ui.add(egui::Label::new(RichText::new(format!("{} {e}", icons::X_CIRCLE)).color(theme.error.c())).truncate()).on_hover_text(e);
     } else if missing > 0 {
-        ui.add(egui::Label::new(RichText::new(format!("{} {missing} animierte Node(s) fehlen in der Szene", icons::WARNING)).color(theme.warn.c())).truncate())
-            .on_hover_text("Ihre Keyframes bleiben erhalten. Der GIANTS Editor überspringt beim Laden vermutlich das ganze Set.");
+        ui.add(egui::Label::new(RichText::new(t!("{} {missing} animated node(s) are missing in the scene", icons::WARNING)).color(theme.warn.c())).truncate())
+            .on_hover_text(t!("Their keyframes are kept. The GIANTS Editor probably skips the whole set when loading."));
     }
     let hint = match (st.active, st.auto_key) {
-        (true, true) => "Vorschau: Bewegen setzt Keyframes, die i3d bleibt.",
-        (true, false) => "Vorschau, die i3d bleibt unverändert.",
-        _ => "Zeitpunkt wählen oder abspielen startet die Vorschau.",
+        (true, true) => t!("Preview: moving sets keyframes, the i3d stays unchanged."),
+        (true, false) => t!("Preview, the i3d stays unchanged."),
+        _ => t!("Choosing a time or playing starts the preview."),
     };
     st.status.show_in_footer(ui, theme, hint);
     ui.horizontal(|ui| {
-        ui.checkbox(&mut st.auto_key, "Automatisch aufnehmen").on_hover_text(
-            "Wer ein Objekt bewegt, während ein Zeitpunkt gezeigt wird, setzt dort einen Keyframe. Ausgeschaltet beendet das Bewegen die Vorschau und ändert wie gewohnt die i3d.",
+        ui.checkbox(&mut st.auto_key, t!("Record automatically")).on_hover_text(
+            t!("Moving an object while a point in time is shown sets a keyframe there. When off, moving ends the preview and changes the i3d as usual."),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = egui::Button::new("Vorschau beenden").min_size(vec2(FOOTER_BUTTON, 0.0));
-            if ui.add_enabled(st.active, button).on_hover_text("Objekte wieder so zeigen, wie sie in der i3d stehen").clicked() {
+            let button = egui::Button::new(t!("End preview")).min_size(vec2(FOOTER_BUTTON, 0.0));
+            if ui.add_enabled(st.active, button).on_hover_text(t!("Show the objects as they are in the i3d again")).clicked() {
                 st.stop();
             }
         });
@@ -295,7 +295,7 @@ fn combo(ui: &mut egui::Ui, label: &str, names: impl Iterator<Item = String>, cu
     let mut picked = None;
     form_row(ui, LABEL, label, "", |ui| {
         ui.add_enabled_ui(!names.is_empty(), |ui| {
-            let text = names.get(current).cloned().unwrap_or_else(|| "keiner".into());
+            let text = names.get(current).cloned().unwrap_or_else(|| t!("none").into());
             egui::ComboBox::from_id_salt(("animation", label)).width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
                 for (i, n) in names.iter().enumerate() {
                     if ui.selectable_label(i == current, n).clicked() && i != current {
@@ -314,15 +314,15 @@ fn full(ui: &egui::Ui) -> [f32; 2] {
 
 fn clip_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, sets: &[(String, Vec<String>)]) {
     let mut choose = None;
-    if let Some(set) = combo(ui, "Set", sets.iter().map(|s| s.0.clone()), st.clip.set) {
+    if let Some(set) = combo(ui, t!("Set"), sets.iter().map(|s| s.0.clone()), st.clip.set) {
         choose = Some(ClipRef { set, clip: 0 });
     }
     let clips = sets.get(st.clip.set).map(|s| s.1.as_slice()).unwrap_or_default();
-    if let Some(clip) = combo(ui, "Clip", clips.iter().cloned(), st.clip.clip) {
+    if let Some(clip) = combo(ui, t!("Clip"), clips.iter().cloned(), st.clip.clip) {
         choose = Some(ClipRef { clip, ..st.clip });
     }
     let current = clips.get(st.clip.clip);
-    form_row(ui, LABEL, "Name", "So sprechen Gebäude- und Fahrzeug-XML den Clip an", |ui| {
+    form_row(ui, LABEL, "Name", t!("This is how building and vehicle XML files address the clip"), |ui| {
         let mut text = st.name.clone().or_else(|| current.cloned()).unwrap_or_default();
         let r = ui.add_enabled_ui(current.is_some(), |ui| ui.add_sized(full(ui), egui::TextEdit::singleline(&mut text))).inner;
         if r.has_focus() {
@@ -333,36 +333,36 @@ fn clip_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument,
             let text = text.trim().to_string();
             if !text.is_empty() && Some(&text) != current {
                 let used = clips.contains(&text);
-                let result = if used { Err(SceneError::Invalid(format!("„{text}“ gibt es schon"))) } else { map.edit_clip(st.clip, "Clip umbenennen", |c| Ok(c.name = text.clone())) };
-                st.status.report("Clip", result, |_| format!("heißt jetzt „{text}“"));
+                let result = if used { Err(SceneError::Invalid(t!("“{text}” already exists"))) } else { map.edit_clip(st.clip, t!("Rename clip"), |c| Ok(c.name = text.clone())) };
+                st.status.report(t!("Clip"), result, |_| t!("is now called “{text}”"));
             }
         }
     });
-    form_row(ui, LABEL, "Dauer (s)", "Abgespielt wird von 0 bis hierher. Keyframes dahinter bleiben erhalten.", |ui| {
+    form_row(ui, LABEL, t!("Duration (s)"), t!("Plays from 0 up to here. Keyframes after that are kept."), |ui| {
         let at = st.clip;
         let mut d = map.animation().and_then(|a| at.get(a)).map_or(0.0, |c| c.duration / 1000.0);
         let r = ui.add_enabled_ui(current.is_some(), |ui| ui.add_sized(full(ui), egui::DragValue::new(&mut d).speed(0.01).range(0.001..=3600.0).max_decimals(3))).inner;
         let mut result = Ok(());
-        DragEvents::of(&r).apply(map, "Clip-Dauer", |map| result = map.edit_clip(at, "Clip-Dauer", |c| Ok(c.duration = d * 1000.0)));
+        DragEvents::of(&r).apply(map, t!("Clip duration"), |map| result = map.edit_clip(at, t!("Clip duration"), |c| Ok(c.duration = d * 1000.0)));
         if let Err(e) = result {
             st.status.fail(e.to_string());
         }
     });
     ui.horizontal(|ui| {
-        if ui.button(format!("{} Neuer Clip", icons::PLUS)).on_hover_text("Leerer Clip von 1 s im gewählten Set. Danach einen Zeitpunkt wählen und Objekte bewegen.").clicked() {
+        if ui.button(t!("{} New clip", icons::PLUS)).on_hover_text(t!("Empty clip of 1 s in the chosen set. Then choose a time and move objects.")).clicked() {
             let set = sets.get(st.clip.set).map_or("characterSet", |s| s.0.as_str());
             let name = unique_name("clip", |n| clips.iter().any(|c| c == n));
             let r = map.add_clip(set, &name, 1000.0);
             if let Ok(at) = &r {
                 choose = Some(*at);
             }
-            st.status.report("Clip", r, |_| format!("„{name}“ angelegt"));
+            st.status.report(t!("Clip"), r, |_| t!("“{name}” created"));
         }
-        if ui.add_enabled(current.is_some(), egui::Button::new(format!("{} Clip löschen", icons::TRASH))).clicked() {
+        if ui.add_enabled(current.is_some(), egui::Button::new(t!("{} Delete clip", icons::TRASH))).clicked() {
             let name = current.cloned().unwrap_or_default();
             st.stop();
             let r = map.remove_clip(st.clip);
-            st.status.report("Clip", r, |_| format!("„{name}“ gelöscht"));
+            st.status.report(t!("Clip"), r, |_| t!("“{name}” deleted"));
         }
     });
     if let Some(c) = choose {
@@ -376,28 +376,28 @@ fn clip_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument,
 fn playback_group(ui: &mut egui::Ui, st: &mut AnimationState, clip: &Clip) {
     let end = clip.duration;
     ui.horizontal_wrapped(|ui| {
-        if ui.button(icons::SKIP_BACK).on_hover_text("Zum Anfang").clicked() {
+        if ui.button(icons::SKIP_BACK).on_hover_text(t!("To the start")).clicked() {
             st.seek(0.0);
         }
-        let (icon, text) = if st.playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Abspielen") };
+        let (icon, text) = if st.playing { (icons::PAUSE, t!("Pause")) } else { (icons::PLAY, t!("Play")) };
         if ui.add(egui::Button::new(format!("{icon} {text}")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
             let play = !st.playing;
             let from = if play && st.time >= end { 0.0 } else { st.time };
             st.seek(from);
             st.playing = play;
         }
-        if ui.button(icons::SKIP_FORWARD).on_hover_text("Zum Ende").clicked() {
+        if ui.button(icons::SKIP_FORWARD).on_hover_text(t!("To the end")).clicked() {
             st.seek(end);
         }
-        ui.checkbox(&mut st.looping, "Schleife").on_hover_text("Nur für die Vorschau. Ob ein Clip im Spiel wiederholt wird, entscheidet das Spiel.");
+        ui.checkbox(&mut st.looping, t!("Loop")).on_hover_text(t!("Only for the preview. Whether a clip repeats in the game is decided by the game."));
     });
-    form_row(ui, LABEL, "Zeit (s)", "", |ui| {
+    form_row(ui, LABEL, t!("Time (s)"), "", |ui| {
         let mut t = st.time / 1000.0;
         if ui.add_sized(full(ui), egui::DragValue::new(&mut t).speed(0.005).range(0.0..=end / 1000.0).max_decimals(3)).changed() {
             st.seek(t * 1000.0);
         }
     });
-    form_row(ui, LABEL, "Tempo", "Nur für die Vorschau", |ui| {
+    form_row(ui, LABEL, t!("Speed"), t!("Only for the preview"), |ui| {
         ui.add_sized(full(ui), egui::DragValue::new(&mut st.speed).speed(0.01).range(0.05..=10.0).prefix("× ").max_decimals(2));
     });
 }
@@ -455,10 +455,10 @@ fn timeline_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocum
         st.seek(s.time(pos.x));
     }
     p.line_segment([Pos2::new(s.x(st.time), rect.top()), Pos2::new(s.x(st.time), rect.bottom())], Stroke::new(2.0, theme.accent.c()));
-    resp.on_hover_text("Klicken oder ziehen: Zeitpunkt zeigen (Sekunden)");
+    resp.on_hover_text(t!("Click or drag: show point in time (seconds)"));
 
     if clip.tracks.is_empty() {
-        ui.label(RichText::new("Noch keine Keyframes. Zeitpunkt wählen und ein Objekt bewegen oder „Keyframe aufnehmen“ drücken.").weak());
+        ui.label(RichText::new(t!("No keyframes yet. Choose a time and move an object, or press “Record keyframe”.")).weak());
         return;
     }
     let nodes: Vec<Option<NodeId>> = match st.bind(map) {
@@ -486,14 +486,14 @@ fn track_row(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
     let left = Rect::from_min_size(rect.min, vec2(names, ROW));
     let (text, color) = match node {
         Some(n) => (map.name(n), theme.text.c()),
-        None => (format!("{} nodeId {}", icons::WARNING, track.node_id), theme.warn.c()),
+        None => (t!("{} nodeId {}", icons::WARNING, track.node_id), theme.warn.c()),
     };
     let label = ui.put(left, |ui: &mut egui::Ui| {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&text).color(color)).truncate().sense(Sense::click()))).inner
     });
     let label = label.on_hover_text(match node {
-        Some(_) => format!("{text}\nKlick: auswählen, Doppelklick: hinfliegen"),
-        None => "Dieser Node fehlt in der Szene. Seine Keyframes bleiben erhalten.".into(),
+        Some(_) => t!("{text}\nClick: select, double-click: fly to"),
+        None => t!("This node is missing in the scene. Its keyframes are kept.").into(),
     });
     if let Some(n) = node.filter(|_| label.clicked()) {
         map.selection.set([n]);
@@ -519,7 +519,7 @@ fn track_row(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
             _ => {}
         }
         if hit.is_some() && resp.drag_started() {
-            map.begin_transaction("Keyframe verschieben");
+            map.begin_transaction(t!("Move keyframe"));
         }
     }
     if let (true, Some(p)) = (resp.dragged(), resp.interact_pointer_pos()) {
@@ -527,7 +527,7 @@ fn track_row(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
         match st.key.filter(|k| k.node_id == track.node_id && map.in_transaction()) {
             Some(k) => {
                 // Eine belegte Stelle überspringen: Der Key bleibt, bis der Zeiger weiter ist
-                let moved = map.edit_clip(st.clip, "Keyframe verschieben", |c| Ok(c.track_mut(k.node_id).ok_or(SceneError::Invalid("Spur fehlt".into()))?.move_key(k.index, time)?));
+                let moved = map.edit_clip(st.clip, t!("Move keyframe"), |c| Ok(c.track_mut(k.node_id).ok_or(SceneError::Invalid(t!("Track missing").into()))?.move_key(k.index, time)?));
                 if let Ok(index) = moved {
                     st.key = Some(KeyRef { index, ..k });
                     st.seek(time);
@@ -574,8 +574,8 @@ fn track_row(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
         }
     }
     p.line_segment([Pos2::new(s.x(st.time), rect.top()), Pos2::new(s.x(st.time), rect.bottom())], Stroke::new(1.0, theme.accent.c()));
-    let outside = if before + after > 0 { format!("\n{before} Keyframe(s) vor 0 und {after} nach dem Ende: Sie bleiben erhalten und bestimmen die Bewegung am Rand mit.") } else { String::new() };
-    resp.on_hover_text(format!("{} Keyframe(s). Klick: Keyframe auswählen, ziehen: verschieben{outside}", track.keys.len()));
+    let outside = if before + after > 0 { t!("\n{before} keyframe(s) before 0 and {after} after the end: they are kept and influence the movement at the edges.") } else { String::new() };
+    resp.on_hover_text(t!("{} keyframe(s). Click: select keyframe, drag: move{outside}", track.keys.len()));
 }
 
 // -------------------------------------------------------------------------------------------------- Keyframe
@@ -585,12 +585,12 @@ fn key_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
     let key = st.key.and_then(|k| Some((k, *clip.track(k.node_id)?.keys.get(k.index)?)));
     ui.horizontal_wrapped(|ui| {
         let r = ui
-            .add_enabled(!nodes.is_empty(), egui::Button::new(format!("{} Keyframe aufnehmen", icons::DIAMOND)))
-            .on_hover_text("Hält die gezeigte Lage der ausgewählten Objekte beim Zeit-Cursor fest")
-            .on_disabled_hover_text("Erst ein Objekt auswählen");
+            .add_enabled(!nodes.is_empty(), egui::Button::new(t!("{} Record keyframe", icons::DIAMOND)))
+            .on_hover_text(t!("Records the shown pose of the selected objects at the time cursor"))
+            .on_disabled_hover_text(t!("Select an object first"));
         if r.clicked() {
             let (at, time) = (st.clip, st.time);
-            let r = map.with_transaction("Keyframe aufnehmen", |map| {
+            let r = map.with_transaction(t!("Record keyframe"), |map| {
                 for &n in &nodes {
                     let shown = if st.active { map.shown_transform(n) } else { map.local_transform(n) };
                     let pose = channels(track_of(map, at, n), &shown, &map.local_transform(n));
@@ -598,25 +598,25 @@ fn key_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
                 }
                 Ok::<_, SceneError>(nodes.len())
             });
-            st.status.report("Keyframe", r, |n| format!("{n} Objekt(e) bei {} s aufgenommen", seconds(time)));
+            st.status.report(t!("Keyframe"), r, |n| t!("{n} object(s) recorded at {} s", seconds(time)));
             st.active = true;
         }
-        if ui.add_enabled(key.is_some(), egui::Button::new(format!("{} Keyframe löschen", icons::TRASH))).on_disabled_hover_text("Erst einen Keyframe in der Zeitleiste anklicken").clicked() {
+        if ui.add_enabled(key.is_some(), egui::Button::new(t!("{} Delete keyframe", icons::TRASH))).on_disabled_hover_text(t!("Click a keyframe in the timeline first")).clicked() {
             if let Some((k, _)) = key {
-                let r = map.edit_clip(st.clip, "Keyframe löschen", |c| Ok(c.remove_key(k.node_id, k.index).map(|_| ())?));
-                st.status.report("Keyframe", r, |_| "gelöscht".into());
+                let r = map.edit_clip(st.clip, t!("Delete keyframe"), |c| Ok(c.remove_key(k.node_id, k.index).map(|_| ())?));
+                st.status.report(t!("Keyframe"), r, |_| t!("deleted").into());
                 st.key = None;
             }
         }
     });
     let mut time = key.map_or(0.0, |(_, k)| k.time / 1000.0);
-    let r = form_row(ui, LABEL, "Zeit (s)", "", |ui| {
+    let r = form_row(ui, LABEL, t!("Time (s)"), "", |ui| {
         ui.add_enabled_ui(key.is_some(), |ui| ui.add_sized(full(ui), egui::DragValue::new(&mut time).speed(0.005).max_decimals(3))).inner
     });
     let mut failed = None;
     if let Some((k, _)) = key {
-        DragEvents::of(&r).apply(map, "Keyframe verschieben", |map| {
-            let r = map.edit_clip(st.clip, "Keyframe verschieben", |c| Ok(c.track_mut(k.node_id).ok_or(SceneError::Invalid("Spur fehlt".into()))?.move_key(k.index, time * 1000.0)?));
+        DragEvents::of(&r).apply(map, t!("Move keyframe"), |map| {
+            let r = map.edit_clip(st.clip, t!("Move keyframe"), |c| Ok(c.track_mut(k.node_id).ok_or(SceneError::Invalid(t!("Track missing").into()))?.move_key(k.index, time * 1000.0)?));
             match r {
                 Ok(index) => {
                     st.key = Some(KeyRef { index, ..k });
@@ -631,9 +631,9 @@ fn key_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
     let pose = key.map(|(_, k)| k.pose).unwrap_or_default();
     let shown = posed(Transform::IDENTITY, &pose);
     for (label, bit, value, speed) in [
-        ("Position (m)", mask::TRANSLATION, shown.translation, 0.01),
-        ("Drehung (°)", mask::ROTATION, shown.rotation_deg, 0.25),
-        ("Skalierung", mask::SCALE, shown.scale, 0.01),
+        (t!("Position (m)"), mask::TRANSLATION, shown.translation, 0.01),
+        (t!("Rotation (°)"), mask::ROTATION, shown.rotation_deg, 0.25),
+        (t!("Scale"), mask::SCALE, shown.scale, 0.01),
     ] {
         let on = pose.mask() & bit != 0;
         form_row(ui, LABEL, label, "", |ui| {
@@ -644,11 +644,11 @@ fn key_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
                     let mut v = value[axis];
                     let r = ui.add_sized([each, ui.spacing().interact_size.y], egui::DragValue::new(&mut v).speed(speed).prefix(name).max_decimals(3));
                     let Some((k, _)) = key else { continue };
-                    DragEvents::of(&r).apply(map, "Keyframe ändern", |map| {
+                    DragEvents::of(&r).apply(map, t!("Change keyframe"), |map| {
                         let mut new = value;
                         new[axis] = v;
-                        let r = map.edit_clip(st.clip, "Keyframe ändern", |c| {
-                            let key = c.track_mut(k.node_id).and_then(|t| t.keys.get_mut(k.index)).ok_or_else(|| SceneError::Invalid("Keyframe fehlt".into()))?;
+                        let r = map.edit_clip(st.clip, t!("Change keyframe"), |c| {
+                            let key = c.track_mut(k.node_id).and_then(|t| t.keys.get_mut(k.index)).ok_or_else(|| SceneError::Invalid(t!("Keyframe missing").into()))?;
                             // Nur diese Achse, die anderen behalten ihre genauen Werte
                             let store = |old: &mut Option<[f32; 3]>, v: f32| old.iter_mut().for_each(|o| o[axis] = v);
                             match bit {
@@ -669,7 +669,7 @@ fn key_group(ui: &mut egui::Ui, st: &mut AnimationState, map: &mut MapDocument, 
         });
     }
     if let Some(e) = failed {
-        st.status.fail(format!("Keyframe: {e}"));
+        st.status.fail(t!("Keyframe: {e}"));
     }
 }
 

@@ -324,11 +324,11 @@ impl JunctionInfo {
     /// Kurzname, z. B. „T-Kreuzung“.
     pub fn label(&self) -> &'static str {
         match (self.is_joint(), self.settings.kind, self.arms.len()) {
-            (true, ..) => "Anschluss",
-            (_, JunctionKind::Roundabout, _) => "Kreisverkehr",
-            (_, _, 3) => "T-Kreuzung",
-            (_, _, 4) => "X-Kreuzung",
-            _ => "Kreuzung",
+            (true, ..) => t!("Approach"),
+            (_, JunctionKind::Roundabout, _) => t!("Roundabout"),
+            (_, _, 3) => t!("T junction"),
+            (_, _, 4) => t!("X junction"),
+            _ => t!("Junction"),
         }
     }
 }

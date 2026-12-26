@@ -63,7 +63,7 @@ fn moving_a_merged_vertex_is_stored_in_bone_space() {
     let target = raw.ret.verts[bv];
     let plan = bridge::plan(&map, &session, &pkg).unwrap();
     assert_eq!(plan.lines.len(), 1, "{:#?}", plan.lines);
-    assert!(plan.lines[0].text.contains("Vertices geändert"), "{:#?}", plan.lines);
+    assert!(plan.lines[0].text.contains("vertices changed"), "{:#?}", plan.lines);
     bridge::apply(&mut map, &mut session, &plan).unwrap();
     let m = vis_mesh(&map);
     let base = &session.meshes["s2"];
@@ -117,8 +117,8 @@ fn four_faces_get_a_new_material_and_nothing_else_changes() {
     let plan = bridge::plan(&map, &session, &pkg).unwrap();
     assert!(plan.warnings.is_empty(), "{:#?}", plan.warnings);
     assert_eq!(plan.lines.len(), 3, "{:#?}", plan.lines);
-    assert!(plan.lines[0].text.starts_with("Neues Material hoodTestRed"), "{:#?}", plan.lines);
-    assert!(plan.lines[1].text.contains("4 Dreiecke in neue Subsets"), "{:#?}", plan.lines);
+    assert!(plan.lines[0].text.starts_with("New material hoodTestRed"), "{:#?}", plan.lines);
+    assert!(plan.lines[1].text.contains("4 triangles into new subsets"), "{:#?}", plan.lines);
     assert!(plan.lines[2].text.starts_with("vario700_vis: materialIds"), "{:#?}", plan.lines);
     let rev_before = map.revision();
     bridge::apply(&mut map, &mut session, &plan).unwrap();
@@ -234,8 +234,8 @@ fn material_slot_names_are_exported_and_renamed_from_blender() {
     assert!(plan.warnings.is_empty(), "{:#?}", plan.warnings);
     let texts: Vec<&str> = plan.lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(texts.len(), 2, "{texts:#?}");
-    assert!(texts[0].ends_with("Slot-Name → paintedChassis_mat"), "{texts:#?}");
-    assert!(texts[1].starts_with("Mesh") && texts[1].ends_with(": Slot-Namen"), "{texts:#?}");
+    assert!(texts[0].ends_with("slot name → paintedChassis_mat"), "{texts:#?}");
+    assert!(texts[1].starts_with("Mesh") && texts[1].ends_with(": Slot names"), "{texts:#?}");
     let before = map.shapes().unwrap().to_bytes().unwrap();
     bridge::apply(&mut map, &mut session, &plan).unwrap();
     let m = vis_mesh(&map);
@@ -328,7 +328,7 @@ fn identical_new_material_is_merged_only_on_request() {
     assert!(!map.materials().iter().any(|m| m.name == "redDuplicate"), "{out}");
     let (ids, log) = out.split_once('|').unwrap();
     assert!(ids.ends_with(&format!(",{red}")), "{ids}");
-    assert!(log.contains("redDuplicate") && log.contains("zusammengefasst"), "{log}");
+    assert!(log.contains("redDuplicate") && log.contains("merged"), "{log}");
     assert!(map.undo());
     assert!(!map.can_undo(), "Übernehmen inkl. Zusammenfassen ist ein Schritt");
 }

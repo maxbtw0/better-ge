@@ -25,7 +25,7 @@ pub enum ShaderXmlError {
     Io(#[from] std::io::Error),
     #[error("XML: {0}")]
     Xml(String),
-    #[error("kein <CustomShader> (Wurzel ist <{0}>)")]
+    #[error("{}", t!("no <CustomShader> (root is <{}>)", .0))]
     NotAShader(String),
 }
 
@@ -692,15 +692,15 @@ impl ShaderFamily {
 
     pub fn label(self) -> &'static str {
         match self {
-            ShaderFamily::Standard => "Standard",
-            ShaderFamily::TreeBranch => "Baum-Laub (treeBranch)",
-            ShaderFamily::BillboardOctahedron => "Baum-Impostor (Halbkugel-Oktaeder)",
-            ShaderFamily::FruitGrowthFoliage => "Foliage (fruitGrowth)",
-            ShaderFamily::VertexPaint => "Vertex Paint (Terrain-Decals)",
-            ShaderFamily::Puddle => "Pfützen (puddleShader)",
-            ShaderFamily::SnowHeap => "Schnee und Eiszapfen (ausgeblendet)",
-            ShaderFamily::Ocean => "Wasser (oceanShader)",
-            ShaderFamily::Generic => "Standard-PBR (Näherung)",
+            ShaderFamily::Standard => t!("Default"),
+            ShaderFamily::TreeBranch => t!("Tree leaves (treeBranch)"),
+            ShaderFamily::BillboardOctahedron => t!("Tree impostor (hemi-octahedron)"),
+            ShaderFamily::FruitGrowthFoliage => t!("Foliage (fruitGrowth)"),
+            ShaderFamily::VertexPaint => t!("Vertex paint (terrain decals)"),
+            ShaderFamily::Puddle => t!("Puddles (puddleShader)"),
+            ShaderFamily::SnowHeap => t!("Snow and icicles (hidden)"),
+            ShaderFamily::Ocean => t!("Water (oceanShader)"),
+            ShaderFamily::Generic => t!("Default PBR (approximation)"),
         }
     }
 }

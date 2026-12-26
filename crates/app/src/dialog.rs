@@ -57,7 +57,7 @@ pub fn dialog<R: Default>(
             theme.text_strong.c(),
         );
         let x = egui::Rect::from_center_size(egui::pos2(bar.right() - 22.0, bar.center().y), egui::vec2(26.0, 24.0));
-        let close = ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text("Schließen").clicked();
+        let close = ui.put(x, egui::Button::new(icons::X).frame(false)).on_hover_text(t!("Close")).clicked();
         ui.painter().hline(bar.x_range(), bar.bottom(), egui::Stroke::new(1.0, theme.border.c()));
         let body = egui::Rect::from_min_max(egui::pos2(bar.left(), bar.bottom() + 1.0), bar.min + size);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));

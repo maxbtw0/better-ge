@@ -108,7 +108,7 @@ fn run(script: &str, base: &std::path::Path, dir: &std::path::Path) -> Option<St
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success() && !log.contains("Traceback") && !log.contains("nicht möglich"), "{log}");
+    assert!(out.status.success() && !log.contains("Traceback") && !log.contains("not possible"), "{log}");
     Some(log)
 }
 
@@ -174,9 +174,9 @@ fn blender_roundtrip_of_all_object_types() {
         "spot: range 18 → 25",
         "spot: color 0.31 0.14 0 → 0.62 0.28 0",
         "weit: farClip 559.864 → 600",
-        "punkt: Transformation",
+        "punkt: transformation",
         "notiz: text feld01\n3.03 ha → neu",
-        "offen: Benutzerattribut speed 12.50 → 30",
+        "offen: user attribute speed 12.50 → 30",
     ] {
         assert!(t.iter().any(|l| l == want), "{want}: {t:#?}");
     }
@@ -193,8 +193,8 @@ fn blender_roundtrip_of_all_object_types() {
     let p = plan(&map, &session, 3);
     let t = texts(&p);
     eprintln!("{t:#?}\n{:#?}", p.warnings);
-    assert_eq!(t.iter().filter(|l| l.starts_with("Neu: ")).count(), 14, "{t:#?}");
-    assert!(p.warnings.iter().any(|w| w.contains("gespeichert als „__“")) && p.warnings.iter().any(|w| w.contains("SPEAKER")) && p.warnings.iter().any(|w| w.contains("Bevel")), "{:#?}", p.warnings);
+    assert_eq!(t.iter().filter(|l| l.starts_with("New: ")).count(), 14, "{t:#?}");
+    assert!(p.warnings.iter().any(|w| w.contains("saved as “__”")) && p.warnings.iter().any(|w| w.contains("SPEAKER")) && p.warnings.iter().any(|w| w.contains("Bevel")), "{:#?}", p.warnings);
     bridge::apply(&mut map, &mut session, &p).unwrap();
     assert!(plan(&map, &session, 3).is_empty(), "idempotent: {:#?}", texts(&plan(&map, &session, 3)));
     let node = |n: &str| map.find_by_name(n).unwrap_or_else(|| panic!("{n}"));

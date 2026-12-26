@@ -20,7 +20,7 @@ impl NavScheme {
     pub fn label(self) -> &'static str {
         match self {
             Self::Giants => "GIANTS",
-            Self::Blender => "Blender",
+            Self::Blender => t!("Blender"),
         }
     }
 }
@@ -39,10 +39,10 @@ pub struct CameraField {
     pub speed: f64,
 }
 
-pub const FOV: CameraField = CameraField { name: "fov", label: "Sichtfeld", default: 60.0, min: 1.0, max: 180.0, speed: 0.1 };
-pub const NEAR: CameraField = CameraField { name: "nearClip", label: "Near Clip", default: 0.01, min: 0.01, max: 65535.0, speed: 0.01 };
-pub const FAR: CameraField = CameraField { name: "farClip", label: "Far Clip", default: 1000.0, speed: 1.0, ..NEAR };
-pub const HEIGHT: CameraField = CameraField { name: "orthographicHeight", label: "Ortho. Höhe", default: 1.0, min: 1.0, max: 10000.0, speed: 0.1 };
+pub const FOV: CameraField = CameraField { name: "fov", label: i18n::tn!("Field of view"), default: 60.0, min: 1.0, max: 180.0, speed: 0.1 };
+pub const NEAR: CameraField = CameraField { name: "nearClip", label: i18n::tn!("Near Clip"), default: 0.01, min: 0.01, max: 65535.0, speed: 0.01 };
+pub const FAR: CameraField = CameraField { name: "farClip", label: i18n::tn!("Far Clip"), default: 1000.0, speed: 1.0, ..NEAR };
+pub const HEIGHT: CameraField = CameraField { name: "orthographicHeight", label: i18n::tn!("Ortho. height"), default: 1.0, min: 1.0, max: 10000.0, speed: 0.1 };
 
 impl CameraField {
     pub fn validate(self, v: f64) -> f64 {

@@ -10,10 +10,10 @@ use crate::{MapDocument, SceneError};
 
 /// Sprachkürzel des Spiels, die häufigsten zuerst.
 pub const LANGUAGES: [(&str, &str); 26] = [
-    ("en", "Englisch"), ("de", "Deutsch"), ("fr", "Französisch"), ("pl", "Polnisch"), ("cz", "Tschechisch"), ("es", "Spanisch"), ("it", "Italienisch"),
-    ("nl", "Niederländisch"), ("ru", "Russisch"), ("br", "Portugiesisch (Brasilien)"), ("pt", "Portugiesisch"), ("hu", "Ungarisch"), ("ro", "Rumänisch"),
-    ("tr", "Türkisch"), ("da", "Dänisch"), ("sv", "Schwedisch"), ("no", "Norwegisch"), ("fi", "Finnisch"), ("uk", "Ukrainisch"), ("ea", "Spanisch (Lateinamerika)"),
-    ("jp", "Japanisch"), ("kr", "Koreanisch"), ("cs", "Chinesisch (vereinfacht)"), ("ct", "Chinesisch (traditionell)"), ("fc", "Französisch (Kanada)"), ("id", "Indonesisch"),
+    ("en", i18n::tn!("English")), ("de", i18n::tn!("German")), ("fr", i18n::tn!("French")), ("pl", i18n::tn!("Polish")), ("cz", i18n::tn!("Czech")), ("es", i18n::tn!("Spanish")), ("it", i18n::tn!("Italian")),
+    ("nl", i18n::tn!("Dutch")), ("ru", i18n::tn!("Russian")), ("br", i18n::tn!("Portuguese (Brazil)")), ("pt", i18n::tn!("Portuguese")), ("hu", i18n::tn!("Hungarian")), ("ro", i18n::tn!("Romanian")),
+    ("tr", i18n::tn!("Turkish")), ("da", i18n::tn!("Danish")), ("sv", i18n::tn!("Swedish")), ("no", i18n::tn!("Norwegian")), ("fi", i18n::tn!("Finnish")), ("uk", i18n::tn!("Ukrainian")), ("ea", i18n::tn!("Spanish (Latin America)")),
+    ("jp", i18n::tn!("Japanese")), ("kr", i18n::tn!("Korean")), ("cs", i18n::tn!("Chinese (simplified)")), ("ct", i18n::tn!("Chinese (traditional)")), ("fc", i18n::tn!("French (Canada)")), ("id", i18n::tn!("Indonesian")),
 ];
 
 /// Reihenfolge neu angelegter Abschnitte der `modDesc.xml`.
@@ -24,11 +24,11 @@ const MAP_ORDER: [&str; 3] = ["title", "description", "iconFilename"];
 
 /// Dateiverweise eines `<map>`-Eintrags (Attribut, Beschriftung).
 pub const MAP_FILES: [(&str, &str); 5] = [
-    ("configFilename", "Map-XML"),
-    ("defaultVehiclesXMLFilename", "Fahrzeuge"),
-    ("defaultHandToolsXMLFilename", "Handwerkzeuge"),
-    ("defaultPlaceablesXMLFilename", "Gebäude"),
-    ("defaultItemsXMLFilename", "Gegenstände"),
+    ("configFilename", i18n::tn!("Map XML")),
+    ("defaultVehiclesXMLFilename", i18n::tn!("Vehicles")),
+    ("defaultHandToolsXMLFilename", i18n::tn!("Hand tools")),
+    ("defaultPlaceablesXMLFilename", i18n::tn!("Building")),
+    ("defaultItemsXMLFilename", i18n::tn!("Items")),
 ];
 
 /// Unterelement holen oder an der üblichen Stelle anlegen.
@@ -101,7 +101,7 @@ pub fn set_localized(doc: &mut Document, parent: NodeId, tag: &str, lang: &str, 
         return set_child_text(doc, parent, tag, value.unwrap_or_default());
     }
     if !lang.chars().all(|c| c.is_ascii_lowercase()) {
-        return Err(SceneError::Invalid(format!("Kein Sprachkürzel: {lang}")));
+        return Err(SceneError::Invalid(t!("Not a language code: {lang}")));
     }
     let Some(value) = value else {
         if let Some(l) = doc.find(parent, tag).and_then(|el| doc.find(el, lang)) {
@@ -111,7 +111,7 @@ pub fn set_localized(doc: &mut Document, parent: NodeId, tag: &str, lang: &str, 
     };
     let el = ensure_child(doc, parent, tag)?;
     if doc.content(el).is_some_and(|t| !t.is_empty()) {
-        return Err(SceneError::Invalid(format!("<{tag}> enthält Text ohne Sprache; erst leeren")));
+        return Err(SceneError::Invalid(t!("<{tag}> contains text without a language; clear it first")));
     }
     let l = ensure_child(doc, el, lang)?;
     if doc.content(l).as_deref() != Some(value) {
@@ -187,9 +187,9 @@ impl MapDocument {
 
     /// `<storeData>` einer Shop-XML bearbeiten.
     pub fn edit_store_data(&mut self, item: &StoreItem, label: &str, merge: Option<u64>, f: impl FnOnce(&mut Document, NodeId) -> Result<()>) -> Result<()> {
-        let path = item.path.clone().ok_or_else(|| SceneError::Invalid(format!("{} liegt nicht im Mod", item.xml)))?;
+        let path = item.path.clone().ok_or_else(|| SceneError::Invalid(t!("{} is not in the mod", item.xml)))?;
         self.edit_mod_xml(&path, label, merge, |d| {
-            let s = store_section(d).ok_or_else(|| SceneError::Invalid("Die XML hat keinen Abschnitt <storeData>".into()))?;
+            let s = store_section(d).ok_or_else(|| SceneError::Invalid(t!("The XML has no <storeData> section").into()))?;
             f(d, s)
         })
     }
@@ -200,15 +200,15 @@ impl MapDocument {
         let known = self.store_items().iter().any(|i| i.xml.eq_ignore_ascii_case(&xml));
         let file = self.mod_data().and_then(|m| m.file(&xml));
         if known {
-            return Err(SceneError::Invalid(format!("{xml} steht schon in den Shop-Einträgen")));
+            return Err(SceneError::Invalid(t!("{xml} is already in the shop entries")));
         }
         if let Some(f) = file.filter(|_| !xml.starts_with('$')) {
             let doc = crate::document::load_xml(&f)?;
             if store_section(&doc).is_none() && doc.find(doc.root(), "parentFile").is_none() {
-                return Err(SceneError::Invalid(format!("{xml} ist keine Shop-XML (kein <storeData>)")));
+                return Err(SceneError::Invalid(t!("{xml} is not a shop XML (no <storeData>)")));
             }
         }
-        self.edit_mod_desc("Shop-Eintrag hinzufügen", None, |d| {
+        self.edit_mod_desc(t!("Add shop entry"), None, |d| {
             let list = ensure_child(d, d.root(), "storeItems")?;
             let el = d.create_element_with("storeItem", &[("xmlFilename", &xml)]);
             Ok(d.append_child(list, el)?)
@@ -227,7 +227,7 @@ impl MapDocument {
 
     /// Eintrag um eine Stelle nach oben oder unten schieben.
     pub fn move_mod_entry(&mut self, el: NodeId, down: bool) -> Result<()> {
-        self.edit_mod_desc("Eintrag verschieben", None, |d| {
+        self.edit_mod_desc(t!("Move entry"), None, |d| {
             check_entry(d, el)?;
             let parent = d.parent(el).expect("geprüft");
             let list: Vec<NodeId> = d.children(parent).collect();
@@ -258,13 +258,13 @@ impl MapDocument {
     /// Map-Eintrag anlegen; `config` ist die Map-XML im Mod.
     pub fn add_mod_map(&mut self, id: &str, config: &str) -> Result<()> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(SceneError::Invalid("Die Map-Id besteht aus Buchstaben ohne Umlaute, Ziffern und _".into()));
+            return Err(SceneError::Invalid(t!("The map ID consists of letters without umlauts, digits and _").into()));
         }
         if self.mod_maps().iter().any(|m| m.id == id) {
-            return Err(SceneError::Invalid(format!("Die Map-Id „{id}“ gibt es schon")));
+            return Err(SceneError::Invalid(t!("The map ID “{id}” already exists")));
         }
         let config = config.trim().replace('\\', "/");
-        self.edit_mod_desc("Map hinzufügen", None, |d| {
+        self.edit_mod_desc(t!("Add map"), None, |d| {
             let list = ensure_child(d, d.root(), "maps")?;
             let el = d.create_element_with("map", &[("id", id), ("className", "Mission00"), ("filename", "$dataS/scripts/mission00.lua")]);
             d.append_child(list, el)?;
@@ -276,7 +276,7 @@ impl MapDocument {
 
 fn check_entry(d: &Document, el: NodeId) -> Result<()> {
     if el.index() >= d.slot_count() || d.is_removed(el) || !d.is_element(el) || !matches!(d.tag(el), "storeItem" | "map") || d.parent(el).is_none() {
-        return Err(SceneError::Invalid("Den Eintrag gibt es nicht mehr".into()));
+        return Err(SceneError::Invalid(t!("The entry no longer exists").into()));
     }
     Ok(())
 }
@@ -286,19 +286,19 @@ fn check_entry(d: &Document, el: NodeId) -> Result<()> {
 pub struct L10n(BTreeMap<String, String>);
 
 impl L10n {
-    /// Deutsch vor Englisch vor allem anderen.
+    /// Sprache der Oberfläche vor Englisch vor allem anderen.
     pub fn load(map: &MapDocument) -> L10n {
         let mut out = BTreeMap::new();
         let (Some(m), Some(doc)) = (map.mod_data(), map.mod_desc()) else { return L10n::default() };
         let Some(l) = doc.find(doc.root(), "l10n") else { return L10n::default() };
         for t in doc.children(l).filter(|&c| doc.tag(c) == "text") {
-            let lang = ["de", "en"].iter().find_map(|l| doc.find(t, l)).or_else(|| doc.children(t).next());
+            let lang = [i18n::language().code(), "en"].iter().find_map(|l| doc.find(t, l)).or_else(|| doc.children(t).next());
             if let Some(v) = lang.and_then(|c| doc.content(c)) {
                 out.insert(attribute(doc, t, "name"), v);
             }
         }
         if let Some(prefix) = m.file(&attribute(doc, l, "filenamePrefix")) {
-            for lang in ["de", "en"] {
+            for lang in [i18n::language().code(), "en"] {
                 let mut file = prefix.clone().into_os_string();
                 file.push(format!("_{lang}.xml"));
                 let Some(d) = std::fs::read(file).ok().and_then(|b| Document::from_xml_bytes(&b).ok()) else { continue };
@@ -316,7 +316,7 @@ impl L10n {
 
     /// Anzeigetext zu Texten je Sprache.
     pub fn show(&self, texts: &[(String, String)]) -> Option<String> {
-        let pick = ["de", "en", ""].iter().find_map(|l| texts.iter().find(|t| t.0 == *l)).or_else(|| texts.first())?;
+        let pick = [i18n::language().code(), "en", ""].iter().find_map(|l| texts.iter().find(|t| t.0 == *l)).or_else(|| texts.first())?;
         let key = pick.1.strip_prefix("$l10n_");
         Some(key.and_then(|k| self.0.get(k)).unwrap_or(&pick.1).clone())
     }

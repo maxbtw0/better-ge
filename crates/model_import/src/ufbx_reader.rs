@@ -52,7 +52,7 @@ pub fn read(path: &Path, obj: bool) -> Result<Model> {
 
     let mut model = Model::default();
     if !scene.anim_curves.is_empty() {
-        model.warn("Animationen werden nicht übernommen");
+        model.warn(t!("Animations are not imported"));
     }
     let mut images: HashMap<String, usize> = HashMap::new();
     for m in &scene.materials {
@@ -78,13 +78,13 @@ pub fn read(path: &Path, obj: bool) -> Result<Model> {
             let world = !mesh.skin_deformers.is_empty() && !mesh.skinned_is_local;
             let key = (mesh.element.typed_id, world.then_some(n.element.typed_id));
             if !mesh.skin_deformers.is_empty() {
-                model.warn("Skinning wird nicht übernommen, Figuren kommen in ihrer Ausgangspose");
+                model.warn(t!("Skinning is not imported, characters come in their rest pose"));
             }
             if mesh.num_line_faces + mesh.num_point_faces > 0 {
-                model.warn("Punkte und Linien werden nicht übernommen");
+                model.warn(t!("Points and lines are not imported"));
             }
             if !mesh.blend_deformers.is_empty() {
-                model.warn("Formschlüssel (Morph Targets) stehen in ihrer Ausgangsstellung");
+                model.warn(t!("Shape keys (morph targets) are in their initial state"));
             }
             let id = *meshes.entry(key).or_insert_with(|| {
                 let m = convert(mesh, world.then(|| matrix(&n.node_to_world)));
@@ -112,7 +112,7 @@ pub fn read(path: &Path, obj: bool) -> Result<Model> {
                 orthographic: (c.projection_mode == ufbx::ProjectionMode::Orthographic).then_some(c.orthographic_size.y as f32),
             };
         } else if matches!(n.attrib_type, ElementType::NurbsSurface | ElementType::NurbsCurve | ElementType::LineCurve) {
-            model.warn("Kurven und NURBS werden nicht übernommen");
+            model.warn(t!("Curves and NURBS are not imported"));
         }
         model.nodes.push(out);
     }

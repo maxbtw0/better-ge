@@ -71,7 +71,7 @@ impl EnvironmentPreview {
         if !res.scene.has_day_probe(key) {
             let cube = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| render::assets::dds::cube_map(&b).map_err(|e| e.to_string()));
             if let Err(e) = cube.and_then(|c| res.scene.add_day_probe(&rs.device, &rs.queue, key, &c)) {
-                tracing::warn!("Umgebungsbild {} nicht geladen: {e}", path.display());
+                tracing::warn!("{}", t!("Environment image {} not loaded: {e}", path.display()));
                 self.unreadable.insert(path.to_path_buf());
                 return None;
             }

@@ -109,7 +109,7 @@ pub(super) fn inherited(meta: &mut Document, known: &Known, log: &mut Vec<String
     }
     for (ty, name, n) in doubled {
         meta.remove(n)?;
-        log.push(format!("Typ {ty} · {name} entfernt, in FS25 schon im Grundtyp enthalten"));
+        log.push(t!("Type {ty} · {name} removed, already part of the base type in FS25"));
     }
     Ok(())
 }
@@ -140,7 +140,7 @@ pub(super) fn texts(meta: &mut Document, known: &Known, log: &mut Vec<String>) -
         };
         let new = format!("{key}_mod");
         meta.set(n, "name", &new);
-        log.push(format!("Text {key} gibt es auch in FS25, im Mod umbenannt in {new}"));
+        log.push(t!("Text {key} also exists in FS25, renamed to {new} in the mod"));
         renamed.insert(key, new);
     }
     renamed
@@ -197,7 +197,7 @@ pub(super) fn config(
         let has = |t| types.split_whitespace().any(|v| v == t);
         if has("WOOL") && !has("GOATMILK") {
             xml.set(n, "fillTypes", &format!("{types} GOATMILK"));
-            log.push("Schafstall · Paletten für Ziegenmilch ergänzt, FS25 hält dort auch Ziegen".into());
+            log.push(t!("Sheep barn · pallets for goat milk added, FS25 also keeps goats there").into());
         }
     }
     let Some(store) = xml.find(xml.root(), "storeData") else { return };
@@ -211,7 +211,7 @@ pub(super) fn config(
     }
     if let Some((id, brand)) = value(xml, "brand").filter(|(_, v)| !v.is_empty() && !known.brands.is_empty() && !known.brands.contains(&v.to_ascii_uppercase())) {
         if !meta.iter_tag("brand").any(|b| meta.get_raw(b, "name").is_some_and(|b| b.eq_ignore_ascii_case(&brand))) {
-            log.push(format!("Marke {brand} ist weder im Mod noch in FS25 bekannt, LIZARD eingesetzt"));
+            log.push(t!("Brand {brand} is known neither in the mod nor in FS25, LIZARD used instead"));
             xml.set_text(id, "LIZARD");
         }
     }

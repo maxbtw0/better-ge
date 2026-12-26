@@ -35,7 +35,7 @@ fn uses(doc: &Document, id: &str) -> String {
         }
     }
     if places.is_empty() {
-        "keine direkte XML-Verwendung gefunden".into()
+        t!("no direct XML usage found").into()
     } else {
         places.into_iter().collect::<Vec<_>>().join(", ")
     }
@@ -55,7 +55,7 @@ pub(super) fn describe(
             options.push(node.to_string());
             targets.push(format!("{node} ({name})"));
         } else {
-            targets.push(format!("{node} (nicht aufgelöst)"));
+            targets.push(t!("{node} (not resolved)"));
         }
     }
     (
@@ -117,38 +117,35 @@ pub(super) fn attachable(
             .collect::<Vec<_>>()
             .join(", ");
         let state = if missing.is_empty() {
-            "Anschlusspfade vorhanden".to_string()
+            t!("Attacher paths exist").to_string()
         } else {
             invalid.push((i, block));
-            format!(
-                "Fehlende Pfade {}",
+            t!("Missing paths {}",
                 missing.into_iter().collect::<Vec<_>>().join(", ")
             )
         };
         summary.push(format!("Block {} · {fields} · {state}", i + 1));
     }
-    log.push(format!(
-        "Doppelte Anhängevorrichtung · {}",
+    log.push(t!("Duplicate attacher joint · {}",
         summary.join(" · ")
     ));
     if let [(i, block)] = invalid.as_slice() {
         let answer = Answer::new(
-            format!("Fehlerhaften Block {} entfernen", i + 1),
-            "Der andere Block passt zum Modell. Alle Einstellungen in diesem Block entfallen.",
+            t!("Remove faulty block {}", i + 1),
+            t!("The other block matches the model. All settings in this block are dropped."),
         );
         if select(
             ask,
-            "Doppelte Anhängevorrichtung".into(),
+            t!("Duplicate attacher joint").into(),
             summary.join("\n"),
             vec![answer],
-            Answer::new("Beide Blöcke behalten", "Das Anhängen kann im Spiel fehlschlagen."),
+            Answer::new(t!("Keep both blocks"), t!("Attaching may fail in the game.")),
             Some(0),
         )?
         .is_some()
         {
             doc.remove(*block)?;
-            log.push(format!(
-                "{} · Anhängeblock {} entfernt",
+            log.push(t!("{} · attacher block {} removed",
                 file.display(),
                 i + 1
             ));
@@ -181,8 +178,7 @@ pub(super) fn mappings(
         for (node, entries) in &group {
             for &n in &entries[1..] {
                 doc.remove(n)?;
-                log.push(format!(
-                    "{} · identisches Mapping entfernt · {id} → {node}",
+                log.push(t!("{} · identical mapping removed · {id} → {node}",
                     file.display()
                 ));
             }
@@ -200,7 +196,7 @@ pub(super) fn mappings(
         }
         let labels = options
             .iter()
-            .map(|p| Answer::new(scene.name(scene.node_by_index_path(p).unwrap()), format!("Pfad {p}")))
+            .map(|p| Answer::new(scene.name(scene.node_by_index_path(p).unwrap()), t!("Path {p}")))
             .collect::<Vec<_>>();
         // Only clear cases: one target exists at all, or one carries the name.
         let mut same = (0..labels.len()).filter(|&i| labels[i].label.eq_ignore_ascii_case(&id));
@@ -211,10 +207,10 @@ pub(super) fn mappings(
         };
         if let Some(i) = select(
             ask,
-            format!("Welches Teil ist „{id}“?"),
-            format!("Der Name ist in {} mehrfach vergeben.\n{detail}", file.display()),
+            t!("Which part is “{id}”?"),
+            t!("The name is used several times in {}.\n{detail}", file.display()),
             labels,
-            Answer::new("Offenlassen", "Beide Einträge bleiben wie im FS22-Mod."),
+            Answer::new(t!("Leave open"), t!("Both entries stay as in the FS22 mod.")),
             recommended,
         )? {
             let chosen = &options[i];
@@ -223,8 +219,7 @@ pub(super) fn mappings(
                     doc.remove(entries[0])?;
                 }
             }
-            log.push(format!(
-                "{} · Mapping gewählt · {id} → {chosen} · {detail}",
+            log.push(t!("{} · mapping chosen · {id} → {chosen} · {detail}",
                 file.display()
             ));
         }
@@ -358,7 +353,7 @@ pub(super) fn shop_choices(
                     .is_none_or(|used| used.is_disjoint(&files))
                 {
                     if let Some(label) = header(&paths.data_dir, target, category, reference) {
-                        labels.push(Answer::new("Durch FS25-Schneidwerk ersetzen", label));
+                        labels.push(Answer::new(t!("Replace with FS25 header"), label));
                         targets.push(path);
                     }
                 }
@@ -368,26 +363,24 @@ pub(super) fn shop_choices(
             "{name}\n{}\n{}",
             files.iter().cloned().collect::<Vec<_>>().join(", "),
             if targets.is_empty() {
-                "Kein weiterer geprüfter Ersatz. Nur die Shop-Empfehlung kann entfernt werden."
+                t!("No other verified replacement. Only the shop recommendation can be removed.")
             } else {
-                "Anschluss cutter und FS25-Shopdaten geprüft. Passform und Funktion im Spiel prüfen."
+                t!("Cutter attacher and FS25 shop data checked. Check fit and function in the game.")
             }
         );
-        log.push(format!(
-            "Shop-Kombination · {} · {}",
+        log.push(t!("Shop combination · {} · {}",
             detail.replace('\n', " · "),
             labels.iter().map(|a| a.detail.as_str()).collect::<Vec<_>>().join(", ")
         ));
-        labels.push(Answer::new("Shop-Empfehlung entfernen", "Fahrzeug und Anbaupunkte bleiben unverändert."));
-        let skip = Answer::new("Offenlassen", "Der Verweis auf das fehlende Gerät bleibt stehen.");
-        if let Some(i) = select(ask, "Empfohlenes Schneidwerk fehlt in FS25".into(), detail, labels, skip, Some(0))? {
+        labels.push(Answer::new(t!("Remove shop recommendation"), t!("Vehicle and attacher points stay unchanged.")));
+        let skip = Answer::new(t!("Leave open"), t!("The reference to the missing implement stays."));
+        if let Some(i) = select(ask, t!("Recommended header is missing in FS25").into(), detail, labels, skip, Some(0))? {
             let target = targets.get(i).cloned();
             if let Some(t) = &target {
                 existing.entry(t.clone()).or_default().extend(files);
             }
-            log.push(format!(
-                "Shop-Auswahl · {name} → {}",
-                target.as_deref().unwrap_or("entfernt")
+            log.push(t!("Shop choice · {name} → {}",
+                target.as_deref().unwrap_or(t!("removed"))
             ));
             choices.insert(name, target);
         }

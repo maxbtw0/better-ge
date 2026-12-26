@@ -1,23 +1,23 @@
-# Fenster-API von betterGE (wird beim Registrieren des Moduls im Modul-Namensraum ausgeführt).
+# Window API of betterGE (executed in the module namespace when the module is registered).
 #
-#   win = ge.Window("Titel", width=400, onClose=None)
+#   win = ge.Window("Title", width=400, onClose=None)
 #   text = win.textArea("", height=300, readOnly=True)
 #   row = win.row()
-#   row.button("OK", lambda: print("geklickt"))
-#   text.setValue("neu")
+#   row.button("OK", lambda: print("clicked"))
+#   text.setValue("new")
 #
-# Aussehen wie die Editor-Dialoge: Titelleiste, Esc schließt, Größe änderbar. win.footer() ist die Fußleiste
-# (Buttons rechts, button(..., primary=True) = Hauptaktion in Akzentfarbe). Eine textArea ohne height füllt den
-# restlichen Platz.
+# Looks like the editor dialogs: title bar, Esc closes, resizable. win.footer() is the footer
+# (buttons on the right, button(..., primary=True) = main action in the accent color). A textArea without height fills
+# the remaining space.
 #
-# Container (Window, row(), column(), group(), footer()) haben die Methoden label, button, textArea, textField, checkbox,
-# number, choice, separator, row, column, group. Alle Widgets: getValue(), setValue(v), setEnabled(b),
-# setTooltip(t). number(..., live=False) meldet Änderungen erst nach dem Ziehen. onChange-Callbacks bekommen den neuen Wert, onClick und onClose nichts.
-# Ein neues Fenster mit gleichem Titel ersetzt das alte (erneuter Skriptlauf).
+# Containers (Window, row(), column(), group(), footer()) have the methods label, button, textArea, textField,
+# checkbox, number, choice, separator, row, column, group. All widgets: getValue(), setValue(v), setEnabled(b),
+# setTooltip(t). number(..., live=False) reports changes only after dragging. onChange callbacks receive the new
+# value, onClick and onClose nothing. A new window with the same title replaces the old one (script run again).
 
 
 class Widget:
-    """Ein Element eines Skriptfensters."""
+    """An element of a script window."""
 
     def __init__(self, window, wid):
         self.window = window
@@ -43,7 +43,7 @@ class Widget:
 
 
 class Container(Widget):
-    """Spalte, Zeile oder Gruppe; neue Widgets werden ans Ende angehängt."""
+    """Column, row or group; new widgets are appended at the end."""
 
     def _add(self, kind, cls=Widget, callback=None, changed=False, **kw):
         w = cls(self.window, _uiAdd(self.window._id, self.id, kind, **kw))
@@ -73,7 +73,7 @@ class Container(Widget):
 
     def number(self, text="", value=0.0, min=None, max=None, decimals=2, onChange=None, width=None, tooltip="",
                live=True):
-        """live=False: onChange erst nach dem Ziehen bzw. beim Verlassen des Felds (für teure Callbacks)."""
+        """live=False: onChange only after dragging or when leaving the field (for expensive callbacks)."""
         return self._add("number", callback=onChange, changed=True, text=str(text), value=float(value), min=min,
                          max=max, decimals=decimals, width=width, tooltip=tooltip, live=bool(live))
 
@@ -95,7 +95,7 @@ class Container(Widget):
 
 
 class Window(Container):
-    """Ein schwebendes Fenster im Editor. Bleibt nach dem Skriptende offen."""
+    """A floating window in the editor. Stays open after the script ends."""
 
     def __init__(self, title, width=None, height=None, onClose=None):
         self._id = _uiWindow(str(title), width, height)
@@ -105,7 +105,7 @@ class Window(Container):
             _uiSetCallback(self._id, None, onClose)
 
     def footer(self):
-        """Fußleiste wie bei den Editor-Dialogen: Buttons rechtsbündig, andere Widgets links."""
+        """Footer as in the editor dialogs: buttons on the right, other widgets on the left."""
         return self._add("footer", cls=Container)
 
     def close(self):

@@ -64,34 +64,34 @@ impl ToolbarItem {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Separator => "Trenner",
-            New => "Neue I3D",
-            Open => "Öffnen",
-            Save => "Speichern",
-            SaveAs => "Speichern unter",
-            Undo => "Rückgängig",
-            Redo => "Wiederholen",
-            GizmoAll => "Transformieren: alles",
-            GizmoMove => "Verschieben",
-            GizmoRotate => "Drehen",
-            GizmoScale => "Skalieren",
-            GizmoSpace => "Achsen: Objekt/Welt",
-            Snap => "Raster",
-            TransferAttributes => "Attribute übertragen",
-            PaintTerrain => "Terrain formen",
-            PaintTexture => "Bodentextur malen",
-            PaintFoliage => "Foliage malen",
-            PaintInfoLayer => "Info-Layer malen",
-            PaintPlacement => "Prozedurale Platzierung",
-            PlaceOnTerrain => "Auf Terrain setzen",
-            Duplicate => "Duplizieren",
-            Group => "Gruppieren",
-            Wireframe => "Wireframe umschalten",
-            Collisions => "Kollisionen anzeigen",
-            Blender => "In Blender öffnen",
-            Hide => "Aus-/Einblenden",
-            Lights => "Lichter anzeigen",
-            Script(_) => "Skript",
+            Separator => t!("Separator"),
+            New => t!("New I3D"),
+            Open => t!("Open"),
+            Save => t!("Save"),
+            SaveAs => t!("Save as"),
+            Undo => t!("Undone"),
+            Redo => t!("Redo"),
+            GizmoAll => t!("Transform: all"),
+            GizmoMove => t!("Move"),
+            GizmoRotate => t!("Rotate"),
+            GizmoScale => t!("Scale##verb"),
+            GizmoSpace => t!("Axes: object/world"),
+            Snap => t!("Snapping"),
+            TransferAttributes => t!("Transfer attributes"),
+            PaintTerrain => t!("Shape terrain"),
+            PaintTexture => t!("Paint ground texture"),
+            PaintFoliage => t!("Paint foliage"),
+            PaintInfoLayer => t!("Paint info layer"),
+            PaintPlacement => t!("Procedural Placement"),
+            PlaceOnTerrain => t!("Place on terrain"),
+            Duplicate => t!("Duplicate"),
+            Group => t!("Group##verb"),
+            Wireframe => t!("Toggle wireframe"),
+            Collisions => t!("Show collisions"),
+            Blender => t!("Open in Blender"),
+            Hide => t!("Hide/show"),
+            Lights => t!("Show lights"),
+            Script(_) => t!("Script"),
         }
     }
 
@@ -318,24 +318,23 @@ impl ToolbarContext {
 
     fn tooltip(&self, item: &ToolbarItem, keys: &Keybinds) -> String {
         let mut text = match item {
-            Undo => self.undo.as_ref().map_or_else(|| "Rückgängig".into(), |l| format!("Rückgängig: {l}")),
-            Redo => self.redo.as_ref().map_or_else(|| "Wiederholen".into(), |l| format!("Wiederholen: {l}")),
+            Undo => self.undo.as_ref().map_or_else(|| t!("Undone").into(), |l| t!("Undo: {l}")),
+            Redo => self.redo.as_ref().map_or_else(|| t!("Redo").into(), |l| t!("Redo: {l}")),
             GizmoSpace => match self.gizmo.space {
-                GizmoSpace::Local => "Achsen: Objekt (klicken für Welt)".into(),
-                GizmoSpace::World => "Achsen: Welt (klicken für Objekt)".into(),
+                GizmoSpace::Local => t!("Axes: object (click for world)").into(),
+                GizmoSpace::World => t!("Axes: world (click for object)").into(),
             },
-            Snap => format!(
-                "Raster: {} m · {}° · {} (Schritte unter Einstellungen → Navigation)",
+            Snap => t!("Snapping: {} m · {}° · {} (steps under Settings → Navigation)",
                 crate::gizmo::fmt_num(self.gizmo.snap.translate),
                 crate::gizmo::fmt_num(self.gizmo.snap.rotate_deg),
                 crate::gizmo::fmt_num(self.gizmo.snap.scale),
             ),
-            TransferAttributes if self.transfer => "Attribute übertragen: Ziele anklicken, Esc beendet".into(),
-            TransferAttributes => "Attribute des ausgewählten Objekts auf andere übertragen".into(),
-            Hide if self.selection_hidden => return "Auswahl einblenden".into(),
-            Hide => "Auswahl ausblenden".into(),
-            Blender if self.has_selection => "Auswahl in Blender öffnen".into(),
-            Blender => "Ganze Szene in Blender öffnen".into(),
+            TransferAttributes if self.transfer => t!("Transfer attributes: click targets, Esc ends").into(),
+            TransferAttributes => t!("Transfer attributes of the selected object to others").into(),
+            Hide if self.selection_hidden => return t!("Show selection").into(),
+            Hide => t!("Hide selection").into(),
+            Blender if self.has_selection => t!("Open selection in Blender").into(),
+            Blender => t!("Open whole scene in Blender").into(),
             _ => item.label().into(),
         };
         if let Some(c) = item.command() {
@@ -346,17 +345,17 @@ impl ToolbarContext {
 
     fn disabled_tooltip(&self, item: &ToolbarItem) -> String {
         let why = if self.loading {
-            "Map wird geladen"
+            t!("Map is loading")
         } else if matches!(item, PlaceOnTerrain | Duplicate | Group | Hide) && self.has_map {
-            "zuerst ein Objekt auswählen"
+            t!("select an object first")
         } else if *item == Wireframe && self.has_map {
-            "GPU unterstützt kein Drahtgitter"
+            t!("GPU does not support wireframe")
         } else if matches!(item, Undo | Redo) && self.has_map {
-            "nichts zu tun"
+            t!("nothing to do")
         } else if *item == TransferAttributes && self.has_map {
-            "zuerst die Quelle auswählen"
+            t!("select the source first")
         } else {
-            "keine Map geöffnet"
+            t!("no map open")
         };
         format!("{} – {why}", item.label())
     }
@@ -394,7 +393,7 @@ pub fn show(ui: &mut egui::Ui, config: &ToolbarConfig, ctx: &ToolbarContext, key
                 Some(s) => format!("{}\n{}", s.script.name, s.script.description),
                 None => ctx.tooltip(item, keys),
             };
-            let disabled = if missing { format!("Skript nicht gefunden: {}", item.key()) } else { ctx.disabled_tooltip(item) };
+            let disabled = if missing { t!("Script not found: {}", item.key()) } else { ctx.disabled_tooltip(item) };
             let response = ui
                 .add_enabled(ctx.enabled(item) && !missing, button.min_size(egui::vec2(26.0, 24.0)))
                 .on_hover_text(tooltip)
@@ -499,7 +498,7 @@ mod tests {
         }
         ctx.has_map = true;
         assert!(ctx.enabled(&Save) && ctx.enabled(&GizmoRotate) && !ctx.enabled(&Undo));
-        ctx.undo = Some("Löschen".into());
+        ctx.undo = Some("Delete".into());
         assert!(ctx.enabled(&Undo) && !ctx.enabled(&Redo));
         assert!(ctx.enabled(&PaintTerrain) && ctx.enabled(&PaintFoliage), "Pinsel mit Map");
         assert!(ctx.enabled(&PaintPlacement));

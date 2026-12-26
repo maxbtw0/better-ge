@@ -12,7 +12,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 ## Struktur
 - `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain`, `anim` (Formate), `collision` (tm/cm-Cooking, Bullet-Port), `navmesh` (Recast wie im GE),
   `scene` (Dokumentmodell, Undo, Cooking beim Speichern), `assets`
-  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `model_import` (glTF/GLB, FBX, OBJ), `bridge` (Blender-Brücke + Add-on unter
+  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `model_import` (glTF/GLB, FBX, OBJ), `i18n` (Sprache, `locales/de.json`) mit `i18n_macros`, `bridge` (Blender-Brücke + Add-on unter
   `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
@@ -51,6 +51,16 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 - Ausführen: `cd research && python -m i3dshapes.roundtrip ../mapUS.i3d.shapes`
 - Externe Community-Quellen (nur Referenz, nicht ins Repo kopieren außer Key-Tabelle): siehe `docs/format/sources.md`.
 
+## Sprache
+- Die Oberfläche gibt es auf Englisch und Deutsch (Einstellungen → Darstellung). Im Quelltext steht jeder angezeigte Text
+  **auf Englisch** in `t!("…")` (Syntax wie `format!`), in Konstanten in `i18n::tn!("…")` und wird beim Anzeigen mit
+  `i18n::tr` übersetzt. Die deutsche Fassung kommt nach `crates/i18n/locales/de.json`. `cargo test -p i18n` meldet fehlende
+  und verwaiste Übersetzungen.
+- Gleicher englischer Text mit verschiedener Bedeutung: Zusatz `t!("Back##side")`, wird nicht angezeigt.
+- Gespeicherte Werte (Config, Map, Caches) und Vergleiche nie aus übersetztem Text bilden.
+- **Python-Skripte** sind samt Name, Texten und Kommentaren nur Englisch, ebenso die Fehlermeldungen der Skript-API.
+- Das **Log** ist immer englisch: Meldungen aus `t!` übersetzt `i18n::english` in `logging.rs` zurück.
+
 ## Fenster-Stil (Skriptfenster und Editor-Dialoge)
 Ziel: ruhige, einheitliche Fenster wie in Blender. Nichts „hingeklatscht“, jede Breite folgt einer Norm.
 - **Aufbau von oben nach unten:** optional eine Quellen-/Kopfzeile, dann thematische **Gruppen** (`win.group("Titel")`),
@@ -69,7 +79,7 @@ Ziel: ruhige, einheitliche Fenster wie in Blender. Nichts „hingeklatscht“, j
   (Standard `live=True`). Ein ganzes Ziehen ist ein Undo-Schritt. Bei reinen Lageänderungen verschieben statt neu
   anlegen. „Anwenden“ behält das Ergebnis und lässt das Fenster für den nächsten Durchgang offen. „Schließen“/X
   verwirft eine nicht angewendete Vorschau.
-- **Texte:** Deutsch, Einheiten in Klammern („Länge (m)“, „X °“). Tooltips erklären das Warum, nicht das Offensichtliche.
-  Meldungen ins Log mit Anzahl („3 Objekt(e) …“).
+- **Texte:** Englisch im Quelltext, Deutsch in `de.json` (siehe „Sprache“), Einheiten in Klammern („Length (m)“, „X °“). Tooltips erklären das Warum, nicht das Offensichtliche.
+  Meldungen ins Log mit Anzahl („3 object(s) …“).
 - **Fenstergröße** (`width`/`height`) so wählen, dass alles ohne Scrollen sichtbar ist. Richtwert: Breite 420–480.
 - Umsetzung des Rasters: `crates/app/src/script_windows.rs`. Neue Widgets müssen diese Regeln einhalten.

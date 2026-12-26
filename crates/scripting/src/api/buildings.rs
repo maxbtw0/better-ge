@@ -12,7 +12,7 @@ fn building(c: &mut Context<'_>) -> PyResult<()> {
         return Ok(());
     }
     let found = c.map.path().and_then(scene::placeable::find_placeable_xml);
-    let (path, source) = found.ok_or_else(|| PyRuntimeError::new_err("Keine Gebäude-XML zugeordnet oder gefunden"))?;
+    let (path, source) = found.ok_or_else(|| PyRuntimeError::new_err("No building XML assigned or found"))?;
     c.map.open_placeable(&path, source).map_err(err)
 }
 
@@ -33,7 +33,7 @@ fn get_lights(py: Python<'_>) -> PyResult<Py<PyAny>> {
             "groups": l.groups.iter().map(|g| serde_json::json!({
                 "switch": switch_name(g.switch), "name": g.name, "trigger": g.trigger.as_deref().and_then(node), "times": g.times, "sound": g.sound,
             })).collect::<Vec<_>>(),
-            "problems": lights::light_problems(c.map, x),
+            "problems": lights::light_problems(c.map, x).iter().map(super::english).collect::<Vec<_>>(),
         });
         to_py(py, &value)
     })
@@ -50,11 +50,11 @@ fn switch_name(s: Switch) -> &'static str {
 #[pyfunction(name = "addLightGroup")]
 #[pyo3(signature = (switch="trigger", trigger=None))]
 fn add_light_group(switch: &str, trigger: Option<usize>) -> PyResult<usize> {
-    let kind = Switch::ALL.into_iter().find(|s| switch_name(*s) == switch).ok_or_else(|| PyValueError::new_err("switch: trigger, time oder night"))?;
+    let kind = Switch::ALL.into_iter().find(|s| switch_name(*s) == switch).ok_or_else(|| PyValueError::new_err("switch: trigger, time or night"))?;
     ctx(|c| {
         building(c)?;
         let trigger = trigger.map(|n| node(c, n)).transpose()?;
-        let r = c.map.edit_placeable("Lichtgruppe hinzufügen", |x, map| {
+        let r = c.map.edit_placeable(t!("Add light group"), |x, map| {
             let number = x.add_light_group()?;
             let el = lights::lights(x.doc()).groups[number - 1].el;
             x.set_light_switch(el, kind)?;
@@ -74,7 +74,7 @@ fn add_lamps(nodes: OneOrMany, filename: Option<&str>, group: usize, color: Opti
     ctx(|c| {
         building(c)?;
         let nodes = nodes.into_vec().into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
-        let r = c.map.edit_placeable("Lampen hinzufügen", |x, map| {
+        let r = c.map.edit_placeable(t!("Add lamps"), |x, map| {
             let added = x.add_lamps(map, &nodes, filename.unwrap_or(DEFAULT_LAMP), group)?;
             if color.is_some() {
                 for l in lights::lights(x.doc()).lamps {

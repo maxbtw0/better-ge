@@ -128,86 +128,86 @@ const fn num(default: f64) -> FieldKind {
 /// Simple fields in panel order. Composite fields (rigid body, visibility, transform) are handled separately.
 pub const FIELDS: &[FieldSpec] = &[
     // ---- Transform
-    f("lockedgroup", "Gesperrte Gruppe", Tab::Transform, b(false), Applies::Any, true),
-    f("clipDistance", "Clipdistanz", Tab::Transform, FieldKind::Num { default: Some(DEFAULT_CLIP_DISTANCE), int: false }, Applies::Any, true),
-    f("minClipDistance", "Min Clip Distanz", Tab::Transform, FieldKind::Num { default: Some(0.0), int: false }, Applies::Any, false),
-    f("objectMask", "Objekt Maske (Hex)", Tab::Transform, FieldKind::HexDefault { default: 0 }, Applies::Any, true),
-    f("debugMarkerType", "Marker Typ", Tab::Transform, FieldKind::Text, Applies::Any, false),
-    f("debugMarkerColor", "Marker Farbe", Tab::Transform, FieldKind::Text, Applies::Any, false),
+    f("lockedgroup", i18n::tn!("Locked group"), Tab::Transform, b(false), Applies::Any, true),
+    f("clipDistance", i18n::tn!("Clip distance"), Tab::Transform, FieldKind::Num { default: Some(DEFAULT_CLIP_DISTANCE), int: false }, Applies::Any, true),
+    f("minClipDistance", i18n::tn!("Min clip distance"), Tab::Transform, FieldKind::Num { default: Some(0.0), int: false }, Applies::Any, false),
+    f("objectMask", i18n::tn!("Object mask (hex)"), Tab::Transform, FieldKind::HexDefault { default: 0 }, Applies::Any, true),
+    f("debugMarkerType", i18n::tn!("Marker type"), Tab::Transform, FieldKind::Text, Applies::Any, false),
+    f("debugMarkerColor", i18n::tn!("Marker color"), Tab::Transform, FieldKind::Text, Applies::Any, false),
     f("lodDistance", "LOD", Tab::Transform, FieldKind::Text, Applies::Group, true),
-    f("joint", "Joint", Tab::Transform, b(false), Applies::Group, true),
+    f("joint", i18n::tn!("Joint"), Tab::Transform, b(false), Applies::Group, true),
     // ---- Form
-    f("castsShadows", "Cast Shadowmap", Tab::Shape, FieldKind::Bool { default: false, always: true }, Applies::Shape, true),
-    f("receiveShadows", "Schattenwurf empfangen", Tab::Shape, FieldKind::Bool { default: false, always: true }, Applies::Shape, true),
-    f("nonRenderable", "Nicht darstellbar", Tab::Shape, b(false), Applies::Shape, true),
-    f("distanceBlending", "Abstandsübergang", Tab::Shape, b(true), Applies::Shape, true),
-    f("renderedInViewports", "In Ansichtsfenstern gerendert", Tab::Shape, b(true), Applies::Shape, true),
-    f("occluder", "Occluder Mesh", Tab::Shape, b(false), Applies::Shape, true),
-    f("terrainDecal", "Terrain-Decal", Tab::Shape, b(false), Applies::Shape, true),
-    f("doubleSided", "Doppelseitig", Tab::Shape, b(false), Applies::Shape, true),
-    f("materialHolder", "Material Halter", Tab::Shape, b(false), Applies::Shape, true),
-    f("buildNavMeshMask", "Build Nav Mesh Mask (Hex)", Tab::Shape, FieldKind::Hex, Applies::Shape, false),
-    f("decalLayer", "Decal Ebene", Tab::Shape, FieldKind::Num { default: Some(0.0), int: true }, Applies::Shape, false),
+    f("castsShadows", i18n::tn!("Cast Shadowmap"), Tab::Shape, FieldKind::Bool { default: false, always: true }, Applies::Shape, true),
+    f("receiveShadows", i18n::tn!("Receive shadows"), Tab::Shape, FieldKind::Bool { default: false, always: true }, Applies::Shape, true),
+    f("nonRenderable", i18n::tn!("Not renderable"), Tab::Shape, b(false), Applies::Shape, true),
+    f("distanceBlending", i18n::tn!("Distance transition"), Tab::Shape, b(true), Applies::Shape, true),
+    f("renderedInViewports", i18n::tn!("Rendered in viewports"), Tab::Shape, b(true), Applies::Shape, true),
+    f("occluder", i18n::tn!("Occluder mesh"), Tab::Shape, b(false), Applies::Shape, true),
+    f("terrainDecal", i18n::tn!("Terrain decal"), Tab::Shape, b(false), Applies::Shape, true),
+    f("doubleSided", i18n::tn!("Double sided"), Tab::Shape, b(false), Applies::Shape, true),
+    f("materialHolder", i18n::tn!("Material holder"), Tab::Shape, b(false), Applies::Shape, true),
+    f("buildNavMeshMask", i18n::tn!("Build Nav Mesh Mask (Hex)"), Tab::Shape, FieldKind::Hex, Applies::Shape, false),
+    f("decalLayer", i18n::tn!("Decal layer"), Tab::Shape, FieldKind::Num { default: Some(0.0), int: true }, Applies::Shape, false),
     // ---- Sichtbarkeit Bedingungen
-    f("minuteOfDayStart", "Minute des Tages (Start)", Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
-    f("minuteOfDayEnd", "Minute des Tages (Ende)", Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
-    f("dayOfYearStart", "Tag des Jahres (Start)", Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
-    f("dayOfYearEnd", "Tag des Jahres (Ende)", Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
-    f("weatherRequiredMask", "Wetter benötigte Maske (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
-    f("weatherPreventMask", "Wetter verhinderte Maske (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
-    f("viewerSpacialityRequiredMask", "Viewer Spaciality Required Mask (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
-    f("viewerSpacialityPreventMask", "Viewer Spaciality Prevent Mask (Hex)", Tab::Visibility, FieldKind::Hex, Applies::Any, true),
-    f("renderInvisible", "Unsichtbar darstellen", Tab::Visibility, b(false), Applies::Any, true),
-    f("visibleShaderParameter", "Sichtbare Shader Parameter", Tab::Visibility, FieldKind::Num { default: None, int: false }, Applies::Any, false),
+    f("minuteOfDayStart", i18n::tn!("Minute of day (start)"), Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
+    f("minuteOfDayEnd", i18n::tn!("Minute of day (end)"), Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
+    f("dayOfYearStart", i18n::tn!("Day of year (start)"), Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
+    f("dayOfYearEnd", i18n::tn!("Day of year (end)"), Tab::Visibility, FieldKind::Num { default: None, int: true }, Applies::Any, true),
+    f("weatherRequiredMask", i18n::tn!("Weather required mask (hex)"), Tab::Visibility, FieldKind::Hex, Applies::Any, true),
+    f("weatherPreventMask", i18n::tn!("Weather prevent mask (hex)"), Tab::Visibility, FieldKind::Hex, Applies::Any, true),
+    f("viewerSpacialityRequiredMask", i18n::tn!("Viewer Spaciality Required Mask (Hex)"), Tab::Visibility, FieldKind::Hex, Applies::Any, true),
+    f("viewerSpacialityPreventMask", i18n::tn!("Viewer Spaciality Prevent Mask (Hex)"), Tab::Visibility, FieldKind::Hex, Applies::Any, true),
+    f("renderInvisible", i18n::tn!("Render invisible"), Tab::Visibility, b(false), Applies::Any, true),
+    f("visibleShaderParameter", i18n::tn!("Visible shader parameters"), Tab::Visibility, FieldKind::Num { default: None, int: false }, Applies::Any, false),
     // ---- Rigid Body (Namen: Basegame + editor.exe; Standardwerte: GE-Panel eines neuen Rigid Body, nie im Basegame
     // geschrieben → beim Standardwert entfernt)
-    f("compound", "Verbindung", Tab::RigidBody, b(false), Applies::Group, true),
-    f("compoundChild", "Verbindungskind", Tab::RigidBody, b(false), Applies::Group, true),
-    f("collision", "Kollision", Tab::RigidBody, b(true), Applies::Group, true),
-    f("trigger", "Auslöser", Tab::RigidBody, b(false), Applies::Group, true),
-    f("collisionFilterGroup", "Kollisionsfiltergruppe (Hex)", Tab::RigidBody, FILTER, Applies::Group, false),
-    f("collisionFilterMask", "Kollisionsfiltermaske (Hex)", Tab::RigidBody, FILTER, Applies::Group, false),
-    f("restitution", "Restitution", Tab::RigidBody, num(0.0), Applies::Group, true),
-    f("staticFriction", "Statische Reibung", Tab::RigidBody, num(0.5), Applies::Group, true),
-    f("dynamicFriction", "Gleitreibung", Tab::RigidBody, num(0.5), Applies::Group, true),
-    f("linearDamping", "Linear Damping", Tab::RigidBody, num(0.0), Applies::Group, true),
-    f("angularDamping", "Angular Damping", Tab::RigidBody, num(0.01), Applies::Group, false),
-    f("density", "Dichte", Tab::RigidBody, num(1.0), Applies::Group, true),
-    f("solverIterationCount", "Solver Iterations", Tab::RigidBody, FieldKind::Num { default: Some(4.0), int: true }, Applies::Group, false),
+    f("compound", i18n::tn!("Compound"), Tab::RigidBody, b(false), Applies::Group, true),
+    f("compoundChild", i18n::tn!("Compound child"), Tab::RigidBody, b(false), Applies::Group, true),
+    f("collision", i18n::tn!("Collision"), Tab::RigidBody, b(true), Applies::Group, true),
+    f("trigger", i18n::tn!("Trigger##physics"), Tab::RigidBody, b(false), Applies::Group, true),
+    f("collisionFilterGroup", i18n::tn!("Collision filter group (hex)"), Tab::RigidBody, FILTER, Applies::Group, false),
+    f("collisionFilterMask", i18n::tn!("Collision filter mask (hex)"), Tab::RigidBody, FILTER, Applies::Group, false),
+    f("restitution", i18n::tn!("Restitution"), Tab::RigidBody, num(0.0), Applies::Group, true),
+    f("staticFriction", i18n::tn!("Static friction"), Tab::RigidBody, num(0.5), Applies::Group, true),
+    f("dynamicFriction", i18n::tn!("Dynamic friction"), Tab::RigidBody, num(0.5), Applies::Group, true),
+    f("linearDamping", i18n::tn!("Linear Damping"), Tab::RigidBody, num(0.0), Applies::Group, true),
+    f("angularDamping", i18n::tn!("Angular Damping"), Tab::RigidBody, num(0.01), Applies::Group, false),
+    f("density", i18n::tn!("Density"), Tab::RigidBody, num(1.0), Applies::Group, true),
+    f("solverIterationCount", i18n::tn!("Solver Iterations"), Tab::RigidBody, FieldKind::Num { default: Some(4.0), int: true }, Applies::Group, false),
     // ---- Licht (Namen: mapUS, Basegame, editor.exe; Standardwerte: GE 10.0.14 „Erstellen → Licht“, samples/lichter.i3d)
-    f("type", "Typ", Tab::Light, FieldKind::Choice { options: LIGHT_TYPES, default: "point" }, Applies::Light, true),
-    f("emitDiffuse", "Diffuse", Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
-    f("emitSpecular", "Specular", Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
-    f("scattering", "Lichtstreuung", Tab::Light, b(false), Applies::Light, true),
-    f("scatteringIntensity", "Intensität der Streuung", Tab::Light, light_num(1.0), Applies::Light, false),
-    f("scatteringConeAngle", "Winkel des Streukegels", Tab::Light, light_num(0.0), Applies::Light, false),
-    f("range", "Reichweite", Tab::Light, light_num(LIGHT_RANGE as f64), Applies::Light, true),
-    f("color", "Farbe", Tab::Light, FieldKind::Color { default: [1.0, 1.0, 1.0] }, Applies::Light, true),
-    f("coneAngle", "Kegelwinkel", Tab::Light, light_num(LIGHT_CONE_ANGLE as f64), Applies::Light, true),
-    f("iesProfileFileId", "IES Profil (Datei-ID)", Tab::Light, FieldKind::Num { default: None, int: true }, Applies::Light, false),
-    f("dropOff", "Abfallen", Tab::Light, light_num(5.0), Applies::Light, true),
-    f("castShadowMap", "Cast Shadow Map", Tab::Light, b(false), Applies::Light, true),
-    f("depthMapBias", "Schattenkarte Bias", Tab::Light, light_num(0.0012), Applies::Light, true),
-    f("depthMapSlopeScaleBias", "Shadow Map Slope Scale Bias", Tab::Light, light_num(2.0), Applies::Light, true),
-    f("depthMapSlopeClamp", "Shadow Map Slope Clamp", Tab::Light, light_num(0.0005), Applies::Light, true),
-    f("depthMapResolution", "Shadow Map Auflösung", Tab::Light, FieldKind::Choice { options: SHADOW_MAP_RESOLUTIONS, default: "1024" }, Applies::Light, true),
-    f("shadowFarDistance", "Schatten Fernabstand", Tab::Light, light_num(1000.0), Applies::Light, true),
-    f("shadowExtrusionDistance", "Schattenextrusionsabstand", Tab::Light, light_num(200.0), Applies::Light, true),
-    f("numShadowMapSplits", "Shadow Map Num Splits", Tab::Light, FieldKind::NumAlways { default: 1.0, int: true }, Applies::Light, true),
-    f("shadowMapSplitDistancesParameter", "Auto Split Distance Parameter", Tab::Light, light_num(0.9), Applies::Light, true),
-    f("lastShadowMapSplitBboxMin", "Fixed Bbox Min (x,y,z)", Tab::Light, FieldKind::Text, Applies::Light, true),
-    f("lastShadowMapSplitBboxMax", "Fixed Bbox Max (x,y,z)", Tab::Light, FieldKind::Text, Applies::Light, true),
-    f("softShadowsLightSize", "Weiche Schatten Licht Größe", Tab::Light, light_num(0.5), Applies::Light, true),
-    f("softShadowsLightDistance", "Weiche Schatten Lichtabstand", Tab::Light, light_num(15.0), Applies::Light, true),
-    f("softShadowsDepthBiasFactor", "Weiche Schatten Tiefenverzerrungsfaktor", Tab::Light, light_num(1.0), Applies::Light, true),
-    f("softShadowsMaxPenumbraSize", "Weiche Schatten Maximale Größe des Halbschattens", Tab::Light, light_num(0.5), Applies::Light, true),
+    f("type", i18n::tn!("Type"), Tab::Light, FieldKind::Choice { options: LIGHT_TYPES, default: "point" }, Applies::Light, true),
+    f("emitDiffuse", i18n::tn!("Diffuse"), Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
+    f("emitSpecular", i18n::tn!("Specular"), Tab::Light, FieldKind::Bool { default: true, always: true }, Applies::Light, true),
+    f("scattering", i18n::tn!("Light scattering"), Tab::Light, b(false), Applies::Light, true),
+    f("scatteringIntensity", i18n::tn!("Scattering intensity"), Tab::Light, light_num(1.0), Applies::Light, false),
+    f("scatteringConeAngle", i18n::tn!("Scattering cone angle"), Tab::Light, light_num(0.0), Applies::Light, false),
+    f("range", i18n::tn!("Range"), Tab::Light, light_num(LIGHT_RANGE as f64), Applies::Light, true),
+    f("color", i18n::tn!("Color"), Tab::Light, FieldKind::Color { default: [1.0, 1.0, 1.0] }, Applies::Light, true),
+    f("coneAngle", i18n::tn!("Cone angle"), Tab::Light, light_num(LIGHT_CONE_ANGLE as f64), Applies::Light, true),
+    f("iesProfileFileId", i18n::tn!("IES profile (file ID)"), Tab::Light, FieldKind::Num { default: None, int: true }, Applies::Light, false),
+    f("dropOff", i18n::tn!("Drop off"), Tab::Light, light_num(5.0), Applies::Light, true),
+    f("castShadowMap", i18n::tn!("Cast Shadow Map"), Tab::Light, b(false), Applies::Light, true),
+    f("depthMapBias", i18n::tn!("Shadow map bias"), Tab::Light, light_num(0.0012), Applies::Light, true),
+    f("depthMapSlopeScaleBias", i18n::tn!("Shadow Map Slope Scale Bias"), Tab::Light, light_num(2.0), Applies::Light, true),
+    f("depthMapSlopeClamp", i18n::tn!("Shadow Map Slope Clamp"), Tab::Light, light_num(0.0005), Applies::Light, true),
+    f("depthMapResolution", i18n::tn!("Shadow map resolution"), Tab::Light, FieldKind::Choice { options: SHADOW_MAP_RESOLUTIONS, default: "1024" }, Applies::Light, true),
+    f("shadowFarDistance", i18n::tn!("Shadow far distance"), Tab::Light, light_num(1000.0), Applies::Light, true),
+    f("shadowExtrusionDistance", i18n::tn!("Shadow extrusion distance"), Tab::Light, light_num(200.0), Applies::Light, true),
+    f("numShadowMapSplits", i18n::tn!("Shadow Map Num Splits"), Tab::Light, FieldKind::NumAlways { default: 1.0, int: true }, Applies::Light, true),
+    f("shadowMapSplitDistancesParameter", i18n::tn!("Auto Split Distance Parameter"), Tab::Light, light_num(0.9), Applies::Light, true),
+    f("lastShadowMapSplitBboxMin", i18n::tn!("Fixed Bbox Min (x,y,z)"), Tab::Light, FieldKind::Text, Applies::Light, true),
+    f("lastShadowMapSplitBboxMax", i18n::tn!("Fixed Bbox Max (x,y,z)"), Tab::Light, FieldKind::Text, Applies::Light, true),
+    f("softShadowsLightSize", i18n::tn!("Soft shadows light size"), Tab::Light, light_num(0.5), Applies::Light, true),
+    f("softShadowsLightDistance", i18n::tn!("Soft shadows light distance"), Tab::Light, light_num(15.0), Applies::Light, true),
+    f("softShadowsDepthBiasFactor", i18n::tn!("Soft shadows depth bias factor"), Tab::Light, light_num(1.0), Applies::Light, true),
+    f("softShadowsMaxPenumbraSize", i18n::tn!("Soft shadows max penumbra size"), Tab::Light, light_num(0.5), Applies::Light, true),
     // ---- Höhenmanipulator (T27)
-    f("noiseSeed", "Rauschen Startwert", Tab::HeightManipulator, FieldKind::NumAlways { default: 1.0, int: true }, Applies::HeightManipulator, true),
-    f("noiseFrequency", "Rauschen Frequenz", Tab::HeightManipulator, light_num(0.25), Applies::HeightManipulator, true),
-    f("noisePersistence", "Rauschen Persistenz", Tab::HeightManipulator, light_num(0.6), Applies::HeightManipulator, true),
-    f("noiseOctave", "Rauschen Oktaven", Tab::HeightManipulator, FieldKind::NumAlways { default: 8.0, int: true }, Applies::HeightManipulator, true),
-    f("falloff", "Randabfall", Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
-    f("falloffEdge", "Randabfall Kantengewicht", Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
+    f("noiseSeed", i18n::tn!("Noise seed"), Tab::HeightManipulator, FieldKind::NumAlways { default: 1.0, int: true }, Applies::HeightManipulator, true),
+    f("noiseFrequency", i18n::tn!("Noise frequency"), Tab::HeightManipulator, light_num(0.25), Applies::HeightManipulator, true),
+    f("noisePersistence", i18n::tn!("Noise persistence"), Tab::HeightManipulator, light_num(0.6), Applies::HeightManipulator, true),
+    f("noiseOctave", i18n::tn!("Noise octaves"), Tab::HeightManipulator, FieldKind::NumAlways { default: 8.0, int: true }, Applies::HeightManipulator, true),
+    f("falloff", i18n::tn!("Edge falloff"), Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
+    f("falloffEdge", i18n::tn!("Edge falloff border weight"), Tab::HeightManipulator, light_num(0.0), Applies::HeightManipulator, true),
 ];
 
 /// Attributes GE writes only for one light type (`coneAngle`/`dropOff` on spots, the split parameters on directional
@@ -345,10 +345,10 @@ impl RigidBody {
 
     pub fn label(self) -> &'static str {
         match self {
-            RigidBody::None => "Keiner",
-            RigidBody::Static => "Statisch",
-            RigidBody::Dynamic => "Dynamisch",
-            RigidBody::Kinematic => "Kinematisch",
+            RigidBody::None => t!("None##marker"),
+            RigidBody::Static => t!("Static"),
+            RigidBody::Dynamic => t!("Dynamic"),
+            RigidBody::Kinematic => t!("Kinematic"),
         }
     }
 
@@ -448,7 +448,7 @@ impl MapDocument {
                 edits.push(Command::SetAttribute { node, name: name.to_string(), value });
             }
         }
-        self.execute_all("Lichttyp", edits).map(|_| ())
+        self.execute_all(t!("Light type"), edits).map(|_| ())
     }
 
     /// Command that writes `value` (default → removes the attribute, like GE).
@@ -527,7 +527,7 @@ impl MapDocument {
         } else if self.rigid_body(node) == RigidBody::None {
             cmds.push(Command::SetAttribute { node, name: "static".into(), value: Some("true".into()) });
         }
-        self.execute_all("Verbindungskind", cmds).map(|_| ())
+        self.execute_all(t!("Compound child"), cmds).map(|_| ())
     }
 
     /// Collision filter group and mask together (preset, bit dialog); defaults remove the attributes.
@@ -546,7 +546,7 @@ impl MapDocument {
         if cmds.is_empty() {
             return Ok(());
         }
-        self.execute_all("Kollisionsfilter", cmds).map(|_| ())
+        self.execute_all(t!("Collision filter"), cmds).map(|_| ())
     }
 
     /// Volume and center of mass of the node's mesh in local space (scale applied), via the divergence theorem
@@ -649,7 +649,7 @@ impl MapDocument {
                 cmds.push(Command::SetAttribute { node, name: "static".into(), value: Some("true".into()) });
             }
         }
-        self.execute_all("Rigid Body", cmds).map(|_| ())
+        self.execute_all(t!("Rigid Body"), cmds).map(|_| ())
     }
 
     /// "Parent verwenden": node has no own visibility condition attribute [H].
@@ -664,7 +664,7 @@ impl MapDocument {
             .filter(|a| self.document().get_raw(node, a).is_some())
             .map(|a| Command::SetAttribute { node, name: (*a).into(), value: None })
             .collect();
-        self.execute_all("Sichtbarkeitsbedingung", cmds).map(|_| ())
+        self.execute_all(t!("Visibility condition"), cmds).map(|_| ())
     }
 
     // ------------------------------------------------------------------ user attributes
@@ -727,12 +727,12 @@ impl MapDocument {
 
     /// Add or change a user attribute (one undo step), see [`edit_user_attributes`](Self::edit_user_attributes).
     pub fn set_user_attribute(&mut self, node: NodeId, name: &str, kind: &str, value: &str) -> Result<(), SceneError> {
-        self.edit_user_attributes("Benutzerattribut", &[UserAttrEdit { node, name: name.into(), value: Some((kind.into(), value.into())) }])
+        self.edit_user_attributes(t!("User attribute"), &[UserAttrEdit { node, name: name.into(), value: Some((kind.into(), value.into())) }])
     }
 
     /// Remove a user attribute (and the then empty `<UserAttribute>`), one undo step.
     pub fn remove_user_attribute(&mut self, node: NodeId, name: &str) -> Result<(), SceneError> {
-        self.edit_user_attributes("Benutzerattribut entfernen", &[UserAttrEdit { node, name: name.into(), value: None }])
+        self.edit_user_attributes(t!("Remove user attribute"), &[UserAttrEdit { node, name: name.into(), value: None }])
     }
 
     /// Add, change and remove user attributes of any number of nodes in one edit. Creates `<UserAttributes>` (end of the
@@ -746,12 +746,12 @@ impl MapDocument {
         let mut structural = false;
         for e in edits {
             if self.kind(e.node) == NodeKind::ReferenceNode {
-                return Err(SceneError::Invalid("Benutzerattribute einer Referenz sind gesperrt".into()));
+                return Err(SceneError::Invalid(t!("User attributes of a reference are locked").into()));
             }
             if e.name.trim().is_empty() {
-                return Err(SceneError::Invalid("empty user attribute name".into()));
+                return Err(SceneError::Invalid(t!("empty user attribute name").into()));
             }
-            let id = self.node_id_attr(e.node).ok_or_else(|| SceneError::Invalid("node has no nodeId".into()))?;
+            let id = self.node_id_attr(e.node).ok_or_else(|| SceneError::Invalid(t!("node has no nodeId").into()))?;
             let element = index.get(&id).copied();
             let old = element.and_then(|el| find_user_attribute(self.document(), el, &e.name));
             match (old, &e.value) {
@@ -760,7 +760,7 @@ impl MapDocument {
                         set.push(Command::SetAttribute { node, name: name.into(), value: Some(value.clone()) });
                     }
                 }
-                (None, None) => return Err(SceneError::Invalid(format!("no user attribute {:?}", e.name))),
+                (None, None) => return Err(SceneError::Invalid(t!("no user attribute {:?}", e.name))),
                 _ => structural = true,
             }
             nodes.entry(id).or_insert((element, Vec::new())).1.push(e);

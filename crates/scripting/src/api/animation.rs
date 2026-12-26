@@ -9,20 +9,20 @@ use super::*;
 
 fn clip_ref(c: &mut Context<'_>, clip: &str, set: Option<&str>) -> PyResult<ClipRef> {
     let a = c.map.open_animation().map_err(err)?;
-    a.and_then(|a| ClipRef::find(a, clip, set)).ok_or_else(|| PyValueError::new_err(format!("Clip „{clip}“ gibt es nicht")))
+    a.and_then(|a| ClipRef::find(a, clip, set)).ok_or_else(|| PyValueError::new_err(format!("Clip “{clip}” does not exist")))
 }
 
 /// nodeId des Nodes und seine Spur im Clip.
 fn track<'a>(c: &'a Context<'_>, at: ClipRef, n: NodeId) -> PyResult<(u32, &'a Track)> {
     let id = c.map.node_id_attr(n);
     let clip = c.map.animation().and_then(|a| at.get(a));
-    id.and_then(|id| Some((id, clip?.track(id)?))).ok_or_else(|| PyValueError::new_err(format!("{} hat keine Keyframes in diesem Clip", c.map.name(n))))
+    id.and_then(|id| Some((id, clip?.track(id)?))).ok_or_else(|| PyValueError::new_err(format!("{} has no keyframes in this clip", c.map.name(n))))
 }
 
 /// Index des Keys bei `time`, auf 0,01 ms genau (Dateien enthalten Drittel-Millisekunden).
 fn key_at(t: &Track, time: f32) -> PyResult<usize> {
     let near = |k: &scene::animation::anim::Key| (k.time - time).abs() <= 0.01f32.max(time.abs() * 1e-6);
-    t.keys.iter().position(near).ok_or_else(|| PyValueError::new_err(format!("Kein Keyframe bei {time} ms")))
+    t.keys.iter().position(near).ok_or_else(|| PyValueError::new_err(format!("No keyframe at {time} ms")))
 }
 
 /// Alle Clips als `(Set, Clip, Dauer)`.
@@ -58,7 +58,7 @@ fn set_animation_clip_duration(clip: &str, duration: f32, set: Option<&str>) -> 
     ctx(|c| {
         let at = clip_ref(c, clip, set)?;
         c.map
-            .edit_clip(at, "Clip-Dauer", |c| {
+            .edit_clip(at, t!("Clip duration"), |c| {
                 c.duration = duration;
                 Ok(())
             })
@@ -140,7 +140,7 @@ fn move_keyframe(clip: &str, n: usize, time: f32, newTime: f32, set: Option<&str
         let n = node(c, n)?;
         let (id, t) = track(c, at, n)?;
         let i = key_at(t, time)?;
-        c.map.edit_clip(at, "Keyframe verschieben", |c| Ok(c.track_mut(id).expect("gefunden").move_key(i, newTime).map(|_| ())?)).map_err(err)
+        c.map.edit_clip(at, t!("Move keyframe"), |c| Ok(c.track_mut(id).expect("gefunden").move_key(i, newTime).map(|_| ())?)).map_err(err)
     })
 }
 
@@ -154,7 +154,7 @@ fn delete_keyframe(clip: &str, n: usize, time: Option<f32>, set: Option<&str>) -
         let (id, t) = track(c, at, n)?;
         let index = time.map(|time| key_at(t, time)).transpose()?;
         c.map
-            .edit_clip(at, "Keyframe löschen", |c| {
+            .edit_clip(at, t!("Delete keyframe"), |c| {
                 match index {
                     Some(i) => c.remove_key(id, i).map(|_| ())?,
                     None => c.tracks.retain(|t| t.node_id != id),

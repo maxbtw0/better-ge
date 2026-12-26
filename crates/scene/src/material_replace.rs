@@ -212,18 +212,18 @@ impl MapDocument {
     /// `take_slot`: Slot-Namen des neuen Materials übernehmen, wenn es einen hat.
     pub fn replace_subset_material(&mut self, owner: NodeId, index: usize, into: u32, take_slot: bool) -> Result<()> {
         if self.material(into).is_none() {
-            return Err(SceneError::Invalid(format!("materialId {into} fehlt")));
+            return Err(SceneError::Invalid(t!("materialId {into} missing")));
         }
-        let list = self.attr(owner, "materialIds").ok_or_else(|| SceneError::Invalid(format!("{} hat keine Materialien", self.name(owner))))?;
+        let list = self.attr(owner, "materialIds").ok_or_else(|| SceneError::Invalid(t!("{} has no materials", self.name(owner))))?;
         match i3dxml::id_list(&list).nth(index) {
-            None => return Err(SceneError::Invalid(format!("{} hat kein Material {index}", self.name(owner)))),
+            None => return Err(SceneError::Invalid(t!("{} has no material {index}", self.name(owner)))),
             Some(id) if id == Some(into) => return Ok(()),
             Some(_) => {}
         }
         let ids = i3dxml::map_id_list(&list, |i, id| if i == index { Some(into) } else { id });
         let slot = if take_slot { self.slot_name_of_material(into) } else { None };
         let shape = self.shape_id(owner);
-        self.with_transaction("Material ersetzen", |m| {
+        self.with_transaction(t!("Replace material"), |m| {
             m.execute(Command::SetAttribute { node: owner, name: "materialIds".into(), value: Some(ids) })?;
             match shape {
                 Some(shape) => m.take_slot_name(&[(shape, index)], slot.as_deref()),
@@ -246,7 +246,7 @@ impl MapDocument {
                 }
             }
             if map.contains_key(&to) {
-                return Err(SceneError::Invalid("Materialien ersetzen sich gegenseitig".into()));
+                return Err(SceneError::Invalid(t!("Materials replace each other").into()));
             }
             if from != to && !resolved.contains(&(from, to)) {
                 resolved.push((from, to));
@@ -255,7 +255,7 @@ impl MapDocument {
         if resolved.is_empty() {
             return Ok(0);
         }
-        self.with_transaction(if resolved.len() == 1 { "Material ersetzen" } else { "Materialien ersetzen" }, |m| {
+        self.with_transaction(if resolved.len() == 1 { t!("Replace material") } else { t!("Replace materials") }, |m| {
             let subsets = if take_slots { m.subsets_by_material() } else { HashMap::new() };
             let mut names = Vec::new();
             for (from, to) in &resolved {
@@ -263,7 +263,7 @@ impl MapDocument {
                     names.push((old, m.most_used_slot_name(new)));
                 }
             }
-            let n = m.redirect_materials("Materialien ersetzen", &resolved.iter().copied().collect())?;
+            let n = m.redirect_materials(t!("Replace materials"), &resolved.iter().copied().collect())?;
             for (subsets, slot) in names {
                 m.take_slot_name(subsets, slot.as_deref())?;
             }
@@ -276,13 +276,13 @@ impl MapDocument {
         let usage = self.material_usage();
         let mut nodes = Vec::new();
         for id in material_ids {
-            let m = self.material(*id).ok_or_else(|| SceneError::Invalid(format!("materialId {id} fehlt")))?;
+            let m = self.material(*id).ok_or_else(|| SceneError::Invalid(t!("materialId {id} missing")))?;
             if !usage.users(*id).is_empty() {
-                return Err(SceneError::Invalid(format!("Material „{}“ wird noch benutzt", m.name)));
+                return Err(SceneError::Invalid(t!("Material “{}” is still in use", m.name)));
             }
             nodes.push(m.node);
         }
-        let label = if nodes.len() == 1 { "Material löschen" } else { "Materialien löschen" };
+        let label = if nodes.len() == 1 { t!("Delete material") } else { t!("Delete materials") };
         self.with_transaction(label, |m| {
             m.execute(Command::DeleteNodes { nodes })?;
             Ok(())

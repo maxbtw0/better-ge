@@ -36,7 +36,15 @@ VIAddVersionKey /LANG=0 "LegalCopyright" ""
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+; NSIS nimmt die Sprache von Windows, sonst die erste.
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "German"
+LangString STILL_RUNNING ${LANG_ENGLISH} "${APP} is still running. Please close it and try again."
+LangString STILL_RUNNING ${LANG_GERMAN} "${APP} läuft noch. Bitte schließen und wiederholen."
+LangString NEEDS_X64 ${LANG_ENGLISH} "${APP} requires 64-bit Windows."
+LangString NEEDS_X64 ${LANG_GERMAN} "${APP} benötigt ein 64-Bit-Windows."
+LangString DESKTOP_SHORTCUT ${LANG_ENGLISH} "Desktop shortcut"
+LangString DESKTOP_SHORTCUT ${LANG_GERMAN} "Desktop-Verknüpfung"
 
 ; Läuft die EXE noch, lässt sie sich nicht zum Schreiben öffnen. Still (/S): Abbruch mit Exitcode 2.
 !macro CheckNotRunning
@@ -48,7 +56,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" ""
         FileClose $0
         ${ExitDo}
       ${EndIf}
-      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APP} läuft noch. Bitte schließen und wiederholen." /SD IDCANCEL IDCANCEL`
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(STILL_RUNNING)" /SD IDCANCEL IDCANCEL`
         SetErrorLevel 2
         Quit
       ${EndIf}
@@ -58,7 +66,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" ""
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "${APP} benötigt ein 64-Bit-Windows." /SD IDOK
+    MessageBox MB_ICONSTOP "$(NEEDS_X64)" /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
@@ -87,7 +95,7 @@ Section "${APP}" SecApp
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
-Section "Desktop-Verknüpfung" SecDesktop
+Section "$(DESKTOP_SHORTCUT)" SecDesktop
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\betterGE.exe"
 SectionEnd
 

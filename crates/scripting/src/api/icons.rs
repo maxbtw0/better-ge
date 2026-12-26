@@ -47,14 +47,14 @@ fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::colle
     ctx(|c| {
         let xml = xml.map(|x| c.map.resolve_path(x));
         if let Some(x) = xml.as_ref().filter(|x| !x.is_file()) {
-            return Err(PyValueError::new_err(format!("{} fehlt", x.display())));
+            return Err(PyValueError::new_err(format!("{} missing", x.display())));
         }
         if [fold, pipe].into_iter().flatten().any(|v| !(0.0..=1.0).contains(&v)) {
-            return Err(PyValueError::new_err("fold und pipe liegen zwischen 0 und 1"));
+            return Err(PyValueError::new_err("fold and pipe are between 0 and 1"));
         }
         let configs: Vec<_> = configs.unwrap_or_default().into_iter().collect();
         if configs.iter().any(|c| c.1 == 0) {
-            return Err(PyValueError::new_err("Varianten zählen ab 1"));
+            return Err(PyValueError::new_err("Variants count from 1"));
         }
         PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, brand, tire, fold, pipe }));
         Ok(())
@@ -65,7 +65,7 @@ fn kind_of(kind: &str) -> PyResult<IconKind> {
     match kind {
         "store" => Ok(IconKind::Store),
         "mod" => Ok(IconKind::Mod),
-        _ => Err(PyValueError::new_err("kind: store oder mod")),
+        _ => Err(PyValueError::new_err("kind: store or mod")),
     }
 }
 
@@ -95,10 +95,10 @@ fn apply(o: &mut IconOptions, c: &Context<'_>, options: &Bound<'_, PyDict>) -> P
                 } else if let Ok(file) = v.extract::<String>() {
                     Backdrop::Image(c.map.resolve_path(&file))
                 } else {
-                    return Err(PyValueError::new_err("background: None, (r, g, b) von 0 bis 255 oder eine Bilddatei"));
+                    return Err(PyValueError::new_err("background: None, (r, g, b) from 0 to 255 or an image file"));
                 }
             }
-            _ => return Err(PyValueError::new_err(format!("Unbekannte Option: {key}"))),
+            _ => return Err(PyValueError::new_err(format!("Unknown option: {key}"))),
         }
     }
     Ok(())
@@ -118,7 +118,7 @@ fn renderIcon(path: &str, nodes: Option<OneOrMany>, kind: &str, overwrite: bool,
         (o.dds, o.png) = match ext.as_str() {
             "dds" => (true, false),
             "png" => (false, true),
-            _ => return Err(PyValueError::new_err("path endet auf .dds oder .png")),
+            _ => return Err(PyValueError::new_err("path ends with .dds or .png")),
         };
         icon::check_target(&file, c.map.path_config(), overwrite).map_err(err)?;
         let nodes = match nodes {

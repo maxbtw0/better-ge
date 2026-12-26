@@ -237,7 +237,7 @@ impl SplineViewState {
                     }
                     match apply_drag(&mut o.map, d, target) {
                         Ok(()) => roads.point_step(&mut o.map, d.handle, PointStep::Moved),
-                        Err(e) => tracing::error!("Spline-Punkt verschieben: {e}"),
+                        Err(e) => tracing::error!("{}", t!("Move spline point: {e}")),
                     }
                 }
             }
@@ -263,7 +263,7 @@ impl SplineViewState {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         if pressed {
             let sv = views.iter().find(|v| v.node == h.node).expect("aus views");
-            o.map.begin_transaction("Spline-Punkt verschieben");
+            o.map.begin_transaction(t!("Move spline point"));
             self.drag = Some(PointDrag::begin(h, sv.point(h), shift, view, p, sv.world));
         }
         true

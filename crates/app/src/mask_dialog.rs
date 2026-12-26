@@ -12,7 +12,7 @@ use crate::theme::Theme;
 
 /// Der GE nutzt für Navigationsmeshes nur die unteren acht Bits.
 pub const NAV_MESH_BITS: u32 = 0xff;
-pub const NAV_MESH_PRESETS: &[(&str, u32)] = &[("Alle (ff)", 0xff), ("Basegame-Ställe (fe)", BASEGAME_MASK)];
+pub const NAV_MESH_PRESETS: &[(&str, u32)] = &[(i18n::tn!("All (ff)"), 0xff), (i18n::tn!("Base game barns (fe)"), BASEGAME_MASK)];
 
 const LABEL: f32 = 110.0;
 
@@ -36,7 +36,7 @@ impl MaskDialog {
     }
 
     pub fn nav_mesh(value: u32) -> Self {
-        Self { presets: NAV_MESH_PRESETS, ..Self::new("Shape Build Nav Mesh Mask", value, NAV_MESH_BITS) }
+        Self { presets: NAV_MESH_PRESETS, ..Self::new(t!("Shape Build Nav Mesh Mask"), value, NAV_MESH_BITS) }
     }
 
     /// `None` solange offen, danach `Some(neuer Wert)` oder `Some(None)` bei Abbruch. Mit `names` stehen die
@@ -48,10 +48,10 @@ impl MaskDialog {
         let (_, dismissed) = dialog(ctx, "bit-mask", &self.title.clone(), size, &mut pos, Kind::Modal { dim: false }, theme, |ui| {
             egui::Panel::bottom("bit-mask-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Alle entfernen").clicked() {
+                    if ui.button(t!("Remove all")).clicked() {
                         self.value = 0;
                     }
-                    if ui.button("Alle einstellen").clicked() {
+                    if ui.button(t!("Set all")).clicked() {
                         self.value = self.usable;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -59,7 +59,7 @@ impl MaskDialog {
                         if ui.add(theme.primary_button("OK").min_size(size)).clicked() {
                             result = Some(Some(self.value));
                         }
-                        if ui.add(egui::Button::new("Abbrechen").min_size(size)).clicked() {
+                        if ui.add(egui::Button::new(t!("Cancel")).min_size(size)).clicked() {
                             result = Some(None);
                         }
                     });
@@ -92,11 +92,11 @@ impl MaskDialog {
     }
 
     fn preset_row(&mut self, ui: &mut egui::Ui) {
-        let current = self.presets.iter().find(|p| p.1 == self.value).map_or("Eigene", |p| p.0);
-        form_row(ui, LABEL, "Vorlage", "Die Bits haben keine feste Bedeutung. Ein Shape zählt, wenn es mit der Maske im Erstellen-Fenster mindestens ein Bit teilt.", |ui| {
+        let current = self.presets.iter().find(|p| p.1 == self.value).map_or(t!("Custom"), |p| i18n::tr(p.0));
+        form_row(ui, LABEL, t!("Template"), t!("The bits have no fixed meaning. A shape counts if it shares at least one bit with the mask in the create window."), |ui| {
             egui::ComboBox::from_id_salt("mask-preset").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
                 for &(label, value) in self.presets {
-                    ui.selectable_value(&mut self.value, value, label);
+                    ui.selectable_value(&mut self.value, value, i18n::tr(label));
                 }
             });
         });
@@ -131,13 +131,13 @@ impl MaskDialog {
 
     fn numbers(&mut self, ui: &mut egui::Ui) {
         let v = self.value;
-        for (label, text, radix) in [("Bit Mask (Bin)", format!("{v:032b}"), 2), ("Bit Mask (Hex)", format!("{v:x}"), 16), ("Bit Mask (Dec)", v.to_string(), 10)] {
+        for (label, text, radix) in [(t!("Bit Mask (Bin)"), format!("{v:032b}"), 2), (t!("Bit Mask (Hex)"), format!("{v:x}"), 16), (t!("Bit Mask (Dec)"), v.to_string(), 10)] {
             form_row(ui, LABEL, label, "", |ui| {
                 let Some(new) = commit_edit(ui, ui.id().with(("mask-num", label, v)), &text, f32::INFINITY) else { return };
                 let t = new.trim();
                 match if radix == 16 { parse_hex_input(t) } else { u32::from_str_radix(t, radix).ok() } {
                     Some(n) => self.value = n & self.usable,
-                    None => tracing::warn!("{label}: ungültig: {t:?}"),
+                    None => tracing::warn!("{}", t!("{label}: invalid: {t:?}")),
                 }
             });
         }

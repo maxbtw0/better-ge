@@ -149,7 +149,7 @@ impl Reader<'_> {
             self.problem(p, module, severity);
         }
         if self.out.len() == before {
-            self.push(module, severity, "Nicht bestanden, Einzelheiten stehen im Bericht".into(), None);
+            self.push(module, severity, t!("Not passed, details are in the report").into(), None);
         }
     }
 }
@@ -171,7 +171,7 @@ pub fn read_report(path: &Path, root: &Path) -> Result<Vec<ReportEntry>> {
         }
     }
     if groups == 0 {
-        return Err(SceneError::Invalid("unbekannter Aufbau des Berichts".into()));
+        return Err(SceneError::Invalid(t!("unknown structure of the report").into()));
     }
     let mut modules: Vec<String> = Vec::new();
     for e in &r.out {
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn a_failed_group_is_never_dropped_and_an_unknown_layout_is_an_error() {
         let got = read("bare", "<testResult><results><moduleResults><testGroup name=\"MapCheck\" passed=\"False\"><!--nichts--></testGroup><testGroup name=\"SlotCheck\" passed=\"True\"/></moduleResults></results></testResult>").unwrap();
-        assert_eq!(got, [("MapCheck".to_string(), Error, "Nicht bestanden, Einzelheiten stehen im Bericht".to_string(), None)]);
+        assert_eq!(got, [("MapCheck".to_string(), Error, "Not passed, details are in the report".to_string(), None)]);
         assert!(read("other", "<r><error>kaputt</error></r>").is_err());
     }
 

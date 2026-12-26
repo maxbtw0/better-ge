@@ -62,7 +62,7 @@ pub fn ui(
 ) {
     let before = st.cfg.clone();
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     header(ui, st, o, theme, keys);
@@ -82,8 +82,7 @@ pub fn ui(
         }
         ui.add_space(6.0);
         ui.label(
-            RichText::new(format!(
-                "LMT/MMT/RMT malen · Alt halten = Kamera · Strg+Mausrad = Größe · {} = Wert unter dem Pinsel übernehmen · ein Strich = ein Undo-Schritt ({}), {} speichert.",
+            RichText::new(t!("LMB/MMB/RMB paint · hold Alt = camera · Ctrl+mouse wheel = size · {} = pick value under the brush · one stroke = one undo step ({}), {} saves.",
                 keys.text(Command::BrushPick),
                 keys.text(Command::Undo),
                 keys.text(Command::Save)
@@ -109,14 +108,14 @@ fn header(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap, theme: &Theme, ke
         }
     });
     ui.horizontal_wrapped(|ui| {
-        let (icon, text) = if st.active { (icons::PAINT_BRUSH_BROAD, "Pinsel aktiv") } else { (icons::CURSOR, "Pinsel aus (Auswählen)") };
-        if ui.add(egui::Button::selectable(st.active, format!("{icon} {text}"))).on_hover_text("Malmodus im Viewport ein-/ausschalten (auch über die Werkzeugleiste)").clicked() {
+        let (icon, text) = if st.active { (icons::PAINT_BRUSH_BROAD, t!("Brush active")) } else { (icons::CURSOR, t!("Brush off (select)")) };
+        if ui.add(egui::Button::selectable(st.active, format!("{icon} {text}"))).on_hover_text(t!("Turn paint mode in the viewport on/off (also via the toolbar)")).clicked() {
             st.active = !st.active;
         }
         if o.terrain.is_none() {
-            ui.label(RichText::new("Die Map hat kein Terrain.").color(c(theme.error)));
+            ui.label(RichText::new(t!("The map has no terrain.")).color(c(theme.error)));
         } else if st.cfg.tab == BrushTab::Texture && o.map.terrain_weights().is_none() {
-            ui.label(RichText::new("Textur-Weights werden noch geladen …").weak());
+            ui.label(RichText::new(t!("Texture weights are still loading …")).weak());
         }
     });
     st.message.show(ui, theme);
@@ -129,17 +128,17 @@ fn c(rgb: crate::theme::Rgb) -> egui::Color32 {
 
 /// Abschnitt „Pinsel“: in jedem Reiter gleich aufgebaut und mit denselben Werten; die Höhe ergänzt die Deckkraft.
 fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
-    const BUTTONS: [&str; 3] = ["LMT", "MMT", "RMT"];
+    let buttons = [t!("LMB"), t!("MMB"), t!("RMB")];
     let presets: Vec<String> = st.cfg.presets.iter().map(|p| p.name.clone()).collect();
     let mut load: Option<String> = None;
     let mut save = false;
     let mut delete = false;
     let mut create: Option<String> = None;
-    section(ui, "brush", "Pinsel", true, |ui| {
+    section(ui, "brush", t!("Brush"), true, |ui| {
         let pen = &mut st.cfg.pen;
-        row(ui, "Größe", "Radius in m (Strg+Mausrad im Viewport)", |ui| slider(ui, &mut pen.size, 0.25..=200.0, true));
-        row(ui, "Härte", "Anteil des Radius mit voller Stärke", |ui| slider(ui, &mut pen.hardness, 0.0..=1.0, false));
-        row(ui, "Pinselart", "", |ui| {
+        row(ui, t!("Size"), t!("Radius in m (Ctrl+mouse wheel in the viewport)"), |ui| slider(ui, &mut pen.size, 0.25..=200.0, true));
+        row(ui, t!("Hardness"), t!("Share of the radius with full strength"), |ui| slider(ui, &mut pen.hardness, 0.0..=1.0, false));
+        row(ui, t!("Brush type"), "", |ui| {
             combo(ui, "shape", pen.shape.label().to_string(), 0.0, |ui| {
                 for s in [PenShape::Round, PenShape::Square] {
                     ui.selectable_value(&mut pen.shape, s, s.label());
@@ -147,8 +146,8 @@ fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
             });
         });
         let b = st.cfg.brush_mut(tab);
-        for (k, name) in BUTTONS.iter().enumerate() {
-            row(ui, name, "Operation der linken/mittleren/rechten Maustaste („Kamera“ = Taste navigiert)", |ui| {
+        for (k, name) in buttons.iter().enumerate() {
+            row(ui, name, t!("Operation of the left/middle/right mouse button (“Camera” = button navigates)"), |ui| {
                 combo(ui, ("op", k), b.buttons[k].label().to_string(), 0.0, |ui| {
                     for &op in ButtonOp::options(tab) {
                         ui.selectable_value(&mut b.buttons[k], op, op.label());
@@ -157,14 +156,14 @@ fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
             });
         }
         if tab == BrushTab::Height {
-            for (k, name) in BUTTONS.iter().enumerate() {
+            for (k, name) in buttons.iter().enumerate() {
                 let used = b.buttons[k] != ButtonOp::Camera;
-                row(ui, &format!("Deckkraft {name}"), "Stärke der Operation dieser Maustaste", |ui| {
+                row(ui, &t!("Opacity {name}"), t!("Strength of the operation of this mouse button"), |ui| {
                     ui.add_enabled_ui(used, |ui| slider(ui, &mut b.opacity[k], 0.0..=1.0, false));
                 });
             }
         }
-        row(ui, "Voreinstellung", "Pinsel-Einstellungen speichern und laden (gelten in allen Reitern)", |ui| {
+        row(ui, t!("Preset"), t!("Save and load brush settings (apply in all tabs)"), |ui| {
             let sel = st.preset_sel.clone();
             let has = presets.contains(&sel);
             combo(ui, "preset", if has { sel.clone() } else { String::new() }, 100.0, |ui| {
@@ -174,13 +173,13 @@ fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
                     }
                 }
             });
-            if ui.add_enabled(has, egui::Button::new(icons::FLOPPY_DISK)).on_hover_text("Gewählte Voreinstellung überschreiben").clicked() {
+            if ui.add_enabled(has, egui::Button::new(icons::FLOPPY_DISK)).on_hover_text(t!("Overwrite chosen preset")).clicked() {
                 save = true;
             }
-            if ui.button(icons::FILE_PLUS).on_hover_text("Neue Voreinstellung").clicked() {
+            if ui.button(icons::FILE_PLUS).on_hover_text(t!("New preset##brush")).clicked() {
                 st.preset_new = Some(String::new());
             }
-            if ui.add_enabled(has, egui::Button::new(icons::X)).on_hover_text("Voreinstellung löschen").clicked() {
+            if ui.add_enabled(has, egui::Button::new(icons::X)).on_hover_text(t!("Delete preset##brush")).clicked() {
                 delete = true;
             }
         });
@@ -188,10 +187,10 @@ fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
             row(ui, "", "", |ui| {
                 let r = ui.add(egui::TextEdit::singleline(name).hint_text("Name").desired_width(ui.available_width().min(140.0)));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Anlegen").clicked() || enter) && !name.trim().is_empty() {
+                if (ui.button(t!("Create##file")).clicked() || enter) && !name.trim().is_empty() {
                     create = Some(name.trim().to_string());
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button(t!("Cancel")).clicked() {
                     create = Some(String::new());
                 }
             });
@@ -224,11 +223,11 @@ fn brush_section(ui: &mut egui::Ui, st: &mut BrushState, tab: BrushTab) {
 
 fn height_sections(ui: &mut egui::Ui, st: &mut BrushState, keys: &Keybinds) {
     let h = &mut st.cfg.height_opts;
-    section(ui, "model", "Modellieren", true, |ui| {
-        row(ui, "Ersetzen", "Zielhöhe (Welt-m) für die Operation „Ersetzen“", |ui| {
+    section(ui, "model", t!("Sculpt"), true, |ui| {
+        row(ui, t!("Replace"), t!("Target height (world m) for the operation “Replace”"), |ui| {
             ui.add(egui::DragValue::new(&mut h.replace_height).speed(0.1).suffix(" m").max_decimals(2));
         });
-        row(ui, "Limit ersetzen", "", |ui| {
+        row(ui, t!("Replace limit"), "", |ui| {
             combo(ui, "limit", h.replace_limit.label().to_string(), 0.0, |ui| {
                 for l in LimitCfg::ALL {
                     ui.selectable_value(&mut h.replace_limit, l, l.label());
@@ -236,30 +235,30 @@ fn height_sections(ui: &mut egui::Ui, st: &mut BrushState, keys: &Keybinds) {
             });
         });
         row(ui, "", "", |ui| {
-            ui.label(RichText::new(format!("Übernimmt die Höhe unter dem Pinsel: {}", keys.text(Command::BrushPick))).weak().small());
+            ui.label(RichText::new(t!("Takes the height under the brush: {}", keys.text(Command::BrushPick))).weak().small());
         });
     });
     let e = &mut h.erosion;
-    section(ui, "erode", "Erodieren", false, |ui| {
-        row(ui, "Regentropfen", "Tropfen pro Sekunde Malen", |ui| {
+    section(ui, "erode", t!("Erode"), false, |ui| {
+        row(ui, t!("Raindrops"), t!("Drops per second of painting"), |ui| {
             ui.add(egui::DragValue::new(&mut e.drops).range(1..=2000));
         });
-        row(ui, "Durchläufe", "Schritte je Tropfen", |ui| {
+        row(ui, t!("Iterations"), t!("Steps per drop"), |ui| {
             ui.add(egui::DragValue::new(&mut e.lifetime).range(1..=200));
         });
-        row(ui, "Erosionsrate", "", |ui| slider(ui, &mut e.erosion, 0.0..=1.0, false));
-        row(ui, "Ablagerungsrate", "", |ui| slider(ui, &mut e.deposition, 0.0..=1.0, false));
-        row(ui, "Trägheit", "0 = Wasser folgt sofort dem Gefälle", |ui| slider(ui, &mut e.inertia, 0.0..=0.95, false));
-        row(ui, "Verdunstung", "", |ui| slider(ui, &mut e.evaporation, 0.0..=0.5, false));
+        row(ui, t!("Erosion rate"), "", |ui| slider(ui, &mut e.erosion, 0.0..=1.0, false));
+        row(ui, t!("Deposition rate"), "", |ui| slider(ui, &mut e.deposition, 0.0..=1.0, false));
+        row(ui, t!("Inertia"), t!("0 = water follows the slope immediately"), |ui| slider(ui, &mut e.inertia, 0.0..=0.95, false));
+        row(ui, t!("Evaporation"), "", |ui| slider(ui, &mut e.evaporation, 0.0..=0.5, false));
         row(ui, "", "", |ui| {
-            ui.label(RichText::new("Als Operation „Erodieren“ einer Maustaste zuweisen.").weak().small());
+            ui.label(RichText::new(t!("Assign to a mouse button as the operation “Erode”.")).weak().small());
         });
     });
 }
 
 fn noise_section(ui: &mut egui::Ui, n: &mut NoiseSettings) {
-    section(ui, "noise", "Rauschen", false, |ui| {
-        row(ui, "Aktivieren", "Stärke des Pinsels mit fBm-Rauschen modulieren", |ui| {
+    section(ui, "noise", t!("Noise"), false, |ui| {
+        row(ui, t!("Enable"), t!("Modulate the strength of the brush with fBm noise"), |ui| {
             ui.checkbox(&mut n.enabled, "");
         });
         let on = n.enabled;
@@ -268,18 +267,18 @@ fn noise_section(ui: &mut egui::Ui, n: &mut NoiseSettings) {
                 ui.add_enabled_ui(on, |ui| ui.horizontal_wrapped(|ui| add(ui)));
             });
         };
-        row_on(ui, "Nur hinzufügen", "Nur auf die Operationen „Hinzufügen“ und „Ersetzen“ wirken", &mut |ui| {
+        row_on(ui, t!("Add only"), t!("Affects only the operations “Add” and “Replace”"), &mut |ui| {
             ui.checkbox(&mut n.only_add, "");
         });
-        row_on(ui, "Saat", "", &mut |ui| {
+        row_on(ui, t!("Seed"), "", &mut |ui| {
             ui.add(egui::DragValue::new(&mut n.seed));
-            if ui.button(icons::DICE_FIVE).on_hover_text("Zufällige Saat").clicked() {
+            if ui.button(icons::DICE_FIVE).on_hover_text(t!("Random seed")).clicked() {
                 n.seed = (ui.input(|i| i.time) * 1e6) as u32 ^ 0x5bd1_e995;
             }
         });
-        row_on(ui, "Beständigkeit", "", &mut |ui| slider(ui, &mut n.persistence, 0.0..=1.0, false));
-        row_on(ui, "Frequenz", "1/m – kleiner = größere Flecken", &mut |ui| slider(ui, &mut n.frequency, 0.001..=4.0, true));
-        row_on(ui, "Oktaven", "", &mut |ui| {
+        row_on(ui, t!("Persistence"), "", &mut |ui| slider(ui, &mut n.persistence, 0.0..=1.0, false));
+        row_on(ui, t!("Frequency"), t!("1/m – smaller = larger patches"), &mut |ui| slider(ui, &mut n.frequency, 0.001..=4.0, true));
+        row_on(ui, t!("Octaves"), "", &mut |ui| {
             ui.add(egui::DragValue::new(&mut n.octaves).range(1..=12));
         });
     });
@@ -304,25 +303,25 @@ fn ground_defs(o: &OpenMap) -> Vec<scene::PlaneDef> {
 
 fn limit_rows(ui: &mut egui::Ui, st: &mut BrushState, o: &OpenMap, which: BrushTab, textures: &[String], foliage: &[String]) {
     let mut l: LimitOptions = if which == BrushTab::Texture { st.cfg.texture_opts.limit.clone() } else { st.cfg.foliage_opts.limit.clone() };
-    row(ui, "Limit-To", "Nur malen, wo Neigung, Textur und Foliage passen", |ui| {
-        ui.checkbox(&mut l.enabled, "aktiv");
+    row(ui, t!("Limit to"), t!("Paint only where slope, texture and foliage match"), |ui| {
+        ui.checkbox(&mut l.enabled, t!("active"));
     });
     let on = l.enabled;
-    row(ui, "Neigung", "Nur malen, wo die Neigung (Grad) dazwischen liegt", |ui| {
+    row(ui, t!("Slope"), t!("Paint only where the slope (degrees) is in between"), |ui| {
         ui.add_enabled(on, egui::DragValue::new(&mut l.slope_start).range(0.0..=90.0).suffix("°"));
-        ui.label("bis");
+        ui.label(t!("to##range"));
         ui.add_enabled(on, egui::DragValue::new(&mut l.slope_end).range(0.0..=90.0).suffix("°"));
     });
-    row(ui, "Nur auf Textur", "Auf Textur limitieren", |ui| {
+    row(ui, t!("Only on texture"), t!("Limit to texture"), |ui| {
         ui.add_enabled_ui(on, |ui| combo_str(ui, &format!("limit_tex{}", which as u8), &mut l.texture, "–", textures));
     });
-    row(ui, "Nur bei Foliage", "Grenze zum Foliage", |ui| {
+    row(ui, t!("Only on foliage"), t!("Limit to foliage"), |ui| {
         ui.add_enabled_ui(on, |ui| combo_str(ui, &format!("limit_fol{}", which as u8), &mut l.foliage, "–", foliage));
     });
     let names = if l.foliage.is_empty() { Vec::new() } else { st.state_names(o, &l.foliage).to_vec() };
-    row(ui, "… mit Status", "Grenze zum Wachstumszustand dieser Foliage", |ui| {
+    row(ui, t!("… with state"), t!("Limit to the growth state of this foliage"), |ui| {
         let max = foliage_target(&o.map, &l.foliage).map_or(0, |t| t.max_state());
-        let label = |s: u32| if s == 0 { "beliebig".to_string() } else { state_label(&names, s) };
+        let label = |s: u32| if s == 0 { t!("any").to_string() } else { state_label(&names, s) };
         ui.add_enabled_ui(on && !l.foliage.is_empty(), |ui| {
             combo(ui, ("limit_state", which as u8), label(l.foliage_state), 0.0, |ui| {
                 for s in 0..=max.min(64) {
@@ -342,8 +341,8 @@ fn state_label(names: &[String], s: u32) -> String {
 fn texture_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
     let textures = texture_names(o);
     let foliage = foliage_names(o);
-    section(ui, "texture", "Textur", true, |ui| {
-        row(ui, "Textur", "CombinedLayer (Varianten 01/02 werden fleckig gemischt) oder einzelner Layer", |ui| {
+    section(ui, "texture", t!("Texture"), true, |ui| {
+        row(ui, t!("Texture"), t!("CombinedLayer (variants 01/02 are mixed in patches) or single layer"), |ui| {
             combo_str(ui, "tex_layer", &mut st.cfg.texture_opts.layer, "", &textures);
         });
         limit_rows(ui, st, o, BrushTab::Texture, &textures, &foliage);
@@ -354,27 +353,27 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
     let textures = texture_names(o);
     let foliage = foliage_names(o);
     let grounds = ground_defs(o);
-    section(ui, "foliage", "Foliage und Boden", true, |ui| {
+    section(ui, "foliage", t!("Foliage and ground"), true, |ui| {
         let f = st.cfg.foliage_opts.foliage.clone();
         let target = foliage_target(&o.map, &f);
         let channels = target.map_or(String::new(), |t| {
             if t.type_bits > 0 {
-                format!("\nTyp {} in Kanal 0–{}, Zustand in Kanal {}–{}", t.type_index, t.type_bits - 1, t.type_bits, t.num_channels - 1)
+                t!("\nType {} in channel 0–{}, state in channel {}–{}", t.type_index, t.type_bits - 1, t.type_bits, t.num_channels - 1)
             } else {
-                format!("\nZustand in Kanal 0–{} (eigene Density Map)", t.num_channels - 1)
+                t!("\nState in channel 0–{} (own density map)", t.num_channels - 1)
             }
         });
-        row(ui, "Ebene", &format!("Feldboden oder FoliageType (Strg+R übernimmt den Wert unter dem Pinsel){channels}"), |ui| {
+        row(ui, t!("Plane"), &t!("Field ground or FoliageType (Ctrl+R picks the value under the brush){channels}"), |ui| {
             let sel = &mut st.cfg.foliage_opts.foliage;
             combo(ui, "fol_type", sel.clone(), 0.0, |ui| {
                 ui.set_min_width(LIST_WIDTH);
                 let heading = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).weak().small());
                 if !grounds.is_empty() {
-                    heading(ui, "Boden");
+                    heading(ui, t!("Ground"));
                     for d in &grounds {
                         ui.selectable_value(sel, d.name.clone(), &d.name);
                     }
-                    heading(ui, "Foliage");
+                    heading(ui, t!("Foliage"));
                 }
                 for name in &foliage {
                     ui.selectable_value(sel, name.clone(), name);
@@ -387,7 +386,7 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
             return;
         }
         let names = if f.is_empty() { Vec::new() } else { st.state_names(o, &f).to_vec() };
-        row(ui, "Status", "Wachstumszustand (Wert der Zustandsbits)", |ui| {
+        row(ui, t!("State"), t!("Growth state (value of the state bits)"), |ui| {
             let max = target.map_or(0, |t| t.max_state());
             let s = &mut st.cfg.foliage_opts.state;
             combo(ui, "fol_state", state_label(&names, (*s).max(1)), 0.0, |ui| {
@@ -396,7 +395,7 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
                 }
             });
         });
-        row(ui, "Entfernen", "Was die Operation „Entfernen“ löscht", |ui| {
+        row(ui, t!("Remove"), t!("What the operation “Remove” deletes"), |ui| {
             let r = &mut st.cfg.foliage_opts.remove;
             combo(ui, "fol_remove", r.label().to_string(), 0.0, |ui| {
                 for m in FoliageRemove::ALL {
@@ -412,7 +411,7 @@ fn foliage_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap) {
 fn ground_rows(ui: &mut egui::Ui, f: &mut crate::terrain_brush::FoliageOptions, def: &scene::PlaneDef) {
     let cur = info_group(def, &f.ground_group).map(|g| g.name.clone()).unwrap_or_default();
     let mut group = cur.clone();
-    row(ui, "Gruppe", "GroundType = Bodentyp (Cultivated, Plowed …), GroundAngle = Bearbeitungsrichtung, Spraytype = Dünger", |ui| {
+    row(ui, t!("Group##noun"), t!("GroundType = ground type (Cultivated, Plowed …), GroundAngle = working direction, Spraytype = fertilizer"), |ui| {
         combo(ui, "ground_group", cur.clone(), 0.0, |ui| {
             for g in &def.groups {
                 ui.selectable_value(&mut group, g.name.clone(), &g.name);
@@ -426,15 +425,15 @@ fn ground_rows(ui: &mut egui::Ui, f: &mut crate::terrain_brush::FoliageOptions, 
             f.ground_value = options.iter().map(|x| x.0).find(|&v| v > 0).unwrap_or(0);
         }
     }
-    row(ui, "Wert", "Was gemalt wird (Strg+R übernimmt den Wert unter dem Pinsel)", |ui| {
+    row(ui, t!("Value"), t!("What is painted (Ctrl+R picks the value under the brush)"), |ui| {
         let text = options.iter().find(|x| x.0 == f.ground_value).map_or(f.ground_value.to_string(), |x| x.1.clone());
         combo(ui, "ground_value", text, 0.0, |ui| {
             for (v, n) in &options {
-                ui.selectable_value(&mut f.ground_value, *v, n).on_hover_text(format!("Wert {v}"));
+                ui.selectable_value(&mut f.ground_value, *v, n).on_hover_text(t!("Value {v}"));
             }
         });
     });
-    row(ui, "Entfernen", "Was die Operation „Entfernen“ löscht", |ui| {
+    row(ui, t!("Remove"), t!("What the operation “Remove” deletes"), |ui| {
         combo(ui, "ground_remove", f.remove.ground_label().to_string(), 0.0, |ui| {
             for m in FoliageRemove::ALL {
                 ui.selectable_value(&mut f.remove, m, m.ground_label()).on_hover_text(m.ground_hint());
@@ -455,16 +454,16 @@ fn info_values(def: Option<&scene::PlaneDef>, group: &str) -> (u32, Vec<(u32, St
 fn info_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &Keybinds) {
     let defs: Vec<scene::PlaneDef> = o.map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Info).collect();
     let i = &mut st.cfg.info_opts;
-    section(ui, "info", "Info", true, |ui| {
+    section(ui, "info", t!("Info"), true, |ui| {
         let before = (i.layer.clone(), i.group.clone());
-        row(ui, "Ebene", "Info-Layer des Terrains", |ui| {
+        row(ui, t!("Plane"), t!("Info layer of the terrain"), |ui| {
             let names: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
             combo_str(ui, "info_layer", &mut i.layer, "", &names);
         });
         let def = defs.iter().find(|d| d.name == i.layer);
         // Wie im GE: immer eine Gruppe aus der i3d (farmlands hat nur „Lands“)
         if let Some(cur) = def.and_then(|d| info_group(d, &i.group)).map(|g| g.name.clone()) {
-            row(ui, "Gruppe", "Kanalgruppe des Info-Layers", |ui| {
+            row(ui, t!("Group##noun"), t!("Channel group of the info layer"), |ui| {
                 combo(ui, "info_group", cur.clone(), 0.0, |ui| {
                     for g in def.iter().flat_map(|d| &d.groups) {
                         if ui.selectable_label(g.name == cur, &g.name).clicked() {
@@ -479,23 +478,23 @@ fn info_section(ui: &mut egui::Ui, st: &mut BrushState, o: &mut OpenMap, keys: &
             // Wert der vorigen Ebene gibt es hier nicht → erster Wert ungleich 0
             i.value = options.iter().map(|x| x.0).find(|&v| v > 0).unwrap_or(0);
         }
-        row(ui, "Wert", "Aus der Liste wählen oder die Zahl eingeben (Strg+R übernimmt den Wert unter dem Pinsel)", |ui| {
+        row(ui, t!("Value"), t!("Choose from the list or enter the number (Ctrl+R picks the value under the brush)"), |ui| {
             let cur = options.iter().find(|x| x.0 == i.value).map_or("–".to_string(), |x| x.1.clone());
             combo(ui, "info_value", cur, 60.0, |ui| {
                 for (v, n) in &options {
-                    ui.selectable_value(&mut i.value, *v, n).on_hover_text(format!("Wert {v}"));
+                    ui.selectable_value(&mut i.value, *v, n).on_hover_text(t!("Value {v}"));
                 }
             });
             ui.add(egui::DragValue::new(&mut i.value).range(0..=max));
         });
-        row(ui, "Entfernen", "An: löscht jeden Wert. Aus: löscht nur den gewählten Wert.", |ui| {
-            ui.checkbox(&mut i.remove_any, "jeden Wert löschen");
+        row(ui, t!("Remove"), t!("On: deletes every value. Off: deletes only the chosen value."), |ui| {
+            ui.checkbox(&mut i.remove_any, t!("delete every value"));
         });
-        row(ui, "Anzeigen", "Werte auf der ganzen Map einfärben (gewählter Wert kräftiger)", |ui| {
-            ui.checkbox(&mut i.show, "im Viewport einfärben");
+        row(ui, t!("Show##menu"), t!("Color values on the whole map (chosen value stronger)"), |ui| {
+            ui.checkbox(&mut i.show, t!("color in the viewport"));
         });
         row(ui, "", "", |ui| {
-            ui.label(RichText::new(format!("{} übernimmt den Wert unter dem Pinsel.", keys.text(Command::BrushPick))).weak().small());
+            ui.label(RichText::new(t!("{} picks the value under the brush.", keys.text(Command::BrushPick))).weak().small());
         });
     });
 }
@@ -588,7 +587,7 @@ mod tests {
                 assert!(r.right() <= 300.0, "{tab:?}: „{text}“ reicht bis {}", r.right());
             }
             let wide = texts(&ctx, &mut st, &mut o, 900.0);
-            let op = wide.iter().find(|x| x.0 == "Hinzufügen").expect("Operation LMT");
+            let op = wide.iter().find(|x| x.0 == "Add").expect("Operation LMT");
             assert!(op.1.left() < 150.0, "{tab:?}: Auswahlfelder beginnen bei {}", op.1.left());
             if tab == BrushTab::Foliage {
                 let f = wide.iter().find(|x| x.0.starts_with("aVeryLong") || x.0.starts_with("aVery")).expect("Foliage");
@@ -607,10 +606,10 @@ mod tests {
             st.cfg.tab = tab;
             let ctx = egui::Context::default();
             let t = texts(&ctx, &mut st, &mut o, 400.0);
-            for label in ["Größe", "17.25", "Härte", "Pinselart", "LMT", "MMT", "RMT", "Voreinstellung"] {
+            for label in ["Size", "17.25", "Hardness", "Brush type", "LMB", "MMB", "RMB", "Preset"] {
                 assert!(has(&t, label), "{tab:?}: {label} fehlt");
             }
-            assert_eq!(t.iter().any(|x| x.0.starts_with("Deckkraft")), tab == BrushTab::Height, "{tab:?}");
+            assert_eq!(t.iter().any(|x| x.0.starts_with("Opacity")), tab == BrushTab::Height, "{tab:?}");
         }
         st.cfg.height.opacity = [0.2; 3];
         assert_eq!(st.cfg.brush(BrushTab::Height).opacity_for(BrushTab::Height, 0), 0.2);
@@ -627,7 +626,7 @@ mod tests {
         st.cfg.info_opts.value = 2;
         let ctx = egui::Context::default();
         let t = texts(&ctx, &mut st, &mut o, 400.0);
-        assert!(has(&t, "Lands") && has(&t, "Farmland 2") && !has(&t, "alle Kanäle"), "{t:?}");
+        assert!(has(&t, "Lands") && has(&t, "Farmland 2") && !has(&t, "all channels"), "{t:?}");
         // Gruppe einer anderen Ebene (bzw. leer) → erste Gruppe der Ebene
         use crate::terrain_brush::info_target;
         assert_eq!(info_target(&o.map, "environment", "Lands"), Some((3, 0, 3)));
@@ -652,7 +651,7 @@ mod tests {
         assert!(list.iter().any(|t| t == "terrainDetail") && !list.iter().any(|t| t == "terrainDetailHeight"), "{list:?}");
         st.cfg.foliage_opts.foliage = "terrainDetail".into();
         let t = texts(&egui::Context::default(), &mut st, &mut o, 400.0);
-        assert!(has(&t, "GroundType") && has(&t, "Cultivated") && !has(&t, "Status"), "{t:?}");
+        assert!(has(&t, "GroundType") && has(&t, "Cultivated") && !has(&t, "State"), "{t:?}");
         assert!(!st.changed, "nur Zeichnen ändert nichts");
     }
 

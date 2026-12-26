@@ -75,16 +75,16 @@ fn find(texts: &[(String, egui::Rect)], part: &str) -> egui::Rect {
 fn unsuitable_selections_say_why() {
     let mut m = map(grid(3));
     let mut stage = Stage::new(vec2(1200.0, 800.0));
-    find(&stage.frame(&m, vec![]), "Kein Objekt ausgewählt");
+    find(&stage.frame(&m, vec![]), "No object selected");
     select(&mut m, "g");
-    find(&stage.frame(&m, vec![]), "„g“ ist kein Shape");
+    find(&stage.frame(&m, vec![]), "“g” is not a shape");
     select(&mut m, "lost");
-    find(&stage.frame(&m, vec![]), "shapeId 9 von „lost“ fehlt");
+    find(&stage.frame(&m, vec![]), "shapeId 9 of “lost”");
     let nodes = m.nodes().to_vec();
     m.selection.set(nodes);
-    find(&stage.frame(&m, vec![]), "3 Objekte ausgewählt");
+    find(&stage.frame(&m, vec![]), "3 objects selected");
     select(&mut m, "a");
-    find(&stage.frame(&m, vec![]), "Dreiecke (8)");
+    find(&stage.frame(&m, vec![]), "Triangles (8)");
 }
 
 #[test]
@@ -102,11 +102,11 @@ fn a_finding_selects_its_places_and_the_table_follows() {
     let texts = stage.frame(&m, vec![]);
     find(&texts, "3.600");
     find(&texts, "1 · wood");
-    let check = find(&texts, "Degenerierte Dreiecke ohne Fläche: 1");
+    let check = find(&texts, "Degenerate triangles without area: 1");
     let texts = stage.click(&m, check.center());
     let bad = last as u32 / 3;
     assert_eq!((stage.st.selection.element, stage.st.selection.items()), (Element::Triangle, &[bad][..]));
-    find(&texts, &format!("Dreieck {bad}"));
+    find(&texts, &format!("Triangle {bad}"));
     let row = find(&texts, &bad.to_string());
     assert!(row.top() > 0.0, "Zeile sichtbar");
     // Klick auf eine Tabellenzeile wählt um
@@ -127,7 +127,7 @@ fn clicks_in_both_views_select_the_same_kind_of_element() {
     // Mitte des Feldes 0–1 in der UV-Ansicht, etwas daneben (Dreieck 6: untere Hälfte im letzten Quadrat)
     let uv = stage.st.uv;
     assert!(uv.scale > 50.0 && (uv.center - Vec2::splat(0.5)).length() < 1e-5, "eingepasst");
-    let table = find(&texts, "Dreiecke (8)");
+    let table = find(&texts, "Triangles (8)");
     let right = pos2(1200.0 * 0.82, table.top() * 0.5);
     stage.click(&m, right);
     assert!(stage.st.selection.single().is_some(), "UV-Ansicht");
@@ -165,7 +165,7 @@ fn large_meshes_only_draw_visible_rows_and_load_in_the_background() {
     let mut m = map(grid(400));
     select(&mut m, "a");
     let mut stage = Stage::new(vec2(1200.0, 900.0));
-    find(&stage.frame(&m, vec![]), "wird ausgewertet");
+    find(&stage.frame(&m, vec![]), "Analyzing mesh");
     let start = std::time::Instant::now();
     while stage.st.data.is_none() && start.elapsed().as_secs() < 60 {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -189,9 +189,9 @@ fn narrow_windows_show_one_page_at_a_time() {
     let mut stage = Stage::new(vec2(420.0, 600.0));
     stage.frame(&m, vec![]);
     let texts = stage.frame(&m, vec![]);
-    assert!(!texts.iter().any(|t| t.0.contains("Prüfungen")));
-    let texts = stage.click(&m, find(&texts, "Kennzahlen").center());
-    find(&texts, "Prüfungen");
+    assert!(!texts.iter().any(|t| t.0.contains("Checks")));
+    let texts = stage.click(&m, find(&texts, "Key figures").center());
+    find(&texts, "Checks");
     assert_eq!(thousands(1_234_567), "1.234.567");
 }
 

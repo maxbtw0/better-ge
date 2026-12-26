@@ -750,7 +750,7 @@ pub(crate) mod tests {
         for v in [0, 1 /* Zustand 0 */, 1 | (1 << 2) /* Zustand ohne Shapes */, 2 | (2 << 2) /* Typ ohne XML */, 1 | (9 << 2)] {
             let mut out = Vec::new();
             desc(v, 0.5, 0.5).generate_cell(&t, (0, 0), &mut out);
-            assert!(out.is_empty(), "Wert {v}");
+            assert!(out.is_empty(), "Value {v}");
         }
     }
 

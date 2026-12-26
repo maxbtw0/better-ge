@@ -32,7 +32,7 @@ fn collect(xml: &Document, root: NodeId, keys: &[&str], ids: &mut Ids) {
 
 fn number(ids: &mut Ids, mut last: u32) -> Result<()> {
     for v in ids.values_mut() {
-        last = last.checked_add(1).ok_or_else(|| SceneError::Invalid("Keine freie ID".into()))?;
+        last = last.checked_add(1).ok_or_else(|| SceneError::Invalid(t!("No free ID").into()))?;
         *v = last;
     }
     Ok(())
@@ -68,9 +68,9 @@ fn section(xml: &mut Document, tag: &str) -> Result<NodeId> {
 impl MapDocument {
     pub fn import_i3d(&mut self, path: &Path, reference: bool) -> Result<Vec<NodeId>> {
         if self.in_transaction() {
-            return Err(SceneError::Invalid("Laufende Bearbeitung zuerst abschließen".into()));
+            return Err(SceneError::Invalid(t!("Finish the current edit first").into()));
         }
-        self.import_at(path, None, reference, None, "I3D importieren")
+        self.import_at(path, None, reference, None, t!("Import I3D"))
     }
 
     /// Fügt ein Asset an der Weltposition `position` ein (ein Undo-Schritt, innerhalb einer
@@ -78,19 +78,19 @@ impl MapDocument {
     /// ReferenceNode, sonst als eigene Objekte. `node`: nur dieser Node der Datei (`1|0`), immer als eigenes Objekt.
     /// Dateien außerhalb von Spiel und Mod werden vorher neben die Map kopiert ([`crate::asset_files::install`]).
     pub fn insert_asset(&mut self, file: &Path, node: Option<&str>, reference: bool, position: Vec3) -> Result<Vec<NodeId>> {
-        const LABEL: &str = "Asset einfügen";
+        let label = t!("Insert asset");
         let inside = |dir: &Path| crate::paths::contains(dir, file);
         let project = self.path().and_then(crate::asset_catalog::project_dir);
         if inside(&self.paths.data_dir) || project.as_deref().is_some_and(inside) {
-            return self.import_at(file, node, reference, Some(position), LABEL);
+            return self.import_at(file, node, reference, Some(position), label);
         }
         if self.path().is_none() {
-            return Err(SceneError::Invalid("Bitte zuerst die Map speichern: Die Dateien des Assets werden neben die Map kopiert".into()));
+            return Err(SceneError::Invalid(t!("Please save the map first: the files of the asset are copied next to the map").into()));
         }
         let target = self.base_dir().join(crate::asset_catalog::INSTALL_DIR);
         let installed = crate::asset_files::install(file, &target, &self.paths)?;
         let keep_file = reference && node.is_none();
-        let result = self.import_at(&installed.file, node, reference, Some(position), LABEL);
+        let result = self.import_at(&installed.file, node, reference, Some(position), label);
         if !keep_file {
             // Geometrie und Szene stecken jetzt in der Map, gebraucht werden nur noch die Texturen.
             installed.remove_scene();
@@ -100,7 +100,7 @@ impl MapDocument {
 
     /// Importiert einen Bauteil direkt ins Dokument im Speicher, ohne Projektdateien anzulegen.
     pub fn import_icon_part(&mut self, path: &Path, node: Option<&str>) -> Result<Vec<NodeId>> {
-        self.import_at(path, node, false, None, "Icon-Bauteil")
+        self.import_at(path, node, false, None, t!("Icon part"))
     }
 
     fn import_at(&mut self, path: &Path, node: Option<&str>, reference: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
@@ -113,12 +113,12 @@ impl MapDocument {
             },
         )?;
         if source.roots().is_empty() {
-            return Err(SceneError::Invalid("Leere Szene".into()));
+            return Err(SceneError::Invalid(t!("Empty scene").into()));
         }
         if reference {
             let path = source.path().unwrap();
             if self.path().is_some_and(|p| same_file(p, path)) {
-                return Err(SceneError::Invalid("Selbstreferenz".into()));
+                return Err(SceneError::Invalid(t!("Self reference").into()));
             }
             let mut xml =
                 Document::parse(r#"<i3D><Files><File fileId="1"/></Files><Scene><ReferenceNode referenceId="1" nodeId="1"/></Scene></i3D>"#)
@@ -133,7 +133,7 @@ impl MapDocument {
         }
         let roots = match node {
             Some(node) => {
-                let n = source.node_at_path(node).ok_or_else(|| SceneError::Invalid(format!("Node {node} fehlt in {}", path.display())))?;
+                let n = source.node_at_path(node).ok_or_else(|| SceneError::Invalid(t!("Node {node} missing in {}", path.display())))?;
                 // Einzelne LOD-Stufen heißen nur „LOD0“, der Name des Objekts steht an der Gruppe darüber.
                 if let Some(group) = source.parent(n).filter(|_| source.name(n).starts_with("LOD")) {
                     let name = source.name(group);
@@ -166,7 +166,7 @@ impl MapDocument {
 
     pub fn selection_document(&self, roots: &[NodeId], target: &Path) -> Result<Self> {
         let mut dest = Self::empty_selection(target, self.paths.clone());
-        dest.transfer(self, roots, true, None, "I3D importieren")?;
+        dest.transfer(self, roots, true, None, t!("Import I3D"))?;
         Ok(dest)
     }
 
@@ -192,10 +192,10 @@ impl MapDocument {
             return Err(SceneError::ProtectedPath(file.to_path_buf()));
         }
         if self.path().is_some_and(|p| same_file(p, file)) || self.files().iter().any(|f| same_file(&f.path, file)) {
-            return Err(SceneError::Invalid("Diese Datei gehört zur geöffneten Map. Bitte einen anderen Namen wählen".into()));
+            return Err(SceneError::Invalid(t!("This file belongs to the open map. Please choose another name").into()));
         }
         let inside = self.path().and_then(crate::asset_catalog::project_dir).is_some_and(|p| crate::paths::contains(&p, file));
-        let dir = file.parent().ok_or_else(|| SceneError::Invalid("Zielordner fehlt".into()))?;
+        let dir = file.parent().ok_or_else(|| SceneError::Invalid(t!("Target folder missing").into()))?;
         if inside {
             std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
             self.centered_document(&roots, file)?.save(file)?;
@@ -216,7 +216,7 @@ impl MapDocument {
     /// Kopie von `roots` mit dem Pivot im Ursprung: ein Objekt an seinem Pivot, mehrere mittig auf Höhe des tiefsten.
     fn centered_document(&self, roots: &[NodeId], file: &Path) -> Result<Self> {
         let points: Vec<Vec3> = roots.iter().filter_map(|&n| Some(self.world_matrix(n)?.w_axis.truncate())).collect();
-        let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid("Nichts ausgewählt".into()))?;
+        let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid(t!("Nothing selected").into()))?;
         let pivot = Vec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
         let mut doc = self.selection_document(roots, file)?;
         let nodes = doc
@@ -254,7 +254,7 @@ impl MapDocument {
     /// `position`: Weltposition eines einzelnen Roots; mehrere werden gemeinsam dorthin verschoben.
     fn transfer(&mut self, src: &Self, roots: &[NodeId], world: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
         if roots.is_empty() {
-            return Err(SceneError::Invalid("Nichts ausgewählt".into()));
+            return Err(SceneError::Invalid(t!("Nothing selected").into()));
         }
         let mut clip = src.copy_subtrees(roots)?;
         let root = clip.xml.root();
@@ -263,7 +263,7 @@ impl MapDocument {
         collect(&clip.xml, root, &["materialIds", "materialId"], &mut materials);
         collect(&clip.xml, root, &["shapeId"], &mut shapes);
         for &id in materials.keys() {
-            let mat = src.material(id).ok_or_else(|| SceneError::Invalid(format!("Material {id} fehlt")))?;
+            let mat = src.material(id).ok_or_else(|| SceneError::Invalid(t!("Material {id} missing")))?;
             collect(&src.doc, mat.node, FILE_KEYS, &mut files);
         }
         number(&mut materials, self.next_material_id() - 1)?;
@@ -318,16 +318,16 @@ impl MapDocument {
                 let mut entity = src
                     .shape_entity(old)
                     .cloned()
-                    .ok_or_else(|| SceneError::Invalid(format!("Shape {old} fehlt oder ist nicht binär")))?;
+                    .ok_or_else(|| SceneError::Invalid(t!("Shape {old} is missing or not binary")))?;
                 match &mut entity {
                     Entity::Mesh(m) => m.id = new,
                     Entity::Spline(s) => s.id = new,
                     Entity::NavMesh(n) => n.id = new,
-                    _ => return Err(SceneError::Invalid(format!("Shape {old} nicht unterstützt"))),
+                    _ => return Err(SceneError::Invalid(t!("Shape {old} not supported"))),
                 }
                 doc.set_shape_entity(new, Some(entity))?;
             }
-            let created = doc.insert_copies("Import", &clip, &vec![(None, None); roots.len()])?;
+            let created = doc.insert_copies(t!("Import"), &clip, &vec![(None, None); roots.len()])?;
             let mut instances = Vec::new();
             let mut ids = HashMap::new();
             for (&a, &b) in roots.iter().zip(&created) {
@@ -350,7 +350,7 @@ impl MapDocument {
                     section(xml, "Shapes")?;
                 }
                 for (&old, &new) in &files {
-                    let f = src.file(old).ok_or_else(|| SceneError::Invalid(format!("Datei-ID {old} fehlt")))?;
+                    let f = src.file(old).ok_or_else(|| SceneError::Invalid(t!("File ID {old} missing")))?;
                     let parent = section(xml, "Files")?;
                     let n = xml.copy_subtree(&src.doc, f.node)?;
                     xml.set(n, "fileId", &new.to_string());
@@ -380,7 +380,7 @@ impl MapDocument {
                 }
                 Ok::<_, SceneError>(())
             })?;
-            doc.record_edit("Ressourcen", delta);
+            doc.record_edit(t!("Resources"), delta);
             Ok(created)
         });
         if let Ok(nodes) = &result {

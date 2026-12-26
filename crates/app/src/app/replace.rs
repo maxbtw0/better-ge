@@ -32,7 +32,7 @@ impl Object {
         ui.label(label);
         let picked = ui
             .add_enabled(!map.selection.is_empty(), egui::Button::new(icons::ARROW_FAT_LINE_RIGHT))
-            .on_hover_text("Aktives Objekt aus dem Szenenbaum übernehmen")
+            .on_hover_text(t!("Take the active object from the scenegraph"))
             .clicked();
         if picked {
             *self = Self::pick(map);
@@ -49,13 +49,13 @@ impl Object {
         if ui
             .add_enabled(
                 mode != Some(Mode::Name),
-                egui::TextEdit::singleline(&mut self.id).hint_text("Node-ID").desired_width(62.0),
+                egui::TextEdit::singleline(&mut self.id).hint_text(t!("Node ID")).desired_width(62.0),
             )
             .changed()
         {
             self.name.clear();
         }
-        let focus = ui.button(icons::CROSSHAIR).on_hover_text("Objekt auswählen und fokussieren").clicked();
+        let focus = ui.button(icons::CROSSHAIR).on_hover_text(t!("Select and focus object")).clicked();
         if focus {
             let node = if mode == Some(Mode::Name) || self.id.is_empty() {
                 map.find_by_name(&self.name)
@@ -79,15 +79,15 @@ impl Object {
                 .parse()
                 .ok()
                 .and_then(|id| map.find_by_node_id(id))
-                .ok_or("Node-ID der Vorlage nicht gefunden.");
+                .ok_or(t!("Node ID of the template not found."));
         }
         if self.name.is_empty() {
-            return Err("Bitte eine Vorlage wählen.");
+            return Err(t!("Please choose a template."));
         }
         let mut matches = map.nodes().iter().copied().filter(|&n| map.name(n) == self.name);
-        let first = matches.next().ok_or("Vorlage nicht gefunden.")?;
+        let first = matches.next().ok_or(t!("Template not found."))?;
         if matches.next().is_some() {
-            return Err("Mehrere Vorlagen mit diesem Namen. Bitte die Node-ID angeben.");
+            return Err(t!("Several templates with this name. Please enter the node ID."));
         }
         Ok(first)
     }
@@ -108,7 +108,7 @@ impl Query {
             Mode::Id => self.search.id.parse().ok().and_then(|id| map.find_by_node_id(id)).into_iter().collect(),
             Mode::Name => {
                 if self.search.name.is_empty() {
-                    return Err("Bitte einen Suchnamen eingeben.");
+                    return Err(t!("Please enter a search name."));
                 }
                 map.nodes().iter().copied().filter(|&n| map.name(n) == self.search.name).collect()
             }
@@ -159,18 +159,18 @@ impl Dialog {
         let mut pos = d.pos;
         let scale = (theme.font_size / 13.0).max(1.0);
         let size = egui::vec2(410.0, 378.0 * scale);
-        let (_, close) = dialog(ctx, "object-replace", "Ersetzen", size, &mut pos, Kind::Floating, theme, |ui| {
+        let (_, close) = dialog(ctx, "object-replace", t!("Replace"), size, &mut pos, Kind::Floating, theme, |ui| {
             let mut replace_count = 0;
             egui::Panel::bottom("object-replace-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let count = d.hits.len();
-                    ui.label(format!("{count} Treffer"));
+                    ui.label(t!("{count} matches"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(count > 0 && !map.in_transaction(), |ui| {
-                            if ui.add(theme.primary_button("Alles ersetzen")).clicked() {
+                            if ui.add(theme.primary_button(t!("Replace all"))).clicked() {
                                 replace_count = count;
                             }
-                            if ui.button("Ersetzen").on_hover_text("Ersten Treffer ersetzen").clicked() {
+                            if ui.button(t!("Replace")).on_hover_text(t!("Replace first match")).clicked() {
                                 replace_count = 1;
                             }
                         });
@@ -195,22 +195,22 @@ impl Dialog {
         ui.horizontal(|ui| {
             egui::Grid::new("replace_objects").spacing([5.0, 6.0]).show(ui, |ui| {
                 if q.mode == Mode::Selection {
-                    ui.label("Suchen");
-                    if ui.button(icons::ARROW_FAT_LINE_RIGHT).on_hover_text("Auswahl übernehmen").clicked() {
+                    ui.label(t!("Find"));
+                    if ui.button(icons::ARROW_FAT_LINE_RIGHT).on_hover_text(t!("Apply selection")).clicked() {
                         q.selection = map.selection.nodes().to_vec();
                     }
-                    ui.label(format!("{} markierte Objekte", q.selection.len()));
+                    ui.label(t!("{} selected objects", q.selection.len()));
                     ui.end_row();
-                } else if q.search.row(ui, "Suchen", map, Some(q.mode), name_width) {
+                } else if q.search.row(ui, t!("Find"), map, Some(q.mode), name_width) {
                     *focus = true;
                 }
-                if q.template.row(ui, "Ersetzen", map, None, name_width) {
+                if q.template.row(ui, t!("Replace"), map, None, name_width) {
                     *focus = true;
                 }
             });
             if ui
                 .add_enabled(q.mode != Mode::Selection, egui::Button::new(icons::ARROWS_DOWN_UP))
-                .on_hover_text("Suche und Vorlage tauschen")
+                .on_hover_text(t!("Swap search and template"))
                 .clicked()
             {
                 std::mem::swap(&mut q.search, &mut q.template);
@@ -230,22 +230,22 @@ impl Dialog {
                 ui.set_width(if stacked { available } else { available * 0.56 });
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.strong("Behalten");
-                    ui.checkbox(&mut self.keep.user, "Benutzerattribute");
-                    ui.checkbox(&mut self.keep.physics, "Physische Attribute");
-                    ui.checkbox(&mut self.keep.clip, "Clipdistanzen");
-                    ui.checkbox(&mut self.keep.name, "Namen");
-                    ui.checkbox(&mut self.keep.locked, "Gesperrte Gruppen");
+                    ui.strong(t!("Keep"));
+                    ui.checkbox(&mut self.keep.user, t!("User attributes"));
+                    ui.checkbox(&mut self.keep.physics, t!("Physics attributes"));
+                    ui.checkbox(&mut self.keep.clip, t!("Clip distances"));
+                    ui.checkbox(&mut self.keep.name, t!("Names"));
+                    ui.checkbox(&mut self.keep.locked, t!("Locked groups"));
                 });
             });
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.strong("Austauschmodus");
-                    ui.radio_value(&mut q.mode, Mode::Id, "Node-ID");
+                    ui.strong(t!("Replace mode"));
+                    ui.radio_value(&mut q.mode, Mode::Id, t!("Node ID"));
                     ui.radio_value(&mut q.mode, Mode::Name, "Name");
-                    ui.radio_value(&mut q.mode, Mode::Selection, "Auswahl");
+                    ui.radio_value(&mut q.mode, Mode::Selection, t!("Selection"));
                 });
             });
         });
@@ -272,7 +272,7 @@ impl Dialog {
                         map.selection.set(created);
                         self.hits.drain(..replace_count);
                         self.cached = Some((map.node_revision(), q.clone()));
-                        self.message = format!("Ersetzt: {replace_count}");
+                        self.message = t!("Replaced: {replace_count}");
                     }
                     Err(e) => self.message = e.to_string(),
                 }
@@ -280,7 +280,7 @@ impl Dialog {
         }
         ui.add_space(4.0);
         if self.message.is_empty() {
-            ui.weak("Node-ID und Transformation bleiben erhalten. Kinder werden mit ersetzt.");
+            ui.weak(t!("Node ID and transformation are kept. Children are replaced as well."));
         } else {
             ui.label(&self.message);
         }
@@ -338,14 +338,14 @@ mod tests {
             let output = frame();
             let mut used = Vec::new();
             for label in [
-                "Behalten",
-                "Benutzerattribute",
-                "Physische Attribute",
-                "Clipdistanzen",
-                "Namen",
-                "Gesperrte Gruppen",
-                "Austauschmodus",
-                "Auswahl",
+                "Keep",
+                "User attributes",
+                "Physics attributes",
+                "Clip distances",
+                "Names",
+                "Locked groups",
+                "Replace mode",
+                "Selection",
             ] {
                 let rect = output
                     .shapes
@@ -363,7 +363,7 @@ mod tests {
                     assert!(!rect.intersects(*bounds), "{width}/{font}: {label} überlappt {other}");
                 }
                 if let Some((_, prev)) = used.last() {
-                    if label != "Austauschmodus" {
+                    if label != "Replace mode" {
                         assert!(rect.top() >= prev.bottom(), "{width}/{font}: {label} steht nicht in eigener Zeile");
                     }
                 }

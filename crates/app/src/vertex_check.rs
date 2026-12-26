@@ -104,8 +104,8 @@ impl Requirements {
             if missing & (1 << i) != 0 {
                 names.push(
                     match *name {
-                        "color" => "Vertex Color (color)",
-                        "uv1" => "UV1 (zweiter UV-Kanal)",
+                        "color" => t!("Vertex Color (color)"),
+                        "uv1" => t!("UV1 (second UV channel)"),
                         _ => name,
                     }
                     .to_string(),
@@ -175,8 +175,7 @@ impl Validation {
                     None => map.materials().get(id.checked_sub(1)? as usize)?,
                 };
                 Some((
-                    format!(
-                        "Material „{}“ (ID {}) · {} · fehlt: {}",
+                    t!("Material “{}” (ID {}) · {} · missing: {}",
                         mat.name, mat.material_id, req.shader, missing
                     ),
                     eligible,
@@ -250,7 +249,7 @@ impl Validation {
                     if let Some(e) = old.get(&key).filter(|e| e.eligible == eligible) {
                         return Issue { ..*e };
                     }
-                    tracing::error!("Shader-Eingaben fehlen, Shape ausgeblendet: {}", key.4);
+                    tracing::error!("{}", t!("Shader inputs missing, shape hidden: {}", key.4));
                     Issue {
                         eligible,
                         checked: eligible,
@@ -278,8 +277,8 @@ impl Validation {
         let mut decision = None;
         let response = egui::Modal::new(egui::Id::new("vertex-inputs")).show(ctx, |ui| {
             ui.set_width(550.0_f32.min(ctx.content_rect().width() * 0.85));
-            ui.heading("Fehlende Vertex-Attribute");
-            ui.label("Die folgenden Shapes sind ausgeblendet. Du kannst sie im Szenengraphen auswählen und den Shader ändern oder entfernen.");
+            ui.heading(t!("Missing vertex attributes"));
+            ui.label(t!("The following shapes are hidden. You can select them in the scenegraph and change or remove the shader."));
             let mut any = false;
             let mut checked = false;
             egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.42).show(ui, |ui| {
@@ -289,18 +288,18 @@ impl Validation {
                     ui.label(&key.4);
                     if issue.eligible {
                         any = true;
-                        ui.push_id(key, |ui| ui.checkbox(&mut issue.checked, "UV0 als UV1 verwenden"));
+                        ui.push_id(key, |ui| ui.checkbox(&mut issue.checked, t!("Use UV0 as UV1")));
                         checked |= issue.checked;
                     }
                 }
             });
             ui.separator();
             if any {
-                ui.label("Ersten UV-Kanal für die markierten Shapes auch als zweiten verwenden? Das gilt nur für die Vorschau. Die Shapes-Datei bleibt unverändert.");
+                ui.label(t!("Also use the first UV channel as the second one for the marked shapes? This applies only to the preview. The shapes file stays unchanged."));
             }
             ui.horizontal_wrapped(|ui| {
-                if any && ui.add_enabled(checked, egui::Button::new("UV0 als UV1 verwenden")).clicked() { decision = Some(true); }
-                if ui.button(if any { "Ausgeblendet lassen" } else { "Schließen" }).clicked() { decision = Some(false); }
+                if any && ui.add_enabled(checked, egui::Button::new(t!("Use UV0 as UV1"))).clicked() { decision = Some(true); }
+                if ui.button(if any { t!("Leave hidden") } else { t!("Close") }).clicked() { decision = Some(false); }
             });
         });
         if let Some(accept) = decision.or_else(|| response.should_close().then_some(false)) {

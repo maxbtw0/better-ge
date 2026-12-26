@@ -92,10 +92,10 @@ impl Checker<'_> {
         match best {
             Lookup::Found(real) => self.follow(&real),
             Lookup::Case(real) => {
-                self.add(Severity::Warning, format!("Groß-/Kleinschreibung: „{v}“ heißt im Ordner „{real}“"), Some(source));
+                self.add(Severity::Warning, t!("Upper/lower case: “{v}” is called “{real}” in the folder"), Some(source));
                 self.follow(&real);
             }
-            Lookup::Missing => self.add(Severity::Error, format!("Datei fehlt: {v}"), Some(source)),
+            Lookup::Missing => self.add(Severity::Error, t!("File missing: {v}"), Some(source)),
         }
     }
 
@@ -120,7 +120,7 @@ impl Checker<'_> {
                         own = d;
                         &own
                     }
-                    Err(e) => return self.add(Severity::Error, format!("XML nicht lesbar: {e}"), Some(path)),
+                    Err(e) => return self.add(Severity::Error, t!("XML not readable: {e}"), Some(path)),
                 }
             }
         };
@@ -148,7 +148,7 @@ impl Checker<'_> {
                     self.reference(path, &f, std::slice::from_ref(&dir));
                 }
             }
-            Err(e) => self.add(Severity::Error, format!("I3D nicht lesbar: {e}"), Some(path)),
+            Err(e) => self.add(Severity::Error, t!("I3D not readable: {e}"), Some(path)),
         }
     }
 
@@ -216,12 +216,12 @@ pub fn check(root: &Path, unsaved: &Unsaved) -> Result<Vec<Finding>> {
     let desc = root.join("modDesc.xml");
     let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
     match check_name(&name) {
-        Err(e) => c.add(Severity::Error, format!("Mod-Name „{name}“: {e}"), None),
-        Ok(()) if !name.starts_with("FS25_") => c.add(Severity::Warning, format!("Mod-Name „{name}“ beginnt nicht mit FS25_ (Vorgabe im ModHub)"), None),
+        Err(e) => c.add(Severity::Error, t!("Mod name “{name}”: {e}"), None),
+        Ok(()) if !name.starts_with("FS25_") => c.add(Severity::Warning, t!("Mod name “{name}” does not start with FS25_ (required in the ModHub)"), None),
         Ok(()) => {}
     }
     match c.files.get("moddesc.xml").cloned() {
-        Some(real) if real != "modDesc.xml" => c.add(Severity::Error, format!("Die Datei muss genau „modDesc.xml“ heißen, nicht „{real}“"), Some(&desc)),
+        Some(real) if real != "modDesc.xml" => c.add(Severity::Error, t!("The file must be named exactly “modDesc.xml”, not “{real}”"), Some(&desc)),
         _ => {}
     }
     let own;
@@ -234,7 +234,7 @@ pub fn check(root: &Path, unsaved: &Unsaved) -> Result<Vec<Finding>> {
     };
     required(&mut c, doc, &desc);
     for (rel, _) in files.iter().filter(|(rel, _)| !rel.is_ascii()) {
-        c.add(Severity::Warning, format!("Umlaute oder Sonderzeichen im Dateinamen: {rel}"), None);
+        c.add(Severity::Warning, t!("Umlauts or special characters in the file name: {rel}"), None);
     }
     c.follow("modDesc.xml");
     while let Some(p) = c.queue.pop() {
@@ -252,24 +252,24 @@ pub fn check(root: &Path, unsaved: &Unsaved) -> Result<Vec<Finding>> {
 fn required(c: &mut Checker<'_>, doc: &Document, desc: &Path) {
     let root = doc.root();
     if doc.tag(root) != "modDesc" {
-        return c.add(Severity::Error, format!("Wurzel ist <{}> statt <modDesc>", doc.tag(root)), Some(desc));
+        return c.add(Severity::Error, t!("Root is <{}> instead of <modDesc>", doc.tag(root)), Some(desc));
     }
     if doc.get(root, "descVersion").is_none_or(|v| v.trim().parse::<u32>().is_err()) {
-        c.add(Severity::Error, "descVersion fehlt oder ist keine Zahl", Some(desc));
+        c.add(Severity::Error, t!("descVersion is missing or not a number"), Some(desc));
     }
-    for (tag, label) in [("author", "Autor"), ("version", "Version"), ("iconFilename", "Icon (iconFilename)")] {
+    for (tag, label) in [("author", t!("Author")), ("version", "Version"), ("iconFilename", t!("Icon (iconFilename)"))] {
         if child_text(doc, root, tag).is_empty() {
-            c.add(Severity::Error, format!("{label} fehlt"), Some(desc));
+            c.add(Severity::Error, t!("{label} missing"), Some(desc));
         }
     }
     let version = child_text(doc, root, "version");
     if !version.is_empty() && !(version.split('.').count() == 4 && version.split('.').all(|p| p.parse::<u32>().is_ok())) {
-        c.add(Severity::Warning, format!("Version „{version}“ hat nicht die Form 1.0.0.0"), Some(desc));
+        c.add(Severity::Warning, t!("Version “{version}” does not have the form 1.0.0.0"), Some(desc));
     }
-    for (tag, label) in [("title", "Titel"), ("description", "Beschreibung")] {
+    for (tag, label) in [("title", t!("Title")), ("description", t!("Description"))] {
         let texts = localized(doc, root, tag);
         if !texts.iter().any(|(l, t)| (l == "en" || l.is_empty()) && !t.trim().is_empty()) {
-            c.add(Severity::Error, format!("{label} auf Englisch fehlt"), Some(desc));
+            c.add(Severity::Error, t!("{label} in English is missing"), Some(desc));
         }
     }
     let mut seen = HashSet::new();
@@ -277,9 +277,9 @@ fn required(c: &mut Checker<'_>, doc: &Document, desc: &Path) {
     for n in items {
         let xml = super::attribute(doc, n, "xmlFilename");
         if xml.is_empty() {
-            c.add(Severity::Error, "Shop-Eintrag ohne xmlFilename", Some(desc));
+            c.add(Severity::Error, t!("Shop entry without xmlFilename"), Some(desc));
         } else if !seen.insert(xml.to_lowercase()) {
-            c.add(Severity::Warning, format!("Shop-Eintrag doppelt: {xml}"), Some(desc));
+            c.add(Severity::Warning, t!("Duplicate shop entry: {xml}"), Some(desc));
         }
     }
 }

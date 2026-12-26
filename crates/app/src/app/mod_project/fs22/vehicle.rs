@@ -69,8 +69,7 @@ pub(super) fn filters(xml: &mut Document, vehicle: bool, mixer: bool, log: &mut 
                 "VEHICLE"
             }
             _ => {
-                log.push(format!(
-                    "Prüfen – {} mit alter Maske {mask}",
+                log.push(t!("Check – {} with old mask {mask}",
                     xml.get_raw(n, "name").unwrap_or("?")
                 ));
                 continue;
@@ -100,7 +99,7 @@ pub(super) fn fuel_node(
             }
         }
     }
-    let root = *map.roots().first().ok_or("Fahrzeug ohne Hauptkomponente")?;
+    let root = *map.roots().first().ok_or(t!("Vehicle without main component"))?;
     // Append so that all existing component and child indices remain stable.
     let path = format!("0>{}", map.children(root).len());
     let original;
@@ -112,7 +111,7 @@ pub(super) fn fuel_node(
     };
     let mut shapes = ShapesFile::from_bytes(bytes)?;
     if shapes.to_bytes()? != bytes {
-        return Err("Shapes-Roundtrip nicht bytegleich".into());
+        return Err(t!("Shapes roundtrip is not byte-identical").into());
     }
     let id = shapes
         .entities
@@ -121,7 +120,7 @@ pub(super) fn fuel_node(
         .max()
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or("Keine freie Shape-ID")?;
+        .ok_or(t!("No free shape ID"))?;
     let mut cube = scene::Primitive::Cube.geometry();
     for p in &mut cube.positions {
         for axis in p {
@@ -135,11 +134,11 @@ pub(super) fn fuel_node(
         .max()
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or("Keine freie Node-ID")?;
+        .ok_or(t!("No free node ID"))?;
     let mat = xml
         .iter_tag("Material")
         .find_map(|n| xml.get_raw(n, "materialId"))
-        .ok_or("Kein Material")?
+        .ok_or(t!("No material"))?
         .to_owned();
     let node = xml.create_element_with(
         "Shape",
@@ -164,11 +163,10 @@ pub(super) fn fuel_node(
         entities: vec![fuel_mesh],
     };
     if scene::cooking::cook_missing(xml, Some(root), &mut added).convex_hulls != 1 {
-        return Err("Diesel-Füllpunkt ohne Kollisionshülle".into());
+        return Err(t!("Diesel fill point without collision hull").into());
     }
     shapes.entities.extend(added.entities);
-    log.push(format!(
-        "Diesel-Füllpunkt {path} ergänzt. Position (0 1 0) am Modell prüfen."
+    log.push(t!("Diesel fill point {path} added. Check position (0 1 0) on the model."
     ));
     Ok((path, Some(shapes.to_bytes()?)))
 }
@@ -260,7 +258,7 @@ fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Ti
         || index.len() % 3 != 0
         || index.is_empty()
     {
-        return Err(format!("{} – unerwartete Subsets", mesh.name).into());
+        return Err(t!("{} – unexpected subsets", mesh.name).into());
     }
     let mut groups = BTreeMap::<(Tile, bool), Vec<u32>>::new();
     let mut mixed = 0;
@@ -285,20 +283,17 @@ fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Ti
         groups.entry((key, blinking)).or_default().extend(face);
     }
     if mixed > 0 {
-        log.push(format!(
-            "Prüfen – {}: {mixed} Dreiecke an Kachelgrenzen nach Schwerpunkt zugeordnet.",
+        log.push(t!("Check – {}: {mixed} triangles at tile borders assigned by centroid.",
             mesh.name
         ));
     }
     if crossing > 0 {
-        log.push(format!(
-            "Prüfen – {}: {crossing} Dreiecke an der Blinkgrenze nach Schwerpunkt zugeordnet.",
+        log.push(t!("Check – {}: {crossing} triangles at the blink border assigned by centroid.",
             mesh.name
         ));
     }
     if outside > 0 {
-        log.push(format!(
-            "Prüfen – {}: {outside} Dreiecke außerhalb der UV-Kacheln (U 0–8) der nächsten Randkachel zugeordnet.",
+        log.push(t!("Check – {}: {outside} triangles outside the UV tiles (U 0–8) assigned to the nearest edge tile.",
             mesh.name
         ));
     }
@@ -307,7 +302,7 @@ fn split(mesh: &mut Mesh, lights: bool, log: &mut Vec<String>) -> Result<Vec<(Ti
         return Ok(tiles);
     }
     if mesh.kind != shapes::MeshKind::Shape || !mesh.tail.is_empty() {
-        return Err(format!("Sondergeometrie {}", mesh.name).into());
+        return Err(t!("Special geometry {}", mesh.name).into());
     }
     let mut order = vec![];
     let mut indices = vec![];
@@ -424,10 +419,10 @@ fn apply(
             if numbers.len() == 3 {
                 // The shader default supplies the missing material layer.
                 numbers.push(1.0);
-                log.push(format!("Prüfen – {param} ohne Materialangabe, Lack eingesetzt"));
+                log.push(t!("Check – {param} without material, paint used"));
             }
             if numbers.len() != 4 && !(numbers.len() == 5 && numbers[4] == 1.0) {
-                return Err(format!("Ungültiger Wert für {param}").into());
+                return Err(t!("Invalid value for {param}").into());
             }
             rgb = Some(format!("{} {} {}", numbers[0], numbers[1], numbers[2]));
             Some(numbers[3] as u32)
@@ -493,8 +488,7 @@ fn apply(
     let template = if let Some(layer) = layer {
         xml.remove_attr(m, "diffuseColor");
         preset(layer, rgb.is_some()).unwrap_or_else(|| {
-            log.push(format!(
-                "Prüfen – Detail {layer} unbekannt, metalPainted eingesetzt."
+            log.push(t!("Check – detail {layer} unknown, metalPainted used."
             ));
             "metalPainted"
         })
@@ -508,8 +502,8 @@ fn apply(
     };
     let template = lib
         .template(template)
-        .ok_or_else(|| format!("FS25-Vorlage fehlt: {template}"))?;
-    let files = xml.find(xml.root(), "Files").ok_or("Files fehlt")?;
+        .ok_or_else(|| t!("FS25 template missing: {template}"))?;
+    let files = xml.find(xml.root(), "Files").ok_or(t!("Files missing"))?;
     for (name, path) in ["detailDiffuse", "detailNormal", "detailSpecular"]
         .into_iter()
         .zip(&template.detail)
@@ -524,7 +518,7 @@ fn apply(
             .iter_tag("File")
             .find(|&n| xml.get_raw(n, "filename") == Some(path.as_str()));
         let id = if let Some(n) = existing {
-            xml.get_raw(n, "fileId").ok_or("fileId fehlt")?.to_owned()
+            xml.get_raw(n, "fileId").ok_or(t!("fileId missing"))?.to_owned()
         } else {
             let id = next_id(xml, "File", "fileId")?.to_string();
             let f = xml.create_element_with("File", &[("fileId", &id), ("filename", path)]);
@@ -562,7 +556,7 @@ fn next_id(xml: &Document, tag: &str, key: &str) -> Result<u32> {
         .max()
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| "Keine freie ID".into())
+        .ok_or_else(|| t!("No free ID").into())
 }
 
 // An EMITTER needs a controllable shader. A shared plain material may also
@@ -610,7 +604,7 @@ pub(super) fn dashboards(
             .iter_tag("File")
             .find(|&f| scene.get_raw(f, "filename") == Some("$data/shaders/glowShader.xml"));
         let shader = if let Some(f) = existing {
-            scene.get_raw(f, "fileId").ok_or("fileId fehlt")?.to_owned()
+            scene.get_raw(f, "fileId").ok_or(t!("fileId missing"))?.to_owned()
         } else {
             let id = next_id(scene, "File", "fileId")?.to_string();
             let file = scene.create_element_with(
@@ -621,7 +615,7 @@ pub(super) fn dashboards(
                 ],
             );
             scene.append_child(
-                scene.find(scene.root(), "Files").ok_or("Files fehlt")?,
+                scene.find(scene.root(), "Files").ok_or(t!("Files missing"))?,
                 file,
             )?;
             id
@@ -645,11 +639,11 @@ pub(super) fn dashboards(
         scene.append_child(
             scene
                 .find(scene.root(), "Materials")
-                .ok_or("Materials fehlt")?,
+                .ok_or(t!("Materials missing"))?,
             copy,
         )?;
         scene.set(node, "materialIds", &id);
-        log.push(format!("Instrumentenbeleuchtung {link} → glowShader"));
+        log.push(t!("Dashboard lighting {link} → glowShader"));
     }
     Ok(())
 }
@@ -707,7 +701,7 @@ fn shift_pivot(xml: &mut Document, mat: NodeId, scaled: bool, shift: f32) -> Res
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if values.len() != 4 {
-        return Err(format!("Ungültiger Wert für {name}").into());
+        return Err(t!("Invalid value for {name}").into());
     }
     values[v] = (values[v].parse::<f32>()? - shift).to_string();
     let param = if let Some(n) = existing {
@@ -765,7 +759,7 @@ fn decal_layers(xml: &mut Document, log: &mut Vec<String>) {
         xml.set(n, "decalLayer", "1");
     }
     if !shapes.is_empty() {
-        log.push(format!("{} Decals ohne Ebene auf decalLayer 1 gesetzt", shapes.len()));
+        log.push(t!("{} decals without layer set to decalLayer 1", shapes.len()));
     }
 }
 
@@ -806,10 +800,10 @@ pub(super) fn materials(
     let raw = fs::read(binary)?;
     let mut shapes = ShapesFile::from_bytes(&raw)?;
     if shapes.to_bytes()? != raw {
-        return Err("Shapes-Roundtrip nicht bytegleich".into());
+        return Err(t!("Shapes roundtrip is not byte-identical").into());
     }
     let mut next = next_id(xml, "Material", "materialId")?;
-    let parent = xml.find(xml.root(), "Materials").ok_or("Materials fehlt")?;
+    let parent = xml.find(xml.root(), "Materials").ok_or(t!("Materials missing"))?;
     let mut created = BTreeMap::new();
     let mut split_count = 0;
     let mut uses = BTreeMap::<u32, Vec<NodeId>>::new();
@@ -869,14 +863,12 @@ pub(super) fn materials(
         };
         if ids.len() != 1 || (instanced && !lights && !undivided && !shared_colors)
         {
-            log.push(format!(
-                "Prüfen – Shape {id} mit mehreren Materialbelegungen übersprungen."
+            log.push(t!("Check – shape {id} with several material assignments skipped."
             ));
             continue;
         }
         if shared_colors && !standalone && !colorless() {
-            log.push(format!(
-                "Prüfen – Shape {id} mit mehreren Materialbelegungen, Farben aus der I3D fest übernommen."
+            log.push(t!("Check – shape {id} with several material assignments, colors from the I3D baked in."
             ));
         }
         let orig = ids[0];
@@ -884,8 +876,7 @@ pub(super) fn materials(
         let old = source.get_raw(m, "customShaderVariation").unwrap_or("");
         let name = source.get_raw(m, "name").unwrap_or("material");
         if !old.is_empty() && variation(old).is_none() {
-            log.push(format!(
-                "Prüfen – Shader-Variante {old} unverändert ({name})."
+            log.push(t!("Check – shader variation {old} unchanged ({name})."
             ));
             continue;
         }
@@ -893,7 +884,7 @@ pub(super) fn materials(
             continue;
         };
         if mesh.subsets.len() != 1 {
-            log.push(format!("Prüfen – Shape {id} hat mehrere Subsets."));
+            log.push(t!("Check – shape {id} has several subsets."));
             continue;
         }
         let tiles = if old.contains("colorMask") || lights {
@@ -947,7 +938,7 @@ pub(super) fn materials(
                         let n = xml.copy_subtree(&source, m)?;
                         xml.append_child(parent, n)?;
                         let newid = next;
-                        next = next.checked_add(1).ok_or("Keine Material-ID frei")?;
+                        next = next.checked_add(1).ok_or(t!("No material ID free"))?;
                         xml.set(n, "materialId", &newid.to_string());
                         (n, newid)
                     };
@@ -1022,18 +1013,18 @@ pub(super) fn materials(
         m.validate()?;
     }
     if check.to_bytes()? != bytes {
-        return Err("FS25-Shapes nicht bytegleich lesbar".into());
+        return Err(t!("FS25 shapes cannot be read byte-identically").into());
     }
-    log.push(format!("Vehicle-Shader · {touched} Meshes, {split_count} aufgeteilt, {} Materialbelegungen. UV-V ganzzahlig verschoben, Nässe aus. Vorlagen angenähert.",created.len()));
+    log.push(t!("Vehicle shader · {touched} meshes, {split_count} split, {} material assignments. UV-V shifted by integers, wetness off. Templates approximated.",created.len()));
     Ok(Some(bytes))
 }
 
 pub(super) fn rename(xml: &mut Document, n: NodeId, tag: &str) -> Result<NodeId> {
-    let parent = xml.parent(n).ok_or("Fehlender XML-Elternknoten")?;
+    let parent = xml.parent(n).ok_or(t!("XML parent node missing"))?;
     let pos = xml
         .children(parent)
         .position(|k| k == n)
-        .ok_or("XML-Knoten fehlt")?;
+        .ok_or(t!("XML node missing"))?;
     let replacement = xml.create_element(tag);
     let attrs = xml
         .attrs(n)
@@ -1061,7 +1052,7 @@ impl Slots {
         xml: &Document,
         nodes: &BTreeMap<String, &'static str>,
     ) -> Result<()> {
-        let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
+        let scene = xml.find(xml.root(), "Scene").ok_or(t!("Scene missing"))?;
         for (path, &slot) in nodes {
             // Unused entries may hold a placeholder such as "-".
             if path.split(['|', '>']).any(|p| !p.is_empty() && p.parse::<usize>().is_err()) {
@@ -1072,7 +1063,7 @@ impl Slots {
                 n = xml
                     .children(n)
                     .nth(i.parse()?)
-                    .ok_or_else(|| format!("Rad-/Anbauknoten fehlt: {path}"))?;
+                    .ok_or_else(|| t!("Wheel/attacher node missing: {path}"))?;
             }
             if let Some(id) = xml.get_raw(n, "shapeId") {
                 self.parts.insert(id.parse()?, slot);
@@ -1095,8 +1086,7 @@ impl Slots {
                 if let Some(shape) = map.shape_id(node) {
                     if let Some(actual) = self.by_shape.get(&(shape, index)) {
                         if !named.is_some_and(|v| v.contains(actual)) {
-                            log.push(format!(
-                                "Prüfen – {base}: Slot {actual} laut Shape statt {name}."
+                            log.push(t!("Check – {base}: slot {actual} according to the shape instead of {name}."
                             ));
                         }
                         return vec![actual.clone()];
@@ -1211,8 +1201,7 @@ impl Slots {
             if let Some(index) = x.get_raw(m, "shaderParameter").and_then(color_index) {
                 let targets = aliases.remove(&m).unwrap_or_default();
                 if targets.is_empty() {
-                    log.push(format!(
-                        "Prüfen – kein Slot für {:?} colorMat{index}",
+                    log.push(t!("Check – no slot for {:?} colorMat{index}",
                         x.get_raw(m, "name")
                     ));
                     // No matching color tile exists in the converted geometry.
@@ -1288,13 +1277,12 @@ impl Slots {
                                 .find(|&n| scene.get_raw(n, "name") == Some("colorScale"));
                             if let Some(color) = color {
                                 scene.set(color, "value", &rgb.join(" "));
-                                log.push(format!("Grundfarbe {slot} – {value}"));
+                                log.push(t!("Base color {slot} – {value}"));
                                 count += 1;
                             }
                         }
                         if targets.is_empty() {
-                            log.push(format!(
-                                "Prüfen – ungenutzte Grundfarbe {:?} colorMat{index} ({value})",
+                            log.push(t!("Check – unused base color {:?} colorMat{index} ({value})",
                                 x.get_raw(m, "name")
                             ));
                         }
@@ -1303,8 +1291,7 @@ impl Slots {
                     }
                 }
                 if targets.is_empty() || value.is_empty() || value.contains(' ') {
-                    log.push(format!(
-                        "Prüfen – ohne Vorlagenzuordnung: {:?} colorMat{index} {value}",
+                    log.push(t!("Check – without template mapping: {:?} colorMat{index} {value}",
                         x.get_raw(m, "name")
                     ));
                     if targets.is_empty() && Some(parent) == fixed {
@@ -1380,7 +1367,7 @@ impl Slots {
             }
         }
         if count > 0 {
-            log.push(format!("{count} Farbzuordnungen über materialSlotName"));
+            log.push(t!("{count} color assignments via materialSlotName"));
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Res
         format!("0>{path}")
     };
     map.node_by_index_path(&path)
-        .ok_or_else(|| format!("I3D-Verweis nicht auflösbar: {reference} ({path})").into())
+        .ok_or_else(|| t!("I3D reference cannot be resolved: {reference} ({path})").into())
 }
 
 /// References to assets that FS25 split up or moved.
@@ -37,11 +37,11 @@ pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
             (_, Some("WRENCH")) => "Wrench",
             (_, Some("WATER")) => "Water",
             (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
-            (_, id) => return Err(format!("Unbekanntes Trigger-Symbol: {id:?}").into()),
+            (_, id) => return Err(t!("Unknown trigger symbol: {id:?}").into()),
         };
         let path = format!("shared/assets/marker/markerIcon{icon}.i3d");
         if !paths.data_dir.join(&path).is_file() {
-            return Err(format!("FS25-Trigger-Symbol fehlt: {path}").into());
+            return Err(t!("FS25 trigger symbol missing: {path}").into());
         }
         xml.set(marker, "filename", &format!("$data/{path}"));
         xml.remove_attr(marker, "id");
@@ -67,7 +67,7 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
     for n in xml.children(fences).collect::<Vec<_>>() {
         if xml.tag(n) == "gate" {
             xml.remove(n)?;
-            log.push("Fehler – Einzelnes Zauntor am Stall entfällt, FS25 braucht dafür Start- und Endknoten.".into());
+            log.push(t!("Error – single fence gate at the barn is dropped, FS25 needs start and end nodes for it.").into());
             continue;
         }
         let Some(name) = xml.get_raw(n, "filename").map(str::to_owned) else {
@@ -75,7 +75,7 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
         };
         match &first {
             Some(kind) if *kind != name => {
-                log.push(format!("Prüfen – Stallzaun {name} vereinheitlicht auf {kind}"));
+                log.push(t!("Check – barn fence {name} unified to {kind}"));
                 let kind = kind.clone();
                 xml.set(n, "filename", &kind);
             }
@@ -92,7 +92,7 @@ fn barn_fence(xml: &mut Document, h: NodeId, paths: &PathConfig) -> Result<()> {
         let mut previous = None;
         for old in xml.children(fences).collect::<Vec<_>>() {
             if xml.tag(old) != "fence" {
-                return Err("Separates Zauntor im Stall. FS25 benötigt Start- und Endknoten für den Torabschnitt. Bitte manuell zuordnen.".into());
+                return Err(t!("Separate fence gate in the barn. FS25 needs start and end nodes for the gate segment. Please assign them manually.").into());
             }
             let name = xml.get_raw(old, "filename").unwrap_or("");
             let target = match name.rsplit('/').next().unwrap_or("") {
@@ -104,11 +104,11 @@ fn barn_fence(xml: &mut Document, h: NodeId, paths: &PathConfig) -> Result<()> {
                 "fencesFarmLevel03Singleton.xml" => "level03/fencesFarmLevel03.xml",
                 "fencesFarmLevel04Singleton.xml" => "level04/fencesFarmLevel04.xml",
                 "fencesFarmLevel05Singleton.xml" => "level05/fencesFarmLevel05.xml",
-                _ => return Err(format!("Unbekannter Stallzaun: {name}").into()),
+                _ => return Err(t!("Unknown barn fence: {name}").into()),
             };
             let rel = format!("placeables/brandless/fences/husbandries/{target}");
             if !paths.data_dir.join(&rel).is_file() || previous.is_some_and(|p| p != target) {
-                return Err("Fehlender oder gemischter Stallzaun. Bitte manuell prüfen.".into());
+                return Err(t!("Missing or mixed barn fence. Please check manually.").into());
             }
             previous = Some(target);
             let parent = match sections {
@@ -349,8 +349,7 @@ pub(super) fn prepare(
             };
             let id = resolve(xml, &map, reference)?;
             if map.tag(id) != "Shape" {
-                return Err(format!(
-                    "{}.{attr} ({reference}) verweist nicht auf eine Shape.",
+                return Err(t!("{}.{attr} ({reference}) does not point to a shape.",
                     tag
                 )
                 .into());
@@ -378,8 +377,7 @@ pub(super) fn prepare(
                     {
                         roles.insert(id, old);
                     } else {
-                        return Err(format!(
-                            "Mehrdeutige Trigger-Belegung: {reference} ({old}, {role})"
+                        return Err(t!("Ambiguous trigger assignment: {reference} ({old}, {role})"
                         )
                         .into());
                     }
@@ -439,27 +437,27 @@ fn husbandry(
     paths: &PathConfig,
     external_nav: bool,
 ) -> Result<()> {
-    let animals = xml.find(h, "animals").ok_or("Stall ohne animals")?;
+    let animals = xml.find(h, "animals").ok_or(t!("Barn without animals"))?;
     let nav = xml
         .find(animals, "navigation")
-        .ok_or("Stall ohne navigation")?;
+        .ok_or(t!("Barn without navigation"))?;
     if external_nav {
         resolve(
             xml,
             map,
             xml.get_raw(nav, "rootNode")
-                .ok_or("navigation.rootNode fehlt")?,
+                .ok_or(t!("navigation.rootNode missing"))?,
         )?;
     } else if let Some(reference) = xml.get_raw(nav, "shape") {
         if map.tag(resolve(xml, map, reference)?) != "Shape" {
-            return Err("Ungültige NavMesh-Shape.".into());
+            return Err(t!("Invalid navmesh shape.").into());
         }
     } else {
         let root = resolve(
             xml,
             map,
             xml.get_raw(nav, "rootNode")
-                .ok_or("navigation.rootNode fehlt")?,
+                .ok_or(t!("navigation.rootNode missing"))?,
         )?;
         let shapes = map
             .children(root)
@@ -473,9 +471,9 @@ fn husbandry(
             })
             .collect::<Vec<_>>();
         let [shape] = shapes.as_slice() else {
-            return Err("Keine eindeutige NavMesh-Shape unter navigation.rootNode. Externe Navigation bitte manuell prüfen.".into());
+            return Err(t!("No unique navmesh shape under navigation.rootNode. Please check external navigation manually.").into());
         };
-        let path = map.index_path(*shape).ok_or("NavMesh-Pfad fehlt")?;
+        let path = map.index_path(*shape).ok_or(t!("Navmesh path missing"))?;
         let reference = if let Some(mappings) = xml.find(xml.root(), "i3dMappings") {
             let id = "navigationMeshShape";
             let existing = xml
@@ -483,7 +481,7 @@ fn husbandry(
                 .find(|&n| xml.get_raw(n, "id") == Some(id));
             if let Some(n) = existing {
                 if xml.get_raw(n, "node") != Some(&path) {
-                    return Err("navigationMeshShape ist bereits anders belegt.".into());
+                    return Err(t!("navigationMeshShape is already assigned differently.").into());
                 }
             } else {
                 add(xml, mappings, "i3dMapping", &[("id", id), ("node", &path)])?;
@@ -835,7 +833,7 @@ mod tests {
             let mut scene = Document::load(data.join(path))?;
             if name.contains("horseBarn") {
                 let error = prepare(&mut x, &scene, &Default::default(), false).unwrap_err();
-                assert!(error.to_string().contains("Zauntor"));
+                assert!(error.to_string().contains("fence gate"));
                 continue;
             }
             let roles = prepare(&mut x, &scene, &Default::default(), false)

@@ -304,11 +304,11 @@ impl MapDocument {
     pub fn convert_legacy_fields(&mut self, within: &[NodeId], o: &ConvertOptions, height: HeightFn) -> Result<ConvertReport, SceneError> {
         let old = self.legacy_fields(within);
         if old.is_empty() {
-            return Err(SceneError::Invalid("Keine alten Felder (fieldDimensions) gefunden".into()));
+            return Err(SceneError::Invalid(t!("No old fields (fieldDimensions) found").into()));
         }
         let mut report = ConvertReport::default();
         let mut done = Vec::new();
-        self.with_transaction("Alte Felder umwandeln", |m| {
+        self.with_transaction(t!("Convert old fields"), |m| {
             let mut names: Vec<String> = m.field_set().fields.into_iter().map(|f| f.name).collect();
             for f in &old {
                 let shapes = outlines(&f.parts, o);

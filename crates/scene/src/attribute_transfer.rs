@@ -33,12 +33,12 @@ impl Group {
 
     pub fn label(self) -> &'static str {
         match self {
-            Group::Visibility => "Sichtbarkeit und Clipdistanz",
-            Group::RigidBody => "Rigid Body",
-            Group::Shape => "Shape-Optionen",
+            Group::Visibility => t!("Visibility and clip distance"),
+            Group::RigidBody => t!("Rigid Body"),
+            Group::Shape => t!("Shape options"),
             Group::Material => "Material",
-            Group::UserAttributes => "Benutzerattribute",
-            Group::Transform => "Transformation",
+            Group::UserAttributes => t!("User attributes"),
+            Group::Transform => t!("Transformation"),
         }
     }
 
@@ -107,16 +107,16 @@ pub struct TransferReport {
 
 impl std::fmt::Display for TransferReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} Objekt(e) übertragen", self.applied)?;
+        write!(f, "{}", t!("{} object(s) transferred", self.applied))?;
         let nothing = self.targets - self.applied;
         if nothing > 0 {
-            write!(f, ", {nothing} ohne passenden Typ")?;
+            write!(f, "{}", t!(", {nothing} without a matching type"))?;
         }
         for (i, (g, n)) in self.skipped.iter().enumerate() {
-            write!(f, "{} {} bei {n}", if i == 0 { "; übersprungen:" } else { "," }, g.label())?;
+            write!(f, "{}", t!("{} {} on {n}", if i == 0 { t!("; skipped:") } else { "," }, g.label()))?;
         }
         if self.kept_slots > 0 {
-            write!(f, "; {} überzählige(r) Material-Slot(s) unverändert", self.kept_slots)?;
+            write!(f, "{}", t!("; {} extra material slot(s) unchanged", self.kept_slots))?;
         }
         Ok(())
     }
@@ -161,7 +161,7 @@ impl MapDocument {
         }
         let mut report = TransferReport { targets: targets.len(), ..Default::default() };
         let mut fits: std::collections::HashSet<NodeId> = Default::default();
-        self.with_transaction("Attribute übertragen", |m| {
+        self.with_transaction(t!("Transfer attributes"), |m| {
             for group in groups.iter() {
                 let list: Vec<NodeId> =
                     if m.transferable(source, group) { targets.iter().copied().filter(|&n| m.transferable(n, group)).collect() } else { Vec::new() };
@@ -276,6 +276,6 @@ impl MapDocument {
         if edits.is_empty() {
             return Ok(());
         }
-        self.edit_user_attributes("Attribute übertragen", &edits)
+        self.edit_user_attributes(t!("Transfer attributes"), &edits)
     }
 }

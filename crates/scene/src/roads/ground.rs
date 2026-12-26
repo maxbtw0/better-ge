@@ -358,7 +358,7 @@ impl MapDocument {
     pub(crate) fn shape_ground(&mut self, layout: &Layout, flat: &Active, active: &Active) -> Result<GroundReport> {
         let mut report = GroundReport::default();
         let Some(geo) = self.terrain_geo() else {
-            report.notes.push("Kein Terrain: Gelände unverändert".into());
+            report.notes.push(t!("No terrain: terrain unchanged").into());
             return Ok(report);
         };
         let ranges = active;
@@ -370,7 +370,7 @@ impl MapDocument {
             let values = self.road_heights(layout, flat);
             let w = self.heightmap().map_or(1, |g| g.width);
             for (rect, texels) in by_tile(w, values) {
-                report.heights += self.edit_heights("Gelände an Straße", rect, |g, _| {
+                report.heights += self.edit_heights(t!("Terrain along road"), rect, |g, _| {
                     for (x, y, v) in texels {
                         g.data[y * g.width + x] = v;
                     }
@@ -393,7 +393,7 @@ impl MapDocument {
                 texels.extend(discs(layout, ranges, &m, 0.5).into_keys().map(|k| (k, ())));
                 let bits = def.num_channels.max(1);
                 for (rect, texels) in by_tile(w, texels) {
-                    report.foliage += self.edit_plane(def.file_id, "Foliage entfernen", rect, |img, _| {
+                    report.foliage += self.edit_plane(def.file_id, t!("Remove foliage"), rect, |img, _| {
                         for (x, y, ()) in texels {
                             img.set_bits(x, y, 0, bits, 0);
                         }
@@ -406,7 +406,7 @@ impl MapDocument {
         if (0..layout.plans.len()).any(|i| active(i) && !layout.plans[i].road.ground.texture.is_empty()) {
             let size = self.terrain_weights().map(|p| (p.width, p.height));
             let (Some((w, h)), Some(layers)) = (size, self.terrain_layers()) else {
-                report.notes.push("Bodentexturen sind noch nicht geladen: Boden unverändert".into());
+                report.notes.push(t!("Ground textures are not loaded yet: ground unchanged").into());
                 return Ok(report);
             };
             let m = RasterMap::texels(geo, w, h);
@@ -420,7 +420,7 @@ impl MapDocument {
                 let names = layers.combined.iter().find(|c| &c.name == name).map_or_else(|| vec![name.clone()], |c| c.layers.clone());
                 let ids: Vec<usize> = names.iter().filter_map(|n| layers.index_of(n)).filter(|&l| l < 255).collect();
                 if ids.is_empty() {
-                    report.notes.push(format!("Bodentextur „{name}“ gibt es in dieser Map nicht"));
+                    report.notes.push(t!("Ground texture “{name}” does not exist in this map"));
                     continue;
                 }
                 let seed = ids[0] as u32 * 7919 + 17;
@@ -428,7 +428,7 @@ impl MapDocument {
                 texels.extend(hits.into_keys().map(|k| (k, ids[variant(m.pos(k % w, k / w), ids.len(), seed)] as u8)));
             }
             for (rect, texels) in by_tile(w, texels) {
-                report.texture += self.edit_weights("Boden unter Straße", rect, |pw, _| {
+                report.texture += self.edit_weights(t!("Ground below road"), rect, |pw, _| {
                     for (x, y, layer) in texels {
                         let i = y * pw.width + x;
                         pw.indices[i] = [layer, 0, 0, 0];

@@ -6,6 +6,9 @@
 //!
 //! Welche Angaben ankommen, steht in `docs/format/model-import.md`.
 
+#[macro_use]
+extern crate i18n;
+
 mod convert;
 mod gltf;
 mod texture;
@@ -275,15 +278,15 @@ pub fn read(path: &Path) -> Result<Model> {
     let mut model = match ext.as_str() {
         "glb" | "gltf" => gltf::read(path)?,
         "fbx" | "obj" => ufbx_reader::read(path, ext == "obj")?,
-        _ => return invalid(format!("Unbekanntes Modellformat: {}", path.display())),
+        _ => return invalid(t!("Unknown model format: {}", path.display())),
     };
     model.name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     if !model.nodes.iter().any(|n| matches!(n.content, Content::Mesh { .. })) {
-        return invalid(format!("{} enthält keine Dreiecke", path.display()));
+        return invalid(t!("{} contains no triangles", path.display()));
     }
     let missing: Vec<&str> = model.images.iter().filter(|i| matches!(i.source, ImageSource::Missing)).map(|i| i.name.as_str()).collect();
     if !missing.is_empty() {
-        let text = format!("{} Textur(en) nicht gefunden: {}", missing.len(), missing.join(", "));
+        let text = t!("{} texture(s) not found: {}", missing.len(), missing.join(", "));
         model.warn(text);
     }
     Ok(model)

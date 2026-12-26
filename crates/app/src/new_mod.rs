@@ -89,7 +89,7 @@ impl Dialog {
     /// Was dem Anlegen noch im Weg steht.
     fn problem(&self) -> Option<String> {
         if self.selected.is_none() {
-            return Some("Wähle ein Fahrzeug oder Gebäude".into());
+            return Some(t!("Choose a vehicle or building").into());
         }
         if let Err(e) = new_mod::check_name(&self.name) {
             return Some(e.into());
@@ -99,7 +99,7 @@ impl Dialog {
 
     /// Fragt den Speicherort ab und legt den Mod dort an.
     fn choose_folder(&mut self, paths: &PathConfig) {
-        let picker = crate::file_dialog::FileDialog::new().set_title(format!("Speicherort für {} wählen", self.name));
+        let picker = crate::file_dialog::FileDialog::new().set_title(t!("Choose location for {}", self.name));
         if let Some(folder) = crate::file_dialog::with_dir(picker, &self.settings.folder).pick_folder() {
             self.create_in(folder, paths);
         }
@@ -107,7 +107,7 @@ impl Dialog {
 
     fn create_in(&mut self, folder: PathBuf, paths: &PathConfig) {
         if folder.join(&self.name).exists() {
-            self.status.fail(format!("Am Speicherort gibt es schon einen Ordner {}", self.name));
+            self.status.fail(t!("There is already a folder {} at this location", self.name));
             return;
         }
         self.settings.folder = folder;
@@ -138,17 +138,17 @@ impl Dialog {
             self.running = false;
             match &*result {
                 Ok(made) => {
-                    tracing::info!(success = true, "Mod angelegt, {} Textur(en) kopiert: {}", made.textures, made.dir.display());
+                    tracing::info!(success = true, "{}", t!("Mod created, {} texture(s) copied: {}", made.textures, made.dir.display()));
                     if !made.missing.is_empty() {
-                        tracing::warn!("{} Textur(en) fehlen schon im Basisspiel: {}", made.missing.len(), made.missing.join(", "));
+                        tracing::warn!("{}", t!("{} texture(s) are already missing in the base game: {}", made.missing.len(), made.missing.join(", ")));
                     }
                     return Some(Action::Open(made.scene.clone()));
                 }
-                Err(e) => self.status.fail(format!("Mod nicht angelegt: {e}")),
+                Err(e) => self.status.fail(t!("Mod not created: {e}")),
             }
         }
         let mut pos = self.pos;
-        let title = "Neuer Mod aus Spielinhalt";
+        let title = t!("New mod from game content");
         let (cancel, close) = dialog(ctx, "new-mod", title, vec2(480.0, 720.0), &mut pos, Kind::Modal { dim: true }, theme, |ui| self.content(ui, paths, theme));
         self.pos = pos;
         ((cancel || close) && !self.running).then_some(Action::Close)
@@ -163,7 +163,7 @@ impl Dialog {
         });
         egui::Frame::new().inner_margin(egui::Margin { bottom: 0, ..margin }).show(ui, |ui| {
             ui.add_enabled_ui(!self.running, |ui| {
-                widgets::group(ui, theme, "Vorlage", |ui| self.template(ui, paths, theme));
+                widgets::group(ui, theme, t!("Template"), |ui| self.template(ui, paths, theme));
             });
         });
         cancel
@@ -173,7 +173,7 @@ impl Dialog {
         let gap = ui.spacing().item_spacing.x;
         let size = vec2((ui.available_width() - gap) / 2.0, ui.spacing().interact_size.y + 2.0);
         ui.horizontal(|ui| {
-            for (kind, label) in [(ObjectKind::Vehicle, "Fahrzeuge und Geräte"), (ObjectKind::Building, "Gebäude und Platzierbares")] {
+            for (kind, label) in [(ObjectKind::Vehicle, t!("Vehicles and implements")), (ObjectKind::Building, t!("Buildings and placeables"))] {
                 if ui.add(egui::Button::selectable(self.kind == kind, label).min_size(size)).clicked() && self.kind != kind {
                     self.kind = kind;
                     self.group.clear();
@@ -186,24 +186,24 @@ impl Dialog {
         let place = |a: &Asset| if self.kind == ObjectKind::Vehicle || a.group.is_empty() { a.group.clone() } else { format!("{} › {}", a.category, a.group) };
         let groups: std::collections::BTreeSet<String> = all.iter().map(|a| place(a)).filter(|g| !g.is_empty()).collect();
         let mut group = self.group.clone();
-        widgets::form_row(ui, LABEL, "Kategorie", "", |ui| {
-            let text = if group.is_empty() { "Alle" } else { &group };
+        widgets::form_row(ui, LABEL, t!("Category"), "", |ui| {
+            let text = if group.is_empty() { t!("All") } else { &group };
             egui::ComboBox::from_id_salt("new-mod-group").width(ui.available_width()).truncate().selected_text(text.to_string()).show_ui(ui, |ui| {
-                ui.selectable_value(&mut group, String::new(), "Alle");
+                ui.selectable_value(&mut group, String::new(), t!("All"));
                 for g in groups {
                     ui.selectable_value(&mut group, g.clone(), g);
                 }
             });
         });
-        widgets::form_row(ui, LABEL, "Suche", "", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("z. B. Fendt, Pflug oder Scheune").desired_width(f32::INFINITY));
+        widgets::form_row(ui, LABEL, t!("Search"), "", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(t!("e.g. Fendt, plow or barn")).desired_width(f32::INFINITY));
         });
         let shown: Vec<&Asset> = all.into_iter().filter(|a| (group.is_empty() || place(a) == group) && a.matches(&self.search)).collect();
         if shown.is_empty() {
             let text = match &list {
-                None => "Spielinhalte werden eingelesen …",
-                Some(l) if l.is_empty() => "Keine Spieldateien gefunden. Der Spielordner steht in den Einstellungen.",
-                _ => "Nichts gefunden",
+                None => t!("Reading game content …"),
+                Some(l) if l.is_empty() => t!("No game files found. The game folder is set in the settings."),
+                _ => t!("Nothing found"),
             };
             ui.centered_and_justified(|ui| ui.label(egui::RichText::new(text).color(theme.text_weak.c())));
         }
@@ -226,15 +226,15 @@ impl Dialog {
     }
 
     fn form(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        widgets::group(ui, theme, "Mod", |ui| {
+        widgets::group(ui, theme, t!("Mod"), |ui| {
             let text = |ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String| {
                 widgets::form_row(ui, LABEL, label, hint, |ui| ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY)));
             };
-            text(ui, "Titel", "Name in der Mod-Liste des Spiels", &mut self.title);
-            text(ui, "Ordnername", "Kennung des Mods im Spiel. Spielstände merken sich diesen Namen, spätere Änderungen trennen die Verbindung.", &mut self.name);
-            text(ui, "Autor", "", &mut self.settings.author);
-            ui.checkbox(&mut self.settings.textures, "Texturen in den Mod kopieren")
-                .on_hover_text("Ein: Alle Texturen liegen im Ordner textures und lassen sich ändern. Aus: Der Mod bleibt klein und nutzt die Texturen des Basisspiels.");
+            text(ui, t!("Title"), t!("Name in the mod list of the game"), &mut self.title);
+            text(ui, t!("Folder name"), t!("Identifier of the mod in the game. Savegames remember this name, later changes break the link."), &mut self.name);
+            text(ui, t!("Author"), "", &mut self.settings.author);
+            ui.checkbox(&mut self.settings.textures, t!("Copy textures into the mod"))
+                .on_hover_text(t!("On: all textures are in the textures folder and can be changed. Off: the mod stays small and uses the base game textures."));
         });
     }
 
@@ -243,13 +243,13 @@ impl Dialog {
         let mut cancel = false;
         let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = theme.primary_button("Mod anlegen …").min_size(vec2(FOOTER_BUTTON, 0.0));
+            let button = theme.primary_button(t!("Create mod …")).min_size(vec2(FOOTER_BUTTON, 0.0));
             if ui.add_enabled(problem.is_none() && !self.running, button).clicked() {
                 self.choose_folder(paths);
             }
-            cancel = ui.add_enabled(!self.running, egui::Button::new("Abbrechen").min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
+            cancel = ui.add_enabled(!self.running, egui::Button::new(t!("Cancel")).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let hint = if self.running { "Dateien werden kopiert …".into() } else { problem.unwrap_or_default() };
+                let hint = if self.running { t!("Copying files …").into() } else { problem.unwrap_or_default() };
                 self.status.show_in_footer(ui, theme, &hint);
             });
         });

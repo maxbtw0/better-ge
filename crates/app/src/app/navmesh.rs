@@ -81,7 +81,7 @@ fn hex(ui: &mut egui::Ui, label: &str, hint: &str, text: &mut String) -> Option<
     let value = scene::attributes::parse_hex_input(text);
     form_row(ui, LABEL, label, hint, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let pick = ui.button("…").on_hover_text("Bits einzeln setzen").clicked();
+            let pick = ui.button("…").on_hover_text(t!("Set bits individually")).clicked();
             let color = value.is_none().then(|| ui.visuals().error_fg_color);
             ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY).text_color_opt(color));
             pick.then(|| value.unwrap_or(0))
@@ -129,13 +129,13 @@ impl Dialog {
         let Some(sources) = self.sources(map) else { return };
         let geometry: Geometry = match map.navmesh_geometry(&sources, target) {
             Ok(g) => g,
-            Err(e) => return self.message.fail(format!("Navigationsmesh: {e}")),
+            Err(e) => return self.message.fail(t!("Navigation mesh: {e}")),
         };
-        let mut input = format!("{} Shape(s)", geometry.shapes);
+        let mut input = t!("{} Shape(s)", geometry.shapes);
         if geometry.terrain_triangles > 0 {
-            input += &format!(" und {} Terrain-Dreiecken", geometry.terrain_triangles);
+            input += &t!(" and {} terrain triangles", geometry.terrain_triangles);
         }
-        let warning = geometry.missing_layer.as_ref().map(|l| format!("Info-Layer „{l}“ fehlt, das ganze Terrain wurde verwendet"));
+        let warning = geometry.missing_layer.as_ref().map(|l| t!("Info layer “{l}” is missing, the whole terrain was used"));
         let (tx, rx) = channel();
         let (params, ctx) = (self.params, ctx.clone());
         crate::workers().spawn(move || {
@@ -155,20 +155,20 @@ impl Dialog {
         }
         let built = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Berechnung abgebrochen".into()),
+            Err(TryRecvError::Disconnected) => Err(t!("Calculation cancelled").into()),
             Ok(b) => b,
         };
         let job = self.job.take().expect("oben geprüft");
         let done = built.and_then(|b| map.set_navmesh(job.target, "NavMesh", &job.params, &b).map(|_| b).map_err(|e| e.to_string()));
         match done {
             Ok(b) => {
-                let what = if job.target.is_some() { "aktualisiert" } else { "erstellt" };
-                self.message.ok(format!("Navigationsmesh {what}: {} Polygone, {:.0} m² aus {}", b.polys.len(), b.area(), job.input));
+                let what = if job.target.is_some() { t!("updated") } else { t!("created") };
+                self.message.ok(t!("Navigation mesh {what}: {} polygons, {:.0} m² from {}", b.polys.len(), b.area(), job.input));
                 if let Some(w) = job.warning {
-                    tracing::warn!("Navigationsmesh: {w}");
+                    tracing::warn!("{}", t!("Navigation mesh: {w}"));
                 }
             }
-            Err(e) => self.message.fail(format!("Navigationsmesh: {e}")),
+            Err(e) => self.message.fail(t!("Navigation mesh: {e}")),
         }
     }
 
@@ -190,20 +190,20 @@ impl Dialog {
         let size = egui::vec2(460.0, 832.0) * (theme.font_size / 13.0).max(1.0);
         let target = selected_navmesh(map);
         let has_terrain = map.terrain_node().is_some();
-        let (_, dismissed) = dialog(ctx, "navmesh", "Navigations Mesh erstellen", size, &mut pos, Kind::Floating, theme, |ui| {
+        let (_, dismissed) = dialog(ctx, "navmesh", t!("Create navigation mesh"), size, &mut pos, Kind::Floating, theme, |ui| {
             egui::Panel::bottom("navmesh-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let sources = self.sources(map);
                     let ready = self.job.is_none() && !map.in_transaction() && sources.is_some_and(|s| !self.selected_only || !s.roots.is_empty());
                     let size = egui::vec2(FOOTER_BUTTON, 0.0);
-                    let why = if self.job.is_some() { "Berechnung läuft" } else { "Masken prüfen bzw. Objekte auswählen" };
-                    create = ui.add_enabled(ready, theme.primary_button("Erstellen").min_size(size)).on_disabled_hover_text(why).clicked();
+                    let why = if self.job.is_some() { t!("Calculation running") } else { t!("Check the masks or select objects") };
+                    create = ui.add_enabled(ready, theme.primary_button(t!("Create")).min_size(size)).on_disabled_hover_text(why).clicked();
                     update = ui
-                        .add_enabled(ready && target.is_some(), egui::Button::new("Aktualisieren").min_size(size))
-                        .on_hover_text("Ersetzt das ausgewählte Navigationsmesh, Name und Platz im Scenegraph bleiben")
-                        .on_disabled_hover_text(if target.is_none() { "Dafür genau ein Navigationsmesh auswählen" } else { why })
+                        .add_enabled(ready && target.is_some(), egui::Button::new(t!("Refresh")).min_size(size))
+                        .on_hover_text(t!("Replaces the selected navigation mesh, name and place in the scenegraph stay"))
+                        .on_disabled_hover_text(if target.is_none() { t!("Select exactly one navigation mesh for this") } else { why })
                         .clicked();
-                    close = ui.add(egui::Button::new("Schließen").min_size(size)).clicked();
+                    close = ui.add(egui::Button::new(t!("Close")).min_size(size)).clicked();
                 });
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -211,9 +211,9 @@ impl Dialog {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     self.form(ui, map, theme, has_terrain);
                     let (ok, text) = match (&self.job, &self.message.0) {
-                        (Some(j), _) => (true, format!("Berechne aus {} …", j.input)),
+                        (Some(j), _) => (true, t!("Calculating from {} …", j.input)),
                         (None, Some(m)) => m.clone(),
-                        (None, None) => (true, "Quellen sind Shapes mit passender „Build Nav Mesh Mask“, auch unsichtbare".into()),
+                        (None, None) => (true, t!("Sources are shapes with a matching “Build Nav Mesh Mask”, including invisible ones").into()),
                     };
                     ui.label(RichText::new(text).small().color(if ok { theme.text_weak.c() } else { theme.error.c() }));
                 });
@@ -236,19 +236,19 @@ impl Dialog {
 
     fn presets(&mut self, ui: &mut egui::Ui) {
         let label = match ANIMALS.iter().find(|a| a.params(self.params) == self.params) {
-            Some(a) => a.label,
+            Some(a) => i18n::tr(a.label),
             None if self.params == Params::default() => GE_PRESET,
-            None => "Eigene",
+            None => t!("Custom"),
         };
-        let hint = "Größe der Tierart aus der animals.xml des Spiels, dazu Zellgröße, Kantenfehler und Maske (fe) wie bei den Ställen des Basegames. Die Bereichsgrößen bleiben.";
-        form_row(ui, LABEL + 11.0, "Vorlage", hint, |ui| {
+        let hint = t!("Size of the animal type from the game's animals.xml, plus cell size, edge error and mask (fe) as in the base game barns. The region sizes stay.");
+        form_row(ui, LABEL + 11.0, t!("Template"), hint, |ui| {
             let width = ui.available_width() - 11.0;
             egui::ComboBox::from_id_salt("navmesh-preset").width(width).selected_text(label).show_ui(ui, |ui| {
                 if ui.selectable_label(label == GE_PRESET, GE_PRESET).clicked() {
                     self.apply(None);
                 }
                 for a in &ANIMALS {
-                    if ui.selectable_label(label == a.label, a.label).clicked() {
+                    if ui.selectable_label(label == i18n::tr(a.label), i18n::tr(a.label)).clicked() {
                         self.apply(Some(a));
                     }
                 }
@@ -259,32 +259,32 @@ impl Dialog {
     fn form(&mut self, ui: &mut egui::Ui, map: &MapDocument, theme: &Theme, has_terrain: bool) {
         self.presets(ui);
         let p = &mut self.params;
-        group(ui, theme, "Rasterung", |ui| {
-            number(ui, "Zellgröße (m)", "Kleiner folgt den Wänden genauer, kostet aber Zeit und Polygone. Die Ställe des Basegames nutzen 0,15.", &mut p.cell_size, 0.02..=10.0, 0.01);
-            number(ui, "Zellhöhe (m)", "Höhen werden auf dieses Maß gerundet", &mut p.cell_height, 0.02..=10.0, 0.01);
+        group(ui, theme, t!("Rasterization"), |ui| {
+            number(ui, t!("Cell size (m)"), t!("Smaller values follow the walls more closely but cost time and polygons. The base game barns use 0.15."), &mut p.cell_size, 0.02..=10.0, 0.01);
+            number(ui, t!("Cell height (m)"), t!("Heights are rounded to this value"), &mut p.cell_height, 0.02..=10.0, 0.01);
         });
-        group(ui, theme, "Agent", |ui| {
-            number(ui, "Höhe (m)", "Niedrigere Durchgänge sind gesperrt", &mut p.agent_height, 0.0..=50.0, 0.05);
-            number(ui, "Radius (m)", "So viel Abstand bleibt zu Wänden und Kanten, dazu eine Zelle", &mut p.agent_radius, 0.0..=50.0, 0.01);
-            number(ui, "Max. Anstieg (m)", "Höhere Stufen trennen die Fläche. Wird auf ganze Zellhöhen aufgerundet.", &mut p.agent_max_climb, 0.0..=50.0, 0.05);
-            number(ui, "Neigungslimit (°)", "Steilere Flächen sind nicht begehbar und sperren ihre Zellen", &mut p.agent_max_slope, 0.0..=90.0, 0.5);
+        group(ui, theme, t!("Agent"), |ui| {
+            number(ui, t!("Height (m)"), t!("Lower passages are blocked"), &mut p.agent_height, 0.0..=50.0, 0.05);
+            number(ui, t!("Radius (m)"), t!("This much distance is kept to walls and edges, plus one cell"), &mut p.agent_radius, 0.0..=50.0, 0.01);
+            number(ui, t!("Max. climb (m)"), t!("Higher steps split the area. Rounded up to full cell heights."), &mut p.agent_max_climb, 0.0..=50.0, 0.05);
+            number(ui, t!("Slope limit (°)"), t!("Steeper surfaces are not walkable and block their cells"), &mut p.agent_max_slope, 0.0..=90.0, 0.5);
         });
-        group(ui, theme, "Bereiche und Polygone", |ui| {
-            number(ui, "Min. Bereichsgröße (m²)", "Kleinere Inseln entfallen", &mut p.min_region_size, 0.0..=1e6, 0.5);
-            number(ui, "Verschmelzen bis (m²)", "Kleinere Teilbereiche gehen in ihrem Nachbarn auf", &mut p.merge_region_size, 0.0..=1e6, 0.5);
-            number(ui, "Max. Kantenlänge (m)", "Längere Außenkanten werden geteilt, 0 = nie", &mut p.max_edge_length, 0.0..=1e4, 0.1);
-            number(ui, "Max. Kantenfehler (Zellen)", "Abweichung, die beim Begradigen der Ränder erlaubt ist", &mut p.max_edge_error, 0.0..=100.0, 0.05);
+        group(ui, theme, t!("Regions and polygons"), |ui| {
+            number(ui, t!("Min. region size (m²)"), t!("Smaller islands are dropped"), &mut p.min_region_size, 0.0..=1e6, 0.5);
+            number(ui, t!("Merge up to (m²)"), t!("Smaller regions are merged into their neighbor"), &mut p.merge_region_size, 0.0..=1e6, 0.5);
+            number(ui, t!("Max. edge length (m)"), t!("Longer outer edges are split, 0 = never"), &mut p.max_edge_length, 0.0..=1e4, 0.1);
+            number(ui, t!("Max. edge error (cells)"), t!("Deviation allowed when straightening the borders"), &mut p.max_edge_error, 0.0..=100.0, 0.05);
         });
-        group(ui, theme, "Quellen", |ui| {
-            if let Some(v) = hex(ui, "Maske (Hex)", "Shapes, deren „Build Nav Mesh Mask“ eines dieser Bits hat. Es zählen nur die unteren acht Bits.", &mut self.mask) {
+        group(ui, theme, t!("Sources"), |ui| {
+            if let Some(v) = hex(ui, t!("Mask (hex)"), t!("Shapes whose “Build Nav Mesh Mask” has one of these bits. Only the lower eight bits count."), &mut self.mask) {
                 self.bits = Some((Field::Mask, MaskDialog::nav_mesh(v)));
             }
-            ui.checkbox(&mut self.selected_only, "Nur ausgewählte Objekte")
-                .on_hover_text("Auswahl samt Kindern, ohne Terrain. Die Maske gilt weiterhin. Zum Aktualisieren das Navigationsmesh dazu auswählen.");
+            ui.checkbox(&mut self.selected_only, t!("Selected objects only"))
+                .on_hover_text(t!("Selection including children, without terrain. The mask still applies. To refresh, also select the navigation mesh."));
             ui.add_enabled_ui(has_terrain && !self.selected_only, |ui| {
-                ui.checkbox(&mut self.terrain, "Terrain einbeziehen");
+                ui.checkbox(&mut self.terrain, t!("Include terrain"));
                 ui.add_enabled_ui(self.terrain, |ui| {
-                    form_row(ui, LABEL, "Terrain-Detail", "Anteil der Höhenpunkte. Weniger ist schneller, aber ungenauer.", |ui| {
+                    form_row(ui, LABEL, t!("Terrain detail"), t!("Share of the height points. Less is faster but less accurate."), |ui| {
                         let label = DETAIL.iter().find(|d| d.0 == self.detail).map_or("", |d| d.1);
                         egui::ComboBox::from_id_salt("navmesh-detail").width(ui.available_width()).selected_text(label).show_ui(ui, |ui| {
                             for (step, label) in DETAIL {
@@ -292,18 +292,18 @@ impl Dialog {
                             }
                         });
                     });
-                    ui.checkbox(&mut self.cull, "Nur wo der Info-Layer gesetzt ist")
-                        .on_hover_text("Fehlt der Layer in der Map, zählt wie im GIANTS Editor das ganze Terrain");
+                    ui.checkbox(&mut self.cull, t!("Only where the info layer is set"))
+                        .on_hover_text(t!("If the map lacks the layer, the whole terrain counts, as in the GIANTS Editor"));
                     ui.add_enabled_ui(self.cull, |ui| {
-                        form_row(ui, LABEL, "Info-Layer", "", |ui| {
+                        form_row(ui, LABEL, t!("Info layer"), "", |ui| {
                             egui::ComboBox::from_id_salt("navmesh-layer").width(ui.available_width()).selected_text(&self.layer).show_ui(ui, |ui| {
                                 for d in map.plane_defs().into_iter().filter(|d| d.kind == PlaneKind::Info) {
                                     ui.selectable_value(&mut self.layer, d.name.clone(), d.name);
                                 }
                             });
                         });
-                        if let Some(v) = hex(ui, "Kanäle (Hex)", "Mindestens eines dieser Bits muss gesetzt sein", &mut self.channels) {
-                            self.bits = Some((Field::Channels, MaskDialog::new("Info-Layer-Kanäle", v, layer_bits(map, &self.layer))));
+                        if let Some(v) = hex(ui, t!("Channels (hex)"), t!("At least one of these bits must be set"), &mut self.channels) {
+                            self.bits = Some((Field::Channels, MaskDialog::new(t!("Info layer channels"), v, layer_bits(map, &self.layer))));
                         }
                     });
                 });
@@ -359,7 +359,7 @@ mod tests {
         let mut d = Dialog { mask: "1".into(), ..Dialog::default() };
         d.start(&ctx, &mut map, None);
         let (ok, text) = finish(&mut d, &mut map);
-        assert!(ok && text.contains("erstellt"), "{text}");
+        assert!(ok && text.contains("created"), "{text}");
         let n = selected_navmesh(&map).expect("neu und ausgewählt");
         let before = map.navmesh(n).unwrap().polys.len();
         assert!(before > 1);
@@ -369,7 +369,7 @@ mod tests {
         map.selection.set([map.find_by_name("mask1").unwrap(), n]);
         d.start(&ctx, &mut map, Some(n));
         let (ok, text) = finish(&mut d, &mut map);
-        assert!(ok && text.contains("aktualisiert: 1 Polygone"), "{text}");
+        assert!(ok && text.contains("updated: 1 polygons"), "{text}");
         assert_eq!(map.navmesh(n).unwrap().polys.len(), 1);
 
         assert_eq!(layer_bits(&map, "fehlt"), u32::MAX);

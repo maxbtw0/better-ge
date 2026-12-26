@@ -1524,7 +1524,7 @@ fn build_mesh_shaders(
     }
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader, cache);
     let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
-    tracing::debug!("GSL-Pipelines erzeugt ({:.2} s)", t.elapsed().as_secs_f32());
+    tracing::debug!("{}", t!("GSL pipelines created ({:.2} s)", t.elapsed().as_secs_f32()));
     MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
@@ -1580,11 +1580,11 @@ impl SceneRenderer {
             source: wgpu::ShaderSource::Wgsl(Cow::Owned(crate::shaders::mesh(caps.bindless))),
         });
         tracing::info!(
-            "Materialtexturen: {} (BC {}, {} Plätze)",
-            if caps.bindless { "Binding-Array" } else { "nicht verfügbar – nur Farben" },
-            if caps.bc { "direkt" } else { "per CPU dekomprimiert" },
+            "{}", t!("Material textures: {} (BC {}, {} slots)",
+            if caps.bindless { t!("Binding array") } else { t!("not available – colors only") },
+            if caps.bc { t!("direct") } else { t!("decompressed by CPU") },
             caps.slots
-        );
+        ));
 
         let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera uniform"),
@@ -2545,7 +2545,7 @@ impl SceneRenderer {
         self.mesh_spheres = batch.meshes.iter().map(|m| m.sphere).collect();
         self.set.set(&[], &self.mesh_spheres);
         self.cull_dirty = true;
-        tracing::debug!(meshes = self.meshes.len(), vertices = batch.vertices.len(), "Geometrie hochgeladen");
+        tracing::debug!(meshes = self.meshes.len(), vertices = batch.vertices.len(), "Geometry uploaded");
     }
 
     /// Hängt Geometrie an die Arena an (bestehende Meshes und Instanzen bleiben gültig). Die Meshes des
@@ -2558,15 +2558,14 @@ impl SceneRenderer {
         let vbytes = batch.vertices.len() as u64 * vsize;
         let ibytes = batch.indices.len() as u64 * 4;
         if self.vertices.len + vbytes > max || self.indices.len + ibytes > max {
-            return Err(format!(
-                "Geometrie-Puffer voll ({} + {} MB > {} MB)",
+            return Err(t!("Geometry buffer full ({} + {} MB > {} MB)",
                 self.vertices.len.max(self.indices.len) >> 20,
                 vbytes.max(ibytes) >> 20,
                 max >> 20
             ));
         }
-        let (voff, _) = self.vertices.append(device, queue, bytemuck::cast_slice(&batch.vertices), max).ok_or("Vertex-Puffer voll")?;
-        let (ioff, _) = self.indices.append(device, queue, bytemuck::cast_slice(&batch.indices), max).ok_or("Index-Puffer voll")?;
+        let (voff, _) = self.vertices.append(device, queue, bytemuck::cast_slice(&batch.vertices), max).ok_or(t!("Vertex buffer full"))?;
+        let (ioff, _) = self.indices.append(device, queue, bytemuck::cast_slice(&batch.indices), max).ok_or(t!("Index buffer full"))?;
         let (vbase, ibase) = ((voff / vsize) as i32, (ioff / 4) as u32);
         let base = self.meshes.len() as u32;
         for m in &batch.meshes {
@@ -3068,9 +3067,9 @@ impl SceneRenderer {
         if gpu.len() < self.set.gpu.len() && !self.instance_limit_warned {
             self.instance_limit_warned = true;
             tracing::warn!(
-                "{} Instanzen, die GPU kann nur {} binden (Limit {} MB) – der Rest wird nicht gezeichnet",
+                "{}", t!("{} instances, the GPU can only bind {} (limit {} MB) – the rest is not drawn",
                 self.set.gpu.len(), max_instances, device.limits().max_storage_buffer_binding_size >> 20
-            );
+            ));
         }
         if self.set.dirty_all {
             rebind |= self.instances.write_all(device, queue, bytemuck::cast_slice(gpu));

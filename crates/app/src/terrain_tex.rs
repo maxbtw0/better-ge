@@ -98,11 +98,11 @@ impl TerrainTexState {
         };
         for l in &layers.layers {
             for (attr, id) in &l.unresolved {
-                tracing::warn!("Terrain-Layer {}: {attr}=\"{id}\" ohne <File>", l.name);
+                tracing::warn!("{}", t!("Terrain layer {}: {attr}=\"{id}\" without <File>", l.name));
             }
         }
         if layers.layers.len() > render::MAX_TERRAIN_LAYERS {
-            tracing::warn!("Terrain: {} Layer, nur die ersten {} werden dargestellt", layers.layers.len(), render::MAX_TERRAIN_LAYERS);
+            tracing::warn!("{}", t!("Terrain: {} layers, only the first {} are displayed", layers.layers.len(), render::MAX_TERRAIN_LAYERS));
         }
         let paths: Vec<(String, Option<PathBuf>)> =
             layers.layers.iter().take(render::MAX_TERRAIN_LAYERS).map(|l| (l.name.clone(), l.weight.clone())).collect();
@@ -112,12 +112,12 @@ impl TerrainTexState {
             notify();
         });
         tracing::info!(
-            "Terrain: {} Textur-Layer, {} CombinedLayer, {} OverlayLayer, {} CombinedOverlayLayer",
+            "{}", t!("Terrain: {} texture layers, {} CombinedLayer, {} OverlayLayer, {} CombinedOverlayLayer",
             layers.layers.len(),
             layers.combined.len(),
             layers.overlays.len(),
             layers.combined_overlays.len()
-        );
+        ));
         // Feldboden: Ground-Density-Map (terrainDetail) im Hintergrund dekodieren
         let mut ground_file = None;
         let mut ground_rx = None;
@@ -132,7 +132,7 @@ impl TerrainTexState {
                     ground_file = Some(def.file_id);
                     ground_rx = Some(rx);
                 }
-                None => tracing::warn!("Feldboden: DetailLayer {} ohne Datei", g.name),
+                None => tracing::warn!("{}", t!("Field ground: DetailLayer {} without file", g.name)),
             }
         }
         let (drx, disp_base) = spawn_displacement(&layers);
@@ -221,7 +221,7 @@ impl TerrainTexState {
                         (n > 0).then_some(&render::TerrainDisplacementRef { size: DISPLACEMENT_SIZE, layers: disp.layers, data: &disp.data }),
                         view,
                     );
-                    tracing::info!("Terrain-Displacement: {n} von {} Maps geladen (bis {:.0} m)", disp.present.len(), view.0);
+                    tracing::info!("{}", t!("Terrain displacement: {n} of {} maps loaded (up to {:.0} m)", disp.present.len(), view.0));
                     self.disp_present = disp.present;
                     changed = true;
                 }
@@ -237,10 +237,10 @@ impl TerrainTexState {
                     match doc.map(Ok).unwrap_or(r) {
                         Ok((size, data)) => {
                             renderer.set_terrain_ground_map(device, queue, Some((size, &data)));
-                            tracing::info!("Feldboden: Ground-Map {size}² geladen");
+                            tracing::info!("{}", t!("Field ground: ground map {size}² loaded"));
                             changed = true;
                         }
-                        Err(e) => tracing::warn!("Feldboden: {e} – nicht dargestellt"),
+                        Err(e) => tracing::warn!("{}", t!("Field ground: {e} – not displayed")),
                     }
                 }
                 Err(TryRecvError::Empty) => {}
@@ -258,7 +258,7 @@ impl TerrainTexState {
                         &TerrainWeightsRef { width: p.width as u32, height: p.height as u32, indices: &p.indices, weights: &p.weights, slots },
                     );
                     for (name, why) in &r.missing {
-                        tracing::warn!("Terrain-Layer {name}: Weight-Map fehlt ({why}) – Layer trägt nichts bei");
+                        tracing::warn!("{}", t!("Terrain layer {name}: weight map missing ({why}) – layer contributes nothing"));
                     }
                     log_stats(layers, &r);
                     // Terrain-Pinsel bearbeitet die Weights im Dokument (Undo, Speichern)
@@ -269,7 +269,7 @@ impl TerrainTexState {
                     changed = true;
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!("Terrain-Weights: {e} – Terrain bleibt einfarbig");
+                    tracing::warn!("{}", t!("Terrain weights: {e} – terrain stays single-color"));
                     self.weights_rx = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -301,10 +301,10 @@ impl TerrainTexState {
                         self.reported = true;
                         tracing::info!(
                             success = true,
-                            "Terrain-Texturen bereit nach {:.2} s (Farbkarte {}² in {ms:.0} ms)",
+                            "{}", t!("Terrain textures ready after {:.2} s (color map {}² in {ms:.0} ms)",
                             self.started.map_or(0.0, |t| t.elapsed().as_secs_f32()),
                             width
-                        );
+                        ));
                     }
                 }
                 Err(TryRecvError::Empty) => {}
@@ -442,8 +442,7 @@ fn log_stats(layers: &TerrainLayers, r: &WeightsResult) {
     let unused: Vec<&str> =
         s.coverage.iter().enumerate().filter(|(_, &c)| c == 0).filter_map(|(i, _)| layers.layers.get(i).map(|l| l.name.as_str())).collect();
     tracing::info!(
-        "Terrain-Weights {}×{}: laden {:.0} ms, packen {:.0} ms; Summe 0 (→ Standard-Layer): {:.3} %, Summe 255: {:.3} %, \
-         Summe < 255: {:.3} %, > 255: {:.3} %; max. {} Layer/Texel, abgeschnitten {}; ungenutzt: {}",
+        "{}", t!("Terrain weights {}×{}: load {:.0} ms, pack {:.0} ms; sum 0 (→ default layer): {:.3} %, sum 255: {:.3} %, sum < 255: {:.3} %, > 255: {:.3} %; max. {} layers/texel, cut off {}; unused: {}",
         r.packed.width,
         r.packed.height,
         r.load_ms,
@@ -455,9 +454,9 @@ fn log_stats(layers: &TerrainLayers, r: &WeightsResult) {
         s.max_layers_per_texel(),
         s.truncated,
         if unused.is_empty() { "–".to_string() } else { unused.join(", ") }
-    );
+    ));
     if !s.resampled.is_empty() {
-        tracing::warn!("Terrain: {} Weight-Maps mit abweichender Größe skaliert", s.resampled.len());
+        tracing::warn!("{}", t!("Terrain: {} weight maps with a different size scaled", s.resampled.len()));
     }
 }
 
@@ -473,7 +472,7 @@ pub fn load_and_pack(paths: &[(String, Option<PathBuf>)]) -> Result<WeightsResul
     sizes.sort_unstable();
     let (largest, grid) = sizes.into_iter().rev()
         .find_map(|(_, i)| Some((i, load_weight_file(paths[i].1.as_ref()?).ok()?)))
-        .ok_or("keine Weight-Map vorhanden")?;
+        .ok_or(t!("no weight map exists"))?;
     let (w, h) = (grid.width, grid.height);
     let mut seed = Some(grid);
     let mut packer = WeightPacker::new(w, h, paths.len()).map_err(|e| e.to_string())?;
@@ -485,7 +484,7 @@ pub fn load_and_pack(paths: &[(String, Option<PathBuf>)]) -> Result<WeightsResul
         let first = batch * batch_size;
         let results: Vec<_> = chunk.par_iter().enumerate().map(|(i, (_, path))| {
             if first + i == largest { return Ok(None); }
-            load_weight_file(path.as_deref().ok_or("keine Datei angegeben")?).map(Some)
+            load_weight_file(path.as_deref().ok_or(t!("no file given"))?).map(Some)
         }).collect();
         let maps: Vec<_> = results.into_iter().enumerate().map(|(i, result)| match result {
             Ok(Some(g)) => Some(g),
@@ -507,7 +506,7 @@ fn load_weight_file(p: &Path) -> Result<Grid<u8>, String> {
     if p.is_file() {
         return terrain::png_io::load_weight(p).map_err(|e| format!("{}: {e}", p.display()));
     }
-    Err(format!("{} nicht gefunden", p.display()))
+    Err(t!("{} not found", p.display()))
 }
 
 /// Pfade aller Layertexturen mit Farbraum (Diffuse sRGB, Normal linear) + Noise-Map (linear). Die Height-Maps
@@ -541,7 +540,7 @@ fn load_displacement(paths: &[Option<PathBuf>]) -> TerrainDisplacement {
         let (w, h, rgba) = match render::assets::load_rgba(file, 256) {
             Ok((w, h, rgba)) => (w as usize, h as usize, rgba),
             Err(e) => {
-                tracing::warn!("Feldboden-Displacement {}: {e}", file.display());
+                tracing::warn!("{}", t!("Field ground displacement {}: {e}", file.display()));
                 continue;
             }
         };

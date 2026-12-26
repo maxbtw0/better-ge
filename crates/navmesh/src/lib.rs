@@ -5,6 +5,9 @@
 //! (Wasserscheide) → Umrisse vereinfachen → konvexe Polygone mit Nachbarn.
 //! Parameter und Abweichungen: `docs/format/navmesh.md`.
 
+#[macro_use]
+extern crate i18n;
+
 mod contour;
 mod field;
 mod poly;
@@ -101,13 +104,13 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NoTriangles => write!(f, "keine Dreiecke für das Navigationsmesh gefunden"),
-            Error::InvalidParameter(p) => write!(f, "ungültiger Wert für „{p}“"),
+            Error::NoTriangles => write!(f, "{}", t!("no triangles found for the navigation mesh")),
+            Error::InvalidParameter(p) => write!(f, "{}", t!("invalid value for “{p}”")),
             Error::GridTooLarge { width, height } => {
-                write!(f, "Raster zu groß ({width} × {height} Zellen), Zellgröße erhöhen oder weniger Fläche wählen")
+                write!(f, "{}", t!("Grid too large ({width} × {height} cells), increase the cell size or choose less area"))
             }
-            Error::Empty => write!(f, "keine begehbare Fläche übrig"),
-            Error::TooComplex => write!(f, "zu viele Polygone für ein Navigationsmesh, Zellgröße erhöhen"),
+            Error::Empty => write!(f, "{}", t!("no walkable area left")),
+            Error::TooComplex => write!(f, "{}", t!("too many polygons for one navigation mesh, increase the cell size")),
         }
     }
 }
@@ -122,20 +125,20 @@ pub(crate) const DIR_Y: [i32; 4] = [0, 1, 0, -1];
 
 /// Erzeugt ein Navigationsmesh aus Dreiecken in Weltkoordinaten (Vorderseite oben, wie im GE gerendert).
 pub fn build(vertices: &[[f32; 3]], triangles: &[[u32; 3]], p: &Params) -> Result<NavMesh, Error> {
-    for (v, name) in [(p.cell_size, "Zellgröße"), (p.cell_height, "Zellhöhe")] {
+    for (v, name) in [(p.cell_size, t!("Cell size")), (p.cell_height, t!("Cell height"))] {
         if !(v.is_finite() && v > 0.0) {
             return Err(Error::InvalidParameter(name));
         }
     }
     for (v, name) in [
-        (p.agent_height, "Höhe"),
-        (p.agent_radius, "Radius"),
-        (p.agent_max_climb, "Max. Anstieg"),
-        (p.agent_max_slope, "Neigungslimit"),
-        (p.min_region_size, "Min. Bereichsgröße"),
-        (p.merge_region_size, "Verschmolzene Bereichsgröße"),
-        (p.max_edge_length, "Max. Kantenlänge"),
-        (p.max_edge_error, "Max. Kantenfehler"),
+        (p.agent_height, t!("Height")),
+        (p.agent_radius, t!("Radius")),
+        (p.agent_max_climb, t!("Max. climb")),
+        (p.agent_max_slope, t!("Slope limit")),
+        (p.min_region_size, t!("Min. region size")),
+        (p.merge_region_size, t!("Merged region size")),
+        (p.max_edge_length, t!("Max. edge length")),
+        (p.max_edge_error, t!("Max. edge error")),
     ] {
         if !(v.is_finite() && v >= 0.0) {
             return Err(Error::InvalidParameter(name));

@@ -31,7 +31,7 @@ pub fn dir(name: &str) -> Option<PathBuf> {
 /// `true` im Hintergrundmodus; vermerkt im Log, was dort nicht aufgeht.
 pub fn blocked(what: &str) -> bool {
     if active() {
-        tracing::warn!("Hintergrundmodus: {what} nicht geöffnet");
+        tracing::warn!("{}", t!("Background mode: {what} not opened"));
     }
     active()
 }
@@ -111,7 +111,7 @@ mod windows {
             // keine Fenster von Windows bei Absturz oder fehlenden Dateien
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
             if SetWindowsHookExW(WH_CBT, Some(cbt), std::ptr::null_mut(), GetCurrentThreadId()).is_null() {
-                return Err(format!("Fenster-Hook nicht gesetzt: {}", std::io::Error::last_os_error()));
+                return Err(t!("Window hook not set: {}", std::io::Error::last_os_error()));
             }
         }
         Ok(())

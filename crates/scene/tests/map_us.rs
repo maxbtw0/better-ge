@@ -209,7 +209,7 @@ fn map_us_gizmo_drag_largest_group_per_frame() {
     let size = m.subtree(big).len();
     let start = m.local_transform(big);
     let original = m.document().write();
-    m.begin_transaction("Transformieren");
+    m.begin_transaction("Transform");
     let frames = 60;
     let t = Instant::now();
     for i in 1..=frames {

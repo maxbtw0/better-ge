@@ -205,7 +205,7 @@ fn custom_shader_command() {
     assert_eq!(m.material(4).unwrap().custom_shader_file, None);
     assert!(m.execute(Command::SetCustomShader { material: m1, filename: None }).is_err());
     assert!(m.execute(Command::SetCustomShader { material: by_name(&m, "g"), filename: Some("x.xml".into()) }).is_err());
-    assert_eq!(m.undo_label(), Some("Shader entfernen"));
+    assert_eq!(m.undo_label(), Some("Remove shader"));
     while m.undo() {}
     assert_eq!(text(&m), original, "Undo byte-identisch");
 }
@@ -240,7 +240,7 @@ fn instance_parameter_command() {
     assert_eq!(text(&m), original, "leere Abschnitte werden entfernt");
     assert!(m.execute(Command::SetInstanceParameter { shape: s1, material_index: 0, name: "yOffset".into(), value: None }).is_err());
     assert!(m.execute(Command::SetInstanceParameter { shape: by_name(&m, "g"), material_index: 0, name: "a".into(), value: Some("1 ".into()) }).is_err());
-    assert_eq!(m.undo_label(), Some("Instanz-Parameter yOffset zurücksetzen"));
+    assert_eq!(m.undo_label(), Some("Reset instance parameter yOffset"));
     while m.undo() {}
     assert_eq!(text(&m), original, "Undo byte-identisch");
     while m.redo() {}
@@ -266,7 +266,7 @@ fn custom_parameter_command() {
     assert_eq!(m.material(4).unwrap().custom_parameters, vec![("b".to_string(), "3".to_string())]);
     assert!(m.execute(Command::SetCustomParameter { material: m1, name: "a".into(), value: None }).is_err());
     assert!(m.execute(Command::SetCustomParameter { material: by_name(&m, "g"), name: "a".into(), value: Some("1".into()) }).is_err());
-    assert_eq!(m.undo_label(), Some("Shader-Parameter a zurücksetzen"));
+    assert_eq!(m.undo_label(), Some("Reset shader parameter a"));
     while m.undo() {}
     assert_eq!(text(&m), original, "Undo byte-identisch");
 }
@@ -305,7 +305,7 @@ fn material_texture_command() {
     assert!(m.execute(Command::SetMaterialTexture { material: m2, slot: "Texture".into(), filename: None }).is_err());
     assert!(m.execute(Command::SetMaterialTexture { material: by_name(&m, "g"), slot: "Texture".into(), filename: None }).is_err());
     assert!(m.execute(Command::SetMaterialTexture { material: m2, slot: "a b".into(), filename: Some("x".into()) }).is_err());
-    assert_eq!(m.undo_label(), Some("Texture entfernen"));
+    assert_eq!(m.undo_label(), Some("Remove Texture"));
     while m.undo() {}
     assert_eq!(text(&m), original, "Undo byte-identisch");
     assert_eq!(m.material(5).unwrap().diffuse_file, Some(1));
@@ -434,7 +434,7 @@ fn batched_transforms_merge_inside_transaction() {
     let original = text(&m);
     let g = by_name(&m, "g");
     let s2 = by_name(&m, "s2");
-    m.begin_transaction("Transformieren");
+    m.begin_transaction("Transform");
     for i in 1..=20 {
         let t = Transform { translation: Vec3::new(i as f32, 0.0, 0.0), ..Default::default() };
         m.execute(Command::SetTransforms { nodes: vec![(g, t), (s2, t)] }).unwrap();
@@ -497,7 +497,7 @@ fn deleting_many_nodes_is_one_edit() {
     nodes.push(by_name(&m, "s2"));
     nodes.reverse();
     nodes.push(g);
-    let out = m.execute_all("Löschen", nodes.iter().map(|&node| Command::DeleteNode { node })).unwrap();
+    let out = m.execute_all("Delete", nodes.iter().map(|&node| Command::DeleteNode { node })).unwrap();
     assert_eq!(out.len(), nodes.len(), "one result per command");
     assert!(nodes.iter().all(|&n| !m.is_node(n)));
     let deleted = text(&m);
@@ -518,7 +518,7 @@ fn attribute_edits_of_many_nodes_combine() {
     m.begin_transaction("Ziehen");
     for i in 0..50 {
         let edits = nodes.map(|node| Command::SetAttribute { node, name: "clipDistance".into(), value: Some(i.to_string()) });
-        m.execute_all("Sichtweite", edits).unwrap();
+        m.execute_all("View distance", edits).unwrap();
         // a pose step in between must not cut off the strings of the attributes
         m.execute(Command::SetTransform { node: nodes[0], transform: Transform { translation: Vec3::X * i as f32, ..Default::default() } }).unwrap();
     }

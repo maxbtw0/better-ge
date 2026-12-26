@@ -82,7 +82,7 @@ pub struct NewGroundTexture {
 
 /// Datei-Attribute eines `<Layer>` (Attribut, Anzeigename).
 pub const LAYER_FILE_ATTRS: [(&str, &str); 4] =
-    [("detailMapId", "Diffuse"), ("normalMapId", "Normal"), ("heightMapId", "Height"), ("displacementMapId", "Displacement")];
+    [("detailMapId", i18n::tn!("Diffuse")), ("normalMapId", i18n::tn!("Normal")), ("heightMapId", "Height"), ("displacementMapId", "Displacement")];
 
 /// Standardwerte neuer Layer ohne Vorlage (wie die meisten FS25-Basegame-Layer).
 pub const DEFAULT_LAYER_ATTRS: [(&str, &str); 8] = [
@@ -104,8 +104,8 @@ pub fn sanitize_name(base: &str) -> String {
 
 impl MapDocument {
     fn layers_element(&self) -> Result<NodeId> {
-        let t = self.terrain_node().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain.".into()))?;
-        self.document().find(t, "Layers").ok_or_else(|| SceneError::Invalid("Das Terrain hat keine <Layers>.".into()))
+        let t = self.terrain_node().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain.").into()))?;
+        self.document().find(t, "Layers").ok_or_else(|| SceneError::Invalid(t!("The terrain has no <Layers>.").into()))
     }
 
     /// Texel je Layer mit Gewicht > 0 (gepackte Weights, Top-4). `None`, solange keine Weights geladen sind.
@@ -157,13 +157,13 @@ impl MapDocument {
     /// Legt eine Bodentextur an (ein Undo-Schritt). Rückgabe: Indizes der neuen Layer.
     pub fn add_ground_texture(&mut self, tex: &NewGroundTexture) -> Result<Vec<usize>> {
         if tex.layers.is_empty() || tex.layers.len() > MAX_VARIANTS {
-            return Err(SceneError::Invalid(format!("Eine Bodentextur braucht 1–{MAX_VARIANTS} Layer.")));
+            return Err(SceneError::Invalid(t!("A ground texture needs 1–{MAX_VARIANTS} layers.")));
         }
         let layers_el = self.layers_element()?;
         let before_layers = self.terrain_layers().unwrap_or_default();
         let first_new = before_layers.layers.len();
         if first_new + tex.layers.len() > terrain::weights::MAX_LAYERS {
-            return Err(SceneError::Invalid(format!("Höchstens {} Layer möglich.", terrain::weights::MAX_LAYERS)));
+            return Err(SceneError::Invalid(t!("At most {} layers possible.", terrain::weights::MAX_LAYERS)));
         }
         // Weights: vorhandene erweitern; ohne Layer leere Weights in Heightmap-Größe anlegen.
         let before = self.weight_layout();
@@ -171,11 +171,11 @@ impl MapDocument {
             Some(l) => l.packed.clone(),
             None if first_new == 0 => {
                 let (w, h) = self.heightmap().map(|g| (g.width.saturating_sub(1).max(1), g.height.saturating_sub(1).max(1))).ok_or_else(|| {
-                    SceneError::Invalid("Heightmap noch nicht geladen".into())
+                    SceneError::Invalid(t!("Heightmap not loaded yet").into())
                 })?;
                 Arc::new(empty_weights(w, h))
             }
-            None => return Err(SceneError::Invalid("Die Weight-Maps werden noch geladen.".into())),
+            None => return Err(SceneError::Invalid(t!("The weight maps are still loading.").into())),
         };
         let mut names: Vec<String> = Vec::new();
         for l in &tex.layers {
@@ -191,7 +191,7 @@ impl MapDocument {
             |i| i + 1,
         );
         let combined_at = elems.iter().rposition(|&c| doc.tag(c) == "CombinedLayer").map(|i| i + 1 + tex.layers.len());
-        let label = format!("Bodentextur {} anlegen", combined_name.as_deref().unwrap_or(&names[0]));
+        let label = t!("Create ground texture {}", combined_name.as_deref().unwrap_or(&names[0]));
         self.with_transaction(&label, |doc| -> Result<()> {
             for (k, (l, name)) in tex.layers.iter().zip(&names).enumerate() {
                 let mut attrs = vec![("name".to_string(), name.clone())];
@@ -207,7 +207,7 @@ impl MapDocument {
                     }
                 }
                 let out = doc.execute(Command::CreateNode { parent: Some(layers_el), index: Some(layer_at + k), tag: "Layer".into(), attrs })?;
-                let node = out.created.ok_or_else(|| SceneError::Invalid("Layer nicht angelegt".into()))?;
+                let node = out.created.ok_or_else(|| SceneError::Invalid(t!("Layer not created").into()))?;
                 let files = [&l.diffuse, &l.normal, &l.height, &l.displacement];
                 for ((attr, _), file) in LAYER_FILE_ATTRS.iter().zip(files) {
                     if let Some(f) = file.as_ref().filter(|f| !f.is_empty()) {
@@ -252,17 +252,17 @@ impl MapDocument {
     /// auf `replacement` (Layer-Indizes vor dem Löschen, Varianten in Rauschflecken; leer = Standard-Layer).
     /// Rückgabe: umverteilte Texel.
     pub fn delete_ground_texture(&mut self, remove: &[usize], replacement: &[usize]) -> Result<u64> {
-        let layers = self.terrain_layers().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain.".into()))?;
+        let layers = self.terrain_layers().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain.").into()))?;
         let n = layers.layers.len();
         if remove.is_empty() || remove.iter().any(|&i| i >= n) {
-            return Err(SceneError::Invalid("Unbekannter Layer".into()));
+            return Err(SceneError::Invalid(t!("Unknown layer").into()));
         }
         if replacement.iter().any(|r| *r >= n || remove.contains(r)) {
-            return Err(SceneError::Invalid("Die Ersatz-Textur darf nicht gelöscht werden.".into()));
+            return Err(SceneError::Invalid(t!("The replacement texture must not be deleted.").into()));
         }
         let before = self.weight_layout();
         if before.is_none() && self.rasters_pending() {
-            return Err(SceneError::Invalid("Die Weight-Maps werden noch geladen.".into()));
+            return Err(SceneError::Invalid(t!("The weight maps are still loading.").into()));
         }
         // Neue Indizes
         let mut map = vec![None; n];
@@ -276,8 +276,8 @@ impl MapDocument {
         let targets: Vec<u8> = replacement.iter().map(|&r| map[r].expect("nicht gelöscht")).collect();
         let removed_names: Vec<String> = remove.iter().map(|&i| layers.layers[i].name.clone()).collect();
         let label = match layers.ground_textures().iter().find(|g| !g.layers.is_empty() && g.layers.iter().all(|l| remove.contains(l))) {
-            Some(g) if g.layers.len() == remove.len() => format!("Bodentextur {} löschen", g.name),
-            _ => format!("{} Layer löschen", remove.len()),
+            Some(g) if g.layers.len() == remove.len() => t!("Delete ground texture {}", g.name),
+            _ => t!("{} Delete layer", remove.len()),
         };
         // Weights umnummerieren
         let mut moved = 0u64;
@@ -645,5 +645,5 @@ pub fn template_from_diffuse(path: &std::path::Path, to_i3d: &dyn Fn(&std::path:
         })
         .collect();
     let group = base.trim_end_matches(|c: char| c.is_ascii_digit());
-    GroundTemplate { source: "Dateien".into(), name: if group.is_empty() { base.to_ascii_uppercase() } else { group.to_ascii_uppercase() }, noise_frequency: 2.0, layers }
+    GroundTemplate { source: t!("Files").into(), name: if group.is_empty() { base.to_ascii_uppercase() } else { group.to_ascii_uppercase() }, noise_frequency: 2.0, layers }
 }

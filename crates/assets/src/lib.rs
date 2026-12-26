@@ -12,6 +12,9 @@
 //! # Ok::<(), assets::TextureError>(())
 //! ```
 
+#[macro_use]
+extern crate i18n;
+
 pub mod dds;
 pub mod encode;
 pub mod foliage_xml;
@@ -37,8 +40,8 @@ pub enum TextureError {
     Dds(String),
     #[error("PNG: {0}")]
     Png(String),
-    #[error("nicht unterstütztes Format: {0}")]
+    #[error("{}", t!("unsupported format: {}", .0))]
     Unsupported(String),
-    #[error("Dekompression: {0}")]
+    #[error("{}", t!("Decompression: {}", .0))]
     Decode(String),
 }

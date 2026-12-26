@@ -87,11 +87,11 @@ const SILENT: [&str; 13] = [
 /// Verständlicher Name eines ausgelassenen Einfügepunkts.
 fn describe(position: &str) -> String {
     let what = match position {
-        "GET_REFRACTION_COLOR_TEX_FS" | "GET_REFRACTION_COLOR_FS" => "Brechung des Hintergrunds",
-        "MODIFY_ALPHA_CLIP_FS" => "Angepasste Alpha-Schwelle",
-        "GET_FOG_COLOR_FS" => "Eigener Nebel",
-        "GET_LIGHTING_FS" => "Eigene Beleuchtung",
-        _ => return format!("Einfügepunkt {position}"),
+        "GET_REFRACTION_COLOR_TEX_FS" | "GET_REFRACTION_COLOR_FS" => t!("Refraction of the background"),
+        "MODIFY_ALPHA_CLIP_FS" => t!("Custom alpha threshold"),
+        "GET_FOG_COLOR_FS" => t!("Custom fog"),
+        "GET_LIGHTING_FS" => t!("Custom lighting"),
+        _ => return t!("Insertion point {position}"),
     };
     format!("{what} ({position})")
 }
@@ -177,10 +177,10 @@ fn leftovers(xml: &ShaderXml, pre: &mut Pre) -> Result<Vec<String>, String> {
         // Geometrie ohne den Einfügepunkt wäre falsch, ein fehlender Zusatz im Pixel-Shader ist es nicht – außer
         // anderer Code verlässt sich auf seine Werte.
         if !p.ends_with("_FS") {
-            return Err(format!("Einfügepunkt {p} nicht unterstützt"));
+            return Err(t!("Insertion point {p} not supported"));
         }
         if let Some(g) = globals_access(&code).0.iter().find(|g| reads.contains(*g)) {
-            return Err(format!("Einfügepunkt {p} nicht unterstützt (liefert globals.{g})"));
+            return Err(t!("Insertion point {p} not supported (provides globals.{g})"));
         }
         omitted.push(describe(p));
     }
@@ -203,7 +203,7 @@ impl Slots<'_> {
             return Ok(i);
         }
         if self.names.len() >= MAX_PARAMS {
-            return Err(format!("Mehr als {MAX_PARAMS} Parameter-Slots"));
+            return Err(t!("More than {MAX_PARAMS} parameter slots"));
         }
         self.names.push(name);
         Ok(self.names.len() - 1)
@@ -215,7 +215,7 @@ impl Slots<'_> {
         let p = self.xml.parameters.iter().find(|p| p.target == f.name || (p.target.is_empty() && p.name == f.name));
         let Some(p) = p.filter(|p| self.resolved.param(&p.name).is_some()) else { return Ok(String::new()) };
         let value = |ty: &Ty, i: usize| -> Result<String, String> {
-            let Ty::Num(sc, n) = ty else { return Err(format!("Parameter {} mit Typ {}", f.name, f.ty)) };
+            let Ty::Num(sc, n) = ty else { return Err(t!("Parameter {} with type {}", f.name, f.ty)) };
             let mut v = format!("m.gsl_params[{i}]");
             if instance {
                 if let Some(j) = crate::gsl::instance_slot(&p.name) {
@@ -317,7 +317,7 @@ fn pack_outputs(fields: &[(String, Ty)], tokens: &[syntax::Tok]) -> Result<Packi
             Ty::Array(t, n) => ((0..*n).map(|i| format!("[{i}]")).collect(), t),
             t => (vec![String::new()], t),
         };
-        let Ty::Num(sc, n) = t else { return Err(format!("VS_OUTPUT {name}: Typ {}", t.wgsl())) };
+        let Ty::Num(sc, n) = t else { return Err(t!("VS_OUTPUT {name}: type {}", t.wgsl())) };
         let (sc, n) = (*sc, *n);
         let w = format!("f_{name}");
         let used = if elems.len() > 1 { 0xf } else { used_components(tokens, &w) };
@@ -329,12 +329,12 @@ fn pack_outputs(fields: &[(String, Ty)], tokens: &[syntax::Tok]) -> Result<Packi
                 if used & (1 << c) == 0 {
                     parts.push(format!("{}()", Ty::Num(sc, 1).wgsl()));
                 } else if sc == Sc::F {
-                    let slot = POOL.get(pi).ok_or_else(|| format!("Zu viele Interpolatoren für VS_OUTPUT ({name})"))?;
+                    let slot = POOL.get(pi).ok_or_else(|| t!("Too many interpolators for VS_OUTPUT ({name})"))?;
                     pi += 1;
                     pack += &format!("    (*out).{slot} = {from};\n");
                     parts.push(format!("in.{slot}"));
                 } else {
-                    let slot = FLAT.get(fi).ok_or_else(|| format!("Zu viele flache Interpolatoren für VS_OUTPUT ({name})"))?;
+                    let slot = FLAT.get(fi).ok_or_else(|| t!("Too many flat interpolators for VS_OUTPUT ({name})"))?;
                     fi += 1;
                     let (p, u) = match sc {
                         Sc::I => (format!("bitcast<f32>({from})"), format!("bitcast<i32>(in.{slot})")),
@@ -361,11 +361,11 @@ pub fn compile(
     m: MaterialInput,
     read: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<Arc<crate::gsl::Program>, String> {
-    let lod = xml.lod_levels.first().ok_or("LodLevel fehlt")?;
+    let lod = xml.lod_levels.first().ok_or(t!("LodLevel missing"))?;
     if let Some(kind) = xml.attributes.iter().find(|a| a.0 == "shaderType").map(|a| a.1.as_str()) {
         // FOLIAGE-Shader haben einen Zweig für gewöhnliche Meshes, die übrigen brauchen Geometrie der Engine.
         if kind != "FOLIAGE" {
-            return Err(format!("shaderType {kind}: Geometrie entsteht erst in der Engine"));
+            return Err(t!("shaderType {kind}: geometry is only created in the engine"));
         }
     }
     // Parameter je Shape deklariert die Engine aus der XML.
@@ -481,7 +481,7 @@ pub fn compile(
                 "visibility" => format!("    o.f_visibility = select(1.0, 0.0, (inst.params.w & {}u) != 0u);\n", crate::gsl::CONDITION_FAILED),
                 n => {
                     if crate::gsl::instance_slot(n).is_none() {
-                        notes.push(format!("Wert je Shape für {n} (zeigt den Materialwert)"));
+                        notes.push(t!("Value per shape for {n} (shows the material value)"));
                     }
                     let ty = em.array_type(&f.ty, f.array)?;
                     slots.fill("o", &f, &ty, true)?
@@ -570,7 +570,7 @@ pub fn compile(
     std::thread::scope(|s| {
         let check = || crate::gsl::validate_programs(std::slice::from_ref(&program));
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, check).map_err(|e| e.to_string())?;
-        thread.join().unwrap_or_else(|_| Err("Prüfung des übersetzten Shaders abgebrochen".into()))
+        thread.join().unwrap_or_else(|_| Err(t!("Check of the translated shader aborted").into()))
     })?;
     Ok(program)
 }

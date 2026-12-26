@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 
 fn material<'a>(c: &'a Context<'_>, id: u32) -> PyResult<&'a scene::Material> {
-    c.map.material(id).ok_or_else(|| PyValueError::new_err(format!("Material {id} nicht gefunden")))
+    c.map.material(id).ok_or_else(|| PyValueError::new_err(format!("Material {id} not found")))
 }
 
 fn edit(id: u32, cmd: impl FnOnce(NodeId) -> Command) -> PyResult<()> {
@@ -71,7 +71,7 @@ fn create_material(name: String, copyFrom: Option<u32>) -> PyResult<u32> {
             return c.map.duplicate_material(from, &name).map_err(err);
         }
         let doc = c.map.document();
-        let section = doc.find(doc.root(), "Materials").ok_or_else(|| PyRuntimeError::new_err("i3d ohne <Materials>"))?;
+        let section = doc.find(doc.root(), "Materials").ok_or_else(|| PyRuntimeError::new_err("i3d without <Materials>"))?;
         let id = c.map.next_material_id();
         let attrs = vec![
             ("name".into(), name),
@@ -88,8 +88,8 @@ fn create_material(name: String, copyFrom: Option<u32>) -> PyResult<u32> {
 #[pyo3(signature = (material, name, value))]
 fn set_material_attribute(material: u32, name: String, value: Option<String>) -> PyResult<()> {
     match name.as_str() {
-        "materialId" => return Err(PyValueError::new_err("materialId ist fest vergeben")),
-        "customShaderId" => return Err(PyValueError::new_err("Shader mit setMaterialShader setzen")),
+        "materialId" => return Err(PyValueError::new_err("materialId is fixed")),
+        "customShaderId" => return Err(PyValueError::new_err("Set the shader with setMaterialShader")),
         _ => {}
     }
     edit(material, |node| Command::SetAttribute { node, name, value })
@@ -155,7 +155,7 @@ fn set_instance_parameter(n: usize, name: String, value: Option<String>, subset:
     ctx(|c| {
         let shape = node(c, n)?;
         if c.map.tag(shape) != "Shape" {
-            return Err(PyValueError::new_err(format!("{} ist kein Shape", c.map.name(shape))));
+            return Err(PyValueError::new_err(format!("{} is not a shape", c.map.name(shape))));
         }
         // GE schreibt nach jeder Komponente ein Leerzeichen
         let value = value.map(|v| v.split_whitespace().map(|p| format!("{p} ")).collect());

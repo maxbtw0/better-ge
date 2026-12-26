@@ -148,10 +148,10 @@ pub fn run(p: &Programs, root: &Path, skip_gui: bool, cancel: &AtomicBool, statu
     let failed = |t: String| Failure::Failed(t);
     // Der TestRunner öffnet den GIANTS Editor
     if crate::background::blocked("TestRunner") {
-        return Err(failed("im Hintergrundmodus gesperrt".into()));
+        return Err(failed(t!("blocked in background mode").into()));
     }
     if !p.runner.is_file() {
-        return Err(failed(format!("TestRunner nicht gefunden: {}", p.runner.display())));
+        return Err(failed(t!("TestRunner not found: {}", p.runner.display())));
     }
     // eigener Ordner je Mod und Editor-Instanz, der vorige Bericht wird ersetzt
     let name = root.file_name().unwrap_or_default().to_string_lossy();
@@ -173,7 +173,7 @@ pub fn run(p: &Programs, root: &Path, skip_gui: bool, cancel: &AtomicBool, statu
     if let Err(e) = &tree {
         // ohne Job ließe sich der Lauf nicht sauber abbrechen
         let _ = child.kill();
-        return Err(failed(format!("Prozessgruppe: {e}")));
+        return Err(failed(t!("Process group: {e}")));
     }
     let lines = Arc::new(Mutex::new(Vec::new()));
     follow(child.stdout.take(), lines.clone());
@@ -198,13 +198,13 @@ pub fn run(p: &Programs, root: &Path, skip_gui: bool, cancel: &AtomicBool, statu
     let (xml, html) = find_reports(&out).map_err(|e| failed(e.to_string()))?;
     if xml.is_none() && html.is_none() {
         std::thread::sleep(Duration::from_millis(100));
-        let tail = log_line(&out).or_else(last).unwrap_or_else(|| "ohne Ausgabe".into());
-        return Err(failed(format!("Der TestRunner hat keinen Bericht geschrieben ({code}): {tail}")));
+        let tail = log_line(&out).or_else(last).unwrap_or_else(|| t!("without output").into());
+        return Err(failed(t!("The TestRunner has not written a report ({code}): {tail}")));
     }
     let (entries, unreadable) = match xml.as_deref().map(|x| read_report(x, root)) {
         Some(Ok(e)) => (e, None),
         Some(Err(e)) => (Vec::new(), Some(e.to_string())),
-        None => (Vec::new(), Some("kein XML-Bericht".into())),
+        None => (Vec::new(), Some(t!("no XML report").into())),
     };
     Ok(Report { entries, unreadable, xml, html, dir: out, without_editor: skip_gui })
 }

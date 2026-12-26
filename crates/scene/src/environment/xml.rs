@@ -41,41 +41,41 @@ const fn field(label: &'static str, key: &'static str, path: &'static str, attri
 }
 
 const CLOUDS: [PresetField; 21] = [
-    PresetField { integer: true, ..field("Wolkentyp", "type", "cloudType", "type", (0.0, 15.0), 0.0) },
-    field("Dichte", "densityScale", "cloudType", "densityScale", (0.0, 0.1), 0.01),
-    field("Niederschlag", "precipitation", "cloudType", "precipitation", (0.0, 1.0), 0.0),
-    field("Grundform: Kachelung", "baseShapeTiling", "cloudType/baseShape", "tiling", (1.0, 10000.0), 2500.0),
-    field("Erosion: Kachelung", "erosionTiling", "cloudType/erosion", "tiling", (1.0, 10000.0), 2500.0),
-    field("Erosion: Gewicht", "erosionWeight", "globalCoverage/erosionWeight", "weight", (0.0, 1.0), 0.0),
-    field("Bedeckung: Beginn", "combinedNoiseEdge0", "globalCoverage/combinedNoise", "edge0", (0.0, 1.0), 0.0),
-    field("Bedeckung: Ende", "combinedNoiseEdge1", "globalCoverage/combinedNoise", "edge1", (0.0, 1.0), 1.0),
-    field("Wirbel: Kachelung", "curlNoiseTiling", "cloudType/curlNoise", "tiling", (1.0, 10000.0), 2500.0),
-    field("Wirbel: Höhenfaktor", "curlNoiseHeightFractionModifier", "cloudType/curlNoise", "heightFractionModifier", (0.0, 64.0), 2.0),
-    field("Wirbel: Stärke", "curlNoiseModifier", "cloudType/curlNoise", "modifier", (0.0, 1000.0), 1.0),
-    field("Rauschen 1: Gewicht", "noise0Weight", "globalCoverage/noise0", "weight", (0.0, 1.0), 0.0),
-    field("Rauschen 1: Beginn", "noise0Edge0", "globalCoverage/noise0", "edge0", (0.0, 1.0), 0.0),
-    field("Rauschen 1: Ende", "noise0Edge1", "globalCoverage/noise0", "edge1", (0.0, 1.0), 1.0),
-    field("Rauschen 2: Gewicht", "noise1Weight", "globalCoverage/noise1", "weight", (0.0, 1.0), 0.0),
-    field("Rauschen 2: Beginn", "noise1Edge0", "globalCoverage/noise1", "edge0", (0.0, 1.0), 0.0),
-    field("Rauschen 2: Ende", "noise1Edge1", "globalCoverage/noise1", "edge1", (0.0, 1.0), 1.0),
-    field("Rauschen 3: Gewicht", "noise2Weight", "globalCoverage/noise2", "weight", (0.0, 1.0), 0.0),
-    field("Rauschen 3: Beginn", "noise2Edge0", "globalCoverage/noise2", "edge0", (0.0, 1.0), 0.0),
-    field("Rauschen 3: Ende", "noise2Edge1", "globalCoverage/noise2", "edge1", (0.0, 1.0), 1.0),
-    field("Schleierwolken", "cirrusCoverage", "cirrusCoverage", "weight", (0.0, 1.0), 0.0),
+    PresetField { integer: true, ..field(i18n::tn!("Cloud type"), "type", "cloudType", "type", (0.0, 15.0), 0.0) },
+    field(i18n::tn!("Density"), "densityScale", "cloudType", "densityScale", (0.0, 0.1), 0.01),
+    field(i18n::tn!("Precipitation"), "precipitation", "cloudType", "precipitation", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Base shape: tiling"), "baseShapeTiling", "cloudType/baseShape", "tiling", (1.0, 10000.0), 2500.0),
+    field(i18n::tn!("Erosion: tiling"), "erosionTiling", "cloudType/erosion", "tiling", (1.0, 10000.0), 2500.0),
+    field(i18n::tn!("Erosion: weight"), "erosionWeight", "globalCoverage/erosionWeight", "weight", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Coverage: start"), "combinedNoiseEdge0", "globalCoverage/combinedNoise", "edge0", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Coverage: end"), "combinedNoiseEdge1", "globalCoverage/combinedNoise", "edge1", (0.0, 1.0), 1.0),
+    field(i18n::tn!("Curl: tiling"), "curlNoiseTiling", "cloudType/curlNoise", "tiling", (1.0, 10000.0), 2500.0),
+    field(i18n::tn!("Curl: height factor"), "curlNoiseHeightFractionModifier", "cloudType/curlNoise", "heightFractionModifier", (0.0, 64.0), 2.0),
+    field(i18n::tn!("Curl: strength"), "curlNoiseModifier", "cloudType/curlNoise", "modifier", (0.0, 1000.0), 1.0),
+    field(i18n::tn!("Noise 1: weight"), "noise0Weight", "globalCoverage/noise0", "weight", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 1: start"), "noise0Edge0", "globalCoverage/noise0", "edge0", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 1: end"), "noise0Edge1", "globalCoverage/noise0", "edge1", (0.0, 1.0), 1.0),
+    field(i18n::tn!("Noise 2: weight"), "noise1Weight", "globalCoverage/noise1", "weight", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 2: start"), "noise1Edge0", "globalCoverage/noise1", "edge0", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 2: end"), "noise1Edge1", "globalCoverage/noise1", "edge1", (0.0, 1.0), 1.0),
+    field(i18n::tn!("Noise 3: weight"), "noise2Weight", "globalCoverage/noise2", "weight", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 3: start"), "noise2Edge0", "globalCoverage/noise2", "edge0", (0.0, 1.0), 0.0),
+    field(i18n::tn!("Noise 3: end"), "noise2Edge1", "globalCoverage/noise2", "edge1", (0.0, 1.0), 1.0),
+    field(i18n::tn!("Cirrus clouds"), "cirrusCoverage", "cirrusCoverage", "weight", (0.0, 1.0), 0.0),
 ];
 
 const RAIN: [PresetField; 11] = [
-    field("Tropfenmenge", "maxDropsMultiplier", "general", "maxDropsMultiplier", (0.0, 1.0), 1.0),
-    PresetField { component: Some(0), ..field("Geschwindigkeit X (m/s)", "spawnVelocityX", "general", "spawnVelocity", (-10.0, 10.0), 0.0) },
-    PresetField { component: Some(1), ..field("Geschwindigkeit Y (m/s)", "spawnVelocityY", "general", "spawnVelocity", (-10.0, 10.0), -8.0) },
-    PresetField { component: Some(2), ..field("Geschwindigkeit Z (m/s)", "spawnVelocityZ", "general", "spawnVelocity", (-10.0, 10.0), 0.0) },
-    field("Turbulenz", "turbulence", "turbulence", "value", (0.0, 100.0), 1.0),
-    field("Turbulenz: Zeitfaktor", "turbulenceTimeScale", "turbulence", "timeScale", (0.0, 100.0), 0.5),
-    field("Turbulenz: Pulsdauer", "turbulencePulseDuration", "turbulence", "pulseDuration", (0.0, 100.0), 2.0),
-    field("Turbulenz: Frequenz", "turbulenceFrequency", "turbulence", "frequency", (0.0, 100.0), 1.0),
-    PresetField { integer: true, ..field("Aufpraller", "maxBounces", "general", "maxBounces", (0.0, 5.0), 0.0) },
-    field("Aufprall: Zufall", "bounceRandomFactor", "general", "bounceRandomFactor", (0.0, 10.0), 1.0),
-    field("Aufprall: Rückprall", "bounceRestitution", "general", "bounceRestitution", (0.0, 1.0), 0.25),
+    field(i18n::tn!("Drop amount"), "maxDropsMultiplier", "general", "maxDropsMultiplier", (0.0, 1.0), 1.0),
+    PresetField { component: Some(0), ..field(i18n::tn!("Speed X (m/s)"), "spawnVelocityX", "general", "spawnVelocity", (-10.0, 10.0), 0.0) },
+    PresetField { component: Some(1), ..field(i18n::tn!("Speed Y (m/s)"), "spawnVelocityY", "general", "spawnVelocity", (-10.0, 10.0), -8.0) },
+    PresetField { component: Some(2), ..field(i18n::tn!("Speed Z (m/s)"), "spawnVelocityZ", "general", "spawnVelocity", (-10.0, 10.0), 0.0) },
+    field(i18n::tn!("Turbulence"), "turbulence", "turbulence", "value", (0.0, 100.0), 1.0),
+    field(i18n::tn!("Turbulence: time factor"), "turbulenceTimeScale", "turbulence", "timeScale", (0.0, 100.0), 0.5),
+    field(i18n::tn!("Turbulence: pulse duration"), "turbulencePulseDuration", "turbulence", "pulseDuration", (0.0, 100.0), 2.0),
+    field(i18n::tn!("Turbulence: frequency"), "turbulenceFrequency", "turbulence", "frequency", (0.0, 100.0), 1.0),
+    PresetField { integer: true, ..field(i18n::tn!("Impacts"), "maxBounces", "general", "maxBounces", (0.0, 5.0), 0.0) },
+    field(i18n::tn!("Impact: randomness"), "bounceRandomFactor", "general", "bounceRandomFactor", (0.0, 10.0), 1.0),
+    field(i18n::tn!("Impact: bounce"), "bounceRestitution", "general", "bounceRestitution", (0.0, 1.0), 0.25),
 ];
 
 impl PresetKind {
@@ -144,7 +144,7 @@ impl EnvironmentXml {
     pub fn load(path: &Path) -> Result<EnvironmentXml> {
         let doc = crate::document::load_xml(path)?;
         if doc.tag(doc.root()) != "environment" {
-            return Err(SceneError::Invalid(format!("{}: keine Umgebungs-XML (Wurzel <{}>)", path.display(), doc.tag(doc.root()))));
+            return Err(SceneError::Invalid(t!("{}: not an environment XML (root <{}>)", path.display(), doc.tag(doc.root()))));
         }
         Ok(EnvironmentXml { path: path.to_path_buf(), doc, edits: BTreeMap::new() })
     }
@@ -190,10 +190,10 @@ impl EnvironmentXml {
     /// Ändert einen Wert (nur im Speicher). Werte außerhalb des Bereichs werden begrenzt.
     pub fn set_value(&mut self, kind: PresetKind, id: &str, field: &'static PresetField, value: f32) -> Result<()> {
         if self.preset(kind, id).is_none() {
-            return Err(SceneError::Invalid(format!("Voreinstellung „{id}“ fehlt in der environment.xml")));
+            return Err(SceneError::Invalid(t!("Preset “{id}” is missing in the environment.xml")));
         }
         if !value.is_finite() {
-            return Err(SceneError::Invalid(format!("{}: keine gültige Zahl", field.key)));
+            return Err(SceneError::Invalid(t!("{}: not a valid number", field.key)));
         }
         let stored = self.stored(kind, id, field);
         // Originalwerte dürfen außerhalb der Reglergrenzen liegen
@@ -248,7 +248,7 @@ impl EnvironmentXml {
     }
 
     fn write(&mut self, kind: PresetKind, id: &str, f: &PresetField, value: f32) -> Result<()> {
-        let mut el = self.preset(kind, id).ok_or_else(|| SceneError::Invalid(format!("Voreinstellung „{id}“ fehlt in {}", self.path.display())))?;
+        let mut el = self.preset(kind, id).ok_or_else(|| SceneError::Invalid(t!("Preset “{id}” is missing in {}", self.path.display())))?;
         for tag in f.path.split('/') {
             el = match self.doc.find(el, tag) {
                 Some(c) => c,

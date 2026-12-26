@@ -217,7 +217,7 @@ impl MapDocument {
                 "FoliageSystem" => {
                     for m in doc.children(n).filter(|&m| doc.tag(m) == "FoliageMultiLayer") {
                         let types: Vec<String> = doc.children(m).filter(|&t| doc.tag(t) == "FoliageType").map(|t| text(t, "name")).collect();
-                        let name = if types.len() <= 3 { types.join("+") } else { format!("{}+… ({} Typen)", types[0], types.len()) };
+                        let name = if types.len() <= 3 { types.join("+") } else { t!("{}+… ({} types)", types[0], types.len()) };
                         push(PlaneKind::Foliage, name, m, "densityMapId", "numChannels", types, num(m, "numTypeIndexChannels").unwrap_or(0));
                     }
                 }
@@ -250,7 +250,7 @@ impl MapDocument {
         let (mut defs, base) = (self.plane_defs(), self.base_dir());
         defs.extend(self.mask_defs());
         let read = |&file_id: &u32| {
-            let def = defs.iter().find(|d| d.file_id == file_id).ok_or_else(|| SceneError::Invalid(format!("keine Data Plane mit fileId {file_id}")))?;
+            let def = defs.iter().find(|d| d.file_id == file_id).ok_or_else(|| SceneError::Invalid(t!("no data plane with fileId {file_id}")))?;
             let path = self.plane_path(&base, def);
             let bytes = std::fs::read(&path).map_err(|e| SceneError::Io { path: path.clone(), source: e })?;
             let bad = |e: terrain::Error| SceneError::Invalid(format!("{}: {e}", path.display()));

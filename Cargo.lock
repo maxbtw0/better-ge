@@ -207,6 +207,7 @@ name = "anim"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "i18n",
 ]
 
 [[package]]
@@ -222,6 +223,7 @@ dependencies = [
  "egui-phosphor",
  "egui_dock",
  "epaint_default_fonts",
+ "i18n",
  "i3dxml",
  "model_import",
  "png 0.17.16",
@@ -318,6 +320,7 @@ dependencies = [
 name = "assets"
 version = "0.1.0"
 dependencies = [
+ "i18n",
  "i3dxml",
  "png 0.17.16",
  "scene",
@@ -609,6 +612,7 @@ version = "0.1.0"
 dependencies = [
  "assets",
  "glam",
+ "i18n",
  "i3dxml",
  "rayon",
  "scene",
@@ -1743,6 +1747,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
+name = "i18n"
+version = "0.1.0"
+dependencies = [
+ "i18n_macros",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "i18n_macros"
+version = "0.1.0"
+
+[[package]]
 name = "i3dxml"
 version = "0.1.0"
 
@@ -2165,6 +2186,7 @@ dependencies = [
  "base64",
  "bridge",
  "glam",
+ "i18n",
  "image",
  "rayon",
  "scene",
@@ -2215,6 +2237,7 @@ dependencies = [
 name = "navmesh"
 version = "0.1.0"
 dependencies = [
+ "i18n",
  "shapes",
 ]
 
@@ -3179,6 +3202,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "half",
+ "i18n",
  "naga",
  "pollster",
  "rayon",
@@ -3301,6 +3325,7 @@ dependencies = [
  "anim",
  "collision",
  "glam",
+ "i18n",
  "i3dxml",
  "navmesh",
  "png 0.17.16",
@@ -3329,6 +3354,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "scripting"
 version = "0.1.0"
 dependencies = [
+ "i18n",
  "i3dxml",
  "model_import",
  "pyo3",
@@ -3667,6 +3693,7 @@ dependencies = [
 name = "terrain"
 version = "0.1.0"
 dependencies = [
+ "i18n",
  "png 0.17.16",
  "rayon",
 ]

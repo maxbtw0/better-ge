@@ -1,19 +1,20 @@
 # Name: Clip Distances
-# Description: Setzt Clipdistanzen fest für die Auswahl oder sucht und korrigiert zu hohe Werte
+# Description: Sets fixed clip distances for the selection or finds and corrects values that are too high
 #
-# Oben: fester Wert für die Auswahl, auf Wunsch samt Kindern. Unten: Suche nach zu hohen Werten, Nachbau von GIANTS Editor scripts/map/checkClipDistances.lua (Marius Hofmann). Statt der Variablen oben im
-# Lua-Skript gibt es ein Fenster:
-# - Faktor (BOUNDING_BOX_DIAMETER_TO_CD_FACTOR, Standard 55): erwartete Clipdistanz = Durchmesser der
-#   Bounding-Sphere × Faktor, auf 10 m aufgerundet (mindestens 10 m). Beispiel: 3 m Durchmesser → 170 m.
-# - „Prüfen“ ist der Trockenlauf, „Anpassen“ setzt die Clipdistanz der gemeldeten Shapes (UPDATE_CLIP_DISTANCES).
-# - „Ignorierte protokollieren“ entspricht LOG_IGNORED_NODES.
-# - „Nur Auswahl“ prüft nur die ausgewählten Teilbäume (im Lua-Skript auskommentiert).
-# - Das Ergebnis steht im Fenster statt in checkClipDistancesLog.txt; „Gefundene auswählen“ wählt die Shapes aus.
+# Top: fixed value for the selection, optionally including children. Bottom: search for values that are too high,
+# a rebuild of GIANTS Editor scripts/map/checkClipDistances.lua (Marius Hofmann). Instead of the variables at the top
+# of the Lua script there is a window:
+# - Factor (BOUNDING_BOX_DIAMETER_TO_CD_FACTOR, default 55): expected clip distance = diameter of the
+#   bounding sphere × factor, rounded up to 10 m (at least 10 m). Example: 3 m diameter → 170 m.
+# - “Check” is the dry run, “Adjust” sets the clip distance of the reported shapes (UPDATE_CLIP_DISTANCES).
+# - “Log ignored nodes” corresponds to LOG_IGNORED_NODES.
+# - “Selection only” checks only the selected subtrees (commented out in the Lua script).
+# - The result is shown in the window instead of checkClipDistancesLog.txt; “Select found” selects the shapes.
 #
-# Geprüft wird wie im GE: sichtbare Shapes (eigene Sichtbarkeit) mit Mesh, ohne minClipDistance, nicht in einer
-# LOD-Gruppe, nicht nonRenderable. Terrain-Teilbäume werden übersprungen. Abweichung [Hypothese]: GE liest die
-# Bounding-Sphere über getShapeBoundingSphere; hier ist es die Kugel aus der .i3d.shapes, skaliert mit der größten
-# Achsenskalierung des Objekts.
+# Checked as in the GE: visible shapes (own visibility) with a mesh, without minClipDistance, not in a
+# LOD group, not nonRenderable. Terrain subtrees are skipped. Difference [hypothesis]: the GE reads the
+# bounding sphere with getShapeBoundingSphere; here it is the sphere from the .i3d.shapes, scaled by the largest
+# axis scale of the object.
 
 import math
 
@@ -45,12 +46,12 @@ def in_lod_group(node):
 
 
 def ignore_reason(node):
-    """None = wird geprüft, sonst der Grund fürs Überspringen."""
+    """None = will be checked, otherwise the reason for skipping."""
     if ge.getType(node) != "Shape":
         return ge.getType(node)
     kind = ge.getShapeType(node)
     if kind != "mesh":
-        return kind or "ohne Geometrie"
+        return kind or "without geometry"
     if ge.getCombinedClipDistance(node)[1] != 0:
         return "minClipDistance"
     if in_lod_group(node):
@@ -61,7 +62,7 @@ def ignore_reason(node):
 
 
 def check(roots, factor, log_ignored):
-    """Liste (node, alte CD, neue CD, Zeile) und Protokollzeilen."""
+    """List (node, new clip distance) and log lines."""
     found, lines = [], []
     stack = list(reversed(roots))
     while stack:
@@ -87,10 +88,10 @@ def check(roots, factor, log_ignored):
 
 
 def set_fixed(distance, children):
-    """Fester Wert für die Auswahl; gibt die Meldung zurück."""
+    """Fixed value for the selection; returns the message."""
     nodes = ge.getSelected()
     if not nodes:
-        return "Bitte mindestens ein Objekt auswählen."
+        return "Please select at least one object."
     if children:
         nodes = [c for n in tools.top_level(nodes) for c in tools.subtree(n)]
     changed = 0
@@ -98,23 +99,23 @@ def set_fixed(distance, children):
         before = ge.getAttribute(node, "clipDistance")
         ge.setClipDistance(node, distance)
         changed += ge.getAttribute(node, "clipDistance") != before
-    return f"Clipdistanz {distance:g} m: {changed} von {len(nodes)} Node(s) geändert"
+    return f"Clip distance {distance:g} m: {changed} of {len(nodes)} node(s) changed"
 
 
 def main():
     win = ge.Window(TITLE, width=900, height=620)
-    row = win.group("Festen Wert setzen").row()
-    dist = row.number("Clipdistanz (m)", 600, min=0, max=1000000, decimals=1,
-                      tooltip="1000000 ist der Standard und entfernt das Attribut")
-    children = row.checkbox("Auch für alle Kinder", True)
-    row.button("Auf Auswahl setzen", lambda: report(set_fixed(dist.getValue(), children.getValue())))
-    opts = win.group("Zu hohe Clipdistanzen suchen").row()
-    factor = opts.number("Faktor", 55, min=1, max=10000, decimals=1,
-                         tooltip="Erwartete Clipdistanz = Bounding-Sphere-Durchmesser × Faktor (auf 10 m aufgerundet)")
-    only_sel = opts.checkbox("Nur Auswahl", False, tooltip="Nur die ausgewählten Objekte samt Kindern prüfen")
-    log_ignored = opts.checkbox("Ignorierte protokollieren", False)
-    info = win.label("„Prüfen“ ändert nichts, „Anpassen“ setzt die vorgeschlagenen Werte")
-    text = win.textArea("", readOnly=True)  # füllt das Fenster
+    row = win.group("Set a fixed value").row()
+    dist = row.number("Clip distance (m)", 600, min=0, max=1000000, decimals=1,
+                      tooltip="1000000 is the default and removes the attribute")
+    children = row.checkbox("Also for all children", True)
+    row.button("Set on selection", lambda: report(set_fixed(dist.getValue(), children.getValue())))
+    opts = win.group("Find clip distances that are too high").row()
+    factor = opts.number("Factor", 55, min=1, max=10000, decimals=1,
+                         tooltip="Expected clip distance = bounding sphere diameter × factor (rounded up to 10 m)")
+    only_sel = opts.checkbox("Selection only", False, tooltip="Check only the selected objects including children")
+    log_ignored = opts.checkbox("Log ignored nodes", False)
+    info = win.label("“Check” changes nothing, “Adjust” sets the suggested values")
+    text = win.textArea("", readOnly=True)  # fills the window
     last = []
 
     def report(message):
@@ -124,7 +125,7 @@ def main():
     def run(update):
         roots = ge.sortByHierarchy(ge.getSelected()) if only_sel.getValue() else ge.getRootNodes()
         if not roots:
-            report("Nichts zu prüfen (keine Auswahl).")
+            report("Nothing to check (no selection).")
             return
         found, lines = check(roots, factor.getValue(), log_ignored.getValue())
         last[:] = [n for n, _ in found]
@@ -132,19 +133,19 @@ def main():
             for node, cd in found:
                 ge.setClipDistance(node, cd)
         text.setValue("\n".join(lines))
-        report(f"{len(found)} Clipdistanz(en) angepasst." if update else f"{len(found)} Shape(s) mit zu hoher Clipdistanz.")
+        report(f"{len(found)} clip distance(s) adjusted." if update else f"{len(found)} shape(s) with a clip distance that is too high.")
 
     def select_found():
         nodes = [n for n in last if ge.isNode(n)]
         ge.setSelection(nodes)
-        report(f"{len(nodes)} Shape(s) ausgewählt")
+        report(f"{len(nodes)} shape(s) selected")
 
     bar = win.footer()
-    bar.button("Schließen", win.close)
-    bar.button("Kopieren", lambda: ge.setClipboard(text.getValue()))
-    bar.button("Gefundene auswählen", select_found)
-    bar.button("Prüfen", lambda: run(False), tooltip="Trockenlauf, ändert nichts")
-    bar.button("Anpassen", lambda: run(True), primary=True, tooltip="Clipdistanzen der gefundenen Shapes setzen")
+    bar.button("Close", win.close)
+    bar.button("Copy", lambda: ge.setClipboard(text.getValue()))
+    bar.button("Select found", select_found)
+    bar.button("Check", lambda: run(False), tooltip="Dry run, changes nothing")
+    bar.button("Adjust", lambda: run(True), primary=True, tooltip="Set the clip distances of the found shapes")
 
 
 main()

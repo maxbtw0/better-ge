@@ -198,7 +198,7 @@ pub(super) fn convert(x: &mut Document, scene: &Document, log: &mut Vec<String>)
         write_state(x, option, state)?;
     }
     log.push(
-        "Aufbau und Überladeeinrichtung je Konfigurationssatz festgelegt, Plane separat gesteuert."
+        t!("Body and unloading equipment set per configuration set, cover controlled separately.")
             .into(),
     );
     Ok(())

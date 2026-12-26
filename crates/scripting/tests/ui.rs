@@ -182,7 +182,7 @@ fn mapping_doc() -> MapDocument {
     doc(&format!("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n<i3D name=\"t\" version=\"1.6\">\n  <Scene>\n{scene}  </Scene>\n</i3D>"))
 }
 
-const MAP_TITLE: &str = "i3d-Mapping exportieren";
+const MAP_TITLE: &str = "Export i3d Mapping";
 
 fn m(id: &str, node: &str) -> String {
     format!("\t\t<i3dMapping id=\"{id}\" node=\"{node}\"/>")
@@ -193,19 +193,19 @@ fn export_i3d_mapping_window() {
     let script = builtin_scripts().into_iter().find(|s| s.name == "Export i3d Mapping").expect("eingebautes Skript");
     let mut map = mapping_doc();
     run(&script, ctx(&mut map)).unwrap();
-    for b in ["Aktives Objekt", "Auswahl", "Alle exportieren", "Kopieren"] {
+    for b in ["Active object", "Selection", "Export all", "Copy"] {
         find(MAP_TITLE, b);
     }
 
     // Ohne Auswahl nur ein Hinweis.
-    assert_eq!(click(&mut map, MAP_TITLE, "Auswahl"), ["Bitte ein Objekt auswählen!"]);
+    assert_eq!(click(&mut map, MAP_TITLE, "Selection"), ["Please select an object!"]);
     assert_eq!(text_area(MAP_TITLE), "");
 
     // Aktives Objekt: das Objekt mit echtem Pfad (Index 11 → "11>"), Kinder in Baumreihenfolge.
     let vehicle = map.find_by_name("vehicle").unwrap();
     map.selection.set([vehicle]);
-    let out = click(&mut map, MAP_TITLE, "Aktives Objekt");
-    assert_eq!(out, ["14 Mapping(s) erzeugt"]);
+    let out = click(&mut map, MAP_TITLE, "Active object");
+    assert_eq!(out, ["14 mapping(s) created"]);
     let text = text_area(MAP_TITLE);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], m("vehicle", "11>"));
@@ -221,18 +221,18 @@ fn export_i3d_mapping_window() {
     let wheel = map.find_by_name("wheel&1").unwrap();
     let top10 = map.find_by_name("top10").unwrap();
     map.selection.set([wheel, top10]);
-    assert_eq!(click(&mut map, MAP_TITLE, "Auswahl"), ["2 Mapping(s) erzeugt"]);
+    assert_eq!(click(&mut map, MAP_TITLE, "Selection"), ["2 mapping(s) created"]);
     assert_eq!(text_area(MAP_TITLE), [m("wheel&amp;1", "11>0|0"), m("top10", "10>")].join("\n"));
 
     // Alles, mit Klammer: doppelter Name wird gemeldet und übersprungen.
-    let (window, widget) = find(MAP_TITLE, "Mit <i3dMappings>-Klammer");
+    let (window, widget) = find(MAP_TITLE, "With <i3dMappings> wrapper");
     with_windows(|ws| {
         let w = ws.iter_mut().find(|w| w.id == window).unwrap();
         let WidgetKind::Checkbox { value, .. } = &mut w.widgets[widget].kind else { unreachable!() };
         *value = true;
     });
-    let out = click(&mut map, MAP_TITLE, "Alle exportieren");
-    assert_eq!(out, ["Name „top3“ existiert bereits! Bitte Node 11>0|1 umbenennen", "24 Mapping(s) erzeugt"]);
+    let out = click(&mut map, MAP_TITLE, "Export all");
+    assert_eq!(out, ["The name “top3” already exists! Please rename node 11>0|1", "24 mapping(s) created"]);
     let text = text_area(MAP_TITLE);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "\t<i3dMappings>");
@@ -243,7 +243,7 @@ fn export_i3d_mapping_window() {
     assert_eq!(lines.len(), 26);
 
     // Kopieren legt den Text in die Zwischenablage.
-    click(&mut map, MAP_TITLE, "Kopieren");
+    click(&mut map, MAP_TITLE, "Copy");
     assert_eq!(scripting::ui::take_clipboard().as_deref(), Some(text.as_str()));
 }
 

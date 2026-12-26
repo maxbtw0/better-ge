@@ -63,7 +63,7 @@ impl Doc {
         match std::fs::read(path) {
             Ok(disk) if !self.conflict && normalize(&String::from_utf8_lossy(&disk)) != self.saved => {
                 self.conflict = true;
-                return Err("Die Datei wurde außerhalb geändert. Noch einmal speichern überschreibt sie.".into());
+                return Err(t!("The file was changed outside. Saving again overwrites it.").into());
             }
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(error(e)),
             _ => {}
@@ -113,7 +113,7 @@ impl ScriptEditorState {
 
     pub fn save_all(&mut self) -> Result<(), String> {
         for d in self.docs.iter_mut().filter(|d| d.modified()) {
-            d.save().map_err(|e| format!("Skript „{}“ nicht gespeichert: {e}", d.script.name))?;
+            d.save().map_err(|e| t!("Script “{}” not saved: {e}", d.script.name))?;
         }
         Ok(())
     }
@@ -161,7 +161,7 @@ impl ScriptEditorState {
                 self.list = Default::default();
                 self.open(&s);
                 self.jump = Some(s.source.len());
-                self.status.ok(format!("Angelegt: {}", s.path.as_deref().unwrap_or(dir).display()));
+                self.status.ok(t!("Created: {}", s.path.as_deref().unwrap_or(dir).display()));
             }
             Err(e) => self.status.fail(format!("{}: {e}", dir.display())),
         }
@@ -176,7 +176,7 @@ impl ScriptEditorState {
             d.script = Script { folder: d.script.folder.clone(), ..Script::from_source(d.text.clone(), &stem, d.script.path.clone()) };
             let name = d.script.name.clone();
             self.list = Default::default();
-            self.status.ok(format!("Skript „{name}“ gespeichert"));
+            self.status.ok(t!("Script “{name}” saved"));
         }
         if let Err(e) = result {
             self.status.fail(e);
@@ -212,7 +212,7 @@ fn template(name: &str) -> String {
 fn file_stem(name: &str) -> String {
     let s: String = name.trim().trim_end_matches(".py").to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
     let s = s.split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
-    if s.is_empty() { "skript".into() } else { s }
+    if s.is_empty() { "script".into() } else { s }
 }
 
 pub fn ui(ui: &mut egui::Ui, st: &mut ScriptEditorState, has_map: bool, theme: &Theme, keys: &Keybinds) {
@@ -226,7 +226,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScriptEditorState, has_map: bool, theme: &
         .frame(egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 8, top: 6, bottom: 6 }))
         .show(ui, |ui| tree(ui, st, &standard, &user, theme));
     if st.doc().is_none() {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Links ein Skript auswählen oder ein neues anlegen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("Choose a script on the left or create a new one")).weak()));
         return;
     }
     egui::Panel::bottom(egui::Id::new("script-editor-footer")).frame(crate::dialog::bar(theme)).show(ui, |ui| footer(ui, st, has_map, theme, keys));
@@ -238,17 +238,17 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ScriptEditorState, has_map: bool, theme: &
 fn tree(ui: &mut egui::Ui, st: &mut ScriptEditorState, standard: &ScriptFolder, user: &ScriptFolder, theme: &Theme) {
     let dir = crate::scripts::user_dir();
     ui.horizontal(|ui| {
-        if ui.button(format!("{} Neues Skript", icons::FILE_PLUS)).on_hover_text("Legt eine Datei im Nutzerskript-Ordner an").clicked() {
+        if ui.button(t!("{} New script", icons::FILE_PLUS)).on_hover_text(t!("Creates a file in the user script folder")).clicked() {
             st.new = dir.clone().map(|d| (d, String::new()));
         }
-        if ui.button(icons::FOLDER_OPEN).on_hover_text("Nutzerskript-Ordner öffnen").clicked() {
+        if ui.button(icons::FOLDER_OPEN).on_hover_text(t!("Open user script folder")).clicked() {
             if let Err(e) = crate::scripts::open_user_dir() {
-                st.status.fail(format!("Skriptordner: {e}"));
+                st.status.fail(t!("Script folder: {e}"));
             }
         }
     });
     if let Some((dir, mut name)) = st.new.take() {
-        let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name, dann Enter").desired_width(f32::INFINITY));
+        let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(t!("Name, then Enter")).desired_width(f32::INFINITY));
         if name.is_empty() && !r.has_focus() && !r.lost_focus() {
             r.request_focus();
         }
@@ -267,7 +267,7 @@ fn tree(ui: &mut egui::Ui, st: &mut ScriptEditorState, standard: &ScriptFolder, 
         folder(ui, st, standard, None, theme);
         folder(ui, st, user, dir.as_deref(), theme);
         if user.is_empty() {
-            ui.label(RichText::new("Noch keine eigenen Skripte").weak().small());
+            ui.label(RichText::new(t!("No custom scripts yet")).weak().small());
         }
     });
 }
@@ -283,7 +283,7 @@ fn folder(ui: &mut egui::Ui, st: &mut ScriptEditorState, f: &ScriptFolder, dir: 
     });
     if let Some(dir) = dir {
         r.header_response.context_menu(|ui| {
-            if ui.button(format!("{} Neues Skript hier", icons::FILE_PLUS)).clicked() {
+            if ui.button(t!("{} New script here", icons::FILE_PLUS)).clicked() {
                 st.new = Some((dir.to_path_buf(), String::new()));
                 ui.close();
             }
@@ -305,13 +305,13 @@ fn script_row(ui: &mut egui::Ui, st: &mut ScriptEditorState, s: &Script, theme: 
     }
     r.context_menu(|ui| {
         if let Some(p) = &s.path {
-            if ui.button(format!("{} Im Explorer zeigen", icons::FOLDER_OPEN)).clicked() {
+            if ui.button(t!("{} Show in Explorer", icons::FOLDER_OPEN)).clicked() {
                 if let Err(e) = crate::file_log::show_in_explorer(Some(p), p.parent().unwrap_or(p)) {
-                    st.status.fail(format!("Explorer: {e}"));
+                    st.status.fail(t!("Explorer: {e}"));
                 }
                 ui.close();
             }
-        } else if ui.button(format!("{} Als eigenes Skript kopieren", icons::COPY)).clicked() {
+        } else if ui.button(t!("{} Copy as own script", icons::COPY)).clicked() {
             copy_builtin(st, s);
             ui.close();
         }
@@ -333,34 +333,34 @@ fn copy_builtin(st: &mut ScriptEditorState, s: &Script) {
 fn footer(ui: &mut egui::Ui, st: &mut ScriptEditorState, has_map: bool, theme: &Theme, keys: &Keybinds) {
     let Some(d) = st.doc() else { return };
     let (own, modified, conflict) = (d.script.path.is_some(), d.modified(), d.conflict);
-    let error = d.error.as_ref().map(|e| (format!("{} Zeile {}: {}", icons::X_CIRCLE, e.line, e.message), code::error_range(&d.text, e).start));
+    let error = d.error.as_ref().map(|e| (t!("{} Line {}: {}", icons::X_CIRCLE, e.line, e.message), code::error_range(&d.text, e).start));
     let script = d.script.clone();
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let size = egui::vec2(FOOTER_BUTTON, 0.0);
-        let run = ui.add_enabled(has_map, theme.primary_button("Ausführen").min_size(size));
-        if run.on_hover_text("Führt den angezeigten Stand aus (F5), auch ohne zu speichern. Ein Lauf ist ein Undo-Schritt.").on_disabled_hover_text("Dafür muss eine I3D geöffnet sein").clicked() {
+        let run = ui.add_enabled(has_map, theme.primary_button(t!("Run")).min_size(size));
+        if run.on_hover_text(t!("Runs the shown version (F5), even without saving. One run is one undo step.")).on_disabled_hover_text(t!("An I3D must be open for this")).clicked() {
             st.execute();
         }
         if own {
-            let label = if conflict { "Überschreiben" } else { "Speichern" };
+            let label = if conflict { t!("Overwrite") } else { t!("Save") };
             if ui.add_enabled(modified, egui::Button::new(label).min_size(size)).on_hover_text(keys.text(Command::Save)).clicked() {
                 st.save();
             }
-            if conflict && ui.add(egui::Button::new("Neu laden").min_size(size)).on_hover_text("Verwirft die Änderungen hier und liest die Datei neu ein").clicked() {
+            if conflict && ui.add(egui::Button::new(t!("Reload")).min_size(size)).on_hover_text(t!("Discards the changes here and reads the file again")).clicked() {
                 reload(st);
             }
-        } else if ui.button("Als eigenes Skript kopieren").on_hover_text("Standardskripte gehören zum Programm und sind nur lesbar").clicked() {
+        } else if ui.button(t!("Copy as own script")).on_hover_text(t!("Default scripts belong to the program and are read-only")).clicked() {
             copy_builtin(st, &script);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| match error {
             Some((text, at)) => {
                 let label = egui::Label::new(RichText::new(text).color(theme.error.c())).truncate().sense(egui::Sense::click());
-                if ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Zur Stelle springen").clicked() {
+                if ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Jump to the spot")).clicked() {
                     st.jump = Some(at);
                 }
             }
             None => {
-                let hint = if own { "Keine Syntaxfehler" } else { "Standardskript, nur lesbar" };
+                let hint = if own { t!("No syntax errors") } else { t!("Default script, read-only") };
                 st.status.show_in_footer(ui, theme, hint);
             }
         });
@@ -374,7 +374,7 @@ fn reload(st: &mut ScriptEditorState) {
         Ok(source) => {
             *d = Doc::new(&Script { source, ..d.script.clone() });
             st.popup = None;
-            st.status.ok("Neu geladen");
+            st.status.ok(t!("Reloaded"));
         }
         Err(e) => st.status.fail(format!("{}: {e}", path.display())),
     }
@@ -868,17 +868,17 @@ mod tests {
         let mut e = Editor::new("");
         e.st.new = Some((dir.clone(), String::new()));
         (0..3).for_each(|_| e.frame(vec![]));
-        e.typed("Neu").key(Key::Enter, NONE);
+        e.typed("New").key(Key::Enter, NONE);
         (0..3).for_each(|_| e.frame(vec![]));
         let text = e.st.doc().unwrap().text.clone();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(text, template("Neu"));
+        assert_eq!(text, template("New"));
         assert_eq!(e.st.unsaved(), 0);
     }
 
     #[test]
     fn file_names_are_safe() {
         assert_eq!(file_stem(" ../Mein: Test.py"), "mein_test");
-        assert_eq!(file_stem("???"), "skript");
+        assert_eq!(file_stem("???"), "script");
     }
 }

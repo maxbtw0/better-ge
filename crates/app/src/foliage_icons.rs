@@ -62,13 +62,13 @@ pub fn plant_icon(xml: &Path, paths: &PathConfig, size: usize) -> Result<Icon, S
 /// Icon eines Zustands (1 = erster der Foliage-XML); `None` = der typische ([`icon_state`]).
 pub fn state_icon(xml: &Path, state: Option<u32>, paths: &PathConfig, size: usize) -> Result<Icon, String> {
     let x = FoliageXml::load(xml).map_err(|e| format!("{}: {e}", xml.display()))?;
-    let layer = x.layers.first().ok_or("keine foliageLayer")?;
+    let layer = x.layers.first().ok_or(t!("no foliageLayer"))?;
     let state = match state {
         Some(s) => layer.state(s),
         None => icon_state(&layer.states),
     };
-    let state = state.ok_or("kein Zustand mit Shapes")?;
-    let shape = state.shapes.iter().max_by(|a, b| a.probability.total_cmp(&b.probability)).ok_or("keine foliageShape")?;
+    let state = state.ok_or(t!("no state with shapes"))?;
+    let shape = state.shapes.iter().max_by(|a, b| a.probability.total_cmp(&b.probability)).ok_or(t!("no foliageShape"))?;
     let src = shape_source_path(xml, layer);
     let doc = MapDocument::open_with(&src, OpenOptions { paths: paths.clone(), load_shapes: true }).map_err(|e| format!("{}: {e}", src.display()))?;
     // (Material, UV-Bereich in Texturkoordinaten) je LOD, letzte zuerst; Billboard bevorzugt
@@ -97,11 +97,11 @@ pub fn state_icon(xml: &Path, state: Option<u32>, paths: &PathConfig, size: usiz
         })
         .collect();
     let variation = |m: &scene::Material| m.custom_shader_variation.as_deref().unwrap_or("").to_ascii_uppercase();
-    let (mat, rect) = lods.iter().copied().find(|(m, _)| variation(m).contains("BILLBOARD")).or(lods.first().copied()).ok_or("kein Material")?;
+    let (mat, rect) = lods.iter().copied().find(|(m, _)| variation(m).contains("BILLBOARD")).or(lods.first().copied()).ok_or(t!("no material"))?;
     let seasonal = variation(mat).contains("SEASONAL");
     let file = |id: Option<u32>| id.and_then(|i| doc.file(i)).map(|f| f.path.clone());
     let map = |name: &str| file(mat.custom_maps.iter().find(|c| c.name == name).map(|c| c.file_id));
-    let diffuse = file(mat.diffuse_file).ok_or("Material ohne Diffuse")?;
+    let diffuse = file(mat.diffuse_file).ok_or(t!("material without diffuse"))?;
     let [u0, v0, u1, v1] = rect;
     // Auflösung je Textur so wählen, dass der Ausschnitt etwa 2 × `size` Pixel hat (Billboards sind 8:1 breit)
     let max_for = |path: &Path| {

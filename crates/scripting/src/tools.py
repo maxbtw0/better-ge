@@ -1,11 +1,11 @@
-# Bausteine der mitgelieferten Skripte, in eigenen Skripten mit `import betterGE_tools as tools` nutzbar.
+# Building blocks of the included scripts, usable in your own scripts with `import betterGE_tools as tools`.
 #
-# - Vektoren und Matrizen (4 Zeilen à 4, Translation in Spalte 3) im Weltraum
-# - Auswahl: `selected_splines()`, `selected_objects()`, `names(nodes)`
-# - `Preview`: Vorschau aus Kopien oder Splines, die bei reinen Lageänderungen nur verschoben wird
-# - `LiveTool`: Fenster mit Live-Vorschau und der üblichen Fußleiste
-# - `SplineEdits`: Vorschau für Werkzeuge, die vorhandene Splines ändern
-# - `LayerPicker`: Auswahl von Info-Layer, Kanalgruppe und Wert
+# - Vectors and matrices (4 rows of 4, translation in column 3) in world space
+# - Selection: `selected_splines()`, `selected_objects()`, `names(nodes)`
+# - `Preview`: preview made of copies or splines that is only moved when nothing but positions change
+# - `LiveTool`: window with live preview and the usual footer
+# - `SplineEdits`: preview for tools that change existing splines
+# - `LayerPicker`: choice of info layer, channel group and value
 
 import math
 import random
@@ -13,7 +13,7 @@ import random
 import betterGE as ge
 
 
-# ------------------------------------------------------------------ Vektoren und Matrizen
+# ------------------------------------------------------------------ Vectors and matrices
 
 UP = (0.0, 1.0, 0.0)
 
@@ -41,18 +41,18 @@ def cross(a, b):
 
 
 def flat(a):
-    """Waagerechter Anteil."""
+    """Horizontal part."""
     return (a[0], 0.0, a[2])
 
 
 def right_of(direction):
-    """Rechts der Laufrichtung, waagerecht."""
+    """To the right of the direction, horizontal."""
     d = normalize(flat(direction))
     return (-d[2], 0.0, d[0])
 
 
 def matrix(position, x, y, z):
-    """Weltmatrix aus Position und Achsen."""
+    """World matrix from position and axes."""
     return [[x[0], y[0], z[0], position[0]], [x[1], y[1], z[1], position[1]], [x[2], y[2], z[2], position[2]],
             [0.0, 0.0, 0.0, 1.0]]
 
@@ -74,7 +74,7 @@ def transform(m, p):
 
 
 def turned(axes, degrees, about=1):
-    """Achsen (x, y, z) um ihre eigene Achse `about` gedreht."""
+    """Axes (x, y, z) rotated around their own axis `about`."""
     if not degrees:
         return axes
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
@@ -86,7 +86,7 @@ def turned(axes, degrees, about=1):
 
 
 def axes_along(direction, x_forward=False):
-    """Achsen eines Objekts, dessen Z-Achse (oder X-Achse) in `direction` zeigt und das möglichst aufrecht steht."""
+    """Axes of an object whose Z axis (or X axis) points in `direction` and which stands as upright as possible."""
     f = normalize(direction)
     side = cross(UP, f)
     side = normalize(side, (1.0, 0.0, 0.0))
@@ -101,11 +101,11 @@ def scaled(axes, factors):
 
 
 def dice(*key):
-    """Zufallsgenerator, der für denselben Schlüssel immer dieselben Werte liefert."""
+    """Random generator that always returns the same values for the same key."""
     return random.Random("|".join(str(k) for k in key))
 
 
-# ------------------------------------------------------------------ Auswahl
+# ------------------------------------------------------------------ Selection
 
 def is_spline(node):
     return ge.getShapeType(node) == "spline"
@@ -121,7 +121,7 @@ def subtree(node):
 
 
 def top_level(nodes):
-    """Ohne Nodes, deren Elternteil ebenfalls dabei ist, in Baumreihenfolge."""
+    """Without nodes whose parent is also included, in tree order."""
     chosen, out = set(nodes), []
     for n in ge.sortByHierarchy(nodes):
         p = ge.getParent(n)
@@ -133,13 +133,13 @@ def top_level(nodes):
 
 
 def selected_splines(deep=True):
-    """Ausgewählte Splines, mit `deep` auch die in ausgewählten Gruppen."""
+    """Selected splines, with `deep` also those in selected groups."""
     nodes = [c for n in top_level(ge.getSelected()) for c in subtree(n)] if deep else ge.getSelected()
     return [n for n in nodes if is_spline(n) and ge.getSplineLength(n) > 1e-3]
 
 
 def selected_objects():
-    """Ausgewählte Objekte außer Splines und Terrain, in Auswahlreihenfolge."""
+    """Selected objects except splines and terrain, in selection order."""
     top = set(top_level([n for n in ge.getSelected() if not is_spline(n) and ge.getType(n) != "TerrainTransformGroup"]))
     return [n for n in ge.getSelected() if n in top]
 
@@ -154,8 +154,8 @@ def names(nodes, limit=3):
 
 
 def tidy_parent(node):
-    """Elternteil für neue Objekte neben `node`: der nächste ohne ungleichmäßige Skalierung (`None` = Szene).
-    Darunter ließen sich gedrehte Objekte nur verzerrt speichern."""
+    """Parent for new objects next to `node`: the closest one without uneven scale (`None` = scene).
+    Below an unevenly scaled parent, rotated objects could only be saved distorted."""
     p = ge.getParent(node)
     while p is not None:
         s = axis_scale(ge.getWorldMatrix(p))
@@ -165,15 +165,15 @@ def tidy_parent(node):
     return None
 
 
-# ------------------------------------------------------------------ Splines und Terrain
+# ------------------------------------------------------------------ Splines and terrain
 
 def ground(x, z):
-    """Terrainhöhe oder `None` (außerhalb oder kein Terrain)."""
+    """Terrain height or `None` (outside or no terrain)."""
     return ge.getTerrainHeight(x, z) if ge.hasTerrain() else None
 
 
 def touches_terrain(spline, margin=0.0):
-    """Ob ein Teil der Spline über dem Terrain liegt."""
+    """Whether a part of the spline lies above the terrain."""
     info = ge.getTerrainInfo()
     half = info["size"] / 2 + margin
     x0, z0 = info["origin"][0], info["origin"][2]
@@ -182,17 +182,17 @@ def touches_terrain(spline, margin=0.0):
 
 
 def usable_splines():
-    """Ausgewählte Splines über dem Terrain für malende Werkzeuge; meldet, was nicht geht."""
+    """Selected splines above the terrain for painting tools; reports what does not work."""
     splines = selected_splines()
     if not splines:
-        print("Keine Spline ausgewählt.")
+        print("No spline selected.")
         return []
     if not has_terrain():
-        print("Die Map hat kein Terrain.")
+        print("The map has no terrain.")
         return []
     inside = [s for s in splines if touches_terrain(s)]
     if len(inside) < len(splines):
-        print(f"{len(splines) - len(inside)} Spline(s) liegen außerhalb des Terrains und werden übergangen.")
+        print(f"{len(splines) - len(inside)} spline(s) lie outside the terrain and are skipped.")
     return inside
 
 
@@ -205,7 +205,7 @@ def has_terrain():
 
 
 def ground_textures():
-    """Namen der Bodentexturen (leer ohne Terrain)."""
+    """Names of the ground textures (empty without terrain)."""
     try:
         return [g[0] for g in ge.getGroundTextures()]
     except RuntimeError:
@@ -217,20 +217,20 @@ def foliage_types():
 
 
 def not_on_fields():
-    """Bedingung für `onPlane`: kein Feldboden (leer, wenn die Map keinen hat)."""
+    """Condition for `onPlane`: no field ground (empty if the map has none)."""
     for p in ge.getDataPlanes():
         if p["kind"] == "detail" and any(g["name"] == "GroundType" for g in p["groups"]):
             return [(p["id"], "GroundType", 0)]
     return []
 
 
-# ------------------------------------------------------------------ Vorschau
+# ------------------------------------------------------------------ Preview
 
 class Preview:
-    """Vorläufige Objekte eines Werkzeugs. Ändert sich nur ihre Lage, werden sie verschoben statt neu angelegt."""
+    """Temporary objects of a tool. If only their position changes, they are moved instead of recreated."""
 
     def __init__(self):
-        # Ids werden nie wiederverwendet; ein Undo kann ältere Vorschauen zurückholen, die ebenfalls verschwinden müssen
+        # Ids are never reused; an undo can bring back older previews, which must also disappear
         self.created = []
         self.nodes = []
         self.signature = None
@@ -240,11 +240,11 @@ class Preview:
         self.nodes, self.signature = [], None
 
     def keep(self):
-        """Die Vorschau gehört jetzt zur Szene."""
+        """The preview now belongs to the scene."""
         self.created, self.nodes, self.signature = [], [], None
 
     def reuse(self, signature):
-        """Ob die vorhandenen Objekte zu `signature` passen; sonst sind sie danach entfernt."""
+        """Whether the existing objects match `signature`; otherwise they are removed afterwards."""
         if signature == self.signature and self.nodes and all(ge.isNode(n) for n in self.nodes):
             return True
         self.clear()
@@ -252,7 +252,7 @@ class Preview:
         return False
 
     def show_copies(self, groups):
-        """`groups`: [(Name, Elternteil oder ("group", Index), {Quelle: [Weltmatrix, …]}), …]. Gibt die Anzahl zurück."""
+        """`groups`: [(name, parent or ("group", index), {source: [world matrix, …]}), …]. Returns the count."""
         items = [(i, n, ms) for i, (_, _, copies) in enumerate(groups) for n, ms in copies.items() if ms]
         signature = (tuple((g[0], g[1]) for g in groups), tuple((i, n, len(ms)) for i, n, ms in items))
         if self.reuse(signature):
@@ -271,7 +271,7 @@ class Preview:
         return len(self.nodes)
 
     def show_splines(self, splines):
-        """`splines`: [(Name, Elternteil, Punkte, geschlossen, gerade), …]. Gibt die Anzahl zurück."""
+        """`splines`: [(name, parent, points, closed, straight), …]. Returns the count."""
         if self.reuse(tuple((s[0], s[1], s[3], s[4]) for s in splines)):
             for node, s in zip(self.nodes, splines):
                 ge.setSplinePoints(node, s[2])
@@ -282,11 +282,11 @@ class Preview:
         return len(self.nodes)
 
 
-# ------------------------------------------------------------------ Fenster
+# ------------------------------------------------------------------ Window
 
 class LiveTool:
-    """Fenster mit Quellen, Live-Vorschau und Fußleiste. Unterklassen bauen in `build` die Gruppen, geben in `update`
-    die Vorschau aus (Rückgabe: Statustext) und schalten in `enable` abhängige Felder um."""
+    """Window with sources, live preview and footer. Subclasses create the groups in `build`, show the preview in
+    `update` (returns the status text) and switch dependent fields in `enable`."""
 
     TITLE = ""
     WIDTH, HEIGHT = 470, 600
@@ -300,20 +300,20 @@ class LiveTool:
         self.build(self.win)
         self.info = self.win.label("")
         bar = self.win.footer()
-        self.live = bar.checkbox("Live-Vorschau", True, onChange=self.changed, tooltip="Jede Änderung, auch beim Ziehen, wirkt sofort")
-        bar.button("Schließen", self.close, tooltip="Vorschau entfernen und Fenster schließen")
-        self.refresh_button = bar.button("Aktualisieren", self.refresh, tooltip="Vorschau neu erzeugen (ohne Live-Vorschau)")
-        bar.button("Anwenden", self.apply, primary=True, tooltip="Ergebnis behalten; das Fenster bleibt für den nächsten Durchgang offen")
+        self.live = bar.checkbox("Live preview", True, onChange=self.changed, tooltip="Every change, even while dragging, takes effect immediately")
+        bar.button("Close", self.close, tooltip="Remove the preview and close the window")
+        self.refresh_button = bar.button("Refresh", self.refresh, tooltip="Rebuild the preview (without live preview)")
+        bar.button("Apply", self.apply, primary=True, tooltip="Keep the result; the window stays open for the next round")
         self.take_all()
 
-    # --- Quellen
+    # --- Sources
 
     def source(self, box, key, title, find, tooltip=""):
-        """Zeile mit einer Quelle und dem Button, der sie aus der Auswahl übernimmt."""
+        """Row with a source and the button that takes it from the selection."""
         row = box.row()
         self.labels[key] = (title, row.label(f"{title}: –"), find)
         self.sources[key] = []
-        row.button("Aus Auswahl", lambda: self.take(key), width=110, tooltip=tooltip)
+        row.button("From selection", lambda: self.take(key), width=110, tooltip=tooltip)
 
     def first_sources(self):
         return {key: find() for key, (_, _, find) in self.labels.items()}
@@ -326,13 +326,13 @@ class LiveTool:
         self.preview.clear()
         found = self.labels[key][2]()
         if not found:
-            print(f"{self.labels[key][0]}: nichts Passendes ausgewählt")
+            print(f"{self.labels[key][0]}: nothing suitable selected")
         self.sources[key] = found
         self.show_sources()
         self.changed()
 
     def take_all(self):
-        """Beim Öffnen: alles übernehmen, was die Auswahl hergibt."""
+        """When opening: take everything the selection offers."""
         self.sources = self.first_sources()
         self.show_sources()
         self.changed()
@@ -366,7 +366,7 @@ class LiveTool:
             self.refresh()
         n = len(self.preview.nodes)
         if not n:
-            print("Nichts anzuwenden: " + self.info.getValue())
+            print("Nothing to apply: " + self.info.getValue())
             return
         self.preview.keep()
         for key in self.sources:
@@ -374,10 +374,10 @@ class LiveTool:
         self.show_sources()
         text = self.applied(n)
         print(text)
-        self.info.setValue(text + " Für den nächsten Durchgang Quellen neu übernehmen.")
+        self.info.setValue(text + " For the next round, choose the sources again.")
 
     def applied(self, n):
-        return f"{n} Objekt(e) angelegt."
+        return f"{n} object(s) created."
 
     def close(self):
         self.preview.clear()
@@ -385,8 +385,8 @@ class LiveTool:
 
 
 class SplineEdits:
-    """Vorschau für Werkzeuge, die vorhandene Splines ändern: merkt sich deren Stand und stellt ihn wieder her.
-    Gegenstück zu `Preview` in einem `LiveTool`."""
+    """Preview for tools that change existing splines: remembers their state and restores it.
+    Counterpart of `Preview` in a `LiveTool`."""
 
     def __init__(self):
         self.before = {}
@@ -394,7 +394,7 @@ class SplineEdits:
         self.nodes = []
 
     def begin(self, splines):
-        """Alle Splines auf ihren Stand ohne Vorschau bringen. Wer inzwischen von Hand bearbeitet wurde, behält das."""
+        """Bring all splines back to their state without the preview. Splines edited by hand in the meantime keep that."""
         for n in list(self.before):
             if not ge.isNode(n):
                 del self.before[n]
@@ -416,35 +416,35 @@ class SplineEdits:
 
 
 def seed_row(box, changed=None, value=1):
-    """Zahlenfeld für den Startwert mit Button zum Würfeln."""
+    """Number field for the seed with a button to roll it."""
     row = box.row()
-    seed = row.number("Startwert", value, min=0, max=999999, decimals=0, onChange=changed,
-                      tooltip="Gleicher Startwert ergibt immer dieselbe Verteilung")
+    seed = row.number("Seed", value, min=0, max=999999, decimals=0, onChange=changed,
+                      tooltip="The same seed always gives the same distribution")
 
     def roll():
         seed.setValue(random.randint(0, 999999))
         if changed:
             changed()
 
-    row.button("Neu würfeln", roll)
+    row.button("Roll again", roll)
     return seed
 
 
 class LayerPicker:
-    """Auswahl von Info-Layer, Kanalgruppe und Wert."""
+    """Choice of info layer, channel group and value."""
 
-    ALL = "Alle Kanäle"
+    ALL = "All channels"
 
     def __init__(self, box, onChange=None):
         self.changed = lambda: None
         self.planes = [p for p in ge.getDataPlanes() if p["kind"] == "info"]
         row = box.row()
-        self.plane_box = row.choice("Info-Layer", [p["name"] for p in self.planes] or ["–"], onChange=self._plane)
-        self.group_box = row.choice("Kanalgruppe", [self.ALL], onChange=self._group,
-                                    tooltip="Teil der Kanäle mit eigener Bedeutung, wie in der Map definiert")
+        self.plane_box = row.choice("Info layer", [p["name"] for p in self.planes] or ["–"], onChange=self._plane)
+        self.group_box = row.choice("Channel group", [self.ALL], onChange=self._group,
+                                    tooltip="Part of the channels with its own meaning, as defined in the map")
         row = box.row()
-        self.named = row.choice("Vorgabe", ["–"], onChange=self._named, tooltip="Benannte Werte der Kanalgruppe")
-        self.value_box = row.number("Wert", 1, min=0, max=2 ** 31, decimals=0, onChange=self._value)
+        self.named = row.choice("Preset", ["–"], onChange=self._named, tooltip="Named values of the channel group")
+        self.value_box = row.number("Value", 1, min=0, max=2 ** 31, decimals=0, onChange=self._value)
         self._plane()
         self.changed = onChange or self.changed
 
@@ -459,7 +459,7 @@ class LayerPicker:
         return int(self.value_box.getValue())
 
     def key(self):
-        """(Plane, Gruppe) für die `ge`-Funktionen."""
+        """(plane, group) for the `ge` functions."""
         group = self.group()
         return self.plane()["id"], group and group["name"]
 

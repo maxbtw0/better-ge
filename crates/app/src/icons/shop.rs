@@ -97,7 +97,7 @@ fn tractor_shop_gpu() {
         let path = PathBuf::from(path);
         scene::icon::write_files(&[(path, encode::png(512, 512, &pixels).unwrap())], &PathConfig::default(), true).unwrap();
     }
-    assert!(green > 500, "Lack fehlt, nur {green} grüne Pixel");
+    assert!(green > 500, "Paint missing, only {green} green pixels");
     drop(shop);
     let red = |bytes: &[u8]| bytes.chunks_exact(4).filter(|p| p[0] > 80 && p[1] < 40 && p[2] < 40 && p[3] > 200).count();
     let group = |name: &str| config.groups.iter().position(|g| g.tag == name).unwrap();
@@ -113,7 +113,7 @@ fn tractor_shop_gpu() {
         let path = PathBuf::from(path).with_file_name("icon-variant.png");
         scene::icon::write_files(&[(path, encode::png(512, 512, &second).unwrap())], &PathConfig::default(), true).unwrap();
     }
-    assert!(red(&pixels) > red(&second) + 500, "Felgenfarbe nicht übernommen");
+    assert!(red(&pixels) > red(&second) + 500, "Rim color not applied");
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn jaguar_effects_gpu() {
             let actual = map.subtree(track).iter().copied().find(|&n| map.name(n) == wheel).unwrap();
             let expected = map.nodes().iter().copied().find(|&n| map.name(n) == format!("wheel{anchor}{side}")).unwrap();
             let error = (map.world_matrix(actual).unwrap().w_axis - map.world_matrix(expected).unwrap().w_axis).length();
-            assert!(error < 0.002, "{side} {wheel} um {error} m versetzt");
+            assert!(error < 0.002, "{side} {wheel} offset by {error} m");
         }
     }
     drop(map);

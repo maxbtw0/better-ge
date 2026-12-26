@@ -106,9 +106,9 @@ impl LampModel {
         let root = doc.root();
         let invalid = |what: &str| SceneError::Invalid(format!("{}: {what}", path.display()));
         if doc.tag(root) != "light" {
-            return Err(invalid("keine Lampen-XML"));
+            return Err(invalid(t!("not a lamp XML")));
         }
-        let i3d = doc.find(root, "filename").and_then(|f| doc.element_text(f)).ok_or_else(|| invalid("keine i3d angegeben"))?;
+        let i3d = doc.find(root, "filename").and_then(|f| doc.element_text(f)).ok_or_else(|| invalid(t!("no i3d given")))?;
         let map = MapDocument::open_with(paths.resolve(base, i3d.trim()), OpenOptions { paths: paths.clone(), load_shapes: true })?;
         let node = |el: NodeId| at_path(&map, &doc.get(el, "node")?);
         let light = ["defaultLight", "rootNode"].iter().find_map(|t| node(doc.find(root, t)?));
@@ -195,9 +195,9 @@ impl Switch {
 
     pub fn label(self) -> &'static str {
         match self {
-            Switch::Trigger => "Schalter (Trigger)",
-            Switch::Time => "Nach Uhrzeit",
-            Switch::Night => "Nachts automatisch",
+            Switch::Trigger => t!("Switch (trigger)"),
+            Switch::Time => t!("By time"),
+            Switch::Night => t!("Automatically at night"),
         }
     }
 }
@@ -276,33 +276,33 @@ pub fn light_problems(map: &MapDocument, x: &PlaceableXml) -> Vec<String> {
     let missing = |r: &Option<String>| r.as_deref().is_none_or(|r| x.node(map, r).is_none());
     let bad = l.lamps.iter().filter(|a| missing(&a.link)).count();
     if bad > 0 {
-        out.push(format!("{bad} Lampe(n) ohne gültigen linkNode"));
+        out.push(t!("{bad} lamp(s) without a valid linkNode"));
     }
     let bad = l.real.iter().filter(|r| x.node(map, &r.node).is_none()).count() + l.shapes.iter().filter(|s| x.node(map, &s.node).is_none()).count();
     if bad > 0 {
-        out.push(format!("{bad} Real Light(s) oder Leuchtfläche(n) ohne gültigen Node"));
+        out.push(t!("{bad} real light(s) or light surface(s) without a valid node"));
     }
     let used = l.lamps.iter().map(|a| a.group).chain(l.real.iter().map(|r| r.group)).chain(l.shapes.iter().map(|s| s.group));
     let mut lost: Vec<usize> = used.filter(|g| *g == 0 || *g > l.groups.len()).collect();
     lost.sort_unstable();
     lost.dedup();
-    out.extend(lost.iter().map(|g| format!("Gruppe {g} gibt es nicht")));
+    out.extend(lost.iter().map(|g| t!("Group {g} does not exist")));
     for (i, g) in l.groups.iter().enumerate() {
         match g.switch {
-            Switch::Trigger if missing(&g.trigger) => out.push(format!("Gruppe {} hat keinen Trigger", i + 1)),
+            Switch::Trigger if missing(&g.trigger) => out.push(t!("Group {} has no trigger", i + 1)),
             Switch::Trigger => {
                 let n = g.trigger.as_deref().and_then(|t| x.node(map, t)).expect("eben geprüft");
                 if map.attr(n, "trigger").as_deref() != Some("true") {
-                    out.push(format!("Gruppe {}: „{}“ ist kein Trigger", i + 1, map.name(n)));
+                    out.push(t!("Group {}: “{}” is not a trigger", i + 1, map.name(n)));
                 }
             }
-            Switch::Time if g.times.iter().flatten().filter(|t| valid_time(t)).count() < 2 => out.push(format!("Gruppe {}: Uhrzeit ungültig", i + 1)),
+            Switch::Time if g.times.iter().flatten().filter(|t| valid_time(t)).count() < 2 => out.push(t!("Group {}: invalid time", i + 1)),
             _ => {}
         }
         for high in [false, true] {
             let lit = |level| l.real.iter().any(|r| r.group == i + 1 && r.high == level);
             if !lit(high) && lit(!high) {
-                out.push(format!("Gruppe {}: Real Lights nur für {} Lichtqualität", i + 1, if high { "niedrige" } else { "hohe" }));
+                out.push(t!("Group {}: real lights only for {} light quality", i + 1, if high { t!("low##adj") } else { t!("high##adj") }));
             }
         }
     }
@@ -344,7 +344,7 @@ impl PlaceableXml {
     /// Entfernt eine Gruppe mit allem, was dazugehört, aus der XML. Spätere Gruppen rücken auf.
     pub fn remove_light_group(&mut self, number: usize) -> Result<()> {
         let l = lights(&self.doc);
-        let group = number.checked_sub(1).and_then(|i| l.groups.get(i)).ok_or_else(|| SceneError::Invalid(format!("Gruppe {number} gibt es nicht")))?;
+        let group = number.checked_sub(1).and_then(|i| l.groups.get(i)).ok_or_else(|| SceneError::Invalid(t!("Group {number} does not exist")))?;
         let members = l.lamps.iter().map(|a| (a.el, a.group)).chain(l.shapes.iter().map(|s| (s.el, s.group))).chain(l.real.iter().map(|r| (r.el, r.group)));
         for (el, g) in members {
             if g == number {
@@ -527,9 +527,9 @@ impl SpotDirection {
 
     pub fn label(self) -> &'static str {
         match self {
-            SpotDirection::Down => "Senkrecht nach unten",
-            SpotDirection::Lamp => "Wie die Lampe hängt",
-            SpotDirection::Forward => "Schräg nach vorn (Wandlampe)",
+            SpotDirection::Down => t!("Straight down"),
+            SpotDirection::Lamp => t!("As the lamp hangs"),
+            SpotDirection::Forward => t!("Diagonally forward (wall lamp)"),
         }
     }
 
@@ -615,7 +615,7 @@ impl MapDocument {
         let rest = [("type", kind.to_string()), ("color", fmt_vec(color.into())), ("emitDiffuse", "true".into()), ("emitSpecular", "true".into()), ("range", fmt_num(range)), ("clipDistance", fmt_num(clip))];
         attrs.extend(rest.map(|(k, v)| (k.to_string(), v)));
         let out = self.execute(Command::CreateNode { parent: Some(parent), index: None, tag: "Light".into(), attrs })?;
-        out.created.ok_or_else(|| SceneError::Invalid("Licht wurde nicht erstellt".into()))
+        out.created.ok_or_else(|| SceneError::Invalid(t!("Light was not created").into()))
     }
 
     /// Gruppe `realLights` neben den Lampen: unter `lights`, falls es das gibt, sonst eine Ebene über den Lampen.
@@ -633,20 +633,20 @@ impl MapDocument {
     /// Ein erneuter Aufruf ersetzt die erzeugten Lichter, fremde bleiben. `light` gibt die Lichtquelle einer Lampe relativ
     /// zu ihrem `linkNode`. Ein Undo-Schritt.
     pub fn generate_real_lights(&mut self, group: usize, o: &RealLightSettings, light: impl Fn(&Lamp) -> Mat4) -> Result<RealLightReport> {
-        let x = self.placeable().ok_or_else(|| SceneError::Invalid("Keine Placeable-XML zugeordnet".into()))?;
+        let x = self.placeable().ok_or_else(|| SceneError::Invalid(t!("No placeable XML assigned").into()))?;
         let l = lights(x.doc());
         let mut lamps: Vec<(NodeId, Mat4)> = Vec::new();
         for a in l.lamps.iter().filter(|a| a.group == group) {
-            let n = a.link.as_deref().and_then(|r| x.node(self, r)).ok_or_else(|| SceneError::Invalid("Eine Lampe hat keinen gültigen linkNode".into()))?;
+            let n = a.link.as_deref().and_then(|r| x.node(self, r)).ok_or_else(|| SceneError::Invalid(t!("A lamp has no valid linkNode").into()))?;
             lamps.push((n, self.world_matrix(n).unwrap_or_default() * light(a)));
         }
-        let Some(&(first, _)) = lamps.first() else { return Err(SceneError::Invalid(format!("Gruppe {group} hat keine Lampen"))) };
+        let Some(&(first, _)) = lamps.first() else { return Err(SceneError::Invalid(t!("Group {group} has no lamps"))) };
         lamps.sort_by_key(|(n, _)| self.scene_position(*n));
         // Schon eingetragene Transform Groups dieser Gruppe weiterverwenden
         let known = |high| l.real.iter().filter(|r| r.high == high && r.group == group).filter_map(|r| x.node(self, &r.node)).find(|&n| self.kind(n) == NodeKind::TransformGroup);
         let known = [known(false), known(true)];
         let mut report = RealLightReport { lamps: lamps.len(), ..Default::default() };
-        self.with_transaction("Real Lights erzeugen", |m| {
+        self.with_transaction(t!("Create real lights"), |m| {
             let mut targets = [first; 2];
             for (k, target) in targets.iter_mut().enumerate() {
                 *target = match known[k] {
@@ -669,7 +669,7 @@ impl MapDocument {
                 old.extend(ours);
             }
             if targets[0] == targets[1] {
-                return Err(SceneError::Invalid("Low und High zeigen auf dieselbe Gruppe".into()));
+                return Err(SceneError::Invalid(t!("Low and high point to the same group").into()));
             }
             report.replaced = old.len();
             if !old.is_empty() {
@@ -678,7 +678,7 @@ impl MapDocument {
             let [low, high] = targets;
             let frames = targets.map(|t| m.world_matrix(t).unwrap_or_default());
             if frames.iter().any(|f| f.determinant().abs() < 1e-12) {
-                return Err(SceneError::Invalid("Die Gruppe der Real Lights ist auf 0 skaliert".into()));
+                return Err(SceneError::Invalid(t!("The group of the real lights is scaled to 0").into()));
             }
             for (i, (_, light)) in lamps.iter().enumerate() {
                 let n = i + 1;
@@ -691,7 +691,7 @@ impl MapDocument {
                     m.add_light(high, format!("{FILL}{n:02}"), "point", light_transform(&frames[1], below, Vec3::NEG_Y), color, o.low_range, o.clip_distance, None)?;
                 }
             }
-            m.edit_placeable("Real Lights erzeugen", |x, map| {
+            m.edit_placeable(t!("Create real lights"), |x, map| {
                 x.add_real_light(map, low, false, group)?;
                 x.add_real_light(map, high, true, group).map(|_| ())
             })?;
@@ -730,18 +730,18 @@ impl MapDocument {
     pub fn create_light_trigger(&mut self, group: NodeId, at: NodeId) -> Result<NodeId> {
         let world = self.world_matrix(at).ok_or(SceneError::NotASceneNode(at))?;
         let parent = self.parent(at).filter(|&p| self.is_node(p));
-        self.with_transaction("Lichtschalter anlegen", |m| {
+        self.with_transaction(t!("Create light switch"), |m| {
             let node = m.insert_object(InsertKind::Primitive(Primitive::Cube))?;
             m.execute(Command::Rename { node, name: "lightTrigger".into() })?;
             // Als Kind neben `at`, damit der Trigger zum Gebäude gehört und nicht zur zweiten Wurzel wird
-            m.reparent_nodes("Lichtschalter anlegen", &[(node, parent.or(Some(at)))])?;
+            m.reparent_nodes(t!("Create light switch"), &[(node, parent.or(Some(at)))])?;
             let place = Mat4::from_translation(world.w_axis.truncate()) * Mat4::from_scale(Vec3::splat(2.0));
             m.set_world_matrices([(node, place)])?;
             let attrs = [("static", "true"), ("trigger", "true"), ("nonRenderable", "true"), ("collisionFilterGroup", TRIGGER_FILTER[0]), ("collisionFilterMask", TRIGGER_FILTER[1])];
             for (name, value) in attrs {
                 m.execute(Command::SetAttribute { node, name: name.into(), value: Some(value.into()) })?;
             }
-            m.edit_placeable("Lichtschalter anlegen", |x, map| x.set_light_trigger(map, group, Some(node)))?;
+            m.edit_placeable(t!("Create light switch"), |x, map| x.set_light_trigger(map, group, Some(node)))?;
             m.selection.set([node]);
             Ok(node)
         })

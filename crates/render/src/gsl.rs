@@ -105,7 +105,7 @@ fn slot(names: &mut Vec<String>, name: &str, limit: usize) -> Result<usize, Stri
         return Ok(i);
     }
     if names.len() >= limit {
-        return Err(format!("Kein freier Materialplatz für {name}"));
+        return Err(t!("No free material slot for {name}"));
     }
     names.push(name.into());
     Ok(names.len() - 1)
@@ -125,7 +125,7 @@ fn block_end(t: &[&str]) -> Result<usize, String> {
             _ => {}
         }
     }
-    Err("Block nicht geschlossen".into())
+    Err(t!("Block not closed").into())
 }
 
 struct Compiler<'a> {
@@ -144,7 +144,7 @@ impl Compiler<'_> {
             return Ok(());
         }
         if self.expanding.len() >= 8 || self.expanding.iter().any(|n| n == name) {
-            return Err(format!("Rekursive Funktion {name}"));
+            return Err(t!("Recursive function {name}"));
         }
         self.expanding.push(name.into());
         let lib = self.library.clone();
@@ -183,7 +183,7 @@ impl Compiler<'_> {
             self.expanding.pop();
             return Ok(());
         }
-        Err(format!("Fehlende GSL-Funktion {name}"))
+        Err(t!("Missing GSL function {name}"))
     }
 
     fn translate(
@@ -194,7 +194,7 @@ impl Compiler<'_> {
     ) -> Result<String, String> {
         let mut out = String::new();
         if t.len() > 2048 {
-            return Err("GSL-Block zu groß".into());
+            return Err(t!("GSL block too large").into());
         }
         while !t.is_empty() {
             let s = t[0];
@@ -220,7 +220,7 @@ impl Compiler<'_> {
                     let end = t
                         .iter()
                         .position(|&x| x == ";")
-                        .ok_or("Zuweisung ohne Abschluss")?;
+                        .ok_or(t!("Assignment without end"))?;
                     let expr = self.translate(&t[4..end], locals.clone(), helper)?;
                     n = end;
                     format!("v_{var} = vec3f(v_{var}.xy + {expr},v_{var}.z)")
@@ -299,7 +299,7 @@ impl Compiler<'_> {
                         "gTerrainRoughness" => "groundSample.roughness".into(),
                         "gSnowSpecular" | "gMossMask" | "gMossMapDetail" | "gNormalMapDetail"
                         | "gSnowDiffuse" | "gSnowMask" => field.to_string(),
-                        _ => return Err(format!("Unbekanntes Feld {field}")),
+                        _ => return Err(t!("Unknown field {field}")),
                     }
                 }
                 ["instanceState", ..] => "in.sections".into(),
@@ -333,7 +333,7 @@ impl Compiler<'_> {
                 ] if !helper => {
                     self.resolved
                         .map(name)
-                        .ok_or_else(|| format!("Textur {name}"))?;
+                        .ok_or_else(|| t!("Texture {name}"))?;
                     let map = self.map(name)?;
                     n = 8;
                     format!(
@@ -404,7 +404,7 @@ impl Compiler<'_> {
                     self.helper(name)?;
                     format!("gsl_ID_{name}")
                 }
-                _ => return Err(format!("Nicht unterstützt: {s}")),
+                _ => return Err(t!("Not supported: {s}")),
             };
             out.push_str(&word);
             out.push(if word.ends_with(';') { '\n' } else { ' ' });
@@ -521,7 +521,7 @@ impl Compiler<'_> {
         };
         let mut expr = format!("mat.gsl_params[{i}]");
         if p.per_shape_instance {
-            let j = instance_slot(target).ok_or_else(|| format!("Instanzparameter {target}"))?;
+            let j = instance_slot(target).ok_or_else(|| t!("Instance parameter {target}"))?;
             expr = format!(
                 "select({expr},inst.overrides[{j}], (inst.params.w & {}u)!=0u)",
                 1 << j
@@ -533,7 +533,7 @@ impl Compiler<'_> {
     fn map(&mut self, name: &str) -> Result<String, String> {
         self.resolved
             .map(name)
-            .ok_or_else(|| format!("Textur {name}"))?;
+            .ok_or_else(|| t!("Texture {name}"))?;
         let i = slot(&mut self.program.maps, name, 8)?;
         Ok(format!("mat.gsl_maps[{}][{}]", i / 4, i % 4))
     }
@@ -549,17 +549,17 @@ impl Compiler<'_> {
             .windows(4)
             .find(|w| w[0] == "mDeformed" && w[1] == "=" && w[3] == "(")
             .map(|w| w[2])
-            .ok_or("GET_POSITION_VS: unbekannter Aufruf")?;
+            .ok_or(t!("GET_POSITION_VS: unknown call"))?;
         let all = tokens(&vs);
         let start = all
             .windows(3)
             .position(|w| w == ["float3", name, "("])
-            .ok_or_else(|| format!("Funktion {name} fehlt"))?;
+            .ok_or_else(|| t!("Function {name} missing"))?;
         let start = start
             + all[start..]
                 .iter()
                 .position(|&t| t == "{")
-                .ok_or("VS-Funktion ohne Block")?;
+                .ok_or(t!("VS function without block"))?;
         let end = start + block_end(&all[start..])?;
         let body = &all[start + 1..end];
         let mut init = String::from("var v_mTime = cam.sun_color.w;\n");
@@ -612,7 +612,7 @@ impl Compiler<'_> {
                     "<=" => Some("<="),
                     _ => None,
                 })
-                .ok_or("VS_END: Vergleich fehlt")?;
+                .ok_or(t!("VS_END: comparison missing"))?;
             self.emit(
                 "VS_END",
                 format!(
@@ -648,7 +648,7 @@ impl Compiler<'_> {
                 let count = t
                     .iter()
                     .position(|&s| s == ";")
-                    .ok_or("mObjPos ohne Abschluss")?
+                    .ok_or(t!("mObjPos without end"))?
                     + 1;
                 t = &t[count..];
                 init += "let v_mObjPos = inst.model[3].xyz;\n";
@@ -676,12 +676,12 @@ impl Compiler<'_> {
         let start = t
             .windows(2)
             .position(|w| w == [name, "="])
-            .ok_or_else(|| format!("{name} fehlt"))?
+            .ok_or_else(|| t!("{name} missing"))?
             + 2;
         let end = t[start..]
             .iter()
             .position(|&x| x == ";")
-            .ok_or("Zuweisung ohne Abschluss")?;
+            .ok_or(t!("Assignment without end"))?;
         self.translate(&t[start..start + end], vec![], false)
     }
 
@@ -691,7 +691,7 @@ impl Compiler<'_> {
         if self.active("HIDE_UV_SHIFT") || self.active("HIDE_ALPHA") {
             let (_, rest) = start
                 .split_once("float sectionIndex")
-                .ok_or("START_FS: sectionIndex fehlt")?;
+                .ok_or(t!("START_FS: sectionIndex missing"))?;
             let src = format!(
                 "float sectionIndex{}",
                 rest.replace("instance.hideSectionStates", "instanceState")
@@ -703,7 +703,7 @@ impl Compiler<'_> {
                 let line = alpha
                     .lines()
                     .find(|s| s.contains("hideIsInArea"))
-                    .ok_or("HIDE_ALPHA ohne Maske")?;
+                    .ok_or(t!("HIDE_ALPHA without mask"))?;
                 let hide = self.translate(
                     &tokens(line),
                     vec![
@@ -774,7 +774,7 @@ impl Compiler<'_> {
         }
         let fs = self.block("POST_DIFFUSE_COLOR_FS");
         if fs.is_empty() {
-            return Err("POST_DIFFUSE_COLOR_FS fehlt".into());
+            return Err(t!("POST_DIFFUSE_COLOR_FS missing").into());
         }
         if start.contains("gIsSnowing") {
             let scale = self.param("snowScale")?;
@@ -842,7 +842,7 @@ fn projection_scale(src: &str, texture: &str) -> Result<f32, String> {
         .find(|w| w[0] == "tex2DSample" && w[2] == texture && w[7] == "*" && w[8] == "uvs")
         .and_then(|w| w[6].parse::<f32>().ok())
         .filter(|v| v.is_finite());
-    scale.ok_or_else(|| format!("UV-Projektion {texture}"))
+    scale.ok_or_else(|| t!("UV projection {texture}"))
 }
 
 const FRAGMENT_INPUTS: &str = r#"
@@ -941,7 +941,7 @@ pub(crate) fn mesh_source(bindless: bool, programs: &[Arc<Program>], terrain: bo
         let marker = format!("    // {stage}");
         assert!(
             source.contains(&marker),
-            "Fehlender Shader-Einfügepunkt {stage}"
+            "Missing shader insertion point {stage}"
         );
         source = source.replace(&marker, &code);
     }
@@ -978,9 +978,9 @@ pub fn compile(
     read: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<Arc<Program>, String> {
     if !r.variation_known {
-        return Err("Unbekannte Variante".into());
+        return Err(t!("Unknown variant").into());
     }
-    xml.lod_levels.first().ok_or("LodLevel fehlt")?;
+    xml.lod_levels.first().ok_or(t!("LodLevel missing"))?;
     let mut defines = r.config_defines.clone();
     defines.push("BETTER_GE_HIGH".into());
     let mut c = Compiler {
@@ -1044,7 +1044,7 @@ fn validate(source: &str) -> Result<(), String> {
         let used = info.get_entry_point(i);
         for (h, v) in module.global_variables.iter() {
             if !used[h].is_empty() && v.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding > 2) {
-                return Err(format!("{} im Schattenpass nicht gebunden", v.name.as_deref().unwrap_or("Ressource")));
+                return Err(t!("{} not bound in the shadow pass", v.name.as_deref().unwrap_or(t!("Resource"))));
             }
         }
     }

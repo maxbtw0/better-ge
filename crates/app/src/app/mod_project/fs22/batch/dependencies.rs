@@ -35,7 +35,7 @@ impl L10n {
             .filter(|_| {
                 super::super::is_plain_path(&prefix)
             })
-            .ok_or_else(|| format!("Ungültiges l10n-Präfix {prefix}"))?
+            .ok_or_else(|| t!("Invalid l10n prefix {prefix}"))?
             .to_owned();
         let dir = root.join(path.parent().unwrap_or(Path::new("")));
         if dir.is_dir() {
@@ -98,7 +98,7 @@ impl L10n {
                 text.push(c);
             }
         }
-        log.push(format!("Shopname {key} fehlt in FS25, „{text}“ eingesetzt"));
+        log.push(t!("Shop name {key} is missing in FS25, “{text}” inserted"));
         xml.set_text(id, &text);
     }
 
@@ -147,7 +147,7 @@ impl L10n {
                 let doc = Document::from_xml_bytes(
                     "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<l10n>\n    <texts>\n    </texts>\n</l10n>\n".as_bytes(),
                 )?;
-                log.push(format!("Übersetzungsdatei angelegt – {}", rel.display()));
+                log.push(t!("Translation file created – {}", rel.display()));
                 self.files.insert(lang.clone(), (rel, doc));
             }
         }
@@ -174,8 +174,7 @@ impl L10n {
             }
             changes.insert(rel, doc.to_bytes()?);
         }
-        log.push(format!(
-            "{} Shopname(n) in Übersetzungsdateien {prefix}_*.xml eingetragen",
+        log.push(t!("{} shop name(s) added to translation files {prefix}_*.xml",
             self.entries.len()
         ));
         Ok(())
@@ -325,14 +324,14 @@ pub(super) fn hub_material(
         return Ok(());
     };
     let Some(wheels) = config.find(config.root(), "wheels") else {
-        log.push("Prüfen – Nabenfarbe ohne wheels-Eintrag nicht übernommen.".into());
+        log.push(t!("Check – hub color without wheels entry not converted.").into());
         return Ok(());
     };
     if config.find(wheels, "hubMaterial").is_some() {
         return Ok(());
     }
     if colors.len() > 1 {
-        log.push("Prüfen – unterschiedliche Nabenfarben, I3D-Grundfarben beibehalten.".into());
+        log.push(t!("Check – different hub colors, I3D base colors kept.").into());
         return Ok(());
     }
     let hub = match color {
@@ -343,7 +342,7 @@ pub(super) fn hub_material(
             hub
         }
         HubColor::Template(name) => {
-            log.push(format!("Nabenfarbe {name} als FS25-Materialvorlage übernommen"));
+            log.push(t!("Hub color {name} converted to an FS25 material template"));
             config.create_element_with("hubMaterial", &[("materialTemplateName", &name)])
         }
     };
@@ -405,7 +404,7 @@ pub(super) fn beacon(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> 
                 }
             }
             *xml = current;
-            log.push(format!("Rundumleuchte {model} auf FS25-Definition umgestellt"));
+            log.push(t!("Beacon light {model} switched to FS25 definition"));
             return Ok(());
         }
     }
@@ -436,7 +435,7 @@ pub(super) fn beacon(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> 
             }
         }
     }
-    log.push("Rundumleuchte auf FS25-Licht und I3D-Pfade umgestellt".into());
+    log.push(t!("Beacon light switched to FS25 light and I3D paths").into());
     Ok(())
 }
 
@@ -508,10 +507,10 @@ pub(super) fn arms(
                 arm.append_child(arm.root(), node)?;
             }
             if !valid {
-                log.push(format!("Prüfen – Oberlenker {name} nicht eindeutig"));
+                log.push(t!("Check – top link {name} is ambiguous"));
                 continue;
             }
-            log.push(format!("Oberlenker {} angelegt", target.display()));
+            log.push(t!("Top link {} created", target.display()));
             changes.insert(target.clone(), arm.write().into_bytes());
         }
         xml.set(n, "filename", &target.to_string_lossy().replace('\\', "/"));
@@ -528,7 +527,7 @@ pub(super) fn arms(
             let category = if xml.get_raw(n, "zScale") == Some("-1") { "2 3" } else { "2" };
             if super::super::vehicle_xml::default_category(xml, bottom, category) {
                 log.push(
-                    "Prüfen – Unterlenker-Kategorie anhand der Einbaurichtung voreingestellt"
+                    t!("Check – lower link category preset based on mounting direction")
                         .into(),
                 );
             }
@@ -666,7 +665,7 @@ pub(super) fn wheel(
                 &format!("$data/{source}"),
                 original.clone(),
                 None,
-                Some("Reifengröße fehlt".into()),
+                Some(t!("Tire size missing").into()),
                 log,
             )?;
             if let Some(dest) = original {
@@ -681,19 +680,19 @@ pub(super) fn wheel(
         let reference = folder.with_file_name(format!("{size}.xml"));
         let source = local(
             &paths.data_dir,
-            reference.to_str().ok_or("Ungültiger Reifenpfad")?,
+            reference.to_str().ok_or(t!("Invalid tire path"))?,
         )?;
         let spec = read(&source)?;
         let base = spec
             .find(spec.root(), "default")
-            .ok_or("Radstandard fehlt")?;
-        let tire = spec.find(base, "tire").ok_or("Reifeneintrag fehlt")?;
-        let filename = spec.get_raw(tire, "filename").ok_or("Reifenmodell fehlt")?;
+            .ok_or(t!("Wheel default missing"))?;
+        let tire = spec.find(base, "tire").ok_or(t!("Tire entry missing"))?;
+        let filename = spec.get_raw(tire, "filename").ok_or(t!("Tire model missing"))?;
         local(
             &paths.data_dir,
             filename
                 .strip_prefix("$data/")
-                .ok_or("Externer Reifenpfad")?,
+                .ok_or(t!("External tire path"))?,
         )?;
         if resolver.choose(
             &format!("$data/shared/wheels/tires/{name}"),
@@ -716,8 +715,7 @@ pub(super) fn wheel(
                 xml.insert_child(xml.root(), 0, copy)?;
             }
         }
-        log.push(format!(
-            "Reifen {stem} → {filename} · Mod-Felgen beibehalten"
+        log.push(t!("Tire {stem} → {filename} · mod rims kept"
         ));
         for key in [
             "filename",
@@ -772,7 +770,7 @@ pub(super) fn pto(
     let nodes = bindings.entry(file).or_default();
     let base = scene
         .find(scene.root(), "Scene")
-        .ok_or("Gelenkwelle ohne Scene")?;
+        .ok_or(t!("PTO shaft without scene"))?;
     let mut count = 0;
     for n in xml.iter().collect::<Vec<_>>() {
         if xml.tag(n) == "i3dMapping" {
@@ -788,7 +786,7 @@ pub(super) fn pto(
                 id = scene
                     .children(id)
                     .nth(part.parse()?)
-                    .ok_or_else(|| format!("Gelenkwelle {} – Knoten {v} fehlt", path.display()))?;
+                    .ok_or_else(|| t!("PTO shaft {} – node {v} missing", path.display()))?;
             }
             if scene.tag(id) == "Shape" {
                 nodes.insert(
@@ -821,8 +819,7 @@ pub(super) fn pto(
             xml.remove_attr(r, old);
         }
     }
-    log.push(format!(
-        "Gelenkwelle – {count} Pfade an der I3D geprüft und umgestellt"
+    log.push(t!("PTO shaft – {count} paths checked against the I3D and converted"
     ));
     Ok(())
 }

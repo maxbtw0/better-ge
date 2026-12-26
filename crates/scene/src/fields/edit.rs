@@ -38,8 +38,8 @@ impl MapDocument {
             return Ok(r);
         }
         let parent = self.roots().into_iter().find(|&n| self.name(n) == "gameplay");
-        self.with_transaction("Feld-Wurzel erstellen", |m| {
-            let root = m.create_nodes("Feld-Wurzel erstellen", &[tg(NewParent::Node(parent), "fields", Vec3::ZERO)])?[0];
+        self.with_transaction(t!("Create field root"), |m| {
+            let root = m.create_nodes(t!("Create field root"), &[tg(NewParent::Node(parent), "fields", Vec3::ZERO)])?[0];
             m.set_user_attribute(root, "onCreate", "scriptCallback", FIELDS_ROOT_CALLBACK)?;
             Ok(root)
         })
@@ -63,10 +63,10 @@ impl MapDocument {
     /// Terrain), Indikatoren und Notiz ebenda. Legt bei Bedarf die Feld-Wurzel an. Wählt das Feld aus.
     pub fn create_field(&mut self, points: &[Vec3], center: Vec3) -> Result<NodeId> {
         if points.len() < 3 {
-            return Err(SceneError::Invalid("ein Feld braucht mindestens 3 Punkte".into()));
+            return Err(SceneError::Invalid(t!("a field needs at least 3 points").into()));
         }
         let name = self.next_field_name();
-        let field = self.with_transaction("Feld erstellen", |m| {
+        let field = self.with_transaction(t!("Create field"), |m| {
             let root = m.create_fields_root()?;
             let area = geom::area_ha(&points.iter().map(|p| Vec2::new(p.x, p.z)).collect::<Vec<_>>());
             let place = m.local_pos(Some(root), center);
@@ -89,7 +89,7 @@ impl MapDocument {
                 ],
             });
             nodes.extend(points.iter().enumerate().map(|(i, &p)| tg(polygon, &format!("point{}", i + 1), to_field.transform_point3(p))));
-            let field = m.create_nodes("Feld erstellen", &nodes)?[0];
+            let field = m.create_nodes(t!("Create field"), &nodes)?[0];
             let attributes = [
                 ("angle", "integer", "0"),
                 ("missionAllowed", "boolean", "true"),
@@ -99,7 +99,7 @@ impl MapDocument {
                 ("teleportIndicatorIndex", "string", "2"),
             ];
             let edits = attributes.map(|(k, t, v)| UserAttrEdit { node: field, name: k.into(), value: Some((t.into(), v.into())) });
-            m.edit_user_attributes("Feld erstellen", &edits)?;
+            m.edit_user_attributes(t!("Create field"), &edits)?;
             Ok::<_, SceneError>(field)
         })?;
         self.selection.set([field]);
@@ -107,11 +107,11 @@ impl MapDocument {
     }
 
     fn field_or_err(&self, node: NodeId) -> Result<Field> {
-        let f = self.field_of(node).ok_or_else(|| SceneError::Invalid("kein Feld ausgewählt".into()))?;
+        let f = self.field_of(node).ok_or_else(|| SceneError::Invalid(t!("no field selected").into()))?;
         let root = self.fields_root().filter(|&r| self.parent(f) == Some(r));
         let index = root.and_then(|r| self.children_iter(r).position(|c| c == f));
         let field = index.and_then(|i| self.read_field(&self.user_attribute_index(), i, f));
-        field.ok_or_else(|| SceneError::Invalid("Feld liegt nicht unter der Feld-Wurzel".into()))
+        field.ok_or_else(|| SceneError::Invalid(t!("Field is not under the field root").into()))
     }
 
     /// Setzt den Feld-Node auf `target` (Welt), alle Kinder behalten ihre Weltlage.
@@ -131,7 +131,7 @@ impl MapDocument {
             let t = Transform::from_matrix(&(inv * self.world_of(c)));
             nodes.push((c, t));
         }
-        self.with_transaction("Feld-Pivot", |m| {
+        self.with_transaction(t!("Field pivot"), |m| {
             m.execute(Command::SetTransforms { nodes })?;
             Ok(())
         })
@@ -140,14 +140,14 @@ impl MapDocument {
     /// GE „Feld-Pivot anpassen“: Node auf Punkt 1.
     pub fn adjust_field_pivot(&mut self, field: NodeId) -> Result<()> {
         let f = self.field_or_err(field)?;
-        let p = f.points.first().ok_or_else(|| SceneError::Invalid("Feld ohne Polygonpunkte".into()))?.world;
+        let p = f.points.first().ok_or_else(|| SceneError::Invalid(t!("Field without polygon points").into()))?.world;
         self.move_field_pivot(f.node, p)
     }
 
     /// Node in die Polygon-Mitte (Polylabel) auf Terrainhöhe (GE-Aktion „Node ins Polygon verschieben“).
     pub fn center_field_pivot(&mut self, field: NodeId, height: HeightFn) -> Result<()> {
         let f = self.field_or_err(field)?;
-        let l = f.label().ok_or_else(|| SceneError::Invalid("Polygon hat weniger als 3 Punkte".into()))?;
+        let l = f.label().ok_or_else(|| SceneError::Invalid(t!("Polygon has fewer than 3 points").into()))?;
         let y = height(l.x, l.y).unwrap_or(f.world.y);
         self.move_field_pivot(f.node, Vec3::new(l.x, y, l.y))
     }
@@ -167,7 +167,7 @@ impl MapDocument {
         }
         let n = nodes.len();
         if n > 0 {
-            self.with_transaction("Punkte ausrichten", |m| m.execute(Command::SetTransforms { nodes }).map(|_| ()))?;
+            self.with_transaction(t!("Align points"), |m| m.execute(Command::SetTransforms { nodes }).map(|_| ()))?;
         }
         Ok(n)
     }
@@ -184,7 +184,7 @@ impl MapDocument {
             .collect();
         let n = cmds.len();
         if n > 0 {
-            self.execute_all("Punkte umbenennen", cmds)?;
+            self.execute_all(t!("Rename points"), cmds)?;
         }
         Ok(n)
     }
@@ -204,7 +204,7 @@ impl MapDocument {
     /// Feld umbenennen und Notiz nachziehen.
     pub fn rename_field(&mut self, field: NodeId, name: &str) -> Result<()> {
         let f = self.field_or_err(field)?;
-        self.with_transaction("Feld umbenennen", |m| {
+        self.with_transaction(t!("Rename field"), |m| {
             if f.name != name {
                 m.execute(Command::Rename { node: f.node, name: name.into() })?;
             }
@@ -223,7 +223,7 @@ impl MapDocument {
         if n == 0 {
             return Ok(0);
         }
-        self.with_transaction("Punkte vereinfachen", |m| {
+        self.with_transaction(t!("Simplify points"), |m| {
             m.execute(Command::DeleteNodes { nodes: removed })?;
             m.rename_field_points(f.node)?;
             m.align_field_points(f.node, height)?;
@@ -234,7 +234,7 @@ impl MapDocument {
 
     /// Feld-Nodes in genau dieser Reihenfolge an den Anfang der Feld-Wurzel setzen.
     pub fn reorder_fields(&mut self, order: &[NodeId]) -> Result<()> {
-        let root = self.fields_root().ok_or_else(|| SceneError::Invalid("keine Feld-Wurzel".into()))?;
+        let root = self.fields_root().ok_or_else(|| SceneError::Invalid(t!("no field root").into()))?;
         if self.children(root).iter().take(order.len()).eq(order.iter()) {
             return Ok(());
         }

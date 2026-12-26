@@ -420,7 +420,7 @@ fn grid_axes_stay_on_their_projected_position_for_every_camera_rotation() {
         let mut target = RenderTarget::new(&g.device, [W, H], sample_count);
         let blitter = Blitter::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1, &target);
         let settings = RenderSettings { show_axes: false, background: render::Background::Dark, ..Default::default() };
-        for (name, proj, away) in [("Perspektive", perspective, 0.0), ("Fern vom Ursprung", perspective, 1500.0), ("Orthografisch", ortho, 0.0)] {
+        for (name, proj, away) in [("Perspective", perspective, 0.0), ("Fern vom Ursprung", perspective, 1500.0), ("Orthographic", ortho, 0.0)] {
             let (mut checked, mut wrong) = (0, Vec::new());
             for step in 0..24 {
                 let yaw = (step as f32 * 15.0 + 1.0).to_radians();

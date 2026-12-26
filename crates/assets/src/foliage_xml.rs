@@ -19,11 +19,11 @@ use i3dxml::{Document, NodeId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FoliageXmlError {
-    #[error("E/A: {0}")]
+    #[error("{}", t!("I/O: {}", .0))]
     Io(#[from] std::io::Error),
     #[error("XML: {0}")]
     Xml(String),
-    #[error("keine Foliage-XML (Wurzel <{0}>)")]
+    #[error("{}", t!("not a foliage XML (root <{}>)", .0))]
     NotFoliage(String),
 }
 

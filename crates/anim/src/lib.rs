@@ -7,6 +7,9 @@
 //! Einheiten wie in der Datei: Zeit in Millisekunden, Winkel in **Radiant** (die i3d hat Grad), Euler wie in der i3d
 //! (`Rz * Ry * Rx`).
 
+#[macro_use]
+extern crate i18n;
+
 mod edit;
 mod io;
 mod sample;

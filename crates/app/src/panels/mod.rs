@@ -161,7 +161,7 @@ impl PanelState {
 }
 
 fn clipboard_label(clipboard: &scene::SceneClipboard) -> String {
-    format!("{APP_NAME} – {} kopierte Scenegraph-Objekt(e)", clipboard.len())
+    t!("{APP_NAME} – {} copied scenegraph object(s)", clipboard.len())
 }
 
 /// Aktionen aus den Panels, die nach dem Zeichnen ausgeführt werden.
@@ -259,16 +259,16 @@ impl TabViewer for EditorTabViewer<'_> {
             None => {
                 let r = ui.add_enabled(
                     self.multi_viewport,
-                    egui::Button::new(format!("{} In eigenes OS-Fenster lösen", symbols::ARROW_SQUARE_OUT)),
+                    egui::Button::new(t!("{} Detach into own OS window", symbols::ARROW_SQUARE_OUT)),
                 );
-                let r = if self.multi_viewport { r } else { r.on_disabled_hover_text("Backend unterstützt keine Multi-Viewports") };
+                let r = if self.multi_viewport { r } else { r.on_disabled_hover_text(t!("Backend does not support multiple viewports")) };
                 if r.clicked() {
                     self.requests.push(PanelRequest::PopOut(*tab));
                     ui.close();
                 }
             }
             Some(id) => {
-                if ui.button(format!("{} Fenster wieder andocken", symbols::ARROW_SQUARE_IN)).clicked() {
+                if ui.button(t!("{} Dock window again", symbols::ARROW_SQUARE_IN)).clicked() {
                     self.requests.push(PanelRequest::Redock(id));
                     ui.close();
                 }

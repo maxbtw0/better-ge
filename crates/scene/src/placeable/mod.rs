@@ -62,7 +62,7 @@ impl PlaceableXml {
 
     fn from_document(mut doc: Document, path: &Path, source: XmlSource) -> Result<PlaceableXml> {
         if doc.tag(doc.root()) != "placeable" {
-            return Err(SceneError::Invalid(format!("{}: keine Placeable-XML (Wurzel <{}>)", path.display(), doc.tag(doc.root()))));
+            return Err(SceneError::Invalid(t!("{}: not a placeable XML (root <{}>)", path.display(), doc.tag(doc.root()))));
         }
         let unit = doc.detect_indent_unit().unwrap_or_else(|| "    ".into());
         doc.set_indent_unit(&unit);
@@ -190,7 +190,7 @@ impl PlaceableXml {
 
     fn check(&self, el: NodeId) -> Result<()> {
         if el.index() >= self.doc.slot_count() || self.doc.is_removed(el) || !self.doc.is_element(el) || el == self.doc.root() {
-            return Err(SceneError::Invalid("XML-Element existiert nicht mehr".into()));
+            return Err(SceneError::Invalid(t!("XML element no longer exists").into()));
         }
         Ok(())
     }
@@ -288,7 +288,7 @@ impl MapDocument {
     /// XML bearbeiten (ein Undo-Schritt bzw. Teil der offenen Transaktion). Bei einem Fehler bleibt die XML
     /// unverändert.
     pub fn edit_placeable<T>(&mut self, label: &str, f: impl FnOnce(&mut PlaceableXml, &MapDocument) -> Result<T>) -> Result<T> {
-        let mut x = self.placeable.take().ok_or_else(|| SceneError::Invalid("Keine Placeable-XML zugeordnet".into()))?;
+        let mut x = self.placeable.take().ok_or_else(|| SceneError::Invalid(t!("No placeable XML assigned").into()))?;
         let before = x.doc.clone();
         let r = f(&mut x, self);
         let changed = r.is_ok() && x.doc.write() != before.write();
@@ -314,7 +314,7 @@ impl MapDocument {
         let (_, lost) = x.sync_mappings(self);
         let r = if x.dirty { x.write(self.path_config()).map(|_| Some(x.path.clone())) } else { Ok(None) };
         self.placeable = Some(x);
-        let warnings = lost.into_iter().map(|id| format!("i3dMapping „{id}“: Node existiert nicht mehr")).collect();
+        let warnings = lost.into_iter().map(|id| t!("i3dMapping “{id}”: node no longer exists")).collect();
         r.map(|p| (p, warnings))
     }
 }

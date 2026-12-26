@@ -45,9 +45,9 @@ impl RoadKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Main => "Hauptstraße",
-            Self::Side => "Nebenstraße",
-            Self::Track => "Feldweg",
+            Self::Main => t!("Main road"),
+            Self::Side => t!("Side road"),
+            Self::Track => t!("Dirt track"),
         }
     }
 
@@ -74,9 +74,9 @@ impl LineStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Keine",
-            Self::Solid => "Durchgezogen",
-            Self::Dashed => "Gestrichelt",
+            Self::None => t!("None##line"),
+            Self::Solid => t!("Solid"),
+            Self::Dashed => t!("Dashed"),
         }
     }
 }
@@ -128,9 +128,9 @@ impl Side {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Left => "Links",
-            Self::Right => "Rechts",
-            Self::Both => "Beide",
+            Self::Left => t!("Left"),
+            Self::Right => t!("Right"),
+            Self::Both => t!("Both"),
         }
     }
 
@@ -186,10 +186,10 @@ impl SectionKind {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Sidewalk { .. } => "Gehweg",
-            Self::Guardrail { .. } => "Leitplanke",
-            Self::Posts { .. } => "Leitpfosten",
-            Self::Island { .. } => "Verkehrsinsel",
+            Self::Sidewalk { .. } => t!("Sidewalk"),
+            Self::Guardrail { .. } => t!("Guard rail"),
+            Self::Posts { .. } => t!("Delineators"),
+            Self::Island { .. } => t!("Traffic island"),
         }
     }
 }
@@ -394,6 +394,27 @@ pub fn builtin_surfaces() -> Vec<Surface> {
     .collect()
 }
 
+/// Anzeigename eines Belags oder Pflasters. Die mitgelieferten heißen in jeder Map gleich (deutsch), damit bestehende
+/// Straßen ihren Belag behalten; übersetzt wird nur die Anzeige.
+pub fn surface_label(name: &str) -> &str {
+    match name {
+        "Asphalt dunkel" => t!("Asphalt dark"),
+        "Asphalt rötlich" => t!("Asphalt reddish"),
+        "Asphalt hell" => t!("Asphalt light"),
+        "Asphalt schwarz" => t!("Asphalt black"),
+        "Asphalt alt" => t!("Asphalt old"),
+        "Beton" => t!("Concrete"),
+        "Kopfsteinpflaster" => t!("Cobblestone"),
+        "Natursteinpflaster" => t!("Natural stone paving"),
+        "Schotterweg" => t!("Gravel road"),
+        "Feldweg Erde" => t!("Dirt track soil"),
+        "Feldweg Grasnarbe" => t!("Dirt track grass strip"),
+        "Feldweg Fahrspuren" => t!("Dirt track wheel ruts"),
+        "Platten" => t!("Slabs"),
+        _ => name,
+    }
+}
+
 /// Mitgelieferte Pflaster für Gehwege und Inseln: `road` = Fläche, `edge` = Bordstein.
 pub fn builtin_pavings() -> Vec<Surface> {
     const BASE: &str = "$data/maps/mapEU/textures/buildings/infrastructure/roads";
@@ -445,9 +466,9 @@ impl Control {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::GiveWay => "Vorfahrt achten",
-            Self::Stop => "Stopp",
-            Self::Equal => "Rechts vor links",
+            Self::GiveWay => t!("Yield"),
+            Self::Stop => t!("Stop##sign"),
+            Self::Equal => t!("Right before left"),
         }
     }
 }

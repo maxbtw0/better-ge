@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use i3dxml::Document;
 
-pub const CREDIT: &str = "Leitpfosten-Modell: „Deutsche Straßen Leitpfosten“ von SbSh";
+pub const CREDIT: &str = i18n::tn!("Delineator model: “Deutsche Straßen Leitpfosten” by SbSh");
 const SOURCE: &str = "leitpfosten";
 /// Ordner in der Map.
 const TARGET: &str = "roads/leitpfosten";
@@ -26,9 +26,9 @@ impl Reflector {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::White => "Weiß",
-            Self::WhiteWildlife => "Weiß mit Wildwarner",
-            Self::Yellow => "Gelb (Einmündung)",
+            Self::White => t!("White"),
+            Self::WhiteWildlife => t!("White with wildlife reflector"),
+            Self::Yellow => t!("Yellow (side road)"),
         }
     }
 

@@ -53,7 +53,7 @@ fn default_groups_apply_to_many_targets_in_one_undo_step() {
     assert_eq!((r.targets, r.applied, r.kept_slots), (5, 4, 1), "Quelle zählt nicht mit, Referenz bleibt gesperrt");
     let skipped = [(Group::Visibility, 1), (Group::RigidBody, 2), (Group::Shape, 3), (Group::Material, 3), (Group::UserAttributes, 1)];
     assert_eq!(r.skipped, skipped);
-    assert!(r.to_string().starts_with("4 Objekt(e) übertragen, 1 ohne passenden Typ; übersprungen: Sichtbarkeit und Clipdistanz bei 1, Rigid Body bei 2,"), "{r}");
+    assert!(r.to_string().starts_with("4 object(s) transferred, 1 without a matching type; skipped: Visibility and clip distance on 1, Rigid Body on 2,"), "{r}");
     let one = nodes[1];
     assert!(!m.own_visibility(one) && !m.own_visibility(nodes[3]));
     assert_eq!(m.attr(one, "clipDistance").as_deref(), Some("150"));
@@ -63,7 +63,7 @@ fn default_groups_apply_to_many_targets_in_one_undo_step() {
     assert_eq!(m.local_transform(one).translation.x, 0.0, "Transformation ist standardmäßig aus");
     assert_eq!(m.attr(nodes[5], "visibility"), None);
     let undone = m.undo_label().map(str::to_string);
-    assert_eq!(undone.as_deref(), Some("Attribute übertragen"));
+    assert_eq!(undone.as_deref(), Some("Transfer attributes"));
     assert!(m.undo() && !m.can_undo());
     assert_eq!(m.document().write(), before);
 }

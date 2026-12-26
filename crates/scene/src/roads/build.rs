@@ -72,7 +72,7 @@ pub fn guardrail_model(path: &std::path::Path, paths: &crate::PathConfig) -> Res
         let mesh = map.shape_id(n).and_then(|id| map.shape_entity(id)).and_then(|e| e.as_mesh());
         mesh.into_iter().flat_map(move |m| m.positions.iter().map(move |&p| world.transform_point3(Vec3::from(p))))
     });
-    let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid(format!("{}: kein Mesh", path.display())))?;
+    let (lo, hi) = crate::math::bounds3(points).ok_or_else(|| SceneError::Invalid(t!("{}: not a mesh", path.display())))?;
     let (size, mid) = (hi - lo, (lo + hi) * 0.5);
     // Längsachse des Modells auf die Fahrtrichtung: +Z ohne Drehung, +X mit −90°
     Ok(if size.z >= size.x { (size.z, 0.0, mid.z) } else { (size.x, -90.0, mid.x) })
@@ -211,7 +211,7 @@ impl MapDocument {
 
     pub(crate) fn create_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId> {
         let out = self.execute(Command::CreateNode { parent, index: None, tag: "TransformGroup".into(), attrs: pairs(&[("name", name)]) })?;
-        out.created.ok_or_else(|| SceneError::Invalid(format!("{name} wurde nicht erstellt")))
+        out.created.ok_or_else(|| SceneError::Invalid(t!("{name} was not created")))
     }
 
     /// `roads` unter `map` (Groß-/Kleinschreibung egal).
@@ -257,7 +257,7 @@ impl MapDocument {
         if self.road(node).as_ref() == Some(road) {
             return Ok(());
         }
-        self.with_transaction("Straße einstellen", |m| m.set_user_attribute(node, ROAD_ATTRIBUTE, "string", &to_json(road)))
+        self.with_transaction(t!("Adjust road"), |m| m.set_user_attribute(node, ROAD_ATTRIBUTE, "string", &to_json(road)))
     }
 
     pub fn road_network(&self) -> Network {
@@ -269,7 +269,7 @@ impl MapDocument {
         if self.roads_root().is_some() && &self.road_network() == net {
             return Ok(());
         }
-        self.with_transaction("Straßennetz einstellen", |m| {
+        self.with_transaction(t!("Adjust road network"), |m| {
             let root = m.ensure_roads_root()?;
             m.set_user_attribute(root, ROADS_ATTRIBUTE, "string", &to_json(net))
         })
@@ -278,9 +278,9 @@ impl MapDocument {
     /// Neue Generierungs-Spline durch `points` (Welt). Ein Undo-Schritt; wählt sie aus.
     pub fn create_road(&mut self, points: &[Vec3], road: &Road) -> Result<NodeId> {
         if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
-            return Err(SceneError::Invalid("Eine Straße braucht mindestens zwei Punkte".into()));
+            return Err(SceneError::Invalid(t!("A road needs at least two points").into()));
         }
-        let node = self.with_transaction("Straße anlegen", |m| {
+        let node = self.with_transaction(t!("Create road"), |m| {
             let root = m.ensure_roads_root()?;
             let group = match m.child_named(root, SPLINES_GROUP) {
                 Some(g) => g,
@@ -324,7 +324,7 @@ impl MapDocument {
             attrs.push(("visibility".into(), "false".into()));
         }
         let out = self.execute(Command::CreateNode { parent: Some(parent), index: None, tag: "Shape".into(), attrs })?;
-        out.created.ok_or_else(|| SceneError::Invalid(format!("{name} wurde nicht erstellt")))
+        out.created.ok_or_else(|| SceneError::Invalid(t!("{name} was not created")))
     }
 
     /// Abgetastete Achse einer Spline (Welt).
@@ -339,13 +339,13 @@ impl MapDocument {
     /// landet, die genaue Stelle ist die nächstgelegene auf der neuen Achse.
     fn edit_road_points(&mut self, node: NodeId, label: &str, f: impl FnOnce(&mut Vec<Vec3>), hint: impl Fn(f32) -> f32) -> Result<()> {
         let (Some(s), Some(mut road), Some(before)) = (self.spline(node).cloned(), self.road(node), self.road_path(node)) else {
-            return Err(SceneError::Invalid("keine Straße ausgewählt".into()));
+            return Err(SceneError::Invalid(t!("no road selected").into()));
         };
         let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
         let mut eps = crate::spline::edit_points(s.kind, s.is_closed(), &cvs);
         f(&mut eps);
         if eps.len() < 2 {
-            return Err(SceneError::Invalid("Eine Straße braucht mindestens zwei Punkte".into()));
+            return Err(SceneError::Invalid(t!("A road needs at least two points").into()));
         }
         let cvs = if s.kind == SplineKind::Linear { eps } else { cvs_from_edit_points(s.is_closed(), &eps) };
         self.with_transaction(label, |m| {
@@ -366,16 +366,16 @@ impl MapDocument {
 
     /// Fügt bei Spline-Parameter `t` einen Punkt ein, ohne die Abschnitte zu verschieben.
     pub fn insert_road_point(&mut self, node: NodeId, t: f32) -> Result<()> {
-        let path = self.road_path(node).ok_or_else(|| SceneError::Invalid("keine Straße ausgewählt".into()))?;
+        let path = self.road_path(node).ok_or_else(|| SceneError::Invalid(t!("no road selected").into()))?;
         let s = path.s_at(t);
         let world = Vec3::new(path.at(s).0.x, path.height(s), path.at(s).0.y);
         let local = self.world_matrix(node).unwrap_or_default().inverse().transform_point3(world);
-        self.edit_road_points(node, "Straßenpunkt einfügen", |eps| eps.insert((t.max(0.0) as usize + 1).min(eps.len()), local), |x| if x > t { x + 1.0 } else { x })
+        self.edit_road_points(node, t!("Insert road point"), |eps| eps.insert((t.max(0.0) as usize + 1).min(eps.len()), local), |x| if x > t { x + 1.0 } else { x })
     }
 
     pub fn remove_road_point(&mut self, node: NodeId, index: usize) -> Result<()> {
         let i = index as f32;
-        self.edit_road_points(node, "Straßenpunkt löschen", |eps| {
+        self.edit_road_points(node, t!("Delete road point"), |eps| {
             if index < eps.len() {
                 eps.remove(index);
             }
@@ -385,7 +385,7 @@ impl MapDocument {
     /// Verlängert die Straße am Anfang oder Ende um einen Punkt (Welt).
     pub fn extend_road(&mut self, node: NodeId, point: Vec3, at_start: bool) -> Result<()> {
         let local = self.world_matrix(node).unwrap_or_default().inverse().transform_point3(point);
-        self.edit_road_points(node, "Straße verlängern", |eps| if at_start { eps.insert(0, local) } else { eps.push(local) }, |x| if at_start { x + 1.0 } else { x })
+        self.edit_road_points(node, t!("Extend road"), |eps| if at_start { eps.insert(0, local) } else { eps.push(local) }, |x| if at_start { x + 1.0 } else { x })
     }
 
     /// Netz berechnen. `fresh`: gerade aufgenommene Stände statt der gespeicherten (Schlüssel = Index in `roads`).
@@ -499,8 +499,8 @@ impl MapDocument {
 
     /// Löscht Spline und erzeugte Straße. Kreuzungen der Nachbarn entstehen beim nächsten Generieren neu.
     pub fn delete_road(&mut self, node: NodeId) -> Result<()> {
-        let road = self.road(node).ok_or_else(|| SceneError::Invalid("keine Straße ausgewählt".into()))?;
-        self.with_transaction("Straße löschen", |m| {
+        let road = self.road(node).ok_or_else(|| SceneError::Invalid(t!("no road selected").into()))?;
+        self.with_transaction(t!("Delete road"), |m| {
             if let Some(root) = m.roads_root() {
                 for (n, v) in m.generated(root, SOURCE_ATTRIBUTE) {
                     if v == road.id.to_string() {
@@ -515,7 +515,7 @@ impl MapDocument {
     /// Erzeugt die Straßen zu `targets` (Generierungs-Splines, `None` = alle) samt direkt angeschlossener Nachbarn
     /// neu. `ground`: Gelände, Foliage und Boden anpassen. Ein Undo-Schritt.
     pub fn generate_roads(&mut self, targets: Option<&[NodeId]>, ground: bool) -> Result<GenerateReport> {
-        self.with_transaction("Straßen generieren", |m| m.generate_roads_inner(targets, ground))
+        self.with_transaction(t!("Generate roads"), |m| m.generate_roads_inner(targets, ground))
     }
 
     fn generate_roads_inner(&mut self, targets: Option<&[NodeId]>, ground: bool) -> Result<GenerateReport> {
@@ -830,11 +830,11 @@ impl MapDocument {
             attrs
         };
         let first = self.execute(Command::CreateNode { parent: Some(parent), index: None, tag: "ReferenceNode".into(), attrs: node(&i.places[0], 0, None) })?;
-        let first = first.created.ok_or_else(|| SceneError::Invalid("ReferenceNode wurde nicht erstellt".into()))?;
+        let first = first.created.ok_or_else(|| SceneError::Invalid(t!("ReferenceNode was not created").into()))?;
         self.execute(Command::SetFileRef { node: first, attr: "referenceId".into(), filename: Some(i.model.clone()) })?;
         let id = self.attr(first, "referenceId").unwrap_or_default();
         let rest: Vec<NewNode> = i.places.iter().enumerate().skip(1).map(|(k, p)| NewNode { parent: NewParent::Node(Some(parent)), tag: "ReferenceNode".into(), attrs: node(p, k, Some(&id)) }).collect();
-        self.create_nodes("Modelle setzen", &rest)?;
+        self.create_nodes(t!("Place models"), &rest)?;
         Ok(())
     }
 
@@ -861,14 +861,14 @@ impl MapDocument {
             return Ok(m.material_id);
         }
         let doc = self.document();
-        let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid("i3d ohne <Materials>".into()))?;
+        let section = doc.find(doc.root(), "Materials").ok_or_else(|| SceneError::Invalid(t!("i3d without <Materials>").into()))?;
         let id = self.next_material_id();
         let mut attrs = vec![("name".to_string(), name), ("materialId".into(), id.to_string())];
         if decal {
             attrs.push(("customShaderVariation".into(), "alphaNoise_terrainFormat".into()));
         }
         let out = self.execute(Command::CreateNode { parent: Some(section), index: None, tag: "Material".into(), attrs })?;
-        let material = out.created.ok_or_else(|| SceneError::Invalid("Material wurde nicht erstellt".into()))?;
+        let material = out.created.ok_or_else(|| SceneError::Invalid(t!("Material was not created").into()))?;
         if decal {
             self.execute(Command::SetCustomShader { material, filename: Some("$data/shaders/vertexPaintShader.xml".into()) })?;
             self.execute(Command::SetCustomParameter { material, name: "alphaShift".into(), value: Some("0.1".into()) })?;
@@ -889,12 +889,12 @@ impl MapDocument {
 
     /// Speichert einen eigenen Straßenbelag im Netz und zieht ein schon vorhandenes Material nach.
     pub fn set_road_surface(&mut self, surface: &Surface) -> Result<()> {
-        self.store_surface("Straßenbelag ändern", surface, |n| &mut n.surfaces, surface_material(&surface.name))
+        self.store_surface(t!("Change road surface"), surface, |n| &mut n.surfaces, surface_material(&surface.name))
     }
 
     /// Wie [`Self::set_road_surface`] für ein Pflaster (Gehwege, Inseln).
     pub fn set_road_paving(&mut self, paving: &Surface) -> Result<()> {
-        self.store_surface("Pflaster ändern", paving, |n| &mut n.pavings, paving_material(&paving.name))
+        self.store_surface(t!("Change paving"), paving, |n| &mut n.pavings, paving_material(&paving.name))
     }
 
     fn store_surface(&mut self, label: &str, surface: &Surface, list: fn(&mut Network) -> &mut Vec<Surface>, material: String) -> Result<()> {
@@ -982,7 +982,7 @@ impl MapDocument {
             }
         }
         if !edits.is_empty() {
-            self.edit_user_attributes("Verkehr", &edits)?;
+            self.edit_user_attributes(t!("Traffic"), &edits)?;
         }
         for n in old.into_values() {
             self.delete_generated(n)?;

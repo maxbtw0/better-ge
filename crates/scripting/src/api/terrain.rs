@@ -12,7 +12,7 @@ use super::*;
 pub(super) fn ground_points(points: Vec<Vec<f32>>) -> PyResult<Vec<Vec2>> {
     let point = |p: Vec<f32>| match p[..] {
         [x, z] | [x, _, z] if x.is_finite() && z.is_finite() => Ok(Vec2::new(x, z)),
-        _ => Err(PyValueError::new_err("Punkte als (x, z) oder (x, y, z) angeben")),
+        _ => Err(PyValueError::new_err("Give points as (x, z) or (x, y, z)")),
     };
     points.into_iter().map(point).collect()
 }
@@ -20,7 +20,7 @@ pub(super) fn ground_points(points: Vec<Vec<f32>>) -> PyResult<Vec<Vec2>> {
 fn polygon(points: Vec<Vec<f32>>) -> PyResult<Vec<Vec2>> {
     let p = ground_points(points)?;
     if p.len() < 3 {
-        return Err(PyValueError::new_err("Ein Polygon braucht mindestens 3 Punkte"));
+        return Err(PyValueError::new_err("A polygon needs at least 3 points"));
     }
     Ok(p)
 }
@@ -34,15 +34,15 @@ impl Pen {
     #[allow(clippy::too_many_arguments)]
     fn new(points: Vec<Vec<f32>>, radius: f32, strength: f32, hardness: f32, shape: &str, connect: bool, seed: u32, noise: Option<(f32, f32, u32)>) -> PyResult<Pen> {
         if !radius.is_finite() || radius <= 0.0 {
-            return Err(PyValueError::new_err("radius muss größer als 0 sein"));
+            return Err(PyValueError::new_err("radius must be greater than 0"));
         }
         if !(0.0..=1.0).contains(&strength) || !(0.0..=1.0).contains(&hardness) {
-            return Err(PyValueError::new_err("strength und hardness liegen zwischen 0 und 1"));
+            return Err(PyValueError::new_err("strength and hardness are between 0 and 1"));
         }
         let shape = match shape {
             "round" => BrushShape::Round,
             "square" => BrushShape::Square,
-            _ => return Err(PyValueError::new_err("shape: round oder square")),
+            _ => return Err(PyValueError::new_err("shape: round or square")),
         };
         let points = ground_points(points)?;
         let mut centers: Vec<Vec2> = points.first().copied().into_iter().collect();
@@ -77,7 +77,7 @@ pub(super) fn texture_layers(c: &Context<'_>, name: &str) -> PyResult<Vec<usize>
     let (l, groups) = ground_textures(c)?;
     let group = groups.into_iter().find(|g| g.name.eq_ignore_ascii_case(name)).map(|g| g.layers);
     let found = group.or_else(|| l.layers.iter().position(|x| x.name.eq_ignore_ascii_case(name)).map(|i| vec![i]));
-    found.filter(|l| !l.is_empty()).ok_or_else(|| PyValueError::new_err(format!("Bodentextur {name} nicht gefunden")))
+    found.filter(|l| !l.is_empty()).ok_or_else(|| PyValueError::new_err(format!("Ground texture {name} not found")))
 }
 
 /// Ein FoliageType in seiner Density Map.
@@ -94,7 +94,7 @@ impl Foliage {
             let i = def.foliage_types.iter().position(|t| t.eq_ignore_ascii_case(name))?;
             Some(Foliage { def, index: i as u32 + 1 })
         });
-        found.into_iter().next().ok_or_else(|| PyValueError::new_err(format!("FoliageType {name} nicht gefunden")))
+        found.into_iter().next().ok_or_else(|| PyValueError::new_err(format!("FoliageType {name} not found")))
     }
 
     fn type_bits(&self) -> u32 {
@@ -112,7 +112,7 @@ impl Foliage {
     pub(super) fn paint(&self, state: u32) -> PyResult<PlanePaint> {
         let max = ::terrain::grid::bit_mask(self.state_bits());
         if state == 0 || state > max {
-            return Err(PyValueError::new_err(format!("state liegt zwischen 1 und {max}")));
+            return Err(PyValueError::new_err(format!("state is between 1 and {max}")));
         }
         let value = if self.type_bits() > 0 { self.index | state << self.type_bits() } else { state };
         Ok(PlanePaint { file_id: self.def.file_id, first: 0, num: self.def.num_channels.max(1), value, remove_where: self.type_match() })
@@ -125,7 +125,7 @@ pub(super) fn filter(c: &mut Context<'_>, slope: Option<(f32, f32)>, texture: Op
         c.map.load_heightmap().map_err(err)?;
     }
     if texture.is_some() && c.map.terrain_weights().is_none() {
-        return Err(PyRuntimeError::new_err("Textur-Weights noch nicht geladen"));
+        return Err(PyRuntimeError::new_err("texture weights not loaded yet"));
     }
     let on_layers = texture.map(|t| texture_layers(c, t)).transpose()?;
     let condition = |f: Foliage| PlaneCondition { file_id: f.def.file_id, bits: f.type_match().into_iter().collect(), nonzero: true };
@@ -140,7 +140,7 @@ pub(super) fn filter(c: &mut Context<'_>, slope: Option<(f32, f32)>, texture: Op
 fn get_terrain_info(py: Python<'_>) -> PyResult<Py<PyAny>> {
     ctx(|c| {
         c.map.load_heightmap().map_err(err)?;
-        let g = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+        let g = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
         let (w, h) = c.map.heightmap().map(|h| (h.width, h.height)).expect("geladen");
         let info = json!({
             "node": c.map.terrain_node().map(|n| n.index()), "origin": g.origin.to_array(), "size": g.size,
@@ -165,7 +165,7 @@ fn get_ground_texture_at(x: f32, z: f32) -> PyResult<Option<String>> {
     ctx(|c| {
         let (l, _) = ground_textures(c)?;
         if c.map.terrain_weights().is_none() {
-            return Err(PyRuntimeError::new_err("Textur-Weights noch nicht geladen"));
+            return Err(PyRuntimeError::new_err("texture weights not loaded yet"));
         }
         Ok(c.map.texture_layer_at(x, z).and_then(|i| l.layers.get(i)).map(|l| l.name.clone()))
     })
@@ -186,12 +186,12 @@ fn sculpt_terrain(
         None => ReplaceLimit::None,
         Some("raise") => ReplaceLimit::OnlyRaise,
         Some("lower") => ReplaceLimit::OnlyLower,
-        Some(_) => return Err(PyValueError::new_err("limit: raise oder lower")),
+        Some(_) => return Err(PyValueError::new_err("limit: raise or lower")),
     };
     let op = match mode {
         "raise" | "lower" => {
             if !amount.is_finite() || amount < 0.0 {
-                return Err(PyValueError::new_err("amount ist eine Höhe in Metern ab 0"));
+                return Err(PyValueError::new_err("amount is a height in meters from 0"));
             }
             // Zeit so wählen, dass die Mitte je Abdruck um `amount · strength` Meter steigt
             let dt = amount / (radius.max(0.25) * scene::brush::RAISE_RATE);
@@ -201,17 +201,17 @@ fn sculpt_terrain(
         "smooth" => HeightOp::Smooth,
         "flatten" => match height {
             Some(height) if height.is_finite() => HeightOp::Replace { height, limit },
-            _ => return Err(PyValueError::new_err("flatten braucht height (Welthöhe in m)")),
+            _ => return Err(PyValueError::new_err("flatten needs height (world height in m)")),
         },
         "erode" => {
             pen.dabs.iter_mut().for_each(|d| d.dt = 1.0);
             HeightOp::Erode(Erosion { drops, ..Default::default() })
         }
-        _ => return Err(PyValueError::new_err("mode: raise, lower, smooth, flatten oder erode")),
+        _ => return Err(PyValueError::new_err("mode: raise, lower, smooth, flatten or erode")),
     };
     ctx(|c| {
         c.map.load_heightmap().map_err(err)?;
-        pen.stroke(c.map, "Terrain formen", |m, d| m.brush_heights(d, &op))
+        pen.stroke(c.map, t!("Shape terrain"), |m, d| m.brush_heights(d, &op))
     })
 }
 
@@ -220,7 +220,7 @@ fn check_rect(x: usize, y: usize, w: usize, h: usize, size: (usize, usize)) -> P
     if fits(x, w, size.0) && fits(y, h, size.1) {
         Ok(())
     } else {
-        Err(PyValueError::new_err(format!("Ausschnitt liegt außerhalb von {} × {} Texeln", size.0, size.1)))
+        Err(PyValueError::new_err(format!("Section is outside of {} × {} texels", size.0, size.1)))
     }
 }
 
@@ -228,7 +228,7 @@ fn check_rect(x: usize, y: usize, w: usize, h: usize, size: (usize, usize)) -> P
 fn rows_size<T>(rows: &[Vec<T>]) -> PyResult<(usize, usize)> {
     let w = rows.first().map_or(0, Vec::len);
     if rows.iter().any(|r| r.len() != w) {
-        return Err(PyValueError::new_err("Alle Zeilen müssen gleich lang sein"));
+        return Err(PyValueError::new_err("All rows must have the same length"));
     }
     Ok((w, rows.len()))
 }
@@ -238,7 +238,7 @@ fn rows_size<T>(rows: &[Vec<T>]) -> PyResult<(usize, usize)> {
 fn get_terrain_heights(x: usize, y: usize, width: usize, height: usize) -> PyResult<Vec<Vec<f32>>> {
     ctx(|c| {
         c.map.load_heightmap().map_err(err)?;
-        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
         let g = c.map.heightmap().expect("geladen");
         check_rect(x, y, width, height, (g.width, g.height))?;
         let world = |v: &u16| geo.origin.y + *v as f32 / 65535.0 * geo.height_scale;
@@ -251,11 +251,11 @@ fn get_terrain_heights(x: usize, y: usize, width: usize, height: usize) -> PyRes
 fn set_terrain_heights(x: usize, y: usize, rows: Vec<Vec<f32>>) -> PyResult<usize> {
     let (w, h) = rows_size(&rows)?;
     if rows.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(PyValueError::new_err("Höhen müssen endliche Zahlen sein"));
+        return Err(PyValueError::new_err("Heights must be finite numbers"));
     }
     ctx(|c| {
         c.map.load_heightmap().map_err(err)?;
-        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
         let size = c.map.heightmap().map(|g| (g.width, g.height)).expect("geladen");
         check_rect(x, y, w, h, size)?;
         let raw = |v: f32| ((v - geo.origin.y) / geo.height_scale * 65535.0).round().clamp(0.0, 65535.0) as u16;
@@ -265,7 +265,7 @@ fn set_terrain_heights(x: usize, y: usize, rows: Vec<Vec<f32>>) -> PyResult<usiz
                 g.data[start..start + w].iter_mut().zip(row).for_each(|(t, &v)| *t = raw(v));
             }
         };
-        c.map.edit_heights("Terrain formen", [x, y, w, h], edit).map_err(err)
+        c.map.edit_heights(t!("Shape terrain"), [x, y, w, h], edit).map_err(err)
     })
 }
 
@@ -283,7 +283,7 @@ fn paint_ground_texture(
     ctx(|c| {
         let layers = texture_layers(c, name)?;
         let f = filter(c, slope, onTexture, onFoliage)?;
-        pen.stroke(c.map, "Textur malen", |m, d| m.brush_texture(d, &layers, op(remove), &f))
+        pen.stroke(c.map, t!("Paint texture"), |m, d| m.brush_texture(d, &layers, op(remove), &f))
     })
 }
 
@@ -328,7 +328,7 @@ fn paint_foliage(
     ctx(|c| {
         let paint = Foliage::find(c, name)?.paint(state)?;
         let f = filter(c, slope, onTexture, onFoliage)?;
-        pen.stroke(c.map, "Foliage malen", |m, d| m.brush_plane(d, &paint, op(remove), &f))
+        pen.stroke(c.map, t!("Paint foliage"), |m, d| m.brush_plane(d, &paint, op(remove), &f))
     })
 }
 
@@ -358,9 +358,9 @@ pub(super) fn plane_bits(c: &Context<'_>, plane: &Bound<'_, PyAny>, group: Optio
             defs.into_iter().find(|d| d.name.eq_ignore_ascii_case(&name))
         }
     };
-    let def = found.ok_or_else(|| PyValueError::new_err(format!("Data Plane {plane} nicht gefunden")))?;
+    let def = found.ok_or_else(|| PyValueError::new_err(format!("Data plane {plane} not found")))?;
     let (first, num) = match group {
-        Some(g) => def.group(g).map(|g| (g.first_channel, g.num_channels)).ok_or_else(|| PyValueError::new_err(format!("{} hat keine Gruppe {g}", def.name)))?,
+        Some(g) => def.group(g).map(|g| (g.first_channel, g.num_channels)).ok_or_else(|| PyValueError::new_err(format!("{} has no group {g}", def.name)))?,
         None => (0, def.num_channels.max(1)),
     };
     Ok((def, first, num))
@@ -369,7 +369,7 @@ pub(super) fn plane_bits(c: &Context<'_>, plane: &Bound<'_, PyAny>, group: Optio
 pub(super) fn check_value(value: u32, num: u32) -> PyResult<()> {
     let max = ::terrain::grid::bit_mask(num);
     if value > max {
-        return Err(PyValueError::new_err(format!("Wert {value} passt nicht in {num} Kanäle (höchstens {max})")));
+        return Err(PyValueError::new_err(format!("Value {value} does not fit into {num} channels (at most {max})")));
     }
     Ok(())
 }
@@ -420,10 +420,10 @@ fn set_data_plane_value(plane: Bound<'_, PyAny>, x: f32, z: f32, value: u32, gro
         let (def, first, num) = plane_bits(c, &plane, group)?;
         check_value(value, num)?;
         c.map.load_plane(def.file_id).map_err(err)?;
-        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("Die Map hat kein Terrain"))?;
+        let geo = c.map.terrain_geo().ok_or_else(|| PyRuntimeError::new_err("The map has no terrain"))?;
         let img = c.map.plane(def.file_id).expect("geladen");
         let Some((px, py)) = RasterMap::texels(geo, img.width(), img.height()).texel(Vec2::new(x, z)) else { return Ok(false) };
-        let n = c.map.edit_plane(def.file_id, "Malen", [px, py, 1, 1], |img, _| img.set_bits(px, py, first, num, value)).map_err(err)?;
+        let n = c.map.edit_plane(def.file_id, "Paint", [px, py, 1, 1], |img, _| img.set_bits(px, py, first, num, value)).map_err(err)?;
         Ok(n > 0)
     })
 }
@@ -440,7 +440,7 @@ fn paint_data_plane(
     ctx(|c| {
         let paint = plane_paint(c, &plane, value, group)?;
         let f = filter(c, slope, onTexture, onFoliage)?;
-        pen.stroke(c.map, "Data Plane malen", |m, d| m.brush_plane(d, &paint, op(remove), &f))
+        pen.stroke(c.map, t!("Paint data plane"), |m, d| m.brush_plane(d, &paint, op(remove), &f))
     })
 }
 
@@ -497,7 +497,7 @@ fn set_data_plane_pixels(plane: Bound<'_, PyAny>, x: usize, y: usize, rows: Vec<
                 }
             }
         };
-        c.map.edit_plane(def.file_id, "Data Plane ändern", [x, y, w, h], edit).map_err(err)
+        c.map.edit_plane(def.file_id, "Change data plane", [x, y, w, h], edit).map_err(err)
     })
 }
 

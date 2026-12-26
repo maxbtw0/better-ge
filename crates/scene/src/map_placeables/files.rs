@@ -153,7 +153,7 @@ impl MapDocument {
         let file = XmlFile::load(path)?;
         let tag = file.doc.tag(file.doc.root());
         if tag != kind.root_tag() {
-            return Err(SceneError::Invalid(format!("{}: <{}> erwartet, <{tag}> gefunden", path.display(), kind.root_tag())));
+            return Err(SceneError::Invalid(t!("{}: <{}> expected, <{tag}> found", path.display(), kind.root_tag())));
         }
         self.set_map_file(kind, file)
     }
@@ -162,10 +162,10 @@ impl MapDocument {
         let slot = match kind {
             MapFile::Placeables => &mut self.map_files.placeables,
             MapFile::Map => &mut self.map_files.map,
-            MapFile::ModDesc => return Err(err("Die modDesc.xml gehört zum Mod der i3d")),
+            MapFile::ModDesc => return Err(err(t!("The modDesc.xml belongs to the mod of the i3d"))),
         };
         if let Some(old) = slot.as_ref().filter(|f| f.dirty) {
-            return Err(err(format!("{} hat ungespeicherte Änderungen. Bitte zuerst die Map speichern", old.path.display())));
+            return Err(err(t!("{} has unsaved changes. Please save the map first", old.path.display())));
         }
         if let Some(old) = slot.replace(file) {
             self.drop_xml_history(&file_key(&old.path));
@@ -202,10 +202,10 @@ impl MapDocument {
 
     /// Geladene `placeables.xml` in der `modDesc.xml` eintragen.
     pub fn register_placeables(&mut self) -> Result<()> {
-        let path = self.map_file(MapFile::Placeables).map(|f| f.path.clone()).ok_or_else(|| err("Keine placeables.xml geladen"))?;
-        let map = self.mod_desc_map().ok_or_else(|| err("Die modDesc.xml nennt diese Map nicht"))?;
+        let path = self.map_file(MapFile::Placeables).map(|f| f.path.clone()).ok_or_else(|| err(t!("No placeables.xml loaded")))?;
+        let map = self.mod_desc_map().ok_or_else(|| err(t!("The modDesc.xml does not name this map")))?;
         let name = self.path_config().to_i3d_filename(&self.mod_dir(), &path);
-        self.edit_map_file("placeables.xml eintragen", MapFile::ModDesc, |d| {
+        self.edit_map_file(t!("Register placeables.xml"), MapFile::ModDesc, |d| {
             d.set(map, "defaultPlaceablesXMLFilename", &name);
             Ok(())
         })
@@ -215,10 +215,10 @@ impl MapDocument {
     /// geladene aus dem Spielordner wird mit ihrem Inhalt übernommen.
     pub fn create_placeables_file(&mut self) -> Result<PathBuf> {
         self.load_map_files();
-        let i3d = self.path().ok_or_else(|| err("Bitte zuerst die Map speichern"))?;
+        let i3d = self.path().ok_or_else(|| err(t!("Please save the map first")))?;
         let old = self.map_file(MapFile::Placeables);
         if old.is_some_and(|f| !self.is_read_only(f)) {
-            return Err(err("Die Map hat schon eine placeables.xml"));
+            return Err(err(t!("The map already has a placeables.xml")));
         }
         let beside = self.map_file(MapFile::Map).filter(|f| !self.is_read_only(f)).map_or(i3d, |f| &f.path);
         let dir = beside.parent().unwrap_or(Path::new(""));
@@ -228,7 +228,7 @@ impl MapDocument {
             return Err(SceneError::ProtectedPath(path));
         }
         if path.exists() {
-            return Err(err(format!("{} gibt es schon", path.display())));
+            return Err(err(t!("{} already exists", path.display())));
         }
         let doc = old.map_or_else(|| Document::from_xml_bytes(EMPTY.as_bytes()).expect("gültig"), |f| f.doc.clone());
         self.set_map_file(MapFile::Placeables, XmlFile::new(&path, doc))?;
@@ -241,9 +241,9 @@ impl MapDocument {
     /// Datei bearbeiten (ein Undo-Schritt bzw. Teil der offenen Transaktion). Bei einem Fehler bleibt sie unverändert.
     pub(super) fn edit_map_file<T>(&mut self, label: &str, kind: MapFile, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
         let path = self.map_file(kind).map(|f| f.path.clone()).ok_or_else(|| match kind {
-            MapFile::Placeables => err("Die Map hat noch keine placeables.xml"),
-            MapFile::Map => err("Keine Map-XML gefunden, deren <filename> auf diese i3d zeigt"),
-            MapFile::ModDesc => err("Keine modDesc.xml gefunden"),
+            MapFile::Placeables => err(t!("The map has no placeables.xml yet")),
+            MapFile::Map => err(t!("No map XML found whose <filename> points to this i3d")),
+            MapFile::ModDesc => err(t!("No modDesc.xml found")),
         })?;
         self.edit_xml_file(&path, label, None, f)
     }

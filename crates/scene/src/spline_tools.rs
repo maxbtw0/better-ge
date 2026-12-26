@@ -137,7 +137,7 @@ impl MapDocument {
         let all: Vec<Vec3> = points.iter().flatten().copied().collect();
         let mut heights = self.collision_heights(&all, &o.probe, terrain).into_iter();
         let mut report = AlignReport { points: all.len(), ..Default::default() };
-        self.with_transaction("Spline an Kollision ausrichten", |m| {
+        self.with_transaction(t!("Align spline to collision"), |m| {
             for ((node, s, world), eps) in splines.into_iter().zip(points) {
                 let mut lift = vec![0.0f32; eps.len()];
                 for (p, l) in eps.iter().zip(&mut lift) {
@@ -152,7 +152,7 @@ impl MapDocument {
                     continue;
                 }
                 if world.determinant().abs() < 1e-12 {
-                    return Err(SceneError::Invalid(format!("{} ist auf 0 skaliert", m.name(node))));
+                    return Err(SceneError::Invalid(t!("{} is scaled to 0", m.name(node))));
                 }
                 report.moved += moved;
                 // Die Punkte hängen linear von den CVs ab: Nur die Änderung umrechnen, unberührte CVs bleiben bitgleich
@@ -170,11 +170,11 @@ impl MapDocument {
     /// Entfernt Punkte, solange der Verlauf höchstens `tolerance` Meter abweicht. Ein Undo-Schritt.
     pub fn simplify_splines(&mut self, nodes: &[NodeId], tolerance: f32, to: SimplifyKind) -> Result<SimplifyReport> {
         if !tolerance.is_finite() || tolerance <= 0.0 {
-            return Err(SceneError::Invalid("Die Abweichung muss größer als 0 sein".into()));
+            return Err(SceneError::Invalid(t!("The tolerance must be greater than 0").into()));
         }
         let mut seen = HashSet::new();
         let mut report = SimplifyReport::default();
-        self.with_transaction("Spline vereinfachen", |m| {
+        self.with_transaction(t!("Simplify spline"), |m| {
             for &node in nodes {
                 let Some(s) = m.spline(node).cloned().filter(|s| seen.insert(s.id)) else { continue };
                 if m.road(node).is_some() {

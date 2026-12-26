@@ -45,7 +45,7 @@ impl MapDocument {
         let mut users = self.shape_users();
         let mut shared: HashMap<(u32, [u32; 16]), u32> = HashMap::new();
         let mut report = FreezeReport::default();
-        self.with_transaction("Freeze Transformations", |m| {
+        self.with_transaction(t!("Freeze Transformations"), |m| {
             for n in nodes {
                 let old = m.local_transform(n);
                 let mut new = old;
@@ -65,15 +65,15 @@ impl MapDocument {
                 let baked = new.matrix().inverse() * old.matrix();
                 let children = m.children(n);
                 let reason = if bones.contains(&n) {
-                    Some("bewegt als Knochen ein Mesh")
+                    Some(t!("moves a mesh as a bone"))
                 } else if animated(m, n) || children.iter().any(|&c| animated(m, c)) {
-                    Some("ist animiert oder hat animierte Kinder")
+                    Some(t!("is animated or has animated children"))
                 } else {
                     m.freeze_obstacle(n, &old, &baked)
                 };
                 let moved: Option<Vec<_>> = children.into_iter().map(|c| Some((c, exact(&(baked * m.local_transform(c).matrix()))?))).collect();
                 let (None, Some(moved)) = (reason, moved) else {
-                    report.skipped.push((n, reason.unwrap_or("gedrehte Kinder würden verzerrt")));
+                    report.skipped.push((n, reason.unwrap_or(t!("rotated children would be distorted"))));
                     continue;
                 };
                 if let Some(id) = m.shape_id(n) {
@@ -110,24 +110,24 @@ impl MapDocument {
     /// Warum sich `node` nicht zurücksetzen lässt.
     fn freeze_obstacle(&self, node: NodeId, old: &Transform, baked: &Mat4) -> Option<&'static str> {
         if old.scale.min_element().abs().min(old.scale.max_element().abs()) == 0.0 || !baked.is_finite() {
-            return Some("Skalierung 0");
+            return Some(t!("Scale 0"));
         }
         if self.attr(node, "joint").is_some_and(|v| v != "false") {
-            return Some("ist ein Gelenk, seine Lage zählt");
+            return Some(t!("is a joint, its position matters"));
         }
         if self.spline_surface(node).is_some() {
-            return Some("Spline-Oberfläche");
+            return Some(t!("Spline surface"));
         }
         match self.kind(node) {
             NodeKind::TransformGroup => None,
             NodeKind::Shape => match self.shape_id(node).and_then(|id| self.shape_entity(id)) {
                 Some(Entity::Spline(_)) => None,
-                Some(Entity::Mesh(m)) if m.skin.is_some() => Some("Mesh mit Knochen"),
-                Some(Entity::Mesh(m)) if m.kind != MeshKind::Shape || matches!(m.trailer, MeshTrailer::Tree(_)) => Some("Baum-Mesh"),
+                Some(Entity::Mesh(m)) if m.skin.is_some() => Some(t!("Mesh with bones")),
+                Some(Entity::Mesh(m)) if m.kind != MeshKind::Shape || matches!(m.trailer, MeshTrailer::Tree(_)) => Some(t!("Tree mesh")),
                 Some(Entity::Mesh(_)) => None,
-                _ => Some("Geometrie ist nicht lesbar"),
+                _ => Some(t!("Geometry is not readable")),
             },
-            _ => Some("hat weder Mesh noch Kinder, in die sich die Lage übernehmen lässt"),
+            _ => Some(t!("has neither a mesh nor children that could take over the transformation")),
         }
     }
 }

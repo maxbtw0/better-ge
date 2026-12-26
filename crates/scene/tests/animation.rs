@@ -180,7 +180,7 @@ fn poses_and_key_values_are_inverse() {
 fn scenes_without_or_with_broken_animation() {
     let s = Setup::new("broken", NAME);
     let map = s.open("a/tor.i3d");
-    assert!(matches!(map.load_animation(), Err(scene::SceneError::Io { .. })), "Datei fehlt");
+    assert!(matches!(map.load_animation(), Err(scene::SceneError::Io { .. })), "File missing");
     s.write("a/tor.i3d.anim", b"kaputt");
     assert!(matches!(map.load_animation(), Err(scene::SceneError::Invalid(_))));
     s.write("a/ohne.i3d", br#"<i3D name="x"><Files/><Materials/><Scene/></i3D>"#);
@@ -236,7 +236,7 @@ fn with_door(tag: &str) -> (Setup, MapDocument) {
 }
 
 fn set_duration(map: &mut MapDocument, ms: f32) {
-    map.edit_animation("Dauer", |a| {
+    map.edit_animation("Duration", |a| {
         a.sets[0].clips[0].duration = ms;
         Ok(())
     })
@@ -260,7 +260,7 @@ fn animation_edits_share_the_undo_history() {
     assert!(map.is_modified());
     map.undo();
     assert_eq!((duration(&map), map.name(tor).as_str()), (500.0, "tor"));
-    assert_eq!(map.undo_label(), Some("Dauer"));
+    assert_eq!(map.undo_label(), Some("Duration"));
     map.undo();
     assert_eq!(duration(&map), 1000.0);
     assert!(!map.is_modified(), "zurück beim Stand der Datei");
@@ -342,7 +342,7 @@ fn a_first_animation_adds_the_link_to_the_scene() {
     s.write("a/ohne.i3d", br#"<i3D name="x"><Files/><Materials/><Scene><TransformGroup name="tor" nodeId="4"/></Scene><UserAttributes/></i3D>"#);
     let mut map = s.open("a/ohne.i3d");
     let before = map.document().to_bytes().unwrap();
-    map.edit_animation("Neu", |a| {
+    map.edit_animation("New", |a| {
         *a = door();
         Ok(())
     })
@@ -365,7 +365,7 @@ fn an_unsaved_scene_can_have_an_animation() {
     let s = Setup::new("unsaved", NAME);
     let xml = i3dxml::Document::parse(r#"<i3D name="x"><Files/><Materials/><Scene/></i3D>"#).unwrap();
     let mut map = MapDocument::from_document(xml, None, PathConfig::with_game_dir(s.dir.join("game")));
-    map.edit_animation("Neu", |a| {
+    map.edit_animation("New", |a| {
         *a = door();
         Ok(())
     })

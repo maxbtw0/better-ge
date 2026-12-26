@@ -138,18 +138,18 @@ pub(super) fn alpha_masks(
                 continue;
             }
             Err(e) => {
-                log.push(format!("Alphamaske {name} prüfen – {e}"));
+                log.push(t!("Check alpha mask {name} – {e}"));
                 continue;
             }
         };
-        next = next.checked_add(1).ok_or("Keine freie Textur-ID")?;
+        next = next.checked_add(1).ok_or(t!("No free texture ID"))?;
         let filename = format!(
             "{}_mask_{next}.dds",
             scene.file_stem().unwrap().to_string_lossy()
         );
         let target = base.join(&filename);
         if root.join(&target).exists() || changes.contains_key(&target) {
-            return Err("Ziel der Alphamaske belegt".into());
+            return Err(t!("Target of the alpha mask is taken").into());
         }
         changes.insert(target, mask);
         let f = doc.create_element_with(
@@ -159,8 +159,7 @@ pub(super) fn alpha_masks(
         doc.append_child(files, f)?;
         doc.set(texture, "fileId", &next.to_string());
         cache.insert(id, Some(next));
-        log.push(format!(
-            "Alphamaske {filename} mit neutraler Grundfarbe erzeugt"
+        log.push(t!("Alpha mask {filename} created with neutral base color"
         ));
     }
     Ok(())
@@ -210,12 +209,11 @@ pub(super) fn sounds(
                 .join(entry)
                 .with_extension(format!("{}.xml", changes.len()));
             if root.join(&path).exists() {
-                return Err("Ziel der Sound-XML belegt".into());
+                return Err(t!("Target of the sound XML is taken").into());
             }
             config.set(n, "filename", &path.to_string_lossy().replace('\\', "/"));
             changes.insert(path, sound.to_bytes()?);
-            log.push(format!(
-                "{count} fehlende Soundknoten an Hauptkomponente gebunden"
+            log.push(t!("{count} missing sound nodes linked to the main component"
             ));
         }
     }
@@ -274,7 +272,7 @@ impl Shared {
         }
         let dest = format!("{prefix}/{tail}");
         if root.join(&dest).exists() {
-            return Err(format!("Zieldatei belegt: {dest}").into());
+            return Err(t!("Target file is taken: {dest}").into());
         }
         self.scenes.insert(PathBuf::from(&dest), PathBuf::from(rel));
         Ok(Some(dest))
@@ -378,7 +376,7 @@ impl Shared {
                 let safe = file.strip_prefix(data.canonicalize()?)?;
                 let dest = Path::new("convertedWheels").join(safe);
                 if root.join(&dest).exists() {
-                    return Err("Ziel der Rad-XML belegt".into());
+                    return Err(t!("Target of the wheel XML is taken").into());
                 }
                 self.replacements
                     .insert(name.into(), dest.to_string_lossy().replace('\\', "/"));
@@ -501,7 +499,7 @@ pub(super) fn missing_lamp(
         let doc = read(&current)?;
         if doc.tag(doc.root()) == "light" {
             *xml = doc;
-            log.push(format!("Leuchte {name} auf FS25-Definition umgestellt"));
+            log.push(t!("Light {name} switched to FS25 definition"));
             return Ok(());
         }
     }
@@ -511,15 +509,15 @@ pub(super) fn missing_lamp(
         .collect::<Vec<_>>();
     let nodes = nodes.iter().map(String::as_str).collect::<Vec<_>>();
     if let Some(dest) = shared.include(root, old, &name, &nodes)? {
-        let id = xml.find(xml.root(), "filename").ok_or("Leuchtenmodell fehlt")?;
+        let id = xml.find(xml.root(), "filename").ok_or(t!("Light model missing"))?;
         let text = xml
             .child_nodes(id)
             .iter()
             .copied()
             .find(|&n| xml.text(n).is_some())
-            .ok_or("Leuchtenmodell fehlt")?;
+            .ok_or(t!("Light model missing"))?;
         xml.set_text(text, &dest);
-        log.push(format!("Fehler – $data/{name} fehlt in FS25, FS22-Original übernommen → {dest}"));
+        log.push(t!("Error – $data/{name} is missing in FS25, FS22 original copied → {dest}"));
     }
     Ok(())
 }
@@ -589,8 +587,7 @@ pub(super) fn light(xml: &mut Document, path: &Path, data: &Path, log: &mut Vec<
             .filter_map(|id| current.get_raw(id, "node"))
             .all(|v| resolves(&scene, v))
     {
-        log.push(format!(
-            "Lichtdefinition für {name} an LS25-Modell angepasst"
+        log.push(t!("Light definition for {name} adapted to the FS25 model"
         ));
         *xml = current;
     }
@@ -673,7 +670,7 @@ pub(super) fn links(
             });
             if let (Some(k), None) = (candidates.next(), candidates.next()) {
                 if let Some(path) = view.index_path(k) {
-                    log.push(format!("Instrumentenbeleuchtung {link} an {path} gebunden"));
+                    log.push(t!("Dashboard lighting {link} linked to {path}"));
                     config.set(n, "node", &path);
                 }
             }
@@ -698,7 +695,7 @@ pub(super) fn links(
             // The XML selects the actual model and, for multi-root lights,
             // the correct side. Retain the editor preview and all indices.
             scene.set(id, "referenceRuntimeLoaded", "false");
-            log.push(format!("Doppelte Laufzeitreferenz deaktiviert – {rel}"));
+            log.push(t!("Duplicate runtime reference disabled – {rel}"));
         } else if tag == "sharedLight"
             && rel.contains("/reflectors/")
             && config.iter_tag("objectChange").any(|k| {
@@ -755,7 +752,7 @@ pub(super) fn links(
                     .unwrap_or(0)
                     .checked_add(1)
                     .map(|v| v.to_string())
-                    .ok_or("Keine freie ID")
+                    .ok_or(t!("No free ID"))
             };
             let node = fresh("nodeId")?;
             let fid = if let Some(v) = existing {
@@ -830,7 +827,7 @@ pub(super) fn visible_links(
         let child = if let Some(k) = existing {
             k
         } else {
-            next = next.checked_add(1).ok_or("Keine freie ID")?;
+            next = next.checked_add(1).ok_or(t!("No free ID"))?;
             let k = scene.create_element("TransformGroup");
             scene.set(k, "name", &i3dxml::unescape(&name));
             scene.set(k, "nodeId", &next.to_string());
@@ -842,10 +839,10 @@ pub(super) fn visible_links(
     let view = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
     let count = links.len();
     for (n, child) in links {
-        let path = view.index_path(child).ok_or("Leuchtenknoten ohne Pfad")?;
+        let path = view.index_path(child).ok_or(t!("Light node without path"))?;
         config.set(n, "linkNode", &path);
     }
-    log.push(format!("{count} Leuchten an ausblendbaren Knoten über sichtbare Unterknoten angebunden"));
+    log.push(t!("{count} lights on hideable nodes linked through visible child nodes"));
     Ok(())
 }
 
@@ -947,7 +944,7 @@ pub(super) fn material_refs(
     };
     let mut shapes = shapes::ShapesFile::from_bytes(bytes)?;
     if shapes.to_bytes()? != bytes {
-        return Err("Shapes-Roundtrip nicht bytegleich".into());
+        return Err(t!("Shapes roundtrip is not byte-identical").into());
     }
     let map = scene::MapDocument::from_document(scene.clone(), None, paths.clone());
     let mut changed = false;
@@ -989,7 +986,7 @@ pub(super) fn material_refs(
             Some((id, name.to_owned()))
         };
         let (Some(a), Some(b)) = (slot("node"), slot("refNode")) else {
-            log.push("Materialtausch mit uneindeutigen Mesh-Teilmengen prüfen".into());
+            log.push(t!("Check material change with ambiguous mesh subsets").into());
             continue;
         };
         if a.0 == b.0 || a.1 == b.1 {
@@ -997,7 +994,7 @@ pub(super) fn material_refs(
         }
         for (id, name) in [&a, &b] {
             let Some(shapes::Entity::Mesh(mesh)) = shapes.get_mut(*id) else {
-                return Err("Mesh fehlt".into());
+                return Err(t!("Mesh missing").into());
             };
             if mesh.material_slots.as_ref().and_then(|v| v.first()) != Some(name) {
                 mesh.material_slots = Some(vec![name.clone()]);
@@ -1008,8 +1005,7 @@ pub(super) fn material_refs(
         config.set(n, "sourceMaterialSlotName", &b.1);
         config.remove_attr(n, "node");
         config.remove_attr(n, "refNode");
-        log.push(format!(
-            "Materialtausch über Mesh-Slots {} und {}",
+        log.push(t!("Material change via mesh slots {} and {}",
             a.1, b.1
         ));
     }
@@ -1023,7 +1019,7 @@ pub(super) fn material_refs(
         m.validate()?;
     }
     if check.to_bytes()? != bytes {
-        return Err("Materialslots nicht bytegleich lesbar".into());
+        return Err(t!("Material slots cannot be read byte-identically").into());
     }
     Ok(Some(bytes))
 }

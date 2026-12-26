@@ -71,7 +71,7 @@ impl TerrainData {
     /// Bei veränderten Daten oder beschädigtem Cache immer neu berechnen.
     pub fn with_lod_cache(width: u32, height: u32, heights: Vec<u16>, height_scale: f32, units_per_pixel: f32,
                           model: Mat4, cache: Option<&std::path::Path>) -> Self {
-        assert_eq!(heights.len(), width as usize * height as usize, "Heightmap-Größe");
+        assert_eq!(heights.len(), width as usize * height as usize, "Heightmap size");
         let quads = width.max(height).saturating_sub(1).max(1);
         let root_size = quads.next_power_of_two().max(PATCH_QUADS);
         let mut t = TerrainData {
@@ -246,7 +246,7 @@ impl TerrainData {
     /// Ersetzt die Höhen im Texel-Rechteck `[x, z, w, h]` (zeilenweise `values`) und aktualisiert Min/Max und
     /// Höhenfehler nur der betroffenen Blöcke und Knoten (Terrain-Pinsel).
     pub fn update_rect(&mut self, [x, z, w, h]: [u32; 4], values: &[u16]) {
-        assert_eq!(values.len(), (w * h) as usize, "Rechteckgröße");
+        assert_eq!(values.len(), (w * h) as usize, "Rectangle size");
         if w == 0 || h == 0 {
             return;
         }

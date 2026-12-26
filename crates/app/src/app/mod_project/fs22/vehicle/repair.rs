@@ -50,7 +50,7 @@ pub(in super::super) fn meshes(
             if mesh.options & shapes::opt::CPU_MESH == 0 {
                 mesh.options |= shapes::opt::CPU_MESH;
                 changed = true;
-                log.push(format!("Schattenbox {} als CPU-Mesh markiert", mesh.name));
+                log.push(t!("Shadow box {} marked as CPU mesh", mesh.name));
             }
         }
     }
@@ -77,8 +77,7 @@ pub(in super::super) fn meshes(
             continue;
         }
         if count > 255 || nodes.iter().any(|&n| bindings(n).len() != count) {
-            log.push(format!(
-                "Prüfen – {} · {missing} Vertices ohne gültigen Knochen",
+            log.push(t!("Check – {} · {missing} vertices without a valid bone",
                 mesh.name
             ));
             continue;
@@ -91,15 +90,14 @@ pub(in super::super) fn meshes(
             }
         }
         for n in nodes {
-            let own = xml.get_raw(n, "nodeId").ok_or("nodeId fehlt")?.to_owned();
+            let own = xml.get_raw(n, "nodeId").ok_or(t!("nodeId missing"))?.to_owned();
             let mut list = xml.get_raw(n, "skinBindNodeIds").unwrap_or("").trim().to_owned();
             list.push(' ');
             list.push_str(&own);
             xml.set(n, "skinBindNodeIds", &list);
         }
         changed = true;
-        log.push(format!(
-            "{} · {missing} Vertices ohne gültigen Knochen am eigenen Shape befestigt",
+        log.push(t!("{} · {missing} vertices without a valid bone attached to their own shape",
             mesh.name
         ));
     }
@@ -169,8 +167,7 @@ pub(in super::super) fn inert_lights(
         }
     }
     if !removed.is_empty() {
-        log.push(format!(
-            "{} wirkungslose Lichteinträge entfernt – {}",
+        log.push(t!("{} ineffective light entries removed – {}",
             removed.len(),
             removed.join(", ")
         ));

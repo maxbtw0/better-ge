@@ -70,7 +70,7 @@ impl Entry {
             return;
         }
         if let Err(e) = self.publish(data) {
-            tracing::warn!("Shader-Cache {}: {e}", self.path.display());
+            tracing::warn!("{}", t!("Shader cache {}: {e}", self.path.display()));
         }
     }
 
@@ -130,7 +130,7 @@ pub fn report() -> String {
     let s = stats();
     let ms = |t: Duration| t.as_secs_f64() * 1000.;
     let span = s.gpu_start.zip(s.gpu_end).map_or(0., |(a, b)| ms(b - a));
-    format!("GSL neu/geladen {}/{}, {:.3} ms, GPU neu/geladen {}/{}, GPU-Lookup kumuliert {:.3} ms, GPU-Zeitfenster {:.3} ms",
+    t!("GSL new/loaded {}/{}, {:.3} ms, GPU new/loaded {}/{}, GPU lookup accumulated {:.3} ms, GPU time window {:.3} ms",
         s.gsl[0],s.gsl[1],ms(s.gsl_time),s.gpu[0],s.gpu[1],ms(s.gpu_lookup),span)
 }
 

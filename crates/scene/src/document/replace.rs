@@ -37,7 +37,7 @@ impl MapDocument {
             for &n in self.subtree(target) {
                 if !seen.insert(n) || n == source {
                     return Err(SceneError::Invalid(
-                        "Ziele überschneiden sich oder enthalten die Vorlage".into(),
+                        t!("Targets overlap or contain the template").into(),
                     ));
                 }
                 if let Some(id) = self.node_id_attr(n) {
@@ -54,7 +54,7 @@ impl MapDocument {
             destinations.push((target, parent, id));
         }
         if self.subtree(source).iter().any(|n| seen.contains(n)) {
-            return Err(SceneError::Invalid("Die Vorlage enthält ein Ziel".into()));
+            return Err(SceneError::Invalid(t!("The template contains a target").into()));
         }
         if seen
             .iter()
@@ -62,7 +62,7 @@ impl MapDocument {
             .any(|&n| self.kind(n) == NodeKind::TerrainTransformGroup)
         {
             return Err(SceneError::Invalid(
-                "Terrain kann nicht ausgetauscht werden".into(),
+                t!("Terrain cannot be replaced").into(),
             ));
         }
         let mut template = self.copy_subtrees(&[source])?;
@@ -151,7 +151,7 @@ impl MapDocument {
                 Ok(created)
             })?;
         self.max_node_id = max;
-        self.record_edit("Ersetzen", delta);
+        self.record_edit(t!("Replace"), delta);
         Ok(created)
     }
 }

@@ -182,7 +182,7 @@ impl ShaderManager {
                     State::Building(Mutex::new(rx))
                 }
                 Err(err) => {
-                    tracing::error!("Shader-Thread: {err}");
+                    tracing::error!("{}", t!("Shader thread: {err}"));
                     State::Failed
                 }
             };
@@ -223,7 +223,7 @@ impl ShaderManager {
                 Some(Some(s)) => State::Ready(Box::new(s)),
                 Some(None) => State::Failed,
                 None => {
-                    tracing::error!("Shader-Thread abgebrochen");
+                    tracing::error!("{}", t!("Shader thread aborted"));
                     State::Failed
                 }
             };

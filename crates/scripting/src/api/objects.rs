@@ -29,7 +29,7 @@ pub(super) fn insert(c: &mut Context<'_>, kind: InsertKind, name: Option<&str>, 
     let parent = parent.map(|p| node(c, p)).transpose()?;
     let position = Vec3::from(position.unwrap_or_default());
     if !position.is_finite() {
-        return Err(PyValueError::new_err("Position muss aus endlichen Zahlen bestehen"));
+        return Err(PyValueError::new_err("Position must consist of finite numbers"));
     }
     let selected = c.map.selection.nodes().to_vec();
     let id = c.map.insert_object(kind).map_err(err)?;
@@ -69,7 +69,7 @@ fn create_height_manipulator(path: std::path::PathBuf, name: Option<&str>, paren
         let parent = parent.map(|p| node(c, p)).transpose()?;
         let position = Vec3::from(position.unwrap_or_default());
         if !position.is_finite() {
-            return Err(PyValueError::new_err("Position muss aus endlichen Zahlen bestehen"));
+            return Err(PyValueError::new_err("Position must consist of finite numbers"));
         }
         let path = height_map_file(c, &path)?;
         let selected = c.map.selection.nodes().to_vec();
@@ -81,7 +81,7 @@ fn create_height_manipulator(path: std::path::PathBuf, name: Option<&str>, paren
 
 fn height_map_file(c: &Context<'_>, path: &std::path::Path) -> PyResult<std::path::PathBuf> {
     let file = c.map.resolve_path(&path.to_string_lossy());
-    if file.is_file() { Ok(file) } else { Err(PyValueError::new_err(format!("Datei nicht gefunden: {}", file.display()))) }
+    if file.is_file() { Ok(file) } else { Err(PyValueError::new_err(format!("File not found: {}", file.display()))) }
 }
 
 /// Höhen-Map eines Höhenmanipulators tauschen.
@@ -90,7 +90,7 @@ fn set_height_manipulator_file(n: usize, path: std::path::PathBuf) -> PyResult<(
     ctx(|c| {
         let id = node(c, n)?;
         if c.map.kind(id) != scene::NodeKind::HeightManipulator {
-            return Err(PyValueError::new_err(format!("{} ist kein Höhenmanipulator", c.map.name(id))));
+            return Err(PyValueError::new_err(format!("{} is not a height manipulator", c.map.name(id))));
         }
         let path = height_map_file(c, &path)?;
         c.map.set_height_map(id, &path).map_err(err)
@@ -111,12 +111,12 @@ fn group_nodes(nodes: Vec<usize>, name: &str) -> PyResult<usize> {
 #[pyfunction(name = "freezeTransforms")]
 #[pyo3(signature = (nodes, translation=true, rotation=true, scale=true, keepInstances=true))]
 #[allow(non_snake_case)]
-fn freeze_transforms(nodes: Vec<usize>, translation: bool, rotation: bool, scale: bool, keepInstances: bool) -> PyResult<Vec<(usize, &'static str)>> {
+fn freeze_transforms(nodes: Vec<usize>, translation: bool, rotation: bool, scale: bool, keepInstances: bool) -> PyResult<Vec<(usize, String)>> {
     ctx(|c| {
         let nodes = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?;
         let options = scene::freeze::FreezeOptions { translation, rotation, scale, keep_instances: keepInstances };
         let report = c.map.freeze_transforms(&nodes, options).map_err(err)?;
-        Ok(report.skipped.into_iter().map(|(n, reason)| (n.index(), reason)).collect())
+        Ok(report.skipped.into_iter().map(|(n, reason)| (n.index(), super::english(reason))).collect())
     })
 }
 
@@ -137,7 +137,7 @@ fn get_attributes(n: usize) -> PyResult<std::collections::HashMap<String, String
 fn field(c: &Context<'_>, id: NodeId, name: &str) -> PyResult<&'static FieldSpec> {
     let kind = c.map.kind(id);
     let spec = attributes::field(name).filter(|f| f.applies.matches(kind));
-    spec.ok_or_else(|| PyValueError::new_err(format!("{} hat keine Eigenschaft {name} (siehe getProperties)", c.map.tag(id))))
+    spec.ok_or_else(|| PyValueError::new_err(format!("{} has no property {name} (see getProperties)", c.map.tag(id))))
 }
 
 fn is_int(kind: FieldKind) -> bool {
@@ -158,13 +158,13 @@ fn to_json(spec: &FieldSpec, v: FieldValue) -> Value {
 
 fn from_json(spec: &FieldSpec, v: &Value) -> PyResult<FieldValue> {
     let expected = match spec.kind {
-        FieldKind::Bool { .. } => "True oder False".to_string(),
-        k if is_int(k) => "eine ganze Zahl".into(),
-        FieldKind::Num { .. } | FieldKind::NumAlways { .. } => "eine Zahl".into(),
-        FieldKind::Hex | FieldKind::HexDefault { .. } => "eine Bitmaske (0 bis 0xffffffff)".into(),
+        FieldKind::Bool { .. } => "True or False".to_string(),
+        k if is_int(k) => "an integer".into(),
+        FieldKind::Num { .. } | FieldKind::NumAlways { .. } => "a number".into(),
+        FieldKind::Hex | FieldKind::HexDefault { .. } => "a bit mask (0 to 0xffffffff)".into(),
         FieldKind::Text => "Text".into(),
         FieldKind::Choice { options, .. } => options.join(", "),
-        FieldKind::Color { .. } => "eine Farbe (r, g, b)".into(),
+        FieldKind::Color { .. } => "a color (r, g, b)".into(),
     };
     let value = match (spec.kind, v) {
         (_, Value::Null) => Some(FieldValue::Unset),
@@ -183,7 +183,7 @@ fn from_json(spec: &FieldSpec, v: &Value) -> PyResult<FieldValue> {
         }
         _ => None,
     };
-    value.ok_or_else(|| PyValueError::new_err(format!("{}: erwartet {expected}", spec.name)))
+    value.ok_or_else(|| PyValueError::new_err(format!("{}: expected {expected}", spec.name)))
 }
 
 /// Alle Eigenschaften, die es für den Node gibt, als dict (`None` = nicht gesetzt, kein Standardwert).
@@ -276,11 +276,11 @@ fn get_rigid_body(n: usize) -> PyResult<&'static str> {
 
 #[pyfunction(name = "setRigidBody")]
 fn set_rigid_body(n: usize, kind: &str) -> PyResult<()> {
-    let body = BODIES.iter().find(|b| b.0 == kind).ok_or_else(|| PyValueError::new_err("kind: none, static, dynamic oder kinematic"))?.1;
+    let body = BODIES.iter().find(|b| b.0 == kind).ok_or_else(|| PyValueError::new_err("kind: none, static, dynamic or kinematic"))?.1;
     ctx(|c| {
         let id = node(c, n)?;
         if !attributes::Applies::Group.matches(c.map.kind(id)) {
-            return Err(PyValueError::new_err(format!("{} kann kein Rigid Body sein", c.map.tag(id))));
+            return Err(PyValueError::new_err(format!("{} cannot be a rigid body", c.map.tag(id))));
         }
         c.map.set_rigid_body(id, body).map_err(err)
     })
@@ -350,7 +350,7 @@ fn set_user_attribute(n: usize, name: &str, value: Bound<'_, PyAny>, r#type: Opt
             Value::Number(v) if v.is_f64() => "float",
             Value::Number(_) => "integer",
             Value::String(_) => "string",
-            _ => return Err(PyValueError::new_err("Wert: Text, Zahl, True oder False")),
+            _ => return Err(PyValueError::new_err("Value: text, number, True or False")),
         };
         let old = c.map.user_attributes(id).into_iter().find(|a| a.name == name).map(|a| a.kind);
         let kind = r#type.or(old).unwrap_or_else(|| natural.into());
@@ -362,7 +362,7 @@ fn set_user_attribute(n: usize, name: &str, value: Bound<'_, PyAny>, r#type: Opt
             _ if !attributes::USER_ATTR_TYPES.contains(&kind.as_str()) => {
                 return Err(PyValueError::new_err(format!("type: {}", attributes::USER_ATTR_TYPES.join(", "))));
             }
-            _ => return Err(PyValueError::new_err(format!("{name}: Wert {value} passt nicht zum Typ {kind}"))),
+            _ => return Err(PyValueError::new_err(format!("{name}: value {value} does not match type {kind}"))),
         };
         c.map.set_user_attribute(id, name, &kind, &text).map_err(err)
     })
@@ -373,7 +373,7 @@ fn remove_user_attribute(n: usize, name: &str) -> PyResult<()> {
     ctx(|c| {
         let id = node(c, n)?;
         if !c.map.user_attributes(id).iter().any(|a| a.name == name) {
-            return Err(PyValueError::new_err(format!("{} hat kein Benutzerattribut {name}", c.map.name(id))));
+            return Err(PyValueError::new_err(format!("{} has no user attribute {name}", c.map.name(id))));
         }
         c.map.remove_user_attribute(id, name).map_err(err)
     })

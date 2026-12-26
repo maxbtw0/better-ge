@@ -42,7 +42,7 @@ fn create_nav_mesh(name: &str, target: Option<usize>, options: Option<Bound<'_, 
                     "terrainStep" => detail = v.extract()?,
                     "infoLayer" => layer = v.extract()?,
                     "infoChannels" => channels = v.extract()?,
-                    _ => return Err(PyValueError::new_err(format!("createNavMesh: unbekannte Option {other}"))),
+                    _ => return Err(PyValueError::new_err(format!("createNavMesh: unknown option {other}"))),
                 }
                 continue;
             }
@@ -52,11 +52,11 @@ fn create_nav_mesh(name: &str, target: Option<usize>, options: Option<Bound<'_, 
     ctx(|c| {
         let target = target.map(|t| node(c, t)).transpose()?;
         if target.is_some_and(|t| c.map.tag(t) != "NavigationMesh") {
-            return Err(PyValueError::new_err("createNavMesh: target ist kein NavigationMesh"));
+            return Err(PyValueError::new_err("createNavMesh: target is not a NavigationMesh"));
         }
         if let Some(nodes) = nodes {
             if nodes.is_empty() {
-                return Err(PyValueError::new_err("createNavMesh: nodes ist leer"));
+                return Err(PyValueError::new_err("createNavMesh: nodes is empty"));
             }
             s.roots = nodes.into_iter().map(|n| node(c, n)).collect::<PyResult<_>>()?;
         }
@@ -64,7 +64,7 @@ fn create_nav_mesh(name: &str, target: Option<usize>, options: Option<Bound<'_, 
         s.terrain = terrain.then_some(TerrainSource { step: detail.max(1), cull });
         let geometry = c.map.navmesh_geometry(&s, target).map_err(err)?;
         if let Some(l) = geometry.missing_layer {
-            return Err(PyValueError::new_err(format!("createNavMesh: Info-Layer {l} fehlt")));
+            return Err(PyValueError::new_err(format!("createNavMesh: info layer {l} missing")));
         }
         let built = geometry.build(&p).map_err(err)?;
         c.map.set_navmesh(target, name, &p, &built).map(|n| n.index()).map_err(err)

@@ -14,7 +14,7 @@ fn get_field_points(n: usize) -> PyResult<Vec<V3>> {
     ctx(|c| {
         let id = node(c, n)?;
         let set = c.map.field_set();
-        let field = c.map.field_of(id).and_then(|f| set.by_node(f)).ok_or_else(|| PyValueError::new_err(format!("{} ist kein Feld", c.map.name(id))))?;
+        let field = c.map.field_of(id).and_then(|f| set.by_node(f)).ok_or_else(|| PyValueError::new_err(format!("{} is not a field", c.map.name(id))))?;
         Ok(field.points.iter().map(|p| v3(p.world)).collect())
     })
 }

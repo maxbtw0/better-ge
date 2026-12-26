@@ -169,7 +169,7 @@ pub(super) fn write(meshes: &[Mesh], out: &mut impl Write) -> Result<()> {
         0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b,
     ]);
     if f.0.len() > u32::MAX as usize {
-        return Err("FBX größer als 4 GiB".into());
+        return Err(t!("FBX larger than 4 GiB").into());
     }
     out.write_all(&f.0)?;
     Ok(())

@@ -335,9 +335,9 @@ fn random_rotation_only_changes_chosen_axes_on_the_grid() {
         .unwrap();
     }
     map.selection.set(nodes.to_vec());
-    set(&mut map, T, "Raster", 90.0, None);
+    set(&mut map, T, "Step", 90.0, None);
     for _ in 0..5 {
-        assert_eq!(click(&mut map, T, "Zufällig drehen"), ["2 Objekt(e) zufällig um Y gedreht"]);
+        assert_eq!(click(&mut map, T, "Rotate randomly"), ["2 object(s) rotated randomly around Y"]);
         for &n in &nodes {
             let r = map.local_transform(n).rotation_deg;
             assert_eq!((r.x, r.z), (10.0, 20.0));
@@ -345,7 +345,7 @@ fn random_rotation_only_changes_chosen_axes_on_the_grid() {
         }
     }
     set(&mut map, T, "Y", 0.0, None);
-    assert_eq!(click(&mut map, T, "Zufällig drehen"), ["Bitte mindestens eine Achse wählen."]);
+    assert_eq!(click(&mut map, T, "Rotate randomly"), ["Please choose at least one axis."]);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn clip_distances_are_checked_and_set() {
 
     run_ok(&mut map, &builtin("Clip Distances"), None);
     const T: &str = "Clip Distances";
-    assert_eq!(click(&mut map, T, "Prüfen"), ["1 Shape(s) mit zu hoher Clipdistanz."]);
+    assert_eq!(click(&mut map, T, "Check"), ["1 shape(s) with a clip distance that is too high."]);
     assert!(!map.can_undo(), "Trockenlauf ändert nichts");
     let text = with_windows(|ws| {
         ws.iter().find(|w| w.title == T).unwrap().widgets.iter().find_map(|x| match &x.kind {
@@ -380,11 +380,11 @@ fn clip_distances_are_checked_and_set() {
     })
     .unwrap();
     assert!(text.contains("CD 1000000 -> 100 'big' (2>) BB radius 0.866"), "{text}");
-    click(&mut map, T, "Gefundene auswählen");
+    click(&mut map, T, "Select found");
     assert_eq!(map.selection.nodes(), [id(&map, "big")]);
 
-    set(&mut map, T, "Ignorierte protokollieren", 1.0, None);
-    click(&mut map, T, "Prüfen");
+    set(&mut map, T, "Log ignored nodes", 1.0, None);
+    click(&mut map, T, "Check");
     let text = with_windows(|ws| {
         ws.iter().find(|w| w.title == T).unwrap().widgets.iter().find_map(|x| match &x.kind {
             WidgetKind::TextArea { value, .. } => Some(value.clone()),
@@ -397,7 +397,7 @@ fn clip_distances_are_checked_and_set() {
     }
     assert!(!text.contains("hiddenShape"), "unsichtbare Nodes werden gar nicht betrachtet");
 
-    assert_eq!(click(&mut map, T, "Anpassen"), ["1 Clipdistanz(en) angepasst."]);
+    assert_eq!(click(&mut map, T, "Adjust"), ["1 clip distance(s) adjusted."]);
     assert_eq!(map.attr(id(&map, "big"), "clipDistance").as_deref(), Some("100"));
     assert_eq!(map.attr(id(&map, "ok"), "clipDistance").as_deref(), Some("80"));
     assert!(map.undo());
@@ -406,19 +406,19 @@ fn clip_distances_are_checked_and_set() {
     // Fester Wert für die Auswahl, mit und ohne Kinder
     let mut map = doc();
     map.selection.set(vec![id(&map, "root")]);
-    assert_eq!(click(&mut map, T, "Auf Auswahl setzen"), ["Clipdistanz 600 m: 4 von 4 Node(s) geändert"]);
+    assert_eq!(click(&mut map, T, "Set on selection"), ["Clip distance 600 m: 4 of 4 node(s) changed"]);
     for n in ["root", "hidden", "deep", "clip"] {
         assert_eq!(map.attr(id(&map, n), "clipDistance").as_deref(), Some("600"), "{n}");
     }
     assert_eq!(map.undo_label(), Some(T));
     assert!(map.undo());
-    set(&mut map, T, "Auch für alle Kinder", 0.0, None);
-    set(&mut map, T, "Clipdistanz (m)", 250.0, None);
-    assert_eq!(click(&mut map, T, "Auf Auswahl setzen"), ["Clipdistanz 250 m: 1 von 1 Node(s) geändert"]);
+    set(&mut map, T, "Also for all children", 0.0, None);
+    set(&mut map, T, "Clip distance (m)", 250.0, None);
+    assert_eq!(click(&mut map, T, "Set on selection"), ["Clip distance 250 m: 1 of 1 node(s) changed"]);
     assert_eq!(map.attr(id(&map, "root"), "clipDistance").as_deref(), Some("250"));
     assert_eq!(map.attr(id(&map, "clip"), "clipDistance").as_deref(), Some("50"));
-    set(&mut map, T, "Clipdistanz (m)", 1_000_000.0, None);
-    click(&mut map, T, "Auf Auswahl setzen");
+    set(&mut map, T, "Clip distance (m)", 1_000_000.0, None);
+    click(&mut map, T, "Set on selection");
     assert_eq!(map.attr(id(&map, "root"), "clipDistance"), None, "Standard entfernt das Attribut");
 }
 
@@ -469,29 +469,29 @@ fn array_tool_works_like_blenders_array_modifier() {
     // Standard wie Blender: relativer Versatz X = 1 Objektgröße, hier 5 Stück inkl. Original.
     let xs = |map: &MapDocument| copies(map, "pole").iter().map(|&n| world_pos(map, n).x.round() as i32).collect::<Vec<_>>();
     assert_eq!(xs(&map), [0, 1, 2, 3, 4]);
-    assert_eq!(label_text(T, "Vorschau"), "Vorschau: 4 Kopie(n)");
+    assert_eq!(label_text(T, "Preview"), "Preview: 4 copies");
     assert_eq!(map.selection.nodes(), [src], "Quelle bleibt ausgewählt");
 
     // Live-Vorschau: Änderungen ersetzen die Vorschau.
-    set(&mut map, T, "Anzahl (mit Original)", 3.0, terrain);
+    set(&mut map, T, "Count (with original)", 3.0, terrain);
     assert_eq!(xs(&map), [0, 1, 2]);
-    set(&mut map, T, "Konstanter Versatz (m)", 1.0, terrain);
+    set(&mut map, T, "Constant offset (m)", 1.0, terrain);
     set(&mut map, T, "Z", 2.0, terrain); // erstes „Z“ = konstanter Versatz
     let p = copies(&map, "pole").iter().map(|&n| world_pos(&map, n)).collect::<Vec<_>>();
     assert!((p[2] - Vec3::new(2.0, 0.0, 4.0)).length() < 1e-4, "{p:?}");
 
     // Länge einpassen: Schritt √5 m, 10 m Länge → 4 Schritte + Original.
-    set(&mut map, T, "Modus", 1.0, terrain);
-    set(&mut map, T, "Länge (m)", 10.0, terrain);
+    set(&mut map, T, "Mode", 1.0, terrain);
+    set(&mut map, T, "Length (m)", 10.0, terrain);
     assert_eq!(copies(&map, "pole").len(), 5);
-    set(&mut map, T, "Modus", 0.0, terrain);
+    set(&mut map, T, "Mode", 0.0, terrain);
 
     // Rotation pro Schritt: 4 × 90° um Y mit 2 m konstantem Versatz in X → Quadrat, die Kopien drehen mit.
-    set(&mut map, T, "Relativer Versatz (× Objektgröße)", 0.0, terrain);
+    set(&mut map, T, "Relative offset (× object size)", 0.0, terrain);
     set(&mut map, T, "Z", 0.0, terrain);
     set(&mut map, T, "X", 2.0, terrain);
     set(&mut map, T, "Y °", 90.0, terrain);
-    set(&mut map, T, "Anzahl (mit Original)", 4.0, terrain);
+    set(&mut map, T, "Count (with original)", 4.0, terrain);
     let nodes = copies(&map, "pole");
     let p: Vec<Vec3> = nodes.iter().map(|&n| world_pos(&map, n)).collect();
     let want = [Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, -2.0), Vec3::new(0.0, 0.0, -2.0)];
@@ -501,7 +501,7 @@ fn array_tool_works_like_blenders_array_modifier() {
     assert!((map.local_transform(nodes[3]).rotation_deg.y.abs() - 90.0).abs() < 1e-3);
 
     // Auf Terrain setzen.
-    set(&mut map, T, "Auf Terrain setzen", 1.0, terrain);
+    set(&mut map, T, "Place on terrain", 1.0, terrain);
     for &n in &copies(&map, "pole")[1..] {
         let w = world_pos(&map, n);
         assert!((w.y - 0.5 * w.x).abs() < 1e-4, "{w}");
@@ -509,7 +509,7 @@ fn array_tool_works_like_blenders_array_modifier() {
     assert_eq!(world_pos(&map, src), Vec3::ZERO, "Original bleibt");
 
     // Gruppe.
-    set(&mut map, T, "In Gruppe zusammenfassen", 1.0, terrain);
+    set(&mut map, T, "Collect in a group", 1.0, terrain);
     let group = id(&map, "pole_array");
     assert_eq!(map.children(group).len(), 3);
     assert_eq!(copies(&map, "pole").len(), 4);
@@ -518,7 +518,7 @@ fn array_tool_works_like_blenders_array_modifier() {
     assert!(map.undo());
     assert!(map.find_by_name("pole_array").is_none());
     assert_eq!(copies(&map, "pole").len(), 4);
-    set(&mut map, T, "Anzahl (mit Original)", 2.0, terrain);
+    set(&mut map, T, "Count (with original)", 2.0, terrain);
     assert_eq!(copies(&map, "pole").len(), 2);
 
     // Live-Ziehen: die vorhandenen Kopien wandern mit (keine neuen Nodes), das ganze Ziehen ist ein Undo-Schritt.
@@ -543,22 +543,22 @@ fn array_tool_works_like_blenders_array_modifier() {
     assert!(map.redo());
 
     // Anwenden behält die Kopien; das Fenster bleibt offen und wartet auf eine neue Quelle.
-    assert_eq!(click(&mut map, T, "Anwenden"), ["Array angewendet: 1 Kopie(n)"]);
+    assert_eq!(click(&mut map, T, "Apply"), ["Array applied: 1 copies"]);
     assert!(is_open(T));
-    assert_eq!(label_text(T, "Quelle"), "Quelle: –");
-    set(&mut map, T, "Anzahl (mit Original)", 3.0, terrain);
+    assert_eq!(label_text(T, "Source"), "Source: –");
+    set(&mut map, T, "Count (with original)", 3.0, terrain);
     assert_eq!(copies(&map, "pole").len(), 2, "ohne Quelle entsteht nichts");
     map.selection.set(vec![src]);
-    click(&mut map, T, "Auswahl übernehmen");
+    click(&mut map, T, "Use selection");
     assert_eq!(copies(&map, "pole").len(), 4, "neues Array neben dem angewendeten");
 
     // Schließen und das X entfernen eine nicht angewendete Vorschau (gleicher Test: Fensterzustand ist prozessweit).
-    click(&mut map, T, "Schließen");
+    click(&mut map, T, "Close");
     assert!(!is_open(T));
     assert_eq!(copies(&map, "pole").len(), 2);
     run_ok(&mut map, &builtin("Array Tool"), terrain);
     assert_eq!(copies(&map, "pole").len(), 6);
-    let (window, _) = by_text(T, "Anwenden");
+    let (window, _) = by_text(T, "Apply");
     fire(&mut map, UiEvent::Closed { window }, terrain);
     assert_eq!(copies(&map, "pole").len(), 2);
 }

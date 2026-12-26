@@ -362,7 +362,7 @@ pub fn draw_input(
     let pressed = |command| keys.is_some_and(|keys| ui.input(|i| keys.pressed(i, command)));
     if pressed(Command::FieldCancel) {
         st.draw = None;
-        tracing::info!("Feld zeichnen abgebrochen");
+        tracing::info!("{}", t!("Drawing field cancelled"));
         return true;
     }
     if pressed(Command::FieldRemovePoint) {
@@ -378,7 +378,7 @@ pub fn draw_input(
                 d.points.push(p);
             }
         } else if terrain.is_none() {
-            tracing::warn!("Feld zeichnen: kein Terrain geladen");
+            tracing::warn!("{}", t!("Draw field: no terrain loaded"));
         }
     }
     if finish {
@@ -389,15 +389,15 @@ pub fn draw_input(
         }
         st.draw = None;
         if pts.len() < 3 {
-            tracing::warn!("Feld zeichnen: mindestens 3 Punkte nötig");
+            tracing::warn!("{}", t!("Draw field: at least 3 points needed"));
             return true;
         }
         match create_drawn_field(o, &pts) {
             Ok(node) => {
                 st.created = Some(node);
-                tracing::info!(success = true, "Feld \"{}\" erstellt ({} Punkte)", o.map.name(node), pts.len());
+                tracing::info!(success = true, "{}", t!("Field \"{}\" created ({} points)", o.map.name(node), pts.len()));
             }
-            Err(e) => tracing::error!("Feld erstellen: {e}"),
+            Err(e) => tracing::error!("{}", t!("Create field: {e}")),
         }
     }
     true

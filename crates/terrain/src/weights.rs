@@ -77,9 +77,9 @@ pub struct PackedWeights {
 /// Zielgröße = größte vorhandene Map; andere Größen werden per nächstem Nachbarn skaliert.
 pub fn pack_weights(maps: &[Option<Grid<u8>>]) -> Result<PackedWeights> {
     if maps.len() > MAX_LAYERS {
-        return Err(Error::Invalid(format!("{} Layer, höchstens {MAX_LAYERS}", maps.len())));
+        return Err(Error::Invalid(t!("{} layers, at most {MAX_LAYERS}", maps.len())));
     }
-    let (width, height) = maps.iter().flatten().map(|g| (g.width, g.height)).max_by_key(|&(w, h)| w * h).ok_or_else(|| Error::Invalid("keine Weight-Map vorhanden".into()))?;
+    let (width, height) = maps.iter().flatten().map(|g| (g.width, g.height)).max_by_key(|&(w, h)| w * h).ok_or_else(|| Error::Invalid(t!("no weight map exists").into()))?;
     let mut packer = WeightPacker::new(width, height, maps.len())?;
     packer.push(maps)?;
     packer.finish()
@@ -97,9 +97,9 @@ pub struct WeightPacker {
 impl WeightPacker {
     pub fn new(width: usize, height: usize, layers: usize) -> Result<Self> {
         if layers > MAX_LAYERS || width == 0 || height == 0 {
-            return Err(Error::Invalid("Ungültige Layerzahl oder Kartengröße".into()));
+            return Err(Error::Invalid(t!("Invalid number of layers or map size").into()));
         }
-        let n = width.checked_mul(height).ok_or_else(|| Error::Invalid("Weight-Map zu groß".into()))?;
+        let n = width.checked_mul(height).ok_or_else(|| Error::Invalid(t!("Weight map too large").into()))?;
         Ok(Self {
             packed: PackedWeights {
                 width, height, indices: vec![[0; SLOTS]; n], weights: vec![[0; SLOTS]; n],
@@ -114,7 +114,7 @@ impl WeightPacker {
         let first = self.next;
         let p = &mut self.packed;
         let (width, height, layers) = (p.width, p.height, p.stats.coverage.len());
-        if maps.len() > layers - first { return Err(Error::Invalid("Zu viele Layer".into())); }
+        if maps.len() > layers - first { return Err(Error::Invalid(t!("Too many layers").into())); }
         for (i, g) in maps.iter().enumerate() {
             if g.as_ref().is_some_and(|g| (g.width, g.height) != (width, height)) {
                 p.stats.resampled.push(first + i);
@@ -187,7 +187,7 @@ impl WeightPacker {
 
     pub fn finish(self) -> Result<PackedWeights> {
         if self.next != self.packed.stats.coverage.len() {
-            return Err(Error::Invalid("Unvollständige Weight-Maps".into()));
+            return Err(Error::Invalid(t!("Incomplete weight maps").into()));
         }
         Ok(self.packed)
     }

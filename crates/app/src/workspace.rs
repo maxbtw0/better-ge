@@ -68,8 +68,8 @@ impl WindowCategory {
     pub fn label(self) -> &'static str {
         match self {
             WindowCategory::Map => "Map",
-            WindowCategory::Vehicle => "Fahrzeug",
-            WindowCategory::Building => "Gebäude",
+            WindowCategory::Vehicle => t!("Vehicle"),
+            WindowCategory::Building => t!("Building"),
         }
     }
 
@@ -110,30 +110,30 @@ impl Tab {
 
     pub fn title(self) -> &'static str {
         match self {
-            Tab::Viewport => "Viewport",
-            Tab::Scenegraph => "Scenegraph",
-            Tab::Console => "Log",
-            Tab::PythonConsole => "Python-Konsole",
-            Tab::Attributes => "Attributes",
+            Tab::Viewport => t!("Viewport"),
+            Tab::Scenegraph => t!("Scenegraph"),
+            Tab::Console => t!("Log"),
+            Tab::PythonConsole => t!("Python console"),
+            Tab::Attributes => t!("Attributes"),
             Tab::Material => "Material",
-            Tab::MaterialList => "Materialliste",
-            Tab::FieldToolkit => "Field Toolkit",
-            Tab::RoadToolkit => "Road Toolkit",
-            Tab::VehicleToolkit => "Config-Preview",
-            Tab::PlaceableToolkit => "Placeable Toolkit",
-            Tab::TerrainBrushes => "Terrain Brushes",
-            Tab::GroundTextures => "Ground Textures",
-            Tab::FoliageLayers => "Foliage Layers",
-            Tab::AssetBrowser => "Asset Browser",
-            Tab::ModData => "Mod-Daten",
-            Tab::Animation => "Animation",
-            Tab::Icons => "Icons",
-            Tab::MeshViewer => "Mesh-Viewer",
-            Tab::MapCheck => "Map-Prüfung",
-            Tab::MapPlaceables => "Placeables der Map",
-            Tab::Environment => "Umgebung",
-            Tab::Placement => "Prozedurale Platzierung",
-            Tab::ScriptEditor => "Script Editor",
+            Tab::MaterialList => t!("Material list"),
+            Tab::FieldToolkit => t!("Field Toolkit"),
+            Tab::RoadToolkit => t!("Road Toolkit"),
+            Tab::VehicleToolkit => t!("Config preview"),
+            Tab::PlaceableToolkit => t!("Placeable Toolkit"),
+            Tab::TerrainBrushes => t!("Terrain Brushes"),
+            Tab::GroundTextures => t!("Ground Textures"),
+            Tab::FoliageLayers => t!("Foliage Layers"),
+            Tab::AssetBrowser => t!("Asset Browser"),
+            Tab::ModData => t!("Mod data"),
+            Tab::Animation => t!("Animation"),
+            Tab::Icons => t!("Icons"),
+            Tab::MeshViewer => t!("Mesh viewer"),
+            Tab::MapCheck => t!("Map check"),
+            Tab::MapPlaceables => t!("Map placeables"),
+            Tab::Environment => t!("Environment"),
+            Tab::Placement => t!("Procedural Placement"),
+            Tab::ScriptEditor => t!("Script Editor"),
         }
     }
 
@@ -241,7 +241,7 @@ pub enum DropTarget {
 /// Legt einen Tab in einen Dock-Bereich: in `leaf` (bzw. mit `split` daneben), sonst den fokussierten oder ersten Bereich.
 fn insert_into(dock: &mut DockState<Tab>, tab: Tab, leaf: Option<NodePath>, split: Option<Split>) {
     if dock.main_surface().is_empty() {
-        *dock = with_german_translations(DockState::new(vec![tab]));
+        *dock = with_translations(DockState::new(vec![tab]));
         return;
     }
     match leaf.filter(|p| dock.leaf(*p).is_ok()) {
@@ -268,11 +268,24 @@ pub enum Preset {
 impl Preset {
     pub const ALL: [Preset; 2] = [Preset::Map, Preset::Vehicle];
 
+    /// Name in den Einstellungen, unabhängig von der Sprache.
     pub fn name(self) -> &'static str {
         match self {
             Preset::Map => "Map",
-            Preset::Vehicle => "Fahrzeug",
+            Preset::Vehicle => "Vehicle",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Map => t!("Map"),
+            Preset::Vehicle => t!("Vehicle"),
+        }
+    }
+
+    /// Preset zu einem gespeicherten Namen; „Fahrzeug“ steht in Einstellungen vor der Sprachauswahl.
+    pub fn by_name(name: &str) -> Option<Preset> {
+        Self::ALL.into_iter().find(|p| p.name() == name || p.label() == name || (*p == Preset::Vehicle && name == "Fahrzeug"))
     }
 
     pub fn layout(self) -> WorkspaceLayout {
@@ -297,18 +310,18 @@ impl Preset {
                 d
             }
         };
-        WorkspaceLayout { dock: with_german_translations(dock), os_windows: Vec::new(), closed: Vec::new() }
+        WorkspaceLayout { dock: with_translations(dock), os_windows: Vec::new(), closed: Vec::new() }
     }
 }
 
-/// Deutsche Texte für die egui_dock-Kontextmenüs.
-pub fn with_german_translations(mut dock: DockState<Tab>) -> DockState<Tab> {
+/// Texte der egui_dock-Kontextmenüs in der Sprache der Oberfläche.
+pub fn with_translations(mut dock: DockState<Tab>) -> DockState<Tab> {
     let t = &mut dock.translations;
-    t.tab_context_menu.close_button = "Schließen".into();
-    t.tab_context_menu.eject_button = "Als schwebendes Fenster lösen".into();
-    t.leaf.close_button_disabled_tooltip = "Enthält Fenster, die nicht geschlossen werden können".into();
-    t.leaf.close_all_button = "Alle schließen".into();
-    t.leaf.minimize_button = "Minimieren".into();
+    t.tab_context_menu.close_button = t!("Close").into();
+    t.tab_context_menu.eject_button = t!("Detach as floating window").into();
+    t.leaf.close_button_disabled_tooltip = t!("Contains windows that cannot be closed").into();
+    t.leaf.close_all_button = t!("Close all").into();
+    t.leaf.minimize_button = t!("Minimize").into();
     dock
 }
 
@@ -320,6 +333,13 @@ pub enum TabLocation {
 }
 
 impl WorkspaceLayout {
+    /// Nach einem Sprachwechsel: Die Kontextmenüs der Docks merken sich ihre Texte.
+    pub fn translate(&mut self) {
+        for dock in std::iter::once(&mut self.dock).chain(self.os_windows.iter_mut().map(|w| &mut w.dock)) {
+            *dock = with_translations(std::mem::replace(dock, DockState::new(vec![])));
+        }
+    }
+
     pub fn locate(&self, tab: Tab) -> Option<TabLocation> {
         if self.dock.find_tab(&tab).is_some() {
             return Some(TabLocation::Main);
@@ -470,7 +490,7 @@ impl WorkspaceLayout {
 
     fn push_window(&mut self, tabs: Vec<Tab>, pos: Option<[f32; 2]>, size: [f32; 2], origin_node: Option<usize>) -> u64 {
         let id = self.os_windows.iter().map(|w| w.id).max().map_or(1, |m| m + 1);
-        self.os_windows.push(OsWindowLayout { id, dock: with_german_translations(DockState::new(tabs)), pos, size, origin_node });
+        self.os_windows.push(OsWindowLayout { id, dock: with_translations(DockState::new(tabs)), pos, size, origin_node });
         id
     }
 
@@ -576,9 +596,9 @@ impl WorkspaceLayout {
             seen.extend(w.dock.iter_all_tabs().map(|(_, t)| *t));
         }
         self.os_windows.retain(|w| w.dock.iter_all_tabs().next().is_some());
-        self.dock = with_german_translations(std::mem::replace(&mut self.dock, DockState::new(vec![])));
+        self.dock = with_translations(std::mem::replace(&mut self.dock, DockState::new(vec![])));
         for w in &mut self.os_windows {
-            w.dock = with_german_translations(std::mem::replace(&mut w.dock, DockState::new(vec![])));
+            w.dock = with_translations(std::mem::replace(&mut w.dock, DockState::new(vec![])));
         }
     }
 }
@@ -759,7 +779,7 @@ mod tests {
         assert_eq!(WindowCategory::Map.tabs(), vec![Tab::FieldToolkit, Tab::RoadToolkit, Tab::TerrainBrushes, Tab::Placement, Tab::GroundTextures, Tab::FoliageLayers, Tab::Environment, Tab::MapCheck, Tab::MapPlaceables], "Ground Textures unter Fenster → Map");
         assert_eq!(WindowCategory::Vehicle.tabs(), vec![Tab::VehicleToolkit]);
         assert_eq!(WindowCategory::Building.tabs(), vec![Tab::PlaceableToolkit, Tab::MapPlaceables], "Placeable Toolkit unter Fenster → Gebäude, Placeables der Map unter beiden");
-        assert_eq!(Tab::VehicleToolkit.title(), "Config-Preview");
+        assert_eq!(Tab::VehicleToolkit.title(), "Config preview");
         let mut l = Preset::Map.layout();
         l.toggle(Tab::TerrainBrushes);
         assert_eq!(l.locate(Tab::TerrainBrushes), Some(TabLocation::Main));

@@ -12,7 +12,7 @@ use scene::NodeId;
 
 const SIZE: egui::Vec2 = egui::vec2(420.0, 446.0);
 
-const HINT: &str = "Ziele im Viewport oder Scenegraph anklicken, Esc beendet.";
+const HINT: &str = i18n::tn!("Click targets in the viewport or scenegraph, Esc ends.");
 
 fn pick_id() -> egui::Id {
     egui::Id::new("transfer-pick")
@@ -49,14 +49,14 @@ impl Tool {
             return;
         }
         if self.groups == Groups::NONE {
-            self.message.fail("Bitte mindestens eine Gruppe ankreuzen");
+            self.message.fail(t!("Please check at least one group"));
             return;
         }
         let name = map.name(self.source);
         match map.transfer_attributes(self.source, targets, self.groups) {
-            Ok(r) if r.applied == 0 => self.message.fail(format!("Von „{name}“ passt nichts auf diese(s) {} Objekt(e)", r.targets)),
-            Ok(r) => self.message.ok(format!("Attribute von „{name}“ auf {r}")),
-            Err(e) => self.message.fail(format!("Attribute übertragen: {e}")),
+            Ok(r) if r.applied == 0 => self.message.fail(t!("Nothing of “{name}” fits these {} object(s)", r.targets)),
+            Ok(r) => self.message.ok(t!("Attributes of “{name}” to {r}")),
+            Err(e) => self.message.fail(t!("Transfer attributes: {e}")),
         }
     }
 
@@ -78,17 +78,17 @@ impl Tool {
         let (mut close, mut apply) = (false, false);
         let mut pos = self.pos.take();
         let size = SIZE * (theme.font_size / 13.0).max(1.0);
-        let (_, dismissed) = dialog(ctx, "attribute-transfer", "Attribute übertragen", size, &mut pos, Kind::Floating, theme, |ui| {
+        let (_, dismissed) = dialog(ctx, "attribute-transfer", t!("Transfer attributes"), size, &mut pos, Kind::Floating, theme, |ui| {
             egui::Panel::bottom("attribute-transfer-footer").frame(bar(theme)).show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let count = self.targets(map).len();
-                    let button = theme.primary_button("Auf Auswahl anwenden").min_size(egui::vec2(FOOTER_BUTTON, 0.0));
+                    let button = theme.primary_button(t!("Apply to selection")).min_size(egui::vec2(FOOTER_BUTTON, 0.0));
                     apply = ui
                         .add_enabled(count > 0 && self.groups != Groups::NONE, button)
-                        .on_hover_text(format!("{count} ausgewählte(s) Objekt(e), die Quelle zählt nicht mit"))
-                        .on_disabled_hover_text("Außer der Quelle ist nichts ausgewählt")
+                        .on_hover_text(t!("{count} selected object(s), the source does not count"))
+                        .on_disabled_hover_text(t!("Nothing but the source is selected"))
                         .clicked();
-                    close = ui.add(egui::Button::new("Schließen").min_size(egui::vec2(FOOTER_BUTTON, 0.0))).clicked();
+                    close = ui.add(egui::Button::new(t!("Close")).min_size(egui::vec2(FOOTER_BUTTON, 0.0))).clicked();
                 });
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -105,11 +105,11 @@ impl Tool {
 
     fn content(&mut self, ui: &mut egui::Ui, map: &MapDocument, theme: &crate::theme::Theme) {
         ui.spacing_mut().item_spacing.y = 8.0;
-        group(ui, theme, "Quelle", |ui| {
+        group(ui, theme, t!("Source"), |ui| {
             ui.horizontal(|ui| {
                 let primary = map.selection.primary().filter(|&n| n != self.source && map.is_node(n));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add_enabled(primary.is_some(), egui::Button::new("Aktives Objekt")).on_hover_text("Das zuletzt ausgewählte Objekt wird zur Quelle");
+                    let r = ui.add_enabled(primary.is_some(), egui::Button::new(t!("Active object"))).on_hover_text(t!("The last selected object becomes the source"));
                     if let Some(n) = primary.filter(|_| r.clicked()) {
                         self.source = n;
                         self.message = Message::default();
@@ -120,26 +120,26 @@ impl Tool {
                 });
             });
         });
-        group(ui, theme, "Übertragen", |ui| {
+        group(ui, theme, t!("Transfer"), |ui| {
             for g in Group::ALL {
                 let has = map.transferable(self.source, g);
-                ui.add_enabled(has, egui::Checkbox::new(self.groups.get_mut(g), g.label())).on_hover_text(hint(g)).on_disabled_hover_text("Die Quelle hat das nicht");
+                ui.add_enabled(has, egui::Checkbox::new(self.groups.get_mut(g), g.label())).on_hover_text(hint(g)).on_disabled_hover_text(t!("The source does not have this"));
             }
         });
         // umbrechen statt kürzen: Am Ende steht, was übersprungen wurde
-        let (ok, text) = self.message.0.as_ref().map_or((true, HINT), |(ok, text)| (*ok, text));
+        let (ok, text) = self.message.0.as_ref().map_or((true, i18n::tr(HINT)), |(ok, text)| (*ok, text));
         ui.label(RichText::new(text).small().color(if ok { theme.text_weak.c() } else { theme.error.c() }));
     }
 }
 
 fn hint(g: Group) -> &'static str {
     match g {
-        Group::Visibility => "Auch Objektmaske und Sichtbarkeitsbedingungen (Uhrzeit, Jahreszeit, Wetter)",
-        Group::RigidBody => "Typ, Kollisionsfilter, Reibung, Dichte … Hat die Quelle keinen Rigid Body, verliert ihn auch das Ziel.",
-        Group::Shape => "Schatten, doppelseitig, Decal, Occluder …",
-        Group::Material => "Alle Slots nach ihrer Nummer, samt Shader-Parametern des Objekts. Hat das Ziel mehr Slots, behalten die übrigen ihr Material.",
-        Group::UserAttributes => "Gleichnamige werden überschrieben, zusätzliche des Ziels bleiben",
-        Group::Transform => "Position, Drehung und Skalierung relativ zur jeweiligen Gruppe",
+        Group::Visibility => t!("Also object mask and visibility conditions (time, season, weather)"),
+        Group::RigidBody => t!("Type, collision filter, friction, density … If the source has no rigid body, the target loses it too."),
+        Group::Shape => t!("Shadows, double sided, decal, occluder …"),
+        Group::Material => t!("All slots by number, including the shader parameters of the object. If the target has more slots, the remaining ones keep their material."),
+        Group::UserAttributes => t!("Those with the same name are overwritten, additional ones of the target stay"),
+        Group::Transform => t!("Position, rotation and scale relative to the respective group"),
     }
 }
 
@@ -193,7 +193,7 @@ impl BetterGeApp {
         let name = o.map.name(q.source);
         match q.step(picked, clicked, escape) {
             Step::Wait => {
-                let text = format!("Material von „{name}“ kopieren: Zielobjekt anklicken · {} oder Klick daneben bricht ab", keys.text(Command::GizmoCancel));
+                let text = t!("Copy material of “{name}”: click target object · {} or a click next to it cancels", keys.text(Command::GizmoCancel));
                 let theme = &self.panels.theme;
                 egui::Area::new(egui::Id::new("quick-copy")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_TOP, [0.0, 84.0]).interactable(false).show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5, theme.accent.c())).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
@@ -202,11 +202,11 @@ impl BetterGeApp {
                 });
                 return;
             }
-            Step::Cancel => tracing::info!("Material kopieren abgebrochen"),
+            Step::Cancel => tracing::info!("{}", t!("Copy material cancelled")),
             Step::Copy(target) => match o.map.transfer_attributes(q.source, &[target], Groups { material: true, ..Groups::NONE }) {
-                Ok(r) if r.applied == 0 => tracing::error!("Material von „{name}“ passt nicht auf „{}“", o.map.name(target)),
-                Ok(_) => tracing::info!(success = true, "Material von „{name}“ auf „{}“ kopiert", o.map.name(target)),
-                Err(e) => tracing::error!("Material kopieren: {e}"),
+                Ok(r) if r.applied == 0 => tracing::error!("{}", t!("Material of “{name}” does not fit “{}”", o.map.name(target))),
+                Ok(_) => tracing::info!(success = true, "{}", t!("Material of “{name}” copied to “{}”", o.map.name(target))),
+                Err(e) => tracing::error!("{}", t!("Copy material: {e}")),
             },
         }
         self.quick_copy = None;
@@ -238,7 +238,7 @@ impl BetterGeApp {
         self.run_quick_copy(ctx, picked);
         let (Some(t), Some(o)) = (&mut self.transfer, &mut self.panels.open) else { return };
         if !o.map.is_node(t.source) {
-            tracing::info!("Attribute übertragen beendet: Die Quelle gibt es nicht mehr");
+            tracing::info!("{}", t!("Transfer attributes ended: the source no longer exists"));
             self.transfer = None;
             return;
         }
@@ -331,14 +331,14 @@ mod tests {
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx);
         // längste Meldung: jede Gruppe übersprungen
-        t.message.ok(format!("Attribute von „Kugel“ auf {}", scene::attribute_transfer::TransferReport {
+        t.message.ok(format!("Attributes of “Kugel” to {}", scene::attribute_transfer::TransferReport {
             targets: 100, applied: 90, skipped: Group::ALL.map(|g| (g, 10)).to_vec(), kept_slots: 12,
         }));
         let mut visible = false;
         let mut run = |events: Vec<egui::Event>| {
             let (mut keep, screen) = (true, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
             let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| keep = t.show(ui.ctx(), &mut map, &theme));
-            visible = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Attribute von") && s.clip_rect.contains_rect(t.visual_bounding_rect())));
+            visible = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Attributes of") && s.clip_rect.contains_rect(t.visual_bounding_rect())));
             keep
         };
         assert!((0..3).all(|_| run(vec![])));

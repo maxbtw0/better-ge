@@ -27,9 +27,9 @@ enum Kind {
 impl Kind {
     fn label(self) -> &'static str {
         match self {
-            Self::Building => "Gebäude",
-            Self::Vehicle => "Fahrzeug",
-            Self::Map => "Karte",
+            Self::Building => t!("Building"),
+            Self::Vehicle => t!("Vehicle"),
+            Self::Map => t!("Map"),
         }
     }
 }
@@ -99,7 +99,7 @@ fn read(file: &Path) -> Result<Document> {
 fn reference(root: &Path, file: &Path, name: &str) -> Result<PathBuf> {
     local(root, name).or_else(|_| {
         let rel = file.parent().unwrap().strip_prefix(root)?.join(name);
-        local(root, rel.to_str().ok_or("Ungültiger Pfad")?)
+        local(root, rel.to_str().ok_or(t!("Invalid path"))?)
     })
 }
 
@@ -135,11 +135,11 @@ impl Plan {
                 _ => continue,
             };
             let Some(name) = meta.get(n, key) else {
-                plan.errors.push(format!("{} ohne {key}", meta.tag(n)));
+                plan.errors.push(t!("{} without {key}", meta.tag(n)));
                 continue;
             };
             if name.starts_with('$') {
-                plan.notes.push(format!("Externe Referenz – {name}"));
+                plan.notes.push(t!("External reference – {name}"));
                 continue;
             }
             match local(root, &name) {
@@ -170,14 +170,13 @@ impl Plan {
                     "vehicle" => Kind::Vehicle,
                     "map" if explicit => Kind::Map,
                     _ if explicit => {
-                        return Err(format!("Unbekannter XML-Typ {}", xml.tag(r)).into())
+                        return Err(t!("Unknown XML type {}", xml.tag(r)).into())
                     }
                     _ => return Ok(()),
                 };
                 if kind == Kind::Building {
                     if let Err(e) = validate_building(&xml, &meta) {
-                        plan.notes.push(format!(
-                            "Unverändert – {} ({}) · {e}",
+                        plan.notes.push(t!("Unchanged – {} ({}) · {e}",
                             rel.display(),
                             xml.get_raw(r, "type").unwrap_or("?")
                         ));
@@ -205,11 +204,11 @@ impl Plan {
                                 let src = Path::new("vehicles").join(rel);
                                 if !super::is_plain_path(rel)
                                 {
-                                    return Err("Ungültiger externer Fahrzeugpfad".into());
+                                    return Err(t!("Invalid external vehicle path").into());
                                 }
                                 let target = Path::new("extraVehicles").join(rel);
                                 if root.join(&target).exists() {
-                                    return Err("Ziel der externen Szene bereits belegt".into());
+                                    return Err(t!("Target of the external scene is already taken").into());
                                 }
                                 plan.external.insert(target.clone(), src);
                                 break root.join(target);
@@ -221,7 +220,7 @@ impl Plan {
                         }
                         if name.starts_with('$') {
                             plan.notes
-                                .push(format!("{} – externe Szene {name}", rel.display()));
+                                .push(t!("{} – external scene {name}", rel.display()));
                             return Ok(());
                         }
                         break reference(root, &parent, &name)?;
@@ -229,22 +228,22 @@ impl Plan {
                     let name = source
                         .find(r, "parentFile")
                         .and_then(|n| source.get(n, "xmlFilename"))
-                        .ok_or("Keine I3D in base/filename")?;
+                        .ok_or(t!("No I3D in base/filename"))?;
                     if name.starts_with('$') {
                         plan.notes
-                            .push(format!("{} – externe Vorlage {name}", rel.display()));
+                            .push(t!("{} – external template {name}", rel.display()));
                         return Ok(());
                     }
                     parent = reference(root, &parent, &name)?;
                     if !visited.insert(parent.clone()) {
-                        return Err("Zyklische parentFile-Verweise".into());
+                        return Err(t!("Cyclic parentFile references").into());
                     }
                     source = read(&parent)?;
                     if kind == Kind::Building {
                         validate_building(&source, &meta)?;
                         if source.get_raw(source.root(), "type") != xml.get_raw(xml.root(), "type")
                         {
-                            return Err("Abweichender Gebäudetyp in parentFile".into());
+                            return Err(t!("Different building type in parentFile").into());
                         }
                     }
                 };
@@ -252,7 +251,7 @@ impl Plan {
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("i3d"))
                 {
-                    return Err("Keine I3D".into());
+                    return Err(t!("No I3D").into());
                 }
                 let class = xml.get_raw(r, "type").unwrap_or(kind.label()).to_owned();
                 let entries = plan
@@ -260,7 +259,7 @@ impl Plan {
                     .entry(scene.strip_prefix(root)?.to_owned())
                     .or_default();
                 if entries.first().is_some_and(|e| e.kind != kind) {
-                    return Err("Widersprüchliche Szenentypen".into());
+                    return Err(t!("Contradictory scene types").into());
                 }
                 entries.push(Entry {
                     path: rel.clone(),
@@ -280,7 +279,7 @@ impl Plan {
         }
         if plan.jobs.is_empty() {
             plan.errors
-                .push("Keine konvertierbare lokale Szene gefunden.".into())
+                .push(t!("No convertible local scene found.").into())
         }
         Ok(plan)
     }
@@ -297,8 +296,7 @@ impl Plan {
 
     fn summary(&self, conversion_errors: usize) -> String {
         let count: usize = self.jobs.values().map(Vec::len).sum();
-        format!(
-            "{} XML-Einträge · {} I3D-Szenen · {} Hinweise · {} Fehler",
+        t!("{} XML entries · {} I3D scenes · {} notes · {} errors",
             count,
             self.jobs.len(),
             self.notes.len(),
@@ -321,13 +319,13 @@ impl Plan {
             .iter()
             .map(|s| {
                 let (level, state) = if s.replaced {
-                    ("Hinweis", "durch FS25-Eintrag ersetzt")
+                    (t!("Note"), t!("replaced by FS25 entry"))
                 } else if self.keep_scripts {
-                    ("Fehler", "FS22-Code unverändert aktiv, kann in FS25 abstürzen oder das Laden blockieren")
+                    (t!("Error"), t!("FS22 code stays active unchanged, can crash or block loading in FS25"))
                 } else {
-                    ("Prüfen", "nicht konvertiert und abgeschaltet, die Funktion fehlt im Spiel")
+                    (t!("Check"), t!("not converted and disabled, the function is missing in the game"))
                 };
-                format!("{level} – Lua-Skript {} · {} · {state}", s.path, s.role)
+                t!("{level} – Lua script {} · {} · {state}", s.path, s.role)
             })
             .collect()
     }
@@ -345,10 +343,10 @@ impl Plan {
             }
         }
         for n in &self.notes {
-            lines.push(format!("Hinweis – {n}"))
+            lines.push(t!("Note – {n}"))
         }
         for e in &self.errors {
-            lines.push(format!("Fehler – {e}"))
+            lines.push(t!("Error – {e}"))
         }
         lines.join("\n")
     }
@@ -378,15 +376,15 @@ impl Plan {
             return Err(self.errors.join("\n").into());
         }
         let root = self.desc.parent().unwrap();
-        let parent = dest.parent().ok_or("Zielordner fehlt")?.canonicalize()?;
+        let parent = dest.parent().ok_or(t!("Target folder missing"))?.canonicalize()?;
         let name = dest
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or("Mod-Name fehlt")?;
+            .ok_or(t!("Mod name missing"))?;
         if !name.starts_with(|c: char| c.is_ascii_alphabetic())
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
-            return Err("Mod-Ordner ohne Endung angeben. Mit einem Buchstaben beginnen und nur A–Z, a–z, Ziffern und _ verwenden.".into());
+            return Err(t!("Enter the mod folder without extension. Start with a letter and use only A–Z, a–z, digits and _.").into());
         }
         if dest.exists()
             || parent.starts_with(root)
@@ -394,11 +392,10 @@ impl Plan {
             || PathConfig::with_data_dir(old).is_protected(dest)
         {
             return Err(
-                "Bitte neuen Ordner außerhalb von Quellmod und Spielverzeichnissen wählen.".into(),
+                t!("Please choose a new folder outside the source mod and the game directories.").into(),
             );
         }
-        let header = |errors| format!(
-            "Better GE · FS22 → FS25\nQuelle {}\nZiel {}\n{}",
+        let header = |errors| t!("Better GE · FS22 → FS25\nSource {}\nTarget {}\n{}",
             root.display(),
             dest.display(),
             self.overview(errors)
@@ -429,7 +426,7 @@ impl Plan {
                         "configuration_mirrors" | "configuration_tines"
                     ) || !keys.insert(key.clone())
                     {
-                        log.push(format!("Doppelter Spracheintrag ausgelassen – {key}"));
+                        log.push(t!("Duplicate language entry skipped – {key}"));
                         meta.remove(n)?;
                     }
                 }
@@ -455,8 +452,7 @@ impl Plan {
         for (target, src) in &self.external {
             if !old.join(src).is_file() && paths.data_dir.join(src).is_file() {
                 for e in jobs.remove(target).into_iter().flatten() {
-                    log.push(format!(
-                        "Prüfen – {} · FS22-Szene fehlt, XML unverändert mit FS25-Szene {}",
+                    log.push(t!("Check – {} · FS22 scene missing, XML unchanged with FS25 scene {}",
                         e.path.display(),
                         src.display()
                     ));
@@ -643,8 +639,7 @@ impl Plan {
             }
             if aux.write() != before {
                 changes.insert(path.strip_prefix(root)?.to_owned(), aux.to_bytes()?);
-                log.push(format!(
-                    "XML angepasst – {}",
+                log.push(t!("XML adjusted – {}",
                     path.strip_prefix(root)?.display()
                 ));
             }
@@ -667,7 +662,7 @@ impl Plan {
                 c.apply_rules(&mut config, &mut log);
             }
             changes.insert(path.clone(), config.to_bytes()?);
-            log.push(format!("XML angepasst – {}", path.display()));
+            log.push(t!("XML adjusted – {}", path.display()));
         }
         // Contract vehicles are grouped by FS22 mission types, FS25 names them "...Mission".
         for n in meta.iter_tag("missionVehicles").collect::<Vec<_>>() {
@@ -680,7 +675,7 @@ impl Plan {
             });
             if outdated {
                 meta.remove(n)?;
-                log.push("Prüfen – Auftragsfahrzeuge entfernt, FS22-Auftragstypen gibt es in FS25 nicht".into());
+                log.push(t!("Check – mission vehicles removed, the FS22 mission types do not exist in FS25").into());
                 skip.insert(file);
             }
         }
@@ -693,12 +688,11 @@ impl Plan {
                 .get(scene)
                 .or_else(|| shared.scenes.get(scene));
             let path = if let Some(relative) = external {
-                log.push(format!(
-                    "Externe LS22-Szene lokal übernommen – {}",
+                log.push(t!("External FS22 scene copied locally – {}",
                     relative.display()
                 ));
-                local(old, relative.to_str().ok_or("Ungültige LS22-Szene")?)
-                    .map_err(|_| format!("Externe Szene fehlt in LS22: {}", relative.display()))?
+                local(old, relative.to_str().ok_or(t!("Invalid FS22 scene"))?)
+                    .map_err(|_| t!("External scene missing in FS22: {}", relative.display()))?
             } else {
                 root.join(scene)
             };
@@ -733,7 +727,7 @@ impl Plan {
                     }
                     if external.is_some() {
                         let base = config.find(config.root(), "base").unwrap_or(config.root());
-                        let name = config.find(base, "filename").ok_or("Fahrzeugdatei fehlt")?;
+                        let name = config.find(base, "filename").ok_or(t!("Vehicle file missing"))?;
                         let text = config.child_nodes(name)[0];
                         config.set_text(text, &scene.to_string_lossy().replace('\\', "/"));
                     }
@@ -749,15 +743,15 @@ impl Plan {
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
-                                log.push(format!("NavMesh extern – {}", n.file_name().unwrap().to_string_lossy()));
+                                log.push(t!("Navmesh external – {}", n.file_name().unwrap().to_string_lossy()));
                             }
                             for (id, role) in placeable::prepare(&mut config, &xml, paths, nav.is_some())? {
                                 if roles.insert(id, role).is_some_and(|old| old != role) {
-                                    return Err("Konflikt bei gemeinsamer Trigger-Belegung".into());
+                                    return Err(t!("Conflict in shared trigger assignment").into());
                                 }
                             }
                             if config.write().contains("BUFFALOMILK") && !before.contains("BUFFALOMILK") {
-                                log.push("Büffelmilch in Milchlagern und Triggern ergänzt".into());
+                                log.push(t!("Buffalo milk added to milk storages and triggers").into());
                             }
                         }
                         Kind::Vehicle => {
@@ -780,9 +774,9 @@ impl Plan {
                             rebuild::crane_axis(&mut config,&mut xml,paths,&mut log)?;
                             upgrade::lower_links(&config,&mut log);
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
-                            log.push("Prüfen – Fahrzeugfunktionen, Räder und Animationen im Spiel testen.".into());
+                            log.push(t!("Check – test vehicle functions, wheels and animations in the game.").into());
                         }
-                        Kind::Map => log.push("Prüfen – Kartenkonfiguration, Terrain und Skripte bleiben unverändert.".into()),
+                        Kind::Map => log.push(t!("Check – map configuration, terrain and scripts stay unchanged.").into()),
                     }
                     if kind != Kind::Map {
                         if let Some(c) = catalog {
@@ -804,8 +798,7 @@ impl Plan {
                         matches!(e.class.as_str(), "mixerWagon" | "drivableMixerWagon"));
                     vehicle::filters(&mut xml, kind == Kind::Vehicle, mixer, &mut log)?;
                 }
-                log.push(format!(
-                    "{count} alte Kollisionsmasken · {} Kollisionsrollen aus XML",
+                log.push(t!("{count} old collision masks · {} collision roles from XML",
                     roles.len()
                 ));
                 let source_root = if external.is_some() {
@@ -829,7 +822,7 @@ impl Plan {
                             .is_some_and(|v| !v.starts_with("$data/"))
                     })
                 {
-                    return Err("Externe LS22-Szene mit relativen Dateien".into());
+                    return Err(t!("External FS22 scene with relative files").into());
                 }
                 let plan = resources(
                     &mut xml,
@@ -855,13 +848,13 @@ impl Plan {
                             .strip_prefix(&source_root)?
                             .join(&name)
                             .to_str()
-                            .ok_or("Shapes-Pfad ungültig")?,
+                            .ok_or(t!("Invalid shapes path"))?,
                     )?;
                     let target = if external.is_some() {
                         if Path::new(&name).components().count() != 1
                             || root.join(scene.parent().unwrap().join(&name)).exists()
                         {
-                            return Err("Ungültiger externer Shapes-Pfad".into());
+                            return Err(t!("Invalid external shapes path").into());
                         }
                         scene.parent().unwrap().join(name)
                     } else {
@@ -895,7 +888,7 @@ impl Plan {
                             let rel = target.clone();
                             if changes.insert(rel, bytes).is_some() {
                                 return Err(
-                                    "Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen"
+                                    t!("Shared shapes file with several changes")
                                         .into(),
                                 );
                             }
@@ -918,7 +911,7 @@ impl Plan {
                         xml.get_raw(n, "customShaderVariation")
                             .is_some_and(|s| s.contains("colorMask"))
                     }) {
-                        log.push("Prüfen – ColorMat-Materialien unverändert.".into());
+                        log.push(t!("Check – ColorMat materials unchanged.").into());
                     }
                     if kind == Kind::Building && !shared_binary {
                         let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
@@ -948,7 +941,7 @@ impl Plan {
                         if let Some((bytes, texture)) = rebuild::beacon_lights(&mut xml, &name, &current)? {
                             changes.insert(target.clone(), bytes);
                             changes.insert(scene.with_file_name(&name), texture);
-                            log.push(format!("Blitzleuchte {} nutzt den FS25-Lichtaufbau", scene.display()));
+                            log.push(t!("Strobe light {} uses the FS25 light setup", scene.display()));
                         }
                     }
                     if kind == Kind::Vehicle {
@@ -981,7 +974,7 @@ impl Plan {
                                     &mut log,
                                 )? {
                                     if shared_binary {
-                                        return Err("Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen".into());
+                                        return Err(t!("Shared shapes file with several changes").into());
                                     }
                                     changes.insert(rel.to_owned(), bytes);
                                 }
@@ -993,7 +986,7 @@ impl Plan {
                             if fuel_path.is_none() {
                                 if shared_binary {
                                     return Err(
-                                        "Gemeinsam genutzte Shapes-Datei mit mehreren Änderungen"
+                                        t!("Shared shapes file with several changes")
                                             .into(),
                                     );
                                 }
@@ -1024,7 +1017,7 @@ impl Plan {
                 }
                 for (entry, config, before) in configs {
                     if config.write() != before {
-                        log.push(format!("XML angepasst – {}", entry.path.display()));
+                        log.push(t!("XML adjusted – {}", entry.path.display()));
                         changes.insert(entry.path.clone(), config.to_bytes()?);
                     }
                 }
@@ -1038,25 +1031,23 @@ impl Plan {
             })();
             if let Err(e) = outcome {
                 return Err(
-                    format!("{}\nFehler bei {} – {e}", log.join("\n"), scene.display()).into(),
+                    t!("{}\nError in {} – {e}", log.join("\n"), scene.display()).into(),
                 );
             }
         }
         for path in remaining {
-            log.push(format!(
-                "Zusätzliche I3D unverändert – {}",
+            log.push(t!("Additional I3D unchanged – {}",
                 path.strip_prefix(root)?.display()
             ))
         }
         for rel in extras.keys() {
             if let Ok(path) = rel.strip_prefix("extraTextures") {
-                log.push(format!(
-                    "Fehler – Textur $data/{} fehlt in FS25, FS22-Original übernommen → {}",
+                log.push(t!("Error – texture $data/{} is missing in FS25, FS22 original copied → {}",
                     path.display(),
                     rel.display()
                 ));
             } else {
-                log.push(format!("FS22-Datei übernommen – {}", rel.display()));
+                log.push(t!("FS22 file copied – {}", rel.display()));
             }
         }
         for (path, bytes) in resolver.copies {
@@ -1064,7 +1055,7 @@ impl Plan {
                 continue;
             }
             if changes.insert(path.clone(), bytes).is_some() || extras.contains_key(&path) {
-                return Err(format!("Doppeltes Ausgabeziel – {}", path.display()).into());
+                return Err(t!("Duplicate output target – {}", path.display()).into());
             }
         }
         let decisions = ask.map(Asker::decisions).unwrap_or_default();
@@ -1119,22 +1110,20 @@ impl Plan {
         })();
         if let Err(e) = written {
             let _ = fs::remove_dir_all(&staging);
-            return Err(format!("Zielordner nicht angelegt – {e}").into());
+            return Err(t!("Target folder not created – {e}").into());
         }
-        log.push(format!(
-            "\n{} Szenen geschrieben. Ingame-Test offen.",
+        log.push(t!("\n{} scenes written. In-game test pending.",
             jobs.len()
         ));
-        let errors = log.iter().filter(|line| line.starts_with("Fehler – ")).count();
+        let errors = log.iter().filter(|line| line.starts_with(t!("Error – "))).count();
         if errors > 0 {
             log[0] = header(errors);
         }
         let mut report = log.join("\n");
         let sidecar = dest.with_extension("conversion.log");
         match fs::File::create_new(&sidecar).and_then(|mut f| f.write_all(report.as_bytes())) {
-            Ok(()) => report.push_str(&format!("\nProtokoll – {}", sidecar.display())),
-            Err(e) => report.push_str(&format!(
-                "\nProtokoll konnte nicht gespeichert werden – {e}"
+            Ok(()) => report.push_str(&t!("\nReport – {}", sidecar.display())),
+            Err(e) => report.push_str(&t!("\nReport could not be saved – {e}"
             )),
         }
         Ok(report)

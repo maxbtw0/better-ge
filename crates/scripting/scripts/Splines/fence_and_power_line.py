@@ -1,11 +1,11 @@
 # Name: Fence and Power Line
-# Description: Setzt Pfosten entlang von Splines und spannt Zaunfelder, Bretter oder Drähte dazwischen
+# Description: Places posts along splines and spans fence panels, boards or wires between them
 #
-# Verhalten angelehnt an das GE-Skript Fence_Power_Placement:
-# - Pfosten stehen aufrecht und zeigen in Laufrichtung, an Ecken in die Winkelhalbierende.
-# - Ein Feld reicht genau von Pfosten zu Pfosten: Seine Länge wird aus der Geometrie gelesen und angepasst.
-# - Mehrere Drähte oder Bretter: Der Pfosten bekommt je Draht ein leeres Kind (TransformGroup) an der Befestigung.
-# Ergebnis: Gruppe „<Spline>_fence“ mit „posts“ und „fields“ neben der Spline.
+# Behavior based on the GE script Fence_Power_Placement:
+# - Posts stand upright and face along the spline, at corners they follow the bisector.
+# - A panel reaches exactly from post to post: its length is read from the geometry and adjusted.
+# - Several wires or boards: give the post one empty child (TransformGroup) per wire at the attachment point.
+# Result: group “<spline>_fence” with “posts” and “fields” next to the spline.
 
 import math
 
@@ -16,53 +16,53 @@ MAX_POSTS = 5000
 
 
 def anchors(post):
-    """Weltunabhängige Positionen der leeren Kinder eines Pfostens."""
+    """Local positions of the empty children of a post."""
     empty = [c for c in ge.getChildren(post) if ge.getType(c) == "TransformGroup" and ge.getBoundingBox(c) is None]
     return [tools.position_of(ge.getLocalMatrix(c)) for c in empty]
 
 
 class Fence(tools.LiveTool):
-    TITLE = "Zaun und Stromleitung"
+    TITLE = "Fence and Power Line"
     WIDTH, HEIGHT = 480, 850
 
     def build(self, win):
         live = self.changed
-        g = win.group("Quellen")
-        self.source(g, "splines", "Splines", tools.selected_splines, "Ausgewählte Splines, auch aus ausgewählten Gruppen")
-        self.source(g, "posts", "Pfosten", tools.selected_objects, "Ein oder mehrere Pfosten bzw. Masten")
-        self.source(g, "fields", "Felder", tools.selected_objects, "Zaunfelder, Bretter oder Drähte zwischen zwei Pfosten")
+        g = win.group("Sources")
+        self.source(g, "splines", "Splines", tools.selected_splines, "Selected splines, including those in selected groups")
+        self.source(g, "posts", "Posts", tools.selected_objects, "One or more posts or poles")
+        self.source(g, "fields", "Panels", tools.selected_objects, "Fence panels, boards or wires between two posts")
 
-        g = win.group("Pfosten")
-        self.spacing = g.number("Abstand (m)", 3, min=0.1, max=1000, onChange=live)
-        self.fit = g.checkbox("Abstand anpassen, damit er genau aufgeht", True, onChange=live,
-                              tooltip="Sonst ist das letzte Feld kürzer")
-        self.corners = g.checkbox("Pfosten auf jeden Spline-Punkt", False, onChange=live,
-                                  tooltip="Damit der Zaun Ecken nicht abschneidet")
+        g = win.group("Posts")
+        self.spacing = g.number("Spacing (m)", 3, min=0.1, max=1000, onChange=live)
+        self.fit = g.checkbox("Adjust the spacing so that it fits exactly", True, onChange=live,
+                              tooltip="Otherwise the last panel is shorter")
+        self.corners = g.checkbox("Post on every spline point", False, onChange=live,
+                                  tooltip="So that the fence does not cut corners")
         row = g.row()
-        self.start = row.number("Anfang (m)", 0, min=0, max=100000, onChange=live, tooltip="Dieses Stück am Anfang bleibt frei")
-        self.end = row.number("Ende (m)", 0, min=0, max=100000, onChange=live, tooltip="Dieses Stück am Ende bleibt frei")
-        self.height = g.choice("Höhe", ["Auf dem Terrain", "Auf der Spline"], 0, onChange=live)
-        self.lift = g.number("Höhenversatz (m)", 0, min=-100, max=100, onChange=live)
+        self.start = row.number("Start (m)", 0, min=0, max=100000, onChange=live, tooltip="This part at the start stays empty")
+        self.end = row.number("End (m)", 0, min=0, max=100000, onChange=live, tooltip="This part at the end stays empty")
+        self.height = g.choice("Height", ["On the terrain", "On the spline"], 0, onChange=live)
+        self.lift = g.number("Height offset (m)", 0, min=-100, max=100, onChange=live)
 
-        g = win.group("Felder")
-        self.attach = g.choice("Befestigung", ["Leere Kinder des Pfostens", "Feste Höhe am Pfosten"], 0, onChange=live,
-                               tooltip="Ein Feld je leerer TransformGroup unter dem Pfosten; ohne solche Kinder gilt die feste Höhe")
-        self.attach_height = g.number("Höhe am Pfosten (m)", 0, min=-100, max=100, onChange=live)
-        self.slope = g.choice("Am Hang", ["Neigen", "Waagerecht (Stufen)"], 0, onChange=live)
-        self.forward = g.choice("Längsachse", ["Z", "X"], 0, onChange=live, tooltip="Diese Achse von Pfosten und Feldern zeigt entlang der Spline")
-        self.own_length = g.checkbox("Feldlänge vorgeben", False, onChange=live,
-                                     tooltip="Für Felder ohne lesbare Geometrie. Das Feld beginnt dann an seinem Pivot")
-        self.length = g.number("Feldlänge (m)", 3, min=0.01, max=1000, onChange=live)
+        g = win.group("Panels")
+        self.attach = g.choice("Attachment", ["Empty children of the post", "Fixed height on the post"], 0, onChange=live,
+                               tooltip="One panel per empty TransformGroup below the post; without such children the fixed height applies")
+        self.attach_height = g.number("Height on the post (m)", 0, min=-100, max=100, onChange=live)
+        self.slope = g.choice("On slopes", ["Tilt", "Horizontal (steps)"], 0, onChange=live)
+        self.forward = g.choice("Long axis", ["Z", "X"], 0, onChange=live, tooltip="This axis of posts and panels points along the spline")
+        self.own_length = g.checkbox("Set the panel length", False, onChange=live,
+                                     tooltip="For panels without readable geometry. The panel then starts at its pivot")
+        self.length = g.number("Panel length (m)", 3, min=0.01, max=1000, onChange=live)
 
-        g = win.group("Zufall")
+        g = win.group("Random")
         row = g.row()
-        self.r_posts = row.checkbox("Pfosten mischen", False, onChange=live)
-        self.r_fields = row.checkbox("Felder mischen", False, onChange=live)
-        self.r_tilt = g.number("Pfosten neigen (± °)", 0, min=0, max=45, decimals=1, onChange=live)
+        self.r_posts = row.checkbox("Shuffle posts", False, onChange=live)
+        self.r_fields = row.checkbox("Shuffle panels", False, onChange=live)
+        self.r_tilt = g.number("Tilt posts (± °)", 0, min=0, max=45, decimals=1, onChange=live)
         self.seed = tools.seed_row(g, live)
 
     def first_sources(self):
-        """Beim Öffnen ist das erste ausgewählte Objekt der Pfosten, die übrigen sind Felder."""
+        """When opening, the first selected object is the post and the others are panels."""
         chosen = tools.selected_objects()
         return {"splines": tools.selected_splines(), "posts": chosen[:1], "fields": chosen[1:]}
 
@@ -75,7 +75,7 @@ class Fence(tools.LiveTool):
         return bool(posts) and all(anchors(p) for p in posts)
 
     def stations(self, spline):
-        """Abstände der Pfosten vom Anfang und ob sich der Zaun schließt."""
+        """Distances of the posts from the start and whether the fence closes."""
         total = ge.getSplineLength(spline)
         start, end = self.start.getValue(), total - self.end.getValue()
         if end - start < 1e-3:
@@ -92,20 +92,20 @@ class Fence(tools.LiveTool):
                 out += [a + (b - a) * i / n for i in range(n)]
             else:
                 out += [a + step * i for i in range(math.ceil((b - a) / step - 1e-3))]
-        # Der letzte Pfosten eines geschlossenen Zauns ist der erste
+        # The last post of a closed fence is the first one
         return out if ring else out + [end], ring
 
     def update(self):
         splines, posts, fields = (self.sources[k] for k in ("splines", "posts", "fields"))
         if not splines or not posts:
             self.preview.clear()
-            return "Splines und Pfosten auswählen und jeweils „Aus Auswahl“ klicken"
+            return "Select splines and posts and click “From selection” for each"
         spans = {}
         for f in fields:
             spans[f] = self.extent(f)
             if spans[f] is None:
                 self.preview.clear()
-                return f"„{ge.getName(f)}“ hat keine lesbare Geometrie: Feldlänge vorgeben"
+                return f"“{ge.getName(f)}” has no readable geometry: set the panel length"
         points = {p: anchors(p) for p in posts}
         if self.attach.getValue() == 1 or not all(points.values()):
             points = {p: None for p in posts}
@@ -114,7 +114,7 @@ class Fence(tools.LiveTool):
             stations, ring = self.stations(spline)
             if len(stations) > MAX_POSTS:
                 self.preview.clear()
-                return f"Mehr als {MAX_POSTS} Pfosten: Abstand vergrößern"
+                return f"More than {MAX_POSTS} posts: increase the spacing"
             chain, missing = self.chain(index, spline, stations, ring, posts)
             outside += missing
             post_copies, field_copies = {}, {}
@@ -140,16 +140,16 @@ class Fence(tools.LiveTool):
                     groups.append(("fields", ("group", top), field_copies))
         self.preview.show_copies(groups)
         self.counts = (n_posts, n_fields)
-        text = f"Vorschau: {n_posts} Pfosten, {n_fields} Feld(er)"
+        text = f"Preview: {n_posts} post(s), {n_fields} panel(s)"
         if outside:
-            text += f", {outside} Pfosten außerhalb des Terrains ausgelassen"
+            text += f", {outside} post(s) outside the terrain skipped"
         return text
 
     def applied(self, _):
-        return "{} Pfosten und {} Feld(er) angelegt.".format(*self.counts)
+        return "{} post(s) and {} panel(s) created.".format(*self.counts)
 
     def chain(self, index, spline, stations, ring, posts):
-        """Je Pfosten (Quelle, Weltmatrix) oder `None` außerhalb des Terrains."""
+        """Per post (source, world matrix) or `None` outside the terrain."""
         where = [p for p, _ in ge.sampleSplineAt(spline, stations)]
         directions = [d for _, d in ge.sampleSplineAt(spline, stations)]
         terrain = self.height.getValue() == 0 and ge.hasTerrain()
@@ -179,7 +179,7 @@ class Fence(tools.LiveTool):
         return out, missing
 
     def mounts(self, post, points):
-        """Weltpositionen, an denen die Felder eines Pfostens beginnen."""
+        """World positions where the panels of a post begin."""
         source, m = post
         if points[source] is None:
             up = tools.normalize(tools.axis(m, 1))
@@ -187,7 +187,7 @@ class Fence(tools.LiveTool):
         return [tools.transform(m, p) for p in points[source]]
 
     def extent(self, field):
-        """(Anfang, Länge) entlang der Längsachse ohne eigene Skalierung und die Skalierung des Felds."""
+        """(start, length) along the long axis without its own scale, and the scale of the panel."""
         scale = tools.axis_scale(ge.getWorldMatrix(field))
         if self.own_length.getValue():
             return 0.0, self.length.getValue(), scale
@@ -197,7 +197,7 @@ class Fence(tools.LiveTool):
         return box[0][i], box[1][i] - box[0][i], scale
 
     def span(self, a, b, extent):
-        """Weltmatrix eines Felds, das genau von `a` bis `b` reicht."""
+        """World matrix of a panel that reaches exactly from `a` to `b`."""
         if self.slope.getValue() == 1:
             b = (b[0], a[1], b[2])
         way = tools.sub(b, a)

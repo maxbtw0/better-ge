@@ -97,8 +97,8 @@ impl Message {
     /// Ergebnis eines Befehls als „`what`: …“.
     pub fn report<T, E: std::fmt::Display>(&mut self, what: &str, result: Result<T, E>, ok: impl FnOnce(T) -> String) {
         match result {
-            Ok(v) => self.ok(format!("{what}: {}", ok(v))),
-            Err(e) => self.fail(format!("{what}: {e}")),
+            Ok(v) => self.ok(t!("{what}: {}", ok(v))),
+            Err(e) => self.fail(t!("{what}: {e}")),
         }
     }
 

@@ -14,6 +14,9 @@
 //!
 //! Die EXE linkt gegen `python3.dll` (stabile ABI, jedes Python >= 3.8): Python muss installiert und im PATH sein.
 
+#[macro_use]
+extern crate i18n;
+
 mod api;
 pub mod editor;
 pub mod ui;
@@ -260,7 +263,7 @@ pub fn run_placement_rule(ctx: Context<'_>, rule: &scene::procedural::Rule, opti
     let file = rule.python.as_deref().unwrap_or_default();
     let path = ctx.map.resolve_path(file);
     let error = |e: String| RunError { message: e, lines: Vec::new() };
-    let source = std::fs::read_to_string(&path).map_err(|e| error(format!("{} lässt sich nicht lesen: {e}", path.display())))?;
+    let source = std::fs::read_to_string(&path).map_err(|e| error(format!("{} cannot be read: {e}", path.display())))?;
     let script = Script { name: rule.preset.name.clone(), ..Script::from_source(source, file, Some(path)) };
     api::procedural::with_rule(rule, options, || run(&script, ctx))
 }
@@ -290,7 +293,7 @@ impl Console {
         let mut run = || {
             exec(|py, builtins| {
                 let globals = self.namespace(py)?;
-                let file = "<Python-Konsole>";
+                let file = "<Python console>";
                 if py
                     .import("codeop")?
                     .call_method1("compile_command", (source, file, "exec"))?
@@ -310,10 +313,10 @@ impl Console {
         };
         let result = match ctx {
             Some(ctx) if ctx.map.in_transaction() => Err(RunError {
-                message: "Bitte zuerst die laufende Bearbeitung abschließen.".into(),
+                message: t!("Please finish the current edit first.").into(),
                 lines: vec![],
             }),
-            Some(ctx) => transaction(ctx, "Python-Konsole", run),
+            Some(ctx) => transaction(ctx, t!("Python console"), run),
             None => run(),
         };
         (!incomplete).then_some(result)

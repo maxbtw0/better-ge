@@ -11,6 +11,9 @@
 //! Geometrie wird CPU-seitig als [`GeometryBatch`] gesammelt (z. B. im Lade-Thread) und auf einmal
 //! hochgeladen; Instanzen kommen als [`SceneInstance`] in Slot-Reihenfolge.
 
+#[macro_use]
+extern crate i18n;
+
 pub mod culling;
 pub mod decal;
 pub mod foliage;

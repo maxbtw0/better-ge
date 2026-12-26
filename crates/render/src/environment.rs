@@ -27,10 +27,10 @@ impl Environment {
     /// Cube-Map aus einer DDS (BC6H). `Err`, wenn das Gerät das Format nicht kann.
     pub fn from_cube(device: &wgpu::Device, queue: &wgpu::Queue, cube: &CubeMap) -> Result<Self, String> {
         if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
-            return Err("Gerät kann keine BC6H-Texturen".into());
+            return Err(t!("Device does not support BC6H textures").into());
         }
         if cube.faces[0].len() < 3 {
-            return Err("Umgebungsbild ohne vorgefilterte Mip-Stufen".into());
+            return Err(t!("Environment image without prefiltered mip levels").into());
         }
         Ok(Self::create(device, queue, wgpu::TextureFormat::Bc6hRgbUfloat, cube.size, &cube.faces, 4, 16))
     }

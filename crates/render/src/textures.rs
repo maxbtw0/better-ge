@@ -169,9 +169,9 @@ impl TexturePool {
         let n = data.more_layers.len() as u32 + 1;
         let mut made = Vec::with_capacity(n as usize);
         for i in 0..n as usize {
-            made.push(self.create(device, queue, &data.layer(i).ok_or("Schicht fehlt")?, srgb, label)?);
+            made.push(self.create(device, queue, &data.layer(i).ok_or(t!("Layer missing"))?, srgb, label)?);
         }
-        let first = self.allocate_run(n).ok_or_else(|| format!("Textur-Pool: kein Platz für {n} Schichten"))?;
+        let first = self.allocate_run(n).ok_or_else(|| t!("Texture pool: no space for {n} layers"))?;
         for (i, mut s) in made.into_iter().enumerate() {
             s.layers = if i == 0 { n } else { 0 };
             self.put(first + i as u32, s);
@@ -182,7 +182,7 @@ impl TexturePool {
     /// Lädt eine Textur hoch. `srgb`: Farbtextur (Diffuse/Emissive) statt Daten (Normal/Gloss).
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &TextureData, srgb: bool, label: &str) -> Result<TextureId, String> {
         if !self.caps.bindless {
-            return Err("Gerät unterstützt keine Textur-Binding-Arrays".into());
+            return Err(t!("Device does not support texture binding arrays").into());
         }
         if !data.more_layers.is_empty() {
             return self.upload_layers(device, queue, data, srgb, label);
@@ -193,7 +193,7 @@ impl TexturePool {
                 self.slots.push(None);
                 self.slots.len() as u32 - 1
             }
-            None => return Err(format!("Textur-Pool voll ({} Plätze)", self.caps.slots)),
+            None => return Err(t!("Texture pool full ({} slots)", self.caps.slots)),
         };
         match self.create(device, queue, data, srgb, label) {
             Ok(s) => {
@@ -218,7 +218,7 @@ impl TexturePool {
     /// Tauscht den Inhalt einer Textur aus (andere Auflösung); Materialien behalten ihren Index.
     pub fn replace(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: TextureId, data: &TextureData, srgb: bool, label: &str) -> Result<(), String> {
         if self.slots.get(id.0 as usize).is_none_or(Option::is_none) {
-            return Err("Textur ist nicht mehr geladen".into());
+            return Err(t!("Texture is no longer loaded").into());
         }
         let s = self.create(device, queue, data, srgb, label)?;
         self.put(id.0, s);

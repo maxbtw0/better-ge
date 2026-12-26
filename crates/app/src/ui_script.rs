@@ -56,7 +56,7 @@ impl UiScript {
     pub fn parse(text: &str) -> Result<UiScript, String> {
         let mut s = UiScript::default();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#')) {
-            s.line(line.trim()).ok_or_else(|| format!("Zeile {}: {line}", n + 1))?;
+            s.line(line.trim()).ok_or_else(|| t!("Line {}: {line}", n + 1))?;
         }
         Ok(s)
     }

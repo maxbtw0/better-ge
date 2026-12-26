@@ -91,7 +91,7 @@ fn invalid_input_is_reported() {
     let (v, t) = ([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [10.0, 0.0, 0.0]], [[0, 1, 2]]);
     let p = Params::default();
     assert_eq!(build(&v, &[], &p), Err(Error::NoTriangles));
-    assert_eq!(build(&v, &t, &Params { cell_size: 0.0, ..p }), Err(Error::InvalidParameter("Zellgröße")));
+    assert_eq!(build(&v, &t, &Params { cell_size: 0.0, ..p }), Err(Error::InvalidParameter("Cell size")));
     assert_eq!(build(&v, &t, &Params { min_region_size: 1000.0, ..p }), Err(Error::Empty));
     assert!(matches!(build(&v, &t, &Params { cell_size: 0.001, ..p }), Err(Error::GridTooLarge { .. })));
     // Fläche kleiner als eine Zelle, senkrecht oder zu einem Punkt zusammengefallen

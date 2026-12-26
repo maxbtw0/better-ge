@@ -30,7 +30,7 @@ fn local(root: &Path, name: &str) -> Result<PathBuf> {
         || !path.is_file()
         || !path.canonicalize()?.starts_with(root.canonicalize()?)
     {
-        return Err(format!("Datei fehlt oder liegt außerhalb des Mods: {name}").into());
+        return Err(t!("File is missing or outside the mod: {name}").into());
     }
     Ok(path.canonicalize()?)
 }
@@ -70,7 +70,7 @@ fn placeable_types(meta: &mut Document, log: &mut Vec<String>) {
         let name = meta.get_raw(ty, "name").unwrap_or("?").to_owned();
         if meta.get_raw(ty, "parent") == Some("cowHusbandry") {
             meta.set(ty, "parent", "cowHusbandryBarnMilk");
-            log.push(format!("Gebäudetyp {name} · cowHusbandry → cowHusbandryBarnMilk"));
+            log.push(t!("Building type {name} · cowHusbandry → cowHusbandryBarnMilk"));
         }
         if meta.get_raw(ty, "filename") == Some("$dataS/scripts/vehicles/Vehicle.lua") {
             meta.set(ty, "filename", "$dataS/scripts/placeables/Placeable.lua");
@@ -136,7 +136,7 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
                 "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation"
             ))
     {
-        return Err("Gebäudetyp oder XML-Aufbau wird noch nicht unterstützt.".into());
+        return Err(t!("Building type or XML structure is not supported yet.").into());
     }
     Ok(())
 }
@@ -147,7 +147,7 @@ fn set_filter(xml: &mut Document, node: i3dxml::NodeId, flags: &CollisionFlags, 
         .presets
         .iter()
         .find(|p| p.name == preset)
-        .ok_or("Kollisionspreset fehlt")?;
+        .ok_or(t!("Collision preset missing"))?;
     xml.remove_attr(node, "collisionMask");
     xml.set(node, "collisionFilterGroup", &format!("{:#x}", p.group));
     xml.set(node, "collisionFilterMask", &format!("{:#x}", p.mask));
@@ -186,7 +186,7 @@ fn trigger_role(mask: u32) -> Option<&'static str> {
 fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let flags = CollisionFlags::builtin();
-    let scene = xml.find(xml.root(), "Scene").ok_or("Scene fehlt")?;
+    let scene = xml.find(xml.root(), "Scene").ok_or(t!("Scene missing"))?;
     for id in xml.descendants(scene).collect::<Vec<_>>() {
         if let Some(value) = xml
             .get_raw(id, "buildNavMeshMask")
@@ -274,14 +274,14 @@ fn collisions(xml: &mut Document, roles: &placeable::Roles) -> Result<Vec<String
                     let name = xml.get_raw(id, "name").unwrap_or("?");
                     let guess = if trigger {
                         trigger_role(mask).ok_or_else(|| {
-                            format!("Unbekannte FS22-Kollision bei {name} (Maske {raw})")
+                            t!("Unknown FS22 collision on {name} (mask {raw})")
                         })?
                     } else if yes("dynamic") {
                         "DYNAMIC_OBJECT"
                     } else {
                         "PLACEABLE_BUILDING"
                     };
-                    notes.push(format!("Prüfen – Kollision {name} (Maske {raw}) als {guess} übernommen"));
+                    notes.push(t!("Check – collision {name} (mask {raw}) converted as {guess}"));
                     guess
                 }
             }
@@ -343,7 +343,7 @@ fn data_file(
     is_texture: bool,
 ) -> Result<Option<(PathBuf, PathBuf)>> {
     if !is_plain_path(rel) {
-        return Err("Ungültiger $data-Pfad".into());
+        return Err(t!("Invalid $data path").into());
     }
     let target = data.join(rel);
     let current = if is_texture { texture(&target) } else { Some(target).filter(|p| p.is_file()) };
@@ -352,12 +352,12 @@ fn data_file(
         return Ok(None);
     }
     if !is_texture {
-        return Err(format!("In FS25 fehlt $data/{rel}").into());
+        return Err(t!("$data/{rel} is missing in FS25").into());
     }
     let src = texture(&old.join(rel))
-        .ok_or_else(|| format!("Textur $data/{rel} fehlt auch in {}", old.display()))?;
+        .ok_or_else(|| t!("Texture $data/{rel} is also missing in {}", old.display()))?;
     if !src.canonicalize()?.starts_with(old.canonicalize()?) {
-        return Err("Ungültige Texturquelle".into());
+        return Err(t!("Invalid texture source").into());
     }
     let extra = Path::new("extraTextures").join(src.strip_prefix(old)?);
     Ok(Some((src, extra)))
@@ -385,7 +385,7 @@ fn resources(
     for id in xml.iter_tag("File").collect::<Vec<_>>() {
         let mut name = xml
             .get(id, "filename")
-            .ok_or("Dateipfad fehlt")?
+            .ok_or(t!("File path missing"))?
             .replace('\\', "/");
         // FS22 only warned about typos like ".ddds".
         if let Some(rel) = name.strip_prefix("$data/").filter(|r| r.to_ascii_lowercase().ends_with(".ddds")) {
@@ -396,14 +396,14 @@ fn resources(
             }
         }
         let path = Path::new(&name);
-        let file = path.file_name().ok_or("Dateiname fehlt")?;
+        let file = path.file_name().ok_or(t!("File name missing"))?;
         if shaders
             .iter()
             .any(|s| Some(s.as_str()) == xml.get_raw(id, "fileId"))
             || name.to_ascii_lowercase().ends_with("shader.xml")
         {
             let shader = Path::new("shaders").join(file);
-            if local(data, shader.to_str().ok_or("Shadername ungültig")?).is_err() {
+            if local(data, shader.to_str().ok_or(t!("Invalid shader name"))?).is_err() {
                 // A mod shader without an FS25 counterpart stays, one that only
                 // FS22 shipped is dropped together with its parameters.
                 let own = !name.starts_with('$')
@@ -417,14 +417,12 @@ fn resources(
                         code.contains("tex2D(") || code.contains("getDefaultTexCoords(In, object)")
                     });
                 if own && !outdated {
-                    plan.notes.push(format!(
-                        "Prüfen – eigener FS22-Shader {name} unverändert übernommen"
+                    plan.notes.push(t!("Check – custom FS22 shader {name} kept unchanged"
                     ));
                     continue;
                 }
-                plan.notes.push(format!(
-                    "Prüfen – Shader {name} {}, Materialien ohne Shader übernommen",
-                    if outdated { "läuft in FS25 nicht" } else { "fehlt in FS25" }
+                plan.notes.push(t!("Check – shader {name} {}, materials converted without shader",
+                    if outdated { t!("does not work in FS25") } else { t!("is missing in FS25") }
                 ));
                 let shader_id = xml.get_raw(id, "fileId").map(str::to_owned);
                 for m in xml.iter_tag("Material").collect::<Vec<_>>() {
@@ -498,10 +496,10 @@ fn resources(
                 .is_some_and(|p| p.is_file() && p.canonicalize().is_ok_and(|p| p.starts_with(root)))
             {
                 if !is_texture {
-                    return Err(format!("Lokale Datei fehlt oder ist extern: {name}").into());
+                    return Err(t!("Local file is missing or external: {name}").into());
                 }
                 // The original mod already lacks this texture.
-                plan.notes.push(format!("Fehler – Textur {name} fehlt schon im Original"));
+                plan.notes.push(t!("Error – texture {name} is already missing in the original"));
             }
             continue;
         };
@@ -511,7 +509,7 @@ fn resources(
             && !data.join(rel).is_file()
         {
             let config = Path::new(rel).with_extension("xml");
-            if let Ok(file) = local(data, config.to_str().ok_or("Lichtpfad ungültig")?) {
+            if let Ok(file) = local(data, config.to_str().ok_or(t!("Invalid light path"))?) {
                 let light = Document::load(&file)?;
                 if let Some(target) = light
                     .find(light.root(), "filename")
@@ -534,9 +532,9 @@ fn resources(
             && (lamp || !old.join(rel).is_file())
         {
             plan.notes.push(if old.join(rel).is_file() {
-                format!("Prüfen – Leuchte {name} fehlt in FS25 ohne Ersatz, Verweis entfernt")
+                t!("Check – light {name} is missing in FS25 without replacement, reference removed")
             } else {
-                format!("Verweis auf {name} entfernt, fehlt schon in FS22")
+                t!("Reference to {name} removed, already missing in FS22")
             });
             let file_id = xml.get_raw(id, "fileId").map(str::to_owned);
             for n in xml.iter().collect::<Vec<_>>() {
@@ -554,7 +552,7 @@ fn resources(
             && old.is_dir()
             && [data, old].iter().all(|d| texture(&d.join(rel)).is_none())
         {
-            plan.notes.push(format!("Fehler – Textur {name} fehlt in beiden Spielen"));
+            plan.notes.push(t!("Error – texture {name} is missing in both games"));
             continue;
         }
         let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {
@@ -582,7 +580,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         } else if kind.is_file() {
             out.push(entry.path())
         } else {
-            return Err("Verknüpfungen im Mod werden nicht unterstützt".into());
+            return Err(t!("Links inside the mod are not supported").into());
         }
     }
     Ok(())
@@ -612,30 +610,30 @@ fn external_navigation(xml: &Document, root: &Path, paths: &PathConfig) -> Resul
     let nav = Document::load(&file)?;
     let scene = nav
         .find(nav.root(), "Scene")
-        .ok_or("Externe NavMesh-I3D ohne Scene")?;
+        .ok_or(t!("External navmesh I3D without scene"))?;
     let node = nav
         .descendants(scene)
         .find(|&n| nav.tag(n) == "NavigationMesh")
-        .ok_or("Externe NavMesh-I3D ohne NavigationMesh")?;
+        .ok_or(t!("External navmesh I3D without NavigationMesh"))?;
     let id = nav
         .get_raw(node, "shapeId")
-        .ok_or("NavMesh ohne shapeId")?
+        .ok_or(t!("Navmesh without shapeId"))?
         .parse::<u32>()?;
     let shapes = nav
         .find(nav.root(), "Shapes")
         .and_then(|n| nav.get(n, "externalShapesFile"))
-        .ok_or("Externe NavMesh-I3D ohne Shapes-Datei")?;
+        .ok_or(t!("External navmesh I3D without shapes file"))?;
     let rel = file
         .parent()
         .unwrap()
         .strip_prefix(base.canonicalize()?)?
         .join(shapes.as_ref());
-    let binary = local(base, rel.to_str().ok_or("Ungültiger NavMesh-Pfad")?)?;
+    let binary = local(base, rel.to_str().ok_or(t!("Invalid navmesh path"))?)?;
     if !matches!(
         shapes::ShapesFile::load(binary)?.get(id),
         Some(shapes::Entity::NavMesh(_))
     ) {
-        return Err(format!("Kein NavMesh für shapeId {id} in {name}").into());
+        return Err(t!("No navmesh for shapeId {id} in {name}").into());
     }
     Ok(Some(file))
 }

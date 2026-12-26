@@ -28,10 +28,10 @@ impl Season {
 
     pub fn label(self) -> &'static str {
         match self {
-            Season::Spring => "Frühling",
-            Season::Summer => "Sommer",
-            Season::Autumn => "Herbst",
-            Season::Winter => "Winter",
+            Season::Spring => t!("Spring"),
+            Season::Summer => t!("Summer"),
+            Season::Autumn => t!("Autumn"),
+            Season::Winter => t!("Winter"),
         }
     }
 }

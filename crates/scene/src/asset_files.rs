@@ -114,7 +114,7 @@ impl Plan<'_> {
             }
             let Some(file) = existing(&wanted) else {
                 if attr == "externalShapesFile" {
-                    return Err(SceneError::Invalid(format!("Geometrie fehlt: {}", wanted.display())));
+                    return Err(SceneError::Invalid(t!("Geometry missing: {}", wanted.display())));
                 }
                 continue; // fehlt schon in der Vorlage
             };

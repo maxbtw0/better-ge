@@ -222,7 +222,7 @@ pub(super) fn segmented_row<T: PartialEq + Copy>(
 pub(super) fn swatch(ui: &mut egui::Ui, theme: &Theme, color: Rgb, selected: bool) -> egui::Response {
     let size = 28.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, "Akzentfarbe"));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, t!("Accent color")));
     let painter = ui.painter();
     let center = rect.center();
     if selected || response.hovered() {

@@ -36,6 +36,12 @@ pub struct MapPlaceablesState {
 }
 
 impl MapPlaceablesState {
+    /// Katalog und Befunde in der neuen Sprache einlesen.
+    pub fn language_changed(&mut self) {
+        self.catalog = Default::default();
+        self.list = None;
+    }
+
     /// Andere Map geöffnet.
     pub fn reset(&mut self) {
         *self = Self { catalog: std::mem::take(&mut self.catalog), ..Default::default() };
@@ -48,7 +54,7 @@ fn file_name(p: &std::path::Path) -> String {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut MapPlaceablesState, open: Option<&mut OpenMap>, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     let Some(o) = open else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Keine I3D geladen").weak()));
+        ui.centered_and_justified(|ui| ui.label(RichText::new(t!("No I3D loaded")).weak()));
         return;
     };
     o.map.load_map_files();
@@ -75,14 +81,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut MapPlaceablesState, open: Option<&mut Open
             ui.spacing_mut().item_spacing.y = 8.0;
             header(ui, st, o);
             super::mod_data::conflicts(ui, &mut o.map, &mut st.status, theme);
-            group(ui, theme, "Gebäude setzen", |ui| choose(ui, st, o, theme));
-            let title = format!("Gebäude der Map ({})", st.list.as_ref().map_or(0, |l| l.2.len()));
+            group(ui, theme, t!("Place building"), |ui| choose(ui, st, o, theme));
+            let title = t!("Buildings of the map ({})", st.list.as_ref().map_or(0, |l| l.2.len()));
             group(ui, theme, &title, |ui| buildings(ui, st, o, theme, requests));
-            group(ui, theme, "Baugrenze", |ui| boundary(ui, st, o));
+            group(ui, theme, t!("Build boundary"), |ui| boundary(ui, st, o));
             if st.status.0.is_some() {
                 st.status.show(ui, theme);
             } else {
-                ui.label(RichText::new("placeables.xml, modDesc.xml und Map-XML werden mit der Map gespeichert").small().weak());
+                ui.label(RichText::new(t!("placeables.xml, modDesc.xml and map XML are saved with the map")).small().weak());
             }
         });
     });
@@ -93,28 +99,28 @@ fn header(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
     ui.horizontal(|ui| {
         let file = o.map.map_file(MapFile::Placeables).map(|f| (f.path.clone(), o.map.is_read_only(f)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(icons::FOLDER_OPEN).on_hover_text("Andere placeables.xml laden").clicked() {
-                let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title("placeables.xml wählen");
+            if ui.button(icons::FOLDER_OPEN).on_hover_text(t!("Load another placeables.xml")).clicked() {
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title(t!("Choose placeables.xml"));
                 if let Some(dir) = o.map.path().and_then(|p| p.parent()) {
                     d = crate::file_dialog::with_dir(d, dir);
                 }
                 if let Some(p) = d.pick_file() {
                     let r = o.map.open_map_file(MapFile::Placeables, &p);
-                    st.status.report("placeables.xml", r, |_| format!("{} geladen", p.display()));
+                    st.status.report("placeables.xml", r, |_| t!("{} loaded", p.display()));
                 }
             }
             let read_only = file.as_ref().is_some_and(|f| f.1);
-            if (file.is_none() || read_only) && ui.button(if read_only { "In den Mod kopieren" } else { "Anlegen" }).on_hover_text("Legt die Datei neben der Map-XML an und trägt sie in die modDesc.xml ein").clicked() {
+            if (file.is_none() || read_only) && ui.button(if read_only { t!("Copy into the mod") } else { t!("Create##file") }).on_hover_text(t!("Creates the file next to the map XML and adds it to the modDesc.xml")).clicked() {
                 let r = o.map.create_placeables_file();
-                st.status.report("placeables.xml", r, |p| format!("{} angelegt", p.display()));
+                st.status.report("placeables.xml", r, |p| t!("{} created", p.display()));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| match &file {
                 Some((p, read_only)) => {
-                    let text = format!("{} {}{}", icons::FILE_CODE, file_name(p), if *read_only { " (Spielordner, nur lesen)" } else { "" });
+                    let text = format!("{} {}{}", icons::FILE_CODE, file_name(p), if *read_only { t!(" (game folder, read-only)") } else { "" });
                     ui.add(egui::Label::new(text).truncate()).on_hover_text(p.display().to_string());
                 }
                 None => {
-                    ui.label(RichText::new("Keine placeables.xml gefunden").weak());
+                    ui.label(RichText::new(t!("No placeables.xml found")).weak());
                 }
             });
         });
@@ -122,10 +128,10 @@ fn header(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
 }
 
 fn choose(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, theme: &Theme) {
-    form_row(ui, LABEL, "Suche", "Gebäude des Spiels. Eigene Gebäude aus dem Mod über den Ordner-Knopf", |ui| {
+    form_row(ui, LABEL, t!("Search"), t!("Buildings of the game. Own buildings from the mod via the folder button"), |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(icons::FOLDER_OPEN).on_hover_text("Gebäude-XML aus dem Mod wählen").clicked() {
-                let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title("Gebäude-XML wählen");
+            if ui.button(icons::FOLDER_OPEN).on_hover_text(t!("Choose building XML from the mod")).clicked() {
+                let mut d = crate::file_dialog::FileDialog::new().add_filter("XML", &["xml"]).set_title(t!("Choose building XML"));
                 if let Some(dir) = o.map.path().and_then(asset_catalog::project_dir) {
                     d = crate::file_dialog::with_dir(d, &dir);
                 }
@@ -133,12 +139,12 @@ fn choose(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, theme
                     st.xml = Some(p);
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut st.search).hint_text("Name, Kategorie oder Datei").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(t!("Name, category or file")).desired_width(f32::INFINITY));
         });
     });
     match st.catalog.get() {
         None => {
-            ui.label(RichText::new("Gebäude werden gelesen …").weak());
+            ui.label(RichText::new(t!("Reading buildings …")).weak());
         }
         Some(all) => {
             let hits: Vec<&Asset> = all.iter().filter(|a| a.matches(&st.search)).collect();
@@ -152,16 +158,16 @@ fn choose(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, theme
             });
         }
     }
-    form_row(ui, LABEL, "Gebäude-XML", "", |ui| match &st.xml {
+    form_row(ui, LABEL, t!("Building XML"), "", |ui| match &st.xml {
         Some(p) => ui.add(egui::Label::new(file_name(p)).truncate()).on_hover_text(p.display().to_string()),
-        None => ui.label(RichText::new("noch keine gewählt").weak()),
+        None => ui.label(RichText::new(t!("none chosen yet")).weak()),
     });
-    form_row(ui, LABEL, "Drehung (°)", "Drehung um die Hochachse", |ui| {
+    form_row(ui, LABEL, t!("Rotation (°)"), t!("Rotation around the vertical axis"), |ui| {
         let w = ui.available_width();
         ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(&mut st.yaw).speed(1.0).range(-360.0..=360.0));
     });
-    ui.checkbox(&mut st.import, "Als eigene Objekte importieren")
-        .on_hover_text("Sonst bleibt das Gebäude eine Referenz: kleinere Map-Datei, und Änderungen am Original kommen in der Map an");
+    ui.checkbox(&mut st.import, t!("Import as own objects"))
+        .on_hover_text(t!("Otherwise the building stays a reference: smaller map file, and changes to the original show up in the map"));
 }
 
 /// Listenzeile mit optionalem Symbol und einem Zusatz rechts.
@@ -185,7 +191,7 @@ fn buildings(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, th
     let mut clicked = None;
     let total = issues.len() + rest.len();
     if total == 0 {
-        ui.label(RichText::new(if placed.is_empty() { "Noch keine Gebäude gesetzt." } else { "Alles in Ordnung." }).weak());
+        ui.label(RichText::new(if placed.is_empty() { t!("No buildings placed yet.") } else { t!("Everything is fine.") }).weak());
     } else {
         egui::ScrollArea::vertical().id_salt("map_placeables_list").max_height(6.0 * ROW).min_scrolled_height(6.0 * ROW).auto_shrink([false, true]).show_rows(ui, ROW, total, |ui, rows| {
             for i in rows {
@@ -217,23 +223,23 @@ fn buildings(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, th
     let (complete, orphans, register) = (count(Repair::Complete), count(Repair::RemoveEntry), count(Repair::Register));
     let has_file = o.map.map_file(MapFile::Placeables).is_some();
     let complete = complete + usize::from(!has_file) * placed.len();
-    ui.checkbox(&mut st.only_issues, "Nur Befunde zeigen");
+    ui.checkbox(&mut st.only_issues, t!("Show findings only"));
     ui.columns(3, |cols| {
         let mut button = |i: usize, text: &str, on: bool, hint: &str| {
             let size = vec2(cols[i].available_width(), cols[i].spacing().interact_size.y);
             cols[i].add_enabled_ui(on, |ui| ui.add_sized(size, egui::Button::new(text))).inner.on_hover_text(hint).on_disabled_hover_text(hint).clicked()
         };
-        if button(0, "Ergänzen", complete > 0, "Fehlende und doppelte uniqueId neu vergeben und fehlende Einträge in der placeables.xml anlegen") {
+        if button(0, t!("Complete"), complete > 0, t!("Reassign missing and duplicate uniqueIds and create missing entries in the placeables.xml")) {
             let r = o.map.complete_placeables();
-            st.status.report("Ergänzen", r, |c| format!("{} uniqueId, {} Einträge", c.ids, c.entries));
+            st.status.report(t!("Complete"), r, |c| t!("{} uniqueId, {} entries", c.ids, c.entries));
         }
-        if button(1, "Aufräumen", orphans > 0, "Einträge löschen, deren Gebäude es in der Map nicht mehr gibt") {
+        if button(1, t!("Clean up"), orphans > 0, t!("Delete entries whose building no longer exists in the map")) {
             let r = o.map.remove_orphaned_entries();
-            st.status.report("Verwaiste Einträge", r, |n| format!("{n} Eintrag/Einträge gelöscht"));
+            st.status.report(t!("Orphaned entries"), r, |n| t!("{n} entry/entries deleted"));
         }
-        if button(2, "In die modDesc", register > 0, "Ohne defaultPlaceablesXMLFilename in der modDesc.xml lädt das Spiel die Datei nicht") {
+        if button(2, t!("Add to modDesc"), register > 0, t!("Without defaultPlaceablesXMLFilename in the modDesc.xml the game does not load the file")) {
             let r = o.map.register_placeables();
-            st.status.report("modDesc.xml", r, |_| "placeables.xml eingetragen".into());
+            st.status.report("modDesc.xml", r, |_| t!("placeables.xml added").into());
         }
     });
     if let Some(n) = clicked.filter(|&n| o.map.is_node(n)) {
@@ -244,26 +250,26 @@ fn buildings(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, th
 
 fn boundary(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
     let Some(points) = o.map.map_file(MapFile::Map).map(|_| o.map.boundary()) else {
-        ui.label(RichText::new("Keine Map-XML gefunden, deren <filename> auf diese i3d zeigt.").weak());
+        ui.label(RichText::new(t!("No map XML found whose <filename> points to this i3d.")).weak());
         return;
     };
     let mut change: Option<Vec<Vec2>> = None;
     match &points {
         None => {
-            ui.label(RichText::new("Keine vorgegeben, es gilt der Standard des Spiels.").weak());
+            ui.label(RichText::new(t!("None given, the default of the game applies.")).weak());
         }
         Some(points) => {
             let mut edited = points.clone();
             let mut remove = None;
             egui::ScrollArea::vertical().id_salt("map_placeables_boundary").max_height(4.0 * 28.0).min_scrolled_height(4.0 * 28.0).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, p) in edited.iter_mut().enumerate() {
-                    form_row(ui, LABEL, &format!("Punkt {}", i + 1), "", |ui| {
+                    form_row(ui, LABEL, &t!("Point {}", i + 1), "", |ui| {
                         let w = (ui.available_width() - 32.0 - 2.0 * ui.spacing().item_spacing.x) / 2.0;
                         for (v, prefix) in [(&mut p.x, "X "), (&mut p.y, "Z ")] {
                             let r = ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(v).speed(0.5).max_decimals(3).prefix(prefix).suffix(" m"));
                             // Ein ganzes Ziehen ist ein Undo-Schritt
                             if r.drag_started() {
-                                o.map.begin_transaction("Baugrenze");
+                                o.map.begin_transaction(t!("Build boundary"));
                             }
                             if r.changed() {
                                 change = Some(Vec::new());
@@ -273,7 +279,7 @@ fn boundary(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
                                 ui.data_mut(|d| d.insert_temp(egui::Id::new("boundary_commit"), true));
                             }
                         }
-                        if ui.add_enabled(points.len() > 3, egui::Button::new(icons::TRASH).min_size(vec2(24.0, 0.0))).on_hover_text("Punkt löschen").clicked() {
+                        if ui.add_enabled(points.len() > 3, egui::Button::new(icons::TRASH).min_size(vec2(24.0, 0.0))).on_hover_text(t!("Delete point")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -295,10 +301,10 @@ fn boundary(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
             let size = vec2(cols[i].available_width(), cols[i].spacing().interact_size.y);
             cols[i].add_enabled_ui(on, |ui| ui.add_sized(size, egui::Button::new(text))).inner.on_hover_text(hint).on_disabled_hover_text(hint).clicked()
         };
-        if button(0, "Quadrat anlegen", o.map.default_boundary().is_some(), "Quadrat mit 40 m Abstand zum Rand des Geländes") {
+        if button(0, t!("Create square"), o.map.default_boundary().is_some(), t!("Square with 40 m distance to the edge of the terrain")) {
             change = o.map.default_boundary();
         }
-        if button(1, "Aus Spline", spline.as_ref().is_some_and(|s| s.len() > 2), "Übernimmt die Punkte des ausgewählten Splines. Damit lässt sich jede Form im Viewport zeichnen") {
+        if button(1, t!("From spline"), spline.as_ref().is_some_and(|s| s.len() > 2), t!("Takes the points of the selected spline. This way any shape can be drawn in the viewport")) {
             change = spline.map(|mut s| {
                 if s.first() == s.last() {
                     s.pop();
@@ -306,13 +312,13 @@ fn boundary(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap) {
                 s
             });
         }
-        if button(2, "Entfernen", points.is_some(), "Danach gilt wieder der Standard des Spiels") {
+        if button(2, t!("Remove"), points.is_some(), t!("After that the default of the game applies again")) {
             change = Some(Vec::new());
         }
     });
     if let Some(points) = change {
         if let Err(e) = o.map.set_boundary(&points) {
-            st.status.fail(format!("Baugrenze: {e}"));
+            st.status.fail(t!("Build boundary: {e}"));
         }
     }
     if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("boundary_commit"))).is_some() {
@@ -325,22 +331,22 @@ fn footer(ui: &mut egui::Ui, st: &mut MapPlaceablesState, o: &mut OpenMap, theme
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let place = ui
-            .add_enabled(st.xml.is_some(), theme.primary_button("Setzen").min_size(size))
-            .on_hover_text("Setzt das Gebäude dorthin, wohin die Kamera blickt, samt uniqueId und Eintrag")
-            .on_disabled_hover_text("Erst ein Gebäude wählen");
+            .add_enabled(st.xml.is_some(), theme.primary_button(t!("Place")).min_size(size))
+            .on_hover_text(t!("Places the building at the point the camera looks at, including uniqueId and entry"))
+            .on_disabled_hover_text(t!("Choose a building first"));
         if let Some(xml) = st.xml.clone().filter(|_| place.clicked()) {
             let at = o.last_view_ray.zip(o.terrain.as_deref()).and_then(|(ray, t)| crate::field_overlay::ray_terrain(t, &ray)).unwrap_or_default();
             let r = o.map.place_placeable(&xml, at, st.yaw, !st.import);
-            st.status.report("Gebäude setzen", r, |n| format!("„{}“", o.map.name(n)));
+            st.status.report(t!("Place building"), r, |n| format!("„{}“", o.map.name(n)));
         }
         let chosen = o.map.selection.primary().filter(|n| st.list.as_ref().is_some_and(|l| l.2.iter().any(|p| p.node == *n)));
         let duplicate = ui
-            .add_enabled(chosen.is_some(), egui::Button::new("Duplizieren").min_size(size))
-            .on_hover_text("Kopie an derselben Stelle, mit eigener uniqueId und den Einstellungen des Eintrags. Danach verschieben")
-            .on_disabled_hover_text("Erst ein Gebäude aus der Liste auswählen");
+            .add_enabled(chosen.is_some(), egui::Button::new(t!("Duplicate")).min_size(size))
+            .on_hover_text(t!("Copy at the same spot, with its own uniqueId and the settings of the entry. Then move it"))
+            .on_disabled_hover_text(t!("First select a building from the list"));
         if let Some(n) = chosen.filter(|_| duplicate.clicked()) {
             let r = o.map.duplicate_placeable(n);
-            st.status.report("Gebäude duplizieren", r, |n| format!("„{}“", o.map.name(n)));
+            st.status.report(t!("Duplicate building"), r, |n| format!("„{}“", o.map.name(n)));
         }
     });
 }

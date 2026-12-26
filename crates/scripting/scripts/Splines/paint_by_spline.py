@@ -1,26 +1,26 @@
 # Name: Paint by Spline
-# Description: Malt Bodentexturen, Foliage oder Info-Layer entlang der ausgewählten Splines oder löscht sie dort
+# Description: Paints ground textures, foliage or info layers along the selected splines or clears them there
 #
-# Ein Werkzeug für alles, was sich entlang einer Spline malen lässt. „Aktion“ bestimmt, welche Felder gelten.
+# One tool for everything that can be painted along a spline. “Action” decides which fields apply.
 
 import betterGE as ge
 import betterGE_tools as tools
 
-NONE = "Keine"
+NONE = "None"
 TEXTURE, FOLIAGE, FOLIAGE_TYPE, FOLIAGE_ALL, INFO, INFO_CLEAR = range(6)
-ACTIONS = ["Bodentextur malen", "Foliage malen", "Foliage-Typ löschen", "Alle Foliage löschen", "Info-Layer malen", "Info-Layer löschen"]
+ACTIONS = ["Paint ground texture", "Paint foliage", "Clear foliage type", "Clear all foliage", "Paint info layer", "Clear info layer"]
 SIDES = ["both", "left", "right"]
 
 
 class Texture:
-    """Bodentextur mit Beimischung."""
+    """Ground texture with an admixture."""
 
     def __init__(self, box, textures, changed):
         self.textures = textures
-        self.texture = box.choice("Textur", textures or [NONE])
+        self.texture = box.choice("Texture", textures or [NONE])
         row = box.row()
-        self.extra = row.choice("Beimischung", [NONE] + textures, 0, onChange=changed)
-        self.share = row.number("Anteil (%)", 30, min=0, max=100, decimals=0)
+        self.extra = row.choice("Admixture", [NONE] + textures, 0, onChange=changed)
+        self.share = row.number("Share (%)", 30, min=0, max=100, decimals=0)
 
     def enable(self, on):
         self.texture.setEnabled(on)
@@ -39,39 +39,39 @@ class Texture:
 
 def main():
     textures, types = tools.ground_textures(), tools.foliage_types()
-    win = ge.Window("An Spline malen", width=480, height=780)
+    win = ge.Window("Paint by Spline", width=480, height=780)
     refresh = lambda _=None: enable()
-    action = win.group("Aktion").choice("Aktion", ACTIONS, TEXTURE, onChange=refresh,
-                                        tooltip="Info-Layer löschen setzt die gewählten Kanäle auf 0")
+    action = win.group("Action").choice("Action", ACTIONS, TEXTURE, onChange=refresh,
+                                        tooltip="Clearing an info layer sets the chosen channels to 0")
 
-    g = win.group("Streifen")
+    g = win.group("Strip")
     row = g.row()
-    width = row.number("Breite (m)", 4, min=0.1, max=1000, tooltip="Gesamte Breite")
-    gap = row.number("Mitte aussparen (m)", 0, min=0, max=999, tooltip="Breite, die in der Mitte frei bleibt, z. B. für eine Straße")
+    width = row.number("Width (m)", 4, min=0.1, max=1000, tooltip="Total width")
+    gap = row.number("Leave out the middle (m)", 0, min=0, max=999, tooltip="Width that stays free in the middle, e.g. for a road")
     row = g.row()
-    side = row.choice("Seite", ["Beide", "Links", "Rechts"], 0, tooltip="In Laufrichtung der Spline")
-    keep_fields = row.checkbox("Felder aussparen", True, tooltip="Foliage und Info-Layer nicht auf Feldboden malen oder löschen")
+    side = row.choice("Side", ["Both", "Left", "Right"], 0, tooltip="Along the direction of the spline")
+    keep_fields = row.checkbox("Leave out fields", True, tooltip="Do not paint or clear foliage and info layers on field ground")
 
-    texture = Texture(win.group("Bodentextur"), textures, refresh)
-    g = win.group("Ränder der Bodentextur")
+    texture = Texture(win.group("Ground texture"), textures, refresh)
+    g = win.group("Edges of the ground texture")
     row = g.row()
-    edges = row.checkbox("Ränder malen", False, onChange=refresh, tooltip="Zweite Textur, die außen an den Streifen anschließt")
-    edge_width = row.number("Breite je Seite (m)", 2, min=0.1, max=500)
+    edges = row.checkbox("Paint edges", False, onChange=refresh, tooltip="Second texture that continues outside the strip")
+    edge_width = row.number("Width per side (m)", 2, min=0.1, max=500)
     edge = Texture(g, textures, refresh)
 
-    g = win.group("Foliage und Info-Layer")
+    g = win.group("Foliage and info layer")
     row = g.row()
     kind = row.choice("Foliage", types or ["–"])
-    state = row.number("Zustand", 1, min=1, max=1023, decimals=0, tooltip="Wachstumsstufe wie im Terrain-Pinsel")
+    state = row.number("State", 1, min=1, max=1023, decimals=0, tooltip="Growth state as in the terrain brush")
     picker = tools.LayerPicker(g)
 
-    g = win.group("Zufall")
-    share = g.number("Dichte (%)", 100, min=0, max=100, decimals=0, tooltip="Anteil der bemalten Fläche bei Foliage und Info-Layern")
+    g = win.group("Random")
+    share = g.number("Density (%)", 100, min=0, max=100, decimals=0, tooltip="Share of the painted area for foliage and info layers")
     row = g.row()
-    patch = row.number("Fleckgröße (m)", 1, min=0, max=100, tooltip="Größe der zufälligen Flecken, 0 = einzelne Pixel")
-    fray = row.number("Ausfransen (± m)", 0, min=0, max=50, tooltip="Lässt die Ränder des Streifens unregelmäßig verlaufen")
+    patch = row.number("Patch size (m)", 1, min=0, max=100, tooltip="Size of the random patches, 0 = single pixels")
+    fray = row.number("Fraying (± m)", 0, min=0, max=50, tooltip="Makes the edges of the strip irregular")
     seed = tools.seed_row(g)
-    info = win.label("Wirkt auf die ausgewählten Splines")
+    info = win.label("Works on the selected splines")
 
     def enable():
         a = action.getValue()
@@ -93,20 +93,20 @@ def main():
         a = action.getValue()
         half, inner = width.getValue() / 2, gap.getValue() / 2
         if inner >= half:
-            return "Die Aussparung ist so breit wie der Streifen"
+            return "The gap is as wide as the strip"
         options = dict(splines=splines, inner=inner, outer=half, side=SIDES[side.getValue()],
                        patch=patch.getValue(), fray=fray.getValue(), seed=int(seed.getValue()))
         if a == TEXTURE:
             if not textures:
-                return "Die Map hat keine Bodentexturen"
+                return "The map has no ground textures"
             if any(t[2] is None for t in ge.getGroundTextures()):
-                return "Die Bodentexturen werden noch geladen, bitte gleich noch einmal"
+                return "The ground textures are still loading, please try again in a moment"
             n = texture.paint(**options)
             if edges.getValue():
                 n += edge.paint(**{**options, "inner": half, "outer": half + edge_width.getValue()})
-            return f"{ACTIONS[a]} an {len(splines)} Spline(s): {n} Texel geändert"
+            return f"{ACTIONS[a]} on {len(splines)} spline(s): {n} texel(s) changed"
         if a in (FOLIAGE, FOLIAGE_TYPE) and not types or a >= INFO and not picker.planes:
-            return "Die Map hat keine solche Ebene"
+            return "The map has no such layer"
         options["share"] = (0.0, share.getValue() / 100)
         if keep_fields.getValue():
             options["onPlane"] = tools.not_on_fields()
@@ -118,18 +118,18 @@ def main():
         else:
             plane, group = picker.key()
             n = ge.paintDataPlaneArea(plane, picker.value() if a == INFO else 0, group, **options)
-        return f"{ACTIONS[a]} an {len(splines)} Spline(s): {n} Pixel geändert"
+        return f"{ACTIONS[a]} on {len(splines)} spline(s): {n} pixel(s) changed"
 
     def run():
         splines = tools.usable_splines()
-        text = paint(splines) if splines else "Keine passende Spline ausgewählt"
+        text = paint(splines) if splines else "No suitable spline selected"
         if splines:
             print(text)
         info.setValue(text)
 
     bar = win.footer()
-    bar.button("Schließen", win.close)
-    bar.button("Ausführen", run, primary=True)
+    bar.button("Close", win.close)
+    bar.button("Run", run, primary=True)
     enable()
 
 

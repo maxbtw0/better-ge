@@ -10,7 +10,7 @@ use super::*;
 /// Mod-Daten laden, falls noch nicht geschehen.
 fn open(c: &mut Context<'_>) -> PyResult<()> {
     if c.map.mod_data().is_none() && !c.map.open_mod_data().map_err(err)?.0 {
-        return Err(PyRuntimeError::new_err("Die I3D gehört zu keinem Mod (keine modDesc.xml in den Ordnern darüber)"));
+        return Err(PyRuntimeError::new_err("The I3D does not belong to a mod (no modDesc.xml in the folders above)"));
     }
     Ok(())
 }
@@ -28,11 +28,11 @@ fn texts(list: Vec<(String, String)>) -> Value {
 
 fn store_item(c: &Context<'_>, xml: &str) -> PyResult<StoreItem> {
     let same = |i: &StoreItem| i.xml.replace('\\', "/").eq_ignore_ascii_case(&xml.replace('\\', "/"));
-    c.map.store_items().into_iter().find(same).ok_or_else(|| PyValueError::new_err(format!("Kein Shop-Eintrag: {xml}")))
+    c.map.store_items().into_iter().find(same).ok_or_else(|| PyValueError::new_err(format!("Not a shop entry: {xml}")))
 }
 
 fn unknown(key: &str, known: &str) -> PyErr {
-    PyValueError::new_err(format!("Unbekannte Angabe „{key}“, möglich: {known}"))
+    PyValueError::new_err(format!("Unknown entry “{key}”, possible: {known}"))
 }
 
 /// Alle Angaben als dict.
@@ -73,14 +73,14 @@ fn get_mod_data(py: Python<'_>) -> PyResult<Py<PyAny>> {
 fn set_mod_value(key: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
     if key == "multiplayer" {
         let on: bool = value.extract()?;
-        return with_mod(|c| c.map.edit_mod_desc("Multiplayer", None, |d| md::set_multiplayer(d, on)).map_err(err));
+        return with_mod(|c| c.map.edit_mod_desc(t!("Multiplayer"), None, |d| md::set_multiplayer(d, on)).map_err(err));
     }
     let text = value.str()?.to_string();
     let tag = match key {
         "author" | "version" => key,
         "icon" => "iconFilename",
         "descVersion" => {
-            text.parse::<u32>().map_err(|_| PyValueError::new_err("descVersion muss eine Zahl sein"))?;
+            text.parse::<u32>().map_err(|_| PyValueError::new_err("descVersion must be a number"))?;
             ""
         }
         _ => return Err(unknown(key, "author, version, descVersion, icon, multiplayer")),
@@ -93,7 +93,7 @@ fn set_mod_value(key: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
             }
             tag => md::set_child_text(d, d.root(), tag, &text),
         };
-        c.map.edit_mod_desc("Mod-Daten", None, edit).map_err(err)
+        c.map.edit_mod_desc(t!("Mod data"), None, edit).map_err(err)
     })
 }
 
@@ -103,7 +103,7 @@ fn set_mod_text(kind: &str, language: &str, text: Option<&str>) -> PyResult<()> 
     if !matches!(kind, "title" | "description") {
         return Err(unknown(kind, "title, description"));
     }
-    with_mod(|c| c.map.edit_mod_desc("Mod-Text", None, |d| md::set_localized(d, d.root(), kind, language, text)).map_err(err))
+    with_mod(|c| c.map.edit_mod_desc(t!("Mod text"), None, |d| md::set_localized(d, d.root(), kind, language, text)).map_err(err))
 }
 
 #[pyfunction(name = "addStoreItem")]
@@ -115,7 +115,7 @@ fn add_store_item(xml: &str) -> PyResult<()> {
 fn remove_store_item(xml: &str) -> PyResult<()> {
     with_mod(|c| {
         let el = store_item(c, xml)?.el;
-        c.map.remove_mod_entry(el, "Shop-Eintrag entfernen").map_err(err)
+        c.map.remove_mod_entry(el, "Remove shop entry").map_err(err)
     })
 }
 
@@ -130,7 +130,7 @@ fn set_store_value(xml: &str, key: &str, value: Bound<'_, PyAny>, language: &str
     with_mod(|c| {
         let item = store_item(c, xml)?;
         let edit = |d: &mut md::Xml, s| if key == "name" { md::set_localized(d, s, key, language, Some(&text)) } else { md::set_child_text(d, s, key, &text) };
-        c.map.edit_store_data(&item, "Shop-Daten", None, edit).map_err(err)
+        c.map.edit_store_data(&item, "Shop data", None, edit).map_err(err)
     })
 }
 
@@ -144,8 +144,8 @@ fn add_mod_map(id: &str, configFilename: &str) -> PyResult<()> {
 #[pyfunction(name = "removeModMap")]
 fn remove_mod_map(id: &str) -> PyResult<()> {
     with_mod(|c| {
-        let m = c.map.mod_maps().into_iter().find(|m| m.id == id).ok_or_else(|| PyValueError::new_err(format!("Keine Map „{id}“")))?;
-        c.map.remove_mod_entry(m.el, "Map entfernen").map_err(err)
+        let m = c.map.mod_maps().into_iter().find(|m| m.id == id).ok_or_else(|| PyValueError::new_err(format!("No map “{id}”")))?;
+        c.map.remove_mod_entry(m.el, "Remove map").map_err(err)
     })
 }
 
@@ -155,7 +155,7 @@ fn check_mod() -> PyResult<Vec<(&'static str, String, Option<String>)>> {
     with_mod(|c| {
         let found = md::check::check(c.map.mod_data().expect("geladen").root(), &c.map.unsaved_xml_files()).map_err(err)?;
         let level = |s| if s == md::check::Severity::Error { "error" } else { "warning" };
-        Ok(found.into_iter().map(|f| (level(f.severity), f.text, f.file.map(|p| p.to_string_lossy().into_owned()))).collect())
+        Ok(found.into_iter().map(|f| (level(f.severity), super::english(f.text), f.file.map(|p| p.to_string_lossy().into_owned()))).collect())
     })
 }
 

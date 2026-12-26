@@ -111,9 +111,9 @@ impl PlaceStats {
     }
 
     pub fn text(&self) -> String {
-        let mut parts = vec![format!("{} Objekt(e)", self.trees), format!("{} Foliage-Texel", self.foliage), format!("{} Textur-Texel", self.textures)];
+        let mut parts = vec![t!("{} object(s)", self.trees), t!("{} foliage texels", self.foliage), t!("{} texture texels", self.textures)];
         if self.removed_trees > 0 {
-            parts.push(format!("{} Objekt(e) entfernt", self.removed_trees));
+            parts.push(t!("{} object(s) removed", self.removed_trees));
         }
         parts.join(", ")
     }
@@ -262,7 +262,7 @@ impl MapDocument {
 
     /// Texel von `size` in der Fläche, die Stärke, Neigung, Feldern und Blockmaske genügen.
     fn allowed(&mut self, area: &Area<'_>, size: (usize, usize), kind: Kind, slope: (f32, f32), o: &PlaceOptions, seed: u32) -> Result<Option<Allowed>> {
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         let m = RasterMap::texels(geo, size.0, size.1);
         let Some(rect) = rect_of(&m, area.min, area.max) else { return Ok(None) };
         let mask = self.filter_mask(&self.placement_filter(slope, o), &m, rect)?;
@@ -319,12 +319,12 @@ impl MapDocument {
                 None => layers.index_of(name).into_iter().collect(),
             };
             if found.is_empty() {
-                stats.skipped.push(format!("Textur „{name}“ fehlt in der Map"));
+                stats.skipped.push(t!("Texture “{name}” is missing in the map"));
             }
             targets.push(found);
         }
         let Some(shares) = cumulative(p.of(Kind::Texture).map(|(_, i)| i)) else { return Ok(()) };
-        let w = self.terrain_weights().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let w = self.terrain_weights().ok_or_else(|| SceneError::Invalid(t!("texture weights not loaded yet").into()))?;
         let size = (w.width, w.height);
         let seed = p.seed.wrapping_mul(0x9e37_79b9) ^ 0x7e87;
         let Some((m, rect, ok)) = self.allowed(area, size, Kind::Texture, p.slope, o, seed)? else { return Ok(()) };
@@ -344,7 +344,7 @@ impl MapDocument {
             layers[variant(pos, layers.len(), layers[0] as u32 * 7919 + 17)] as u8
         };
         let chosen: Vec<u8> = ok.par_iter().enumerate().with_min_len(4096).map(choose).collect();
-        stats.textures += self.edit_weights("Prozedurale Platzierung", rect, |pw, _| {
+        stats.textures += self.edit_weights(t!("Procedural Placement"), rect, |pw, _| {
             for (i, &l) in chosen.iter().enumerate().filter(|(_, &l)| l != NONE) {
                 let t = (y0 + i / rw) * pw.width + x0 + i % rw;
                 pw.indices[t] = [l, 0, 0, 0];
@@ -362,12 +362,12 @@ impl MapDocument {
                 Source::Foliage { name, state } => {
                     let v = foliage_value(&defs, name, *state).map(|(d, v)| (d.file_id, v));
                     if v.is_none() {
-                        stats.skipped.push(format!("Foliage „{name}“ mit Zustand {state} fehlt in der Map"));
+                        stats.skipped.push(t!("Foliage “{name}” with state {state} is missing in the map"));
                     }
                     v
                 }
                 Source::Other { object } => {
-                    stats.skipped.push(format!("„{object}“ platziert nur der GIANTS Editor"));
+                    stats.skipped.push(t!("Only the GIANTS Editor places “{object}”"));
                     None
                 }
                 _ => unreachable!(),
@@ -397,7 +397,7 @@ impl MapDocument {
                 mine.map(|t| t.1).or(o.replace_foliage.then_some(0))
             };
             let chosen: Vec<Option<u32>> = ok.par_iter().enumerate().with_min_len(4096).map(choose).collect();
-            stats.foliage += self.edit_plane(file_id, "Prozedurale Platzierung", rect, |img, _| {
+            stats.foliage += self.edit_plane(file_id, t!("Procedural Placement"), rect, |img, _| {
                 for (i, v) in chosen.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?))) {
                     img.set_bits(x0 + i % rw, y0 + i / rw, 0, num, v);
                 }
@@ -412,7 +412,7 @@ impl MapDocument {
     pub(super) fn install_tree(&self, file: &str) -> Result<String> {
         let path = self.resolve_path(file);
         if !path.is_file() {
-            return Err(SceneError::Invalid(format!("{file} gibt es nicht")));
+            return Err(SceneError::Invalid(t!("{file} does not exist")));
         }
         if !Path::new(file).is_absolute() {
             return Ok(file.to_string());
@@ -423,7 +423,7 @@ impl MapDocument {
             return Ok(self.portable_filename(&self.base_dir(), &path, self));
         }
         if self.path().is_none() {
-            return Err(SceneError::Invalid("Bitte zuerst die Map speichern: Eigene Objekte werden neben die Map kopiert".into()));
+            return Err(SceneError::Invalid(t!("Please save the map first: own objects are copied next to the map").into()));
         }
         let target = self.base_dir().join(crate::asset_catalog::INSTALL_DIR);
         let installed = crate::asset_files::install(&path, &target, self.path_config())?;
@@ -480,7 +480,7 @@ impl MapDocument {
         let Some(shares) = cumulative(items.iter().copied()) else { return Ok(()) };
         let density = p.density[Kind::Tree as usize] / 100.0;
         let seed = p.seed.wrapping_mul(0x9e37_79b9) ^ 0x73ee;
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         let half = Vec2::splat(geo.size * 0.5);
         let center = Vec2::new(geo.origin.x, geo.origin.z);
         let (min, max) = (area.min.max(center - half), area.max.min(center + half));
@@ -589,7 +589,7 @@ impl MapDocument {
         let inverse = self.world_matrix(group).unwrap_or(Mat4::IDENTITY).inverse();
         let mut nodes = Vec::with_capacity(placed.len());
         {
-            let heights = self.terrain_heights().ok_or_else(|| SceneError::Invalid("keine Heightmap geladen".into()))?;
+            let heights = self.terrain_heights().ok_or_else(|| SceneError::Invalid(t!("no heightmap loaded").into()))?;
             for (k, q, turn, size) in placed {
                 let (Some((name, id)), Some(y)) = (&files[k], heights.height(q)) else {
                     trees.remove(q);
@@ -611,7 +611,7 @@ impl MapDocument {
                 nodes.push(NewNode { parent: NewParent::Node(Some(group)), tag: "ReferenceNode".into(), attrs });
             }
         }
-        stats.trees += self.create_nodes("Prozedurale Platzierung", &nodes)?.len();
+        stats.trees += self.create_nodes(t!("Procedural Placement"), &nodes)?.len();
         Ok(())
     }
 
@@ -643,7 +643,7 @@ impl MapDocument {
                 let Some((_, rect, ok)) = self.allowed(area, size, Kind::Foliage, (0.0, 90.0), o, 0x51)? else { continue };
                 let [x0, y0, rw, _] = rect;
                 let mine = |v: u32| v != 0 && types.iter().any(|t| t.0 == file_id && v & terrain::grid::bit_mask(t.1) == t.2);
-                stats.foliage += self.edit_plane(file_id, "Platzierung entfernen", rect, |img: &mut PlaneImage, _| {
+                stats.foliage += self.edit_plane(file_id, t!("Remove placement"), rect, |img: &mut PlaneImage, _| {
                     for i in ok.iter().enumerate().filter(|(_, &ok)| ok).map(|(i, _)| i) {
                         let (x, y) = (x0 + i % rw, y0 + i / rw);
                         if mine(img.get_bits(x, y, 0, num)) {
@@ -683,7 +683,7 @@ impl MapDocument {
     pub fn run_placement_rules(
         &mut self, rules: &[Rule], o: &PlaceOptions, within: Option<(Vec2, Vec2)>, clear: bool, trees: &mut TreeIndex, mut python: Option<ScriptRunner<'_>>,
     ) -> Result<PlaceStats> {
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("Die Map hat kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("The map has no terrain").into()))?;
         let half = Vec2::splat(geo.size * 0.5);
         let center = Vec2::new(geo.origin.x, geo.origin.z);
         let (min, max) = within.unwrap_or((center - half, center + half));
@@ -695,14 +695,14 @@ impl MapDocument {
         let mut run: Vec<(&Rule, Crop)> = Vec::new();
         for r in rules.iter().filter(|r| r.enabled && !r.child) {
             if let RuleScript::GeOnly(script) = &r.script {
-                stats.skipped.push(format!("Regel „{}“: {script} läuft nur im GIANTS Editor", r.preset.name));
+                stats.skipped.push(t!("Rule “{}”: {script} runs only in the GIANTS Editor", r.preset.name));
                 continue;
             }
             if r.python.is_some() && within.is_some() {
                 continue;
             }
             let Some(&id) = masks.get(&r.mask) else {
-                stats.skipped.push(format!("Regel „{}“: Maske „{}“ fehlt", r.preset.name, r.mask));
+                stats.skipped.push(t!("Rule “{}”: mask “{}” missing", r.preset.name, r.mask));
                 continue;
             };
             if let Some(crop) = self.crop_plane(id, min, max)? {
@@ -722,12 +722,12 @@ impl MapDocument {
         for (r, crop) in &run {
             if let Some(file) = &r.python {
                 let Some(run) = python.as_mut() else {
-                    stats.skipped.push(format!("Regel „{}“: {file} braucht Python", r.preset.name));
+                    stats.skipped.push(t!("Rule “{}”: {file} needs Python", r.preset.name));
                     continue;
                 };
                 let children = |m: &Self, g: Option<NodeId>| g.filter(|&g| m.is_node(g)).map_or(0, |g| m.children_iter(g).count());
                 let before = children(self, self.placement_group(&o.target));
-                run(self, r, &given).map_err(|e| SceneError::Invalid(format!("Regel „{}“, {file}: {e}", r.preset.name)))?;
+                run(self, r, &given).map_err(|e| SceneError::Invalid(t!("Rule “{}”, {file}: {e}", r.preset.name)))?;
                 // Das Skript darf überall etwas gesetzt oder gelöscht haben.
                 *trees = self.tree_index(&o, &[&r.preset]);
                 stats.trees += children(self, trees.group).saturating_sub(before);

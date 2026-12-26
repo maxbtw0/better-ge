@@ -28,11 +28,11 @@ pub enum XmlSource {
 impl XmlSource {
     pub fn label(self) -> &'static str {
         match self {
-            XmlSource::Base => "automatisch (verweist auf die i3d)",
-            XmlSource::SimilarName => "automatisch (ähnlicher Name)",
-            XmlSource::ModDesc => "aus der modDesc.xml",
-            XmlSource::User => "manuell gewählt",
-            XmlSource::Created => "neu angelegt",
+            XmlSource::Base => t!("automatic (refers to the i3d)"),
+            XmlSource::SimilarName => t!("automatic (similar name)"),
+            XmlSource::ModDesc => t!("from the modDesc.xml"),
+            XmlSource::User => t!("chosen manually"),
+            XmlSource::Created => t!("newly created"),
         }
     }
 }

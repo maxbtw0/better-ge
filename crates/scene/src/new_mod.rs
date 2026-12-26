@@ -57,13 +57,13 @@ pub struct Created {
 /// Das Spiel lädt nur Mods, deren Name aus Buchstaben, Ziffern und `_` besteht und nicht mit einer Ziffer beginnt.
 pub fn check_name(name: &str) -> std::result::Result<(), &'static str> {
     if name.is_empty() {
-        return Err("Der Mod braucht einen Namen");
+        return Err(t!("The mod needs a name"));
     }
     if name.starts_with(|c: char| c.is_ascii_digit()) {
-        return Err("Der Mod-Name darf nicht mit einer Ziffer beginnen");
+        return Err(t!("The mod name must not start with a digit"));
     }
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err("Im Mod-Namen sind nur Buchstaben ohne Umlaute, Ziffern und _ erlaubt");
+        return Err(t!("Only letters without umlauts, digits and _ are allowed in the mod name"));
     }
     Ok(())
 }
@@ -157,7 +157,7 @@ impl Plan<'_> {
             let file = lexical(&self.paths.resolve(&dir, &name));
             let link = if companion {
                 if !file.is_file() {
-                    return Err(SceneError::Invalid(format!("Datei fehlt: {}", file.display())));
+                    return Err(SceneError::Invalid(t!("File missing: {}", file.display())));
                 }
                 let target = self.reserve("", &file);
                 self.copies.push((file, target.clone()));
@@ -278,14 +278,14 @@ pub fn create(spec: &NewMod, paths: &PathConfig) -> Result<Created> {
     let invalid = |text: String| SceneError::Invalid(text);
     check_name(&spec.name).map_err(|e| invalid(e.into()))?;
     if !spec.folder.is_dir() {
-        return Err(invalid(format!("Speicherort nicht gefunden: {}", spec.folder.display())));
+        return Err(invalid(t!("Location not found: {}", spec.folder.display())));
     }
     let dir = spec.folder.join(&spec.name);
     if paths.is_protected(&dir) {
         return Err(SceneError::ProtectedPath(dir));
     }
     if dir.exists() {
-        return Err(invalid(format!("Den Ordner gibt es schon: {}", dir.display())));
+        return Err(invalid(t!("The folder already exists: {}", dir.display())));
     }
 
     let (plan, scene) = plan(spec, paths)?;
@@ -314,18 +314,18 @@ fn plan<'a>(spec: &NewMod, paths: &'a PathConfig) -> Result<(Plan<'a>, String)> 
     let mut next = Some(lexical(&spec.xml));
     while let Some(path) = next {
         if chain.iter().any(|(p, _)| file_key(p) == file_key(&path)) {
-            return Err(invalid("Die Vorlagen (parentFile) verweisen im Kreis".into()));
+            return Err(invalid(t!("The templates (parentFile) refer to each other in a circle").into()));
         }
         let doc = read(&path, true)?;
         if !matches!(doc.tag(doc.root()), "vehicle" | "placeable") {
-            return Err(invalid(format!("Kein Fahrzeug oder Gebäude: {}", path.display())));
+            return Err(invalid(t!("Not a vehicle or building: {}", path.display())));
         }
         next = parent_file(&doc, paths);
         chain.push((path, doc));
     }
     let scene = asset_catalog::model_file(&chain[0].0, paths)
         .filter(|p| p.is_file())
-        .ok_or_else(|| invalid(format!("Keine i3d zu {}", chain[0].0.display())))?;
+        .ok_or_else(|| invalid(t!("No i3d for {}", chain[0].0.display())))?;
 
     let mut plan = Plan {
         paths,

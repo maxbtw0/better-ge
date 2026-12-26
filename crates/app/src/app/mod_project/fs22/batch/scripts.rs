@@ -50,16 +50,16 @@ pub(super) fn list(meta: &Document, root: &Path) -> Result<Vec<Script>> {
         let types = users(meta, &names).len();
         let replaced = categories && String::from_utf8_lossy(&fs::read(&file)?).contains("newStoreCategor");
         let role = if replaced {
-            "eigene Shop-Kategorie, in FS25 ohne Skript möglich".to_owned()
+            t!("custom shop category, possible in FS25 without a script").to_owned()
         } else if types > 0 {
             let names = names.into_iter().collect::<Vec<_>>().join(", ");
-            format!("Zusatzfunktion {names} für {types} Fahrzeug- oder Gebäudetyp(en)")
+            t!("extra function {names} for {types} vehicle or building type(s)")
         } else if named.iter().any(|&n| meta.tag(n) == "type") {
-            "eigene Fahrzeug- oder Gebäudeklasse".to_owned()
+            t!("custom vehicle or building class").to_owned()
         } else if !named.is_empty() {
-            "läuft beim Laden des Spiels mit".to_owned()
+            t!("runs while the game loads").to_owned()
         } else {
-            "in der modDesc nicht direkt eingetragen".to_owned()
+            t!("not directly registered in the modDesc").to_owned()
         };
         out.push(Script { path, role, replaced });
     }
@@ -85,14 +85,14 @@ pub(super) fn disable(meta: &mut Document, drop: impl Fn(&str) -> bool, log: &mu
                 };
                 meta.set(n, "className", class);
                 meta.set(n, "filename", base);
-                log.push(format!("Typ {} · eigene Klasse {file} durch {class} ersetzt", meta.get_raw(n, "name").unwrap_or("?")));
+                log.push(t!("Type {} · custom class {file} replaced with {class}", meta.get_raw(n, "name").unwrap_or("?")));
                 continue;
             }
             _ => continue,
         }
         groups.extend(meta.parent(n));
         meta.remove(n)?;
-        log.push(format!("Skript nicht mehr eingebunden – {file}"));
+        log.push(t!("Script no longer included – {file}"));
     }
     for ty in users(meta, &names) {
         let mut gone = vec![];
@@ -103,7 +103,7 @@ pub(super) fn disable(meta: &mut Document, drop: impl Fn(&str) -> bool, log: &mu
             meta.remove(s)?;
             gone.push(name);
         }
-        log.push(format!("Prüfen – Typ {} lädt ohne {}", meta.get_raw(ty, "name").unwrap_or("?"), gone.join(", ")));
+        log.push(t!("Check – type {} loads without {}", meta.get_raw(ty, "name").unwrap_or("?"), gone.join(", ")));
     }
     for group in groups {
         if meta.children(group).next().is_none() {
@@ -163,11 +163,11 @@ pub(super) fn categories(
             meta.remove(p)?;
         }
         let Some(name) = name else {
-            log.push("Shop-Kategorie ohne Namen entfernt".into());
+            log.push(t!("Shop category without name removed").into());
             continue;
         };
         if known.categories.contains(&name.to_ascii_uppercase()) {
-            log.push(format!("Shop-Kategorie {name} gibt es in FS25 schon, Eintrag entfernt"));
+            log.push(t!("Shop category {name} already exists in FS25, entry removed"));
             continue;
         }
         // Only letters, digits and _ and no digit in front.
@@ -206,7 +206,7 @@ pub(super) fn categories(
             meta.set(new, k, v);
         }
         meta.append_child(group, new)?;
-        log.push(format!("Shop-Kategorie {name} für FS25 übernommen · Bereich {kind}{}", if valid == name { String::new() } else { format!(" · neuer Name {valid}") }));
+        log.push(t!("Shop category {name} converted for FS25 · section {kind}{}", if valid == name { String::new() } else { t!(" · new name {valid}") }));
         if valid != name {
             names.insert(name.to_ascii_uppercase(), valid);
         }
@@ -265,7 +265,7 @@ mod tests {
             let dest = dir.join(format!("FS25_{keep}"));
             let mut plan = Plan::scan(&desc)?;
             plan.keep_scripts = keep;
-            assert!(plan.scripts.iter().any(|s| s.replaced && s.role.contains("Shop-Kategorie")));
+            assert!(plan.scripts.iter().any(|s| s.replaced && s.role.contains("shop category")));
             assert!(plan.scripts.iter().any(|s| !s.replaced && s.role.contains("extra")));
             let report = plan.write(&dest, &PathConfig::default(), &dir.join("FS22/data"), false)?;
             let meta = read(&dest.join("modDesc.xml"))?;

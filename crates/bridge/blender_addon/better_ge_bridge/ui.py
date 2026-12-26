@@ -11,7 +11,7 @@ from . import build, collect, curves, native
 from . import package_io as pio
 
 STD_SLOTS = ["Texture", "Normalmap", "Glossmap", "Emissivemap"]
-TABS = [("Transform", "Transform"), ("Form", "Form"), ("Licht", "Licht"), ("Sichtbarkeit", "Sichtbarkeit Bedingungen")]
+TABS = [("Transform", "Transform"), ("Shape", "Shape"), ("Light", "Light"), ("Visibility", "Visibility conditions")]
 _enum_cache = {}
 
 
@@ -78,8 +78,8 @@ def default_value(field):
 
 class BGE_OT_send(bpy.types.Operator):
     bl_idname = "bge.send"
-    bl_label = "An Better GE senden"
-    bl_description = "Schickt den aktuellen Stand an Better GE; dort erscheint eine Änderungsliste zum Übernehmen"
+    bl_label = "Send to Better GE"
+    bl_description = "Sends the current state to Better GE, where a list of changes appears for you to apply"
 
     @classmethod
     def poll(cls, context):
@@ -89,9 +89,9 @@ class BGE_OT_send(bpy.types.Operator):
         try:
             seq, _d, n_obj, n_mesh = collect.send(context)
         except Exception as e:
-            self.report({"ERROR"}, "Senden fehlgeschlagen: %s" % e)
+            self.report({"ERROR"}, "Sending failed: %s" % e)
             return {"CANCELLED"}
-        self.report({"INFO"}, "An Better GE gesendet (#%d: %d Objekte, %d Meshes)" % (seq, n_obj, n_mesh))
+        self.report({"INFO"}, "Sent to Better GE (#%d: %d objects, %d meshes)" % (seq, n_obj, n_mesh))
         return {"FINISHED"}
 
 
@@ -104,8 +104,8 @@ def _library_items(self, context):
 
 class BGE_OT_pick_material(bpy.types.Operator):
     bl_idname = "bge.pick_material"
-    bl_label = "Material aus Better GE"
-    bl_description = "Material der Map zuweisen (Bearbeitungsmodus: ausgewählten Faces, sonst dem aktiven Slot)"
+    bl_label = "Material from Better GE"
+    bl_description = "Assign a material of the map (edit mode: to the selected faces, otherwise to the active slot)"
     bl_property = "material"
     material: EnumProperty(name="Material", items=_library_items)
 
@@ -141,14 +141,14 @@ class BGE_OT_pick_material(bpy.types.Operator):
 
 def _shader_items(self, context):
     man = manifest(context)
-    items = [("", "(kein Shader)", "")] + [(s["filename"], os.path.basename(s["filename"]), s["filename"]) for s in (man["shaders"] if man else [])]
+    items = [("", "(no shader)", "")] + [(s["filename"], os.path.basename(s["filename"]), s["filename"]) for s in (man["shaders"] if man else [])]
     _enum_cache["shaders"] = items
     return items
 
 
 class BGE_OT_set_shader(bpy.types.Operator):
     bl_idname = "bge.set_shader"
-    bl_label = "Shader wählen"
+    bl_label = "Choose shader"
     bl_property = "shader"
     shader: EnumProperty(name="Shader", items=_shader_items)
 
@@ -172,14 +172,14 @@ def _variation_items(self, context):
     man = manifest(context)
     mat = active_material(context)
     sd = shader_def(man, mat.get("ge_shader") if mat else None)
-    items = [("", "(keine Variation)", "")] + [(v["name"], v["name"], " ".join(v["groups"])) for v in (sd["variations"] if sd else [])]
+    items = [("", "(no variation)", "")] + [(v["name"], v["name"], " ".join(v["groups"])) for v in (sd["variations"] if sd else [])]
     _enum_cache["variations"] = items
     return items
 
 
 class BGE_OT_set_variation(bpy.types.Operator):
     bl_idname = "bge.set_variation"
-    bl_label = "Variation wählen"
+    bl_label = "Choose variation"
     bl_property = "variation"
     variation: EnumProperty(name="Variation", items=_variation_items)
 
@@ -198,8 +198,8 @@ class BGE_OT_set_variation(bpy.types.Operator):
 
 class BGE_OT_make_giants(bpy.types.Operator):
     bl_idname = "bge.make_giants_material"
-    bl_label = "Als GIANTS-Material einrichten"
-    bl_description = "Gibt dem Material GIANTS-Daten (vehicleShader, Farbe aus dem Viewport)"
+    bl_label = "Set up as GIANTS material"
+    bl_description = "Gives the material GIANTS data (vehicleShader, color from the viewport)"
 
     @classmethod
     def poll(cls, context):
@@ -217,8 +217,8 @@ class BGE_OT_make_giants(bpy.types.Operator):
 
 class BGE_OT_add_slot_name(bpy.types.Operator):
     bl_idname = "bge.add_slot_name"
-    bl_label = "Slot-Name setzen"
-    bl_description = "Material-Slot-Name anlegen (Fahrzeug-XML: <material materialSlotName=\"…\">)"
+    bl_label = "Set slot name"
+    bl_description = "Create a material slot name (vehicle XML: <material materialSlotName=\"…\">)"
 
     @classmethod
     def poll(cls, context):
@@ -233,7 +233,7 @@ class BGE_OT_add_slot_name(bpy.types.Operator):
 
 class BGE_OT_add_param(bpy.types.Operator):
     bl_idname = "bge.add_param"
-    bl_label = "Parameter setzen"
+    bl_label = "Set parameter"
     name: StringProperty()
 
     def execute(self, context):
@@ -246,8 +246,8 @@ class BGE_OT_add_param(bpy.types.Operator):
 
 class BGE_OT_remove_prop(bpy.types.Operator):
     bl_idname = "bge.remove_prop"
-    bl_label = "Entfernen"
-    bl_description = "Wert entfernen (Shader-Standard bzw. Slot leer)"
+    bl_label = "Remove"
+    bl_description = "Remove the value (shader default or empty slot)"
     key: StringProperty()
     target: StringProperty(default="MATERIAL")
 
@@ -263,7 +263,7 @@ class BGE_OT_remove_prop(bpy.types.Operator):
 
 class BGE_OT_add_texture(bpy.types.Operator):
     bl_idname = "bge.add_texture"
-    bl_label = "Textur setzen"
+    bl_label = "Set texture"
     key: StringProperty()
     filepath: StringProperty(subtype="FILE_PATH")
     filter_glob: StringProperty(default="*.dds;*.png", options={"HIDDEN"})
@@ -289,15 +289,15 @@ def _missing_attr_items(self, context):
         for f in man["schema"]:
             if applies(f, tag) and ("ge_" + f["name"]) not in ob and f["name"] not in native.native_names(tag):
                 items.append((f["name"], "%s (%s)" % (f["label"], f["name"]), f["tab"]))
-    _enum_cache["attrs"] = items or [("", "alle vorhanden", "")]
+    _enum_cache["attrs"] = items or [("", "all present", "")]
     return _enum_cache["attrs"]
 
 
 class BGE_OT_add_attr(bpy.types.Operator):
     bl_idname = "bge.add_attr"
-    bl_label = "Attribut hinzufügen"
+    bl_label = "Add attribute"
     bl_property = "attr"
-    attr: EnumProperty(name="Attribut", items=_missing_attr_items)
+    attr: EnumProperty(name="Attribute", items=_missing_attr_items)
 
     def invoke(self, context, event):
         context.window_manager.invoke_search_popup(self)
@@ -313,8 +313,8 @@ class BGE_OT_add_attr(bpy.types.Operator):
 
 class BGE_OT_spline_preview(bpy.types.Operator):
     bl_idname = "bge.spline_preview"
-    bl_label = "Verlauf wie im GIANTS Editor"
-    bl_description = "Zeigt die kubische Spline so, wie der GIANTS Editor sie aus den Punkten berechnet"
+    bl_label = "Course as in the GIANTS Editor"
+    bl_description = "Shows the cubic spline the way the GIANTS Editor calculates it from the points"
 
     @classmethod
     def poll(cls, context):
@@ -327,10 +327,10 @@ class BGE_OT_spline_preview(bpy.types.Operator):
 
 class BGE_OT_add_user_attr(bpy.types.Operator):
     bl_idname = "bge.add_user_attr"
-    bl_label = "Benutzerattribut hinzufügen"
+    bl_label = "Add user attribute"
     name: StringProperty(name="Name")
     kind: EnumProperty(
-        name="Typ",
+        name="Type",
         items=[(k, k, "") for k in ("boolean", "integer", "float", "string", "scriptCallback")],
         default="string",
     )
@@ -351,8 +351,8 @@ class BGE_OT_add_user_attr(bpy.types.Operator):
 
 class BGE_OT_install(bpy.types.Operator):
     bl_idname = "bge.install_addon"
-    bl_label = "Add-on dauerhaft installieren"
-    bl_description = "Kopiert das Add-on in den Add-on-Ordner dieser Blender-Version und aktiviert es"
+    bl_label = "Install add-on permanently"
+    bl_description = "Copies the add-on to the add-on folder of this Blender version and enables it"
 
     def execute(self, context):
         src = os.path.dirname(os.path.abspath(__file__))
@@ -365,9 +365,9 @@ class BGE_OT_install(bpy.types.Operator):
             bpy.ops.preferences.addon_enable(module="better_ge_bridge")
             bpy.ops.wm.save_userpref()
         except Exception as e:
-            self.report({"WARNING"}, "Kopiert nach %s, Aktivieren fehlgeschlagen: %s" % (dst, e))
+            self.report({"WARNING"}, "Copied to %s, enabling failed: %s" % (dst, e))
             return {"FINISHED"}
-        self.report({"INFO"}, "Installiert: %s" % dst)
+        self.report({"INFO"}, "Installed: %s" % dst)
         return {"FINISHED"}
 
 
@@ -384,8 +384,8 @@ class BGE_PT_main(bpy.types.Panel):
         lay = self.layout
         man = manifest(context)
         if man is None:
-            lay.label(text="Keine Better-GE-Sitzung", icon="INFO")
-            lay.label(text="In Better GE: Datei → In Blender öffnen")
+            lay.label(text="No Better GE session", icon="INFO")
+            lay.label(text="In Better GE: File → Open in Blender")
         else:
             lay.label(text=man["map_name"], icon="FILE_3D")
             lay.prop(context.scene, "bge_merge_materials")
@@ -397,7 +397,7 @@ class BGE_PT_object(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Better GE"
-    bl_label = "Attribute"
+    bl_label = "Attributes"
 
     @classmethod
     def poll(cls, context):
@@ -407,13 +407,13 @@ class BGE_PT_object(bpy.types.Panel):
         lay = self.layout
         ob = context.object
         if ob.get("bge_proxy"):
-            lay.label(text="Proxy: nur Bezugspunkt, wird nicht zurückgeschrieben", icon="LOCKED")
+            lay.label(text="Proxy: reference point only, is not written back", icon="LOCKED")
             return
         if ob.get("bge_role") == "armature" or ob.get("bge_uid") == "root":
-            lay.label(text="Hilfsobjekt von Better GE", icon="INFO")
+            lay.label(text="Helper object of Better GE", icon="INFO")
             return
         tag = node_tag(ob)
-        lay.label(text="%s%s" % (tag, "" if ob.get("bge_uid", "").startswith("n") else "  (neu)"), icon="OBJECT_DATA")
+        lay.label(text="%s%s" % (tag, "" if ob.get("bge_uid", "").startswith("n") else "  (new)"), icon="OBJECT_DATA")
         man = manifest(context)
         schema = man["schema"] if man else []
         known = set()
@@ -421,7 +421,7 @@ class BGE_PT_object(bpy.types.Panel):
             native.draw(lay, ob)
         elif ob.type == "CURVE" and tag == "Shape" and ob.data.splines:
             sp = ob.data.splines[0]
-            lay.label(text="Spline: %s%s" % ({"NURBS": "kubisch", "POLY": "linear"}.get(sp.type, "Bézier (wird umgerechnet)"), ", geschlossen" if sp.use_cyclic_u else ""))
+            lay.label(text="Spline: %s%s" % ({"NURBS": "cubic", "POLY": "linear"}.get(sp.type, "Bézier (will be converted)"), ", closed" if sp.use_cyclic_u else ""))
             if sp.type == "NURBS" and not curves.has_preview(ob):
                 lay.operator("bge.spline_preview", icon="CURVE_DATA")
         for tab, label in TABS:
@@ -438,14 +438,14 @@ class BGE_PT_object(bpy.types.Panel):
         other = sorted(k for k in ob.keys() if k.startswith("ge_") and k not in known)
         if other:
             box = lay.box()
-            box.label(text="Weitere Attribute")
+            box.label(text="Other attributes")
             col = box.column(align=True)
             for k in other:
                 col.prop(ob, '["%s"]' % k, text=k[3:])
         user = sorted(k for k in ob.keys() if k.startswith("geu_"))
         if user:
             box = lay.box()
-            box.label(text="Benutzerattribute")
+            box.label(text="User attributes")
             col = box.column(align=True)
             for k in user:
                 col.prop(ob, '["%s"]' % bpy.utils.escape_identifier(k), text=k[4:])
@@ -474,12 +474,12 @@ class BGE_PT_material(bpy.types.Panel):
             return
         row = lay.row(align=True)
         if "ge_slot" in mat:
-            row.prop(mat, '["ge_slot"]', text="Slot-Name")
+            row.prop(mat, '["ge_slot"]', text="Slot name")
         else:
-            row.label(text="Slot-Name: –")
+            row.label(text="Slot name: –")
             row.operator("bge.add_slot_name", text="", icon="ADD")
         if "ge_shader" not in mat:
-            lay.label(text="Kein GIANTS-Material", icon="INFO")
+            lay.label(text="Not a GIANTS material", icon="INFO")
             lay.operator("bge.make_giants_material")
             return
         man = manifest(context)
@@ -493,7 +493,7 @@ class BGE_PT_material(bpy.types.Panel):
         row.operator("bge.set_variation", text="", icon="DOWNARROW_HLT")
         groups = active_groups(sd, mat.get("ge_variation"))
         box = lay.box()
-        box.label(text="Parameter")
+        box.label(text="Parameters")
         shown = set()
         for p in (sd["params"] if sd else []):
             if p["group"] not in groups:
@@ -510,11 +510,11 @@ class BGE_PT_material(bpy.types.Panel):
                 row.operator("bge.add_param", text="", icon="ADD").name = p["name"]
         for key in sorted(k for k in mat.keys() if k.startswith("ge_p_") and k not in shown):
             row = box.row(align=True)
-            row.prop(mat, '["%s"]' % key, text=key[5:] + " (nicht im Shader)")
+            row.prop(mat, '["%s"]' % key, text=key[5:] + " (not in the shader)")
             op = row.operator("bge.remove_prop", text="", icon="X")
             op.key, op.target = key, "MATERIAL"
         box = lay.box()
-        box.label(text="Texturen")
+        box.label(text="Textures")
         slots = [("ge_t_" + s, s) for s in STD_SLOTS]
         slots += [("ge_m_" + t["name"], t["name"]) for t in (sd["textures"] if sd else []) if t["group"] in groups]
         extra = [(k, k[5:]) for k in mat.keys() if k.startswith(("ge_t_", "ge_m_")) and k not in dict(slots)]
@@ -523,7 +523,7 @@ class BGE_PT_material(bpy.types.Panel):
             if key in mat:
                 row.prop(mat, '["%s"]' % key, text=label)
             else:
-                row.label(text=label + ": Standard")
+                row.label(text=label + ": Default")
             op = row.operator("bge.add_texture", text="", icon="FILEBROWSER")
             op.key = key
             if key in mat and mat[key]:
@@ -532,7 +532,7 @@ class BGE_PT_material(bpy.types.Panel):
         attrs = sorted(k for k in mat.keys() if k.startswith("ge_a_"))
         if attrs:
             box = lay.box()
-            box.label(text="Material-Attribute")
+            box.label(text="Material attributes")
             for k in attrs:
                 box.prop(mat, '["%s"]' % k, text=k[5:])
 

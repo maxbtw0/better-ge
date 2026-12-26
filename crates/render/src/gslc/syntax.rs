@@ -40,7 +40,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 while i < b.len() && b[i].is_ascii_hexdigit() {
                     i += 1;
                 }
-                let v = u32::from_str_radix(&src[s..i], 16).map_err(|_| format!("Zahl 0x{}", &src[s..i]))?;
+                let v = u32::from_str_radix(&src[s..i], 16).map_err(|_| t!("Number 0x{}", &src[s..i]))?;
                 let unsigned = matches!(b.get(i), Some(b'u' | b'U'));
                 i += unsigned as usize;
                 out.push(Tok::Num { text: v.to_string(), float: false, unsigned: unsigned || v > i32::MAX as u32 });
@@ -92,7 +92,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 continue 'outer;
             }
         }
-        return Err(format!("Unbekanntes Zeichen '{c}'"));
+        return Err(t!("Unknown character '{c}'"));
     }
     Ok(out)
 }
@@ -241,7 +241,7 @@ impl<'a> Parser<'a> {
         if self.eat(p) {
             Ok(())
         } else {
-            Err(format!("'{p}' erwartet, gefunden {}", self.here()))
+            Err(t!("'{p}' expected, found {}", self.here()))
         }
     }
 
@@ -250,7 +250,7 @@ impl<'a> Parser<'a> {
             Some(Tok::Ident(s)) => format!("'{s}'"),
             Some(Tok::Num { text, .. }) => format!("'{text}'"),
             Some(Tok::Punct(p)) => format!("'{p}'"),
-            None => "Ende".into(),
+            None => t!("End##of file").into(),
         }
     }
 
@@ -261,7 +261,7 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 Ok(s)
             }
-            _ => Err(format!("Bezeichner erwartet, gefunden {}", self.here())),
+            _ => Err(t!("Identifier expected, found {}", self.here())),
         }
     }
 
@@ -297,7 +297,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let at = self.here();
-        let n = const_int(&self.expr()?).filter(|n| *n > 0).ok_or_else(|| format!("Arraygröße erwartet, gefunden {at}"))? as u32;
+        let n = const_int(&self.expr()?).filter(|n| *n > 0).ok_or_else(|| t!("Array size expected, found {at}"))? as u32;
         self.expect("]")?;
         Ok(Some(n))
     }
@@ -344,7 +344,7 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         while !self.eat("}") {
             if self.done() {
-                return Err("Block nicht geschlossen".into());
+                return Err(t!("Block not closed").into());
             }
             out.push(self.statement()?);
         }
@@ -362,7 +362,7 @@ impl<'a> Parser<'a> {
         if self.eat("[") {
             while !self.eat("]") {
                 if self.done() {
-                    return Err("']' fehlt".into());
+                    return Err(t!("']' missing").into());
                 }
                 self.i += 1;
             }
@@ -410,7 +410,7 @@ impl<'a> Parser<'a> {
                     self.i += 1;
                     let body = Box::new(self.statement()?);
                     if !self.is_ident("while") {
-                        return Err(format!("'while' erwartet, gefunden {}", self.here()));
+                        return Err(t!("'while' expected, found {}", self.here()));
                     }
                     self.i += 1;
                     self.expect("(")?;
@@ -515,12 +515,12 @@ impl<'a> Parser<'a> {
                 self.expect(":")?;
             }
             if labels.is_empty() {
-                return Err(format!("'case' erwartet, gefunden {}", self.here()));
+                return Err(t!("'case' expected, found {}", self.here()));
             }
             let mut body = Vec::new();
             while !self.is_ident("case") && !self.is_ident("default") && !self.is("}") {
                 if self.done() {
-                    return Err("switch nicht geschlossen".into());
+                    return Err(t!("switch not closed").into());
                 }
                 body.push(self.statement()?);
             }
@@ -529,7 +529,7 @@ impl<'a> Parser<'a> {
                 s => s,
             };
             if !self.is("}") && !matches!(end, Some(Stmt::Break | Stmt::Return(_) | Stmt::Discard | Stmt::Continue)) {
-                return Err("switch-Zweig ohne break nicht unterstützt".into());
+                return Err(t!("switch branch without break not supported").into());
             }
             if matches!(body.last(), Some(Stmt::Break)) {
                 body.pop();
@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
                 self.expect(")")?;
                 Ok(e)
             }
-            _ => Err(format!("Ausdruck erwartet, gefunden {}", self.here())),
+            _ => Err(t!("Expression expected, found {}", self.here())),
         }
     }
 
@@ -835,7 +835,7 @@ pub fn library(tokens: &[Tok]) -> Result<Vec<Item>, String> {
                 continue;
             }
             let end = closing(body, "{", "}");
-            let f = Parser::new(&tokens[j..end]).function().and_then(|f| f.ok_or_else(|| format!("{name}: nur Prototyp")));
+            let f = Parser::new(&tokens[j..end]).function().and_then(|f| f.ok_or_else(|| t!("{name}: prototype only")));
             out.push(Item::Func(name, f));
             i = end;
             continue;

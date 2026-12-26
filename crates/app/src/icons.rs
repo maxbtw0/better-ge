@@ -27,7 +27,7 @@ impl ShopCache {
             match rx.try_recv() {
                 Ok(Ok(scene)) => self.ready = Some(scene),
                 Ok(Err(e)) => self.error = Some(e),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.error = Some("Shop-Szene konnte nicht geladen werden".into()),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.error = Some(t!("Shop scene could not be loaded").into()),
                 Err(_) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return Ok(false);
@@ -325,7 +325,7 @@ fn draw(
         Backdrop::Transparent => None,
         Backdrop::Color(c) => Some(IconImage::backdrop(n, *c)),
         Backdrop::Image(p) => {
-            let (w, h, px) = render::assets::load_rgba(p, 4096).map_err(|e| format!("Hintergrundbild: {e}"))?;
+            let (w, h, px) = render::assets::load_rgba(p, 4096).map_err(|e| t!("Background image: {e}"))?;
             Some(IconImage::from_rgba8(w as usize, h as usize, &px).resize(n))
         }
     };
@@ -341,7 +341,7 @@ fn draw(
             |nodes: &[NodeId], size| scene.render_icon(&rs.device, &rs.queue, target, &instances(o, nodes), &view(&options, o.map.icon_base(nodes)), size);
         if options.grid && nodes.len() > 1 {
             if nodes.len() > 36 {
-                return Err("Für das Raster höchstens 36 Objekte auswählen.".into());
+                return Err(t!("Select at most 36 objects for the grid.").into());
             }
             let size = (render_size / (nodes.len() as f32).sqrt().ceil() as u32).max(256);
             grid(nodes.len(), n, |i| render(&nodes[i..=i], size))
@@ -384,10 +384,10 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
     st.jobs.extend(scripting::take_icon_jobs());
     for (files, result) in st.writer.poll() {
         match result {
-            Ok(()) => st.status.ok(format!("{} Datei(en) gespeichert: {}", files.len(), names(&files))),
+            Ok(()) => st.status.ok(t!("{} file(s) saved: {}", files.len(), names(&files))),
             Err(e) => {
                 st.save.clear();
-                st.status.fail(format!("Icon nicht gespeichert: {e}"));
+                st.status.fail(t!("Icon not saved: {e}"));
             }
         }
     }
@@ -545,7 +545,7 @@ fn next_job(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, ctx: 
         if !scripted {
             st.save.clear();
         }
-        st.status.fail(format!("{}: Nodes gibt es nicht mehr", job.path.display()));
+        st.status.fail(t!("{}: nodes no longer exist", job.path.display()));
     }
 }
 
@@ -555,12 +555,12 @@ fn save(st: &mut IconsState, rs: &egui_wgpu::RenderState, o: &OpenMap, job: Icon
     let paths = o.map.path_config().clone();
     let files = IconJob::outputs(path, options);
     if let Some(e) = files.iter().find_map(|(p, _)| scene::icon::check_target(p, &paths, overwrite).err()) {
-        st.status.fail(format!("Icon nicht gespeichert: {e}"));
+        st.status.fail(t!("Icon not saved: {e}"));
         return;
     }
     match draw(if scripted { None } else { st.cache.ready.as_mut() }, rs, o, nodes, options, options.render_size.max(options.size)) {
         Ok(Some(image)) => st.writer.start(ctx, image, files, paths, overwrite),
-        Ok(None) => st.status.fail(format!("{}: nichts Sichtbares zum Zeichnen", path.display())),
+        Ok(None) => st.status.fail(t!("{}: nothing visible to draw", path.display())),
         Err(e) => st.status.fail(e),
     }
 }

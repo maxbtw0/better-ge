@@ -148,7 +148,7 @@ fn unsaved_maps_only_take_basegame_assets() {
     let file = t.write("library/lamp.i3d", &i3d("$data/x.png", TWO));
     let xml = i3dxml::Document::parse(r#"<i3D name="n"><Files></Files><Scene></Scene></i3D>"#).unwrap();
     let mut map = MapDocument::from_document(xml, None, t.paths());
-    assert!(map.insert_asset(&file, None, true, POINT).unwrap_err().to_string().contains("speichern"));
+    assert!(map.insert_asset(&file, None, true, POINT).unwrap_err().to_string().contains("save"));
     let bench = t.write("game/data/bench.i3d", &i3d("bench.png", r#"<TransformGroup name="bench" materialIds="3" nodeId="1"/>"#));
     map.insert_asset(&bench, None, false, POINT).unwrap();
     assert_eq!(names(&map), ["$data/bench.png"], "relative Texturen des Basegames");

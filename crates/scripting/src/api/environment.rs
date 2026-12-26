@@ -18,24 +18,24 @@ fn preset_kind(name: &str) -> PyResult<PresetKind> {
     match name {
         "clouds" => Ok(PresetKind::Clouds),
         "rain" => Ok(PresetKind::Rain),
-        _ => Err(PyValueError::new_err(format!("Art „{name}“ gibt es nicht, möglich sind clouds und rain"))),
+        _ => Err(PyValueError::new_err(format!("Kind “{name}” does not exist, possible are clouds and rain"))),
     }
 }
 
 fn range(name: &str, v: f32, lo: f32, hi: f32) -> PyResult<f32> {
-    if (lo..=hi).contains(&v) { Ok(v) } else { Err(PyValueError::new_err(format!("{name} muss zwischen {lo} und {hi} liegen, nicht {v}"))) }
+    if (lo..=hi).contains(&v) { Ok(v) } else { Err(PyValueError::new_err(format!("{name} must be between {lo} and {hi}, not {v}"))) }
 }
 
 fn blend(c: &Context<'_>, k: PresetKind, arg: BlendArg) -> PyResult<Blend> {
     let b = match arg {
         BlendArg::One(a) => Blend { from: a.clone(), to: a, mix: 0.0 },
-        BlendArg::Two(from, to, mix) => Blend { from, to, mix: range("Anteil", mix, 0.0, 1.0)? },
+        BlendArg::Two(from, to, mix) => Blend { from, to, mix: range("Share", mix, 0.0, 1.0)? },
     };
     let known = c.map.environment().xml.as_ref().map(|x| x.presets(k)).unwrap_or_default();
     for id in [&b.from, &b.to] {
         // Ohne Niederschlag ist der Name leer.
         if !(known.contains(id) || id.is_empty() && k == PresetKind::Rain) {
-            return Err(PyValueError::new_err(format!("Voreinstellung „{id}“ gibt es nicht")));
+            return Err(PyValueError::new_err(format!("Preset “{id}” does not exist")));
         }
     }
     Ok(b)
@@ -71,7 +71,7 @@ fn get_environment(py: Python<'_>) -> PyResult<Py<PyDict>> {
         d.set_item("latitude", env.latitude())?;
         d.set_item("source", source)?;
         d.set_item("filename", file.map(|f| f.display().to_string()))?;
-        d.set_item("problems", env.problems.clone())?;
+        d.set_item("problems", env.problems.iter().map(super::english).collect::<Vec<_>>())?;
         Ok(d.unbind())
     })
 }
@@ -94,13 +94,13 @@ fn set_environment(
         let now = sun::month_day(c.map.environment().preview.day);
         let m = month.unwrap_or(now.0);
         if !(1..=12).contains(&m) {
-            return Err(PyValueError::new_err(format!("month muss zwischen 1 und 12 liegen, nicht {m}")));
+            return Err(PyValueError::new_err(format!("month must be between 1 and 12, not {m}")));
         }
         if day.is_some_and(|d| !(1..=sun::days_in_month(m)).contains(&d)) {
-            return Err(PyValueError::new_err(format!("Monat {m} hat {} Tage", sun::days_in_month(m))));
+            return Err(PyValueError::new_err(format!("Month {m} has {} days", sun::days_in_month(m))));
         }
         let weather = weather
-            .map(|w| Weather::ALL.into_iter().find(|x| x.key() == w).ok_or_else(|| PyValueError::new_err(format!("Wetter „{w}“ gibt es nicht"))))
+            .map(|w| Weather::ALL.into_iter().find(|x| x.key() == w).ok_or_else(|| PyValueError::new_err(format!("Weather “{w}” does not exist"))))
             .transpose()?;
         let clouds = clouds.map(|b| blend(c, PresetKind::Clouds, b)).transpose()?;
         let rain = rain.map(|b| blend(c, PresetKind::Rain, b)).transpose()?;
@@ -129,7 +129,7 @@ fn get_environment_presets(kind: &str) -> PyResult<Vec<String>> {
 
 fn preset(c: &Context<'_>, k: PresetKind, name: &str) -> PyResult<()> {
     let known = c.map.environment().xml.as_ref().is_some_and(|x| x.presets(k).iter().any(|p| p == name));
-    if known { Ok(()) } else { Err(PyValueError::new_err(format!("Voreinstellung „{name}“ gibt es nicht"))) }
+    if known { Ok(()) } else { Err(PyValueError::new_err(format!("Preset “{name}” does not exist"))) }
 }
 
 /// Werte einer Voreinstellung als dict.
@@ -152,9 +152,9 @@ fn get_environment_preset(py: Python<'_>, kind: &str, name: &str) -> PyResult<Py
 #[pyfunction(name = "setEnvironmentPreset")]
 fn set_environment_preset(kind: &str, name: &str, key: &str, value: f32) -> PyResult<()> {
     let k = preset_kind(kind)?;
-    let f: &'static PresetField = k.fields().iter().find(|f| f.key == key).ok_or_else(|| PyValueError::new_err(format!("Wert „{key}“ gibt es nicht")))?;
+    let f: &'static PresetField = k.fields().iter().find(|f| f.key == key).ok_or_else(|| PyValueError::new_err(format!("Value “{key}” does not exist")))?;
     if !value.is_finite() {
-        return Err(PyValueError::new_err("Der Wert muss eine Zahl sein"));
+        return Err(PyValueError::new_err("The value must be a number"));
     }
     ctx(|c| {
         c.map.ensure_environment();

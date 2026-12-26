@@ -418,8 +418,8 @@ impl MapDocument {
     }
 
     fn need_geo(&self) -> Result<(TerrainGeo, RasterMap)> {
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
-        let g = self.heightmap().ok_or_else(|| SceneError::Invalid("keine Heightmap geladen".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
+        let g = self.heightmap().ok_or_else(|| SceneError::Invalid(t!("no heightmap loaded").into()))?;
         Ok((geo, RasterMap::heights(geo, g.width, g.height)))
     }
 
@@ -502,7 +502,7 @@ impl MapDocument {
         let Some(rect) = m.rect(&b, margin) else { return Ok(0) };
         let per_m = 65535.0 / geo.height_scale;
         let additive = op.additive();
-        let label = "Terrain formen";
+        let label = t!("Shape terrain");
         let op = *op;
         let dab = *dab;
         self.edit_heights(label, rect, move |g, r| {
@@ -605,14 +605,14 @@ impl MapDocument {
         if layers.is_empty() {
             return Ok(0);
         }
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
-        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
+        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid(t!("texture weights not loaded yet").into()))?;
         let m = RasterMap::texels(geo, p.width, p.height);
         let Some(rect) = m.rect(&dab.brush, 0) else { return Ok(0) };
         let mask = self.filter_mask(filter, &m, rect)?;
         let dab = *dab;
         let layers = layers.to_vec();
-        self.edit_weights("Textur malen", rect, move |pw, r| {
+        self.edit_weights(t!("Paint texture"), rect, move |pw, r| {
             paint_weights(pw, &layers, op, dab.hits(&m, r, op, mask.as_deref()));
         })
     }
@@ -622,14 +622,14 @@ impl MapDocument {
         if layers.is_empty() {
             return Ok(0);
         }
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
-        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
+        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid(t!("texture weights not loaded yet").into()))?;
         let m = RasterMap::texels(geo, p.width, p.height);
         let area = terrain::raster::polygon(&local_points(geo, polygon), geo.size, p.width);
         let rect = [area.x0, area.y0, area.w, area.h];
         let mask = self.filter_mask(filter, &m, rect)?;
         let layers = layers.to_vec();
-        self.edit_weights("Textur malen", rect, move |pw, _| {
+        self.edit_weights(t!("Paint texture"), rect, move |pw, _| {
             let texels = masked(&area, mask.as_deref()).filter(|&(_, y)| y < m.height).map(|(x, y)| (x, y, m.pos(x, y)));
             paint_weights(pw, &layers, op, texels);
         })
@@ -638,14 +638,14 @@ impl MapDocument {
     /// Ein Abdruck auf einer Data Plane (Foliage, Info-Layer).
     pub fn brush_plane(&mut self, dab: &Dab, paint: &PlanePaint, op: PaintOp, filter: &PaintFilter) -> Result<usize> {
         self.load_plane(paint.file_id)?;
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
         let img = self.plane(paint.file_id).expect("geladen");
         let m = RasterMap::texels(geo, img.width(), img.height());
         let Some(rect) = m.rect(&dab.brush, 0) else { return Ok(0) };
         let mask = self.filter_mask(filter, &m, rect)?;
         let dab = *dab;
         let paint = *paint;
-        let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
+        let label = if op == PaintOp::Add { t!("Paint") } else { t!("Remove") };
         self.edit_plane(paint.file_id, label, rect, |img: &mut PlaneImage, r| {
             paint.apply(img, op, dab.hits(&m, r, op, mask.as_deref()).map(|(x, y, _)| (x, y)));
         })
@@ -654,7 +654,7 @@ impl MapDocument {
     /// Data Plane im Polygon (Welt-x/z) malen, Flächenregel des GE wie bei den Feldern ([V] T8, `terrain::raster`).
     pub fn fill_plane(&mut self, polygon: &[Vec2], paint: &PlanePaint, op: PaintOp, filter: &PaintFilter) -> Result<usize> {
         self.load_plane(paint.file_id)?;
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
         let plane = &self.planes.loaded[&paint.file_id];
         let (w, h) = (plane.image.width(), plane.image.height());
         let info = plane.def.kind == crate::planes::PlaneKind::Info;
@@ -662,7 +662,7 @@ impl MapDocument {
         let area = terrain::raster::polygon_ge(&local_points(geo, polygon), geo.size, w, grow);
         let rect = [area.x0, area.y0, area.w, area.h];
         let mask = self.filter_mask(filter, &RasterMap::texels(geo, w, h), rect)?;
-        let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
+        let label = if op == PaintOp::Add { t!("Paint") } else { t!("Remove") };
         self.edit_plane(paint.file_id, label, rect, |img, _| paint.apply(img, op, masked(&area, mask.as_deref()).filter(|&(_, y)| y < h)))
     }
 }

@@ -252,9 +252,9 @@ impl MapDocument {
                 (rect, (0..w * h).filter_map(hit).collect::<Vec<_>>())
             })
             .collect();
-        self.with_stroke("Gelände an Spline", |map| {
+        self.with_stroke(t!("Terrain along spline"), |map| {
             targets.into_iter().filter(|t| !t.1.is_empty()).try_fold(0, |sum, (rect, texels)| {
-                let changed = map.edit_heights("Gelände an Spline", rect, |g, _| {
+                let changed = map.edit_heights(t!("Terrain along spline"), rect, |g, _| {
                     for (x, y, height, keep) in texels {
                         let v = &mut g.data[y * g.width + x];
                         let old = f32::from(*v);
@@ -374,7 +374,7 @@ impl MapDocument {
         self.with_stroke(label, |map| {
             let mut changed = 0;
             for batch in jobs.chunks(256) {
-                let geo = map.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+                let geo = map.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
                 let conditions: Vec<_> = area.only_on.iter().map(|c| (c, true)).chain(area.not_on.iter().map(|c| (c, false))).map(|(c, want)| {
                     let img = map.plane(c.file_id).expect("geladen");
                     (c, want, img, RasterMap::texels(geo, img.width(), img.height()))
@@ -421,21 +421,21 @@ impl MapDocument {
         if layers.is_empty() {
             return Ok(0);
         }
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
-        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid("Textur-Weights noch nicht geladen".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
+        let p = self.terrain_weights().ok_or_else(|| SceneError::Invalid(t!("texture weights not loaded yet").into()))?;
         let m = RasterMap::texels(geo, p.width, p.height);
-        self.paint_area(&m, area, filter, "Textur malen", |map, rect, texels| {
-            map.edit_weights("Textur malen", rect, |pw, _| paint_weights(pw, layers, op, texels.into_iter()))
+        self.paint_area(&m, area, filter, t!("Paint texture"), |map, rect, texels| {
+            map.edit_weights(t!("Paint texture"), rect, |pw, _| paint_weights(pw, layers, op, texels.into_iter()))
         })
     }
 
     /// Data Plane auf der Fläche malen, siehe [`Self::brush_plane`].
     pub fn paint_plane_area(&mut self, area: &PaintArea, paint: &PlanePaint, op: PaintOp, filter: &PaintFilter) -> Result<usize> {
         self.load_plane(paint.file_id)?;
-        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid("kein Terrain".into()))?;
+        let geo = self.terrain_geo().ok_or_else(|| SceneError::Invalid(t!("no terrain").into()))?;
         let img = self.plane(paint.file_id).expect("geladen");
         let m = RasterMap::texels(geo, img.width(), img.height());
-        let label = if op == PaintOp::Add { "Malen" } else { "Entfernen" };
+        let label = if op == PaintOp::Add { t!("Paint") } else { t!("Remove") };
         self.paint_area(&m, area, filter, label, |map, rect, texels| {
             map.edit_plane(paint.file_id, label, rect, |img, _| paint.apply(img, op, texels.into_iter().map(|(x, y, _)| (x, y))))
         })

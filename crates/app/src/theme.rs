@@ -40,19 +40,19 @@ impl ThemeKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeKind::Graphite => "Graphit",
-            ThemeKind::Black => "Mitternacht",
-            ThemeKind::NightBlue => "Nachtblau",
-            ThemeKind::Light => "Hell",
+            ThemeKind::Graphite => t!("Graphite"),
+            ThemeKind::Black => t!("Midnight"),
+            ThemeKind::NightBlue => t!("Night blue"),
+            ThemeKind::Light => t!("Light##theme"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            ThemeKind::Graphite => "Neutrales Dunkelgrau",
-            ThemeKind::Black => "Tiefes Schwarz",
-            ThemeKind::NightBlue => "Dunkles Blau",
-            ThemeKind::Light => "Hell für Tageslicht",
+            ThemeKind::Graphite => t!("Neutral dark gray"),
+            ThemeKind::Black => t!("Deep black"),
+            ThemeKind::NightBlue => t!("Dark blue"),
+            ThemeKind::Light => t!("Light for daylight"),
         }
     }
 
@@ -63,15 +63,15 @@ impl ThemeKind {
 
 /// Vorgegebene Akzentfarben (Name, Farbe). Daneben ist jede eigene Farbe möglich.
 pub const ACCENTS: [(&str, Rgb); 9] = [
-    ("Blau", Rgb::hex(0x4b8df8)),
-    ("Türkis", Rgb::hex(0x22b8b0)),
-    ("Grün", Rgb::hex(0x4cb86a)),
-    ("Gelb", Rgb::hex(0xe8b931)),
-    ("Orange", Rgb::hex(0xf0833a)),
-    ("Rot", Rgb::hex(0xe5534b)),
-    ("Pink", Rgb::hex(0xe056a0)),
-    ("Violett", Rgb::hex(0x8f6cf0)),
-    ("Stahl", Rgb::hex(0x9bafbf)),
+    (i18n::tn!("Blue"), Rgb::hex(0x4b8df8)),
+    (i18n::tn!("Turquoise"), Rgb::hex(0x22b8b0)),
+    (i18n::tn!("Green"), Rgb::hex(0x4cb86a)),
+    (i18n::tn!("Yellow"), Rgb::hex(0xe8b931)),
+    (i18n::tn!("Orange"), Rgb::hex(0xf0833a)),
+    (i18n::tn!("Red"), Rgb::hex(0xe5534b)),
+    (i18n::tn!("Pink"), Rgb::hex(0xe056a0)),
+    (i18n::tn!("Purple"), Rgb::hex(0x8f6cf0)),
+    (i18n::tn!("Steel"), Rgb::hex(0x9bafbf)),
 ];
 
 /// Vom Nutzer wählbare Darstellung (wird in der Konfiguration gespeichert).

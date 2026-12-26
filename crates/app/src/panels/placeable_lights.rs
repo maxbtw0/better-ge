@@ -142,9 +142,9 @@ fn selection(map: &MapDocument) -> Vec<NodeId> {
 
 fn group_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, current: usize, count: usize) -> Option<usize> {
     let mut chosen = None;
-    egui::ComboBox::from_id_salt(id).width(90.0).selected_text(format!("Gruppe {current}")).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(90.0).selected_text(t!("Group {current}")).show_ui(ui, |ui| {
         for g in 1..=count.max(1) {
-            if ui.selectable_label(g == current, format!("Gruppe {g}")).clicked() && g != current {
+            if ui.selectable_label(g == current, t!("Group {g}")).clicked() && g != current {
                 chosen = Some(g);
             }
         }
@@ -157,23 +157,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Op
     let all = lights::lights(x.doc());
     let problems = lights::light_problems(&o.map, x);
     st.group = st.group.clamp(1, all.groups.len().max(1));
-    ui.checkbox(&mut st.show, "Lampen im Viewport anzeigen").on_hover_text("Das Spiel hängt die Lampen erst beim Laden an ihre Nodes, in der i3d fehlen sie");
+    ui.checkbox(&mut st.show, t!("Show lamps in the viewport")).on_hover_text(t!("The game attaches the lamps to their nodes only when loading, they are missing in the i3d"));
     for p in &problems {
         ui.add(egui::Label::new(RichText::new(format!("{} {p}", icons::WARNING)).color(theme.warn.c()).small()).truncate()).on_hover_text(p);
     }
-    widgets::group(ui, theme, "Lampen", |ui| lamps(ui, st, msg, o, &all, theme, requests));
+    widgets::group(ui, theme, t!("Lamps"), |ui| lamps(ui, st, msg, o, &all, theme, requests));
     ui.add_space(4.0);
-    widgets::group(ui, theme, "Gruppen", |ui| groups(ui, st, msg, o, &all, theme, requests));
+    widgets::group(ui, theme, t!("Groups"), |ui| groups(ui, st, msg, o, &all, theme, requests));
     ui.add_space(4.0);
-    widgets::group(ui, theme, "Real Lights", |ui| real_lights(ui, st, msg, o, &all, theme, requests));
+    widgets::group(ui, theme, t!("Real Lights"), |ui| real_lights(ui, st, msg, o, &all, theme, requests));
 }
 
 fn lamps(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut OpenMap, all: &Lights, theme: &Theme, requests: &mut Vec<PanelRequest>) {
     let types = st.types.get_or_insert_with(|| lights::lamp_types(o.map.path_config()));
-    widgets::form_row(ui, LABEL_W, "Lampentyp", "Lampe aus $data/shared/assets/lights", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Lamp type"), t!("Lamp from $data/shared/assets/lights"), |ui| {
         let w = ui.available_width();
         egui::ComboBox::from_id_salt("lamp_type").width(w).truncate().height(360.0).selected_text(lights::lamp_label(&st.lamp_type)).show_ui(ui, |ui| {
-            for (building, title) in [(true, "Gebäude"), (false, "Fahrzeuge")] {
+            for (building, title) in [(true, t!("Building")), (false, t!("Vehicles"))] {
                 ui.label(RichText::new(title).weak().small());
                 for t in types.iter().filter(|t| t.building == building) {
                     ui.selectable_value(&mut st.lamp_type, t.filename.clone(), &t.label);
@@ -181,40 +181,40 @@ fn lamps(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
             }
         });
     });
-    widgets::form_row(ui, LABEL_W, "Gruppe", "Alle Lampen einer Gruppe schalten gemeinsam", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Group##noun"), t!("All lamps of a group switch together"), |ui| {
         if let Some(g) = group_combo(ui, "lamp_group", st.group, all.groups.len()) {
             st.group = g;
         }
     });
     let nodes = selection(&o.map);
     let add = ui
-        .add_enabled(!nodes.is_empty(), egui::Button::new(format!("{} Lampen an Auswahl ({})", icons::PLUS, nodes.len())))
-        .on_hover_text("Je ausgewähltem Node eine Lampe. Wo schon eine hängt, wechseln nur Typ und Gruppe")
-        .on_disabled_hover_text("Erst die Transform Groups auswählen, an denen Lampen hängen sollen");
+        .add_enabled(!nodes.is_empty(), egui::Button::new(t!("{} Lamps on selection ({})", icons::PLUS, nodes.len())))
+        .on_hover_text(t!("One lamp per selected node. Where one is already attached, only type and group change"))
+        .on_disabled_hover_text(t!("First select the transform groups the lamps should be attached to"));
     if add.clicked() {
         let (file, group) = (st.lamp_type.clone(), st.group);
-        let r = o.map.edit_placeable("Lampen hinzufügen", |x, map| {
+        let r = o.map.edit_placeable(t!("Add lamps"), |x, map| {
             if lights::lights(x.doc()).groups.is_empty() {
                 x.add_light_group()?;
             }
             x.add_lamps(map, &nodes, &file, group)
         });
-        msg.report("Lampen", r, |(new, changed)| format!("{new} neu, {changed} geändert"));
+        msg.report(t!("Lamps"), r, |(new, changed)| t!("{new} new, {changed} changed"));
     }
     if all.lamps.is_empty() {
-        ui.label(RichText::new("Noch keine Lampen.").weak());
+        ui.label(RichText::new(t!("No lamps yet.")).weak());
         return;
     }
     egui::ScrollArea::vertical().id_salt("lamps").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
         for l in &all.lamps {
             ui.horizontal(|ui| {
-                if ui.small_button(icons::X).on_hover_text("Lampe aus der XML entfernen (der Node bleibt)").clicked() {
-                    msg.report("Lampe", o.map.edit_placeable("Lampe entfernen", |x, _| x.remove(l.el)), |_| "entfernt".into());
+                if ui.small_button(icons::X).on_hover_text(t!("Remove lamp from the XML (the node stays)")).clicked() {
+                    msg.report(t!("Lamp"), o.map.edit_placeable(t!("Remove lamp"), |x, _| x.remove(l.el)), |_| t!("removed").into());
                 }
                 let w = (ui.available_width() - 110.0) * 0.5;
                 node_link_w(ui, o, l.link.as_deref().unwrap_or("–"), requests, w);
                 if let Some(g) = group_combo(ui, ("lamp", l.el), l.group, all.groups.len()) {
-                    msg.report("Lampe", o.map.edit_placeable("Gruppe der Lampe", |x, _| x.set_light_group(l.el, g)), |_| format!("Gruppe {g}"));
+                    msg.report(t!("Lamp"), o.map.edit_placeable(t!("Group of the lamp"), |x, _| x.set_light_group(l.el, g)), |_| t!("Group {g}"));
                 }
                 let error = st.with_model(&o.map, &l.filename, |m| m.as_ref().err().cloned());
                 let label = lights::lamp_label(&l.filename);
@@ -230,16 +230,16 @@ fn lamps(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
         all.lamps.iter().filter(|l| l.link.as_deref().and_then(|r| x.node(&o.map, r)).is_some_and(|n| o.map.selection.contains(n))).collect()
     });
     let Some(first) = picked.first().copied() else {
-        ui.label(RichText::new("Farbe und Drehung: Lampe in der Liste anklicken.").weak().small());
+        ui.label(RichText::new(t!("Color and rotation: click a lamp in the list.")).weak().small());
         return;
     };
     let same: Vec<NodeId> = picked.iter().filter(|l| l.filename == first.filename).map(|l| l.el).collect();
     ui.separator();
-    ui.label(RichText::new(format!("{} Lampe(n) ausgewählt", same.len())).weak());
+    ui.label(RichText::new(t!("{} lamp(s) selected", same.len())).weak());
     let mut color = |ev: DragEvents, c: Option<Vec3>| {
-        ev.apply(&mut o.map, "Lampenfarbe", |m| check(msg, "Lampenfarbe", m.edit_placeable("Lampenfarbe", |x, _| same.iter().try_for_each(|&l| x.set_lamp_color(l, c)))));
+        ev.apply(&mut o.map, t!("Lamp color"), |m| check(msg, t!("Lamp color"), m.edit_placeable(t!("Lamp color"), |x, _| same.iter().try_for_each(|&l| x.set_lamp_color(l, c)))));
     };
-    widgets::form_row(ui, LABEL_W, "Farbe", "Ohne Häkchen leuchtet die Lampe in ihrer eigenen Farbe", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Color"), t!("Unchecked, the lamp shines in its own color"), |ui| {
         let mut own = first.color.is_some();
         if ui.checkbox(&mut own, "").changed() {
             color(DragEvents { changed: true, ..Default::default() }, own.then_some(Vec3::ONE));
@@ -255,17 +255,17 @@ fn lamps(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
     let turns = st.with_model(&o.map, &first.filename, |m| m.as_ref().map(LampModel::rotations).unwrap_or_default());
     for (name, factory) in turns {
         let set = first.rotations.iter().find(|(n, _)| *n == name).map(|(_, r)| *r);
-        widgets::form_row(ui, LABEL_W, "Drehung °", &format!("X, Y und Z von „{name}“: richtet den beweglichen Teil der Lampe aus"), |ui| {
+        widgets::form_row(ui, LABEL_W, t!("Rotation °"), &t!("X, Y and Z of “{name}”: aims the movable part of the lamp"), |ui| {
             let mut v = set.unwrap_or(factory).to_array();
             let w = (ui.available_width() - 40.0) / 3.0 - ui.spacing().item_spacing.x;
             for (i, axis) in ["X ", "Y ", "Z "].into_iter().enumerate() {
                 let r = ui.add_sized([w, ui.spacing().interact_size.y], egui::DragValue::new(&mut v[i]).prefix(axis).range(-180.0..=180.0).speed(0.5).max_decimals(1));
-                DragEvents::of(&r).apply(&mut o.map, "Lampe drehen", |m| {
-                    check(msg, "Lampe drehen", m.edit_placeable("Lampe drehen", |x, _| same.iter().try_for_each(|&l| x.set_lamp_rotation(l, &name, Some(v.into())))));
+                DragEvents::of(&r).apply(&mut o.map, t!("Rotate lamp"), |m| {
+                    check(msg, t!("Rotate lamp"), m.edit_placeable(t!("Rotate lamp"), |x, _| same.iter().try_for_each(|&l| x.set_lamp_rotation(l, &name, Some(v.into())))));
                 });
             }
-            if ui.add_enabled(set.is_some(), egui::Button::new(icons::ARROW_COUNTER_CLOCKWISE).small()).on_hover_text("Wie in der Lampe vorgegeben").clicked() {
-                check(msg, "Lampe drehen", o.map.edit_placeable("Lampe drehen", |x, _| same.iter().try_for_each(|&l| x.set_lamp_rotation(l, &name, None))));
+            if ui.add_enabled(set.is_some(), egui::Button::new(icons::ARROW_COUNTER_CLOCKWISE).small()).on_hover_text(t!("As defined in the lamp")).clicked() {
+                check(msg, t!("Rotate lamp"), o.map.edit_placeable(t!("Rotate lamp"), |x, _| same.iter().try_for_each(|&l| x.set_lamp_rotation(l, &name, None))));
             }
         });
     }
@@ -277,12 +277,12 @@ fn groups(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Op
         let lamps = all.lamps.iter().filter(|l| l.group == number).count();
         ui.push_id(g.el, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Gruppe {number}")).strong());
-                ui.label(RichText::new(format!("{lamps} Lampe(n)")).weak());
+                ui.label(RichText::new(t!("Group {number}")).strong());
+                ui.label(RichText::new(t!("{lamps} lamp(s)")).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = ui.small_button(RichText::new(icons::TRASH).color(theme.error.c()));
-                    if r.on_hover_text("Gruppe samt ihren Lampen und Real Lights aus der XML entfernen (Nodes bleiben)").clicked() {
-                        msg.report("Gruppe", o.map.edit_placeable("Lichtgruppe entfernen", |x, _| x.remove_light_group(number)), |_| format!("{number} entfernt"));
+                    if r.on_hover_text(t!("Remove the group with its lamps and real lights from the XML (nodes stay)")).clicked() {
+                        msg.report(t!("Group##noun"), o.map.edit_placeable(t!("Remove light group"), |x, _| x.remove_light_group(number)), |_| t!("{number} removed"));
                     }
                 });
             });
@@ -290,22 +290,22 @@ fn groups(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Op
         });
         ui.separator();
     }
-    if ui.button(format!("{} Gruppe hinzufügen", icons::PLUS)).clicked() {
-        let r = o.map.edit_placeable("Lichtgruppe hinzufügen", |x, _| x.add_light_group());
+    if ui.button(t!("{} Add group", icons::PLUS)).clicked() {
+        let r = o.map.edit_placeable(t!("Add light group"), |x, _| x.add_light_group());
         if let Ok(n) = r {
             st.group = n;
         }
-        msg.report("Gruppe", r, |n| format!("{n} angelegt"));
+        msg.report(t!("Group##noun"), r, |n| t!("{n} created"));
     }
 }
 
 fn group(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut OpenMap, g: &LightGroup, requests: &mut Vec<PanelRequest>) {
-    widgets::form_row(ui, LABEL_W, "Schaltung", "Wodurch die Lichter dieser Gruppe an- und ausgehen", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Switching"), t!("What turns the lights of this group on and off"), |ui| {
         let w = ui.available_width();
         egui::ComboBox::from_id_salt("switch").width(w).selected_text(g.switch.label()).show_ui(ui, |ui| {
             for s in Switch::ALL {
                 if ui.selectable_label(g.switch == s, s.label()).clicked() && s != g.switch {
-                    check(msg, "Schaltung", o.map.edit_placeable("Schaltung der Lichter", |x, _| x.set_light_switch(g.el, s)));
+                    check(msg, t!("Switching"), o.map.edit_placeable(t!("Switching of the lights"), |x, _| x.set_light_switch(g.el, s)));
                 }
             }
         });
@@ -316,40 +316,40 @@ fn group(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
     };
     let manual = g.switch == Switch::Trigger;
     ui.add_enabled_ui(manual, |ui| {
-        widgets::form_row(ui, LABEL_W, "Trigger", "Bereich, in dem der Spieler das Licht schaltet", |ui| {
-            let pick = ui.add_enabled(one.is_some(), egui::Button::new("Aus Auswahl").small()).on_disabled_hover_text("Genau einen Trigger auswählen");
+        widgets::form_row(ui, LABEL_W, t!("Trigger"), t!("Area in which the player switches the light"), |ui| {
+            let pick = ui.add_enabled(one.is_some(), egui::Button::new(t!("From selection")).small()).on_disabled_hover_text(t!("Select exactly one trigger"));
             if pick.clicked() {
-                msg.report("Trigger", o.map.edit_placeable("Lichtschalter", |x, map| x.set_light_trigger(map, g.el, one)), |_| "gesetzt".into());
+                msg.report(t!("Trigger"), o.map.edit_placeable(t!("Light switch"), |x, map| x.set_light_trigger(map, g.el, one)), |_| t!("set##done").into());
             }
             let new = ui
-                .add_enabled(one.is_some(), egui::Button::new("Neu").small())
-                .on_hover_text("Trigger-Würfel (2 m) am ausgewählten Node anlegen, danach mit dem Gizmo anpassen")
-                .on_disabled_hover_text("Den Node auswählen, an dem der Schalter liegen soll, z. B. neben der Tür");
+                .add_enabled(one.is_some(), egui::Button::new(t!("New")).small())
+                .on_hover_text(t!("Create a trigger cube (2 m) at the selected node, then adjust it with the gizmo"))
+                .on_disabled_hover_text(t!("Select the node where the switch should be, e.g. next to the door"));
             if new.clicked() {
                 if let Some(at) = one {
-                    msg.report("Trigger", o.map.create_light_trigger(g.el, at), |_| "angelegt und ausgewählt".into());
+                    msg.report(t!("Trigger"), o.map.create_light_trigger(g.el, at), |_| t!("created and selected").into());
                 }
             }
             match &g.trigger {
                 Some(t) => node_link_w(ui, o, t, requests, f32::INFINITY),
                 None => {
-                    ui.label(RichText::new("keiner").weak());
+                    ui.label(RichText::new(t!("none##trigger")).weak());
                 }
             }
         });
-        widgets::form_row(ui, LABEL_W, "Geräusch", "Klicken beim Schalten (soundTemplate)", |ui| {
+        widgets::form_row(ui, LABEL_W, t!("Sound"), t!("Click sound when switching (soundTemplate)"), |ui| {
             let w = ui.available_width();
-            egui::ComboBox::from_id_salt("sound").width(w).selected_text(g.sound.as_deref().unwrap_or("Keins")).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("sound").width(w).selected_text(g.sound.as_deref().unwrap_or(t!("None"))).show_ui(ui, |ui| {
                 for s in std::iter::once(None).chain(TOGGLE_SOUNDS.into_iter().map(Some)) {
-                    if ui.selectable_label(g.sound.as_deref() == s, s.unwrap_or("Keins")).clicked() {
-                        check(msg, "Geräusch", o.map.edit_placeable("Schaltgeräusch", |x, _| x.set_light_sound(g.el, s)));
+                    if ui.selectable_label(g.sound.as_deref() == s, s.unwrap_or(t!("None"))).clicked() {
+                        check(msg, t!("Sound"), o.map.edit_placeable(t!("Switch sound"), |x, _| x.set_light_sound(g.el, s)));
                     }
                 }
             });
         });
     });
     ui.add_enabled_ui(g.switch == Switch::Time, |ui| {
-        widgets::form_row(ui, LABEL_W, "An / aus um", "Uhrzeiten im Spiel, z. B. 17:30", |ui| {
+        widgets::form_row(ui, LABEL_W, t!("On / off at"), t!("Times in the game, e.g. 17:30"), |ui| {
             for (i, name) in ["activateTime", "deactivateTime"].into_iter().enumerate() {
                 let current = g.times[i].clone().unwrap_or_default();
                 let mut text = st.edits.get(&(g.el, i)).cloned().unwrap_or_else(|| current.clone());
@@ -361,9 +361,9 @@ fn group(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
                     st.edits.remove(&(g.el, i));
                     if text.trim() != current {
                         if lights::valid_time(&text) {
-                            check(msg, "Uhrzeit", o.map.edit_placeable("Uhrzeit der Lichter", |x, _| x.set_attr(g.el, name, Some(text.trim()))));
+                            check(msg, t!("Time of day"), o.map.edit_placeable(t!("Time of the lights"), |x, _| x.set_attr(g.el, name, Some(text.trim()))));
                         } else {
-                            msg.fail(format!("Uhrzeit „{}“ ungültig, erwartet z. B. 17:30", text.trim()));
+                            msg.fail(t!("Time “{}” is invalid, expected e.g. 17:30", text.trim()));
                         }
                     }
                 }
@@ -373,7 +373,7 @@ fn group(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut Ope
 }
 
 fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &mut OpenMap, all: &Lights, theme: &Theme, requests: &mut Vec<PanelRequest>) {
-    widgets::form_row(ui, LABEL_W, "Gruppe", "Für die Lampen dieser Gruppe", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Group##noun"), t!("For the lamps of this group"), |ui| {
         if let Some(g) = group_combo(ui, "real_group", st.group, all.groups.len()) {
             st.group = g;
         }
@@ -393,7 +393,7 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
         ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], egui::DragValue::new(v).range(range).speed(speed).max_decimals(2))
     };
     let mut direction = s.direction;
-    widgets::form_row(ui, LABEL_W, "Richtung", "Wohin die Spots leuchten", |ui| {
+    widgets::form_row(ui, LABEL_W, t!("Direction"), t!("Where the spots point"), |ui| {
         let w = ui.available_width();
         egui::ComboBox::from_id_salt("direction").width(w).selected_text(direction.label()).show_ui(ui, |ui| {
             for d in SpotDirection::ALL {
@@ -403,19 +403,19 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
     });
     let turned = direction != s.direction;
     s.direction = direction;
-    ui.label(RichText::new("Hohe Lichtqualität: Spot an jeder Lampe").weak().small());
-    widgets::form_row(ui, LABEL_W, "Farbe", "", |ui| merge(&egui::color_picker::color_edit_button_rgb(ui, &mut s.high_color)));
-    widgets::form_row(ui, LABEL_W, "Reichweite (m)", "", |ui| merge(&number(ui, &mut s.high_range, 0.5..=100.0, 0.1)));
-    widgets::form_row(ui, LABEL_W, "Öffnung °", "Winkel des Lichtkegels", |ui| merge(&number(ui, &mut s.cone, 5.0..=175.0, 0.5)));
+    ui.label(RichText::new(t!("High light quality: spot at each lamp")).weak().small());
+    widgets::form_row(ui, LABEL_W, t!("Color"), "", |ui| merge(&egui::color_picker::color_edit_button_rgb(ui, &mut s.high_color)));
+    widgets::form_row(ui, LABEL_W, t!("Range (m)"), "", |ui| merge(&number(ui, &mut s.high_range, 0.5..=100.0, 0.1)));
+    widgets::form_row(ui, LABEL_W, t!("Opening °"), t!("Angle of the light cone"), |ui| merge(&number(ui, &mut s.cone, 5.0..=175.0, 0.5)));
     let mut fill = s.fill.is_some();
-    let filled = ui.checkbox(&mut fill, "Aufhelllicht").on_hover_text("Schwaches Punktlicht unter jeder Lampe, damit Decke und Wände nicht schwarz bleiben").changed();
+    let filled = ui.checkbox(&mut fill, t!("Fill light")).on_hover_text(t!("Weak point light below each lamp so ceiling and walls do not stay black")).changed();
     if filled {
         s.fill = if fill { RealLightSettings::default().fill } else { None };
     }
-    ui.label(RichText::new("Niedrige Lichtqualität: Punktlicht unter jeder Lampe").weak().small());
-    widgets::form_row(ui, LABEL_W, "Farbe", "", |ui| merge(&egui::color_picker::color_edit_button_rgb(ui, &mut s.low_color)));
-    widgets::form_row(ui, LABEL_W, "Reichweite (m)", "", |ui| merge(&number(ui, &mut s.low_range, 0.5..=100.0, 0.1)));
-    widgets::form_row(ui, LABEL_W, "Unter Lampe (m)", "Abstand zur Lampe nach unten", |ui| merge(&number(ui, &mut s.low_below, 0.0..=30.0, 0.05)));
+    ui.label(RichText::new(t!("Low light quality: point light below each lamp")).weak().small());
+    widgets::form_row(ui, LABEL_W, t!("Color"), "", |ui| merge(&egui::color_picker::color_edit_button_rgb(ui, &mut s.low_color)));
+    widgets::form_row(ui, LABEL_W, t!("Range (m)"), "", |ui| merge(&number(ui, &mut s.low_range, 0.5..=100.0, 0.1)));
+    widgets::form_row(ui, LABEL_W, t!("Below lamp (m)"), t!("Distance down from the lamp"), |ui| merge(&number(ui, &mut s.low_below, 0.0..=30.0, 0.05)));
     st.settings = s;
     let group = st.group;
     let has_lamps = all.lamps.iter().any(|l| l.group == group);
@@ -426,22 +426,22 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
     }
     if generated {
         let st = &*st;
-        events.apply(&mut o.map, "Real Lights anpassen", |m| check(msg, "Real Lights", generate(st, m, group, &s).map(|_| ())));
+        events.apply(&mut o.map, t!("Adjust real lights"), |m| check(msg, t!("Real Lights"), generate(st, m, group, &s).map(|_| ())));
     }
     let b = ui
-        .add_enabled(has_lamps, egui::Button::new(format!("{} {}", icons::LIGHTBULB, if generated { "Real Lights neu erzeugen" } else { "Real Lights erzeugen" })))
-        .on_hover_text("Legt die Lichter unter realLightsHigh und realLightsLow an und trägt sie ein. Eigene Lichter bleiben")
-        .on_disabled_hover_text("Die Gruppe hat keine Lampen");
+        .add_enabled(has_lamps, egui::Button::new(format!("{} {}", icons::LIGHTBULB, if generated { t!("Recreate real lights") } else { t!("Create real lights") })))
+        .on_hover_text(t!("Creates the lights under realLightsHigh and realLightsLow and registers them. Own lights stay"))
+        .on_disabled_hover_text(t!("The group has no lamps"));
     if b.clicked() {
-        msg.report("Real Lights", generate(st, &mut o.map, group, &s), |r| {
-            let other = if r.foreign > 0 { format!(", {} eigene Lichter unverändert", r.foreign) } else { String::new() };
-            format!("für {} Lampe(n) erzeugt{other}", r.lamps)
+        msg.report(t!("Real Lights"), generate(st, &mut o.map, group, &s), |r| {
+            let other = if r.foreign > 0 { t!(", {} own lights unchanged", r.foreign) } else { String::new() };
+            t!("created for {} lamp(s){other}", r.lamps)
         });
     }
-    for (el, node, g, kind) in all.real.iter().map(|r| (r.el, &r.node, r.group, if r.high { "hoch" } else { "niedrig" })).chain(all.shapes.iter().map(|s| (s.el, &s.node, s.group, "Leuchtfläche"))) {
+    for (el, node, g, kind) in all.real.iter().map(|r| (r.el, &r.node, r.group, if r.high { t!("high") } else { t!("low") })).chain(all.shapes.iter().map(|s| (s.el, &s.node, s.group, t!("Light surface")))) {
         ui.horizontal(|ui| {
-            if ui.small_button(icons::X).on_hover_text("Eintrag aus der XML entfernen (der Node bleibt)").clicked() {
-                msg.report("Real Lights", o.map.edit_placeable("Licht entfernen", |x, _| x.remove(el)), |_| "Eintrag entfernt".into());
+            if ui.small_button(icons::X).on_hover_text(t!("Remove entry from the XML (the node stays)")).clicked() {
+                msg.report(t!("Real Lights"), o.map.edit_placeable(t!("Remove light"), |x, _| x.remove(el)), |_| t!("Entry removed").into());
             }
             ui.label(RichText::new(format!("{g} · {kind}")).color(theme.text_weak.c()));
             node_link_w(ui, o, node, requests, f32::INFINITY);
@@ -449,14 +449,14 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
     }
     let nodes = selection(&o.map);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Auswahl eintragen als").weak());
+        ui.label(RichText::new(t!("Register selection as")).weak());
         for (label, hint, high) in [
-            ("Hoch", "Licht oder Gruppe für hohe Lichtqualität", Some(true)),
-            ("Niedrig", "Licht oder Gruppe für niedrige Lichtqualität", Some(false)),
-            ("Leuchtfläche", "Mesh mit Emissive-Textur, das mit der Gruppe leuchtet", None),
+            (t!("High"), t!("Light or group for high light quality"), Some(true)),
+            (t!("Low"), t!("Light or group for low light quality"), Some(false)),
+            (t!("Light surface"), t!("Mesh with emissive texture that glows with the group"), None),
         ] {
-            if ui.add_enabled(!nodes.is_empty(), egui::Button::new(label).small()).on_hover_text(hint).on_disabled_hover_text("Nichts ausgewählt").clicked() {
-                let r = o.map.edit_placeable("Licht eintragen", |x, map| {
+            if ui.add_enabled(!nodes.is_empty(), egui::Button::new(label).small()).on_hover_text(hint).on_disabled_hover_text(t!("Nothing selected")).clicked() {
+                let r = o.map.edit_placeable(t!("Register light"), |x, map| {
                     let mut added = 0;
                     for &n in &nodes {
                         added += usize::from(match high {
@@ -466,7 +466,7 @@ fn real_lights(ui: &mut egui::Ui, st: &mut LightsState, msg: &mut Message, o: &m
                     }
                     Ok(added)
                 });
-                msg.report("Licht eintragen", r, |n| format!("{n} Eintrag/Einträge in Gruppe {group}"));
+                msg.report(t!("Register light"), r, |n| t!("{n} entry/entries in group {group}"));
             }
         }
     });

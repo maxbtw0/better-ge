@@ -26,7 +26,7 @@ enum Kind {
 impl State {
     pub fn reset_session(&mut self) {
         self.session = Default::default();
-        self.push(Kind::Output, "Skriptumgebung neu geladen.".into());
+        self.push(Kind::Output, t!("Script environment reloaded.").into());
     }
 
     fn push(&mut self, kind: Kind, line: String) {
@@ -124,10 +124,10 @@ impl State {
 
 pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: &Theme) {
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Leeren").on_hover_text("Nur die Ausgabe leeren").clicked() {
+        if ui.button(t!("Clear")).on_hover_text(t!("Clear only the output")).clicked() {
             st.output.clear();
         }
-        ui.weak("↑ ↓ Verlauf    Tab ergänzen    Umschalt+Enter neue Zeile");
+        ui.weak(t!("↑ ↓ history    Tab complete    Shift+Enter new line"));
     });
     let id = ui.make_persistent_id("python-input");
     let focused = ui.memory(|m| m.has_focus(id));
@@ -170,9 +170,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: 
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
                 ui.label(RichText::new("import betterGE as ge").monospace().weak())
-                    .on_hover_text("Bereits importiert");
+                    .on_hover_text(t!("Already imported"));
                 if open.is_none() {
-                    ui.weak("Für die Editor-API eine Map öffnen.");
+                    ui.weak(t!("Open a map for the editor API."));
                 }
                 for (kind, line) in &st.output {
                     let text = RichText::new(line).monospace();
@@ -187,7 +187,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: 
     ui.horizontal_top(|ui| {
         ui.label(RichText::new(">>>").monospace().color(theme.accent_text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            execute |= ui.button("Ausführen").on_hover_text("Enter").clicked();
+            execute |= ui.button(t!("Run")).on_hover_text("Enter").clicked();
             egui::ScrollArea::vertical()
                 .id_salt("python-edit")
                 .max_height(input_height)
@@ -197,7 +197,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: 
                         .code_editor()
                         .desired_rows(1)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Python-Code eingeben …")
+                        .hint_text(t!("Enter Python code …"))
                         .show(ui);
                     if edit.response.changed() {
                         st.browsing = None;

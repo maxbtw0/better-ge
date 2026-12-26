@@ -28,9 +28,9 @@ impl MapDocument {
     pub fn set_boundary(&mut self, points: &[Vec2]) -> Result<()> {
         self.load_map_files();
         if !points.is_empty() && points.len() < 3 {
-            return Err(err("Die Baugrenze braucht mindestens drei Punkte"));
+            return Err(err(t!("The build boundary needs at least three points")));
         }
-        self.edit_map_file("Baugrenze", MapFile::Map, |d| {
+        self.edit_map_file(t!("Build boundary"), MapFile::Map, |d| {
             let root = d.root();
             let system = d.find(root, "placeableSystem");
             let old = system.and_then(|s| d.find(s, "boundary"));

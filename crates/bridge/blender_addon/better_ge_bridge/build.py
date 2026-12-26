@@ -43,7 +43,7 @@ def set_attr_props(idb, attrs, skip=()):
             else:
                 idb[key] = "" if v is None else str(v)
         except Exception as e:  # unlesbare Werte roh behalten
-            print("Better GE: Attribut %s: %s" % (a["name"], e))
+            print("Better GE: attribute %s: %s" % (a["name"], e))
             idb[key] = str(v)
 
 
@@ -111,7 +111,7 @@ def _image(path, non_color=False):
             img.colorspace_settings.name = "Non-Color"
         return img
     except Exception as e:
-        print("Better GE: Textur %s nicht ladbar: %s" % (path, e))
+        print("Better GE: texture %s cannot be loaded: %s" % (path, e))
         return None
 
 
@@ -400,7 +400,7 @@ def open_package(pkg_dir, frame=True):
         try:
             add_armature(ob, mo, names, objs, coll)
         except Exception as e:
-            print("Better GE: Armature für %s nicht angelegt: %s" % (ob.name, e))
+            print("Better GE: armature for %s not created: %s" % (ob.name, e))
 
     lc = bpy.context.view_layer.layer_collection.children.get(coll.name)
     if lc is not None:
@@ -421,4 +421,4 @@ def frame_all():
                         bpy.ops.view3d.view_all()
                     area.spaces.active.clip_end = max(area.spaces.active.clip_end, 10000.0)
     except Exception as e:
-        print("Better GE: Ansicht nicht angepasst: %s" % e)
+        print("Better GE: view not adjusted: %s" % e)

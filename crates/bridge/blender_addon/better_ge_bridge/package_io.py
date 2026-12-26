@@ -19,7 +19,7 @@ def read_manifest(pkg_dir):
     with open(path, "r", encoding="utf-8") as f:
         man = json.load(f)
     if man.get("format") != FORMAT:
-        raise RuntimeError("Paketformat %s wird nicht unterstützt (erwartet %s)" % (man.get("format"), FORMAT))
+        raise RuntimeError("Package format %s is not supported (expected %s)" % (man.get("format"), FORMAT))
     _cache[path] = (mtime, man)
     return man
 

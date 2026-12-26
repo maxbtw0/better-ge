@@ -5,6 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+i18n = { path = "../i18n" }
 scene = { path = "../scene" }
 shapes = { path = "../shapes" }
 terrain = { path = "../terrain" }

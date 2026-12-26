@@ -43,7 +43,7 @@ fn script(src: &str) -> Script {
 #[test]
 fn header_parsing() {
     let s = place_script();
-    assert!(s.is_builtin() && s.description.contains("Terrain"));
+    assert!(s.is_builtin() && s.description.contains("terrain"));
     let s = script("#!/usr/bin/env python\n# name : Foo\n#Description:Bar\nprint(1)\n# Name: ignoriert\n");
     assert_eq!((s.name.as_str(), s.description.as_str()), ("Foo", "Bar"));
     assert_eq!(script("print(1)").name, "test");
@@ -59,7 +59,7 @@ fn place_objects_on_terrain_is_one_undo_step() {
     // Kind vor Elternteil ausgewählt: Reihenfolge darf keine Rolle spielen.
     map.selection.set(ids);
     let out = run(&place_script(), Context { map: &mut map, terrain_height: Some(&height) }).unwrap();
-    assert_eq!(out.lines, ["3 Objekt(e) platziert, 1 lagen bereits auf dem Terrain, 1 außerhalb des Terrains"]);
+    assert_eq!(out.lines, ["3 object(s) placed, 1 already on the terrain, 1 outside the terrain"]);
     for (name, old) in names.iter().zip(&old).take(3) {
         let p = world_pos(&map, name);
         assert!((p.x - old.x).abs() < 1e-4 && (p.z - old.z).abs() < 1e-4, "{name}: x/z bleiben");
@@ -79,10 +79,10 @@ fn place_objects_on_terrain_is_one_undo_step() {
 fn place_without_selection_or_terrain_only_prints() {
     let mut map = doc();
     let out = run(&place_script(), Context { map: &mut map, terrain_height: Some(&height) }).unwrap();
-    assert_eq!(out.lines, ["Objekte zum Platzieren auswählen"]);
+    assert_eq!(out.lines, ["Select objects to place"]);
     map.selection.set([map.find_by_name("a").unwrap()]);
     let out = run(&place_script(), Context { map: &mut map, terrain_height: None }).unwrap();
-    assert_eq!(out.lines, ["Kein Terrain geladen"]);
+    assert_eq!(out.lines, ["No terrain loaded"]);
     assert!(!map.can_undo());
 }
 
@@ -113,7 +113,7 @@ fn exception_rolls_back_everything() {
     // Syntaxfehler, ungültige Node-Ids
     assert!(run(&script("def ("), Context { map: &mut map, terrain_height: None }).unwrap_err().message.contains("SyntaxError"));
     let e = run(&script("import betterGE as ge\nge.getName(99999)"), Context { map: &mut map, terrain_height: None }).unwrap_err();
-    assert!(e.message.contains("kein Scene-Node"), "{}", e.message);
+    assert!(e.message.contains("is not a scene node"), "{}", e.message);
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn system_exit_ends_normally_and_api_outside_run_fails() {
     // Aus einem anderen Thread gibt es keinen Zugriff auf die Map.
     let src = "import threading, betterGE as ge\nr = []\ndef f():\n    try: ge.getRootNodes()\n    except RuntimeError as e: r.append(str(e))\nt = threading.Thread(target=f)\nt.start(); t.join()\nprint(r[0])";
     let out = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
-    assert_eq!(out.lines, ["Better GE: keine Map im aktuellen Python-Kontext geöffnet"]);
+    assert_eq!(out.lines, ["Better GE: no map open in the current Python context"]);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn console_keeps_variables_and_displays_expressions_without_a_map() {
     let run = shell.submit("for i in range(2):\n    print(i)", None).unwrap().unwrap();
     assert_eq!(run.lines, ["0", "1"]);
     assert_eq!(shell.submit("x = i + 2\nx * 4", None).unwrap().unwrap().lines, ["12"]);
-    assert!(shell.submit("ge.getSelected()", None).unwrap().unwrap_err().message.contains("keine Map"));
+    assert!(shell.submit("ge.getSelected()", None).unwrap().unwrap_err().message.contains("no map open"));
     assert_eq!(shell.submit("x", None).unwrap().unwrap().lines, ["3"]);
 }
 
@@ -276,9 +276,9 @@ s['sections'].append({'kind': {'Island': {'width': 2, 'taper': 10, 'raised': Tru
 ge.setRoadSettings(a, {'sections': s['sections']})
 assert len(ge.getRoadSettings(a)['sections']) == 1 and ge.getRoadSettings(a)['width'] == 9
 kind, pos, arms = ge.getRoadJunctions()[0]
-assert kind == 'T-Kreuzung' and sorted(arms) == sorted([(a, True), (a, False), (b, True)]), (kind, arms)
+assert kind == 'T junction' and sorted(arms) == sorted([(a, True), (a, False), (b, True)]), (kind, arms)
 ge.setRoadNetwork({'junctions': [{'pos': pos, 'kind': 'Roundabout'}]})
-assert ge.getRoadJunctions()[0][0] == 'Kreisverkehr'
+assert ge.getRoadJunctions()[0][0] == 'Roundabout'
 roads, junctions, traffic = ge.generateRoads()
 assert (roads, junctions) == (2, 1) and traffic > 4
 ge.deleteRoad(b)

@@ -111,7 +111,7 @@ impl TextureData {
     /// Dekodiert eine Stufe nach RGBA8.
     pub fn decode_level(&self, level: usize) -> Result<Vec<u8>, TextureError> {
         let (w, h) = self.mip_size(level);
-        let src = self.mips.get(level).ok_or_else(|| TextureError::Decode(format!("Stufe {level} fehlt")))?;
+        let src = self.mips.get(level).ok_or_else(|| TextureError::Decode(t!("Level {level} missing")))?;
         if self.format == TexFormat::Rgba8 {
             return Ok(src.clone());
         }
@@ -125,7 +125,7 @@ impl TextureData {
             TexFormat::Bc4 => texture2ddecoder::decode_bc4(src, wu, hu, &mut px),
             TexFormat::Bc5 => texture2ddecoder::decode_bc5(src, wu, hu, &mut px),
             TexFormat::Bc7 => texture2ddecoder::decode_bc7(src, wu, hu, &mut px),
-            TexFormat::Rgba16Float => return Err(TextureError::Decode("Animationsdaten haben keine Farbvorschau".into())),
+            TexFormat::Rgba16Float => return Err(TextureError::Decode(t!("Animation data has no color preview").into())),
             TexFormat::Rgba8 => unreachable!(),
         };
         r.map_err(|e| TextureError::Decode(e.to_string()))?;
@@ -213,7 +213,7 @@ pub fn load_texture_bytes(bytes: &[u8], opts: &LoadOptions) -> Result<TextureDat
         t.limit_size(opts.max_size);
         return Ok(t);
     }
-    Err(TextureError::Unsupported("weder DDS noch PNG".into()))
+    Err(TextureError::Unsupported(t!("neither DDS nor PNG").into()))
 }
 
 fn mip_skip(info: &dds::DdsInfo, max: u32) -> u32 {
