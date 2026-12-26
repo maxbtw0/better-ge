@@ -43,6 +43,7 @@
 //! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
 //! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |
 //! | `getAssets(search="", folder=None)` | Kaufobjekte und Karten-Props des Basegames bzw. die Assets eines Ordners (Prefabs, Asset-Ordner) als `(name, kategorie, gruppe, pfad)`; `search` versteht auch deutsche Begriffe |
+//! | `importModel(path, position=None, scale=1, zUp=False, textures=True, maxTexture=4096, directXNormals=False, lights=False, cameras=False)` | glTF/GLB, FBX oder OBJ importieren, gibt die obersten Nodes zurück. `position=(x, y, z)`: dort steht das Modell, `None` = Koordinaten der Datei. Texturen kommen als DDS nach `assets/` neben die Map |
 //! | `insertAsset(path, x, y, z, reference=True)` | Asset an einer Weltposition einfügen (`path` wie aus `getAssets` oder `$data/…`); Dateien von außerhalb des Mods werden neben die Map kopiert. Gibt die neuen Nodes zurück |
 //! | `saveAsset(path, nodes=None)` | Nodes (`None` = Auswahl) als eigene i3d speichern, außerhalb des Mods samt Texturen; gibt den Pfad zurück |
 //! | `createMod(path, folder, name=None, title="", author="", textures=True)` | Neuen Mod aus einem Fahrzeug oder Gebäude des Basegames anlegen (`path`: dessen XML oder die i3d aus `getAssets`); `textures=False` lässt die Texturen im Basegame. Gibt den Pfad der i3d im Mod zurück |
@@ -1062,6 +1063,26 @@ fn insert_asset(path: &str, x: f32, y: f32, z: f32, reference: bool) -> PyResult
     })
 }
 
+/// glTF/GLB, FBX oder OBJ importieren; `position=None`: Koordinaten der Datei, sonst steht das Modell auf dem Punkt.
+#[pyfunction(name = "importModel")]
+#[pyo3(signature = (path, position=None, scale=1.0, zUp=false, textures=true, maxTexture=4096, directXNormals=false, lights=false, cameras=false))]
+#[allow(non_snake_case, clippy::too_many_arguments)]
+fn import_model(py: Python<'_>, path: &str, position: Option<V3>, scale: f32, zUp: bool, textures: bool, maxTexture: u32, directXNormals: bool, lights: bool, cameras: bool) -> PyResult<Vec<usize>> {
+    let (nodes, warnings) = ctx(|c| {
+        let fail = |e: model_import::ImportError| err(SceneError::Invalid(e.to_string()));
+        let options = model_import::Options { scale, z_up: zUp, textures, max_texture: maxTexture, directx_normals: directXNormals, lights, cameras };
+        let model = model_import::read(&c.map.resolve_path(path)).map_err(fail)?;
+        let prepared = model_import::prepare(&model, &options, &model_import::Target::of(c.map)).map_err(fail)?;
+        let placement = position.map_or(model_import::Placement::File, |(x, y, z)| model_import::Placement::At(Vec3::new(x, y, z)));
+        let made = model_import::insert(c.map, prepared, placement).map_err(fail)?;
+        Ok((made.roots.iter().map(|n| n.index()).collect(), made.warnings))
+    })?;
+    for w in warnings {
+        py.import("builtins")?.call_method1("print", (w,))?;
+    }
+    Ok(nodes)
+}
+
 #[pyfunction(name = "saveAsset")]
 #[pyo3(signature = (path, nodes=None))]
 fn save_asset(path: &str, nodes: Option<Vec<usize>>) -> PyResult<String> {
@@ -1119,6 +1140,7 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     add!(
         get_assets,
         insert_asset,
+        import_model,
         save_asset,
         create_mod,
         get_roads,

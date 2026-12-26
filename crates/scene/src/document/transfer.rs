@@ -246,6 +246,11 @@ impl MapDocument {
         project.and_then(|root| crate::paths::relative_within(&root, base, &file)).unwrap_or(name)
     }
 
+    /// `filename` für einen neuen `<File>`-Eintrag dieser Map: im Mod relativ, im Spiel `$data/…`, sonst absolut.
+    pub fn file_reference(&self, file: &Path) -> String {
+        self.portable_filename(&self.base_dir(), file, self)
+    }
+
     /// `position`: Weltposition eines einzelnen Roots; mehrere werden gemeinsam dorthin verschoben.
     fn transfer(&mut self, src: &Self, roots: &[NodeId], world: bool, position: Option<Vec3>, label: &str) -> Result<Vec<NodeId>> {
         if roots.is_empty() {

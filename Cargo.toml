@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["vendor/wgpu-hal"]
 resolver = "2"
-members = ["crates/shapes", "crates/collision", "crates/navmesh", "crates/i3dxml", "crates/terrain", "crates/anim", "crates/scene", "crates/assets", "crates/render", "crates/app", "crates/scripting", "crates/bridge"]
+members = ["crates/shapes", "crates/collision", "crates/navmesh", "crates/i3dxml", "crates/terrain", "crates/anim", "crates/scene", "crates/assets", "crates/render", "crates/app", "crates/scripting", "crates/bridge", "crates/model_import"]
 
 [workspace.package]
 edition = "2021"
@@ -26,6 +26,8 @@ opt-level = 2
 [profile.dev.package.scene]
 opt-level = 2
 [profile.dev.package.bridge]
+opt-level = 2
+[profile.dev.package.model_import]
 opt-level = 2
 
 [patch.crates-io]

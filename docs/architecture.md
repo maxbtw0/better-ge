@@ -18,6 +18,7 @@ Cargo-Workspace, Crates:
 | `assets` | `$data`-Auflösung (Basegame-Pfad), DDS/PNG, Foliage-/Shader-XMLs, Cache |
 | `render` | Renderer (s. u.), abgeleitetes Render-Modell, inkrementell synchronisiert |
 | `scripting` | Python-Einbettung, generierte Bindings |
+| `model_import` | Import von glTF/GLB, FBX und OBJ samt Texturen (`docs/format/model-import.md`) |
 | `bridge` | Blender-Brücke: Austauschpaket, Mesh-Abgleich, eingebettetes Blender-Add-on (`docs/format/blender-bridge.md`) |
 | `app` | Fenster, Docking, Panels, Eingabe |
 
@@ -130,6 +131,7 @@ crates/assets    – Texturen: Pfadauflösung (.png→.dds), DDS (BC1–BC7, DX1
                    Shader-XMLs (`shader_xml`: Parser, Material-Auflösung, Shader-Familien, docs/format/shaders.md)
 crates/render    – wgpu-Renderer (Materialien: Textur-Binding-Array „bindless“, GGX, Passes deckend/Alpha-Test/Blending,
                    Shader-Familien: Baum-Laub mit Maske, Halbkugel-Oktaeder-Impostor)
+crates/model_import – glTF/GLB, FBX, OBJ → Shapes, Materialien, DDS
 crates/bridge    – Blender-Brücke (Export, Abgleich, Add-on in blender_addon/)
 crates/app       – Binary `betterGE` (egui + egui_dock); ReferenceNodes: `references.rs` (Hintergrund-Loader,
                    Bibliothek, Flattening), Geometrie per `SceneRenderer::append_geometry` an die Arena gehängt

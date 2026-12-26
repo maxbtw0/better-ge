@@ -12,7 +12,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 ## Struktur
 - `crates/` – Rust-Workspace: `shapes`, `i3dxml`, `terrain`, `anim` (Formate), `collision` (tm/cm-Cooking, Bullet-Port), `navmesh` (Recast wie im GE),
   `scene` (Dokumentmodell, Undo, Cooking beim Speichern), `assets`
-  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `bridge` (Blender-Brücke + Add-on unter
+  (Texturen), `render` (wgpu), `scripting` (Python-Skripte, PyO3), `model_import` (glTF/GLB, FBX, OBJ), `bridge` (Blender-Brücke + Add-on unter
   `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.

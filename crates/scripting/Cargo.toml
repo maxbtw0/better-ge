@@ -8,6 +8,7 @@ license.workspace = true
 scene = { path = "../scene" }
 shapes = { path = "../shapes" }
 terrain = { path = "../terrain" }
+model_import = { path = "../model_import" }
 serde = "1"
 serde_json = "1"
 # Eingebettetes CPython. abi3: linkt gegen python3.dll, läuft mit jedem installierten Python >= 3.8.

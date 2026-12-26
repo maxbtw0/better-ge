@@ -128,6 +128,8 @@ pub struct AppConfig {
     pub assets: crate::panels::asset_browser::AssetSettings,
     /// Letzte Eingaben unter „Neuer Mod aus Spielinhalt“.
     pub new_mod: crate::new_mod::NewModSettings,
+    /// Letzte Eingaben unter „Modell importieren“.
+    pub model_import: crate::model_dialog::ImportSettings,
     /// Fenster „Icons“.
     pub icons: crate::icons::IconSettings,
 }
@@ -364,6 +366,7 @@ impl Default for AppConfig {
             brushes: Default::default(),
             assets: Default::default(),
             new_mod: Default::default(),
+            model_import: Default::default(),
             icons: Default::default(),
         }
     }

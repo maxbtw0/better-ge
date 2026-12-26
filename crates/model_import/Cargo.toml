@@ -1,0 +1,24 @@
+[package]
+name = "model_import"
+description = "Import of glTF/GLB, FBX and OBJ models into an i3d scene"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+scene = { path = "../scene" }
+shapes = { path = "../shapes" }
+assets = { path = "../assets" }
+bridge = { path = "../bridge" }
+glam = "0.30"
+rayon = "1.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+thiserror = "2"
+# FBX und OBJ/MTL (C-Bibliothek, MIT)
+ufbx = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp", "webp", "tiff"] }
+
+[dev-dependencies]
+assets = { path = "../assets" }

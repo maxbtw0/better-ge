@@ -307,7 +307,7 @@ fn insert(o: &mut OpenMap, asset: &Asset, reference: bool, point: Vec3) -> Resul
 }
 
 /// Punkt in der Mitte des Viewports (Doppelklick, „Einfügen“).
-fn view_center(o: &OpenMap) -> Vec3 {
+pub(crate) fn view_center(o: &OpenMap) -> Vec3 {
     let Some(ray) = o.last_view_ray else { return Vec3::ZERO };
     crate::placement::surface_point(o, &ray, ray.origin, false, 2000.0, &HashSet::new()).unwrap_or_else(|| ray.origin + ray.dir * FALLBACK_DISTANCE)
 }

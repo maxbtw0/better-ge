@@ -133,6 +133,7 @@ pub struct BetterGeApp {
     error_dialog: Option<String>,
     conversion: Option<mod_project::Dialog>,
     new_mod: Option<crate::new_mod::Dialog>,
+    model_import: Option<crate::model_dialog::Dialog>,
     mod_desc: Option<PathBuf>,
     ui_script: Option<crate::ui_script::UiScript>,
     title: String,
@@ -337,6 +338,7 @@ impl BetterGeApp {
             error_dialog: None,
             conversion: None,
             new_mod: None,
+            model_import: None,
             mod_desc: None,
             ui_script,
             title: String::new(),
@@ -632,15 +634,23 @@ impl BetterGeApp {
             self.new_mod = Some(crate::new_mod::Dialog::new(self.config.new_mod.clone(), &self.config.paths()));
         }
         ui.separator();
-        for (reference, label) in [(false, "Importieren…"), (true, "Importieren als Referenz…")] {
-            if ui.add_enabled(has_map && !loading, egui::Button::new(label)).clicked() {
+        for (reference, label, hint) in [
+            (false, "Importieren…", "I3D, glTF/GLB, FBX oder OBJ in die Szene übernehmen"),
+            (true, "Importieren als Referenz…", "Verweis auf eine I3D, die eine eigene Datei bleibt"),
+        ] {
+            if ui.add_enabled(has_map && !loading, egui::Button::new(label)).on_hover_text(hint).clicked() {
                 ui.close();
-                if let Some(p) = self.file_picker().add_filter("I3D", &["i3d"]).set_title(label).pick_file() {
-                    let map = &mut self.panels.open.as_mut().unwrap().map;
-                    match map.import_i3d(&p, reference) {
-                        Ok(nodes) => tracing::info!(success = true, "{} Wurzeln importiert: {}", nodes.len(), p.display()),
-                        Err(e) => self.error_dialog = Some(e.to_string()),
-                    }
+                let mut picker = self.file_picker().set_title(label);
+                if !reference {
+                    let all: Vec<&str> = std::iter::once("i3d").chain(model_import::EXTENSIONS.iter().copied()).collect();
+                    picker = picker.add_filter("Alle Modelle", &all);
+                }
+                picker = picker.add_filter("I3D", &["i3d"]);
+                if !reference {
+                    picker = picker.add_filter("glTF", &["glb", "gltf"]).add_filter("FBX", &["fbx"]).add_filter("OBJ", &["obj"]);
+                }
+                if let Some(p) = picker.pick_file() {
+                    self.import_file(p, reference);
                 }
             }
         }
@@ -703,6 +713,19 @@ impl BetterGeApp {
                 }
             });
         });
+    }
+
+    /// I3D direkt importieren, andere Modelle über ihren Dialog.
+    fn import_file(&mut self, file: PathBuf, reference: bool) {
+        let Some(open) = &mut self.panels.open else { return };
+        if !reference && model_import::is_model(&file) {
+            self.model_import = Some(crate::model_dialog::Dialog::new(file, &self.config.model_import));
+            return;
+        }
+        match open.map.import_i3d(&file, reference) {
+            Ok(nodes) => tracing::info!(success = true, "{} Wurzeln importiert: {}", nodes.len(), file.display()),
+            Err(e) => self.error_dialog = Some(e.to_string()),
+        }
     }
 
     fn file_picker(&self) -> crate::file_dialog::FileDialog {
@@ -1242,7 +1265,7 @@ impl BetterGeApp {
             let requests = &mut self.requests;
             let keys = &self.config.keybinds;
             let multi_viewport = self.multi_viewport;
-            let allow_edits = self.conversion.is_none() && self.new_mod.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
+            let allow_edits = self.conversion.is_none() && self.new_mod.is_none() && self.model_import.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !panels.material.dialog_open();
             let close_place = ClosedPlace::Floating { pos: win.pos, size: win.size };
             ctx.show_viewport_immediate(win.viewport_id(), builder, |ui, _class| {
                 let here = TabLocation::OsWindow(win.id);
@@ -2313,6 +2336,7 @@ impl BetterGeApp {
                 Ok(d) => self.conversion = Some(d),
                 Err(e) => tracing::error!("convert {}: {e}", path.display()),
             },
+            crate::ui_script::Request::Import(path) => self.import_file(path, false),
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2565,6 +2589,18 @@ impl BetterGeApp {
                     self.config.new_mod = dialog.settings;
                     self.persist();
                     self.request(ctx, PendingAction::Open(Some(scene)));
+                }
+            }
+            return;
+        }
+        if let (Some(mut dialog), Some(o)) = (self.model_import.take(), self.panels.open.as_mut()) {
+            let center = crate::panels::asset_browser::view_center(o);
+            match dialog.show(ctx, &mut o.map, || center, &self.panels.theme) {
+                None => self.model_import = Some(dialog),
+                Some(crate::model_dialog::Action::Close) => {}
+                Some(crate::model_dialog::Action::Done) => {
+                    self.config.model_import = dialog.settings();
+                    self.persist();
                 }
             }
             return;
@@ -2904,7 +2940,7 @@ impl eframe::App for BetterGeApp {
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
-                shortcuts_enabled: self.conversion.is_none() && self.new_mod.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
+                shortcuts_enabled: self.conversion.is_none() && self.new_mod.is_none() && self.model_import.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !material_dialog,
                 requests: &mut self.requests,
                 os_window: None,
                 multi_viewport: self.multi_viewport,
@@ -2936,8 +2972,14 @@ impl eframe::App for BetterGeApp {
             self.raise_new_os_windows(&ctx);
         }
         // Der Viewport hat Vorrang für die Tastenkürzel seines Transformationsmodus.
-        if self.conversion.is_none() && self.new_mod.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
+        if self.conversion.is_none() && self.new_mod.is_none() && self.model_import.is_none() && self.panels.viewport.modal_transform.is_none() && self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && !self.vertex_check.pending() && !self.panels.material.dialog_open() {
             self.shortcuts(&ctx);
+        }
+        if let Some(file) = crate::model_dialog::dropped(&ctx) {
+            let busy = self.load_job.is_some() || self.conversion.is_some() || self.new_mod.is_some() || self.model_import.is_some() || self.confirm.is_some() || self.error_dialog.is_some() || self.settings_window.is_some();
+            if !busy {
+                self.import_file(file, false);
+            }
         }
         self.process_requests(&ctx);
         if let Some(script) = self.panels.script_editor.run.take() {
@@ -2961,7 +3003,7 @@ impl eframe::App for BetterGeApp {
             self.vertex_check.dialog(&ctx);
         }
         let free = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none()
-            && self.conversion.is_none() && self.new_mod.is_none() && !self.panels.material.dialog_open();
+            && self.conversion.is_none() && self.new_mod.is_none() && self.model_import.is_none() && !self.panels.material.dialog_open();
         self.run_transfer(&ctx, free);
         if self.confirm.is_none() && self.error_dialog.is_none() {
             self.show_settings(&ctx);

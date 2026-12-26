@@ -562,3 +562,21 @@ fn array_tool_works_like_blenders_array_modifier() {
     fire(&mut map, UiEvent::Closed { window }, terrain);
     assert_eq!(copies(&map, "pole").len(), 2);
 }
+
+// ------------------------------------------------------------------ Modell-Import
+
+#[test]
+fn import_model_places_a_glb_and_can_be_undone() {
+    let mut map = doc();
+    let glb = concat!(env!("CARGO_MANIFEST_DIR"), "/../model_import/tests/data/scene.glb").replace('\\', "/");
+    let lines = exec(
+        &mut map,
+        &format!(
+            "import betterGE as ge\nnew = ge.importModel('{glb}', position=(10, 20, 30), scale=0.5, textures=False)\nprint(len(new), ge.getSelected() == new, len(ge.getChildren(new[0])))"
+        ),
+    );
+    assert_eq!(lines, ["1 True 2"]);
+    assert!(map.mesh(id(&map, "body")).is_some());
+    assert!(map.undo());
+    assert!(map.find_by_name("body").is_none());
+}
