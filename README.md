@@ -82,6 +82,14 @@ Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erschein
 
 Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Zäune und Stromleitungen spannen](crates/scripting/scripts/Splines/fence_and_power_line.py) oder [entlang einer Spline malen](crates/scripting/scripts/Splines/paint_by_spline.py).
 
+> **Achtung:** Python-Skripte führen Code auf deinem PC aus und können Dateien ändern oder löschen. Dadurch kann es zu Datenverlust kommen. Führe nur Skripte aus, denen du vertraust, und sichere deine Mods. Der eingebaute Schutz (**Einstellungen → Skripte & MCP**) beschränkt Skripte auf den Mod der offenen Map und freigegebene Ordner, ist aber keine vollständige Absicherung.
+
+### KI-Programme (MCP)
+
+Claude Code, Claude Desktop und andere Programme mit MCP können über die Python-API an der offenen Map arbeiten. Schalte den Server unter **Einstellungen → Skripte & MCP** ein und kopiere dort den Befehl zum Einrichten. Better GE muss dabei laufen.
+
+> **Achtung:** Die KI kann damit Code in Better GE ausführen, die Map ändern und Dateien im Mod-Ordner überschreiben oder löschen. Lege vorher eine Sicherung an. Jeder Aufruf ist ein Undo-Schritt, Änderungen an Dateien nimmt Strg+Z aber nicht zurück.
+
 [API im Quellcode](crates/scripting/src/api.rs) · [Funktionen nach Themen](crates/scripting/src/api) · [Alle Standardskripte](crates/scripting/scripts)
 
 ## Ladezeiten

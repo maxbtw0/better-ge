@@ -33,7 +33,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 ## Arbeitsweise
 - Editor-Skripte (Menü „Skripte“) werden in **Python** geschrieben, nicht in Rust: eingebaute unter
   `crates/scripting/scripts/`. Die API liegt in `crates/scripting/src/api.rs`. Skripte verwenden
-  `import betterGE as ge` und Aufrufe wie `ge.getSelected()`.
+  `import betterGE as ge` und Aufrufe wie `ge.getSelected()`. API-Funktionen, die Dateien lesen oder schreiben, fragen vorher
+  `sandbox::check_read` bzw. `check_write`. MCP-Server: `crates/app/src/mcp.rs`, Test im Hintergrund mit `--mcp-dir ordner`.
 - Nach jeder Änderung am Editor eine Release-EXE mit `cargo build --release -p app` bauen,
   als `dist/betterGE.exe` bereitstellen und im Abschluss verlinken.
 - Better GE automatisch nur mit `--background` starten (zusammen mit `--ui-script datei` oder `--bench s`), damit der

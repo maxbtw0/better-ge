@@ -7,6 +7,9 @@
 //! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
 //! `--select name`: Node nach dem Laden auswählen;
 //! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`;
+//! `--mcp`: MCP über stdin/stdout für KI-Programme, reicht Aufrufe an den laufenden Editor weiter, siehe `mcp`;
+//! `--mcp-dir ordner`: anderer Ordner für die Zugangsdaten (Tests); der Editor startet den Server dann unabhängig von den
+//! Einstellungen;
 //! `--background`: nur mit `--ui-script` oder `--bench`. Prüfläufe, ohne dem Nutzer Fokus, Bildschirm, Taskleiste,
 //! Zwischenablage oder Einstellungen anzurühren, siehe `background`. Aus der Shell direkt starten, nicht über
 //! `Start-Process`: das öffnet für den Debug-Build ein Konsolenfenster)
@@ -63,6 +66,7 @@ mod keybinds;
 mod loader;
 mod logging;
 mod material_preview;
+mod mcp;
 mod new_mod;
 mod memstat;
 mod mask_dialog;
@@ -135,6 +139,9 @@ pub struct CliArgs {
     pub ui_script: Option<PathBuf>,
     /// Ohne Fokus und Fenster auf dem Bildschirm laufen (siehe [`background`]).
     pub background: bool,
+    /// Als MCP-Server für ein KI-Programm laufen, ohne Fenster.
+    pub mcp: bool,
+    pub mcp_dir: Option<PathBuf>,
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
@@ -144,6 +151,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
         match a.as_str() {
             "--backend" => out.backend = it.next().and_then(|b| config::GpuBackend::parse(&b)),
             "--background" => out.background = true,
+            "--mcp" => out.mcp = true,
+            "--mcp-dir" => out.mcp_dir = it.next().map(PathBuf::from),
             "--no-vsync" => out.no_vsync = true,
             "--camera" => {
                 let v: Vec<f32> = it.next().unwrap_or_default().split(',').filter_map(|p| p.trim().parse().ok()).collect();
@@ -165,7 +174,12 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
 
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
-    if parse_args(std::env::args().skip(1)).background {
+    let cli = parse_args(std::env::args().skip(1));
+    if cli.mcp {
+        mcp::stdio::run(cli.mcp_dir.unwrap_or_else(mcp::default_dir));
+        return Ok(());
+    }
+    if cli.background {
         if let Err(e) = background_start() {
             eprintln!("--background: {e}");
             std::process::exit(2);
@@ -281,6 +295,7 @@ mod tests {
         assert_eq!(parse_args(["--bench".into(), "5".into()]).bench, Some(5.0));
         assert_eq!(parse_args(["--reloads".into(), "3".into()]).reloads, 3);
         assert!(parse_args(["--background".into(), "--bench".into(), "1".into()]).background);
+        assert!(parse_args(["--mcp".into()]).mcp);
         assert_eq!(parse_args(Vec::<String>::new()), CliArgs::default());
     }
 }

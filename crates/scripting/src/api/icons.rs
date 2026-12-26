@@ -46,6 +46,7 @@ pub(crate) fn take_preview() -> Option<ConfigPreview> {
 fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, brand: Option<String>, tire: Option<String>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
     ctx(|c| {
         let xml = xml.map(|x| c.map.resolve_path(x));
+        xml.as_deref().map_or(Ok(()), check_read)?;
         if let Some(x) = xml.as_ref().filter(|x| !x.is_file()) {
             return Err(PyValueError::new_err(format!("{} missing", x.display())));
         }
@@ -93,7 +94,9 @@ fn apply(o: &mut IconOptions, c: &Context<'_>, options: &Bound<'_, PyDict>) -> P
                 } else if let Ok(rgb) = v.extract::<[u8; 3]>() {
                     Backdrop::Color(rgb)
                 } else if let Ok(file) = v.extract::<String>() {
-                    Backdrop::Image(c.map.resolve_path(&file))
+                    let file = c.map.resolve_path(&file);
+                    check_read(&file)?;
+                    Backdrop::Image(file)
                 } else {
                     return Err(PyValueError::new_err("background: None, (r, g, b) from 0 to 255 or an image file"));
                 }
@@ -120,6 +123,7 @@ fn renderIcon(path: &str, nodes: Option<OneOrMany>, kind: &str, overwrite: bool,
             "png" => (false, true),
             _ => return Err(PyValueError::new_err("path ends with .dds or .png")),
         };
+        check_write(&file)?;
         icon::check_target(&file, c.map.path_config(), overwrite).map_err(err)?;
         let nodes = match nodes {
             None => Vec::new(),

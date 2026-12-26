@@ -123,15 +123,26 @@ pub(super) fn hint(ui: &mut egui::Ui, theme: &Theme, icon: &str, text: &str) {
 
 /// Hervorgehobener Hinweis, der nicht übersehen werden soll.
 pub(super) fn callout(ui: &mut egui::Ui, theme: &Theme, icon: &str, text: &str) {
+    let fill = theme.selection_fill(theme.bg_card).gamma_multiply(0.7);
+    colored_callout(ui, theme, icon, text, fill, theme.accent.c(), theme.accent_text());
+}
+
+/// Sicherheitshinweis in der Warnfarbe.
+pub(super) fn warning(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    let color = theme.warn.c();
+    colored_callout(ui, theme, icons::WARNING, text, theme.bg_card.c().lerp_to_gamma(color, 0.12), color, color);
+}
+
+fn colored_callout(ui: &mut egui::Ui, theme: &Theme, icon: &str, text: &str, fill: Color32, border: Color32, icon_color: Color32) {
     egui::Frame::new()
-        .fill(theme.selection_fill(theme.bg_card).gamma_multiply(0.7))
-        .stroke(Stroke::new(1.0, theme.accent.c().gamma_multiply(0.55)))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border.gamma_multiply(0.55)))
         .corner_radius(theme.control_radius())
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(icon).size(theme.font_size + 2.0).color(theme.accent_text()));
+                ui.label(RichText::new(icon).size(theme.font_size + 2.0).color(icon_color));
                 ui.label(RichText::new(text).color(theme.text_strong.c()));
             });
         });

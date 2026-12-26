@@ -32,6 +32,7 @@ mod view_menu;
 mod replace;
 pub mod transfer;
 mod freeze;
+mod mcp_calls;
 mod navmesh;
 mod export;
 mod mod_project;
@@ -184,11 +185,16 @@ pub struct BetterGeApp {
     /// GPU-Fehler/Geräteverlust (siehe `gpu_guard`); `gpu_lost_shown`: Hinweis schon angezeigt.
     gpu_health: Option<std::sync::Arc<crate::gpu_guard::GpuHealth>>,
     gpu_lost_shown: bool,
+    /// MCP-Server für KI-Programme, solange er eingeschaltet ist.
+    mcp: Option<crate::mcp::Server>,
+    mcp_dir: Option<PathBuf>,
+    /// Python-Sitzung des MCP, getrennt von der Konsole.
+    mcp_console: scripting::Console,
 }
 
 impl BetterGeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, logs: LogBuffer, config: AppConfig, cli: crate::CliArgs, load_job: Option<LoadJob>, started: std::time::Instant) -> Self {
-        let crate::CliArgs { camera: start_camera, bench, bench_move, bench_edit, select, reloads, screenshot, ui_script, .. } = cli;
+        let crate::CliArgs { camera: start_camera, bench, bench_move, bench_edit, select, reloads, screenshot, ui_script, mcp_dir, .. } = cli;
         let ui_script = ui_script.and_then(|p| match crate::ui_script::UiScript::load(&p) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -331,6 +337,9 @@ impl BetterGeApp {
             window_rects: HashMap::new(),
             os_raise: Vec::new(),
             cross_drag: None,
+            mcp: None,
+            mcp_dir,
+            mcp_console: Default::default(),
             save_dialog: None,
             script_window_pos: Default::default(),
             replace: None,
@@ -378,6 +387,7 @@ impl BetterGeApp {
             gpu_lost_shown: false,
         };
         app.apply_streaming();
+        app.apply_script_settings(Some(ctx));
         app
     }
 
@@ -977,6 +987,7 @@ impl BetterGeApp {
                 ui.label(RichText::new(t!("No custom scripts yet")).weak());
                 ui.label(RichText::new(t!("Put *.py files into the user script folder, subfolders become submenus")).weak().small());
             }
+            ui.label(RichText::new(t!("{} Scripts can change and delete files. Only run scripts you trust.", icons::WARNING)).weak().small());
             script_folder_menu(ui, &user, has_map, &mut run);
         });
         if let Some(script) = run {
@@ -991,6 +1002,7 @@ impl BetterGeApp {
             self.scripts = Default::default();
             let count = self.scripts.len();
             self.panels.python.reset_session();
+            self.mcp_console = Default::default();
             // Ein laufendes Ziehen in einem Skriptfenster vorher abschließen (offener Undo-Schritt).
             with_script_context(self.panels.open.as_mut(), |c| scripting::ui::dispatch(scripting::ui::UiEvent::DragEnd, c));
             scripting::ui::close_all();
@@ -1177,6 +1189,11 @@ impl BetterGeApp {
             if self.blender.active() {
                 ui.label(RichText::new(t!("{} Blender", icons::CUBE)))
                     .on_hover_text(t!("Blender session active: “Send to Better GE” in Blender shows the changes here for you to apply"));
+                ui.separator();
+            }
+            if self.mcp.is_some() {
+                ui.label(RichText::new(t!("{} MCP", icons::PLUGS_CONNECTED)))
+                    .on_hover_text(t!("AI programs can run Python code in Better GE. Turn off: Settings → Scripts & MCP"));
                 ui.separator();
             }
             let fol = self.panels.viewport.stats.foliage;
@@ -2558,6 +2575,7 @@ impl BetterGeApp {
         } else {
             self.apply_streaming();
         }
+        self.apply_script_settings(self.render_ctx.clone().as_ref());
         tracing::info!(success = true, "{}", t!("Settings saved"));
         Ok(())
     }
@@ -2833,6 +2851,11 @@ impl eframe::App for BetterGeApp {
             // Das Log hat die Einzelheiten schon.
             status.0 = Some(if ok { (true, t!("Executed").into()) } else { (false, t!("Failed and undone, details in the log").into()) });
         }
+        if self.config.assets.folder != self.panels.asset_browser.settings.folder {
+            self.config.assets = self.panels.asset_browser.settings.clone();
+            self.apply_script_settings(Some(&ctx));
+        }
+        self.run_mcp(&ctx);
         self.dialogs(&ctx);
         self.script_windows(&ctx);
         if let Some(o) = self.panels.open.as_mut() {

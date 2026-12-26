@@ -176,6 +176,7 @@ use pyo3::wrap_pyfunction;
 use scene::glam::{Mat4, Vec3};
 use scene::{Command, NodeId, SceneError, Transform};
 
+use crate::sandbox::{check_read, check_write};
 use crate::Context;
 
 /// `register` eines Untermoduls: die genannten Funktionen in `betterGE` eintragen.
@@ -814,6 +815,7 @@ fn get_ground_textures() -> PyResult<Vec<(String, Vec<String>, Option<u64>)>> {
 #[pyfunction(name = "addGroundTextureFromFile")]
 fn add_ground_texture_from_file(path: String) -> PyResult<String> {
     ctx(|c| {
+        check_read(std::path::Path::new(&path))?;
         let (paths, base) = (c.map.path_config().clone(), c.map.base_dir());
         let t = scene::ground_textures::template_from_diffuse(std::path::Path::new(&path), &|p| paths.to_i3d_filename(&base, p));
         let added = c.map.add_ground_texture(&t.to_new()).map_err(err)?;
@@ -1046,7 +1048,10 @@ fn get_assets(search: &str, folder: Option<std::path::PathBuf>) -> PyResult<Vec<
     ctx(|c| {
         let paths = c.map.path_config();
         let list = match folder {
-            Some(dir) => std::sync::Arc::new(scene::asset_catalog::folder(&dir, paths, c.map.path())),
+            Some(dir) => {
+                check_read(&dir)?;
+                std::sync::Arc::new(scene::asset_catalog::folder(&dir, paths, c.map.path()))
+            }
             None => scene::asset_catalog::basegame(paths),
         };
         Ok(list.iter().filter(|a| a.matches(search)).map(|a| (a.name.clone(), a.category.clone(), a.group.clone(), a.id())).collect())
@@ -1063,6 +1068,7 @@ fn insert_asset(path: &str, x: f32, y: f32, z: f32, reference: bool) -> PyResult
             _ => (path, None),
         };
         let file = c.map.resolve_path(file);
+        check_read(&file)?;
         let nodes = c.map.insert_asset(&file, node, reference, Vec3::new(x, y, z)).map_err(err)?;
         Ok(nodes.iter().map(|n| n.index()).collect())
     })
@@ -1076,7 +1082,9 @@ fn import_model(py: Python<'_>, path: &str, position: Option<V3>, scale: f32, zU
     let (nodes, warnings) = ctx(|c| {
         let fail = |e: model_import::ImportError| err(SceneError::Invalid(e.to_string()));
         let options = model_import::Options { scale, z_up: zUp, textures, max_texture: maxTexture, directx_normals: directXNormals, lights, cameras };
-        let model = model_import::read(&c.map.resolve_path(path)).map_err(fail)?;
+        let file = c.map.resolve_path(path);
+        check_read(&file)?;
+        let model = model_import::read(&file).map_err(fail)?;
         let prepared = model_import::prepare(&model, &options, &model_import::Target::of(c.map)).map_err(fail)?;
         let placement = position.map_or(model_import::Placement::File, |(x, y, z)| model_import::Placement::At(Vec3::new(x, y, z)));
         let made = model_import::insert(c.map, prepared, placement).map_err(fail)?;
@@ -1096,7 +1104,9 @@ fn save_asset(path: &str, nodes: Option<Vec<usize>>) -> PyResult<String> {
             Some(list) => list.into_iter().map(|n| node(c, n)).collect::<PyResult<Vec<_>>>()?,
             None => c.map.selection.nodes().to_vec(),
         };
-        let saved = c.map.save_asset(&nodes, &c.map.resolve_path(path)).map_err(err)?;
+        let file = c.map.resolve_path(path);
+        check_write(&file)?;
+        let saved = c.map.save_asset(&nodes, &file).map_err(err)?;
         Ok(saved.to_string_lossy().replace('\\', "/"))
     })
 }
@@ -1105,8 +1115,10 @@ fn save_asset(path: &str, nodes: Option<Vec<usize>>) -> PyResult<String> {
 #[pyo3(signature = (path, folder, name=None, title="", author="", textures=true))]
 fn create_mod(path: &str, folder: std::path::PathBuf, name: Option<String>, title: &str, author: &str, textures: bool) -> PyResult<String> {
     ctx(|c| {
+        check_write(&folder)?;
         let paths = c.map.path_config();
         let mut xml = c.map.resolve_path(path);
+        check_read(&xml)?;
         if path.to_lowercase().ends_with(".i3d") {
             let list = scene::asset_catalog::basegame(paths);
             let asset = list.iter().find(|a| a.kind.is_some() && scene::paths::same_file(&a.file, &xml));
@@ -1130,6 +1142,7 @@ fn register_tools(py: Python<'_>) -> PyResult<()> {
 
 /// Registriert `betterGE` und den bisherigen Importnamen `bettereditor` im Interpreter.
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
+    crate::sandbox::install(py)?;
     let modules = py.import("sys")?.getattr("modules")?;
     if modules.contains("betterGE")? {
         return Ok(());

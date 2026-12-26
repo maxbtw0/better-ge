@@ -142,6 +142,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     let mut open = open;
     let has_map = open.is_some();
     let rect = ui.available_rect_before_wrap();
+    crate::mcp::remember_viewport(ui, rect);
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     let make_view = |cam: &EditorCamera| gizmo::View::new(cam, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
     let mut view = make_view(&st.camera);

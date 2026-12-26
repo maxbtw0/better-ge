@@ -137,6 +137,12 @@ pub struct AppConfig {
     pub model_import: crate::model_dialog::ImportSettings,
     /// Fenster „Icons“.
     pub icons: crate::icons::IconSettings,
+    /// Skripte und Konsole einschränken (siehe `scripting::sandbox`); der MCP ist es immer.
+    pub script_protection: bool,
+    /// Ordner, in denen Skripte und der MCP zusätzlich lesen und schreiben dürfen.
+    pub script_folders: Vec<PathBuf>,
+    /// MCP-Server für KI-Programme (siehe [`crate::mcp`]).
+    pub mcp: bool,
 }
 
 /// Darstellung ausgewählter Objekte im Viewport.
@@ -228,6 +234,18 @@ impl AppConfig {
             paths.protected_dirs.push(self.fs22_dir.clone());
         }
         paths
+    }
+
+    /// Was Python-Skripte und der MCP dürfen.
+    pub fn script_rules(&self) -> scripting::sandbox::Settings {
+        let user = config_dir();
+        scripting::sandbox::Settings {
+            protect: self.script_protection,
+            folders: self.script_folders.clone(),
+            user_dirs: user.iter().flat_map(|d| [d.join(ASSETS), d.join("icons")]).chain([self.assets.folder.clone()]).collect(),
+            scripts_dir: user.map(|d| d.join("scripts")),
+            mods_dir: dirs::document_dir().map(|d| d.join("My Games").join("FarmingSimulator2025").join("mods")),
+        }
     }
 
     /// Überträgt die gespeicherten Darstellungsoptionen in die Renderer-Einstellungen.
@@ -376,6 +394,9 @@ impl Default for AppConfig {
             new_mod: Default::default(),
             model_import: Default::default(),
             icons: Default::default(),
+            script_protection: true,
+            script_folders: Vec::new(),
+            mcp: false,
         }
     }
 }

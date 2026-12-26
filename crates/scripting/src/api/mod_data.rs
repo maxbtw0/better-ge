@@ -164,6 +164,7 @@ fn check_mod() -> PyResult<Vec<(&'static str, String, Option<String>)>> {
 #[pyo3(signature = (path, overwrite=false))]
 fn pack_mod(path: &str, overwrite: bool) -> PyResult<usize> {
     with_mod(|c| {
+        check_write(Path::new(path))?;
         let m = c.map.mod_data().expect("geladen");
         md::pack::pack(m.root(), Path::new(path), overwrite, c.map.path_config(), |_, _| true).map(|r| r.files).map_err(err)
     })

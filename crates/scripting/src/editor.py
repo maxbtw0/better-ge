@@ -8,7 +8,8 @@ import re
 import sys
 import warnings
 
-SKIP = {"antigravity", "this", "test", "idlelib", "turtledemo", "lib2to3"}
+# ctypes and ssl are locked for scripts, see sandbox.rs.
+SKIP = {"antigravity", "this", "test", "idlelib", "turtledemo", "lib2to3", "ctypes", "ssl", "faulthandler"}
 STDLIB = set(getattr(sys, "stdlib_module_names", ())) | {
     "math", "random", "os", "sys", "re", "json", "time", "datetime", "itertools", "functools", "collections", "pathlib"}
 OWN = {"betterGE", "bettereditor", "betterGE_tools"}

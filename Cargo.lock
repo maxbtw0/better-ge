@@ -216,6 +216,7 @@ version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "assets",
+ "base64",
  "bridge",
  "dirs",
  "eframe",
@@ -224,6 +225,7 @@ dependencies = [
  "egui_dock",
  "embed-resource",
  "epaint_default_fonts",
+ "getrandom 0.3.4",
  "i18n",
  "i3dxml",
  "model_import",

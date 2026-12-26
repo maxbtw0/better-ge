@@ -34,6 +34,7 @@ fn check_placeables() -> PyResult<Vec<(String, String, Option<usize>)>> {
 fn place_placeable(xml: &str, x: f32, y: f32, z: f32, yaw: f32, reference: bool) -> PyResult<usize> {
     ctx(|c| {
         let xml = c.map.resolve_path(xml);
+        check_read(&xml)?;
         c.map.place_placeable(&xml, Vec3::new(x, y, z), yaw, reference).map(|n| n.index()).map_err(err)
     })
 }

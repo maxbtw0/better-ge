@@ -116,6 +116,15 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   on Terrain“, „Check Clip Distances“ (GE `checkClipDistances.lua`, mit Fenster statt Konfigurationsvariablen) und aus
   den Skripten des Nutzers „Random Rotation“, „Make Visible (incl. Children)“ (`Visibility.lua`), „Set Clip Distance“
   (`Clip.lua`) und „Array Tool“ (`Array.lua`, erweitert nach Blenders Array-Modifier).
+- **Schutz** (`crates/scripting/src/sandbox.rs`): Skripte und Konsole schreiben nur in den Mod der offenen Map, die Ordner
+  von Better GE, Temp und freigegebene Ordner; keine Prozesse, kein Netzwerk, keine Registry, kein `ctypes`. Umgesetzt mit
+  Audit-Hooks von Python. Funktionen der API, die selbst Dateien lesen oder schreiben, rufen vorher `check_read` bzw.
+  `check_write` auf, **auch jede neue**. Abschaltbar unter Einstellungen → Skripte & MCP. Kein vollständiger Schutz gegen
+  gezielte Ausbrüche, dafür bräuchte es einen eigenen Prozess.
+- **MCP** (`crates/app/src/mcp.rs`): `betterGE --mcp` ist der stdio-Server für KI-Programme und reicht Aufrufe über
+  127.0.0.1 mit Schlüssel an den laufenden Editor weiter. Werkzeuge: `run_python`, `api_reference`, `status`, `screenshot`,
+  `undo` (nur eigene Schritte), `read_log`. Engere Rechte als Skripte (auch Lesen nur in Mod, Basegame und freigegebenen
+  Ordnern), Zeitlimit, ein Undo-Schritt „MCP“ je Aufruf. Speichern bleibt beim Nutzer. Standard: aus.
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.
 
 ## Entscheidungen 2026-12-08

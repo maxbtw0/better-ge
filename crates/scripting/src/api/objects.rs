@@ -81,6 +81,7 @@ fn create_height_manipulator(path: std::path::PathBuf, name: Option<&str>, paren
 
 fn height_map_file(c: &Context<'_>, path: &std::path::Path) -> PyResult<std::path::PathBuf> {
     let file = c.map.resolve_path(&path.to_string_lossy());
+    check_read(&file)?;
     if file.is_file() { Ok(file) } else { Err(PyValueError::new_err(format!("File not found: {}", file.display()))) }
 }
 

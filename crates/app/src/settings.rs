@@ -17,6 +17,7 @@ use crate::toolbar_icons::{self, Icon, IconCache, ScriptEntry, FILE, SYMBOL, SYM
 use crate::view_options::{ProfileValues, QualityProfile};
 
 mod keyboard;
+mod scripts;
 mod widgets;
 use keyboard::KeyboardPreview;
 use widgets::{card, hint, row, toggle_row};
@@ -96,6 +97,9 @@ settings! {
     pub texture_streaming: bool,
     pub texture_budget_mb: u32,
     pub gizmo: GizmoSettings,
+    pub script_protection: bool,
+    pub script_folders: Vec<PathBuf>,
+    pub mcp: bool,
 }
 
 impl Settings {
@@ -165,12 +169,13 @@ enum Page {
     Scene,
     Graphics,
     Paths,
+    Scripts,
     Toolbar,
     Keybinds,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Scene, Page::Graphics, Page::Paths, Page::Toolbar, Page::Keybinds];
+    const ALL: [Page; 9] = [Page::Appearance, Page::Navigation, Page::Viewport, Page::Scene, Page::Graphics, Page::Paths, Page::Scripts, Page::Toolbar, Page::Keybinds];
 
     fn icon(self) -> &'static str {
         match self {
@@ -180,6 +185,7 @@ impl Page {
             Page::Scene => icons::MOUNTAINS,
             Page::Graphics => icons::MONITOR,
             Page::Paths => icons::FOLDER_OPEN,
+            Page::Scripts => icons::CODE,
             Page::Toolbar => icons::TOOLBOX,
             Page::Keybinds => icons::KEYBOARD,
         }
@@ -193,6 +199,7 @@ impl Page {
             Page::Scene => t!("Scene##page"),
             Page::Graphics => t!("Graphics"),
             Page::Paths => t!("Paths"),
+            Page::Scripts => t!("Scripts & MCP"),
             Page::Toolbar => t!("Toolbar"),
             Page::Keybinds => t!("Keyboard shortcuts"),
         }
@@ -206,6 +213,7 @@ impl Page {
             Page::Scene => t!("Materials, terrain, field ground, foliage and the preview of the placeable shaders."),
             Page::Graphics => t!("Renderer, quality profile, shadows, textures and redrawing."),
             Page::Paths => t!("Where the base game is installed. `$data` and the shader folder follow from it."),
+            Page::Scripts => t!("What Python scripts may do, and access for AI programs."),
             Page::Toolbar => t!("Content, order and icons of the bar below the menu. Scripts can be pinned as buttons."),
             Page::Keybinds => t!("Click a shortcut and press the new key or combination."),
         }
@@ -244,6 +252,8 @@ pub struct SettingsWindow {
     icons: IconCache,
     /// Vom Inhalt ausgelöste Aktion (z. B. Neu laden).
     pending: Option<Action>,
+    /// Rückfrage vor dem Einschalten von etwas Riskantem.
+    risk: Option<scripts::Risk>,
 }
 
 impl SettingsWindow {
@@ -267,6 +277,7 @@ impl SettingsWindow {
             scripts: Vec::new(),
             icons: IconCache::default(),
             pending: None,
+            risk: None,
         }
     }
 
@@ -419,6 +430,10 @@ impl SettingsWindow {
             (action, resize)
         });
 
+        if self.risk.is_some() {
+            self.show_risk(ctx, &theme);
+            return None;
+        }
         if modal.should_close() {
             return Some(Action::Cancel);
         }
@@ -510,6 +525,7 @@ impl SettingsWindow {
                 Page::Scene => self.scene(ui, theme),
                 Page::Graphics => self.graphics(ui, theme),
                 Page::Paths => self.paths(ui, theme),
+                Page::Scripts => self.scripts_page(ui, theme),
                 Page::Toolbar => self.toolbar(ui, theme),
                 Page::Keybinds => self.keybinds(ui, theme, &matches, jump),
             }
@@ -1540,7 +1556,7 @@ mod tests {
         }
     }
 
-    fn click(ctx: &egui::Context, window: &mut SettingsWindow, label: &str) -> Option<Action> {
+    pub(super) fn click(ctx: &egui::Context, window: &mut SettingsWindow, label: &str) -> Option<Action> {
         frame(ctx, window, Vec::new());
         let (output, _) = frame(ctx, window, Vec::new());
         let pos = text_position(&output, label);

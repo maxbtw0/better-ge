@@ -9,7 +9,7 @@
 //!
 //! Python-Seite: `ge.Window`, siehe `ui.py`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use pyo3::exceptions::PyValueError;
@@ -88,6 +88,8 @@ struct State {
     callbacks: HashMap<(u64, usize), Py<PyAny>>,
     on_close: HashMap<u64, Py<PyAny>>,
     next_id: u64,
+    /// Vom MCP angelegte Fenster: Ihre Callbacks behalten dessen engere Rechte.
+    remote: HashSet<u64>,
     clipboard: Option<String>,
     /// Fenster, dessen Ziehen gerade einen Undo-Schritt offen hält, und die Map (Adresse) dieses Schritts.
     drag: Option<(u64, usize)>,
@@ -141,7 +143,16 @@ pub struct Dispatched {
 /// Verarbeitet ein Ereignis der Oberfläche. `None`, wenn kein Callback hinterlegt ist.
 /// Ohne `ctx` (keine Map offen) schlagen API-Aufrufe mit Map-Zugriff fehl, alles andere funktioniert.
 pub fn dispatch(event: UiEvent, ctx: Option<Context<'_>>) -> Option<Dispatched> {
+    let remote = match event {
+        UiEvent::Clicked { window, .. } | UiEvent::Changed { window, .. } | UiEvent::Dragging { window, .. } | UiEvent::Closed { window } => state(|s| s.remote.contains(&window)),
+        UiEvent::DragEnd => false,
+    };
+    if remote { crate::sandbox::remote(|| dispatch_event(event, ctx)) } else { dispatch_event(event, ctx) }
+}
+
+fn dispatch_event(event: UiEvent, ctx: Option<Context<'_>>) -> Option<Dispatched> {
     let Some(ctx) = ctx else {
+        let _scope = crate::sandbox::enter(None);
         return call_callback(event).map(|(title, call)| Dispatched { title, result: call() });
     };
     let map_ptr: *mut scene::MapDocument = ctx.map;
@@ -236,6 +247,7 @@ fn call_callback(event: UiEvent) -> Option<(String, Call)> {
 #[must_use]
 fn remove_window(s: &mut State, window: u64) -> Vec<Py<PyAny>> {
     s.windows.retain(|w| w.id != window);
+    s.remote.remove(&window);
     let keys: Vec<_> = s.callbacks.keys().filter(|(w, _)| *w == window).copied().collect();
     let mut out: Vec<_> = keys.into_iter().filter_map(|k| s.callbacks.remove(&k)).collect();
     out.extend(s.on_close.remove(&window));
@@ -259,6 +271,7 @@ fn with_widget<R>(window: u64, widget: usize, f: impl FnOnce(&mut Widget) -> PyR
 #[pyfunction(name = "_uiWindow")]
 #[pyo3(signature = (title, width=None, height=None))]
 fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
+    let remote = crate::sandbox::is_remote();
     let (id, dropped) = state(|s| {
         // Wie im GE ersetzt ein erneuter Skriptlauf das alte Fenster.
         let old: Vec<u64> = s.windows.iter().filter(|w| w.title == title).map(|w| w.id).collect();
@@ -268,6 +281,9 @@ fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
         }
         s.next_id += 1;
         let id = s.next_id;
+        if remote {
+            s.remote.insert(id);
+        }
         let root = Widget { kind: WidgetKind::Column, children: vec![], enabled: true, width: None, height: None, tooltip: String::new() };
         s.windows.push(ScriptWindow { id, title, width, height, widgets: vec![root] });
         (id, dropped)

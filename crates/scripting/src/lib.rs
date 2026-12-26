@@ -19,9 +19,13 @@ extern crate i18n;
 
 mod api;
 pub mod editor;
+pub mod reference;
+pub mod sandbox;
 pub mod ui;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -278,6 +282,7 @@ pub fn run_placement_rule(ctx: Context<'_>, rule: &scene::procedural::Rule, opti
     let file = rule.python.as_deref().unwrap_or_default();
     let path = ctx.map.resolve_path(file);
     let error = |e: String| RunError { message: e, lines: Vec::new() };
+    sandbox::check_read(&path).map_err(|e| error(e.to_string()))?;
     let source = std::fs::read_to_string(&path).map_err(|e| error(format!("{} cannot be read: {e}", path.display())))?;
     let script = Script { name: rule.preset.name.clone(), ..Script::from_source(source, file, Some(path)) };
     api::procedural::with_rule(rule, options, || run(&script, ctx))
@@ -317,13 +322,7 @@ impl Console {
                     incomplete = true;
                     return Ok(());
                 }
-                // Interactive nutzt Pythons displayhook auch für mehrere eingefügte Anweisungen.
-                let ast = py.import("ast")?;
-                let body = ast.call_method1("parse", (source, file))?.getattr("body")?;
-                let tree = ast.call_method1("Interactive", (body,))?;
-                let code = builtins.call_method1("compile", (tree, file, "single"))?;
-                builtins.call_method1("exec", (code, globals))?;
-                Ok(())
+                interactive(py, builtins, source, file, &globals)
             })
         };
         let result = match ctx {
@@ -335,6 +334,29 @@ impl Console {
             None => run(),
         };
         (!incomplete).then_some(result)
+    }
+
+    /// Ein Aufruf des MCP: ganzer Quelltext mit den engeren Rechten aus [`sandbox::Access::Remote`], als ein Undo-Schritt
+    /// [`REMOTE_NAME`]. Nach `limit` wird das Skript abgebrochen und zurückgerollt, sonst hinge der Editor.
+    pub fn run_remote(&mut self, source: &str, ctx: Option<Context<'_>>, limit: Duration) -> Result<RunOutput, RunError> {
+        let mut stopped = false;
+        let mut run = || {
+            exec(|py, builtins| {
+                let globals = self.namespace(py)?;
+                let (result, late) = limited(py, limit, || interactive(py, builtins, source, "<MCP>", &globals))?;
+                stopped = late;
+                result
+            })
+        };
+        let result = sandbox::remote(|| match ctx {
+            Some(ctx) if ctx.map.in_transaction() => Err(RunError { message: "The user is editing right now, try again".into(), lines: vec![] }),
+            Some(ctx) => transaction(ctx, REMOTE_NAME, run),
+            None => {
+                let _scope = sandbox::enter(None);
+                run()
+            }
+        });
+        result.map_err(|e| if stopped { RunError { message: format!("Stopped after {} s", limit.as_secs()), ..e } } else { e })
     }
 
     pub fn completions(&mut self, prefix: &str) -> Vec<String> {
@@ -355,9 +377,62 @@ impl Console {
     }
 }
 
+/// Bezeichnung der Undo-Schritte von [`Console::run_remote`].
+pub const REMOTE_NAME: &str = "MCP";
+
+/// Wie in der interaktiven Konsole: Werte einzelner Ausdrücke erscheinen in der Ausgabe.
+fn interactive(py: Python<'_>, builtins: &Bound<'_, PyModule>, source: &str, file: &str, globals: &Bound<'_, PyDict>) -> PyResult<()> {
+    let ast = py.import("ast")?;
+    let body = ast.call_method1("parse", (source, file))?.getattr("body")?;
+    let tree = ast.call_method1("Interactive", (body,))?;
+    let code = builtins.call_method1("compile", (tree, file, "single"))?;
+    builtins.call_method1("exec", (code, globals))?;
+    Ok(())
+}
+
+/// Führt `run` aus und wirft nach `limit` ein `KeyboardInterrupt` in diesen Thread, notfalls mehrmals. Liefert auch, ob das
+/// nötig war.
+fn limited<R>(py: Python<'_>, limit: Duration, run: impl FnOnce() -> PyResult<R>) -> PyResult<(PyResult<R>, bool)> {
+    let thread: std::ffi::c_long = py.import("_thread")?.call_method0("get_ident")?.extract()?;
+    let interrupt = |exception: *mut pyo3::ffi::PyObject| unsafe {
+        // SAFETY: nur mit gehaltenem GIL aufgerufen; ein Nullzeiger nimmt eine wartende Ausnahme zurück.
+        pyo3::ffi::PyThreadState_SetAsyncExc(thread as _, exception)
+    };
+    // Gelesen und geschrieben wird nur mit GIL: Nach dem Ende von `run` kommt keine Ausnahme mehr.
+    let (done, late) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            let finished = finished;
+            let mut wait = limit;
+            while finished.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                Python::attach(|py| {
+                    if !done.load(Ordering::SeqCst) {
+                        late.store(true, Ordering::SeqCst);
+                        interrupt(py.get_type::<pyo3::exceptions::PyKeyboardInterrupt>().as_ptr());
+                    }
+                });
+                wait = Duration::from_millis(500);
+            }
+        });
+        let result = run();
+        done.store(true, Ordering::SeqCst);
+        interrupt(std::ptr::null_mut());
+        drop(finish);
+        // Der Wächter braucht vielleicht gerade den GIL.
+        py.detach(|| ());
+        result
+    });
+    let late = late.load(Ordering::SeqCst);
+    // Hat das Skript den Abbruch verschluckt, zählt es trotzdem als abgebrochen.
+    let result = if late { result.and(Err(pyo3::exceptions::PyKeyboardInterrupt::new_err("time limit"))) } else { result };
+    Ok((result, late))
+}
+
 fn transaction(ctx: Context<'_>, name: &str, run: impl FnOnce() -> Result<RunOutput, RunError>) -> Result<RunOutput, RunError> {
     let map_ptr: *mut MapDocument = ctx.map;
     let nested = ctx.map.in_transaction();
+    let _scope = sandbox::enter(Some(&*ctx.map));
     if !nested {
         ctx.map.begin_transaction(name);
     }
@@ -405,6 +480,7 @@ fn capture(py: Python<'_>, run: impl FnOnce() -> PyResult<()>) -> Result<RunOutp
     let old_err = sys.getattr("stderr").ok();
     let prepared = (|| -> PyResult<Bound<'_, PyAny>> {
         api::register(py)?;
+        sandbox::forget_locked_modules(py)?;
         let buf = py.import("io")?.call_method0("StringIO")?;
         sys.setattr("stdout", &buf)?;
         sys.setattr("stderr", &buf)?;
