@@ -4,7 +4,7 @@ bl_info = {
     "name": "Better GE Bridge",
     "author": "Better GE",
     "version": (2, 0, 0),
-    "blender": (4, 2, 0),
+    "blender": (3, 6, 0),
     "location": "3D View > Sidebar > Better GE",
     "description": "Exchange with Better GE (meshes, lights, cameras, splines, GIANTS attributes, materials, skin)",
     "category": "Import-Export",
@@ -12,7 +12,7 @@ bl_info = {
 
 import bpy
 
-from . import build, collect, curves, native, package_io, ui
+from . import build, collect, compat, curves, native, package_io, ui
 
 
 def register():

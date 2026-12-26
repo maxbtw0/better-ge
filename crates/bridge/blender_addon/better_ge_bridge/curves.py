@@ -9,6 +9,8 @@ nicht übertragen.
 import bpy
 import numpy as np
 
+from . import compat
+
 GROUP = "Better GE Spline"
 MODIFIER = "Better GE Spline"
 
@@ -43,8 +45,16 @@ def preview_group():
     if ng is not None:
         return ng
     ng = bpy.data.node_groups.new(GROUP, "GeometryNodeTree")
-    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    try:
+        _build_preview(ng)
+    except Exception:
+        bpy.data.node_groups.remove(ng)
+        raise
+    return ng
+
+
+def _build_preview(ng):
+    compat.group_sockets(ng)
     new, link = ng.nodes.new, ng.links.new
 
     def vec(op, a, b=None, scale=None):
@@ -63,11 +73,10 @@ def preview_group():
     link(start.outputs[0], poly.inputs["Curve"])
     cap = new("GeometryNodeCaptureAttribute")
     cap.domain = "POINT"
-    cap.capture_items.new("VECTOR", "P")
+    p_in, p = compat.capture_vector(cap)
     # nach Namen: Blender 5.3 hat hier einen Eingang mehr (Selection)
     link(poly.outputs[0], cap.inputs["Geometry"])
-    link(new("GeometryNodeInputPosition").outputs[0], cap.inputs["P"])
-    p = cap.outputs["P"]
+    link(new("GeometryNodeInputPosition").outputs[0], p_in)
 
     def neighbour(offset):
         o = new("GeometryNodeOffsetPointInCurve")
@@ -76,8 +85,8 @@ def preview_group():
         at.domain = "POINT"
         at.data_type = "FLOAT_VECTOR"
         link(o.outputs["Point Index"], at.inputs["Index"])
-        link(p, at.inputs["Value"])
-        return o.outputs["Is Valid Offset"], at.outputs["Value"]
+        link(p, compat.socket(at.inputs, "Value"))
+        return o.outputs["Is Valid Offset"], compat.socket(at.outputs, "Value")
 
     (ok_prev, prev), (ok_next, nxt) = neighbour(-1), neighbour(1)
     both = new("FunctionNodeBooleanMath")
@@ -88,10 +97,10 @@ def preview_group():
     def pick(cond, yes, no):
         s = new("GeometryNodeSwitch")
         s.input_type = "VECTOR"
-        link(cond, s.inputs["Switch"])
-        link(no, s.inputs["False"])
-        link(yes, s.inputs["True"])
-        return s.outputs[0]
+        link(cond, compat.socket(s.inputs, "Switch"))
+        link(no, compat.socket(s.inputs, "False"))
+        link(yes, compat.socket(s.inputs, "True"))
+        return compat.socket(s.outputs, "Output")
 
     point = pick(both.outputs[0], vec("SCALE", vec("ADD", vec("ADD", prev, nxt), vec("SCALE", p, scale=4.0)), scale=1.0 / 6.0), p)
     two = vec("SCALE", p, scale=2.0)
@@ -119,7 +128,6 @@ def preview_group():
     link(geo, new("NodeGroupOutput").inputs[0])
     for i, n in enumerate(ng.nodes):
         n.location = (180 * (i % 8), -220 * (i // 8))
-    return ng
 
 
 def has_preview(ob):

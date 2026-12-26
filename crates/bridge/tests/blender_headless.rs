@@ -94,12 +94,11 @@ print("BGE_SENT", seq, n_obj, n_mesh)
 "#;
 
 fn run_blender(base: &std::path::Path, dir: &std::path::Path, script: &str) -> String {
-    let game = scene::paths::DEFAULT_GAME_DIR;
-    let inst = bridge::blender::installations(None, Some(std::path::Path::new(game))).into_iter().next().expect("Blender");
+    let exe = blender().expect("Blender");
     let boot = bridge::addon::install(base).unwrap();
     let actions = base.join("actions.py");
     std::fs::write(&actions, script).unwrap();
-    let out = Command::new(&inst.exe)
+    let out = Command::new(&exe)
         .args(["-b", "--factory-startup", "--python-exit-code", "1", "--python"])
         .arg(&boot)
         .arg("--python")
@@ -115,16 +114,12 @@ fn run_blender(base: &std::path::Path, dir: &std::path::Path, script: &str) -> S
     log
 }
 
-fn have_blender() -> bool {
-    !bridge::blender::installations(None, Some(std::path::Path::new(scene::paths::DEFAULT_GAME_DIR))).is_empty()
-}
-
 /// Viele Bearbeitungen auf einmal; Undo stellt die i3d byte-identisch wieder her.
 #[test]
 #[ignore]
 fn blender_edits_vario() {
     let Some(path) = vario() else { return };
-    if !have_blender() {
+    if blender().is_none() {
         return;
     }
     let mut map = MapDocument::open(&path).unwrap();
@@ -199,12 +194,8 @@ fn blender_edits_vario() {
 #[ignore]
 fn blender_roundtrip_vario() {
     let Some(path) = vario() else { return };
-    let game = scene::paths::DEFAULT_GAME_DIR;
-    let Some(inst) = bridge::blender::installations(None, Some(std::path::Path::new(game))).into_iter().next() else {
-        eprintln!("kein Blender gefunden – übersprungen");
-        return;
-    };
-    eprintln!("Blender {} ({})", inst.version_string(), inst.exe.display());
+    let Some(exe) = blender() else { return };
+    eprintln!("{}", exe.display());
     let mut map = MapDocument::open(&path).unwrap();
     let base = temp_dir("blender");
     let dir = base.join("session");
@@ -213,7 +204,7 @@ fn blender_roundtrip_vario() {
     let actions = base.join("actions.py");
     std::fs::write(&actions, ACTIONS).unwrap();
     let t = std::time::Instant::now();
-    let out = Command::new(&inst.exe)
+    let out = Command::new(&exe)
         .args(["-b", "--factory-startup", "--python-exit-code", "1", "--python"])
         .arg(&boot)
         .arg("--python")

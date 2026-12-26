@@ -17,6 +17,19 @@ pub fn vario() -> Option<PathBuf> {
     }
 }
 
+/// `blender.exe` für die Tests: Umgebungsvariable `BGE_BLENDER`, sonst die neueste gefundene Installation.
+pub fn blender() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("BGE_BLENDER") {
+        return Some(p.into());
+    }
+    let game = Path::new(scene::paths::DEFAULT_GAME_DIR);
+    let found = bridge::blender::installations(None, Some(game)).into_iter().next().map(|i| i.exe);
+    if found.is_none() {
+        eprintln!("kein Blender gefunden – übersprungen");
+    }
+    found
+}
+
 pub fn temp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("bge-bridge-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

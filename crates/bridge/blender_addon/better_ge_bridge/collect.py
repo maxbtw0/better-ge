@@ -8,7 +8,7 @@ import uuid
 import bpy
 import numpy as np
 
-from . import curves, native
+from . import compat, curves, native
 from . import package_io as pio
 
 # Objekttypen ohne Entsprechung, die als Mesh übertragen werden
@@ -229,9 +229,7 @@ def collect_mesh(me, ob, bw):
         bw.i32("corner_vid", vid[tl])
     else:
         bw.i32("corner_vid", np.zeros(T * 3, np.int32))
-    cn = np.empty(L * 3, np.float32)
-    me.corner_normals.foreach_get("vector", cn)
-    cn = cn.reshape(-1, 3)
+    cn = compat.corner_normals(me)
     bw.f32("corner_normal", cn[tl])
     na = me.attributes.get("bge_nrm")
     if na is not None and na.domain == "CORNER" and na.data_type == "FLOAT_VECTOR":

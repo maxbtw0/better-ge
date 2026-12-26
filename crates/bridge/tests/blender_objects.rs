@@ -90,11 +90,7 @@ send()
 "#;
 
 fn run(script: &str, base: &std::path::Path, dir: &std::path::Path) -> Option<String> {
-    let game = std::path::Path::new(scene::paths::DEFAULT_GAME_DIR);
-    let exe = match std::env::var_os("BGE_BLENDER") {
-        Some(p) => p.into(),
-        None => bridge::blender::installations(None, Some(game)).into_iter().next()?.exe,
-    };
+    let exe = blender()?;
     let boot = bridge::addon::install(base).unwrap();
     let actions = base.join("actions.py");
     std::fs::write(&actions, script).unwrap();

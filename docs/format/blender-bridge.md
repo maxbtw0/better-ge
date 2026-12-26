@@ -66,7 +66,7 @@ bekommen die übrigen Attribute wie „Erstellen → Licht“, Schattenattribute
 Die Kurvenpunkte sind genau die CVs: kubisch = NURBS (Ordnung 4), linear = Poly, geschlossen = Cyclic. Offene kubische
 GIANTS-Splines kann eine NURBS mit denselben Punkten nicht zeigen; der Geometry-Nodes-Modifier „Better GE Spline“ rechnet
 die CVs in die gleichwertige Bézierkurve um (Punkt = EP, Griffe = (2·P + Nachbar)/3). Er wird nicht übertragen
-[V: ausgewertete Kurve < 1 cm neben der GIANTS-Kurve, Blender 4.2/5.0/5.3]. Für neue NURBS: Seitenleiste → „Verlauf wie im
+[V: ausgewertete Kurve < 1 cm neben der GIANTS-Kurve, Blender 3.6/4.2/5.0/5.3]. Für neue NURBS: Seitenleiste → „Verlauf wie im
 GIANTS Editor“. **Bézierkurven** werden umgerechnet (`scene::spline::fit_bezier`): gerade Abschnitte → linear, sonst kubisch
 durch die Bézierpunkte, je Abschnitt so oft unterteilt (≤ 32×), bis die Abweichung ≤ 5 mm ist. Nur die erste Spline einer
 Kurve zählt (Warnung). Neue Kurven mit Bevel/Extrude, Text, Flächen und Metaballs kommen als Mesh an.
@@ -87,7 +87,7 @@ Zuletzt wird `done` geschrieben.
 
 ## Abgleich (`bridge::merge`, `bridge::apply`)
 - **Unverändert = leerer Plan** [V: über 700 zufällige Basegame-i3ds (Fahrzeuge, Placeables, Maps-Teile), alle 894
-  `trafficSplines` von mapUS, mit Blender 5.3 und 4.2; `cargo run --release -p bridge --example blender_sweep -- <i3d> …`].
+  `trafficSplines` von mapUS, mit Blender 5.3 und 4.2, dazu Stichprobe von 24 i3ds und `trafficSplines` mit 3.6; `cargo run --release -p bridge --example blender_sweep -- <i3d> …`].
   NaN-UVs sowie zu kurze oder zu lange `materialIds` (beides im Basegame) bleiben erhalten.
 - **Kopien** (Umschalt+D, Alt+D): `bge_src` nennt die Vorlage. Die Kopie behält Typ, den Text unveränderter Attribute,
   Benutzerattribute, Instanz-Parameter, shapeId (Navigationsmesh, Shapes ohne Geometrie in Blender) und

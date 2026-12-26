@@ -8,7 +8,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
-from . import curves, native
+from . import compat, curves, native
 from . import package_io as pio
 
 ROOT_NAME = "BetterGE"
@@ -158,9 +158,7 @@ def setup_viewport(mat, mo):
 def remember_normals(me, want):
     """Manche GIANTS-Normalen kann Blender nicht genau darstellen (entartete Dreiecke, Normale gegen die Fläche). Dann
     merkt sich bge_nrm, was Blender daraus macht: unverändert zurückgelesen gilt die Normale als Original."""
-    got = np.empty(len(want) * 3, np.float32)
-    me.corner_normals.foreach_get("vector", got)
-    got = got.reshape(-1, 3)
+    got = compat.corner_normals(me)
     length = np.linalg.norm(want, axis=1)
     cos = np.einsum("ij,ij->i", got, want) / np.maximum(length, 1e-12)
     if np.any(cos < 0.99995):
@@ -199,7 +197,7 @@ def make_mesh(pkg_dir, mo):
         ga.data.foreach_set("value", gen)
     nrm = a.get("corner_normal")
     if nrm is not None and C:
-        me.normals_split_custom_set(nrm)
+        compat.set_corner_normals(me, nrm)
     me.update()
     if nrm is not None and C:
         remember_normals(me, nrm)
