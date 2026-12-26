@@ -652,7 +652,7 @@ fn footer(ui: &mut egui::Ui, st: &mut ModDataState, map: &mut MapDocument, theme
             ui.label(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.warn.c()));
         }
         button_row(ui, |ui| {
-            let go = ui.add(wide(if unsaved { t!("Pack anyway") } else { t!("Continue") }).fill(theme.accent.c())).clicked();
+            let go = ui.add(theme.primary_button(if unsaved { t!("Pack anyway") } else { t!("Continue") }).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked();
             if ui.add(wide(t!("Cancel"))).clicked() {
                 st.ask = None;
             }

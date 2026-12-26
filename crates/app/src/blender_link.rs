@@ -12,6 +12,10 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
 use scene::{MapDocument, NodeId};
 
+use crate::dialog::{bar, button, dialog, Kind};
+use crate::panels::widgets::{group, FOOTER_BUTTON};
+use crate::theme::Theme;
+
 /// Anzahl alter Sitzungsordner, die beim Export erhalten bleiben.
 const KEEP_SESSIONS: usize = 3;
 
@@ -20,6 +24,8 @@ pub struct BlenderLink {
     session: Option<bridge::Session>,
     plan: Option<bridge::Plan>,
     plan_error: Option<String>,
+    /// Position des Fensters mit der Änderungsliste beim Ziehen.
+    pos: Option<egui::Pos2>,
     last_poll: f64,
     launch: Option<mpsc::Receiver<Launch>>,
     /// Rückpaket, das gerade gelesen wird.
@@ -191,55 +197,60 @@ impl BlenderLink {
     }
 
     /// Dialog mit der Änderungsliste. Gibt `true` zurück, wenn übernommen wurde.
-    pub fn dialog(&mut self, ctx: &egui::Context, map: &mut MapDocument) -> bool {
+    pub fn dialog(&mut self, ctx: &egui::Context, map: &mut MapDocument, theme: &Theme) -> bool {
         let Some(plan) = &mut self.plan else { return false };
         let mut choice = None;
-        egui::Window::new(t!("{} Apply from Blender", icons::ARROWS_CLOCKWISE))
-            .collapsible(false)
-            .resizable(true)
-            .default_width(560.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(t!("Return package #{}: {} changes", plan.seq, plan.len()));
-                ui.add_space(4.0);
-                let row = ui.spacing().interact_size.y;
-                let count = plan.lines.len() + plan.deletions.len();
-                egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row, count, |ui, rows| {
-                    ui.set_min_width(ui.available_width());
-                    for i in rows {
-                        let Some(l) = plan.lines.get(i) else {
-                            let d = &mut plan.deletions[i - plan.lines.len()];
-                            ui.checkbox(&mut d.enabled, &d.label);
-                            continue;
-                        };
-                        ui.set_min_height(row);
-                        if l.conflict {
-                            ui.label(RichText::new(format!("{} {}", icons::WARNING, l.text)).color(egui::Color32::from_rgb(230, 160, 60)))
-                                .on_hover_text(t!("Was also changed in Better GE since the export and will be overwritten"));
-                        } else {
-                            ui.label(format!("• {}", l.text));
-                        }
-                    }
-                });
-                if !plan.warnings.is_empty() {
-                    ui.separator();
-                    for w in &plan.warnings {
-                        ui.label(RichText::new(format!("{} {w}", icons::INFO)).small());
-                    }
-                }
-                if let Some(e) = &self.plan_error {
-                    ui.colored_label(egui::Color32::from_rgb(230, 90, 90), e);
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t!("{} Apply", icons::CHECK)).clicked() {
+        let mut pos = self.pos.take();
+        let (_, dismissed) = dialog(ctx, "blender-return", t!("Apply from Blender"), egui::vec2(560.0, 460.0), &mut pos, Kind::Floating, theme, |ui| {
+            egui::Panel::bottom("blender-return-footer").frame(bar(theme)).show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let size = egui::vec2(FOOTER_BUTTON, 0.0);
+                    if ui.add(theme.primary_button(t!("Apply")).min_size(size)).clicked() {
                         choice = Some(true);
                     }
-                    if ui.button(t!("Discard")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if button(ui, t!("Discard")) {
                         choice = Some(false);
                     }
                 });
             });
+            let status = !plan.warnings.is_empty() || self.plan_error.is_some();
+            if status {
+                egui::Panel::bottom("blender-return-status").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+                        for w in &plan.warnings {
+                            ui.label(RichText::new(format!("{} {w}", icons::INFO)).small().color(theme.text_weak.c()));
+                        }
+                        if let Some(e) = &self.plan_error {
+                            ui.colored_label(theme.error.c(), e);
+                        }
+                    });
+                });
+            }
+            egui::CentralPanel::no_frame().frame(egui::Frame::new().inner_margin(12)).show(ui, |ui| {
+                group(ui, theme, &t!("Return package #{}: {} changes", plan.seq, plan.len()), |ui| {
+                    let row = ui.spacing().interact_size.y;
+                    let count = plan.lines.len() + plan.deletions.len();
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row, count, |ui, rows| {
+                        for i in rows {
+                            let Some(l) = plan.lines.get(i) else {
+                                let d = &mut plan.deletions[i - plan.lines.len()];
+                                ui.checkbox(&mut d.enabled, &d.label);
+                                continue;
+                            };
+                            ui.set_min_height(row);
+                            if l.conflict {
+                                ui.label(RichText::new(format!("{} {}", icons::WARNING, l.text)).color(theme.warn.c()))
+                                    .on_hover_text(t!("Was also changed in Better GE since the export and will be overwritten"));
+                            } else {
+                                ui.label(format!("• {}", l.text));
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        self.pos = pos;
+        let choice = choice.or(dismissed.then_some(false));
         let Some(apply) = choice else { return false };
         let plan = self.plan.take().unwrap();
         let Some(session) = &mut self.session else { return false };

@@ -131,13 +131,13 @@ impl App {
     pub(super) fn torn_view_menus(&mut self, ctx: &egui::Context) {
         let parts = self.torn_menus.clone();
         for part in parts {
-            let mut open = true;
-            egui::Window::new(part.title())
-                .id(egui::Id::new(("torn-view-menu", part as u8)))
-                .open(&mut open)
-                .resizable(false)
-                .collapsible(true)
-                .show(ctx, |ui| self.view_part(part, ui, true));
+            let theme = self.panels.theme.clone();
+            let id = egui::Id::new(("torn-view-menu", part as u8));
+            let open = crate::dialog::info_window(ctx, id, part.title(), 280.0, true, &theme, |ui| {
+                // Zeilen wie im angehefteten Menü: ohne Rahmen, über die volle Breite.
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| self.view_part(part, ui, true));
+            });
             if !open {
                 self.torn_menus.retain(|p| *p != part);
             }

@@ -4,7 +4,7 @@ use std::io::{self, Read};
 mod fs22;
 pub(super) use fs22::Dialog;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn descriptor(scene: &Path) -> Option<PathBuf> {
     scene::paths::mod_root(scene).map(|p| p.join("modDesc.xml"))
@@ -84,14 +84,37 @@ fn extract(path: &Path, paths: &scene::PathConfig) -> Result<PathBuf> {
 
 #[cfg(test)]
 pub fn choose(path: &Path, paths: &scene::PathConfig) -> Result<Option<PathBuf>> {
-    begin(path, paths, &mut None)
+    match begin(path, paths)? {
+        Begin::Scene(scene) => Ok(scene),
+        Begin::Fs22(_) => Ok(None),
+    }
 }
 
-pub(super) fn begin(
-    path: &Path,
-    paths: &scene::PathConfig,
-    dialog: &mut Option<Dialog>,
-) -> Result<Option<PathBuf>> {
+/// Mod für den FS22, bei dem noch offen ist, ob er konvertiert wird.
+pub(super) struct Fs22Mod {
+    path: PathBuf,
+    desc: PathBuf,
+    pub version: u32,
+}
+
+impl Fs22Mod {
+    pub fn convert(&self) -> Result<Dialog> {
+        Dialog::new(&self.path, &self.desc)
+    }
+
+    /// Ohne Konvertierung öffnen.
+    pub fn scene(&self) -> Result<Option<PathBuf>> {
+        choose_scene(self.desc.parent().unwrap())
+    }
+}
+
+pub(super) enum Begin {
+    /// Szene zum Öffnen (`None` = Auswahl abgebrochen).
+    Scene(Option<PathBuf>),
+    Fs22(Fs22Mod),
+}
+
+pub(super) fn begin(path: &Path, paths: &scene::PathConfig) -> Result<Begin> {
     let desc = if path
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
@@ -115,19 +138,13 @@ pub(super) fn begin(
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|v| *v < 91)
     {
-        let answer = crate::file_dialog::ask(
-            t!("FS22 mod detected"),
-            t!("descVersion {version} – convert to an FS25 mod?\n\nYes – show content and conversion preview\nNo – open without conversion"),
-        );
-        match answer {
-            Some(true) => {
-                *dialog = Some(Dialog::new(path, &desc)?);
-                return Ok(None);
-            }
-            Some(false) => {}
-            _ => return Ok(None),
-        }
+        return Ok(Begin::Fs22(Fs22Mod { path: path.to_owned(), desc, version }));
     }
+    choose_scene(root).map(Begin::Scene)
+}
+
+/// Einzige I3D des Mods, bei mehreren nach Auswahl.
+fn choose_scene(root: &Path) -> Result<Option<PathBuf>> {
     let mut scenes = files(root, "i3d")?;
     match scenes.len() {
         0 => Err(t!("No I3D found in the mod").into()),

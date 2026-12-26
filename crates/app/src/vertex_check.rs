@@ -4,7 +4,9 @@ use crate::{
     render_sync::RenderSync,
     textures::{MaterialShader, TextureManager},
 };
+use crate::{dialog, panels::widgets::group, theme::Theme};
 use eframe::egui;
+use egui_phosphor::regular as icons;
 use scene::{MapDocument, NodeId};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -270,39 +272,46 @@ impl Validation {
         }
     }
 
-    pub fn dialog(&mut self, ctx: &egui::Context) {
+    pub fn dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if !self.pending() {
             return;
         }
-        let mut decision = None;
-        let response = egui::Modal::new(egui::Id::new("vertex-inputs")).show(ctx, |ui| {
-            ui.set_width(550.0_f32.min(ctx.content_rect().width() * 0.85));
-            ui.heading(t!("Missing vertex attributes"));
-            ui.label(t!("The following shapes are hidden. You can select them in the scenegraph and change or remove the shader."));
-            let mut any = false;
-            let mut checked = false;
-            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.42).show(ui, |ui| {
-                for (key, issue) in &mut self.issues {
-                    if issue.acknowledged { continue }
-                    ui.separator();
-                    ui.label(&key.4);
-                    if issue.eligible {
-                        any = true;
-                        ui.push_id(key, |ui| ui.checkbox(&mut issue.checked, t!("Use UV0 as UV1")));
-                        checked |= issue.checked;
-                    }
+        let any = self.issues.values().any(|e| !e.acknowledged && e.eligible);
+        let checked = std::cell::Cell::new(false);
+        let height = ctx.content_rect().height() * 0.42;
+        let issues = &mut self.issues;
+        let body = |ui: &mut egui::Ui| {
+            dialog::message(ui, icons::WARNING, theme.warn.c(), t!("The following shapes are hidden. You can select them in the scenegraph and change or remove the shader."), theme, |ui| {
+                if any {
+                    ui.label(t!("Also use the first UV channel as the second one for the marked shapes? This applies only to the preview. The shapes file stays unchanged."));
                 }
             });
-            ui.separator();
-            if any {
-                ui.label(t!("Also use the first UV channel as the second one for the marked shapes? This applies only to the preview. The shapes file stays unchanged."));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if any && ui.add_enabled(checked, egui::Button::new(t!("Use UV0 as UV1"))).clicked() { decision = Some(true); }
-                if ui.button(if any { t!("Leave hidden") } else { t!("Close") }).clicked() { decision = Some(false); }
+            ui.add_space(4.0);
+            group(ui, theme, "", |ui| {
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    for (n, (key, issue)) in issues.iter_mut().filter(|(_, i)| !i.acknowledged).enumerate() {
+                        if n > 0 {
+                            ui.separator();
+                        }
+                        ui.label(&key.4);
+                        if issue.eligible {
+                            ui.push_id(key, |ui| ui.checkbox(&mut issue.checked, t!("Use UV0 as UV1")));
+                            checked.set(checked.get() | issue.checked);
+                        }
+                    }
+                });
             });
+        };
+        let (decision, close) = dialog::prompt(ctx, "vertex-inputs", t!("Missing vertex attributes"), 560.0, theme, body, |ui| {
+            if any {
+                let accept = dialog::primary(ui, theme, checked.get(), t!("Use UV0 as UV1"));
+                let hide = dialog::button(ui, t!("Leave hidden"));
+                if accept { Some(true) } else { hide.then_some(false) }
+            } else {
+                dialog::primary(ui, theme, true, t!("Close")).then_some(false)
+            }
         });
-        if let Some(accept) = decision.or_else(|| response.should_close().then_some(false)) {
+        if let Some(accept) = decision.or(close.then_some(false)) {
             for e in self.issues.values_mut().filter(|e| !e.acknowledged) {
                 e.acknowledged = true;
                 e.accepted = accept && e.eligible && e.checked;

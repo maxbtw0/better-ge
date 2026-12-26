@@ -27,6 +27,7 @@ use crate::APP_NAME;
 /// Name des eingebauten Skripts hinter „Auf Terrain setzen“.
 const PLACE_ON_TERRAIN: &str = "Place Objects on Terrain";
 
+mod messages;
 mod view_menu;
 mod replace;
 pub mod transfer;
@@ -45,6 +46,14 @@ pub enum PendingAction {
     Open(Option<PathBuf>),
     /// Programm beenden.
     Close,
+}
+
+/// Offene Rückfrage; sperrt Tastenkürzel und andere Fenster.
+enum Confirm {
+    /// Ungespeicherte Änderungen vor der Aktion.
+    Unsaved(PendingAction),
+    /// Gewählter Mod ist für den FS22.
+    Fs22(mod_project::Fs22Mod),
 }
 
 /// Titelleiste: `Better GE – datei.i3d*`.
@@ -127,7 +136,7 @@ pub struct BetterGeApp {
     toolbar_icons: crate::toolbar_icons::IconCache,
     load_job: Option<LoadJob>,
     /// Rückfrage wegen ungespeicherter Änderungen.
-    confirm: Option<PendingAction>,
+    confirm: Option<Confirm>,
     /// Schließen wurde bestätigt (kein erneutes Nachfragen).
     allow_close: bool,
     error_dialog: Option<String>,
@@ -617,11 +626,7 @@ impl BetterGeApp {
         {
             ui.close();
             if let Some(p) = self.file_picker().add_filter(t!("Mod"), &["zip", "xml"]).set_title(t!("Open ZIP or modDesc.xml")).pick_file() {
-                match mod_project::begin(&p, &self.config.paths(), &mut self.conversion) {
-                    Ok(Some(scene)) => self.request(ui.ctx(), PendingAction::Open(Some(scene))),
-                    Ok(None) => {}
-                    Err(e) => self.error_dialog = Some(e.to_string()),
-                }
+                self.open_mod(ui.ctx(), &p);
             }
         }
         if ui
@@ -1459,7 +1464,7 @@ impl BetterGeApp {
     /// Führt eine Aktion aus – bei ungespeicherten Änderungen erst nach Rückfrage.
     fn request(&mut self, ctx: &egui::Context, action: PendingAction) {
         if self.is_modified() || self.environment_dirty() {
-            self.confirm = Some(action);
+            self.confirm = Some(Confirm::Unsaved(action));
         } else {
             self.perform(ctx, action);
         }
@@ -2337,6 +2342,7 @@ impl BetterGeApp {
                 Ok(d) => self.conversion = Some(d),
                 Err(e) => tracing::error!("convert {}: {e}", path.display()),
             },
+            crate::ui_script::Request::OpenMod(path) => self.open_mod(ctx, &path),
             crate::ui_script::Request::Import(path) => self.import_file(path, false),
             crate::ui_script::Request::Quit => {
                 self.allow_close = true;
@@ -2609,54 +2615,7 @@ impl BetterGeApp {
         if let Some(o) = self.panels.open.as_mut() {
             self.panels.material.dialogs(ctx, &mut o.map, self.panels.textures.as_ref(), &self.panels.theme);
         }
-        if let Some(action) = self.confirm.clone() {
-            let name = self.panels.open.as_ref().and_then(|o| o.map.path()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
-            let mut choice = None;
-            let map_dirty = self.is_modified() || self.environment_dirty();
-            // Skripte bleiben beim Wechsel der Map offen, nur beim Beenden gehen sie verloren.
-            let scripts = if action == PendingAction::Close { self.panels.script_editor.unsaved() } else { 0 };
-            egui::Window::new(t!("{} Unsaved changes", icons::WARNING))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    if map_dirty {
-                        ui.label(t!("“{}” has been changed. Save changes?", name.unwrap_or_else(|| "Map".into())));
-                    }
-                    if scripts > 0 {
-                        ui.label(t!("{scripts} script(s) changed in the script editor. Save changes?"));
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(t!("{} Save", icons::FLOPPY_DISK)).clicked() {
-                            choice = Some(0);
-                        }
-                        if ui.button(t!("Discard")).clicked() {
-                            choice = Some(1);
-                        }
-                        if ui.button(t!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            choice = Some(2);
-                        }
-                    });
-                });
-            match choice {
-                Some(0) => {
-                    self.confirm = None;
-                    let saved = if scripts > 0 { self.panels.script_editor.save_all() } else { Ok(()) };
-                    if let Err(e) = saved {
-                        self.error_dialog = Some(e);
-                    } else if (!self.is_modified() || self.save(false)) && self.save_environment() {
-                        self.perform(ctx, action);
-                    }
-                }
-                Some(1) => {
-                    self.confirm = None;
-                    self.perform(ctx, action);
-                }
-                Some(_) => self.confirm = None,
-                None => {}
-            }
-        }
+        self.show_confirm(ctx);
         if !self.gpu_lost_shown {
             if let Some(reason) = self.gpu_health.as_ref().and_then(|h| h.lost()) {
                 self.gpu_lost_shown = true;
@@ -2664,133 +2623,10 @@ impl BetterGeApp {
                 ));
             }
         }
-        if let Some(msg) = self.error_dialog.clone() {
-            let mut close = false;
-            egui::Window::new(t!("{} errors", icons::X_CIRCLE))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    ui.set_max_width(520.0);
-                    ui.label(RichText::new(msg).color(self.panels.theme.error.c()));
-                    ui.add_space(6.0);
-                    close = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
-                });
-            if close {
-                self.error_dialog = None;
-            }
-        }
-        if let Some(mut name) = self.save_dialog.take() {
-            let mut keep_open = true;
-            let mut save = false;
-            egui::Window::new(t!("Save workspace"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    ui.label(t!("Workspace name:"));
-                    let r = ui.text_edit_singleline(&mut name);
-                    r.request_focus();
-                    let reserved = Preset::by_name(name.trim()).is_some();
-                    if reserved {
-                        ui.label(RichText::new(t!("Name is reserved for a preset")).color(self.panels.theme.warn.c()));
-                    } else if self.config.saved_workspaces.contains_key(name.trim()) {
-                        ui.label(RichText::new(t!("Will be overwritten")).color(self.panels.theme.warn.c()));
-                    }
-                    let valid = !name.trim().is_empty() && !reserved;
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(valid, egui::Button::new(t!("Save"))).clicked()
-                            || (valid && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
-                            save = true;
-                        }
-                        if ui.button(t!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            keep_open = false;
-                        }
-                    });
-                });
-            if save {
-                let name = name.trim().to_string();
-                self.config.saved_workspaces.insert(name.clone(), self.layout.clone());
-                self.config.active_workspace = name.clone();
-                if self.persist() {
-                    tracing::info!(success = true, "{}", t!("Workspace \"{name}\" saved"));
-                }
-            } else if keep_open {
-                self.save_dialog = Some(name);
-            }
-        }
-
-        let keys = &self.config.keybinds;
-        egui::Window::new(t!("{} Controls", icons::MOUSE))
-            .open(&mut self.show_controls_help)
-            .resizable(false)
-            .show(ctx, |ui| {
-                egui::Grid::new("controls").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                    ui.strong("GIANTS");
-                    ui.end_row();
-                    for (k, v) in [
-                        (t!("Hold RMB + mouse").into(), t!("Look around")),
-                        (format!("RMB + {}", keys.flight_keys()), t!("Forward/left/back/right/down/up")),
-                        (format!("RMB + {}", keys.modifier(Gesture::Boost).label()), t!("3× faster")),
-                        (t!("Mouse wheel").into(), t!("Move in view direction")),
-                        (format!("{} / {}", keys.text(Command::Faster), keys.text(Command::Slower)), t!("Navigation speed")),
-                    ] {
-                        ui.label(k);
-                        ui.label(v);
-                        ui.end_row();
-                    }
-                    ui.strong(t!("Blender"));
-                    ui.end_row();
-                    for (k, v) in [(t!("Drag MMB").into(), t!("Orbit")), (t!("{} + drag MMB", keys.modifier(Gesture::Pan).label()), t!("Pan")), (t!("Mouse wheel").into(), t!("Zoom"))] {
-                        ui.label(k);
-                        ui.label(v);
-                        ui.end_row();
-                    }
-                    ui.strong(t!("Gizmo"));
-                    ui.end_row();
-                    for (k, v) in [
-                        (crate::gizmo::GizmoMode::ALL.map(|mode| keys.text(mode.into())).join(" / "), t!("All / move / rotate / scale")),
-                        (t!("Arrow, plane").into(), t!("Move along axis or in plane")),
-                        (t!("Ring, white ring").into(), t!("Rotate around axis or view axis")),
-                        (t!("Cube, center").into(), t!("Scale along axis or uniformly")),
-                        (t!("{} while dragging", keys.modifier(Gesture::InvertSnap).label()), t!("Invert snapping")),
-                        (t!("{} / RMB while dragging", keys.text(Command::GizmoCancel)), t!("Cancel")),
-                    ] {
-                        ui.label(k);
-                        ui.label(v);
-                        ui.end_row();
-                    }
-                    if self.config.blender_transforms {
-                        ui.strong(t!("Blender transformations"));
-                        ui.end_row();
-                        let axes = if self.config.blender_z_up_keys {
-                            t!("World axis (Y and Z swapped), again for object axis, then free")
-                        } else {
-                            t!("World axis, again for object axis, then free")
-                        };
-                        let axis_keys = [Command::AxisX, Command::AxisY, Command::AxisZ].map(|c| keys.text(c)).join(" / ");
-                        for (key, action) in [
-                            ([Command::StartMove, Command::StartRotate, Command::StartScale].map(|c| keys.text(c)).join(" / "), t!("Move / rotate / scale")),
-                            (t!("Number").into(), t!("Meters, degrees or factor · Backspace corrects")),
-                            (axis_keys.clone(), axes),
-                            (t!("Shift + {axis_keys}"), t!("Plane when moving or scaling")),
-                            (t!("{} / left click", keys.text(Command::ApplyTransform)), t!("Apply")),
-                            (t!("{} / right click", keys.text(Command::GizmoCancel)), t!("Cancel")),
-                        ] {
-                            ui.label(key);
-                            ui.label(action);
-                            ui.end_row();
-                        }
-                    }
-                });
-            });
-
-        egui::Window::new(t!("About {APP_NAME}")).open(&mut self.show_about).resizable(false).show(ctx, |ui| {
-            ui.label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
-            ui.label(t!("Editor for GIANTS Engine maps (Farming Simulator 25)."));
-            ui.label(RichText::new("egui 0.35 · egui_dock 0.20 · wgpu 29 · Phosphor Icons").weak());
-        });
+        self.show_error(ctx);
+        self.show_save_workspace(ctx);
+        self.show_controls(ctx);
+        self.show_about_window(ctx);
     }
 }
 
@@ -2903,7 +2739,7 @@ impl eframe::App for BetterGeApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && (self.is_modified() || self.environment_dirty() || self.panels.script_editor.unsaved() > 0) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.settings_window = None;
-            self.confirm = Some(PendingAction::Close);
+            self.confirm = Some(Confirm::Unsaved(PendingAction::Close));
         }
         if let Some(window) = &mut self.settings_window {
             window.capture_key(&ctx);
@@ -2998,14 +2834,14 @@ impl eframe::App for BetterGeApp {
         if let Some(o) = self.panels.open.as_mut() {
             self.blender.poll(&o.map, now, &ctx);
             if self.confirm.is_none() && self.error_dialog.is_none() {
-                self.blender.dialog(&ctx, &mut o.map);
+                self.blender.dialog(&ctx, &mut o.map, &self.panels.theme);
             }
         }
         if self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none() {
             self.show_replace(&ctx);
             self.run_menu_request(&ctx);
             self.show_navmesh(&ctx);
-            self.vertex_check.dialog(&ctx);
+            self.vertex_check.dialog(&ctx, &self.panels.theme);
         }
         let free = self.confirm.is_none() && self.error_dialog.is_none() && self.settings_window.is_none() && self.save_dialog.is_none()
             && self.conversion.is_none() && self.new_mod.is_none() && self.model_import.is_none() && !self.panels.material.dialog_open();

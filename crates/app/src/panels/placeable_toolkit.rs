@@ -386,7 +386,7 @@ fn timeline(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, 
         let y = rect.top() + 18.0 + ROW_H * (row as f32 + 0.5);
         let node = x.and_then(|x| x.node(&o.map, &part.node));
         let sel = node.is_some_and(|n| selected_nodes.contains(&n));
-        let color = if sel { theme.accent.c() } else { vis.text_color() };
+        let color = if sel { theme.accent_text() } else { vis.text_color() };
         if let (Some(a), Some(b)) = (part.keys.first(), part.keys.last()) {
             p.line_segment([Pos2::new(x_of(a.time / scale), y), Pos2::new(x_of(b.time / scale), y)], Stroke::new(2.0, color.gamma_multiply(0.4)));
         }

@@ -18,6 +18,7 @@ use scene::math::fmt_g;
 use scene::material_replace::{NameMatch, Suggestion};
 use scene::{Command, MapDocument, Material, NodeId};
 
+use crate::dialog;
 use crate::material_preview::Previews;
 use crate::panels::attributes::commit_edit;
 use crate::panels::PanelRequest;
@@ -371,7 +372,7 @@ pub fn ui(
         st.merge_pending = false;
         st.merge_prompt = map.identical_material(cur).map(|other| (cur, other));
     }
-    merge_dialog(ui.ctx(), st, map);
+    merge_dialog(ui.ctx(), st, map, theme);
 
     egui::ScrollArea::vertical().id_salt("material").auto_shrink([false, false]).show(ui, |ui| {
         let shape_id = owner.and_then(|n| map.shape_id(n));
@@ -1555,28 +1556,24 @@ fn pick_texture(st: &mut MaterialState, map: &MapDocument, current: Option<&Path
 }
 
 /// Abfrage wie im GE, wenn ein Material nach einer Änderung dieselben Eigenschaften wie ein anderes hat (Name egal).
-fn merge_dialog(ctx: &egui::Context, st: &mut MaterialState, map: &mut MapDocument) {
+fn merge_dialog(ctx: &egui::Context, st: &mut MaterialState, map: &mut MapDocument, theme: &Theme) {
     let Some((from, into)) = st.merge_prompt else { return };
     let (Some(a), Some(b)) = (map.material(from).map(|m| m.name.clone()), map.material(into).map(|m| m.name.clone())) else {
         st.merge_prompt = None;
         return;
     };
-    let mut choice = None;
-    egui::Modal::new(egui::Id::new("material-merge")).show(ctx, |ui| {
-        ui.heading(t!("Merge materials?"));
-        ui.add_space(4.0);
-        ui.label(t!("“{a}” (materialId {from}) now has the same properties as “{b}” (materialId {into})."));
-        ui.label(RichText::new(t!("When merging, all objects refer to “{b}”, and materialId {from} is deleted.")).small());
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button(t!("{} Merge", icons::CHECK)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                choice = Some(true);
-            }
-            if ui.button(t!("Keep separate")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                choice = Some(false);
-            }
+    let body = |ui: &mut egui::Ui| {
+        let headline = t!("“{a}” (materialId {from}) now has the same properties as “{b}” (materialId {into}).");
+        dialog::message(ui, icons::INTERSECT, theme.accent_text(), &headline, theme, |ui| {
+            ui.label(t!("When merging, all objects refer to “{b}”, and materialId {from} is deleted."));
         });
+    };
+    let (choice, close) = dialog::prompt(ctx, "material-merge", t!("Merge materials?"), 460.0, theme, body, |ui| {
+        let merge = dialog::primary(ui, theme, true, t!("Merge"));
+        let keep = dialog::button(ui, t!("Keep separate"));
+        if merge { Some(true) } else { keep.then_some(false) }
     });
+    let choice = choice.or(close.then_some(false));
     match choice {
         Some(true) => {
             st.merge_prompt = None;

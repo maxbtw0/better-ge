@@ -199,7 +199,7 @@ fn footer(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadViewState
     if let Some(text) = view.pending_text(map) {
         let button = if waiting.len() == 1 && node == Some(waiting[0]) { t!("Generate") } else { t!("Generate all") };
         apply = t!("Apply with “{button}”.");
-        ui.add(egui::Label::new(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.accent.c()).strong()).truncate())
+        ui.add(egui::Label::new(RichText::new(format!("{} {text}", icons::WARNING)).color(theme.accent_text()).strong()).truncate())
             .on_hover_text(t!("Carriageway and lines are already in the map. Heights, foliage and ground texture change only when generating."));
     }
     st.status.show_in_footer(ui, theme, &apply);
@@ -207,9 +207,8 @@ fn footer(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadViewState
         ui.checkbox(&mut view.live, t!("Live preview")).on_hover_text(t!("Carriageway, lines and traffic follow every change immediately. The terrain is shown the way “Generate” would shape it, but it changes in the map only then."));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let button = |text: &str| egui::Button::new(text).min_size(vec2(FOOTER_BUTTON, 0.0));
-            let fill = theme.accent.c();
             let one = ui
-                .add_enabled(node.is_some(), button(t!("Generate")).fill(fill))
+                .add_enabled(node.is_some(), theme.primary_button(t!("Generate")).min_size(vec2(FOOTER_BUTTON, 0.0)))
                 .on_hover_text(t!("Create the chosen road and its junctions along its spline and adjust the terrain. A moved road jumps back; if it is somewhere else in the scenegraph, it stays and a new one is created."))
                 .on_disabled_hover_text(t!("Choose a road first"));
             let any = !view.overview(map).roads.is_empty();

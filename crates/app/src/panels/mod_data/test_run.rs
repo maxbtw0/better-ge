@@ -102,7 +102,7 @@ impl TestRun {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.skip_gui, t!("Without GIANTS Editor")).on_hover_text(t!("Nothing opens, but the check is not complete (switch --skipGuiPrograms)."));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(wide(if map.is_modified() { t!("Check anyway") } else { t!("Check") }).fill(theme.accent.c())).clicked() {
+                if ui.add(theme.primary_button(if map.is_modified() { t!("Check anyway") } else { t!("Check") }).min_size(vec2(FOOTER_BUTTON, 0.0))).clicked() {
                     self.ask = false;
                     self.start(ui.ctx(), map);
                 }
@@ -118,7 +118,7 @@ impl TestRun {
     pub fn button(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let ready = self.programs.runner.is_file();
         let r = ui
-            .add_enabled(ready, wide(t!("Check mod…")).fill(theme.accent.c()))
+            .add_enabled(ready, theme.primary_button(t!("Check mod…")).min_size(vec2(FOOTER_BUTTON, 0.0)))
             .on_hover_text(t!("Checks the saved mod with the GIANTS TestRunner, as for the ModHub."))
             .on_disabled_hover_text(t!("First choose the TestRunner_public.exe in the settings under “Paths” (free download from the GDN)."));
         if r.clicked() {

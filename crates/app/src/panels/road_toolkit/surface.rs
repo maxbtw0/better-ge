@@ -223,7 +223,7 @@ impl SurfaceState {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let s = &e.surface;
                     let ready = !s.name.trim().is_empty() && !s.diffuse.is_empty() && !self.target.builtin().iter().any(|b| b.name == s.name);
-                    let ok = ui.add_enabled(ready, egui::Button::new(t!("Apply")).fill(theme.accent.c()).min_size(vec2(FOOTER_BUTTON, 0.0)));
+                    let ok = ui.add_enabled(ready, theme.primary_button(t!("Apply")).min_size(vec2(FOOTER_BUTTON, 0.0)));
                     if ok.on_disabled_hover_text(t!("An own name and a diffuse texture are required")).clicked() {
                         done = Some(true);
                     }

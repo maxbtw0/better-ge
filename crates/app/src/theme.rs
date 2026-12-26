@@ -61,9 +61,15 @@ impl ThemeKind {
     }
 }
 
+/// Grün des Better-GE-Logos (`assets/icon/betterGE.svg`), Standardakzent.
+pub const LOGO_GREEN: Rgb = Rgb::hex(0xb3e02d);
+/// Standardakzent bis Konfigurationsversion 1.
+pub const OLD_DEFAULT_ACCENT: Rgb = Rgb::hex(0x4b8df8);
+
 /// Vorgegebene Akzentfarben (Name, Farbe). Daneben ist jede eigene Farbe möglich.
-pub const ACCENTS: [(&str, Rgb); 9] = [
-    (i18n::tn!("Blue"), Rgb::hex(0x4b8df8)),
+pub const ACCENTS: [(&str, Rgb); 10] = [
+    (i18n::tn!("Logo green"), LOGO_GREEN),
+    (i18n::tn!("Blue"), OLD_DEFAULT_ACCENT),
     (i18n::tn!("Turquoise"), Rgb::hex(0x22b8b0)),
     (i18n::tn!("Green"), Rgb::hex(0x4cb86a)),
     (i18n::tn!("Yellow"), Rgb::hex(0xe8b931)),
@@ -108,7 +114,7 @@ pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=17.0;
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { theme: ThemeKind::Graphite, accent: ACCENTS[0].1, font_size: 13.0, viewport_background: ViewportBackground::Auto }
+        Self { theme: ThemeKind::Graphite, accent: LOGO_GREEN, font_size: 13.0, viewport_background: ViewportBackground::Auto }
     }
 }
 
@@ -217,7 +223,8 @@ impl Theme {
         if self.is_dark() {
             if a.luma() < 0.45 { a.c().lerp_to_gamma(Color32::WHITE, 0.35) } else { a.c() }
         } else if a.luma() > 0.45 {
-            a.c().lerp_to_gamma(Color32::BLACK, 0.4)
+            // Sehr helle Töne wie das Logo-Grün brauchen auf hellem Grund mehr Schwarz.
+            a.c().lerp_to_gamma(Color32::BLACK, if a.luma() > 0.65 { 0.52 } else { 0.4 })
         } else {
             a.c()
         }

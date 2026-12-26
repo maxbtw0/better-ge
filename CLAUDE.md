@@ -82,4 +82,7 @@ Ziel: ruhige, einheitliche Fenster wie in Blender. Nichts „hingeklatscht“, j
 - **Texte:** Englisch im Quelltext, Deutsch in `de.json` (siehe „Sprache“), Einheiten in Klammern („Length (m)“, „X °“). Tooltips erklären das Warum, nicht das Offensichtliche.
   Meldungen ins Log mit Anzahl („3 object(s) …“).
 - **Fenstergröße** (`width`/`height`) so wählen, dass alles ohne Scrollen sichtbar ist. Richtwert: Breite 420–480.
+- **Rahmen:** nie `egui::Window` oder `egui::Modal` direkt, sondern `crates/app/src/dialog.rs`: `dialog` (Werkzeuge),
+  `prompt` (Fragen, Meldungen, einzelne Eingabe; Enter = Hauptaktion, Escape = Abbrechen), `info_window` (Hilfe).
+  Keine Meldungsfenster von Windows. Akzent-Buttons nur über `theme.primary_button`, Akzent als Text über `accent_text`.
 - Umsetzung des Rasters: `crates/app/src/script_windows.rs`. Neue Widgets müssen diese Regeln einhalten.

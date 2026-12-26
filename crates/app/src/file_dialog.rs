@@ -51,18 +51,6 @@ impl FileDialog {
     }
 }
 
-/// Ja/Nein/Abbrechen-Frage (`None` = Abbrechen, auch im Hintergrundmodus).
-pub fn ask(title: &str, text: String) -> Option<bool> {
-    if crate::background::blocked(title) {
-        return None;
-    }
-    match rfd::MessageDialog::new().set_title(title).set_description(text).set_buttons(rfd::MessageButtons::YesNoCancel).show() {
-        rfd::MessageDialogResult::Yes => Some(true),
-        rfd::MessageDialogResult::No => Some(false),
-        _ => None,
-    }
-}
-
 /// `set_directory` mit nativem Pfad (nur wenn der Ordner existiert).
 pub fn with_dir(d: FileDialog, dir: &Path) -> FileDialog {
     if dir.is_dir() {

@@ -10,7 +10,8 @@ use crate::camera::{EditorCamera, NavScheme};
 use crate::theme::{Appearance, Rgb, Theme};
 use crate::workspace::{Preset, WorkspaceLayout};
 
-pub const CONFIG_VERSION: u32 = 1;
+/// 2: Logo-Grün statt Blau als Standardakzent.
+pub const CONFIG_VERSION: u32 = 2;
 /// Wählbarer Bereich des Streaming-Budgets (MiB).
 pub const TEXTURE_BUDGET: std::ops::RangeInclusive<u32> = 512..=16384;
 pub const TEXTURE_SIZES: [u32; 5] = [512, 1024, 2048, 4096, 8192];
@@ -510,6 +511,10 @@ impl AppConfig {
             Err(e) => return Err(e.to_string()),
         };
         let mut c: Self = ron::from_str(&text).map_err(|e| e.to_string())?;
+        if c.version < 2 && c.appearance.accent == crate::theme::OLD_DEFAULT_ACCENT {
+            c.appearance.accent = crate::theme::LOGO_GREEN;
+        }
+        c.version = CONFIG_VERSION;
         c.toolbar.add_new_items();
         if let Some(l) = &mut c.current_layout {
             l.sanitize();
@@ -644,6 +649,25 @@ mod tests {
         assert!(c.keybinds.is_default());
         std::fs::write(&path, "kaputt(").unwrap();
         assert!(AppConfig::load_from(&path).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn old_default_accent_becomes_the_logo_green_once() {
+        use crate::theme::{LOGO_GREEN, OLD_DEFAULT_ACCENT};
+        let path = temp_path("accent");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let load = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            AppConfig::load_from(&path).unwrap().unwrap()
+        };
+        assert_eq!(load("(version: 1, appearance: (accent: (75, 141, 248)))").appearance.accent, LOGO_GREEN);
+        assert_eq!(load("(version: 1, appearance: (accent: (1, 2, 3)))").appearance.accent, Rgb(1, 2, 3));
+        // Danach bewusst gewähltes Blau bleibt.
+        let mut c = AppConfig::default();
+        c.appearance.accent = OLD_DEFAULT_ACCENT;
+        c.save_to(&path).unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap().unwrap().appearance.accent, OLD_DEFAULT_ACCENT);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

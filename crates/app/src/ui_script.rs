@@ -8,6 +8,7 @@
 //! view QuadOverdraw (Debug-Ansicht, Name wie in render::DebugView)
 //! camera 10 5 -20 90 -15 (x y z, Blickrichtung und Neigung in Grad wie bei --camera)
 //! convert C:/mod/modDesc.xml (Konverter mit diesem FS22-Mod öffnen)
+//! mod C:/mod/modDesc.xml (wie Datei → Mod öffnen…)
 //! import C:/modell.glb (wie Datei → Importieren…)
 //! py ge.setEnvironment(enabled=True, hour=6) (eine Zeile Python, Fehler stehen im Log)
 //! ```
@@ -24,6 +25,7 @@ enum Frame {
     View(render::DebugView),
     Python(String),
     Convert(PathBuf),
+    OpenMod(PathBuf),
     Import(PathBuf),
     Camera([f32; 5]),
     Quit,
@@ -43,6 +45,7 @@ pub enum Request {
     View(render::DebugView),
     Python(String),
     Convert(PathBuf),
+    OpenMod(PathBuf),
     Import(PathBuf),
     Camera([f32; 5]),
     Quit,
@@ -141,6 +144,10 @@ impl UiScript {
                 self.frames.push_back(Frame::Convert(rest.into()));
                 self.idle(4);
             }
+            "mod" if !rest.is_empty() => {
+                self.frames.push_back(Frame::OpenMod(rest.into()));
+                self.idle(4);
+            }
             "import" if !rest.is_empty() => {
                 self.frames.push_back(Frame::Import(rest.into()));
                 self.idle(4);
@@ -200,6 +207,11 @@ impl UiScript {
                 let path = path.clone();
                 self.frames.pop_front();
                 Request::Convert(path)
+            }
+            Some(Frame::OpenMod(path)) => {
+                let path = path.clone();
+                self.frames.pop_front();
+                Request::OpenMod(path)
             }
             Some(Frame::Import(path)) => {
                 let path = path.clone();
