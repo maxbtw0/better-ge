@@ -1,5 +1,5 @@
 //! Benchmark (`--bench`): misst Frame-Zeiten über eine feste Dauer und beendet danach das Programm.
-//! Mit `--bench-move N` werden dabei N Objekte wie beim Ziehen am Gizmo in jedem Frame verschoben, mit
+//! Mit `--bench-move N` werden dabei N Objekte wie beim Ziehen am Gizmo zwischen den Bearbeitungsfolgen verschoben, mit
 //! `--bench-edit N` reihum dupliziert, gelöscht, ausgeblendet und umgehängt (jeweils mit Rückgängig).
 
 use std::time::{Duration, Instant};
@@ -39,6 +39,7 @@ pub struct Bench {
     edits: Vec<(&'static str, f64, f64)>,
     copies: Vec<NodeId>,
     targets: Vec<Target>,
+    move_report: String,
 }
 
 /// Median und Maximum.
@@ -73,6 +74,7 @@ impl Bench {
             edits: Vec::new(),
             copies: Vec::new(),
             targets: Vec::new(),
+            move_report: String::new(),
         }
     }
 
@@ -92,13 +94,18 @@ impl Bench {
 
     /// Nächster Schritt des simulierten Ziehens.
     pub fn move_objects(&mut self, map: &mut MapDocument, sync: &RenderSync) {
-        if self.move_count == 0 || self.start.is_none() {
+        // Neue Transformationen zwischen Undo und Redo würden die Kopien aus dem
+        // Redo-Verlauf entfernen. Nur zwischen vollständigen Editierfolgen ziehen.
+        if self.move_count == 0 || self.start.is_none() || self.edits.len() % EDIT_STEPS != 0 {
             return;
         }
         if self.targets.is_empty() {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| sync.node_slots.contains_key(n)).take(self.move_count).collect();
             map.selection.set(nodes);
             self.targets = gizmo::targets(map);
+            if self.targets.is_empty() {
+                return;
+            }
             map.begin_transaction(t!("Benchmark"));
         }
         let t = Instant::now();
@@ -127,6 +134,9 @@ impl Bench {
         }
         const STEPS: [&str; EDIT_STEPS] = ["Duplicate", "Undo", "Redo", "Delete", "Undo (delete)", "Hide", "Undo (hide)", "Reparent", "Undo (reparent)", "Clean up", "Insert cube", "Undo (insert)", "Change material", "Undo (material)", "Change view distance", "Undo (view distance)", "Select all", "Clear selection"];
         let step = self.edits.len() % STEPS.len();
+        if step == 0 {
+            self.end_drag(map);
+        }
         if step == 0 || step == 14 {
             let nodes: Vec<_> = map.nodes().iter().copied().filter(|n| map.kind(*n) == scene::NodeKind::Shape && map.is_visible(*n) && sync.node_slots.contains_key(n)).take(self.edit_count).collect();
             map.selection.set(nodes);
@@ -142,6 +152,7 @@ impl Bench {
             5 => actions::hide_selection(map),
             7 => actions::move_nodes(map, &map.top_level(&selected), actions::DropTarget::Into(None)).map(|_| ()),
             10 => map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).map(|_| ()),
+            12 | 13 if map.materials().is_empty() => Ok(()),
             12 => {
                 let node = map.materials()[0].node;
                 map.execute(Command::SetAttribute { node, name: "diffuseColor".into(), value: Some("0.2 0.4 0.6 1".into()) }).map(|_| ())
@@ -187,9 +198,7 @@ impl Bench {
         out
     }
 
-    /// Ziehen beenden, Rückgängig/Wiederholen messen.
-    pub fn finish_move(&mut self, map: &mut MapDocument) -> String {
-        let mut out = format!("; UI {}, of which sync {}; rendering (CPU) {}, of which culling {}", summary(&self.ui_ms), summary(&self.sync_ms), summary(&self.render_ms), summary(&self.cull_ms));
+    fn end_drag(&mut self, map: &mut MapDocument) {
         if self.moving() {
             let t = Instant::now();
             map.commit_transaction();
@@ -199,14 +208,20 @@ impl Bench {
             let undo = ms(t);
             let t = Instant::now();
             map.redo();
-            out += &format!("; move {} objects {}, commit {commit:.2} ms, undo {undo:.2} ms, redo {:.2} ms",
+            self.move_report = format!("; move {} objects {}, commit {commit:.2} ms, undo {undo:.2} ms, redo {:.2} ms",
                 self.targets.len(),
                 summary(&self.move_ms),
                 ms(t)
             );
             self.targets.clear();
         }
-        out + &self.edit_report()
+    }
+
+    /// Ziehen beenden, Rückgängig/Wiederholen messen.
+    pub fn finish_move(&mut self, map: &mut MapDocument) -> String {
+        self.end_drag(map);
+        let out = format!("; UI {}, of which sync {}; rendering (CPU) {}, of which culling {}", summary(&self.ui_ms), summary(&self.sync_ms), summary(&self.render_ms), summary(&self.cull_ms));
+        out + &self.move_report + &self.edit_report()
     }
 
     /// Frame-Zeitpunkt eintragen; `Some(Bericht)`, wenn die Dauer erreicht ist.
@@ -226,5 +241,34 @@ impl Bench {
             dt[n / 2],
             dt[n * 95 / 100], dt[n * 99 / 100]
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_benchmark_restores_copies_before_editing_them() {
+        let mut loaded = crate::loader::new_map(Default::default());
+        let map = &mut loaded.map;
+        map.insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube)).unwrap();
+        let (_, table) = crate::render_sync::build_geometry(map);
+        let sync = RenderSync::extract(map, &table);
+        let count = map.nodes().len();
+        let mut bench = Bench::new(45.0, 0, 1, 1);
+        bench.start = Some(0.0);
+        for frame in 1..=2 * EDIT_STEPS * EDIT_FRAMES {
+            bench.ui_ms.push(1.0);
+            bench.move_objects(map, &sync);
+            bench.edit_objects(map, &sync);
+            if frame % (EDIT_STEPS * EDIT_FRAMES) == 3 * EDIT_FRAMES {
+                assert_eq!(map.nodes().len(), count + 1);
+                assert!(map.is_node(bench.copies[0]));
+            }
+        }
+        assert!(!bench.move_ms.is_empty());
+        assert_eq!(map.nodes().len(), count);
+        assert!(!map.in_transaction());
     }
 }

@@ -2,6 +2,31 @@
 
 Geprüft am 26.12.2026 mit der installierten EXE aus `Program Files\Better GE`. SHA-256 wie in `dist` zum Testzeitpunkt, `22E5FC0ABEA5A8576DC8ABA7E1A6668A5821492072FA5985FD6FFADA7D49FC45`. Englische Oberfläche, vorhandenes Benutzerlayout, Material und Materialliste aktiv. Die Beobachtungen beschreiben dieses Layout. Eine frische Installation mit Werkseinstellungen wurde nicht simuliert.
 
+## Nachprüfung mit Better GE 0.9 Beta am 27.12.2026
+
+Die folgenden Ergebnisse beziehen sich auf die Release-EXE in `dist`. Der ursprüngliche Testbericht folgt darunter.
+
+- **Scenegraph** – Der Klick auf den zweiten Treffer von `T10_open` wählt `T10_open5` und schließt die Suche. Vorher teilten sich Treffer und Baumzeile die Kennung. Beide Fälle mit sichtbarer und eingeklappter Baumzeile sind als UI-Tests abgedeckt.
+- **Rückgängig** – Nach Erstellen einer Spline, Strg+Z und Strg+N entsteht keine falsche Rückfrage mehr. Ein direkter Schreibzugriff auf die Shapes außerhalb der Historie bleibt als Änderung markiert.
+- **Ladefehler** – Der Dialog nennt den Dateinamen und die Ursache. Bei fehlender Shapes-Datei erscheint der erwartete Pfad. Technische Details sind aufklappbar. `python scripts/test_load_errors.py` prüft die EXE mit defektem XML und fehlenden Shapes. Beide Benchmarks müssen mit Code 3 ohne FPS enden.
+- **Speichern** – `cargo test --release -p scene --test stability -- --ignored` speichert eine zusätzliche Spline in einer separaten mapUS-Kopie, öffnet sie erneut, ändert einen Punkt in drei Durchläufen mit Undo und Redo und prüft beim Wiederöffnen Objektzahl und Geometrie. Der Test umfasst I3D und Shapes. Terrain-Raster, GIANTS Editor und Spiel sind davon ausgenommen.
+- **Kombinierter Benchmark** – Bei 40 bewegten und 40 bearbeiteten Objekten kam es mit und ohne vorherige Reloads zu einem ungültigen XML-Zugriff. Verschieben erfolgt jetzt zwischen den Bearbeitungsfolgen. Damit trennt keine neue Transformation mehr das Rückgängigmachen vom Wiederholen der Duplikation.
+
+### Belastungstest der korrigierten EXE
+
+`dist/betterGE.exe --background --reloads 8 --bench 45 --bench-move 40 --bench-edit 40 tests/V1_Audit/mapUS.i3d`
+
+Exitcode 0, ohne Befehlsfehler. 3.742 Frames bei durchschnittlich 83,1 FPS, P99 der Framezeit 70,86 ms. Die 40 ausgewählten Objekte ergeben 14 direkte Bewegungsziele, weil untergeordnete Knoten mit ihren Eltern verschoben werden. Gleichzeitig wurde das Testprogramm kompiliert. Die Messung dient der Stabilitätsprüfung.
+
+| Speicher in MiB | Start | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Privat | 5482 | 6370 | 6350 | 6772 | 6421 | 6617 | 6440 | 6584 | 6547 |
+| GPU belegt | 2823 | 2948 | 2948 | 2948 | 2948 | 2948 | 2948 | 2948 | 2947 |
+
+Nach dem ersten Reload kein fortlaufender Anstieg. Der Lauf schließt ein langsames Speicherleck über mehrere Stunden nicht aus. Der separate Screenshot-Test des Fehlerdialogs überschritt unter paralleler Last zweimal sein Zeitlimit und lief allein in knapp zwei Sekunden durch.
+
+## Ursprünglicher Testbericht vom 26.12.2026
+
 ## Prioritäten
 
 ### 1. Treffer im Scenegraph zuverlässig auswählbar machen
