@@ -172,6 +172,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliArgs {
     out
 }
 
+// Exit only after eframe has shut down and the temporary background profile is gone.
+static BENCH_LOAD_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     let cli = parse_args(std::env::args().skip(1));
@@ -187,6 +190,9 @@ fn main() -> eframe::Result {
     }
     let result = run(started);
     background::cleanup();
+    if BENCH_LOAD_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        std::process::exit(3);
+    }
     result
 }
 

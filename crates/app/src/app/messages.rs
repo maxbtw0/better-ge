@@ -9,6 +9,32 @@ use crate::theme::Theme;
 const KEYS: f32 = 200.0;
 const LOGO: f32 = 72.0;
 
+pub(super) struct ErrorDialog {
+    pub(super) text: String,
+    details: Option<String>,
+}
+
+impl From<String> for ErrorDialog {
+    fn from(text: String) -> Self {
+        Self { text, details: None }
+    }
+}
+
+impl ErrorDialog {
+    pub(super) fn load(path: &Path, error: &SceneError) -> Self {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let cause = match error {
+            SceneError::Parse { .. } => t!("The XML is invalid or incomplete. Check the I3D file or restore a backup.").to_owned(),
+            SceneError::Shapes { path, source: shapes::Error::Io(e) } if e.kind() == std::io::ErrorKind::NotFound =>
+                t!("Missing shapes file. Check the reference in the I3D or restore the file here:\n{}", path.display()),
+            SceneError::Shapes { path, .. } => t!("Could not read the shapes file:\n{}", path.display()),
+            SceneError::Io { source, .. } => source.to_string(),
+            _ => error.to_string(),
+        };
+        Self { text: t!("Could not open scene “{name}”.\n\n{cause}"), details: Some(error.to_string()) }
+    }
+}
+
 enum Answer {
     Primary,
     Other,
@@ -86,7 +112,7 @@ impl BetterGeApp {
         match mod_project::begin(path, &self.config.paths()) {
             Ok(mod_project::Begin::Scene(scene)) => self.open_mod_scene(ctx, Ok(scene)),
             Ok(mod_project::Begin::Fs22(found)) => self.confirm = Some(Confirm::Fs22(found)),
-            Err(e) => self.error_dialog = Some(e.to_string()),
+            Err(e) => self.error_dialog = Some(e.to_string().into()),
         }
     }
 
@@ -94,7 +120,7 @@ impl BetterGeApp {
         match scene {
             Ok(Some(scene)) => self.request(ctx, PendingAction::Open(Some(scene))),
             Ok(None) => {}
-            Err(e) => self.error_dialog = Some(e.to_string()),
+            Err(e) => self.error_dialog = Some(e.to_string().into()),
         }
     }
 
@@ -115,7 +141,7 @@ impl BetterGeApp {
         let body = |ui: &mut egui::Ui| {
             message(ui, icons::WARNING, theme.warn.c(), t!("Save changes?"), theme, |ui| {
                 if map_dirty {
-                    ui.label(t!("“{}” has been changed.", name.unwrap_or_else(|| "Map".into())));
+                    ui.label(t!("“{}” has been changed.", name.unwrap_or_else(|| t!("Untitled").into())));
                 }
                 if scripts > 0 {
                     ui.label(t!("{scripts} script(s) changed in the script editor."));
@@ -128,7 +154,7 @@ impl BetterGeApp {
             Some(Answer::Primary) => {
                 let saved = if scripts > 0 { self.panels.script_editor.save_all() } else { Ok(()) };
                 if let Err(e) = saved {
-                    self.error_dialog = Some(e);
+                    self.error_dialog = Some(e.into());
                 } else if (!self.is_modified() || self.save(false)) && self.save_environment() {
                     self.perform(ctx, action);
                 }
@@ -151,7 +177,7 @@ impl BetterGeApp {
         match answer.or(close.then_some(Answer::Cancel)) {
             Some(Answer::Primary) => match found.convert() {
                 Ok(dialog) => self.conversion = Some(dialog),
-                Err(e) => self.error_dialog = Some(e.to_string()),
+                Err(e) => self.error_dialog = Some(e.to_string().into()),
             },
             Some(Answer::Other) => self.open_mod_scene(ctx, found.scene()),
             Some(Answer::Cancel) => {}
@@ -160,14 +186,18 @@ impl BetterGeApp {
     }
 
     pub(super) fn show_error(&mut self, ctx: &egui::Context) {
-        let Some(text) = &self.error_dialog else { return };
+        let Some(ErrorDialog { text, details }) = &self.error_dialog else { return };
         let theme = &self.panels.theme;
         let height = ctx.content_rect().height() * 0.6;
         let body = |ui: &mut egui::Ui| {
             message(ui, icons::X_CIRCLE, theme.error.c(), "", theme, |ui| {
                 egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-                    // Zum Kopieren markierbar
                     ui.add(egui::Label::new(text).wrap().selectable(true));
+                    if let Some(details) = details {
+                        ui.collapsing(t!("Technical details"), |ui| {
+                            ui.add(egui::Label::new(details).wrap().selectable(true));
+                        });
+                    }
                 });
             });
         };

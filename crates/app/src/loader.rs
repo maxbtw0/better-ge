@@ -89,7 +89,7 @@ pub struct LoadReport {
 pub struct LoadJob {
     pub path: PathBuf,
     pub progress: Arc<Mutex<Progress>>,
-    rx: Receiver<Result<Box<LoadedMap>, String>>,
+    rx: Receiver<Result<Box<LoadedMap>, scene::SceneError>>,
 }
 
 impl LoadJob {
@@ -117,11 +117,11 @@ impl LoadJob {
     }
 
     /// `Some`, sobald fertig.
-    pub fn poll(&self) -> Option<Result<Box<LoadedMap>, String>> {
+    pub fn poll(&self) -> Option<Result<Box<LoadedMap>, scene::SceneError>> {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(t!("Loading thread aborted").into())),
+            Err(TryRecvError::Disconnected) => Some(Err(scene::SceneError::Invalid(t!("Loading thread aborted").into()))),
         }
     }
 
@@ -131,10 +131,10 @@ impl LoadJob {
 }
 
 /// Lädt synchron (auch für Tests/Benchmarks).
-pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, String> {
+pub fn load(path: &Path, paths: scene::PathConfig, progress: &dyn Fn(&str, f32)) -> Result<LoadedMap, scene::SceneError> {
     let t0 = Instant::now();
     let mut rep = LoadReport::default();
-    let map = MapDocument::open_with(path, OpenOptions { paths, ..OpenOptions::default() }).map_err(|e| e.to_string())?;
+    let map = MapDocument::open_with(path, OpenOptions { paths, ..OpenOptions::default() })?;
     rep.open_ms = t0.elapsed().as_secs_f64() * 1e3;
     let source = terrain_source(&map);
     let (geometry, table, mut sync, terrain) = std::thread::scope(|scope| {

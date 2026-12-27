@@ -140,7 +140,7 @@ pub struct BetterGeApp {
     confirm: Option<Confirm>,
     /// Schließen wurde bestätigt (kein erneutes Nachfragen).
     allow_close: bool,
-    error_dialog: Option<String>,
+    error_dialog: Option<messages::ErrorDialog>,
     conversion: Option<mod_project::Dialog>,
     new_mod: Option<crate::new_mod::Dialog>,
     model_import: Option<crate::model_dialog::Dialog>,
@@ -740,7 +740,7 @@ impl BetterGeApp {
         }
         match open.map.import_i3d(&file, reference) {
             Ok(nodes) => tracing::info!(success = true, "{}", t!("{} roots imported: {}", nodes.len(), file.display())),
-            Err(e) => self.error_dialog = Some(e.to_string()),
+            Err(e) => self.error_dialog = Some(e.to_string().into()),
         }
     }
 
@@ -760,12 +760,12 @@ impl BetterGeApp {
             path.set_extension(ext);
         }
         if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
-            self.error_dialog = Some(t!("Please use the extension .{ext}"));
+            self.error_dialog = Some(t!("Please use the extension .{ext}").into());
             return;
         }
         if let Some(o) = &self.panels.open {
             if let Err(e) = export::selection(&o.map, &path, bundle) {
-                self.error_dialog = Some(e.to_string());
+                self.error_dialog = Some(e.to_string().into());
             }
         }
     }
@@ -1470,7 +1470,7 @@ impl BetterGeApp {
             }
             Err(e) => {
                 tracing::error!("{}", t!("Environment not saved: {e}"));
-                self.error_dialog = Some(e.to_string());
+                self.error_dialog = Some(e.to_string().into());
                 false
             }
         }
@@ -1528,7 +1528,7 @@ impl BetterGeApp {
         self.load_job = Some(LoadJob::spawn(path, self.config.paths(), move || c.request_repaint()));
     }
 
-    fn poll_load(&mut self, frame: &eframe::Frame) {
+    fn poll_load(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(job) = &self.load_job else {
             self.panels.viewport.loading = None;
             return;
@@ -1545,7 +1545,15 @@ impl BetterGeApp {
             Ok(loaded) => self.install(frame, *loaded, Some(&path)),
             Err(e) => {
                 tracing::error!("{}", t!("Loading failed: {e}"));
-                self.error_dialog = Some(format!("{}\n\n{e}", path.display()));
+                let dialog = messages::ErrorDialog::load(&path, &e);
+                if self.bench.take().is_some() {
+                    eprintln!("{}", dialog.text);
+                    crate::BENCH_LOAD_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.error_dialog = Some(dialog);
+                }
             }
         }
     }
@@ -1771,7 +1779,7 @@ impl BetterGeApp {
                         p.display()
                     ),
                     e => e.to_string(),
-                });
+                }.into());
                 false
             }
         }
@@ -2022,7 +2030,7 @@ impl BetterGeApp {
         let replacement = if terrain_replaced {
             let data = crate::loader::load_terrain(&o.map).unwrap_or_else(|e| {
                 tracing::error!("{}", t!("Could not load terrain: {e}"));
-                self.error_dialog = Some(t!("Could not load terrain.\n{e}"));
+                self.error_dialog = Some(t!("Could not load terrain.\n{e}").into());
                 None
             });
             let c = ctx.clone();
@@ -2642,7 +2650,7 @@ impl BetterGeApp {
             if let Some(reason) = self.gpu_health.as_ref().and_then(|h| h.lost()) {
                 self.gpu_lost_shown = true;
                 self.error_dialog = Some(t!("The graphics card was reset by the driver – the viewport can no longer draw.\nCommon cause: graphics memory is full, for example when Blender is running at the same time.\n\nSaving still works. Please save now and restart Better GE.\n\n{reason}"
-                ));
+                ).into());
             }
         }
         self.show_error(ctx);
@@ -2750,7 +2758,7 @@ impl eframe::App for BetterGeApp {
         if let Some(rs) = frame.wgpu_render_state() {
             self.panels.viewport.stats = viewport_render::stats(rs);
         }
-        self.poll_load(frame);
+        self.poll_load(&ctx, frame);
         // Even without a file, expose the active camera in the scene graph and attributes.
         if self.load_job.is_none() && (std::mem::take(&mut self.new_map_pending) || self.panels.open.is_none()) {
             self.install(frame, crate::loader::new_map(self.config.paths()), None);
