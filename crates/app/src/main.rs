@@ -74,6 +74,7 @@ mod model_dialog;
 mod mesh_data;
 mod panels;
 mod physics_view;
+mod heap_preview;
 mod height_manipulator;
 mod navmesh_view;
 mod surface_overlay;

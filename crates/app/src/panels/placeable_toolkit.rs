@@ -10,7 +10,8 @@ use egui_phosphor::regular as icons;
 use render::glam::{Vec3, Vec4Swizzles};
 use scene::placeable::animated::{self, AnimatedObject, Capture, ClipSource, CONTROL_TEXTS, SOUND_KINDS, SOUND_TEMPLATES};
 use scene::placeable::areas::{self, AreaKind};
-use scene::placeable::fill::{self, FillKind};
+use scene::placeable::fill::{self, FillKind, FillPlane};
+use scene::placeable::heap::{self, FillLook, HeapParams};
 use scene::placeable::markers::{marker_file, MARKER_ICONS};
 use scene::placeable::triggers::{Trigger, TriggerKind};
 use scene::placeable::{find_placeable_xml, i3d_reference, PlaceableXml, XmlSource};
@@ -18,6 +19,7 @@ use scene::{Command, MapDocument, NodeId, PreviewOwner, SceneError, Transform};
 
 use super::widgets::{self, Message};
 use super::{OpenMap, PanelRequest};
+use crate::heap_preview::HeapRequest;
 use crate::placeable_overlay::PlaceableViewState;
 use crate::theme::Theme;
 
@@ -40,6 +42,10 @@ pub struct PlaceableToolkitState {
     record_visibility: bool,
     /// Füllgrad-Vorschau je Füllebene (XML-Element).
     fill: HashMap<NodeId, f32>,
+    /// Gewählter FillType je Haufen (XML-Element).
+    heap_type: HashMap<NodeId, String>,
+    /// FillTypes des Basegames mit Textur, beim ersten Haufen gelesen.
+    looks: Option<Vec<FillLook>>,
     /// Bearbeitungsfelder (saveId, Sound-Templates), solange sie den Fokus haben.
     edits: HashMap<(NodeId, &'static str), String>,
 }
@@ -140,7 +146,7 @@ pub fn ui(
     if o.map.placeable().is_none() {
         ui.add_space(6.0);
         ui.label(RichText::new(t!("Without a building XML, animated objects, areas and fill levels are not available.")).weak());
-        update_preview(ui, st, o, gizmo_active);
+        update_preview(ui, st, view, o, gizmo_active);
         return;
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -148,12 +154,12 @@ pub fn ui(
         section(ui, "areas", t!("{} Areas", icons::BOUNDING_BOX), true, |ui| areas_section(ui, st, view, o, theme, requests));
         section(ui, "triggers", t!("{} Triggers", icons::CURSOR_CLICK), false, |ui| triggers_section(ui, view, o, requests));
         section(ui, "markers", t!("{} Trigger symbols (markers)", icons::MAP_PIN), true, |ui| markers_section(ui, st, view, o, requests));
-        section(ui, "fill", t!("{} Fill levels", icons::DROP_HALF), false, |ui| fill_section(ui, st, o, requests));
+        section(ui, "fill", t!("{} Fill levels", icons::DROP_HALF), false, |ui| fill_section(ui, st, view, o, requests));
         section(ui, "lights", t!("{} Lights", icons::LIGHTBULB), false, |ui| {
             super::placeable_lights::ui(ui, &mut view.lights, &mut st.message, o, theme, requests);
         });
     });
-    update_preview(ui, st, o, gizmo_active);
+    update_preview(ui, st, view, o, gizmo_active);
 }
 
 // ------------------------------------------------------------------------------------------------ XML-Kopf
@@ -932,16 +938,32 @@ fn markers_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &mut
 
 // ------------------------------------------------------------------------------------------- Füllstände
 
-fn fill_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, requests: &mut Vec<PanelRequest>) {
+/// FillType, mit dem ein Haufen gezeigt wird.
+fn heap_look<'a>(st: &'a PlaceableToolkitState, p: &FillPlane) -> Option<&'a FillLook> {
+    let looks = st.looks.as_deref()?;
+    let chosen = st.heap_type.get(&p.el).and_then(|name| looks.iter().find(|l| l.name == *name));
+    chosen.or_else(|| heap::default_look(looks, p.fill_types.as_deref(), &p.node))
+}
+
+fn fill_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, view: &PlaceableViewState, o: &mut OpenMap, requests: &mut Vec<PanelRequest>) {
     let planes = o.map.placeable().map(|x| fill::fill_planes(x.doc())).unwrap_or_default();
     if planes.is_empty() {
         ui.label(RichText::new(t!("No fill planes (fillPlane, foodPlane, strawPlane, …) in the XML.")).weak());
         return;
     }
     ui.label(RichText::new(t!("Preview only – shows how the planes rise in the game (from minY to maxY). The i3d stays unchanged.")).weak().small());
+    if planes.iter().any(|p| p.kind == FillKind::Heap) {
+        ui.label(RichText::new(t!("Heaps are an example: in the game their shape depends on where the material is unloaded.")).weak().small());
+        if st.looks.is_none() {
+            st.looks = Some(heap::fill_looks(&o.map));
+        }
+    }
+    // Platz für Tag und Node-Name, in schmalen Fenstern höchstens die Hälfte
+    let name_width = (ui.available_width() * 0.5).min(260.0);
     egui::Grid::new("fill_grid").num_columns(3).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
         for p in &planes {
             ui.vertical(|ui| {
+                ui.set_min_width(name_width);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&p.tag).strong());
                     node_link(ui, o, &p.node, requests);
@@ -953,19 +975,27 @@ fn fill_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenM
                 if p.kind == FillKind::Moving {
                     info.push_str(&format!(" · Y {} … {}", scene::math::fmt_g(p.min_y), scene::math::fmt_g(p.max_y)));
                 }
+                if let Some(liters) = heap_node(o, p).ok().and_then(|n| view.heaps.content(n)) {
+                    info.push_str(&format!(" · {liters:.0} l"));
+                }
                 ui.label(RichText::new(info).weak().small());
             });
             match p.kind {
-                FillKind::Heap => {
-                    ui.label(RichText::new(t!("Heap – no preview")).weak());
+                FillKind::Heap if heap_node(o, p).is_err() => {
+                    ui.label(RichText::new(t!("No volume mesh")).weak()).on_hover_text(t!("The node needs a closed mesh that encloses the space to be filled."));
                 }
-                FillKind::Moving | FillKind::Toggle => {
-                    let mut level = st.fill.get(&p.el).copied().unwrap_or(1.0) * 100.0;
+                kind => ui.vertical(|ui| {
+                    // Ohne Vorschau zeigt der Viewport die i3d: Ebenen liegen dort meist oben, Haufen fehlen
+                    let idle = if kind == FillKind::Heap { 0.0 } else { 1.0 };
+                    let mut level = st.fill.get(&p.el).copied().unwrap_or(idle) * 100.0;
                     let r = ui.add(egui::Slider::new(&mut level, 0.0..=100.0).suffix(" %").max_decimals(0));
                     if r.changed() {
                         st.fill.insert(p.el, level / 100.0);
                     }
-                }
+                    if kind == FillKind::Heap {
+                        heap_type_combo(ui, st, p);
+                    }
+                }).inner,
             }
             if st.fill.contains_key(&p.el) {
                 if ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Reset preview")).clicked() {
@@ -982,10 +1012,33 @@ fn fill_section(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenM
     }
 }
 
+/// Volumen-Node eines Haufens, sofern er ein Mesh hat.
+fn heap_node(o: &OpenMap, p: &FillPlane) -> Result<NodeId, ()> {
+    let n = o.map.placeable().filter(|_| p.kind == FillKind::Heap).and_then(|x| x.node(&o.map, &p.node));
+    n.filter(|&n| o.map.mesh(n).is_some()).ok_or(())
+}
+
+/// FillType des Haufens wählen; zeigt ihn gleich voll, wenn noch keine Vorschau läuft.
+fn heap_type_combo(ui: &mut egui::Ui, st: &mut PlaceableToolkitState, p: &FillPlane) {
+    let Some(current) = heap_look(st, p).map(|l| l.name.clone()) else { return };
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(("heap_type", p.el)).width(130.0).truncate().selected_text(&current).height(420.0).show_ui(ui, |ui| {
+        for l in st.looks.iter().flatten() {
+            if ui.selectable_label(l.name == current, &l.name).clicked() {
+                chosen = Some(l.name.clone());
+            }
+        }
+    });
+    if let Some(name) = chosen {
+        st.heap_type.insert(p.el, name);
+        st.fill.entry(p.el).or_insert(1.0);
+    }
+}
+
 // -------------------------------------------------------------------------------------------- Vorschau
 
 /// Abspielen weiterzählen und die Vorschau-Posen (Animation + Füllstände) setzen.
-fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap, gizmo_active: bool) {
+fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, view: &mut PlaceableViewState, o: &mut OpenMap, gizmo_active: bool) {
     if gizmo_active {
         // Während der Nutzer einen Node bewegt, gilt der Zustand der i3d.
         st.preview = None;
@@ -999,6 +1052,7 @@ fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap
     if st.preview.is_none() {
         st.clip_sources.clear();
     }
+    view.heaps.wanted.clear();
     let Some(x) = o.map.placeable() else {
         o.map.drive_preview(PreviewOwner::Placeable, false, &[]);
         st.previewing = false;
@@ -1054,6 +1108,9 @@ fn update_preview(ui: &egui::Ui, st: &mut PlaceableToolkitState, o: &mut OpenMap
         for p in &planes {
             if let Some(&level) = st.fill.get(&p.el) {
                 poses.extend(fill::pose(&o.map, x, p, level));
+                if let Ok(node) = heap_node(o, p) {
+                    view.heaps.wanted.push(HeapRequest { node, params: HeapParams::read(x.doc(), p.el), level, look: heap_look(st, p).cloned() });
+                }
             }
         }
     }

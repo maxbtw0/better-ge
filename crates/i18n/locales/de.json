@@ -1,4 +1,6 @@
 {
+ "No volume mesh": "Kein Volumen-Mesh",
+ "The node needs a closed mesh that encloses the space to be filled.": "Der Node braucht ein geschlossenes Mesh, das den zu füllenden Raum umschließt.",
  "\nFS25 check · {} XML and I3D files · {} errors · {} notes": "\nFS25-Prüfung · {} XML- und I3D-Dateien · {} Fehler · {} Hinweise",
  "\nRange: {lo} … {hi}": "\nBereich: {lo} … {hi}",
  "\nReport could not be saved – {e}": "\nProtokoll konnte nicht gespeichert werden – {e}",
@@ -1488,7 +1490,7 @@
  "Harrows and hoes": "Striegel und Hacken",
  "Header trailers": "Schneidwerkswagen",
  "Headers": "Schneidwerke",
- "Heap – no preview": "Haufen – keine Vorschau",
+ "Heaps are an example: in the game their shape depends on where the material is unloaded.": "Haufen sind ein Beispiel: Im Spiel hängt ihre Form davon ab, wo abgeladen wird.",
  "Height": "Höhe",
  "Height (m)": "Höhe (m)",
  "Height fog": "Höhennebel",

@@ -1383,6 +1383,7 @@ impl BetterGeApp {
             pv.toolkit_open = placeable_open;
             if !placeable_open {
                 self.panels.placeable_toolkit.stop();
+                pv.heaps.wanted.clear();
                 if let Some(o) = self.panels.open.as_mut() {
                     o.map.drive_preview(scene::PreviewOwner::Placeable, false, &[]);
                 }
@@ -1698,6 +1699,7 @@ impl BetterGeApp {
         self.panels.map_check.reset();
         self.panels.map_placeables.reset();
         self.panels.placeable_toolkit = Default::default();
+        self.panels.viewport.placeables.heaps.reset();
         self.panels.mod_data.reset();
         self.panels.animation = Default::default();
         self.panels.road_toolkit.reset();
@@ -2258,6 +2260,23 @@ impl BetterGeApp {
         self.decals_dirty |= environment.iter().any(|&s| o.sync.slot_decal[s as usize].is_some());
         slots.extend(environment);
         let highlighted = o.sync.sync_selection(&o.map);
+        // Beispielhaufen des Placeable Toolkits
+        let heaps = &mut self.panels.viewport.placeables.heaps;
+        if heaps.active() {
+            let known = o.refs.materials.len();
+            let mut arena = crate::heap_preview::GpuArena { scene: &mut res.scene, device: &rs.device, queue: &rs.queue };
+            let changed = heaps.sync(&o.map, &mut o.refs, &mut o.sync, &mut arena);
+            if !changed.is_empty() {
+                ctx.request_repaint();
+            }
+            slots.extend(changed);
+            if o.refs.materials.len() != known {
+                if let Some(tm) = &mut self.panels.textures {
+                    tm.request_refs(&o.refs, &|s: &str| o.map.resolve_path(s));
+                }
+                self.materials_dirty = true;
+            }
+        }
         // Texturen hochladen (Budget pro Frame), Materialtabelle aktualisieren
         if let Some(tm) = &mut self.panels.textures {
             let interacting = !tm.is_idle() && ctx.input(|i| {

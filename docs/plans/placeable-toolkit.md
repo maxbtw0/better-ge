@@ -36,7 +36,10 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
   entfernen. Im Viewport als Billboard aus dem echten Icon-Atlas (Größe/Höhe/UV aus der Marker-i3d, additiv wie der
   glowShader, ohne Pulsieren), per Schalter an/aus (`crates/app/src/marker_icons.rs`).
 - **Füllstände**: Schieberegler 0–100 % pro `fillPlane`/`foodPlane`/`strawPlane`/`waterPlane` (Y zwischen minY und
-  maxY, `changeVisibility`), `simpleFillplane` nur an/aus. Haufen (`dynamicFillPlane`, `fillVolume`) werden nur gelistet.
+  maxY, `changeVisibility`), `simpleFillplane` nur an/aus.
+- **Beispielhaufen** (2026-12-27, Wunsch des Nutzers): `dynamicFillPlane`, `dynamicFoodPlane` und `fillVolume` mit
+  Schieberegler und FillType-Auswahl (Texturen aus `maps_fillTypes.xml`). Form: `scene::placeable::heap`, Darstellung
+  über den Slot des unsichtbaren Volumens: `crates/app/src/heap_preview.rs`.
 
 ## Offen
 
@@ -47,6 +50,6 @@ Fenster → Gebäude → **Placeable Toolkit** (`crates/app/src/panels/placeable
 - Sounds im Editor anhören (Templates liegen im verschlüsselten `dataS.gar`, Liste der Namen aus dem Basegame).
 - AI-Obstacles (`<ai><obstacles>` mit `animatedObject index`), Hotspots.
 - Marker: Pulsieren und Punktlicht der Marker-i3d, Klick auf das Symbol im Viewport wählt den Node.
-- Haufen-Vorschau für `dynamicFillPlane`/`fillVolume`.
+- Beispielhaufen mit dem Spiel vergleichen (Form, Vorgaben ohne `maxDelta`/`maxAllowedHeapAngle`).
 - Nicht-ASCII-Zeichen: Placeable-XMLs sind UTF-8, `i3dxml` arbeitet in Latin-1. Bestehende Bytes bleiben exakt
   erhalten, neu geschriebene Werte mit Umlauten würden aber als Latin-1 kodiert. IDs sind bisher ASCII.

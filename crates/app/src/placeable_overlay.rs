@@ -29,6 +29,8 @@ pub struct PlaceableViewState {
     pub icons: crate::marker_icons::MarkerIcons,
     /// Lampen der XML.
     pub lights: crate::panels::placeable_lights::LightsState,
+    /// Beispielhaufen der dynamischen Füllebenen.
+    pub heaps: crate::heap_preview::HeapPreview,
     /// Trigger der XML (Revision der Map, Liste) und lokale Mesh-Boxen je Node.
     cache: Option<(u64, Vec<Trigger>)>,
     boxes: HashMap<NodeId, Option<(Vec3, Vec3)>>,
@@ -46,6 +48,7 @@ impl Default for PlaceableViewState {
             show_marker_icons: true,
             icons: Default::default(),
             lights: Default::default(),
+            heaps: Default::default(),
             cache: None,
             boxes: HashMap::new(),
         }

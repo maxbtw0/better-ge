@@ -3,7 +3,7 @@
 //! Einfache Ebenen bewegen ihren Node zwischen `minY` und `maxY` (lokale Y-Translation) – `fillPlane`
 //! (Silos, Güllebehälter), `foodPlane`, `strawPlane`, `waterPlane` (Ställe). `changeVisibility="true"`
 //! blendet die Ebene bei leerem Lager aus. `simpleFillplane` (Verkaufsstellen) wird nur ein-/ausgeblendet.
-//! `dynamicFillPlane`/`fillVolume` (Haufen) werden aufgelistet, aber nicht simuliert.
+//! `dynamicFillPlane`/`fillVolume` (Haufen) haben keine Pose, ihr Beispielhaufen entsteht in [`super::heap`].
 //! Hypothese (Spieltest offen): Y = minY + (maxY − minY) · Füllgrad, X/Z bleiben wie in der i3d.
 
 use i3dxml::{Document, NodeId};
@@ -17,7 +17,7 @@ use super::PlaceableXml;
 pub const MOVING_TAGS: &[&str] = &["fillPlane", "foodPlane", "strawPlane", "waterPlane"];
 /// Nur Sichtbarkeit.
 pub const TOGGLE_TAGS: &[&str] = &["simpleFillplane"];
-/// Haufen, nicht simuliert.
+/// Haufen, siehe [`super::heap`].
 pub const HEAP_TAGS: &[&str] = &["dynamicFillPlane", "dynamicFoodPlane", "fillVolume"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

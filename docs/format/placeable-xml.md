@@ -68,7 +68,12 @@ Quelle: Basegame FS25 `data/placeables/**` (488 Placeable-XMLs) und `shared/xml/
 - `fillPlane` (Silos, Güllebehälter), `foodPlane`, `strawPlane`, `waterPlane` (Ställe) mit `minY`/`maxY`,
   optional `changeVisibility`. **Hypothese**: lokale Y-Translation = minY + (maxY − minY) · Füllgrad.
 - `simpleFillplane` (Verkaufsstellen, nur `node` + `fillTypes`): **Hypothese**: nur ein-/ausgeblendet.
-- `dynamicFillPlane`, `dynamicFoodPlane`, `fillVolume`: Haufen, nicht nachgebildet.
+- `dynamicFillPlane`, `dynamicFoodPlane`, `fillVolume`: Haufen. `node` ist ein geschlossenes, unsichtbares
+  Volumen-Mesh (`nonRenderable`) [verifiziert an den Basegame-Meshes]. Attribute: `defaultFillType`,
+  `maxAllowedHeapAngle` (Grad), `maxDelta` (m), `capacity` (l), `allSidePlanes`, `maxSubDivEdgeLength`.
+  **Hypothese** (Beispielhaufen im Placeable Toolkit): Die Oberfläche steigt vom Rand des Volumens mit
+  `maxAllowedHeapAngle` an, höchstens um `maxDelta`; ohne Angabe 35° und 1 m. Stütze: `cowBarnMedium` ergibt damit
+  8.997 l bei `capacity="10000"`.
 
 ## Trigger
 

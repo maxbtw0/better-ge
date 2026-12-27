@@ -15,6 +15,7 @@ pub mod animated;
 pub mod areas;
 pub mod fill;
 mod find;
+pub mod heap;
 pub mod lights;
 pub mod markers;
 pub mod triggers;
