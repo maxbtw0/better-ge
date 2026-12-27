@@ -7,6 +7,7 @@
 //! | `getSelected()` / `setSelection(nodes)` | Auswahl (Auswahlreihenfolge) |
 //! | `sortByHierarchy(nodes)` | Baumreihenfolge (Eltern vor Kindern) |
 //! | `getRootNodes()`, `getChildren(n)`, `getParent(n)` | Hierarchie (`getParent` → `None` an der Wurzel) |
+//! | `getStableId(n)`, `resolveId(key)` | Objektkennung im offenen Dokument, auch nach Umhängen gültig. Gelöscht oder andere Map ergibt None. |
 //! | `findByName(name)` | erster Node mit dem Namen oder `None` |
 //! | `isNode(n)`, `getIndexPath(n)` | Node existiert noch (z. B. nach Undo), GE-Indexpfad `0>2\|1` |
 //! | `duplicate(n)`, `delete(n)` | Kopie samt Kindern direkt hinter `n` (gibt die Kopie zurück), Löschen samt Kindern (`n` auch Liste) |
@@ -312,6 +313,16 @@ fn get_children(n: usize) -> PyResult<Vec<usize>> {
 #[pyfunction(name = "getParent")]
 fn get_parent(n: usize) -> PyResult<Option<usize>> {
     ctx(|c| Ok(c.map.parent(node(c, n)?).filter(|&p| c.map.is_node(p)).map(|p| p.index())))
+}
+
+#[pyfunction(name = "getStableId")]
+fn get_stable_id(n: usize) -> PyResult<String> {
+    ctx(|c| Ok(c.map.stable_id(node(c, n)?)))
+}
+
+#[pyfunction(name = "resolveId")]
+fn resolve_id(key: &str) -> PyResult<Option<usize>> {
+    ctx(|c| Ok(c.map.resolve_id(key).map(|id| id.index())))
 }
 
 #[pyfunction(name = "findByName")]
@@ -1177,6 +1188,8 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         get_root_nodes,
         get_children,
         get_parent,
+        get_stable_id,
+        resolve_id,
         find_by_name,
         get_name,
         set_name,

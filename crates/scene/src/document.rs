@@ -111,6 +111,7 @@ pub struct NewNode {
 /// An opened map. All edits go through [`Command`]s ([`execute`](Self::execute)); queries use stable
 /// [`NodeId`]s (arena ids of the i3d document, valid until the node is deleted).
 pub struct MapDocument {
+    session: u64,
     doc: Document,
     i3d_path: Option<PathBuf>,
     paths: PathConfig,
@@ -290,6 +291,7 @@ impl MapDocument {
             scene_revision: 0,
             pose_revisions: 0,
             resource_revision: 0,
+            session: std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), ()),
             max_node_id,
             pin_persp: false,
             timings: *timings,
@@ -556,6 +558,17 @@ impl MapDocument {
     /// All scene nodes in pre-order (parents before children).
     pub fn nodes(&self) -> &[NodeId] {
         &self.graph.order
+    }
+
+    /// Document-local arena IDs are never recycled. Scope them to this open document.
+    pub fn stable_id(&self, id: NodeId) -> String {
+        format!("{:016x}-{}", self.session, id.index())
+    }
+
+    pub fn resolve_id(&self, key: &str) -> Option<NodeId> {
+        let (_, number) = key.split_once('-')?;
+        let id = NodeId::from_index(number.parse::<u32>().ok()? as usize);
+        (self.stable_id(id) == key && self.is_node(id)).then_some(id)
     }
 
     /// Index in `nodes()`. Stable until the next structural edit.

@@ -65,6 +65,22 @@ def fails(f, *args, **kw):
 }
 
 #[test]
+fn stable_ids_follow_edits_and_reject_other_documents() {
+    let mut map = doc();
+    assert!(doc().resolve_id(&map.stable_id(map.nodes()[0])).is_none());
+    exec(&mut map, r#"
+n = ge.findByName("group")
+key = ge.getStableId(n)
+p = ge.createTransformGroup("parent")
+ge.setParent(n, p)
+assert ge.resolveId(key) == n
+assert ge.getStableId(ge.duplicate(n)) != key
+ge.delete(n)
+assert ge.resolveId(key) is None
+"#);
+}
+
+#[test]
 fn terrain_is_sculpted_painted_and_undone_in_one_step() {
     let (dir, mut map) = terrain_map("scripting-terrain");
     exec(

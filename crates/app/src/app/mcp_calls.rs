@@ -116,7 +116,7 @@ impl BetterGeApp {
             "map": o.map.path().map(|p| p.to_string_lossy().replace('\\', "/")),
             "unsaved": self.is_modified(),
             "terrain": o.terrain.is_some(),
-            "selected": selected.iter().take(50).map(|&n| json!({ "node": n.index(), "name": o.map.name(n), "path": o.map.index_path(n) })).collect::<Vec<_>>(),
+            "selected": selected.iter().take(50).map(|&n| json!({ "node": n.index(), "stableId": o.map.stable_id(n), "name": o.map.name(n), "path": o.map.index_path(n) })).collect::<Vec<_>>(),
             "selectedCount": selected.len(),
             "camera": camera,
             "lastUndoStep": o.map.undo_label().map(i18n::english),
