@@ -394,7 +394,8 @@ fn row_ui(
     let width = ui.available_width();
     let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
     let key = row.preview.map(|(_, _, id)| (n, id));
-    let id = key.map_or_else(|| ui.id().with(("scene-node", n)), |k| ui.id().with(("reference-child", k)));
+    // A hit and its tree row may be visible at the same time.
+    let id = key.map_or_else(|| ui.id().with(("scene-node", searching, n)), |k| ui.id().with(("reference-child", k)));
     let resp = ui.interact(rect, id, if preview.is_some() { Sense::click() } else { Sense::click_and_drag() });
     let indent = 14.0;
     let x0 = rect.left() + 2.0 + row.depth as f32 * indent;
@@ -852,10 +853,22 @@ mod tests {
 
     #[test]
     fn search_shows_live_results_and_reveals_nested_hit() {
+        click_search_hit(false);
+    }
+
+    #[test]
+    fn search_click_when_hit_is_also_visible_in_tree() {
+        click_search_hit(true);
+    }
+
+    fn click_search_hit(expanded: bool) {
         let mut map = doc(XML);
         let lod = map.find_by_name("lod").unwrap();
         let hit = map.find_by_name("LOD1").unwrap();
         let mut state = ScenegraphState::default();
+        if expanded {
+            state.set_subtree_expanded(&map, map.find_by_name("root").unwrap(), true);
+        }
         let ctx = egui::Context::default();
         let theme = Theme::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
@@ -880,6 +893,7 @@ mod tests {
         let _ = draw(vec![egui::Event::PointerMoved(search), click(search, true)]);
         let _ = draw(vec![click(search, false)]);
         let results = draw(vec![egui::Event::Text("LOD1".into())]);
+        let results = if expanded { draw(vec![]) } else { results };
         let result = text_position(&results, "LOD1  ·  root / lod");
         let _ = draw(vec![egui::Event::PointerMoved(result), click(result, true)]);
         let _ = draw(vec![click(result, false)]);
