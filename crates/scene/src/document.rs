@@ -117,7 +117,10 @@ pub struct MapDocument {
     shapes: Option<ShapesFile>,
     shapes_source: Option<PathBuf>,
     shapes_index: HashMap<u32, usize>,
+    /// Encoding is needed even after undo, e.g. to save a previous geometry revision.
     shapes_dirty: bool,
+    /// Only direct edits bypass the saved history position.
+    shapes_untracked: bool,
     /// A camera of the map was moved by navigation since open/save (not part of the undo history).
     camera_moved: bool,
     /// Spline-Oberflächen mit abgeleitetem Mesh, Stand `surfaces_revision` (siehe [`crate::spline_surface`]).
@@ -271,6 +274,7 @@ impl MapDocument {
             shapes_source: None,
             shapes_index,
             shapes_dirty: false,
+            shapes_untracked: false,
             camera_moved: false,
             surfaces: Vec::new(),
             surfaces_revision: None,
@@ -377,6 +381,8 @@ impl MapDocument {
 
     /// Mutable shapes access; marks the shapes as modified (written on save). Not undoable yet.
     pub fn shapes_mut(&mut self) -> Option<&mut ShapesFile> {
+        self.shapes.as_ref()?;
+        self.shapes_untracked = true;
         self.shapes_dirty = true;
         self.shapes_index.clear();
         self.shapes.as_mut()
@@ -1553,7 +1559,7 @@ impl MapDocument {
 
     /// Unsaved changes (i3d edits since open/save, or modified shapes).
     pub fn is_modified(&self) -> bool {
-        self.shapes_dirty
+        self.shapes_untracked
             || self.camera_moved
             || self.history.top_id() != self.history.saved_id
             || self.history.open.as_ref().is_some_and(|e| !e.is_empty())
@@ -2325,6 +2331,7 @@ impl MapDocument {
             report.shapes = Some(p.clone());
             self.shapes_source = Some(p);
             self.shapes_dirty = false;
+            self.shapes_untracked = false;
             if encode {
                 if let Some(s) = &self.shapes {
                     self.shapes_index = s.id_index();

@@ -662,6 +662,23 @@ mod tests {
     }
 
     #[test]
+    fn undo_spline_restores_clean_document() {
+        let mut m = map();
+        assert!(!m.is_modified());
+        let n = m.insert_object(InsertKind::Spline).unwrap();
+        let id = m.spline(n).unwrap().id;
+        assert!(m.is_modified());
+        assert!(m.undo());
+        assert!(m.shape_entity(id).is_none());
+        assert!(!m.is_modified());
+        assert!(m.redo());
+        assert!(m.is_modified());
+        m.shapes_mut().unwrap();
+        assert!(m.undo());
+        assert!(m.is_modified(), "direct edits are outside undo history");
+    }
+
+    #[test]
     fn spline_references_a_cubic_spline_entity() {
         let mut m = map();
         let n = m.insert_object(InsertKind::Spline).unwrap();
