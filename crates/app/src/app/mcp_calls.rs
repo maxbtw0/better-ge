@@ -1,5 +1,7 @@
 //! Aufrufe des MCP im UI-Thread ausführen, siehe [`crate::mcp`].
 
+mod spatial;
+
 use std::time::Duration;
 
 use eframe::egui;
@@ -58,6 +60,10 @@ impl BetterGeApp {
     fn mcp_call(&mut self, call: &Call) -> Reply {
         match call.method.as_str() {
             "run_python" => self.mcp_python(&call.params),
+            "spatial" => {
+                let o = self.panels.open.as_mut().ok_or("No map open")?;
+                spatial::query(o, &self.panels.viewport.camera, &call.params)
+            }
             "status" => Ok(self.mcp_status()),
             "undo" => {
                 let Some(o) = &self.panels.open else { return Err("No map open".into()) };

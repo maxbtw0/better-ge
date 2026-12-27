@@ -106,6 +106,8 @@ fn tools() -> Vec<Value> {
             "annotations": { "readOnlyHint": !changes, "destructiveHint": changes, "openWorldHint": false },
         })
     };
+    let xyz = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
+    let pair = json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2});
     vec![
         tool(
             "run_python",
@@ -139,6 +141,19 @@ and options. All words must match, function names work best. `help(ge.name)` in 
             "Open map, unsaved changes, selection, camera and last undo step.".into(),
             json!({}),
             json!([]),
+            false,
+        ),
+        tool(
+            "spatial",
+            "Spatial queries",
+            "World coordinates. radius: center + radius, nearest: center, box: min + max, overlap: node or stableId. These use conservative world AABBs of visible mesh instances, optional name substring. raycast: origin + direction against mesh triangles and terrain. ground: xz for height, slope, texture and foliage. visible: sampled objects (small objects may be missed). pixel: [x,y] from top left in 1280x720 AI view.".into(),
+            json!({
+                "mode":{"type":"string","enum":["radius","nearest","box","overlap","raycast","ground","visible","pixel"]},
+                "center":xyz,"radius":{"type":"number","minimum":0},"min":xyz,"max":xyz,
+                "origin":xyz,"direction":xyz,"xz":pair,"pixel":pair,"node":{"type":"integer"},
+                "stableId":{"type":"string"},"name":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500}
+            }),
+            json!(["mode"]),
             false,
         ),
         tool(
@@ -217,7 +232,7 @@ mod tests {
 
         let r = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["run_python", "api_reference", "status", "screenshot", "undo", "read_log"]);
+        assert_eq!(names, ["run_python", "api_reference", "status", "spatial", "screenshot", "undo", "read_log"]);
 
         let call = |name: &str, arguments: Value| ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": arguments } })).unwrap();
         assert!(call("api_reference", json!({ "search": "getSelected" }))["result"]["content"][0]["text"].as_str().unwrap().contains("setSelection"));
