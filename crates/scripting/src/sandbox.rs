@@ -276,6 +276,11 @@ fn write_error(p: &Policy, path: &Path, api: bool) -> Option<String> {
     None
 }
 
+/// Check a lazy asset read on behalf of an MCP request outside Python.
+pub fn check_remote_read(map: &MapDocument, path: &Path) -> Result<(), String> {
+    remote(|| read_error(&policy(Some(map)), path).map_or(Ok(()), Err))
+}
+
 fn read_error(p: &Policy, path: &Path) -> Option<String> {
     if p.access == Access::Full {
         return None;

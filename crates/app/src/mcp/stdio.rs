@@ -92,7 +92,10 @@ fn tool_result(name: &str, reply: Reply) -> Value {
     let text = |t: &str| json!({ "type": "text", "text": t });
     match reply {
         Err(e) => json!({ "content": [text(&e)], "isError": true }),
-        Ok(v) if name == "screenshot" => json!({ "content": [{ "type": "image", "data": v["png"], "mimeType": "image/png" }] }),
+        Ok(mut v) if name == "screenshot" => {
+            let image = json!({ "type": "image", "data": v["png"].take(), "mimeType": "image/png" });
+            json!({ "content": [image, text(&v.to_string())] })
+        }
         Ok(Value::String(s)) => json!({ "content": [text(&s)] }),
         Ok(v) => json!({ "content": [text(&serde_json::to_string_pretty(&v).unwrap_or_default())] }),
     }
@@ -159,8 +162,11 @@ and options. All words must match, function names work best. `help(ge.name)` in 
         tool(
             "screenshot",
             "Picture of the 3D view",
-            "Picture of the 3D view of the editor. `node` or `camera` move the view of the user first.".into(),
+            "Independent 1280x720 AI camera, retained until the document changes. Does not move the editor camera. ids draws up to 60 sampled node numbers and returns their stable IDs and pixels. Use window alone for the actual editor.".into(),
             json!({
+                "ids": {"type":"boolean","default":false},
+                "fromUser": {"type":"boolean","description":"Start from the current user view"},
+                "stableId": {"type":"string","description":"Focus this stable object ID"},
                 "node": { "type": "integer", "description": "Show this node and its children in full" },
                 "camera": { "type": "array", "items": { "type": "number" }, "minItems": 5, "maxItems": 5, "description": "x, y, z in meters, yaw and pitch in degrees (pitch -90 = straight down)" },
                 "window": { "type": "boolean", "default": false, "description": "Whole editor window instead of only the 3D view" },

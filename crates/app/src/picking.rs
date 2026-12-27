@@ -45,7 +45,6 @@ impl Ray {
         (denom >= 1e-5).then(|| (b * self.dir.dot(w0) - dir.dot(w0)) / denom)
     }
 
-    #[cfg(test)]
     pub fn at(&self, t: f32) -> Vec3 {
         self.origin + self.dir * t
     }
@@ -232,7 +231,6 @@ fn ray_triangles<I: Copy + Into<u32>>(ray: &Ray, model: &Mat4, positions: &[[f32
     best
 }
 
-#[cfg(test)]
 /// Wählt das nächste sichtbare Shape unter dem Strahl. `cam` für Sichtweite/LOD (wie beim Rendern).
 /// Treffer auf Inhalte einer Referenz wählen den ReferenceNode (Slot-Zuordnung in [`RenderSync`]).
 pub fn pick(map: &MapDocument, sync: &RenderSync, refs: Option<&RefLibrary>, ray: &Ray, cam: Vec3, use_view_distance: bool) -> Option<(NodeId, f32)> {

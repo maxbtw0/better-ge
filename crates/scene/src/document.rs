@@ -560,6 +560,10 @@ impl MapDocument {
         &self.graph.order
     }
 
+    pub fn session_id(&self) -> u64 {
+        self.session
+    }
+
     /// Document-local arena IDs are never recycled. Scope them to this open document.
     pub fn stable_id(&self, id: NodeId) -> String {
         format!("{:016x}-{}", self.session, id.index())

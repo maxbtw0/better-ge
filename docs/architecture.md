@@ -122,7 +122,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   `check_write` auf, **auch jede neue**. Abschaltbar unter Einstellungen → Skripte & MCP. Kein vollständiger Schutz gegen
   gezielte Ausbrüche, dafür bräuchte es einen eigenen Prozess.
 - **MCP** (`crates/app/src/mcp.rs`): `betterGE --mcp` ist der stdio-Server für KI-Programme und reicht Aufrufe über
-  127.0.0.1 mit Schlüssel an den laufenden Editor weiter. Werkzeuge: `run_python`, `api_reference`, `status`, `screenshot`,
+  127.0.0.1 mit Schlüssel an den laufenden Editor weiter. Werkzeuge: `run_python`, `api_reference`, `status`, [`spatial` und `screenshot`](mcp-scene.md),
   `undo` (nur eigene Schritte), `read_log`. Engere Rechte als Skripte (auch Lesen nur in Mod, Basegame und freigegebenen
   Ordnern), Zeitlimit, ein Undo-Schritt „MCP“ je Aufruf. Speichern bleibt beim Nutzer. Standard: aus.
 - Optional später: WASM-Plugins für sehr rechenintensive Erweiterungen.

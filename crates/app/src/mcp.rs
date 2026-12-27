@@ -56,6 +56,7 @@ pub struct Server {
     port: u16,
     stop: Arc<AtomicBool>,
     shot: Option<Shot>,
+    pub camera: Option<(u64, crate::camera::EditorCamera)>,
 }
 
 impl Server {
@@ -81,7 +82,7 @@ impl Server {
                 let _ = std::thread::Builder::new().name("mcp-call".into()).spawn(move || serve(stream, &token, &tx, &*wake));
             }
         })?;
-        Ok(Server { calls, file, port, stop, shot: None })
+        Ok(Server { calls, file, port, stop, camera: None, shot: None })
     }
 
     /// Nächster Aufruf. Solange ein Bild aussteht, warten die übrigen.
@@ -95,7 +96,22 @@ impl Server {
     }
 
     /// Ausstehendes Bild voranbringen (jeden Frame). `ready`: Map samt Texturen geladen.
-    pub fn poll_shot(&mut self, ctx: &egui::Context, ready: bool) {
+    pub fn poll_shot(&mut self, ctx: &egui::Context, ready: bool) -> Option<Call> {
+        let shot = self.shot.as_mut()?;
+        if !shot.whole_window {
+            ctx.request_repaint();
+            shot.frames += 1;
+            return if shot.frames >= 2 && (ready || shot.since.elapsed() > Duration::from_secs(10)) {
+                self.shot.take().map(|s| s.call)
+            } else {
+                None
+            };
+        }
+        self.poll_window(ctx, ready);
+        None
+    }
+
+    fn poll_window(&mut self, ctx: &egui::Context, ready: bool) {
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
         shot.frames += 1;
@@ -222,7 +238,7 @@ pub fn remember_viewport(ui: &egui::Ui, rect: egui::Rect) {
 }
 
 /// Ausschnitt `[x, y, breite, höhe]`, auf [`MAX_IMAGE`] verkleinert, als PNG in Base64.
-fn encode(image: &egui::ColorImage, crop: Option<[usize; 4]>) -> Reply {
+pub fn encode(image: &egui::ColorImage, crop: Option<[usize; 4]>) -> Reply {
     use base64::Engine;
     let [iw, ih] = image.size;
     let [x, y, w, h] = crop.unwrap_or([0, 0, iw, ih]);

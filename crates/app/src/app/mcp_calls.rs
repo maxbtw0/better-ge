@@ -1,5 +1,6 @@
 //! Aufrufe des MCP im UI-Thread ausführen, siehe [`crate::mcp`].
 
+mod capture;
 mod spatial;
 
 use std::time::Duration;
@@ -41,7 +42,11 @@ impl BetterGeApp {
     pub(super) fn run_mcp(&mut self, ctx: &egui::Context) {
         let ready = self.ui_script_ready();
         let Some(server) = &mut self.mcp else { return };
-        server.poll_shot(ctx, ready);
+        if let Some(call) = server.poll_shot(ctx, ready) {
+            let reply = if self.load_job.is_some() { Err("Map changed during capture".into()) } else { self.ai_capture(&call.params) };
+            let _ = call.reply.send(reply);
+            return;
+        }
         while let Some(call) = self.mcp.as_mut().and_then(Server::next) {
             if self.load_job.is_some() && call.method != "read_log" {
                 let _ = call.reply.send(Err("A map is loading, try again in a few seconds".into()));
@@ -54,6 +59,10 @@ impl BetterGeApp {
             let reply = self.mcp_call(&call);
             let _ = call.reply.send(reply);
             ctx.request_repaint();
+            // The renderer and pick tree must see edits before the next query.
+            if matches!(call.method.as_str(), "run_python" | "undo") {
+                break;
+            }
         }
     }
 
@@ -61,8 +70,9 @@ impl BetterGeApp {
         match call.method.as_str() {
             "run_python" => self.mcp_python(&call.params),
             "spatial" => {
+                let c = self.ai_camera();
                 let o = self.panels.open.as_mut().ok_or("No map open")?;
-                spatial::query(o, &self.panels.viewport.camera, &call.params)
+                spatial::query(o, &c, &call.params)
             }
             "status" => Ok(self.mcp_status()),
             "undo" => {
@@ -129,29 +139,36 @@ impl BetterGeApp {
         })
     }
 
-    fn mcp_screenshot(&mut self, call: Call) {
-        if let Some(n) = call.params["node"].as_u64() {
-            let bounds = self.panels.open.as_ref().and_then(|o| {
-                let id = scene::NodeId::from_index(n as usize);
-                o.map.is_node(id).then(|| o.sync.bounds_of(&o.map, &[id]))?
-            });
-            let Some(b) = bounds else {
-                let _ = call.reply.send(Err(format!("{n} is not a node with visible geometry")));
-                return;
-            };
-            self.panels.viewport.camera.focus(b.truncate(), b.w);
-        }
-        if let Some(list) = call.params["camera"].as_array() {
-            let v: Vec<f32> = list.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect();
-            let Ok(v) = <[f32; 5]>::try_from(v) else {
-                let _ = call.reply.send(Err("camera needs 5 numbers: x, y, z, yaw, pitch".into()));
-                return;
-            };
-            self.place_camera(v);
-        }
-        let window = call.params["window"].as_bool().unwrap_or(false);
+    fn ai_camera(&self) -> crate::camera::EditorCamera {
+        self.mcp.as_ref().and_then(|s| s.camera)
+            .filter(|(id, _)| self.panels.open.as_ref().is_some_and(|o| o.map.session_id() == *id))
+            .map_or(self.panels.viewport.camera, |(_, c)| c)
+    }
+
+    fn ai_capture(&mut self, p: &Value) -> Reply {
+        let o = self.panels.open.as_ref().ok_or("No map open")?;
+        let rs = self.render_state.as_ref().ok_or("No GPU renderer")?;
+        let base = if p["fromUser"] == true { self.panels.viewport.camera } else { self.ai_camera() };
+        let c = capture::camera(o, base, p)?;
+        let time = self.render_ctx.as_ref().map_or(0., |ctx| ctx.input(|i| i.time as f32));
+        let reply = capture::capture(rs, o, &c, time, p["ids"] == true)?;
         if let Some(server) = &mut self.mcp {
-            server.request_shot(call, window);
+            server.camera = Some((o.map.session_id(), c));
+        }
+        Ok(reply)
+    }
+
+    fn mcp_screenshot(&mut self, call: Call) {
+        if call.params["window"] != true {
+            if self.panels.open.is_none() {
+                let _ = call.reply.send(Err("No map open".into()));
+            } else if let Some(server) = &mut self.mcp {
+                server.request_shot(call, false);
+            }
+        } else if ["camera", "node", "stableId", "ids", "fromUser"].iter().any(|k| call.params.get(*k).is_some_and(|v| v != false)) {
+            let _ = call.reply.send(Err("window cannot be combined with AI view options".into()));
+        } else if let Some(server) = &mut self.mcp {
+            server.request_shot(call, true);
         }
         if let Some(ctx) = &self.render_ctx {
             ctx.request_repaint();

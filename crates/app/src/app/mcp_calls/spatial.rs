@@ -186,7 +186,9 @@ pub fn query(o: &mut OpenMap, c: &EditorCamera, p: &Value) -> Reply {
         }
         "ground" => {
             let [x, z] = vector(p, "xz")?;
-            o.map.load_heightmap().map_err(|e| e.to_string())?;
+            if o.map.shared_heightmap().is_none() {
+                return Err("Terrain not loaded".into());
+            }
             let texture = o.map.texture_layer_at(x, z).and_then(|i| {
                 o.map
                     .terrain_layers()?
@@ -201,6 +203,9 @@ pub fn query(o: &mut OpenMap, c: &EditorCamera, p: &Value) -> Reply {
                 .into_iter()
                 .filter(|d| !d.foliage_types.is_empty())
             {
+                if o.map.plane(d.file_id).is_none() {
+                    scripting::sandbox::check_remote_read(&o.map, &o.map.resolve_path(&d.disk_filename()))?;
+                }
                 let v = o
                     .map
                     .plane_value_at(d.file_id, x, z)
@@ -292,4 +297,68 @@ fn bounds_and_center_ray() {
     assert!(!b.intersects(Bounds(Vec3::splat(2.), Vec3::splat(3.))));
     let c = EditorCamera::default();
     assert!(pixel(&c, 639.5, 359.5).dir.distance(c.forward()) < 1e-5);
+}
+
+#[test]
+fn cube_queries_and_camera_are_consistent() {
+    let doc = i3dxml::Document::parse(
+        r#"<i3D name="test" version="1.6"><Files/><Materials/><Scene/></i3D>"#,
+    )
+    .unwrap();
+    let mut map = scene::MapDocument::from_document(doc, None, Default::default());
+    let n = map
+        .insert_object(scene::InsertKind::Primitive(scene::Primitive::Cube))
+        .unwrap();
+    let (_, table) = crate::render_sync::build_geometry(&map);
+    let sync = crate::render_sync::RenderSync::extract(&map, &table);
+    let refs = crate::references::RefLibrary::new(
+        map.path_config().clone(),
+        1,
+        std::sync::Arc::new(|| {}),
+    );
+    let foliage = crate::foliage::FoliageState::start(&map, || {});
+    let key = map.stable_id(n);
+    let mut o = OpenMap {
+        map,
+        table,
+        sync,
+        refs,
+        terrain_tex: Default::default(),
+        foliage,
+        terrain: None,
+        fields_config: Default::default(),
+        placeable_searched: false,
+        last_view_ray: None,
+        skin: Default::default(),
+    };
+    let user = EditorCamera::default();
+    let c = super::capture::camera(&o, user, &json!({"camera":[0,0,4,0,0]})).unwrap();
+    assert_eq!(user, EditorCamera::default());
+    assert_ne!(user, c);
+    for p in [
+        json!({"mode":"pixel","pixel":[640,360]}),
+        json!({"mode":"raycast","origin":[0,0,4],"direction":[0,0,-2]}),
+    ] {
+        let r = query(&mut o, &c, &p).unwrap();
+        assert_eq!(r["object"]["stableId"], key);
+    }
+    for p in [
+        json!({"mode":"radius","center":[0,0,0],"radius":1}),
+        json!({"mode":"box","min":[-1,-1,-1],"max":[1,1,1]}),
+        json!({"mode":"nearest","center":[0,0,10]}),
+        json!({"mode":"visible"}),
+    ] {
+        let r = query(&mut o, &c, &p).unwrap();
+        assert_eq!(r["objects"][0]["object"]["stableId"], key);
+    }
+    assert_eq!(
+        query(&mut o, &c, &json!({"mode":"overlap","stableId":key})).unwrap()["total"],
+        0
+    );
+    assert!(query(
+        &mut o,
+        &c,
+        &json!({"mode":"raycast","origin":[0,0,0],"direction":[0,0,0]})
+    )
+    .is_err());
 }
