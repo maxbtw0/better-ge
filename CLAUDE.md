@@ -16,6 +16,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   `crates/bridge/blender_addon/`), `app` (Binary `betterGE`, egui + egui_dock), `setup` (Installer/Deinstaller).
   Bauen/Starten: `cargo run --release -p app -- mapUS.i3d` · Tests: `cargo test --workspace` (Basegame-Sweeps: `-- --ignored`).
   Testmaps erzeugen: `cargo run -p scene --example make_t5` usw.
+  Shapes-Dateien eines Ordners gegen eine feste i3d durchprobieren (nur Debug, nicht im Installer):
+  `cargo run --release -p scene --example probe_shapes -- map.i3d ordner`.
 - `mapUS.i3d`, `mapUS.i3d.shapes`, `*.cache` – Referenzmap (Basegame-Kopie, FS25, GE 10.0.14). **Nie verändern.**
   `$data/...`-Pfade zeigen ins Basegame-Installationsverzeichnis.
 - `packaging/` – `py -3.12 packaging/build.py` baut nach `dist/`: `betterGE.exe`, `betterGE-Setup.exe` (`crates/setup` mit
