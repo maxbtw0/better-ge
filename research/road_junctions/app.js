@@ -3,7 +3,7 @@
 const $ = s => document.querySelector(s);
 const newArm = (angle, o = {}) => ({ angle, width: 7.5, surface: 0, bend: 0, offset: 0, radius: 0, flare: 0, cut: -1.6, soft: 2.2, seam: false, left: false, right: false, laneLength: 20, lines: "rand", control: "auto", zebra: false, oneLane: false, ...o });
 const BASE = { kind: "cross", main: [0, 1], mainRadius: 25, radius: 8, length: 70, ringRadius: 16, ringWidth: 7, ringSurface: 0, ringLines: "rand",
-  core: -1, laneWidth: 3.25, taper: 20, arrows: true, repairs: 0, repairSize: 1, repairSeam: 0.6, repairSeed: 1, repairOver: true, cracks: 0,
+  core: -1, laneWidth: 3.25, taper: 20, arrows: true, repairs: 0, repairSize: 1, repairSeam: 0.25, repairWear: 0.7, repairSeed: 1, repairOver: true, cracks: 0,
   blend: 2.2, mouthStart: 0.5, wobble: 0.5, cell: 11, flow: "auto", rimDepth: 2.8, detail: 1, lines: true, guide: true, lineWidth: 0.12, dash: 4, gap: 8, leftHand: false };
 const DIRT = { width: 3.5, surface: 2, lines: "keine", control: "keine", oneLane: true }, LIGHT = { width: 6, surface: 1, lines: "mitte" };
 const PRESETS = {
@@ -70,7 +70,7 @@ function ui() {
       check("Zebrastreifen", a, "zebra"), ...(isMain(i) ? [] : [check("Einspurig", a, "oneLane")]))),
       cfg.arms.length < 8 ? button("Zufahrt hinzufügen", () => { const t = cfg.arms.map(a => a.angle).sort((a, b) => a - b); let best = 0, at = 0; t.forEach((x, k) => { const g = ((t[(k + 1) % t.length] - x) + 360) % 360 || 360; if (g > best) { best = g; at = (x + g / 2) % 360; } }); cfg.arms.push(newArm(Math.round(at), LIGHT)); change(); ui(); }) : ""),
     ...(ring ? [] : [group("Abbiegestreifen", slider("Breite", cfg, "laneWidth", 2.5, 4, 0.05, " m"), slider("Verziehung", cfg, "taper", 8, 60, 1, " m", "Auf dieser Länge wird die Fahrbahn breiter"), check("Pfeile", cfg, "arrows"))]),
-    group("Flicken und Schäden", slider("Straßenflicken", cfg, "repairs", 0, 2, 0.05), slider("Größe", cfg, "repairSize", 0.5, 2, 0.05, "×"), slider("Mit Bitumenfuge", cfg, "repairSeam", 0, 1, 0.05, "", "Anteil der Flicken mit dunkler Fuge"), slider("Risse", cfg, "cracks", 0, 2, 0.05), check("Flicken überdecken Linien", cfg, "repairOver"), EL("div", { className: "row" }, button("Neu würfeln", () => { cfg.repairSeed = Math.floor(Math.random() * 1e6); change(); }))),
+    group("Flicken und Schäden", slider("Straßenflicken", cfg, "repairs", 0, 2, 0.05), slider("Größe", cfg, "repairSize", 0.5, 2, 0.05, "×"), slider("Mit Bitumenfuge", cfg, "repairSeam", 0, 1, 0.05, "", "Anteil der Flicken mit dunkler Fuge"), slider("Abnutzung", cfg, "repairWear", 0, 1, 0.05, "", "Alte Flicken sind im Ton näher an der Straße und am Rand ausgefranst"), slider("Risse", cfg, "cracks", 0, 2, 0.05), check("Flicken überdecken Linien", cfg, "repairOver"), EL("div", { className: "row" }, button("Neu würfeln", () => { cfg.repairSeed = Math.floor(Math.random() * 1e6); change(); }))),
     group("Übergänge und Textur",
       slider("Texturabschnitt", cfg, "cell", 6, 40, 1, " m", "Nach so vielen Metern springt der Belag an eine zufällige andere Stelle der Textur, gegen Wiederholung"),
       select("Belag in Rundungen", cfg, "flow", [["auto", "Automatisch (ab 14 m Radius Kurve)"], ["straight", "Gerade weiter"], ["curve", "Folgt der Kurve"]]),

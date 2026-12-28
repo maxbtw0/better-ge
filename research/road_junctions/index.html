@@ -62,7 +62,7 @@ const SURFACES = [
   { name: "Asphalt rötlich", tex: "usMain", road: [0.505, 0.99], repeat: 16 },
   { name: "Asphalt schwarz", tex: "asMain", road: [0.005, 0.49], repeat: 16 },
 ];
-const REPAIR = [0, 6, 6, 5]; // Beläge für Straßenflicken, dunkler Asphalt am häufigsten
+const REPAIR = { fresh: [0, 0, 6], old: [5, 0, 1] }; // Beläge für frische und alte Straßenflicken
 </script>
 <script src="core.js"></script>
 <script src="app.js"></script>

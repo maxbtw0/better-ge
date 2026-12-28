@@ -299,6 +299,28 @@ class Mesh {
     }
     this.add(vs, tris, cut, tol);
   }
+  /** Wie `rows`, lässt aber nur ganze Querreihen und Längslinien weg, die `ss`/`xs` (Lage längs/quer) zwischen ihren
+   *  Nachbarn nicht vermisst. Ergibt ein sauberes Band aus Vierecken. */
+  lattice(rows, ss, xs, cut = null, tol = 0) {
+    if (tol > 0) {
+      const surf = SURFACES[this.surface], lim = [0.03, 0.03, 0.06 / surf.repeat, 0.06 / surf.repeat, 0.14, 0.1].map(x => x * tol);
+      const flat = rows.map(r => r.map(([q, uv, a]) => [q[0], q[1], uv[0], uv[1], spread(a), cut ? clamp(cut.f(q), cut.lo - 1, cut.hi + 1) : 0])); // auch der Verlauf der Schnittlinie zählt
+      const pick = (n, pos, same) => { // längste Schritte, bei denen jede ausgelassene Linie passt
+        const keep = [0];
+        while (keep[keep.length - 1] < n - 1) {
+          const a = keep[keep.length - 1]; let b = a + 1;
+          for (let k = a + 2; k < n; k++) { let ok = true; for (let m = a + 1; m < k && ok; m++) ok = same(a, k, m, (pos[m] - pos[a]) / (pos[k] - pos[a] || 1)); if (!ok) break; b = k; }
+          keep.push(b);
+        }
+        return keep;
+      };
+      const near = (A, B, C, t) => lim.every((l, k) => Math.abs(lerp(A[k], B[k], t) - C[k]) <= l);
+      const cols = pick(xs.length, xs, (a, b, m, t) => flat.every(r => near(r[a], r[b], r[m], t)));
+      const keep = pick(rows.length, ss, (a, b, m, t) => cols.every(j => near(flat[a][j], flat[b][j], flat[m][j], t)));
+      rows = keep.map(i => cols.map(j => rows[i][j]));
+    }
+    this.rows(rows, cut, 0);
+  }
   add(vs, tris, cut, tol) {
     if (cut) tris = slice(vs, tris, cut);
     for (const v of vs) v[4] = spread(v[4]);
@@ -333,6 +355,7 @@ function simplify(vs, tris, tol, surf) {
   T.forEach((t, i) => t.forEach(k => ring[k].add(i)));
   const scale = [surf.repeat / 0.06, (surf.road[1] - surf.road[0]) ? 7 / (surf.road[1] - surf.road[0]) / 0.06 : 1, 1 / 0.16].map(x => x / tol), off = 0.04 * tol;
   const area = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+  const shape = ([a, b, c]) => { const [x, y, z] = [vs[a], vs[b], vs[c]], l = Math.max((x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2, (y[0] - z[0]) ** 2 + (y[1] - z[1]) ** 2, (z[0] - x[0]) ** 2 + (z[1] - x[1]) ** 2); return Math.abs(area(x, y, z)) / l; };
   const near = k => { const n = new Map(); for (const i of ring[k]) for (const x of T[i]) if (x !== k) n.set(x, (n.get(x) || 0) + 1); return n; };
   /** Dreieck unter p oder -1, wenn dort die Abweichung zu groß ist */
   const fits = (p, list) => {
@@ -366,6 +389,9 @@ function simplify(vs, tris, tol, surf) {
         if (!keep.length) continue;
         const next = keep.map(i => T[i].map(k => k === v ? u : k));
         if (keep.some((i, n) => { const o = area(...T[i].map(k => vs[k])), a = area(...next[n].map(k => vs[k])); if (o * a <= 0 || Math.abs(a) < 1e-3) return true; const [x, y, z] = next[n].map(k => vs[k]), l = Math.max(Math.hypot(x[0] - y[0], x[1] - y[1]), Math.hypot(y[0] - z[0], y[1] - z[1]), Math.hypot(z[0] - x[0], z[1] - x[1])); return Math.abs(a) / l < 0.04; })) continue;
+        // Keine spitzeren Dreiecke als nötig
+        const worst = Math.min(...[...ring[v]].map(i => shape(T[i])));
+        if (next.some(t => shape(t) < Math.min(0.12, worst * 0.9))) continue;
         const moved = [v, ...[...keep, ...gone].flatMap(i => pts[i])], to = [];
         if (!moved.every(p => { const n = fits(vs[p], next); to.push(n); return n >= 0; })) continue;
         keep.forEach((i, n) => { T[i] = next[n]; pts[i] = []; ring[u].add(i); });
@@ -376,19 +402,35 @@ function simplify(vs, tris, tol, surf) {
       }
     }
   }
+  // Diagonalen tauschen, wo dadurch gleichmäßigere Dreiecke entstehen
+  for (let pass = 0; pass < 3; pass++) for (let i = 0; i < T.length; i++) for (let k = 0; T[i] && k < 3; k++) {
+    const [a, b, c] = [T[i][k], T[i][(k + 1) % 3], T[i][(k + 2) % 3]];
+    let j = -1; for (const x of ring[a]) if (x !== i && ring[b].has(x)) j = x;
+    if (j < 0) continue;
+    const d = T[j].find(x => x !== a && x !== b), next = [[a, d, c], [d, b, c]], sign = Math.sign(area(vs[a], vs[b], vs[c]));
+    if (next.some(t => area(...t.map(x => vs[x])) * sign <= 1e-4) || Math.min(...next.map(shape)) < Math.min(shape(T[i]), shape(T[j])) * 1.05) continue;
+    const moved = [...pts[i], ...pts[j]], to = moved.map(p => fits(vs[p], next));
+    // Auch die Mitte der alten Kante muss passen
+    const mid = vs[a].map((x, n) => (x + vs[b][n]) / 2);
+    if (to.includes(-1) || fits(mid, next) < 0) continue;
+    for (const x of T[i]) ring[x].delete(i); for (const x of T[j]) ring[x].delete(j);
+    T[i] = next[0]; T[j] = next[1]; pts[i] = moved.filter((_, n) => !to[n]); pts[j] = moved.filter((_, n) => to[n]);
+    for (const x of T[i]) ring[x].add(i); for (const x of T[j]) ring[x].add(j);
+  }
   return T.filter(Boolean);
 }
 
-/** Abschnitte eines Bands zwischen u0 und u1. Jeder beginnt mit einem fleckigen Übergang und liegt über dem vorigen. */
-const RAMP = 3, LOOSE = 1.4;
+/** Abschnitte eines Bands zwischen u0 und u1. Jeder blendet auf RAMP Metern ein und liegt dort über dem vorigen, der mit
+ *  dem Ende des Übergangs aufhört. Die Übergänge laufen gerade quer, ausgefranst werden sie vom Rauschen im Shader. */
+const RAMP = 3;
 function cells(cfg, surf, seed, u0, u1) {
   const P = cfg.cell, at = j => (j + 0.4 * hash(j, seed, 5)) * P, out = [], mid = surf.road[0] + surf.road[1];
-  for (let j = Math.floor(u0 / P) - 2; at(j) - LOOSE < u1; j++) {
-    const a = at(j), end = at(j + 1) + RAMP + LOOSE + 1;
+  for (let j = Math.floor(u0 / P) - 2; at(j) < u1; j++) {
+    const a = at(j), end = at(j + 1) + RAMP;
     if (end < u0) continue;
     const shift = hash(j, seed, 6) * surf.repeat, turn = !surf.dirt && hash(j, seed, 7) < 0.5, flip = !surf.dirt && hash(j, seed, 8) < 0.5;
-    out.push({ a: a - LOOSE, end, first: !out.length, uv: (u, v, rim) => [((turn ? -u : u) + shift) / surf.repeat, flip && !rim ? mid - v : v],
-      on: (u, q) => smooth((u - a + (noise(q, 3.1, seed + 17) - 0.5) * 2 * LOOSE) / RAMP) });
+    out.push({ a, end, first: !out.length, uv: (u, v, rim) => [((turn ? -u : u) + shift) / surf.repeat, flip && !rim ? mid - v : v],
+      on: u => clamp((u - a) / RAMP, 0, 1) });
   }
   return out;
 }
@@ -418,6 +460,16 @@ const uvOf = (surf, along, across) => [along / surf.repeat, across];
 
 /** Linienzug ohne Punkte, die fast auf der Geraden liegen */
 const thin = pts => { const out = [pts[0]]; for (let i = 1; i + 1 < pts.length; i++) { const d = norm(sub(pts[i + 1], out[out.length - 1])), e = sub(pts[i], out[out.length - 1]); if (Math.abs(d[0] * e[1] - d[1] * e[0]) > 0.01) out.push(pts[i]); } out.push(pts[pts.length - 1]); return out; };
+/** Vieleck mit weniger Ecken, höchstens `off` Meter daneben */
+function coarse(poly, off) {
+  const out = [poly[0]];
+  for (let a = 0; a < poly.length - 1;) {
+    let b = a + 1;
+    for (let k = a + 2; k < poly.length; k++) { const d = norm(sub(poly[k], poly[a])); if (poly.slice(a + 1, k).some(q => Math.abs(d[0] * (q[1] - poly[a][1]) - d[1] * (q[0] - poly[a][0])) > off)) break; b = k; }
+    out.push(poly[b]); a = b;
+  }
+  return out;
+}
 /** Zerlegt ein Vieleck in Dreiecke (Ohren abschneiden) */
 function ears(poly) {
   const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]), ids = poly.map((_, i) => i), out = [];
@@ -435,7 +487,7 @@ function ears(poly) {
 
 function build(cfg, detail = cfg.detail) {
   const lay = layout(cfg), dist = rimField(lay.rims), { main, branch, corners, inside } = lay, M = main.path, meshes = [], seams = [];
-  const wob = (q, seed) => (noise(q, 2.4, seed) + 0.5 * noise(q, 0.9, seed + 7) - 0.75) * 2 * cfg.wobble;
+  const wob = (q, seed) => (noise(q, 4, seed) - 0.5) * 3 * cfg.wobble;
   const edge = q => clamp(dist(q) / FADE, 0, 1);
   const stations = (a, b, step = 0.9) => { const n = Math.max(1, Math.ceil((b - a) / step)); return Array.from({ length: n + 1 }, (_, i) => lerp(a, b, i / n)); };
   // Tiefe innerhalb der Hauptstraße, vom Rand der Einmündung aus gezählt
@@ -456,36 +508,38 @@ function build(cfg, detail = cfg.detail) {
   /** Band entlang einer Straße, dazu Streifen für Verbreiterungen. Diese sind am Fahrbahnrand ausgerichtet, damit weder
    *  Texturmaßstab noch Randstreifen sich mit der Breite ändern. */
   const ribbon = (r, surface, a, b, alpha, name, cut) => {
+    // Ab hier liegt die Straße frei, davor bestimmen die Nachbarn die Deckkraft
+    const plain = r.main ? -1e9 : Math.max(0, ...corners.map(c => c.r === r ? c.s : c.t === r ? c.st : 0)) + 0.5;
     if (b - a < 0.2) return;
     const surf = SURFACES[surface], mesh = new Mesh(surface, name), wide = new Mesh(surface, "Verbreiterung");
     const n = Math.max(4, Math.ceil(2 * Math.max(r.base(a), r.base(b)) / 0.75)), w = surf.edge ? surf.edgeWidth : 0;
     const list = cells(cfg, surf, seedOf(r), a, b);
     // Kreis: am Ende läuft wieder der erste Abschnitt ein, so gibt es keine Naht
-    if (r.ring) { const c = list.find(c => c.a <= 0 && c.end > 0); list.push({ a: M.len - RAMP - LOOSE, end: M.len, uv: (u, v, rim) => c.uv(u - M.len, v, rim), on: (u, q) => smooth((u - M.len + RAMP + LOOSE * noise(q, 3.1, 5)) / RAMP) }); }
+    if (r.ring) { const c = list.find(c => c.a <= 0 && c.end > 0); list.push({ a: M.len - RAMP, end: M.len, uv: (u, v, rim) => c.uv(u - M.len, v, rim), on: u => clamp((u - M.len) / RAMP + 1, 0, 1) }); }
     for (const c of list) {
-      const from = Math.max(a, c.a), to = Math.min(b, c.end);
+      for (const [from, to] of [[Math.max(a, c.a), Math.min(b, c.end, plain)], [Math.max(a, c.a, plain), Math.min(b, c.end)]]) {
       if (to - from < 0.05) continue;
-      const st = stations(from, to), bands = st.map(s => crossBands(surf, r.base(s), n)), on = (s, q) => c.first ? 1 : c.on(s, q);
-      for (let k = 0; k < bands[0].length; k++) mesh.rows(st.map((s, i) => bands[i][k].map(([x, v, m]) => {
+      const st = [...new Set([...stations(from, Math.min(to, Math.max(from, c.a + RAMP)), 0.5), ...stations(Math.min(to, Math.max(from, c.a + RAMP)), to)])], bands = st.map(s => crossBands(surf, r.base(s), n)), on = (s, q) => c.first ? 1 : c.on(s, q);
+      for (let k = 0; k < bands[0].length; k++) mesh.lattice(st.map((s, i) => bands[i][k].map(([x, v, m]) => {
         const q = r.path.side(s, r.base(s) - x);
         return [q, c.uv(s, v, k > 0), m * alpha(q, s) * on(s, q)];
-      })), cut, detail);
+      })), st, bands[0][k].map(x => x[0]), cut, detail);
       for (const side of [1, -1]) {
         let run = [];
         const flush = () => {
-          if (run.length > 1) for (const k of surf.edge ? [0, side > 0 ? 1 : 2] : [0]) wide.rows(run.map(s => {
+          if (run.length > 1) for (const k of surf.edge ? [0, side > 0 ? 1 : 2] : [0]) wide.lattice(run.map(s => {
             const h = r.base(s), x = r.ext(s, side), W = x + w + 0.6, B = crossBands(surf, h, n)[k], at = d => { // Bildlage im Abstand d vom Rand
               const o = side > 0 ? d : 2 * h - d; let i = 0; while (i + 2 < B.length && B[i + 1][0] < o) i++;
               const t = clamp((o - B[i][0]) / (B[i + 1][0] - B[i][0] || 1), 0, 1); return [lerp(B[i][1], B[i + 1][1], t), k ? (o < B[0][0] - 1e-6 || o > B[B.length - 1][0] + 1e-6 ? 0 : lerp(B[i][2], B[i + 1][2], t)) : 1]; };
             const cols = k ? [0, FADE, w * 0.55, w] : [0, FADE, ...Array.from({ length: 6 }, (_, j) => lerp(FADE, W - 0.6, (j + 1) / 6)), W];
             return cols.map(d => { const q = r.path.side(s, side * (h + x - d)), [v, m] = at(d); return [q, c.uv(s, v, k > 0), m * alpha(q, s) * on(s, q) * (k ? 1 : smooth((W - d) / 0.6)) * smooth(x / 0.15)]; });
-          }), cut, detail);
+          }), run, k ? [0, 1, 2, 3] : [0, 1, 2, 3, 4, 5, 6, 7, 8], cut, detail);
           run = [];
         };
         for (const s of st) { if (r.ext(s, side) > 0.01) run.push(s); else { if (run.length) run.push(s); flush(); } }
         flush();
       }
-    }
+    } }
     meshes.push(mesh); if (wide.count) meshes.push(wide);
   };
   /** Belag folgt dem Rand der Rundung: Streifen parallel zum Rand, am Ansatz mit denselben UV wie das Band. */
@@ -580,7 +634,7 @@ function build(cfg, detail = cfg.detail) {
     const poly = c.poly.map((q, i) => { if (i >= c.pts.length) return q; const d = norm(sub(c.pts[Math.min(i + 1, c.pts.length - 1)], c.pts[Math.max(i - 1, 0)])); return add(q, left(d), c.side * 0.35); });
     const o = c.t.path.at(c.st), local = poly.map(q => { const e = sub(q, o.p); return [dot(e, o.d), dot(e, left(o.d))]; }), lat = local.map(q => q[1]), mid = (Math.min(...lat) + Math.max(...lat)) / 2;
     const span = Math.max((surf.road[1] - surf.road[0]) * surf.repeat, Math.max(...lat) - Math.min(...lat)) / (surf.road[1] - surf.road[0]) / 0.9;
-    const flat = thin(poly), vs = flat.map(q => { const e = sub(q, o.p); return [...q, dot(e, o.d) / surf.repeat, (surf.road[0] + surf.road[1]) / 2 + (dot(e, left(o.d)) - mid) / span, 1]; });
+    const flat = coarse(poly, 0.12), vs = flat.map(q => { const e = sub(q, o.p); return [...q, dot(e, o.d) / surf.repeat, (surf.road[0] + surf.road[1]) / 2 + (dot(e, left(o.d)) - mid) / span, 1]; });
     mesh.add(vs, ears(flat), null, 0);
     meshes.push(mesh);
   }
@@ -662,17 +716,20 @@ function repairs(cfg, lay, ends, detail, seams) {
     const metres = Math.max(0, stop - start), count = Math.round(cfg.repairs * metres / 9);
     for (let k = 0, done = 0; k < count * 6 && done < count; k++) {
       const kind = rnd(0, 1), h = r.base(0), s = rnd(start, stop), size = cfg.repairSize;
-      // Rechteck in der Fahrspur, langer Streifen am Rand (Leitungsgraben), Querung über eine Spur
-      const [w, l, lat] = kind < 0.6 ? [rnd(0.8, 2.4) * size, rnd(1.2, 5) * size, rnd(-h, h)] : kind < 0.85 ? [rnd(0.6, 1.1) * size, rnd(7, 18) * size, (rnd(0, 1) < 0.5 ? -1 : 1) * (h - rnd(0.7, 1.2) * size)] : [h * rnd(0.85, 1) - 0.3, rnd(0.6, 1.3) * size, (rnd(0, 1) < 0.5 ? -0.5 : 0.5) * h];
-      const pick = rnd(0, 1), tar = rnd(0, 1) < cfg.repairSeam, off = rnd(0, 16), skew = rnd(-0.06, 0.06) * Math.min(1, 3 / l);
+      // Wie auf deutschen Landstraßen: Rechteck in der Rollspur, Streifen am Fahrbahnrand, halbe Fahrbahn. Immer parallel zur Straße
+      const lane = (rnd(0, 1) < 0.5 ? -1 : 1) * h / 2;
+      const [w, l, lat] = kind < 0.55 ? [rnd(1, 1.8) * size, rnd(2, 5.5) * size, lane + rnd(-0.5, 0.5)] : kind < 0.8 ? [rnd(0.7, 1.2) * size, rnd(6, 16) * size, Math.sign(lane) * (h - 0.45 - 0.6 * size)] : [h - 0.55, rnd(2.5, 7) * size, lane];
+      const pick = rnd(0, 1), tar = rnd(0, 1) < cfg.repairSeam, off = rnd(0, 16), worn = rnd(0, 1) * cfg.repairWear;
       if (!place(w, l, s, lat)) continue;
       done++;
-      const options = REPAIR.filter(i => i !== surfaceAt(s)), surface = options[Math.floor(pick * options.length)], f = SURFACES[surface], mesh = new Mesh(surface, "Ausbesserung");
+      const options = (worn > 0.35 ? REPAIR.old : REPAIR.fresh).filter(i => i !== surfaceAt(s)), surface = options[Math.floor(pick * options.length)], f = SURFACES[surface], mesh = new Mesh(surface, "Ausbesserung");
       const n = Math.max(1, Math.ceil(l / 1.5)), mid = (f.road[0] + f.road[1]) / 2, dv = Math.min(0.42 * (f.road[1] - f.road[0]), w / 2 / f.repeat);
-      const at = (x, y) => r.path.side(s + l * (x - 0.5) + y * skew * w, lat + y * w / 2 + skew * l * (x - 0.5) * 0.3);
-      mesh.rows(Array.from({ length: n + 1 }, (_, i) => [-1, 1].map(y => [at(i / n, y), [(off + l * i / n) / f.repeat, mid + y * dv], 1])), null, detail);
+      const at = (x, y) => r.path.side(s + l * (x - 0.5), lat + y * w / 2);
+      // Alte Flicken sind im Ton näher an der Straße und am Rand ausgefranst; mit Fuge ist der Rand geschlossen
+      const fray = tar ? 0.02 : 0.04 + 0.12 * worn, inner = 1 - 0.1 * worn, long = [0, fray / l, ...Array.from({ length: n - 1 }, (_, i) => (i + 1) / n), 1 - fray / l, 1], wide = [-1, -1 + 2 * fray / w, 1 - 2 * fray / w, 1];
+      mesh.lattice(long.map((x, i) => wide.map((y, j) => [at(x, y), [(off + l * x) / f.repeat, mid + y * dv], tar ? inner : i % (long.length - 1) && j % 3 ? inner : 0])), long, wide, null, detail);
       fills.push(mesh);
-      if (tar) { const side = y => thin(Array.from({ length: n + 1 }, (_, i) => at(i / n, y))); seam(side(1)); seam(side(-1)); for (const x of [0, 1]) seam([at(x, 1), at(x, -1)]); }
+      if (tar) { const side = y => thin(Array.from({ length: n + 1 }, (_, i) => at(i / n, y))); seam(side(1), 0.09); seam(side(-1), 0.09); for (const x of [0, 1]) seam([at(x, 1), at(x, -1)], 0.09); }
     }
     // Risse: Ausschnitt mit Netzrissen aus roadDecals
     for (let k = 0, n = Math.round(cfg.cracks * metres / 6); k < n; k++) {
@@ -820,16 +877,19 @@ function turnLanes(cfg, lay, t, { tri, along, visible, W }) {
   if (t.left) lanes.push([() => 0, [false, true, false]]);
   if (t.right) lanes.push([s => side * (r.base(s) + mid(s) + cfg.laneWidth / 2 - 0.1), [false, false, true]]);
   for (const [lat, kinds] of lanes) for (const d of t.open - first > 18 ? [first + 3, first + 3 + Math.min(18, t.open - first - 9)] : [first + 2]) arrow(d, lat, kinds);
-  /** Pfeil von 5 m Länge, Spitze zur Kreuzung. `side` liegt in Fahrtrichtung rechts (bei Linksverkehr links). */
+  /** Pfeil von 5 m Länge nach Zeichen 297: gebogener Schaft, langgezogene Spitze. `side` liegt in Fahrtrichtung rechts (bei
+   *  Linksverkehr links). */
   function arrow(d, lat, [ahead, inner, outer]) {
     const p = (f, x) => r.path.side(S(d + 5 - f), lat(S(d + 5 - f)) + side * x), T = (...q) => { for (let k = 1; k + 1 < q.length; k++) tri.push(p(...q[0]), p(...q[k]), p(...q[k + 1])); };
-    const top = ahead ? 3.3 : 2.9;
-    T([0, -0.08], [0, 0.08], [top, 0.08], [top, -0.08]);
-    if (ahead) T([3.3, -0.35], [3.3, 0.35], [5, 0]);
+    const w = 0.1, bend = ahead ? 1.5 : 2.7;
+    T([0, -w], [0, w], [ahead ? 3.2 : bend, w], [ahead ? 3.2 : bend, -w]);
+    if (ahead) T([3.1, -0.36], [3.2, 0], [3.1, 0.36], [5, 0]);
     for (const [on, k] of [[inner, -1], [outer, 1]]) if (on) {
-      const f = ahead ? 1.6 : 2.6;
-      T([f, 0], [f + 0.5, 0], [f + 1.1, 0.55 * k], [f + 0.75, 0.75 * k]);
-      T([f + 1.35, 0.3 * k], [f + 0.35, 0.95 * k], [f + 1.75, 1.15 * k]);
+      // Schaft läuft im Bogen zur Seite; quer zur Fahrtrichtung ist er breiter, weil die Zeichen in der Länge gestreckt sind
+      const edge = (from, x0, to) => Array.from({ length: 6 }, (_, i) => { const t = i / 5, u = 1 - t; return [u * u * from + 2 * u * t * to + t * t * to, (u * u * x0 + 2 * u * t * x0 + t * t * 0.4) * k]; });
+      const out = edge(bend, -w, bend + 1.45), inn = edge(bend, w, bend + 0.95);
+      for (let i = 0; i < 5; i++) T(out[i], out[i + 1], inn[i + 1], inn[i]);
+      T([bend + 0.45, 0.4 * k], [bend + 2.2, 0.36 * k], [bend + 1.45, 0.88 * k]);
     }
   }
 }

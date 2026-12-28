@@ -1,7 +1,7 @@
 // node research/road_junctions/check.js [Anzahl] [Teil/Teile] – baut viele Kreuzungen und prüft: keine NaN, keine Lücke im Belag, UV-Dehnung im Rahmen.
 const fs = require("fs"), path = require("path");
 global.SURFACES = new Function(fs.readFileSync(path.join(__dirname, "index.html"), "utf8").match(/const SURFACES = [\s\S]*?\];/)[0] + "return SURFACES;")();
-global.REPAIR = [0, 6];
+global.REPAIR = { fresh: [0, 6], old: [5, 0, 1] };
 const core = new Function("SURFACES", fs.readFileSync(path.join(__dirname, "core.js"), "utf8") + "return {build,layout};")(SURFACES);
 const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const { PRESETS, BASE, newArm, DIRT, LIGHT } = new Function(app.slice(app.indexOf("const newArm"), app.indexOf("let cfg")) + "return {PRESETS,BASE,newArm,DIRT,LIGHT};")();
