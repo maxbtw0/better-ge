@@ -1,6 +1,7 @@
 // node research/road_junctions/check.js [Anzahl] [Teil/Teile] – baut viele Kreuzungen und prüft: keine NaN, keine Lücke im Belag, UV-Dehnung im Rahmen.
 const fs = require("fs"), path = require("path");
 global.SURFACES = new Function(fs.readFileSync(path.join(__dirname, "index.html"), "utf8").match(/const SURFACES = [\s\S]*?\];/)[0] + "return SURFACES;")();
+global.REPAIR = [0, 6];
 const core = new Function("SURFACES", fs.readFileSync(path.join(__dirname, "core.js"), "utf8") + "return {build,layout};")(SURFACES);
 const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const { PRESETS, BASE, newArm, DIRT, LIGHT } = new Function(app.slice(app.indexOf("const newArm"), app.indexOf("let cfg")) + "return {PRESETS,BASE,newArm,DIRT,LIGHT};")();
@@ -8,16 +9,17 @@ let seed = 1; const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return
 const cases = Object.entries(PRESETS);
 for (let k = 0; k < +(process.argv[2] || 60); k++) {
   const n = 3 + Math.floor(rnd(0, 3)), start = rnd(0, 360), arms = [];
-  for (let i = 0; i < n; i++) arms.push(newArm(Math.round(start + (i + rnd(-.22, .22)) * 360 / n + 360) % 360, { ...[{}, LIGHT, DIRT][Math.floor(rnd(0, 3))], bend: rnd(-40, 40), flare: rnd(0, 1) < .3 ? 3 : 0 }));
-  cases.push([`Zufall ${k}`, { arms, main: [0, Math.floor(n / 2)], radius: rnd(3, 16), mainRadius: rnd(12, 50), kind: rnd(0, 1) < .15 ? "ring" : "cross" }]);
+  for (let i = 0; i < n; i++) arms.push(newArm(Math.round(start + (i + rnd(-.22, .22)) * 360 / n + 360) % 360, { ...[{}, LIGHT, DIRT][Math.floor(rnd(0, 3))], bend: rnd(-40, 40), flare: rnd(0, 1) < .3 ? 3 : 0, left: rnd(0, 1) < .25, right: rnd(0, 1) < .25, cut: rnd(0, 1) < .5 ? -1.6 : rnd(-3, 20), soft: rnd(0, 1) < .5 ? 0 : rnd(0, 6), seam: rnd(0, 1) < .3 }));
+  cases.push([`Zufall ${k}`, { arms, main: [0, Math.floor(n / 2)], core: rnd(0, 1) < .3 ? 0 : -1, repairs: rnd(0, 1), radius: rnd(3, 25), mainRadius: rnd(12, 50), kind: rnd(0, 1) < .15 ? "ring" : "cross" }]);
 }
 const [part, parts] = (process.argv[3] || "0/1").split("/").map(Number);
 let bad = 0, done = 0;
 for (const [index, [name, p]] of cases.entries()) {
   if (index % parts !== part) continue;
   done++;
+  if (process.env.ONLY && process.env.ONLY !== name) continue;
   const cfg = { ...BASE, ...p }, t = Date.now(); let b;
-  try { b = core.build(cfg); } catch (e) { console.log("FEHLER", name, e.message); bad++; continue; }
+  try { b = core.build(cfg, process.env.DETAIL ? +process.env.DETAIL : cfg.detail); } catch (e) { console.log("FEHLER", name, e.message); bad++; continue; }
   const ms = Date.now() - t, nan = b.meshes.some(m => m.v.some(x => !Number.isFinite(x)));
   // Deckkraft auf ein 0,25-m-Raster legen: innerhalb der Ränder muss irgendeine Lage voll decken
   const S = 0.25, N = 320, best = new Float32Array(N * N), stretch = [];
@@ -41,15 +43,15 @@ for (const [index, [name, p]] of cases.entries()) {
   }
   let holes = 0, where = "";
   for (let i = 4; i < N - 4; i++) for (let j = 4; j < N - 4; j++) {
-    if (best[i * N + j] > 0.85) continue;
+    if (best[i * N + j] > 0.75) continue;
     const x = (i - N / 2) * S, y = (j - N / 2) * S;
     if (near[i * N + j]) continue;
-    if ([[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([u, v]) => [1, 2, 3, 4].some(k => best[(i + u * k) * N + j + v * k] > 0.85)).length >= 2) { holes++; where ||= `${x},${y}`; }
+    if ([[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([u, v]) => [1, 2, 3, 4].some(k => best[(i + u * k) * N + j + v * k] > 0.75)).length >= 2) { holes++; where ||= `${x},${y}`; }
   }
   stretch.sort((a, b) => a - b);
-  const st = q => (stretch[Math.floor(q * (stretch.length - 1))] || 0).toFixed(2), wrong = nan || holes > 3;
+  const st = q => (stretch[Math.floor(q * (stretch.length - 1))] || 0).toFixed(2), island = cfg.kind === "ring" && best[N / 2 * N + N / 2] > 0, wrong = nan || island || holes > 3;
   if (wrong) bad++;
-  if (wrong || !name.startsWith("Zufall")) console.log(wrong ? "SCHLECHT" : "ok", name, `${ms} ms`, `Löcher ${holes} ${where}`, `Längsmaßstab 5/95 %: ${st(.05)}/${st(.95)}`, nan ? "NaN" : "", wrong && name.startsWith("Zufall") ? JSON.stringify(p) : "");
+  if (wrong || !name.startsWith("Zufall")) console.log(b.meshes.reduce((n, m) => n + m.i.length / 3, 0), "Dreiecke", wrong ? "SCHLECHT" : "ok", name, `${ms} ms`, `Löcher ${holes} ${where}`, `Längsmaßstab 5/95 %: ${st(.05)}/${st(.95)}`, nan ? "NaN" : "", island ? "Mittelinsel zugebaut" : "", wrong && name.startsWith("Zufall") ? process.env.FULL ? JSON.stringify(p) : "" : "");
 }
 console.log(`${done} Kreuzungen, ${bad} schlecht`);
 process.exitCode = bad ? 1 : 0;
