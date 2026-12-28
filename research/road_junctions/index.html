@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Kreuzungsdemo – Road Toolkit</title>
+<style>
+:root{--bg:#1c1e21;--panel:#26292d;--field:#33373c;--line:#3b4046;--text:#e4e6e8;--dim:#9ba2a9;--accent:#7fb241}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;background:var(--bg);color:var(--text);font:13px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+aside{width:360px;flex:none;overflow-y:auto;background:var(--panel);border-right:1px solid var(--line);padding:12px}
+h1{font-size:15px;margin:0 0 10px;font-weight:600}
+details{border-top:1px solid var(--line);padding:8px 0}
+summary{cursor:pointer;font-weight:600;padding:2px 0}
+.f{display:grid;grid-template-columns:128px 1fr 48px;gap:8px;align-items:center;min-height:26px}
+.f>span{color:var(--dim)}
+.f select{grid-column:2/4}
+.f output{text-align:right;font-variant-numeric:tabular-nums}
+.c{display:flex;gap:8px;align-items:center;min-height:26px}
+select,button{background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 8px;font:inherit;width:100%}
+button{cursor:pointer}button:hover{border-color:var(--dim)}
+button.on{background:var(--accent);color:#10160a;border-color:var(--accent)}
+input[type=range]{width:100%;accent-color:var(--accent)}
+input[type=checkbox]{accent-color:var(--accent);margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0}
+.row{display:flex;gap:6px;margin:6px 0}
+.arm{background:#2c3034;border-radius:6px;padding:4px 10px 8px;margin:8px 0}
+.arm .head{display:flex;justify-content:space-between;align-items:center;margin:4px 0}
+.arm .head button{width:auto;padding:1px 8px}
+main{position:relative;flex:1;min-width:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#over{pointer-events:none}
+#top{position:absolute;top:12px;left:12px;display:flex;gap:6px}
+#top button{width:auto}#top button:not(.on){background:#26292de8}
+#info{position:absolute;left:12px;bottom:12px;background:#26292de8;padding:5px 10px;border-radius:4px;color:var(--dim)}
+#bar{position:absolute;top:0;bottom:0;width:14px;margin-left:-7px;cursor:ew-resize;touch-action:none}
+#bar::before{content:"";position:absolute;left:6px;width:2px;top:0;bottom:0;background:#fff}
+#bar b{position:absolute;top:56px;white-space:nowrap;background:#000a;padding:2px 8px;border-radius:3px;font-weight:600}
+#bar .l{right:14px}#bar .r{left:14px}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Kreuzungsdemo</h1>
+  <div id="ui"></div>
+</aside>
+<main>
+  <canvas id="gl"></canvas><canvas id="over"></canvas>
+  <div id="bar"><b class="l">Bisher</b><b class="r">Neu</b></div>
+  <div id="top"></div>
+  <div id="info"></div>
+</main>
+<script src="textures.js"></script>
+<script>
+// Beläge wie `roads::builtin_surfaces`
+const SURFACES = [
+  { name: "Asphalt dunkel", tex: "usMain", road: [0.005, 0.49], repeat: 16 },
+  { name: "Asphalt hell", tex: "euRoads", road: [0, 0.54], edge: [0.62, 0.54], edgeWidth: 0.8, repeat: 15 },
+  { name: "Feldweg Erde", tex: "euDirt", road: [0, 1], repeat: 14, dirt: true },
+  { name: "Feldweg Grasnarbe", tex: "usDirt", road: [0, 1], repeat: 14, dirt: true, centred: true },
+  { name: "Schotterweg", tex: "usGravel", road: [0, 1], repeat: 14, dirt: true },
+  { name: "Asphalt rötlich", tex: "usMain", road: [0.505, 0.99], repeat: 16 },
+];
+</script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
