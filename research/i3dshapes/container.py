@@ -36,7 +36,11 @@ def read_header(raw: bytes):
 
 
 def load(path: str) -> ShapesFile:
-    raw = open(path, "rb").read()
+    with open(path, "rb") as f:
+        return loads(f.read())
+
+
+def loads(raw: bytes) -> ShapesFile:
     version, seed = read_header(raw)
     if version < 4:
         raise NotImplementedError("big-endian versions 2/3 not supported")
