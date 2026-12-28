@@ -174,7 +174,7 @@ impl DecalGpu {
         self.lod_tex = Some((tex, n));
     }
 
-    /// Ersetzt alle Decals (Zeichenreihenfolge: `layer`, dann `height` aufsteigend, sonst Reihenfolge der Liste).
+    /// Ersetzt alle Decals (Zeichenreihenfolge wie im GE: `height` aufsteigend, bei gleicher Höhe `layer`, sonst Reihenfolge der Liste).
     pub fn set_decals(&mut self, device: &wgpu::Device, terrain: Option<&TerrainData>, decals: &[TerrainDecal]) {
         self.ranges.clear();
         self.draws.clear();
@@ -212,7 +212,7 @@ impl DecalGpu {
 
     fn sort_ranges(&mut self) {
         self.ranges.sort_unstable_by(|a, b| {
-            a.layer.cmp(&b.layer).then(a.height.total_cmp(&b.height)).then(a.order.cmp(&b.order)).then(a.slot.cmp(&b.slot))
+            a.height.total_cmp(&b.height).then(a.layer.cmp(&b.layer)).then(a.order.cmp(&b.order)).then(a.slot.cmp(&b.slot))
         });
     }
 

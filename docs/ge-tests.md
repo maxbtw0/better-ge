@@ -676,3 +676,13 @@ alten Straße, Abbiegestreifen, fünf Arme, großer Radius, Kreisverkehr.
 Ergebnis 1 (2026-12-28, GE 10.0.14): Belag und Dreck flimmerten, Linien lagen auf dem Dreck. Ursache: Der GE ordnet nach Höhe,
 nicht nach `decalLayer`. Lagen gestaffelt, danach im GE fotografiert (`research/ge_shot.py`): Reihenfolge stimmt, keine Streifen ✅.
 Offen: Fragen 1 (Konsole vollständig) und 4 (Spiel).
+
+## T30 – AI-Verkehr im Kreis (offen, im Spiel)
+
+`cargo run --release -p scene --example make_t30` erzeugt `tests/T30_traffic/FS25_betterGE_trafficTest/` (mapUS als Mod-Map, Verkehrs-
+Splines des Basegames entfernt): Rundkurs 260 × 190 m, zwei Querstraßen, Kreisverkehr, vier Einmündungen mit Abbiegestreifen, 106
+Splines ohne offenes Ende. Ordner in den Mod-Ordner kopieren, neue Karriere, der Start liegt neben dem Kreisverkehr. Im GE geladen: kein
+Fehler im Log ✅.
+1. Startet die Map, `log.txt` ohne Fehler zu Mod oder Verkehr?
+2. Fahren Autos dauerhaft, ohne zu verschwinden oder sich zu stauen?
+3. Nutzen sie Kreisverkehr und Abbiegestreifen, bleiben sie auf der Fahrbahn?

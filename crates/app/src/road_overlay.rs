@@ -411,6 +411,9 @@ impl RoadViewState {
             _ => None,
         };
         let snapped = hit.filter(|_| !free).and_then(|p| self.snap(&o.map, p, d.extend.map(|e| e.0)));
+        // Zurück am ersten Punkt: Rundkurs
+        let closing = d.points.first().copied().filter(|a| d.extend.is_none() && !free && d.points.len() > 2 && hit.is_some_and(|p| Vec2::new(p.x - a.x, p.z - a.z).length() < END_SNAP));
+        let snapped = closing.or(snapped);
         d.snapped = snapped.is_some();
         d.hover = snapped.or(hit);
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -428,7 +431,10 @@ impl RoadViewState {
         } else if resp.clicked() {
             match d.hover {
                 // Ein Doppelklick beginnt mit einem einfachen Klick auf dieselbe Stelle
-                Some(p) if d.points.last().is_none_or(|l| l.distance(p) > 0.3) => d.points.push(p),
+                Some(p) if d.points.last().is_none_or(|l| l.distance(p) > 0.3) => {
+                    d.points.push(p);
+                    finish |= closing.is_some();
+                }
                 None if o.terrain.is_none() => tracing::warn!("{}", t!("Draw road: no terrain loaded")),
                 _ => {}
             }

@@ -28,13 +28,15 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   und Linien der Straßen beginnen erst am Rand der Kreuzung. Was oben liegt, entscheidet im GE
   die Höhe der Meshes (Hinweis des Nutzers, in T29 geprüft): Straße am Boden, Kreuzungslagen ab 0,5 m, Flicken, Fugen und Linien
   um 5,4 m, Dreck ab 6,4 m (`build.rs`, `lift`); jede Lage liegt 4 cm über der vorigen (`pave::STEP`). Befahren wird das Gelände, die
-  Belag-Meshes haben keine Kollision. `decalLayer` steigt gleich mit, danach sortiert Better GE. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
+  Belag-Meshes haben keine Kollision. `decalLayer` steigt gleich mit. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
 - **Belag der Kreuzung** (`pave.rs`, `ways.rs`, seit 2026-12-28, Vorlage: 2D-Demo `research/road_junctions/`): Jede Zufahrt ist
   eine eigene Lage mit weichem, unregelmäßigem Rand (Vertex-Alpha), nichts wird gespiegelt oder gestaucht. Der Belag wechselt
   alle 11 m auf einen zufälligen Texturabschnitt, auch auf freier Strecke. Einstellbar: eigener Belag der Kreuzung, Beginn, Übergang
   und Fuge je Zufahrt, eigener Eckradius, Breite und Verziehung der Abbiegestreifen. Loser Belag (Feldweg, Schotter) liegt als
   Dreck über den Linien; die Randlinie der Hauptstraße endet davor oder läuft auf Wunsch darunter durch (`ArmSettings.line`).
 - **Flicken und Risse** (`wear.rs`): je Straße (`Road.wear`), Teile `patches` und `seams`, nur auf festem, altem Belag.
+- **Rundkurs:** Klick auf den ersten Punkt schließt die Straße (`create_road`: Ende auf dem Anfang). Verkehr fährt nur im Kreis
+  (Angabe des Nutzers). Der Anfang der Spline wandert von Kreuzungen weg (`move_loop_starts`), weil dort alle Längen beginnen.
 - **AI-Verkehr:** Abbiegespuren folgen der Verziehung ihres Streifens; ein Test prüft, dass jede Spur auf dem Belag liegt.
 - **Mittelinsel:** gepflastert oder frei (`Junction.island`). Frei heißt: kein Mesh, und „Generieren“ lässt Gelände,
   Foliage und Boden dort in Ruhe. Nur ein Streifen am Rand läuft an die Fahrbahn an. Straßenhöhen kommen dort aus
@@ -53,5 +55,5 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   Lizenz zur Weitergabe, deshalb liegt es weder im Repo noch im Installer. Modelle sind je Abschnitt austauschbar.
 
 ## Offen
-- GE-/Spieltest T20 und T29 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
+- GE-/Spieltest T20, T29 und T30 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
 - Brücken und Tunnel.

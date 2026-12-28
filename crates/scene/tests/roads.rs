@@ -1584,3 +1584,46 @@ fn overlapping_decals_are_stacked_by_height() {
         assert!(bad.len() <= 4, "{name}: {} Stellen, z. B. {:#?}", bad.len(), &bad[..bad.len().min(6)]);
     }
 }
+
+/// Wunsch des Nutzers: Verkehr fährt nur im Kreis. Eine Straße, die an ihrem Anfang endet, ist geschlossen, und mit
+/// Querstraßen und Kreisel darin führt jede Spur weiter.
+#[test]
+fn closed_road_makes_endless_traffic() {
+    let main = traffic_road(RoadKind::Main);
+    let ring: Vec<[f32; 2]> = (0..=12).map(|k| Vec2::from_angle(k as f32 / 12.0 * std::f32::consts::TAU) * Vec2::new(130.0, 95.0)).map(|p| p.to_array()).collect();
+    for inner in [false, true] {
+        for left in [false, true] {
+            let (_, mut map) = make_map("loop");
+            let node = map.create_road(&line(&ring), &main).unwrap();
+            let s = map.spline(node).unwrap();
+            assert!(s.is_closed() && s.points.len() == 12, "{} Punkte", s.points.len());
+            if inner {
+                map.create_road(&line(&[[-129.0, 0.0], [-40.0, 0.0], [40.0, 0.0], [129.0, 0.0]]), &main).unwrap();
+                map.create_road(&line(&[[0.0, -94.0], [0.0, -40.0], [0.0, 40.0], [0.0, 94.0]]), &main).unwrap();
+            }
+            let mut net = map.road_network();
+            net.left_hand_traffic = left;
+            let found = map.road_junctions();
+            assert_eq!(found.len(), if inner { 5 } else { 0 });
+            for j in &found {
+                let mut s = j.settings.clone();
+                if j.pos.length() < 5.0 {
+                    s.kind = JunctionKind::Roundabout;
+                }
+                for a in &j.arms {
+                    s.set_arm(ArmSettings { left: true, right: true, length: 20.0, ..s.arm(a.road_id, a.out > 0.0) });
+                }
+                net.set_junction(s);
+            }
+            map.set_road_network(&net).unwrap();
+            map.generate_roads(None, false).unwrap();
+            check_traffic(&map, 0);
+            // Auch rückwärts: Jede Spur hat einen Zulauf
+            let l = lanes(&map);
+            assert!(!l.is_empty() && l.values().all(|p| l.values().any(|q| q.last() == p.first())));
+            let all = layers(&map);
+            let hole = (0..720).map(|k| Vec2::from_angle(k as f32 / 720.0 * std::f32::consts::TAU)).filter_map(|d| l.values().flatten().map(|p| Vec2::new(p.x, p.z)).min_by(|a, b| a.angle_to(d).abs().total_cmp(&b.angle_to(d).abs()))).find(|&p| clear(&all, p) > 0.5);
+            assert_eq!(hole, None, "Loch im Belag");
+        }
+    }
+}

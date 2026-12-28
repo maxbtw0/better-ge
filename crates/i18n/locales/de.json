@@ -693,7 +693,7 @@
  "Click: choose · double-click: fly to": "Klick: wählen · Doppelklick: hinfliegen",
  "Click: open file\n{}": "Klick: Datei öffnen\n{}",
  "Click: place selection here · {} cancels": "Klicken: Auswahl hierhin setzen · {} bricht ab",
- "Click: point · double-click or {}: finish · {}: remove last point · {}: cancel · Shift: do not snap": "Klick: Punkt · Doppelklick oder {}: fertig · {}: letzter Punkt weg · {}: abbrechen · Shift: nicht einrasten",
+ "Click: point · on the first point: closed circuit · double-click or {}: finish · {}: remove last point · {}: cancel · Shift: do not snap": "Klick: Punkt · auf den ersten Punkt: Rundkurs · Doppelklick oder {}: fertig · {}: letzter Punkt weg · {}: abbrechen · Shift: nicht einrasten",
  "Click: select · double-click: fly to": "Klick: auswählen · Doppelklick: hinfliegen",
  "Click: select · {modifier}+click: add · double-click: fly to": "Klick: auswählen · {modifier}+Klick: hinzufügen · Doppelklick: hinfliegen",
  "Clicking the curve selects the spline.": "Klick auf die Kurve wählt die Spline.",

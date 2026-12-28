@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use glam::{Vec2, Vec3};
 
 use super::layout::{lane_offset, JunctionInfo, Layout, MedianUse, Plan, Turn, Widening, SIGN};
-use super::mesh::{point, spans, Cut};
+use super::mesh::{point, spans, Cut, Span};
 
 pub(crate) struct Lane {
     pub name: String,
@@ -75,9 +75,17 @@ impl Traffic {
         let mut joint_in: HashMap<Key, usize> = HashMap::new();
         let mut joint_out: HashMap<Key, usize> = HashMap::new();
         let mut splits = Vec::new();
+        // Rundkurs: Spur am Ende und am Anfang der Spline, je Fahrtrichtung
+        let mut loops: HashMap<(usize, bool), [Option<usize>; 2]> = HashMap::new();
         for (i, p) in layout.plans.iter().enumerate().filter(|(_, p)| p.road.traffic) {
             let joint = |s: f32| p.nodes.iter().copied().find(|&(n, a)| layout.junctions[n].is_joint() && (layout.junctions[n].arms[a].s - s).abs() < 0.01);
-            for (k, span) in spans(p, &layout.junctions, Cut::Lanes).iter().enumerate() {
+            let mut parts = spans(p, &layout.junctions, Cut::Lanes);
+            if p.path.closed && parts.len() == 1 {
+                // Ohne Kreuzung zwei Hälften, damit keine Spur in sich selbst mündet
+                let (a, b) = (parts[0].a, parts[0].b);
+                parts = vec![Span { a, b: (a + b) * 0.5, ends: [None; 2] }, Span { a: (a + b) * 0.5, b, ends: [None; 2] }];
+            }
+            for (k, span) in parts.iter().enumerate() {
                 for toward in [1.0f32, -1.0] {
                     if toward < 0.0 && p.road.one_way {
                         continue;
@@ -121,6 +129,16 @@ impl Traffic {
                         }
                         splits.push((format!("split_{base}"), group));
                     }
+                    if p.path.closed {
+                        let edge = |s: f32| s < 0.01 || s > p.path.len() - 0.01;
+                        let l = loops.entry((i, toward > 0.0)).or_default();
+                        if end.is_none() && edge(to) {
+                            l[0] = Some(out.lanes.len() - 1);
+                        }
+                        if start.is_none() && edge(from) {
+                            l[1] = Some(first);
+                        }
+                    }
                     if let Some(key) = end {
                         arrive.insert(key, approach);
                     } else if let Some(key) = joint(to) {
@@ -132,6 +150,12 @@ impl Traffic {
                         joint_out.insert(key, first);
                     }
                 }
+            }
+        }
+        for l in loops.values() {
+            if let [Some(x), Some(y)] = *l {
+                let p = *out.lanes[x].points.last().unwrap();
+                out.lanes[y].points[0] = p;
             }
         }
         for (n, j) in layout.junctions.iter().enumerate() {

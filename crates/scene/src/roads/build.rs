@@ -35,6 +35,10 @@ const SPLINES_GROUP: &str = "splines";
 const TRAFFIC_ONCREATE: &str = "TrafficSystem.onCreate";
 /// Wie `MapToolkitAI.DEFAULT_TRAFFIC_XML_FILE` sinngemäß: Verkehr der Basegame-Map.
 const TRAFFIC_XML: &str = "$data/maps/mapUS/config/trafficSystem.xml";
+/// Liegen Anfang und Ende einer neuen Straße näher beieinander, ist sie ein Rundkurs (m).
+pub const LOOP_GAP: f32 = 1.0;
+/// So viel Platz braucht der Anfang eines Rundkurses zur nächsten Kreuzung (m): Abbiegestreifen samt Verziehung.
+const LOOP_ROOM: f32 = 90.0;
 /// Namensanfang erzeugter Verkehrs-Splines und -Gruppen.
 const TRAFFIC_PREFIX: &str = "roadToolkit_";
 
@@ -306,11 +310,14 @@ impl MapDocument {
         })
     }
 
-    /// Neue Generierungs-Spline durch `points` (Welt). Ein Undo-Schritt; wählt sie aus.
+    /// Neue Generierungs-Spline durch `points` (Welt). Ein Undo-Schritt; wählt sie aus. Endet sie an ihrem Anfang, wird sie
+    /// geschlossen (Rundkurs).
     pub fn create_road(&mut self, points: &[Vec3], road: &Road) -> Result<NodeId> {
         if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
             return Err(SceneError::Invalid(t!("A road needs at least two points").into()));
         }
+        let closed = points.len() > 3 && points[0].distance(points[points.len() - 1]) < LOOP_GAP;
+        let points = if closed { &points[..points.len() - 1] } else { points };
         let node = self.with_transaction(t!("Create road"), |m| {
             let root = m.ensure_roads_root()?;
             let group = match m.child_named(root, SPLINES_GROUP) {
@@ -323,24 +330,68 @@ impl MapDocument {
             let name = (1..).map(|i| format!("road{i:02}")).find(|n| !taken.contains(n)).expect("endlos");
             let inverse = m.world_matrix(group).unwrap_or_default().inverse();
             let local: Vec<Vec3> = points.iter().map(|&p| inverse.transform_point3(p)).collect();
-            let cvs = cvs_from_edit_points(false, &local);
-            let shape = m.add_spline(&format!("{name}Shape"), &cvs);
+            let cvs = cvs_from_edit_points(closed, &local);
+            let shape = m.add_spline(&format!("{name}Shape"), &cvs, closed);
             let node = m.create_spline_node(&name, group, shape, true)?;
             m.set_road(node, &Road { id, ..road.clone() })?;
+            m.move_loop_starts()?;
             Ok::<_, SceneError>(node)
         })?;
         self.selection.set([node]);
         Ok(node)
     }
 
-    fn add_spline(&mut self, name: &str, cvs: &[Vec3]) -> u32 {
+    /// Rundkurse: Liegt der Anfang der Spline an einer Kreuzung, wandert er auf den Punkt, der von allen am weitesten weg ist.
+    /// Alle Längen zählen ab dort, eine Kreuzung darf ihn nicht überdecken. Form und Abschnitte der Straße bleiben.
+    fn move_loop_starts(&mut self) -> Result<()> {
+        let roads = self.roads();
+        let paths: Vec<Option<Path>> = roads.iter().map(|r| self.road_path(r.node).filter(|p| p.closed)).collect();
+        if paths.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let junctions = self.road_junctions();
+        for (r, path) in roads.iter().zip(&paths) {
+            let (Some(path), Some(s)) = (path, self.spline(r.node).cloned()) else { continue };
+            // Nur hier gehört zu jedem Edit Point genau ein Kontrollpunkt
+            let n = s.points.len();
+            if n < 3 || !matches!(s.kind, SplineKind::Cubic | SplineKind::Linear) {
+                continue;
+            }
+            let at: Vec<f32> = junctions.iter().flat_map(|j| &j.arms).filter(|a| a.road_id == r.road.id).map(|a| a.s).collect();
+            let room = |k: usize| {
+                let x = path.s_at(k as f32);
+                at.iter().map(|a| (a - x).abs()).map(|d| d.min(path.len() - d)).fold(f32::MAX, f32::min)
+            };
+            let best = (0..n).max_by(|&a, &b| room(a).total_cmp(&room(b))).unwrap_or(0);
+            if room(0) > LOOP_ROOM || room(best) < room(0) + 1.0 {
+                continue;
+            }
+            let mut points = s.points.clone();
+            points.rotate_left(best);
+            let mut road = r.road.clone();
+            let (n, k) = (n as f32, best as f32);
+            road.sections = road.sections.into_iter().flat_map(|x| {
+                if x.to - x.from >= n - 0.01 {
+                    return vec![x];
+                }
+                let (from, to) = ((x.from - k).rem_euclid(n), (x.to - k).rem_euclid(n));
+                let to = if to < 0.001 { n } else { to };
+                if from <= to { vec![super::Section { from, to, ..x }] } else { vec![super::Section { from, to: n, ..x.clone() }, super::Section { from: 0.0, to, ..x }] }
+            }).collect();
+            self.set_spline_points(r.node, points)?;
+            self.set_road(r.node, &road)?;
+        }
+        Ok(())
+    }
+
+    fn add_spline(&mut self, name: &str, cvs: &[Vec3], closed: bool) -> u32 {
         let version = self.shapes_version();
         self.add_shape_entity(|id| {
             Entity::Spline(Spline {
                 kind: SplineKind::Cubic,
                 name: name.into(),
                 id,
-                flags1: 0,
+                flags1: closed as u32,
                 points: cvs.iter().map(|p| p.to_array()).collect(),
                 flags2: (version >= 10).then_some(0),
                 tail: Vec::new(),
@@ -561,6 +612,12 @@ impl MapDocument {
                 seen.insert(next);
                 next += 1;
                 self.set_road(r.node, &r.road)?;
+            }
+        }
+        if ground {
+            self.move_loop_starts()?;
+            for r in &mut roads {
+                r.road = self.road(r.node).unwrap_or_default();
             }
         }
         let mut net = self.road_network();
@@ -999,7 +1056,7 @@ impl MapDocument {
                     n
                 }
                 _ => {
-                    let shape = self.add_spline(&format!("{name}Shape"), &points);
+                    let shape = self.add_spline(&format!("{name}Shape"), &points, false);
                     self.create_spline_node(&name, parent, shape, false)?
                 }
             };

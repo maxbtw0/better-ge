@@ -78,8 +78,8 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
   - **Reihenfolge im GE [V, GE 10.0.14, T29]:** Es zeichnet das Mesh, das an der Stelle **höher liegt**, auch über größerem
     `decalLayer` (Linie 0,04 m/Ebene 12 lag über Dreck 0,02 m/Ebene 15). Gleich hohe Lagen flimmern, auch innerhalb eines
     Meshes. Abstände ab 0,04 m genügen, mehrere Meter Höhe schaden nicht: Zu sehen ist nur die Projektion.
-  - Reihenfolge in Better GE [weicht ab]: `decalLayer` aufsteigend, innerhalb einer Ebene nach mittlerer Höhe der Mesh-Vertices über dem
-    Terrain (gestapelte Teile wie Fahrbahnmarkierung über Fahrbahn bleiben oben).
+  - Reihenfolge in Better GE: ebenfalls nach Höhe, aber je Decal nach der mittleren Höhe über dem Terrain statt je Bildpunkt. Bei
+    gleicher Höhe zählt `decalLayer`.
   - Alpha: Standard-Decals blenden mit Textur-Alpha × begrenztem Vertex-Alpha [H]. Für `vertexPaintShader`
     wertet der Projektionspass `alphaMap` und `ALPHA_GRADIENT` aus und erhält Vertex-Alpha über 1
     (siehe `shaders.md`). UV wie Meshes (1 − v), siehe `i3d-shapes.md`.

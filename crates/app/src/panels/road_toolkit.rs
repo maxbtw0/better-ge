@@ -287,7 +287,7 @@ fn roads_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadView
             }
         });
         if view.draw.is_some() {
-            hint(ui, &t!("Click: point · double-click or {}: finish · {}: remove last point · {}: cancel · Shift: do not snap",
+            hint(ui, &t!("Click: point · on the first point: closed circuit · double-click or {}: finish · {}: remove last point · {}: cancel · Shift: do not snap",
                 keys.text(Command::FieldFinish), keys.text(Command::FieldRemovePoint), keys.text(Command::FieldCancel)
             ));
         }

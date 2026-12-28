@@ -84,11 +84,10 @@ impl DecalVertex {
 pub struct TerrainDecal {
     /// Slot der Szeneninstanz (Material, Farbe, Auswahl, Sichtbarkeit, clipDistance kommen von dort).
     pub slot: u32,
-    /// `decalLayer`: höhere Ebenen werden später (oben) gezeichnet [H].
+    /// `decalLayer`: zählt nur bei gleicher Höhe, im GE entscheidet die Höhe [V, GE 10.0.14, T29].
     pub layer: i32,
-    /// Mittlere Höhe der Mesh-Vertices über dem Terrain (m, Rückgabe von [`drape`]): innerhalb einer Ebene wird
-    /// von unten nach oben gezeichnet, damit gestapelte Decals (Straßenmarkierung über Fahrbahn) wie als Mesh
-    /// übereinander liegen [H].
+    /// Mittlere Höhe der Mesh-Vertices über dem Terrain (m, Rückgabe von [`drape`]): Gezeichnet wird von unten nach oben.
+    /// Der GE vergleicht je Bildpunkt, die mittlere Höhe je Decal nähert das an.
     pub height: f32,
     /// Ursprüngliche lokale Dreiecksecken für die höhenabhängige Stapelreihenfolge.
     pub samples: Vec<Vec3>,
