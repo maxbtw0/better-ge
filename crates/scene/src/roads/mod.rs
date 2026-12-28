@@ -18,9 +18,12 @@ mod ground;
 mod layout;
 mod mesh;
 mod path;
+mod pave;
 mod profile;
 mod walk;
 mod traffic;
+mod ways;
+mod wear;
 
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +110,7 @@ impl Default for Lines {
             centre_left: LineStyle::Dashed,
             centre_right: LineStyle::None,
             yellow_centre: false,
-            width: 0.15,
+            width: 0.12,
             inset: 0.3,
             dash: 4.0,
             gap: 8.0,
@@ -241,6 +244,31 @@ impl Default for Ground {
     }
 }
 
+/// Alter des Asphalts: Flicken und Risse. Feld- und Schotterwege haben keine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wear {
+    /// Menge der Straßenflicken, 0 = keine, 1 = einer je 9 m.
+    pub patches: f32,
+    /// Maßstab der Flicken.
+    pub size: f32,
+    /// Anteil der Flicken mit Bitumenfuge.
+    pub seams: f32,
+    /// 0 = alle frisch, 1 = auch alte: im Ton näher an der Straße und am Rand ausgefranst.
+    pub age: f32,
+    /// Menge der Netzrisse.
+    pub cracks: f32,
+    /// Flicken überdecken die Linien.
+    pub over_lines: bool,
+    pub seed: u32,
+}
+
+impl Default for Wear {
+    fn default() -> Self {
+        Self { patches: 0.0, size: 1.0, seams: 0.25, age: 0.7, cracks: 0.0, over_lines: true, seed: 1 }
+    }
+}
+
 /// Einstellungen einer Straße.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -261,6 +289,7 @@ pub struct Road {
     pub speed: f32,
     pub ground: Ground,
     pub sections: Vec<Section>,
+    pub wear: Wear,
 }
 
 impl Default for Road {
@@ -276,7 +305,7 @@ impl Road {
         let lines = match (kind, two) {
             (RoadKind::Main, true) => Lines::default(),
             (RoadKind::Main, false) => Lines { centre_left: LineStyle::None, ..Lines::default() },
-            (RoadKind::Side, true) => Lines { left: LineStyle::None, right: LineStyle::None, dash: 3.0, gap: 6.0, width: 0.12, ..Lines::default() },
+            (RoadKind::Side, true) => Lines { left: LineStyle::None, right: LineStyle::None, dash: 3.0, gap: 6.0, ..Lines::default() },
             _ => Lines { left: LineStyle::None, right: LineStyle::None, centre_left: LineStyle::None, ..Lines::default() },
         };
         let width = match (kind, two) {
@@ -307,6 +336,7 @@ impl Road {
             },
             ground: Ground::default(),
             sections: Vec::new(),
+            wear: Wear::default(),
         }
     }
 }
@@ -331,6 +361,8 @@ pub struct Surface {
     pub centre_width: f32,
     /// Länge einer Bildwiederholung (m).
     pub repeat: f32,
+    /// Loser Belag (Erde, Schotter): Fahrspuren folgen in Kreuzungen der Kurve, und auf Asphalt liegt er über den Linien.
+    pub loose: bool,
 }
 
 impl Default for Surface {
@@ -347,6 +379,7 @@ impl Default for Surface {
             centre: None,
             centre_width: 0.3,
             repeat: 16.0,
+            loose: false,
         }
     }
 }
@@ -385,6 +418,7 @@ pub fn builtin_surfaces() -> Vec<Surface> {
     ]
     .into_iter()
     .map(|mut s| {
+        s.loose = s.name == "Schotterweg" || s.name.starts_with("Feldweg");
         if s.name == "Feldweg Erde" {
             s.normal = format!("$data/maps/{EU}/dirtRoad_normal.png");
             s.specular = format!("$data/maps/{EU}/dirtRoad_specular.png");
@@ -473,7 +507,49 @@ impl Control {
     }
 }
 
-/// Abbiegestreifen und Zebrastreifen einer Zufahrt.
+/// Wie Asphalt durch die Rundungen läuft. Loser Belag folgt immer der Kurve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Flow {
+    /// Ab 14 m Radius der Kurve nach.
+    #[default]
+    Auto,
+    Straight,
+    Curve,
+}
+
+impl Flow {
+    pub const ALL: [Flow; 3] = [Self::Auto, Self::Straight, Self::Curve];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => t!("Automatic"),
+            Self::Straight => t!("Straight on"),
+            Self::Curve => t!("Follows the curve"),
+        }
+    }
+}
+
+/// Übergänge und Texturabschnitte aller Straßen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blending {
+    /// Nach so vielen Metern zeigt der Belag eine zufällige andere Stelle der Textur.
+    pub section: f32,
+    /// Überblendung zwischen Einmündungen und bei gleichem Belag (m).
+    pub width: f32,
+    /// Unregelmäßigkeit der Übergänge.
+    pub wobble: f32,
+    /// Vereinfachung des Netzes, 0 = volles Raster.
+    pub detail: f32,
+}
+
+impl Default for Blending {
+    fn default() -> Self {
+        Self { section: 11.0, width: 2.2, wobble: 0.5, detail: 1.0 }
+    }
+}
+
+/// Abbiegestreifen, Zebrastreifen und Belagswechsel einer Zufahrt.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArmSettings {
@@ -489,11 +565,21 @@ pub struct ArmSettings {
     pub zebra_width: f32,
     /// Abstand des Zebrastreifens vom Ende der Eckausrundung (m).
     pub zebra_gap: f32,
+    /// Eigener Eckradius (m), 0 = wie die Kreuzung.
+    pub radius: f32,
+    /// Beginn des eigenen Belags (m): 0 = am Rand der Kreuzung, negativ = erst in der Hauptstraße.
+    pub cut: f32,
+    /// Breite des Belagswechsels (m), 0 = Schnitt wie mit der Säge.
+    pub soft: f32,
+    /// Bitumenfuge am Belagswechsel.
+    pub seam: bool,
+    /// Loser Belag auf fester Straße: Deren Randlinie läuft durchgezogen darunter weiter, statt vorher aufzuhören.
+    pub line: bool,
 }
 
 impl Default for ArmSettings {
     fn default() -> Self {
-        Self { road: 0, forward: true, left: false, right: false, length: 30.0, zebra: false, zebra_width: 3.0, zebra_gap: 0.5 }
+        Self { road: 0, forward: true, left: false, right: false, length: 30.0, zebra: false, zebra_width: 3.0, zebra_gap: 0.5, radius: 0.0, cut: -1.6, soft: 2.2, seam: false, line: false }
     }
 }
 
@@ -521,11 +607,20 @@ pub struct Junction {
     pub island: CentreIsland,
     /// Pflaster der Mittelinsel im Kreisverkehr.
     pub paving: String,
+    /// Belag der Kreuzung, leer = wie die Hauptstraße.
+    pub core: String,
+    pub flow: Flow,
+    /// Breite der Abbiegestreifen (m), 0 = wie die Fahrstreifen.
+    pub lane_width: f32,
+    /// Verziehung der Abbiegestreifen (m).
+    pub taper: f32,
+    /// Pfeile vor der Kreuzung.
+    pub arrows: bool,
 }
 
 impl Default for Junction {
     fn default() -> Self {
-        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, guide: false, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), island: Default::default(), paving: COBBLE.into() }
+        Self { pos: [0.0; 2], kind: Default::default(), control: Default::default(), radius: 8.0, ring_radius: 16.0, ring_width: 7.0, guide: true, arms: Vec::new(), walk: true, walk_length: 6.0, walk_off: Vec::new(), island: Default::default(), paving: COBBLE.into(), core: String::new(), flow: Flow::Auto, lane_width: 0.0, taper: 20.0, arrows: true }
     }
 }
 
@@ -569,11 +664,12 @@ pub struct Network {
     /// Eigene Pflaster dieser Map (Gehwege, Inseln).
     pub pavings: Vec<Surface>,
     pub junctions: Vec<Junction>,
+    pub blending: Blending,
 }
 
 impl Default for Network {
     fn default() -> Self {
-        Self { left_hand_traffic: false, surfaces: Vec::new(), pavings: Vec::new(), junctions: Vec::new() }
+        Self { left_hand_traffic: false, surfaces: Vec::new(), pavings: Vec::new(), junctions: Vec::new(), blending: Blending::default() }
     }
 }
 
@@ -587,6 +683,13 @@ impl Network {
     pub fn surface(&self, name: &str) -> Surface {
         let own = self.surfaces.iter().find(|s| s.name == name).cloned();
         own.or_else(|| builtin_surfaces().into_iter().find(|s| s.name == name)).unwrap_or_else(|| builtin_surfaces().swap_remove(0))
+    }
+
+    /// Belag einer Straße. Auf Feldwegen gilt auch ein eigener Belag als lose.
+    pub fn road_surface(&self, road: &Road) -> Surface {
+        let mut s = self.surface(&road.surface);
+        s.loose |= road.kind == RoadKind::Track;
+        s
     }
 
     /// Pflaster nach Name: eigene vor mitgelieferten. `Slabs` und `Cobble` stammen aus der ersten Fassung.

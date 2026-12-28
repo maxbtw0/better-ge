@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, vec2, RichText};
 use egui_phosphor::regular as icons;
 use scene::roads::{
-    ArmSettings, CentreIsland, Control, JunctionKind, LineStyle, Network, Road, RoadKind, Section, SectionKind, Side, Turn,
+    surface_label, ArmSettings, CentreIsland, Control, Flow, JunctionKind, LineStyle, Network, Road, RoadKind, Section, SectionKind, Side, Turn,
 };
 use scene::{MapDocument, NodeId};
 
@@ -119,7 +119,9 @@ pub fn ui(
             }
             ui.push_id("junction", |ui| junction_group(ui, st, view, o, &mut net, theme));
             ui.push_id("traffic", |ui| traffic_group(ui, &mut new, theme));
+            ui.push_id("wear", |ui| wear_group(ui, &mut new, &net, theme));
             ui.push_id("ground", |ui| ground_group(ui, o, &mut new, theme));
+            ui.push_id("blending", |ui| blending_group(ui, &mut net, theme));
             let dragging = ui.ctx().dragged_id().is_some();
             if new != road {
                 match node {
@@ -184,7 +186,7 @@ fn apply_paving(st: &mut RoadToolkitState, view: &mut RoadViewState, o: &mut Ope
 
 /// Straßen, deren Aussehen sich mit dem Netz ändert.
 fn touched(view: &mut RoadViewState, map: &MapDocument, before: &Network, after: &Network) -> Vec<NodeId> {
-    let all = before.left_hand_traffic != after.left_hand_traffic;
+    let all = before.left_hand_traffic != after.left_hand_traffic || before.blending != after.blending;
     let changed = |j: &scene::roads::JunctionInfo| before.junction_at(j.pos) != after.junction_at(j.pos);
     let o = view.overview(map);
     if all {
@@ -312,7 +314,7 @@ fn road_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, o: &OpenMap, r: &mut
         choice(ui, true, t!("Lanes"), t!("Two lanes: one traffic spline per direction. One lane: both directions share the center."), &mut lanes, &[1, 2], |n| if n == 1 { t!("One lane") } else { t!("Two lanes") });
         if (kind, lanes) != (r.kind, r.lanes) {
             let p = Road::preset(kind, lanes);
-            *r = Road { id: r.id, sections: std::mem::take(&mut r.sections), ground: r.ground.clone(), traffic: if r.kind == RoadKind::Track { p.traffic } else { r.traffic && kind != RoadKind::Track }, one_way: r.one_way, ..p };
+            *r = Road { id: r.id, sections: std::mem::take(&mut r.sections), ground: r.ground.clone(), wear: r.wear.clone(), traffic: if r.kind == RoadKind::Track { p.traffic } else { r.traffic && kind != RoadKind::Track }, one_way: r.one_way, ..p };
         }
         number(ui, true, t!("Width (m)"), t!("Carriageway width without turning lanes and islands."), &mut r.width, 0.02, 1.5..=40.0);
         form_row(ui, LABEL, t!("Surface##road"), t!("Included surfaces from the base game or your own."), |ui| {
@@ -577,6 +579,59 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
         number(ui, true, t!("Corner radius (m)"), t!("Larger for combines and trailers."), &mut s.radius, 0.1, 0.5..=40.0);
         number(ui, ring, t!("Outer radius (m)"), "", &mut s.ring_radius, 0.1, 8.0..=80.0);
         number(ui, ring, t!("Ring width (m)"), "", &mut s.ring_width, 0.05, 3.0..=20.0);
+        let (core, own) = (s.core.clone(), t!("Like the main road"));
+        form_row(ui, LABEL, t!("Junction surface"), t!("Its own surface makes the junction look rebuilt while the roads stay old."), |ui| {
+            ui.add_enabled_ui(!ring, |ui| {
+                egui::ComboBox::from_id_salt("core").width(ui.available_width()).truncate().height(360.0).selected_text(if core.is_empty() { own } else { surface_label(&core) }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.core, String::new(), own);
+                    for x in net.surfaces.iter().cloned().chain(scene::roads::builtin_surfaces()) {
+                        ui.selectable_value(&mut s.core, x.name.clone(), surface_label(&x.name));
+                    }
+                });
+            });
+        });
+        choice(ui, true, t!("Surface in curves"), t!("Automatic: from a corner radius of 14 m the asphalt follows the curve, below that it runs straight on. Dirt and gravel always follow the curve."), &mut s.flow, &Flow::ALL, Flow::label);
+        // Belag je Zufahrt, dazu ob er sich von dem der Kreuzung unterscheidet und ob er lose ist
+        let roads = map.roads();
+        let surfaces: Vec<_> = j.arms.iter().map(|a| roads.get(a.road).map(|r| net.road_surface(&r.road)).unwrap_or_default()).collect();
+        let main = j.arms.iter().position(|a| a.through).unwrap_or(0);
+        let core = if s.core.is_empty() || ring { surfaces[main].clone() } else { net.surface(&s.core) };
+        ui.label(RichText::new(t!("Own surface of the approach (seam, start, transition)")).strong());
+        for (i, a) in j.arms.iter().enumerate() {
+            let mut arm = s.arm(a.road_id, a.out > 0.0);
+            let before = arm;
+            let changes = surfaces[i].name != core.name || !a.through || !s.core.is_empty();
+            form_row(ui, LABEL, &format!("{}  {}", arm_letter(i), names[a.road]), t!("The letter is shown at the approach in the viewport."), |ui| {
+                ui.add_enabled_ui(changes, |ui| {
+                    let none = t!("The through road has the same surface as the junction here");
+                    ui.add(egui::Checkbox::without_text(&mut arm.seam)).on_hover_text(t!("Bitumen seam at the change of surface.")).on_disabled_hover_text(none);
+                    let half = vec2((ui.available_width() - ui.spacing().item_spacing.x) * 0.5, ui.spacing().interact_size.y);
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.cut).speed(0.05).range(-6.0..=45.0).max_decimals(1).suffix(" m")).on_hover_text(t!("Where the surface of this road starts. 0 = at the edge of the junction, negative = only inside the main road.")).on_disabled_hover_text(none);
+                    ui.add_sized(half, egui::DragValue::new(&mut arm.soft).speed(0.05).range(0.0..=10.0).max_decimals(1).suffix(" m")).on_hover_text(t!("Width of the transition. 0 = hard cut like with a saw.")).on_disabled_hover_text(none);
+                });
+            });
+            if arm != before {
+                s.set_arm(arm);
+            }
+        }
+        for (i, a) in j.arms.iter().enumerate().filter(|(i, a)| !a.through && surfaces[*i].loose && !core.loose) {
+            let mut arm = s.arm(a.road_id, a.out > 0.0);
+            let before = arm;
+            ui.checkbox(&mut arm.line, t!("{}: edge line runs on under the dirt", arm_letter(i)))
+                .on_hover_text(t!("The solid edge line of the main road continues past the dirt track and is covered by its dirt. Off: the line ends before it."));
+            if arm != before {
+                s.set_arm(arm);
+            }
+        }
+        ui.label(RichText::new(t!("Own corner radius (0 = like the junction)")).strong());
+        for (i, a) in j.arms.iter().enumerate().filter(|(_, a)| !a.through) {
+            let mut arm = s.arm(a.road_id, a.out > 0.0);
+            let before = arm;
+            number(ui, true, &format!("{}  {}", arm_letter(i), names[a.road]), t!("Both corners of this side road, in meters."), &mut arm.radius, 0.1, 0.0..=40.0);
+            if arm != before {
+                s.set_arm(arm);
+            }
+        }
         ui.label(RichText::new(t!("Turning lanes")).strong());
         for (i, a) in j.arms.iter().enumerate() {
             let mut arm: ArmSettings = s.arm(a.road_id, a.out > 0.0);
@@ -602,10 +657,14 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
                 s.set_arm(arm);
             }
         }
+        let lanes = !ring && s.arms.iter().any(|a| a.left || a.right);
+        number(ui, lanes, t!("Lane width (m)"), t!("Width of the turning lanes. 0 = like the lanes of the road."), &mut s.lane_width, 0.02, 0.0..=8.0);
+        number(ui, lanes, t!("Taper (m)"), t!("The carriageway widens over this length."), &mut s.taper, 0.2, 2.0..=100.0);
+        ui.add_enabled(lanes, egui::Checkbox::new(&mut s.arrows, t!("Direction arrows")));
         let through = |i: usize| map.roads().get(j.arms[i].road).is_some_and(|r| r.road.lines.left != LineStyle::None || r.road.lines.right != LineStyle::None) && j.arms[i].through;
-        let lined = !ring && (0..j.arms.len()).any(through);
+        let lined = ring || (0..j.arms.len()).any(through);
         ui.add_enabled(lined, egui::Checkbox::new(&mut s.guide, t!("Dashed edge line across the side road")))
-            .on_hover_text(t!("Continues the edge line of the through road past the side road. The curve into the side road stays."))
+            .on_hover_text(t!("Broad dashes along the edge of the through road. With them the minor approaches need no yield line; a stop line stays."))
             .on_disabled_hover_text(t!("The through road needs an edge line for this"));
         ui.label(RichText::new(t!("Crosswalk (width, distance)")).strong());
         for (i, a) in j.arms.iter().enumerate() {
@@ -655,6 +714,34 @@ fn junction_group(ui: &mut egui::Ui, st: &mut RoadToolkitState, view: &mut RoadV
         if s != old {
             net.set_junction(s);
         }
+    });
+}
+
+fn wear_group(ui: &mut egui::Ui, r: &mut Road, net: &Network, theme: &Theme) {
+    group(ui, theme, t!("Patches and cracks"), |ui| {
+        let on = !net.road_surface(r).loose;
+        let w = &mut r.wear;
+        number(ui, on, t!("Patches##road"), t!("Repaired spots in the asphalt. 0 = none, 1 = one every 9 m."), &mut w.patches, 0.01, 0.0..=3.0);
+        let patches = on && w.patches > 0.0;
+        number(ui, patches, t!("Size"), t!("Scale of the patches."), &mut w.size, 0.01, 0.3..=3.0);
+        number(ui, patches, t!("With seam (share)"), t!("Share of the patches with a dark bitumen seam, 0 to 1."), &mut w.seams, 0.01, 0.0..=1.0);
+        number(ui, patches, t!("Age"), t!("0 = only fresh, dark patches. Towards 1 there are also old ones, closer to the color of the road and frayed at the edge."), &mut w.age, 0.01, 0.0..=1.0);
+        number(ui, on, t!("Cracks"), t!("0 = none, 1 = one every 6 m."), &mut w.cracks, 0.01, 0.0..=3.0);
+        let any = patches || on && w.cracks > 0.0;
+        ui.add_enabled(any, egui::Checkbox::new(&mut w.over_lines, t!("Patches cover the lines"))).on_hover_text(t!("Off: the lines were painted anew after the repair."));
+        if ui.add_enabled(any, egui::Button::new(t!("{} Other arrangement", icons::SHUFFLE))).on_hover_text(t!("Distributes patches and cracks anew.")).clicked() {
+            w.seed = w.seed % 100_000 + 1;
+        }
+    });
+}
+
+fn blending_group(ui: &mut egui::Ui, net: &mut Network, theme: &Theme) {
+    group(ui, theme, t!("Surface transitions (whole map)"), |ui| {
+        let b = &mut net.blending;
+        number(ui, true, t!("Texture section (m)"), t!("After this many meters the surface shows another random part of the texture, so it does not repeat visibly."), &mut b.section, 0.1, 6.0..=60.0);
+        number(ui, true, t!("Blend (m)"), t!("Width of the transition where side roads with the same surface meet."), &mut b.width, 0.02, 0.2..=10.0);
+        number(ui, true, t!("Irregularity"), t!("0 = straight transitions, higher = uneven like real dirt and asphalt."), &mut b.wobble, 0.01, 0.0..=2.0);
+        number(ui, true, t!("Simplify mesh"), t!("0 = full grid. Higher = fewer triangles and coarser transitions."), &mut b.detail, 0.01, 0.0..=3.0);
     });
 }
 
@@ -720,7 +807,7 @@ mod tests {
         view.section = section;
         let (ctx, theme, mut st, keys) = (egui::Context::default(), Theme::default(), RoadToolkitState::default(), Keybinds::default());
         theme.apply(&ctx);
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 2600.0)));
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 3600.0)));
         let mut texts = Vec::new();
         for _ in 0..3 {
             let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |root| {
@@ -738,7 +825,7 @@ mod tests {
     fn everything_fits_a_narrow_window() {
         for section in [None, Some(0), Some(1), Some(2), Some(3)] {
             let (texts, _) = show(350.0, section);
-            for name in ["Roads", "Carriageway", "Lines", "Sections", "Junction", "AI traffic", "Terrain (when generating)", "Generate"] {
+            for name in ["Roads", "Carriageway", "Lines", "Sections", "Junction", "AI traffic", "Patches and cracks", "Surface transitions (whole map)", "Terrain (when generating)", "Generate"] {
                 assert!(texts.iter().any(|t| t.0 == name), "{name} missing");
             }
             for (text, rect) in &texts {

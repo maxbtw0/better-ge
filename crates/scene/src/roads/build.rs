@@ -179,15 +179,27 @@ fn to_entity(part: &Part, id: u32, version: u8, name: &str, inverse: Mat4, origi
     mesh
 }
 
-/// Linien liegen über Straßen (1) und Kreuzungen (2).
-const LINE_LAYER: &str = "3";
+/// Reihenfolge der Projektionen, höhere liegen oben. Jede Lage einer Kreuzung hat ihre eigene Ebene, weil die Reihenfolge
+/// innerhalb einer Ebene nicht feststeht. Loser Belag kommt zuletzt: Er liegt auch auf den Linien.
+fn decal_layer(kind: PartKind) -> Option<u8> {
+    Some(match kind {
+        PartKind::Surface => 1,
+        PartKind::Crossing(n) => 1 + n.min(8),
+        PartKind::Patches { over: false } => 10,
+        PartKind::Seams { over: false } => 11,
+        PartKind::Lines => 12,
+        PartKind::Patches { over: true } => 13,
+        PartKind::Seams { over: true } => 14,
+        PartKind::Dirt(n) => 14 + n.min(7),
+        _ => return None,
+    })
+}
 
 fn part_attributes(kind: PartKind) -> Vec<(String, String)> {
     let base: &[(&str, &str)] = match kind {
         // Aufs Terrain projiziert, Linien eine Ebene darüber. Ohne nonRenderable zeigt der GE das Mesh zusätzlich
-        PartKind::Surface => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "1")],
-        PartKind::Crossing => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", "2")],
-        PartKind::Lines => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true"), ("decalLayer", LINE_LAYER)],
+        PartKind::Surface | PartKind::Crossing(_) | PartKind::Dirt(_) => &[("clipDistance", "1200"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true")],
+        PartKind::Lines | PartKind::Patches { .. } | PartKind::Seams { .. } => &[("clipDistance", "600"), ("castsShadows", "false"), ("receiveShadows", "true"), ("nonRenderable", "true"), ("terrainDecal", "true")],
         PartKind::Solid => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("clipDistance", "600"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::Rail => &[("clipDistance", "500"), ("castsShadows", "true"), ("receiveShadows", "true")],
         PartKind::RailCollision => &[("static", "true"), ("collisionFilterGroup", "0x601c"), ("collisionFilterMask", "0xfffffbff"), ("castsShadows", "false"), ("receiveShadows", "false"), ("nonRenderable", "true")],
@@ -197,7 +209,7 @@ fn part_attributes(kind: PartKind) -> Vec<(String, String)> {
 
 /// Von uns vergebener Name eines Straßenteils (nur solche werden wieder entfernt).
 fn is_part_name(name: &str) -> bool {
-    ["surface", "markings", "islands", "island"].contains(&name) || ["sidewalk", "guardrail", "posts"].iter().any(|p| name.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())))
+    ["surface", "markings", "islands", "island", "patches", "seams"].contains(&name) || ["surface", "dirt", "sidewalk", "guardrail", "posts"].iter().any(|p| name.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 impl MapDocument {
@@ -766,15 +778,12 @@ impl MapDocument {
                 None => self.add_shape_entity(|id| Entity::Mesh(to_entity(part, id, version, &entity_name, inverse, origin))),
             };
             let mut attrs = vec![("shapeId".to_string(), id.to_string()), ("materialIds".into(), ids.join(",")), ("translation".into(), triple(origin))];
+            attrs.extend(decal_layer(part.kind).map(|n| ("decalLayer".to_string(), n.to_string())));
             match old {
                 Some(node) => {
                     // Übrige Attribute gehören dem Nutzer, aber ein sichtbares Decal-Mesh läge doppelt auf der Projektion
-                    if matches!(part.kind, PartKind::Surface | PartKind::Crossing | PartKind::Lines) {
+                    if decal_layer(part.kind).is_some() {
                         attrs.push(("nonRenderable".into(), "true".into()));
-                    }
-                    // Vor den eigenen Kreuzungsflächen lagen Linien auf Ebene 2
-                    if part.kind == PartKind::Lines && self.attr(node, "decalLayer").as_deref() == Some("2") {
-                        attrs.push(("decalLayer".into(), LINE_LAYER.into()));
                     }
                     for (k, v) in attrs {
                         if self.attr(node, &k).as_deref() != Some(&v) {
@@ -854,6 +863,8 @@ impl MapDocument {
                 let s = net.paving(name);
                 (if own { paving_material(name) } else { "road_paving_mat".into() }, false, [s.diffuse, s.normal, s.specular])
             }
+            Mat::Seam => ("road_seams_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/damageRoadDecal")),
+            Mat::Cracks => ("road_cracks_mat".into(), false, texture_set("mapAS/textures/buildings/infrastructure/roadDecals")),
             Mat::Rail => ("road_guardrail_mat".into(), false, texture_set("mapEU/textures/buildings/infrastructure/trafficGuardrail")),
         };
         // Vorhandenes Material behalten: Anpassungen im Material-Fenster sollen das Generieren überstehen

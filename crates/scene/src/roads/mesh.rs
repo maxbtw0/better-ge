@@ -3,10 +3,11 @@
 
 use glam::{Vec2, Vec3};
 
-use super::layout::{has_lines, lane_offset, stop_style, JunctionInfo, Layout, MedianUse, Mouth, Plan, OVERLAP, SIGN, STOP_DISTANCE};
+use super::layout::{has_lines, lane_offset, stop_style, Gap, JunctionInfo, Layout, MedianUse, Mouth, Plan, SIGN, STOP_DISTANCE};
 use super::path::{right, Path};
 use super::walk::Strip;
-use super::{Control, LineStyle, Network, Road, RoadKind, SectionKind, Surface};
+use super::ways::{ribbon, Band, Way};
+use super::{Blending, Control, LineStyle, Network, Road, RoadKind, SectionKind, Surface};
 use crate::insert::Builder;
 
 /// Material eines Teilnetzes.
@@ -18,13 +19,21 @@ pub(crate) enum Mat {
     /// Pflaster mit Bordstein ([`Network::paving`]).
     Paving(String),
     Rail,
+    /// Bitumenfuge.
+    Seam,
+    Cracks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartKind {
     Surface,
-    /// Kreuzungsfläche, liegt über den Enden der Straßen.
-    Crossing,
+    /// Belag einer Kreuzung über den Enden der Straßen, von unten nach oben gezählt ab 1.
+    Crossing(u8),
+    /// Loser Belag einer Einmündung: überdeckt auch die Linien der Hauptstraße.
+    Dirt(u8),
+    Patches { over: bool },
+    /// Fugen und Risse.
+    Seams { over: bool },
     Lines,
     /// Begehbar/befahrbar mit Kollision (Gehweg, Insel).
     Solid,
@@ -63,6 +72,11 @@ impl Buf {
         }
     }
 
+    pub fn append(&mut self, o: Buf) {
+        self.colors.extend(o.colors);
+        self.b.append(o.b);
+    }
+
     pub fn quad(&mut self, p: [Vec3; 4], n: Vec3, uv: [Vec2; 4]) {
         let i = [0, 1, 2, 3].map(|k| self.vertex(p[k], n, uv[k], 1.0));
         self.b.tri(i[0], i[1], i[2]);
@@ -70,6 +84,7 @@ impl Buf {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Vertex {
     pub p: Vec3,
     pub n: Vec3,
@@ -149,7 +164,7 @@ pub(crate) enum Cut {
     Lanes,
     /// Am Ende der Kreuzungsfläche (Randlinien).
     Limit,
-    /// Wie `Limit`, aber so weit darunter, wie der Belag der Kreuzung ausblendet.
+    /// Wie `Limit` samt Kreisel, aber etwas darunter, damit die Beläge überlappen.
     Blend,
 }
 
@@ -175,7 +190,7 @@ pub(crate) fn spans(p: &Plan, junctions: &[JunctionInfo], cut: Cut) -> Vec<Span>
         let gap = |k: Option<(usize, usize)>| k.map_or(0.0, |(_, k)| match cut {
             Cut::Lanes => j.arms[k].cut,
             Cut::Limit if !j.is_roundabout() => j.arms[k].limit,
-            Cut::Blend if !j.is_roundabout() => j.arms[k].limit - j.arms[k].blend(),
+            Cut::Blend => j.arms[k].limit - j.arms[k].blend(),
             _ => 0.0,
         });
         out.push(Span { a, b: s - gap(back), ends: [start, back] });
@@ -190,7 +205,6 @@ pub(crate) fn spans(p: &Plan, junctions: &[JunctionInfo], cut: Cut) -> Vec<Span>
 /// Fahrbahnrand der durchgehenden Straße an einem Abschnittsende.
 pub(super) struct MouthAt {
     pos: Vec2,
-    dir: Vec2,
     s: f32,
     mouth: Mouth,
 }
@@ -199,7 +213,7 @@ fn mouths(span: &Span, junctions: &[JunctionInfo]) -> Vec<MouthAt> {
     let ends = span.ends.iter().flatten();
     ends.filter_map(|&(n, a)| {
         let (j, arm) = (&junctions[n], &junctions[n].arms[a]);
-        arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth })
+        arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, s: arm.s, mouth })
     })
     .collect()
 }
@@ -217,103 +231,31 @@ fn inside_mouth(mouths: &[MouthAt], s: f32, q: Vec3) -> bool {
     mouths.iter().any(|m| (s - m.s).abs() < MOUTH_RANGE && !matches!(m.mouth, Mouth::Centre) && m.mouth.distance(Vec2::new(q.x, q.z) - m.pos) < 0.05)
 }
 
-fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface) -> Buf {
+fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface, blend: &Blending) -> Buf {
+    let way = Way::road(p);
     let mut out = Buf::default();
+    // In Kreuzungen und Kreiseln übernimmt deren eigene Fläche
     for span in spans(p, junctions, Cut::Blend) {
-        // An Kreuzungen übernimmt deren eigene Fläche, nur am Kreisel endet der Belag am Ring
-        let near: Vec<MouthAt> = mouths(&span, junctions).into_iter().filter(|m| matches!(m.mouth, Mouth::Circle { .. })).collect();
-        let mut stations = p.stations(span.a, span.b, 1.5);
         let open = [span.a <= 0.01 && !touches(p, junctions, 0.0), span.b >= p.path.len() - 0.01 && !touches(p, junctions, p.path.len())];
-        if open[0] {
-            stations.insert(1, (span.a + 0.5).min((stations[0] + stations[1]) * 0.5));
-        }
-        if open[1] {
-            let n = stations.len();
-            stations.insert(n - 1, (span.b - 0.5).max((stations[n - 1] + stations[n - 2]) * 0.5));
-        }
-        let last = stations.len() - 1;
-        let sections: Vec<Vec<Vec<(f32, f32, f32)>>> = stations.iter().map(|&s| bands(p, s, tex)).collect();
-        for band in 0..sections[0].len() {
-            out.rows(stations.iter().enumerate().map(|(i, &s)| {
-                let ended = (open[0] && i == 0) || (open[1] && i == last);
-                Some(sections[i][band].iter().map(|&(lat, across, alpha)| {
-                    let mut q = point(p, s, lat, 0.02);
-                    let mut alpha = if ended { 0.0 } else { alpha };
-                    for m in near.iter().filter(|m| (s - m.s).abs() < MOUTH_RANGE) {
-                        let r = m.mouth.clip(Vec2::new(q.x, q.z) - m.pos, m.dir);
-                        (q.x, q.z) = (r.x + m.pos.x, r.y + m.pos.y);
-                        alpha *= ((m.mouth.distance(r) + OVERLAP) / 0.5).clamp(0.0, 1.0);
-                    }
-                    // Textur an der wahren Lage, damit abgeschnittene Punkte nichts verzerren
-                    let (c, d) = p.path.at(s);
-                    let along = s + (Vec2::new(q.x, q.z) - c).dot(d);
-                    Vertex { p: q, n: Vec3::Y, uv: uv(tex, along, across), alpha }
-                }).collect())
-            }));
-        }
+        let alpha = |_: Vec2, s: f32, lat: f32| {
+            let side = (lat > 0.0) as usize;
+            let mut a = ((p.core(s, side) - lat.abs()) / FADE).clamp(0.0, 1.0);
+            if open[0] {
+                a *= ((s - span.a) / 0.5).clamp(0.0, 1.0);
+            }
+            if open[1] {
+                a *= ((span.b - s) / 0.5).clamp(0.0, 1.0);
+            }
+            a
+        };
+        let height = |_: Vec2, s: f32| p.height(s);
+        ribbon(&way, way.frame(), span.a, span.b, &Band { tex, blend, alpha: &alpha, height: &height, cut: None, splits: Vec::new() }).write(0.02, &mut out);
     }
     out
 }
 
 fn touches(p: &Plan, junctions: &[JunctionInfo], s: f32) -> bool {
     p.path.closed || p.nodes.iter().any(|&(n, a)| (junctions[n].arms[a].s - s).abs() < 0.01)
-}
-
-/// Querbänder bei `s`: je Band Spalten (seitliche Lage, Bildkoordinate quer, Deckkraft). Von links nach rechts.
-fn bands(p: &Plan, s: f32, tex: &Surface) -> Vec<Vec<(f32, f32, f32)>> {
-    let [r0, r1] = tex.road;
-    let core = [p.core(s, 0), p.core(s, 1)];
-    let flare = [p.flare(s, 0), p.flare(s, 1)];
-    let total = core[0] + core[1];
-    let edge = if tex.edge.is_some() { tex.edge_width.clamp(FADE, total * 0.3) } else { FADE };
-    let share = if tex.edge.is_some() { 0.0 } else { edge / total };
-    let inner = [r0 + (r1 - r0) * share, r1 - (r1 - r0) * share];
-    let x = [core[0] - edge, core[1] - edge];
-    // Randband: außen durchsichtig
-    let rim = |side: usize| -> Vec<(f32, f32, f32)> {
-        let base = x[side] + flare[side];
-        // An Einmündungen läuft der Belag weiter, sonst läge der Randstreifen mitten auf der Fahrbahn
-        let open = p.gaps.iter().any(|g| g.side == side && s > g.s0 - 0.3 && s < g.s1 + 0.3);
-        let at = |k: f32| match tex.edge {
-            Some(_) if open => inner[side] + (inner[1 - side] - inner[side]) * edge / total * (1.0 - k),
-            Some([outer, inside]) => outer + (inside - outer) * k,
-            None => [r0, r1][side] + (inner[side] - [r0, r1][side]) * k,
-        };
-        let soft = (FADE / edge).min(1.0);
-        [(0.0, 0.0), (soft, 1.0), (1.0, 1.0)].iter().map(|&(k, a)| (SIGN[side] * (base + edge * (1.0 - k)), at(k), a)).collect()
-    };
-    // Eckausrundung: Belag am Rand gespiegelt fortgesetzt
-    let corner = |side: usize| -> Vec<(f32, f32, f32)> {
-        (0..=4)
-            .map(|k| {
-                let d = flare[side] * k as f32 / 4.0;
-                let f = (d / total).rem_euclid(2.0);
-                let f = if f > 1.0 { 2.0 - f } else { f };
-                (SIGN[side] * (x[side] + d), inner[side] + (inner[1 - side] - inner[side]) * f, 1.0)
-            })
-            .collect()
-    };
-    let mut left_corner = corner(0);
-    left_corner.reverse();
-    let mut right_rim = rim(1);
-    right_rim.reverse();
-    let mut out = vec![rim(0), left_corner];
-    let mid = (inner[0] + inner[1]) * 0.5;
-    match tex.centre {
-        Some([c0, c1]) if p.median(s) < 0.05 || total > 1.0 => {
-            let w = (tex.centre_width * 0.5).min(total * 0.2);
-            out.push(vec![(-x[0], inner[0], 1.0), (-w, mid, 1.0)]);
-            out.push(vec![(-w, c0, 1.0), (w, c1, 1.0)]);
-            out.push(vec![(w, mid, 1.0), (x[1], inner[1], 1.0)]);
-        }
-        _ => {
-            let middle = (x[1] - x[0]) * 0.5;
-            out.push(vec![(-x[0], inner[0], 1.0), (middle, mid, 1.0), (x[1], inner[1], 1.0)]);
-        }
-    }
-    out.push(corner(1));
-    out.push(right_rim);
-    out
 }
 
 /// Weiße Linie entlang freier Punkte, bei `dash` (Strich, Lücke) gestrichelt.
@@ -368,7 +310,16 @@ pub(super) struct Painter<'a> {
 /// Abstand der Linien vor und hinter einem Zebrastreifen (m).
 const ZEBRA_CLEAR: f32 = 0.4;
 /// Halbe Länge eines Pfeils (m).
-const ARROW: f32 = 2.0;
+const ARROW: f32 = 2.5;
+/// Strich und Lücke unterbrochener Breitstriche (m).
+const BLOCK: (f32, f32) = (1.5, 1.5);
+/// So weit vor einer Einmündung mit losem Belag hört die Randlinie auf (m).
+const DIRTY: f32 = 1.0;
+
+/// Breitstrich nach RMS-1: 0,25 m, mindestens das Doppelte des Schmalstrichs.
+fn broad(width: f32) -> f32 {
+    (2.0 * width).max(0.25)
+}
 
 impl<'a> Painter<'a> {
     pub fn new(p: &'a Plan, windows: Vec<(f32, f32)>) -> Self {
@@ -469,51 +420,38 @@ impl<'a> Painter<'a> {
         self.white.quad(pts, Vec3::Y, paint_uv(pts));
     }
 
-    /// Richtungspfeil; `turns`: links, geradeaus, rechts.
+    /// Richtungspfeil von 5 m Länge nach Zeichen 297; `turns`: links, geradeaus, rechts.
     fn arrow(&mut self, s: f32, lat: f32, toward: f32, turns: [bool; 3]) {
-        const HALF: f32 = 0.09;
-        const BEND: f32 = 0.55;
         if !self.shows(s, ARROW) {
             return;
         }
-        let straight = turns[1];
-        // Mitte des Kopfs, der zur Seite zeigt: allein weit vorn, neben einem Geradeauspfeil darunter
-        let head = if straight { -0.1 } else { 1.35 };
-        let mut lines: Vec<Vec<Vec2>> = Vec::new();
-        if straight {
-            lines.push(vec![Vec2::new(-ARROW, 0.0), Vec2::new(0.8, 0.0)]);
-            self.shape(s, lat, toward, [[0.75, -0.3], [0.75, 0.3], [ARROW, 0.0], [ARROW, 0.0]]);
-        }
-        for turn in [(turns[0], -1.0), (turns[2], 1.0)].into_iter().filter(|t| t.0).map(|t| t.1) {
-            let mut line = vec![Vec2::new(-ARROW, 0.0)];
-            if straight || lines.len() > usize::from(straight) {
-                line.clear();
+        const W: f32 = 0.1;
+        let ahead = turns[1];
+        // Längs ab dem Fuß des Pfeils
+        let mut shape = |q: [[f32; 2]; 4]| self.shape(s, lat, toward, q.map(|[x, y]| [x - ARROW, y]));
+        let bend = if ahead { 1.5 } else { 2.7 };
+        let top = if ahead { 3.2 } else { bend };
+        shape([[0.0, -W], [0.0, W], [top, W], [top, -W]]);
+        if ahead {
+            for k in [-1.0, 1.0] {
+                shape([[3.1, 0.36 * k], [3.2, 0.0], [5.0, 0.0], [5.0, 0.0]]);
             }
-            line.extend((0..=8).map(|k| {
-                let (sin, cos) = (k as f32 / 8.0 * std::f32::consts::FRAC_PI_2).sin_cos();
-                Vec2::new(head - BEND + BEND * sin, (BEND - BEND * cos) * turn)
-            }));
-            line.push(Vec2::new(head, (BEND + 0.1) * turn));
-            lines.push(line);
-            let base = (BEND + 0.05) * turn;
-            self.shape(s, lat, toward, [[head - 0.55, base], [head + 0.55, base], [head, base + 0.75 * turn], [head, base + 0.75 * turn]]);
         }
-        let p = self.p;
-        let [x0, y0, x1, y1] = PAINT_BLOCK;
-        for line in lines {
-            let mut along = 0.0;
-            let rows: Vec<_> = (0..line.len()).map(|i| {
-                let d = (line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]).normalize_or(Vec2::X);
-                along += if i > 0 { line[i].distance(line[i - 1]) } else { 0.0 };
-                let v = |side: f32| {
-                    let q = line[i] + right(d) * HALF * side;
-                    // Gleiche Pixeldichte längs und quer
-                    let px = Vec2::new(x0 + 40.0 + (along * 270.0).min(x1 - x0 - 80.0), (y0 + y1) * 0.5 + side * HALF * 270.0);
-                    Vertex { p: point(p, s + q.x * toward, lat + q.y * toward, 0.04), n: Vec3::Y, uv: px / Vec2::new(4096.0, 512.0), alpha: 1.0 }
-                };
-                Some(vec![v(-1.0), v(1.0)])
-            }).collect();
-            self.white.rows(rows);
+        for (_, k) in [(turns[0], -1.0f32), (turns[2], 1.0)].into_iter().filter(|t| t.0) {
+            // Quer zur Fahrtrichtung ist der Schaft breiter, weil die Zeichen in der Länge gestreckt sind
+            let edge = |x0: f32, to: f32| -> Vec<[f32; 2]> {
+                (0..=5).map(|i| {
+                    let t = i as f32 / 5.0;
+                    let u = 1.0 - t;
+                    [u * u * bend + 2.0 * u * t * to + t * t * to, (u * u * x0 + 2.0 * u * t * x0 + t * t * 0.4) * k]
+                }).collect()
+            };
+            let (outer, inner) = (edge(-W, bend + 1.45), edge(W, bend + 0.95));
+            for i in 0..5 {
+                shape([outer[i], outer[i + 1], inner[i + 1], inner[i]]);
+            }
+            let tip = [bend + 1.45, 0.88 * k];
+            shape([[bend + 0.45, 0.4 * k], [bend + 2.2, 0.36 * k], tip, tip]);
         }
     }
 
@@ -525,7 +463,7 @@ impl<'a> Painter<'a> {
         let first = if zebra > 0.0 { (zebra + 4.0).max(7.0) } else { 7.0 };
         for back in [first, first + 20.0] {
             let s = end - toward * back;
-            if s - 3.0 > full.0 && s + 3.0 < full.1 {
+            if s - ARROW - 0.5 > full.0 && s + ARROW + 0.5 < full.1 {
                 self.arrow(s, lat(s), toward, turns);
             }
         }
@@ -554,18 +492,61 @@ impl<'a> Painter<'a> {
 
     /// Schraffur zwischen den Rändern des Mittelstreifens.
     fn hatch(&mut self, a: f32, b: f32) {
+        const HATCH: f32 = 0.5;
         let p = self.p;
         let mut s = a + 0.5;
         while s < b {
             let m = p.median(s) * 0.5 - 0.15;
             if m > 0.25 {
                 let (x0, x1) = (s - m * 0.7, s + m * 0.7);
-                if x0 > a && x1 + 0.35 < b && self.shows(s, m * 0.7) {
-                    let q = [(x0, -m), (x0 + 0.35, -m), (x1 + 0.35, m), (x1, m)].map(|(s, l)| point(p, s, l.clamp(-p.median(s) * 0.5, p.median(s) * 0.5), 0.04));
+                if x0 > a && x1 + HATCH < b && self.shows(s, m * 0.7) {
+                    let q = [(x0, -m), (x0 + HATCH, -m), (x1 + HATCH, m), (x1, m)].map(|(s, l)| point(p, s, l.clamp(-p.median(s) * 0.5, p.median(s) * 0.5), 0.04));
                     self.white.quad(q, Vec3::Y, paint_uv(q));
                 }
             }
             s += 2.0;
+        }
+    }
+
+    /// Randlinie der durchgehenden Straße vor Einmündungen: unterbrochener Breitstrich, innen bündig mit der Randlinie. Wo
+    /// loser Belag auf der Straße liegt, nichts oder eine durchgezogene Linie, die er dann überdeckt.
+    pub fn across_mouths(&mut self, layout: &Layout, j: &JunctionInfo, net: &Network, here: impl Fn(&Gap) -> bool) {
+        let p = self.p;
+        let l = &p.road.lines;
+        let main_loose = net.road_surface(&p.road).loose;
+        let mut done: Vec<((usize, f32), usize)> = Vec::new();
+        for g in p.gaps.iter().filter(|g| here(g)) {
+            if done.contains(&(g.from, g.side)) || [l.left, l.right][g.side] == LineStyle::None {
+                continue;
+            }
+            done.push((g.from, g.side));
+            // Lücken zweier Ecken einer Einmündung schließen in der Mitte aneinander an
+            let (a, b) = p.gaps.iter().filter(|x| here(x) && x.from == g.from && x.side == g.side).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x.s0), b.max(x.s1)));
+            let road = &layout.plans[g.from.0].road;
+            let set = j.settings.arm(road.id, g.from.1 > 0.0);
+            let base = |s: f32| p.half() + p.median(s) * 0.5 - l.inset;
+            if net.road_surface(road).loose && !main_loose {
+                if set.line {
+                    let lat = |s: f32| SIGN[g.side] * (p.core(s, g.side) - l.inset - l.width * 0.5);
+                    self.band(a - DIRTY - 0.05, b + DIRTY + 0.05, &lat, l.width, false);
+                }
+                continue;
+            }
+            if !j.settings.guide {
+                continue;
+            }
+            // Beginnt erst, wo die Rundung ihn freigibt. Neben einem Abbiegestreifen schließt er an dessen Leitlinie an
+            let radius = if set.radius > 0.0 { set.radius } else { j.settings.radius };
+            let room = (1.4 * radius.clamp(0.5, 40.0)).sqrt();
+            let lane = |s: f32| p.outer.iter().any(|o| o.side == g.side && o.shape.at(s) > 0.5);
+            let (x0, x1) = (if lane(a) { a } else { a + room }, if lane(b) { b } else { b - room });
+            let n = ((x1 - x0 + BLOCK.1) / (BLOCK.0 + BLOCK.1)).round().max(1.0);
+            let step = (x1 - x0) / (2.0 * n - 1.0);
+            let wide = broad(l.width);
+            for k in 0..n as usize {
+                let s = x0 + 2.0 * k as f32 * step;
+                self.stripe(s, s + step, &|s| SIGN[g.side] * (base(s) - l.width + wide * 0.5), wide, false);
+            }
         }
     }
 
@@ -597,7 +578,7 @@ impl<'a> Painter<'a> {
     }
 }
 
-fn lines(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)> {
+fn lines(p: &Plan, layout: &Layout, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)> {
     if !has_lines(p) && p.nodes.is_empty() {
         return Vec::new();
     }
@@ -621,7 +602,7 @@ fn lines(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<(Mat, Buf)>
     }
     lane_lines(&mut draw, junctions, net);
     for &(n, a) in p.nodes.iter().filter(|n| junctions[n.0].is_roundabout()) {
-        arm_lines(&mut draw, &junctions[n], a, net);
+        arm_lines(&mut draw, layout, &junctions[n], a, net);
     }
     draw.finish()
 }
@@ -638,8 +619,9 @@ pub(super) fn lane_lines(draw: &mut Painter, junctions: &[JunctionInfo], net: &N
             plain = plain.into_iter().flat_map(|(a, b)| [(a, b.min(x)), (a.max(y), b)]).filter(|(a, b)| b - a > 0.3).collect();
         }
         if p.road.lanes >= 2 {
+            let minor = |k: usize| span.ends[k].is_some_and(|(n, a)| !junctions[n].arms[a].through);
             for (a, b) in plain {
-                centre(draw, a, b, l.centre_left, l.centre_right);
+                centre(draw, a, b, [minor(0) && a == span.a, minor(1) && b == span.b]);
             }
         }
         for m in &p.medians {
@@ -655,9 +637,11 @@ pub(super) fn lane_lines(draw: &mut Painter, junctions: &[JunctionInfo], net: &N
                     let near = ((toward > 0.0) != net.left_hand_traffic) as usize;
                     draw.stripe(all0, all1, &boundary(1 - near), l.width, l.yellow_centre);
                     // Einfahrt über die Verziehung frei, danach gestrichelt
-                    draw.line(LineStyle::Dashed, full0, full1, &boundary(near), l.width, (3.0, 1.5), false);
+                    draw.line(LineStyle::Dashed, full0, full1, &boundary(near), broad(l.width), BLOCK, false);
                     let turn = if net.left_hand_traffic { 1.0 } else { -1.0 };
-                    draw.arrows((full0, full1), toward, &|_| 0.0, [turn < 0.0, false, turn > 0.0]);
+                    if m.arrows {
+                        draw.arrows((full0, full1), toward, &|_| 0.0, [turn < 0.0, false, turn > 0.0]);
+                    }
                 }
                 MedianUse::Hatched | MedianUse::Raised if shown => {
                     // An einem Zebrastreifen endet die Sperrfläche davor, ohne Rest zur Kreuzung hin
@@ -687,16 +671,19 @@ pub(super) fn lane_lines(draw: &mut Painter, junctions: &[JunctionInfo], net: &N
                 continue;
             }
             let inner = |s: f32| SIGN[o.side] * (p.half() + p.median(s) * 0.5);
-            draw.line(LineStyle::Dashed, full0, full1, &inner, l.width, (3.0, 1.5), false);
+            let wide = broad(l.width);
+            draw.line(LineStyle::Dashed, full0, full1, &|s| inner(s) + SIGN[o.side] * (wide * 0.5 - l.inset - l.width).min(0.0) , wide, BLOCK, false);
             let turn = if net.left_hand_traffic { -1.0 } else { 1.0 };
-            draw.arrows((full0, full1), o.toward, &|s| inner(s) + SIGN[o.side] * o.shape.width * 0.5, [turn < 0.0, false, turn > 0.0]);
+            if o.arrows {
+                draw.arrows((full0, full1), o.toward, &|s| inner(s) + SIGN[o.side] * o.shape.width * 0.5, [turn < 0.0, false, turn > 0.0]);
+            }
         }
     }
 }
 
 /// Was zu einer einzelnen Zufahrt gehört: Leitlinie durch die Kreuzung, Abschluss der Sperrfläche, Wartelinie und
 /// Zebrastreifen.
-pub(super) fn arm_lines(draw: &mut Painter, j: &JunctionInfo, index: usize, net: &Network) {
+pub(super) fn arm_lines(draw: &mut Painter, layout: &Layout, j: &JunctionInfo, index: usize, net: &Network) {
     let (p, arm) = (draw.p, &j.arms[index]);
     let l = &p.road.lines;
     let shown = p.road.kind != RoadKind::Track;
@@ -721,7 +708,8 @@ pub(super) fn arm_lines(draw: &mut Painter, j: &JunctionInfo, index: usize, net:
         let (a, b) = (arm.s.min(end), arm.s.max(end));
         draw.mouths.clear();
         if width < 0.05 {
-            draw.line(LineStyle::Dashed, a, b, &|_| 0.0, l.width, (1.5, 1.5), l.yellow_centre);
+            // Die Leitlinie läuft wie auf freier Strecke durch
+            draw.line(LineStyle::Dashed, a, b, &|_| 0.0, l.width, (l.dash, l.gap), l.yellow_centre);
             return;
         }
         // Neben einem Linksabbieger führt die Leitlinie den Geradeausverkehr an der Sperrfläche vorbei
@@ -733,7 +721,17 @@ pub(super) fn arm_lines(draw: &mut Painter, j: &JunctionInfo, index: usize, net:
         }
         return;
     }
-    let Some(control) = control.filter(|_| shown) else { return };
+    // Eine Wartelinie braucht es nur, wenn der Rand der Hauptstraße nicht schon unterbrochen markiert ist (RMS-1 4.7.1)
+    let marked = j.settings.guide && if j.is_roundabout() {
+        j.arms.iter().any(|a| layout.plans[a.road].road.kind != RoadKind::Track)
+    } else {
+        j.arms.iter().filter(|a| a.through).any(|a| {
+            let (l, side) = (&layout.plans[a.road].road.lines, super::layout::side_of(a, arm.dir));
+            layout.plans[a.road].road.kind != RoadKind::Track && [l.left, l.right][side] != LineStyle::None
+        })
+    };
+    let control = control.filter(|c| shown && !(*c == Control::GiveWay && marked) && !net.road_surface(&p.road).loose);
+    let Some(control) = control else { return };
     let toward = -arm.out;
     if p.road.one_way && toward < 0.0 {
         return; // hier fährt nur Verkehr von der Kreuzung weg
@@ -747,17 +745,33 @@ pub(super) fn arm_lines(draw: &mut Painter, j: &JunctionInfo, index: usize, net:
         let inner = p.median(end) * 0.5 * if turning { -1.0 } else { 1.0 } + 0.1;
         [SIGN[near] * inner, SIGN[near] * (p.core(end, near) - margin)]
     };
-    let mouth = arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, dir: arm.dir, s: arm.s, mouth });
+    let mouth = arm.mouth.clone().map(|mouth| MouthAt { pos: j.pos, s: arm.s, mouth });
     draw.mouths = mouth.into_iter().filter(|m| !matches!(m.mouth, Mouth::Centre)).collect();
     draw.stop_line(control, arm.s, arm.out, lat);
 }
 
-fn centre(draw: &mut Painter, a: f32, b: f32, left: LineStyle, right: LineStyle) {
+/// Mittellinie. `minor`: Anfang bzw. Ende liegt an einer untergeordneten Einmündung, davor steht eine Warnlinie.
+fn centre(draw: &mut Painter, mut a: f32, mut b: f32, minor: [bool; 2]) {
     let l = draw.p.road.lines.clone();
     let dash = (l.dash, l.gap);
-    match (left, right) {
-        (LineStyle::None, style) | (style, LineStyle::None) => draw.line(style, a, b, &|_| 0.0, l.width, dash, l.yellow_centre),
-        _ => {
+    match (l.centre_left, l.centre_right) {
+        (LineStyle::None, style) | (style, LineStyle::None) => {
+            let warn = (l.dash, l.dash * 0.5);
+            let length = 3.0 * (warn.0 + warn.1);
+            if style == LineStyle::Dashed && b - a > length * (minor[0] as u8 + minor[1] as u8) as f32 + 2.0 * l.dash {
+                let (from, to) = (a, b);
+                if minor[0] {
+                    draw.line(style, from, from + length - warn.1, &|_| 0.0, l.width, warn, l.yellow_centre);
+                    a = from + length + l.gap - warn.1;
+                }
+                if minor[1] {
+                    draw.line(style, to - length + warn.1, to, &|_| 0.0, l.width, warn, l.yellow_centre);
+                    b = to - length - l.gap + warn.1;
+                }
+            }
+            draw.line(style, a, b, &|_| 0.0, l.width, dash, l.yellow_centre);
+        }
+        (left, right) => {
             let off = l.width;
             draw.line(left, a, b, &|_| -off, l.width, dash, l.yellow_centre);
             draw.line(right, a, b, &|_| off, l.width, dash, l.yellow_centre);
@@ -1111,9 +1125,12 @@ pub(crate) fn build_road(layout: &Layout, index: usize, net: &Network) -> RoadMe
             out.parts.push(Part { name, kind, subsets });
         }
     };
-    let tex = net.surface(&p.road.surface);
-    push("surface".into(), PartKind::Surface, vec![(Mat::Surface(tex.name.clone()), surface(p, junctions, &tex))]);
-    push("markings".into(), PartKind::Lines, lines(p, junctions, net));
+    let tex = net.road_surface(&p.road);
+    push("surface".into(), PartKind::Surface, vec![(Mat::Surface(tex.name.clone()), surface(p, junctions, &tex, &net.blending))]);
+    for part in super::wear::build(p, junctions, net) {
+        push(part.name, part.kind, part.subsets);
+    }
+    push("markings".into(), PartKind::Lines, lines(p, layout, junctions, net));
     push("islands".into(), PartKind::Solid, islands(p, junctions, net));
     let mut instances = Vec::new();
     // Weder auf dem Gehweg um eine Ecke noch im Weg zum Zebrastreifen
@@ -1153,8 +1170,8 @@ pub(crate) fn build_road(layout: &Layout, index: usize, net: &Network) -> RoadMe
     out
 }
 
-/// Kreisfahrbahn und Mittelinsel eines Kreisverkehrs.
-pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network) -> RoadMesh {
+/// Kreisfahrbahn als eigene Straße.
+fn ring_plan(layout: &Layout, j: &JunctionInfo) -> Option<Plan> {
     let (outer, width) = (j.ring_radius(), j.ring_width());
     let r = outer - width * 0.5;
     // Naht zwischen zwei Zufahrten, damit keine Lücke über den Anfang reicht
@@ -1169,9 +1186,8 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
         let q = j.pos + Vec2::from_angle(a) * r;
         (Vec3::new(q.x, j.height, q.y), k as f32)
     });
-    let Some(path) = Path::from_points(pts.collect(), true) else { return RoadMesh::default() };
-    let main = j.arms.iter().map(|a| &layout.plans[a.road].road).max_by_key(|r| r.kind.rank());
-    let Some(main) = main else { return RoadMesh::default() };
+    let path = Path::from_points(pts.collect(), true)?;
+    let main = j.arms.iter().map(|a| &layout.plans[a.road].road).max_by_key(|r| r.kind.rank())?;
     let mut road = Road { width, lanes: 1, sections: Vec::new(), ..main.clone() };
     let marked = main.kind != RoadKind::Track;
     let edge = if marked { LineStyle::Solid } else { LineStyle::None };
@@ -1184,12 +1200,30 @@ pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network)
         let half = p.half() + flare;
         let (s, _) = plan.path.project(j.pos + arm.dir * r);
         let reach = (half / outer).min(1.5).asin_or_quarter() * r;
-        plan.gaps.push(super::layout::Gap { s0: s - reach, s1: s + reach, side: 1 });
+        plan.gaps.push(super::layout::Gap { s0: s - reach, s1: s + reach, side: 1, from: (arm.road, arm.out) });
     }
-    let mut out = RoadMesh::default();
-    let tex = net.surface(&plan.road.surface);
-    out.parts.push(Part { name: "surface".into(), kind: PartKind::Surface, subsets: vec![(Mat::Surface(tex.name.clone()), surface(&plan, &[], &tex))] });
-    let l = lines(&plan, &[], net);
+    Some(plan)
+}
+
+/// Kreisfahrbahn und Mittelinsel eines Kreisverkehrs.
+pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network) -> RoadMesh {
+    let Some(plan) = ring_plan(layout, j) else { return RoadMesh::default() };
+    let (outer, width) = (j.ring_radius(), j.ring_width());
+    let height = |q: Vec2| {
+        // Auf dem Ring dessen Höhe, davor die der Zufahrt
+        let near = j.arms.iter().max_by(|a, b| a.dir.dot(q - j.pos).total_cmp(&b.dir.dot(q - j.pos)));
+        let Some(p) = near.map(|a| &layout.plans[a.road]).filter(|_| q.distance(j.pos) > outer) else { return j.height };
+        super::ground::mouth_height(j.height, p.height(p.path.project(q).0), q.distance(j.pos) - outer)
+    };
+    let rims = super::crossing::rims(layout, j);
+    let mut out = RoadMesh { parts: super::crossing::surfaces(layout, j, net, &rims, Some(&plan), &height), ..Default::default() };
+    let mut l = lines(&plan, layout, &[], net);
+    let mut draw = Painter::new(&plan, vec![(f32::MIN, f32::MAX)]);
+    draw.across_mouths(layout, j, net, |_| true);
+    match l.iter_mut().find(|x| x.0 == Mat::White) {
+        Some(x) => x.1.append(draw.white),
+        None => l.extend(draw.finish()),
+    }
     if !l.is_empty() {
         out.parts.push(Part { name: "markings".into(), kind: PartKind::Lines, subsets: l });
     }

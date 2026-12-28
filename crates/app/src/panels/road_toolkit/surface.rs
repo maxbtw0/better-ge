@@ -332,6 +332,9 @@ impl SurfaceState {
                 ui.selectable_value(&mut s.horizontal, false, t!("{} Vertical", icons::ARROWS_VERTICAL));
             });
             number(ui, true, t!("Repeat (m)"), t!("The image covers this many meters of road once."), &mut s.repeat, 0.05, 0.5..=200.0);
+            if self.target == Target::Road {
+                ui.checkbox(&mut s.loose, t!("Loose (dirt, gravel)")).on_hover_text(t!("Wheel tracks follow the curve in junctions, and on asphalt the dirt lies over the lines. On dirt tracks this always applies."));
+            }
             let road = self.target == Target::Road;
             let mut edge = s.edge.is_some();
             let (text, hint) = if road {

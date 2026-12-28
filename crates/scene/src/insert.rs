@@ -400,6 +400,15 @@ impl Builder {
         }
     }
 
+    /// Hängt `o` an.
+    pub(crate) fn append(&mut self, o: Builder) {
+        let n = self.pos.len() as u32;
+        self.pos.extend(o.pos);
+        self.nrm.extend(o.nrm);
+        self.uv.extend(o.uv);
+        self.idx.extend(o.idx.into_iter().map(|i| i + n));
+    }
+
     /// Viereck aus vier Ecken (Umlaufreihenfolge), gemeinsame Normale.
     fn quad(&mut self, p: [Vec3; 4], n: Vec3, uv: [Vec2; 4]) {
         let i: Vec<u32> = (0..4).map(|k| self.vertex(p[k], n, uv[k])).collect();

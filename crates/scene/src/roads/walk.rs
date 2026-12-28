@@ -143,6 +143,20 @@ fn height_at(pa: &Plan, pb: &Plan, a: &End, b: &End, q: Vec2) -> f32 {
     }
 }
 
+/// Winkel, an denen die Rundungen von `a` und `b` den Außenrand des Kreisels berühren, der zweite größer. `None`, wenn die
+/// Zufahrten so dicht beisammen liegen, dass kein Ring dazwischen bleibt.
+pub(crate) fn ring_touch(j: &JunctionInfo, plans: &[Plan], a: &End, b: &End) -> Option<[f32; 2]> {
+    let touch = |e: &End| {
+        let p = &plans[e.arm.road];
+        (e.point(p, e.s).0 + e.outward(p) * e.radius - j.pos).to_angle()
+    };
+    let tau = std::f32::consts::TAU;
+    let sector = (b.arm.dir.to_angle() - a.arm.dir.to_angle()).rem_euclid(tau);
+    let from = touch(a);
+    let span = (touch(b) - from).rem_euclid(tau);
+    (span < sector).then_some([from, from + span])
+}
+
 /// Rand einer Kreuzungsecke zwischen `a` und `b`, ohne den Anfangspunkt.
 fn corner(j: &JunctionInfo, plans: &[Plan], a: &End, b: &End) -> Vec<(Vec2, f32)> {
     let (pa, pb) = (&plans[a.arm.road], &plans[b.arm.road]);
@@ -155,23 +169,15 @@ fn corner(j: &JunctionInfo, plans: &[Plan], a: &End, b: &End) -> Vec<(Vec2, f32)
         let n = pts.len() as f32;
         pts.into_iter().enumerate().map(|(i, p)| (p, h0 + (h1 - h0) * (i + 1) as f32 / n)).collect::<Vec<_>>()
     };
-    {
+    if let Some([t0, t1]) = ring_touch(j, plans, a, b) {
         let ring = j.ring_radius();
-        let touch = |e: &End, p: &Plan, q: Vec2| (q + e.outward(p) * e.radius - j.pos).to_angle();
-        let (t0, t1) = (touch(a, pa, qa), touch(b, pb, qb));
-        let tau = std::f32::consts::TAU;
-        let sector = (b.arm.dir.to_angle() - a.arm.dir.to_angle()).rem_euclid(tau);
-        let span = (t1 - t0).rem_euclid(tau);
-        // Liegen die Zufahrten dicht beisammen, bleibt kein Ring dazwischen
-        if span < sector {
-            let at = |t: f32| (j.pos + Vec2::from_angle(t) * ring, Vec2::from_angle(t).perp());
-            let ((p0, d0), (p1, d1)) = (at(t0), at(t1));
-            let mut out = blend(arc(qa, start, p0, d0), ha, j.height);
-            let n = (span * ring / STEP).ceil().max(1.0) as usize;
-            out.extend((1..=n).map(|k| (at(t0 + span * k as f32 / n as f32).0, j.height)));
-            out.extend(blend(arc(p1, d1, qb, stop), j.height, hb));
-            return out;
-        }
+        let at = |t: f32| (j.pos + Vec2::from_angle(t) * ring, Vec2::from_angle(t).perp());
+        let ((p0, d0), (p1, d1)) = (at(t0), at(t1));
+        let mut out = blend(arc(qa, start, p0, d0), ha, j.height);
+        let n = ((t1 - t0) * ring / STEP).ceil().max(1.0) as usize;
+        out.extend((1..=n).map(|k| (at(t0 + (t1 - t0) * k as f32 / n as f32).0, j.height)));
+        out.extend(blend(arc(p1, d1, qb, stop), j.height, hb));
+        return out;
     }
     blend(arc(qa, start, qb, stop), ha, hb)
 }

@@ -11,8 +11,6 @@ use super::{Control, Junction, JunctionKind, LineStyle, Network, Road, RoadKind,
 
 /// Zwei Straßen mit mehr Höhenunterschied kreuzen sich nicht (Brücke, m).
 const LEVEL_GAP: f32 = 4.0;
-/// Überlappung einer Zufahrt mit der durchgehenden Straße (m).
-pub(crate) const OVERLAP: f32 = 1.0;
 /// Länge des Höhenausgleichs vor Kreuzungen (m).
 const HEIGHT_BLEND: f32 = 25.0;
 /// Abstand der Wartelinie vom Rand der durchgehenden Straße (m).
@@ -70,6 +68,8 @@ pub(crate) enum MedianUse {
 pub(crate) struct Median {
     pub shape: Widening,
     pub usage: MedianUse,
+    /// Pfeile auf dem Abbiegestreifen.
+    pub arrows: bool,
 }
 
 /// Zusätzlicher Streifen am Rand (Rechtsabbieger).
@@ -78,6 +78,7 @@ pub(crate) struct OuterLane {
     pub shape: Widening,
     pub side: usize,
     pub toward: f32,
+    pub arrows: bool,
 }
 
 /// Pfeile auf dem normalen Fahrstreifen neben einem Abbiegestreifen. `turns`: links, geradeaus, rechts.
@@ -140,6 +141,8 @@ pub(crate) struct Gap {
     pub s0: f32,
     pub s1: f32,
     pub side: usize,
+    /// Einmündende Zufahrt: Straße und Richtung.
+    pub from: (usize, f32),
 }
 
 /// Bis wohin eine Zufahrt reicht.
@@ -182,35 +185,6 @@ impl Mouth {
                 Mouth::Line { normal: *normal, along: *along, edges: Arc::from([widest, widest]) }
             }
             other => other.clone(),
-        }
-    }
-
-    /// Schiebt `p` entlang `dir` (nach außen) aus der durchgehenden Fahrbahn heraus.
-    pub fn clip(&self, p: Vec2, dir: Vec2) -> Vec2 {
-        match *self {
-            Mouth::Line { normal, .. } => {
-                let slope = dir.dot(normal).max(0.2);
-                let mut p = p;
-                // Beim Schieben ändert sich bei schrägen Zufahrten die Lage längs und damit der Rand
-                for _ in 0..6 {
-                    let d = self.distance(p) + OVERLAP;
-                    if d >= -1e-3 {
-                        break;
-                    }
-                    p -= dir * (d / slope);
-                }
-                p
-            }
-            Mouth::Circle { radius } => {
-                let r = (radius - OVERLAP).max(0.1);
-                if p.length() >= r && p.dot(dir) > 0.0 {
-                    return p;
-                }
-                let along = p.dot(dir);
-                let across = p - dir * along;
-                across + dir * (r * r - across.length_squared()).max(0.0).sqrt()
-            }
-            Mouth::Centre => p,
         }
     }
 }
@@ -753,18 +727,17 @@ fn add_islands(p: &mut Plan) {
         p.medians.push(Median {
             shape: Widening { s0: a + taper, s1: b - taper, taper0: taper, taper1: taper, width },
             usage: if raised { MedianUse::Raised } else { MedianUse::Hatched },
+            arrows: false,
         });
     }
 }
-
-/// Verziehung eines Abbiegestreifens (m).
-const TURN_TAPER: f32 = 20.0;
 
 fn add_turn_lanes(j: &mut JunctionInfo, plans: &mut [Plan], left_hand: bool) {
     if j.is_joint() || j.is_roundabout() {
         return;
     }
-    let lane = |p: &Plan| (p.road.width / f32::from(p.road.lanes.max(1))).min(3.5);
+    let (own_width, taper, arrows) = (j.settings.lane_width, j.settings.taper.clamp(2.0, 200.0), j.settings.arrows);
+    let lane = |p: &Plan| if own_width > 0.0 { own_width.clamp(1.5, 8.0) } else { (p.road.width / f32::from(p.road.lanes.max(1))).min(3.5) };
     // Rechtsabbieger an der durchgehenden Straße: Der breitere Rand läuft innerhalb der Einmündung aus
     let across = j.arms.iter().filter(|a| !a.through).map(|a| plans[a.road].half()).fold(0.0, f32::max);
     // Bereich ab der Mitte nach außen, voll bis `length` hinter dem Rand der Kreuzung
@@ -793,12 +766,12 @@ fn add_turn_lanes(j: &mut JunctionInfo, plans: &mut [Plan], left_hand: bool) {
         let own = if left_hand { [outer, false, inner] } else { [inner, false, outer] };
         let turns = [Turn::Left, Turn::Straight, Turn::Right].map(|t| j.has_turn(i, t));
         let turns = [0, 1, 2].map(|k| turns[k] && !own[k]);
-        if (inner || outer) && turns.contains(&true) {
-            plans[arm.road].arrows.push(LaneArrow { shape: shape(arm, length, TURN_TAPER, width), toward, turns });
+        if arrows && (inner || outer) && turns.contains(&true) {
+            plans[arm.road].arrows.push(LaneArrow { shape: shape(arm, length, taper, width), toward, turns });
         }
         if inner {
             lane_sides.push((i, right(arm.dir * arm.out) * SIGN[((toward > 0.0) != left_hand) as usize]));
-            plans[arm.road].medians.push(Median { shape: shape(arm, length, TURN_TAPER, width), usage: MedianUse::Lane { toward } });
+            plans[arm.road].medians.push(Median { shape: shape(arm, length, taper, width), usage: MedianUse::Lane { toward }, arrows });
             // Gegenüber muss die Fahrbahn denselben Versatz haben, sonst springt die Achse der Fahrstreifen
             let across = (0..j.arms.len()).find(|&k| k != i && j.arms[k].through && arm.through);
             if let Some(k) = across {
@@ -806,18 +779,18 @@ fn add_turn_lanes(j: &mut JunctionInfo, plans: &mut [Plan], left_hand: bool) {
                 let own = j.settings.arm(o.road_id, o.out > 0.0);
                 let lane = if left_hand { own.right && j.has_turn(k, Turn::Right) } else { own.left && j.has_turn(k, Turn::Left) };
                 if !lane {
-                    plans[o.road].medians.push(Median { shape: shape(o, widest + 2.0, TURN_TAPER, width), usage: MedianUse::Hatched });
+                    plans[o.road].medians.push(Median { shape: shape(o, widest + 2.0, taper, width), usage: MedianUse::Hatched, arrows });
                 }
             }
         }
         if outer {
             // Verkehr zur Kreuzung fährt rechts (bzw. links): Seite relativ zur Spline
             let side = ((toward > 0.0) != left_hand) as usize;
-            let mut shape = shape(arm, length, TURN_TAPER * 0.75, width);
+            let mut shape = shape(arm, length, taper * 0.75, width);
             if arm.through {
                 if arm.out > 0.0 { shape.taper0 = across } else { shape.taper1 = across }
             }
-            plans[arm.road].outer.push(OuterLane { shape, side, toward });
+            plans[arm.road].outer.push(OuterLane { shape, side, toward, arrows });
         }
     }
     j.lane_sides = lane_sides;
@@ -827,10 +800,15 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
     if j.is_joint() {
         return;
     }
-    let radius = j.settings.radius.clamp(0.5, 40.0);
+    let settings = j.settings.clone();
+    let radius = |arm: &Arm| {
+        let own = settings.arm(arm.road_id, arm.out > 0.0).radius;
+        if own > 0.0 { own } else { settings.radius }.clamp(0.5, 40.0)
+    };
     if j.is_roundabout() {
         let ring = j.ring_radius();
         for arm in &mut j.arms {
+            let radius = radius(arm);
             for side in 0..2 {
                 let half = plans[arm.road].core(arm.s + arm.out * (ring + radius), side);
                 plans[arm.road].flares.push(Flare::ring(arm, side, half, ring, radius));
@@ -847,6 +825,7 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
             continue;
         }
         let arm = &arms[i];
+        let radius = radius(arm);
         // Nachbarn: die beiden Seiten der durchgehenden Straße, sonst die im Winkel nächsten Zufahrten
         let neighbours: Vec<usize> = if through.len() == 2 {
             through.clone()
@@ -884,7 +863,7 @@ fn add_corners(j: &mut JunctionInfo, plans: &mut [Plan]) {
             if other.through {
                 let along = corner * cos + half * sin + tangent;
                 let (a, b) = (other.s, other.s + other.out * along.max(0.5));
-                plans[other.road].gaps.push(Gap { s0: a.min(b), s1: a.max(b), side: side_of(other, arm.dir) });
+                plans[other.road].gaps.push(Gap { s0: a.min(b), s1: a.max(b), side: side_of(other, arm.dir), from: (arm.road, arm.out) });
             }
         }
         let arm = &mut j.arms[i];
@@ -950,7 +929,9 @@ fn set_limits(junctions: &mut [JunctionInfo], plans: &mut [Plan]) {
                 let (a, b) = (arm.at(a), arm.at(b));
                 p.zebras.push((a.min(b), a.max(b)));
             }
-            arm.limit = (arm.zebra.map_or(corner, |z| z.1) + LIMIT_MARGIN).min(room);
+            // Auch ein weit draußen liegender Belagswechsel gehört noch zur Kreuzungsfläche
+            let change = arm.cut + set.cut + set.soft.max(0.0) * 0.5 + 1.0;
+            arm.limit = (arm.zebra.map_or(corner, |z| z.1) + LIMIT_MARGIN).max(change).min(room);
         }
     }
 }

@@ -662,3 +662,13 @@ python research/navmesh/run_ge.py tests/T28_procedural/ge 60
 1. Pinsel → „Prozedurale Platzierung“ → „Ausführen von Regeln“: füllt der GE Wald und Wiese mit denselben Arten?
 2. Sperrtest-Felder (z −540, von x −760 nach −640): fehlen dort nacheinander nichts, Textur, Foliage, Bäume? Das bestätigt
    die Bits der Blockmaske.
+
+## T29 – Kreuzungsbeläge (offen)
+
+`cargo run --release -p scene --example make_t29` erzeugt `tests/T29_junctions/` aus T3, die Positionen stehen in der Ausgabe.
+Neun Kreuzungen: Feldweg (Linie endet / läuft unter dem Dreck durch), dunkel und hell, schräg, neu gebaut mit Flicken auf der
+alten Straße, Abbiegestreifen, fünf Arme, großer Radius, Kreisverkehr.
+1. Lädt die Map ohne Fehler und Warnungen?
+2. Stimmt die Reihenfolge der Decals (Ebenen 1–21): Dreck über den Linien, Flicken und Fugen über dem Asphalt?
+3. Sind die Übergänge zwischen den Belägen so weich wie in Better GE, ohne Löcher und Kanten?
+4. Im Spiel: Nutzt der Verkehr die Abbiegestreifen und bleibt er auf der Fahrbahn?

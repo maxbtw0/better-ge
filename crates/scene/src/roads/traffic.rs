@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
 
-use super::layout::{lane_offset, smooth, JunctionInfo, Layout, MedianUse, Plan, Turn, SIGN};
+use super::layout::{lane_offset, JunctionInfo, Layout, MedianUse, Plan, Turn, Widening, SIGN};
 use super::mesh::{point, spans, Cut};
 
 pub(crate) struct Lane {
@@ -100,22 +100,23 @@ impl Traffic {
                     if let Some((taper, full)) = zone {
                         let mut group = vec![Lane { name: format!("{base}_to_straight"), points: trace(p, taper, full, &main), speed }];
                         out.lanes.push(Lane { name: format!("{base}_straight"), points: trace(p, full, to, &main), speed });
-                        let mut add = |tag: &str, lat: &dyn Fn(f32) -> f32| {
+                        // Jeder Streifen zieht sich so auseinander wie die Fahrbahn für ihn
+                        let mut add = |tag: &str, shape: &Widening, lat: &dyn Fn(f32) -> f32| {
                             let shift = |s: f32| {
-                                let k = smooth((s - taper) / (full - taper));
+                                let k = shape.at(s) / shape.width.max(0.01);
                                 main(s) + (lat(s) - main(s)) * k
                             };
                             group.push(Lane { name: format!("{base}_to_{tag}"), points: trace(p, taper, full, &shift), speed });
                             out.lanes.push(Lane { name: format!("{base}_{tag}"), points: trace(p, full, to, lat), speed: speed.min(50.0) });
                             state(to, lat(to))
                         };
-                        if inner.is_some() {
-                            let e = add(if left_hand { "right" } else { "left" }, &|_| 0.0);
+                        if let Some(m) = inner {
+                            let e = add(if left_hand { "right" } else { "left" }, &m.shape, &|_| 0.0);
                             if left_hand { approach.right = e } else { approach.left = e }
                         }
                         if let Some(o) = outer {
                             let lat = |s: f32| SIGN[o.side] * (p.half() + p.median(s) * 0.5 + o.shape.width * 0.5);
-                            let e = add(if left_hand { "left" } else { "right" }, &lat);
+                            let e = add(if left_hand { "left" } else { "right" }, &o.shape, &lat);
                             if left_hand { approach.left = e } else { approach.right = e }
                         }
                         splits.push((format!("split_{base}"), group));
@@ -172,7 +173,7 @@ impl Traffic {
     }
 }
 
-fn covers(w: &super::layout::Widening, s: f32) -> bool {
+fn covers(w: &Widening, s: f32) -> bool {
     s >= w.s0 - 0.5 && s <= w.s1 + 0.5
 }
 

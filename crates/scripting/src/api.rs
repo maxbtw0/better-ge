@@ -38,8 +38,8 @@
 //! | `setGroundTextureFile(layer, slot, filename)` | `slot` = `diffuse`/`normal`/`height`/`displacement` eines `<Layer>` (`filename=None` entfernt) |
 //! | `getRoads()`, `deleteRoad(n)` | Generierungs-Splines des Road Toolkit; löscht Spline und erzeugte Straße |
 //! | `createRoad(points, kind="Main", lanes=2, settings=None)` | Straße durch Weltpunkte `[(x, y, z), …]`; `kind` = `Main`/`Side`/`Track`, `settings` überschreibt die Vorgaben |
-//! | `getRoadSettings(n)`, `setRoadSettings(n, settings)` | Einstellungen als dict (Breite, Belag, Linien, Abschnitte …); beim Setzen genügen die geänderten Einträge |
-//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge (`surfaces`), eigene Pflaster (`pavings`) und Kreuzungseinstellungen (Abbiege- und Zebrastreifen je Zufahrt in `arms`, Mittelinsel `island`: "Paved" oder "Free") als dict |
+//! | `getRoadSettings(n)`, `setRoadSettings(n, settings)` | Einstellungen als dict (Breite, Belag, Linien, Abschnitte, Flicken und Risse in `wear` …); beim Setzen genügen die geänderten Einträge |
+//! | `getRoadNetwork()`, `setRoadNetwork(settings)` | Linksverkehr, eigene Beläge (`surfaces`), eigene Pflaster (`pavings`) und Kreuzungseinstellungen (Abbiege- und Zebrastreifen je Zufahrt in `arms`, Mittelinsel `island`: "Paved" oder "Free", eigener Belag `core`, Belag in Kurven `flow`; je Zufahrt `cut`/`soft`/`seam` = Beginn, Übergang und Fuge des Belags, `line` = Randlinie läuft unter dem Dreck eines Feldwegs durch) sowie Belagsübergänge `blending` als dict |
 //! | `getPendingRoads()` | Straßen, deren Gelände noch nicht angepasst ist (`generateRoads` steht aus) |
 //! | `getRoadJunctions()` | erkannte Kreuzungen als `(Art, (x, z), [(Spline, in Spline-Richtung), …])` |
 //! | `generateRoads(nodes=None, ground=True)` | Straßen erzeugen (`None` = alle), `ground=False` lässt das Gelände unberührt; gibt `(Straßen, Kreuzungen, Verkehrs-Splines)` zurück |
