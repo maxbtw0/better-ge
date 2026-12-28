@@ -697,9 +697,14 @@ Zweiter Versuch (28.12.2026, `parkedCars` am Ende): hängt wieder. Das Log endet
 jedem Karten-Callback (`TrafficSystem.onCreate` lief nie). Die Stellplätze waren also nicht der Grund. Auffällig: Beide Versuche melden
 `Missing terrain occluder cache`, vier erfolgreiche Kartenstarts am selben Tag nicht. Ob der fehlende Cache den Hänger auslöst, ist offen [H].
 
-## T31 – Rundkurs in der Multifrucht-Vorlage (offen, im Spiel)
+## T31 – Rundkurs in der Multifrucht-Vorlage (im Spiel geprüft)
 
 `cargo run --release -p scene --example make_t30 -- <Vorlagenordner>` setzt denselben Rundkurs in eine Vorlage und schreibt
 `tests/T31_trafficTemplate/FS25_betterGE_trafficTemplate/`. Vorlage: FS25_multiFruit_templateMaps_prefab (Wunsch des Nutzers, seine eigene
 Map darauf läuft im Spiel). Das Gelände ist eben, die Straße ändert keine Höhe, die Caches der Vorlage bleiben gültig. Im GE geladen:
 kein Fehler, `createTrafficSystem` ohne „dead-end“, Verkehr 15 s eingeschaltet ✅. Fragen wie bei T30.
+
+**Ergebnis (Nutzer, in-game, 2026-12-28):** ✅ „funktioniert“: Map lädt, Verkehr läuft (12 Fahrzeuge aktiv). Der Hänger lag also nicht an
+den Straßen; der fehlende Occluder-Cache von T30 bleibt der wahrscheinlichste Grund [H]. Wunsch: weitere Abbiegebögen bei großem
+Eckradius. Umgesetzt: Verkehrs-Splines trennen sich am Anfang der Eckausrundung (höchstens 15 m vor der Wartelinie), der Bogen läuft
+parallel zum Fahrbahnrand. Nachtest im Spiel offen.

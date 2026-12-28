@@ -223,6 +223,12 @@ impl<'a> Shape<'a> {
     }
 }
 
+/// Höhe der Kreuzungsfläche.
+pub(super) fn surface_height<'a>(layout: &'a Layout, j: &'a JunctionInfo) -> impl Fn(Vec2) -> f32 + 'a {
+    let shape = Shape::new(layout, j);
+    move |q| shape.height(q)
+}
+
 /// Fahrbahnränder der Kreuzung mit Höhe, für die Anzeige im Viewport.
 pub(crate) fn outlines(layout: &Layout, j: &JunctionInfo) -> Vec<Vec<Vec3>> {
     let shape = Shape::new(layout, j);

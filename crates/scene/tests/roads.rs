@@ -301,6 +301,58 @@ fn traffic_connects_with_and_without_turn_lanes() {
     assert!(lanes(&map).is_empty());
 }
 
+/// Engster Radius eines Verlaufs von oben.
+fn tightest(p: &[Vec3]) -> f32 {
+    let p: Vec<Vec2> = p.iter().map(|v| Vec2::new(v.x, v.z)).collect();
+    p.windows(3).map(|w| {
+        let (a, b, c) = (w[1] - w[0], w[2] - w[1], w[2] - w[0]);
+        a.length() * b.length() * c.length() / (2.0 * a.perp_dot(b).abs()).max(1e-6)
+    }).fold(f32::MAX, f32::min)
+}
+
+/// Nutzerwunsch 2026-12-28: Bei großer Eckausrundung fuhr der Verkehr trotzdem enge Bögen.
+#[test]
+fn traffic_turns_follow_wide_corners() {
+    for (degrees, radius, turn_lanes) in [(90.0, 6.0, false), (90.0, 12.0, false), (90.0, 12.0, true), (90.0, 25.0, false), (70.0, 12.0, false)] {
+        let (_, mut map) = make_map("wide");
+        t_junction(&mut map, degrees);
+        let mut j = map.road_junctions().remove(0).settings;
+        j.radius = radius;
+        if turn_lanes {
+            for (road, forward) in [(1, true), (1, false), (2, true)] {
+                j.set_arm(ArmSettings { road, forward, left: true, right: true, length: 25.0, ..Default::default() });
+            }
+        }
+        let mut net = map.road_network();
+        net.set_junction(j);
+        map.set_road_network(&net).unwrap();
+        map.generate_roads(None, true).unwrap();
+        check_traffic(&map, 3);
+        let all = layers(&map);
+        let l = lanes(&map);
+        let turns: Vec<_> = l.iter().filter(|(n, p)| {
+            let k = p.len() - 1;
+            n.contains("crossroads") && (p[1] - p[0]).normalize().dot((p[k] - p[k - 1]).normalize()) < 0.7
+        }).collect();
+        assert_eq!(turns.len(), 4, "{degrees}° {radius} m");
+        for (n, p) in turns {
+            let r = tightest(p);
+            // An schrägen Einmündungen begrenzt der Abstand zur Wartelinie den Bogen
+            let least = radius.min(15.0) * if degrees == 90.0 { 0.95 } else { 0.75 };
+            assert!(r > least, "{n}: {r} m statt {radius} m ({degrees}°, Streifen {turn_lanes})");
+            // Der Bogen bleibt mit halber Fahrzeugbreite auf der Fahrbahn und auf ihrer Höhe
+            for q in p.iter() {
+                let flat = Vec2::new(q.x, q.z);
+                for d in [Vec2::ZERO, Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+                    assert!(clear(&all, flat + d) < 0.5, "{n} neben der Fahrbahn bei {q}");
+                }
+                let up = q.y - map.terrain_height_at(q.x, q.z).unwrap();
+                assert!((0.0..0.35).contains(&up), "{n} {up:.2} m über dem Gelände bei {q}");
+            }
+        }
+    }
+}
+
 #[test]
 fn roundabout_has_ring_and_connected_traffic() {
     let (_, mut map) = make_map("ring");

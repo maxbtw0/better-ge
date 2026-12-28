@@ -203,8 +203,10 @@ pub struct Arm {
     /// Läuft durch (hat Vorfahrt).
     pub through: bool,
     pub(crate) mouth: Option<Mouth>,
-    /// Abstand von der Mitte, ab dem Linien und Verkehr beginnen.
+    /// Abstand von der Mitte, ab dem Linien beginnen.
     pub(crate) cut: f32,
+    /// Abstand von der Mitte, ab dem Verkehrs-Splines beginnen: am Anfang der Eckausrundung.
+    pub(crate) drive: f32,
     /// Bis hierhin (Abstand von der Mitte) reicht die Kreuzungsfläche, ab hier beginnt die Straße.
     pub(crate) limit: f32,
     /// Zebrastreifen: Abstand von der Mitte, Anfang und Ende.
@@ -213,6 +215,8 @@ pub struct Arm {
 
 /// So weit reicht die Kreuzungsfläche über Ausrundung und Zebrastreifen hinaus (m).
 const LIMIT_MARGIN: f32 = 3.0;
+/// Höchstens so weit vor der Wartelinie biegt der Verkehr ab, sonst hielte er bei sehr großen Radien mitten auf der Strecke (m).
+const DRIVE_BEFORE: f32 = 15.0;
 /// Überblendung vom Belag der Kreuzung in den der Straße (m).
 const LIMIT_BLEND: f32 = 2.5;
 
@@ -503,7 +507,7 @@ fn find_junctions(roads: &[RoadInput], net: &Network) -> Vec<JunctionInfo> {
                 let exists = if end { (out > 0.0) == (s < path.len() * 0.5) } else { true };
                 if exists {
                     let dir = path.at(s).1 * out;
-                    arms.push(Arm { road, road_id: roads[road].road.id, s, out, dir, through: false, mouth: None, cut: 0.0, limit: 0.0, zebra: None });
+                    arms.push(Arm { road, road_id: roads[road].road.id, s, out, dir, through: false, mouth: None, cut: 0.0, drive: 0.0, limit: 0.0, zebra: None });
                 }
             }
         }
@@ -921,6 +925,13 @@ fn set_limits(junctions: &mut [JunctionInfo], plans: &mut [Plan]) {
             let end = if arm.out > 0.0 { p.path.len() - arm.s } else { arm.s };
             let next = nodes[arm.road].iter().map(|s| (s - arm.s) * arm.out).filter(|d| *d > 0.5).fold(f32::MAX, f32::min);
             let room = end.min(next * 0.5);
+            // Ein Abbiegestreifen braucht davor noch etwas Länge
+            let toward = -arm.out;
+            let lanes = p.medians.iter().filter(|m| m.usage == MedianUse::Lane { toward }).map(|m| m.shape);
+            let lanes = lanes.chain(p.outer.iter().filter(|o| o.toward == toward).map(|o| o.shape));
+            let full = lanes.filter(|w| (w.s0 - 0.5..=w.s1 + 0.5).contains(&arm.at(arm.cut))).map(|w| if arm.out > 0.0 { w.s1 - arm.s } else { arm.s - w.s0 });
+            let most = full.map(|f| f - 5.0).fold((arm.cut + DRIVE_BEFORE).min(room - 2.0), f32::min);
+            arm.drive = corner.min(most).max(arm.cut);
             let set = j.settings.arm(arm.road_id, arm.out > 0.0);
             let from = corner + set.zebra_gap.clamp(0.0, 50.0);
             let to = from + set.zebra_width.clamp(1.0, 12.0);

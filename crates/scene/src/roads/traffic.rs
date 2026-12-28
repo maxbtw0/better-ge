@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
 
-use super::layout::{lane_offset, JunctionInfo, Layout, MedianUse, Plan, Turn, Widening, SIGN};
+use super::layout::{lane_offset, side_of, JunctionInfo, Layout, MedianUse, Plan, Turn, Widening, SIGN};
 use super::mesh::{point, spans, Cut, Span};
 
 pub(crate) struct Lane {
@@ -32,6 +32,8 @@ const SPACING: f32 = 3.0;
 struct End {
     p: Vec3,
     d: Vec2,
+    /// Abstand zum linken und rechten Fahrbahnrand in Fahrtrichtung.
+    edge: [f32; 2],
 }
 
 /// Ankommende Fahrstreifen einer Zufahrt (gleich, wenn es keine eigenen Abbiegestreifen gibt).
@@ -49,7 +51,95 @@ fn trace(p: &Plan, from: f32, to: f32, lat: &dyn Fn(f32) -> f32) -> Vec<Vec3> {
     (0..=n).map(|k| if k == n { to } else { from + (to - from) * k as f32 / n as f32 }).map(|s| point(p, s, lat(s), LIFT)).collect()
 }
 
-fn curve(a: End, b: End) -> Vec<Vec3> {
+/// Darunter lohnt sich ein Kreisbogen nur, wenn die freie Kurve noch enger wäre (m).
+const TIGHT: f32 = 4.0;
+
+/// Abbiegebogen von `a` nach `b`, höchstens mit Radius `most`.
+fn curve(a: End, b: End, most: f32) -> Vec<Vec3> {
+    let free = free_curve(a, b);
+    match arc_curve(a, b, most) {
+        Some(arc) if tightest(&arc) > tightest(&free).min(TIGHT) => arc,
+        _ => free,
+    }
+}
+
+/// Legt einen Verlauf auf die Fläche mit der Höhe `height`. Die Enden bleiben, ihre Abweichung klingt dazwischen aus.
+fn settle(mut points: Vec<Vec3>, height: &dyn Fn(Vec2) -> f32) -> Vec<Vec3> {
+    let last = points.len() - 1;
+    let ground = |p: Vec3| height(Vec2::new(p.x, p.z)) + LIFT;
+    let (a, b) = (points[0].y - ground(points[0]), points[last].y - ground(points[last]));
+    for (i, p) in points.iter_mut().enumerate().take(last).skip(1) {
+        let t = i as f32 / last as f32;
+        p.y = ground(*p) + a + (b - a) * t;
+    }
+    points
+}
+
+/// Größter Radius um die Ecke zwischen den Zufahrten `a` und `b`, ohne sie zu schneiden: parallel zur Eckausrundung.
+fn corner_radius(layout: &Layout, j: &JunctionInfo, a: usize, b: usize, from: End, to: End) -> f32 {
+    let inside = usize::from(from.d.angle_to(to.d) > 0.0);
+    let corner = [(a, b), (b, a)].into_iter().filter_map(|(x, y)| {
+        let (arm, side) = (&j.arms[x], side_of(&j.arms[x], j.arms[y].dir));
+        let flares = layout.plans[arm.road].flares.iter().filter(|f| (f.at - arm.s).abs() < 0.01 && f.out == arm.out && f.side == side);
+        flares.map(|f| f.radius).reduce(f32::min)
+    });
+    corner.reduce(f32::min).map_or(f32::MAX, |r| r + from.edge[inside].min(to.edge[inside]).max(0.0))
+}
+
+/// Engster Radius von oben.
+fn tightest(p: &[Vec3]) -> f32 {
+    let p: Vec<Vec2> = p.iter().map(|v| Vec2::new(v.x, v.z)).collect();
+    p.windows(3).map(|w| {
+        let (a, b, c) = (w[1] - w[0], w[2] - w[1], w[2] - w[0]);
+        a.length() * b.length() * c.length() / (2.0 * a.perp_dot(b).abs()).max(1e-6)
+    }).fold(f32::MAX, f32::min)
+}
+
+/// Größter Kreisbogen, der beide Richtungen berührt. Was davor und dahinter übrig bleibt, ist gerade.
+fn arc_curve(a: End, b: End, most: f32) -> Option<Vec<Vec3>> {
+    let (pa, pb) = (Vec2::new(a.p.x, a.p.z), Vec2::new(b.p.x, b.p.z));
+    let sin = a.d.perp_dot(b.d);
+    let angle = a.d.angle_to(b.d);
+    if angle.abs() < 0.2 || sin.abs() < 0.05 {
+        return None;
+    }
+    // Schnittpunkt der beiden Richtungen: `u` vor `a`, `v` hinter `b`
+    let u = (pb - pa).perp_dot(b.d) / sin;
+    let v = a.d.perp_dot(pb - pa) / sin;
+    if u < 1.0 || v < 1.0 {
+        return None;
+    }
+    let tan = (angle.abs() * 0.5).tan();
+    let r = (u.min(v) / tan).min(most);
+    let leg = r * tan;
+    let (from, to) = (pa + a.d * (u - leg), pb - b.d * (v - leg));
+    let centre = from + Vec2::new(-a.d.y, a.d.x) * angle.signum() * r;
+    let mut flat = vec![pa];
+    let line = |x: Vec2, y: Vec2, out: &mut Vec<Vec2>| {
+        let n = (x.distance(y) / SPACING).ceil() as usize;
+        out.extend((1..=n).map(|k| x.lerp(y, k as f32 / n as f32)));
+    };
+    if u - leg > 0.5 {
+        line(pa, from, &mut flat);
+    }
+    let n = ((angle.abs() * r / 2.0).ceil() as usize).max((angle.abs() / 0.25).ceil() as usize);
+    flat.extend((1..n).map(|k| centre + Vec2::from_angle(angle * k as f32 / n as f32).rotate(from - centre)));
+    flat.push(to);
+    if v - leg > 0.5 {
+        line(to, pb, &mut flat);
+    }
+    let last = flat.len() - 1;
+    let mut way = vec![0.0];
+    for w in flat.windows(2) {
+        way.push(way[way.len() - 1] + w[0].distance(w[1]));
+    }
+    let mut out: Vec<Vec3> = flat.iter().zip(&way).map(|(q, s)| Vec3::new(q.x, a.p.y + (b.p.y - a.p.y) * s / way[last], q.y)).collect();
+    // Enden bitgleich mit den Fahrspuren
+    (out[0], out[last]) = (a.p, b.p);
+    Some(out)
+}
+
+fn free_curve(a: End, b: End) -> Vec<Vec3> {
     let dist = a.p.distance(b.p);
     let k = dist * 0.39;
     let (c0, c1) = (a.p + Vec3::new(a.d.x, 0.0, a.d.y) * k, b.p - Vec3::new(b.d.x, 0.0, b.d.y) * k);
@@ -80,7 +170,7 @@ impl Traffic {
         let mut loops: HashMap<(usize, bool), [Option<usize>; 2]> = HashMap::new();
         for (i, p) in layout.plans.iter().enumerate().filter(|(_, p)| p.road.traffic) {
             let joint = |s: f32| p.nodes.iter().copied().find(|&(n, a)| layout.junctions[n].is_joint() && (layout.junctions[n].arms[a].s - s).abs() < 0.01);
-            let mut parts = spans(p, &layout.junctions, Cut::Lanes);
+            let mut parts = spans(p, &layout.junctions, Cut::Drive);
             if p.path.closed && parts.len() == 1 {
                 // Ohne Kreuzung zwei Hälften, damit keine Spur in sich selbst mündet
                 let (a, b) = (parts[0].a, parts[0].b);
@@ -95,7 +185,10 @@ impl Traffic {
                     let (start, end) = if toward > 0.0 { (span.ends[0], span.ends[1]) } else { (span.ends[1], span.ends[0]) };
                     let base = format!("{}_{}{}", name(i), k + 1, if toward > 0.0 { "a" } else { "b" });
                     let main = |s: f32| lane_offset(p, s, toward, left_hand);
-                    let state = |s: f32, lat: f32| End { p: point(p, s, lat, LIFT), d: p.path.at(s).1 * toward };
+                    let state = |s: f32, lat: f32| {
+                        let sides = [0, 1].map(|k| p.core(s, k) - SIGN[k] * lat);
+                        End { p: point(p, s, lat, LIFT), d: p.path.at(s).1 * toward, edge: if toward > 0.0 { sides } else { [sides[1], sides[0]] } }
+                    };
                     // Eigene Abbiegestreifen dieser Fahrtrichtung vor der Kreuzung `end`
                     let inner = p.medians.iter().find(|m| m.usage == MedianUse::Lane { toward } && end.is_some() && covers(&m.shape, to));
                     let outer = p.outer.iter().find(|o| o.toward == toward && end.is_some() && covers(&o.shape, to));
@@ -171,9 +264,10 @@ impl Traffic {
             }
             let label = format!("crossroads{:02}", n + 1);
             if j.is_roundabout() {
-                roundabout(&mut out, n, j, &label, &arrive, &leave, left_hand);
+                roundabout(&mut out, n, j, &label, &arrive, &leave, left_hand, &|q| super::mesh::ring_height(layout, j, q));
                 continue;
             }
+            let height = super::crossing::surface_height(layout, j);
             let mut group = Vec::new();
             for a in 0..j.arms.len() {
                 let Some(from) = arrive.get(&(n, a)) else { continue };
@@ -186,7 +280,7 @@ impl Traffic {
                         Turn::Right => from.right,
                     };
                     let speed = if turn == Turn::Straight { layout.plans[j.arms[a].road].road.speed } else { 25.0 };
-                    group.push(Lane { name: format!("{label}_{}{}", a + 1, b + 1), points: curve(start, to), speed });
+                    group.push(Lane { name: format!("{label}_{}{}", a + 1, b + 1), points: settle(curve(start, to, corner_radius(layout, j, a, b, start, to)), &height), speed });
                 }
             }
             if !group.is_empty() {
@@ -202,7 +296,7 @@ fn covers(w: &Widening, s: f32) -> bool {
     s >= w.s0 - 0.5 && s <= w.s1 + 0.5
 }
 
-fn roundabout(out: &mut Traffic, n: usize, j: &JunctionInfo, label: &str, arrive: &HashMap<Key, Approach>, leave: &HashMap<Key, End>, left_hand: bool) {
+fn roundabout(out: &mut Traffic, n: usize, j: &JunctionInfo, label: &str, arrive: &HashMap<Key, Approach>, leave: &HashMap<Key, End>, left_hand: bool, height: &dyn Fn(Vec2) -> f32) {
     const SPEED: f32 = 25.0;
     let r = j.ring_radius() - j.ring_width() * 0.5;
     // Rechtsverkehr fährt gegen den Uhrzeigersinn von oben: Winkel in x/z fallen
@@ -220,7 +314,7 @@ fn roundabout(out: &mut Traffic, n: usize, j: &JunctionInfo, label: &str, arrive
     let at = |a: f32| {
         let v = Vec2::from_angle(a * spin);
         let q = j.pos + v * r;
-        End { p: Vec3::new(q.x, j.height + LIFT, q.y), d: Vec2::new(-v.y, v.x) * spin }
+        End { p: Vec3::new(q.x, j.height + LIFT, q.y), d: Vec2::new(-v.y, v.x) * spin, edge: [0.0; 2] }
     };
     // Vor jeder Zufahrt verlässt man den Ring, dahinter fährt man auf
     let half: Vec<f32> = (0..order.len()).map(|i| (7.0 / r).min(step(i) * 0.4).min(step((i + order.len() - 1) % order.len()) * 0.4)).collect();
@@ -236,10 +330,10 @@ fn roundabout(out: &mut Traffic, n: usize, j: &JunctionInfo, label: &str, arrive
         let c = angle(a);
         let mut group = vec![Lane { name: format!("{label}_{}ring", i + 1), points: arc(c - half[i], c + half[i], before[i], after[i]), speed: SPEED }];
         if let Some(&e) = leave.get(&(n, a)) {
-            group.push(Lane { name: format!("{label}_{}out", i + 1), points: curve(before[i], e), speed: SPEED });
+            group.push(Lane { name: format!("{label}_{}out", i + 1), points: settle(curve(before[i], e, f32::MAX), height), speed: SPEED });
         }
         if let Some(e) = arrive.get(&(n, a)) {
-            group.push(Lane { name: format!("{label}_{}in", i + 1), points: curve(e.straight, after[i]), speed: SPEED });
+            group.push(Lane { name: format!("{label}_{}in", i + 1), points: settle(curve(e.straight, after[i], f32::MAX), height), speed: SPEED });
         }
         out.crossroads.push((format!("{label}_{}", i + 1), group));
         let next = (i + 1) % order.len();

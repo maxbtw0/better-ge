@@ -162,6 +162,8 @@ pub(crate) enum Cut {
     Ends,
     /// An jeder Kreuzung im Abstand `cut` (Fahrstreifen).
     Lanes,
+    /// An jeder Kreuzung am Anfang der Eckausrundung (Verkehr).
+    Drive,
     /// Am Ende der Kreuzungsfläche (Randlinien).
     Limit,
     /// Wie `Limit` samt Kreisel, aber etwas darunter, damit die Beläge überlappen.
@@ -189,6 +191,7 @@ pub(crate) fn spans(p: &Plan, junctions: &[JunctionInfo], cut: Cut) -> Vec<Span>
         let s = j.arms[here[0].1].s;
         let gap = |k: Option<(usize, usize)>| k.map_or(0.0, |(_, k)| match cut {
             Cut::Lanes => j.arms[k].cut,
+            Cut::Drive => j.arms[k].drive,
             Cut::Limit if !j.is_roundabout() => j.arms[k].limit,
             Cut::Blend => j.arms[k].limit - j.arms[k].blend(),
             _ => 0.0,
@@ -1205,16 +1208,19 @@ fn ring_plan(layout: &Layout, j: &JunctionInfo) -> Option<Plan> {
     Some(plan)
 }
 
+/// Höhe am Kreisverkehr: auf dem Ring dessen Höhe, davor die der Zufahrt.
+pub(super) fn ring_height(layout: &Layout, j: &JunctionInfo, q: Vec2) -> f32 {
+    let outer = j.ring_radius();
+    let near = j.arms.iter().max_by(|a, b| a.dir.dot(q - j.pos).total_cmp(&b.dir.dot(q - j.pos)));
+    let Some(p) = near.map(|a| &layout.plans[a.road]).filter(|_| q.distance(j.pos) > outer) else { return j.height };
+    super::ground::mouth_height(j.height, p.height(p.path.project(q).0), q.distance(j.pos) - outer)
+}
+
 /// Kreisfahrbahn und Mittelinsel eines Kreisverkehrs.
 pub(crate) fn build_roundabout(layout: &Layout, j: &JunctionInfo, net: &Network) -> RoadMesh {
     let Some(plan) = ring_plan(layout, j) else { return RoadMesh::default() };
     let (outer, width) = (j.ring_radius(), j.ring_width());
-    let height = |q: Vec2| {
-        // Auf dem Ring dessen Höhe, davor die der Zufahrt
-        let near = j.arms.iter().max_by(|a, b| a.dir.dot(q - j.pos).total_cmp(&b.dir.dot(q - j.pos)));
-        let Some(p) = near.map(|a| &layout.plans[a.road]).filter(|_| q.distance(j.pos) > outer) else { return j.height };
-        super::ground::mouth_height(j.height, p.height(p.path.project(q).0), q.distance(j.pos) - outer)
-    };
+    let height = |q: Vec2| ring_height(layout, j, q);
     let rims = super::crossing::rims(layout, j);
     let mut out = RoadMesh { parts: super::crossing::surfaces(layout, j, net, &rims, Some(&plan), &height), ..Default::default() };
     let mut l = lines(&plan, layout, &[], net);
