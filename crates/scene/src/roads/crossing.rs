@@ -159,8 +159,8 @@ fn refine(pts: &mut Vec<Vec2>, tris: Vec<[usize; 3]>, limit: f32) -> Vec<[usize;
     out
 }
 
-/// Teilt Dreiecke dort, wo die Textur gespiegelt wird (ganzzahliges `places.y`), sonst wäre sie über den Knick gedehnt.
-fn split_at_folds(pts: &mut Vec<Vec2>, places: &mut Vec<Vec2>, tris: Vec<[usize; 3]>) -> Vec<[usize; 3]> {
+/// Trennt die Projektionen bei y = 0 oder die Spiegelungen an allen ganzzahligen y-Werten.
+fn split_surface(seam: bool, pts: &mut Vec<Vec2>, places: &mut Vec<Vec2>, tris: Vec<[usize; 3]>) -> Vec<[usize; 3]> {
     let mut cuts: HashMap<(usize, usize, i32), usize> = HashMap::new();
     let (mut open, mut out) = (tris, Vec::new());
     while let Some(t) = open.pop() {
@@ -169,7 +169,8 @@ fn split_at_folds(pts: &mut Vec<Vec2>, places: &mut Vec<Vec2>, tris: Vec<[usize;
         // −1/1 = diesseits/jenseits des Knicks, 0 = darauf
         let sides = |fold: f32| y.map(|v| if v < fold - 1e-3 { -1 } else if v > fold + 1e-3 { 1 } else { 0 });
         // Nur teilen, wenn Ecken auf beiden Seiten liegen: Sonst entstünde dasselbe Dreieck endlos neu
-        let crossed = (lo.floor() as i32..=hi.ceil() as i32).map(|f| (f as f32, sides(f as f32))).find(|(_, s)| s.contains(&-1) && s.contains(&1));
+        let folds = if seam { 0..=0 } else { lo.floor() as i32..=hi.ceil() as i32 };
+        let crossed = folds.map(|f| (f as f32, sides(f as f32))).find(|(_, s)| s.contains(&-1) && s.contains(&1));
         let Some((fold, side)) = crossed else {
             out.push(t);
             continue;
@@ -241,27 +242,44 @@ impl<'a> Shape<'a> {
         }
     }
 
-    /// Lage auf dem Belag der Hauptstraße: längs (m) und quer (0..1 = Fahrbahn, daneben weitergezählt). Gemessen an der
+    /// Auf der Hauptfahrbahn bleibt die Projektion durchgehend. In den Rundungen
+    /// trennt die Winkelhalbierende die Beläge. Der Abstand zum begrenzten
+    /// Pfad verhindert, dass eine Einmündung auf der Gegenseite weiterläuft.
+    fn projection(&self, q: Vec2) -> (usize, f32) {
+        let main = &self.roads[self.main];
+        let (s, distance) = main.1.project(q);
+        let p = &self.layout.plans[main.0];
+        let (c, d) = p.path.at(s);
+        let width = p.core(s, (right(d).dot(q - c) > 0.0) as usize);
+        let (axis, other) = self.roads.iter().enumerate()
+            .filter(|(i, _)| *i != self.main)
+            .map(|(i, r)| (i, r.1.project(q).1))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or((self.main, f32::MAX));
+        (axis, distance - width.max(other))
+    }
+
+    /// Lage auf dem Belag der jeweiligen Straße: längs (m) und quer (0..1 = Fahrbahn, daneben weitergezählt). Gemessen an der
     /// normalen Breite, damit Abbiegestreifen die Textur nicht dehnen.
-    fn place(&self, tex: &Surface, q: Vec2) -> Vec2 {
-        let (road, path, _) = &self.roads[self.main];
+    fn place(&self, axis: usize, tex: &Surface, q: Vec2) -> Vec2 {
+        let (road, path, _) = &self.roads[axis];
         let p = &self.layout.plans[*road];
         let (s, _) = path.project(q);
         let (c, d) = p.path.at(s);
         let (lat, along) = ((q - c).dot(right(d)), s + (q - c).dot(d));
-        Vec2::new(along, 0.5 + 0.5 * lat / (p.half() - self.rim(tex)))
+        Vec2::new(along, 0.5 + 0.5 * lat / (p.half() - self.rim(axis, tex)))
     }
 
-    /// Breite des Randstreifens auf der Hauptstraße.
-    fn rim(&self, tex: &Surface) -> f32 {
-        let half = self.layout.plans[self.roads[self.main].0].half();
+    /// Breite des Randstreifens auf der jeweiligen Straße.
+    fn rim(&self, axis: usize, tex: &Surface) -> f32 {
+        let half = self.layout.plans[self.roads[axis].0].half();
         if tex.edge.is_some() { tex.edge_width.clamp(FADE, half * 0.6) } else { FADE }
     }
 
-    /// Bildkoordinaten zu [`Self::place`]: neben der Hauptstraße gespiegelt fortgesetzt.
-    fn uv(&self, tex: &Surface, place: Vec2) -> Vec2 {
-        let half = self.layout.plans[self.roads[self.main].0].half();
-        let share = if tex.edge.is_some() { 0.0 } else { self.rim(tex) / (2.0 * half) };
+    /// Bildkoordinaten zu [`Self::place`]: neben der jeweiligen Straße gespiegelt fortgesetzt.
+    fn uv(&self, axis: usize, tex: &Surface, place: Vec2) -> Vec2 {
+        let half = self.layout.plans[self.roads[axis].0].half();
+        let share = if tex.edge.is_some() { 0.0 } else { self.rim(axis, tex) / (2.0 * half) };
         let f = place.y.rem_euclid(2.0);
         let f = if f > 1.0 { 2.0 - f } else { f };
         let [r0, r1] = tex.road;
@@ -293,7 +311,11 @@ impl<'a> Shape<'a> {
             out.rows((0..r.pts.len()).map(|i| {
                 Some(columns.iter().map(|&(line, alpha, k)| {
                     let q = line[i];
-                    let uv = tex.edge.map_or_else(|| self.uv(tex, self.place(tex, q)), |[a, b]| uv(tex, r.s[0] + along[i], a + (b - a) * k));
+                    let uv = tex.edge.map_or_else(|| {
+                        let (branch, offset) = self.projection(q);
+                        let axis = if offset > 0.0 { branch } else { self.main };
+                        self.uv(axis, tex, self.place(axis, tex, q))
+                    }, |[a, b]| uv(tex, r.s[0] + along[i], a + (b - a) * k));
                     vertex(q, uv, alpha)
                 }).collect())
             }));
@@ -305,14 +327,35 @@ impl<'a> Shape<'a> {
         }
         let tris = triangulate(&inner);
         let tris = refine(&mut inner, tris, DETAIL);
-        let mut places: Vec<Vec2> = inner.iter().map(|&q| self.place(tex, q)).collect();
-        let tris = split_at_folds(&mut inner, &mut places, tris);
-        let ids: Vec<u32> = inner.iter().zip(&places).map(|(&q, &place)| {
-            let v = vertex(q, self.uv(tex, place), 1.0);
-            out.vertex(v.p, v.n, v.uv, v.alpha)
-        }).collect();
-        for [a, b, c] in tris {
-            out.b.tri(ids[a], ids[c], ids[b]);
+        let mut offsets = inner.iter().map(|&q| Vec2::new(0.0, self.projection(q).1)).collect();
+        let tris = split_surface(true, &mut inner, &mut offsets, tris);
+        // Getrennte UV-Inseln: identische Positionen an der Naht, aber keine
+        // Interpolation zwischen den Längskoordinaten verschiedener Splines.
+        let mut patches = vec![Vec::new(); self.roads.len()];
+        for t in tris {
+            let axis = if t.iter().any(|&i| offsets[i].y > 1e-3) {
+                self.projection((inner[t[0]] + inner[t[1]] + inner[t[2]]) / 3.0).0
+            } else {
+                self.main
+            };
+            patches[axis].push(t);
+        }
+        for (axis, patch) in patches.into_iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+            let mut local = HashMap::new();
+            let mut points = Vec::new();
+            let tris = patch.into_iter().map(|t| t.map(|i| *local.entry(i).or_insert_with(|| {
+                points.push(inner[i]);
+                points.len() - 1
+            }))).collect();
+            let mut places = points.iter().map(|&q| self.place(axis, tex, q)).collect();
+            let tris = split_surface(false, &mut points, &mut places, tris);
+            let ids: Vec<u32> = points.iter().zip(&places).map(|(&q, &place)| {
+                let v = vertex(q, self.uv(axis, tex, place), 1.0);
+                out.vertex(v.p, v.n, v.uv, v.alpha)
+            }).collect();
+            for [a, b, c] in tris {
+                out.b.tri(ids[a], ids[c], ids[b]);
+            }
         }
         out
     }

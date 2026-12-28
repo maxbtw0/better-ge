@@ -1273,3 +1273,31 @@ fn crossings_are_their_own_object_and_leave_the_splines_alone() {
     assert!(group(&map, "crossing01").is_none());
     assert!(covers(&triangles(&map, part(&map, "road01", "surface").unwrap()), Vec2::ZERO));
 }
+
+/// Am langen Abzweig verliefen die Fahrspuren des Asphalts quer zur Fahrbahn.
+#[test]
+fn long_junction_follows_branch() {
+    for degrees in [90.0_f32, 60.0] {
+        let map = junction_map("long_uv", degrees, RoadKind::Main, |j, _| j.radius = 24.0);
+        let node = part(&map, "crossing01", "surface").unwrap();
+        let m = map.shape_entity(map.shape_id(node).unwrap()).unwrap().as_mesh().unwrap();
+        let uv = m.uvs[0].as_ref().unwrap();
+        let branch = Vec2::from_angle(degrees.to_radians());
+        let mut samples = [0; 2];
+        for (tri, t) in triangles(&map, node).into_iter().zip(m.indices.as_u32().chunks_exact(3)) {
+            let p = tri.map(|q| Vec2::new(q.x, q.z));
+            for (i, axis) in [Vec2::X, branch].into_iter().enumerate() {
+                let range = if i == 0 { -6.0..6.0 } else { 10.0..18.0 };
+                if p.iter().all(|&q| q.perp_dot(axis).abs() < 2.0 && range.contains(&q.dot(axis))) {
+                    for k in 1..3 {
+                        // Dunkler Asphalt wiederholt sich längs alle 16 m.
+                        let along = (uv[t[k] as usize][0] - uv[t[0] as usize][0]) * 16.0;
+                        assert!((along - (p[k] - p[0]).dot(axis)).abs() < 0.01, "Falsche UV-Richtung bei {degrees}° auf Achse {i}");
+                    }
+                    samples[i] += 1;
+                }
+            }
+        }
+        assert!(samples.iter().all(|&n| n > 10), "Zu wenige Dreiecke bei {degrees}°: {samples:?}");
+    }
+}
