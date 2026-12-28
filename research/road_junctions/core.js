@@ -520,11 +520,13 @@ function buildOld(cfg) {
   // Fläche im Raster: x, y, längs/quer Hauptstraße, längs/quer Einmündung, Naht, Deckkraft
   const v = [], step = 0.4, n = Math.ceil((limit + 6) * 2 / step);
   if (main.ring || !branch.length) return { meshes: out, fill: null, surface: main.surface };
+  // Fläche einer Rundung: vom Bogen über die Achsen beider Straßen zurück, den Rest decken die Bänder
+  for (const c of lay.corners) {
+    const axis = (r, a, b) => Array.from({ length: 25 }, (_, k) => r.path.at(lerp(a, b, k / 24)).p);
+    c.poly = [...c.pts, ...axis(c.t, c.st, c.t.main ? c.r.s0 : 0), ...axis(c.r, 0, c.s)];
+  }
   const inside = q => roads.some(r => { const p = r.path.project(q); return p.s >= 0 && p.s <= r.path.len && Math.abs(p.lat) <= r.half(p.s) + 0.05; }) || lay.corners.some(c => {
-    // Vieleck aus Bogen und Schnittpunkt der beiden Tangenten
-    const a = c.pts[0], b = c.pts[c.pts.length - 1], da = c.da, db = c.db, det = da[0] * db[1] - da[1] * db[0];
-    if (Math.abs(det) < 1e-3) return false;
-    const e = sub(b, a), poly = [...c.pts, add(a, da, (e[0] * db[1] - e[1] * db[0]) / det)];
+    const poly = c.poly;
     let on = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (poly[i][1] > q[1] !== poly[j][1] > q[1] && q[0] < (poly[j][0] - poly[i][0]) * (q[1] - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) on = !on;
     return on;
