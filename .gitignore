@@ -17,3 +17,6 @@ __pycache__/
 # Rust
 /target/
 /dist/
+
+# Aus den Spielarchiven entpackte Dateien
+/dataS/
